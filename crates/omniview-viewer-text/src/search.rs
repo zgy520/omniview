@@ -8,7 +8,7 @@ use encoding_rs::Encoding;
 use omniview_core::{
     AnchorCoordinate, AppError, CancelToken, EngineEvent, EventSink, ResourceHandle,
 };
-use std::io::{Read, SeekFrom};
+use std::io::SeekFrom;
 use std::ops::ControlFlow;
 
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
@@ -556,12 +556,17 @@ fn map_utf8_offsets_to_raw(
     raw: &[u8],
     enc: &'static Encoding,
     had_decode_errors: bool,
+    at_file_start: bool,
     targets: &[usize],
 ) -> Vec<usize> {
     if targets.is_empty() {
         return Vec::new();
     }
-    let bom = leading_bom_bytes(raw, enc);
+    let bom = if at_file_start {
+        leading_bom_bytes(raw, enc)
+    } else {
+        0
+    };
     if enc == encoding_rs::UTF_8 && !had_decode_errors {
         return targets.iter().map(|t| t + bom).collect();
     }
@@ -596,11 +601,12 @@ fn anchors_for_hits(
     hits: &[(usize, usize)],
     enc: &'static Encoding,
     had_decode_errors: bool,
+    at_file_start: bool,
     base_offset: u64,
     line_number: u64,
 ) -> Vec<AnchorCoordinate> {
     let targets: Vec<usize> = hits.iter().flat_map(|&(a, b)| [a, b]).collect();
-    let mapped = map_utf8_offsets_to_raw(raw, enc, had_decode_errors, &targets);
+    let mapped = map_utf8_offsets_to_raw(raw, enc, had_decode_errors, at_file_start, &targets);
     hits.iter()
         .enumerate()
         .map(|(i, _)| AnchorCoordinate::TextByteRange {
@@ -649,6 +655,7 @@ pub fn search_small_buffer(
                 &hits,
                 enc,
                 had_errors,
+                false,
                 $line_start as u64,
                 $line_idx,
             );
@@ -780,12 +787,6 @@ pub fn search_large_handle(
     )?;
 
     let enc = resolve_encoding(params.encoding);
-    let bom_len = {
-        let mut head = [0u8; 3];
-        let mut r = handle.open_reader()?;
-        let n = r.read(&mut head).unwrap_or(0);
-        leading_bom_bytes(&head[..n], enc) as u64
-    };
     let utf16 = is_utf16_encoding(params.encoding);
     let literal_only = compiled.is_literal_only();
     let max_line_bytes = if literal_only {
@@ -819,6 +820,7 @@ pub fn search_large_handle(
     let mut seen_includes = vec![false; compiled.include_count()];
     let mut seen_exclude = false;
     let mut pending_line_hits: Vec<AnchorCoordinate> = Vec::new();
+    let mut pending_overflowed = false;
     let mut last_emitted_line_end = 0usize;
 
     let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
@@ -832,6 +834,7 @@ pub fn search_large_handle(
             seen_includes.fill(false);
             seen_exclude = false;
             pending_line_hits.clear();
+            pending_overflowed = false;
             last_emitted_line_end = 0;
         }
 
@@ -848,25 +851,22 @@ pub fn search_large_handle(
                     last_emitted_line_end = seg.line_utf8_offset + end;
                     fresh.push((start, end));
                 }
-                let base_offset = if seg.segment_start_offset == 0 {
-                    bom_len
-                } else {
-                    seg.segment_start_offset
-                };
+                let at_file_start = seg.segment_start_offset == 0;
                 let anchors = anchors_for_hits(
                     seg.raw,
                     &fresh,
                     enc,
                     seg.had_decode_errors,
-                    base_offset,
+                    at_file_start,
+                    seg.segment_start_offset,
                     line_counter,
                 );
                 for anchor in anchors {
-                    if outcome.total_hits + pending_line_hits.len() >= MAX_SEARCH_HITS {
-                        outcome.truncated = true;
-                        break;
-                    }
                     if immediate_emit {
+                        if outcome.total_hits >= MAX_SEARCH_HITS {
+                            outcome.truncated = true;
+                            break;
+                        }
                         batch.push(anchor);
                         outcome.total_hits += 1;
                         if batch.len() >= BATCH_SIZE {
@@ -876,16 +876,16 @@ pub fn search_large_handle(
                                 anchors: std::mem::take(&mut batch),
                             });
                         }
-                        if outcome.total_hits >= MAX_SEARCH_HITS {
-                            outcome.truncated = true;
-                            break;
-                        }
-                    } else {
+                    } else if outcome.total_hits + pending_line_hits.len() < MAX_SEARCH_HITS {
                         pending_line_hits.push(anchor);
+                    } else {
+                        pending_overflowed = true;
+                        break;
                     }
                 }
             } else {
                 pending_line_hits.clear();
+                pending_overflowed = false;
             }
         }
 
@@ -915,7 +915,7 @@ pub fn search_large_handle(
                             });
                         }
                     }
-                    if outcome.total_hits >= MAX_SEARCH_HITS {
+                    if pending_overflowed {
                         outcome.truncated = true;
                     }
                 } else {
@@ -1342,5 +1342,73 @@ mod tests {
         let err = find_next_large(&handle, "UTF-8", "alpha", 0, false, true, &cancel)
             .expect_err("cancelled find_next must error");
         assert!(format!("{err:?}").contains("cancelled"), "{err:?}");
+    }
+
+    #[test]
+    fn large_search_bom_offsets_and_literal_feff_line_are_exact() {
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice(b"needle zero\n");
+        utf8_bom.extend_from_slice("\u{FEFF}needle one\n".as_bytes());
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/bom8.log").unwrap(),
+            bytes: utf8_bom.clone(),
+        };
+        let sink = CaptureSink(Mutex::new(Vec::new()));
+        let out = search_large_handle(
+            &handle,
+            &params("needle", false),
+            &CancelToken::new(),
+            &sink,
+        )
+        .expect("utf8 bom search");
+        assert_eq!(out.total_hits, 2);
+        let hits = sink.0.lock().unwrap();
+        match (&hits[0], &hits[1]) {
+            (
+                AnchorCoordinate::TextByteRange {
+                    start_byte: s0,
+                    end_byte: e0,
+                    ..
+                },
+                AnchorCoordinate::TextByteRange {
+                    start_byte: s1,
+                    end_byte: e1,
+                    ..
+                },
+            ) => {
+                assert_eq!(&utf8_bom[*s0 as usize..*e0 as usize], b"needle");
+                assert_eq!(&utf8_bom[*s1 as usize..*e1 as usize], b"needle");
+            }
+            other => panic!("unexpected anchors: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn large_search_with_exclude_does_not_truncate_on_excluded_line() {
+        let mut raw = Vec::new();
+        for _ in 0..(MAX_SEARCH_HITS + 50) {
+            raw.extend_from_slice(b"needle ");
+        }
+        raw.extend_from_slice(b"EXCLUDE\nneedle keep\n");
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/excl.log").unwrap(),
+            bytes: raw,
+        };
+        let sink = CaptureSink(Mutex::new(Vec::new()));
+        let p = SearchParams {
+            doc_id: 1,
+            request_id: 1,
+            encoding: "UTF-8",
+            query: "needle",
+            include_terms: &[],
+            exclude: "EXCLUDE",
+            exclude_terms: &[],
+            include_mode: FilterCombineMode::Any,
+            case_sensitive: false,
+            use_regex: false,
+        };
+        let out = search_large_handle(&handle, &p, &CancelToken::new(), &sink).expect("search");
+        assert_eq!(out.total_hits, 1);
+        assert!(!out.truncated);
     }
 }

@@ -4,6 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { SettingsModal } from '../components/SettingsModal';
+import { WakeErrorPlaceholder } from '../components/ShellErrorBanner';
 import { EpubViewer } from '../components/EpubViewer';
 import { ImageViewer } from '../components/ImageViewer';
 import { OfficeViewer } from '../components/OfficeViewer';
@@ -1558,6 +1559,27 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     );
     expect(await screen.findByTestId('history-privacy-section')).toBeInTheDocument();
     expect(screen.getByTestId('snapshot-hotkey-enable-btn')).toBeInTheDocument();
+    assertNoLayoutViolations();
+  });
+
+  it('keeps WakeErrorPlaceholder bounded with an overlong filename and error detail', async () => {
+    await renderWithI18n(
+      <div className="flex min-h-0 flex-1 flex-col">
+        <WakeErrorPlaceholder
+          fileName={LONG_FILE}
+          error={{
+            code: 'FILE_NOT_FOUND',
+            params: { detail: LONG_VALUE, path: LONG_URI },
+            recoverable: true,
+          }}
+          onRetry={() => {}}
+          onReveal={() => {}}
+          onOpenWithDefaultApp={() => {}}
+          onRemove={() => {}}
+        />
+      </div>,
+    );
+    expect(screen.getByTestId('wake-error-placeholder')).toBeInTheDocument();
     assertNoLayoutViolations();
   });
 });

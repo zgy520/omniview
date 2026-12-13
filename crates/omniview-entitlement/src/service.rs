@@ -14,6 +14,7 @@ pub struct EntitlementService {
     /// Highest wall-clock time ever observed (persisted), so rolling the
     /// system clock back cannot extend an expired entitlement.
     clock_high_water: Mutex<u64>,
+    last_persisted_high_water: Mutex<u64>,
     cached_token: Mutex<Option<OfflineEntitlementToken>>,
 }
 
@@ -27,6 +28,7 @@ impl EntitlementService {
             None => Ok(Self {
                 verifying_key: None,
                 clock_high_water: Mutex::new(0),
+                last_persisted_high_water: Mutex::new(0),
                 cached_token: Mutex::new(None),
             }),
         }
@@ -55,15 +57,26 @@ impl EntitlementService {
             }
             _ => None,
         };
-        let high_water = host
+        let stored_high_water = host
             .secure_store_get(SECURE_KEY_HIGH_WATER)
             .ok()
             .flatten()
             .and_then(|raw| raw.trim().parse::<u64>().ok())
             .unwrap_or(0);
+        let now = now_epoch_secs();
+        let high_water = stored_high_water.max(now);
+        let mut persisted_high_water = stored_high_water;
+        if high_water > stored_high_water
+            && host
+                .secure_store_set(SECURE_KEY_HIGH_WATER, &high_water.to_string())
+                .is_ok()
+        {
+            persisted_high_water = high_water;
+        }
         Ok(Self {
             verifying_key: Some(verifying_key),
             clock_high_water: Mutex::new(high_water),
+            last_persisted_high_water: Mutex::new(persisted_high_water),
             cached_token: Mutex::new(loaded),
         })
     }
@@ -87,6 +100,38 @@ impl EntitlementService {
         self.status_at(effective_now)
     }
 
+    pub fn status_with_host(&self, host: &dyn PlatformHost) -> EntitlementStatus {
+        let now = now_epoch_secs();
+        let effective_now = {
+            let mut guard = self
+                .clock_high_water
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if now > *guard {
+                *guard = now;
+            }
+            *guard
+        };
+        let should_persist = {
+            let last = *self
+                .last_persisted_high_water
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            effective_now > last && effective_now.saturating_sub(last) >= 60
+        };
+        if should_persist
+            && host
+                .secure_store_set(SECURE_KEY_HIGH_WATER, &effective_now.to_string())
+                .is_ok()
+        {
+            *self
+                .last_persisted_high_water
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = effective_now;
+        }
+        self.status_at(effective_now)
+    }
+
     fn persist_high_water(&self, host: &dyn PlatformHost) {
         let now = now_epoch_secs();
         let value = {
@@ -99,7 +144,15 @@ impl EntitlementService {
             }
             *guard
         };
-        let _ = host.secure_store_set(SECURE_KEY_HIGH_WATER, &value.to_string());
+        if host
+            .secure_store_set(SECURE_KEY_HIGH_WATER, &value.to_string())
+            .is_ok()
+        {
+            *self
+                .last_persisted_high_water
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = value;
+        }
     }
 
     pub fn status_at(&self, now_epoch_secs: u64) -> EntitlementStatus {
@@ -357,5 +410,13 @@ mod tests {
         assert_eq!(applied.tier, EntitlementTier::Pro);
         *svc.clock_high_water.lock().unwrap() = base.grace_until + 1;
         assert_eq!(svc.status().tier, EntitlementTier::Free);
+
+        // Persisted high-water mark survives reload across clock rollback.
+        host.secure_store_set(SECURE_KEY_HIGH_WATER, &(base.grace_until + 100).to_string())
+            .unwrap();
+        let reloaded =
+            EntitlementService::load_with_verifying_key(&host, signing_key.verifying_key())
+                .expect("reload");
+        assert_eq!(reloaded.status_with_host(&host).tier, EntitlementTier::Free);
     }
 }

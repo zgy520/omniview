@@ -180,10 +180,13 @@ describe('OfficeViewer component', () => {
     // Close search bar so focus returns from <input>, then ArrowDown moves to C3 (formula cell), Shift+ArrowUp selects C2:C3 (multi-cell stats)
     fireEvent.keyDown(searchInput, { key: 'Escape' });
     searchInput.blur();
+    const rangeCallsBeforeSelect = rangeSpy.mock.calls.length;
     fireEvent.keyDown(window, { key: 'ArrowDown' });
     expect(await screen.findByTestId('office-cell-formula')).toHaveTextContent('SUM(C2:C2)');
+    expect(rangeSpy.mock.calls.length).toBe(rangeCallsBeforeSelect);
     fireEvent.keyDown(window, { key: 'ArrowUp', shiftKey: true });
     expect(await screen.findByTestId('office-selection-stats')).toHaveTextContent('2,560');
+    expect(rangeSpy.mock.calls.length).toBe(rangeCallsBeforeSelect);
 
     // Switch sheet; default app action lives in shell File/Context menus, not in Spreadsheet toolbar
     fireEvent.click(screen.getByText('Metrics'));

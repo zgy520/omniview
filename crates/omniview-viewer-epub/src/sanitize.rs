@@ -1850,34 +1850,54 @@ fn match_raw_block<'a>(
 /// its matching close tag (nested same-tag elements counted). Used only to
 /// verify raw-block matching; nested block text is included, mirroring the
 /// raw block text.
-fn sanitized_block_text(html: &str, tag_start: usize, tag_lower: &str) -> String {
+fn sanitized_block_text(html: &str, html_lower: &str, tag_start: usize, tag_lower: &str) -> String {
     let Some(open_end) = find_tag_end(html, tag_start) else {
         return String::new();
     };
-    let lower = html.to_ascii_lowercase();
-    let open_needle = format!("<{tag_lower}");
-    let close_needle = format!("</{tag_lower}");
+    let bytes = html_lower.as_bytes();
+    let tag_bytes = tag_lower.as_bytes();
     let mut depth = 1usize;
     let mut cursor = open_end;
     let mut end = html.len();
-    while cursor < html.len() {
-        let next_open = lower[cursor..].find(&open_needle).map(|r| cursor + r);
-        let next_close = lower[cursor..].find(&close_needle).map(|r| cursor + r);
-        match (next_open, next_close) {
-            (Some(o), Some(c)) if o < c => {
-                depth += 1;
-                cursor = o + open_needle.len();
-            }
-            (_, Some(c)) => {
+    while let Some(rel_lt) = html_lower[cursor..].find('<') {
+        let lt = cursor + rel_lt;
+        let Some(tag_end) = find_tag_end(html, lt) else {
+            break;
+        };
+        let after_lt = lt + 1;
+        if bytes.get(after_lt) == Some(&b'/') {
+            let name_start = after_lt + 1;
+            let name_end = name_start + tag_bytes.len();
+            if name_end <= bytes.len()
+                && &bytes[name_start..name_end] == tag_bytes
+                && matches!(
+                    bytes.get(name_end).copied(),
+                    Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')
+                )
+            {
                 depth -= 1;
                 if depth == 0 {
-                    end = c;
+                    end = lt;
                     break;
                 }
-                cursor = c + close_needle.len();
             }
-            _ => break,
+        } else {
+            let name_start = after_lt;
+            let name_end = name_start + tag_bytes.len();
+            if name_end <= bytes.len()
+                && &bytes[name_start..name_end] == tag_bytes
+                && matches!(
+                    bytes.get(name_end).copied(),
+                    Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r')
+                )
+            {
+                let inner = html[after_lt..tag_end - 1].trim_end();
+                if !inner.ends_with('/') {
+                    depth += 1;
+                }
+            }
         }
+        cursor = tag_end;
     }
     crate::search::strip_html_to_raw_utf16_text(&html[open_end..end])
 }
@@ -1898,7 +1918,11 @@ fn cfi_slots_attr(info: &RawBlockCfiInfo) -> Option<String> {
 }
 
 fn escape_cfi_path_attr(path: &str) -> String {
-    path.replace('&', "&amp;").replace('"', "&quot;")
+    path.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn annotate_blocks_for_cfi(html: &str, raw_blocks: &[RawBlockCfiInfo]) -> String {
@@ -1916,6 +1940,7 @@ fn annotate_blocks_for_cfi(html: &str, raw_blocks: &[RawBlockCfiInfo]) -> String
         ("<table", "table"),
         ("<li", "li"),
     ];
+    let html_lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len() + 256);
     let mut cursor = 0usize;
     let mut block_idx = 0usize;
@@ -1938,7 +1963,7 @@ fn annotate_blocks_for_cfi(html: &str, raw_blocks: &[RawBlockCfiInfo]) -> String
             out.push_str(prefix);
             out.push_str(&format!(" data-ov-block=\"{block_idx}\""));
             let tag_id = extract_open_tag_id(html, abs_lt);
-            let block_text = sanitized_block_text(html, abs_lt, tag_lower);
+            let block_text = sanitized_block_text(html, &html_lower, abs_lt, tag_lower);
             if let Some(info) =
                 match_raw_block(tag_lower, tag_id, &block_text, raw_blocks, &mut raw_cursor)
             {
@@ -1947,7 +1972,10 @@ fn annotate_blocks_for_cfi(html: &str, raw_blocks: &[RawBlockCfiInfo]) -> String
                     escape_cfi_path_attr(&info.cfi_path)
                 ));
                 if let Some(slots) = cfi_slots_attr(info) {
-                    out.push_str(&format!(" data-ov-cfi-slots=\"{slots}\""));
+                    out.push_str(&format!(
+                        " data-ov-cfi-slots=\"{}\"",
+                        escape_cfi_path_attr(&slots)
+                    ));
                 }
             }
             block_idx += 1;
@@ -1980,10 +2008,10 @@ fn annotate_leaf_div_blocks(html: &str, raw_blocks: &[RawBlockCfiInfo]) -> Strin
             cursor = abs_lt + 4;
             continue;
         }
-        let Some(gt_rel) = lower[abs_lt..].find('>') else {
+        let Some(tag_end_after) = find_tag_end(html, abs_lt) else {
             break;
         };
-        let tag_end = abs_lt + gt_rel;
+        let tag_end = tag_end_after - 1;
         let after_open = &lower[tag_end + 1..];
         let next_nested_div = after_open.find("<div");
         let next_close_div = after_open.find("</div>");
@@ -1996,7 +2024,7 @@ fn annotate_leaf_div_blocks(html: &str, raw_blocks: &[RawBlockCfiInfo]) -> Strin
             out.push_str(&html[cursor..abs_lt + 4]);
             out.push_str(&format!(" data-ov-block=\"{block_idx}\""));
             let tag_id = extract_open_tag_id(html, abs_lt);
-            let block_text = sanitized_block_text(html, abs_lt, "div");
+            let block_text = sanitized_block_text(html, &lower, abs_lt, "div");
             if let Some(info) =
                 match_raw_block("div", tag_id, &block_text, raw_blocks, &mut raw_cursor)
             {
@@ -2005,7 +2033,10 @@ fn annotate_leaf_div_blocks(html: &str, raw_blocks: &[RawBlockCfiInfo]) -> Strin
                     escape_cfi_path_attr(&info.cfi_path)
                 ));
                 if let Some(slots) = cfi_slots_attr(info) {
-                    out.push_str(&format!(" data-ov-cfi-slots=\"{slots}\""));
+                    out.push_str(&format!(
+                        " data-ov-cfi-slots=\"{}\"",
+                        escape_cfi_path_attr(&slots)
+                    ));
                 }
             }
             block_idx += 1;
@@ -2560,5 +2591,22 @@ mod tests {
         assert!(sanitized.contains(r#"aria-current="page""#));
         assert!(!sanitized.contains("onclick"));
         assert!(!sanitized.contains("<script"));
+    }
+
+    #[test]
+    fn escapes_cfi_slots_and_preserves_annotation_across_prefix_tags_and_attr_angles() {
+        let html = r#"<html><body>
+          <p>A <span id="x&quot;&gt;&lt;style&gt;body{display:none}&lt;/style&gt;&lt;b a=&quot;">t</span></p>
+          <p title="a&lt;p">Prefix <picture><img src="a.png" alt="pic"/></picture> <code>code</code> tail</p>
+        </body></html>"#;
+        let clean = sanitize_chapter_html(html, "OEBPS/ch1.xhtml");
+        assert!(!clean.contains("<style>"), "{clean}");
+        assert!(!clean.contains("</style>"), "{clean}");
+        assert!(
+            clean.contains("data-ov-cfi-slots=\"/1:2,/2[x&quot;&gt;&lt;style&gt;"),
+            "{clean}"
+        );
+        assert!(clean.contains("data-ov-block=\"1\""), "{clean}");
+        assert!(clean.contains("data-ov-cfi-path=\"/2/4\""), "{clean}");
     }
 }

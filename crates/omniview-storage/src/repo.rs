@@ -577,10 +577,13 @@ impl StorageRepo {
         device_id: &str,
     ) -> Result<Option<(AnchorCoordinate, f64)>, AppError> {
         let conn = self.lock_reader();
+        let Some(effective_file_id) = resolve_live_file_id(&conn, file_id)? else {
+            return Ok(None);
+        };
         let row: Option<(String, f64)> = conn
             .query_row(
                 "SELECT anchor_json, zoom_scale FROM reading_states WHERE file_id = ?1 AND device_id = ?2;",
-                params![file_id, device_id],
+                params![effective_file_id, device_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
@@ -604,10 +607,13 @@ impl StorageRepo {
         device_id: &str,
     ) -> Result<Option<serde_json::Value>, AppError> {
         let conn = self.lock_reader();
+        let Some(effective_file_id) = resolve_live_file_id(&conn, file_id)? else {
+            return Ok(None);
+        };
         let raw: Option<Option<String>> = conn
             .query_row(
                 "SELECT view_state_json FROM reading_states WHERE file_id = ?1 AND device_id = ?2;",
-                params![file_id, device_id],
+                params![effective_file_id, device_id],
                 |r| r.get(0),
             )
             .optional()
@@ -913,12 +919,15 @@ impl StorageRepo {
         hlc_ts: &str,
     ) -> Result<bool, AppError> {
         let conn = self.lock_writer();
+        let Some(effective_file_id) = resolve_live_file_id(&conn, file_id)? else {
+            return Ok(false);
+        };
         let affected = conn
             .execute(
                 "UPDATE bookmarks
                  SET hlc_ts = ?3, deleted_at_hlc = ?3
                  WHERE id = ?1 AND file_id = ?2 AND deleted_at_hlc IS NULL;",
-                params![bookmark_id, file_id, hlc_ts],
+                params![bookmark_id, effective_file_id, hlc_ts],
             )
             .map_err(db_err)?;
         Ok(affected > 0)
@@ -930,12 +939,15 @@ impl StorageRepo {
         hlc_ts: &str,
     ) -> Result<usize, AppError> {
         let conn = self.lock_writer();
+        let Some(effective_file_id) = resolve_live_file_id(&conn, file_id)? else {
+            return Ok(0);
+        };
         let affected = conn
             .execute(
                 "UPDATE bookmarks
                  SET hlc_ts = ?2, deleted_at_hlc = ?2
                  WHERE file_id = ?1 AND deleted_at_hlc IS NULL;",
-                params![file_id, hlc_ts],
+                params![effective_file_id, hlc_ts],
             )
             .map_err(db_err)?;
         Ok(affected)
@@ -988,6 +1000,7 @@ impl StorageRepo {
                    AND ((scope = 'device_local' AND device_id = ?2)
                         OR scope = 'global_sync')
                  ORDER BY CASE WHEN scope = 'device_local' THEN 0 ELSE 1 END,
+                          hlc_ts DESC,
                           updated_at DESC
                  LIMIT 1;",
                 params![key, device_id],
@@ -1008,10 +1021,11 @@ impl StorageRepo {
         }
     }
 
-    /// Bounded cleanup of orphan identity rows: live rows with no canonical
-    /// key, no device binding, no bookmarks, and no reading state, plus
-    /// merged-away tombstones in the same condition, older than 30 days.
-    /// Rows carrying any user data are never touched. Returns rows removed.
+    /// Bounded cleanup of ephemeral local-only orphan placeholders: unhashed
+    /// live rows (`deleted_at_hlc IS NULL`, no `canonical_key`, no `blake3_hash`)
+    /// with no device binding, no bookmarks, no reading state, and no incoming
+    /// `merged_into_file_id` pointers, older than 30 days. Tombstones and synced
+    /// canonical identities are never physically deleted.
     pub fn cleanup_orphan_identities(&self, now_epoch_secs: i64) -> Result<usize, AppError> {
         let cutoff = now_epoch_secs.saturating_sub(ORPHAN_IDENTITY_MIN_AGE_SECS);
         let conn = self.lock_writer();
@@ -1021,7 +1035,10 @@ impl StorageRepo {
                  WHERE id IN (
                      SELECT f.id FROM files f
                      WHERE f.updated_at < ?1
-                       AND (f.deleted_at_hlc IS NOT NULL OR f.canonical_key IS NULL)
+                       AND f.deleted_at_hlc IS NULL
+                       AND f.canonical_key IS NULL
+                       AND f.blake3_hash IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM files c WHERE c.merged_into_file_id = f.id)
                        AND NOT EXISTS (SELECT 1 FROM device_file_bindings b WHERE b.file_id = f.id)
                        AND NOT EXISTS (SELECT 1 FROM bookmarks bm WHERE bm.file_id = f.id)
                        AND NOT EXISTS (SELECT 1 FROM reading_states r WHERE r.file_id = f.id)
@@ -2552,6 +2569,76 @@ mod tests {
             rows.map(|r| r.unwrap()).collect()
         };
         assert_eq!(remaining, vec!["canon", "fresh", "kept-bm"]);
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn orphan_cleanup_preserves_tombstones_and_merged_chains_and_resolves_reads_deletes() {
+        let dir = std::env::temp_dir().join(format!("omniview_tombstone_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let repo = StorageRepo::open(&dir.join("omniview.db")).unwrap();
+        let now = now_epoch_secs();
+        let old = now - ORPHAN_IDENTITY_MIN_AGE_SECS - 100;
+        {
+            let conn = repo.lock_writer();
+            conn.execute(
+                "INSERT INTO files VALUES ('id-a', 'fp', NULL, NULL, 10, 'log', 'a.log', 'h1', 'h2', ?1, ?1, 'id-b');",
+                params![old],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO files VALUES ('id-b', 'fp', NULL, NULL, 10, 'log', 'b.log', 'h1', 'h3', ?1, ?1, 'id-c');",
+                params![old],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO files VALUES ('id-c', 'fp', 'blake3:ccc', 'ccc', 10, 'log', 'c.log', 'h3', NULL, ?1, ?1, NULL);",
+                params![old],
+            )
+            .unwrap();
+        }
+        // Tombstones and merge-chain rows are never physically deleted.
+        assert_eq!(repo.cleanup_orphan_identities(now).unwrap(), 0);
+
+        let anchor = AnchorCoordinate::TextByteRange {
+            start_byte: 1,
+            end_byte: 5,
+            line_hint: Some(1),
+        };
+        repo.save_reading_state(
+            "id-c",
+            "dev-win",
+            Some(&anchor),
+            1.5,
+            Some(&serde_json::json!({"wrap": true})),
+            "h4",
+        )
+        .unwrap();
+        let bm = repo
+            .upsert_bookmark("id-c", "dev-win", None, "B", &anchor, "h5")
+            .unwrap();
+
+        // Reading state, view state, and bookmark deletes follow A -> B -> C.
+        assert_eq!(
+            repo.get_reading_state("id-a", "dev-win")
+                .unwrap()
+                .map(|(_, z)| z),
+            Some(1.5)
+        );
+        assert_eq!(
+            repo.get_reading_view_state("id-a", "dev-win").unwrap(),
+            Some(serde_json::json!({"wrap": true}))
+        );
+        assert!(repo.soft_delete_bookmark("id-a", &bm.id, "h6").unwrap());
+        assert!(repo.list_bookmarks("id-a").unwrap().is_empty());
+
+        let _bm2 = repo
+            .upsert_bookmark("id-c", "dev-win", None, "B2", &anchor, "h7")
+            .unwrap();
+        assert_eq!(repo.soft_delete_all_bookmarks("id-a", "h8").unwrap(), 1);
+        assert!(repo.list_bookmarks("id-c").unwrap().is_empty());
+
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
     }

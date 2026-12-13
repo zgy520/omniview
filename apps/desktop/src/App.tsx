@@ -517,15 +517,27 @@ export function App() {
             if (!cancelled) {
               const orderedTabs: DocOpenResponse[] = [];
               const dormantIds: number[] = [];
+              const seenCanonicalUris = new Set<string>(
+                result.opened ? [result.opened.uri] : [],
+              );
+              let placedOpened = false;
               for (const uri of uniqueUris) {
                 if (result.failedUris.has(uri)) continue;
-                if (result.opened && uri === result.opened.uri) {
+                if (result.opened && uri === result.openedUri) {
                   orderedTabs.push(result.opened);
-                } else if (!useAppStore.getState().tabs.some((tb) => tb.uri === uri)) {
+                  placedOpened = true;
+                } else if (
+                  !seenCanonicalUris.has(uri) &&
+                  !useAppStore.getState().tabs.some((tb) => tb.uri === uri)
+                ) {
+                  seenCanonicalUris.add(uri);
                   const dormantId = allocateDormantDocId();
                   dormantIds.push(dormantId);
                   orderedTabs.push(createDormantTabPlaceholder(uri, dormantId));
                 }
+              }
+              if (result.opened && !placedOpened) {
+                orderedTabs.push(result.opened);
               }
               if (orderedTabs.length > 0) {
                 restoreSessionTabs(
@@ -871,8 +883,24 @@ export function App() {
     try {
       const startPerf = performance.now();
       const opened = await engineClient.docOpen(uri);
-      useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
       clearShellErrorsForUri(uri);
+      clearShellErrorsForUri(opened.uri);
+      const duplicate = useAppStore
+        .getState()
+        .tabs.find((tb) => tb.uri === opened.uri && tb.doc_id !== opened.doc_id);
+      if (duplicate) {
+        if (options.fragment) setPendingFragment(opened.uri, options.fragment);
+        if (useAppStore.getState().hibernatedDocIds.includes(duplicate.doc_id)) {
+          useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+          replaceTab(duplicate.doc_id, opened);
+          if (options.activate ?? true) selectTab(opened.doc_id);
+        } else {
+          void engineClient.docClose(opened.doc_id).catch(() => {});
+          if (options.activate ?? true) selectTab(duplicate.doc_id);
+        }
+        return true;
+      }
+      useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
       if (options.fragment) setPendingFragment(opened.uri, options.fragment);
       openTab(opened, { activate: options.activate ?? true });
       return true;
@@ -922,7 +950,21 @@ export function App() {
       for (const result of results) {
         if (result.opened) {
           clearShellErrorsForUri(result.uri);
-          openTab(result.opened, { activate: false });
+          clearShellErrorsForUri(result.opened.uri);
+          const duplicate = useAppStore
+            .getState()
+            .tabs.find(
+              (tb) => tb.uri === result.opened!.uri && tb.doc_id !== result.opened!.doc_id,
+            );
+          if (duplicate) {
+            if (useAppStore.getState().hibernatedDocIds.includes(duplicate.doc_id)) {
+              replaceTab(duplicate.doc_id, result.opened);
+            } else {
+              void engineClient.docClose(result.opened.doc_id).catch(() => {});
+            }
+          } else {
+            openTab(result.opened, { activate: false });
+          }
           anyOpened = true;
         } else if (result.existing) {
           anyOpened = true;
@@ -1644,7 +1686,7 @@ export function App() {
                 <div
                   role="menu"
                   aria-label={t('menu.file')}
-                  onKeyDown={(e) => handleMenuKeyDown(fileMenuWrapRef.current, e)}
+                  onKeyDown={(e) => handleMenuKeyDown(e.currentTarget, e)}
                   data-testid="file-menu-popover"
                   className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 flex-col rounded-lg p-1 text-xs"
                 >

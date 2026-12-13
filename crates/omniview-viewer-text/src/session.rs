@@ -166,6 +166,8 @@ impl TextViewerSession {
         let request_id = ctx.request_id;
         let cancel = ctx.cancel.clone();
         let sink = Arc::clone(&ctx.sink);
+        let fail_sink = Arc::clone(&ctx.sink);
+        let fail_cancel = cancel.clone();
         let sched = self.scheduler.clone();
         let job = move || {
             let result = self.search_multi(
@@ -199,7 +201,19 @@ impl TextViewerSession {
             }
         };
         if let Some(s) = sched {
-            let _ = s.submit(WorkPriority::Normal, job);
+            if s.submit(WorkPriority::Normal, job).is_err() {
+                emit_search_outcome(
+                    fail_sink.as_ref(),
+                    doc_id,
+                    request_id,
+                    &SearchOutcome {
+                        partial: true,
+                        cancelled: fail_cancel.is_cancelled(),
+                        ..SearchOutcome::default()
+                    },
+                    true,
+                );
+            }
         } else {
             std::thread::spawn(job);
         }

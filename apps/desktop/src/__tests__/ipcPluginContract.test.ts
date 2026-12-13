@@ -49,7 +49,7 @@ describe('Rust-owned Plugin Status & Install IPC contracts (M8)', () => {
       installed: true,
       version: 'bundled',
       abi_version: 1,
-      policy: 'static_bundled',
+      policy: 'dynamic_download',
       entry_ready: true,
       sha256: EXPECTED_PDFIUM_SHA256,
     });
@@ -60,20 +60,25 @@ describe('Rust-owned Plugin Status & Install IPC contracts (M8)', () => {
       installed: false,
       version: null,
       abi_version: null,
-      policy: 'static_bundled',
+      policy: 'dynamic_download',
       entry_ready: false,
       sha256: null,
     });
   });
 
   it('installs verified local packages, enforces SHA pins, and preserves valid installs on failure', async () => {
-    // Omitted vs explicit null localSourceUri under StaticBundled policy cleanly reject without network calls
+    // Omitted vs explicit null localSourceUri under DynamicDownload without a host
+    // network downloader cleanly rejects offline (UNSUPPORTED_URI_SCHEME on Win64
+    // where download_url is configured, or PLUGIN_NOT_INSTALLED elsewhere).
+    const offlineReject = {
+      code: expect.stringMatching(/^(UNSUPPORTED_URI_SCHEME|PLUGIN_NOT_INSTALLED)$/),
+    };
     await expect(
       invoke('plugin_install', { pluginId: PDFIUM_PLUGIN_ID }),
-    ).rejects.toMatchObject({ code: 'PLUGIN_NOT_INSTALLED' });
-    await expect(systemClient.pluginInstall(PDFIUM_PLUGIN_ID, null)).rejects.toMatchObject({
-      code: 'PLUGIN_NOT_INSTALLED',
-    });
+    ).rejects.toMatchObject(offlineReject);
+    await expect(systemClient.pluginInstall(PDFIUM_PLUGIN_ID, null)).rejects.toMatchObject(
+      offlineReject,
+    );
 
     // Install verified local pdfium.dll fixture
     expect(fixtures.pdfiumDllUri).toBeTruthy();
@@ -87,7 +92,7 @@ describe('Rust-owned Plugin Status & Install IPC contracts (M8)', () => {
       installed: true,
       version: 'chromium-8193',
       abi_version: 1,
-      policy: 'static_bundled',
+      policy: 'dynamic_download',
       entry_ready: true,
       sha256: EXPECTED_PDFIUM_SHA256,
     });

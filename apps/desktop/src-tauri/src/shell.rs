@@ -562,9 +562,13 @@ mod tests {
 
     #[test]
     fn resolves_reveal_target_for_existing_file_missing_file_fallback_and_non_file_scheme() {
-        let base_dir =
+        let raw_dir =
             std::env::temp_dir().join(format!("omniview_reveal_test_{}", std::process::id()));
-        std::fs::create_dir_all(&base_dir).expect("create test dir");
+        std::fs::create_dir_all(&raw_dir).expect("create test dir");
+        let base_dir = omniview_vfs::uri_to_local_path(
+            &uri_from_local_path(&raw_dir).expect("canonical dir uri"),
+        )
+        .expect("canonical base dir");
 
         let file_path = base_dir.join("示例 文档,sample.txt");
         std::fs::write(&file_path, b"hello").expect("write test file");
@@ -595,9 +599,13 @@ mod tests {
 
     #[test]
     fn resolves_default_open_target_and_blocks_executables() {
-        let base_dir =
+        let raw_dir =
             std::env::temp_dir().join(format!("omniview_default_open_test_{}", std::process::id()));
-        std::fs::create_dir_all(&base_dir).expect("create test dir");
+        std::fs::create_dir_all(&raw_dir).expect("create test dir");
+        let base_dir = omniview_vfs::uri_to_local_path(
+            &uri_from_local_path(&raw_dir).expect("canonical dir uri"),
+        )
+        .expect("canonical base dir");
 
         for name in ["report.docx", "sheet.xlsx", "notes.txt"] {
             let p = base_dir.join(name);

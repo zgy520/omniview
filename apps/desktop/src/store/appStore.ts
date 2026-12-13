@@ -342,6 +342,7 @@ export const useAppStore = create<AppState>((set) => ({
         idx >= 0 ? state.tabs.map((t, i) => (i === idx ? newDoc : t)) : [...state.tabs, newDoc];
       const { [oldDocId]: _removed, ...restViewerStates } = state.viewerStates;
       const { [oldDocId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
+      const { [oldDocId]: _removedIdRev, ...restIdentityRevisions } = state.identityRevisions;
       const nextActive =
         state.activeDocId === oldDocId || state.activeDocId === null
           ? newDoc.doc_id
@@ -351,6 +352,7 @@ export const useAppStore = create<AppState>((set) => ({
         activeDocId: nextActive,
         viewerStates: restViewerStates,
         docStartPerf: restDocStartPerf,
+        identityRevisions: restIdentityRevisions,
         hibernatedDocIds: state.hibernatedDocIds.filter((id) => id !== oldDocId),
         protectedDocIds: state.protectedDocIds.filter((id) => id !== oldDocId),
         wakeErrors: Object.fromEntries(
@@ -370,11 +372,13 @@ export const useAppStore = create<AppState>((set) => ({
           : state.activeDocId;
       const { [docId]: _removed, ...restViewerStates } = state.viewerStates;
       const { [docId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
+      const { [docId]: _removedIdRev, ...restIdentityRevisions } = state.identityRevisions;
       return {
         tabs: next,
         activeDocId: nextActive,
         viewerStates: restViewerStates,
         docStartPerf: restDocStartPerf,
+        identityRevisions: restIdentityRevisions,
         hibernatedDocIds: state.hibernatedDocIds.filter((id) => id !== docId),
         protectedDocIds: state.protectedDocIds.filter((id) => id !== docId),
         wakeErrors: Object.fromEntries(

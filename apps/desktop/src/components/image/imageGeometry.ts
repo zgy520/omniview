@@ -225,7 +225,7 @@ export function computeVisibleImageTiles(
   stageH: number,
   options: VisibleTilesOptions = {},
 ): TileCoord[] {
-  if (!info || !info.is_tiled) return [];
+  if (!info || !info.is_tiled || info.is_animated) return [];
   const dpr = Math.max(0.5, Math.min(4, options.dpr || 1));
   const effectiveScale = scale * dpr;
   const previewRatio = info.preview_width / Math.max(1, info.width);

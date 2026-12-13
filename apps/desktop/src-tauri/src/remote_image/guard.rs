@@ -319,8 +319,12 @@ fn find_box(bytes: &[u8], start: usize, end: usize, wanted: &[u8; 4]) -> Option<
             return None;
         }
         let box_end = at.checked_add(total as usize)?.min(end).min(bytes.len());
+        let payload_start = at.checked_add(header_len as usize)?;
+        if payload_start > box_end {
+            return None;
+        }
         if kind == wanted {
-            return Some((at + header_len as usize, box_end));
+            return Some((payload_start, box_end));
         }
         at = at.checked_add(total as usize)?;
     }
@@ -347,15 +351,35 @@ fn avif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if !is_avif {
         return None;
     }
-    // meta (full box: 4 bytes version/flags) -> iprp -> ipco -> ispe (full box, then w/h).
+    // meta (full box: 4 bytes version/flags) -> iprp -> ipco -> all ispe boxes.
     let (meta_start, meta_end) = find_box(bytes, 0, bytes.len(), b"meta")?;
     let (iprp_start, iprp_end) = find_box(bytes, meta_start + 4, meta_end, b"iprp")?;
     let (ipco_start, ipco_end) = find_box(bytes, iprp_start, iprp_end, b"ipco")?;
-    let (ispe_start, _) = find_box(bytes, ipco_start, ipco_end, b"ispe")?;
-    Some((
-        be_u32(bytes, ispe_start + 4)?,
-        be_u32(bytes, ispe_start + 8)?,
-    ))
+    let mut at = ipco_start;
+    let mut max_w = 0u32;
+    let mut max_h = 0u32;
+    let mut found_ispe = false;
+    while let Some((ispe_start, ispe_end)) = find_box(bytes, at, ipco_end, b"ispe") {
+        if ispe_start + 12 > ispe_end {
+            return None;
+        }
+        let w = be_u32(bytes, ispe_start + 4)?;
+        let h = be_u32(bytes, ispe_start + 8)?;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        if w > MAX_IMAGE_DIMENSION
+            || h > MAX_IMAGE_DIMENSION
+            || (w as u64).saturating_mul(h as u64) > MAX_IMAGE_PIXELS
+        {
+            return Some((w, h));
+        }
+        max_w = max_w.max(w);
+        max_h = max_h.max(h);
+        found_ispe = true;
+        at = ispe_end;
+    }
+    found_ispe.then_some((max_w, max_h))
 }
 
 fn bmp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -378,6 +402,30 @@ fn bmp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+fn ico_entry_payload_dimensions(payload: &[u8]) -> Option<(u32, u32)> {
+    if payload.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return png_dimensions(payload);
+    }
+    let dib_size = le_u32(payload, 0)?;
+    if dib_size == 12 {
+        let w = le_u16(payload, 4)? as u32;
+        let h_raw = le_u16(payload, 6)? as u32;
+        if w == 0 || h_raw == 0 {
+            return None;
+        }
+        return Some((w, (h_raw / 2).max(1)));
+    }
+    if dib_size >= 40 && payload.len() >= 12 {
+        let w = le_u32(payload, 4)? as i32;
+        let h_raw = le_u32(payload, 8)? as i32;
+        if w <= 0 || h_raw == 0 {
+            return None;
+        }
+        return Some((w as u32, (h_raw.unsigned_abs() / 2).max(1)));
+    }
+    None
+}
+
 fn ico_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.get(..4)? != [0x00, 0x00, 0x01, 0x00] {
         return None;
@@ -392,8 +440,27 @@ fn ico_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         let entry = 6 + i * 16;
         let w = *bytes.get(entry)?;
         let h = *bytes.get(entry + 1)?;
-        max_w = max_w.max(if w == 0 { 256 } else { w as u32 });
-        max_h = max_h.max(if h == 0 { 256 } else { h as u32 });
+        let dir_w = if w == 0 { 256 } else { w as u32 };
+        let dir_h = if h == 0 { 256 } else { h as u32 };
+        let data_size = le_u32(bytes, entry + 8)? as usize;
+        let data_offset = le_u32(bytes, entry + 12)? as usize;
+        if data_size == 0 {
+            return None;
+        }
+        let data_end = data_offset.checked_add(data_size)?;
+        let payload = bytes.get(data_offset..data_end)?;
+        let (pw, ph) = ico_entry_payload_dimensions(payload)?;
+        if pw == 0 || ph == 0 {
+            return None;
+        }
+        if pw > MAX_IMAGE_DIMENSION
+            || ph > MAX_IMAGE_DIMENSION
+            || (pw as u64).saturating_mul(ph as u64) > MAX_IMAGE_PIXELS
+        {
+            return Some((pw, ph));
+        }
+        max_w = max_w.max(dir_w).max(pw);
+        max_h = max_h.max(dir_h).max(ph);
     }
     Some((max_w, max_h))
 }
@@ -1007,9 +1074,25 @@ mod tests {
     }
 
     fn ico_bytes() -> Vec<u8> {
+        let dib16 = {
+            let mut d = vec![0u8; 40];
+            d[0..4].copy_from_slice(&40u32.to_le_bytes());
+            d[4..8].copy_from_slice(&16i32.to_le_bytes());
+            d[8..12].copy_from_slice(&32i32.to_le_bytes());
+            d
+        };
+        let png256 = png_bytes(256, 256);
+        let offset1 = 6 + 32;
+        let offset2 = offset1 + dib16.len();
         let mut bytes = vec![0x00, 0x00, 0x01, 0x00, 0x02, 0x00];
-        bytes.extend_from_slice(&[16, 16, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        bytes.extend_from_slice(&[0, 0, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&[16, 16, 0, 0, 1, 0, 32, 0]);
+        bytes.extend_from_slice(&(dib16.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(offset1 as u32).to_le_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 0, 1, 0, 32, 0]);
+        bytes.extend_from_slice(&(png256.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(offset2 as u32).to_le_bytes());
+        bytes.extend_from_slice(&dib16);
+        bytes.extend_from_slice(&png256);
         bytes
     }
 
@@ -1189,5 +1272,40 @@ mod tests {
         assert_eq!(cache.get(2, "x", t0), Some(5));
         cache.clear();
         assert_eq!(cache.get(2, "x", t0), None);
+    }
+
+    #[test]
+    fn avif_decoy_ispe_and_ico_embedded_png_bombs_are_rejected() {
+        let mut ftyp_payload = b"avif".to_vec();
+        ftyp_payload.extend_from_slice(&0u32.to_be_bytes());
+        ftyp_payload.extend_from_slice(b"avifmif1");
+        let mut small_ispe = vec![0u8; 4];
+        small_ispe.extend_from_slice(&1u32.to_be_bytes());
+        small_ispe.extend_from_slice(&1u32.to_be_bytes());
+        let mut bomb_ispe = vec![0u8; 4];
+        bomb_ispe.extend_from_slice(&20_000u32.to_be_bytes());
+        bomb_ispe.extend_from_slice(&20_000u32.to_be_bytes());
+        let mut ipco_inner = bmff_box(b"ispe", &small_ispe);
+        ipco_inner.extend_from_slice(&bmff_box(b"ispe", &bomb_ispe));
+        let iprp = bmff_box(b"iprp", &bmff_box(b"ipco", &ipco_inner));
+        let mut meta_payload = vec![0u8; 4];
+        meta_payload.extend_from_slice(&iprp);
+        let mut decoy_avif = bmff_box(b"ftyp", &ftyp_payload);
+        decoy_avif.extend_from_slice(&bmff_box(b"meta", &meta_payload));
+        assert_eq!(
+            validate_image_payload("image/avif", &decoy_avif),
+            Err(GuardError::DimensionsTooLarge)
+        );
+
+        let bomb_png = png_bytes(16_384, 16_384);
+        let mut bomb_ico = vec![0x00, 0x00, 0x01, 0x00, 0x01, 0x00];
+        bomb_ico.extend_from_slice(&[16, 16, 0, 0, 1, 0, 32, 0]);
+        bomb_ico.extend_from_slice(&(bomb_png.len() as u32).to_le_bytes());
+        bomb_ico.extend_from_slice(&(22u32).to_le_bytes());
+        bomb_ico.extend_from_slice(&bomb_png);
+        assert_eq!(
+            validate_image_payload("image/x-icon", &bomb_ico),
+            Err(GuardError::DimensionsTooLarge)
+        );
     }
 }

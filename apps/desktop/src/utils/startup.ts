@@ -68,30 +68,50 @@ export async function attemptSessionCandidates<T>(
       timedOutUris.add(uri);
       continue;
     }
-    let timedOut = false;
+    let abandoned = false;
+    let lateHandled = false;
+    const notifyLate = (opened: T) => {
+      if (!lateHandled) {
+        lateHandled = true;
+        options.onLateOpened?.(uri, opened);
+      }
+    };
     const opening = open(uri);
-    // A late success must not leak a backend session nobody shows.
+    // A late or cancelled success must not leak a backend session nobody shows.
     void opening.then(
       (opened) => {
-        if (timedOut) options.onLateOpened?.(uri, opened);
+        if (abandoned || options.isCancelled?.()) notifyLate(opened);
       },
       () => {},
     );
     const slice = Math.min(perCandidateMs, remaining);
-    const outcome = await Promise.race([
-      opening.then(
-        (opened) => ({ kind: 'opened' as const, opened }),
-        () => ({ kind: 'failed' as const }),
-      ),
-      new Promise<{ kind: 'timeout' }>((resolve) =>
-        window.setTimeout(() => resolve({ kind: 'timeout' }), slice),
-      ),
-    ]);
+    let timerId: number | undefined;
+    let outcome:
+      | { kind: 'opened'; opened: T }
+      | { kind: 'failed' }
+      | { kind: 'timeout' };
+    try {
+      outcome = await Promise.race([
+        opening.then(
+          (opened) => ({ kind: 'opened' as const, opened }),
+          () => ({ kind: 'failed' as const }),
+        ),
+        new Promise<{ kind: 'timeout' }>((resolve) => {
+          timerId = window.setTimeout(() => resolve({ kind: 'timeout' }), slice);
+        }),
+      ]);
+    } finally {
+      if (timerId !== undefined) window.clearTimeout(timerId);
+    }
     if (outcome.kind === 'opened') {
+      if (options.isCancelled?.()) {
+        notifyLate(outcome.opened);
+        break;
+      }
       return { opened: outcome.opened, openedUri: uri, failedUris, timedOutUris };
     }
     if (outcome.kind === 'timeout') {
-      timedOut = true;
+      abandoned = true;
       timedOutUris.add(uri);
     } else {
       failedUris.add(uri);

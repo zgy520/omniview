@@ -982,8 +982,11 @@ impl TextInsightsSession {
         let mut partial_lines = 0usize;
         let mut prev_ln: Option<u64> = None;
         let mut previews: std::collections::HashMap<u64, String> = std::collections::HashMap::new();
-        let meta_lines: std::collections::HashSet<u64> =
+        let mut meta_lines: std::collections::HashSet<u64> =
             opts.bookmark_meta.iter().map(|m| m.line_number).collect();
+        if meta_lines.is_empty() && matches!(opts.format, TextExcerptFormat::Markdown) {
+            meta_lines.extend(sorted_bookmarks.iter().copied());
+        }
         let mut budget_exhausted = false;
         for chunk in target_lines.chunks(128) {
             if budget_exhausted {
@@ -1527,16 +1530,26 @@ impl TextInsightsPort for TextInsightsSession {
                 let args: FilterApplyArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.filter_apply: {e}")))?;
                 let cancel = ctx.cancel.clone();
-                let (summary, job_opt) =
+                let (mut summary, job_opt) =
                     self.start_filter_progressive(bridge.as_ref(), args.query, &cancel)?;
                 if let Some(job) = job_opt {
+                    let job_gen = job.generation;
                     let ext_bg = Arc::clone(&self);
                     let bridge_bg = Arc::clone(&bridge);
                     if let Some(sched) = &self.scheduler {
-                        let _ = sched.submit(WorkPriority::Normal, move || {
-                            let _ =
-                                ext_bg.run_progressive_filter_job(bridge_bg.as_ref(), job, &cancel);
-                        });
+                        if sched
+                            .submit(WorkPriority::Normal, move || {
+                                let _ = ext_bg.run_progressive_filter_job(
+                                    bridge_bg.as_ref(),
+                                    job,
+                                    &cancel,
+                                );
+                            })
+                            .is_err()
+                        {
+                            self.finish_filter_scanning(job_gen);
+                            summary.scanning = false;
+                        }
                     } else {
                         std::thread::spawn(move || {
                             let _ =

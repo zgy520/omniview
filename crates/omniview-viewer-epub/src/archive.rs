@@ -4,7 +4,7 @@ use omniview_core::{AppError, ReadSeek, ResourceHandle};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Cursor, Read, Seek};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use zip::ZipArchive;
 
 const SMALL_EPUB_THRESHOLD: u64 = 4 * 1024 * 1024;
@@ -22,6 +22,9 @@ pub struct EpubArchive {
     memory_bytes: Option<Arc<[u8]>>,
     /// Exact normalized path -> first archive entry name with that path.
     index_exact: HashMap<String, String>,
+    /// First central-directory index for each retained entry name so exact
+    /// duplicate ZIP entries still resolve deterministically to the first one.
+    first_index: HashMap<String, usize>,
     /// Lowercased normalized path -> entry name, only when unambiguous:
     /// two distinct paths differing only by case remove the ci entry, so a
     /// case-insensitive lookup can never silently pick a shadow entry.
@@ -37,9 +40,14 @@ pub struct EpubArchive {
     /// Entries already counted in `cumulative_unpacked`; re-reading an evicted or uncacheable
     /// entry (e.g. every Range request of a large video) must not count again.
     counted_entries: Mutex<HashSet<String>>,
+    /// Per-entry in-flight gate so concurrent uncached reads of the same
+    /// entry serialize their cap reservation, inflation, and reconciliation.
+    in_flight_entries: Mutex<HashMap<String, EntryFlightGate>>,
     total_unpacked_cap: u64,
     cache: Mutex<EntryLruCache>,
 }
+
+type EntryFlightGate = Arc<(Mutex<bool>, Condvar)>;
 
 enum ArchiveKind {
     Memory(ZipArchive<Cursor<Arc<[u8]>>>),
@@ -122,20 +130,22 @@ impl EpubArchive {
             ArchiveKind::Stream(z) => validate_and_collect_names(z)?,
         };
         let mut index_exact: HashMap<String, String> = HashMap::with_capacity(entries.len());
+        let mut first_index: HashMap<String, usize> = HashMap::with_capacity(entries.len());
         let mut index_ci: HashMap<String, String> = HashMap::with_capacity(entries.len());
         let mut ambiguous_paths: HashSet<String> = HashSet::new();
-        for name in entries {
+        for (idx, name) in entries {
             let Some(norm) = normalize_archive_path(&name) else {
                 continue;
             };
             let lower = norm.to_ascii_lowercase();
             if index_exact.contains_key(&norm) {
-                // Exact-normalized collision (duplicate, `a/./b`, `%61/b`):
+                // Exact-normalized collision (exact duplicate, `a/./b`, `%61/b`):
                 // first entry wins, later ones are shadowed and marked.
                 ambiguous_paths.insert(lower);
                 continue;
             }
             index_exact.insert(norm.clone(), name.clone());
+            first_index.insert(name.clone(), idx);
             match index_ci.get(&lower) {
                 None => {
                     if !ambiguous_paths.contains(&lower) {
@@ -157,11 +167,13 @@ impl EpubArchive {
             handle,
             memory_bytes,
             index_exact,
+            first_index,
             index_ci,
             ambiguous_paths,
             sizes: Mutex::new(HashMap::new()),
             cumulative_unpacked: AtomicU64::new(0),
             counted_entries: Mutex::new(HashSet::new()),
+            in_flight_entries: Mutex::new(HashMap::new()),
             total_unpacked_cap: MAX_TOTAL_UNCOMPRESSED_BYTES,
             cache: Mutex::new(EntryLruCache::new()),
         })
@@ -222,6 +234,9 @@ impl EpubArchive {
         let Some(actual_name) = self.resolve_entry_name(normalized_path) else {
             return 0;
         };
+        let Some(&entry_idx) = self.first_index.get(&actual_name) else {
+            return 0;
+        };
         if let Some(&sz) = self
             .sizes
             .lock()
@@ -233,12 +248,16 @@ impl EpubArchive {
         let size = self
             .with_archive(|kind| {
                 Ok(match kind {
-                    ArchiveKind::Memory(z) => {
-                        z.by_name(&actual_name).ok().map(|f| f.size()).unwrap_or(0)
-                    }
-                    ArchiveKind::Stream(z) => {
-                        z.by_name(&actual_name).ok().map(|f| f.size()).unwrap_or(0)
-                    }
+                    ArchiveKind::Memory(z) => z
+                        .by_index_raw(entry_idx)
+                        .ok()
+                        .map(|f| f.size())
+                        .unwrap_or(0),
+                    ArchiveKind::Stream(z) => z
+                        .by_index_raw(entry_idx)
+                        .ok()
+                        .map(|f| f.size())
+                        .unwrap_or(0),
                 })
             })
             .unwrap_or(0);
@@ -283,6 +302,10 @@ impl EpubArchive {
         let actual_name = self
             .resolve_entry_name(&normalized)
             .ok_or_else(|| AppError::file_not_found(&normalized))?;
+        let entry_idx = *self
+            .first_index
+            .get(&actual_name)
+            .ok_or_else(|| AppError::file_not_found(&normalized))?;
         {
             let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(hit) = cache.get(&actual_name) {
@@ -290,9 +313,38 @@ impl EpubArchive {
             }
         }
         self.with_archive(|kind| match kind {
-            ArchiveKind::Memory(z) => read_zip_entry_prefix(z, &actual_name, limit),
-            ArchiveKind::Stream(z) => read_zip_entry_prefix(z, &actual_name, limit),
+            ArchiveKind::Memory(z) => read_zip_entry_prefix(z, entry_idx, &actual_name, limit),
+            ArchiveKind::Stream(z) => read_zip_entry_prefix(z, entry_idx, &actual_name, limit),
         })
+    }
+
+    fn acquire_entry_flight(&self, actual_name: &str) -> EntryFlightGuard<'_> {
+        loop {
+            let waiter = {
+                let mut map = self
+                    .in_flight_entries
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if let Some(existing) = map.get(actual_name) {
+                    Some(Arc::clone(existing))
+                } else {
+                    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+                    map.insert(actual_name.to_string(), Arc::clone(&gate));
+                    return EntryFlightGuard {
+                        archive: self,
+                        key: actual_name.to_string(),
+                        gate,
+                    };
+                }
+            };
+            if let Some(gate) = waiter {
+                let (lock, cv) = &*gate;
+                let mut done = lock.lock().unwrap_or_else(|p| p.into_inner());
+                while !*done {
+                    done = cv.wait(done).unwrap_or_else(|p| p.into_inner());
+                }
+            }
+        }
     }
 
     fn read_entry_arc_with_limit(
@@ -305,6 +357,20 @@ impl EpubArchive {
         let actual_name = self
             .resolve_entry_name(&normalized)
             .ok_or_else(|| AppError::file_not_found(&normalized))?;
+        let entry_idx = *self
+            .first_index
+            .get(&actual_name)
+            .ok_or_else(|| AppError::file_not_found(&normalized))?;
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(&actual_name) {
+                return Ok(hit);
+            }
+        }
+
+        // Serialize uncached reads of the same entry so concurrent callers
+        // never skip cap reconciliation while another thread is inflating it.
+        let _flight = self.acquire_entry_flight(&actual_name);
         {
             let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(hit) = cache.get(&actual_name) {
@@ -359,8 +425,8 @@ impl EpubArchive {
         };
 
         let bytes = match self.with_archive(|kind| match kind {
-            ArchiveKind::Memory(z) => read_zip_entry(z, &actual_name, max_bytes),
-            ArchiveKind::Stream(z) => read_zip_entry(z, &actual_name, max_bytes),
+            ArchiveKind::Memory(z) => read_zip_entry(z, entry_idx, &actual_name, max_bytes),
+            ArchiveKind::Stream(z) => read_zip_entry(z, entry_idx, &actual_name, max_bytes),
         }) {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -399,24 +465,54 @@ impl EpubArchive {
     }
 }
 
+struct EntryFlightGuard<'a> {
+    archive: &'a EpubArchive,
+    key: String,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Drop for EntryFlightGuard<'_> {
+    fn drop(&mut self) {
+        {
+            let mut map = self
+                .archive
+                .in_flight_entries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            map.remove(&self.key);
+        }
+        let (lock, cv) = &*self.gate;
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        cv.notify_all();
+    }
+}
+
 fn validate_and_collect_names<R: Read + Seek>(
-    archive: &ZipArchive<R>,
-) -> Result<Vec<String>, AppError> {
+    archive: &mut ZipArchive<R>,
+) -> Result<Vec<(usize, String)>, AppError> {
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(AppError::corrupted_document(
             "epub entry count exceeds safety limit",
         ));
     }
-    Ok(archive.file_names().map(ToString::to_string).collect())
+    let mut out = Vec::with_capacity(archive.len());
+    for idx in 0..archive.len() {
+        let entry = archive
+            .by_index_raw(idx)
+            .map_err(|e| AppError::corrupted_document(format!("invalid epub entry: {e}")))?;
+        out.push((idx, entry.name().to_string()));
+    }
+    Ok(out)
 }
 
 fn read_zip_entry<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
+    index: usize,
     name: &str,
     max_bytes: u64,
 ) -> Result<Vec<u8>, AppError> {
     let entry = archive
-        .by_name(name)
+        .by_index(index)
         .map_err(|_| AppError::file_not_found(name))?;
     if entry.size() > max_bytes {
         return Err(AppError::corrupted_document(format!(
@@ -447,11 +543,12 @@ fn read_zip_entry<R: Read + Seek>(
 
 fn read_zip_entry_prefix<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
+    index: usize,
     name: &str,
     limit: usize,
 ) -> Result<Vec<u8>, AppError> {
     let entry = archive
-        .by_name(name)
+        .by_index(index)
         .map_err(|_| AppError::file_not_found(name))?;
     let mut out = Vec::with_capacity(limit.min(entry.size() as usize));
     entry
@@ -879,5 +976,29 @@ mod tests {
         assert_eq!(archive.read_entry("a.txt").unwrap(), b"alpha");
         archive.clear_cache();
         assert!(archive.cache.lock().unwrap().map.is_empty());
+    }
+
+    #[test]
+    fn concurrent_over_cap_reads_are_rejected_without_bypass() {
+        let mut archive = mem_archive(&[
+            ("OEBPS/dup.xhtml", b"first-dup"),
+            ("OEBPS/./dup.xhtml", b"second-dup"),
+            ("OEBPS/big.bin", &vec![b'x'; 256]),
+        ]);
+        assert!(archive.is_ambiguous_path("OEBPS/dup.xhtml"));
+        assert_eq!(archive.read_entry("OEBPS/dup.xhtml").unwrap(), b"first-dup");
+
+        archive.total_unpacked_cap = 128;
+        let archive = Arc::new(archive);
+        let t1 = {
+            let archive = Arc::clone(&archive);
+            std::thread::spawn(move || archive.read_entry_arc("OEBPS/big.bin"))
+        };
+        let t2 = {
+            let archive = Arc::clone(&archive);
+            std::thread::spawn(move || archive.read_entry_arc("OEBPS/big.bin"))
+        };
+        assert!(t1.join().unwrap().is_err());
+        assert!(t2.join().unwrap().is_err());
     }
 }

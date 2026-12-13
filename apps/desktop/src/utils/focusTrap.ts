@@ -26,7 +26,7 @@ export function trapModalFocusKeyDown(
   const last = items[items.length - 1];
   const active = container.ownerDocument.activeElement as HTMLElement | null;
   if (e.shiftKey) {
-    if (!active || active === first || !container.contains(active)) {
+    if (!active || active === container || active === first || !container.contains(active)) {
       e.preventDefault();
       last.focus({ preventScroll: true });
     }

@@ -1173,8 +1173,18 @@ describe('ImageViewer component', () => {
 
     const mini = computeMinimapMetrics(info, 1, -8000, 310, 0, 900, 620, false, false);
     const miniFlip = computeMinimapMetrics(info, 1, -8000, 310, 0, 900, 620, true, false);
-    expect(miniFlip.rectLeft).toBeCloseTo(mini.boxW - mini.rectLeft - mini.rectW, 5);
-    expect(miniFlip.rectLeft).not.toBeCloseTo(mini.rectLeft, 5);
+    expect(miniFlip.rectLeft).toBeCloseTo(mini.rectLeft, 5);
+
+    const animatedTiled = computeVisibleImageTiles(
+      { ...info, is_animated: true },
+      1,
+      450,
+      310,
+      0,
+      900,
+      620,
+    );
+    expect(animatedTiled).toEqual([]);
   });
 
   it('fit scale goes below 0.02 for ultra-wide images and pinch geometry is exact', () => {

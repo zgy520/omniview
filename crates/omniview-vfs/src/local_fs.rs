@@ -13,10 +13,10 @@ pub const MAX_LIST_DIR_ENTRIES: usize = 2_000;
 
 /// Canonicalizes an existing path (resolving symlinks/junctions and `.`/`..`),
 /// stripping the Windows verbatim `\\?\` prefix so the result round-trips
-/// through `file://` URIs. Returns `None` when the path does not exist.
-fn canonicalize_existing(path: &Path) -> Option<PathBuf> {
-    let canonical = fs::canonicalize(path).ok()?;
-    Some(strip_verbatim_prefix(canonical))
+/// through `file://` URIs. Preserves the underlying `io::Error` (e.g.
+/// `PermissionDenied` vs `NotFound`).
+fn canonicalize_existing(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(path).map(strip_verbatim_prefix)
 }
 
 #[cfg(windows)]
@@ -64,7 +64,7 @@ pub fn uri_from_local_path(path: &Path) -> Result<ResourceUri, AppError> {
             .map_err(|e| AppError::internal(format!("cwd: {e}")))?
             .join(path)
     };
-    let resolved = canonicalize_existing(&abs).unwrap_or_else(|| normalize_lexical(&abs));
+    let resolved = canonicalize_existing(&abs).unwrap_or_else(|_| normalize_lexical(&abs));
 
     let url = if resolved.is_dir() {
         Url::from_directory_path(&resolved)
@@ -219,8 +219,7 @@ impl VfsProvider for LocalFsProvider {
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError> {
         let requested = uri_to_local_path(uri)?;
         // Canonical identity: symlink/junction aliases resolve to one URI.
-        let path = canonicalize_existing(&requested)
-            .ok_or_else(|| map_io_err(uri, io::Error::from(io::ErrorKind::NotFound)))?;
+        let path = canonicalize_existing(&requested).map_err(|e| map_io_err(uri, e))?;
         let meta = fs::metadata(&path).map_err(|e| map_io_err(uri, e))?;
         let kind = if meta.is_dir() {
             ResourceKind::Directory
@@ -260,8 +259,7 @@ impl VfsProvider for LocalFsProvider {
 
     fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError> {
         let requested = uri_to_local_path(dir_uri)?;
-        let dir_path = canonicalize_existing(&requested)
-            .ok_or_else(|| map_io_err(dir_uri, io::Error::from(io::ErrorKind::NotFound)))?;
+        let dir_path = canonicalize_existing(&requested).map_err(|e| map_io_err(dir_uri, e))?;
         if !dir_path.is_dir() {
             return Err(AppError::invalid_uri(dir_uri.as_str()));
         }
@@ -311,8 +309,7 @@ impl VfsProvider for LocalFsProvider {
 
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
         let requested = uri_to_local_path(uri)?;
-        let path = canonicalize_existing(&requested)
-            .ok_or_else(|| map_io_err(uri, io::Error::from(io::ErrorKind::NotFound)))?;
+        let path = canonicalize_existing(&requested).map_err(|e| map_io_err(uri, e))?;
         let meta = fs::metadata(&path).map_err(|e| map_io_err(uri, e))?;
         if !meta.is_file() {
             return Err(AppError::invalid_uri(uri.as_str()));
@@ -330,17 +327,27 @@ impl VfsProvider for LocalFsProvider {
         uri: &ResourceUri,
     ) -> Result<Box<dyn ResourceHandle>, AppError> {
         let base_requested = uri_to_local_path(base_dir_uri)?;
-        let base = canonicalize_existing(&base_requested)
-            .ok_or_else(|| map_io_err(base_dir_uri, io::Error::from(io::ErrorKind::NotFound)))?;
+        let base =
+            canonicalize_existing(&base_requested).map_err(|e| map_io_err(base_dir_uri, e))?;
+        if !base.is_dir() {
+            return Err(AppError::invalid_uri(base_dir_uri.as_str()));
+        }
         let requested = uri_to_local_path(uri)?;
-        let target = canonicalize_existing(&requested)
-            .ok_or_else(|| map_io_err(uri, io::Error::from(io::ErrorKind::NotFound)))?;
+        let target = canonicalize_existing(&requested).map_err(|e| map_io_err(uri, e))?;
         // Boundary check on canonical paths: a symlink/junction inside the
         // base directory that points outside is an escape, not a resource.
         if !target.starts_with(&base) {
             return Err(AppError::invalid_uri(uri.as_str()));
         }
-        self.open_read(uri)
+        let meta = fs::metadata(&target).map_err(|e| map_io_err(uri, e))?;
+        if !meta.is_file() {
+            return Err(AppError::invalid_uri(uri.as_str()));
+        }
+        Ok(Box::new(LocalFileHandle {
+            uri: uri_from_local_path(&target)?,
+            path: target,
+            size_bytes: Some(meta.len()),
+        }))
     }
 }
 
@@ -359,7 +366,8 @@ mod tests {
         let uri = uri_from_local_path(&file_path).expect("convert to uri");
         assert_eq!(uri.scheme(), "file");
         let back = uri_to_local_path(&uri).expect("convert back to path");
-        assert_eq!(back, file_path);
+        let expected_path = canonicalize_existing(&file_path).expect("canonical temp path");
+        assert_eq!(back, expected_path);
 
         let provider = LocalFsProvider;
         let entry = provider.stat(&uri).expect("stat file");
@@ -420,6 +428,32 @@ mod tests {
         let path = uri_to_local_path(&ResourceUri::parse(ok).expect("valid uri"))
             .expect("plain percent escapes still convert");
         assert!(path.ends_with("100% done.png"));
+    }
+
+    #[test]
+    fn open_read_within_requires_directory_base() {
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_vfs_base_dir_{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.txt");
+        fs::write(&file, b"hello").unwrap();
+        let file_uri = uri_from_local_path(&file).unwrap();
+        let dir_uri = uri_from_local_path(&dir).unwrap();
+
+        let provider = LocalFsProvider;
+        let err = match provider.open_read_within(&file_uri, &file_uri) {
+            Ok(_) => panic!("file base must be rejected"),
+            Err(e) => e,
+        };
+        assert_eq!(err.code, omniview_core::ErrorCode::InvalidResourceUri);
+        assert!(provider.open_read_within(&dir_uri, &file_uri).is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

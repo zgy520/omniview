@@ -48,10 +48,14 @@ export function computeMinimapMetrics(
 
   const rectW = Math.max(8, (viewRightFrac - viewLeftFrac) * boxW);
   const rectH = Math.max(8, (viewBottomFrac - viewTopFrac) * boxH);
-  // The minimap image is mirrored by CSS flip; the viewport rectangle must
-  // mirror with it or it points at the wrong side of the image.
-  const rectLeft = flipH ? boxW - viewLeftFrac * boxW - rectW : viewLeftFrac * boxW;
-  const rectTop = flipV ? boxH - viewTopFrac * boxH - rectH : viewTopFrac * boxH;
+  // Both the main stage and the minimap thumbnail apply the same CSS flip
+  // transform (`scale(flipH ? -1 : 1, flipV ? -1 : 1)`), so viewport math
+  // (`imgLeft = tx - scaledW / 2`) and minimap box coordinates stay in
+  // post-flip visual space without inverting rectLeft/rectTop again.
+  void flipH;
+  void flipV;
+  const rectLeft = viewLeftFrac * boxW;
+  const rectTop = viewTopFrac * boxH;
   return {
     overflows,
     scaledW,
@@ -90,10 +94,11 @@ export function ImageMinimap({
     const el = boxRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const rawFracX = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-    const rawFracY = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
-    const fracX = flipH ? 1 - rawFracX : rawFracX;
-    const fracY = flipV ? 1 - rawFracY : rawFracY;
+    // Both the main stage and the minimap thumbnail share the same CSS flip
+    // transform, so viewport client coordinates already map directly into
+    // `tx`/`ty` without re-inverting by `flipH`/`flipV`.
+    const fracX = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    const fracY = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
     const nextTx = stageW / 2 - (fracX - 0.5) * scaledW;
     const nextTy = stageH / 2 - (fracY - 0.5) * scaledH;
     onPanToImagePoint(nextTx, nextTy);

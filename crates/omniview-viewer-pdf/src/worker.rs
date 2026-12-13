@@ -476,7 +476,80 @@ enum IncomingFrame {
     Json(PdfWorkerJsonReply),
     Binary(Vec<u8>),
     Progress(EngineEvent),
+    ProtocolError(String),
     Disconnected(String),
+}
+
+#[derive(Default)]
+struct MailboxState {
+    progress: VecDeque<EngineEvent>,
+    terminal: Option<IncomingFrame>,
+    closed: bool,
+}
+
+/// Non-blocking per-request mailbox: the shared stdout reader thread only
+/// takes the short mutex and never blocks on a slow or closed consumer.
+struct RequestMailbox {
+    state: Mutex<MailboxState>,
+    cv: Condvar,
+}
+
+impl RequestMailbox {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(MailboxState::default()),
+            cv: Condvar::new(),
+        })
+    }
+
+    fn push_progress(&self, ev: EngineEvent) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.terminal.is_some() || guard.closed {
+            return;
+        }
+        if guard.progress.len() < MAX_BUFFERED_RESPONSE_FRAMES {
+            guard.progress.push_back(ev);
+            drop(guard);
+            self.cv.notify_one();
+        }
+    }
+
+    fn set_terminal(&self, frame: IncomingFrame) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.terminal.is_none() {
+            guard.terminal = Some(frame);
+        }
+        drop(guard);
+        self.cv.notify_all();
+    }
+
+    fn recv_timeout(&self, timeout: Duration) -> Result<IncomingFrame, ()> {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if let Some(ev) = guard.progress.pop_front() {
+                return Ok(IncomingFrame::Progress(ev));
+            }
+            if let Some(term) = guard.terminal.take() {
+                guard.closed = true;
+                return Ok(term);
+            }
+            if guard.closed {
+                return Ok(IncomingFrame::Disconnected(
+                    "pdf worker channel closed".to_string(),
+                ));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(());
+            }
+            let (next_guard, _) = self
+                .cv
+                .wait_timeout(guard, deadline - now)
+                .unwrap_or_else(|p| p.into_inner());
+            guard = next_guard;
+        }
+    }
 }
 
 struct HighPriorityGuard<'a>(&'a AtomicUsize);
@@ -496,7 +569,7 @@ pub struct PdfWorkerClient {
     next_req_id: AtomicU64,
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
-    in_flight: Arc<Mutex<HashMap<u64, mpsc::SyncSender<IncomingFrame>>>>,
+    in_flight: Arc<Mutex<HashMap<u64, Arc<RequestMailbox>>>>,
     reader_thread: Mutex<Option<JoinHandle<()>>>,
     /// Last own-prefix stderr lines from the worker, for crash diagnostics.
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
@@ -587,7 +660,7 @@ impl PdfWorkerClient {
         }
 
         let alive = Arc::new(AtomicBool::new(true));
-        let in_flight: Arc<Mutex<HashMap<u64, mpsc::SyncSender<IncomingFrame>>>> =
+        let in_flight: Arc<Mutex<HashMap<u64, Arc<RequestMailbox>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let reader_alive = Arc::clone(&alive);
         let reader_map = Arc::clone(&in_flight);
@@ -619,49 +692,67 @@ impl PdfWorkerClient {
                 reader_alive.store(false, Ordering::Release);
                 return;
             }
+            let abort_protocol = |reason: String| {
+                reader_alive.store(false, Ordering::Release);
+                let mut map = reader_map.lock().unwrap_or_else(|p| p.into_inner());
+                for (_, mb) in map.drain() {
+                    mb.set_terminal(IncomingFrame::ProtocolError(reason.clone()));
+                }
+            };
             loop {
                 match read_pdf_frame(&mut stdout) {
-                    Ok((req_id, kind, payload)) => {
-                        let is_progress = kind == PdfFrameKind::ProgressEvent;
-                        let frame = match kind {
-                            PdfFrameKind::ResponseJson => match serde_json::from_slice(&payload) {
-                                Ok(reply) => IncomingFrame::Json(reply),
-                                Err(err) => IncomingFrame::Disconnected(format!(
-                                    "invalid worker json reply: {err}"
-                                )),
-                            },
-                            PdfFrameKind::ResponseBinary => IncomingFrame::Binary(payload),
-                            PdfFrameKind::ProgressEvent => match serde_json::from_slice(&payload) {
-                                Ok(ev) => IncomingFrame::Progress(ev),
-                                Err(err) => IncomingFrame::Disconnected(format!(
-                                    "invalid worker progress event: {err}"
-                                )),
-                            },
-                            _ => IncomingFrame::Disconnected(format!(
-                                "unexpected frame kind from worker: {kind:?}"
-                            )),
-                        };
-                        let sender_opt = {
-                            let map = reader_map.lock().unwrap_or_else(|p| p.into_inner());
-                            map.get(&req_id).cloned()
-                        };
-                        if let Some(tx) = sender_opt {
-                            if is_progress {
-                                // Bounded buffer: excess progress is dropped,
-                                // never allowed to grow memory or stall the
-                                // reader for other requests.
-                                let _ = tx.try_send(frame);
-                            } else {
-                                let _ = tx.send(frame);
+                    Ok((req_id, kind, payload)) => match kind {
+                        PdfFrameKind::ProgressEvent => match serde_json::from_slice(&payload) {
+                            Ok(ev) => {
+                                let mb_opt = {
+                                    let map = reader_map.lock().unwrap_or_else(|p| p.into_inner());
+                                    map.get(&req_id).cloned()
+                                };
+                                if let Some(mb) = mb_opt {
+                                    mb.push_progress(ev);
+                                }
+                            }
+                            Err(err) => {
+                                abort_protocol(format!("invalid worker progress event: {err}"));
+                                break;
+                            }
+                        },
+                        PdfFrameKind::ResponseJson => match serde_json::from_slice(&payload) {
+                            Ok(reply) => {
+                                let mb_opt = {
+                                    let mut map =
+                                        reader_map.lock().unwrap_or_else(|p| p.into_inner());
+                                    map.remove(&req_id)
+                                };
+                                if let Some(mb) = mb_opt {
+                                    mb.set_terminal(IncomingFrame::Json(reply));
+                                }
+                            }
+                            Err(err) => {
+                                abort_protocol(format!("invalid worker json reply: {err}"));
+                                break;
+                            }
+                        },
+                        PdfFrameKind::ResponseBinary => {
+                            let mb_opt = {
+                                let mut map = reader_map.lock().unwrap_or_else(|p| p.into_inner());
+                                map.remove(&req_id)
+                            };
+                            if let Some(mb) = mb_opt {
+                                mb.set_terminal(IncomingFrame::Binary(payload));
                             }
                         }
-                    }
+                        _ => {
+                            abort_protocol(format!("unexpected frame kind from worker: {kind:?}"));
+                            break;
+                        }
+                    },
                     Err(err) => {
                         reader_alive.store(false, Ordering::Release);
                         let mut map = reader_map.lock().unwrap_or_else(|p| p.into_inner());
                         let msg = format!("pdf worker pipe closed: {err}");
-                        for (_, tx) in map.drain() {
-                            let _ = tx.try_send(IncomingFrame::Disconnected(msg.clone()));
+                        for (_, mb) in map.drain() {
+                            mb.set_terminal(IncomingFrame::Disconnected(msg.clone()));
                         }
                         break;
                     }
@@ -784,8 +875,8 @@ impl PdfWorkerClient {
         }
         {
             let mut map = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
-            for (_, tx) in map.drain() {
-                let _ = tx.try_send(IncomingFrame::Disconnected(
+            for (_, mb) in map.drain() {
+                mb.set_terminal(IncomingFrame::Disconnected(
                     "pdf worker shut down".to_string(),
                 ));
             }
@@ -857,7 +948,7 @@ impl PdfWorkerClient {
         }
 
         let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::sync_channel(MAX_BUFFERED_RESPONSE_FRAMES);
+        let mailbox = RequestMailbox::new();
         {
             let mut map = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
             if map.len() >= MAX_PDF_WORKER_IN_FLIGHT {
@@ -865,7 +956,7 @@ impl PdfWorkerClient {
                     "pdf worker request queue full ({MAX_PDF_WORKER_IN_FLIGHT} in flight)"
                 )));
             }
-            map.insert(req_id, tx);
+            map.insert(req_id, Arc::clone(&mailbox));
         }
         let remove_in_flight = |client: &Self| {
             client
@@ -893,6 +984,7 @@ impl PdfWorkerClient {
             let now = Instant::now();
             if now >= deadline {
                 remove_in_flight(self);
+                drop(mailbox);
                 self.shutdown();
                 return Err(self.crash_error(
                     format!(
@@ -905,7 +997,7 @@ impl PdfWorkerClient {
                 ));
             }
             let slice = (deadline - now).min(PDF_WORKER_POLL_INTERVAL);
-            match rx.recv_timeout(slice) {
+            match mailbox.recv_timeout(slice) {
                 Ok(IncomingFrame::Progress(ev)) => {
                     if progress_is_expected(expected_progress, &ev) {
                         if let Some(event_sink) = sink {
@@ -919,6 +1011,7 @@ impl PdfWorkerClient {
                         invalid_progress += 1;
                         if invalid_progress > MAX_INVALID_PROGRESS_FRAMES {
                             remove_in_flight(self);
+                            drop(mailbox);
                             self.shutdown();
                             return Err(self.crash_error(
                                 "pdf worker sent unexpected progress events".to_string(),
@@ -926,6 +1019,12 @@ impl PdfWorkerClient {
                             ));
                         }
                     }
+                }
+                Ok(IncomingFrame::ProtocolError(reason)) => {
+                    remove_in_flight(self);
+                    drop(mailbox);
+                    self.shutdown();
+                    return Err(self.crash_error(reason, false));
                 }
                 Ok(IncomingFrame::Disconnected(reason)) => {
                     remove_in_flight(self);
@@ -935,11 +1034,7 @@ impl PdfWorkerClient {
                     remove_in_flight(self);
                     return Ok(final_frame);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    remove_in_flight(self);
-                    return Err(self.crash_error("pdf worker channel closed".to_string(), true));
-                }
+                Err(()) => continue,
             }
         }
     }
@@ -985,9 +1080,12 @@ impl PdfWorkerClient {
                     "unexpected binary reply for json request",
                 ))
             }
-            IncomingFrame::Progress(_) | IncomingFrame::Disconnected(_) => Err(
-                AppError::plugin_crashed(PDF_WORKER_PLUGIN_ID, "unexpected terminal frame"),
-            ),
+            IncomingFrame::Progress(_)
+            | IncomingFrame::ProtocolError(_)
+            | IncomingFrame::Disconnected(_) => Err(AppError::plugin_crashed(
+                PDF_WORKER_PLUGIN_ID,
+                "unexpected terminal frame",
+            )),
         }
     }
 
@@ -1033,9 +1131,12 @@ impl PdfWorkerClient {
                     "unexpected json reply for binary request",
                 ))
             }
-            IncomingFrame::Progress(_) | IncomingFrame::Disconnected(_) => Err(
-                AppError::plugin_crashed(PDF_WORKER_PLUGIN_ID, "unexpected terminal frame"),
-            ),
+            IncomingFrame::Progress(_)
+            | IncomingFrame::ProtocolError(_)
+            | IncomingFrame::Disconnected(_) => Err(AppError::plugin_crashed(
+                PDF_WORKER_PLUGIN_ID,
+                "unexpected terminal frame",
+            )),
         }
     }
 
@@ -1507,16 +1608,17 @@ impl PdfWorkerRegistry {
     fn trim_after_touch(&self, session_id: u64) {
         // 1) Idle-TTL expiry for other workers.
         if let Some(ttl) = self.state.idle_ttl {
-            let cutoff = Instant::now() - ttl;
-            let candidates = self.collect_candidates(Some(session_id), |entry, hook| {
-                entry.last_used <= cutoff && hook.idle_ttl_eligible()
-            });
-            self.hibernate_candidates(
-                candidates,
-                HibernateReason::IdleTtl,
-                |_| Some(cutoff),
-                usize::MAX,
-            );
+            if let Some(cutoff) = Instant::now().checked_sub(ttl) {
+                let candidates = self.collect_candidates(Some(session_id), |entry, hook| {
+                    entry.last_used <= cutoff && hook.idle_ttl_eligible()
+                });
+                self.hibernate_candidates(
+                    candidates,
+                    HibernateReason::IdleTtl,
+                    |_| Some(cutoff),
+                    usize::MAX,
+                );
+            }
         }
         // 2) Capacity cap: hibernate LRU idle workers until within budget.
         //    Busy candidates refuse via try_hibernate and we move on to the
@@ -1568,7 +1670,9 @@ impl Drop for PdfWorkerRegistry {
 }
 
 fn reap_expired_from_state(state: &RegistryState, ttl: Duration) -> usize {
-    let cutoff = Instant::now() - ttl;
+    let Some(cutoff) = Instant::now().checked_sub(ttl) else {
+        return 0;
+    };
     let candidates: Vec<(u64, Instant, Arc<dyn PdfWorkerLifecycle>)> = {
         let mut guard = state.inner.lock().unwrap_or_else(|p| p.into_inner());
         guard.lru.retain(|e| e.hook.strong_count() > 0);
@@ -2310,7 +2414,7 @@ pub fn run_pdf_worker_stdio() -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Mock mirroring SessionWorkerController semantics: busy or freshly
@@ -2666,7 +2770,33 @@ mod tests {
         assert_eq!(accepted, MAX_PDF_WORKER_QUEUED_JOBS);
         let _ = release_tx.send(());
     }
-    #[cfg(unix)]
+    pub(crate) fn find_python_for_tests() -> PathBuf {
+        let names: &[&str] = if cfg!(windows) {
+            &["python.exe", "python3.exe", "python", "python3"]
+        } else {
+            &["python3", "python"]
+        };
+        if let Some(paths) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&paths) {
+                for name in names {
+                    let cand = dir.join(name);
+                    if cand.is_file()
+                        && Command::new(&cand)
+                            .arg("--version")
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status()
+                            .is_ok_and(|s| s.success())
+                    {
+                        return cand;
+                    }
+                }
+            }
+        }
+        panic!("working Python interpreter not found on PATH for fake worker tests");
+    }
+
     fn fake_worker_config(mode: &str) -> PdfWorkerConfig {
         let script = r#"
 import json, struct, sys, time
@@ -2710,6 +2840,13 @@ while True:
         for _ in range(200):
             write_frame(req_id, 5, json.dumps(ev).encode())
             time.sleep(0.05)
+    elif mode == 'flood_then_malformed':
+        ev = {"event": "viewer_event", "doc_id": 7, "viewer_kind": "pdf",
+               "topic": "search_progress", "request_id": 9, "payload": {}}
+        for _ in range(80):
+            write_frame(req_id, 5, json.dumps(ev).encode())
+        write_frame(req_id, 3, b'not-json')
+        time.sleep(5)
     else:
         time.sleep(5)
 "#
@@ -2719,19 +2856,16 @@ while True:
             std::process::id()
         ));
         std::fs::write(&path, script).expect("write fake worker script");
-        let python = std::env::var_os("PATH")
-            .and_then(|paths| {
-                std::env::split_paths(&paths)
-                    .map(|dir| dir.join("python3"))
-                    .find(|candidate| candidate.is_file())
-            })
-            .expect("python3 on PATH for fake worker");
+        let python = find_python_for_tests();
         let mut config = PdfWorkerConfig::for_executable(python);
-        config.args = vec![path.to_string_lossy().into_owned(), mode.to_string()];
+        config.args = vec![
+            "-u".to_string(),
+            path.to_string_lossy().into_owned(),
+            mode.to_string(),
+        ];
         config
     }
 
-    #[cfg(unix)]
     #[test]
     fn handshake_version_mismatch_is_explicit_spawn_error() {
         let config = fake_worker_config("bad_version");
@@ -2746,7 +2880,6 @@ while True:
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn invalid_progress_flood_shuts_worker_down_without_extending_deadline() {
         let config = fake_worker_config("invalid_progress")
@@ -2763,7 +2896,6 @@ while True:
         assert!(!client.is_alive());
     }
 
-    #[cfg(unix)]
     #[test]
     fn valid_progress_cannot_extend_past_total_timeout() {
         struct NullSink;
@@ -2791,9 +2923,9 @@ while True:
         );
         let detail = err.params["detail"].as_str().unwrap_or_default();
         assert!(detail.contains("timed out"), "detail: {detail}");
+        assert!(!client.is_alive());
     }
 
-    #[cfg(unix)]
     #[test]
     fn parent_in_flight_map_is_bounded_with_explicit_error() {
         let config = fake_worker_config("idle");
@@ -2801,13 +2933,36 @@ while True:
         {
             let mut map = client.in_flight.lock().unwrap();
             for i in 0..MAX_PDF_WORKER_IN_FLIGHT {
-                let (tx, _rx) = mpsc::sync_channel(1);
-                map.insert(10_000 + i as u64, tx);
+                map.insert(10_000 + i as u64, RequestMailbox::new());
             }
         }
         let err = client.get_summary().expect_err("queue full must error");
         let detail = err.params["detail"].as_str().unwrap_or_default();
         assert!(detail.contains("queue full"), "detail: {detail}");
         client.shutdown();
+    }
+
+    #[test]
+    fn oversized_idle_ttl_does_not_panic_on_low_uptime() {
+        let registry = PdfWorkerRegistry::new(2, Some(Duration::from_secs(365 * 86_400 * 100)));
+        let worker = MockWorker::new(false);
+        registry.touch(1, &worker.hook());
+        assert_eq!(registry.reap_expired_idle(), 0);
+        assert_eq!(registry.active_count(), 1);
+    }
+
+    #[test]
+    fn progress_flood_followed_by_malformed_frame_shuts_down_without_deadlock() {
+        let config = fake_worker_config("flood_then_malformed")
+            .with_request_timeout(Duration::from_secs(3))
+            .with_total_request_timeout(Duration::from_secs(3));
+        let client = PdfWorkerClient::spawn(&config).expect("spawn fake worker");
+        let started = Instant::now();
+        let err = client
+            .get_summary()
+            .expect_err("malformed json after progress flood must fail");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(err.params.get("worker_died").is_none());
+        assert!(!client.is_alive());
     }
 }

@@ -107,22 +107,22 @@ fn apply_and_verify_pragmas(conn: &Connection) -> Result<(), AppError> {
     Ok(())
 }
 
-fn integrity_check(conn: &Connection) -> Result<(), AppError> {
+fn integrity_check_pragma(conn: &Connection, pragma: &str) -> Result<(), AppError> {
     let mut stmt = conn
-        .prepare("PRAGMA integrity_check;")
-        .map_err(|e| AppError::internal(format!("integrity_check prepare: {e}")))?;
+        .prepare(pragma)
+        .map_err(|e| AppError::internal(format!("{pragma} prepare: {e}")))?;
     let rows = stmt
         .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|e| AppError::internal(format!("integrity_check: {e}")))?;
+        .map_err(|e| AppError::internal(format!("{pragma}: {e}")))?;
     for row in rows {
-        let message = row.map_err(|e| AppError::internal(format!("integrity_check row: {e}")))?;
+        let message = row.map_err(|e| AppError::internal(format!("{pragma} row: {e}")))?;
         if !message.eq_ignore_ascii_case("ok") {
             return Err(AppError::internal(format!(
-                "database integrity_check failed: {message}"
+                "database {pragma} failed: {message}"
             )));
         }
     }
-    // Foreign-key violations are not covered by integrity_check.
+    // Foreign-key violations are not covered by integrity_check/quick_check.
     let fk_violation: Option<String> = conn
         .query_row("PRAGMA foreign_key_check;", [], |row| {
             row.get::<_, String>(0)
@@ -135,6 +135,14 @@ fn integrity_check(conn: &Connection) -> Result<(), AppError> {
         )));
     }
     Ok(())
+}
+
+fn integrity_check(conn: &Connection) -> Result<(), AppError> {
+    integrity_check_pragma(conn, "PRAGMA integrity_check;")
+}
+
+fn quick_check(conn: &Connection) -> Result<(), AppError> {
+    integrity_check_pragma(conn, "PRAGMA quick_check;")
 }
 
 /// File-level backup taken before applying pending migrations to an existing
@@ -196,7 +204,7 @@ fn run_migrations(conn: &mut Connection, db_path: &Path) -> Result<(), AppError>
         .filter(|(version, _)| *version > current_version)
         .collect();
     if pending.is_empty() {
-        integrity_check(conn)?;
+        quick_check(conn)?;
         return Ok(());
     }
 

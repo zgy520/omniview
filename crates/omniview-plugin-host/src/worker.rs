@@ -207,11 +207,13 @@ struct WriteRequest {
     ack: mpsc::Sender<io::Result<()>>,
 }
 
+type FrameRx = mpsc::Receiver<Result<(FrameKind, Vec<u8>), String>>;
+
 struct RunningWorker {
     child: Arc<Mutex<Option<Child>>>,
     writer_tx: Option<mpsc::Sender<WriteRequest>>,
     writer_thread: Option<JoinHandle<()>>,
-    rx: mpsc::Receiver<Result<(FrameKind, Vec<u8>), String>>,
+    rx: Option<FrameRx>,
     reader_thread: Option<JoinHandle<()>>,
 }
 
@@ -317,6 +319,7 @@ impl RunningWorker {
             }
         }
         drop(self.writer_tx.take());
+        drop(self.rx.take());
         self.join_threads();
     }
 }
@@ -441,7 +444,7 @@ impl WorkerProcessSupervisor {
             child: child_arc,
             writer_tx: Some(writer_tx),
             writer_thread: Some(writer_thread),
-            rx,
+            rx: Some(rx),
             reader_thread: Some(reader_thread),
         })
     }
@@ -479,6 +482,9 @@ impl WorkerProcessSupervisor {
         running: &RunningWorker,
         cancel: &CancelToken,
     ) -> Result<Result<(FrameKind, Vec<u8>), String>, WorkerWaitAbort> {
+        let Some(rx) = running.rx.as_ref() else {
+            return Ok(Err("worker stdout closed".to_string()));
+        };
         let deadline = Instant::now() + self.request_timeout;
         loop {
             if cancel.is_cancelled() {
@@ -489,7 +495,7 @@ impl WorkerProcessSupervisor {
                 return Err(WorkerWaitAbort::TimedOut);
             }
             let wait_slice = (deadline - now).min(WORKER_POLL_INTERVAL);
-            match running.rx.recv_timeout(wait_slice) {
+            match rx.recv_timeout(wait_slice) {
                 Ok(frame_res) => return Ok(frame_res),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -740,8 +746,11 @@ impl WorkerProcessSupervisor {
         }
         // Consume the response so the next call does not read it as its own.
         let confirmed = guard.as_ref().is_some_and(|running| {
+            let Some(rx) = running.rx.as_ref() else {
+                return false;
+            };
             matches!(
-                running.rx.recv_timeout(budget),
+                rx.recv_timeout(budget),
                 Ok(Ok((FrameKind::JsonRpc, payload)))
                     if serde_json::from_slice::<WorkerResponse>(&payload)
                         .map(|resp| resp.id == req_id)
@@ -799,7 +808,8 @@ impl WorkerProcessSupervisor {
                     &CancelToken::new(),
                 );
             }
-            // Closing stdin (writer channel drop) signals EOF.
+            // Closing stdin (writer channel drop) signals EOF, and dropping
+            // rx unblocks a reader thread stalled on a full sync_channel.
             drop(running.writer_tx.take());
             if !running.wait_exit(Duration::from_millis(500)) {
                 let mut ch_guard = running.child.lock().unwrap_or_else(|p| p.into_inner());
@@ -808,6 +818,7 @@ impl WorkerProcessSupervisor {
                     let _ = ch.wait();
                 }
             }
+            drop(running.rx.take());
             running.join_threads();
         }
     }
@@ -1050,5 +1061,39 @@ impl Drop for WorkerDocumentSession {
         let _ = self
             .supervisor
             .close_session_best_effort(self.remote_session_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminate_and_shutdown_do_not_deadlock_when_sync_channel_is_full() {
+        let (tx, rx) = mpsc::sync_channel::<Result<(FrameKind, Vec<u8>), String>>(4);
+        let reader_thread = std::thread::spawn(move || {
+            for i in 0..8 {
+                if tx.send(Ok((FrameKind::JsonRpc, vec![i]))).is_err() {
+                    break;
+                }
+            }
+        });
+        // Let the reader thread fill the bounded channel and block on send #5.
+        std::thread::sleep(Duration::from_millis(30));
+        let running = RunningWorker {
+            child: Arc::new(Mutex::new(None)),
+            writer_tx: None,
+            writer_thread: None,
+            rx: Some(rx),
+            reader_thread: Some(reader_thread),
+        };
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            running.terminate();
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("terminate must drop rx before joining reader_thread");
     }
 }

@@ -464,6 +464,7 @@ impl LargeTextStorage {
             }
             let utf16 = is_utf16_encoding(&encoding);
             let known_size = file_size.max(read_pos + n as u64);
+            let mut trailing_nl_at_end = false;
             for_each_newline_in_block(&buf[..n], read_pos, utf16, |next_line_start| {
                 if next_line_start < known_size {
                     line_count += 1;
@@ -474,14 +475,27 @@ impl LargeTextStorage {
                     {
                         checkpoints.push((line_index, next_line_start));
                     }
+                } else if next_line_start == read_pos + n as u64 {
+                    trailing_nl_at_end = true;
                 }
             });
             let new_pos = read_pos + n as u64;
-            let now_complete = new_pos >= file_size;
             let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
             if guard.generation != generation || guard.scanned_bytes > new_pos {
                 return Ok((guard.total_lines, guard.complete));
             }
+            let latest_file_size = self.file_size();
+            if trailing_nl_at_end && new_pos < latest_file_size {
+                line_count += 1;
+                let line_index = line_count - 1;
+                let (last_line, last_off) = *checkpoints.last().unwrap_or(&(0, 0));
+                if line_index - last_line >= SPARSE_STRIDE as u64
+                    || new_pos - last_off >= CHECKPOINT_MAX_BYTES
+                {
+                    checkpoints.push((line_index, new_pos));
+                }
+            }
+            let now_complete = new_pos >= latest_file_size;
             guard.checkpoints = checkpoints;
             guard.total_lines = line_count;
             guard.scanned_bytes = new_pos;
@@ -517,10 +531,10 @@ impl LargeTextStorage {
     ) -> Result<(u64, bool), AppError> {
         let old_size = self.file_size();
         if new_size <= old_size {
-            let (_, complete, _) = self.snapshot_stats();
+            let (old_total, complete, _) = self.snapshot_stats();
             if !complete {
                 let (total, complete) = self.advance_index_bounded(max_bytes, None)?;
-                return Ok((total, complete));
+                return Ok((total.saturating_sub(old_total), complete));
             }
             return Ok((0, complete));
         }

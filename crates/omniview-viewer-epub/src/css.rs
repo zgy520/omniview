@@ -599,6 +599,84 @@ const GENERIC_FONT_FAMILIES: &[&str] = &[
     "revert",
 ];
 
+fn has_balanced_quotes_and_no_delimiters(val: &str) -> bool {
+    if val
+        .chars()
+        .any(|c| matches!(c, '{' | '}' | ';' | '\n' | '\r' | '\0'))
+    {
+        return false;
+    }
+    let bytes = val.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            let end = skip_quoted(val, i);
+            if end <= i + 1 || bytes[end - 1] != q {
+                return false;
+            }
+            // Verify closing quote is not escaped by an odd trailing backslash run.
+            let mut backslashes = 0usize;
+            let mut k = end - 1;
+            while k > i + 1 && bytes[k - 1] == b'\\' {
+                backslashes += 1;
+                k -= 1;
+            }
+            if backslashes % 2 == 1 {
+                return false;
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn escape_css_string_literal(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => match chars.peek().copied() {
+                Some('\\') => {
+                    chars.next();
+                    out.push_str("\\\\");
+                }
+                Some('"') => {
+                    chars.next();
+                    out.push_str("\\\"");
+                }
+                Some('\'') => {
+                    chars.next();
+                    out.push_str("\\'");
+                }
+                Some(c) if c.is_ascii_hexdigit() => {
+                    chars.next();
+                    out.push('\\');
+                    out.push(c);
+                }
+                Some(c) if c < ' ' && c != '\t' => {
+                    chars.next();
+                }
+                Some(c) => {
+                    chars.next();
+                    out.push_str("\\\\");
+                    out.push(c);
+                }
+                None => {
+                    // Trailing backslash must not escape the closing quote.
+                    out.push_str("\\\\");
+                }
+            },
+            '"' => out.push_str("\\\""),
+            c if c < ' ' && c != '\t' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Prefixes each non-generic family in a `font-family` value with
 /// `ov-epub-`, keeping the original as fallback: `@font-face` families are
 /// renamed the same way, so book fonts resolve to the book face while a
@@ -606,7 +684,11 @@ const GENERIC_FONT_FAMILIES: &[&str] = &[
 /// Values using `var()` are left alone (the custom property is scoped).
 fn prefix_font_family_value(val: &str, keep_fallback: bool) -> String {
     if val.to_ascii_lowercase().contains("var(") {
-        return val.to_string();
+        return if has_balanced_quotes_and_no_delimiters(val) {
+            val.to_string()
+        } else {
+            String::new()
+        };
     }
     let mut out: Vec<String> = Vec::new();
     for part in split_top_level(val, b',') {
@@ -620,20 +702,32 @@ fn prefix_font_family_value(val: &str, keep_fallback: bool) -> String {
             }
             _ => (part, ""),
         };
-        let unquoted = core
-            .trim_matches(|c| c == '"' || c == '\'')
-            .trim()
-            .to_string();
+        if !has_balanced_quotes_and_no_delimiters(core) {
+            continue;
+        }
+        let is_quoted = (core.starts_with('"') && core.ends_with('"') && core.len() >= 2)
+            || (core.starts_with('\'') && core.ends_with('\'') && core.len() >= 2);
+        let raw_inner = if is_quoted {
+            core[1..core.len() - 1].trim()
+        } else {
+            core.trim()
+        };
+        let decoded = decode_css_escapes(raw_inner);
+        let unquoted = decoded.trim();
         if unquoted.is_empty()
-            || GENERIC_FONT_FAMILIES.contains(&unquoted.to_ascii_lowercase().as_str())
+            || unquoted
+                .chars()
+                .any(|c| matches!(c, '{' | '}' | ';' | '\n' | '\r' | '\0'))
+        {
+            continue;
+        }
+        if GENERIC_FONT_FAMILIES.contains(&unquoted.to_ascii_lowercase().as_str())
             || unquoted.starts_with("ov-epub-")
         {
             out.push(format!("{core}{important}"));
             continue;
         }
-        // Keep CSS escapes intact (`\5B8B` is a family name, not a literal
-        // backslash); only a raw quote would break out of the string.
-        let escaped = unquoted.replace('"', "\\\"");
+        let escaped = escape_css_string_literal(raw_inner);
         if keep_fallback {
             out.push(format!("\"ov-epub-{escaped}\", {core}{important}"));
         } else {
@@ -641,7 +735,7 @@ fn prefix_font_family_value(val: &str, keep_fallback: bool) -> String {
         }
     }
     if out.is_empty() {
-        val.to_string()
+        String::new()
     } else {
         out.join(", ")
     }
@@ -907,13 +1001,15 @@ fn sanitize_font_face_declarations(body: &str, base_path: &str) -> String {
                 | "font-display"
                 | "unicode-range"
         ) {
-            if !has_unsafe_css_value(val) {
+            if !has_unsafe_css_value(val) && has_balanced_quotes_and_no_delimiters(val) {
                 let val = if prop == "font-family" {
                     prefix_font_family_value(val, false)
                 } else {
                     val.to_string()
                 };
-                out.push_str(&format!("{prop}: {val}; "));
+                if !val.trim().is_empty() {
+                    out.push_str(&format!("{prop}: {val}; "));
+                }
             }
         } else if prop == "src" {
             let rewritten = rewrite_css_urls(val, base_path, true);
@@ -956,6 +1052,9 @@ fn sanitize_declarations(body: &str, base_path: &str, ctx: DeclContext) -> Strin
         } else {
             rewritten
         };
+        if rewritten.trim().is_empty() {
+            continue;
+        }
         let adapted = if ctx.opts.scale_font_lengths {
             // `rem` in the root's own font-size refers to the initial size, i.e. the reader's.
             let rem_var = if ctx.subject == StyleSubject::Html && prop == "font-size" {
@@ -2123,5 +2222,27 @@ mod tests {
         assert!(!kf.contains("@keyframes fade"));
         assert!(kf.contains("font-family: \"ov-epub-Georgia\";"));
         assert!(kf.contains("font-family: \"ov-epub-Georgia\", Georgia, serif;"));
+    }
+
+    #[test]
+    fn font_family_backslash_quote_cannot_escape_top_level_css() {
+        for css in [
+            r#"@font-face { font-family: "a\"; } body { display: none !important; } /*"; src: url(f.woff2); }"#,
+            r#"@font-face { font-family: 'foo\'; src: url(f.woff2); } body { color: red; }"#,
+            r#"p { font-family: "a\"; } } body { color: red; } /*"; }"#,
+        ] {
+            let out = sanitize_and_scope_css(css, "OEBPS/s.css");
+            assert!(
+                !out.contains("display: none") && !out.contains("color: red"),
+                "font-family escape leaked: {css:?} -> {out}"
+            );
+        }
+        // Trailing backslash or balanced escaped quote inside a clean quoted name stays safe.
+        let safe_tail = sanitize_and_scope_css(
+            r#"@font-face { font-family: "a\\"; src: url(f.woff2); } p { font-family: "a\"", serif; }"#,
+            "OEBPS/s.css",
+        );
+        assert!(safe_tail.contains("\"ov-epub-a\\\\\""), "{safe_tail}");
+        assert!(safe_tail.contains("\"ov-epub-a\\\"\""), "{safe_tail}");
     }
 }

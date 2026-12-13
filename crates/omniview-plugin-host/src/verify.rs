@@ -154,12 +154,12 @@ pub fn read_plugin_manifest(
     if is_symlink(&entry_path) || !entry_path.is_file() {
         return Err(AppError::plugin_verification_failed(expected_id));
     }
-    if let (Ok(canon_dir), Ok(canon_entry)) =
-        (fs::canonicalize(plugin_dir), fs::canonicalize(&entry_path))
-    {
-        if canon_entry.parent() != Some(canon_dir.as_path()) {
-            return Err(AppError::plugin_verification_failed(expected_id));
-        }
+    let canon_dir = fs::canonicalize(plugin_dir)
+        .map_err(|_| AppError::plugin_verification_failed(expected_id))?;
+    let canon_entry = fs::canonicalize(&entry_path)
+        .map_err(|_| AppError::plugin_verification_failed(expected_id))?;
+    if canon_entry.parent() != Some(canon_dir.as_path()) {
+        return Err(AppError::plugin_verification_failed(expected_id));
     }
 
     Ok((manifest, entry_path))

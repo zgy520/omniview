@@ -99,4 +99,16 @@ describe('EPUB CFI v2 shared UTF-16 & standard CFI vectors', () => {
       'epubcfi(/6/2!/4/2:6[;ov=1])',
     );
   });
+
+  it('parses CFI slots when inline element ids contain escaped commas or brackets', () => {
+    document.body.innerHTML = `
+      <article>
+        <p data-ov-block="0" data-ov-cfi-path="/4/2" data-ov-cfi-slots="/2[a^,b]/1:4,/4[c^]d]/1:5"><span>left</span><span>right</span></p>
+      </article>
+    `;
+    const article = document.body.querySelector('article')!;
+    expect(formatStandardEpubCfi(0, 'ch1', article, 0, 6)).toBe(
+      'epubcfi(/6/2[ch1]!/4/2/4[c^]d]/1:2)',
+    );
+  });
 });

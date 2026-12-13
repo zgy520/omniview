@@ -79,16 +79,40 @@ function hasSkippedAncestorWithin(node: Node, root: Element): boolean {
  * DOM, where unwrapped/dropped elements shift every step; without slot
  * metadata it falls back to the legacy block CFI.
  */
+function splitCfiSlotsRaw(raw: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let inBracket = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '^') {
+      i += 1;
+      continue;
+    }
+    if (ch === '[' && !inBracket) {
+      inBracket = true;
+    } else if (ch === ']' && inBracket) {
+      inBracket = false;
+    } else if (ch === ',' && !inBracket) {
+      parts.push(raw.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(raw.slice(start));
+  return parts;
+}
+
 function parseCfiSlots(
   raw: string | null,
 ): Array<{ relPath: string; u16Len: number }> | null {
   if (raw === null) return null;
   if (raw.trim() === '') return [];
   const slots: Array<{ relPath: string; u16Len: number }> = [];
-  for (const part of raw.split(',')) {
-    const match = /^(\/[0-9]+(?:\[[^\]]*\])?(?:\/[0-9]+(?:\[[^\]]*\])?)*):([0-9]+)$/.exec(
-      part.trim(),
-    );
+  for (const part of splitCfiSlotsRaw(raw)) {
+    const match =
+      /^(\/[0-9]+(?:\[(?:[^\]^]|\^.)*\])?(?:\/[0-9]+(?:\[(?:[^\]^]|\^.)*\])?)*):([0-9]+)$/.exec(
+        part.trim(),
+      );
     if (!match) return null;
     slots.push({ relPath: match[1], u16Len: Number(match[2]) });
   }

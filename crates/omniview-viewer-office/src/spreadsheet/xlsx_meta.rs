@@ -61,6 +61,16 @@ fn check_ods_dense_bounds<R: std::io::Read + std::io::Seek>(
     let Ok(doc) = Document::parse(&xml) else {
         return Ok(());
     };
+    fn collect_ods_rows<'a>(node: roxmltree::Node<'a, 'a>, out: &mut Vec<roxmltree::Node<'a, 'a>>) {
+        for child in node.children().filter(|n| n.is_element()) {
+            match child.tag_name().name() {
+                "table-row" => out.push(child),
+                "table-header-rows" | "table-row-group" => collect_ods_rows(child, out),
+                _ => {}
+            }
+        }
+    }
+
     for table in doc
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "table")
@@ -69,10 +79,9 @@ fn check_ods_dense_bounds<R: std::io::Read + std::io::Seek>(
         let mut first_nonempty: Option<u64> = None;
         let mut last_nonempty: u64 = 0;
         let mut max_col_extent: u64 = 0;
-        for row in table
-            .children()
-            .filter(|n| n.is_element() && n.tag_name().name() == "table-row")
-        {
+        let mut rows = Vec::new();
+        collect_ods_rows(table, &mut rows);
+        for row in rows {
             let row_repeats: u64 = attr_local(row, "number-rows-repeated")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1)
@@ -89,13 +98,19 @@ fn check_ods_dense_bounds<R: std::io::Read + std::io::Seek>(
                 let has_value = cell.attributes().any(|a| {
                     matches!(
                         a.name(),
-                        "value" | "date-value" | "time-value" | "boolean-value"
+                        "value"
+                            | "date-value"
+                            | "time-value"
+                            | "boolean-value"
+                            | "string-value"
+                            | "currency"
+                            | "formula"
                     )
                 }) || cell
                     .descendants()
                     .any(|n| n.is_text() && n.text().is_some_and(|t| !t.trim().is_empty()));
                 if has_value {
-                    row_nonempty_extent = col_cursor.saturating_add(1);
+                    row_nonempty_extent = col_cursor.saturating_add(col_repeats);
                 }
                 col_cursor = col_cursor.saturating_add(col_repeats);
             }
@@ -754,4 +769,44 @@ fn parse_a1_range(range_ref: &str) -> Option<SheetMergeRange> {
         end_row: sr.max(er),
         end_col: sc.max(ec),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn ods_dense_bounds_counts_repeated_nonempty_columns_and_header_rows() {
+        let content_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+  <office:body><office:spreadsheet>
+    <table:table table:name="Bomb">
+      <table:table-header-rows>
+        <table:table-row table:number-rows-repeated="10">
+          <table:table-cell office:value="1" table:number-columns-repeated="10000000"/>
+        </table:table-row>
+      </table:table-header-rows>
+    </table:table>
+  </office:spreadsheet></office:body>
+</office:document-content>"#;
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            w.start_file("content.xml", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(content_xml.as_bytes()).unwrap();
+            w.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(buf)).unwrap();
+        let err =
+            check_ods_dense_bounds(&mut archive).expect_err("repeated cells must be rejected");
+        assert!(matches!(
+            err.code,
+            omniview_core::ErrorCode::CorruptedDocument
+        ));
+    }
 }

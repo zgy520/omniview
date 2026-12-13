@@ -377,9 +377,16 @@ mod win32 {
                         off_status()
                     } else {
                         // The thread unregisters, replies, and exits.
-                        let status = self.send_rebind(tid, None)?;
+                        let res = self.send_rebind(tid, None);
                         self.join_thread();
-                        status
+                        match res {
+                            Ok(status) => status,
+                            Err(err) => {
+                                *self.status.lock().unwrap_or_else(|p| p.into_inner()) =
+                                    off_status();
+                                return Err(err);
+                            }
+                        }
                     }
                 }
                 Some(hk) => {
@@ -399,6 +406,7 @@ mod win32 {
         }
 
         pub fn shutdown(&self) {
+            let _op = self.op_lock.lock().unwrap_or_else(|p| p.into_inner());
             let tid = self.thread_id.swap(0, Ordering::SeqCst);
             if tid != 0 {
                 unsafe {

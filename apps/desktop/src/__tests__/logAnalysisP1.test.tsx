@@ -133,14 +133,31 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
     viewportSpy.mockClear();
     fireEvent.click(screen.getByTestId('highlight-next-0'));
     await waitFor(() => {
-      expect(findNextSpy).toHaveBeenCalledWith(p1LogTab.doc_id, 't-999', 0, false, false, 1);
+      expect(findNextSpy).toHaveBeenCalledWith(
+        p1LogTab.doc_id,
+        't-999',
+        0,
+        false,
+        false,
+        expect.any(Number),
+      );
       expect(viewportSpy).toHaveBeenCalledWith(p1LogTab.doc_id, 1, expect.any(Number), 0, 8192);
     });
 
     fireEvent.click(screen.getByTestId('highlight-prev-0'));
     await waitFor(() => {
-      expect(findNextSpy).toHaveBeenCalledWith(p1LogTab.doc_id, 't-999', 1, true, false, 2);
+      expect(findNextSpy).toHaveBeenCalledWith(
+        p1LogTab.doc_id,
+        't-999',
+        1,
+        true,
+        false,
+        expect.any(Number),
+      );
     });
+    const firstReqId = findNextSpy.mock.calls.at(-2)?.[5] as number;
+    const secondReqId = findNextSpy.mock.calls.at(-1)?.[5] as number;
+    expect(secondReqId).toBeGreaterThan(firstReqId);
 
     // Click "Filter all highlighted" to OR-filter all active highlights via multi-include chips
     fireEvent.click(screen.getByTestId('highlight-filter-all-btn'));

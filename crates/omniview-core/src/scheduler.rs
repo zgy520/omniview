@@ -106,13 +106,10 @@ impl WorkScheduler {
                     let job = {
                         let mut guard = shared_ref.state.lock().unwrap_or_else(|p| p.into_inner());
                         while guard.is_empty() && !guard.shutdown {
-                            // Timed wait so aging is re-evaluated even when no
-                            // new job arrives to wake the pool.
-                            let (g, _) = shared_ref
+                            guard = shared_ref
                                 .cvar
-                                .wait_timeout(guard, AGING_PROMOTION_AFTER)
+                                .wait(guard)
                                 .unwrap_or_else(|p| p.into_inner());
-                            guard = g;
                         }
                         if guard.shutdown && guard.is_empty() {
                             return;

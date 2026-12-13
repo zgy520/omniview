@@ -9,6 +9,7 @@ import { engineClient } from '../services/engineClient';
 import { createDormantTabPlaceholder, useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/core';
 import { sanitizeErrorParamsForDisplay } from '../utils/appError';
+import { trapModalFocusKeyDown } from '../utils/focusTrap';
 import { attemptSessionCandidates } from '../utils/startup';
 
 function makeDoc(docId: number, uri: string, title: string): DocOpenResponse {
@@ -464,5 +465,111 @@ describe('shell hardening (review item 9)', () => {
     unmount();
     expect(document.activeElement).toBe(opener);
     opener.remove();
+  });
+
+  it('file menu ArrowUp and Home stay inside menu items without focusing the trigger', async () => {
+    useAppStore.getState().openTab(makeDoc(31, 'file:///D:/Work/Sample.txt', 'Sample.txt'));
+    await renderApp();
+    const trigger = screen.getByRole('menuitem', { name: 'File' });
+    fireEvent.click(trigger);
+    const popover = await screen.findByTestId('file-menu-popover');
+    const items = within(popover).getAllByRole('menuitem');
+    expect(items.length).toBeGreaterThan(1);
+
+    items[0].focus();
+    fireEvent.keyDown(popover, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(items[items.length - 1]);
+    expect(document.activeElement).not.toBe(trigger);
+
+    fireEvent.keyDown(popover, { key: 'Home' });
+    expect(document.activeElement).toBe(items[0]);
+  });
+
+  it('trapModalFocusKeyDown wraps Shift+Tab from container itself to last focusable', () => {
+    const dialog = document.createElement('div');
+    dialog.tabIndex = -1;
+    const first = document.createElement('button');
+    const last = document.createElement('button');
+    dialog.append(first, last);
+    document.body.appendChild(dialog);
+    dialog.focus();
+
+    const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, cancelable: true });
+    trapModalFocusKeyDown(dialog, event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
+    dialog.remove();
+  });
+
+  it('session restore activates tab when docOpen returns a canonicalized URI', async () => {
+    const requestedUri = 'file:///D:/Work/Notes.txt';
+    const canonicalUri = 'file:///d:/Work/Notes.txt';
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
+      if (key === 'workspace_session') {
+        return {
+          open_uris: [requestedUri],
+          active_uri: requestedUri,
+        };
+      }
+      return null;
+    });
+    vi.spyOn(engineClient, 'docOpen').mockImplementation(async () =>
+      makeDoc(41, canonicalUri, 'Notes.txt'),
+    );
+
+    await renderApp();
+    await waitFor(() => {
+      const state = useAppStore.getState();
+      expect(state.tabs.map((tb) => tb.doc_id)).toEqual([41]);
+      expect(state.activeDocId).toBe(41);
+      expect(state.hibernatedDocIds).toEqual([]);
+    });
+  });
+
+  it('attemptSessionCandidates invokes onLateOpened once when cancelled mid-flight', async () => {
+    let cancelled = false;
+    let resolveOpen!: (doc: DocOpenResponse) => void;
+    const lateCalls: Array<[string, DocOpenResponse]> = [];
+
+    const run = attemptSessionCandidates(
+      ['file:///D:/slow.txt'],
+      () =>
+        new Promise<DocOpenResponse>((resolve) => {
+          resolveOpen = resolve;
+        }),
+      {
+        totalMs: 1000,
+        perCandidateMs: 500,
+        isCancelled: () => cancelled,
+        onLateOpened: (uri, doc) => lateCalls.push([uri, doc]),
+      },
+    );
+
+    cancelled = true;
+    resolveOpen(makeDoc(52, 'file:///D:/slow.txt', 'slow.txt'));
+    const res = await run;
+
+    expect(res.opened).toBeNull();
+    expect(lateCalls).toHaveLength(1);
+    expect(lateCalls[0][1].doc_id).toBe(52);
+  });
+
+  it('opening an alias URI closes duplicate doc_id when canonical URI matches an existing tab', async () => {
+    const canonicalUri = 'file:///D:/Real/Target.txt';
+    const aliasUri = 'file:///D:/Link/Alias.txt';
+    useAppStore.getState().openTab(makeDoc(61, canonicalUri, 'Target.txt'), { activate: true });
+    vi.spyOn(engineClient, 'pickFileUris').mockResolvedValue([aliasUri]);
+    const docCloseSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue(undefined);
+    vi.spyOn(engineClient, 'docOpen').mockResolvedValue(makeDoc(62, canonicalUri, 'Target.txt'));
+
+    await renderApp();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Files (Ctrl+O)' }));
+
+    await waitFor(() => {
+      expect(docCloseSpy).toHaveBeenCalledWith(62);
+    });
+    const state = useAppStore.getState();
+    expect(state.tabs.map((tb) => tb.doc_id)).toEqual([61]);
+    expect(state.activeDocId).toBe(61);
   });
 });

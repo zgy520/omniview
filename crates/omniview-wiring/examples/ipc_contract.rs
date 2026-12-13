@@ -1354,7 +1354,7 @@ impl PlatformHost for Host {
         FormFactor::Desktop
     }
     fn plugin_policy(&self) -> PluginPolicy {
-        PluginPolicy::StaticBundled
+        PluginPolicy::DynamicDownload
     }
     fn device_id(&self) -> &str {
         "ipc-contract"

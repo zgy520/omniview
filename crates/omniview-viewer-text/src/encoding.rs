@@ -327,6 +327,35 @@ fn utf8_complete_prefix_len(bytes: &[u8]) -> usize {
 }
 
 #[inline]
+fn align_utf8_end(buf: &[u8], start: usize, end: usize) -> usize {
+    if end <= start + 1 || end >= buf.len() {
+        return end;
+    }
+    let mut lead = end - 1;
+    let floor = start.max(end.saturating_sub(4));
+    while lead > floor && (buf[lead] & 0xC0) == 0x80 {
+        lead -= 1;
+    }
+    let first = buf[lead];
+    let expected = if first < 0x80 {
+        1
+    } else if (0xC2..=0xDF).contains(&first) {
+        2
+    } else if (0xE0..=0xEF).contains(&first) {
+        3
+    } else if (0xF0..=0xF4).contains(&first) {
+        4
+    } else {
+        1
+    };
+    if end - lead < expected && lead > start {
+        lead
+    } else {
+        end
+    }
+}
+
+#[inline]
 fn align_overlap_start(buf: &[u8], target: usize, enc: &'static Encoding) -> usize {
     if target >= buf.len() {
         return buf.len();
@@ -470,12 +499,18 @@ where
                 let mut seg_start_off = segment_start_offset;
                 let mut flow;
                 loop {
-                    let end = (start + max_line).min(combined.len());
+                    let raw_end = (start + max_line).min(combined.len());
+                    let end = if resolved_enc == encoding_rs::UTF_8 {
+                        align_utf8_end(&combined, start, raw_end)
+                    } else {
+                        raw_end
+                    };
                     let is_last = end >= combined.len() || overlap == 0;
+                    let strip_bom = at_file_start && start == 0 && line_is_first;
                     let (decoded, had_errors) = decode_bytes_cow_with_errors(
                         &combined[start..end],
                         resolved_enc,
-                        at_file_start && first,
+                        strip_bom,
                     );
                     flow = on_segment(LineSegment {
                         line_start_offset,
@@ -497,27 +532,9 @@ where
                         align_overlap_start(&combined, end.saturating_sub(overlap), resolved_enc)
                             .max(start + 1);
                     utf8_off +=
-                        decode_bytes_cow(&combined[start..split], resolved_enc, at_file_start)
-                            .len();
-                    seg_start_off = line_start_offset + split as u64;
+                        decode_bytes_cow(&combined[start..split], resolved_enc, strip_bom).len();
+                    seg_start_off += (split - start) as u64;
                     start = split;
-                }
-                if overlap == 0
-                    && combined.len() > max_line
-                    && !matches!(flow, ControlFlow::Break(()))
-                {
-                    flow = on_segment(LineSegment {
-                        line_start_offset,
-                        segment_start_offset: next_off,
-                        line_utf8_offset: utf8_off,
-                        next_offset: next_off,
-                        text: Cow::Borrowed(""),
-                        raw: &[],
-                        is_first: false,
-                        is_last: true,
-                        partial: true,
-                        had_decode_errors: false,
-                    })?;
                 }
                 line_is_first = true;
                 line_capped = false;
@@ -846,10 +863,11 @@ where
                         let end = ((start + max_line).min(combined.len())) & !1;
                         let end = if end <= start { combined.len() } else { end };
                         let is_last = end >= combined.len() || overlap == 0;
+                        let strip_bom = at_file_start && start == 0 && line_is_first;
                         let (decoded, had_errors) = decode_bytes_cow_with_errors(
                             &combined[start..end],
                             resolved_enc,
-                            at_file_start && first,
+                            strip_bom,
                         );
                         flow = on_segment(LineSegment {
                             line_start_offset,
@@ -869,27 +887,10 @@ where
                         }
                         let split = (end.saturating_sub(overlap) & !1).max(start + 2);
                         utf8_off +=
-                            decode_bytes_cow(&combined[start..split], resolved_enc, at_file_start)
+                            decode_bytes_cow(&combined[start..split], resolved_enc, strip_bom)
                                 .len();
-                        seg_start_off = line_start_offset + split as u64;
+                        seg_start_off += (split - start) as u64;
                         start = split;
-                    }
-                    if overlap == 0
-                        && combined.len() > max_line
-                        && !matches!(flow, ControlFlow::Break(()))
-                    {
-                        flow = on_segment(LineSegment {
-                            line_start_offset,
-                            segment_start_offset: next_off,
-                            line_utf8_offset: utf8_off,
-                            next_offset: next_off,
-                            text: Cow::Borrowed(""),
-                            raw: &[],
-                            is_first: false,
-                            is_last: true,
-                            partial: true,
-                            had_decode_errors: false,
-                        })?;
                     }
                     line_is_first = true;
                     line_capped = false;
@@ -1198,5 +1199,64 @@ mod tests {
                 label
             );
         }
+    }
+
+    #[test]
+    fn long_line_windowing_emits_single_is_last_and_aligns_utf8_boundaries() {
+        let mut line = "a".repeat(127);
+        line.push('中'); // 3-byte char spanning bytes 127..130 across max_line = 128
+        line.push_str(&"b".repeat(128));
+        line.push('\n');
+        let mut cursor = std::io::Cursor::new(line.as_bytes());
+        let mut last_count = 0usize;
+        let mut saw_decode_err = false;
+        let mut prev_seg_off = None;
+        stream_byte_lines(
+            &mut cursor,
+            "UTF-8",
+            0,
+            None,
+            false,
+            128,
+            16,
+            &CancelToken::new(),
+            &mut |seg: LineSegment<'_>| {
+                if seg.is_last {
+                    last_count += 1;
+                }
+                if seg.had_decode_errors {
+                    saw_decode_err = true;
+                }
+                if let Some(prev) = prev_seg_off {
+                    assert!(seg.segment_start_offset >= prev);
+                }
+                prev_seg_off = Some(seg.segment_start_offset);
+                Ok(std::ops::ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+        assert_eq!(last_count, 1);
+        assert!(!saw_decode_err);
+
+        let mut cursor0 = std::io::Cursor::new(line.as_bytes());
+        let mut last_count0 = 0usize;
+        stream_byte_lines(
+            &mut cursor0,
+            "UTF-8",
+            0,
+            None,
+            false,
+            128,
+            0,
+            &CancelToken::new(),
+            &mut |seg: LineSegment<'_>| {
+                if seg.is_last {
+                    last_count0 += 1;
+                }
+                Ok(std::ops::ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+        assert_eq!(last_count0, 1);
     }
 }

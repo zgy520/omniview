@@ -145,24 +145,39 @@ const MAX_PARAM_STRING_CHARS: usize = 128;
 /// params: full URIs/paths become a bare display name, free-form `detail` text
 /// that looks like a path, URL, or credential is replaced by a generic reason,
 /// and every string is length-capped. Machine-readable short reasons survive.
+fn sanitize_param_value(key: &str, value: serde_json::Value) -> serde_json::Value {
+    match (key, value) {
+        ("uri" | "path" | "local_uri", serde_json::Value::String(v)) => {
+            serde_json::Value::String(display_name_for_uri(&v))
+        }
+        ("detail", serde_json::Value::String(v)) => serde_json::Value::String(sanitize_detail(&v)),
+        (_, serde_json::Value::String(v)) => {
+            serde_json::Value::String(truncate_chars(&v, MAX_PARAM_STRING_CHARS))
+        }
+        (_, serde_json::Value::Object(obj)) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in obj {
+                let sanitized = sanitize_param_value(&k, v);
+                out.insert(k, sanitized);
+            }
+            serde_json::Value::Object(out)
+        }
+        (_, serde_json::Value::Array(arr)) => serde_json::Value::Array(
+            arr.into_iter()
+                .map(|v| sanitize_param_value("", v))
+                .collect(),
+        ),
+        (_, other) => other,
+    }
+}
+
 fn sanitize_params(params: serde_json::Value) -> serde_json::Value {
     let serde_json::Value::Object(map) = params else {
         return json!({});
     };
     let mut out = serde_json::Map::new();
     for (key, value) in map {
-        let sanitized = match (key.as_str(), value) {
-            ("uri" | "path" | "local_uri", serde_json::Value::String(v)) => {
-                serde_json::Value::String(display_name_for_uri(&v))
-            }
-            ("detail", serde_json::Value::String(v)) => {
-                serde_json::Value::String(sanitize_detail(&v))
-            }
-            (_, serde_json::Value::String(v)) => {
-                serde_json::Value::String(truncate_chars(&v, MAX_PARAM_STRING_CHARS))
-            }
-            (_, other) => other,
-        };
+        let sanitized = sanitize_param_value(key.as_str(), value);
         out.insert(key, sanitized);
     }
     serde_json::Value::Object(out)

@@ -247,6 +247,10 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     });
   }, [tab.uri]);
 
+  const handleSpreadsheetInfoChange = useCallback((nextInfo: OfficeDocumentInfo) => {
+    if (nextInfo.kind === 'spreadsheet') setInfo(nextInfo);
+  }, []);
+
   if (!info) {
     if (infoError) {
       return (
@@ -291,9 +295,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         initialRow={selectedRow}
         initialCol={selectedCol}
         initialFreezeHeader={freezeHeader}
-        onInfoChange={(nextInfo) => {
-          if (nextInfo.kind === 'spreadsheet') setInfo(nextInfo);
-        }}
+        onInfoChange={handleSpreadsheetInfoChange}
         onStateChange={(patch) => {
           if (patch.sheetIndex !== undefined) setSheetIndex(patch.sheetIndex);
           if (patch.selectedRow !== undefined) setSelectedRow(patch.selectedRow);

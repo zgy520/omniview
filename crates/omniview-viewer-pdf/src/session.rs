@@ -1208,7 +1208,7 @@ impl PdfWorkerLifecycle for SessionWorkerController {
             // completes, then wake a fresh worker (or see the locked state).
             activity.hibernating = true;
         }
-        let to_shutdown = {
+        let (to_shutdown, not_out_of_process) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             match &*guard {
                 PdfState::Ready {
@@ -1231,19 +1231,19 @@ impl PdfWorkerLifecycle for SessionWorkerController {
                             is_streaming,
                         };
                     }
-                    Some(client_clone)
+                    (Some(client_clone), false)
                 }
-                _ => None,
+                _ => (None, true),
             }
         };
         let hibernated = to_shutdown.is_some();
-        if hibernated {
+        if hibernated || not_out_of_process {
             if let Some(reg) = &self.worker_registry {
                 reg.remove(self.session_id);
             }
-            if let Some(client) = to_shutdown {
-                client.shutdown();
-            }
+        }
+        if let Some(client) = to_shutdown {
+            client.shutdown();
         }
         {
             let mut activity = self.activity.lock().unwrap_or_else(|p| p.into_inner());
@@ -4428,7 +4428,6 @@ mod tests {
         let init_after = session.initial_info().expect("initial_info after cache");
         assert!(init_after.details_complete);
     }
-    #[cfg(unix)]
     fn fake_worker_config(crash_state: Option<&Path>) -> PdfWorkerConfig {
         let script = r#"
 import json, os, struct, sys
@@ -4476,15 +4475,10 @@ while True:
             std::process::id()
         ));
         std::fs::write(&path, script).expect("write fake worker");
-        let python = std::env::var_os("PATH")
-            .and_then(|paths| {
-                std::env::split_paths(&paths)
-                    .map(|dir| dir.join("python3"))
-                    .find(|candidate| candidate.is_file())
-            })
-            .expect("python3 on PATH");
+        let python = crate::worker::tests::find_python_for_tests();
         let mut config = PdfWorkerConfig::for_executable(python);
         config.args = vec![
+            "-u".to_string(),
             path.to_string_lossy().into_owned(),
             crash_state
                 .map(|p| p.to_string_lossy().into_owned())
@@ -4493,7 +4487,6 @@ while True:
         config
     }
 
-    #[cfg(unix)]
     #[test]
     fn crashed_worker_request_retries_once_on_fresh_worker() {
         let crash_state = std::env::temp_dir().join(format!(
@@ -4522,7 +4515,6 @@ while True:
         let _ = std::fs::remove_file(&crash_state);
     }
 
-    #[cfg(unix)]
     #[test]
     fn controller_hibernate_refuses_busy_and_relocks_encrypted_under_pressure() {
         let (client, _outcome) = PdfWorkerClient::spawn_and_open_memory(
@@ -4556,5 +4548,30 @@ while True:
             *controller.state.lock().unwrap(),
             PdfState::Locked { .. }
         ));
+    }
+
+    #[test]
+    fn stale_dormant_registry_entry_is_removed_instead_of_spinning_reaper() {
+        let registry = Arc::new(PdfWorkerRegistry::new(4, Some(Duration::from_millis(15))));
+        let controller = Arc::new(SessionWorkerController {
+            session_id: 9191,
+            state: Mutex::new(PdfState::Dormant {
+                library_path: PathBuf::from("pdfium.dll"),
+                is_streaming: false,
+            }),
+            document_encrypted: AtomicBool::new(false),
+            worker_registry: Some(Arc::clone(&registry)),
+            activity: Mutex::new(WorkerActivity::default()),
+            activity_cv: Condvar::new(),
+            last_used: Mutex::new(Instant::now()),
+        });
+        let hook: Arc<dyn PdfWorkerLifecycle> = Arc::clone(&controller) as _;
+        registry.touch(9191, &hook);
+        assert_eq!(registry.active_count(), 1);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while registry.active_count() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(registry.active_count(), 0);
     }
 }

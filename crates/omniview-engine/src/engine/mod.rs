@@ -812,7 +812,7 @@ impl OmniViewEngine {
     }
 
     pub fn entitlement_status(&self) -> EntitlementStatus {
-        self.entitlement.status()
+        self.entitlement.status_with_host(self.host.as_ref())
     }
 
     pub fn entitlement_apply_token(&self, token_json: &str) -> Result<EntitlementStatus, AppError> {
@@ -855,7 +855,8 @@ impl OmniViewEngine {
             .unwrap_or(false);
         // Paid tiers never see ads; with no sponsor payload shipped, the slot
         // stays disabled regardless of consent.
-        let is_free_tier = self.entitlement.status().tier == EntitlementTier::Free;
+        let is_free_tier =
+            self.entitlement.status_with_host(self.host.as_ref()).tier == EntitlementTier::Free;
         AdSlotConfig {
             enabled: is_free_tier && ad_consent_granted,
             delay_ms: 1500,

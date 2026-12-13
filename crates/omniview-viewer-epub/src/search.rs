@@ -174,7 +174,7 @@ fn extract_block_spans(html: &str) -> Vec<BlockSpan> {
     // Fill each segment's raw UTF-16 base within the full block text.
     for span in &mut spans {
         let mut base = 0usize;
-        let mut prev_end: Option<usize> = None;
+        let mut prev_end: Option<usize> = Some(span.full.0);
         for seg in &mut span.segments {
             if let Some(prev) = prev_end {
                 base += strip_html_to_raw_utf16_text(&html[prev..seg.0])
@@ -1032,12 +1032,17 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
         *raw_u16_len += ch.len_utf16();
     };
 
+    const VOID_TAGS: &[&str] = &[
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+        "source", "track", "wbr",
+    ];
+
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            let Some(gt_rel) = html[i..].find('>') else {
+            let Some(tag_end) = find_tag_end_quoted(html, i) else {
                 break;
             };
-            let tag_inner = html[i + 1..i + gt_rel].trim();
+            let tag_inner = html[i + 1..tag_end - 1].trim();
             let lower_tag = tag_inner.to_ascii_lowercase();
             let tag_name = lower_tag
                 .trim_start_matches('/')
@@ -1045,17 +1050,24 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
                 .next()
                 .unwrap_or("");
             let is_closing = lower_tag.starts_with('/');
+            let is_void_or_self_closing = VOID_TAGS.contains(&tag_name) || lower_tag.ends_with('/');
 
             let hides_subtree = matches!(
                 tag_name,
                 "rt" | "rp" | "annotation" | "script" | "style" | "template"
             ) || (!is_closing && tag_hides_subtree(&lower_tag));
-            if hides_subtree || (is_closing && skip_stack.iter().any(|t| t == tag_name)) {
+            let nested_same_hidden = !is_closing
+                && !is_void_or_self_closing
+                && skip_stack.last().is_some_and(|top| top == tag_name);
+            if hides_subtree
+                || nested_same_hidden
+                || (is_closing && skip_stack.iter().any(|t| t == tag_name))
+            {
                 if is_closing {
                     if let Some(pos) = skip_stack.iter().rposition(|t| t == tag_name) {
                         skip_stack.truncate(pos);
                     }
-                } else if !lower_tag.ends_with('/') {
+                } else if !is_void_or_self_closing {
                     skip_stack.push(tag_name.to_string());
                 }
                 skip_subtree_depth = skip_stack.len();
@@ -1091,7 +1103,7 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
                     pending_hard_space = true;
                 }
             }
-            i += gt_rel + 1;
+            i = tag_end;
             continue;
         }
         if skip_subtree_depth == 0 && bytes[i] == b'&' {
@@ -1533,5 +1545,29 @@ world</p><p data-ov-block="1"><td>苹果</td><td>香蕉</td></p>"#;
         assert_eq!(cross.total_hits, 1);
         assert_eq!(cross.hits[0].block_index, 0);
         assert_eq!(cross.hits[0].match_text, "alpha gamma");
+    }
+
+    #[test]
+    fn strip_handles_void_hidden_tags_nested_hidden_spans_and_leading_nested_block() {
+        let (norm, _, _) = strip_html_to_plain_and_raw_u16(
+            r#"<p>Before <img aria-hidden="true" src="x.png"> after</p>"#,
+        );
+        assert_eq!(norm, "Before after");
+
+        let (norm_nested, _, _) = strip_html_to_plain_and_raw_u16(
+            r#"<p><span hidden>secret <span>inner</span> STILL</span> visible</p>"#,
+        );
+        assert_eq!(norm_nested, "visible");
+
+        let html = r#"<blockquote data-ov-block="0"><p data-ov-block="1">Quoted text</p> — Author</blockquote>"#;
+        let spans = extract_block_spans(html);
+        assert_eq!(spans[0].index, 0);
+        assert_eq!(spans[0].segments.len(), 1);
+        // "Quoted text" is 11 UTF-16 code units before " — Author".
+        assert_eq!(spans[0].segments[0].2, 11);
+        let (norm_bq, map_bq) = block_own_text_and_map(html, &spans[0]);
+        assert_eq!(norm_bq, "— Author");
+        let author_pos = norm_bq.find("Author").unwrap();
+        assert_eq!(map_bq[author_pos], 14);
     }
 }

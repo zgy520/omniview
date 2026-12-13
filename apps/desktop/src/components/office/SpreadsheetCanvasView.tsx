@@ -160,6 +160,9 @@ export function SpreadsheetCanvasView({
   const visibleRowCapacity = Math.max(12, Math.ceil((viewportSize.h - HEADER_H) / DEFAULT_ROW_H) + 6);
   const visibleColCapacity = Math.max(8, Math.ceil(viewportSize.w / MIN_COL_W) + 4);
 
+  const onInfoChangeRef = useRef(onInfoChange);
+  onInfoChangeRef.current = onInfoChange;
+
   const ingestRange = useCallback((res: SheetRangeResponse) => {
     chunkCacheRef.current.put(res);
     if (res.col_widths && res.col_widths.length > 0) {
@@ -210,12 +213,12 @@ export function SpreadsheetCanvasView({
         setRangeData(res);
         // Non-first sheets can add complexity reasons (e.g. conditional
         // formatting) once loaded; refresh info once per sheet switch.
-        if (onInfoChange && infoRefreshedSheetRef.current !== sheetIndex) {
+        if (onInfoChangeRef.current && infoRefreshedSheetRef.current !== sheetIndex) {
           infoRefreshedSheetRef.current = sheetIndex;
           void engineClient
             .officeGetInfo(docId)
             .then((nextInfo) => {
-              if (rangeSeqRef.current === seq) onInfoChange(nextInfo);
+              if (rangeSeqRef.current === seq) onInfoChangeRef.current?.(nextInfo);
             })
             .catch(() => {
               infoRefreshedSheetRef.current = -1;
@@ -237,7 +240,6 @@ export function SpreadsheetCanvasView({
     visibleColCapacity,
     ingestRange,
     rangeRetryNonce,
-    onInfoChange,
   ]);
 
   // Keep frozen header rows fetched separately when scrolled past chunk 0

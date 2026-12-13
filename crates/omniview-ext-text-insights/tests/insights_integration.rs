@@ -1599,3 +1599,37 @@ fn excerpt_export_is_byte_capped_and_reports_partial_lines() {
         assert!(resp.line_count < 600);
     }
 }
+
+#[test]
+fn markdown_bookmark_excerpt_without_bookmark_meta_still_populates_previews() {
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/md_bm_prev.log").unwrap(),
+            data: Arc::new(b"2026-12-13 INFO first\n2026-12-13 ERROR boom\n".to_vec()),
+        }),
+        "log",
+    )
+    .unwrap();
+    session
+        .complete_background_index(&CancelToken::new())
+        .unwrap();
+    let resp = session
+        .build_excerpt_with_options(
+            TextExcerptSource::Bookmarks,
+            &[1],
+            false,
+            100,
+            &TextExcerptOptions {
+                format: TextExcerptFormat::Markdown,
+                include_line_numbers: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        resp.content.contains("## Bookmarks Timeline"),
+        "{}",
+        resp.content
+    );
+    assert!(resp.content.contains("ERROR boom"), "{}", resp.content);
+}

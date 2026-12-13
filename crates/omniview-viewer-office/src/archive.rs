@@ -333,8 +333,13 @@ pub(crate) fn sniff_media_mime(bytes: &[u8]) -> Option<&'static str> {
         Some("image/tiff")
     } else {
         // SVG is text: allow an XML prolog / comments before the root element.
-        let head = &bytes[..bytes.len().min(4096)];
-        let text = std::str::from_utf8(head).ok()?;
+        // Back up at most 3 bytes if the 4096-byte prefix ends mid-UTF-8 char.
+        let max_end = bytes.len().min(4096);
+        let mut end = max_end;
+        while end > max_end.saturating_sub(4) && std::str::from_utf8(&bytes[..end]).is_err() {
+            end -= 1;
+        }
+        let text = std::str::from_utf8(&bytes[..end]).ok()?;
         let trimmed = text.trim_start_matches('\u{feff}').trim_start();
         if trimmed.starts_with("<svg")
             || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"))
@@ -828,15 +833,19 @@ enum CssPolicy {
     Slide,
 }
 
-/// Rewrite every `<number>px` length in a value clamped to `[min, max]`.
-fn clamp_css_px_lengths(val: &str, min: f64, max: f64) -> String {
+/// Rewrite CSS length tokens in a value clamped to `[min_px, max_px]` (scaled
+/// proportionally for non-px absolute/relative units, case-insensitively).
+fn clamp_css_px_lengths(val: &str, min_px: f64, max_px: f64) -> String {
     let mut out = String::with_capacity(val.len());
     let bytes = val.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        let is_num_start = bytes[i].is_ascii_digit()
-            || (bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit())
-            || (bytes[i] == b'.' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit());
+        let prev_is_ident = i > 0
+            && (bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'#' | b'-' | b'_'));
+        let is_num_start = !prev_is_ident
+            && (bytes[i].is_ascii_digit()
+                || (bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit())
+                || (bytes[i] == b'.' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()));
         if is_num_start {
             let start = i;
             if bytes[i] == b'-' {
@@ -845,10 +854,43 @@ fn clamp_css_px_lengths(val: &str, min: f64, max: f64) -> String {
             while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
                 i += 1;
             }
-            if val[i..].starts_with("px") {
-                if let Ok(n) = val[start..i].parse::<f64>() {
-                    out.push_str(&format!("{}px", n.clamp(min, max)));
-                    i += 2;
+            let unit_start = i;
+            if i < bytes.len() && bytes[i] == b'%' {
+                i += 1;
+            } else {
+                while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+            }
+            let unit_raw = &val[unit_start..i];
+            let unit_lower = unit_raw.to_ascii_lowercase();
+            let bounds = match unit_lower.as_str() {
+                "px" => Some((min_px, max_px)),
+                "pt" => Some((min_px * 0.75, max_px * 0.75)),
+                "pc" => Some((min_px / 16.0, max_px / 16.0)),
+                "in" => Some((min_px / 96.0, max_px / 96.0)),
+                "cm" => Some((min_px / 37.795, max_px / 37.795)),
+                "mm" => Some((min_px / 3.7795, max_px / 3.7795)),
+                "q" => Some((min_px * 0.945, max_px * 0.945)),
+                "em" | "rem" | "ch" | "ex" | "lh" => Some((
+                    (min_px / 16.0).min(0.0).max(min_px),
+                    (max_px / 16.0).max(1.0),
+                )),
+                "vw" | "vh" | "vmin" | "vmax" => {
+                    Some((if min_px < 0.0 { -100.0 } else { 0.0 }, 100.0))
+                }
+                "%" => Some((if min_px < 0.0 { -200.0 } else { 0.0 }, 400.0)),
+                _ => None,
+            };
+            if let Some((u_min, u_max)) = bounds {
+                if let Ok(n) = val[start..unit_start].parse::<f64>() {
+                    if n >= u_min && n <= u_max {
+                        out.push_str(&val[start..unit_start]);
+                        out.push_str(&unit_lower);
+                    } else {
+                        let clamped = n.clamp(u_min, u_max);
+                        out.push_str(&format!("{clamped}{unit_lower}"));
+                    }
                     continue;
                 }
             }
@@ -1743,5 +1785,24 @@ mod tests {
         let (_, mime) = store.read_media("fake").expect("jpeg in png clothing");
         assert_eq!(mime, "image/jpeg");
         assert!(store.read_media("evil").is_err());
+    }
+
+    #[test]
+    fn clamps_uppercase_px_and_non_px_units_and_sniffs_svg_across_4096_utf8_boundary() {
+        let css_html = sanitize_office_html(
+            r#"<div style="position:absolute;left:-99999PX;width:99999PT;font-size:9999vw">x</div>"#,
+        );
+        assert!(!css_html.contains("99999"), "got: {css_html}");
+        assert!(!css_html.contains("9999vw"), "got: {css_html}");
+        assert!(css_html.contains("font-size:100vw"), "got: {css_html}");
+
+        // Place a 3-byte UTF-8 CJK character ('中') straddling byte 4096.
+        let mut svg = b"<svg xmlns='http://www.w3.org/2000/svg'><!-- ".to_vec();
+        while svg.len() < 4095 {
+            svg.push(b'a');
+        }
+        svg.extend_from_slice("中".as_bytes());
+        svg.extend_from_slice(b" --></svg>");
+        assert_eq!(sniff_media_mime(&svg), Some("image/svg+xml"));
     }
 }

@@ -627,12 +627,12 @@ mod winhttp {
         Ok(ms as i32)
     }
 
-    /// Applies the remaining budget to every WinHTTP stage. The session handle is private to
-    /// this fetch, so refreshing timeouts mid-request affects nothing else.
-    fn refresh_timeouts(session: HINTERNET, deadline: Instant) -> Result<(), AppError> {
+    /// Applies the remaining budget to every WinHTTP stage on `handle` (session before
+    /// `WinHttpOpenRequest`, and request afterwards).
+    fn refresh_timeouts(handle: HINTERNET, deadline: Instant) -> Result<(), AppError> {
         let timeout = stage_timeout_ms(deadline)?;
         unsafe {
-            let _ = WinHttpSetTimeouts(session, timeout, timeout, timeout, timeout);
+            let _ = WinHttpSetTimeouts(handle, timeout, timeout, timeout, timeout);
         }
         Ok(())
     }
@@ -657,7 +657,7 @@ mod winhttp {
         }
     }
 
-    fn query_header_string(request: HINTERNET, level: u32) -> Option<String> {
+    fn query_header_string_at(request: HINTERNET, level: u32, index: &mut u32) -> Option<String> {
         let mut len: u32 = 0;
         let _ = unsafe {
             WinHttpQueryHeaders(
@@ -666,7 +666,7 @@ mod winhttp {
                 ptr::null(),
                 ptr::null_mut(),
                 &mut len,
-                ptr::null_mut(),
+                index,
             )
         };
         if len == 0 || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
@@ -682,7 +682,7 @@ mod winhttp {
                 ptr::null(),
                 buf.as_mut_ptr().cast::<c_void>(),
                 &mut actual_bytes,
-                ptr::null_mut(),
+                index,
             )
         };
         if ok == 0 {
@@ -692,6 +692,27 @@ mod winhttp {
         let slice = &buf[..units.min(buf.len())];
         let trimmed_len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
         Some(String::from_utf16_lossy(&slice[..trimmed_len]))
+    }
+
+    fn query_header_string(request: HINTERNET, level: u32) -> Option<String> {
+        let mut index = 0u32;
+        query_header_string_at(request, level, &mut index)
+    }
+
+    fn query_all_header_values(request: HINTERNET, level: u32) -> Option<String> {
+        let mut index = 0u32;
+        let mut values = Vec::new();
+        for _ in 0..64 {
+            let Some(val) = query_header_string_at(request, level, &mut index) else {
+                break;
+            };
+            values.push(val);
+        }
+        if values.is_empty() {
+            None
+        } else {
+            Some(values.join(", "))
+        }
     }
 
     pub(super) fn fetch_https_single(
@@ -766,7 +787,7 @@ mod winhttp {
 
         let accept_header =
             to_wide_null("Accept: image/avif,image/webp,image/png,image/jpeg,image/gif,image/bmp,image/x-icon\r\n");
-        refresh_timeouts(session.0, deadline)?;
+        refresh_timeouts(request.0, deadline)?;
         let sent = unsafe {
             WinHttpSendRequest(
                 request.0,
@@ -781,7 +802,7 @@ mod winhttp {
         if sent == 0 {
             return Err(AppError::internal("winhttp send failed"));
         }
-        refresh_timeouts(session.0, deadline)?;
+        refresh_timeouts(request.0, deadline)?;
         if unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) } == 0 {
             return Err(AppError::internal("winhttp response failed"));
         }
@@ -805,13 +826,13 @@ mod winhttp {
         let content_type =
             query_header_string(request.0, WINHTTP_QUERY_CONTENT_TYPE).unwrap_or_default();
         let mime = validate_raster_mime(&content_type)?;
-        let cache_control = query_header_string(request.0, WINHTTP_QUERY_CACHE_CONTROL);
+        let cache_control = query_all_header_values(request.0, WINHTTP_QUERY_CACHE_CONTROL);
 
         let mut bytes = Vec::new();
         loop {
-            // Re-arm the receive timeout with the true remaining budget so a trickling body
-            // cannot stretch past the total deadline one stage timeout at a time.
-            refresh_timeouts(session.0, deadline)?;
+            // Re-arm the receive timeout on the request handle with the true remaining budget
+            // so a trickling body cannot stretch past the total deadline.
+            refresh_timeouts(request.0, deadline)?;
             let mut available: u32 = 0;
             if unsafe { WinHttpQueryDataAvailable(request.0, &mut available) } == 0 {
                 return Err(AppError::internal("winhttp query data failed"));
@@ -823,6 +844,7 @@ mod winhttp {
             if bytes.len().saturating_add(chunk_len) > MAX_REMOTE_IMAGE_BYTES {
                 return Err(AppError::permission_denied("remote_image_too_large"));
             }
+            refresh_timeouts(request.0, deadline)?;
             let mut chunk = vec![0u8; chunk_len];
             let mut read_len: u32 = 0;
             if unsafe {
