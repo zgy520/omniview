@@ -1285,4 +1285,77 @@ describe('ImageViewer component', () => {
     expect(getInfo).toHaveBeenCalledTimes(2);
   });
 
+  it('S5: defers intermediate tiled image mounts during rapid wheel zoom and mounts only settled z=0 tiles', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+      width: 8000,
+      height: 8000,
+      format: 'PNG',
+      color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
+      has_alpha: false,
+      file_size: 5543434,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: true,
+      tile_size: 512,
+      tile_cols: 16,
+      tile_rows: 16,
+      preview_width: 1600,
+      preview_height: 1600,
+      exif: {
+        orientation: 1,
+        camera_make: null,
+        camera_model: null,
+        lens_model: null,
+        date_time: null,
+        exposure_time: null,
+        f_number: null,
+        iso: null,
+        focal_length: null,
+        gps_coords: null,
+      },
+    });
+    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
+      {
+        uri: 'file:///D:/images/huge-s5.png',
+        display_name: 'huge-s5.png',
+        size_bytes: 5543434,
+        modified_at: null,
+      },
+    ]);
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ImageViewer
+          tab={{ ...baseImageTab, doc_id: 302, uri: 'file:///D:/images/huge-s5.png' }}
+          onNavigateUri={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('Tiled')).toBeInTheDocument();
+    const stage = screen.getByTestId('image-stage');
+    const layer = screen.getByTestId('image-transform-layer');
+    const initialTransform = layer.style.transform;
+
+    // Rapid wheel zoom burst across intermediate z=2 / z=1 levels all the way to >= 100% (z=0)
+    for (let i = 0; i < 12; i += 1) {
+      fireEvent.wheel(stage, { deltaY: -120 });
+    }
+
+    // CSS transform updates immediately at 60/120fps, while intermediate tiles do not mount mid-burst
+    expect(layer.style.transform).not.toBe(initialTransform);
+    expect(screen.queryAllByTestId(/^image-tile-z[123]-/)).toHaveLength(0);
+    expect(screen.queryAllByTestId(/^image-tile-\d+-\d+$/)).toHaveLength(0);
+
+    // After gesture settle window, only settled z=0 tiles mount (never intermediate z=2 / z=1)
+    await waitFor(() => {
+      expect(screen.queryAllByTestId(/^image-tile-\d+-\d+$/).length).toBeGreaterThan(0);
+    });
+    expect(screen.queryAllByTestId(/^image-tile-z[123]-/)).toHaveLength(0);
+  });
+
 });

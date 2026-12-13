@@ -74,6 +74,8 @@ import type {
   ImageTabViewState,
 } from '../types/engine';
 
+const TILE_GESTURE_SETTLE_MS = 90;
+
 interface ImageViewerProps {
   tab: DocOpenResponse;
   onNavigateUri: (uri: string, fallbackUris?: string[]) => void;
@@ -155,6 +157,8 @@ export function ImageViewer({
   } | null>(null);
   const moreMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const inertiaRafRef = useRef<number | null>(null);
+  const tileSettleTimerRef = useRef<number | null>(null);
+  const deferTileCommitRef = useRef<boolean>(false);
   const mountPerfRef = useRef<number>(performance.now());
   const firstFrameRecordedRef = useRef<boolean>(false);
   const dragRef = useRef<{
@@ -192,6 +196,15 @@ export function ImageViewer({
   const [scale, setScale] = useState<number>(savedView?.scale ?? 1);
   const [tx, setTx] = useState<number>(savedView?.tx ?? 450);
   const [ty, setTy] = useState<number>(savedView?.ty ?? 310);
+  const [tileTransform, setTileTransform] = useState<{
+    scale: number;
+    tx: number;
+    ty: number;
+  }>(() => ({
+    scale: savedView?.scale ?? 1,
+    tx: savedView?.tx ?? 450,
+    ty: savedView?.ty ?? 310,
+  }));
   const [rotation, setRotation] = useState<number>(normalizeRotation(savedView?.rotation ?? 0));
   const [flipH, setFlipH] = useState<boolean>(savedView?.flipH ?? false);
   const [flipV, setFlipV] = useState<boolean>(savedView?.flipV ?? false);
@@ -283,6 +296,50 @@ export function ImageViewer({
     }
   }, []);
 
+  const clearDeferredTileCommit = useCallback(() => {
+    if (tileSettleTimerRef.current !== null) {
+      window.clearTimeout(tileSettleTimerRef.current);
+      tileSettleTimerRef.current = null;
+    }
+    deferTileCommitRef.current = false;
+  }, []);
+
+  const flushTileTransform = useCallback(() => {
+    clearDeferredTileCommit();
+    const cur = latestRef.current;
+    setTileTransform((prev) =>
+      prev.scale === cur.scale && prev.tx === cur.tx && prev.ty === cur.ty
+        ? prev
+        : { scale: cur.scale, tx: cur.tx, ty: cur.ty },
+    );
+  }, [clearDeferredTileCommit]);
+
+  const scheduleDeferredTileTransform = useCallback(() => {
+    deferTileCommitRef.current = true;
+    if (tileSettleTimerRef.current !== null) {
+      window.clearTimeout(tileSettleTimerRef.current);
+    }
+    tileSettleTimerRef.current = window.setTimeout(() => {
+      tileSettleTimerRef.current = null;
+      deferTileCommitRef.current = false;
+      const cur = latestRef.current;
+      setTileTransform((prev) =>
+        prev.scale === cur.scale && prev.tx === cur.tx && prev.ty === cur.ty
+          ? prev
+          : { scale: cur.scale, tx: cur.tx, ty: cur.ty },
+      );
+    }, TILE_GESTURE_SETTLE_MS);
+  }, []);
+
+  useEffect(() => {
+    if (deferTileCommitRef.current) return;
+    setTileTransform((prev) =>
+      prev.scale === scale && prev.tx === tx && prev.ty === ty
+        ? prev
+        : { scale, tx, ty },
+    );
+  }, [scale, tx, ty]);
+
   const flashHud = useCallback((label: string) => {
     setHudText(label);
     if (hudTimerRef.current !== null) {
@@ -354,6 +411,7 @@ export function ImageViewer({
     const unregister = registerViewerFlusher(tab.doc_id, persistImageState);
     return () => {
       stopInertia();
+      clearDeferredTileCommit();
       animSeqRef.current += 1;
       animDecoderEpochRef.current += 1;
       if (animPlayTimerRef.current !== null) {
@@ -373,7 +431,7 @@ export function ImageViewer({
       unregister();
       void persistImageState();
     };
-  }, [tab.doc_id, stopInertia, persistImageState]);
+  }, [tab.doc_id, stopInertia, clearDeferredTileCommit, persistImageState]);
 
   useEffect(() => {
     if (info && (baseImgLoaded || imageLoadError)) {
@@ -593,6 +651,7 @@ export function ImageViewer({
   const applyFit = useCallback(() => {
     if (!info) return;
     stopInertia();
+    clearDeferredTileCommit();
     const fit = computeImageFitTransform(info, rotation, stageSize.w, stageSize.h, 'window');
     setFitKind('window');
     latestRef.current.tx = fit.tx;
@@ -602,11 +661,12 @@ export function ImageViewer({
     setTx(fit.tx);
     setTy(fit.ty);
     flashHud(t('image_viewer.fit_window'));
-  }, [info, rotation, stageSize.w, stageSize.h, stopInertia, flashHud, t]);
+  }, [info, rotation, stageSize.w, stageSize.h, stopInertia, clearDeferredTileCommit, flashHud, t]);
 
   const applyFitWidth = useCallback(() => {
     if (!info) return;
     stopInertia();
+    clearDeferredTileCommit();
     const fit = computeImageFitTransform(info, rotation, stageSize.w, stageSize.h, 'width');
     setFitKind('width');
     latestRef.current.tx = fit.tx;
@@ -616,10 +676,11 @@ export function ImageViewer({
     setTx(fit.tx);
     setTy(fit.ty);
     flashHud(t('image_viewer.fit_width'));
-  }, [info, rotation, stageSize.w, stageSize.h, stopInertia, flashHud, t]);
+  }, [info, rotation, stageSize.w, stageSize.h, stopInertia, clearDeferredTileCommit, flashHud, t]);
 
   const applyActualSize = useCallback(() => {
     stopInertia();
+    clearDeferredTileCommit();
     setFitKind('custom');
     latestRef.current.tx = stageSize.w / 2;
     latestRef.current.ty = stageSize.h / 2;
@@ -628,15 +689,21 @@ export function ImageViewer({
     setTx(stageSize.w / 2);
     setTy(stageSize.h / 2);
     flashHud(t('image_viewer.actual_size'));
-  }, [stageSize.w, stageSize.h, stopInertia, flashHud, t]);
+  }, [stageSize.w, stageSize.h, stopInertia, clearDeferredTileCommit, flashHud, t]);
 
   const shellCtrlRef = useRef({
     applyFitWidth,
     applyFit,
     applyActualSize,
     fitKind,
-    zoomIn: () => zoomAtPoint(latestRef.current.scale * 1.25, stageSize.w / 2, stageSize.h / 2),
-    zoomOut: () => zoomAtPoint(latestRef.current.scale / 1.25, stageSize.w / 2, stageSize.h / 2),
+    zoomIn: () => {
+      clearDeferredTileCommit();
+      zoomAtPoint(latestRef.current.scale * 1.25, stageSize.w / 2, stageSize.h / 2);
+    },
+    zoomOut: () => {
+      clearDeferredTileCommit();
+      zoomAtPoint(latestRef.current.scale / 1.25, stageSize.w / 2, stageSize.h / 2);
+    },
     resetZoom: () => {
       const pref = useAppStore.getState().defaultFitMode;
       if (pref === 'fit_width') applyFitWidth();
@@ -651,8 +718,14 @@ export function ImageViewer({
     applyFit,
     applyActualSize,
     fitKind,
-    zoomIn: () => zoomAtPoint(latestRef.current.scale * 1.25, stageSize.w / 2, stageSize.h / 2),
-    zoomOut: () => zoomAtPoint(latestRef.current.scale / 1.25, stageSize.w / 2, stageSize.h / 2),
+    zoomIn: () => {
+      clearDeferredTileCommit();
+      zoomAtPoint(latestRef.current.scale * 1.25, stageSize.w / 2, stageSize.h / 2);
+    },
+    zoomOut: () => {
+      clearDeferredTileCommit();
+      zoomAtPoint(latestRef.current.scale / 1.25, stageSize.w / 2, stageSize.h / 2);
+    },
     resetZoom: () => {
       const pref = useAppStore.getState().defaultFitMode;
       if (pref === 'fit_width') applyFitWidth();
@@ -688,6 +761,7 @@ export function ImageViewer({
   const rotateBy = useCallback(
     (deltaDeg: number) => {
       stopInertia();
+      clearDeferredTileCommit();
       const next = normalizeRotation(latestRef.current.rotation + deltaDeg);
       latestRef.current.rotation = next;
       setRotation(next);
@@ -702,7 +776,7 @@ export function ImageViewer({
       }
       flashHud(`${next}°`);
     },
-    [info, fitKind, stageSize.w, stageSize.h, stopInertia, flashHud],
+    [info, fitKind, stageSize.w, stageSize.h, stopInertia, clearDeferredTileCommit, flashHud],
   );
 
   const animSupported = Boolean(
@@ -917,6 +991,7 @@ export function ImageViewer({
 
   const handleResetView = useCallback(() => {
     stopInertia();
+    clearDeferredTileCommit();
     setRotation(0);
     latestRef.current.rotation = 0;
     setFlipH(false);
@@ -936,7 +1011,17 @@ export function ImageViewer({
       setTy(fit.ty);
     }
     flashHud(t('image_viewer.reset_view'));
-  }, [info, stageSize.w, stageSize.h, stopInertia, setStageBg, setCheckerMode, flashHud, t]);
+  }, [
+    info,
+    stageSize.w,
+    stageSize.h,
+    stopInertia,
+    clearDeferredTileCommit,
+    setStageBg,
+    setCheckerMode,
+    flashHud,
+    t,
+  ]);
 
   const handlePrintImage = useCallback(() => {
     if (!info || imageLoadError || typeof document === 'undefined' || typeof window === 'undefined') {
@@ -1194,6 +1279,9 @@ export function ImageViewer({
         stageSize.w,
         stageSize.h,
       );
+      if (info?.is_tiled) {
+        scheduleDeferredTileTransform();
+      }
       latestRef.current.tx = clamped.tx;
       latestRef.current.ty = clamped.ty;
       setTx(clamped.tx);
@@ -1204,11 +1292,15 @@ export function ImageViewer({
     const cx = rect ? e.clientX - rect.left : stageSize.w / 2;
     const cy = rect ? e.clientY - rect.top : stageSize.h / 2;
     const factor = computeWheelZoomFactor(e.deltaY, e.ctrlKey);
-    zoomAtPoint(scale * factor, cx, cy);
+    if (info?.is_tiled) {
+      scheduleDeferredTileTransform();
+    }
+    zoomAtPoint(latestRef.current.scale * factor, cx, cy);
   }
 
   function handleDoubleClick(e: ReactMouseEvent<HTMLDivElement>) {
     if (!info) return;
+    clearDeferredTileCommit();
     if (fitKind === 'window') {
       const rect = stageRef.current?.getBoundingClientRect();
       const cx = rect ? e.clientX - rect.left : stageSize.w / 2;
@@ -1389,8 +1481,7 @@ export function ImageViewer({
       const sig = tiles.map((tile) => `${tile.z}:${tile.x}:${tile.y}`).join(',');
       if (sig !== lastTileSignatureRef.current) {
         lastTileSignatureRef.current = sig;
-        setTx(nextTx);
-        setTy(nextTy);
+        scheduleDeferredTileTransform();
       }
     }
   }
@@ -1411,6 +1502,9 @@ export function ImageViewer({
         const panDy = geo.cy - pinchRef.current.cy;
         pinchRef.current.cx = geo.cx;
         pinchRef.current.cy = geo.cy;
+        if (info?.is_tiled) {
+          scheduleDeferredTileTransform();
+        }
         if (panDx !== 0 || panDy !== 0) {
           const clamped = clampImagePan(
             latestRef.current.tx + panDx,
@@ -1459,20 +1553,29 @@ export function ImageViewer({
   }
 
   function handlePointerUp(e?: PointerEvent<HTMLDivElement>) {
+    let pinchEnded = false;
     if (e) {
       pointersRef.current.delete(e.pointerId);
-      if (pointersRef.current.size < 2) {
+      if (pointersRef.current.size < 2 && pinchRef.current) {
         pinchRef.current = null;
+        pinchEnded = true;
       }
     }
-    if (!dragRef.current.active) return;
+    if (!dragRef.current.active) {
+      if (pinchEnded) flushTileTransform();
+      return;
+    }
     dragRef.current.active = false;
-    if (!panCaps.any) return;
+    if (!panCaps.any) {
+      if (pinchEnded) flushTileTransform();
+      return;
+    }
     let vx = dragRef.current.vx;
     let vy = dragRef.current.vy;
     if (Math.hypot(vx, vy) < 1.8) {
       setTx(latestRef.current.tx);
       setTy(latestRef.current.ty);
+      flushTileTransform();
       return;
     }
 
@@ -1483,6 +1586,7 @@ export function ImageViewer({
         inertiaRafRef.current = null;
         setTx(latestRef.current.tx);
         setTy(latestRef.current.ty);
+        flushTileTransform();
         return;
       }
       const clamped = clampImagePan(
@@ -1516,12 +1620,31 @@ export function ImageViewer({
 
   const visibleTiles = useMemo(
     () =>
-      computeVisibleImageTiles(info, scale, tx, ty, rotation, stageSize.w, stageSize.h, {
-        dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-        flipH,
-        flipV,
-      }),
-    [info, scale, tx, ty, rotation, stageSize.w, stageSize.h, flipH, flipV],
+      computeVisibleImageTiles(
+        info,
+        tileTransform.scale,
+        tileTransform.tx,
+        tileTransform.ty,
+        rotation,
+        stageSize.w,
+        stageSize.h,
+        {
+          dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+          flipH,
+          flipV,
+        },
+      ),
+    [
+      info,
+      tileTransform.scale,
+      tileTransform.tx,
+      tileTransform.ty,
+      rotation,
+      stageSize.w,
+      stageSize.h,
+      flipH,
+      flipV,
+    ],
   );
   lastTileSignatureRef.current = visibleTiles
     .map((tile) => `${tile.z}:${tile.x}:${tile.y}`)

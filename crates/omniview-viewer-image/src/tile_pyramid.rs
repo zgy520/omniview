@@ -9,7 +9,8 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 pub const TILE_THRESHOLD: u32 = 4096;
 pub const PREVIEW_MAX_EDGE: u32 = 1600;
@@ -21,6 +22,7 @@ pub const MAX_TILE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_THUMB_CACHE_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_PREVIEW_CACHE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_DECODED_POOL_BYTES: usize = 160 * 1024 * 1024;
+pub const DEFAULT_TRANSIENT_OVERSIZED_TTL: Duration = Duration::from_millis(1500);
 pub const MAX_DECODE_DIMENSION: u32 = 24_000;
 pub const MAX_DECODE_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
 /// Hard resident budget for one pyramid's retained decoded layers. A single
@@ -430,9 +432,170 @@ struct DecodedPoolEntry {
     slots: [Weak<Mutex<Option<Arc<DynamicImage>>>>; 4],
 }
 
+struct TransientOversizedEntry {
+    pyramid_id: u64,
+    image: Arc<DynamicImage>,
+    bytes: usize,
+    expires_at: Instant,
+}
+
+#[derive(Default)]
+struct TransientOversizedState {
+    entry: Option<TransientOversizedEntry>,
+    reaper_running: bool,
+}
+
+/// Global single-slot transient cache for oversized images (`> max_bytes`).
+/// Shares one decoded bitmap across concurrent/sequential visible-tile bursts
+/// and drops it automatically after a short idle TTL without keeping idle threads.
+struct TransientOversizedSlot {
+    ttl: Duration,
+    state: Mutex<TransientOversizedState>,
+    cv: Condvar,
+}
+
+impl TransientOversizedSlot {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            state: Mutex::new(TransientOversizedState::default()),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn get(&self, pyramid_id: u64) -> Option<Arc<DynamicImage>> {
+        let now = Instant::now();
+        let mut expired: Option<TransientOversizedEntry> = None;
+        let hit = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(entry) = st.entry.as_mut() {
+                if now >= entry.expires_at {
+                    expired = st.entry.take();
+                    self.cv.notify_all();
+                    None
+                } else if entry.pyramid_id == pyramid_id {
+                    entry.expires_at = now + self.ttl;
+                    self.cv.notify_all();
+                    Some(Arc::clone(&entry.image))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        drop(expired);
+        hit
+    }
+
+    fn store(self: &Arc<Self>, pyramid_id: u64, image: Arc<DynamicImage>) {
+        if self.ttl.is_zero() {
+            return;
+        }
+        let bytes = estimate_image_bytes(&image);
+        let now = Instant::now();
+        let old = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let old = st.entry.take();
+            st.entry = Some(TransientOversizedEntry {
+                pyramid_id,
+                image,
+                bytes,
+                expires_at: now + self.ttl,
+            });
+            if !st.reaper_running {
+                st.reaper_running = true;
+                let weak = Arc::downgrade(self);
+                if std::thread::Builder::new()
+                    .name("ov-img-transient-reaper".to_string())
+                    .spawn(move || Self::reaper_loop(weak))
+                    .is_err()
+                {
+                    // Never retain an un-reapable oversized buffer if thread creation fails.
+                    let fail_drop = st.entry.take();
+                    st.reaper_running = false;
+                    drop(st);
+                    drop(fail_drop);
+                    drop(old);
+                    return;
+                }
+            }
+            self.cv.notify_all();
+            old
+        };
+        drop(old);
+    }
+
+    fn reaper_loop(weak: Weak<Self>) {
+        let Some(slot) = weak.upgrade() else {
+            return;
+        };
+        let to_drop = {
+            let mut st = slot.state.lock().unwrap_or_else(|p| p.into_inner());
+            loop {
+                let Some(entry) = st.entry.as_ref() else {
+                    st.reaper_running = false;
+                    return;
+                };
+                let now = Instant::now();
+                if now >= entry.expires_at {
+                    let expired = st.entry.take();
+                    st.reaper_running = false;
+                    break expired;
+                }
+                let wait_dur = entry.expires_at.saturating_duration_since(now);
+                let (next_st, _) = slot
+                    .cv
+                    .wait_timeout(st, wait_dur)
+                    .unwrap_or_else(|p| p.into_inner());
+                st = next_st;
+            }
+        };
+        drop(to_drop);
+    }
+
+    fn clear_all(&self) {
+        let old = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let old = st.entry.take();
+            self.cv.notify_all();
+            old
+        };
+        drop(old);
+    }
+
+    fn clear_for(&self, pyramid_id: u64) {
+        let old = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st
+                .entry
+                .as_ref()
+                .is_some_and(|e| e.pyramid_id == pyramid_id)
+            {
+                let old = st.entry.take();
+                self.cv.notify_all();
+                old
+            } else {
+                None
+            }
+        };
+        drop(old);
+    }
+
+    fn current_bytes(&self) -> usize {
+        let now = Instant::now();
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.entry
+            .as_ref()
+            .filter(|e| now < e.expires_at)
+            .map_or(0, |e| e.bytes)
+    }
+}
+
 pub struct DecodedImagePool {
     max_bytes: usize,
     entries: Mutex<VecDeque<DecodedPoolEntry>>,
+    transient: Arc<TransientOversizedSlot>,
 }
 
 impl Default for DecodedImagePool {
@@ -441,12 +604,39 @@ impl Default for DecodedImagePool {
     }
 }
 
+impl Drop for DecodedImagePool {
+    fn drop(&mut self) {
+        self.transient.clear_all();
+    }
+}
+
 impl DecodedImagePool {
     pub fn new(max_bytes: usize) -> Self {
+        Self::with_transient_ttl(max_bytes, DEFAULT_TRANSIENT_OVERSIZED_TTL)
+    }
+
+    pub fn with_transient_ttl(max_bytes: usize, ttl: Duration) -> Self {
         Self {
             max_bytes,
             entries: Mutex::new(VecDeque::new()),
+            transient: Arc::new(TransientOversizedSlot::new(ttl)),
         }
+    }
+
+    pub fn transient_bytes(&self) -> usize {
+        self.transient.current_bytes()
+    }
+
+    pub(crate) fn get_transient(&self, pyramid_id: u64) -> Option<Arc<DynamicImage>> {
+        self.transient.get(pyramid_id)
+    }
+
+    pub(crate) fn store_transient(&self, pyramid_id: u64, image: Arc<DynamicImage>) {
+        self.transient.store(pyramid_id, image);
+    }
+
+    pub(crate) fn clear_transient_for(&self, pyramid_id: u64) {
+        self.transient.clear_for(pyramid_id);
     }
 
     pub fn get_cached(&self, cache_key: &str) -> Option<CachedPyramidLayers> {
@@ -484,6 +674,7 @@ impl DecodedImagePool {
     }
 
     pub fn clear(&self) {
+        self.transient.clear_all();
         let mut to_clear: Vec<Weak<Mutex<Option<Arc<DynamicImage>>>>> = Vec::new();
         let mut dropped_cached: Vec<Arc<DynamicImage>> = Vec::new();
         {
@@ -618,6 +809,15 @@ pub struct TilePyramid {
     shared_preview_cache: Option<SharedPreviewCache>,
     preview_cache: Mutex<Option<Arc<[u8]>>>,
     tile_cache: Mutex<ByteLruCache<(u32, u32, u32)>>,
+    transient_decoded: Mutex<Weak<DynamicImage>>,
+}
+
+impl Drop for TilePyramid {
+    fn drop(&mut self) {
+        if let Some(pool) = &self.decoded_pool {
+            pool.clear_transient_for(self.pyramid_id);
+        }
+    }
 }
 
 impl TilePyramid {
@@ -647,6 +847,7 @@ impl TilePyramid {
             shared_preview_cache: None,
             preview_cache: Mutex::new(None),
             tile_cache: Mutex::new(ByteLruCache::new(MAX_TILE_CACHE_BYTES)),
+            transient_decoded: Mutex::new(Weak::new()),
         }
     }
 
@@ -685,6 +886,28 @@ impl TilePyramid {
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .map(Arc::clone)
+    }
+
+    fn read_transient_decoded(&self) -> Option<Arc<DynamicImage>> {
+        if let Some(pool) = &self.decoded_pool {
+            if let Some(img) = pool.get_transient(self.pyramid_id) {
+                return Some(img);
+            }
+        }
+        self.transient_decoded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .upgrade()
+    }
+
+    fn store_transient_decoded(&self, img: &Arc<DynamicImage>) {
+        *self
+            .transient_decoded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Arc::downgrade(img);
+        if let Some(pool) = &self.decoded_pool {
+            pool.store_transient(self.pyramid_id, Arc::clone(img));
+        }
     }
 
     fn slot_bytes(slot: &DecodedSlot) -> usize {
@@ -814,11 +1037,18 @@ impl TilePyramid {
             self.touch_pool();
             return Ok(img);
         }
+        if let Some(img) = self.read_transient_decoded() {
+            return Ok(img);
+        }
 
         let gate = self.decode_gate.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(img) = Self::read_slot(&self.decoded) {
             drop(gate);
             self.touch_pool();
+            return Ok(img);
+        }
+        if let Some(img) = self.read_transient_decoded() {
+            drop(gate);
             return Ok(img);
         }
 
@@ -849,7 +1079,9 @@ impl TilePyramid {
         }
         let oriented = Arc::new(apply_exif_orientation(raw, self.orientation));
         if estimate_image_bytes(&oriented) > self.resident_budget() {
-            // Oversized single image: serve transiently, retain nothing.
+            // Oversized single image: share across the active tile burst via the
+            // bounded single-slot transient cache, never retaining permanently.
+            self.store_transient_decoded(&oriented);
             drop(gate);
             self.touch_pool();
             return Ok(oriented);
@@ -1042,6 +1274,13 @@ impl TilePyramid {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
         *self.preview_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .transient_decoded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Weak::new();
+        if let Some(pool) = &self.decoded_pool {
+            pool.clear_transient_for(self.pyramid_id);
+        }
         self.tile_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1554,5 +1793,134 @@ mod tests {
         pool.clear();
         assert_eq!(pool.entry_count(), 0);
         assert_eq!(pool.total_bytes(), 0);
+    }
+
+    #[test]
+    fn oversized_tiles_share_single_decode_across_burst_and_release_on_ttl_replace_and_drop() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{mpsc, Barrier};
+
+        struct CountingHandle {
+            uri: ResourceUri,
+            bytes: Arc<Vec<u8>>,
+            reads: Arc<AtomicUsize>,
+        }
+
+        impl ResourceHandle for CountingHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+        }
+
+        let img = DynamicImage::new_rgba8(800, 800);
+        let mut raw = Vec::new();
+        img.write_to(&mut Cursor::new(&mut raw), ImageFormat::Png)
+            .expect("png");
+        let raw = Arc::new(raw);
+
+        // 800x800 RGBA = 2.56 MB > 1 MB pool budget -> oversized transient path.
+        let pool = Arc::new(DecodedImagePool::with_transient_ttl(
+            1_000_000,
+            Duration::from_millis(80),
+        ));
+        let preview_cache: SharedPreviewCache =
+            Arc::new(Mutex::new(ByteLruCache::new(MAX_PREVIEW_CACHE_BYTES)));
+
+        let reads1 = Arc::new(AtomicUsize::new(0));
+        let h1: Arc<dyn ResourceHandle> = Arc::new(CountingHandle {
+            uri: ResourceUri::parse("file:///D:/oversized_1.png").unwrap(),
+            bytes: Arc::clone(&raw),
+            reads: Arc::clone(&reads1),
+        });
+        let mut p1 = TilePyramid::new(h1, 1, Some(ImageFormat::Png));
+        p1.set_decoded_pool(Arc::clone(&pool));
+        p1.set_shared_preview_cache(Arc::clone(&preview_cache));
+        let p1 = Arc::new(p1);
+
+        assert!(p1.preview_png_arc().is_ok());
+        reads1.store(0, Ordering::SeqCst);
+
+        // Sequential burst of distinct z=0 tiles reuses the single transient decode.
+        for (z, x, y) in [(0, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0)] {
+            let bytes = p1.tile_png_arc(z, x, y).expect("tile");
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+        assert_eq!(reads1.load(Ordering::SeqCst), 1);
+        assert!(p1.decoded.lock().unwrap().is_none());
+        assert!(pool.total_bytes() <= pool.max_bytes());
+        let single_transient_bytes = pool.transient_bytes();
+        assert_eq!(single_transient_bytes, 800 * 800 * 4);
+
+        // Wait for short idle TTL to release transient buffer automatically.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while pool.transient_bytes() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            pool.transient_bytes(),
+            0,
+            "transient oversized slot must auto-release after idle TTL"
+        );
+
+        // Concurrent burst after TTL expiry decodes once across all 4 threads.
+        p1.trim_caches();
+        reads1.store(0, Ordering::SeqCst);
+        let coords = [(0, 0, 0), (0, 1, 0), (0, 0, 1), (0, 1, 1)];
+        let barrier = Arc::new(Barrier::new(coords.len()));
+        let (tx, rx) = mpsc::channel();
+        let mut handles = Vec::with_capacity(coords.len());
+        for (z, x, y) in coords {
+            let p1 = Arc::clone(&p1);
+            let barrier = Arc::clone(&barrier);
+            let tx = tx.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let _ = tx.send(p1.tile_png_arc(z, x, y));
+            }));
+        }
+        drop(tx);
+        for _ in 0..coords.len() {
+            let res = rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("concurrent oversized tile timeout");
+            assert!(res.expect("tile").starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+        for h in handles {
+            h.join().expect("join");
+        }
+        assert_eq!(reads1.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.transient_bytes(), single_transient_bytes);
+
+        // Global 1-slot cap: second oversized pyramid replaces slot without doubling transient peak.
+        let reads2 = Arc::new(AtomicUsize::new(0));
+        let h2: Arc<dyn ResourceHandle> = Arc::new(CountingHandle {
+            uri: ResourceUri::parse("file:///D:/oversized_2.png").unwrap(),
+            bytes: raw,
+            reads: Arc::clone(&reads2),
+        });
+        let mut p2 = TilePyramid::new(h2, 1, Some(ImageFormat::Png));
+        p2.set_decoded_pool(Arc::clone(&pool));
+        p2.set_shared_preview_cache(preview_cache);
+        assert!(p2.tile_png_arc(0, 0, 0).is_ok());
+        assert_eq!(reads2.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.transient_bytes(), single_transient_bytes);
+
+        // Immediate synchronous release when document closes (Drop).
+        drop(p2);
+        assert_eq!(pool.transient_bytes(), 0);
     }
 }
