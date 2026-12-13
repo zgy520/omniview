@@ -680,6 +680,13 @@ impl TilePyramid {
             .map_or(MAX_RESIDENT_DECODED_BYTES, |pool| pool.max_bytes())
     }
 
+    fn read_slot(slot: &DecodedSlot) -> Option<Arc<DynamicImage>> {
+        slot.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(Arc::clone)
+    }
+
     fn slot_bytes(slot: &DecodedSlot) -> usize {
         slot.lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -749,18 +756,8 @@ impl TilePyramid {
         let Some(pool) = &self.decoded_pool else {
             return;
         };
-        let full_opt = self
-            .decoded
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(Arc::clone);
-        let half_opt = self
-            .half_decoded
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(Arc::clone);
+        let full_opt = Self::read_slot(&self.decoded);
+        let half_opt = Self::read_slot(&self.half_decoded);
         let quarter_bytes = self
             .quarter_decoded
             .lock()
@@ -813,23 +810,14 @@ impl TilePyramid {
     }
 
     fn ensure_decoded(&self) -> Result<Arc<DynamicImage>, AppError> {
-        let existing = {
-            let guard = self.decoded.lock().unwrap_or_else(|p| p.into_inner());
-            guard.as_ref().map(Arc::clone)
-        };
-        if let Some(img) = existing {
+        if let Some(img) = Self::read_slot(&self.decoded) {
             self.touch_pool();
             return Ok(img);
         }
 
-        let _gate = self.decode_gate.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(img) = self
-            .decoded
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(Arc::clone)
-        {
+        let gate = self.decode_gate.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(img) = Self::read_slot(&self.decoded) {
+            drop(gate);
             self.touch_pool();
             return Ok(img);
         }
@@ -848,6 +836,7 @@ impl TilePyramid {
                     let mut ig = self.icc_profile.lock().unwrap_or_else(|p| p.into_inner());
                     *ig = Some(Arc::clone(icc));
                 }
+                drop(gate);
                 self.touch_pool();
                 return Ok(cached_full);
             }
@@ -861,6 +850,7 @@ impl TilePyramid {
         let oriented = Arc::new(apply_exif_orientation(raw, self.orientation));
         if estimate_image_bytes(&oriented) > self.resident_budget() {
             // Oversized single image: serve transiently, retain nothing.
+            drop(gate);
             self.touch_pool();
             return Ok(oriented);
         }
@@ -869,6 +859,7 @@ impl TilePyramid {
             Arc::clone(guard.get_or_insert_with(|| Arc::clone(&oriented)))
         };
         self.enforce_resident_budget(0);
+        drop(gate);
         self.touch_pool();
         Ok(arc)
     }
@@ -882,30 +873,15 @@ impl TilePyramid {
     where
         F: FnOnce() -> Result<Arc<DynamicImage>, AppError>,
     {
-        if let Some(img) = slot
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(Arc::clone)
-        {
+        if let Some(img) = Self::read_slot(slot) {
             return Ok(img);
         }
         let _gate = gate.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(img) = slot
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(Arc::clone)
-        {
+        if let Some(img) = Self::read_slot(slot) {
             return Ok(img);
         }
         let parent = parent_fn()?;
-        if let Some(img) = slot
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(Arc::clone)
-        {
+        if let Some(img) = Self::read_slot(slot) {
             return Ok(img);
         }
         let downsampled = Arc::new(downsample_half_fast(&parent));
@@ -977,13 +953,7 @@ impl TilePyramid {
         if let Some(hit) = self.lookup_preview_cache() {
             return Ok(hit);
         }
-        let already_decoded = {
-            self.decoded
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-                .map(Arc::clone)
-        };
+        let already_decoded = Self::read_slot(&self.decoded);
         let encoded = if let Some(img) = already_decoded {
             let preview = resize_max_edge(&img, PREVIEW_MAX_EDGE);
             let icc = self.current_icc();
@@ -1086,14 +1056,7 @@ impl TilePyramid {
         if cancel.is_cancelled() {
             return Err(AppError::internal("thumbnail decode cancelled"));
         }
-        let already_decoded = {
-            self.decoded
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-                .map(Arc::clone)
-        };
-        if let Some(img) = already_decoded {
+        if let Some(img) = Self::read_slot(&self.decoded) {
             let thumb = resize_thumb_fast(&img);
             let icc = self.current_icc();
             return encode_png_with_icc_arc(&thumb, icc.as_deref());
@@ -1496,5 +1459,100 @@ mod tests {
             "ancestor full layer released when cumulative layers exceed budget"
         );
         assert!(pool.total_bytes() <= pool.max_bytes());
+    }
+
+    #[test]
+    fn concurrent_first_tile_requests_with_decoded_pool_do_not_deadlock_or_redecode() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{mpsc, Barrier};
+        use std::time::Duration;
+
+        struct CountingHandle {
+            uri: ResourceUri,
+            bytes: Arc<Vec<u8>>,
+            reads: Arc<AtomicUsize>,
+        }
+
+        impl ResourceHandle for CountingHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+        }
+
+        let img = DynamicImage::new_rgb8(1200, 1200);
+        let mut raw = Vec::new();
+        img.write_to(&mut Cursor::new(&mut raw), ImageFormat::Png)
+            .expect("png");
+        let reads = Arc::new(AtomicUsize::new(0));
+        let handle: Arc<dyn ResourceHandle> = Arc::new(CountingHandle {
+            uri: ResourceUri::parse("file:///D:/concurrent_tiles.png").unwrap(),
+            bytes: Arc::new(raw),
+            reads: Arc::clone(&reads),
+        });
+
+        let pool = Arc::new(DecodedImagePool::new(MAX_DECODED_POOL_BYTES));
+        let preview_cache: SharedPreviewCache =
+            Arc::new(Mutex::new(ByteLruCache::new(MAX_PREVIEW_CACHE_BYTES)));
+        let mut pyramid = TilePyramid::new(handle, 1, Some(ImageFormat::Png));
+        pyramid.set_decoded_pool(Arc::clone(&pool));
+        pyramid.set_shared_preview_cache(preview_cache);
+        let pyramid = Arc::new(pyramid);
+
+        let preview = pyramid.preview_png_arc().expect("preview");
+        assert!(preview.starts_with(b"\x89PNG\r\n\x1a\n"));
+        reads.store(0, Ordering::SeqCst);
+
+        let coords = [(0, 0, 0), (0, 1, 0), (0, 0, 1), (0, 1, 1)];
+        let barrier = Arc::new(Barrier::new(coords.len()));
+        let (tx, rx) = mpsc::channel();
+        let mut handles = Vec::with_capacity(coords.len());
+
+        for (z, x, y) in coords {
+            let pyramid = Arc::clone(&pyramid);
+            let barrier = Arc::clone(&barrier);
+            let tx = tx.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let res = pyramid.tile_png_arc(z, x, y);
+                let _ = tx.send(res);
+            }));
+        }
+        drop(tx);
+
+        for idx in 0..coords.len() {
+            let res = rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|e| {
+                    panic!("tile request {idx} timed out (possible deadlock): {e}")
+                });
+            let bytes = res.expect("tile decode");
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+        for handle in handles {
+            handle.join().expect("thread join");
+        }
+
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.entry_count(), 1);
+        assert!(pool.total_bytes() > 0);
+
+        pyramid.trim_caches();
+        pool.clear();
+        assert_eq!(pool.entry_count(), 0);
+        assert_eq!(pool.total_bytes(), 0);
     }
 }

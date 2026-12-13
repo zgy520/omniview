@@ -553,4 +553,131 @@ mod tests {
         assert_eq!(capped.len(), MAX_SIBLINGS);
         assert!(capped.iter().any(|s| s.uri == "file:///D:/album/4000.jpg"));
     }
+
+    #[test]
+    fn provider_concurrent_first_tiles_after_preview_complete_and_trim_cleanly() {
+        use omniview_core::{EngineEvent, EventSink, InvokeContext};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{mpsc, Barrier};
+
+        struct DummySink;
+        impl EventSink for DummySink {
+            fn emit(&self, _: EngineEvent) {}
+        }
+
+        struct CountingMemHandle {
+            uri: ResourceUri,
+            bytes: Arc<Vec<u8>>,
+            reads: Arc<AtomicUsize>,
+        }
+
+        impl ResourceHandle for CountingMemHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+        }
+
+        let img = DynamicImage::new_rgb8(4200, 4100);
+        let mut png = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .expect("png");
+        let uri = ResourceUri::parse("file:///D:/photos/tiled_concurrent.png").unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let handle: Arc<dyn ResourceHandle> = Arc::new(CountingMemHandle {
+            uri: uri.clone(),
+            bytes: Arc::new(png),
+            reads: Arc::clone(&reads),
+        });
+
+        let provider = ImageViewerProvider::new(None);
+        let req = OpenRequest {
+            uri: &uri,
+            display_name: "tiled_concurrent.png",
+            mime_or_ext: "png",
+            handle,
+        };
+        let session = provider.open(&req).expect("open tiled image");
+        let sink: Arc<dyn EventSink> = Arc::new(DummySink);
+
+        let preview_ctx = InvokeContext {
+            doc_id: 1,
+            doc_uri: &uri,
+            request_id: 1,
+            cancel: CancelToken::new(),
+            sink: Arc::clone(&sink),
+        };
+        let preview = session
+            .as_asset_provider()
+            .expect("asset provider")
+            .read_asset("preview", None, &preview_ctx)
+            .expect("preview");
+        assert_eq!(preview.mime, "image/png");
+        assert!(preview.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        reads.store(0, Ordering::SeqCst);
+
+        let paths = ["tile/0/0/0", "tile/0/1/0", "tile/1/0/0"];
+        let barrier = Arc::new(Barrier::new(paths.len()));
+        let (tx, rx) = mpsc::channel();
+        let mut handles = Vec::with_capacity(paths.len());
+
+        for (idx, sub_path) in paths.into_iter().enumerate() {
+            let session = Arc::clone(&session);
+            let uri = uri.clone();
+            let sink = Arc::clone(&sink);
+            let barrier = Arc::clone(&barrier);
+            let tx = tx.clone();
+            handles.push(std::thread::spawn(move || {
+                let ctx = InvokeContext {
+                    doc_id: 1,
+                    doc_uri: &uri,
+                    request_id: (idx as u64) + 2,
+                    cancel: CancelToken::new(),
+                    sink,
+                };
+                barrier.wait();
+                let res = session
+                    .as_asset_provider()
+                    .expect("asset provider")
+                    .read_asset(sub_path, None, &ctx);
+                let _ = tx.send((sub_path, res));
+            }));
+        }
+        drop(tx);
+
+        for idx in 0..3 {
+            let (sub_path, res) = rx
+                .recv_timeout(Duration::from_secs(15))
+                .unwrap_or_else(|e| {
+                    panic!("provider tile request {idx} timed out (possible deadlock): {e}")
+                });
+            let payload = res.unwrap_or_else(|e| panic!("{sub_path} failed: {e}"));
+            assert_eq!(payload.mime, "image/png");
+            assert!(payload.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+        for handle in handles {
+            handle.join().expect("thread join");
+        }
+
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+        drop(session);
+        provider.trim_memory();
+        assert_eq!(provider.decoded_pool.total_bytes(), 0);
+        assert_eq!(provider.decoded_pool.entry_count(), 0);
+    }
 }
