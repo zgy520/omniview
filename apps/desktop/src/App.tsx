@@ -259,6 +259,9 @@ export function App() {
   const [wakingDocIds, setWakingDocIds] = useState<number[]>([]);
   const closingWindowRef = useRef<boolean>(false);
   const wakingDocIdsRef = useRef<Set<number>>(new Set());
+  const closingDocIdsRef = useRef<Set<number>>(new Set());
+  const closedBeforeHydrationUrisRef = useRef<Set<string>>(new Set());
+  const replaceTabSeqRef = useRef<Map<number, number>>(new Map());
 
   const persistWorkspaceSession = useCallback(async () => {
     if (!restoreSessionRef.current || !sessionHydratedRef.current) return;
@@ -481,7 +484,9 @@ export function App() {
         }
         if (uniqueUris.length > 0) {
           const existingUris = new Set(useAppStore.getState().tabs.map((tb) => tb.uri));
-          const missingUris = uniqueUris.filter((uri) => !existingUris.has(uri));
+          const missingUris = uniqueUris.filter(
+            (uri) => !existingUris.has(uri) && !closedBeforeHydrationUrisRef.current.has(uri),
+          );
           if (launchOpened || missingUris.length === 0) {
             const dormantTabs = missingUris.map((uri) =>
               createDormantTabPlaceholder(uri, allocateDormantDocId()),
@@ -514,37 +519,92 @@ export function App() {
                 },
               },
             );
-            if (!cancelled) {
+            if (cancelled) {
+              if (
+                result.opened &&
+                !useAppStore.getState().tabs.some((tb) => tb.doc_id === result.opened!.doc_id)
+              ) {
+                void engineClient.docClose(result.opened.doc_id).catch(() => {});
+              }
+            } else {
+              let effectiveOpened = result.opened;
+              if (
+                effectiveOpened &&
+                (closedBeforeHydrationUrisRef.current.has(effectiveOpened.uri) ||
+                  (result.openedUri && closedBeforeHydrationUrisRef.current.has(result.openedUri)))
+              ) {
+                void engineClient.docClose(effectiveOpened.doc_id).catch(() => {});
+                effectiveOpened = null;
+              }
+              const liveTabsByUri = new Map(
+                useAppStore.getState().tabs.map((tb) => [tb.uri, tb] as const),
+              );
               const orderedTabs: DocOpenResponse[] = [];
               const dormantIds: number[] = [];
-              const seenCanonicalUris = new Set<string>(
-                result.opened ? [result.opened.uri] : [],
-              );
+              const seenCanonicalUris = new Set<string>();
               let placedOpened = false;
+              let effectiveOpenedConsumed = false;
               for (const uri of uniqueUris) {
-                if (result.failedUris.has(uri)) continue;
-                if (result.opened && uri === result.openedUri) {
-                  orderedTabs.push(result.opened);
-                  placedOpened = true;
-                } else if (
-                  !seenCanonicalUris.has(uri) &&
-                  !useAppStore.getState().tabs.some((tb) => tb.uri === uri)
-                ) {
+                if (result.failedUris.has(uri) || closedBeforeHydrationUrisRef.current.has(uri)) {
+                  continue;
+                }
+                const liveForUri = liveTabsByUri.get(uri);
+                if (liveForUri) {
+                  if (!seenCanonicalUris.has(liveForUri.uri)) {
+                    seenCanonicalUris.add(liveForUri.uri);
+                    orderedTabs.push(liveForUri);
+                  }
+                  if (effectiveOpened && uri === result.openedUri) {
+                    if (effectiveOpened.doc_id !== liveForUri.doc_id) {
+                      void engineClient.docClose(effectiveOpened.doc_id).catch(() => {});
+                    }
+                    effectiveOpenedConsumed = true;
+                  }
+                  continue;
+                }
+                if (effectiveOpened && uri === result.openedUri) {
+                  const liveByCanonical = liveTabsByUri.get(effectiveOpened.uri);
+                  if (liveByCanonical) {
+                    if (!seenCanonicalUris.has(liveByCanonical.uri)) {
+                      seenCanonicalUris.add(liveByCanonical.uri);
+                      orderedTabs.push(liveByCanonical);
+                    }
+                    if (effectiveOpened.doc_id !== liveByCanonical.doc_id) {
+                      void engineClient.docClose(effectiveOpened.doc_id).catch(() => {});
+                    }
+                    effectiveOpenedConsumed = true;
+                  } else if (!seenCanonicalUris.has(effectiveOpened.uri)) {
+                    seenCanonicalUris.add(effectiveOpened.uri);
+                    orderedTabs.push(effectiveOpened);
+                    placedOpened = true;
+                    effectiveOpenedConsumed = true;
+                  }
+                } else if (!seenCanonicalUris.has(uri)) {
                   seenCanonicalUris.add(uri);
                   const dormantId = allocateDormantDocId();
                   dormantIds.push(dormantId);
                   orderedTabs.push(createDormantTabPlaceholder(uri, dormantId));
                 }
               }
-              if (result.opened && !placedOpened) {
-                orderedTabs.push(result.opened);
+              if (effectiveOpened && !placedOpened && !effectiveOpenedConsumed) {
+                if (
+                  liveTabsByUri.has(effectiveOpened.uri) ||
+                  seenCanonicalUris.has(effectiveOpened.uri)
+                ) {
+                  void engineClient.docClose(effectiveOpened.doc_id).catch(() => {});
+                } else {
+                  orderedTabs.push(effectiveOpened);
+                }
               }
               if (orderedTabs.length > 0) {
-                restoreSessionTabs(
+                const discardedIds = restoreSessionTabs(
                   orderedTabs,
-                  result.opened?.doc_id ?? orderedTabs[0].doc_id,
+                  (placedOpened ? effectiveOpened?.doc_id : null) ?? orderedTabs[0].doc_id,
                   dormantIds,
                 );
+                for (const id of discardedIds) {
+                  void engineClient.docClose(id).catch(() => {});
+                }
               }
             }
           }
@@ -553,6 +613,7 @@ export function App() {
 
       if (!cancelled) {
         sessionHydratedRef.current = true;
+        closedBeforeHydrationUrisRef.current.clear();
         // Tabs opened before hydration still need their session persisted.
         void persistWorkspaceSession().catch(() => {});
       }
@@ -804,12 +865,24 @@ export function App() {
       try {
         const startPerf = performance.now();
         const reopened = await engineClient.docOpen(target.uri);
+        if (useAppStore.getState().trayHibernated) {
+          void engineClient.docClose(reopened.doc_id).catch(() => {});
+          return;
+        }
+        const replaced = replaceTab(docId, reopened);
+        if (!replaced) {
+          void engineClient.docClose(reopened.doc_id).catch(() => {});
+          return;
+        }
         useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
         transferRemoteImageConsent(docId, reopened.doc_id);
         setWakeError(docId, null);
         clearShellErrorsForUri(target.uri);
-        replaceTab(docId, reopened);
+        clearShellErrorsForUri(reopened.uri);
       } catch (err) {
+        if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === docId)) {
+          return;
+        }
         // Keep the placeholder: dropping the tab would silently lose the
         // session entry. It stays marked with the error and can be retried,
         // revealed in the folder, opened externally, or removed.
@@ -891,18 +964,37 @@ export function App() {
       if (duplicate) {
         if (options.fragment) setPendingFragment(opened.uri, options.fragment);
         if (useAppStore.getState().hibernatedDocIds.includes(duplicate.doc_id)) {
-          useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
-          replaceTab(duplicate.doc_id, opened);
-          if (options.activate ?? true) selectTab(opened.doc_id);
+          const replaced = replaceTab(duplicate.doc_id, opened);
+          if (replaced) {
+            useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+            if (options.activate ?? true) selectTab(opened.doc_id);
+          } else {
+            const live = useAppStore.getState().tabs.find((tb) => tb.uri === opened.uri);
+            if (live) {
+              void engineClient.docClose(opened.doc_id).catch(() => {});
+              if (options.activate ?? true) selectTab(live.doc_id);
+            } else {
+              const inserted = openTab(opened, { activate: options.activate ?? true });
+              if (inserted) {
+                useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+              } else {
+                void engineClient.docClose(opened.doc_id).catch(() => {});
+              }
+            }
+          }
         } else {
           void engineClient.docClose(opened.doc_id).catch(() => {});
           if (options.activate ?? true) selectTab(duplicate.doc_id);
         }
         return true;
       }
-      useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
       if (options.fragment) setPendingFragment(opened.uri, options.fragment);
-      openTab(opened, { activate: options.activate ?? true });
+      const inserted = openTab(opened, { activate: options.activate ?? true });
+      if (inserted) {
+        useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+      } else {
+        void engineClient.docClose(opened.doc_id).catch(() => {});
+      }
       return true;
     } catch (err) {
       setLastError({ ...normalizeAppError(err), uri, retryKind: 'open' });
@@ -934,16 +1026,15 @@ export function App() {
             if (useAppStore.getState().hibernatedDocIds.includes(existing.doc_id)) {
               await wakeTabIfHibernated(existing.doc_id);
             }
-            return { uri, opened: null as DocOpenResponse | null, existing: true };
+            return { uri, opened: null as DocOpenResponse | null, startPerf: 0, existing: true };
           }
           try {
             const startPerf = performance.now();
             const opened = await engineClient.docOpen(uri);
-            useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
-            return { uri, opened, existing: false };
+            return { uri, opened, startPerf, existing: false };
           } catch (err) {
             setLastError({ ...normalizeAppError(err), uri, retryKind: 'open' as const });
-            return { uri, opened: null, existing: false };
+            return { uri, opened: null, startPerf: 0, existing: false };
           }
         }),
       );
@@ -958,12 +1049,34 @@ export function App() {
             );
           if (duplicate) {
             if (useAppStore.getState().hibernatedDocIds.includes(duplicate.doc_id)) {
-              replaceTab(duplicate.doc_id, result.opened);
+              const replaced = replaceTab(duplicate.doc_id, result.opened);
+              if (replaced) {
+                useAppStore.getState().setDocStartPerf(result.opened.doc_id, result.startPerf);
+              } else {
+                const live = useAppStore
+                  .getState()
+                  .tabs.find((tb) => tb.uri === result.opened!.uri);
+                if (live) {
+                  void engineClient.docClose(result.opened.doc_id).catch(() => {});
+                } else {
+                  const inserted = openTab(result.opened, { activate: false });
+                  if (inserted) {
+                    useAppStore.getState().setDocStartPerf(result.opened.doc_id, result.startPerf);
+                  } else {
+                    void engineClient.docClose(result.opened.doc_id).catch(() => {});
+                  }
+                }
+              }
             } else {
               void engineClient.docClose(result.opened.doc_id).catch(() => {});
             }
           } else {
-            openTab(result.opened, { activate: false });
+            const inserted = openTab(result.opened, { activate: false });
+            if (inserted) {
+              useAppStore.getState().setDocStartPerf(result.opened.doc_id, result.startPerf);
+            } else {
+              void engineClient.docClose(result.opened.doc_id).catch(() => {});
+            }
           }
           anyOpened = true;
         } else if (result.existing) {
@@ -998,18 +1111,29 @@ export function App() {
     reloadingDocIdRef.current = docId;
     try {
       await flushViewerState(docId);
+      if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === docId)) {
+        return;
+      }
       const startPerf = performance.now();
       const reopened = await engineClient.docOpen(target.uri);
+      const replaced = replaceTab(docId, reopened);
+      if (!replaced) {
+        void engineClient.docClose(reopened.doc_id).catch(() => {});
+        return;
+      }
       useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
       // Still the same opening of the file: choices made for it carry over.
       transferRemoteImageConsent(docId, reopened.doc_id);
       clearShellErrorsForUri(target.uri);
-      replaceTab(docId, reopened);
+      clearShellErrorsForUri(reopened.uri);
       // Closing the superseded session is best-effort: the tab already shows
       // the fresh document either way.
       await engineClient.docClose(docId).catch(() => {});
       await refreshRecentFiles();
     } catch (err) {
+      if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === docId)) {
+        return;
+      }
       setLastError({ ...normalizeAppError(err), uri: target.uri, docId, retryKind: 'reload' });
     } finally {
       if (reloadingDocIdRef.current === docId) {
@@ -1024,21 +1148,30 @@ export function App() {
    * what is open; the failure is visible and retryable.
    */
   async function closeOneTab(docId: number): Promise<boolean> {
+    if (closingDocIdsRef.current.has(docId)) return false;
     const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
     if (!target) return true;
-    if (!useAppStore.getState().hibernatedDocIds.includes(docId)) {
-      await flushViewerState(docId);
-      try {
-        await engineClient.docClose(docId);
-      } catch (err) {
-        setLastError({ ...normalizeAppError(err), uri: target.uri, docId, retryKind: 'close' });
-        return false;
+    closingDocIdsRef.current.add(docId);
+    try {
+      if (!useAppStore.getState().hibernatedDocIds.includes(docId)) {
+        await flushViewerState(docId);
+        try {
+          await engineClient.docClose(docId);
+        } catch (err) {
+          setLastError({ ...normalizeAppError(err), uri: target.uri, docId, retryKind: 'close' });
+          return false;
+        }
       }
+      if (!sessionHydratedRef.current) {
+        closedBeforeHydrationUrisRef.current.add(target.uri);
+      }
+      revokeRemoteImageConsent(docId);
+      setWakeError(docId, null);
+      closeTab(docId);
+      return true;
+    } finally {
+      closingDocIdsRef.current.delete(docId);
     }
-    revokeRemoteImageConsent(docId);
-    setWakeError(docId, null);
-    closeTab(docId);
-    return true;
   }
 
   async function handleCloseTab(docId: number) {
@@ -1423,48 +1556,96 @@ export function App() {
     fallbackUris: string[] = [],
   ) {
     const candidates = [primaryUri, ...fallbackUris];
+    const seq = (replaceTabSeqRef.current.get(oldDocId) ?? 0) + 1;
+    replaceTabSeqRef.current.set(oldDocId, seq);
     let skippedErr: AppErrorPayload | null = null;
     let skippedUri: string | null = null;
 
-    for (const nextUri of candidates) {
-      const existing = useAppStore.getState().tabs.find((tb) => tb.uri === nextUri);
-      if (existing) {
-        clearShellErrorsForUri(nextUri);
-        if (existing.doc_id !== oldDocId) {
-          selectTab(existing.doc_id);
+    try {
+      for (const nextUri of candidates) {
+        if (
+          replaceTabSeqRef.current.get(oldDocId) !== seq ||
+          !useAppStore.getState().tabs.some((tb) => tb.doc_id === oldDocId)
+        ) {
+          return;
         }
-        return;
-      }
-      try {
-        const startPerf = performance.now();
-        const opened = await engineClient.docOpen(nextUri);
-        useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
-        clearShellErrorsForUri(nextUri);
-        if (skippedUri) clearShellErrorsForUri(skippedUri);
-        replaceTab(oldDocId, opened);
-        if (skippedErr && skippedUri) {
-          const skippedName = formatResourceUriLocation(skippedUri).fileName;
-          showShellToast(
-            `${skippedName}: ${t(
-              appErrorI18nKey(skippedErr),
-              sanitizeErrorParamsForDisplay(skippedErr.params),
-            )}`,
+        const existing = useAppStore.getState().tabs.find((tb) => tb.uri === nextUri);
+        if (existing) {
+          clearShellErrorsForUri(nextUri);
+          if (existing.doc_id !== oldDocId) {
+            selectTab(existing.doc_id);
+          }
+          return;
+        }
+        try {
+          const startPerf = performance.now();
+          const opened = await engineClient.docOpen(nextUri);
+          const curState = useAppStore.getState();
+          const stillPresent = curState.tabs.some((tb) => tb.doc_id === oldDocId);
+          if (replaceTabSeqRef.current.get(oldDocId) !== seq || !stillPresent) {
+            void engineClient.docClose(opened.doc_id).catch(() => {});
+            return;
+          }
+          const collision = curState.tabs.find(
+            (tb) => tb.doc_id !== oldDocId && tb.uri === opened.uri,
           );
+          if (collision) {
+            if (curState.hibernatedDocIds.includes(collision.doc_id)) {
+              const replacedCollision = replaceTab(collision.doc_id, opened);
+              if (replacedCollision) {
+                useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+                if (curState.activeDocId === oldDocId) selectTab(opened.doc_id);
+              } else {
+                void engineClient.docClose(opened.doc_id).catch(() => {});
+              }
+            } else {
+              void engineClient.docClose(opened.doc_id).catch(() => {});
+              if (curState.activeDocId === oldDocId) selectTab(collision.doc_id);
+            }
+            return;
+          }
+          const replaced = replaceTab(oldDocId, opened);
+          if (!replaced) {
+            void engineClient.docClose(opened.doc_id).catch(() => {});
+            return;
+          }
+          useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+          clearShellErrorsForUri(nextUri);
+          clearShellErrorsForUri(opened.uri);
+          if (skippedUri) clearShellErrorsForUri(skippedUri);
+          if (skippedErr && skippedUri) {
+            const skippedName = formatResourceUriLocation(skippedUri).fileName;
+            showShellToast(
+              `${skippedName}: ${t(
+                appErrorI18nKey(skippedErr),
+                sanitizeErrorParamsForDisplay(skippedErr.params),
+              )}`,
+            );
+          }
+          void (async () => {
+            await flushViewerState(oldDocId);
+            await engineClient.docClose(oldDocId).catch(() => {});
+            await refreshRecentFiles();
+          })().catch(() => {});
+          return;
+        } catch (err) {
+          skippedUri = nextUri;
+          skippedErr = normalizeAppError(err);
         }
-        void (async () => {
-          await flushViewerState(oldDocId);
-          await engineClient.docClose(oldDocId).catch(() => {});
-          await refreshRecentFiles();
-        })().catch(() => {});
-        return;
-      } catch (err) {
-        skippedUri = nextUri;
-        skippedErr = normalizeAppError(err);
       }
-    }
 
-    if (skippedErr && skippedUri) {
-      setLastError({ ...skippedErr, uri: skippedUri, docId: oldDocId, retryKind: 'open' });
+      if (
+        skippedErr &&
+        skippedUri &&
+        replaceTabSeqRef.current.get(oldDocId) === seq &&
+        useAppStore.getState().tabs.some((tb) => tb.doc_id === oldDocId)
+      ) {
+        setLastError({ ...skippedErr, uri: skippedUri, docId: oldDocId, retryKind: 'open' });
+      }
+    } finally {
+      if (replaceTabSeqRef.current.get(oldDocId) === seq) {
+        replaceTabSeqRef.current.delete(oldDocId);
+      }
     }
   }
 

@@ -152,10 +152,10 @@ export interface AppState {
   dismissShellError: (id: number) => void;
   clearShellErrorsForUri: (uri: string) => void;
   setWakeError: (docId: number, err: AppErrorPayload | null) => void;
-  openTab: (doc: DocOpenResponse, options?: { activate?: boolean }) => void;
+  openTab: (doc: DocOpenResponse, options?: { activate?: boolean }) => boolean;
   appendDormantTabs: (dormantTabs: DocOpenResponse[], options?: { activateDocId?: number | null }) => void;
-  restoreSessionTabs: (orderedTabs: DocOpenResponse[], activeDocId: number | null, dormantIds: number[]) => void;
-  replaceTab: (oldDocId: number, newDoc: DocOpenResponse) => void;
+  restoreSessionTabs: (orderedTabs: DocOpenResponse[], activeDocId: number | null, dormantIds: number[]) => number[];
+  replaceTab: (oldDocId: number, newDoc: DocOpenResponse) => boolean;
   selectTab: (docId: number | null) => void;
   closeTab: (docId: number) => void;
   reorderTab: (fromDocId: number, toIndex: number) => void;
@@ -282,7 +282,8 @@ export const useAppStore = create<AppState>((set) => ({
       return { wakeErrors: { ...s.wakeErrors, [docId]: err } };
     }),
 
-  openTab: (doc, options) =>
+  openTab: (doc, options) => {
+    let inserted = false;
     set((state) => {
       const activate = options?.activate ?? true;
       const existing = state.tabs.find((t) => t.uri === doc.uri);
@@ -292,61 +293,129 @@ export const useAppStore = create<AppState>((set) => ({
           ? state
           : { activeDocId: existing.doc_id };
       }
+      inserted = true;
       return {
         tabs: [...state.tabs, doc],
         activeDocId: activate ? doc.doc_id : (state.activeDocId ?? doc.doc_id),
       };
-    }),
+    });
+    return inserted;
+  },
 
   appendDormantTabs: (dormantTabs, options) =>
     set((state) => {
       const existingUris = new Set(state.tabs.map((tb) => tb.uri));
       const additions = dormantTabs.filter((tb) => !existingUris.has(tb.uri));
+      const nextTabs = additions.length === 0 ? state.tabs : [...state.tabs, ...additions];
+      const hasTab = (id: number | null | undefined): id is number =>
+        id != null && nextTabs.some((tb) => tb.doc_id === id);
+      const requestedActive = options?.activateDocId;
+      const nextActive =
+        requestedActive === null
+          ? null
+          : hasTab(requestedActive)
+            ? requestedActive
+            : hasTab(state.activeDocId)
+              ? state.activeDocId
+              : (nextTabs[0]?.doc_id ?? null);
       if (additions.length === 0) {
-        return options?.activateDocId !== undefined && options.activateDocId !== state.activeDocId
-          ? { activeDocId: options.activateDocId }
-          : state;
+        return nextActive !== state.activeDocId ? { activeDocId: nextActive } : state;
       }
-      const nextTabs = [...state.tabs, ...additions];
       const addedIds = additions.map((tb) => tb.doc_id);
       const nextHibernated = Array.from(new Set([...state.hibernatedDocIds, ...addedIds]));
       return {
         tabs: nextTabs,
         hibernatedDocIds: nextHibernated,
-        activeDocId: options?.activateDocId ?? state.activeDocId ?? nextTabs[0]?.doc_id ?? null,
+        activeDocId: nextActive,
       };
     }),
 
-  restoreSessionTabs: (orderedTabs, activeDocId, dormantIds) =>
+  restoreSessionTabs: (orderedTabs, activeDocId, dormantIds) => {
+    const discardedLiveDocIds: number[] = [];
     set((state) => {
-      const orderedUris = new Set(orderedTabs.map((tb) => tb.uri));
-      const extraExisting = state.tabs.filter((tb) => !orderedUris.has(tb.uri));
-      const nextTabs = [...orderedTabs, ...extraExisting];
-      const nextHibernated = Array.from(new Set([...state.hibernatedDocIds, ...dormantIds]));
+      const dormantSet = new Set(dormantIds);
+      const existingByUri = new Map<string, DocOpenResponse>();
+      for (const tb of state.tabs) {
+        existingByUri.set(tb.uri, tb);
+      }
+      const nextTabs: DocOpenResponse[] = [];
+      const addedUris = new Set<string>();
+      const acceptedDormantIds: number[] = [];
+
+      for (const restored of orderedTabs) {
+        if (addedUris.has(restored.uri)) {
+          if (!dormantSet.has(restored.doc_id)) {
+            discardedLiveDocIds.push(restored.doc_id);
+          }
+          continue;
+        }
+        const existing = existingByUri.get(restored.uri);
+        if (existing) {
+          nextTabs.push(existing);
+          addedUris.add(existing.uri);
+          if (!dormantSet.has(restored.doc_id) && restored.doc_id !== existing.doc_id) {
+            discardedLiveDocIds.push(restored.doc_id);
+          }
+        } else {
+          nextTabs.push(restored);
+          addedUris.add(restored.uri);
+          if (dormantSet.has(restored.doc_id)) {
+            acceptedDormantIds.push(restored.doc_id);
+          }
+        }
+      }
+
+      for (const existing of state.tabs) {
+        if (!addedUris.has(existing.uri)) {
+          nextTabs.push(existing);
+          addedUris.add(existing.uri);
+        }
+      }
+
+      const nextTabIds = new Set(nextTabs.map((tb) => tb.doc_id));
+      const nextHibernated = Array.from(
+        new Set([...state.hibernatedDocIds, ...acceptedDormantIds]),
+      ).filter((id) => nextTabIds.has(id));
+
+      const hasTab = (id: number | null | undefined): id is number =>
+        id != null && nextTabIds.has(id);
+      const nextActive = hasTab(state.activeDocId)
+        ? state.activeDocId
+        : hasTab(activeDocId)
+          ? activeDocId
+          : (nextTabs[0]?.doc_id ?? null);
+
       return {
         tabs: nextTabs,
         hibernatedDocIds: nextHibernated,
-        activeDocId: state.activeDocId ?? activeDocId ?? nextTabs[0]?.doc_id ?? null,
+        activeDocId: nextActive,
       };
-    }),
+    });
+    return discardedLiveDocIds;
+  },
 
   selectTab: (activeDocId) =>
-    set((state) =>
-      state.activeDocId === activeDocId ? state : { activeDocId },
-    ),
+    set((state) => {
+      if (activeDocId !== null && !state.tabs.some((tb) => tb.doc_id === activeDocId)) {
+        return state;
+      }
+      return state.activeDocId === activeDocId ? state : { activeDocId };
+    }),
 
-  replaceTab: (oldDocId, newDoc) =>
+  replaceTab: (oldDocId, newDoc) => {
+    let replaced = false;
     set((state) => {
       const idx = state.tabs.findIndex((t) => t.doc_id === oldDocId);
-      const nextTabs =
-        idx >= 0 ? state.tabs.map((t, i) => (i === idx ? newDoc : t)) : [...state.tabs, newDoc];
+      if (idx < 0) return state;
+      if (state.tabs.some((t, i) => i !== idx && t.uri === newDoc.uri)) {
+        return state;
+      }
+      replaced = true;
+      const nextTabs = state.tabs.map((t, i) => (i === idx ? newDoc : t));
       const { [oldDocId]: _removed, ...restViewerStates } = state.viewerStates;
       const { [oldDocId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
       const { [oldDocId]: _removedIdRev, ...restIdentityRevisions } = state.identityRevisions;
-      const nextActive =
-        state.activeDocId === oldDocId || state.activeDocId === null
-          ? newDoc.doc_id
-          : state.activeDocId;
+      const nextActive = state.activeDocId === oldDocId ? newDoc.doc_id : state.activeDocId;
       return {
         tabs: nextTabs,
         activeDocId: nextActive,
@@ -359,7 +428,9 @@ export const useAppStore = create<AppState>((set) => ({
           Object.entries(state.wakeErrors).filter(([id]) => Number(id) !== oldDocId),
         ),
       };
-    }),
+    });
+    return replaced;
+  },
 
   closeTab: (docId) =>
     set((state) => {

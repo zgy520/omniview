@@ -572,4 +572,244 @@ describe('shell hardening (review item 9)', () => {
     expect(state.tabs.map((tb) => tb.doc_id)).toEqual([61]);
     expect(state.activeDocId).toBe(61);
   });
+
+  it('S3: closing a waking dormant tab via Ctrl+W prevents resurrection, closes orphan session, and ignores late wake error', async () => {
+    const dormant1 = createDormantTabPlaceholder('file:///D:/docs/wake1.txt', -42);
+    useAppStore.setState({
+      tabs: [dormant1],
+      activeDocId: dormant1.doc_id,
+      hibernatedDocIds: [dormant1.doc_id],
+    });
+
+    let resolveWake1!: (doc: DocOpenResponse) => void;
+    const docOpenSpy = vi.spyOn(engineClient, 'docOpen').mockImplementation(
+      () =>
+        new Promise<DocOpenResponse>((resolve) => {
+          resolveWake1 = resolve;
+        }),
+    );
+    const docCloseSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+
+    await renderApp();
+    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledWith(dormant1.uri));
+
+    // Close the waking dormant tab before docOpen resolves
+    fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
+    await waitFor(() => {
+      expect(useAppStore.getState().tabs).toEqual([]);
+      expect(useAppStore.getState().activeDocId).toBeNull();
+    });
+
+    await act(async () => {
+      resolveWake1(makeDoc(100, dormant1.uri, 'wake1.txt'));
+    });
+
+    await waitFor(() => expect(docCloseSpy).toHaveBeenCalledWith(100));
+    expect(useAppStore.getState().tabs).toEqual([]);
+    expect(useAppStore.getState().activeDocId).toBeNull();
+
+    // Also verify late wake error on a closed dormant tab does not leave wakeErrors or shell error banner
+    let rejectWake2!: (err: unknown) => void;
+    docOpenSpy.mockImplementationOnce(
+      () =>
+        new Promise<DocOpenResponse>((_resolve, reject) => {
+          rejectWake2 = reject;
+        }),
+    );
+    const dormant2 = createDormantTabPlaceholder('file:///D:/docs/wake2.txt', -43);
+    act(() => {
+      useAppStore.getState().appendDormantTabs([dormant2], { activateDocId: dormant2.doc_id });
+    });
+    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledWith(dormant2.uri));
+
+    fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
+    await waitFor(() => expect(useAppStore.getState().tabs).toEqual([]));
+
+    await act(async () => {
+      rejectWake2({ code: 'FILE_NOT_FOUND', params: { uri: dormant2.uri }, recoverable: true });
+    });
+
+    expect(useAppStore.getState().wakeErrors).toEqual({});
+    expect(screen.queryByTestId('shell-error-banner')).not.toBeInTheDocument();
+  });
+
+  it('S3: closing a reloading tab via Ctrl+W prevents resurrection and closes orphan session', async () => {
+    const tab = makeDoc(10, 'file:///D:/docs/reload.txt', 'reload.txt');
+    useAppStore.setState({ tabs: [tab], activeDocId: 10 });
+
+    let resolveReload!: (doc: DocOpenResponse) => void;
+    const docOpenSpy = vi.spyOn(engineClient, 'docOpen').mockImplementation(
+      () =>
+        new Promise<DocOpenResponse>((resolve) => {
+          resolveReload = resolve;
+        }),
+    );
+    const docCloseSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+
+    await renderApp();
+    await screen.findByTestId('titlebar-filename');
+
+    fireEvent.keyDown(window, { key: 'r', ctrlKey: true });
+    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledWith(tab.uri));
+
+    fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
+    await waitFor(() => expect(docCloseSpy).toHaveBeenCalledWith(10));
+    expect(useAppStore.getState().tabs).toEqual([]);
+    expect(useAppStore.getState().activeDocId).toBeNull();
+
+    await act(async () => {
+      resolveReload(makeDoc(11, tab.uri, 'reload.txt'));
+    });
+
+    await waitFor(() => expect(docCloseSpy).toHaveBeenCalledWith(11));
+    expect(useAppStore.getState().tabs).toEqual([]);
+    expect(useAppStore.getState().activeDocId).toBeNull();
+  });
+
+  it('S3: session restore vs manual open of same URI preserves user tab when manual finishes first', async () => {
+    const dupUri = 'file:///D:/work/dup.txt';
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
+      if (key === 'workspace_session') {
+        return { open_uris: [dupUri], active_uri: dupUri };
+      }
+      return null;
+    });
+
+    let resolveRestore!: (doc: DocOpenResponse) => void;
+    let resolveManual!: (doc: DocOpenResponse) => void;
+    let openCalls = 0;
+    const docOpenSpy = vi.spyOn(engineClient, 'docOpen').mockImplementation(() => {
+      openCalls += 1;
+      if (openCalls === 1) {
+        return new Promise<DocOpenResponse>((resolve) => {
+          resolveRestore = resolve;
+        });
+      }
+      return new Promise<DocOpenResponse>((resolve) => {
+        resolveManual = resolve;
+      });
+    });
+    vi.spyOn(engineClient, 'pickFileUris').mockResolvedValue([dupUri]);
+    const docCloseSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+
+    await renderApp();
+    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledTimes(1));
+
+    // User manually opens the same URI while restore is still pending
+    fireEvent.click(screen.getByRole('button', { name: 'Open Files (Ctrl+O)' }));
+    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledTimes(2));
+
+    // Manual open returns first (321), then session restore returns second (320)
+    await act(async () => {
+      resolveManual(makeDoc(321, dupUri, 'dup.txt'));
+    });
+    await waitFor(() => {
+      expect(useAppStore.getState().tabs.map((tb) => tb.doc_id)).toEqual([321]);
+      expect(useAppStore.getState().activeDocId).toBe(321);
+    });
+
+    await act(async () => {
+      resolveRestore(makeDoc(320, dupUri, 'dup.txt'));
+    });
+    await waitFor(() => expect(docCloseSpy).toHaveBeenCalledWith(320));
+
+    const state = useAppStore.getState();
+    expect(state.tabs.map((tb) => tb.doc_id)).toEqual([321]);
+    expect(state.activeDocId).toBe(321);
+    expect(state.tabs.some((tb) => tb.doc_id === state.activeDocId)).toBe(true);
+  });
+
+  it('S3: session restore vs manual open of same URI closes duplicate when restore finishes first', async () => {
+    const dupUri = 'file:///D:/work/dup-rev.txt';
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
+      if (key === 'workspace_session') {
+        return { open_uris: [dupUri], active_uri: dupUri };
+      }
+      return null;
+    });
+
+    let resolveRestore!: (doc: DocOpenResponse) => void;
+    let resolveManual!: (doc: DocOpenResponse) => void;
+    let openCalls = 0;
+    const docOpenSpy = vi.spyOn(engineClient, 'docOpen').mockImplementation(() => {
+      openCalls += 1;
+      if (openCalls === 1) {
+        return new Promise<DocOpenResponse>((resolve) => {
+          resolveRestore = resolve;
+        });
+      }
+      return new Promise<DocOpenResponse>((resolve) => {
+        resolveManual = resolve;
+      });
+    });
+    vi.spyOn(engineClient, 'pickFileUris').mockResolvedValue([dupUri]);
+    const docCloseSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+
+    await renderApp();
+    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Files (Ctrl+O)' }));
+    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledTimes(2));
+
+    // Session restore returns first (320), then manual open returns second (321)
+    await act(async () => {
+      resolveRestore(makeDoc(320, dupUri, 'dup-rev.txt'));
+    });
+    await waitFor(() => {
+      expect(useAppStore.getState().tabs.map((tb) => tb.doc_id)).toEqual([320]);
+      expect(useAppStore.getState().activeDocId).toBe(320);
+    });
+
+    await act(async () => {
+      resolveManual(makeDoc(321, dupUri, 'dup-rev.txt'));
+    });
+    await waitFor(() => expect(docCloseSpy).toHaveBeenCalledWith(321));
+
+    const state = useAppStore.getState();
+    expect(state.tabs.map((tb) => tb.doc_id)).toEqual([320]);
+    expect(state.activeDocId).toBe(320);
+    expect(state.tabs.some((tb) => tb.doc_id === state.activeDocId)).toBe(true);
+  });
+
+  it('S3: store invariants prevent missing replaceTab append, duplicate URI replace, dangling selectTab, and active tab theft', () => {
+    const store = useAppStore.getState();
+    const docA = makeDoc(1, 'file:///D:/a.txt', 'a.txt');
+    const docB = makeDoc(2, 'file:///D:/b.txt', 'b.txt');
+    const docC = makeDoc(322, 'file:///D:/c.txt', 'c.txt');
+
+    // replaceTab on missing docId returns false and does not append
+    expect(store.replaceTab(999, docA)).toBe(false);
+    expect(useAppStore.getState().tabs).toEqual([]);
+
+    // selectTab for nonexistent docId is ignored
+    store.openTab(docA, { activate: true });
+    store.selectTab(999);
+    expect(useAppStore.getState().activeDocId).toBe(1);
+
+    // replaceTab refuses to duplicate another tab's URI
+    store.openTab(docB, { activate: false });
+    expect(store.replaceTab(2, makeDoc(3, 'file:///D:/a.txt', 'a.txt'))).toBe(false);
+    expect(useAppStore.getState().tabs.map((t) => t.doc_id)).toEqual([1, 2]);
+
+    // replaceTab preserves activeDocId === null (Home) when background tab is replaced
+    store.selectTab(null);
+    expect(store.replaceTab(2, makeDoc(20, 'file:///D:/b2.txt', 'b2.txt'))).toBe(true);
+    expect(useAppStore.getState().activeDocId).toBeNull();
+
+    // restoreSessionTabs keeps user's active tab 322 (c.txt) while restoring [a.txt, b.txt]
+    useAppStore.setState({ tabs: [docC], activeDocId: 322, hibernatedDocIds: [] });
+    const discarded = store.restoreSessionTabs(
+      [docA, createDormantTabPlaceholder('file:///D:/b.txt', -10)],
+      1,
+      [-10],
+    );
+    expect(discarded).toEqual([]);
+    const finalState = useAppStore.getState();
+    expect(finalState.tabs.map((t) => t.uri)).toEqual([
+      'file:///D:/a.txt',
+      'file:///D:/b.txt',
+      'file:///D:/c.txt',
+    ]);
+    expect(finalState.activeDocId).toBe(322);
+  });
 });
