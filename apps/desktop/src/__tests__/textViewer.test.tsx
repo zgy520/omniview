@@ -3,6 +3,7 @@ import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TextViewer } from '../components/TextViewer';
 import { computeVirtualScrollMetrics } from '../components/text/utils/textViewerHelpers';
+import { createLatestTaskCoalescer } from '../components/text/utils/viewportCoalescer';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
@@ -898,5 +899,257 @@ describe('TextViewer component', () => {
       'PREFIX_PART_TAIL_CHUNK_REACHED',
     );
     expect(screen.queryByTestId('line-load-more-0')).not.toBeInTheDocument();
+  });
+
+  it('S4: createLatestTaskCoalescer enforces single-flight latest-wins and supports cancel', async () => {
+    const seqRef = { current: 0 };
+    const coalescer = createLatestTaskCoalescer(seqRef);
+    let activeCount = 0;
+    let maxConcurrent = 0;
+    const ranIds: number[] = [];
+    const staleMismatches: number[] = [];
+    let releaseFirst!: () => void;
+
+    const p1 = coalescer.schedule(async (seq) => {
+      activeCount += 1;
+      maxConcurrent = Math.max(maxConcurrent, activeCount);
+      ranIds.push(1);
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      if (seq !== seqRef.current) staleMismatches.push(1);
+      activeCount -= 1;
+    });
+
+    const pOthers: Promise<void>[] = [];
+    for (let i = 2; i <= 20; i += 1) {
+      pOthers.push(
+        coalescer.schedule(async (seq) => {
+          activeCount += 1;
+          maxConcurrent = Math.max(maxConcurrent, activeCount);
+          ranIds.push(i);
+          expect(seq).toBe(seqRef.current);
+          activeCount -= 1;
+        }),
+      );
+    }
+
+    expect(coalescer.isInFlight()).toBe(true);
+    expect(ranIds).toEqual([1]);
+
+    releaseFirst();
+    await Promise.all([p1, ...pOthers]);
+
+    expect(maxConcurrent).toBe(1);
+    expect(ranIds).toEqual([1, 20]);
+    expect(staleMismatches).toEqual([1]);
+    expect(coalescer.isInFlight()).toBe(false);
+
+    // Stuck task + cancel unblocks future generation immediately
+    let stuckResolved = false;
+    const stuck = coalescer.schedule(
+      () =>
+        new Promise<void>(() => {
+          // Intentionally never settles
+        }),
+    );
+    expect(coalescer.isInFlight()).toBe(true);
+    coalescer.cancel();
+    expect(coalescer.isInFlight()).toBe(false);
+    await stuck;
+    expect(stuckResolved).toBe(false);
+
+    await coalescer.schedule(async (seq) => {
+      expect(seq).toBe(seqRef.current);
+      stuckResolved = true;
+    });
+    expect(stuckResolved).toBe(true);
+  });
+
+  it('S4: coalesces 20 rapid wheel events, reverse scroll, and jump-while-scrolling into single-flight IPC', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const TOTAL_LINES = 1_000_000;
+
+    const makeViewportResp = (startLine: number, count: number) => ({
+      start_line: startLine,
+      total_lines: TOTAL_LINES,
+      indexing_complete: true,
+      lines: Array.from({ length: Math.min(count, TOTAL_LINES - startLine) }, (_, idx) => {
+        const ln = startLine + idx;
+        return {
+          line_number: ln,
+          byte_offset: ln * 24,
+          text: `INFO line-${ln}`,
+          truncated: false,
+          total_line_bytes: 16,
+        };
+      }),
+    });
+
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: TOTAL_LINES,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: TOTAL_LINES * 24,
+    });
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    const pendingQueue: Array<{
+      startLine: number;
+      resolve: (resp: ReturnType<typeof makeViewportResp>) => void;
+    }> = [];
+    let isInitialLoad = true;
+    const readViewportSpy = vi
+      .spyOn(engineClient, 'textReadViewport')
+      .mockImplementation((_docId, startLine, rowCount) => {
+        if (isInitialLoad && startLine === 0) {
+          isInitialLoad = false;
+          return Promise.resolve(makeViewportResp(0, rowCount));
+        }
+        return new Promise((resolve) => {
+          pendingQueue.push({
+            startLine,
+            resolve: (r) => resolve(r),
+          });
+        });
+      });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer
+          tab={{
+            ...baseTab,
+            doc_id: 80,
+            uri: 'file:///D:/huge.log',
+            metadata: { title: 'huge.log', mime_or_ext: 'log', size_bytes: TOTAL_LINES * 24 },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByTestId('log-line-0')).toHaveTextContent('INFO line-0');
+    const scroller = screen.getByTestId('text-virtual-scroller');
+    readViewportSpy.mockClear();
+
+    // 20 rapid wheel events (3 lines each -> target line 60): only 1 in-flight request is dispatched
+    for (let i = 0; i < 20; i += 1) {
+      fireEvent.wheel(scroller, { deltaY: 3, deltaMode: 1 });
+    }
+    await waitFor(() => expect(readViewportSpy).toHaveBeenCalledTimes(1));
+    expect(pendingQueue).toHaveLength(1);
+    expect(pendingQueue[0].startLine).toBe(3);
+
+    // Resolve first scroll IPC -> exactly 1 follow-up IPC for latest target line 60
+    const first = pendingQueue.shift()!;
+    await act(async () => {
+      first.resolve(makeViewportResp(first.startLine, 60));
+    });
+    await waitFor(() => expect(readViewportSpy).toHaveBeenCalledTimes(2));
+    expect(pendingQueue).toHaveLength(1);
+    expect(pendingQueue[0].startLine).toBe(60);
+
+    const second = pendingQueue.shift()!;
+    await act(async () => {
+      second.resolve(makeViewportResp(second.startLine, 60));
+    });
+    expect(await screen.findByTestId('log-line-60')).toHaveTextContent('INFO line-60');
+
+    // Reverse scroll: 3 down (+9 -> 69) then 2 up (-6 -> 63) while first read is in-flight
+    readViewportSpy.mockClear();
+    for (let i = 0; i < 3; i += 1) {
+      fireEvent.wheel(scroller, { deltaY: 3, deltaMode: 1 });
+    }
+    for (let i = 0; i < 2; i += 1) {
+      fireEvent.wheel(scroller, { deltaY: -3, deltaMode: 1 });
+    }
+    await waitFor(() => expect(readViewportSpy).toHaveBeenCalledTimes(1));
+    const revFirst = pendingQueue.shift()!;
+    expect(revFirst.startLine).toBe(63);
+    //Wait: state batching in React may dispatch once for 63 or twice if flushed; check both cleanly:
+    await act(async () => {
+      revFirst.resolve(makeViewportResp(revFirst.startLine, 60));
+    });
+    while (pendingQueue.length > 0) {
+      const next = pendingQueue.shift()!;
+      await act(async () => {
+        next.resolve(makeViewportResp(next.startLine, 60));
+      });
+    }
+    expect(await screen.findByTestId('log-line-63')).toHaveTextContent('INFO line-63');
+
+    // Jump while scrolling: wheel down (pending), then Ctrl+G jump to line 500001 (0-based 500000)
+    readViewportSpy.mockClear();
+    fireEvent.wheel(scroller, { deltaY: 3, deltaMode: 1 });
+    await waitFor(() => expect(readViewportSpy).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(window, { key: 'g', ctrlKey: true });
+    const gotoInput = await screen.findByTestId('goto-input');
+    fireEvent.change(gotoInput, { target: { value: '500001' } });
+    fireEvent.click(screen.getByTestId('goto-submit-btn'));
+
+    const jumpFirst = pendingQueue.shift()!;
+    await act(async () => {
+      jumpFirst.resolve(makeViewportResp(jumpFirst.startLine, 60));
+    });
+    await waitFor(() => expect(pendingQueue.some((p) => p.startLine === 500000)).toBe(true));
+    const jumpFinal = pendingQueue.shift()!;
+    await act(async () => {
+      jumpFinal.resolve(makeViewportResp(jumpFinal.startLine, 60));
+    });
+    expect(await screen.findByTestId('log-line-500000')).toHaveTextContent('INFO line-500000');
+  });
+
+  it('S4: unmounting before onEngineEvent resolves calls unlisten immediately with zero leaked listeners', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'textGetInfo').mockReturnValue(new Promise(() => {}));
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    let activeListeners = 0;
+    const unlistenSpies: Array<ReturnType<typeof vi.fn>> = [];
+    const pendingListeners: Array<(fn: () => void) => void> = [];
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockImplementation(
+      () =>
+        new Promise<() => void>((resolve) => {
+          pendingListeners.push(resolve);
+        }),
+    );
+
+    for (let i = 0; i < 5; i += 1) {
+      const { unmount } = render(
+        <I18nextProvider i18n={i18n}>
+          <TextViewer
+            tab={{
+              ...baseTab,
+              doc_id: 90 + i,
+              uri: `file:///D:/leak-${i}.log`,
+              metadata: { title: `leak-${i}.log`, mime_or_ext: 'log', size_bytes: 128 },
+            }}
+          />
+        </I18nextProvider>,
+      );
+      unmount();
+    }
+
+    expect(pendingListeners).toHaveLength(5);
+    await act(async () => {
+      for (const resolve of pendingListeners) {
+        activeListeners += 1;
+        const unlisten = vi.fn(() => {
+          activeListeners -= 1;
+        });
+        unlistenSpies.push(unlisten);
+        resolve(unlisten);
+      }
+    });
+
+    for (const spy of unlistenSpies) {
+      expect(spy).toHaveBeenCalledTimes(1);
+    }
+    expect(activeListeners).toBe(0);
   });
 });

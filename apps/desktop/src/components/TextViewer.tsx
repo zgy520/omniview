@@ -68,6 +68,10 @@ import {
 } from './text/useTextSearchFilter';
 import { useTextTail, type TextTailActions } from './text/useTextTail';
 import { useTextTimeline, type TextTimelineActions } from './text/useTextTimeline';
+import {
+  createLatestTaskCoalescer,
+  type LatestTaskCoalescer,
+} from './text/utils/viewportCoalescer';
 
 const MAX_VIRTUAL_PX = 4_000_000;
 const DEFAULT_VISIBLE_ROWS = 45;
@@ -104,6 +108,10 @@ export function TextViewer({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const initializedRef = useRef<boolean>(false);
   const viewportSeqRef = useRef<number>(0);
+  const viewportCoalescerRef = useRef<LatestTaskCoalescer | null>(null);
+  if (!viewportCoalescerRef.current) {
+    viewportCoalescerRef.current = createLatestTaskCoalescer(viewportSeqRef);
+  }
   const needsScrollSyncRef = useRef<boolean>(true);
   const visibleRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS);
   const fetchRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS + OVERSCAN_ROWS);
@@ -219,6 +227,7 @@ export function TextViewer({
     setFocusedLine,
     activeDocIdRef,
     viewportSeqRef,
+    viewportCoalescer: viewportCoalescerRef.current,
     needsScrollSyncRef,
     visibleRowsRef,
     fetchRowsRef,
@@ -472,26 +481,29 @@ export function TextViewer({
   };
 
   const loadViewport = useCallback(
-    async (line: number, col: number) => {
-      const seq = ++viewportSeqRef.current;
-      const resp = await engineClient.textReadViewport(
-        tab.doc_id,
-        line,
-        fetchRows,
-        col,
-        MAX_COLS,
-      );
-      if (seq !== viewportSeqRef.current) return;
-      setLines(resp.lines);
-      setInfo((prev) =>
-        prev
-          ? {
-              ...prev,
-              total_lines: resp.total_lines,
-              indexing_complete: resp.indexing_complete,
-            }
-          : prev,
-      );
+    (line: number, col: number) => {
+      const docId = tab.doc_id;
+      const rowsToFetch = fetchRows;
+      return viewportCoalescerRef.current!.schedule(async (seq) => {
+        const resp = await engineClient.textReadViewport(
+          docId,
+          line,
+          rowsToFetch,
+          col,
+          MAX_COLS,
+        );
+        if (seq !== viewportSeqRef.current) return;
+        setLines(resp.lines);
+        setInfo((prev) =>
+          prev
+            ? {
+                ...prev,
+                total_lines: resp.total_lines,
+                indexing_complete: resp.indexing_complete,
+              }
+            : prev,
+        );
+      });
     },
     [tab.doc_id, fetchRows],
   );
@@ -622,6 +634,7 @@ export function TextViewer({
   // Initial load on document change
   useEffect(() => {
     let cancelled = false;
+    viewportCoalescerRef.current?.cancel();
     initializedRef.current = false;
     needsScrollSyncRef.current = true;
     const currentSavedView =
@@ -822,6 +835,7 @@ export function TextViewer({
     void initDoc();
     return () => {
       cancelled = true;
+      viewportCoalescerRef.current?.cancel();
     };
   }, [tab.doc_id]);
 
@@ -995,9 +1009,11 @@ export function TextViewer({
 
   // Listen to background sparse index completion and streaming search hits
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void engineClient
       .onEngineEvent((evt) => {
+        if (disposed) return;
         if (
           evt.event === 'viewer_event' &&
           evt.viewer_kind === 'text' &&
@@ -1022,10 +1038,15 @@ export function TextViewer({
         }
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       })
       .catch(() => {});
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, [tab.doc_id, searchFilter.enqueueSearchHitBatch, searchFilter.handleSearchCompleted]);

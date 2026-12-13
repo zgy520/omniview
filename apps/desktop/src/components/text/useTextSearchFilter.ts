@@ -32,6 +32,7 @@ import {
   type SearchPreset,
 } from './utils/searchHistory';
 import type { FilterChipItem } from './utils/textViewerHelpers';
+import type { LatestTaskCoalescer } from './utils/viewportCoalescer';
 import type { GroupedSearchHitRow } from './SearchResultsDrawer';
 
 // Shared across all TextViewer tabs and request types (search, filter, findNext)
@@ -99,6 +100,7 @@ export interface UseTextSearchFilterParams {
   setFocusedLine: Dispatch<SetStateAction<TextLineSlice | null>>;
   activeDocIdRef: MutableRefObject<number>;
   viewportSeqRef: MutableRefObject<number>;
+  viewportCoalescer: LatestTaskCoalescer;
   needsScrollSyncRef: MutableRefObject<boolean>;
   visibleRowsRef: MutableRefObject<number>;
   fetchRowsRef: MutableRefObject<number>;
@@ -119,6 +121,7 @@ export function useTextSearchFilter({
   setFocusedLine,
   activeDocIdRef,
   viewportSeqRef,
+  viewportCoalescer,
   needsScrollSyncRef,
   visibleRowsRef,
   fetchRowsRef,
@@ -197,30 +200,33 @@ export function useTextSearchFilter({
   };
 
   const loadFilteredViewport = useCallback(
-    async (idx: number, col: number) => {
-      const seq = ++viewportSeqRef.current;
-      const resp = await engineClient.textReadFilteredViewport(
-        docId,
-        idx,
-        fetchRowsRef.current,
-        col,
-        maxCols,
-      );
-      if (seq !== viewportSeqRef.current) return;
-      setFilteredLines(resp.lines);
-      setFilterSummary((prev) =>
-        prev
-          ? {
-              ...prev,
-              matched_lines: resp.total_matched,
-              scanning: resp.scanning ?? prev.scanning,
-              partial: resp.partial ?? prev.partial,
-            }
-          : prev,
-      );
-      setInfo((prev) => (prev ? { ...prev, total_lines: resp.total_lines } : prev));
+    (idx: number, col: number) => {
+      const targetDocId = docId;
+      const rowsToFetch = fetchRowsRef.current;
+      return viewportCoalescer.schedule(async (seq) => {
+        const resp = await engineClient.textReadFilteredViewport(
+          targetDocId,
+          idx,
+          rowsToFetch,
+          col,
+          maxCols,
+        );
+        if (seq !== viewportSeqRef.current) return;
+        setFilteredLines(resp.lines);
+        setFilterSummary((prev) =>
+          prev
+            ? {
+                ...prev,
+                matched_lines: resp.total_matched,
+                scanning: resp.scanning ?? prev.scanning,
+                partial: resp.partial ?? prev.partial,
+              }
+            : prev,
+        );
+        setInfo((prev) => (prev ? { ...prev, total_lines: resp.total_lines } : prev));
+      });
     },
-    [docId, fetchRowsRef, maxCols, setInfo, viewportSeqRef],
+    [docId, fetchRowsRef, maxCols, setInfo, viewportCoalescer, viewportSeqRef],
   );
 
   const flushPendingHitBatch = useCallback(() => {
