@@ -6,6 +6,7 @@ import {
   type MutableRefObject,
   type RefObject,
 } from 'react';
+import type { EpubChapterCache } from './epubChapterCache';
 import { engineClient, rewriteEpubResourceUrls } from '../../services/engineClient';
 import type {
   EpubBookInfo,
@@ -35,7 +36,7 @@ interface EpubContentInteractionsOptions {
   spineIndex: number;
   blockIndex: number;
   contentRef: RefObject<HTMLElement | null>;
-  chapterCacheRef: MutableRefObject<{ docId: number; map: Map<number, EpubChapterContent> }>;
+  chapterCacheRef: MutableRefObject<{ docId: number; map: EpubChapterCache }>;
   cacheChapter: (ch: EpubChapterContent) => void;
   footnoteDisplay: EpubFootnoteDisplay;
   styleMode: EpubStyleMode;

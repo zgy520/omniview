@@ -289,6 +289,7 @@ export const samples = {
     ],
     "regex_invalid": false,
     "scanned_chapters": 2,
+    "total_hits": 1,
     "truncated": false
   },
   "error": {

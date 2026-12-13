@@ -16,8 +16,22 @@ const ENTRY_CACHE_CAP_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct EpubArchive {
     inner: Mutex<ArchiveKind>,
+    /// Retained so a contended read can open its own archive instead of
+    /// queueing behind an in-progress inflate holding `inner`.
+    handle: Arc<dyn ResourceHandle>,
+    memory_bytes: Option<Arc<[u8]>>,
+    /// Exact normalized path -> first archive entry name with that path.
+    index_exact: HashMap<String, String>,
+    /// Lowercased normalized path -> entry name, only when unambiguous:
+    /// two distinct paths differing only by case remove the ci entry, so a
+    /// case-insensitive lookup can never silently pick a shadow entry.
     index_ci: HashMap<String, String>,
-    sizes_ci: Mutex<HashMap<String, u64>>,
+    /// Normalized paths claimed by more than one entry (exact duplicates,
+    /// `a/./b` vs `a/b`, `%61/b` vs `a/b`, case variants). First entry in
+    /// central-directory order wins deterministically; later entries are
+    /// unreachable and the collision is recorded here.
+    ambiguous_paths: HashSet<String>,
+    sizes: Mutex<HashMap<String, u64>>,
     /// Uncompressed bytes of the distinct entries inflated so far (zip-bomb guard).
     cumulative_unpacked: AtomicU64,
     /// Entries already counted in `cumulative_unpacked`; re-reading an evicted or uncacheable
@@ -28,7 +42,7 @@ pub struct EpubArchive {
 }
 
 enum ArchiveKind {
-    Memory(ZipArchive<Cursor<Vec<u8>>>),
+    Memory(ZipArchive<Cursor<Arc<[u8]>>>),
     Stream(ZipArchive<BufReader<Box<dyn ReadSeek + Send>>>),
 }
 
@@ -83,6 +97,7 @@ impl EpubArchive {
             .map(|sz| sz < SMALL_EPUB_THRESHOLD)
             .unwrap_or(false);
 
+        let mut memory_bytes: Option<Arc<[u8]>> = None;
         let mut kind = if is_small {
             let mut reader = handle.open_reader()?;
             let mut bytes = Vec::with_capacity(size_hint.unwrap_or(4096) as usize);
@@ -90,7 +105,9 @@ impl EpubArchive {
                 .read_to_end(&mut bytes)
                 .map_err(|e| AppError::internal(format!("read epub bytes: {e}")))?;
             // File handle dropped immediately here -> zero Windows file lock!
-            let archive = ZipArchive::new(Cursor::new(bytes))
+            let shared: Arc<[u8]> = Arc::from(bytes.into_boxed_slice());
+            memory_bytes = Some(Arc::clone(&shared));
+            let archive = ZipArchive::new(Cursor::new(shared))
                 .map_err(|e| AppError::corrupted_document(format!("invalid epub zip: {e}")))?;
             ArchiveKind::Memory(archive)
         } else {
@@ -104,18 +121,45 @@ impl EpubArchive {
             ArchiveKind::Memory(z) => validate_and_collect_names(z)?,
             ArchiveKind::Stream(z) => validate_and_collect_names(z)?,
         };
-        let mut index_ci = HashMap::with_capacity(entries.len());
+        let mut index_exact: HashMap<String, String> = HashMap::with_capacity(entries.len());
+        let mut index_ci: HashMap<String, String> = HashMap::with_capacity(entries.len());
+        let mut ambiguous_paths: HashSet<String> = HashSet::new();
         for name in entries {
-            if let Some(norm) = normalize_archive_path(&name) {
-                let lower = norm.to_ascii_lowercase();
-                index_ci.insert(lower, name);
+            let Some(norm) = normalize_archive_path(&name) else {
+                continue;
+            };
+            let lower = norm.to_ascii_lowercase();
+            if index_exact.contains_key(&norm) {
+                // Exact-normalized collision (duplicate, `a/./b`, `%61/b`):
+                // first entry wins, later ones are shadowed and marked.
+                ambiguous_paths.insert(lower);
+                continue;
+            }
+            index_exact.insert(norm.clone(), name.clone());
+            match index_ci.get(&lower) {
+                None => {
+                    if !ambiguous_paths.contains(&lower) {
+                        index_ci.insert(lower, name);
+                    }
+                }
+                Some(existing) if *existing != name => {
+                    // Case-only collision: exact-case lookup still works for
+                    // both, but the ci fallback must not guess.
+                    index_ci.remove(&lower);
+                    ambiguous_paths.insert(lower);
+                }
+                _ => {}
             }
         }
 
         Ok(Self {
             inner: Mutex::new(kind),
+            handle,
+            memory_bytes,
+            index_exact,
             index_ci,
-            sizes_ci: Mutex::new(HashMap::new()),
+            ambiguous_paths,
+            sizes: Mutex::new(HashMap::new()),
             cumulative_unpacked: AtomicU64::new(0),
             counted_entries: Mutex::new(HashSet::new()),
             total_unpacked_cap: MAX_TOTAL_UNCOMPRESSED_BYTES,
@@ -123,40 +167,100 @@ impl EpubArchive {
         })
     }
 
+    /// Resolves a request path to the actual entry name: exact normalized
+    /// match first, then the unambiguous case-insensitive index. Returns
+    /// `None` for unknown paths and for ci-ambiguous ones (case variants),
+    /// never a guessed shadow entry.
+    fn resolve_entry_name(&self, normalized: &str) -> Option<String> {
+        if let Some(name) = self.index_exact.get(normalized) {
+            return Some(name.clone());
+        }
+        self.index_ci.get(&normalized.to_ascii_lowercase()).cloned()
+    }
+
+    /// Whether `path` collides with another entry after normalization
+    /// (duplicate / `a/./b` / `%61/b` / case variant). First entry wins.
+    pub fn is_ambiguous_path(&self, path: &str) -> bool {
+        normalize_archive_path(path)
+            .map(|n| self.ambiguous_paths.contains(&n.to_ascii_lowercase()))
+            .unwrap_or(false)
+    }
+
+    pub fn ambiguous_path_count(&self) -> usize {
+        self.ambiguous_paths.len()
+    }
+
+    /// Runs `f` against the shared archive when free; when another read is
+    /// inflating, opens a private archive over the same bytes/handle so
+    /// reads do not queue behind one long inflate holding the whole lock.
+    fn with_archive<T>(
+        &self,
+        f: impl FnOnce(&mut ArchiveKind) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        match self.inner.try_lock() {
+            Ok(mut guard) => f(&mut guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => f(&mut poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let mut fresh = if let Some(bytes) = &self.memory_bytes {
+                    ArchiveKind::Memory(ZipArchive::new(Cursor::new(Arc::clone(bytes))).map_err(
+                        |e| AppError::corrupted_document(format!("invalid epub zip: {e}")),
+                    )?)
+                } else {
+                    let seeker = self.handle.open_seekable_reader()?;
+                    ArchiveKind::Stream(
+                        ZipArchive::new(BufReader::with_capacity(64 * 1024, seeker)).map_err(
+                            |e| AppError::corrupted_document(format!("invalid epub zip: {e}")),
+                        )?,
+                    )
+                };
+                f(&mut fresh)
+            }
+        }
+    }
+
     pub fn entry_size(&self, normalized_path: &str) -> u64 {
-        let key = normalized_path.to_ascii_lowercase();
+        let Some(actual_name) = self.resolve_entry_name(normalized_path) else {
+            return 0;
+        };
         if let Some(&sz) = self
-            .sizes_ci
+            .sizes
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .get(&key)
+            .get(&actual_name)
         {
             return sz;
         }
-        let Some(actual_name) = self.index_ci.get(&key) else {
-            return 0;
-        };
-        let size = {
-            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            match &mut *guard {
-                ArchiveKind::Memory(z) => {
-                    z.by_name(actual_name).ok().map(|f| f.size()).unwrap_or(0)
-                }
-                ArchiveKind::Stream(z) => {
-                    z.by_name(actual_name).ok().map(|f| f.size()).unwrap_or(0)
-                }
-            }
-        };
-        self.sizes_ci
+        let size = self
+            .with_archive(|kind| {
+                Ok(match kind {
+                    ArchiveKind::Memory(z) => {
+                        z.by_name(&actual_name).ok().map(|f| f.size()).unwrap_or(0)
+                    }
+                    ArchiveKind::Stream(z) => {
+                        z.by_name(&actual_name).ok().map(|f| f.size()).unwrap_or(0)
+                    }
+                })
+            })
+            .unwrap_or(0);
+        self.sizes
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(key, size);
+            .insert(actual_name, size);
         size
     }
 
     pub fn has_entry(&self, normalized_path: &str) -> bool {
-        self.index_ci
-            .contains_key(&normalized_path.to_ascii_lowercase())
+        self.resolve_entry_name(normalized_path).is_some()
+    }
+
+    /// Drops cached entry bytes (memory trim); indexes and the cumulative
+    /// uncompressed accounting stay, so the zip-bomb cap cannot be reset.
+    pub fn clear_cache(&self) {
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        cache.map.clear();
+        cache.order.clear();
+        cache.total_bytes = 0;
+        self.sizes.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
     pub fn read_entry(&self, raw_path: &str) -> Result<Vec<u8>, AppError> {
@@ -176,19 +280,19 @@ impl EpubArchive {
     pub fn read_entry_prefix(&self, raw_path: &str, limit: usize) -> Result<Vec<u8>, AppError> {
         let normalized = normalize_archive_path(raw_path)
             .ok_or_else(|| AppError::invalid_uri(&format!("epub path: {raw_path}")))?;
-        let cache_key = normalized.to_ascii_lowercase();
+        let actual_name = self
+            .resolve_entry_name(&normalized)
+            .ok_or_else(|| AppError::file_not_found(&normalized))?;
         {
             let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(hit) = cache.get(&cache_key) {
+            if let Some(hit) = cache.get(&actual_name) {
                 return Ok(hit[..hit.len().min(limit)].to_vec());
             }
         }
-        let actual_name = self.index_ci.get(&cache_key).cloned().unwrap_or(normalized);
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        match &mut *guard {
+        self.with_archive(|kind| match kind {
             ArchiveKind::Memory(z) => read_zip_entry_prefix(z, &actual_name, limit),
             ArchiveKind::Stream(z) => read_zip_entry_prefix(z, &actual_name, limit),
-        }
+        })
     }
 
     fn read_entry_arc_with_limit(
@@ -198,34 +302,34 @@ impl EpubArchive {
     ) -> Result<Arc<[u8]>, AppError> {
         let normalized = normalize_archive_path(raw_path)
             .ok_or_else(|| AppError::invalid_uri(&format!("epub path: {raw_path}")))?;
-        let cache_key = normalized.to_ascii_lowercase();
+        let actual_name = self
+            .resolve_entry_name(&normalized)
+            .ok_or_else(|| AppError::file_not_found(&normalized))?;
         {
             let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(hit) = cache.get(&cache_key) {
+            if let Some(hit) = cache.get(&actual_name) {
                 return Ok(hit);
             }
         }
 
-        let actual_name = self.index_ci.get(&cache_key).cloned().unwrap_or(normalized);
-
-        let bytes = {
-            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            match &mut *guard {
-                ArchiveKind::Memory(z) => read_zip_entry(z, &actual_name, max_bytes)?,
-                ArchiveKind::Stream(z) => read_zip_entry(z, &actual_name, max_bytes)?,
-            }
-        };
-        {
+        // Reserve the declared uncompressed size against the cumulative cap
+        // *before* inflating, so a zip bomb is rejected without the work.
+        // Re-reads of an already-counted entry reserve nothing.
+        let declared = normalize_archive_path(&actual_name)
+            .map(|n| self.entry_size(&n))
+            .unwrap_or(0);
+        let reserved = {
             let mut counted = self
                 .counted_entries
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            if !counted.contains(&cache_key) {
-                // Serialized by the `counted` lock, so check-then-add cannot race.
+            if counted.contains(&actual_name) {
+                None
+            } else {
                 let next_total = self
                     .cumulative_unpacked
                     .load(Ordering::Relaxed)
-                    .saturating_add(bytes.len() as u64);
+                    .saturating_add(declared);
                 if next_total > self.total_unpacked_cap {
                     return Err(AppError::corrupted_document(
                         "epub total uncompressed size exceeds cap",
@@ -233,12 +337,64 @@ impl EpubArchive {
                 }
                 self.cumulative_unpacked
                     .store(next_total, Ordering::Relaxed);
-                counted.insert(cache_key.clone());
+                counted.insert(actual_name.clone());
+                Some(declared)
+            }
+        };
+        let rollback = |archive: &Self| {
+            if let Some(declared) = reserved {
+                let mut counted = archive
+                    .counted_entries
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                counted.remove(&actual_name);
+                archive.cumulative_unpacked.store(
+                    archive
+                        .cumulative_unpacked
+                        .load(Ordering::Relaxed)
+                        .saturating_sub(declared),
+                    Ordering::Relaxed,
+                );
+            }
+        };
+
+        let bytes = match self.with_archive(|kind| match kind {
+            ArchiveKind::Memory(z) => read_zip_entry(z, &actual_name, max_bytes),
+            ArchiveKind::Stream(z) => read_zip_entry(z, &actual_name, max_bytes),
+        }) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                rollback(self);
+                return Err(err);
+            }
+        };
+        if let Some(declared) = reserved {
+            // Declared size lied: reconcile, and reject if the true size
+            // pushes the cumulative total over the cap.
+            let actual = bytes.len() as u64;
+            if actual != declared {
+                let mut counted = self
+                    .counted_entries
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let base = self
+                    .cumulative_unpacked
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(declared);
+                if base.saturating_add(actual) > self.total_unpacked_cap {
+                    counted.remove(&actual_name);
+                    self.cumulative_unpacked.store(base, Ordering::Relaxed);
+                    return Err(AppError::corrupted_document(
+                        "epub total uncompressed size exceeds cap",
+                    ));
+                }
+                self.cumulative_unpacked
+                    .store(base + actual, Ordering::Relaxed);
             }
         }
         let arc: Arc<[u8]> = Arc::from(bytes.into_boxed_slice());
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-        cache.insert(cache_key, Arc::clone(&arc));
+        cache.insert(actual_name, Arc::clone(&arc));
         Ok(arc)
     }
 }
@@ -267,15 +423,24 @@ fn read_zip_entry<R: Read + Seek>(
             "epub entry {name} exceeds size cap"
         )));
     }
+    // Stream in bounded chunks and abort as soon as the limit is crossed,
+    // instead of inflating the whole entry and judging afterwards.
     let mut out = Vec::with_capacity((entry.size() as usize).min(4 * 1024 * 1024));
     let mut limited = entry.take(max_bytes + 1);
-    limited
-        .read_to_end(&mut out)
-        .map_err(|e| AppError::corrupted_document(format!("read zip entry {name}: {e}")))?;
-    if out.len() as u64 > max_bytes {
-        return Err(AppError::corrupted_document(format!(
-            "epub entry {name} exceeds uncompressed limit"
-        )));
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = limited
+            .read(&mut buf)
+            .map_err(|e| AppError::corrupted_document(format!("read zip entry {name}: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        if out.len() as u64 + n as u64 > max_bytes {
+            return Err(AppError::corrupted_document(format!(
+                "epub entry {name} exceeds uncompressed limit"
+            )));
+        }
+        out.extend_from_slice(&buf[..n]);
     }
     Ok(out)
 }
@@ -538,8 +703,8 @@ mod tests {
 
         // Large media (> 8 MiB) must not evict cached text entries.
         let cache = archive.cache.lock().unwrap();
-        assert!(cache.map.contains_key("text/ch1.xhtml"));
-        assert!(!cache.map.contains_key("images/fig6_2.png"));
+        assert!(cache.map.contains_key("Text/ch1.xhtml"));
+        assert!(!cache.map.contains_key("Images/fig6_2.png"));
     }
 
     #[test]
@@ -641,5 +806,78 @@ mod tests {
         assert!(archive.read_resource_arc("Video/b.webm").is_err());
         assert!(archive.read_resource_arc("Video/b.webm").is_err());
         assert!(archive.read_resource_arc("Video/a.webm").is_ok());
+    }
+
+    fn mem_archive(files: &[(&str, &[u8])]) -> EpubArchive {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        struct MemHandle(Vec<u8>);
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            for (name, data) in files {
+                w.start_file(*name, opts).unwrap();
+                w.write_all(data).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        EpubArchive::open(Arc::new(MemHandle(buf))).unwrap()
+    }
+
+    #[test]
+    fn shadow_entries_do_not_overwrite_first_and_case_lookup_is_exact_first() {
+        // Exact-normalized collisions: first wins, later shadow unreachable.
+        let archive = mem_archive(&[
+            ("a/b.txt", b"first"),
+            ("a/./b.txt", b"shadow-dot"),
+            ("%61/b.txt", b"shadow-pct"),
+            ("Text/CH1.xhtml", b"upper"),
+            ("text/ch1.xhtml", b"lower"),
+        ]);
+        assert_eq!(archive.read_entry("a/b.txt").unwrap(), b"first");
+        assert!(archive.is_ambiguous_path("a/b.txt"));
+        // Case variants: exact case resolves each; ambiguous ci does not guess.
+        assert_eq!(archive.read_entry("Text/CH1.xhtml").unwrap(), b"upper");
+        assert_eq!(archive.read_entry("text/ch1.xhtml").unwrap(), b"lower");
+        assert!(archive.read_entry("TEXT/CH1.XHTML").is_err());
+        assert!(archive.is_ambiguous_path("text/ch1.xhtml"));
+        assert_eq!(archive.ambiguous_path_count(), 2);
+        // Unambiguous ci fallback still works.
+        let archive2 = mem_archive(&[("OEBPS/Chapter1.xhtml", b"one")]);
+        assert_eq!(archive2.read_entry("oebps/chapter1.xhtml").unwrap(), b"one");
+    }
+
+    #[test]
+    fn contended_read_opens_private_archive_instead_of_queueing() {
+        let archive = Arc::new(mem_archive(&[("a.txt", b"alpha"), ("b.txt", b"beta")]));
+        let guard = archive.inner.lock().unwrap();
+        let reader = {
+            let archive = Arc::clone(&archive);
+            std::thread::spawn(move || archive.read_entry("b.txt"))
+        };
+        // Would deadlock/timeout if the read queued behind the held lock.
+        assert_eq!(reader.join().unwrap().unwrap(), b"beta");
+        drop(guard);
+        assert_eq!(archive.read_entry("a.txt").unwrap(), b"alpha");
+        archive.clear_cache();
+        assert!(archive.cache.lock().unwrap().map.is_empty());
     }
 }

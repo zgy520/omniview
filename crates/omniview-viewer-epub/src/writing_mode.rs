@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// Linear spine documents probed for root styling (covers often carry none).
-const MAX_PROBED_DOCUMENTS: usize = 3;
+const MAX_PROBED_DOCUMENTS: usize = 8;
 /// `<head>`, `<html>` and `<body>` start tags sit well within this prefix of a chapter.
 const DOCUMENT_PREFIX_BYTES: usize = 64 * 1024;
 const MAX_IMPORT_DEPTH: usize = 4;
@@ -135,20 +135,48 @@ pub fn detect_layout_hints(archive: &EpubArchive, package: &EpubPackage) -> Epub
         _ => {}
     }
 
+    // Probe several documents and take a majority vote: front matter
+    // (cover/title/colophon) often declares a different mode than the body,
+    // so "first declaration wins" misclassifies whole books. Ties keep the
+    // earliest declaration; an OPF primary-writing-mode still wins outright.
     let documents = package
         .spine
         .iter()
         .filter(|s| s.linear && (s.media_type.is_empty() || s.media_type.contains("html")))
         .take(MAX_PROBED_DOCUMENTS);
-    for item in documents {
-        if writing_mode.is_some() && direction.is_some() {
-            break;
-        }
+    let mut mode_votes: Vec<(WritingMode, usize, usize)> = Vec::new();
+    let mut dir_votes: Vec<(Direction, usize, usize)> = Vec::new();
+    for (order, item) in documents.enumerate() {
         let Some(declared) = probe_document(archive, &item.href) else {
             continue;
         };
-        writing_mode = writing_mode.or(declared.writing_mode);
-        direction = direction.or(declared.direction);
+        if let Some(mode) = declared.writing_mode {
+            match mode_votes.iter_mut().find(|(m, _, _)| *m == mode) {
+                Some((_, count, _)) => *count += 1,
+                None => mode_votes.push((mode, 1, order)),
+            }
+        }
+        if let Some(dir) = declared.direction {
+            match dir_votes.iter_mut().find(|(d, _, _)| *d == dir) {
+                Some((_, count, _)) => *count += 1,
+                None => dir_votes.push((dir, 1, order)),
+            }
+        }
+    }
+    let majority = |votes: &[(WritingMode, usize, usize)]| {
+        votes
+            .iter()
+            .max_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)))
+            .map(|(mode, _, _)| *mode)
+    };
+    if writing_mode.is_none() {
+        writing_mode = majority(&mode_votes);
+    }
+    if direction.is_none() {
+        direction = dir_votes
+            .iter()
+            .max_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)))
+            .map(|(dir, _, _)| *dir);
     }
 
     EpubLayoutHints {
@@ -575,5 +603,33 @@ mod tests {
             hints_for("", &[("a.xhtml", &plain), ("b.xhtml", &plain)], &[]),
             hint(None, None)
         );
+    }
+
+    #[test]
+    fn majority_of_probed_documents_wins_over_front_matter() {
+        let horizontal = doc(
+            "",
+            "<style>body { writing-mode: horizontal-tb; }</style>",
+            "",
+        );
+        let vertical = doc("", "<style>body { writing-mode: vertical-rl; }</style>", "");
+        // Cover + title horizontal, body vertical: first-wins would say
+        // horizontal; the majority of the first 8 documents is vertical.
+        let docs: Vec<(String, String)> = [
+            ("cover.xhtml", &horizontal),
+            ("title.xhtml", &horizontal),
+            ("c1.xhtml", &vertical),
+            ("c2.xhtml", &vertical),
+            ("c3.xhtml", &vertical),
+            ("c4.xhtml", &vertical),
+        ]
+        .iter()
+        .map(|(href, body)| (href.to_string(), (*body).clone()))
+        .collect();
+        let refs: Vec<(&str, &str)> = docs
+            .iter()
+            .map(|(href, body)| (href.as_str(), body.as_str()))
+            .collect();
+        assert_eq!(hints_for("", &refs, &[]), hint(Some("vertical-rl"), None));
     }
 }

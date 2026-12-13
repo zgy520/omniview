@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
-import { engineClient } from '../../services/engineClient';
+import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import { getViewerState } from '../../store/appStore';
 import type {
   DocOpenResponse,
@@ -9,6 +9,7 @@ import type {
   EpubTabViewState,
 } from '../../types/engine';
 import type { EpubFootnoteData } from './EpubFootnotePopover';
+import { EpubChapterCache } from './epubChapterCache';
 import { resolveFxlSpread } from './epubFxlSpread';
 import { parsePersistedEpubState } from './epubPagination';
 import { reconcileSavedWritingMode, resolveBookLayout } from './epubWritingMode';
@@ -16,7 +17,6 @@ import type { EpubPositionState } from './useEpubPositionState';
 import type { EpubViewState } from './useEpubViewState';
 import { appErrorI18nKey, isAppError, normalizeAppError } from '../../utils/appError';
 
-const CHAPTER_CACHE_SIZE = 6;
 
 export interface EpubLoadError {
   message: string;
@@ -75,6 +75,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
   const [initRetryTick, setInitRetryTick] = useState(0);
   const [fxlPartnerChapter, setFxlPartnerChapter] = useState<EpubChapterContent | null>(null);
   const chapterLoadSeqRef = useRef<number>(0);
+  const chapterRequestIdRef = useRef<number>(0);
 
   const currentSpineProps = chapter
     ? (book?.spine[chapter.spine_index]?.properties ?? '')
@@ -91,25 +92,16 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
     return resolveFxlSpread(book, chapter.spine_index, fxlSpreadEnabled);
   }, [isFixedLayout, book, chapter, fxlSpreadEnabled]);
 
-  const chapterCacheRef = useRef<{ docId: number; map: Map<number, EpubChapterContent> }>({
+  const chapterCacheRef = useRef<{ docId: number; map: EpubChapterCache }>({
     docId: tab.doc_id,
-    map: new Map(),
+    map: new EpubChapterCache(),
   });
   if (chapterCacheRef.current.docId !== tab.doc_id) {
-    chapterCacheRef.current = { docId: tab.doc_id, map: new Map() };
+    chapterCacheRef.current = { docId: tab.doc_id, map: new EpubChapterCache() };
   }
 
   const cacheChapter = useCallback((ch: EpubChapterContent) => {
-    const cache = chapterCacheRef.current.map;
-    if (cache.has(ch.spine_index)) {
-      cache.delete(ch.spine_index);
-    }
-    cache.set(ch.spine_index, ch);
-    while (cache.size > CHAPTER_CACHE_SIZE) {
-      const oldestKey = cache.keys().next().value;
-      if (oldestKey === undefined) break;
-      cache.delete(oldestKey);
-    }
+    chapterCacheRef.current.map.set(ch);
   }, []);
 
   const formatEpubLoadError = useCallback(
@@ -135,6 +127,12 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       targetCharOffset = 0,
     ) => {
       const seq = ++chapterLoadSeqRef.current;
+      // True cancellation: superseding a load cancels the in-flight core
+      // request, not just discards its result when it eventually returns.
+      if (chapterRequestIdRef.current > 0) {
+        void engineClient.requestCancel(chapterRequestIdRef.current);
+        chapterRequestIdRef.current = 0;
+      }
       const safeCharOffset =
         typeof targetCharOffset === 'number' && Number.isFinite(targetCharOffset)
           ? Math.max(0, Math.floor(targetCharOffset))
@@ -178,8 +176,10 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
         setChapter(cached);
         return cached;
       }
+      const requestId = nextEngineRequestId();
+      chapterRequestIdRef.current = requestId;
       try {
-        const nextChapter = await engineClient.epubReadChapter(tab.doc_id, targetSpine);
+        const nextChapter = await engineClient.epubReadChapter(tab.doc_id, targetSpine, requestId);
         if (seq !== chapterLoadSeqRef.current) return null;
         cacheChapter(nextChapter);
         setSpineIndex(nextChapter.spine_index);
@@ -290,13 +290,19 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
         const info = await engineClient.epubGetBookInfo(tab.doc_id);
         if (cancelled) return;
         setBook(info);
-        if (info.rendition_spread === 'both' || info.rendition_spread === 'landscape') {
-          setFxlSpreadEnabled(true);
-        }
 
         const curSaved =
           getViewerState<EpubTabViewState>(tab.doc_id) ??
           parsePersistedEpubState(initialMetaRef.current.viewState);
+        // `rendition:spread` only defaults spread on for fixed-layout books
+        // and never overrides a saved reader preference.
+        if (
+          info.rendition_layout === 'pre-paginated' &&
+          curSaved?.fxlSpreadEnabled === undefined &&
+          (info.rendition_spread === 'both' || info.rendition_spread === 'landscape')
+        ) {
+          setFxlSpreadEnabled(true);
+        }
         const autoLayout = resolveBookLayout(info);
         setTextDirection(autoLayout.direction);
         setVerticalDirection(autoLayout.verticalDirection);
@@ -334,6 +340,21 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
             startBlock = resolved.block_index;
             startCharOffset = resolved.char_offset ?? 0;
             startFragment = resolved.fragment ?? null;
+            if (resolved.migrated_cfi) {
+              // Persist the migrated standard CFI so the legacy anchor is
+              // upgraded once instead of re-migrated on every open.
+              void engineClient
+                .docSaveReadingState(
+                  tab.doc_id,
+                  {
+                    kind: 'epub_cfi',
+                    spine_index: resolved.spine_index,
+                    cfi: resolved.migrated_cfi,
+                  },
+                  1.0,
+                )
+                .catch(() => {});
+            }
           }
         } else if (curSaved && curSaved.charOffset === undefined && initialAnchor?.kind === 'epub_cfi') {
           const resolved = await engineClient.epubResolveCfi(tab.doc_id, initialAnchor.cfi);

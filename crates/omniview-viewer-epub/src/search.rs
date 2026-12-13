@@ -1,5 +1,5 @@
 use crate::archive::{decode_text_bytes, EpubArchive};
-use crate::cfi::{format_epub_cfi_offset, format_standard_cfi_for_block_offset};
+use crate::cfi::{format_epub_cfi_offset, format_standard_cfis_for_block_offsets};
 use crate::opf::EpubPackage;
 use crate::sanitize::sanitize_chapter_html;
 use memchr::memmem;
@@ -32,87 +32,217 @@ pub struct EpubSearchHit {
 pub struct EpubSearchResponse {
     pub hits: Vec<EpubSearchHit>,
     pub truncated: bool,
+    /// Total matches in the scanned scope, including those beyond the hit
+    /// cap; `truncated` is exactly `total_hits > hits.len()`.
+    #[serde(default)]
+    pub total_hits: usize,
     pub scanned_chapters: usize,
     pub cancelled: bool,
     #[serde(default)]
     pub regex_invalid: bool,
 }
 
-fn extract_block_slice_ranges(sanitized_html: &str) -> HashMap<usize, (usize, usize)> {
-    let mut ranges = HashMap::new();
-    let needle = "data-ov-block=\"";
-    let mut positions = Vec::new();
-
-    for idx in memmem::find_iter(sanitized_html.as_bytes(), needle.as_bytes()) {
-        let num_start = idx + needle.len();
-        if let Some(quote_rel) = sanitized_html[num_start..].find('"') {
-            if let Ok(block_idx) = sanitized_html[num_start..num_start + quote_rel].parse::<usize>()
-            {
-                if let Some(gt_rel) = sanitized_html[num_start + quote_rel..].find('>') {
-                    let content_start = num_start + quote_rel + gt_rel + 1;
-                    positions.push((idx, block_idx, content_start));
-                }
-            }
-        }
-    }
-
-    for (pos_i, &(_, block_idx, content_start)) in positions.iter().enumerate() {
-        let slice_end = positions
-            .get(pos_i + 1)
-            .and_then(|&(next_attr_idx, _, _)| sanitized_html[..next_attr_idx].rfind('<'))
-            .unwrap_or(sanitized_html.len());
-        if content_start >= slice_end {
-            continue;
-        }
-        ranges
-            .entry(block_idx)
-            .or_insert((content_start, slice_end));
-    }
-    ranges
+/// One `data-ov-block` element: its full content range plus the segments
+/// that belong to the block itself (excluding nested block subtrees, so a
+/// parent/child pair never double-counts the child's text, while parent
+/// text after the child is kept). Each segment carries the raw UTF-16
+/// offset of its start within the full block text, so hit offsets still
+/// land correctly in the rendered block (which includes nested text).
+struct BlockSpan {
+    index: usize,
+    full: (usize, usize),
+    segments: Vec<(usize, usize, usize)>,
 }
 
-fn extract_block_slices(sanitized_html: &str) -> Vec<(usize, &str)> {
-    let mut slices = Vec::new();
-    let needle = "data-ov-block=\"";
-    let mut positions = Vec::new();
-
-    for idx in memmem::find_iter(sanitized_html.as_bytes(), needle.as_bytes()) {
-        let num_start = idx + needle.len();
-        if let Some(quote_rel) = sanitized_html[num_start..].find('"') {
-            if let Ok(block_idx) = sanitized_html[num_start..num_start + quote_rel].parse::<usize>()
-            {
-                if let Some(gt_rel) = sanitized_html[num_start + quote_rel..].find('>') {
-                    let content_start = num_start + quote_rel + gt_rel + 1;
-                    positions.push((idx, block_idx, content_start));
-                }
-            }
+fn find_tag_end_quoted(html: &str, lt: usize) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = lt + 1;
+    while i < bytes.len() {
+        match quote {
+            Some(q) if bytes[i] == q => quote = None,
+            Some(_) => {}
+            None if bytes[i] == b'"' || bytes[i] == b'\'' => quote = Some(bytes[i]),
+            None if bytes[i] == b'>' => return Some(i + 1),
+            None => {}
         }
+        i += 1;
     }
+    None
+}
 
-    for (pos_i, &(_, block_idx, content_start)) in positions.iter().enumerate() {
-        let slice_end = positions
-            .get(pos_i + 1)
-            .and_then(|&(next_attr_idx, _, _)| sanitized_html[..next_attr_idx].rfind('<'))
-            .unwrap_or(sanitized_html.len());
-        if content_start >= slice_end {
+fn extract_block_spans(html: &str) -> Vec<BlockSpan> {
+    struct Frame {
+        tag: String,
+        block_pos: Option<usize>,
+        seg_start: Option<usize>,
+        content_start: usize,
+    }
+    const VOID_TAGS: &[&str] = &[
+        "br", "img", "hr", "input", "meta", "link", "source", "wbr", "col", "area", "base",
+        "embed", "track",
+    ];
+    let mut spans: Vec<BlockSpan> = Vec::new();
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut cursor = 0usize;
+    let innermost_block = |stack: &[Frame]| stack.iter().rposition(|f| f.block_pos.is_some());
+    while let Some(rel) = html[cursor..].find('<') {
+        let lt = cursor + rel;
+        let Some(tag_end) = find_tag_end_quoted(html, lt) else {
+            break;
+        };
+        let inner = html[lt + 1..tag_end - 1].trim();
+        let is_closing = inner.starts_with('/');
+        let name_part = inner.trim_start_matches('/');
+        let tag = name_part
+            .split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if tag.is_empty() || tag.starts_with('!') || tag.starts_with('?') {
+            cursor = tag_end;
             continue;
         }
-        slices.push((block_idx, &sanitized_html[content_start..slice_end]));
+        if is_closing {
+            if let Some(pos) = stack.iter().rposition(|f| f.tag == tag) {
+                // Close frames up to and including the match.
+                while stack.len() > pos {
+                    let frame = stack.pop().unwrap();
+                    if let Some(block_pos) = frame.block_pos {
+                        if let Some(seg_start) = frame.seg_start {
+                            if seg_start < lt {
+                                spans[block_pos].segments.push((seg_start, lt, 0));
+                            }
+                        }
+                        spans[block_pos].full = (frame.content_start, lt);
+                    }
+                }
+                // Resume the parent block's own segment after a nested
+                // block child (only when it was paused; inline closes keep
+                // the running segment).
+                if let Some(parent) = innermost_block(&stack) {
+                    if stack[parent].seg_start.is_none() {
+                        stack[parent].seg_start = Some(tag_end);
+                    }
+                }
+            }
+            cursor = tag_end;
+            continue;
+        }
+        let block_index = extract_data_ov_block(inner);
+        if let Some(index) = block_index {
+            // Pause the parent block segment at the nested block start.
+            if let Some(parent) = innermost_block(&stack) {
+                if let Some(seg_start) = stack[parent].seg_start.take() {
+                    if seg_start < lt {
+                        let parent_pos = stack[parent].block_pos.unwrap();
+                        spans[parent_pos].segments.push((seg_start, lt, 0));
+                    }
+                }
+            }
+            spans.push(BlockSpan {
+                index,
+                full: (tag_end, html.len()),
+                segments: Vec::new(),
+            });
+            stack.push(Frame {
+                tag,
+                block_pos: Some(spans.len() - 1),
+                seg_start: Some(tag_end),
+                content_start: tag_end,
+            });
+        } else if !VOID_TAGS.contains(&tag.as_str()) && !inner.ends_with('/') {
+            stack.push(Frame {
+                tag,
+                block_pos: None,
+                seg_start: None,
+                content_start: tag_end,
+            });
+        }
+        cursor = tag_end;
     }
-    slices
+    while let Some(frame) = stack.pop() {
+        if let Some(block_pos) = frame.block_pos {
+            if let Some(seg_start) = frame.seg_start {
+                if seg_start < html.len() {
+                    spans[block_pos].segments.push((seg_start, html.len(), 0));
+                }
+            }
+            spans[block_pos].full = (frame.content_start, html.len());
+        }
+    }
+    // Fill each segment's raw UTF-16 base within the full block text.
+    for span in &mut spans {
+        let mut base = 0usize;
+        let mut prev_end: Option<usize> = None;
+        for seg in &mut span.segments {
+            if let Some(prev) = prev_end {
+                base += strip_html_to_raw_utf16_text(&html[prev..seg.0])
+                    .encode_utf16()
+                    .count();
+            }
+            seg.2 = base;
+            base += strip_html_to_raw_utf16_text(&html[seg.0..seg.1])
+                .encode_utf16()
+                .count();
+            prev_end = Some(seg.1);
+        }
+    }
+    spans
+}
+
+fn extract_data_ov_block(tag_inner: &str) -> Option<usize> {
+    let needle = "data-ov-block=\"";
+    let start = tag_inner.find(needle)? + needle.len();
+    let end = tag_inner[start..].find('"')? + start;
+    tag_inner[start..end].parse::<usize>().ok()
+}
+
+/// Normalized own-text of one block plus its norm-byte -> raw-UTF16 map
+/// (raw offsets include nested block text, matching rendered landing).
+fn block_own_text_and_map(html: &str, span: &BlockSpan) -> (String, Vec<usize>) {
+    let mut norm = String::new();
+    let mut map: Vec<usize> = Vec::new();
+    for (seg_start, seg_end, base) in &span.segments {
+        let (seg_norm, seg_map, _) = strip_html_to_plain_and_raw_u16(&html[*seg_start..*seg_end]);
+        if seg_norm.is_empty() {
+            continue;
+        }
+        if !norm.is_empty() {
+            norm.push(' ');
+            map.push(*base);
+        }
+        norm.push_str(&seg_norm);
+        // seg_map has one entry per norm byte plus a trailing total.
+        for entry in &seg_map[..seg_norm.len()] {
+            map.push(base + entry);
+        }
+    }
+    let total = span
+        .segments
+        .last()
+        .map(|(s, e, base)| {
+            base + strip_html_to_raw_utf16_text(&html[*s..*e])
+                .encode_utf16()
+                .count()
+        })
+        .unwrap_or(0);
+    map.push(total);
+    (norm, map)
 }
 
 /// Extracts `(block_index, normalized_plain_text)` pairs from sanitized chapter HTML
-/// containing `data-ov-block="{n}"` attributes, omitting ruby reading `<rt>/<rp>` text.
+/// containing `data-ov-block="{n}"` attributes, omitting ruby reading `<rt>/<rp>`
+/// text, hidden subtrees, and nested-block text (counted in the child only).
 pub fn extract_block_texts(sanitized_html: &str) -> Vec<(usize, String)> {
+    let spans = extract_block_spans(sanitized_html);
     let mut blocks = Vec::new();
-    for (block_idx, slice) in extract_block_slices(sanitized_html) {
-        let text = strip_html_to_plain_text(slice);
+    for span in &spans {
+        let (text, _) = block_own_text_and_map(sanitized_html, span);
         if !text.is_empty() {
-            blocks.push((block_idx, text));
+            blocks.push((span.index, text));
         }
     }
-
     if blocks.is_empty() {
         let fallback = strip_html_to_plain_text(sanitized_html);
         if !fallback.is_empty() {
@@ -123,13 +253,16 @@ pub fn extract_block_texts(sanitized_html: &str) -> Vec<(usize, String)> {
 }
 
 /// Extracts `(block_index, raw_utf16_text)` pairs without whitespace collapsing,
-/// excluding `<rt>/<rp>/<annotation>/<script>/<style>`.
+/// excluding `<rt>/<rp>/<annotation>/<script>/<style>` and hidden subtrees.
+/// The full block content (including nested blocks) is returned, matching
+/// the rendered block's character-offset口径.
 pub fn extract_raw_block_texts(sanitized_html: &str) -> Vec<(usize, String)> {
+    let spans = extract_block_spans(sanitized_html);
     let mut blocks = Vec::new();
-    for (block_idx, slice) in extract_block_slices(sanitized_html) {
-        let text = strip_html_to_raw_utf16_text(slice);
+    for span in &spans {
+        let text = strip_html_to_raw_utf16_text(&sanitized_html[span.full.0..span.full.1]);
         if !text.is_empty() {
-            blocks.push((block_idx, text));
+            blocks.push((span.index, text));
         }
     }
     if blocks.is_empty() {
@@ -350,6 +483,7 @@ pub fn search_epub_book_with_options(
         return EpubSearchResponse {
             hits: Vec::new(),
             truncated: false,
+            total_hits: 0,
             scanned_chapters: 0,
             cancelled: false,
             regex_invalid: false,
@@ -367,6 +501,7 @@ pub fn search_epub_book_with_options(
                 return EpubSearchResponse {
                     hits: Vec::new(),
                     truncated: false,
+                    total_hits: 0,
                     scanned_chapters: 0,
                     cancelled: false,
                     regex_invalid: true,
@@ -381,10 +516,19 @@ pub fn search_epub_book_with_options(
         .max_hits
         .unwrap_or(DEFAULT_MAX_HITS)
         .clamp(1, HARD_MAX_HITS);
-    let mut hits = Vec::new();
-    let mut truncated = false;
+    let mut hits: Vec<EpubSearchHit> = Vec::new();
+    let mut total_hits = 0usize;
     let mut scanned_chapters = 0usize;
     let mut cancelled = false;
+
+    // Pending hit before CFI assignment (batched per chapter below).
+    struct PendingHit {
+        block_index: usize,
+        occurrence_in_block: usize,
+        char_offset: usize,
+        snippet: String,
+        match_text: String,
+    }
 
     for (spine_index, spine_item) in package.spine.iter().enumerate() {
         if let Some(target_spine) = opts.spine_index {
@@ -396,20 +540,14 @@ pub fn search_epub_book_with_options(
             cancelled = true;
             break;
         }
-        if hits.len() >= cap {
-            truncated = true;
-            break;
-        }
         if crate::session::is_image_spine_media_type(&spine_item.media_type) {
             continue;
         }
         scanned_chapters += 1;
 
         let cached_blocks = block_cache.and_then(|cache| cache.get(spine_index));
-
         let mut chapter_raw_text: Option<String> = None;
         let mut chapter_sanitized: Option<String> = None;
-        let mut chapter_block_ranges: Option<HashMap<usize, (usize, usize)>> = None;
 
         let blocks: Arc<Vec<(usize, String)>> = match cached_blocks {
             Some(hit) => hit,
@@ -436,6 +574,35 @@ pub fn search_epub_book_with_options(
             .map(|t| t.title.clone())
             .unwrap_or_else(|| spine_item.id.clone());
 
+        // First pass: count every match (for an exact total/truncated) and
+        // collect the ones that fit under the cap.
+        let mut pending: Vec<PendingHit> = Vec::new();
+        let mut chapter_maps: Option<HashMap<usize, Vec<usize>>> = None;
+        let load_maps = |chapter_raw_text: &mut Option<String>,
+                         chapter_sanitized: &mut Option<String>|
+         -> HashMap<usize, Vec<usize>> {
+            if chapter_raw_text.is_none() {
+                if let Ok(raw_bytes) = archive.read_entry_arc(&spine_item.href) {
+                    let raw_text = decode_text_bytes(&raw_bytes);
+                    *chapter_sanitized = Some(sanitize_chapter_html(&raw_text, &spine_item.href));
+                    *chapter_raw_text = Some(raw_text);
+                }
+            }
+            let mut maps = HashMap::new();
+            if let Some(san) = chapter_sanitized.as_deref() {
+                for span in extract_block_spans(san) {
+                    let (norm, map) = block_own_text_and_map(san, &span);
+                    if blocks
+                        .iter()
+                        .any(|(idx, text)| *idx == span.index && *text == norm)
+                    {
+                        maps.insert(span.index, map);
+                    }
+                }
+            }
+            maps
+        };
+
         for (block_index, block_text) in blocks.iter() {
             if cancel.is_cancelled() {
                 cancelled = true;
@@ -449,100 +616,142 @@ pub fn search_epub_book_with_options(
             if matches.is_empty() {
                 continue;
             }
-            // Lazily load raw XHTML + sanitized slices only for chapters that matched, so
-            // hit offsets are reported in unified UTF-16 code units with standard CFI v2.
-            if chapter_raw_text.is_none() {
-                if let Ok(raw_bytes) = archive.read_entry_arc(&spine_item.href) {
-                    let raw_text = decode_text_bytes(&raw_bytes);
-                    let sanitized = sanitize_chapter_html(&raw_text, &spine_item.href);
-                    chapter_raw_text = Some(raw_text);
-                    chapter_sanitized = Some(sanitized);
-                }
+            total_hits += matches.len();
+            if hits.len() + pending.len() >= cap {
+                continue;
             }
-            if chapter_block_ranges.is_none() {
-                if let Some(san) = chapter_sanitized.as_deref() {
-                    chapter_block_ranges = Some(extract_block_slice_ranges(san));
-                }
+            if chapter_maps.is_none() {
+                chapter_maps = Some(load_maps(&mut chapter_raw_text, &mut chapter_sanitized));
             }
-            let u16_map_for_block = chapter_sanitized.as_deref().and_then(|san| {
-                let slice = chapter_block_ranges
-                    .as_ref()
-                    .and_then(|ranges| ranges.get(block_index).copied())
-                    .map(|(s, e)| &san[s..e])
-                    .or(if *block_index == 0 { Some(san) } else { None })?;
-                let (norm, u16_map, _) = strip_html_to_plain_and_raw_u16(slice);
-                (norm == *block_text).then_some(u16_map)
-            });
-
-            let mut fallback_byte_pos = 0usize;
-            let mut fallback_u16_acc = 0usize;
-
+            let u16_map = chapter_maps.as_ref().and_then(|maps| maps.get(block_index));
             for (occ_idx, (byte_start, byte_end)) in matches.into_iter().enumerate() {
-                if hits.len() >= cap {
-                    truncated = true;
+                if hits.len() + pending.len() >= cap {
                     break;
                 }
-                let char_offset = if let Some(m) = u16_map_for_block
-                    .as_ref()
+                let char_offset = u16_map
                     .and_then(|m| m.get(byte_start).copied())
-                {
-                    m
-                } else {
-                    if byte_start >= fallback_byte_pos {
-                        fallback_u16_acc += block_text[fallback_byte_pos..byte_start]
-                            .encode_utf16()
-                            .count();
-                        fallback_byte_pos = byte_start;
-                    } else {
-                        fallback_u16_acc = block_text[..byte_start].encode_utf16().count();
-                        fallback_byte_pos = byte_start;
-                    }
-                    fallback_u16_acc
-                };
-                let match_text = block_text[byte_start..byte_end].to_string();
-                let snippet = build_context_snippet(
-                    block_text,
-                    byte_start,
-                    end_byte_clamped(byte_end, block_text.len()),
-                    44,
-                );
-                let cfi = chapter_raw_text
-                    .as_deref()
-                    .and_then(|raw| {
-                        format_standard_cfi_for_block_offset(
-                            raw,
-                            spine_index,
-                            &spine_item.id,
-                            *block_index,
-                            char_offset,
-                        )
-                    })
-                    .unwrap_or_else(|| {
-                        format_epub_cfi_offset(spine_index, *block_index, Some(char_offset))
-                    });
-                hits.push(EpubSearchHit {
-                    spine_index,
-                    chapter_title: chapter_title.clone(),
+                    .unwrap_or_else(|| block_text[..byte_start].encode_utf16().count());
+                pending.push(PendingHit {
                     block_index: *block_index,
                     occurrence_in_block: occ_idx,
                     char_offset,
-                    snippet,
-                    match_text,
-                    cfi,
+                    snippet: build_context_snippet(
+                        block_text,
+                        byte_start,
+                        end_byte_clamped(byte_end, block_text.len()),
+                        44,
+                    ),
+                    match_text: block_text[byte_start..byte_end].to_string(),
                 });
             }
-            if truncated || cancelled {
-                break;
+        }
+
+        // Cross-block phrases: a plain query containing whitespace may span
+        // adjacent blocks ("end of chapter" + "start of next"). Search the
+        // joined chapter text and keep only boundary-spanning matches.
+        if !cancelled && compiled_regex.is_none() && trimmed.contains(char::is_whitespace) {
+            let mut joined = String::new();
+            let mut starts: Vec<(usize, usize, usize)> = Vec::new(); // (byte_start, block_index, block_byte_len)
+            for (block_index, block_text) in blocks.iter() {
+                if !joined.is_empty() {
+                    joined.push(' ');
+                }
+                starts.push((joined.len(), *block_index, block_text.len()));
+                joined.push_str(block_text);
+            }
+            let cross =
+                find_matches_in_text_opts(&joined, trimmed, opts.case_sensitive, opts.whole_word);
+            for (byte_start, byte_end) in cross {
+                let Some(&(block_start, block_index, block_len)) = starts
+                    .iter()
+                    .rev()
+                    .find(|(start, _, len)| byte_start >= *start && byte_start < start + len)
+                else {
+                    continue;
+                };
+                if byte_end <= block_start + block_len {
+                    continue; // within one block: already counted
+                }
+                total_hits += 1;
+                if hits.len() + pending.len() >= cap {
+                    continue;
+                }
+                if chapter_maps.is_none() {
+                    chapter_maps = Some(load_maps(&mut chapter_raw_text, &mut chapter_sanitized));
+                }
+                let in_block = byte_start - block_start;
+                let char_offset = chapter_maps
+                    .as_ref()
+                    .and_then(|maps| maps.get(&block_index))
+                    .and_then(|m| m.get(in_block).copied())
+                    .unwrap_or_else(|| {
+                        blocks
+                            .iter()
+                            .find(|(idx, _)| *idx == block_index)
+                            .map(|(_, text)| text[..in_block].encode_utf16().count())
+                            .unwrap_or(0)
+                    });
+                let occurrence_in_block = pending
+                    .iter()
+                    .filter(|h| h.block_index == block_index)
+                    .count();
+                pending.push(PendingHit {
+                    block_index,
+                    occurrence_in_block,
+                    char_offset,
+                    snippet: build_context_snippet(&joined, byte_start, byte_end, 44),
+                    match_text: joined[byte_start..byte_end].to_string(),
+                });
+            }
+            pending.sort_by_key(|h| (h.block_index, h.char_offset));
+        }
+
+        if !pending.is_empty() {
+            // One raw-XHTML parse for all CFIs in this chapter.
+            if chapter_raw_text.is_none() {
+                if let Ok(raw_bytes) = archive.read_entry_arc(&spine_item.href) {
+                    chapter_raw_text = Some(decode_text_bytes(&raw_bytes));
+                }
+            }
+            let targets: Vec<(usize, usize)> = pending
+                .iter()
+                .map(|h| (h.block_index, h.char_offset))
+                .collect();
+            let cfis = chapter_raw_text
+                .as_deref()
+                .map(|raw| {
+                    format_standard_cfis_for_block_offsets(
+                        raw,
+                        spine_index,
+                        &spine_item.id,
+                        &targets,
+                    )
+                })
+                .unwrap_or_else(|| vec![None; targets.len()]);
+            for (hit, cfi) in pending.into_iter().zip(cfis) {
+                hits.push(EpubSearchHit {
+                    spine_index,
+                    chapter_title: chapter_title.clone(),
+                    block_index: hit.block_index,
+                    occurrence_in_block: hit.occurrence_in_block,
+                    char_offset: hit.char_offset,
+                    snippet: hit.snippet,
+                    match_text: hit.match_text,
+                    cfi: cfi.unwrap_or_else(|| {
+                        format_epub_cfi_offset(spine_index, hit.block_index, Some(hit.char_offset))
+                    }),
+                });
             }
         }
-        if truncated || cancelled {
+        if cancelled {
             break;
         }
     }
 
     EpubSearchResponse {
+        truncated: total_hits > hits.len(),
+        total_hits,
         hits,
-        truncated,
         scanned_chapters,
         cancelled,
         regex_invalid: false,
@@ -736,8 +945,28 @@ pub fn build_context_snippet(
     out
 }
 
+/// Whether an opening tag hides its subtree from readers/search:
+/// `hidden` attribute, `aria-hidden="true"`, or inline
+/// `display:none` / `visibility:hidden`.
+pub(crate) fn tag_hides_subtree(lower_tag_inner: &str) -> bool {
+    let compact: String = lower_tag_inner
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if compact.contains("display:none") || compact.contains("visibility:hidden") {
+        return true;
+    }
+    if compact.contains("aria-hidden=\"true\"") || compact.contains("aria-hidden='true'") {
+        return true;
+    }
+    // Bare `hidden` attribute (not `hidden-foo`, not a value like `class="hidden"`).
+    lower_tag_inner
+        .split_ascii_whitespace()
+        .any(|tok| tok == "hidden" || tok.starts_with("hidden=") || tok.starts_with("hidden/"))
+}
+
 /// Returns `(normalized_text, norm_byte_to_raw_utf16_offset, raw_utf16_text)` excluding
-/// `<rt>/<rp>/<annotation>/<script>/<style>`.
+/// `<rt>/<rp>/<annotation>/<script>/<style>` and hidden subtrees.
 pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, String) {
     let mut raw_text = String::with_capacity(html.len() / 2 + 16);
     let mut norm_text = String::with_capacity(html.len() / 2 + 16);
@@ -751,6 +980,11 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
 
     let bytes = html.as_bytes();
     let mut i = 0usize;
+    // Stack of open elements that hide their subtree (ruby annotation,
+    // script/style, `hidden`, `aria-hidden="true"`, inline
+    // `display:none` / `visibility:hidden`): hidden text is neither
+    // searched nor counted in offsets.
+    let mut skip_stack: Vec<String> = Vec::new();
     let mut skip_subtree_depth = 0usize;
 
     let push_char = |ch: char,
@@ -812,12 +1046,19 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
                 .unwrap_or("");
             let is_closing = lower_tag.starts_with('/');
 
-            if matches!(tag_name, "rt" | "rp" | "annotation" | "script" | "style") {
+            let hides_subtree = matches!(
+                tag_name,
+                "rt" | "rp" | "annotation" | "script" | "style" | "template"
+            ) || (!is_closing && tag_hides_subtree(&lower_tag));
+            if hides_subtree || (is_closing && skip_stack.iter().any(|t| t == tag_name)) {
                 if is_closing {
-                    skip_subtree_depth = skip_subtree_depth.saturating_sub(1);
+                    if let Some(pos) = skip_stack.iter().rposition(|t| t == tag_name) {
+                        skip_stack.truncate(pos);
+                    }
                 } else if !lower_tag.ends_with('/') {
-                    skip_subtree_depth += 1;
+                    skip_stack.push(tag_name.to_string());
                 }
+                skip_subtree_depth = skip_stack.len();
             } else if skip_subtree_depth == 0
                 && matches!(
                     tag_name,
@@ -842,7 +1083,13 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
                     pending_has_newline = false;
                     pending_space_raw_u16 = raw_u16_len;
                 }
-                pending_hard_space = true;
+                if tag_name == "br" {
+                    // A line break joins like a source newline (CJK text
+                    // split by <br> stays searchable without a space).
+                    pending_has_newline = true;
+                } else {
+                    pending_hard_space = true;
+                }
             }
             i += gt_rel + 1;
             continue;
@@ -1185,5 +1432,106 @@ world</p><p data-ov-block="1"><td>苹果</td><td>香蕉</td></p>"#;
         let matches = find_matches_in_text_opts(sample, "rust", false, false);
         assert_eq!(matches.len(), 1);
         assert_eq!(&sample[matches[0].0..matches[0].1], "Ｒｕｓｔ");
+    }
+
+    #[test]
+    fn nested_blocks_dedupe_hidden_excluded_and_br_joins_cjk() {
+        let html = r#"<blockquote data-ov-block="0">intro <p data-ov-block="1">needle inner</p> needle tail</blockquote><p data-ov-block="2">visible <span hidden>needle secret</span><span aria-hidden="true">needle aria</span><span style="display: none">needle styled</span> end</p><p data-ov-block="3">中文<br/>词语</p>"#;
+        let blocks = extract_block_texts(html);
+        assert_eq!(blocks[0], (0, "intro needle tail".to_string()));
+        assert_eq!(blocks[1], (1, "needle inner".to_string()));
+        assert_eq!(blocks[2], (2, "visible end".to_string()));
+        assert_eq!(blocks[3], (3, "中文词语".to_string()));
+        // Parent tail offset includes nested text (rendered landing口径):
+        // "intro " (6) + "needle inner" (12) + " " (1) = 19.
+        let spans = extract_block_spans(html);
+        let (norm, map) = block_own_text_and_map(html, &spans[0]);
+        let at = norm.find("needle tail").unwrap();
+        assert_eq!(map[at], 19);
+    }
+
+    #[test]
+    fn truncated_is_exact_with_total_and_cross_block_phrase_found() {
+        use crate::opf::{EpubPackage, EpubSpineItem};
+        use omniview_core::ResourceHandle;
+        use std::io::{Cursor, Read, Write};
+        use zip::write::SimpleFileOptions;
+        struct MemHandle(Vec<u8>);
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, omniview_core::AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, omniview_core::AppError>
+            {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            w.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+            w.write_all(b"<html><body><p>alpha beta alpha</p><p>gamma alpha</p></body></html>")
+                .unwrap();
+            w.finish().unwrap();
+        }
+        let archive = EpubArchive::open(Arc::new(MemHandle(buf))).unwrap();
+        let pkg = EpubPackage {
+            title: "T".into(),
+            author: "".into(),
+            language: "en".into(),
+            publisher: "".into(),
+            description: "".into(),
+            unique_identifier: "id".into(),
+            cover_href: None,
+            page_progression: "ltr".into(),
+            rendition_layout: "reflowable".into(),
+            rendition_spread: "auto".into(),
+            spine: vec![EpubSpineItem {
+                index: 0,
+                id: "ch1".into(),
+                href: "OEBPS/ch1.xhtml".into(),
+                media_type: "application/xhtml+xml".into(),
+                linear: true,
+                properties: String::new(),
+                byte_len: 0,
+            }],
+            toc: vec![],
+            landmarks: vec![],
+            page_list: vec![],
+            epub_version: "3.0".into(),
+            pub_date: "".into(),
+            rights: "".into(),
+            subjects: vec![],
+            primary_writing_mode: None,
+            font_obfuscation: HashMap::new(),
+        };
+        let cancel = CancelToken::new();
+        // Exactly at cap: not truncated, total reported.
+        let exact = search_epub_book(&archive, &pkg, "alpha", false, Some(3), &cancel);
+        assert_eq!(exact.hits.len(), 3);
+        assert_eq!(exact.total_hits, 3);
+        assert!(!exact.truncated);
+        // Below cap: truncated with the true total.
+        let capped = search_epub_book(&archive, &pkg, "alpha", false, Some(2), &cancel);
+        assert_eq!(capped.hits.len(), 2);
+        assert_eq!(capped.total_hits, 3);
+        assert!(capped.truncated);
+        // Phrase spanning the block boundary.
+        let cross = search_epub_book(&archive, &pkg, "alpha gamma", false, None, &cancel);
+        assert_eq!(cross.total_hits, 1);
+        assert_eq!(cross.hits[0].block_index, 0);
+        assert_eq!(cross.hits[0].match_text, "alpha gamma");
     }
 }

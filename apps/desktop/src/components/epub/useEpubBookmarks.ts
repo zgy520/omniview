@@ -86,6 +86,21 @@ export function useEpubBookmarks({
         setStaleAnchorToast(true);
         return;
       }
+      if (resolved.migrated_cfi) {
+        // Persist the migrated standard CFI over the legacy bookmark so it
+        // is upgraded once, not re-migrated on every jump.
+        const migrated = resolved.migrated_cfi;
+        void engineClient
+          .docUpsertBookmark(docId, bm.id, bm.title, {
+            kind: 'epub_cfi',
+            spine_index: resolved.spine_index,
+            cfi: migrated,
+          })
+          .then((saved) => {
+            setBookmarks((prev) => prev.map((b) => (b.id === saved.id ? saved : b)));
+          })
+          .catch(() => {});
+      }
       navigateWithHistory(
         resolved.spine_index,
         resolved.block_index,

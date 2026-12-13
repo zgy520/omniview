@@ -247,6 +247,13 @@ fn process_stylesheet_block(
             let prelude = src[prelude_start..i].trim();
             let block_end = find_matching_brace(src, i);
             let body = &src[i + 1..block_end];
+            if !is_safe_prelude(prelude) {
+                // A `}` (or control char) in a prelude would close the
+                // `@layer ov-epub-pub` wrapper when re-emitted; drop the rule.
+                i = block_end + 1;
+                prelude_start = i;
+                continue;
+            }
 
             if prelude.starts_with('@') {
                 handle_at_rule(prelude, body, base_path, ctx, top_level, out);
@@ -388,12 +395,70 @@ fn parse_css_import(stmt: &str) -> Option<(String, Option<String>)> {
     if href.is_empty() {
         return None;
     }
-    let media_query = if rest.is_empty() || has_unsafe_css_value(rest) || rest.contains('{') {
+    let media_query = if rest.is_empty()
+        || has_unsafe_css_value(rest)
+        || !is_safe_prelude(rest)
+        || rest.contains(';')
+    {
         None
     } else {
         Some(rest.to_string())
     };
     Some((href, media_query))
+}
+
+fn at_rule_name<'a>(lower: &'a str, name: &str) -> Option<&'a str> {
+    let rest = lower.strip_prefix(name)?;
+    // Keyword boundary: `@mediax` is not `@media`.
+    if rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '(') {
+        Some(rest.trim())
+    } else {
+        None
+    }
+}
+
+/// A prelude (selector list or at-rule condition) that may be re-emitted
+/// inside `@layer ov-epub-pub`: no braces that could close the layer, no
+/// control characters, balanced parentheses/brackets outside strings.
+fn is_safe_prelude(prelude: &str) -> bool {
+    if prelude.len() > 4096 {
+        return false;
+    }
+    let bytes = prelude.as_bytes();
+    let mut i = 0usize;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                i = skip_quoted(prelude, i);
+                continue;
+            }
+            b'{' | b'}' => return false,
+            b'(' => paren += 1,
+            b')' => paren -= 1,
+            b'[' => bracket += 1,
+            b']' => bracket -= 1,
+            b if b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r') => return false,
+            0x7f => return false,
+            _ => {}
+        }
+        if paren < 0 || bracket < 0 {
+            return false;
+        }
+        i += 1;
+    }
+    paren == 0 && bracket == 0
+}
+
+/// `@media` / `@supports` condition: safe prelude without statement or
+/// markup characters, length-capped.
+fn is_safe_condition(cond: &str) -> bool {
+    !cond.is_empty()
+        && cond.len() <= 512
+        && is_safe_prelude(cond)
+        && !cond.contains([';', '<', '>'])
+        && !has_unsafe_css_value(cond)
 }
 
 fn handle_at_rule(
@@ -405,66 +470,180 @@ fn handle_at_rule(
     out: &mut String,
 ) {
     let lower = prelude.to_ascii_lowercase();
-    if lower.starts_with("@font-face") {
+    if at_rule_name(&lower, "@font-face").is_some() {
         let mut decls = sanitize_font_face_declarations(body, base_path);
         if !decls.trim().is_empty() {
             if !decls.to_ascii_lowercase().contains("font-display") {
                 decls.push_str(" font-display: swap;");
             }
+            // `@font-face` cannot be layered/scoped; the family name is
+            // prefixed (see `prefix_font_family_value`) so a book font can
+            // never shadow an app/system family of the same name.
             top_level.push_str("@font-face { ");
             top_level.push_str(decls.trim());
             top_level.push_str(" }\n");
         }
         return;
     }
-    if lower.starts_with("@media") || lower.starts_with("@supports") {
-        let mut inner = String::new();
-        process_stylesheet_block(body, base_path, true, ctx, top_level, &mut inner);
-        if !inner.trim().is_empty() {
-            out.push_str(prelude);
-            out.push_str(" {\n");
-            out.push_str(&inner);
-            out.push_str("}\n");
-        }
-        return;
-    }
-    if lower.starts_with("@keyframes") || lower.starts_with("@-webkit-keyframes") {
-        let mut inner = String::new();
-        let bytes = body.as_bytes();
-        let mut i = 0usize;
-        let mut p_start = 0usize;
-        while i < bytes.len() {
-            if bytes[i] == b'{' {
-                let stop_sel = body[p_start..i].trim();
-                let end = find_matching_brace(body, i);
-                let decls = sanitize_declarations(
-                    &body[i + 1..end],
-                    base_path,
-                    DeclContext {
-                        subject: StyleSubject::Other,
-                        opts: ctx.opts,
-                        inline: false,
-                    },
-                );
-                if !stop_sel.is_empty() && !decls.trim().is_empty() {
-                    inner.push_str("  ");
-                    inner.push_str(stop_sel);
-                    inner.push_str(" { ");
-                    inner.push_str(decls.trim());
-                    inner.push_str(" }\n");
-                }
-                i = end + 1;
-                p_start = i;
-                continue;
+    for keyword in ["@media", "@supports"] {
+        if let Some(cond) = at_rule_name(&lower, keyword) {
+            if !is_safe_condition(cond) {
+                return;
             }
-            i += 1;
+            let mut inner = String::new();
+            process_stylesheet_block(body, base_path, true, ctx, top_level, &mut inner);
+            if !inner.trim().is_empty() {
+                out.push_str(keyword);
+                out.push(' ');
+                out.push_str(cond);
+                out.push_str(" {\n");
+                out.push_str(&inner);
+                out.push_str("}\n");
+            }
+            return;
         }
-        if !inner.trim().is_empty() {
-            top_level.push_str(prelude);
-            top_level.push_str(" {\n");
-            top_level.push_str(&inner);
-            top_level.push_str("}\n");
+    }
+    for keyword in ["@keyframes", "@-webkit-keyframes"] {
+        if let Some(name) = at_rule_name(&lower, keyword) {
+            // `animation` is not in the declaration allowlist, so keyframes
+            // are inert; still emit them layered under a prefixed name so
+            // they can neither collide with app keyframes nor escape.
+            let Some(scoped_name) = scoped_keyframes_name(name) else {
+                return;
+            };
+            let mut inner = String::new();
+            let bytes = body.as_bytes();
+            let mut i = 0usize;
+            let mut p_start = 0usize;
+            while i < bytes.len() {
+                if bytes[i] == b'{' {
+                    let stop_sel = body[p_start..i].trim();
+                    let end = find_matching_brace(body, i);
+                    let decls = sanitize_declarations(
+                        &body[i + 1..end],
+                        base_path,
+                        DeclContext {
+                            subject: StyleSubject::Other,
+                            opts: ctx.opts,
+                            inline: false,
+                        },
+                    );
+                    if is_safe_keyframe_selector(stop_sel) && !decls.trim().is_empty() {
+                        inner.push_str("  ");
+                        inner.push_str(stop_sel);
+                        inner.push_str(" { ");
+                        inner.push_str(decls.trim());
+                        inner.push_str(" }\n");
+                    }
+                    i = end + 1;
+                    p_start = i;
+                    continue;
+                }
+                i += 1;
+            }
+            if !inner.trim().is_empty() {
+                out.push_str("@keyframes ");
+                out.push_str(&scoped_name);
+                out.push_str(" {\n");
+                out.push_str(&inner);
+                out.push_str("}\n");
+            }
+            return;
         }
+    }
+}
+
+fn scoped_keyframes_name(name: &str) -> Option<String> {
+    let name = name.trim().trim_matches(|c| c == '"' || c == '\'');
+    if name.is_empty()
+        || name.len() > 128
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_') || (c as u32) >= 0x80)
+    {
+        return None;
+    }
+    Some(format!("ov-epub-kf-{name}"))
+}
+
+fn is_safe_keyframe_selector(sel: &str) -> bool {
+    !sel.is_empty()
+        && sel.len() <= 256
+        && sel.split(',').all(|part| {
+            let part = part.trim().to_ascii_lowercase();
+            part == "from"
+                || part == "to"
+                || part
+                    .strip_suffix('%')
+                    .is_some_and(|n| n.trim().parse::<f64>().is_ok())
+        })
+}
+
+const GENERIC_FONT_FAMILIES: &[&str] = &[
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "emoji",
+    "math",
+    "fangsong",
+    "inherit",
+    "initial",
+    "unset",
+    "revert",
+];
+
+/// Prefixes each non-generic family in a `font-family` value with
+/// `ov-epub-`, keeping the original as fallback: `@font-face` families are
+/// renamed the same way, so book fonts resolve to the book face while a
+/// plain system-font reference still falls through to the system font.
+/// Values using `var()` are left alone (the custom property is scoped).
+fn prefix_font_family_value(val: &str, keep_fallback: bool) -> String {
+    if val.to_ascii_lowercase().contains("var(") {
+        return val.to_string();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for part in split_top_level(val, b',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (core, important) = match part.to_ascii_lowercase().rfind("!important") {
+            Some(idx) if part[idx..].trim().eq_ignore_ascii_case("!important") => {
+                (part[..idx].trim(), " !important")
+            }
+            _ => (part, ""),
+        };
+        let unquoted = core
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim()
+            .to_string();
+        if unquoted.is_empty()
+            || GENERIC_FONT_FAMILIES.contains(&unquoted.to_ascii_lowercase().as_str())
+            || unquoted.starts_with("ov-epub-")
+        {
+            out.push(format!("{core}{important}"));
+            continue;
+        }
+        // Keep CSS escapes intact (`\5B8B` is a family name, not a literal
+        // backslash); only a raw quote would break out of the string.
+        let escaped = unquoted.replace('"', "\\\"");
+        if keep_fallback {
+            out.push(format!("\"ov-epub-{escaped}\", {core}{important}"));
+        } else {
+            out.push(format!("\"ov-epub-{escaped}\"{important}"));
+        }
+    }
+    if out.is_empty() {
+        val.to_string()
+    } else {
+        out.join(", ")
     }
 }
 
@@ -729,6 +908,11 @@ fn sanitize_font_face_declarations(body: &str, base_path: &str) -> String {
                 | "unicode-range"
         ) {
             if !has_unsafe_css_value(val) {
+                let val = if prop == "font-family" {
+                    prefix_font_family_value(val, false)
+                } else {
+                    val.to_string()
+                };
                 out.push_str(&format!("{prop}: {val}; "));
             }
         } else if prop == "src" {
@@ -767,6 +951,11 @@ fn sanitize_declarations(body: &str, base_path: &str, ctx: DeclContext) -> Strin
         if rewritten.trim().is_empty() {
             continue;
         }
+        let rewritten = if prop == "font-family" {
+            prefix_font_family_value(&rewritten, true)
+        } else {
+            rewritten
+        };
         let adapted = if ctx.opts.scale_font_lengths {
             // `rem` in the root's own font-size refers to the initial size, i.e. the reader's.
             let rem_var = if ctx.subject == StyleSubject::Html && prop == "font-size" {
@@ -1571,7 +1760,7 @@ mod tests {
         assert!(scoped.contains("font-display: swap;"));
         // body must not override canvas bg/fg, but font-family survives on the body wrapper
         assert!(
-            scoped.contains(".ov-epub-publisher ov-body { font-family: \"BookSerif\", serif; }")
+            scoped.contains(".ov-epub-publisher ov-body { font-family: \"ov-epub-BookSerif\", \"BookSerif\", serif; }")
         );
         assert!(!scoped.contains("background-color: #ffffff"));
         assert!(scoped.contains(".ov-epub-publisher .callout, .ov-epub-publisher div.note > p"));
@@ -1647,11 +1836,12 @@ mod tests {
         assert!(ascii_tail.contains(".ov-epub-publisher p { color: #b91c1c; }"));
         // A multibyte final character used to split a UTF-8 sequence.
         let cjk_tail = sanitize_and_scope_css("p { font-family: 宋体", "OEBPS/s.css");
-        assert!(cjk_tail.contains("font-family: 宋体;"));
+        assert!(cjk_tail.contains("font-family: \"ov-epub-宋体\", 宋体;"));
         let nested = sanitize_and_scope_css("@media screen { p { text-indent: 2em", "OEBPS/s.css");
         assert!(nested.contains("text-indent: 2em;"));
         let keyframes =
             sanitize_and_scope_css("@keyframes fade { from { opacity: 0", "OEBPS/s.css");
+        assert!(keyframes.contains("@keyframes ov-epub-kf-fade"));
         assert!(keyframes.contains("opacity: 0;"));
         let keyframes_cjk = sanitize_and_scope_css("@keyframes 淡 { from {", "OEBPS/s.css");
         assert!(!keyframes_cjk.contains("from {"));
@@ -1716,8 +1906,8 @@ mod tests {
             r#"image-set(url("omniview-epub://res/OEBPS/img/a.png") 1x, url("omniview-epub://res/OEBPS/img/a@2x.png") 2x, url("omniview-epub://res/OEBPS/img/a.avif") type("image/avif") 1x)"#
         ));
         assert!(out.contains(r#"content: "\201C";"#));
-        assert!(out.contains(r#"font-family: "\5B8B\4F53", serif;"#));
-        assert!(out.contains(r"font-family: \5B8B\4F53;"));
+        assert!(out.contains(r#"font-family: "ov-epub-\5B8B\4F53", "\5B8B\4F53", serif;"#));
+        assert!(out.contains(r#"font-family: "ov-epub-\5B8B\4F53", \5B8B\4F53;"#));
         assert!(out.contains("image-set(linear-gradient(red, blue) 1x)"));
     }
 
@@ -1895,5 +2085,43 @@ mod tests {
         assert!(out.contains("overflow-y: auto;"), "{out}");
         assert!(!out.contains("position: fixed"), "{out}");
         assert!(!out.contains("z-index: 9999"), "{out}");
+    }
+
+    #[test]
+    fn prelude_brace_cannot_escape_the_publisher_layer() {
+        for css in [
+            "@media } body { color: red } x { p { color: blue } }",
+            "@supports (display: block) } .evil { color: red }",
+            "} .evil { color: red } p { color: blue }",
+            "@media screen; } .evil { color: red }",
+            "@mediax screen { p { color: red } }",
+            "@keyframes } { from { opacity: 0 } }",
+            "@keyframes fade } { from { opacity: 0 } }",
+            "p\u{1} { color: red }",
+        ] {
+            let out = sanitize_and_scope_css(css, "OEBPS/s.css");
+            assert!(
+                !out.contains(".evil") && !out.contains("color: red"),
+                "prelude injection leaked: {css:?} -> {out}"
+            );
+        }
+        // Legitimate conditional rules still pass, scoped inside the layer.
+        let ok = sanitize_and_scope_css(
+            "@media screen and (max-width: 600px) { p { color: blue } } @supports (display: grid) { div { display: grid } }",
+            "OEBPS/s.css",
+        );
+        assert!(ok.contains("@media screen and (max-width: 600px)"));
+        assert!(ok.contains(".ov-epub-publisher p { color: blue; }"));
+        assert!(ok.contains("@supports (display: grid)"));
+        // Keyframes are layered + renamed; font faces renamed without fallback.
+        let kf = sanitize_and_scope_css(
+            "@keyframes fade { from { opacity: 0 } to { opacity: 1 } } @font-face { font-family: Georgia; src: url(f.woff2); } p { font-family: Georgia, serif; }",
+            "OEBPS/s.css",
+        );
+        assert!(kf.contains("@layer ov-epub-pub"));
+        assert!(kf.contains("@keyframes ov-epub-kf-fade"));
+        assert!(!kf.contains("@keyframes fade"));
+        assert!(kf.contains("font-family: \"ov-epub-Georgia\";"));
+        assert!(kf.contains("font-family: \"ov-epub-Georgia\", Georgia, serif;"));
     }
 }

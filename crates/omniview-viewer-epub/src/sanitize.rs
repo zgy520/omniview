@@ -697,6 +697,9 @@ pub fn sanitize_chapter_html_with(raw_xhtml: &str, chapter_path: &str, opts: Css
         "aria-labelledby",
         "aria-describedby",
         "aria-hidden",
+        // Keep `hidden` so hidden publisher content stays hidden instead of
+        // becoming visible (and searchable) after sanitization.
+        "hidden",
         "aria-current",
         "epub:type",
         "data-type",
@@ -1778,32 +1781,120 @@ fn extract_open_tag_id(html: &str, tag_start: usize) -> Option<&str> {
     None
 }
 
-fn match_raw_cfi_path<'a>(
+/// Matches a sanitized block element to its raw block. Order is preserved
+/// by sanitization, but elements can be dropped/unwrapped, so a bare
+/// tag-name lookahead can steal a dropped block's path. Candidates must
+/// agree on id (when present) or on normalized text; otherwise no path is
+/// emitted and the shell falls back to the legacy block CFI rather than a
+/// wrong standard path.
+fn match_raw_block<'a>(
     tag_lower: &str,
     tag_id: Option<&str>,
+    block_text: &str,
     raw_blocks: &'a [RawBlockCfiInfo],
     raw_cursor: &mut usize,
-) -> Option<&'a str> {
+) -> Option<&'a RawBlockCfiInfo> {
+    let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let want = norm(block_text);
+    let text_agrees = |raw: &RawBlockCfiInfo| {
+        let have = norm(&raw.text_utf16);
+        have == want
+            || (!want.is_empty()
+                && !have.is_empty()
+                && (have.starts_with(&want) || want.starts_with(&have)))
+    };
     if let Some(id_val) = tag_id {
-        if let Some(pos) = raw_blocks[*raw_cursor..]
-            .iter()
-            .position(|b| b.id.as_deref() == Some(id_val) && b.tag_lower == tag_lower)
-        {
-            let matched = &raw_blocks[*raw_cursor + pos];
-            *raw_cursor = *raw_cursor + pos + 1;
-            return Some(&matched.cfi_path);
+        // Duplicate ids: take the first not-yet-consumed raw block with this
+        // id+tag whose text also agrees; if none agrees, first id+tag wins
+        // only when it is the immediate next raw block.
+        let mut first_id_match = None;
+        for (pos, raw) in raw_blocks[*raw_cursor..].iter().enumerate() {
+            if raw.id.as_deref() == Some(id_val) && raw.tag_lower == tag_lower {
+                if first_id_match.is_none() {
+                    first_id_match = Some(pos);
+                }
+                if text_agrees(raw) {
+                    *raw_cursor += pos + 1;
+                    return Some(raw);
+                }
+            }
         }
+        if let Some(pos) = first_id_match.filter(|&pos| pos == 0) {
+            let raw = &raw_blocks[*raw_cursor + pos];
+            *raw_cursor += pos + 1;
+            return Some(raw);
+        }
+        return None;
     }
     let lookahead_end = (*raw_cursor + 8).min(raw_blocks.len());
-    if let Some(pos) = raw_blocks[*raw_cursor..lookahead_end]
-        .iter()
-        .position(|b| b.tag_lower == tag_lower)
-    {
-        let matched = &raw_blocks[*raw_cursor + pos];
-        *raw_cursor = *raw_cursor + pos + 1;
-        return Some(&matched.cfi_path);
+    for (pos, raw) in raw_blocks[*raw_cursor..lookahead_end].iter().enumerate() {
+        if raw.tag_lower == tag_lower && raw.id.is_none() && text_agrees(raw) {
+            *raw_cursor += pos + 1;
+            return Some(raw);
+        }
+    }
+    // Empty blocks (figure/table) have no text to agree on: only the
+    // immediate next raw block of the same tag may match.
+    if want.is_empty() {
+        if let Some(raw) = raw_blocks.get(*raw_cursor) {
+            if raw.tag_lower == tag_lower && norm(&raw.text_utf16).is_empty() {
+                *raw_cursor += 1;
+                return Some(raw);
+            }
+        }
     }
     None
+}
+
+/// Plain text of a sanitized block element starting at `tag_start`, up to
+/// its matching close tag (nested same-tag elements counted). Used only to
+/// verify raw-block matching; nested block text is included, mirroring the
+/// raw block text.
+fn sanitized_block_text(html: &str, tag_start: usize, tag_lower: &str) -> String {
+    let Some(open_end) = find_tag_end(html, tag_start) else {
+        return String::new();
+    };
+    let lower = html.to_ascii_lowercase();
+    let open_needle = format!("<{tag_lower}");
+    let close_needle = format!("</{tag_lower}");
+    let mut depth = 1usize;
+    let mut cursor = open_end;
+    let mut end = html.len();
+    while cursor < html.len() {
+        let next_open = lower[cursor..].find(&open_needle).map(|r| cursor + r);
+        let next_close = lower[cursor..].find(&close_needle).map(|r| cursor + r);
+        match (next_open, next_close) {
+            (Some(o), Some(c)) if o < c => {
+                depth += 1;
+                cursor = o + open_needle.len();
+            }
+            (_, Some(c)) => {
+                depth -= 1;
+                if depth == 0 {
+                    end = c;
+                    break;
+                }
+                cursor = c + close_needle.len();
+            }
+            _ => break,
+        }
+    }
+    crate::search::strip_html_to_raw_utf16_text(&html[open_end..end])
+}
+
+fn cfi_slots_attr(info: &RawBlockCfiInfo) -> Option<String> {
+    if info.text_slots.is_empty() {
+        return None;
+    }
+    let encoded = info
+        .text_slots
+        .iter()
+        .map(|(path, len)| format!("{path}:{len}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    // Cap the annotation; oversized blocks fall back to legacy CFI in the
+    // shell instead of bloating the chapter HTML.
+    (encoded.len() <= 8192).then_some(encoded)
 }
 
 fn escape_cfi_path_attr(path: &str) -> String {
@@ -1847,13 +1938,17 @@ fn annotate_blocks_for_cfi(html: &str, raw_blocks: &[RawBlockCfiInfo]) -> String
             out.push_str(prefix);
             out.push_str(&format!(" data-ov-block=\"{block_idx}\""));
             let tag_id = extract_open_tag_id(html, abs_lt);
-            if let Some(cfi_path) =
-                match_raw_cfi_path(tag_lower, tag_id, raw_blocks, &mut raw_cursor)
+            let block_text = sanitized_block_text(html, abs_lt, tag_lower);
+            if let Some(info) =
+                match_raw_block(tag_lower, tag_id, &block_text, raw_blocks, &mut raw_cursor)
             {
                 out.push_str(&format!(
                     " data-ov-cfi-path=\"{}\"",
-                    escape_cfi_path_attr(cfi_path)
+                    escape_cfi_path_attr(&info.cfi_path)
                 ));
+                if let Some(slots) = cfi_slots_attr(info) {
+                    out.push_str(&format!(" data-ov-cfi-slots=\"{slots}\""));
+                }
             }
             block_idx += 1;
             cursor = abs_lt + prefix.len();
@@ -1901,11 +1996,17 @@ fn annotate_leaf_div_blocks(html: &str, raw_blocks: &[RawBlockCfiInfo]) -> Strin
             out.push_str(&html[cursor..abs_lt + 4]);
             out.push_str(&format!(" data-ov-block=\"{block_idx}\""));
             let tag_id = extract_open_tag_id(html, abs_lt);
-            if let Some(cfi_path) = match_raw_cfi_path("div", tag_id, raw_blocks, &mut raw_cursor) {
+            let block_text = sanitized_block_text(html, abs_lt, "div");
+            if let Some(info) =
+                match_raw_block("div", tag_id, &block_text, raw_blocks, &mut raw_cursor)
+            {
                 out.push_str(&format!(
                     " data-ov-cfi-path=\"{}\"",
-                    escape_cfi_path_attr(cfi_path)
+                    escape_cfi_path_attr(&info.cfi_path)
                 ));
+                if let Some(slots) = cfi_slots_attr(info) {
+                    out.push_str(&format!(" data-ov-cfi-slots=\"{slots}\""));
+                }
             }
             block_idx += 1;
             cursor = abs_lt + 4;
@@ -2127,7 +2228,7 @@ mod tests {
     #[test]
     fn round_trips_epub_cfi() {
         let cfi = format_epub_cfi(2, 14);
-        assert_eq!(cfi, "epubcfi(/6/6!/4/14)");
+        assert_eq!(cfi, "epubcfi(/6/6!/4/14[;ov=1])");
         assert_eq!(parse_epub_cfi(&cfi), Some((2, 14)));
     }
 
@@ -2313,10 +2414,10 @@ mod tests {
         let html = r#"<body><div class="wrapper"><div class="line">Alpha</div><div class="line">Beta</div></div></body>"#;
         let clean = sanitize_chapter_html(html, "OEBPS/divonly.xhtml");
         assert!(clean.contains(
-            "<div data-ov-block=\"0\" data-ov-cfi-path=\"/4/2/2\" class=\"line\">Alpha</div>"
+            "<div data-ov-block=\"0\" data-ov-cfi-path=\"/4/2/2\" data-ov-cfi-slots=\"/1:5\" class=\"line\">Alpha</div>"
         ));
         assert!(clean.contains(
-            "<div data-ov-block=\"1\" data-ov-cfi-path=\"/4/2/4\" class=\"line\">Beta</div>"
+            "<div data-ov-block=\"1\" data-ov-cfi-path=\"/4/2/4\" data-ov-cfi-slots=\"/1:4\" class=\"line\">Beta</div>"
         ));
         assert!(!clean.contains("data-ov-block=\"2\""));
         assert!(!clean.contains("data-ov-cfi-path=\"/4/2\""));

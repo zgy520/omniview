@@ -234,7 +234,15 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     const findPendingTarget = (): { el: HTMLElement; charOffset: number | null } | 'start' | null => {
       if (!ownsPending) return null;
       pendingTargetSpineRef.current = null;
-      if (pendingFragmentRef.current) {
+      // Unified landing口径: block index + char offset inside the block is
+      // authoritative. A fragment only lands when there is no block target
+      // (TOC/landmark jumps); applying a block offset inside an inline or
+      // section id element would shift the landing.
+      const pendingBlk = pendingBlockRef.current;
+      const pendingOff = pendingCharOffsetRef.current;
+      const hasBlockTarget =
+        pendingBlk !== null && (pendingBlk > 0 || (pendingOff !== null && pendingOff > 0));
+      if (pendingFragmentRef.current && !hasBlockTarget) {
         const frag = pendingFragmentRef.current;
         const charOff = pendingCharOffsetRef.current;
         pendingFragmentRef.current = null;
@@ -247,6 +255,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
         }
         return { el: found, charOffset: charOff };
       }
+      pendingFragmentRef.current = null;
       const blk = pendingBlockRef.current;
       const charOff = pendingCharOffsetRef.current;
       pendingBlockRef.current = null;

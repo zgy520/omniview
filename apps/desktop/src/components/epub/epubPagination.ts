@@ -40,10 +40,12 @@ export function formatEpubCfi(
   charOffset?: number | null,
 ): string {
   const step = (spineIndex + 1) * 2;
+  // `[;ov=1]` marks the legacy block-index口径 so it is never mistaken for
+  // a standard element-step CFI.
   if (typeof charOffset === 'number' && charOffset > 0) {
-    return `epubcfi(/6/${step}!/4/${blockIndex}:${charOffset})`;
+    return `epubcfi(/6/${step}!/4/${blockIndex}:${charOffset}[;ov=1])`;
   }
-  return `epubcfi(/6/${step}!/4/${blockIndex})`;
+  return `epubcfi(/6/${step}!/4/${blockIndex}[;ov=1])`;
 }
 
 export function isSkippedEpubTextElement(el: Element): boolean {
@@ -70,74 +72,29 @@ function hasSkippedAncestorWithin(node: Node, root: Element): boolean {
   return false;
 }
 
-function isTransientEpubWrapper(el: Element): boolean {
-  return el.tagName.toUpperCase() === 'MARK' && el.classList.contains('ov-epub-hit');
-}
-
-function isInjectedChromeElement(el: Element): boolean {
-  const tag = el.tagName.toUpperCase();
-  return (
-    tag === 'BUTTON' ||
-    el.classList.contains('ov-epub-code-toolbar') ||
-    el.classList.contains('ov-epub-code-lines') ||
-    el.classList.contains('ov-epub-code-gutter')
-  );
-}
-
-function collectBlockCfiSlots(
-  root: Element,
-): Array<{ relPath: string; u16Len: number }> {
+/**
+ * Formats a standard EPUB CFI 1.1 using only Rust-issued metadata:
+ * `data-ov-cfi-path` (raw block path) and `data-ov-cfi-slots` (raw
+ * intra-block text slots). The shell never counts steps in the sanitized
+ * DOM, where unwrapped/dropped elements shift every step; without slot
+ * metadata it falls back to the legacy block CFI.
+ */
+function parseCfiSlots(
+  raw: string | null,
+): Array<{ relPath: string; u16Len: number }> | null {
+  if (raw === null) return null;
+  if (raw.trim() === '') return [];
   const slots: Array<{ relPath: string; u16Len: number }> = [];
-
-  const walk = (node: Element, relPrefix: string, startElemIdx: number, startSlot: number, pendingU16: number) => {
-    let elemIdx = startElemIdx;
-    let textSlot = startSlot;
-    let accU16 = pendingU16;
-
-    const stepChildren = (parent: Node) => {
-      for (const child of Array.from(parent.childNodes)) {
-        if (child.nodeType === 3) {
-          accU16 += (child.nodeValue ?? '').length;
-        } else if (child.nodeType === 1) {
-          const el = child as Element;
-          if (isTransientEpubWrapper(el)) {
-            stepChildren(el);
-            continue;
-          }
-          if (isInjectedChromeElement(el)) {
-            continue;
-          }
-          if (accU16 > 0) {
-            slots.push({ relPath: `${relPrefix}/${textSlot}`, u16Len: accU16 });
-            accU16 = 0;
-          }
-          elemIdx += 1;
-          textSlot = elemIdx * 2 + 1;
-          if (isSkippedEpubTextElement(el)) {
-            continue;
-          }
-          const rawId = el.getAttribute('id')?.trim();
-          const stepSeg = `/${elemIdx * 2}${rawId ? `[${cfiEscape(rawId)}]` : ''}`;
-          walk(el, `${relPrefix}${stepSeg}`, 0, 1, 0);
-        }
-      }
-    };
-
-    stepChildren(node);
-    if (accU16 > 0) {
-      slots.push({ relPath: `${relPrefix}/${textSlot}`, u16Len: accU16 });
-    }
-  };
-
-  walk(root, '', 0, 1, 0);
+  for (const part of raw.split(',')) {
+    const match = /^(\/[0-9]+(?:\[[^\]]*\])?(?:\/[0-9]+(?:\[[^\]]*\])?)*):([0-9]+)$/.exec(
+      part.trim(),
+    );
+    if (!match) return null;
+    slots.push({ relPath: match[1], u16Len: Number(match[2]) });
+  }
   return slots;
 }
 
-/**
- * Formats a standard EPUB CFI 1.1 using raw-XHTML `data-ov-cfi-path` and DOM text slot UTF-16
- * offsets (excluding `<rt>/<rp>` and reader chrome), falling back to legacy v1 CFI when raw path
- * metadata is absent.
- */
 export function formatStandardEpubCfi(
   spineIndex: number,
   spineIdref: string | null | undefined,
@@ -154,8 +111,16 @@ export function formatStandardEpubCfi(
   const spineStep = (spineIndex + 1) * 2;
   const spineId = spineIdref?.trim();
   const spineSeg = `/6/${spineStep}${spineId ? `[${cfiEscape(spineId)}]` : ''}`;
-  const slots = collectBlockCfiSlots(blockEl);
-  if (slots.length === 0) {
+  const slots = parseCfiSlots(blockEl.getAttribute('data-ov-cfi-slots'));
+  if (slots === null) {
+    // No Rust slot table (oversized/unmatched block): a positive offset
+    // cannot be expressed as a standard CFI without counting sanitized
+    // DOM steps, so keep the legacy block+offset form.
+    if (typeof charOffset === 'number' && charOffset > 0) {
+      return formatEpubCfi(spineIndex, blockIndex, charOffset);
+    }
+  }
+  if (!slots || slots.length === 0) {
     const needsV2Tag =
       !spineId &&
       !/[\^]?[\[\]]/.test(blockCfiPath) &&

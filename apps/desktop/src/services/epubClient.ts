@@ -51,10 +51,19 @@ export const epubClient = {
    * One chapter: metadata over IPC, body HTML and publisher CSS as raw bytes from the protocol
    * (ADR-006). The result keeps the shape viewers use.
    */
-  async epubReadChapter(docId: number, spineIndex: number): Promise<EpubChapterContent> {
-    const metaPromise = invokeDocumentAction(docId, 'epub.read_chapter', {
-      spine_index: spineIndex,
-    });
+  async epubReadChapter(
+    docId: number,
+    spineIndex: number,
+    requestId = 0,
+  ): Promise<EpubChapterContent> {
+    const metaPromise = invokeDocumentAction(
+      docId,
+      'epub.read_chapter',
+      {
+        spine_index: spineIndex,
+      },
+      requestId,
+    );
     const partsFor = (path: string) =>
       Promise.all([fetchChapterPart(docId, path, 'body'), fetchChapterPart(docId, path, 'css')]);
     const knownHref = spineHrefsByDoc.get(docId)?.[spineIndex];

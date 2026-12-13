@@ -116,6 +116,7 @@ function epubSearchResult(
 ): EpubSearchResponse {
   return {
     regex_invalid: false,
+    total_hits: res.hits.length,
     ...res,
   };
 }
@@ -703,6 +704,7 @@ describe('EpubViewer component', () => {
         },
       ],
       truncated: false,
+      total_hits: 1,
       scanned_chapters: 2,
       cancelled: false,
     }));
@@ -885,6 +887,7 @@ describe('EpubViewer component', () => {
         },
       ],
       truncated: false,
+      total_hits: 1,
       scanned_chapters: 1,
       cancelled: false,
     }));
@@ -1311,6 +1314,7 @@ describe('EpubViewer component', () => {
         },
       ],
       truncated: false,
+      total_hits: 1,
       scanned_chapters: 1,
       cancelled: false,
     }));
@@ -2135,9 +2139,10 @@ describe('EpubViewer component', () => {
       page_progression: 'ltr',
       rendition_layout: 'pre-paginated',
       rendition_spread: 'both',
+      cover_href: 'OEBPS/p0.xhtml',
       spine_count: 3,
       spine: [
-        { index: 0, id: 'p0', href: 'OEBPS/p0.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 0, id: 'cover', href: 'OEBPS/p0.xhtml', media_type: 'application/xhtml+xml' },
         { index: 1, id: 'p1', href: 'OEBPS/p1.xhtml', media_type: 'application/xhtml+xml' },
         { index: 2, id: 'p2', href: 'OEBPS/p2.xhtml', media_type: 'application/xhtml+xml' },
       ],
@@ -2559,7 +2564,7 @@ describe('EpubViewer component', () => {
     fireEvent.contextMenu(pNode, { clientX: 120, clientY: 160 });
     fireEvent.click(await frameScreen.findByTestId('epub-ctx-copy-citation'));
     expect(writeText).toHaveBeenCalledWith(
-      '„Ein zitierbarer Satz.“ – Zitierbuch (Kapitel Eins) [epubcfi(/6/2!/4/0)]',
+      '„Ein zitierbarer Satz.“ – Zitierbuch (Kapitel Eins) [epubcfi(/6/2!/4/0[;ov=1])]',
     );
     deView.unmount();
 
@@ -2898,6 +2903,7 @@ describe('EpubViewer component', () => {
         },
       ],
       truncated: false,
+      total_hits: 1,
       scanned_chapters: 1,
       cancelled: false,
     }));
@@ -3049,7 +3055,7 @@ describe('EpubViewer component', () => {
       spine_index: 0,
       title: 'Ch 0',
       href: 'OEBPS/c0.xhtml',
-      html: '<p id="p0" data-ov-block="0" data-ov-cfi-path="/4/2[p0]">0123456789abcdefghijklmnopqrstuvwxyz</p><pre data-ov-block="1">const a = 1;\nconst b = 2;</pre>',
+      html: '<p id="p0" data-ov-block="0" data-ov-cfi-path="/4/2[p0]" data-ov-cfi-slots="/1:36">0123456789abcdefghijklmnopqrstuvwxyz</p><pre data-ov-block="1">const a = 1;\nconst b = 2;</pre>',
       prev_index: null,
       next_index: null,
     }));
@@ -3393,6 +3399,7 @@ describe('EpubViewer component', () => {
         },
       ],
       truncated: false,
+      total_hits: 1,
       scanned_chapters: 3,
       cancelled: false,
       regex_invalid: false,
@@ -3672,6 +3679,7 @@ describe('EpubViewer component', () => {
       epubSearchResult({
         hits,
         truncated: false,
+        total_hits: hits.length,
         scanned_chapters: 1,
         cancelled: false,
       }),

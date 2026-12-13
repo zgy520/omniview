@@ -22,7 +22,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 const CHAPTER_CACHE_MAX_ITEMS: usize = 6;
 const CHAPTER_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
-const CHAPTER_CACHE_MAX_SINGLE_BYTES: usize = 16 * 1024 * 1024;
+/// A single chapter larger than the whole cache budget is served but never
+/// cached; the byte cap is a hard ceiling, not per-entry-plus-total.
+const CHAPTER_CACHE_MAX_SINGLE_BYTES: usize = CHAPTER_CACHE_MAX_BYTES;
 const FONT_CACHE_MAX_ITEMS: usize = 16;
 const FONT_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -213,10 +215,35 @@ pub struct EpubResolvedLocation {
     pub migrated_cfi: Option<String>,
 }
 
+/// Cached chapter: metadata plus the body/CSS bytes exactly once. The
+/// `String` forms are materialized on demand by [`CachedChapter::content`]
+/// instead of being kept alongside the byte copies.
 pub struct CachedChapter {
-    pub content: EpubChapterContent,
+    pub meta: EpubChapterMeta,
     pub html_bytes: Arc<[u8]>,
     pub css_bytes: Arc<[u8]>,
+}
+
+impl CachedChapter {
+    pub fn html_str(&self) -> &str {
+        std::str::from_utf8(&self.html_bytes).unwrap_or("")
+    }
+
+    pub fn content(&self) -> EpubChapterContent {
+        EpubChapterContent {
+            spine_index: self.meta.spine_index,
+            title: self.meta.title.clone(),
+            href: self.meta.href.clone(),
+            html: String::from_utf8_lossy(&self.html_bytes).into_owned(),
+            css: String::from_utf8_lossy(&self.css_bytes).into_owned(),
+            is_fixed_layout: self.meta.is_fixed_layout,
+            linear: self.meta.linear,
+            fixed_viewport: self.meta.fixed_viewport,
+            root: self.meta.root.clone(),
+            prev_index: self.meta.prev_index,
+            next_index: self.meta.next_index,
+        }
+    }
 }
 
 struct ChapterLruCache {
@@ -243,12 +270,12 @@ impl ChapterLruCache {
 
     fn insert(&mut self, spine_index: usize, content: EpubChapterContent) -> Arc<CachedChapter> {
         let size = content.html.len() + content.css.len();
-        let html_bytes: Arc<[u8]> = Arc::from(content.html.as_bytes());
-        let css_bytes: Arc<[u8]> = Arc::from(content.css.as_bytes());
+        let meta = content.meta();
+        let EpubChapterContent { html, css, .. } = content;
         let entry = Arc::new(CachedChapter {
-            content,
-            html_bytes,
-            css_bytes,
+            meta,
+            html_bytes: Arc::from(html.into_bytes().into_boxed_slice()),
+            css_bytes: Arc::from(css.into_bytes().into_boxed_slice()),
         });
         if size > CHAPTER_CACHE_MAX_SINGLE_BYTES {
             return entry;
@@ -331,6 +358,12 @@ impl DeobfuscatedFontCache {
         self.order.push_back(key.clone());
         self.map.insert(key, bytes);
     }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
 }
 
 pub struct EpubViewerSession {
@@ -339,6 +372,7 @@ pub struct EpubViewerSession {
     chapter_cache: Mutex<ChapterLruCache>,
     in_flight_chapters: Mutex<HashMap<usize, Arc<Mutex<()>>>>,
     deobfuscated_fonts: Mutex<DeobfuscatedFontCache>,
+    in_flight_fonts: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     search_block_cache: ChapterBlockCache,
     /// Computed on first `book_info()` so `doc_open` stays a pure container/OPF parse.
     layout_hints: OnceLock<EpubLayoutHints>,
@@ -391,6 +425,7 @@ impl EpubViewerSession {
             chapter_cache: Mutex::new(ChapterLruCache::new()),
             in_flight_chapters: Mutex::new(HashMap::new()),
             deobfuscated_fonts: Mutex::new(DeobfuscatedFontCache::new()),
+            in_flight_fonts: Mutex::new(HashMap::new()),
             search_block_cache: ChapterBlockCache::new(),
             layout_hints: OnceLock::new(),
             #[cfg(test)]
@@ -414,6 +449,44 @@ impl EpubViewerSession {
                 .entry(spine_index)
                 .or_insert_with(|| Arc::new(Mutex::new(()))),
         )
+    }
+
+    /// Drops a chapter gate once no waiter holds it, so the gate map does
+    /// not grow by one entry per chapter ever read.
+    fn release_chapter_gate(&self, spine_index: usize, gate: &Arc<Mutex<()>>) {
+        let mut gates = self
+            .in_flight_chapters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if Arc::strong_count(gate) <= 2
+            && gates
+                .get(&spine_index)
+                .is_some_and(|g| Arc::ptr_eq(g, gate))
+        {
+            gates.remove(&spine_index);
+        }
+    }
+
+    fn font_gate(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut gates = self
+            .in_flight_fonts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        Arc::clone(
+            gates
+                .entry(key.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    fn release_font_gate(&self, key: &str, gate: &Arc<Mutex<()>>) {
+        let mut gates = self
+            .in_flight_fonts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if Arc::strong_count(gate) <= 2 && gates.get(key).is_some_and(|g| Arc::ptr_eq(g, gate)) {
+            gates.remove(key);
+        }
     }
 
     pub fn book_info(&self) -> EpubBookInfo {
@@ -448,10 +521,26 @@ impl EpubViewerSession {
     }
 
     pub fn read_chapter(&self, spine_index: usize) -> Result<EpubChapterContent, AppError> {
-        Ok(self.read_chapter_cached(spine_index)?.content.clone())
+        Ok(self.read_chapter_cached(spine_index)?.content())
     }
 
     pub fn read_chapter_cached(&self, spine_index: usize) -> Result<Arc<CachedChapter>, AppError> {
+        self.read_chapter_cached_cancel(spine_index, None)
+    }
+
+    pub fn read_chapter_cached_cancel(
+        &self,
+        spine_index: usize,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Arc<CachedChapter>, AppError> {
+        let check_cancel = || -> Result<(), AppError> {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
+                Err(AppError::internal("epub chapter read cancelled"))
+            } else {
+                Ok(())
+            }
+        };
+        check_cancel()?;
         {
             let mut cache = self.chapter_cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(hit) = cache.get(spine_index) {
@@ -460,7 +549,33 @@ impl EpubViewerSession {
         }
 
         let gate = self.chapter_gate(spine_index);
-        let _gate_guard = gate.lock().unwrap_or_else(|p| p.into_inner());
+        // Single-flight wait that still honours cancellation instead of
+        // blocking uninterruptibly behind another reader of this chapter.
+        let _gate_guard = loop {
+            match gate.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if let Err(err) = check_cancel() {
+                        self.release_chapter_gate(spine_index, &gate);
+                        return Err(err);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+        };
+        let result = self.read_chapter_uncached(spine_index, &check_cancel);
+        drop(_gate_guard);
+        self.release_chapter_gate(spine_index, &gate);
+        result
+    }
+
+    fn read_chapter_uncached(
+        &self,
+        spine_index: usize,
+        check_cancel: &dyn Fn() -> Result<(), AppError>,
+    ) -> Result<Arc<CachedChapter>, AppError> {
+        check_cancel()?;
         {
             let mut cache = self.chapter_cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(hit) = cache.get(spine_index) {
@@ -510,9 +625,11 @@ impl EpubViewerSession {
                 (html, css, viewport, EpubChapterRoot::default())
             } else {
                 let raw_bytes = self.archive.read_entry_arc(&item.href)?;
+                check_cancel()?;
                 let raw_text = decode_text_bytes(&raw_bytes);
                 let processed =
                     process_chapter_xhtml(&raw_text, &item.href, &self.archive, is_fixed_layout);
+                check_cancel()?;
                 (
                     processed.html,
                     processed.css,
@@ -562,6 +679,7 @@ impl EpubViewerSession {
             prev_index,
             next_index,
         };
+        check_cancel()?;
         let mut cache = self.chapter_cache.lock().unwrap_or_else(|p| p.into_inner());
         Ok(cache.insert(spine_index, content))
     }
@@ -693,6 +811,19 @@ impl EpubViewerSession {
                 if !legacy_block_exists_in_chapter(&chapter.html, block_index) {
                     return Ok(Self::stale_resolved_location());
                 }
+                if let Some(offset) = char_offset {
+                    // Legacy offsets beyond the block's text are stale, not
+                    // silently clamped to the block end.
+                    let blocks = extract_raw_block_texts(&chapter.html);
+                    let text_len = blocks
+                        .iter()
+                        .find(|(idx, _)| *idx == block_index)
+                        .map(|(_, text)| text.encode_utf16().count())
+                        .unwrap_or(0);
+                    if offset > text_len {
+                        return Ok(Self::stale_resolved_location());
+                    }
+                }
                 let migrated_cfi = self
                     .archive
                     .read_entry_arc(&item.href)
@@ -780,14 +911,32 @@ impl EpubViewerSession {
             {
                 return Ok((cached, mime_for_path(&normalized)));
             }
-            let raw = self.archive.read_resource_arc(&normalized)?;
-            let plain = deobfuscate_font(obf_kind, &self.package.unique_identifier, raw.to_vec());
-            let shared: Arc<[u8]> = Arc::from(plain.into_boxed_slice());
-            self.deobfuscated_fonts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(lower_path, Arc::clone(&shared));
-            return Ok((shared, mime_for_path(&normalized)));
+            // Single-flight: concurrent requests for the same obfuscated
+            // font deobfuscate once; waiters re-check the cache.
+            let gate = self.font_gate(&lower_path);
+            let guard = gate.lock().unwrap_or_else(|p| p.into_inner());
+            let result = (|| {
+                if let Some(cached) = self
+                    .deobfuscated_fonts
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&lower_path)
+                {
+                    return Ok((cached, mime_for_path(&normalized)));
+                }
+                let raw = self.archive.read_resource_arc(&normalized)?;
+                let plain =
+                    deobfuscate_font(obf_kind, &self.package.unique_identifier, raw.to_vec());
+                let shared: Arc<[u8]> = Arc::from(plain.into_boxed_slice());
+                self.deobfuscated_fonts
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(lower_path.clone(), Arc::clone(&shared));
+                Ok((shared, mime_for_path(&normalized)))
+            })();
+            drop(guard);
+            self.release_font_gate(&lower_path, &gate);
+            return result;
         }
         let bytes = self.archive.read_resource_arc(&normalized)?;
         let mime = mime_for_path(&normalized);
@@ -807,7 +956,18 @@ impl EpubViewerSession {
         &self,
         args: ReadChapterArgs,
     ) -> Result<EpubChapterMeta, AppError> {
-        Ok(self.read_chapter(args.spine_index)?.meta())
+        Ok(self.read_chapter_cached(args.spine_index)?.meta.clone())
+    }
+
+    pub fn read_chapter_meta_args_cancel(
+        &self,
+        args: ReadChapterArgs,
+        cancel: &CancelToken,
+    ) -> Result<EpubChapterMeta, AppError> {
+        Ok(self
+            .read_chapter_cached_cancel(args.spine_index, Some(cancel))?
+            .meta
+            .clone())
     }
 
     pub fn resolve_cfi_args(&self, args: ResolveCfiArgs) -> Result<EpubResolvedLocation, AppError> {
@@ -839,12 +999,21 @@ impl EpubViewerSession {
         internal_path: &str,
         part: ChapterPart,
     ) -> Result<AssetPayload, AppError> {
+        self.read_chapter_part_cancel(internal_path, part, None)
+    }
+
+    fn read_chapter_part_cancel(
+        &self,
+        internal_path: &str,
+        part: ChapterPart,
+        cancel: Option<&CancelToken>,
+    ) -> Result<AssetPayload, AppError> {
         let spine_index = self.spine_index_for_path(internal_path).ok_or_else(|| {
             AppError::invalid_uri(&format!(
                 "epub chapter part outside the spine: {internal_path}"
             ))
         })?;
-        let content = self.read_chapter_cached(spine_index)?;
+        let content = self.read_chapter_cached_cancel(spine_index, cancel)?;
         Ok(match part {
             ChapterPart::Body => {
                 AssetPayload::from_arc(Arc::clone(&content.html_bytes), "text/html; charset=utf-8")
@@ -863,11 +1032,11 @@ impl AssetProvider for EpubViewerSession {
         &self,
         sub_path: &str,
         query: Option<&str>,
-        _ctx: &InvokeContext<'_>,
+        ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError> {
         let internal_path = sub_path.trim_start_matches('/');
         if let Some(part) = parse_chapter_part(query)? {
-            return self.read_chapter_part(internal_path, part);
+            return self.read_chapter_part_cancel(internal_path, part, Some(&ctx.cancel));
         }
         let (bytes, mime) = self.read_resource_arc(internal_path)?;
         Ok(AssetPayload::from_arc(bytes, mime))
@@ -1068,7 +1237,9 @@ impl DocumentSession for EpubViewerSession {
             ReadChapterArgs::ACTION => {
                 let args: ReadChapterArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid epub.read_chapter: {e}")))?;
-                to_json(serde_json::to_value(self.read_chapter_meta_args(args)?))
+                to_json(serde_json::to_value(
+                    self.read_chapter_meta_args_cancel(args, &ctx.cancel)?,
+                ))
             }
             ResolveCfiArgs::ACTION => {
                 let args: ResolveCfiArgs = serde_json::from_value(payload)
@@ -1097,6 +1268,15 @@ impl DocumentSession for EpubViewerSession {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|_, gate| Arc::strong_count(gate) > 1);
+        self.deobfuscated_fonts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.in_flight_fonts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|_, gate| Arc::strong_count(gate) > 1);
+        self.archive.clear_cache();
         self.search_block_cache.clear();
     }
 }
@@ -1314,7 +1494,7 @@ mod tests {
     }
 
     #[test]
-    fn caches_oversized_single_chapter_between_4mb_and_16mb() {
+    fn caches_single_chapter_up_to_the_total_byte_cap() {
         let big_para = "LargeChapterWord ".repeat(300_000); // ~5.1 MB
         let big_xhtml = format!("<html><body><p>{big_para}</p></body></html>");
         let handle = build_mem_epub(&[
@@ -1340,7 +1520,7 @@ mod tests {
         assert_eq!(
             session.chapter_process_count(),
             1,
-            "chapters >4 MiB and <=16 MiB must remain cached for subsequent part reads"
+            "chapters within the 8 MiB total budget must remain cached for subsequent part reads"
         );
     }
 
@@ -1449,7 +1629,7 @@ mod tests {
         assert_eq!(resolved.spine_index, 0);
         assert_eq!(resolved.block_index, 1);
         assert_eq!(resolved.char_offset, Some(11));
-        assert_eq!(resolved.fragment.as_deref(), Some("sample"));
+        assert_eq!(resolved.fragment, None);
 
         // 3. Legacy CFI resolves and returns standard migrated_cfi.
         let legacy = session.resolve_cfi("epubcfi(/6/2!/4/1:11)").unwrap();
@@ -1460,6 +1640,12 @@ mod tests {
             legacy.migrated_cfi.as_deref(),
             Some("epubcfi(/6/2[ch0]!/4/4[sample]/3:2)")
         );
+
+        // Legacy offset beyond the block text is stale, not clamped.
+        let legacy_over = session
+            .resolve_cfi("epubcfi(/6/2!/4/1:9999[;ov=1])")
+            .unwrap();
+        assert!(legacy_over.stale);
 
         // 4. Bookmark preview hydration handles stale anchors and slices UTF-16 offsets cleanly.
         use omniview_core::{AnchorCoordinate, DocumentSession};
@@ -1558,5 +1744,55 @@ mod tests {
         let (f2, _) = session.read_resource_arc("OEBPS/fonts/book.woff2").unwrap();
         assert_eq!(f1.as_ref(), raw_font.as_slice());
         assert!(std::sync::Arc::ptr_eq(&f1, &f2));
+    }
+
+    #[test]
+    fn chapter_cache_byte_cap_gate_cleanup_cancel_and_trim() {
+        use omniview_core::DocumentSession as _;
+        // ~9 MiB chapter: served, but larger than the whole 8 MiB cache
+        // budget, so it must not be cached (hard byte ceiling).
+        let big_para = "LargeChapterWord ".repeat(560_000);
+        let big_xhtml = format!("<html><body><p>{big_para}</p></body></html>");
+        let handle = build_mem_epub(&[
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "OEBPS/content.opf",
+                br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Big</dc:title></metadata><manifest><item id="c0" href="big.xhtml" media-type="application/xhtml+xml"/><item id="c1" href="small.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c0"/><itemref idref="c1"/></spine></package>"#,
+            ),
+            ("OEBPS/big.xhtml", big_xhtml.as_bytes()),
+            (
+                "OEBPS/small.xhtml",
+                br#"<html><body><p>small chapter</p></body></html>"#,
+            ),
+        ]);
+        let session = EpubViewerSession::open(handle).unwrap();
+        let _ = session.read_chapter(0).unwrap();
+        let _ = session.read_chapter(0).unwrap();
+        assert_eq!(
+            session.chapter_process_count(),
+            2,
+            "oversized chapter reprocessed, not cached"
+        );
+        assert!(session.chapter_cache.lock().unwrap().total_bytes <= 8 * 1024 * 1024);
+        // Gates are released after reads, not accumulated per chapter.
+        assert!(session.in_flight_chapters.lock().unwrap().is_empty());
+
+        // Pre-cancelled read fails fast and leaves no gate behind.
+        let cancel = omniview_core::CancelToken::new();
+        cancel.cancel();
+        assert!(session
+            .read_chapter_cached_cancel(1, Some(&cancel))
+            .is_err());
+        assert!(session.in_flight_chapters.lock().unwrap().is_empty());
+
+        // Trim clears chapter + archive caches.
+        let _ = session.read_chapter(1).unwrap();
+        assert!(!session.chapter_cache.lock().unwrap().map.is_empty());
+        session.trim_memory();
+        assert!(session.chapter_cache.lock().unwrap().map.is_empty());
+        assert!(session.deobfuscated_fonts.lock().unwrap().map.is_empty());
     }
 }

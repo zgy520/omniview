@@ -556,6 +556,7 @@ describe('S4 unified F3/Shift+F3, Ctrl+P print, Alt+Enter properties/EXIF, and s
         },
       ],
       truncated: false,
+      total_hits: 1,
       scanned_chapters: 1,
       cancelled: false,
       regex_invalid: false,

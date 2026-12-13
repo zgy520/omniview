@@ -3,6 +3,7 @@ import {
   applyEpubSearchHighlights,
   applyEpubSearchMarks,
   clearEpubSearchHighlights,
+  isDangerousHighlightRegex,
 } from '../components/epub/epubSearchHighlight';
 
 describe('epubSearchHighlight', () => {
@@ -87,5 +88,36 @@ describe('epubSearchHighlight', () => {
         delete (doc as unknown as { defaultView?: unknown }).defaultView;
       }
     }
+  });
+
+  it('excludes hidden text, joins CJK across <br>, and refuses dangerous regex', () => {
+    const container = document.createElement('div');
+    container.innerHTML =
+      '<p data-ov-block="0">visible needle <span hidden>needle secret</span>' +
+      '<span aria-hidden="true">needle aria</span>' +
+      '<span style="display:none">needle styled</span></p>' +
+      '<p data-ov-block="1">中文<br/>词语</p>';
+    const marks = applyEpubSearchMarks(container, 'needle', false, false, false);
+    expect(marks).toHaveLength(1);
+    clearEpubSearchHighlights(container);
+    const brMarks = applyEpubSearchMarks(container, '中文词语', false, false, false);
+    expect(brMarks.map((m) => m.textContent).join('')).toBe('中文词语');
+    expect(isDangerousHighlightRegex('(a+)+$')).toBe(true);
+    expect(isDangerousHighlightRegex('a'.repeat(600))).toBe(true);
+    expect(isDangerousHighlightRegex('rust\\s+\\w+')).toBe(false);
+    clearEpubSearchHighlights(container);
+    expect(applyEpubSearchMarks(container, '(a+)+$', false, false, true)).toHaveLength(0);
+  });
+
+  it('does not silently mark the first match active when the active hit is absent', () => {
+    const container = document.createElement('div');
+    container.innerHTML = '<p data-ov-block="0">alpha alpha</p>';
+    const res = applyEpubSearchHighlights(container, 'alpha', false, false, false, {
+      blockIndex: 0,
+      occurrenceInBlock: 99,
+    });
+    expect(res.activeFound).toBe(false);
+    expect(res.activeElement).toBeNull();
+    expect(container.querySelectorAll('mark.ov-epub-hit-active')).toHaveLength(0);
   });
 });

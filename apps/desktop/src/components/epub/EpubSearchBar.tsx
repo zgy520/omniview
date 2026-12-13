@@ -13,6 +13,8 @@ interface EpubSearchBarProps {
   scope: 'book' | 'chapter';
   searching: boolean;
   hitCount: number;
+  /** Total matches including those beyond the loaded cap. */
+  totalCount?: number;
   truncated: boolean;
   activeIndex: number;
   onQueryChange: (q: string) => void;
@@ -37,6 +39,7 @@ export function EpubSearchBar({
   scope,
   searching,
   hitCount,
+  totalCount,
   truncated,
   activeIndex,
   onQueryChange,
@@ -50,7 +53,7 @@ export function EpubSearchBar({
   onClose,
 }: EpubSearchBarProps) {
   const { t, i18n } = useTranslation('common');
-  const totalLabel = formatInteger(i18n.language, hitCount);
+  const totalLabel = formatInteger(i18n.language, truncated ? (totalCount ?? hitCount) : hitCount);
   const countLabel = truncated
     ? t('epub_viewer.search_count_truncated', { value: totalLabel })
     : totalLabel;

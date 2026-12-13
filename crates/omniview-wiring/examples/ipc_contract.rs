@@ -698,6 +698,7 @@ fn samples() -> Value {
             cfi: "epubcfi(/6/2!/4/2/1:3)".into(),
         }],
         truncated: false,
+        total_hits: 1,
         scanned_chapters: 2,
         cancelled: false,
         regex_invalid: false,

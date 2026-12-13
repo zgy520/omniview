@@ -50,6 +50,7 @@ export function useEpubSearchState() {
   const [searching, setSearching] = useState<boolean>(false);
   const [searchHits, setSearchHits] = useState<EpubSearchHit[]>([]);
   const [searchTruncated, setSearchTruncated] = useState<boolean>(false);
+  const [searchTotalHits, setSearchTotalHits] = useState<number>(0);
   const [activeSearchHitIndex, setActiveSearchHitIndex] = useState<number>(0);
 
   const dirtyPrefsRef = useRef({
@@ -172,6 +173,8 @@ export function useEpubSearchState() {
     setSearchHits,
     searchTruncated,
     setSearchTruncated,
+    searchTotalHits,
+    setSearchTotalHits,
     activeSearchHitIndex,
     setActiveSearchHitIndex,
     persistSearchPrefs,
@@ -264,6 +267,7 @@ export function useEpubSearchSync({
     searchHits,
     setSearchHits,
     setSearchTruncated,
+    setSearchTotalHits,
     setSearchRegexInvalid,
     activeSearchHitIndex,
     setActiveSearchHitIndex,
@@ -287,6 +291,7 @@ export function useEpubSearchSync({
     if (!trimmed) {
       setSearchHits([]);
       setSearchTruncated(false);
+      setSearchTotalHits(0);
       setSearchRegexInvalid(false);
       setActiveSearchHitIndex(0);
       setSearching(false);
@@ -327,6 +332,7 @@ export function useEpubSearchSync({
           setSearchRegexInvalid(Boolean(res.regex_invalid));
           setSearchHits(res.hits);
           setSearchTruncated(res.truncated);
+          setSearchTotalHits(res.total_hits ?? res.hits.length);
           setActiveSearchHitIndex(0);
           if (!res.regex_invalid) {
             recordSearchQuery(trimmed);

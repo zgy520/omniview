@@ -62,9 +62,9 @@ describe('EPUB writing-mode detection', () => {
       verticalDirection: 'rl',
       direction: 'ltr',
     });
-    // Unknown language keeps the previous behaviour.
+    // Unknown language direction is not evidence of vertical writing.
     expect(resolveBookLayout(book({ language: '', page_progression: 'rtl' })).writingMode).toBe(
-      'vertical',
+      'horizontal',
     );
     expect(resolveBookLayout(book({ language: 'en', page_progression: 'ltr' }))).toEqual({
       writingMode: 'horizontal',
@@ -216,21 +216,28 @@ describe('EPUB FXL spread pairing', () => {
     });
   });
 
-  it('pairs LTR unannotated books with standalone cover and sequential spreads', () => {
+  it('pairs fully unannotated books from the first page, cover only when identified', () => {
     const ltrBook = {
       page_progression: 'ltr',
       rendition_spread: 'both',
       spine: mkSpine(['', '', '', '', '']),
     };
-    expect(resolveFxlSpread(ltrBook, 0, true).nextSpreadIndex).toBe(1);
-    expect(resolveFxlSpread(ltrBook, 1, true)).toEqual({
-      primaryIndex: 1,
-      partnerIndex: 2,
+    // No cover signal and no spread annotations: pair (0,1), (2,3), (4).
+    expect(resolveFxlSpread(ltrBook, 0, true)).toEqual({
+      primaryIndex: 0,
+      partnerIndex: 1,
       visualOrder: 'ltr',
-      prevSpreadIndex: 0,
-      nextSpreadIndex: 3,
+      prevSpreadIndex: null,
+      nextSpreadIndex: 2,
     });
-    expect(resolveFxlSpread(ltrBook, 3, true).prevSpreadIndex).toBe(1);
+    expect(resolveFxlSpread(ltrBook, 3, true).prevSpreadIndex).toBe(0);
+    // An identified cover stands alone and pairing starts after it.
+    const coverBook = {
+      ...ltrBook,
+      cover_href: 'OEBPS/p0.xhtml',
+    };
+    expect(resolveFxlSpread(coverBook, 0, true).partnerIndex).toBeNull();
+    expect(resolveFxlSpread(coverBook, 1, true).partnerIndex).toBe(2);
   });
 });
 

@@ -1,0 +1,68 @@
+[
+  {
+    "name": "nested-blockquote-paragraph",
+    "raw": "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title></head><body><blockquote><p id=\"inner\">Alpha beta</p></blockquote></body></html>",
+    "sanitized": "<blockquote data-ov-block=\"0\" data-ov-cfi-path=\"/4/2\" data-ov-cfi-slots=\"\"><p data-ov-block=\"1\" data-ov-cfi-path=\"/4/2/2[inner]\" data-ov-cfi-slots=\"/1:10\" id=\"inner\">Alpha beta</p></blockquote>",
+    "spine_index": 0,
+    "spine_idref": "ch1",
+    "block_index": 1,
+    "char_offset": 6,
+    "cfi": "epubcfi(/6/2[ch1]!/4/2/2[inner]/1:6)",
+    "landing": "b"
+  },
+  {
+    "name": "duplicate-id-second-block",
+    "raw": "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title></head><body><p id=\"dup\">First one</p><p id=\"dup\">Second two</p></body></html>",
+    "sanitized": "<p data-ov-block=\"0\" data-ov-cfi-path=\"/4/2[dup]\" data-ov-cfi-slots=\"/1:9\" id=\"dup\">First one</p><p data-ov-block=\"1\" data-ov-cfi-path=\"/4/4[dup]\" data-ov-cfi-slots=\"/1:10\" id=\"dup\">Second two</p>",
+    "spine_index": 0,
+    "spine_idref": "ch1",
+    "block_index": 1,
+    "char_offset": 7,
+    "cfi": "epubcfi(/6/2[ch1]!/4/4[dup]/1:7)",
+    "landing": "t"
+  },
+  {
+    "name": "no-head-body-first-child",
+    "raw": "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Hello world</p></body></html>",
+    "sanitized": "<p data-ov-block=\"0\" data-ov-cfi-path=\"/2/2\" data-ov-cfi-slots=\"/1:11\">Hello world</p>",
+    "spine_index": 0,
+    "spine_idref": "ch1",
+    "block_index": 0,
+    "char_offset": 6,
+    "cfi": "epubcfi(/6/2[ch1]!/2/2/1:6)",
+    "landing": "w"
+  },
+  {
+    "name": "sanitizer-unwrapped-inline",
+    "raw": "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title></head><body><p>A <foo>bold</foo> tail</p></body></html>",
+    "sanitized": "<p data-ov-block=\"0\" data-ov-cfi-path=\"/4/2\" data-ov-cfi-slots=\"/1:2,/2/1:4,/3:5\">A bold tail</p>",
+    "spine_index": 0,
+    "spine_idref": "ch1",
+    "block_index": 0,
+    "char_offset": 4,
+    "cfi": "epubcfi(/6/2[ch1]!/4/2/2/1:2)",
+    "landing": "l"
+  },
+  {
+    "name": "inline-span-offset",
+    "raw": "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title></head><body><p id=\"p1\">Hello <span>wide</span> world</p></body></html>",
+    "sanitized": "<p data-ov-block=\"0\" data-ov-cfi-path=\"/4/2[p1]\" data-ov-cfi-slots=\"/1:6,/2/1:4,/3:6\" id=\"p1\">Hello <span>wide</span> world</p>",
+    "spine_index": 0,
+    "spine_idref": "ch1",
+    "block_index": 0,
+    "char_offset": 8,
+    "cfi": "epubcfi(/6/2[ch1]!/4/2[p1]/2/1:2)",
+    "landing": "d"
+  },
+  {
+    "name": "section-wrapper-id",
+    "raw": "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title></head><body><section id=\"sec\"><p>Section text</p></section></body></html>",
+    "sanitized": "<section id=\"sec\"><p data-ov-block=\"0\" data-ov-cfi-path=\"/4/2[sec]/2\" data-ov-cfi-slots=\"/1:12\">Section text</p></section>",
+    "spine_index": 0,
+    "spine_idref": "ch1",
+    "block_index": 0,
+    "char_offset": 8,
+    "cfi": "epubcfi(/6/2[ch1]!/4/2[sec]/2/1:8)",
+    "landing": "t"
+  }
+]

@@ -11,7 +11,17 @@ export interface FxlSpreadSlot {
 
 type FxlBookSignals = Pick<EpubBookInfo, 'page_progression' | 'spine'> & {
   rendition_spread?: string;
+  cover_href?: string | null;
 };
+
+function looksLikeCover(
+  book: FxlBookSignals,
+  item: Pick<EpubSpineItem, 'properties' | 'id' | 'href'>,
+): boolean {
+  if (hasProp(item, 'cover-image') || hasProp(item, 'rendition:cover')) return true;
+  if (book.cover_href && item.href === book.cover_href) return true;
+  return /(^|[/_-])cover([/_.-]|$)/i.test(item.id) || /(^|[/_-])cover([/_.-]|$)/i.test(item.href);
+}
 
 function hasProp(item: Pick<EpubSpineItem, 'properties'>, token: string): boolean {
   if (!item.properties) return false;
@@ -77,8 +87,17 @@ export function resolveFxlSpread(
       i += 1;
       continue;
     }
-    if (i === 0 && !isLeadingSlot(cur) && !isTrailingSlot(cur)) {
-      // Unannotated page 0 stands alone as the cover.
+    if (
+      i === 0 &&
+      !isLeadingSlot(cur) &&
+      !isTrailingSlot(cur) &&
+      // Page 0 stands alone only when it is actually the cover, or when
+      // later pages carry spread annotations (pairing starts after it).
+      // A fully unannotated book pairs from the first page instead of
+      // shifting every spread by one.
+      (looksLikeCover(book, cur) ||
+        linearItems.slice(1).some((item) => isLeadingSlot(item) || isTrailingSlot(item)))
+    ) {
       groups.push([cur.index]);
       i += 1;
       continue;

@@ -40,6 +40,11 @@ export interface EpubSearchHighlightResult {
   matchCount: number;
   activeRange: Range | null;
   activeElement: HTMLElement | null;
+  /** True when matches exceeded the highlight cap and some are unshown. */
+  truncated: boolean;
+  /** False when an active hit was requested but is beyond the cap (or
+   * absent); the first match is never silently marked active instead. */
+  activeFound: boolean;
 }
 
 const MAX_HIGHLIGHT_MATCHES = 10_000;
@@ -204,7 +209,11 @@ function collectBlockFlatText(blockRoot: HTMLElement, isScopedBlock: boolean) {
       tag === 'RP' ||
       tag === 'ANNOTATION' ||
       tag === 'SCRIPT' ||
-      tag === 'STYLE'
+      tag === 'STYLE' ||
+      tag === 'TEMPLATE' ||
+      el.hasAttribute('hidden') ||
+      el.getAttribute('aria-hidden') === 'true' ||
+      /display\s*:\s*none|visibility\s*:\s*hidden/i.test(el.getAttribute('style') ?? '')
     ) {
       return;
     }
@@ -212,14 +221,17 @@ function collectBlockFlatText(blockRoot: HTMLElement, isScopedBlock: boolean) {
       return;
     }
     const isBreak = el !== blockRoot && BLOCK_BREAK_TAGS.has(tag);
+    // <br> is a soft break (CJK-joinable, like a source newline); other
+    // block boundaries are hard spaces. Mirrors the Rust search口径.
+    const hard = tag !== 'BR';
     if (isBreak) {
-      scheduleSpace(null, true, false);
+      scheduleSpace(null, hard, !hard);
     }
     for (const child of Array.from(el.childNodes)) {
       walk(child);
     }
     if (isBreak) {
-      scheduleSpace(null, true, false);
+      scheduleSpace(null, hard, !hard);
     }
   };
 
@@ -246,9 +258,21 @@ function passesWordBoundary(text: string, query: string, start: number, end: num
   return true;
 }
 
+const MAX_REGEX_QUERY_CHARS = 512;
+
+/** Heuristic catastrophic-backtracking guard: nested quantifiers such as
+ * `(a+)+`, `(a*)*`, `(a+)*` over a group. JS RegExp has no timeout, so a
+ * dangerous pattern is refused for highlighting (the Rust search, whose
+ * regex engine is linear-time, still reports the hits). */
+export function isDangerousHighlightRegex(source: string): boolean {
+  if (source.length > MAX_REGEX_QUERY_CHARS) return true;
+  return /\([^()]*[+*][^()]*\)\s*(?:[+*]|\{\d*,?\d*\})/.test(source);
+}
+
 function compileSearchRegex(query: string, caseSensitive: boolean, useRegex: boolean): RegExp | null {
   const trimmed = query.trim();
   if (!trimmed) return null;
+  if (useRegex && isDangerousHighlightRegex(trimmed)) return null;
   const source = useRegex
     ? trimmed
     : escapeRegExp(caseSensitive ? trimmed : foldFullwidthStringPreservingOffsets(trimmed));
@@ -311,6 +335,7 @@ export function collectEpubSearchMatchRanges(
   caseSensitive: boolean,
   wholeWord = false,
   useRegex = false,
+  stats?: { truncated: boolean },
 ): EpubHighlightMatch[] {
   const re = compileSearchRegex(query, caseSensitive, useRegex);
   if (!re) return [];
@@ -325,7 +350,10 @@ export function collectEpubSearchMatchRanges(
   const matches: EpubHighlightMatch[] = [];
 
   for (const { el: blockEl, isScopedBlock, blockIndex } of targets) {
-    if (matches.length >= MAX_HIGHLIGHT_MATCHES) break;
+    if (matches.length >= MAX_HIGHLIGHT_MATCHES) {
+      if (stats) stats.truncated = true;
+      break;
+    }
     const { flat, map } = collectBlockFlatText(blockEl, isScopedBlock);
     if (!flat) continue;
 
@@ -476,61 +504,82 @@ export function applyEpubSearchHighlights(
       CSS: { highlights: HighlightRegistry };
       Highlight: new (...ranges: AbstractRange[]) => Highlight;
     };
-    const matches = collectEpubSearchMatchRanges(root, query, caseSensitive, wholeWord, useRegex);
+    const stats = { truncated: false };
+    const matches = collectEpubSearchMatchRanges(
+      root,
+      query,
+      caseSensitive,
+      wholeWord,
+      useRegex,
+      stats,
+    );
     if (matches.length === 0) {
       win.CSS.highlights.delete('ov-epub-hit');
       win.CSS.highlights.delete('ov-epub-hit-active');
-      return { mode: 'css-highlight', matchCount: 0, activeRange: null, activeElement: null };
+      return {
+        mode: 'css-highlight',
+        matchCount: 0,
+        activeRange: null,
+        activeElement: null,
+        truncated: stats.truncated,
+        activeFound: !activeHit,
+      };
     }
 
     let activeMatch: EpubHighlightMatch | undefined;
     if (activeHit) {
-      activeMatch =
-        matches.find(
-          (m) => m.blockIndex === activeHit.blockIndex && m.occIndex === activeHit.occurrenceInBlock,
-        ) ?? matches.find((m) => m.blockIndex === activeHit.blockIndex);
-    }
-    if (!activeMatch) {
+      activeMatch = matches.find(
+        (m) => m.blockIndex === activeHit.blockIndex && m.occIndex === activeHit.occurrenceInBlock,
+      );
+    } else {
       activeMatch = matches[0];
     }
+    const activeFound = !activeHit || activeMatch !== undefined;
 
     const allRanges = matches.flatMap((m) => m.ranges);
     win.CSS.highlights.set('ov-epub-hit', new win.Highlight(...allRanges));
-    win.CSS.highlights.set('ov-epub-hit-active', new win.Highlight(...activeMatch.ranges));
+    if (activeMatch) {
+      win.CSS.highlights.set('ov-epub-hit-active', new win.Highlight(...activeMatch.ranges));
+    } else {
+      win.CSS.highlights.delete('ov-epub-hit-active');
+    }
 
     return {
       mode: 'css-highlight',
       matchCount: matches.length,
-      activeRange: activeMatch.ranges[0] ?? null,
-      activeElement: elementOfNode(activeMatch.anchorNode),
+      activeRange: activeMatch?.ranges[0] ?? null,
+      activeElement: activeMatch ? elementOfNode(activeMatch.anchorNode) : null,
+      truncated: stats.truncated,
+      activeFound,
     };
   }
 
   const marks = applyEpubSearchMarks(root, query, caseSensitive, wholeWord, useRegex);
   if (marks.length === 0) {
-    return { mode: 'dom-mark', matchCount: 0, activeRange: null, activeElement: null };
+    return {
+      mode: 'dom-mark',
+      matchCount: 0,
+      activeRange: null,
+      activeElement: null,
+      truncated: false,
+      activeFound: !activeHit,
+    };
   }
 
   let targetMarks: HTMLElement[] = [];
   if (activeHit) {
     const blockEl = root.querySelector<HTMLElement>(`[data-ov-block="${activeHit.blockIndex}"]`);
     if (blockEl) {
-      const occMarks = Array.from(
+      targetMarks = Array.from(
         blockEl.querySelectorAll<HTMLElement>(
           `mark.ov-epub-hit[data-ov-hit-occ="${activeHit.occurrenceInBlock}"]`,
         ),
       );
-      if (occMarks.length > 0) {
-        targetMarks = occMarks;
-      } else {
-        const fallback = blockEl.querySelector<HTMLElement>('mark.ov-epub-hit');
-        if (fallback) targetMarks = [fallback];
-      }
     }
-  }
-  if (targetMarks.length === 0) {
+  } else {
     targetMarks = [marks[0]];
   }
+  const activeFound = !activeHit || targetMarks.length > 0;
   for (const tm of targetMarks) {
     tm.classList.add('ov-epub-hit-active');
   }
@@ -538,7 +587,9 @@ export function applyEpubSearchHighlights(
     mode: 'dom-mark',
     matchCount: marks.length,
     activeRange: null,
-    activeElement: targetMarks[0],
+    activeElement: targetMarks[0] ?? null,
+    truncated: marks.length >= MAX_DOM_MARKS,
+    activeFound,
   };
 }
 

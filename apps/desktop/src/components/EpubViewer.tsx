@@ -489,6 +489,7 @@ export function EpubViewer({
           scope={search.searchScope}
           searching={search.searching}
           hitCount={searchHits.length}
+          totalCount={search.searchTotalHits}
           truncated={searchTruncated}
           activeIndex={activeSearchHitIndex}
           onQueryChange={searchApi.resetSearchCapAndQuery}

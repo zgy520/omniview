@@ -315,6 +315,11 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         let Some(resolved_href) = resolve_relative_archive_path(&opf_path, raw_href) else {
             continue;
         };
+        if manifest.contains_key(id) {
+            // Duplicate manifest id: first entry wins deterministically; a
+            // later shadow item must not retarget spine/nav/cover lookups.
+            continue;
+        }
         let media_type = item.attribute("media-type").unwrap_or("").to_string();
         let properties = item.attribute("properties").unwrap_or("").to_string();
         if nav_href.is_none() && properties.split_whitespace().any(|p| p == "nav") {
@@ -1049,5 +1054,50 @@ mod tests {
         assert_eq!(guide_lm.len(), 2);
         assert_eq!(guide_lm[0].title, "Cover");
         assert_eq!(guide_lm[1].fragment.as_deref(), Some("start"));
+    }
+
+    #[test]
+    fn duplicate_manifest_id_first_entry_wins() {
+        use omniview_core::{ReadSeek, ResourceHandle};
+        use std::io::{Cursor, Read, Write};
+        use std::sync::Arc;
+        struct Mem(Vec<u8>);
+        impl ResourceHandle for Mem {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("META-INF/container.xml", opts).unwrap();
+            w.write_all(br#"<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>"#).unwrap();
+            w.start_file("content.opf", opts).unwrap();
+            w.write_all(br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">x</dc:identifier><dc:title>T</dc:title><dc:language>en</dc:language></metadata><manifest><item id="ch1" href="real.xhtml" media-type="application/xhtml+xml"/><item id="ch1" href="shadow.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/></spine></package>"#).unwrap();
+            w.start_file("real.xhtml", opts).unwrap();
+            w.write_all(b"<html><body><p>real</p></body></html>")
+                .unwrap();
+            w.start_file("shadow.xhtml", opts).unwrap();
+            w.write_all(b"<html><body><p>shadow</p></body></html>")
+                .unwrap();
+            w.finish().unwrap();
+        }
+        let archive = EpubArchive::open(Arc::new(Mem(buf))).unwrap();
+        let pkg = parse_epub_package(&archive).unwrap();
+        assert_eq!(pkg.spine.len(), 1);
+        assert_eq!(pkg.spine[0].href, "real.xhtml");
     }
 }

@@ -25,7 +25,12 @@ export type EpubResolvedLocation = { spine_index: number, block_index: number, c
 
 export type EpubSearchHit = { spine_index: number, chapter_title: string, block_index: number, occurrence_in_block: number, char_offset: number, snippet: string, match_text: string, cfi: string, };
 
-export type EpubSearchResponse = { hits: Array<EpubSearchHit>, truncated: boolean, scanned_chapters: number, cancelled: boolean, regex_invalid: boolean, };
+export type EpubSearchResponse = { hits: Array<EpubSearchHit>, truncated: boolean,
+/**
+ * Total matches in the scanned scope, including those beyond the hit
+ * cap; `truncated` is exactly `total_hits > hits.len()`.
+ */
+total_hits: number, scanned_chapters: number, cancelled: boolean, regex_invalid: boolean, };
 
 export type ReadChapterArgs = { spine_index: number, };
 

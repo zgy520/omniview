@@ -56,8 +56,10 @@ function asDirection(value: string | null | undefined): EpubTextDirection | null
  *    supporting both `vertical-rl` and `vertical-lr`;
  * 2. fixed-layout (`pre-paginated`) books stay horizontal (e.g. RTL manga use page progression
  *    for spread/turn order rather than CSS vertical text writing);
- * 3. otherwise right-to-left page progression for a book whose text does not run right-to-left
- *    means vertical-rl writing (CJK top-to-bottom scripts);
+ * 3. otherwise right-to-left page progression for a book whose text is
+ *    known to run left-to-right means vertical-rl writing (CJK
+ *    top-to-bottom scripts); an unknown language direction is not enough
+ *    evidence and stays horizontal;
  * 4. otherwise horizontal.
  */
 export function resolveBookLayout(
@@ -78,7 +80,8 @@ export function resolveBookLayout(
   } else if (book.rendition_layout === 'pre-paginated') {
     writingMode = 'horizontal';
   } else {
-    writingMode = book.page_progression === 'rtl' && direction !== 'rtl' ? 'vertical' : 'horizontal';
+    const knownLtr = asDirection(book.direction_hint) === 'ltr' || languageDirection === 'ltr';
+    writingMode = book.page_progression === 'rtl' && knownLtr ? 'vertical' : 'horizontal';
   }
   return {
     writingMode,

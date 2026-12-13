@@ -71,6 +71,30 @@ pub struct RawBlockCfiInfo {
     pub tag_lower: String,
     pub id: Option<String>,
     pub text_utf16: String,
+    /// Intra-block text slots `(relative CFI path, UTF-16 length)` counted
+    /// on the raw publisher DOM. The shell must use these (via
+    /// `data-ov-cfi-slots`) instead of counting steps in the sanitized DOM,
+    /// where unwrapped/dropped elements shift every step.
+    pub text_slots: Vec<(String, usize)>,
+}
+
+impl RawBlockCfiInfo {
+    fn new(
+        node: roxmltree::Node<'_, '_>,
+        cfi_path: String,
+        tag_lower: String,
+        id: Option<String>,
+    ) -> Self {
+        let mut text_slots = Vec::new();
+        collect_text_slots(node, "", &mut text_slots);
+        Self {
+            cfi_path,
+            tag_lower,
+            id,
+            text_utf16: extract_element_text_utf16(node),
+            text_slots,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,13 +148,17 @@ pub fn utf16_offset_to_byte_index(s: &str, utf16_offset: usize) -> usize {
     s.len()
 }
 
-/// Formats a legacy v1 EPUB CFI for `(spine_index, block_index)` without character offset.
+/// Formats a legacy v1 EPUB CFI for `(spine_index, block_index)` without
+/// character offset. The `[;ov=1]` parameter marks the legacy block-index
+///口径 so it can never be mistaken for a standard element-step CFI
+/// (`/4/14` alone is ambiguous); parsers still accept the unmarked form
+/// written by older builds.
 pub fn format_epub_cfi(spine_index: usize, block_index: usize) -> String {
-    let step = (spine_index + 1) * 2;
-    format!("epubcfi(/6/{step}!/4/{block_index})")
+    format_epub_cfi_offset(spine_index, block_index, None)
 }
 
-/// Formats a legacy v1 EPUB CFI including optional character offset inside the block.
+/// Formats a legacy v1 EPUB CFI including optional character offset inside
+/// the block (UTF-16 units from the block start; see `format_epub_cfi`).
 pub fn format_epub_cfi_offset(
     spine_index: usize,
     block_index: usize,
@@ -138,8 +166,8 @@ pub fn format_epub_cfi_offset(
 ) -> String {
     let step = (spine_index + 1) * 2;
     match char_offset.filter(|&c| c > 0) {
-        Some(off) => format!("epubcfi(/6/{step}!/4/{block_index}:{off})"),
-        None => format!("epubcfi(/6/{step}!/4/{block_index})"),
+        Some(off) => format!("epubcfi(/6/{step}!/4/{block_index}:{off}[;ov=1])"),
+        None => format!("epubcfi(/6/{step}!/4/{block_index}[;ov=1])"),
     }
 }
 
@@ -169,6 +197,8 @@ pub fn parse_epub_cfi_v2(cfi: &str) -> Option<CfiKind> {
     let (spine_index, spine_idref) = parse_package_spine_path(spine_part)?;
 
     // Legacy v1 disambiguation: `/6/{step}!/4/{block}[:{off}]` without any `[id]`, deeper `/`, or spine `[idref]`.
+    // Newer writers append the `[;ov=1]` version marker; strip it first.
+    let loc_part = loc_part.strip_suffix("[;ov=1]").unwrap_or(loc_part);
     if spine_idref.is_none() && !contains_unescaped_bracket(loc_part) && loc_part.starts_with("/4/")
     {
         let tail = &loc_part[3..];
@@ -697,15 +727,9 @@ fn collect_raw_blocks<'a, 'input>(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            let text_utf16 = extract_element_text_utf16(child);
             out_blocks.push((
                 child,
-                RawBlockCfiInfo {
-                    cfi_path: child_path.clone(),
-                    tag_lower,
-                    id,
-                    text_utf16,
-                },
+                RawBlockCfiInfo::new(child, child_path.clone(), tag_lower, id),
             ));
         }
         collect_raw_blocks(child, &child_path, out_blocks);
@@ -741,15 +765,9 @@ fn collect_raw_leaf_div_blocks<'a, 'input>(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let text_utf16 = extract_element_text_utf16(child);
                 out_blocks.push((
                     child,
-                    RawBlockCfiInfo {
-                        cfi_path: child_path.clone(),
-                        tag_lower,
-                        id,
-                        text_utf16,
-                    },
+                    RawBlockCfiInfo::new(child, child_path.clone(), tag_lower, id),
                 ));
                 continue;
             }
@@ -772,12 +790,7 @@ fn collect_all_raw_blocks<'a, 'input>(
             .map(str::to_string);
         blocks.push((
             body,
-            RawBlockCfiInfo {
-                cfi_path: body_path.clone(),
-                tag_lower: root_tag,
-                id,
-                text_utf16: extract_element_text_utf16(body),
-            },
+            RawBlockCfiInfo::new(body, body_path.clone(), root_tag, id),
         ));
     }
     collect_raw_blocks(body, &body_path, &mut blocks);
@@ -846,17 +859,54 @@ pub fn format_standard_cfi_for_block_offset(
     target_block_index: usize,
     block_utf16_offset: usize,
 ) -> Option<String> {
-    let mut scratch = None;
-    let doc = parse_xhtml_with_fallback(raw_xhtml, &mut scratch)?;
-    let raw_blocks = collect_all_raw_blocks(&doc);
-    let (block_node, block_info) = raw_blocks.get(target_block_index)?;
+    format_standard_cfis_for_block_offsets(
+        raw_xhtml,
+        spine_index,
+        spine_idref,
+        &[(target_block_index, block_utf16_offset)],
+    )
+    .into_iter()
+    .next()
+    .flatten()
+}
 
+/// Batch form of [`format_standard_cfi_for_block_offset`]: parses the raw
+/// XHTML and collects blocks once for many `(block_index, utf16_offset)`
+/// targets (search hits), instead of re-parsing the chapter per hit.
+pub fn format_standard_cfis_for_block_offsets(
+    raw_xhtml: &str,
+    spine_index: usize,
+    spine_idref: &str,
+    targets: &[(usize, usize)],
+) -> Vec<Option<String>> {
+    let mut scratch = None;
+    let Some(doc) = parse_xhtml_with_fallback(raw_xhtml, &mut scratch) else {
+        return vec![None; targets.len()];
+    };
+    let raw_blocks = collect_all_raw_blocks(&doc);
+    targets
+        .iter()
+        .map(|&(block_index, offset)| {
+            let (_, info) = raw_blocks.get(block_index)?;
+            Some(format_cfi_from_block_info(
+                spine_index,
+                spine_idref,
+                info,
+                offset,
+            ))
+        })
+        .collect()
+}
+
+fn format_cfi_from_block_info(
+    spine_index: usize,
+    spine_idref: &str,
+    block_info: &RawBlockCfiInfo,
+    block_utf16_offset: usize,
+) -> String {
     let spine_step = (spine_index + 1) * 2;
     let spine_seg = format_step_with_id(spine_step, Some(spine_idref));
-
-    let mut slots: Vec<(String, usize)> = Vec::new();
-    collect_text_slots(*block_node, "", &mut slots);
-
+    let slots = &block_info.text_slots;
     if slots.is_empty() {
         let needs_v2_tag = spine_idref.trim().is_empty()
             && !contains_unescaped_bracket(&block_info.cfi_path)
@@ -865,12 +915,8 @@ pub fn format_standard_cfi_for_block_offset(
                 .strip_prefix("/4/")
                 .is_some_and(|tail| !tail.contains('/'));
         let suffix = if needs_v2_tag { "[;ov=2]" } else { "" };
-        return Some(format!(
-            "epubcfi(/6{spine_seg}!{}{suffix})",
-            block_info.cfi_path
-        ));
+        return format!("epubcfi(/6{spine_seg}!{}{suffix})", block_info.cfi_path);
     }
-
     let mut cum_u16 = 0usize;
     let mut chosen_rel = &slots[0].0;
     let mut in_node_u16 = 0usize;
@@ -889,11 +935,10 @@ pub fn format_standard_cfi_for_block_offset(
             in_node_u16 = *slot_len;
         }
     }
-
-    Some(format!(
+    format!(
         "epubcfi(/6{spine_seg}!{}{chosen_rel}:{in_node_u16})",
         block_info.cfi_path
-    ))
+    )
 }
 
 fn step_to_element_child<'a, 'input>(
@@ -1212,7 +1257,10 @@ pub fn resolve_standard_cfi_in_chapter(
                 return Some(ResolvedChapterTarget {
                     block_index: blk,
                     char_offset,
-                    fragment: Some(frag.to_string()),
+                    // Block + char offset is the unified landing口径; the
+                    // element id must not be re-applied by the shell (an
+                    // inline/section id would shift the landing).
+                    fragment: None,
                 });
             }
         }
@@ -1258,7 +1306,10 @@ pub fn resolve_standard_cfi_in_chapter(
                 return Some(ResolvedChapterTarget {
                     block_index: blk,
                     char_offset,
-                    fragment: Some(frag.to_string()),
+                    // Block + char offset is the unified landing口径; the
+                    // element id must not be re-applied by the shell (an
+                    // inline/section id would shift the landing).
+                    fragment: None,
                 });
             }
         }
@@ -1306,16 +1357,14 @@ pub fn resolve_standard_cfi_in_chapter(
         None
     };
 
+    let _ = fragment;
     Some(ResolvedChapterTarget {
         block_index: rendered_block_idx,
         char_offset: out_offset,
-        fragment: fragment.map(str::to_string).or_else(|| {
-            if target_elem != *raw_block_node {
-                target_elem.attribute("id").map(str::to_string)
-            } else {
-                raw_info.id.clone()
-            }
-        }),
+        // Unified landing口径: block index + UTF-16 char offset inside the
+        // block. `fragment` stays `None` so the shell never re-lands on the
+        // id element and then applies the block offset inside it.
+        fragment: None,
     })
 }
 
@@ -1340,7 +1389,7 @@ mod tests {
     #[test]
     fn parses_legacy_and_offset_cfi_v2() {
         let legacy = format_epub_cfi(2, 14);
-        assert_eq!(legacy, "epubcfi(/6/6!/4/14)");
+        assert_eq!(legacy, "epubcfi(/6/6!/4/14[;ov=1])");
         assert_eq!(parse_epub_cfi_full(&legacy), Some((2, 14, None)));
         assert_eq!(
             parse_epub_cfi_v2(&legacy),
@@ -1352,7 +1401,12 @@ mod tests {
         );
 
         let v2 = format_epub_cfi_offset(2, 14, Some(37));
-        assert_eq!(v2, "epubcfi(/6/6!/4/14:37)");
+        assert_eq!(v2, "epubcfi(/6/6!/4/14:37[;ov=1])");
+        // Unmarked legacy written by older builds still parses as legacy.
+        assert_eq!(
+            parse_epub_cfi_full("epubcfi(/6/6!/4/14:37)"),
+            Some((2, 14, Some(37)))
+        );
         assert_eq!(parse_epub_cfi_full(&v2), Some((2, 14, Some(37))));
         assert_eq!(parse_epub_cfi(&v2), Some((2, 14)));
     }
@@ -1465,7 +1519,8 @@ mod tests {
         .expect("resolve standard");
         assert_eq!(resolved.block_index, 1);
         assert_eq!(resolved.char_offset, Some(11));
-        assert_eq!(resolved.fragment.as_deref(), Some("p1"));
+        // Block+offset is authoritative; fragment must not be re-applied.
+        assert_eq!(resolved.fragment, None);
     }
 
     #[test]
@@ -1501,5 +1556,72 @@ mod tests {
         .expect("resolved via id fallback");
         assert_eq!(resolved.block_index, 7);
         assert_eq!(resolved.char_offset, Some(10));
+    }
+
+    #[test]
+    fn shared_cfi_vectors_land_on_the_same_character() {
+        // Same fixture the TypeScript suite asserts against
+        // (apps/desktop/src/__tests__/epubCfi.test.ts).
+        let raw_fixture = include_str!("../tests/fixtures/cfi_vectors.json");
+        let vectors: serde_json::Value = serde_json::from_str(raw_fixture).unwrap();
+        for v in vectors.as_array().unwrap() {
+            let name = v["name"].as_str().unwrap();
+            let raw = v["raw"].as_str().unwrap();
+            let spine = v["spine_index"].as_u64().unwrap() as usize;
+            let idref = v["spine_idref"].as_str().unwrap();
+            let block = v["block_index"].as_u64().unwrap() as usize;
+            let offset = v["char_offset"].as_u64().unwrap() as usize;
+            let cfi = format_standard_cfi_for_block_offset(raw, spine, idref, block, offset)
+                .unwrap_or_else(|| panic!("{name}: format"));
+            assert_eq!(cfi, v["cfi"].as_str().unwrap(), "{name}");
+            // Sanitizer must annotate the Rust-counted slots the shell uses.
+            let sanitized = sanitize_chapter_html(raw, "OEBPS/ch1.xhtml");
+            let fixture_sanitized = v["sanitized"].as_str().unwrap();
+            if let Some(slots) = fixture_sanitized
+                .split("data-ov-cfi-slots=\"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .filter(|slots| !slots.is_empty())
+            {
+                assert!(
+                    sanitized.contains(&format!("data-ov-cfi-slots=\"{slots}\"")),
+                    "{name}: sanitized slots missing in {sanitized}"
+                );
+            }
+            let CfiKind::Standard {
+                steps,
+                char_offset,
+                text_assertion,
+                fragment,
+                ..
+            } = parse_epub_cfi_v2(&cfi).unwrap()
+            else {
+                panic!("{name}: standard");
+            };
+            let resolved = resolve_standard_cfi_in_chapter(
+                raw,
+                &sanitized,
+                &steps,
+                char_offset,
+                text_assertion.as_ref(),
+                fragment.as_deref(),
+            )
+            .unwrap_or_else(|| panic!("{name}: resolve"));
+            assert_eq!(resolved.block_index, block, "{name}");
+            assert_eq!(resolved.char_offset, Some(offset), "{name}");
+            assert_eq!(resolved.fragment, None, "{name}");
+            let infos = extract_raw_block_cfi_infos(raw);
+            let text = &infos[block].text_utf16;
+            let byte = utf16_offset_to_byte_index(text, offset);
+            assert_eq!(
+                text[byte..]
+                    .chars()
+                    .next()
+                    .map(|c| c.to_string())
+                    .as_deref(),
+                Some(v["landing"].as_str().unwrap()),
+                "{name}"
+            );
+        }
     }
 }
