@@ -34,6 +34,8 @@ import { applyLocaleToDocument, defaultManifest } from './i18n';
 import { shouldShowAdSlot } from './policy/adSlot';
 import { engineClient } from './services/engineClient';
 import {
+  allocateDormantDocId,
+  createDormantTabPlaceholder,
   useAppStore,
   type DefaultViewportFitMode,
   type ThemeId,
@@ -140,6 +142,8 @@ export function App() {
     setAdDelayElapsed,
     setLastError,
     openTab,
+    appendDormantTabs,
+    restoreSessionTabs,
     replaceTab,
     selectTab,
     closeTab,
@@ -422,28 +426,61 @@ export function App() {
               if (uniqueUris.length >= 24) break;
             }
           }
-          const restoredTabs: DocOpenResponse[] = [];
-          for (const uri of uniqueUris) {
-            if (cancelled) return;
-            if (useAppStore.getState().tabs.some((tb) => tb.uri === uri)) {
-              continue;
+
+          if (launchOpened) {
+            const existingUris = new Set(useAppStore.getState().tabs.map((tb) => tb.uri));
+            const dormantTabs = uniqueUris
+              .filter((uri) => !existingUris.has(uri))
+              .map((uri) => createDormantTabPlaceholder(uri, allocateDormantDocId()));
+            if (dormantTabs.length > 0) {
+              appendDormantTabs(dormantTabs);
             }
-            try {
-              const startPerf = performance.now();
-              const opened = await engineClient.docOpen(uri);
+          } else {
+            const candidates: string[] = [];
+            if (activeSessionUri && uniqueUris.includes(activeSessionUri)) {
+              candidates.push(activeSessionUri);
+            }
+            for (const uri of uniqueUris) {
+              if (!candidates.includes(uri)) {
+                candidates.push(uri);
+              }
+            }
+
+            const failedUris = new Set<string>();
+            let openedActive: DocOpenResponse | null = null;
+            for (const candidateUri of candidates) {
               if (cancelled) return;
-              useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
-              openTab(opened, { activate: !launchOpened });
-              restoredTabs.push(opened);
-              anyRestored = true;
-            } catch {
-              // Silently skip files deleted, moved, or inaccessible since last exit
+              if (useAppStore.getState().tabs.some((tb) => tb.uri === candidateUri)) {
+                continue;
+              }
+              try {
+                const startPerf = performance.now();
+                const opened = await engineClient.docOpen(candidateUri);
+                if (cancelled) return;
+                useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+                openedActive = opened;
+                anyRestored = true;
+                break;
+              } catch {
+                // Silently skip files deleted, moved, or inaccessible since last exit
+                failedUris.add(candidateUri);
+              }
             }
-          }
-          if (!cancelled && !launchOpened && activeSessionUri) {
-            const matched = restoredTabs.find((tb) => tb.uri === activeSessionUri);
-            if (matched) {
-              selectTab(matched.doc_id);
+
+            if (openedActive && !cancelled) {
+              const orderedTabs: DocOpenResponse[] = [];
+              const dormantIds: number[] = [];
+              for (const uri of uniqueUris) {
+                if (failedUris.has(uri)) continue;
+                if (uri === openedActive.uri) {
+                  orderedTabs.push(openedActive);
+                } else if (!useAppStore.getState().tabs.some((tb) => tb.uri === uri)) {
+                  const dormantId = allocateDormantDocId();
+                  dormantIds.push(dormantId);
+                  orderedTabs.push(createDormantTabPlaceholder(uri, dormantId));
+                }
+              }
+              restoreSessionTabs(orderedTabs, openedActive.doc_id, dormantIds);
             }
           }
         }
@@ -651,14 +688,14 @@ export function App() {
         useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
         transferRemoteImageConsent(docId, reopened.doc_id);
         replaceTab(docId, reopened);
-        setLastError(null);
       } catch (err) {
+        closeTab(docId);
         setLastError(normalizeAppError(err));
       } finally {
         wakingDocIdsRef.current.delete(docId);
       }
     },
-    [replaceTab, setLastError],
+    [closeTab, replaceTab, setLastError],
   );
 
   const wakeFromTray = useCallback(() => {

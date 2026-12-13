@@ -1116,6 +1116,132 @@ aside[epub|type~="footnote"] { font-size: x-small; }
     )
 
 
+def _build_image_spine_comic(path: Path) -> None:
+    opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">omniview-qa-comic-1</dc:identifier>
+    <dc:title>Fixed Image Spine Comic</dc:title>
+    <dc:creator>OmniView QA Studio</dc:creator>
+    <dc:language>ja</dc:language>
+    <meta property="rendition:layout">pre-paginated</meta>
+    <meta property="rendition:spread">landscape</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="p1" href="images/page1.png" media-type="image/png"/>
+    <item id="p2" href="images/page2.svg" media-type="image/svg+xml"/>
+  </manifest>
+  <spine page-progression-direction="rtl">
+    <itemref idref="p1"/>
+    <itemref idref="p2"/>
+  </spine>
+</package>
+""".encode("utf-8")
+
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300" width="200" height="300"><rect width="200" height="300" fill="#fef3c7"/><text x="20" y="150" font-size="24">Page 2</text></svg>'
+    _write_deterministic_epub(
+        path,
+        [
+            ("META-INF/container.xml", CONTAINER_XML),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/nav.xhtml", _simple_nav([("images/page1.png", "Page 1"), ("images/page2.svg", "Page 2")])),
+            ("OEBPS/images/page1.png", _sample_cover_png(120, 180)),
+            ("OEBPS/images/page2.svg", svg),
+        ],
+    )
+
+
+def _build_vertical_lr_cjk(path: Path) -> None:
+    opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="zh-TW">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">omniview-qa-vert-lr-1</dc:identifier>
+    <dc:title>直排左起示例</dc:title>
+    <dc:language>zh-TW</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="css" href="styles/lr.css" media-type="text/css"/>
+    <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine page-progression-direction="ltr">
+    <itemref idref="c1"/>
+  </spine>
+</package>
+""".encode("utf-8")
+    css = b"body { writing-mode: vertical-lr; }\n"
+    c1 = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-TW" lang="zh-TW">
+<head><title>第一章</title><link rel="stylesheet" type="text/css" href="../styles/lr.css"/></head>
+<body><h1>直排左起第一節</h1><p>蒙古文及部分學術校勘採用 vertical-lr 排版。</p></body>
+</html>
+""".encode("utf-8")
+    _write_deterministic_epub(
+        path,
+        [
+            ("META-INF/container.xml", CONTAINER_XML),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/nav.xhtml", _simple_nav([("text/c1.xhtml", "直排左起第一節")])),
+            ("OEBPS/styles/lr.css", css),
+            ("OEBPS/text/c1.xhtml", c1),
+        ],
+    )
+
+
+def _build_epub2_ncx_legacy(path: Path) -> None:
+    opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">omniview-qa-epub2-ncx-1</dc:identifier>
+    <dc:title>EPUB2 NCX Legacy Sample</dc:title>
+    <dc:language>ja</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="c1"/>
+  </spine>
+</package>
+""".encode("utf-8")
+    ncx = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd">
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head><meta name="dtb:uid" content="omniview-qa-epub2-ncx-1"/></head>
+  <docTitle><text>EPUB2 NCX Legacy Sample</text></docTitle>
+  <navMap>
+    <navPoint id="np1" playOrder="1">
+      <navLabel><text>Legacy Chapter One</text></navLabel>
+      <content src="text/c1.xhtml"/>
+    </navPoint>
+  </navMap>
+</ncx>
+""".encode("utf-8")
+    c1 = """<?xml version="1.0" encoding="Shift_JIS"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta http-equiv="Content-Type" content="application/xhtml+xml; charset=Shift_JIS"/>
+  <title>Legacy Chapter One</title>
+</head>
+<body>
+  <h1>Legacy Chapter One</h1>
+  <p>日本語シフトJIS章テスト</p>
+</body>
+</html>
+""".encode("shift_jis")
+    _write_deterministic_epub(
+        path,
+        [
+            ("META-INF/container.xml", CONTAINER_XML),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/toc.ncx", ncx),
+            ("OEBPS/text/c1.xhtml", c1),
+        ],
+    )
+
+
 def generate_epub_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
     _ = (profile, seed)
     epub_dir = out_dir / "epubs"
@@ -1133,6 +1259,9 @@ def generate_epub_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
         ("ebpaj_horizontal_ja.epub", lambda p: _build_ebpaj_ja(p, vertical=False)),
         ("hostile_css.epub", _build_hostile_css),
         ("publisher_cascade.epub", _build_publisher_cascade),
+        ("image_spine_comic.epub", _build_image_spine_comic),
+        ("vertical_lr_cjk.epub", _build_vertical_lr_cjk),
+        ("epub2_ncx_legacy.epub", _build_epub2_ncx_legacy),
     ]
     for name, fn in builders:
         target = epub_dir / name

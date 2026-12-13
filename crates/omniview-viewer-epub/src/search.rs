@@ -340,6 +340,9 @@ pub fn search_epub_book_with_options(
             truncated = true;
             break;
         }
+        if crate::session::is_image_spine_media_type(&spine_item.media_type) {
+            continue;
+        }
         scanned_chapters += 1;
 
         let cached_blocks = block_cache.and_then(|cache| cache.get(spine_index));

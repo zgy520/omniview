@@ -25,6 +25,9 @@ describe('Full workspace session & per-file view state restoration', () => {
       locale: 'en',
       entitlement: { tier: 'free', offline_grace_active: false },
       lastError: null,
+      trayHibernated: false,
+      hibernatedDocIds: [],
+      protectedDocIds: [],
     });
   });
 
@@ -283,7 +286,7 @@ describe('Full workspace session & per-file view state restoration', () => {
     });
     const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
 
-    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+    const docOpenSpy = vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
       if (uri === tabA.uri) return tabA;
       if (uri === tabB.uri) return tabB;
       throw { code: 'FILE_NOT_FOUND', params: {}, recoverable: true };
@@ -355,26 +358,39 @@ describe('Full workspace session & per-file view state restoration', () => {
       </I18nextProvider>,
     );
 
-    // Both valid tabs restored and tabA selected; missing file silently skipped (no error banner)
+    // Active tab a.log is eagerly opened while background tabs remain dormant placeholders until activated
     const tabBar = await screen.findByTestId('tab-bar');
     await waitFor(() => {
       expect(within(tabBar).getByText('a.log')).toBeInTheDocument();
       expect(within(tabBar).getByText('b.png')).toBeInTheDocument();
     });
     expect(useAppStore.getState().activeDocId).toBe(801);
+    expect(docOpenSpy).toHaveBeenCalledTimes(1);
+    expect(docOpenSpy).toHaveBeenCalledWith(tabA.uri);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
 
-    // Closing active tab a.log flushes save:801 BEFORE close:801
+    // Closing active tab a.log flushes save:801 BEFORE close:801 and lazily wakes b.png
     const closeTabBtns = within(tabBar).getAllByLabelText('Close Tab');
     fireEvent.click(closeTabBtns[0]);
     await waitFor(() => {
       expect(callOrder).toContain('close:801');
+      expect(docOpenSpy).toHaveBeenCalledWith(tabB.uri);
+      expect(useAppStore.getState().activeDocId).toBe(802);
     });
     const saveIdx = callOrder.indexOf('save:801');
     const closeIdx = callOrder.indexOf('close:801');
     expect(saveIdx).toBeGreaterThanOrEqual(0);
     expect(saveIdx).toBeLessThan(closeIdx);
+
+    // Clicking the dormant deleted.log tab surfaces FILE_NOT_FOUND and removes the stale placeholder
+    const deletedBtn = within(tabBar).getByText('deleted.log');
+    fireEvent.click(deletedBtn);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(tabBar).queryByText('deleted.log')).not.toBeInTheDocument();
+      expect(useAppStore.getState().activeDocId).toBe(802);
+    });
 
     // Closing the window flushes remaining active viewer & workspace_session before windowClose
     const titlebar = screen.getByTestId('app-titlebar');
@@ -449,7 +465,7 @@ describe('Full workspace session & per-file view state restoration', () => {
       return null;
     });
     const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
-    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+    const docOpenSpy = vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
       if (uri === tabA.uri) return tabA;
       return tabB;
     });
@@ -511,9 +527,12 @@ describe('Full workspace session & per-file view state restoration', () => {
 
     const strip = await screen.findByTestId('tab-bar');
     const tabAEl = await screen.findByTestId('open-tab-901');
-    const tabBEl = await screen.findByTestId('open-tab-902');
+    const tabBText = await within(strip).findByText('order-b.png');
+    const tabBEl = tabBText.closest('[data-testid^="open-tab-"]') as HTMLElement;
+    expect(tabBEl).not.toBeNull();
     expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
     const initialInfoCalls = textInfoSpy.mock.calls.length;
+    expect(docOpenSpy).toHaveBeenCalledTimes(1);
 
     const makeRect = (left: number, right: number): DOMRect => ({
       left,
@@ -530,7 +549,7 @@ describe('Full workspace session & per-file view state restoration', () => {
     vi.spyOn(tabAEl, 'getBoundingClientRect').mockReturnValue(makeRect(0, 120));
     vi.spyOn(tabBEl, 'getBoundingClientRect').mockReturnValue(makeRect(120, 240));
 
-    // Drag inactive tab B before active tab A
+    // Drag inactive dormant tab B before active tab A
     fireEvent(
       tabBEl,
       new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 180, clientY: 16 }),
@@ -545,10 +564,11 @@ describe('Full workspace session & per-file view state restoration', () => {
       new MouseEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 16 }),
     );
 
-    // Order updated, activeDocId preserved, active viewer not remounted
-    expect(useAppStore.getState().tabs.map((tb) => tb.doc_id)).toEqual([902, 901]);
+    // Order updated, activeDocId preserved, active viewer not remounted, dormant B not eagerly opened
+    expect(useAppStore.getState().tabs.map((tb) => tb.uri)).toEqual([tabB.uri, tabA.uri]);
     expect(useAppStore.getState().activeDocId).toBe(901);
     expect(textInfoSpy.mock.calls.length).toBe(initialInfoCalls);
+    expect(docOpenSpy).toHaveBeenCalledTimes(1);
 
     // Persisted workspace_session reflects new tab order
     await waitFor(() => {
@@ -561,9 +581,12 @@ describe('Full workspace session & per-file view state restoration', () => {
       );
     });
 
-    // Ctrl+1 selects the new first tab (902)
+    // Ctrl+1 selects the new first tab and lazily opens tab B (902)
     fireEvent.keyDown(window, { key: '1', ctrlKey: true });
-    expect(useAppStore.getState().activeDocId).toBe(902);
+    await waitFor(() => {
+      expect(docOpenSpy).toHaveBeenCalledWith(tabB.uri);
+      expect(useAppStore.getState().activeDocId).toBe(902);
+    });
   });
 
   it('opens launch file before restoring historical session tabs and keeps launch file active', async () => {
@@ -646,8 +669,93 @@ describe('Full workspace session & per-file view state restoration', () => {
       expect(within(tabBar).getByText('old-2.log')).toBeInTheDocument();
     });
 
-    expect(openedOrder).toEqual([launchTab.uri, hist1.uri, hist2.uri]);
+    // Startup only opened the launch file; historical tabs stay dormant until clicked.
+    expect(openedOrder).toEqual([launchTab.uri]);
     expect(useAppStore.getState().activeDocId).toBe(launchTab.doc_id);
+
+    fireEvent.click(within(tabBar).getByText('old-1.log'));
+    await waitFor(() => {
+      expect(openedOrder).toEqual([launchTab.uri, hist1.uri]);
+      expect(useAppStore.getState().activeDocId).toBe(hist1.doc_id);
+    });
+  });
+
+  it('silently skips a missing active_uri at startup and lazily restores from the next valid tab', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const openedOrder: string[] = [];
+
+    const fallbackTab: DocOpenResponse = {
+      doc_id: 955,
+      file_id: 'f-955',
+      uri: 'file:///D:/docs/valid-next.log',
+      viewer_kind: 'text',
+      capabilities: {
+        read: true,
+        search: true,
+        outline: false,
+        text_extract: true,
+        edit: false,
+        export: false,
+      },
+      metadata: { title: 'valid-next.log', mime_or_ext: 'log', size_bytes: 128 },
+      fast_fingerprint: 'fp-955',
+      canonical_key: null,
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 2,
+    };
+
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
+      if (key === 'workspace_session') {
+        return {
+          open_uris: ['file:///D:/docs/gone.log', fallbackTab.uri, 'file:///D:/docs/later.log'],
+          active_uri: 'file:///D:/docs/gone.log',
+        } as never;
+      }
+      return null;
+    });
+    vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+      openedOrder.push(uri);
+      if (uri === fallbackTab.uri) return fallbackTab;
+      throw { code: 'FILE_NOT_FOUND', params: {}, recoverable: true };
+    });
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 1,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 10,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 1,
+      indexing_complete: true,
+      lines: [{ line_number: 0, byte_offset: 0, text: 'fallback', truncated: false, total_line_bytes: 8 }],
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    const tabBar = await screen.findByTestId('tab-bar');
+    await waitFor(() => {
+      expect(within(tabBar).getByText('valid-next.log')).toBeInTheDocument();
+      expect(within(tabBar).getByText('later.log')).toBeInTheDocument();
+    });
+    expect(within(tabBar).queryByText('gone.log')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(openedOrder).toEqual(['file:///D:/docs/gone.log', fallbackTab.uri]);
+    expect(useAppStore.getState().activeDocId).toBe(955);
   });
 
   it('survives non-critical startup IPC failures and still completes listeners, tray, launch, and restore', async () => {

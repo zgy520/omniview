@@ -29,6 +29,24 @@ fn new_engine(
     create_desktop_engine(host, sink)
 }
 
+fn require_generated_dir(sub: Option<&str>) -> PathBuf {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("tests")
+        .join(".generated");
+    if let Some(sub) = sub {
+        dir = dir.join(sub);
+    }
+    assert!(
+        dir.exists(),
+        "missing QA fixtures at {}; run: python tests/generators/generate_all.py --profile smoke",
+        dir.display()
+    );
+    dir
+}
+
 /// Background work (hashing, indexing, streamed search) takes longer on a busy machine, so waits
 /// for it are bounded by a deadline rather than a short iteration count. The deadline only
 /// bounds a hang; the assertions after the wait are unchanged.
@@ -651,15 +669,7 @@ fn fast_fingerprint_and_open_meets_200ms_budget_on_100mb_if_generated() {
 
 #[test]
 fn reads_python_generated_multi_encoding_and_long_json_samples() {
-    let gen_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests")
-        .join(".generated");
-    if !gen_dir.exists() {
-        return;
-    }
+    let gen_dir = require_generated_dir(None);
 
     let root = std::env::temp_dir().join(format!("omniview_qa_suite_{}", Uuid::new_v4()));
     fs::create_dir_all(&root).expect("create root");
@@ -679,9 +689,11 @@ fn reads_python_generated_multi_encoding_and_long_json_samples() {
 
     for (fname, expected_enc, expected_substr) in cases {
         let file_path = gen_dir.join(fname);
-        if !file_path.exists() {
-            continue;
-        }
+        assert!(
+            file_path.exists(),
+            "missing smoke fixture {}",
+            file_path.display()
+        );
         let uri = uri_from_local_path(&file_path).expect("uri");
         let doc = engine.doc_open(uri.as_str()).expect("open");
         let info = engine.text_get_info(doc.doc_id).expect("info");
@@ -716,16 +728,7 @@ fn reads_python_generated_multi_encoding_and_long_json_samples() {
 
 #[test]
 fn opens_python_generated_images_exif_svg_tiff_tiles_and_siblings() {
-    let img_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests")
-        .join(".generated")
-        .join("images");
-    if !img_dir.exists() {
-        return;
-    }
+    let img_dir = require_generated_dir(Some("images"));
 
     let root = std::env::temp_dir().join(format!("omniview_img_suite_{}", Uuid::new_v4()));
     fs::create_dir_all(&root).expect("create root");
@@ -832,16 +835,7 @@ fn opens_python_generated_images_exif_svg_tiff_tiles_and_siblings() {
 
 #[test]
 fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() {
-    let epub_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests")
-        .join(".generated")
-        .join("epubs");
-    if !epub_dir.exists() {
-        return;
-    }
+    let epub_dir = require_generated_dir(Some("epubs"));
 
     let root = std::env::temp_dir().join(format!("omniview_epub_suite_{}", Uuid::new_v4()));
     fs::create_dir_all(&root).expect("create root");
@@ -997,7 +991,12 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
 
     // 5. Rich technical EPUB (IDPF font obfuscation, publisher CSS scoping, inline SVG, cover, multi-token nav)
     let rich_path = epub_dir.join("oreilly_style_rich.epub");
-    if rich_path.exists() {
+    assert!(
+        rich_path.is_file(),
+        "missing smoke fixture {}",
+        rich_path.display()
+    );
+    {
         let rich_uri = uri_from_local_path(&rich_path).expect("rich uri");
         let rich_doc = engine.doc_open(rich_uri.as_str()).expect("open rich epub");
         let rich_info = engine
@@ -1039,40 +1038,44 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
     }
 
     // 6. Writing-mode / direction signals declared by the publication itself
-    let layout_hints = |name: &str| -> Option<(String, Option<String>, Option<String>)> {
+    let layout_hints = |name: &str| -> (String, Option<String>, Option<String>) {
         let path = epub_dir.join(name);
-        if !path.exists() {
-            return None;
-        }
+        assert!(path.is_file(), "missing smoke fixture {}", path.display());
         let uri = uri_from_local_path(&path).expect("hint uri");
         let doc = engine.doc_open(uri.as_str()).expect("open hint epub");
         let info = engine.epub_get_book_info(doc.doc_id).expect("hint info");
         engine.doc_close(doc.doc_id).expect("close hint epub");
-        Some((
+        (
             info.page_progression,
             info.writing_mode_hint,
             info.direction_hint,
-        ))
+        )
     };
-    if let Some(arabic) = layout_hints("rtl_arabic_horizontal.epub") {
-        assert_eq!(arabic, ("rtl".to_string(), None, Some("rtl".to_string())));
-    }
-    if let Some(vertical) = layout_hints("ebpaj_vertical_ja.epub") {
-        assert_eq!(
-            vertical,
-            ("rtl".to_string(), Some("vertical-rl".to_string()), None)
-        );
-    }
-    if let Some(horizontal) = layout_hints("ebpaj_horizontal_ja.epub") {
-        assert_eq!(
-            horizontal,
-            ("ltr".to_string(), Some("horizontal-tb".to_string()), None)
-        );
-    }
+    assert_eq!(
+        layout_hints("rtl_arabic_horizontal.epub"),
+        ("rtl".to_string(), None, Some("rtl".to_string()))
+    );
+    assert_eq!(
+        layout_hints("ebpaj_vertical_ja.epub"),
+        ("rtl".to_string(), Some("vertical-rl".to_string()), None)
+    );
+    assert_eq!(
+        layout_hints("ebpaj_horizontal_ja.epub"),
+        ("ltr".to_string(), Some("horizontal-tb".to_string()), None)
+    );
+    assert_eq!(
+        layout_hints("vertical_lr_cjk.epub"),
+        ("ltr".to_string(), Some("vertical-lr".to_string()), None)
+    );
 
     // 7. Malformed / hostile publisher CSS: chapter still loads and nothing remote survives
     let hostile_path = epub_dir.join("hostile_css.epub");
-    if hostile_path.exists() {
+    assert!(
+        hostile_path.is_file(),
+        "missing smoke fixture {}",
+        hostile_path.display()
+    );
+    {
         let hostile_uri = uri_from_local_path(&hostile_path).expect("hostile uri");
         let hostile_doc = engine
             .doc_open(hostile_uri.as_str())
@@ -1099,7 +1102,12 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
 
     // 8. Publisher cascade: root attributes, scaled sizes, alternate/print sheets, namespaces
     let cascade_path = epub_dir.join("publisher_cascade.epub");
-    if cascade_path.exists() {
+    assert!(
+        cascade_path.is_file(),
+        "missing smoke fixture {}",
+        cascade_path.display()
+    );
+    {
         let cascade_uri = uri_from_local_path(&cascade_path).expect("cascade uri");
         let cascade_doc = engine
             .doc_open(cascade_uri.as_str())
@@ -1138,6 +1146,95 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
         engine.doc_close(cascade_doc.doc_id).expect("close cascade");
     }
 
+    // 8b. Media A/V EPUB: opens cleanly, serves chapters, strips autoplay & remote media, serves poster PNG
+    let media_path = epub_dir.join("media_av_sample.epub");
+    assert!(
+        media_path.is_file(),
+        "missing smoke fixture {}",
+        media_path.display()
+    );
+    {
+        let media_uri = uri_from_local_path(&media_path).expect("media uri");
+        let media_doc = engine
+            .doc_open(media_uri.as_str())
+            .expect("open media epub");
+        let media_ch = engine
+            .epub_read_chapter(media_doc.doc_id, 0)
+            .expect("read media ch1");
+        assert!(media_ch.html.contains("<audio"));
+        assert!(media_ch.html.contains("<video"));
+        assert!(!media_ch.html.contains("autoplay="));
+        let (poster, poster_mime) = engine
+            .epub_read_resource(media_doc.doc_id, "OEBPS/media/poster.png")
+            .expect("poster png");
+        assert_eq!(poster_mime, "image/png");
+        assert!(poster.starts_with(b"\x89PNG"));
+        let media_ch2 = engine
+            .epub_read_chapter(media_doc.doc_id, 1)
+            .expect("read media ch2");
+        assert!(!media_ch2.html.contains("tracker.example"));
+        engine
+            .doc_close(media_doc.doc_id)
+            .expect("close media epub");
+    }
+
+    // 8c. Image-spine pre-paginated RTL manga EPUB
+    let comic_path = epub_dir.join("image_spine_comic.epub");
+    assert!(
+        comic_path.is_file(),
+        "missing smoke fixture {}",
+        comic_path.display()
+    );
+    {
+        let comic_uri = uri_from_local_path(&comic_path).expect("comic uri");
+        let comic_doc = engine
+            .doc_open(comic_uri.as_str())
+            .expect("open comic epub");
+        let comic_info = engine
+            .epub_get_book_info(comic_doc.doc_id)
+            .expect("comic info");
+        assert_eq!(comic_info.rendition_layout, "pre-paginated");
+        assert_eq!(comic_info.page_progression, "rtl");
+        let p0 = engine
+            .epub_read_chapter(comic_doc.doc_id, 0)
+            .expect("read comic page 0");
+        assert!(p0.html.contains(r#"class="ov-epub-image-spine""#));
+        assert!(p0
+            .html
+            .contains("omniview-epub://res/OEBPS/images/page1.png"));
+        let (p0_bytes, p0_mime) = engine
+            .epub_read_resource(comic_doc.doc_id, "OEBPS/images/page1.png")
+            .expect("comic page1 png");
+        assert_eq!(p0_mime, "image/png");
+        assert!(p0_bytes.starts_with(b"\x89PNG"));
+        engine
+            .doc_close(comic_doc.doc_id)
+            .expect("close comic epub");
+    }
+
+    // 8d. EPUB 2.0 + NCX-only TOC + Shift_JIS chapter decoding
+    let epub2_path = epub_dir.join("epub2_ncx_legacy.epub");
+    assert!(
+        epub2_path.is_file(),
+        "missing smoke fixture {}",
+        epub2_path.display()
+    );
+    {
+        let epub2_uri = uri_from_local_path(&epub2_path).expect("epub2 uri");
+        let epub2_doc = engine.doc_open(epub2_uri.as_str()).expect("open epub2");
+        let epub2_info = engine
+            .epub_get_book_info(epub2_doc.doc_id)
+            .expect("epub2 info");
+        assert_eq!(epub2_info.epub_version, "2.0");
+        assert_eq!(epub2_info.toc.len(), 1);
+        assert_eq!(epub2_info.toc[0].title, "Legacy Chapter One");
+        let epub2_ch = engine
+            .epub_read_chapter(epub2_doc.doc_id, 0)
+            .expect("read epub2 shift_jis ch0");
+        assert!(epub2_ch.html.contains("日本語シフトJIS章テスト"));
+        engine.doc_close(epub2_doc.doc_id).expect("close epub2");
+    }
+
     // 9. Reopen standard EPUB on fresh engine instance -> CFI anchor restored
     drop(engine);
     let engine2 = new_engine(host, sink).expect("reinit");
@@ -1151,16 +1248,7 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
 
 #[test]
 fn validates_pdf_plugin_lifecycle_rejects_corrupted_pdfs_and_persists_anchor() {
-    let pdf_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests")
-        .join(".generated")
-        .join("pdfs");
-    if !pdf_dir.exists() {
-        return;
-    }
+    let pdf_dir = require_generated_dir(Some("pdfs"));
 
     let root = std::env::temp_dir().join(format!("omniview_pdf_suite_{}", Uuid::new_v4()));
     fs::create_dir_all(&root).expect("create root");
@@ -1281,11 +1369,14 @@ fn renders_real_pdf_pages_extracts_text_and_searches_when_bundled_pdfium_present
         .join("desktop")
         .join("src-tauri")
         .join("resources");
-    let pdf_dir = workspace_root.join("tests").join(".generated").join("pdfs");
+    let pdf_dir = require_generated_dir(Some("pdfs"));
+    assert!(
+        pdf_dir.join("standard_5p.pdf").is_file(),
+        "missing smoke fixture standard_5p.pdf"
+    );
     if !res_dir
         .join(PluginManager::pdfium_entry_filename())
         .is_file()
-        || !pdf_dir.join("standard_5p.pdf").is_file()
     {
         return;
     }
@@ -1554,16 +1645,7 @@ fn renders_real_pdf_pages_extracts_text_and_searches_when_bundled_pdfium_present
 
 #[test]
 fn opens_python_generated_office_files_rejects_corrupted_and_persists_anchors() {
-    let office_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("tests")
-        .join(".generated")
-        .join("offices");
-    if !office_dir.exists() {
-        return;
-    }
+    let office_dir = require_generated_dir(Some("offices"));
 
     let root = std::env::temp_dir().join(format!("omniview_office_suite_{}", Uuid::new_v4()));
     fs::create_dir_all(&root).expect("create root");

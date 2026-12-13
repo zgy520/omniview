@@ -19,6 +19,51 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 const CHAPTER_CACHE_MAX_ITEMS: usize = 6;
 const CHAPTER_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const CHAPTER_CACHE_MAX_SINGLE_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) fn is_image_spine_media_type(media_type: &str) -> bool {
+    media_type.trim().to_ascii_lowercase().starts_with("image/")
+}
+
+fn percent_encode_archive_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for (idx, seg) in path.trim_start_matches('/').split('/').enumerate() {
+        if idx > 0 {
+            out.push('/');
+        }
+        for &b in seg.as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                out.push(b as char);
+            } else {
+                out.push('%');
+                let hi = char::from_digit(u32::from(b >> 4), 16)
+                    .unwrap_or('0')
+                    .to_ascii_uppercase();
+                let lo = char::from_digit(u32::from(b & 0x0F), 16)
+                    .unwrap_or('0')
+                    .to_ascii_uppercase();
+                out.push(hi);
+                out.push(lo);
+            }
+        }
+    }
+    out
+}
+
+fn escape_html_attr(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
 
 fn default_true() -> bool {
     true
@@ -183,7 +228,7 @@ impl ChapterLruCache {
 
     fn insert(&mut self, spine_index: usize, content: EpubChapterContent) {
         let size = content.html.len() + content.css.len();
-        if size > CHAPTER_CACHE_MAX_BYTES / 2 {
+        if size > CHAPTER_CACHE_MAX_SINGLE_BYTES {
             return;
         }
         if let Some(prev) = self.map.remove(&spine_index) {
@@ -192,8 +237,9 @@ impl ChapterLruCache {
                 .saturating_sub(prev.html.len() + prev.css.len());
             self.order.retain(|&idx| idx != spine_index);
         }
-        while self.order.len() >= CHAPTER_CACHE_MAX_ITEMS
-            || self.total_bytes + size > CHAPTER_CACHE_MAX_BYTES
+        while !self.order.is_empty()
+            && (self.order.len() >= CHAPTER_CACHE_MAX_ITEMS
+                || self.total_bytes.saturating_add(size) > CHAPTER_CACHE_MAX_BYTES)
         {
             let Some(oldest) = self.order.pop_front() else {
                 break;
@@ -220,9 +266,12 @@ pub struct EpubViewerSession {
     archive: EpubArchive,
     package: EpubPackage,
     chapter_cache: Mutex<ChapterLruCache>,
+    in_flight_chapters: Mutex<HashMap<usize, Arc<Mutex<()>>>>,
     search_block_cache: ChapterBlockCache,
     /// Computed on first `book_info()` so `doc_open` stays a pure container/OPF parse.
     layout_hints: OnceLock<EpubLayoutHints>,
+    #[cfg(test)]
+    chapter_process_count: std::sync::atomic::AtomicUsize,
 }
 
 fn extract_heading_title(html: &str) -> Option<String> {
@@ -268,9 +317,30 @@ impl EpubViewerSession {
             archive,
             package,
             chapter_cache: Mutex::new(ChapterLruCache::new()),
+            in_flight_chapters: Mutex::new(HashMap::new()),
             search_block_cache: ChapterBlockCache::new(),
             layout_hints: OnceLock::new(),
+            #[cfg(test)]
+            chapter_process_count: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chapter_process_count(&self) -> usize {
+        self.chapter_process_count
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn chapter_gate(&self, spine_index: usize) -> Arc<Mutex<()>> {
+        let mut gates = self
+            .in_flight_chapters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        Arc::clone(
+            gates
+                .entry(spine_index)
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
     }
 
     pub fn book_info(&self) -> EpubBookInfo {
@@ -312,21 +382,60 @@ impl EpubViewerSession {
             }
         }
 
+        let gate = self.chapter_gate(spine_index);
+        let _gate_guard = gate.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let mut cache = self.chapter_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(spine_index) {
+                return Ok(hit);
+            }
+        }
+
         let item = self
             .package
             .spine
             .get(spine_index)
             .ok_or_else(|| AppError::invalid_uri(&format!("spine_index={spine_index}")))?;
 
-        let raw_bytes = self.archive.read_entry_arc(&item.href)?;
-        let raw_text = decode_text_bytes(&raw_bytes);
+        #[cfg(test)]
+        self.chapter_process_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
         let is_fixed_layout = self.package.rendition_layout == "pre-paginated"
             || item
                 .properties
                 .split_whitespace()
                 .any(|p| p == "rendition:layout-pre-paginated");
-        let processed =
-            process_chapter_xhtml(&raw_text, &item.href, &self.archive, is_fixed_layout);
+
+        let (processed_html, processed_css, processed_viewport, processed_root) =
+            if is_image_spine_media_type(&item.media_type) {
+                let _ = self.archive.read_entry_arc(&item.href)?;
+                let encoded_href = percent_encode_archive_path(&item.href);
+                let alt_source = self
+                    .package
+                    .toc
+                    .iter()
+                    .find(|t| t.spine_index == spine_index)
+                    .map(|t| t.title.as_str())
+                    .unwrap_or(item.id.as_str());
+                let html = format!(
+                    "<figure class=\"ov-epub-image-spine\" data-ov-block=\"0\"><img src=\"omniview-epub://res/{encoded_href}\" alt=\"{}\"/></figure>",
+                    escape_html_attr(alt_source)
+                );
+                let css = ".ov-epub-image-spine{margin:0;display:flex;align-items:center;justify-content:center;min-height:100%;}.ov-epub-image-spine img{max-width:100%;max-height:100%;object-fit:contain;}".to_string();
+                (html, css, None, EpubChapterRoot::default())
+            } else {
+                let raw_bytes = self.archive.read_entry_arc(&item.href)?;
+                let raw_text = decode_text_bytes(&raw_bytes);
+                let processed =
+                    process_chapter_xhtml(&raw_text, &item.href, &self.archive, is_fixed_layout);
+                (
+                    processed.html,
+                    processed.css,
+                    processed.viewport,
+                    processed.root,
+                )
+            };
 
         let title = self
             .package
@@ -334,7 +443,7 @@ impl EpubViewerSession {
             .iter()
             .find(|t| t.spine_index == spine_index)
             .map(|t| t.title.clone())
-            .or_else(|| extract_heading_title(&processed.html))
+            .or_else(|| extract_heading_title(&processed_html))
             .unwrap_or_else(|| item.id.clone());
         let has_linear = self.package.spine.iter().any(|s| s.linear);
         let prev_index = if has_linear {
@@ -356,16 +465,16 @@ impl EpubViewerSession {
             spine_index,
             title,
             href: item.href.clone(),
-            html: processed.html,
-            css: processed.css,
+            html: processed_html,
+            css: processed_css,
             is_fixed_layout,
             linear: item.linear,
             fixed_viewport: if is_fixed_layout {
-                processed.viewport
+                processed_viewport
             } else {
                 None
             },
-            root: processed.root,
+            root: processed_root,
             prev_index,
             next_index,
         };
@@ -626,6 +735,9 @@ impl DocumentSession for EpubViewerSession {
     ) -> Result<(), AppError> {
         let mut byte_offset = 0u64;
         for item in &self.package.spine {
+            if is_image_spine_media_type(&item.media_type) {
+                continue;
+            }
             let Ok(raw_bytes) = self.archive.read_entry_arc(&item.href) else {
                 continue;
             };
@@ -665,6 +777,13 @@ impl DocumentSession for EpubViewerSession {
                 });
                 continue;
             };
+            if is_image_spine_media_type(&item.media_type) {
+                out.push(BookmarkPreview {
+                    preview: None,
+                    stale: false,
+                });
+                continue;
+            }
             let Ok(raw_bytes) = self.archive.read_entry_arc(&item.href) else {
                 out.push(BookmarkPreview {
                     preview: None,
@@ -743,6 +862,10 @@ impl DocumentSession for EpubViewerSession {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
+        self.in_flight_chapters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|_, gate| Arc::strong_count(gate) > 1);
         self.search_block_cache.clear();
     }
 }
@@ -879,5 +1002,169 @@ mod tests {
         assert!(meta.get("css").is_none());
         assert_eq!(meta["href"], "OEBPS/ch0.xhtml");
         assert_eq!(meta["next_index"], 2);
+    }
+
+    fn build_mem_epub(
+        files: &[(&str, &[u8])],
+    ) -> std::sync::Arc<dyn omniview_core::ResourceHandle> {
+        use omniview_core::{ReadSeek, ResourceHandle};
+        use std::io::{Cursor, Read, Write};
+        struct Mem(Vec<u8>);
+        impl ResourceHandle for Mem {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, omniview_core::AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn ReadSeek + Send>, omniview_core::AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+        let mut buf = Vec::new();
+        {
+            let cur = Cursor::new(&mut buf);
+            let mut w = zip::ZipWriter::new(cur);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, body) in files {
+                w.start_file(*name, opts).unwrap();
+                w.write_all(body).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        std::sync::Arc::new(Mem(buf))
+    }
+
+    #[test]
+    fn concurrent_chapter_reads_deduplicate_processing_to_single_pass() {
+        let session = std::sync::Arc::new(linear_test_session());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let s1 = std::sync::Arc::clone(&session);
+        let b1 = std::sync::Arc::clone(&barrier);
+        let t1 = std::thread::spawn(move || {
+            b1.wait();
+            s1.read_chapter(0).unwrap().href
+        });
+        let s2 = std::sync::Arc::clone(&session);
+        let b2 = std::sync::Arc::clone(&barrier);
+        let t2 = std::thread::spawn(move || {
+            b2.wait();
+            s2.read_chapter_part("OEBPS/ch0.xhtml", ChapterPart::Body)
+                .unwrap()
+                .bytes
+                .len()
+        });
+        let s3 = std::sync::Arc::clone(&session);
+        let b3 = std::sync::Arc::clone(&barrier);
+        let t3 = std::thread::spawn(move || {
+            b3.wait();
+            s3.read_chapter_part("OEBPS/ch0.xhtml", ChapterPart::Css)
+                .unwrap()
+                .bytes
+                .len()
+        });
+
+        assert_eq!(t1.join().unwrap(), "OEBPS/ch0.xhtml");
+        assert!(t2.join().unwrap() > 0);
+        assert!(t3.join().unwrap() > 0);
+        assert_eq!(
+            session.chapter_process_count(),
+            1,
+            "concurrent meta + body + css requests must process chapter once"
+        );
+    }
+
+    #[test]
+    fn caches_oversized_single_chapter_between_4mb_and_16mb() {
+        let big_para = "LargeChapterWord ".repeat(300_000); // ~5.1 MB
+        let big_xhtml = format!("<html><body><p>{big_para}</p></body></html>");
+        let handle = build_mem_epub(&[
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            ),
+            (
+                "OEBPS/content.opf",
+                br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Large Ch</dc:title></metadata><manifest><item id="c0" href="big.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c0"/></spine></package>"#,
+            ),
+            ("OEBPS/big.xhtml", big_xhtml.as_bytes()),
+        ]);
+        let session = EpubViewerSession::open(handle).unwrap();
+        let ch = session.read_chapter(0).unwrap();
+        assert!(ch.html.len() > 4 * 1024 * 1024);
+        assert!(session
+            .read_chapter_part("OEBPS/big.xhtml", ChapterPart::Body)
+            .is_ok());
+        assert!(session
+            .read_chapter_part("OEBPS/big.xhtml", ChapterPart::Css)
+            .is_ok());
+        assert_eq!(
+            session.chapter_process_count(),
+            1,
+            "chapters >4 MiB and <=16 MiB must remain cached for subsequent part reads"
+        );
+    }
+
+    #[test]
+    fn renders_image_spine_items_safely_without_xhtml_decode_and_skips_in_search() {
+        let png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00";
+        let svg_bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>"#;
+        let handle = build_mem_epub(&[
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            ),
+            (
+                "OEBPS/content.opf",
+                br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Manga</dc:title><meta property="rendition:layout">pre-paginated</meta></metadata><manifest><item id="p1" href="images/page 1.png" media-type="image/png"/><item id="p2" href="images/page2.svg" media-type="image/svg+xml"/><item id="p3" href="text/colophon.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="rtl"><itemref idref="p1"/><itemref idref="p2"/><itemref idref="p3"/></spine></package>"#,
+            ),
+            ("OEBPS/images/page 1.png", png_bytes),
+            ("OEBPS/images/page2.svg", svg_bytes),
+            (
+                "OEBPS/text/colophon.xhtml",
+                br#"<html><body><p>Endnotes matchable</p></body></html>"#,
+            ),
+        ]);
+        let session = EpubViewerSession::open(handle).unwrap();
+        let ch0 = session.read_chapter(0).unwrap();
+        assert!(ch0.html.contains(r#"class="ov-epub-image-spine""#));
+        assert!(ch0
+            .html
+            .contains(r#"src="omniview-epub://res/OEBPS/images/page%201.png""#));
+        assert!(!ch0.html.contains("IHDR"));
+
+        let ch1 = session.read_chapter(1).unwrap();
+        assert!(ch1
+            .html
+            .contains(r#"src="omniview-epub://res/OEBPS/images/page2.svg""#));
+
+        let (res, mime) = session.read_resource("OEBPS/images/page 1.png").unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(res, png_bytes);
+
+        let search = session.search("IHDR", false, None, &omniview_core::CancelToken::new());
+        assert!(search.hits.is_empty());
+        let search_text =
+            session.search("matchable", false, None, &omniview_core::CancelToken::new());
+        assert_eq!(search_text.hits.len(), 1);
+
+        let mut streamed = String::new();
+        use omniview_core::DocumentSession;
+        session
+            .extract_text_stream(&mut |chunk| {
+                streamed.push_str(&chunk.text);
+                Ok(())
+            })
+            .unwrap();
+        assert!(!streamed.contains("IHDR"));
+        assert!(streamed.contains("Endnotes matchable"));
     }
 }

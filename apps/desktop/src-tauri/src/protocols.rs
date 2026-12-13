@@ -18,9 +18,17 @@ fn is_internal_only_asset_path(path: &str) -> bool {
     )
 }
 
-fn asset_cache_control(path: &str) -> &'static str {
+fn has_session_nonce(query: Option<&str>) -> bool {
+    query.is_some_and(|q| {
+        q.split('&')
+            .any(|pair| pair.strip_prefix("s=").is_some_and(|val| !val.is_empty()))
+    })
+}
+
+fn asset_cache_control(path: &str, query: Option<&str>) -> &'static str {
     let trimmed = path.trim_end_matches('/');
-    if trimmed.ends_with("/docx-html") || trimmed.ends_with("/md-html") {
+    if trimmed.ends_with("/docx-html") || trimmed.ends_with("/md-html") || !has_session_nonce(query)
+    {
         "no-store"
     } else {
         "private, max-age=300"
@@ -38,7 +46,7 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
         return;
     }
     let query = request.uri().query().map(ToString::to_string);
-    let cache_control = asset_cache_control(&path);
+    let cache_control = asset_cache_control(&path, query.as_deref());
     let engine = Arc::clone(&ctx.app_handle().state::<AppState>().engine);
     tauri::async_runtime::spawn_blocking(move || {
         let resp = match engine.read_asset_uri(&path, query.as_deref()) {
@@ -89,11 +97,11 @@ fn parse_byte_range(header_val: &str, total_len: usize) -> Option<(usize, usize)
     }
 }
 
-/// Chapter parts (`?ov=body` / `?ov=css`, ADR-006) are never cached: document ids restart at 1
-/// after a relaunch, so a cached part could belong to another book.
+/// Chapter parts (`?ov=body` / `?ov=css`, ADR-006) and nonce-less resources are never cached:
+/// document ids restart at 1 after a relaunch, so a cached part or image could belong to another book.
 fn epub_cache_control(query: Option<&str>) -> &'static str {
     let is_chapter_part = query.is_some_and(|q| q.split('&').any(|pair| pair.starts_with("ov=")));
-    if is_chapter_part {
+    if is_chapter_part || !has_session_nonce(query) {
         "no-store"
     } else {
         "private, max-age=300"
@@ -183,21 +191,41 @@ mod tests {
 
     #[test]
     fn never_caches_rendered_html_asset_routes() {
-        assert_eq!(asset_cache_control("/office/1/docx-html"), "no-store");
-        assert_eq!(asset_cache_control("/text/1/md-html"), "no-store");
+        assert_eq!(asset_cache_control("/office/1/docx-html", None), "no-store");
         assert_eq!(
-            asset_cache_control("/office/1/media/img_1"),
+            asset_cache_control("/office/1/docx-html", Some("s=nonce1")),
+            "no-store"
+        );
+        assert_eq!(
+            asset_cache_control("/text/1/md-html", Some("s=nonce1")),
+            "no-store"
+        );
+        assert_eq!(
+            asset_cache_control("/office/1/media/img_1", None),
+            "no-store"
+        );
+        assert_eq!(
+            asset_cache_control("/office/1/media/img_1", Some("s=")),
+            "no-store"
+        );
+        assert_eq!(
+            asset_cache_control("/office/1/media/img_1", Some("s=nonce1")),
             "private, max-age=300"
         );
-        assert_eq!(asset_cache_control("/pdf/1/page/0"), "private, max-age=300");
+        assert_eq!(
+            asset_cache_control("/pdf/1/page/0", Some("scale=1.0&s=nonce1")),
+            "private, max-age=300"
+        );
     }
 
     #[test]
     fn never_caches_chapter_parts() {
         assert_eq!(epub_cache_control(Some("ov=body")), "no-store");
-        assert_eq!(epub_cache_control(Some("v=1&ov=css")), "no-store");
-        assert_eq!(epub_cache_control(None), "private, max-age=300");
-        assert_eq!(epub_cache_control(Some("cov=1")), "private, max-age=300");
+        assert_eq!(epub_cache_control(Some("v=1&ov=css&s=nonce1")), "no-store");
+        assert_eq!(epub_cache_control(None), "no-store");
+        assert_eq!(epub_cache_control(Some("cov=1")), "no-store");
+        assert_eq!(epub_cache_control(Some("s=")), "no-store");
+        assert_eq!(epub_cache_control(Some("s=nonce1")), "private, max-age=300");
     }
 
     #[test]

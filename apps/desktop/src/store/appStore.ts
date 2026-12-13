@@ -7,10 +7,83 @@ import type {
   EntitlementStatus,
   RecentFileSummary,
 } from '../types/core';
+import { formatResourceUriLocation } from '../utils/resourceUri';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
 export type DefaultViewportFitMode = 'auto' | 'fit_width' | 'fit_page' | 'actual_size';
 export type TocSide = 'left' | 'right';
+
+let nextDormantDocId = -1;
+
+export function allocateDormantDocId(): number {
+  const id = nextDormantDocId;
+  nextDormantDocId -= 1;
+  return id;
+}
+
+function inferViewerKindFromExt(ext: string): string {
+  switch (ext) {
+    case 'pdf':
+      return 'pdf';
+    case 'epub':
+      return 'epub';
+    case 'docx':
+    case 'xlsx':
+    case 'xlsm':
+    case 'xlsb':
+    case 'xls':
+    case 'ods':
+    case 'pptx':
+    case 'doc':
+    case 'ppt':
+      return 'office';
+    case 'png':
+    case 'jpg':
+    case 'jpeg':
+    case 'webp':
+    case 'gif':
+    case 'bmp':
+    case 'ico':
+    case 'tif':
+    case 'tiff':
+    case 'svg':
+    case 'avif':
+      return 'image';
+    default:
+      return 'text';
+  }
+}
+
+export function createDormantTabPlaceholder(uri: string, dormantDocId: number): DocOpenResponse {
+  const title = formatResourceUriLocation(uri).fileName || uri;
+  const dotIdx = title.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? title.slice(dotIdx + 1).toLowerCase() : '';
+  return {
+    doc_id: dormantDocId,
+    file_id: `dormant:${uri}`,
+    fast_fingerprint: '',
+    canonical_key: null,
+    uri,
+    viewer_kind: inferViewerKindFromExt(ext),
+    capabilities: {
+      read: true,
+      search: false,
+      outline: false,
+      text_extract: false,
+      edit: false,
+      export: false,
+    },
+    last_anchor: null,
+    zoom_scale: 1,
+    view_state: null,
+    metadata: {
+      title,
+      mime_or_ext: ext,
+      size_bytes: null,
+    },
+    open_ms: 0,
+  };
+}
 
 export interface AppState {
   tabs: DocOpenResponse[];
@@ -49,6 +122,8 @@ export interface AppState {
   setAdDelayElapsed: (ready: boolean) => void;
   setLastError: (err: AppErrorPayload | null) => void;
   openTab: (doc: DocOpenResponse, options?: { activate?: boolean }) => void;
+  appendDormantTabs: (dormantTabs: DocOpenResponse[], options?: { activateDocId?: number | null }) => void;
+  restoreSessionTabs: (orderedTabs: DocOpenResponse[], activeDocId: number | null, dormantIds: number[]) => void;
   replaceTab: (oldDocId: number, newDoc: DocOpenResponse) => void;
   selectTab: (docId: number | null) => void;
   closeTab: (docId: number) => void;
@@ -145,6 +220,39 @@ export const useAppStore = create<AppState>((set) => ({
       };
     }),
 
+  appendDormantTabs: (dormantTabs, options) =>
+    set((state) => {
+      const existingUris = new Set(state.tabs.map((tb) => tb.uri));
+      const additions = dormantTabs.filter((tb) => !existingUris.has(tb.uri));
+      if (additions.length === 0) {
+        return options?.activateDocId !== undefined && options.activateDocId !== state.activeDocId
+          ? { activeDocId: options.activateDocId }
+          : state;
+      }
+      const nextTabs = [...state.tabs, ...additions];
+      const addedIds = additions.map((tb) => tb.doc_id);
+      const nextHibernated = Array.from(new Set([...state.hibernatedDocIds, ...addedIds]));
+      return {
+        tabs: nextTabs,
+        hibernatedDocIds: nextHibernated,
+        activeDocId: options?.activateDocId ?? state.activeDocId ?? nextTabs[0]?.doc_id ?? null,
+      };
+    }),
+
+  restoreSessionTabs: (orderedTabs, activeDocId, dormantIds) =>
+    set((state) => {
+      const orderedUris = new Set(orderedTabs.map((tb) => tb.uri));
+      const extraExisting = state.tabs.filter((tb) => !orderedUris.has(tb.uri));
+      const nextTabs = [...orderedTabs, ...extraExisting];
+      const nextHibernated = Array.from(new Set([...state.hibernatedDocIds, ...dormantIds]));
+      return {
+        tabs: nextTabs,
+        hibernatedDocIds: nextHibernated,
+        activeDocId: state.activeDocId ?? activeDocId ?? nextTabs[0]?.doc_id ?? null,
+        lastError: null,
+      };
+    }),
+
   selectTab: (activeDocId) =>
     set((state) =>
       state.activeDocId === activeDocId && state.lastError === null
@@ -170,7 +278,6 @@ export const useAppStore = create<AppState>((set) => ({
         docStartPerf: restDocStartPerf,
         hibernatedDocIds: state.hibernatedDocIds.filter((id) => id !== oldDocId),
         protectedDocIds: state.protectedDocIds.filter((id) => id !== oldDocId),
-        lastError: null,
       };
     }),
 
