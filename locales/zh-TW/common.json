@@ -288,6 +288,7 @@
     "md_footnote_backref": "返回引用處",
     "md_remote_images_blocked": "{count, plural, other {為保護隱私，已封鎖 # 張遠端圖片}}",
     "md_remote_images_load": "載入遠端圖片",
+    "md_remote_images_allow_failed": "無法允許來自 {hosts} 的遠端圖片，已保持封鎖，請重試。",
     "md_remote_image_blocked_title": "未載入遠端圖片：{host}",
     "md_remote_image_failed_title": "遠端圖片載入失敗：{host}",
     "md_remote_image_insecure_title": "不安全（HTTP）圖片，未載入：{host}",

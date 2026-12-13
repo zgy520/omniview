@@ -288,6 +288,7 @@
     "md_footnote_backref": "返回引用处",
     "md_remote_images_blocked": "{count, plural, other {为保护隐私，已拦截 # 张远程图片}}",
     "md_remote_images_load": "加载远程图片",
+    "md_remote_images_allow_failed": "无法允许来自 {hosts} 的远程图片，已保持拦截，请重试。",
     "md_remote_image_blocked_title": "未加载远程图片：{host}",
     "md_remote_image_failed_title": "远程图片加载失败：{host}",
     "md_remote_image_insecure_title": "不安全（HTTP）图片，未加载：{host}",

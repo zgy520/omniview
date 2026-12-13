@@ -288,6 +288,7 @@
     "md_footnote_backref": "Back to reference",
     "md_remote_images_blocked": "{count, plural, one {# remote image was blocked to protect your privacy} other {# remote images were blocked to protect your privacy}}",
     "md_remote_images_load": "Load remote images",
+    "md_remote_images_allow_failed": "Could not allow remote images from {hosts}. They stay blocked; try again.",
     "md_remote_image_blocked_title": "Remote image not loaded: {host}",
     "md_remote_image_failed_title": "Remote image failed to load: {host}",
     "md_remote_image_insecure_title": "Insecure (HTTP) image not loaded: {host}",

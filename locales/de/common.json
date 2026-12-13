@@ -288,6 +288,7 @@
     "md_footnote_backref": "Zurück zum Verweis",
     "md_remote_images_blocked": "{count, plural, one {# externes Bild wurde zum Schutz Ihrer Privatsphäre blockiert} other {# externe Bilder wurden zum Schutz Ihrer Privatsphäre blockiert}}",
     "md_remote_images_load": "Externe Bilder laden",
+    "md_remote_images_allow_failed": "Externe Bilder von {hosts} konnten nicht erlaubt werden. Sie bleiben blockiert; bitte erneut versuchen.",
     "md_remote_image_blocked_title": "Externes Bild nicht geladen: {host}",
     "md_remote_image_failed_title": "Externes Bild konnte nicht geladen werden: {host}",
     "md_remote_image_insecure_title": "Unsicheres (HTTP-)Bild nicht geladen: {host}",

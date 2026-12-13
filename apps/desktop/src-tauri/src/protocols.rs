@@ -1,4 +1,4 @@
-use crate::remote_image::fetch_allowed_remote_image;
+use crate::remote_image::{ensure_remote_image_doc, fetch_allowed_remote_image};
 use crate::state::AppState;
 use std::sync::Arc;
 use tauri::{http::Response, Manager, UriSchemeContext, UriSchemeResponder};
@@ -66,20 +66,33 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     }
     let query = request.uri().query().map(ToString::to_string);
     if path.trim_end_matches('/') == "/remote-img" {
+        // The proxy URL carries a guessable doc_id, so every layer re-checks: GET only, the
+        // document must currently be an open Markdown document, and the fetch itself verifies
+        // per-host consent. No CORS header is emitted: an <img> load needs none, and
+        // `Access-Control-Allow-Origin: *` would let any origin read proxied bytes.
+        if request.method() != tauri::http::Method::GET {
+            responder.respond(empty_404());
+            return;
+        }
         let Some((doc_id, remote_url)) = parse_remote_image_query(query.as_deref()) else {
             responder.respond(empty_404());
             return;
         };
-        let allowlist = Arc::clone(&ctx.app_handle().state::<AppState>().remote_image_allowlist);
+        let state = ctx.app_handle().state::<AppState>();
+        if ensure_remote_image_doc(&state.engine, doc_id).is_err() {
+            responder.respond(empty_404());
+            return;
+        }
+        let allowlist = Arc::clone(&state.remote_image_allowlist);
         tauri::async_runtime::spawn_blocking(move || {
             let resp = match fetch_allowed_remote_image(&allowlist, doc_id, &remote_url) {
                 Ok(payload) => Response::builder()
                     .status(200)
                     .header("Content-Type", payload.mime)
                     .header("X-Content-Type-Options", "nosniff")
-                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Content-Security-Policy", "default-src 'none'; sandbox")
                     .header("Cache-Control", "no-store")
-                    .body(payload.bytes)
+                    .body(payload.bytes.to_vec())
                     .unwrap_or_else(|_| Response::new(Vec::new())),
                 Err(_) => empty_404(),
             };

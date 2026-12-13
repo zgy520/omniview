@@ -288,6 +288,7 @@
     "md_footnote_backref": "Retour à l’appel de note",
     "md_remote_images_blocked": "{count, plural, one {# image distante a été bloquée pour protéger votre vie privée} other {# images distantes ont été bloquées pour protéger votre vie privée}}",
     "md_remote_images_load": "Charger les images distantes",
+    "md_remote_images_allow_failed": "Impossible d’autoriser les images distantes de {hosts}. Elles restent bloquées ; réessayez.",
     "md_remote_image_blocked_title": "Image distante non chargée : {host}",
     "md_remote_image_failed_title": "Échec du chargement de l’image distante : {host}",
     "md_remote_image_insecure_title": "Image non sécurisée (HTTP) non chargée : {host}",

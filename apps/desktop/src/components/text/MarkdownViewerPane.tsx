@@ -57,6 +57,8 @@ import {
   grantRemoteImageConsent,
   hasRemoteImageConsent,
   isLoadableRemoteImage,
+  isRemoteImageHostAuthorized,
+  markRemoteImageHostAuthorized,
   remoteImageHost,
   remoteImageHostname,
   type RemoteImageState,
@@ -223,6 +225,14 @@ export function MarkdownViewerPane({
   const [blockedRemoteHosts, setBlockedRemoteHosts] = useState<string[]>([]);
   // Consent lives outside React (per document opening and host); this re-renders after granting it.
   const [remoteConsentTick, setRemoteConsentTick] = useState(0);
+  // Hosts whose Rust authorization failed; shown in the banner, never recorded as consented.
+  const [allowFailed, setAllowFailed] = useState<{ docId: number; hosts: string[] }>({
+    docId: -1,
+    hosts: [],
+  });
+  const allowFailedHosts = allowFailed.docId === docId ? allowFailed.hosts : [];
+  // Hosts already auto-re-authorized for this doc_id (after reload/wake), to avoid IPC loops.
+  const reauthAttemptedRef = useRef<Set<string>>(new Set());
 
   const copyLabel = t('text_viewer.md_copy_code');
   const copiedLabel = t('text_viewer.json_copied');
@@ -698,6 +708,26 @@ export function MarkdownViewerPane({
     setProgress,
   ]);
 
+  // Consent is recorded only after the Rust proxy confirms the allowlist entry; a failed
+  // grant stays visible in the banner and the images stay blocked.
+  const allowHostsForDoc = useCallback(
+    async (hosts: string[]) => {
+      const failed: string[] = [];
+      for (const h of hosts) {
+        try {
+          await engineClient.remoteImageAllowHost(docId, h);
+          markRemoteImageHostAuthorized(docId, h);
+          grantRemoteImageConsent(docId, h);
+        } catch {
+          failed.push(h);
+        }
+      }
+      setAllowFailed({ docId, hosts: failed });
+      setRemoteConsentTick((n) => n + 1);
+    },
+    [docId],
+  );
+
   // Remote images: a placeholder each until the reader opts in, then `https:` images load.
   useEffect(() => {
     const article = articleRef.current;
@@ -711,6 +741,7 @@ export function MarkdownViewerPane({
     setRemoteImageCount(images.length);
     let blockedCount = 0;
     const hostSet = new Set<string>();
+    const reauthHosts = new Set<string>();
     const cleanups: Array<() => void> = [];
     for (const img of images) {
       const url = img.getAttribute(REMOTE_IMAGE_ATTR) ?? '';
@@ -749,11 +780,17 @@ export function MarkdownViewerPane({
         }
         continue;
       }
-      const hostAllowed = hostname ? hasRemoteImageConsent(docId, hostname) : anyHostConsented;
-      if (!hostAllowed) {
+      const consented = hostname ? hasRemoteImageConsent(docId, hostname) : anyHostConsented;
+      // The Rust allowlist is keyed by doc_id and revoked on close, so after a reload/wake
+      // consent can exist without a live authorization; re-authorize before loading.
+      const authorized = hostname ? isRemoteImageHostAuthorized(docId, hostname) : false;
+      if (!consented || !authorized) {
         blockedCount += 1;
         if (hostname) {
           hostSet.add(hostname);
+          if (consented && !authorized) {
+            reauthHosts.add(hostname);
+          }
         }
         setState('blocked');
         continue;
@@ -785,21 +822,19 @@ export function MarkdownViewerPane({
     }
     setBlockedRemoteCount(blockedCount);
     setBlockedRemoteHosts(Array.from(hostSet));
+    const pendingReauth = Array.from(reauthHosts).filter((h) => {
+      const key = `${docId}:${h}`;
+      if (reauthAttemptedRef.current.has(key)) return false;
+      reauthAttemptedRef.current.add(key);
+      return true;
+    });
+    if (pendingReauth.length > 0) {
+      void allowHostsForDoc(pendingReauth);
+    }
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [docId, html, remoteConsentTick, t]);
-
-  const allowHostsForDoc = useCallback(
-    async (hosts: string[]) => {
-      for (const h of hosts) {
-        await engineClient.remoteImageAllowHost(docId, h).catch(() => {});
-        grantRemoteImageConsent(docId, h);
-      }
-      setRemoteConsentTick((n) => n + 1);
-    },
-    [docId],
-  );
+  }, [allowHostsForDoc, docId, html, remoteConsentTick, t]);
 
   const handleLoadRemoteImages = useCallback(() => {
     if (blockedRemoteHosts.length > 0) {
@@ -1210,6 +1245,17 @@ export function MarkdownViewerPane({
           role="status"
           className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
         >
+          {allowFailedHosts.length > 0 && (
+            <span
+              role="alert"
+              data-testid="md-remote-images-allow-error"
+              className="min-w-0 basis-full break-all text-[var(--ov-danger)]"
+            >
+              {t('text_viewer.md_remote_images_allow_failed', {
+                hosts: allowFailedHosts.join(', '),
+              })}
+            </span>
+          )}
           <span className="min-w-0 break-all">
             {blockedRemoteHosts.length > 0
               ? t('text_viewer.md_remote_images_blocked_hosts', {

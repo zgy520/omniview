@@ -1,25 +1,77 @@
 //! Strict opt-in HTTPS remote image proxy backed by OS WinHTTP on Windows.
 //!
 //! Remote Markdown images are blocked by CSP by default and only fetched when the user explicitly
-//! grants `(doc_id, host)` consent in the current session.
+//! grants `(doc_id, host)` consent in the current session. The proxy is hardened against SSRF:
+//! only port 443, only public DNS answers, no system proxy (so the address we validate is the
+//! address WinHTTP dials, modulo a documented rebinding race), no cookies/auth/redirects inside
+//! WinHTTP, bounded concurrency with in-flight de-duplication and a short in-memory cache, a
+//! total deadline across redirect hops, and magic-byte/dimension validation of the payload.
+//! Pure policy logic lives in [`guard`] and is unit-tested without platform dependencies.
 
+mod guard;
+
+#[cfg(target_os = "windows")]
+use guard::{cache_control_allows_cache, resolve_host_public, validate_image_payload};
+use guard::{
+    is_blocked_ip, FetchGate, GateOutcome, GuardError, ImageCache, InFlightMap, InFlightRole,
+};
 use omniview_core::AppError;
+use omniview_engine::OmniViewEngine;
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::Mutex;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::Url;
 
 pub(crate) const MAX_REMOTE_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 3;
+/// Total budget for one proxied image, including queueing, DNS checks, and every redirect hop.
+const TOTAL_DEADLINE: Duration = Duration::from_secs(20);
+/// Simultaneous upstream fetches across all documents.
+const MAX_CONCURRENT_FETCHES: usize = 4;
+/// Requests allowed to wait for a fetch slot; beyond this they fail fast.
+const MAX_QUEUED_FETCHES: usize = 32;
+/// In-memory session cache bounds (see `guard::ImageCache` for the privacy tradeoff).
+const CACHE_MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const CACHE_MAX_ENTRY_BYTES: usize = 8 * 1024 * 1024;
+const CACHE_TTL: Duration = Duration::from_secs(300);
 
-#[derive(Debug, Default)]
+#[derive(Clone)]
+pub(crate) struct RemoteImagePayload {
+    pub(crate) mime: &'static str,
+    pub(crate) bytes: Arc<[u8]>,
+}
+
+type FetchResult = Result<RemoteImagePayload, AppError>;
+type FetchKey = (u64, String);
+
+/// Per-session proxy state: the `(doc_id, host)` consent allowlist plus the fetch gate,
+/// in-flight de-duplication map, and image cache that share its lifetime and revocation.
 pub(crate) struct RemoteImageAllowlist {
     hosts_by_doc: Mutex<HashMap<u64, HashSet<String>>>,
+    gate: FetchGate,
+    in_flight: InFlightMap<FetchKey, FetchResult>,
+    cache: Mutex<ImageCache<RemoteImagePayload>>,
+}
+
+impl Default for RemoteImageAllowlist {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RemoteImageAllowlist {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self {
+            hosts_by_doc: Mutex::new(HashMap::new()),
+            gate: FetchGate::new(MAX_CONCURRENT_FETCHES, MAX_QUEUED_FETCHES),
+            in_flight: InFlightMap::new(),
+            cache: Mutex::new(ImageCache::new(
+                CACHE_MAX_TOTAL_BYTES,
+                CACHE_MAX_ENTRY_BYTES,
+                CACHE_TTL,
+            )),
+        }
     }
 
     pub(crate) fn allow(&self, doc_id: u64, raw_host: &str) -> Result<String, AppError> {
@@ -45,21 +97,64 @@ impl RemoteImageAllowlist {
             .is_some_and(|hosts| hosts.contains(&host))
     }
 
+    /// Drops consent and every cached image for a document. Called when the document closes
+    /// (including tray hibernation, which closes the engine session).
     pub(crate) fn revoke_doc(&self, doc_id: u64) {
-        let mut guard = self
-            .hosts_by_doc
+        {
+            let mut guard = self
+                .hosts_by_doc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.remove(&doc_id);
+        }
+        self.cache
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.remove(&doc_id);
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .evict_doc(doc_id);
     }
 
     pub(crate) fn clear(&self) {
-        let mut guard = self
-            .hosts_by_doc
+        {
+            let mut guard = self
+                .hosts_by_doc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.clear();
+        }
+        self.cache
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.clear();
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
     }
+}
+
+/// Only Markdown documents render remote images, so only they may hold consent. `mime_or_ext`
+/// mirrors the text viewer's own Markdown detection (extension-based).
+pub(crate) fn is_remote_image_doc_kind(viewer_kind: &str, mime_or_ext: &str) -> bool {
+    viewer_kind == "text" && matches!(mime_or_ext.to_ascii_lowercase().as_str(), "md" | "markdown")
+}
+
+/// Verifies that `doc_id` is a currently open Markdown document. Checked both when consent is
+/// granted and again on every proxied fetch, so a guessed or stale `doc_id` (closed, hibernated,
+/// or never a Markdown document) cannot reach the network even if an allowlist entry lingered.
+pub(crate) fn ensure_remote_image_doc(
+    engine: &OmniViewEngine,
+    doc_id: u64,
+) -> Result<(), AppError> {
+    let session = engine
+        .doc_session(doc_id)
+        .map_err(|_| AppError::permission_denied("remote_image_unknown_doc"))?;
+    let viewer_kind = session.viewer_kind();
+    if viewer_kind != "text" {
+        return Err(AppError::permission_denied("remote_image_doc_not_markdown"));
+    }
+    let metadata = session
+        .metadata()
+        .map_err(|_| AppError::permission_denied("remote_image_unknown_doc"))?;
+    if !is_remote_image_doc_kind(viewer_kind, &metadata.mime_or_ext) {
+        return Err(AppError::permission_denied("remote_image_doc_not_markdown"));
+    }
+    Ok(())
 }
 
 pub(crate) fn normalize_and_validate_host(raw_host: &str) -> Result<String, AppError> {
@@ -69,7 +164,7 @@ pub(crate) fn normalize_and_validate_host(raw_host: &str) -> Result<String, AppE
         .trim_end_matches(']')
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    if trimmed.is_empty() || trimmed.contains(['/', '\\', '@', '?', '#', ' ']) {
+    if trimmed.is_empty() || trimmed.len() > 253 {
         return Err(AppError::permission_denied("remote_image_invalid_host"));
     }
     if let Ok(ip) = trimmed.parse::<IpAddr>() {
@@ -78,13 +173,16 @@ pub(crate) fn normalize_and_validate_host(raw_host: &str) -> Result<String, AppE
         }
         return Ok(trimmed);
     }
-    if trimmed == "localhost"
-        || trimmed.ends_with(".localhost")
-        || trimmed.ends_with(".local")
-        || trimmed.ends_with(".internal")
-    {
+    // Colons are only legitimate inside an IPv6 literal (handled above); underscores never
+    // appear in a publicly certifiable hostname.
+    if trimmed.contains(['/', '\\', '@', '?', '#', ' ', '_', ':']) {
+        return Err(AppError::permission_denied("remote_image_invalid_host"));
+    }
+    if is_local_hostname(&trimmed) {
         return Err(AppError::permission_denied("remote_image_private_host"));
     }
+    // URL parsing canonicalizes IDNA to punycode and exotic IPv4 spellings (decimal, hex, octal,
+    // short forms) to dotted quads, so the checks below see the address that would be dialed.
     let parsed = Url::parse(&format!("https://{trimmed}/"))
         .map_err(|_| AppError::permission_denied("remote_image_invalid_host"))?;
     let host_str = parsed
@@ -95,53 +193,38 @@ pub(crate) fn normalize_and_validate_host(raw_host: &str) -> Result<String, AppE
         .trim_end_matches(']')
         .trim_end_matches('.')
         .to_ascii_lowercase();
+    // A dot is required: single-label names resolve through DNS search domains / mDNS and
+    // are intranet hosts by construction, never public image origins.
     if canonical.is_empty()
-        || canonical == "localhost"
-        || canonical.ends_with(".localhost")
-        || canonical.ends_with(".local")
-        || canonical.ends_with(".internal")
+        || canonical.len() > 253
+        || !canonical.contains('.')
+        || canonical
+            .split('.')
+            .any(|label| label.is_empty() || label.len() > 63)
     {
+        return Err(AppError::permission_denied("remote_image_invalid_host"));
+    }
+    if is_local_hostname(&canonical) {
         return Err(AppError::permission_denied("remote_image_private_host"));
     }
     if let Ok(ip) = canonical.parse::<IpAddr>() {
         if is_blocked_ip(ip) {
             return Err(AppError::permission_denied("remote_image_private_host"));
         }
-        return Ok(canonical);
     }
     Ok(canonical)
 }
 
-fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (o[0] == 100 && (64..=127).contains(&o[1]))
-        || o[0] == 0
-}
-
-fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(mapped) = ip.to_ipv4_mapped() {
-        return is_blocked_ipv4(mapped);
-    }
-    let seg0 = ip.segments()[0];
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (seg0 & 0xfe00) == 0xfc00
-        || (seg0 & 0xffc0) == 0xfe80
-}
-
-fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_blocked_ipv4(v4),
-        IpAddr::V6(v6) => is_blocked_ipv6(v6),
-    }
+fn is_local_hostname(host: &str) -> bool {
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.ends_with(".home.arpa")
+        || host.ends_with(".lan")
+        || host.ends_with(".intranet")
+        || host.ends_with(".corp")
+        || host.ends_with(".home")
 }
 
 pub(crate) fn validate_allowed_https_url(
@@ -149,13 +232,18 @@ pub(crate) fn validate_allowed_https_url(
     allowlist: &RemoteImageAllowlist,
     doc_id: u64,
 ) -> Result<(Url, String), AppError> {
-    let parsed =
+    let mut parsed =
         Url::parse(raw_url.trim()).map_err(|_| AppError::invalid_uri("remote_image_url"))?;
     if parsed.scheme() != "https" {
         return Err(AppError::unsupported_scheme(parsed.scheme()));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(AppError::permission_denied("remote_image_userinfo_blocked"));
+    }
+    // Only the default HTTPS port. `Url::port` is `None` for an explicit `:443`, so any
+    // remaining port is a non-standard one and is rejected, including after redirects.
+    if parsed.port().is_some() {
+        return Err(AppError::permission_denied("remote_image_port_blocked"));
     }
     let host_raw = parsed
         .host_str()
@@ -166,7 +254,24 @@ pub(crate) fn validate_allowed_https_url(
             "remote_image_host_not_allowed:{host}"
         )));
     }
+    // Fragments are never sent upstream; dropping them normalizes cache/de-dup keys.
+    parsed.set_fragment(None);
     Ok((parsed, host))
+}
+
+/// Resolves a redirect `Location` against the current URL and re-validates the target with the
+/// full policy (scheme, port, userinfo, host consent), so a redirect cannot escape to another
+/// origin, a non-443 port, or plain HTTP.
+pub(crate) fn validate_redirect_target(
+    current: &Url,
+    location: &str,
+    allowlist: &RemoteImageAllowlist,
+    doc_id: u64,
+) -> Result<(Url, String), AppError> {
+    let next = current
+        .join(location.trim())
+        .map_err(|_| AppError::invalid_uri("remote_image_redirect"))?;
+    validate_allowed_https_url(next.as_str(), allowlist, doc_id)
 }
 
 pub(crate) fn validate_raster_mime(content_type: &str) -> Result<&'static str, AppError> {
@@ -188,35 +293,175 @@ pub(crate) fn validate_raster_mime(content_type: &str) -> Result<&'static str, A
     }
 }
 
-pub(crate) struct RemoteImagePayload {
-    pub(crate) mime: &'static str,
-    pub(crate) bytes: Vec<u8>,
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn guard_error_to_app(error: GuardError) -> AppError {
+    match error {
+        GuardError::BlockedAddress => AppError::permission_denied("remote_image_private_address"),
+        GuardError::ResolutionFailed => AppError::internal("remote_image_dns_failed"),
+        GuardError::UnknownFormat | GuardError::FormatMismatch => AppError::unsupported_format(),
+        GuardError::InvalidDimensions => {
+            AppError::corrupted_document("remote_image_bad_dimensions")
+        }
+        GuardError::DimensionsTooLarge => {
+            AppError::permission_denied("remote_image_dimensions_too_large")
+        }
+    }
 }
 
+fn deadline_exceeded() -> AppError {
+    AppError::internal("remote_image_deadline_exceeded")
+}
+
+/// Fetches one consented remote image. Consent and URL policy are validated before the cache is
+/// consulted, concurrent duplicates share one upstream fetch, and the whole operation (queueing
+/// included) is bounded by [`TOTAL_DEADLINE`].
 pub(crate) fn fetch_allowed_remote_image(
     allowlist: &RemoteImageAllowlist,
     doc_id: u64,
     raw_url: &str,
-) -> Result<RemoteImagePayload, AppError> {
-    let (mut current_url, mut current_host) =
-        validate_allowed_https_url(raw_url, allowlist, doc_id)?;
+) -> FetchResult {
+    let (url, host) = validate_allowed_https_url(raw_url, allowlist, doc_id)?;
+    let deadline = Instant::now() + TOTAL_DEADLINE;
+    let key: FetchKey = (doc_id, url.to_string());
 
+    if let Some(cached) = allowlist
+        .cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(doc_id, &key.1, Instant::now())
+    {
+        return Ok(cached);
+    }
+
+    match allowlist.in_flight.begin(&key) {
+        InFlightRole::Follower(slot) => {
+            let result = guard::wait_in_flight(&slot, deadline).ok_or_else(deadline_exceeded)?;
+            // Consent may have been revoked while waiting (document closed).
+            if result.is_ok() && !allowlist.is_allowed(doc_id, &host) {
+                return Err(AppError::permission_denied("remote_image_consent_revoked"));
+            }
+            result
+        }
+        InFlightRole::Leader => {
+            // Publish a result to followers even if the fetch panics, so they never wait for
+            // the full deadline and the key never leaks.
+            struct LeaderGuard<'a> {
+                allowlist: &'a RemoteImageAllowlist,
+                key: &'a FetchKey,
+                finished: bool,
+            }
+            impl Drop for LeaderGuard<'_> {
+                fn drop(&mut self) {
+                    if !self.finished {
+                        self.allowlist.in_flight.finish(
+                            self.key,
+                            Err(AppError::internal("remote_image_fetch_aborted")),
+                        );
+                    }
+                }
+            }
+            let mut leader = LeaderGuard {
+                allowlist,
+                key: &key,
+                finished: false,
+            };
+            let result = fetch_as_leader(allowlist, doc_id, &url, &host, deadline);
+            allowlist.in_flight.finish(&key, result.clone());
+            leader.finished = true;
+            result
+        }
+    }
+}
+
+fn fetch_as_leader(
+    allowlist: &RemoteImageAllowlist,
+    doc_id: u64,
+    url: &Url,
+    host: &str,
+    deadline: Instant,
+) -> FetchResult {
+    let _permit = match allowlist.gate.acquire(deadline) {
+        GateOutcome::Acquired(permit) => permit,
+        GateOutcome::Busy => return Err(AppError::internal("remote_image_busy")),
+        GateOutcome::TimedOut => return Err(deadline_exceeded()),
+    };
+    // Another leader may have populated the cache while this request queued.
+    if let Some(cached) = allowlist
+        .cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(doc_id, url.as_str(), Instant::now())
+    {
+        return Ok(cached);
+    }
+    let (payload, cacheable) = fetch_with_redirects(allowlist, doc_id, url, host, deadline)?;
+    // The document may have closed (revoking consent) while the fetch was in flight; do not
+    // deliver or cache bytes for a document that no longer holds consent.
+    if !allowlist.is_allowed(doc_id, host) {
+        return Err(AppError::permission_denied("remote_image_consent_revoked"));
+    }
+    if cacheable {
+        allowlist
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                doc_id,
+                url.as_str(),
+                payload.clone(),
+                payload.bytes.len(),
+                Instant::now(),
+            );
+    }
+    Ok(payload)
+}
+
+/// Platform fetch with manual redirect handling. Returns the payload and whether upstream
+/// `Cache-Control` permits keeping it in the session cache.
+fn fetch_with_redirects(
+    allowlist: &RemoteImageAllowlist,
+    doc_id: u64,
+    initial_url: &Url,
+    initial_host: &str,
+    deadline: Instant,
+) -> Result<(RemoteImagePayload, bool), AppError> {
     #[cfg(target_os = "windows")]
     {
+        let mut current_url = initial_url.clone();
+        let mut current_host = initial_host.to_string();
         for hop in 0..=MAX_REDIRECT_HOPS {
-            match winhttp::fetch_https_single(&current_url, &current_host)? {
-                winhttp::SingleResponse::Ok(payload) => return Ok(payload),
+            if Instant::now() >= deadline {
+                return Err(deadline_exceeded());
+            }
+            // Validate the DNS answers WinHTTP is about to dial (direct connection, no proxy).
+            // Residual race: WinHTTP re-resolves, so a TTL-0 rebinding flip between this check
+            // and the connect is possible; closing it needs connection pinning with a custom
+            // TLS stack, which is out of scope for the no-new-dependencies constraint.
+            resolve_host_public(&current_host).map_err(guard_error_to_app)?;
+            match winhttp::fetch_https_single(&current_url, &current_host, deadline)? {
+                winhttp::SingleResponse::Ok {
+                    mime,
+                    bytes,
+                    cache_control,
+                } => {
+                    validate_image_payload(mime, &bytes).map_err(guard_error_to_app)?;
+                    let cacheable = cache_control_allows_cache(cache_control.as_deref());
+                    return Ok((
+                        RemoteImagePayload {
+                            mime,
+                            bytes: Arc::from(bytes.into_boxed_slice()),
+                        },
+                        cacheable,
+                    ));
+                }
                 winhttp::SingleResponse::Redirect(location) => {
                     if hop >= MAX_REDIRECT_HOPS {
                         return Err(AppError::permission_denied(
                             "remote_image_too_many_redirects",
                         ));
                     }
-                    let next = current_url
-                        .join(location.trim())
-                        .map_err(|_| AppError::invalid_uri("remote_image_redirect"))?;
                     let (validated_url, validated_host) =
-                        validate_allowed_https_url(next.as_str(), allowlist, doc_id)?;
+                        validate_redirect_target(&current_url, &location, allowlist, doc_id)?;
                     current_url = validated_url;
                     current_host = validated_host;
                 }
@@ -229,35 +474,51 @@ pub(crate) fn fetch_allowed_remote_image(
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (&current_url, &current_host, MAX_REDIRECT_HOPS);
+        let _ = (
+            allowlist,
+            doc_id,
+            initial_url,
+            initial_host,
+            deadline,
+            MAX_REDIRECT_HOPS,
+        );
         Err(AppError::unsupported_action("remote_image", "proxy"))
     }
 }
 
 #[cfg(target_os = "windows")]
 mod winhttp {
-    use super::{validate_raster_mime, RemoteImagePayload, MAX_REMOTE_IMAGE_BYTES};
+    use super::{deadline_exceeded, validate_raster_mime, MAX_REMOTE_IMAGE_BYTES};
     use omniview_core::AppError;
     use std::ffi::c_void;
     use std::iter::once;
     use std::ptr;
+    use std::time::Instant;
     use tauri::Url;
 
     #[allow(clippy::upper_case_acronyms)]
     type HINTERNET = *mut c_void;
 
-    const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
+    /// Direct connections only. Honoring the system proxy/WPAD would let the proxy resolve and
+    /// dial addresses we never validated (including intranet hosts behind the proxy), so the
+    /// proxy is deliberately bypassed; in proxy-only networks remote images simply fail to
+    /// load. This is a documented tradeoff of the SSRF hardening.
+    const WINHTTP_ACCESS_TYPE_NO_PROXY: u32 = 1;
     const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
     const WINHTTP_OPTION_DISABLE_FEATURE: u32 = 63;
     const WINHTTP_DISABLE_COOKIES: u32 = 0x0000_0001;
     const WINHTTP_DISABLE_REDIRECTS: u32 = 0x0000_0002;
+    const WINHTTP_DISABLE_AUTHENTICATION: u32 = 0x0000_0004;
     const WINHTTP_QUERY_CONTENT_TYPE: u32 = 1;
     const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
     const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
     const WINHTTP_QUERY_LOCATION: u32 = 33;
+    const WINHTTP_QUERY_CACHE_CONTROL: u32 = 49;
     const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
     const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
-    const TIMEOUT_MS: i32 = 10_000;
+    /// Per-stage cap; the effective timeout is the smaller of this and the time left until the
+    /// total deadline, refreshed before each blocking stage.
+    const MAX_STAGE_TIMEOUT_MS: i32 = 10_000;
 
     #[link(name = "winhttp")]
     extern "system" {
@@ -344,12 +605,36 @@ mod winhttp {
     }
 
     pub(super) enum SingleResponse {
-        Ok(RemoteImagePayload),
+        Ok {
+            mime: &'static str,
+            bytes: Vec<u8>,
+            cache_control: Option<String>,
+        },
         Redirect(String),
     }
 
     fn to_wide_null(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(once(0)).collect()
+    }
+
+    /// Milliseconds left until the deadline, clamped to `[1, MAX_STAGE_TIMEOUT_MS]`. The lower
+    /// clamp matters: a WinHTTP timeout of 0 or -1 means "wait forever".
+    fn stage_timeout_ms(deadline: Instant) -> Result<i32, AppError> {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(deadline_exceeded)?;
+        let ms = remaining.as_millis().clamp(1, MAX_STAGE_TIMEOUT_MS as u128);
+        Ok(ms as i32)
+    }
+
+    /// Applies the remaining budget to every WinHTTP stage. The session handle is private to
+    /// this fetch, so refreshing timeouts mid-request affects nothing else.
+    fn refresh_timeouts(session: HINTERNET, deadline: Instant) -> Result<(), AppError> {
+        let timeout = stage_timeout_ms(deadline)?;
+        unsafe {
+            let _ = WinHttpSetTimeouts(session, timeout, timeout, timeout, timeout);
+        }
+        Ok(())
     }
 
     fn query_header_u32(request: HINTERNET, level: u32) -> Option<u32> {
@@ -409,12 +694,16 @@ mod winhttp {
         Some(String::from_utf16_lossy(&slice[..trimmed_len]))
     }
 
-    pub(super) fn fetch_https_single(url: &Url, host: &str) -> Result<SingleResponse, AppError> {
-        let agent = to_wide_null("OmniView/0.2");
+    pub(super) fn fetch_https_single(
+        url: &Url,
+        host: &str,
+        deadline: Instant,
+    ) -> Result<SingleResponse, AppError> {
+        // No agent string: the request carries no product/version fingerprint.
         let session = WinHttpHandle(unsafe {
             WinHttpOpen(
-                agent.as_ptr(),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                ptr::null(),
+                WINHTTP_ACCESS_TYPE_NO_PROXY,
                 ptr::null(),
                 ptr::null(),
                 0,
@@ -423,13 +712,11 @@ mod winhttp {
         if session.0.is_null() {
             return Err(AppError::internal("winhttp session init failed"));
         }
-        unsafe {
-            let _ = WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
-        }
+        refresh_timeouts(session.0, deadline)?;
 
         let host_w = to_wide_null(host);
-        let port = url.port_or_known_default().unwrap_or(443);
-        let connect = WinHttpHandle(unsafe { WinHttpConnect(session.0, host_w.as_ptr(), port, 0) });
+        // Port policy is enforced during URL validation; always dial 443.
+        let connect = WinHttpHandle(unsafe { WinHttpConnect(session.0, host_w.as_ptr(), 443, 0) });
         if connect.0.is_null() {
             return Err(AppError::internal("winhttp connect failed"));
         }
@@ -460,7 +747,11 @@ mod winhttp {
             return Err(AppError::internal("winhttp request open failed"));
         }
 
-        let mut disable_flags = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS;
+        // No cookies, no automatic redirects (handled manually with re-validation), and no
+        // automatic authentication: a hostile origin must never trigger NTLM/Negotiate
+        // credential material or a logon prompt.
+        let mut disable_flags =
+            WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
         let opt_ok = unsafe {
             WinHttpSetOption(
                 request.0,
@@ -475,6 +766,7 @@ mod winhttp {
 
         let accept_header =
             to_wide_null("Accept: image/avif,image/webp,image/png,image/jpeg,image/gif,image/bmp,image/x-icon\r\n");
+        refresh_timeouts(session.0, deadline)?;
         let sent = unsafe {
             WinHttpSendRequest(
                 request.0,
@@ -489,6 +781,7 @@ mod winhttp {
         if sent == 0 {
             return Err(AppError::internal("winhttp send failed"));
         }
+        refresh_timeouts(session.0, deadline)?;
         if unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) } == 0 {
             return Err(AppError::internal("winhttp response failed"));
         }
@@ -512,9 +805,13 @@ mod winhttp {
         let content_type =
             query_header_string(request.0, WINHTTP_QUERY_CONTENT_TYPE).unwrap_or_default();
         let mime = validate_raster_mime(&content_type)?;
+        let cache_control = query_header_string(request.0, WINHTTP_QUERY_CACHE_CONTROL);
 
         let mut bytes = Vec::new();
         loop {
+            // Re-arm the receive timeout with the true remaining budget so a trickling body
+            // cannot stretch past the total deadline one stage timeout at a time.
+            refresh_timeouts(session.0, deadline)?;
             let mut available: u32 = 0;
             if unsafe { WinHttpQueryDataAvailable(request.0, &mut available) } == 0 {
                 return Err(AppError::internal("winhttp query data failed"));
@@ -553,15 +850,19 @@ mod winhttp {
             return Err(AppError::corrupted_document("remote_image_empty"));
         }
 
-        Ok(SingleResponse::Ok(RemoteImagePayload { mime, bytes }))
+        Ok(SingleResponse::Ok {
+            mime,
+            bytes,
+            cache_control,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_and_validate_host, validate_allowed_https_url, validate_raster_mime,
-        RemoteImageAllowlist,
+        is_remote_image_doc_kind, normalize_and_validate_host, validate_allowed_https_url,
+        validate_raster_mime, validate_redirect_target, RemoteImageAllowlist,
     };
     use omniview_core::ErrorCode;
 
@@ -607,12 +908,97 @@ mod tests {
             "fc00::1",
             "fe80::1",
             "printer.local",
+            "nas.home.arpa",
+            "server.lan",
+            "wiki.intranet",
+            "host.corp",
+            "router.home",
+            "db.internal",
+            // Exotic IPv4 spellings canonicalize to loopback/private before the check.
+            "2130706433",
+            "0x7f000001",
+            "0177.0.0.1",
+            "127.1",
+            "3232235777",
         ] {
             assert!(
                 normalize_and_validate_host(private_host).is_err(),
                 "private host must be blocked: {private_host}"
             );
         }
+        for invalid_host in [
+            "",
+            "a..b.example.com",
+            "under_score.example.com",
+            "nas",
+            "intranet-server",
+        ] {
+            assert!(
+                normalize_and_validate_host(invalid_host).is_err(),
+                "invalid host must be blocked: {invalid_host:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_port_443_is_allowed_including_after_redirects() {
+        let allowlist = RemoteImageAllowlist::new();
+        allowlist.allow(1, "images.example.com").unwrap();
+        allowlist.allow(1, "cdn.example.com").unwrap();
+
+        assert!(
+            validate_allowed_https_url("https://images.example.com/a.png", &allowlist, 1).is_ok()
+        );
+        assert!(
+            validate_allowed_https_url("https://images.example.com:443/a.png", &allowlist, 1)
+                .is_ok()
+        );
+        for url in [
+            "https://images.example.com:8443/a.png",
+            "https://images.example.com:80/a.png",
+            "https://images.example.com:22/a.png",
+            "https://user:pass@images.example.com/a.png",
+        ] {
+            assert!(
+                validate_allowed_https_url(url, &allowlist, 1).is_err(),
+                "must reject {url}"
+            );
+        }
+
+        let (current, _) =
+            validate_allowed_https_url("https://images.example.com/a.png", &allowlist, 1).unwrap();
+        // Same-host relative redirect and consented cross-host redirect pass.
+        assert!(validate_redirect_target(&current, "/b.png", &allowlist, 1).is_ok());
+        assert!(
+            validate_redirect_target(&current, "https://cdn.example.com/b.png", &allowlist, 1)
+                .is_ok()
+        );
+        // Redirects cannot change port, downgrade to HTTP, or escape to an unconsented host.
+        for location in [
+            "https://images.example.com:8443/b.png",
+            "https://cdn.example.com:8080/b.png",
+            "http://images.example.com/b.png",
+            "https://untrusted.example.com/b.png",
+            "https://169.254.169.254/latest/meta-data",
+            "//untrusted.example.com/b.png",
+        ] {
+            assert!(
+                validate_redirect_target(&current, location, &allowlist, 1).is_err(),
+                "redirect must be rejected: {location}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_markdown_documents_may_hold_remote_image_consent() {
+        assert!(is_remote_image_doc_kind("text", "md"));
+        assert!(is_remote_image_doc_kind("text", "markdown"));
+        assert!(is_remote_image_doc_kind("text", "MD"));
+        assert!(!is_remote_image_doc_kind("text", "txt"));
+        assert!(!is_remote_image_doc_kind("text", "json"));
+        assert!(!is_remote_image_doc_kind("pdf", "md"));
+        assert!(!is_remote_image_doc_kind("epub", "md"));
+        assert!(!is_remote_image_doc_kind("image", "png"));
     }
 
     #[test]

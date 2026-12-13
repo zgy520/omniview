@@ -288,6 +288,7 @@
     "md_footnote_backref": "参照元に戻る",
     "md_remote_images_blocked": "{count, plural, other {プライバシー保護のため、リモート画像 # 件をブロックしました}}",
     "md_remote_images_load": "リモート画像を読み込む",
+    "md_remote_images_allow_failed": "{hosts} からのリモート画像を許可できませんでした。ブロックしたままです。再試行してください。",
     "md_remote_image_blocked_title": "リモート画像は読み込まれていません: {host}",
     "md_remote_image_failed_title": "リモート画像を読み込めませんでした: {host}",
     "md_remote_image_insecure_title": "安全でない (HTTP) 画像のため読み込みません: {host}",

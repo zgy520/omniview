@@ -129,15 +129,71 @@ describe('Markdown reader remote images', () => {
     expect(remoteImages()[0]).not.toHaveAttribute('src');
   });
 
+  it('keeps images blocked and shows the error when Rust authorization fails', async () => {
+    const allowSpy = vi
+      .spyOn(engineClient, 'remoteImageAllowHost')
+      .mockRejectedValue(new Error('denied'));
+    await renderPane(964);
+    fireEvent.click(await screen.findByRole('button', { name: 'Load remote images' }));
+
+    const error = await screen.findByTestId('md-remote-images-allow-error');
+    expect(error).toHaveTextContent('img.shields.io');
+    expect(error).toHaveTextContent('cdn.example');
+    // The failed grant is not recorded as consent and no image starts loading.
+    expect(hasRemoteImageConsent(964)).toBe(false);
+    expect(screen.getByTestId('md-remote-images-banner')).toBeInTheDocument();
+    for (const img of remoteImages()) {
+      expect(img).not.toHaveAttribute('src');
+    }
+
+    // Retrying after the failure succeeds loads the images and clears the error.
+    allowSpy.mockResolvedValue();
+    fireEvent.click(screen.getByRole('button', { name: 'Load remote images' }));
+    await waitFor(() =>
+      expect(screen.queryByTestId('md-remote-images-banner')).not.toBeInTheDocument(),
+    );
+    expect(hasRemoteImageConsent(964, 'cdn.example')).toBe(true);
+    expect(remoteImages()[1].getAttribute('src')).toContain('/remote-img?doc_id=964');
+    allowSpy.mockRestore();
+  });
+
+  it('re-authorizes hosts with the Rust proxy after consent moves to a reopened document', async () => {
+    const allowSpy = vi.spyOn(engineClient, 'remoteImageAllowHost').mockResolvedValue();
+    const first = await renderPane(970);
+    fireEvent.click(await screen.findByRole('button', { name: 'Load remote images' }));
+    await waitFor(() => expect(allowSpy).toHaveBeenCalledWith(970, 'cdn.example'));
+    first.unmount();
+
+    // Reload/wake: same opening, new doc_id. The Rust allowlist was revoked with the old
+    // document, so the pane must authorize the hosts again for the new id before loading.
+    transferRemoteImageConsent(970, 971);
+    await renderPane(971);
+    await waitFor(() => expect(allowSpy).toHaveBeenCalledWith(971, 'img.shields.io'));
+    expect(allowSpy).toHaveBeenCalledWith(971, 'cdn.example');
+    await waitFor(() =>
+      expect(remoteImages()[0].getAttribute('src')).toContain('/remote-img?doc_id=971'),
+    );
+    expect(screen.queryByTestId('md-remote-images-banner')).not.toBeInTheDocument();
+    allowSpy.mockRestore();
+  });
+
   it('shows no banner for documents without remote images', async () => {
     await renderPane(963, '<p data-source-line="0">Plain text</p>');
     expect(screen.getByTestId('md-article')).toHaveTextContent('Plain text');
     expect(screen.queryByTestId('md-remote-images-banner')).not.toBeInTheDocument();
   });
 
-  it('accepts only https URLs as loadable and shows a host for others', () => {
+  it('accepts only https URLs on port 443 as loadable and shows a host for others', () => {
     expect(isLoadableRemoteImage('https://a.example/x.png')).toBe(true);
-    for (const url of ['http://a.example/x.png', 'javascript:alert(1)', 'data:image/png;base64,AA', 'nope']) {
+    expect(isLoadableRemoteImage('https://a.example:443/x.png')).toBe(true);
+    for (const url of [
+      'http://a.example/x.png',
+      'https://a.example:8443/x.png',
+      'https://a.example:80/x.png',
+      'javascript:alert(1)',
+      'data:image/png;base64,AA',
+      'nope',
+    ]) {
       expect(isLoadableRemoteImage(url)).toBe(false);
     }
     expect(remoteImageHost('https://a.example:8443/x.png')).toBe('a.example:8443');

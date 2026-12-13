@@ -377,12 +377,16 @@ pub(crate) fn tray_destroy(app: tauri::AppHandle) -> Result<(), AppError> {
     tray::destroy(&app)
 }
 
+/// Grants one host for one document. The document must currently be open and be a Markdown
+/// document (the only kind that renders remote images); consent for a guessed, closed, or
+/// non-Markdown doc_id is refused instead of accumulating in the allowlist.
 #[tauri::command]
 pub(crate) fn remote_image_allow_host(
     state: State<'_, AppState>,
     doc_id: u64,
     host: String,
 ) -> Result<(), AppError> {
+    crate::remote_image::ensure_remote_image_doc(&state.engine, doc_id)?;
     let _ = state.remote_image_allowlist.allow(doc_id, &host)?;
     Ok(())
 }
