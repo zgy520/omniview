@@ -6,11 +6,13 @@ use memchr::memmem;
 use omniview_core::CancelToken;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 const DEFAULT_MAX_HITS: usize = 1000;
 const HARD_MAX_HITS: usize = 5000;
+const CHAPTER_BLOCK_CACHE_MAX_ITEMS: usize = 32;
+const CHAPTER_BLOCK_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -88,7 +90,139 @@ pub fn extract_chapter_plain_text(sanitized_html: &str) -> String {
         .join("\n")
 }
 
-pub type ChapterBlockCache = Mutex<HashMap<usize, Arc<Vec<(usize, String)>>>>;
+type ChapterBlocks = Arc<Vec<(usize, String)>>;
+
+struct CachedChapterBlocks {
+    byte_size: usize,
+    blocks: ChapterBlocks,
+}
+
+struct ChapterBlockCacheInner {
+    max_items: usize,
+    max_bytes: usize,
+    total_bytes: usize,
+    order: VecDeque<usize>,
+    map: HashMap<usize, CachedChapterBlocks>,
+}
+
+impl ChapterBlockCacheInner {
+    fn new(max_items: usize, max_bytes: usize) -> Self {
+        Self {
+            max_items: max_items.max(1),
+            max_bytes,
+            total_bytes: 0,
+            order: VecDeque::new(),
+            map: HashMap::new(),
+        }
+    }
+
+    fn blocks_size(blocks: &[(usize, String)]) -> usize {
+        blocks
+            .iter()
+            .map(|(_, text)| text.len() + std::mem::size_of::<(usize, String)>())
+            .sum()
+    }
+
+    fn get(&mut self, spine_index: usize) -> Option<ChapterBlocks> {
+        let hit = self.map.get(&spine_index).map(|c| Arc::clone(&c.blocks))?;
+        self.order.retain(|&idx| idx != spine_index);
+        self.order.push_back(spine_index);
+        Some(hit)
+    }
+
+    fn insert(&mut self, spine_index: usize, blocks: ChapterBlocks) {
+        let size = Self::blocks_size(&blocks);
+        if size > self.max_bytes {
+            return;
+        }
+        if let Some(old) = self.map.remove(&spine_index) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.byte_size);
+            self.order.retain(|&idx| idx != spine_index);
+        }
+        while self.order.len() >= self.max_items || self.total_bytes + size > self.max_bytes {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(ev) = self.map.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(ev.byte_size);
+            }
+        }
+        self.total_bytes += size;
+        self.order.push_back(spine_index);
+        self.map.insert(
+            spine_index,
+            CachedChapterBlocks {
+                byte_size: size,
+                blocks,
+            },
+        );
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
+pub struct ChapterBlockCache {
+    inner: Mutex<ChapterBlockCacheInner>,
+}
+
+impl Default for ChapterBlockCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChapterBlockCache {
+    pub fn new() -> Self {
+        Self::with_limits(CHAPTER_BLOCK_CACHE_MAX_ITEMS, CHAPTER_BLOCK_CACHE_MAX_BYTES)
+    }
+
+    pub fn with_limits(max_items: usize, max_bytes: usize) -> Self {
+        Self {
+            inner: Mutex::new(ChapterBlockCacheInner::new(max_items, max_bytes)),
+        }
+    }
+
+    pub fn get(&self, spine_index: usize) -> Option<Arc<Vec<(usize, String)>>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(spine_index)
+    }
+
+    pub fn insert(&self, spine_index: usize, blocks: Arc<Vec<(usize, String)>>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(spine_index, blocks);
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .map
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .total_bytes
+    }
+
+    pub fn clear(&self) {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EpubSearchOptions {
@@ -208,13 +342,7 @@ pub fn search_epub_book_with_options(
         }
         scanned_chapters += 1;
 
-        let cached_blocks = block_cache.and_then(|cache| {
-            cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&spine_index)
-                .cloned()
-        });
+        let cached_blocks = block_cache.and_then(|cache| cache.get(spine_index));
 
         let blocks: Arc<Vec<(usize, String)>> = match cached_blocks {
             Some(hit) => hit,
@@ -226,10 +354,7 @@ pub fn search_epub_book_with_options(
                 let sanitized = sanitize_chapter_html(&raw_text, &spine_item.href);
                 let extracted = Arc::new(extract_block_texts(&sanitized));
                 if let Some(cache) = block_cache {
-                    cache
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .insert(spine_index, Arc::clone(&extracted));
+                    cache.insert(spine_index, Arc::clone(&extracted));
                 }
                 extracted
             }
@@ -643,7 +768,7 @@ mod tests {
             font_obfuscation: HashMap::new(),
         };
 
-        let cache: ChapterBlockCache = Mutex::new(HashMap::new());
+        let cache = ChapterBlockCache::new();
         let cancel = CancelToken::new();
         let first = search_epub_book_cached(
             &archive,
@@ -655,12 +780,12 @@ mod tests {
             &cancel,
         );
         assert_eq!(first.hits.len(), 1);
-        assert_eq!(cache.lock().unwrap().len(), 1);
+        assert_eq!(cache.len(), 1);
 
         let second =
             search_epub_book_cached(&archive, &pkg, Some(&cache), "fast", false, None, &cancel);
         assert_eq!(second.hits.len(), 1);
-        assert_eq!(cache.lock().unwrap().len(), 1);
+        assert_eq!(cache.len(), 1);
 
         // Whole-word check: "gram" must NOT match "programming", while "Rust" matches
         let whole_miss = search_epub_book_with_options(
@@ -741,5 +866,28 @@ mod tests {
         assert!(plain.contains("日本語"));
         assert!(!plain.contains("にほんご"));
         assert!(!plain.contains("\\frac"));
+    }
+
+    #[test]
+    fn chapter_block_cache_enforces_item_and_byte_lru_bounds_and_clears() {
+        let cache = ChapterBlockCache::with_limits(2, 128);
+        cache.insert(0, Arc::new(vec![(0, "a".repeat(20))]));
+        cache.insert(1, Arc::new(vec![(0, "b".repeat(20))]));
+        assert_eq!(cache.len(), 2);
+        // Touch spine 0 so spine 1 becomes LRU.
+        assert!(cache.get(0).is_some());
+        cache.insert(2, Arc::new(vec![(0, "c".repeat(20))]));
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(1).is_none());
+        assert!(cache.get(0).is_some());
+        assert!(cache.get(2).is_some());
+
+        // Oversized single entry (> max_bytes) is skipped without evicting existing bounded state.
+        cache.insert(3, Arc::new(vec![(0, "x".repeat(200))]));
+        assert_eq!(cache.len(), 2);
+
+        cache.clear();
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.total_bytes(), 0);
     }
 }

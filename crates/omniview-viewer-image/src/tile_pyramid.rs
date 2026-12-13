@@ -20,7 +20,7 @@ pub const MAX_TILE_LEVEL: u32 = 3;
 pub const MAX_TILE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_THUMB_CACHE_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_PREVIEW_CACHE_BYTES: usize = 32 * 1024 * 1024;
-pub const MAX_DECODED_POOL_BYTES: usize = 384 * 1024 * 1024;
+pub const MAX_DECODED_POOL_BYTES: usize = 160 * 1024 * 1024;
 pub const MAX_DECODE_DIMENSION: u32 = 24_000;
 pub const MAX_DECODE_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -247,6 +247,12 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         self.map.insert(key.clone(), bytes);
         self.order.push_back(key);
     }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
 }
 
 fn downsample_2x2_raw(src: &[u8], w: u32, h: u32, channels: usize) -> Vec<u8> {
@@ -383,12 +389,49 @@ impl DecodedImagePool {
         Some((full, half, icc))
     }
 
+    pub fn total_bytes(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|e| e.bytes)
+            .sum()
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.entries.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
+    pub fn clear(&self) {
+        let mut to_clear: Vec<Weak<Mutex<Option<Arc<DynamicImage>>>>> = Vec::new();
+        let mut dropped_cached: Vec<Arc<DynamicImage>> = Vec::new();
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+            for entry in entries.drain(..) {
+                to_clear.extend(entry.slots);
+                if let Some(f) = entry.cached_full {
+                    dropped_cached.push(f);
+                }
+                if let Some(h) = entry.cached_half {
+                    dropped_cached.push(h);
+                }
+            }
+        }
+        drop(dropped_cached);
+        for weak in to_clear {
+            if let Some(slot) = weak.upgrade() {
+                let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+                *guard = None;
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn touch_and_evict(
         &self,
         id: u64,
         cache_key: Option<&str>,
-        bytes: usize,
+        extra_bytes: usize,
         full_img: Option<&Arc<DynamicImage>>,
         half_img: Option<&Arc<DynamicImage>>,
         icc_profile: Option<&Arc<[u8]>>,
@@ -416,12 +459,19 @@ impl DecodedImagePool {
                     }
                 }
             }
+            let cached_full = full_img.map(Arc::clone).or(prev_full);
+            let cached_half = half_img.map(Arc::clone).or(prev_half);
+            let accounted_bytes = cached_full
+                .as_deref()
+                .map_or(0, estimate_image_bytes)
+                .saturating_add(cached_half.as_deref().map_or(0, estimate_image_bytes))
+                .saturating_add(extra_bytes);
             entries.push_back(DecodedPoolEntry {
                 id,
                 cache_key: cache_key.map(ToString::to_string),
-                bytes,
-                cached_full: full_img.map(Arc::clone).or(prev_full),
-                cached_half: half_img.map(Arc::clone).or(prev_half),
+                bytes: accounted_bytes,
+                cached_full,
+                cached_half,
                 cached_icc: icc_profile.map(Arc::clone).or(prev_icc),
                 slots: slots.map(Arc::downgrade),
             });
@@ -537,19 +587,41 @@ impl TilePyramid {
             .map(Arc::clone)
     }
 
-    fn touch_pool(&self, full_img: &Arc<DynamicImage>, half_opt: Option<&Arc<DynamicImage>>) {
+    fn touch_pool(&self) {
         let Some(pool) = &self.decoded_pool else {
             return;
         };
-        let bytes = estimate_image_bytes(full_img)
-            .saturating_add(half_opt.map(|h| estimate_image_bytes(h)).unwrap_or(0));
+        let full_opt = self
+            .decoded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(Arc::clone);
+        let half_opt = self
+            .half_decoded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(Arc::clone);
+        let quarter_bytes = self
+            .quarter_decoded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_deref()
+            .map_or(0, estimate_image_bytes);
+        let eighth_bytes = self
+            .eighth_decoded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_deref()
+            .map_or(0, estimate_image_bytes);
         let icc = self.current_icc();
         pool.touch_and_evict(
             self.pyramid_id,
             self.persist_key(),
-            bytes,
-            Some(full_img),
-            half_opt,
+            quarter_bytes.saturating_add(eighth_bytes),
+            full_opt.as_ref(),
+            half_opt.as_ref(),
             icc.as_ref(),
             [
                 &self.decoded,
@@ -566,7 +638,7 @@ impl TilePyramid {
             guard.as_ref().map(Arc::clone)
         };
         if let Some(img) = existing {
-            self.touch_pool(&img, None);
+            self.touch_pool();
             return Ok(img);
         }
 
@@ -578,7 +650,7 @@ impl TilePyramid {
             .as_ref()
             .map(Arc::clone)
         {
-            self.touch_pool(&img, None);
+            self.touch_pool();
             return Ok(img);
         }
 
@@ -596,7 +668,7 @@ impl TilePyramid {
                     let mut ig = self.icc_profile.lock().unwrap_or_else(|p| p.into_inner());
                     *ig = Some(Arc::clone(icc));
                 }
-                self.touch_pool(&cached_full, cached_half.as_ref());
+                self.touch_pool();
                 return Ok(cached_full);
             }
         }
@@ -611,7 +683,7 @@ impl TilePyramid {
             let mut guard = self.decoded.lock().unwrap_or_else(|p| p.into_inner());
             Arc::clone(guard.get_or_insert_with(|| Arc::clone(&oriented)))
         };
-        self.touch_pool(&arc, None);
+        self.touch_pool();
         Ok(arc)
     }
 
@@ -661,28 +733,26 @@ impl TilePyramid {
         let half = self.ensure_downsampled_level(&self.half_decoded, &self.half_gate, || {
             self.ensure_decoded()
         })?;
-        if let Some(full) = self
-            .decoded
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(Arc::clone)
-        {
-            self.touch_pool(&full, Some(&half));
-        }
+        self.touch_pool();
         Ok(half)
     }
 
     fn ensure_quarter_decoded(&self) -> Result<Arc<DynamicImage>, AppError> {
-        self.ensure_downsampled_level(&self.quarter_decoded, &self.quarter_gate, || {
-            self.ensure_half_decoded()
-        })
+        let quarter =
+            self.ensure_downsampled_level(&self.quarter_decoded, &self.quarter_gate, || {
+                self.ensure_half_decoded()
+            })?;
+        self.touch_pool();
+        Ok(quarter)
     }
 
     fn ensure_eighth_decoded(&self) -> Result<Arc<DynamicImage>, AppError> {
-        self.ensure_downsampled_level(&self.eighth_decoded, &self.eighth_gate, || {
-            self.ensure_quarter_decoded()
-        })
+        let eighth =
+            self.ensure_downsampled_level(&self.eighth_decoded, &self.eighth_gate, || {
+                self.ensure_quarter_decoded()
+            })?;
+        self.touch_pool();
+        Ok(eighth)
     }
 
     fn lookup_preview_cache(&self) -> Option<Arc<[u8]>> {
@@ -711,10 +781,30 @@ impl TilePyramid {
         if let Some(hit) = self.lookup_preview_cache() {
             return Ok(hit);
         }
-        let img = self.ensure_decoded()?;
-        let preview = resize_max_edge(&img, PREVIEW_MAX_EDGE);
-        let icc = self.current_icc();
-        let encoded = encode_png_with_icc_arc(&preview, icc.as_deref())?;
+        let already_decoded = {
+            self.decoded
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .map(Arc::clone)
+        };
+        let encoded = if let Some(img) = already_decoded {
+            let preview = resize_max_edge(&img, PREVIEW_MAX_EDGE);
+            let icc = self.current_icc();
+            encode_png_with_icc_arc(&preview, icc.as_deref())?
+        } else {
+            let (raw, icc) = decode_with_limits_and_icc(self.handle.as_ref(), self.format_hint)?;
+            let oriented = apply_exif_orientation(raw, self.orientation);
+            let preview = resize_max_edge(&oriented, PREVIEW_MAX_EDGE);
+            drop(oriented);
+            if let Some(icc_bytes) = &icc {
+                let mut ig = self.icc_profile.lock().unwrap_or_else(|p| p.into_inner());
+                if ig.is_none() {
+                    *ig = Some(Arc::clone(icc_bytes));
+                }
+            }
+            encode_png_with_icc_arc(&preview, icc.as_deref())?
+        };
         {
             let mut guard = self.preview_cache.lock().unwrap_or_else(|p| p.into_inner());
             *guard = Some(Arc::clone(&encoded));
@@ -730,9 +820,46 @@ impl TilePyramid {
         Ok(self.preview_png_arc()?.to_vec())
     }
 
+    /// Generates and caches the preview PNG without pinning the full decoded bitmap in `DecodedImagePool`.
+    pub fn warm_preview_ephemeral(&self) -> Result<(), AppError> {
+        self.preview_png_arc().map(|_| ())
+    }
+
+    pub fn trim_caches(&self) {
+        *self.decoded.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.half_decoded.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .quarter_decoded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .eighth_decoded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        *self.preview_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.tile_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+
     pub fn thumb_png_arc(&self) -> Result<Arc<[u8]>, AppError> {
-        let img = self.ensure_decoded()?;
-        let thumb = resize_max_edge(&img, THUMB_MAX_EDGE);
+        let already_decoded = {
+            self.decoded
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .map(Arc::clone)
+        };
+        if let Some(img) = already_decoded {
+            let thumb = resize_max_edge(&img, THUMB_MAX_EDGE);
+            let icc = self.current_icc();
+            return encode_png_with_icc_arc(&thumb, icc.as_deref());
+        }
+        let preview_bytes = self.preview_png_arc()?;
+        let preview_img = image::load_from_memory_with_format(&preview_bytes, ImageFormat::Png)
+            .map_err(|e| AppError::internal(format!("decode preview thumb: {e}")))?;
+        let thumb = resize_max_edge(&preview_img, THUMB_MAX_EDGE);
         let icc = self.current_icc();
         encode_png_with_icc_arc(&thumb, icc.as_deref())
     }
@@ -915,7 +1042,14 @@ mod tests {
 
         let first_preview = p1.preview_png().expect("first preview");
         assert!(first_preview.starts_with(b"\x89PNG\r\n\x1a\n"));
-        assert_eq!(reads_first.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            pool.total_bytes(),
+            0,
+            "preview must not pin full decoded bitmap in pool"
+        );
+        assert!(p1.tile_png(0, 0, 0).is_ok());
+        assert!(pool.total_bytes() > 0);
+        assert_eq!(reads_first.load(Ordering::SeqCst), 2);
 
         // Simulate docClose dropping the first TilePyramid completely.
         drop(p1);
@@ -955,5 +1089,87 @@ mod tests {
         let out = half.to_rgb8();
         assert_eq!(out.get_pixel(0, 0).0, [100, 40, 80]);
         assert_eq!(out.get_pixel(2, 1).0, [200, 40, 80]);
+    }
+
+    #[test]
+    fn decoded_image_pool_accounts_all_pyramid_levels_clears_and_warms_ephemerally() {
+        assert_eq!(MAX_DECODED_POOL_BYTES, 160 * 1024 * 1024);
+
+        let pool = Arc::new(DecodedImagePool::new(160 * 1024 * 1024));
+        let preview_cache: SharedPreviewCache =
+            Arc::new(Mutex::new(ByteLruCache::new(4 * 1024 * 1024)));
+
+        // 1) quarter/eighth levels update pool accounted bytes & preserve cached_half across full touch
+        let mut p1 = TilePyramid::new(
+            make_png_handle("pyramid_levels.png", 400, 400),
+            1,
+            Some(ImageFormat::Png),
+        );
+        p1.set_decoded_pool(Arc::clone(&pool));
+        assert!(p1.tile_png(0, 0, 0).is_ok());
+        let bytes_full_only = pool.total_bytes();
+        assert!(p1.tile_png(1, 0, 0).is_ok());
+        let bytes_with_half = pool.total_bytes();
+        assert!(bytes_with_half > bytes_full_only);
+
+        assert!(p1.tile_png(2, 0, 0).is_ok());
+        assert!(p1.tile_png(3, 0, 0).is_ok());
+        let bytes_all_levels = pool.total_bytes();
+        assert!(bytes_all_levels > bytes_with_half);
+
+        // Re-touching full (level 0) preserves half/quarter/eighth byte accounting instead of overwriting it.
+        assert!(p1.tile_png(0, 0, 0).is_ok());
+        assert_eq!(pool.total_bytes(), bytes_all_levels);
+
+        pool.clear();
+        assert_eq!(pool.entry_count(), 0);
+        assert_eq!(pool.total_bytes(), 0);
+        assert!(p1.decoded.lock().unwrap().is_none());
+
+        // 2) Ephemeral warmup caches preview PNG without pinning decoded bitmap in DecodedImagePool.
+        let mut p2 = TilePyramid::new(
+            make_png_handle("ephemeral.png", 400, 400),
+            1,
+            Some(ImageFormat::Png),
+        );
+        p2.set_decoded_pool(Arc::clone(&pool));
+        p2.set_shared_preview_cache(Arc::clone(&preview_cache));
+        p2.warm_preview_ephemeral().expect("ephemeral warmup");
+        assert_eq!(pool.entry_count(), 0);
+        assert_eq!(pool.total_bytes(), 0);
+        assert!(p2.decoded.lock().unwrap().is_none());
+        assert!(p2
+            .preview_png()
+            .expect("cached ephemeral preview")
+            .starts_with(b"\x89PNG"));
+        assert_eq!(pool.entry_count(), 0);
+    }
+
+    #[test]
+    fn preview_and_thumb_do_not_pin_full_bitmap_in_decoded_pool() {
+        let pool = Arc::new(DecodedImagePool::new(160 * 1024 * 1024));
+        let preview_cache: SharedPreviewCache =
+            Arc::new(Mutex::new(ByteLruCache::new(4 * 1024 * 1024)));
+
+        let mut pyramid = TilePyramid::new(
+            make_png_handle("fit_view.png", 600, 600),
+            1,
+            Some(ImageFormat::Png),
+        );
+        pyramid.set_decoded_pool(Arc::clone(&pool));
+        pyramid.set_shared_preview_cache(Arc::clone(&preview_cache));
+
+        assert!(pyramid
+            .preview_png()
+            .expect("preview")
+            .starts_with(b"\x89PNG"));
+        assert!(pyramid.thumb_png().expect("thumb").starts_with(b"\x89PNG"));
+        assert_eq!(pool.entry_count(), 0);
+        assert_eq!(pool.total_bytes(), 0);
+        assert!(pyramid.decoded.lock().unwrap().is_none());
+
+        assert!(pyramid.tile_png(0, 0, 0).is_ok());
+        assert_eq!(pool.entry_count(), 1);
+        assert!(pool.total_bytes() > 0);
     }
 }

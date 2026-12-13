@@ -403,6 +403,12 @@ impl MediaLruCache {
         self.order.push_back(key.clone());
         self.entries.insert(key, MediaLruEntry { bytes, mime });
     }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
 }
 
 pub struct LazyMediaStore {
@@ -480,6 +486,10 @@ impl LazyMediaStore {
             guard.insert(media_id.to_string(), Arc::clone(&shared), mime);
         }
         Ok((shared, mime))
+    }
+
+    pub fn trim_caches(&self) {
+        self.cache.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 }
 

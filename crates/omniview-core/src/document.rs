@@ -187,6 +187,8 @@ pub trait DocumentProvider: Send + Sync {
     ) -> Result<serde_json::Value, AppError> {
         Err(AppError::unsupported_action(self.viewer_kind(), action))
     }
+    /// Best-effort cache/memory trim hook invoked under memory pressure or backgrounding.
+    fn trim_memory(&self) {}
 }
 
 /// Capability facet for serving binary assets (images, rendered PDF pages, Office media, EPUB resources).
@@ -235,6 +237,8 @@ pub trait DocumentSession: Send + Sync {
     fn as_exportable(&self) -> Option<&dyn ExportableDocument> {
         None
     }
+    /// Best-effort session cache trim hook invoked under memory pressure or backgrounding.
+    fn trim_memory(&self) {}
 }
 
 /// Phase 2+ editing capability using `&self` + interior mutability so sessions work safely inside `Arc<dyn DocumentSession>`.

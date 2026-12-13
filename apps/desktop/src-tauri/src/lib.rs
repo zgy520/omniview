@@ -14,7 +14,7 @@ mod tray;
 use host::{TauriEventSink, WindowsDesktopHost};
 use hotkey::{GlobalHotkeyManager, DEFAULT_SNAPSHOT_HOTKEY};
 use omniview_vfs::uri_from_local_path;
-use omniview_wiring::create_desktop_engine;
+use omniview_wiring::{create_desktop_engine_with_pdf_worker, PdfWorkerConfig};
 use shell::{
     is_allowed_webview_url, launch_external_url, normalize_arg_to_uri, resolve_launch_uri,
 };
@@ -104,8 +104,11 @@ pub fn run() {
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
             let sink = Arc::new(TauriEventSink::new(handle.clone()));
+            let pdf_worker = std::env::current_exe()
+                .ok()
+                .map(PdfWorkerConfig::for_executable);
             let engine = Arc::new(
-                create_desktop_engine(host, sink)
+                create_desktop_engine_with_pdf_worker(host, sink, pdf_worker)
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
             let initial_hotkey = engine

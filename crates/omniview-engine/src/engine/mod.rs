@@ -11,7 +11,7 @@ pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
 pub use event_bus::DomainEventBus;
 pub use registry::ProviderRegistry;
 
-use crate::fingerprint::{compute_fast_fingerprint, compute_full_blake3};
+use crate::fingerprint::{compute_full_blake3, compute_initial_fingerprints};
 use crate::logger::{LogLevel, SanitizedLogger};
 use omniview_core::{
     AdSlotConfig, AnchorCoordinate, AppError, CancelHandle, CancelToken, DocumentCapabilities,
@@ -254,6 +254,18 @@ impl EngineBuilder {
         self
     }
 
+    /// Configures an explicit Ed25519 verifying key hex for offline entitlement verification (tests/contracts).
+    pub fn with_entitlement_verifying_key_hex(
+        mut self,
+        public_key_hex: &str,
+    ) -> Result<Self, AppError> {
+        self.entitlement = Arc::new(EntitlementService::load_with_verifying_key_hex(
+            self.host.as_ref(),
+            public_key_hex,
+        )?);
+        Ok(self)
+    }
+
     /// Exposes the read-only VFS port so composition roots can inject it into providers (e.g. text/image).
     pub fn vfs_accessor(&self) -> Arc<dyn VfsAccessor> {
         Arc::clone(&self.vfs) as Arc<dyn VfsAccessor>
@@ -444,12 +456,13 @@ impl OmniViewEngine {
             );
         })?;
 
-        let fast_fp = compute_fast_fingerprint(handle_arc.as_ref())?;
+        let (fast_fp, sync_full_hash) = compute_initial_fingerprints(handle_arc.as_ref())?;
         let hlc_str = self.clock.now().to_canonical();
         let opened = self.storage.upsert_opened_file(
             self.host.device_id(),
             &uri,
             &fast_fp,
+            sync_full_hash.as_deref(),
             entry.size_bytes,
             &detected.mime_or_ext,
             &entry.name,
@@ -489,24 +502,53 @@ impl OmniViewEngine {
             viewer_kind: viewer_kind.to_string(),
         });
 
-        // Schedule background full BLAKE3 calculation on the bounded low-priority worker pool.
-        if opened.canonical_key.is_none() {
+        // Emit hash-computed events immediately for synchronously hashed small files, or schedule
+        // background full BLAKE3 calculation whenever the file exceeded the sync hash threshold.
+        if sync_full_hash.is_some() {
+            if let Some(canonical) = opened.canonical_key.clone() {
+                self.event_bus.publish(&DomainEvent::DocumentHashComputed {
+                    file_id: opened.file_id.clone(),
+                    canonical_key: canonical.clone(),
+                    merged_from: None,
+                });
+                self.sink.emit(EngineEvent::HashComputed {
+                    file_id: opened.file_id.clone(),
+                    canonical_key: canonical,
+                });
+            }
+        } else {
             let vfs = Arc::clone(&self.vfs);
             let storage = Arc::clone(&self.storage);
             let clock = Arc::clone(&self.clock);
             let sink = Arc::clone(&self.sink);
             let event_bus = Arc::clone(&self.event_bus);
             let sessions_ref = Arc::clone(&self.sessions);
+            let device_id = self.host.device_id().to_string();
             let file_id_bg = opened.file_id.clone();
             let uri_bg = uri.clone();
+            let fast_fp_bg = fast_fp.clone();
+            let size_bg = entry.size_bytes;
+            let mime_bg = detected.mime_or_ext.clone();
+            let name_bg = entry.name.clone();
+            let opened_had_canonical = opened.canonical_key.is_some();
             let cancel_bg = cancel_hash.clone();
 
             self.scheduler.submit(WorkPriority::Low, move || {
                 if let Ok(bg_handle) = vfs.open_read(&uri_bg) {
                     if let Ok(Some(hex)) = compute_full_blake3(bg_handle.as_ref(), &cancel_bg) {
                         let ts = clock.now().to_canonical();
-                        if let Ok((effective_file_id, canonical)) =
-                            storage.update_full_hash(&file_id_bg, &hex, &ts)
+                        if let Ok((effective_file_id, canonical)) = storage
+                            .reconcile_opened_file_hash(
+                                &device_id,
+                                &uri_bg,
+                                &file_id_bg,
+                                &fast_fp_bg,
+                                size_bg,
+                                &mime_bg,
+                                &name_bg,
+                                &hex,
+                                &ts,
+                            )
                         {
                             let merged_from = if effective_file_id != file_id_bg {
                                 let mut guard = sessions_ref
@@ -519,15 +561,17 @@ impl OmniViewEngine {
                             } else {
                                 None
                             };
-                            event_bus.publish(&DomainEvent::DocumentHashComputed {
-                                file_id: effective_file_id.clone(),
-                                canonical_key: canonical.clone(),
-                                merged_from,
-                            });
-                            sink.emit(EngineEvent::HashComputed {
-                                file_id: effective_file_id,
-                                canonical_key: canonical,
-                            });
+                            if !opened_had_canonical || merged_from.is_some() {
+                                event_bus.publish(&DomainEvent::DocumentHashComputed {
+                                    file_id: effective_file_id.clone(),
+                                    canonical_key: canonical.clone(),
+                                    merged_from,
+                                });
+                                sink.emit(EngineEvent::HashComputed {
+                                    file_id: effective_file_id,
+                                    canonical_key: canonical,
+                                });
+                            }
                         }
                     }
                 }
@@ -696,19 +740,36 @@ impl OmniViewEngine {
     }
 
     pub fn ad_slot_config(&self) -> AdSlotConfig {
-        let personalized_consent = self
+        let ad_consent_granted = self
             .storage
             .get_preference("ad_privacy_consent")
             .ok()
             .flatten()
             .and_then(|(_, v)| v.as_bool())
-            .unwrap_or(true);
+            .unwrap_or(false);
         AdSlotConfig {
-            enabled: personalized_consent,
+            enabled: ad_consent_granted,
             delay_ms: 1500,
-            consent_required: !personalized_consent,
+            consent_required: !ad_consent_granted,
             // Open-source Community builds ship with no live sponsor payload.
             payload_ready: false,
+        }
+    }
+
+    /// Best-effort cache trim across all active sessions and registered providers (e.g., on hide-to-tray).
+    pub fn trim_memory(&self) {
+        let sessions: Vec<Arc<dyn DocumentSession>> = {
+            let guard = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.values().map(|s| Arc::clone(&s.session)).collect()
+        };
+        for session in sessions {
+            session.trim_memory();
+        }
+        for provider in self.providers.iter() {
+            provider.trim_memory();
         }
     }
 }

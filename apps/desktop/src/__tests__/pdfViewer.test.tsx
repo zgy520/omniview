@@ -11,6 +11,7 @@ import {
   findActiveOutlineIndex,
 } from '../components/pdf/PdfSidebarPanel';
 import { PdfGoToPagePopover, resolvePageQuery } from '../components/pdf/PdfGoToPagePopover';
+import { PdfSearchBar } from '../components/pdf/PdfSearchBar';
 import {
   computeCropRenderScale,
   computeFullPageRenderScale,
@@ -28,7 +29,7 @@ import {
   unifySpreadPairContentBoxes,
 } from '../components/pdf/pdfReadingHelpers';
 import { initI18nWithManifest } from '../i18n';
-import { engineClient } from '../services/engineClient';
+import { buildPdfPageAssetUrl, engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
 import type {
@@ -2473,5 +2474,83 @@ describe('PdfViewer component', () => {
     await waitFor(() => {
       expect(screen.getByTestId('pdf-page-crop-0').getAttribute('src')).not.toBe(cropSrc1);
     });
+  });
+
+  it('shows truncated badge in PdfSearchBar and persists Lossless PNG render toggle', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    // 1) buildPdfPageAssetUrl emits lossless=1 only when enabled
+    expect(buildPdfPageAssetUrl(7, 0, 1.5, 0, { lossless: false })).not.toContain('lossless=1');
+    expect(buildPdfPageAssetUrl(7, 0, 1.5, 0, { lossless: true })).toContain('lossless=1');
+
+    // 2) PdfSearchBar renders pdf-search-truncated when searchTruncated is true
+    const inputRef = { current: null };
+    const { unmount: unmountBar } = render(
+      <I18nextProvider i18n={i18n}>
+        <PdfSearchBar
+          searchInputRef={inputRef}
+          searchQuery="alpha"
+          searchCaseSensitive={false}
+          searchWholeWord={false}
+          searching={false}
+          searchProgress={null}
+          searchMatchesCount={1000}
+          searchTruncated={true}
+          searchScannedNoText={false}
+          activeMatchIdx={0}
+          highlightsMuted={false}
+          sidebar="none"
+          onQueryChange={vi.fn()}
+          onEnter={vi.fn()}
+          onToggleCaseSensitive={vi.fn()}
+          onToggleWholeWord={vi.fn()}
+          onStopSearch={vi.fn()}
+          onStepHit={vi.fn()}
+          onToggleMuteHighlights={vi.fn()}
+          onOpenSearchSidebar={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('pdf-search-truncated')).toHaveTextContent('1000+ capped');
+    unmountBar();
+
+    // 3) Toggling pdf-lossless-render-btn persists pdf.lossless_render and appends lossless=1 to page URLs
+    useAppStore.getState().setPdfLosslessRender(false);
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 1,
+        title: 'lossless.pdf',
+        pages: makePdfPages(1),
+      }),
+    );
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 109 }} />
+      </I18nextProvider>,
+    );
+
+    const visual = await screen.findByTestId('pdf-page-visual-0');
+    expect(visual.querySelector('img')?.getAttribute('src')).not.toContain('lossless=1');
+
+    fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-lossless-render-btn'));
+
+    expect(prefsSetSpy).toHaveBeenCalledWith('pdf.lossless_render', true);
+    await waitFor(() => {
+      const imgs = screen.getByTestId('pdf-page-visual-0').querySelectorAll('img');
+      expect(imgs[0]?.getAttribute('src')).toContain('lossless=1');
+    });
+    useAppStore.getState().setPdfLosslessRender(false);
   });
 });

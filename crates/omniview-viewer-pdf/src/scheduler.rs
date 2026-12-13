@@ -1,4 +1,5 @@
 use omniview_core::CancelToken;
+use serde::{Deserialize, Serialize};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(15);
 /// Mirrors O'Reilly *Web Performance Engineering* Ch.13 cooperative scheduling:
 /// visible page renders preempt thumbnails and background search, with LIFO for
 /// freshest scroll viewports and bounded aging to prevent starvation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum RenderPriority {
     High = 0,
     Normal = 1,

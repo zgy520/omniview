@@ -255,7 +255,7 @@ impl OfficeViewerSession {
 
     pub fn read_docx_html(&self) -> Result<Arc<[u8]>, AppError> {
         match &self.backend {
-            OfficeBackend::Docx(d) => Ok(Arc::clone(&d.html)),
+            OfficeBackend::Docx(d) => d.read_html(),
             _ => Err(AppError::unsupported_format()),
         }
     }
@@ -387,9 +387,17 @@ impl DocumentSession for OfficeViewerSession {
 
     fn extract_text_stream(
         &self,
-        _sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+        sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
     ) -> Result<(), AppError> {
-        Ok(())
+        match &self.backend {
+            OfficeBackend::Spreadsheet(s) => s.extract_text_stream(sink),
+            OfficeBackend::Docx(d) => d.extract_text_stream(sink),
+            OfficeBackend::Pptx(p) => p.extract_text_stream(sink),
+            OfficeBackend::LegacyUnsupported => Err(AppError::unsupported_action(
+                "office",
+                "extract_text_stream",
+            )),
+        }
     }
 
     fn invoke(
@@ -429,6 +437,15 @@ impl DocumentSession for OfficeViewerSession {
 
     fn as_asset_provider(&self) -> Option<&dyn AssetProvider> {
         Some(self)
+    }
+
+    fn trim_memory(&self) {
+        match &self.backend {
+            OfficeBackend::Spreadsheet(s) => s.trim_caches(),
+            OfficeBackend::Docx(d) => d.trim_caches(),
+            OfficeBackend::Pptx(p) => p.trim_caches(),
+            OfficeBackend::LegacyUnsupported => {}
+        }
     }
 }
 
@@ -601,5 +618,147 @@ mod tests {
         if let Err(err) = slip_res {
             assert_eq!(err.code, ErrorCode::CorruptedDocument);
         }
+    }
+
+    fn build_zip_handle(uri_str: &str, files: &[(&str, &[u8])]) -> Arc<dyn ResourceHandle> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, data) in files {
+                zw.start_file(*name, opts).expect("start");
+                std::io::Write::write_all(&mut zw, data).expect("write");
+            }
+            zw.finish().expect("finish");
+        }
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse(uri_str).expect("uri"),
+            bytes: cursor.into_inner(),
+        })
+    }
+
+    #[test]
+    fn extract_text_stream_emits_real_chunks_for_docx_xlsx_and_pptx() {
+        // DOCX
+        let docx = build_zip_handle(
+            "file:///D:/offices/text.docx",
+            &[(
+                "word/document.xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Hello &amp; Welcome</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Second Paragraph</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#,
+            )],
+        );
+        let docx_session = OfficeViewerSession::open(docx, "docx").expect("open docx");
+        let mut docx_out = String::new();
+        let mut docx_offset = 0u64;
+        docx_session
+            .extract_text_stream(&mut |chunk| {
+                assert_eq!(chunk.byte_offset, docx_offset);
+                docx_offset += chunk.text.len() as u64;
+                docx_out.push_str(&chunk.text);
+                Ok(())
+            })
+            .expect("docx text stream");
+        assert!(docx_out.contains("Hello & Welcome"));
+        assert!(docx_out.contains("Second Paragraph"));
+
+        // XLSX
+        let xlsx = build_zip_handle(
+            "file:///D:/offices/text.xlsx",
+            &[
+                (
+                    "[Content_Types].xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+                ),
+                (
+                    "_rels/.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "xl/workbook.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+                ),
+                (
+                    "xl/_rels/workbook.xml.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Quarter</t></is></c><c r="B1"><v>42</v></c></row>
+  </sheetData>
+</worksheet>"#,
+                ),
+            ],
+        );
+        let xlsx_session = OfficeViewerSession::open(xlsx, "xlsx").expect("open xlsx");
+        let mut xlsx_out = String::new();
+        xlsx_session
+            .extract_text_stream(&mut |chunk| {
+                xlsx_out.push_str(&chunk.text);
+                Ok(())
+            })
+            .expect("xlsx text stream");
+        assert!(xlsx_out.contains("[Summary]"));
+        assert!(xlsx_out.contains("Quarter\t42"));
+
+        // PPTX
+        let pptx = build_zip_handle(
+            "file:///D:/offices/text.pptx",
+            &[
+                (
+                    "ppt/presentation.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+</p:presentation>"#,
+                ),
+                (
+                    "ppt/_rels/presentation.xml.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "ppt/slides/slide1.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Slide Headline</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+</p:sld>"#,
+                ),
+            ],
+        );
+        let pptx_session = OfficeViewerSession::open(pptx, "pptx").expect("open pptx");
+        let mut pptx_out = String::new();
+        pptx_session
+            .extract_text_stream(&mut |chunk| {
+                pptx_out.push_str(&chunk.text);
+                Ok(())
+            })
+            .expect("pptx text stream");
+        assert!(pptx_out.contains("Slide Headline"));
     }
 }

@@ -1447,6 +1447,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
               onSetPaperTone={() => {}}
               trimMargins
               onToggleTrimMargins={() => {}}
+              losslessRender={false}
+              onToggleLosslessRender={() => {}}
               canGoBack
               canGoForward
               onGoBack={() => {}}

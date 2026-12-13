@@ -16,7 +16,6 @@ use crate::json_tree::{
     read_json_node_small, TextJsonChildrenResponse, TextJsonNodeSliceResponse,
 };
 use omniview_core::{AppError, CancelToken, InvokeContext, WorkPriority, WorkScheduler};
-use omniview_viewer_text::index::is_utf16_encoding;
 use omniview_viewer_text::{TextInsightsFactory, TextInsightsPort, TextSessionBridge};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -247,13 +246,9 @@ impl TextInsightsSession {
         }
 
         let encoding = bridge.info().encoding;
-        let budget = if is_utf16_encoding(&encoding) {
-            FilterScanBudget::UNBOUNDED
-        } else {
-            FilterScanBudget {
-                max_matches: Some(FIRST_STAGE_TARGET_MATCHES),
-                max_bytes: Some(FIRST_STAGE_MAX_BYTES),
-            }
+        let budget = FilterScanBudget {
+            max_matches: Some(FIRST_STAGE_TARGET_MATCHES),
+            max_bytes: Some(FIRST_STAGE_MAX_BYTES),
         };
 
         let scan_out = scan_filter_large_chunked(

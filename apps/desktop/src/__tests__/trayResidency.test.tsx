@@ -1,10 +1,39 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DocOpenResponse } from '../types/core';
 import { App } from '../App';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
+
+function makeDoc(docId: number, uri: string, title: string, viewerKind = 'text'): DocOpenResponse {
+  return {
+    doc_id: docId,
+    file_id: `fid-${docId}`,
+    fast_fingerprint: `fp-${docId}`,
+    canonical_key: `key-${docId}`,
+    uri,
+    viewer_kind: viewerKind,
+    capabilities: {
+      read: true,
+      search: true,
+      outline: false,
+      text_extract: true,
+      edit: false,
+      export: false,
+    },
+    last_anchor: null,
+    zoom_scale: 1.0,
+    view_state: null,
+    metadata: {
+      title,
+      mime_or_ext: viewerKind === 'pdf' ? 'pdf' : 'txt',
+      size_bytes: 128,
+    },
+    open_ms: 5,
+  };
+}
 
 /**
  * Renders the shell and waits until startup has finished: the tray texts are sent only after
@@ -38,6 +67,9 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
       recentFiles: [],
       lastError: null,
       zenMode: false,
+      trayHibernated: false,
+      hibernatedDocIds: [],
+      protectedDocIds: [],
     });
   });
 
@@ -174,6 +206,92 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
         snapshot: '截图',
         quit: '退出',
       });
+    });
+  });
+
+  it('deep-hibernates open non-encrypted tabs on tray hide, skips protected encrypted PDF, and lazily wakes active tab first', async () => {
+    const doc1 = makeDoc(101, 'file:///D:/a.txt', 'a.txt');
+    const doc2 = makeDoc(102, 'file:///D:/b.txt', 'b.txt');
+    const docProtected = makeDoc(103, 'file:///D:/secret.pdf', 'secret.pdf', 'pdf');
+    useAppStore.setState({
+      tabs: [doc1, doc2, docProtected],
+      activeDocId: 101,
+      protectedDocIds: [103],
+    });
+
+    vi.spyOn(engineClient, 'windowHideToTray').mockResolvedValue(true);
+    const closeDocSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+    const reopened1 = makeDoc(201, 'file:///D:/a.txt', 'a.txt');
+    const reopened2 = makeDoc(202, 'file:///D:/b.txt', 'b.txt');
+    const openDocSpy = vi
+      .spyOn(engineClient, 'docOpen')
+      .mockImplementation(async (uri: string) => {
+        if (uri === 'file:///D:/a.txt') return reopened1;
+        if (uri === 'file:///D:/b.txt') return reopened2;
+        throw new Error(`unexpected open ${uri}`);
+      });
+    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    const closeWinSpy = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
+
+    let requestQuit: (() => void) | undefined;
+    vi.spyOn(engineClient, 'onQuitRequested').mockImplementation(async (handler) => {
+      requestQuit = handler;
+      return () => {};
+    });
+
+    await renderShell();
+
+    // 1. Hide to tray: unmounts viewer, closes non-protected sessions 101 and 102, keeps protected 103.
+    clickWindowClose();
+    await waitFor(() => {
+      expect(screen.getByTestId('tray-hibernated-placeholder')).toBeInTheDocument();
+    });
+    expect(closeDocSpy).toHaveBeenCalledWith(101);
+    expect(closeDocSpy).toHaveBeenCalledWith(102);
+    expect(closeDocSpy).not.toHaveBeenCalledWith(103);
+    expect(useAppStore.getState().tabs).toHaveLength(3);
+    expect(useAppStore.getState().hibernatedDocIds).toEqual([101, 102]);
+    expect(openDocSpy).not.toHaveBeenCalled();
+
+    // 2. Wake from tray via focus: lazily reopens ONLY active tab (101 -> 201), keeping 102 hibernated.
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => {
+      expect(openDocSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(openDocSpy).toHaveBeenCalledWith('file:///D:/a.txt');
+    await waitFor(() => {
+      expect(useAppStore.getState().activeDocId).toBe(201);
+    });
+    expect(useAppStore.getState().hibernatedDocIds).toEqual([102]);
+
+    // 3. Selecting background tab 102 wakes it lazily -> 202.
+    act(() => {
+      useAppStore.getState().selectTab(102);
+    });
+    await waitFor(() => {
+      expect(openDocSpy).toHaveBeenCalledWith('file:///D:/b.txt');
+    });
+    await waitFor(() => {
+      expect(useAppStore.getState().activeDocId).toBe(202);
+      expect(useAppStore.getState().hibernatedDocIds).toEqual([]);
+    });
+
+    // 4. Hide again and quit from tray: workspace_session retains all 3 tab URIs.
+    clickWindowClose();
+    await waitFor(() => {
+      expect(screen.getByTestId('tray-hibernated-placeholder')).toBeInTheDocument();
+    });
+    act(() => {
+      requestQuit?.();
+    });
+    await waitFor(() => {
+      expect(closeWinSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(prefsSetSpy).toHaveBeenCalledWith('workspace_session', {
+      open_uris: ['file:///D:/a.txt', 'file:///D:/b.txt', 'file:///D:/secret.pdf'],
+      active_uri: 'file:///D:/b.txt',
     });
   });
 });

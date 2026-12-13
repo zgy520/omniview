@@ -7,12 +7,16 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 pub const WORKER_FRAME_MAGIC: [u8; 4] = *b"OVWK";
 pub const MAX_WORKER_FRAME_BYTES: usize = 64 * 1024 * 1024;
+const DEFAULT_WORKER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -176,24 +180,49 @@ impl WorkerLaunchSpec {
 }
 
 struct RunningWorker {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: ChildStdout,
+    child: Arc<Mutex<Option<Child>>>,
+    stdin: Option<ChildStdin>,
+    rx: mpsc::Receiver<Result<(FrameKind, Vec<u8>), String>>,
+    reader_thread: Option<JoinHandle<()>>,
 }
 
 impl RunningWorker {
-    fn terminate(mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+    fn is_dead(&self) -> bool {
+        let mut guard = self.child.lock().unwrap_or_else(|p| p.into_inner());
+        match guard.as_mut() {
+            None => true,
+            Some(ch) => matches!(ch.try_wait(), Ok(Some(_)) | Err(_)),
+        }
     }
+
+    fn terminate(mut self) {
+        drop(self.stdin.take());
+        {
+            let mut guard = self.child.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(mut ch) = guard.take() {
+                let _ = ch.kill();
+                let _ = ch.wait();
+            }
+        }
+        if let Some(handle) = self.reader_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+enum WorkerWaitAbort {
+    Cancelled,
+    TimedOut,
 }
 
 /// Crash-isolated supervisor managing a `worker_process` child via framed stdin/stdout IPC.
 pub struct WorkerProcessSupervisor {
     plugin_id: String,
     launch: WorkerLaunchSpec,
+    request_timeout: Duration,
     next_req_id: AtomicU64,
     spawn_count: AtomicU64,
+    active_child: Mutex<Option<Arc<Mutex<Option<Child>>>>>,
     state: Mutex<Option<RunningWorker>>,
 }
 
@@ -202,10 +231,17 @@ impl WorkerProcessSupervisor {
         Self {
             plugin_id: plugin_id.into(),
             launch,
+            request_timeout: DEFAULT_WORKER_REQUEST_TIMEOUT,
             next_req_id: AtomicU64::new(1),
             spawn_count: AtomicU64::new(0),
+            active_child: Mutex::new(None),
             state: Mutex::new(None),
         }
+    }
+
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout.max(Duration::from_millis(1));
+        self
     }
 
     pub fn plugin_id(&self) -> &str {
@@ -230,35 +266,91 @@ impl WorkerProcessSupervisor {
             .stdin
             .take()
             .ok_or_else(|| AppError::plugin_crashed(&self.plugin_id, "missing worker stdin"))?;
-        let stdout = child
+        let mut stdout = child
             .stdout
             .take()
             .ok_or_else(|| AppError::plugin_crashed(&self.plugin_id, "missing worker stdout"))?;
+
+        let (tx, rx) = mpsc::channel();
+        let reader_thread = std::thread::spawn(move || loop {
+            match read_frame(&mut stdout) {
+                Ok(frame) => {
+                    if tx.send(Ok(frame)).is_err() {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(Err(err.to_string()));
+                    break;
+                }
+            }
+        });
+
+        let child_arc = Arc::new(Mutex::new(Some(child)));
+        *self
+            .active_child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&child_arc));
+
         Ok(RunningWorker {
-            child,
-            stdin,
-            stdout,
+            child: child_arc,
+            stdin: Some(stdin),
+            rx,
+            reader_thread: Some(reader_thread),
         })
+    }
+
+    fn terminate_worker_locked(&self, guard: &mut Option<RunningWorker>) {
+        *self
+            .active_child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        if let Some(dead) = guard.take() {
+            dead.terminate();
+        }
     }
 
     fn ensure_running<'a>(
         &self,
         guard: &'a mut Option<RunningWorker>,
     ) -> Result<&'a mut RunningWorker, AppError> {
-        let need_spawn = match guard.as_mut() {
+        let need_spawn = match guard.as_ref() {
             None => true,
-            Some(running) => matches!(running.child.try_wait(), Ok(Some(_)) | Err(_)),
+            Some(running) => running.is_dead(),
         };
         if need_spawn {
-            if let Some(old) = guard.take() {
-                old.terminate();
-            }
+            self.terminate_worker_locked(guard);
             *guard = Some(self.spawn_worker()?);
             self.spawn_count.fetch_add(1, Ordering::Relaxed);
         }
         guard
             .as_mut()
             .ok_or_else(|| AppError::plugin_crashed(&self.plugin_id, "worker unavailable"))
+    }
+
+    fn recv_frame_with_timeout(
+        &self,
+        running: &RunningWorker,
+        cancel: &CancelToken,
+    ) -> Result<Result<(FrameKind, Vec<u8>), String>, WorkerWaitAbort> {
+        let deadline = Instant::now() + self.request_timeout;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(WorkerWaitAbort::Cancelled);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(WorkerWaitAbort::TimedOut);
+            }
+            let wait_slice = (deadline - now).min(WORKER_POLL_INTERVAL);
+            match running.rx.recv_timeout(wait_slice) {
+                Ok(frame_res) => return Ok(frame_res),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Ok(Err("worker stdout closed".to_string()));
+                }
+            }
+        }
     }
 
     /// Sends a JSON-RPC request and awaits a JSON-RPC response; isolates worker crashes cleanly.
@@ -286,25 +378,42 @@ impl WorkerProcessSupervisor {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let running = self.ensure_running(&mut guard)?;
 
-        if let Err(err) = write_frame(&mut running.stdin, FrameKind::JsonRpc, &encoded) {
-            if let Some(dead) = guard.take() {
-                dead.terminate();
-            }
+        let write_res = match running.stdin.as_mut() {
+            Some(stdin) => write_frame(stdin, FrameKind::JsonRpc, &encoded),
+            None => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "worker stdin closed",
+            )),
+        };
+        if let Err(err) = write_res {
+            self.terminate_worker_locked(&mut guard);
             return Err(AppError::plugin_crashed(
                 &self.plugin_id,
                 format!("worker write failed: {err}"),
             ));
         }
 
-        match read_frame(&mut running.stdout) {
-            Ok((FrameKind::JsonRpc, payload)) => {
-                let resp: WorkerResponse = serde_json::from_slice(&payload).map_err(|e| {
-                    AppError::plugin_crashed(
-                        &self.plugin_id,
-                        format!("invalid worker json response: {e}"),
-                    )
-                })?;
+        let wait_res = {
+            let running_ref = guard
+                .as_ref()
+                .ok_or_else(|| AppError::plugin_crashed(&self.plugin_id, "worker unavailable"))?;
+            self.recv_frame_with_timeout(running_ref, cancel)
+        };
+
+        match wait_res {
+            Ok(Ok((FrameKind::JsonRpc, payload))) => {
+                let resp: WorkerResponse = match serde_json::from_slice(&payload) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        self.terminate_worker_locked(&mut guard);
+                        return Err(AppError::plugin_crashed(
+                            &self.plugin_id,
+                            format!("invalid worker json response: {e}"),
+                        ));
+                    }
+                };
                 if resp.id != req_id {
+                    self.terminate_worker_locked(&mut guard);
                     return Err(AppError::plugin_crashed(
                         &self.plugin_id,
                         format!("mismatched worker response id {}", resp.id),
@@ -318,17 +427,32 @@ impl WorkerProcessSupervisor {
                     }))
                 }
             }
-            Ok((FrameKind::BinaryAsset, _)) => Err(AppError::plugin_crashed(
-                &self.plugin_id,
-                "unexpected binary asset frame for json rpc",
-            )),
-            Err(err) => {
-                if let Some(dead) = guard.take() {
-                    dead.terminate();
-                }
+            Ok(Ok((FrameKind::BinaryAsset, _))) => {
+                self.terminate_worker_locked(&mut guard);
+                Err(AppError::plugin_crashed(
+                    &self.plugin_id,
+                    "unexpected binary asset frame for json rpc",
+                ))
+            }
+            Ok(Err(err)) => {
+                self.terminate_worker_locked(&mut guard);
                 Err(AppError::plugin_crashed(
                     &self.plugin_id,
                     format!("worker exited unexpectedly: {err}"),
+                ))
+            }
+            Err(WorkerWaitAbort::Cancelled) => {
+                self.terminate_worker_locked(&mut guard);
+                Err(AppError::internal("cancelled"))
+            }
+            Err(WorkerWaitAbort::TimedOut) => {
+                self.terminate_worker_locked(&mut guard);
+                Err(AppError::plugin_crashed(
+                    &self.plugin_id,
+                    format!(
+                        "worker request timed out after {}ms",
+                        self.request_timeout.as_millis()
+                    ),
                 ))
             }
         }
@@ -359,20 +483,39 @@ impl WorkerProcessSupervisor {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let running = self.ensure_running(&mut guard)?;
 
-        if let Err(err) = write_frame(&mut running.stdin, FrameKind::JsonRpc, &encoded) {
-            if let Some(dead) = guard.take() {
-                dead.terminate();
-            }
+        let write_res = match running.stdin.as_mut() {
+            Some(stdin) => write_frame(stdin, FrameKind::JsonRpc, &encoded),
+            None => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "worker stdin closed",
+            )),
+        };
+        if let Err(err) = write_res {
+            self.terminate_worker_locked(&mut guard);
             return Err(AppError::plugin_crashed(
                 &self.plugin_id,
                 format!("worker asset write failed: {err}"),
             ));
         }
 
-        match read_frame(&mut running.stdout) {
-            Ok((FrameKind::BinaryAsset, payload)) => {
-                let (resp_id, asset) = decode_binary_asset_frame(&payload)?;
+        let wait_res = {
+            let running_ref = guard
+                .as_ref()
+                .ok_or_else(|| AppError::plugin_crashed(&self.plugin_id, "worker unavailable"))?;
+            self.recv_frame_with_timeout(running_ref, cancel)
+        };
+
+        match wait_res {
+            Ok(Ok((FrameKind::BinaryAsset, payload))) => {
+                let (resp_id, asset) = match decode_binary_asset_frame(&payload) {
+                    Ok(decoded) => decoded,
+                    Err(e) => {
+                        self.terminate_worker_locked(&mut guard);
+                        return Err(e);
+                    }
+                };
                 if resp_id != req_id {
+                    self.terminate_worker_locked(&mut guard);
                     return Err(AppError::plugin_crashed(
                         &self.plugin_id,
                         format!("mismatched binary asset response id {resp_id}"),
@@ -380,42 +523,79 @@ impl WorkerProcessSupervisor {
                 }
                 Ok(asset)
             }
-            Ok((FrameKind::JsonRpc, payload)) => {
-                let resp: WorkerResponse = serde_json::from_slice(&payload).map_err(|e| {
-                    AppError::plugin_crashed(
+            Ok(Ok((FrameKind::JsonRpc, payload))) => {
+                let resp: WorkerResponse = match serde_json::from_slice(&payload) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        self.terminate_worker_locked(&mut guard);
+                        return Err(AppError::plugin_crashed(
+                            &self.plugin_id,
+                            format!("invalid worker error response: {e}"),
+                        ));
+                    }
+                };
+                if resp.id != req_id {
+                    self.terminate_worker_locked(&mut guard);
+                    return Err(AppError::plugin_crashed(
                         &self.plugin_id,
-                        format!("invalid worker error response: {e}"),
-                    )
-                })?;
+                        format!("mismatched worker error response id {}", resp.id),
+                    ));
+                }
                 Err(resp.error.unwrap_or_else(|| {
                     AppError::plugin_crashed(&self.plugin_id, "worker asset call failed")
                 }))
             }
-            Err(err) => {
-                if let Some(dead) = guard.take() {
-                    dead.terminate();
-                }
+            Ok(Err(err)) => {
+                self.terminate_worker_locked(&mut guard);
                 Err(AppError::plugin_crashed(
                     &self.plugin_id,
                     format!("worker crashed during asset transfer: {err}"),
+                ))
+            }
+            Err(WorkerWaitAbort::Cancelled) => {
+                self.terminate_worker_locked(&mut guard);
+                Err(AppError::internal("cancelled"))
+            }
+            Err(WorkerWaitAbort::TimedOut) => {
+                self.terminate_worker_locked(&mut guard);
+                Err(AppError::plugin_crashed(
+                    &self.plugin_id,
+                    format!(
+                        "worker asset request timed out after {}ms",
+                        self.request_timeout.as_millis()
+                    ),
                 ))
             }
         }
     }
 
     pub fn shutdown(&self) {
+        let active_child = self
+            .active_child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(child_arc) = active_child {
+            let mut ch_guard = child_arc.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(mut ch) = ch_guard.take() {
+                let _ = ch.kill();
+                let _ = ch.wait();
+            }
+        }
         let mut guard = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(mut running) = guard.take() {
-            let req = WorkerRequest {
-                id: 0,
-                method: "shutdown".to_string(),
-                params: serde_json::Value::Null,
-            };
-            if let Ok(bytes) = serde_json::to_vec(&req) {
-                let _ = write_frame(&mut running.stdin, FrameKind::JsonRpc, &bytes);
+            if let Some(mut stdin) = running.stdin.take() {
+                let req = WorkerRequest {
+                    id: 0,
+                    method: "shutdown".to_string(),
+                    params: serde_json::Value::Null,
+                };
+                if let Ok(bytes) = serde_json::to_vec(&req) {
+                    let _ = write_frame(&mut stdin, FrameKind::JsonRpc, &bytes);
+                }
             }
             running.terminate();
         }

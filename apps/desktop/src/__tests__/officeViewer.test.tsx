@@ -395,4 +395,98 @@ describe('OfficeViewer component', () => {
     fireEvent.click(screen.getByTestId('office-open-default-btn'));
     expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/offices/legacy.doc');
   });
+
+  it('displays honest truncated search badge in both SpreadsheetCanvasView and PptxStageView', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    // 1) Spreadsheet truncated search
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'spreadsheet',
+        sheets: [{ index: 0, name: 'BigSheet', row_count: 500, col_count: 2, hidden: false }],
+      }),
+    );
+    vi.spyOn(engineClient, 'officeSheetRange').mockResolvedValue({
+      sheet_index: 0,
+      sheet_name: 'BigSheet',
+      total_rows: 500,
+      total_cols: 2,
+      row_start: 0,
+      col_start: 0,
+      rows: [['Item 1', '10']],
+      cell_types: [[1, 2]],
+      cell_styles: [[0, 0]],
+      styles: [],
+      formulas: [],
+      merges: [],
+      col_widths: [100, 80],
+      row_heights: [24],
+      freeze_rows: 0,
+      freeze_cols: 0,
+    });
+    vi.spyOn(engineClient, 'officeSearchSheet').mockResolvedValue({
+      hits: [
+        { row: 0, col: 0, value: 'Item 1' },
+        { row: 1, col: 0, value: 'Item 2' },
+      ],
+      total_hits: 840,
+      truncated: true,
+    });
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 51 }} />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('office-sheet-scroller');
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const sheetSearchBar = await screen.findByTestId('office-search-bar');
+    const sheetInput = sheetSearchBar.querySelector('input')!;
+    fireEvent.change(sheetInput, { target: { value: 'Item' } });
+    fireEvent.keyDown(sheetInput, { key: 'Enter' });
+    const sheetBadge = await screen.findByTestId('office-search-truncated');
+    expect(sheetBadge).toHaveTextContent('2 of 840 shown');
+    unmount();
+
+    // 2) PPTX truncated search
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'pptx',
+        title: 'big_deck.pptx',
+        format_ext: 'pptx',
+        slide_count: 1,
+        slides: [{ slide_index: 0, title: 'Slide 1' }],
+      }),
+    );
+    vi.spyOn(engineClient, 'officeGetSlide').mockResolvedValue({
+      slide_index: 0,
+      title: 'Slide 1',
+      html: '<p>Deck match</p>',
+      aspect_ratio: 16 / 9,
+      canvas_width: 960,
+      canvas_height: 540,
+      notes: null,
+    });
+    vi.spyOn(engineClient, 'officeSearchPptx').mockResolvedValue({
+      hits: [{ slide_index: 0, title: 'Slide 1', snippet: 'Deck match' }],
+      total_hits: 320,
+      truncated: true,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer
+          tab={{ ...baseOfficeTab, doc_id: 52, uri: 'file:///D:/offices/big_deck.pptx' }}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('pptx-slide-stage');
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const pptxBar = await screen.findByTestId('office-search-bar');
+    const pptxInput = pptxBar.querySelector('input')!;
+    fireEvent.change(pptxInput, { target: { value: 'Deck' } });
+    fireEvent.keyDown(pptxInput, { key: 'Enter' });
+    const pptxBadge = await screen.findByTestId('office-search-truncated');
+    expect(pptxBadge).toHaveTextContent('1 of 320 shown');
+  });
 });

@@ -1533,6 +1533,14 @@ impl DocumentSession for TextViewerSession {
         }
         Ok(out)
     }
+
+    fn trim_memory(&self) {
+        *self.markdown_html.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        if let TextStorage::Large(large) = &*storage {
+            large.trim_caches();
+        }
+    }
 }
 
 #[cfg(test)]

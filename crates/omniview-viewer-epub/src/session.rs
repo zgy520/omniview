@@ -208,6 +208,12 @@ impl ChapterLruCache {
         self.order.push_back(spine_index);
         self.map.insert(spine_index, content);
     }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
 }
 
 pub struct EpubViewerSession {
@@ -262,7 +268,7 @@ impl EpubViewerSession {
             archive,
             package,
             chapter_cache: Mutex::new(ChapterLruCache::new()),
-            search_block_cache: Mutex::new(HashMap::new()),
+            search_block_cache: ChapterBlockCache::new(),
             layout_hints: OnceLock::new(),
         })
     }
@@ -424,10 +430,7 @@ impl EpubViewerSession {
     }
 
     pub fn search_cache_len(&self) -> usize {
-        self.search_block_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .len()
+        self.search_block_cache.len()
     }
 
     pub fn read_resource(&self, internal_path: &str) -> Result<(Vec<u8>, &'static str), AppError> {
@@ -733,6 +736,14 @@ impl DocumentSession for EpubViewerSession {
 
     fn as_asset_provider(&self) -> Option<&dyn AssetProvider> {
         Some(self)
+    }
+
+    fn trim_memory(&self) {
+        self.chapter_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.search_block_cache.clear();
     }
 }
 

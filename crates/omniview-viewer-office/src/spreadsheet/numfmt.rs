@@ -25,12 +25,24 @@ pub fn is_date_numfmt(num_fmt_id: u32, format_code: &str) -> bool {
     has_date_token && !clean.contains('#') && !clean.contains('0')
 }
 
+const EXCEL_1900_EPOCH_DAYS: i64 = 25569;
+const EXCEL_1904_EPOCH_DAYS: i64 = 24107;
+
 pub fn format_number_with_numfmt(value: f64, format_code: &str, num_fmt_id: u32) -> String {
+    format_number_with_numfmt_epoch(value, format_code, num_fmt_id, false)
+}
+
+pub fn format_number_with_numfmt_epoch(
+    value: f64,
+    format_code: &str,
+    num_fmt_id: u32,
+    is_date_1904: bool,
+) -> String {
     if !value.is_finite() {
         return format!("{value}");
     }
     if is_date_numfmt(num_fmt_id, format_code) {
-        return format_excel_serial_with_pattern(value, format_code, num_fmt_id);
+        return format_excel_serial_with_pattern(value, format_code, num_fmt_id, is_date_1904);
     }
 
     let trimmed = format_code.trim();
@@ -200,13 +212,23 @@ fn count_decimal_places(cleaned: &str) -> usize {
         .min(8)
 }
 
-fn format_excel_serial_with_pattern(serial: f64, format_code: &str, num_fmt_id: u32) -> String {
+fn format_excel_serial_with_pattern(
+    serial: f64,
+    format_code: &str,
+    num_fmt_id: u32,
+    is_date_1904: bool,
+) -> String {
     if !serial.is_finite() || serial < 0.0 {
         return format!("{serial}");
     }
     let whole_days = serial.floor() as i64;
     let frac = serial - (whole_days as f64);
-    let epoch_days = whole_days - 25569;
+    let base_epoch_days = if is_date_1904 {
+        EXCEL_1904_EPOCH_DAYS
+    } else {
+        EXCEL_1900_EPOCH_DAYS
+    };
+    let epoch_days = whole_days - base_epoch_days;
     let (year, month, day) = civil_from_days(epoch_days);
     let secs = (frac * 86400.0).round() as u32;
     let h = (secs / 3600) % 24;
@@ -237,16 +259,25 @@ fn format_excel_serial_with_pattern(serial: f64, format_code: &str, num_fmt_id: 
     }
 }
 
-/// Pure-Rust Excel serial date conversion (serial 0 = 1899-12-30, handling Excel 1900 leap quirk).
+/// Pure-Rust Excel serial date conversion (1900 system by default).
 pub fn format_excel_serial_date(serial: f64) -> String {
+    format_excel_serial_date_with_epoch(serial, false)
+}
+
+/// Pure-Rust Excel serial date conversion supporting both 1900 and 1904 date systems.
+pub fn format_excel_serial_date_with_epoch(serial: f64, is_date_1904: bool) -> String {
     if !serial.is_finite() || serial < 0.0 {
         return format!("{serial}");
     }
     let whole_days = serial.floor() as i64;
     let frac = serial - (whole_days as f64);
 
-    // Days since 1970-01-01: 1899-12-30 + whole_days -> unix epoch days = whole_days - 25569
-    let epoch_days = whole_days - 25569;
+    let base_epoch_days = if is_date_1904 {
+        EXCEL_1904_EPOCH_DAYS
+    } else {
+        EXCEL_1900_EPOCH_DAYS
+    };
+    let epoch_days = whole_days - base_epoch_days;
     let (year, month, day) = civil_from_days(epoch_days);
 
     let secs = (frac * 86400.0).round() as u32;
@@ -297,5 +328,22 @@ mod tests {
             "2025-01-01"
         );
         assert_eq!(format_number_with_numfmt(30.0, "General", 0), "30");
+    }
+
+    #[test]
+    fn formats_1904_date_system_epochs() {
+        assert_eq!(format_excel_serial_date_with_epoch(0.0, true), "1904-01-01");
+        assert_eq!(
+            format_excel_serial_date_with_epoch(44561.0, true),
+            "2026-01-01"
+        );
+        assert_eq!(
+            format_number_with_numfmt_epoch(44561.0, "yyyy-mm-dd", 14, true),
+            "2026-01-01"
+        );
+        assert_eq!(
+            format_number_with_numfmt_epoch(44562.0, "mm/dd/yyyy", 14, true),
+            "01/02/2026"
+        );
     }
 }

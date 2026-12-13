@@ -41,6 +41,7 @@ interface EntitlementModalProps {
   tocSide?: TocSide;
   onChangeTocSide?: (side: TocSide) => Promise<void>;
   onChangeDefaultFitMode?: (mode: DefaultViewportFitMode) => Promise<void>;
+  allowOfflineToken?: boolean;
 }
 
 export function EntitlementModal({
@@ -59,6 +60,7 @@ export function EntitlementModal({
   tocSide = 'left',
   onChangeTocSide,
   onChangeDefaultFitMode,
+  allowOfflineToken = false,
 }: EntitlementModalProps) {
   const { t } = useTranslation('common');
   const [tokenText, setTokenText] = useState('');
@@ -279,40 +281,50 @@ export function EntitlementModal({
           </label>
         </div>
 
-        <div className="flex flex-col gap-2">
-          <label className="text-xs font-medium text-[var(--ov-fg)]">
-            {t('entitlement.token_label')}
-          </label>
-          <textarea
-            rows={3}
-            value={tokenText}
-            onChange={(e) => setTokenText(e.target.value)}
-            placeholder={t('entitlement.token_placeholder')}
-            className="w-full rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-2 font-mono text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
-          />
-          {statusMessage && <div className="text-xs text-green-600">{statusMessage}</div>}
-          {errorMessage && <div className="text-xs text-[var(--ov-danger)]">{errorMessage}</div>}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={busy || !tokenText.trim()}
-              onClick={() => void handleApply()}
-              className="rounded-md bg-[var(--ov-fg)] px-3 py-1.5 text-xs font-medium text-[var(--ov-bg)] transition-opacity hover:opacity-85 disabled:opacity-40"
-            >
-              {t('entitlement.apply_token')}
-            </button>
-            {entitlement.tier !== 'free' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleClear()}
-                className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
-              >
-                {t('entitlement.clear_token')}
-              </button>
+        {(allowOfflineToken || entitlement.tier !== 'free') && (
+          <div className="flex flex-col gap-2">
+            {allowOfflineToken && (
+              <>
+                <label className="text-xs font-medium text-[var(--ov-fg)]">
+                  {t('entitlement.token_label')}
+                </label>
+                <textarea
+                  rows={3}
+                  value={tokenText}
+                  onChange={(e) => setTokenText(e.target.value)}
+                  placeholder={t('entitlement.token_placeholder')}
+                  className="w-full rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-2 font-mono text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+                />
+                {statusMessage && <div className="text-xs text-green-600">{statusMessage}</div>}
+                {errorMessage && (
+                  <div className="text-xs text-[var(--ov-danger)]">{errorMessage}</div>
+                )}
+              </>
             )}
+            <div className="flex flex-wrap items-center gap-2">
+              {allowOfflineToken && (
+                <button
+                  type="button"
+                  disabled={busy || !tokenText.trim()}
+                  onClick={() => void handleApply()}
+                  className="rounded-md bg-[var(--ov-fg)] px-3 py-1.5 text-xs font-medium text-[var(--ov-bg)] transition-opacity hover:opacity-85 disabled:opacity-40"
+                >
+                  {t('entitlement.apply_token')}
+                </button>
+              )}
+              {entitlement.tier !== 'free' && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleClear()}
+                  className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
+                >
+                  {t('entitlement.clear_token')}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

@@ -333,11 +333,21 @@ impl PluginManager {
     }
 
     pub fn uninstall_plugin(&self, plugin_id: &str) -> Result<bool, AppError> {
+        if !safe_component(plugin_id) {
+            return Err(AppError::plugin_verification_failed(plugin_id));
+        }
         let base_dir = self.plugin_root.join(plugin_id);
         if !base_dir.exists() {
             return Ok(false);
         }
-        fs::remove_dir_all(&base_dir)
+        let canon_root = fs::canonicalize(&self.plugin_root)
+            .map_err(|e| AppError::internal(format!("canonicalize plugin root: {e}")))?;
+        let canon_base = fs::canonicalize(&base_dir)
+            .map_err(|e| AppError::internal(format!("canonicalize plugin dir: {e}")))?;
+        if !canon_base.starts_with(&canon_root) || canon_base == canon_root {
+            return Err(AppError::plugin_verification_failed(plugin_id));
+        }
+        fs::remove_dir_all(&canon_base)
             .map_err(|e| AppError::internal(format!("remove plugin dir: {e}")))?;
         Ok(true)
     }
@@ -810,6 +820,39 @@ mod tests {
                 .code,
             ErrorCode::PluginVerificationFailed
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_rejects_path_traversal_and_unsafe_plugin_ids() {
+        let root = test_root("uninstall_traversal");
+        let plugins_dir = root.join("plugins");
+        let sibling_dir = root.join("sibling_secret");
+        fs::create_dir_all(&plugins_dir).unwrap();
+        fs::create_dir_all(&sibling_dir).unwrap();
+        let canary = sibling_dir.join("keep.txt");
+        fs::write(&canary, b"must-survive").unwrap();
+
+        let mgr = PluginManager::new(plugins_dir.clone(), PluginPolicy::DynamicDownload);
+        let abs_target = sibling_dir.to_string_lossy().into_owned();
+        for bad_id in [
+            "",
+            ".",
+            "..",
+            "../sibling_secret",
+            "..\\sibling_secret",
+            "foo/bar",
+            "foo\\bar",
+            &abs_target,
+        ] {
+            let err = mgr.uninstall_plugin(bad_id).unwrap_err();
+            assert_eq!(
+                err.code,
+                ErrorCode::PluginVerificationFailed,
+                "expected PluginVerificationFailed for {bad_id:?}"
+            );
+        }
+        assert!(canary.is_file());
         fs::remove_dir_all(root).unwrap();
     }
 }

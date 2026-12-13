@@ -47,6 +47,7 @@ export interface PdfPageSurfaceProps {
   disableTextSelection?: boolean;
   paperTone: PdfPaperToneMode;
   theme: ThemeId;
+  lossless?: boolean;
   contentBox: PdfContentBox | null;
   viewportCrop: PdfRenderCrop | null;
   nextReqId?: () => number;
@@ -107,6 +108,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   disableTextSelection = false,
   paperTone,
   theme,
+  lossless = false,
   contentBox,
   viewportCrop,
   getMetadataDelayMs,
@@ -150,8 +152,13 @@ export const PdfPageSurface = memo(function PdfPageSurface({
 
   // Deterministic low-res placeholder (req=0 -> browser HTTP cache hit across scroll/zoom).
   const lowSrc = useMemo(
-    () => buildPdfPageAssetUrl(docId, metric.page_index, 0.5, 0, { rotation, priority: 'normal' }),
-    [docId, metric.page_index, rotation],
+    () =>
+      buildPdfPageAssetUrl(docId, metric.page_index, 0.5, 0, {
+        rotation,
+        priority: 'normal',
+        lossless,
+      }),
+    [docId, metric.page_index, rotation, lossless],
   );
 
   // Double-buffered full-page crisp image: keeps previous loaded frame visible during zoom/resize (zero flicker).
@@ -253,6 +260,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
     const nextUrl = buildPdfPageAssetUrl(docId, metric.page_index, fullScale, 0, {
       rotation,
       priority: 'high',
+      lossless,
     });
     const timer = window.setTimeout(() => {
       if (!cancelled) {
@@ -264,7 +272,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [docId, metric.page_index, fullScale, rotation]);
+  }, [docId, metric.page_index, fullScale, rotation, lossless]);
 
   const cropKey =
     needsCrop && viewportCrop
@@ -286,6 +294,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
           rotation,
           crop: cropSnapshot,
           priority: 'high',
+          lossless,
         });
         setPendingCrop({ src, crop: cropSnapshot });
       }
@@ -297,7 +306,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
     };
     // `cropKey` captures exact value changes of `viewportCrop`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docId, metric.page_index, needsCrop, cropScale, rotation, cropKey]);
+  }, [docId, metric.page_index, needsCrop, cropScale, rotation, cropKey, lossless]);
 
   const activeCropDisplay = committedCrop;
   const sideways = rotation === 90 || rotation === 270;

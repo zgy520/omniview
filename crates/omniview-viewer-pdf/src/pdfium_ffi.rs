@@ -1303,6 +1303,7 @@ impl PdfiumDoc {
     /// Renders a full page or a normalized high-zoom cropped viewport tile (Scheme A)
     /// with `FPDF_ANNOT` (plus `FPDF_LCD_TEXT` for unrotated non-thumbnail pages),
     /// AcroForm `FPDF_FFLDraw`, native 90° rotation, and fast-path adaptive PNG / JPEG encoding.
+    #[allow(clippy::too_many_arguments)]
     pub fn render_page_encoded(
         &self,
         page_index: u32,
@@ -1310,6 +1311,7 @@ impl PdfiumDoc {
         rotation_deg: u16,
         crop: Option<PdfRenderCrop>,
         priority: RenderPriority,
+        lossless: bool,
         cancel: &CancelToken,
     ) -> Result<(Vec<u8>, &'static str), AppError> {
         if cancel.is_cancelled() {
@@ -1325,7 +1327,7 @@ impl PdfiumDoc {
             FPDF_ANNOT
         };
 
-        let (width_px, height_px, bgra) = guarded_ffi(
+        let (width_px, height_px, bgra, page_has_text) = guarded_ffi(
             priority,
             Some(cancel),
             |a| {
@@ -1474,7 +1476,19 @@ impl PdfiumDoc {
                     bgra_out.resize(row_bgra_len * (bmp_h as usize), 255);
                 }
 
-                Ok((bmp_w, bmp_h, bgra_out))
+                let page_has_text = if lossless {
+                    true
+                } else {
+                    let tp = unsafe { (a.text_load_page)(page) };
+                    if tp.is_null() {
+                        false
+                    } else {
+                        let _tg = TextPageGuard::new(tp, a.text_close_page);
+                        unsafe { (a.text_count_chars)(tp) > 0 }
+                    }
+                };
+
+                Ok((bmp_w, bmp_h, bgra_out, page_has_text))
             },
             &self.api,
         )?;
@@ -1487,7 +1501,10 @@ impl PdfiumDoc {
         let rgb = bgra_to_rgb(&bgra);
         drop(bgra);
 
-        if is_likely_high_entropy_photo(&rgb, width_px, height_px) {
+        // Protect text-bearing/hybrid pages (or explicit lossless requests) from lossy JPEG compression.
+        let allow_jpeg = !lossless && !page_has_text;
+
+        if allow_jpeg && is_likely_high_entropy_photo(&rgb, width_px, height_px) {
             let mut jpg_bytes =
                 Vec::with_capacity(((width_px as usize) * (height_px as usize) / 8).max(8192));
             let jpeg_encoder = JpegEncoder::new_with_quality(&mut jpg_bytes, ADAPTIVE_JPEG_QUALITY);
@@ -1508,7 +1525,8 @@ impl PdfiumDoc {
             .map_err(|e| AppError::internal(format!("encode pdf png: {e}")))?;
 
         let pixel_count = (width_px as usize).saturating_mul(height_px as usize);
-        if png_bytes.len() > ADAPTIVE_JPEG_PNG_THRESHOLD_BYTES
+        if allow_jpeg
+            && png_bytes.len() > ADAPTIVE_JPEG_PNG_THRESHOLD_BYTES
             && pixel_count >= ADAPTIVE_JPEG_MIN_PIXELS
         {
             let mut jpg_bytes = Vec::with_capacity(png_bytes.len() / 4);
@@ -1901,15 +1919,16 @@ impl PdfiumDoc {
             }
 
             let remaining_budget = MAX_MATCHES.saturating_sub(matches.len());
-            let (page_matches, page_char_count) = match guarded_ffi(
+            let (page_matches, page_char_count, page_hit_budget) = match guarded_ffi(
                 RenderPriority::Low,
                 Some(cancel),
                 |a| {
                     let mut found = Vec::new();
                     let mut char_count: usize = 0;
+                    let mut hit_budget = false;
                     let page = unsafe { (a.load_page)(self.doc, p_idx as c_int) };
                     if page.is_null() {
-                        return Ok((found, 0));
+                        return Ok((found, 0, false));
                     }
                     let _page_guard = PageGuard::new(page, a.close_page);
                     let w_pt = f64::from(unsafe { (a.get_page_width_f)(page) }.max(1.0));
@@ -1923,7 +1942,11 @@ impl PdfiumDoc {
                             unsafe { (a.text_find_start)(text_page, query_u16.as_ptr(), flags, 0) };
                         if !sch.is_null() {
                             while unsafe { (a.text_find_next)(sch) } != 0 {
-                                if cancel.is_cancelled() || found.len() >= remaining_budget {
+                                if cancel.is_cancelled() {
+                                    break;
+                                }
+                                if found.len() >= remaining_budget {
+                                    hit_budget = true;
                                     break;
                                 }
                                 let start_idx = unsafe { (a.text_get_sch_result_index)(sch) };
@@ -1975,7 +1998,7 @@ impl PdfiumDoc {
                             unsafe { (a.text_find_close)(sch) };
                         }
                     }
-                    Ok((found, char_count))
+                    Ok((found, char_count, hit_budget))
                 },
                 &self.api,
             ) {
@@ -1986,6 +2009,9 @@ impl PdfiumDoc {
 
             total_text_chars = total_text_chars.saturating_add(page_char_count);
             scanned_pages = p_idx + 1;
+            if page_hit_budget {
+                truncated = true;
+            }
             for m in page_matches {
                 if matches.len() >= MAX_MATCHES {
                     truncated = true;

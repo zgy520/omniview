@@ -565,4 +565,155 @@ describe('Full workspace session & per-file view state restoration', () => {
     fireEvent.keyDown(window, { key: '1', ctrlKey: true });
     expect(useAppStore.getState().activeDocId).toBe(902);
   });
+
+  it('opens launch file before restoring historical session tabs and keeps launch file active', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const openedOrder: string[] = [];
+
+    const makeTextTab = (docId: number, name: string): DocOpenResponse => ({
+      doc_id: docId,
+      file_id: `f-${docId}`,
+      uri: `file:///D:/docs/${name}`,
+      viewer_kind: 'text',
+      capabilities: {
+        read: true,
+        search: true,
+        outline: false,
+        text_extract: true,
+        edit: false,
+        export: false,
+      },
+      metadata: { title: name, mime_or_ext: 'log', size_bytes: 256 },
+      fast_fingerprint: `fp-${docId}`,
+      canonical_key: null,
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 1,
+    });
+
+    const launchTab = makeTextTab(950, 'double-clicked.log');
+    const hist1 = makeTextTab(951, 'old-1.log');
+    const hist2 = makeTextTab(952, 'old-2.log');
+
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'takeLaunchFileUri').mockResolvedValue(launchTab.uri);
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
+      if (key === 'workspace_session') {
+        return {
+          open_uris: [hist1.uri, launchTab.uri, hist2.uri],
+          active_uri: hist1.uri,
+        } as never;
+      }
+      return null;
+    });
+    vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+      openedOrder.push(uri);
+      if (uri === launchTab.uri) return launchTab;
+      if (uri === hist1.uri) return hist1;
+      return hist2;
+    });
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 1,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 10,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 1,
+      indexing_complete: true,
+      lines: [{ line_number: 0, byte_offset: 0, text: 'ok', truncated: false, total_line_bytes: 2 }],
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    const tabBar = await screen.findByTestId('tab-bar');
+    await waitFor(() => {
+      expect(within(tabBar).getByText('double-clicked.log')).toBeInTheDocument();
+      expect(within(tabBar).getByText('old-1.log')).toBeInTheDocument();
+      expect(within(tabBar).getByText('old-2.log')).toBeInTheDocument();
+    });
+
+    expect(openedOrder).toEqual([launchTab.uri, hist1.uri, hist2.uri]);
+    expect(useAppStore.getState().activeDocId).toBe(launchTab.doc_id);
+  });
+
+  it('survives non-critical startup IPC failures and still completes listeners, tray, launch, and restore', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    const launchTab: DocOpenResponse = {
+      doc_id: 960,
+      file_id: 'f-960',
+      uri: 'file:///D:/docs/urgent.log',
+      viewer_kind: 'text',
+      capabilities: {
+        read: true,
+        search: true,
+        outline: false,
+        text_extract: true,
+        edit: false,
+        export: false,
+      },
+      metadata: { title: 'urgent.log', mime_or_ext: 'log', size_bytes: 64 },
+      fast_fingerprint: 'fp-960',
+      canonical_key: null,
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 1,
+    };
+
+    vi.spyOn(engineClient, 'docListRecent').mockRejectedValue(new Error('recent failed'));
+    vi.spyOn(engineClient, 'adSlotConfig').mockRejectedValue(new Error('ad config failed'));
+    vi.spyOn(engineClient, 'getSnapshotHotkeyStatus').mockRejectedValue(
+      new Error('hotkey failed'),
+    );
+    vi.spyOn(engineClient, 'takeLaunchFileUri').mockResolvedValue(launchTab.uri);
+    vi.spyOn(engineClient, 'prefsGet').mockResolvedValue(null);
+    vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    vi.spyOn(engineClient, 'onEngineEvent').mockRejectedValue(new Error('event listen failed'));
+    const traySpy = vi.spyOn(engineClient, 'traySetLabels').mockResolvedValue();
+    vi.spyOn(engineClient, 'docOpen').mockResolvedValue(launchTab);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 1,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 10,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 1,
+      indexing_complete: true,
+      lines: [{ line_number: 0, byte_offset: 0, text: 'hi', truncated: false, total_line_bytes: 2 }],
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => {
+      expect(traySpy).toHaveBeenCalled();
+      expect(useAppStore.getState().activeDocId).toBe(960);
+    });
+    expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+  });
 });

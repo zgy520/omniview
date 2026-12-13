@@ -991,7 +991,8 @@ export function TextViewer({
       })
       .then((fn) => {
         unlisten = fn;
-      });
+      })
+      .catch(() => {});
     return () => {
       if (unlisten) unlisten();
     };

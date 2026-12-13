@@ -20,6 +20,7 @@ export interface PdfPresentationOverlayProps {
   rotation: PdfRotation;
   paperTone: PdfPaperToneMode;
   theme: ThemeId;
+  lossless?: boolean;
   nextReqId: () => number;
   onExternalLinkClick: (uri: string) => void;
 }
@@ -33,6 +34,7 @@ export function PdfPresentationOverlay({
   rotation,
   paperTone,
   theme,
+  lossless = false,
   nextReqId,
   onExternalLinkClick,
 }: PdfPresentationOverlayProps) {
@@ -249,6 +251,7 @@ export function PdfPresentationOverlay({
           disableTextSelection={true}
           paperTone={paperTone}
           theme={theme}
+          lossless={lossless}
           contentBox={null}
           viewportCrop={null}
           nextReqId={nextReqId}

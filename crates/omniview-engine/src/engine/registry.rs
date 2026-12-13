@@ -24,6 +24,10 @@ impl ProviderRegistry {
             .map(Arc::clone)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn DocumentProvider>> {
+        self.providers.iter()
+    }
+
     /// Four-stage format detection across all registered providers:
     /// 1. Magic Bytes > 2. Extension > 3. Heuristic (e.g. text/encoding) > 4. UnsupportedFormat.
     pub fn detect(

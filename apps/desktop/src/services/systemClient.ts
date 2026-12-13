@@ -109,7 +109,7 @@ export const systemClient = {
 
   async adSlotConfig(): Promise<AdSlotConfig> {
     if (!isTauriRuntime()) {
-      return { enabled: true, delay_ms: 1500, consent_required: false, payload_ready: true };
+      return { enabled: false, delay_ms: 1500, consent_required: true, payload_ready: false };
     }
     return invokeCoreCommand(CORE_COMMANDS.adSlotConfig);
   },

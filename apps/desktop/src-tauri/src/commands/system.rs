@@ -1,7 +1,9 @@
 use crate::shell::{
     launch_external_url, launch_open_with_default_app, launch_reveal_in_file_manager,
 };
-use crate::state::{release_shell_resources, spawn_engine, AppState, MAIN_WINDOW_LABEL};
+use crate::state::{
+    release_shell_resources, spawn_engine, AppState, MAIN_WINDOW_LABEL, SNAPSHOT_OVERLAY_LABEL,
+};
 use crate::tray::{self, TrayLabels};
 use omniview_core::{AdSlotConfig, AppError, EntitlementStatus};
 use omniview_engine::{
@@ -10,7 +12,8 @@ use omniview_engine::{
 };
 use omniview_vfs::uri_from_local_path;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -271,6 +274,24 @@ pub(crate) fn window_close(window: tauri::Window) -> Result<(), AppError> {
         .map_err(|e| AppError::internal(format!("window close: {e}")))
 }
 
+#[cfg(target_os = "windows")]
+fn trim_process_working_set() {
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn SetProcessWorkingSetSize(
+            process: *mut std::ffi::c_void,
+            minimum_working_set_size: usize,
+            maximum_working_set_size: usize,
+        ) -> i32;
+    }
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn trim_process_working_set() {}
+
 /// Hides the main window to the system tray. Returns `false` when there is no tray icon, so the
 /// caller can close for real instead of leaving a hidden window nobody can bring back.
 #[tauri::command]
@@ -283,6 +304,18 @@ pub(crate) fn window_hide_to_tray(app: tauri::AppHandle) -> Result<bool, AppErro
     };
     main.hide()
         .map_err(|e| AppError::internal(format!("window hide: {e}")))?;
+    if let Some(state) = app.try_state::<AppState>() {
+        if !state.snapshot_overlay_active.load(Ordering::SeqCst) {
+            if let Some(overlay) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {
+                let _ = overlay.destroy();
+            }
+        }
+        let engine = Arc::clone(&state.engine);
+        std::thread::spawn(move || {
+            engine.trim_memory();
+            trim_process_working_set();
+        });
+    }
     Ok(true)
 }
 

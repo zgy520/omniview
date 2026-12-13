@@ -1363,6 +1363,7 @@ fn renders_real_pdf_pages_extracts_text_and_searches_when_bundled_pdfium_present
                 rotation_deg: 90,
                 crop: None,
                 priority: RenderPriority::High,
+                lossless: false,
             },
             0,
         )
@@ -1390,6 +1391,7 @@ fn renders_real_pdf_pages_extracts_text_and_searches_when_bundled_pdfium_present
                     h: 0.5,
                 }),
                 priority: RenderPriority::High,
+                lossless: false,
             },
             0,
         )
@@ -1777,11 +1779,21 @@ fn persists_preferences_controls_ad_consent_and_rejects_invalid_entitlement_toke
         engine.entitlement_status().tier,
         omniview_core::EntitlementTier::Free
     );
-    assert!(engine.ad_slot_config().enabled);
+    // GDPR opt-in: ad slot consent defaults to off
+    let initial_ad = engine.ad_slot_config();
+    assert!(!initial_ad.enabled);
+    assert!(initial_ad.consent_required);
 
     engine
         .prefs_set("theme", serde_json::json!("dark"))
         .expect("set theme");
+    engine
+        .prefs_set("ad_privacy_consent", serde_json::json!(true))
+        .expect("set consent true");
+    let opted_in_ad = engine.ad_slot_config();
+    assert!(opted_in_ad.enabled);
+    assert!(!opted_in_ad.consent_required);
+
     engine
         .prefs_set("ad_privacy_consent", serde_json::json!(false))
         .expect("set consent false");
@@ -1791,6 +1803,14 @@ fn persists_preferences_controls_ad_consent_and_rejects_invalid_entitlement_toke
         .entitlement_apply_token("{\"sub\":\"x\",\"tier\":\"pro\",\"issued_at\":1,\"expires_at\":2,\"grace_until\":3,\"signature\":\"00\"}")
         .expect_err("forged token must fail");
     assert_eq!(err.code, omniview_core::ErrorCode::EntitlementRequired);
+
+    // Token signed with publicly-known RFC 8032 test vector #1 private seed must also be rejected
+    // when production entitlement key is not explicitly configured.
+    let rfc_token = r#"{"sub":"contract-qa","tier":"pro","issued_at":1700000000,"expires_at":4102444800,"grace_until":4105036800,"features":["batch_export"],"signature":"9c42d1bac011a2802bf8fb1f10e11b8e665dfbbc6f38ff57bb62c0348dbc208b637adc8363cc442087908634711563f68231f81d0ff9992560fdd39924b7a106"}"#;
+    let rfc_err = engine
+        .entitlement_apply_token(rfc_token)
+        .expect_err("RFC 8032 test token must fail in production engine");
+    assert_eq!(rfc_err.code, omniview_core::ErrorCode::EntitlementRequired);
 
     drop(engine);
     let engine2 = new_engine(host, sink).expect("reinit");
@@ -1912,13 +1932,15 @@ fn persists_bookmarks_across_restart_rename_and_truncation() {
         engine2.doc_close(open2.doc_id).expect("close 2");
     }
 
-    // 2. Rename/move same file to a new path -> fingerprint matches and preserves bookmark
+    // 2. Rename/move same file to a new path -> canonical key matches and preserves bookmark
     let moved_path = root.join("incident-renamed.log");
     fs::rename(&log_path, &moved_path).expect("rename moved");
     let moved_uri = uri_from_local_path(&moved_path).expect("moved uri");
+    let moved_file_id: String;
     {
         let engine3 = new_engine(host.clone(), sink.clone()).expect("engine 3");
         let open_moved = engine3.doc_open(moved_uri.as_str()).expect("open moved");
+        moved_file_id = open_moved.file_id.clone();
         let moved_bms = engine3
             .doc_list_bookmarks(open_moved.doc_id)
             .expect("moved bms");
@@ -1929,32 +1951,190 @@ fn persists_bookmarks_across_restart_rename_and_truncation() {
         engine3.doc_close(open_moved.doc_id).expect("close moved");
     }
 
-    // 3. Truncate active file externally -> reopened bookmark marks stale without failing
-    fs::write(&moved_path, b"short\n").expect("truncate log");
+    // 3. Replace file at the same path -> detached as new file identity without leaking old bookmarks
+    fs::write(&moved_path, b"short\n").expect("replace log");
     {
         let engine4 = new_engine(host, sink).expect("engine 4");
-        let open_trunc = engine4
-            .doc_open(moved_uri.as_str())
-            .expect("open truncated");
-        let trunc_bms = engine4
-            .doc_list_bookmarks(open_trunc.doc_id)
-            .expect("trunc bms");
-        assert_eq!(trunc_bms.len(), 1);
-        assert!(trunc_bms[0].stale);
-        assert!(trunc_bms[0].preview.is_none());
-        assert_eq!(trunc_bms[0].title, "Upstream down");
+        let open_replaced = engine4.doc_open(moved_uri.as_str()).expect("open replaced");
+        assert_ne!(
+            open_replaced.file_id, moved_file_id,
+            "replaced file at same path must not inherit old file_id"
+        );
+        assert!(
+            engine4
+                .doc_list_bookmarks(open_replaced.doc_id)
+                .expect("replaced bms")
+                .is_empty(),
+            "replaced file must not leak bookmarks from previous document"
+        );
+
+        // Out-of-range bookmark on the same file marks stale without failing
+        let out_of_range = engine4
+            .doc_upsert_bookmark(
+                open_replaced.doc_id,
+                None,
+                "Out of range".to_string(),
+                AnchorCoordinate::TextByteRange {
+                    start_byte: 4096,
+                    end_byte: 4096,
+                    line_hint: Some(99),
+                },
+            )
+            .expect("upsert out of range");
+        let listed = engine4
+            .doc_list_bookmarks(open_replaced.doc_id)
+            .expect("list out of range");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, out_of_range.id);
+        assert!(listed[0].stale);
+        assert!(listed[0].preview.is_none());
 
         let cleared = engine4
-            .doc_clear_bookmarks(open_trunc.doc_id)
+            .doc_clear_bookmarks(open_replaced.doc_id)
             .expect("clear all");
         assert_eq!(cleared, 1);
         assert!(engine4
-            .doc_list_bookmarks(open_trunc.doc_id)
+            .doc_list_bookmarks(open_replaced.doc_id)
             .expect("after clear")
             .is_empty());
-        engine4.doc_close(open_trunc.doc_id).expect("close trunc");
+        engine4
+            .doc_close(open_replaced.doc_id)
+            .expect("close replaced");
     }
 
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn isolates_large_files_with_same_head_tail_and_merges_renamed_large_file() {
+    let root = std::env::temp_dir().join(format!("omniview_large_id_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+
+    // Build two >1 MiB files with identical head 128 KiB and tail 128 KiB, differing only in the middle.
+    let size = 1_400_000usize;
+    let mut bytes_a = vec![b'A'; size];
+    let mut bytes_b = vec![b'A'; size];
+    for (idx, b) in bytes_a.iter_mut().enumerate() {
+        if idx % 64 == 63 {
+            *b = b'\n';
+        }
+    }
+    bytes_b.copy_from_slice(&bytes_a);
+    bytes_b[size / 2] = b'Z';
+
+    let path_a = root.join("large_a.log");
+    let path_b = root.join("large_b.log");
+    fs::write(&path_a, &bytes_a).expect("write a");
+    fs::write(&path_b, &bytes_b).expect("write b");
+
+    let uri_a = uri_from_local_path(&path_a).expect("uri a");
+    let uri_b = uri_from_local_path(&path_b).expect("uri b");
+
+    let engine = new_engine(host.clone(), sink.clone()).expect("engine");
+    let open_a = engine.doc_open(uri_a.as_str()).expect("open a");
+    assert!(open_a.canonical_key.is_none());
+
+    let anchor_a = AnchorCoordinate::TextByteRange {
+        start_byte: 128,
+        end_byte: 128,
+        line_hint: Some(2),
+    };
+    engine
+        .doc_upsert_bookmark(
+            open_a.doc_id,
+            None,
+            "Large A bookmark".to_string(),
+            anchor_a.clone(),
+        )
+        .expect("bookmark a");
+    engine
+        .doc_save_reading_state(open_a.doc_id, Some(anchor_a), 1.5, None)
+        .expect("save state a");
+
+    // Wait for background full BLAKE3 hash of A
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let computed_a = sink.events.lock().unwrap().iter().any(|e| {
+            matches!(
+                e,
+                omniview_core::EngineEvent::HashComputed { file_id, .. } if file_id == &open_a.file_id
+            )
+        });
+        if computed_a || std::time::Instant::now() >= deadline {
+            assert!(computed_a, "timed out waiting for hash_computed on large A");
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    // Open B (same head 64KB + tail 64KB + size, different middle)
+    let open_b = engine.doc_open(uri_b.as_str()).expect("open b");
+    assert_eq!(open_a.fast_fingerprint, open_b.fast_fingerprint);
+    assert_ne!(open_a.file_id, open_b.file_id);
+    assert!(open_b.last_anchor.is_none());
+    assert!(engine
+        .doc_list_bookmarks(open_b.doc_id)
+        .expect("bms b")
+        .is_empty());
+
+    // Wait for background full BLAKE3 hash of B; verify it still remains isolated from A
+    let deadline_b = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let computed_b = sink.events.lock().unwrap().iter().any(|e| {
+            matches!(
+                e,
+                omniview_core::EngineEvent::HashComputed { file_id, .. } if file_id == &open_b.file_id
+            )
+        });
+        if computed_b || std::time::Instant::now() >= deadline_b {
+            assert!(computed_b, "timed out waiting for hash_computed on large B");
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(engine
+        .doc_list_bookmarks(open_b.doc_id)
+        .expect("bms b post-hash")
+        .is_empty());
+
+    engine.doc_close(open_a.doc_id).expect("close a");
+    engine.doc_close(open_b.doc_id).expect("close b");
+
+    // Rename large A -> new path -> after background full BLAKE3 finishes, it merges back to A's file_id
+    let renamed_a = root.join("large_a_moved.log");
+    fs::rename(&path_a, &renamed_a).expect("rename a");
+    let renamed_uri = uri_from_local_path(&renamed_a).expect("renamed uri");
+    let open_renamed = engine
+        .doc_open(renamed_uri.as_str())
+        .expect("open renamed a");
+    assert_ne!(open_renamed.file_id, open_a.file_id);
+
+    let deadline_merge = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let merged = sink.events.lock().unwrap().iter().any(|e| {
+            matches!(
+                e,
+                omniview_core::EngineEvent::HashComputed { file_id, .. } if file_id == &open_a.file_id
+            ) && engine
+                .doc_list_bookmarks(open_renamed.doc_id)
+                .map(|bms| bms.len() == 1 && bms[0].title == "Large A bookmark")
+                .unwrap_or(false)
+        });
+        if merged || std::time::Instant::now() >= deadline_merge {
+            assert!(
+                merged,
+                "renamed large file should merge back to original file_id after background hash"
+            );
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    drop(engine);
     let _ = fs::remove_dir_all(&root);
 }
 

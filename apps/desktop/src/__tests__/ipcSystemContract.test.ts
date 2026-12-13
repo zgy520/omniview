@@ -111,14 +111,7 @@ describe('Rust-owned Preferences, Entitlement & AdSlot IPC contracts (M7)', () =
   });
 
   it('links ad_slot_config with ad_privacy_consent, keeps browser fallback, and validates errors', async () => {
-    expect(await systemClient.adSlotConfig()).toEqual({
-      enabled: true,
-      delay_ms: 1500,
-      consent_required: false,
-      payload_ready: false,
-    });
-
-    await systemClient.prefsSet('ad_privacy_consent', false);
+    // GDPR opt-in: consent defaults to off before user explicitly enables it.
     expect(await systemClient.adSlotConfig()).toEqual({
       enabled: false,
       delay_ms: 1500,
@@ -131,6 +124,14 @@ describe('Rust-owned Preferences, Entitlement & AdSlot IPC contracts (M7)', () =
       enabled: true,
       delay_ms: 1500,
       consent_required: false,
+      payload_ready: false,
+    });
+
+    await systemClient.prefsSet('ad_privacy_consent', false);
+    expect(await systemClient.adSlotConfig()).toEqual({
+      enabled: false,
+      delay_ms: 1500,
+      consent_required: true,
       payload_ready: false,
     });
 
@@ -155,10 +156,10 @@ describe('Rust-owned Preferences, Entitlement & AdSlot IPC contracts (M7)', () =
         offline_grace_active: false,
       });
       expect(await systemClient.adSlotConfig()).toEqual({
-        enabled: true,
+        enabled: false,
         delay_ms: 1500,
-        consent_required: false,
-        payload_ready: true,
+        consent_required: true,
+        payload_ready: false,
       });
     } finally {
       if (prevTauri !== undefined) {

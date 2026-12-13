@@ -968,7 +968,10 @@ export function PdfSidebarPanel({
                   })}
             </span>
             {searchTruncated && (
-              <span className="font-mono text-[10px] text-amber-600">
+              <span
+                data-testid="pdf-sidebar-search-truncated"
+                className="shrink-0 font-mono text-[10px] text-amber-600"
+              >
                 {t('pdf_viewer.search_truncated')}
               </span>
             )}

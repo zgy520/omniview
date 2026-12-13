@@ -5,20 +5,30 @@
 //! all provider registration and dependency injection happens exclusively here.
 
 use omniview_core::{AppError, EventSink, PlatformHost};
-use omniview_engine::{OmniViewEngine, ProviderRegistry};
+use omniview_engine::{EngineBuilder, OmniViewEngine, ProviderRegistry};
 use omniview_ext_text_insights::TextInsightsExtensionFactory;
 use omniview_viewer_epub::EpubViewerProvider;
 use omniview_viewer_image::ImageViewerProvider;
 use omniview_viewer_office::OfficeViewerProvider;
 use omniview_viewer_pdf::PdfViewerProvider;
+pub use omniview_viewer_pdf::{run_pdf_worker_stdio, PdfWorkerConfig};
 use omniview_viewer_text::TextViewerProvider;
 use std::sync::Arc;
 
-/// Builds a headless [`OmniViewEngine`] wired with all built-in Phase 1 viewers and pluggable extensions.
-pub fn create_desktop_engine(
+/// Builds a headless [`EngineBuilder`] wired with all built-in Phase 1 viewers and pluggable extensions.
+pub fn create_desktop_engine_builder(
     host: Arc<dyn PlatformHost>,
     sink: Arc<dyn EventSink>,
-) -> Result<OmniViewEngine, AppError> {
+) -> Result<EngineBuilder, AppError> {
+    create_desktop_engine_builder_with_pdf_worker(host, sink, None)
+}
+
+/// Builds a headless [`EngineBuilder`] with optional out-of-process PDFium worker isolation.
+pub fn create_desktop_engine_builder_with_pdf_worker(
+    host: Arc<dyn PlatformHost>,
+    sink: Arc<dyn EventSink>,
+    pdf_worker: Option<PdfWorkerConfig>,
+) -> Result<EngineBuilder, AppError> {
     let builder = OmniViewEngine::builder(host, sink)?;
     let vfs = builder.vfs_accessor();
     let plugin_resolver = builder.plugin_resolver();
@@ -26,9 +36,13 @@ pub fn create_desktop_engine(
     let text_insights = Arc::new(TextInsightsExtensionFactory::new(Some(Arc::clone(
         &scheduler,
     ))));
+    let pdf_provider = match pdf_worker {
+        Some(cfg) => PdfViewerProvider::new(Some(plugin_resolver)).with_worker_config(cfg),
+        None => PdfViewerProvider::new(Some(plugin_resolver)),
+    };
 
     Ok(builder
-        .register_provider(Arc::new(PdfViewerProvider::new(Some(plugin_resolver))))
+        .register_provider(Arc::new(pdf_provider))
         .register_provider(Arc::new(ImageViewerProvider::new(Some(Arc::clone(&vfs)))))
         .register_provider(Arc::new(EpubViewerProvider))
         .register_provider(Arc::new(OfficeViewerProvider))
@@ -36,8 +50,24 @@ pub fn create_desktop_engine(
             TextViewerProvider::new(Some(vfs))
                 .with_insights(text_insights)
                 .with_scheduler(scheduler),
-        ))
-        .build())
+        )))
+}
+
+/// Builds a headless [`OmniViewEngine`] wired with all built-in Phase 1 viewers and pluggable extensions.
+pub fn create_desktop_engine(
+    host: Arc<dyn PlatformHost>,
+    sink: Arc<dyn EventSink>,
+) -> Result<OmniViewEngine, AppError> {
+    Ok(create_desktop_engine_builder(host, sink)?.build())
+}
+
+/// Builds a headless [`OmniViewEngine`] with optional out-of-process PDFium worker isolation.
+pub fn create_desktop_engine_with_pdf_worker(
+    host: Arc<dyn PlatformHost>,
+    sink: Arc<dyn EventSink>,
+    pdf_worker: Option<PdfWorkerConfig>,
+) -> Result<OmniViewEngine, AppError> {
+    Ok(create_desktop_engine_builder_with_pdf_worker(host, sink, pdf_worker)?.build())
 }
 
 /// Builds a standalone [`ProviderRegistry`] with built-in viewers for format-detection tests.

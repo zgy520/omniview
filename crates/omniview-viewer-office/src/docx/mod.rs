@@ -13,15 +13,16 @@ use crate::docx::styles::{
 };
 use crate::docx::table::render_table;
 use crate::{BoxedReadSeek, DocxOutlineItem, DocxPageLayout};
-use omniview_core::{AppError, ResourceHandle};
+use omniview_core::{AppError, ResourceHandle, TextChunk};
 use roxmltree::{Document, Node};
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Seek};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use zip::ZipArchive;
 
 pub struct DocxDoc {
-    pub html: Arc<[u8]>,
+    resource: Arc<dyn ResourceHandle>,
+    html_cache: Mutex<Option<Arc<[u8]>>>,
     pub outline: Vec<DocxOutlineItem>,
     pub page_layout: Option<DocxPageLayout>,
     pub has_complex_elements: bool,
@@ -52,11 +53,7 @@ impl DocxDoc {
 
         let doc_xml =
             read_zip_text_limited(&mut archive, "word/document.xml", MAX_TEXT_ENTRY_BYTES)?;
-        let rels_map = read_rels_map(&mut archive, "word/_rels/document.xml.rels", "word");
         let styles = StyleRegistry::load(&mut archive);
-        let numbering = NumberingRegistry::load(&mut archive);
-        let footnotes = read_notes_map(&mut archive, "word/footnotes.xml", "footnote");
-        let endnotes = read_notes_map(&mut archive, "word/endnotes.xml", "endnote");
 
         let parsed = Document::parse(&doc_xml)
             .map_err(|_| AppError::corrupted_document("malformed word/document.xml"))?;
@@ -76,99 +73,778 @@ impl DocxDoc {
                 )
         });
 
-        let sect_pr = find_sect_pr(body);
-        let page_layout = sect_pr.and_then(parse_page_layout);
-        let (header_rel_id, footer_rel_id) = sect_pr
-            .map(extract_header_footer_refs)
-            .unwrap_or((None, None));
+        let page_layout = find_sect_pr(body).and_then(parse_page_layout);
+        let outline = scan_docx_outline(body, &styles);
+        let media = LazyMediaStore::new(Arc::clone(&resource), HashMap::new());
 
-        let mut used_media_ids: HashMap<String, String> = HashMap::new();
-        let mut used_footnotes: Vec<(String, String)> = Vec::new();
-        let mut outline = Vec::new();
-        let mut raw_html = String::with_capacity(doc_xml.len().min(65536));
-
-        // Optional header
-        if let Some(hdr_rid) = header_rel_id {
-            if let Some(hdr_part) = rels_map.get(&hdr_rid) {
-                if let Some(hdr_html) = render_header_footer_part(
-                    &mut archive,
-                    hdr_part,
-                    &styles,
-                    &numbering,
-                    &mut used_media_ids,
-                ) {
-                    raw_html.push_str("<header class=\"ov-docx-header\">");
-                    raw_html.push_str(&hdr_html);
-                    raw_html.push_str("</header>");
-                }
-            }
-        }
-
-        let mut ctx = DocxRenderCtx {
-            styles: &styles,
-            numbering: &numbering,
-            rels_map: &rels_map,
-            used_media_ids: &mut used_media_ids,
-            footnotes: &footnotes,
-            endnotes: &endnotes,
-            used_footnotes: &mut used_footnotes,
-            para_idx: 0,
-            emit_empty_paragraphs: true,
-            in_shape_textbox: false,
-            next_grad_id: 1,
-        };
-
-        let mut list_stack = ListStack::default();
-        for child in body.children().filter(|n| n.is_element()) {
-            render_body_element(
-                child,
-                &mut list_stack,
-                &mut outline,
-                &mut ctx,
-                &mut raw_html,
-            );
-        }
-        list_stack.close_all(&mut raw_html);
-
-        if !ctx.used_footnotes.is_empty() {
-            raw_html.push_str("<section class=\"ov-docx-footnotes\"><hr/><ol>");
-            for (note_id, note_text) in ctx.used_footnotes.iter() {
-                raw_html.push_str(&format!(
-                    "<li id=\"ov-fn-{}\">{}</li>",
-                    escape_html_text(note_id),
-                    escape_html_text(note_text)
-                ));
-            }
-            raw_html.push_str("</ol></section>");
-        }
-
-        // Optional footer
-        if let Some(ftr_rid) = footer_rel_id {
-            if let Some(ftr_part) = rels_map.get(&ftr_rid) {
-                if let Some(ftr_html) = render_header_footer_part(
-                    &mut archive,
-                    ftr_part,
-                    &styles,
-                    &numbering,
-                    &mut used_media_ids,
-                ) {
-                    raw_html.push_str("<footer class=\"ov-docx-footer\">");
-                    raw_html.push_str(&ftr_html);
-                    raw_html.push_str("</footer>");
-                }
-            }
-        }
-
-        let media = LazyMediaStore::new(resource, used_media_ids);
-        let clean_html = sanitize_office_html(&raw_html);
         Ok(Self {
-            html: Arc::from(clean_html.into_bytes().into_boxed_slice()),
+            resource,
+            html_cache: Mutex::new(None),
             outline,
             page_layout,
             has_complex_elements,
             media,
         })
     }
+
+    pub fn read_html(&self) -> Result<Arc<[u8]>, AppError> {
+        {
+            let guard = self.html_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(ref bytes) = *guard {
+                return Ok(Arc::clone(bytes));
+            }
+        }
+
+        let (html, used_media_ids) = render_docx_html(&self.resource)?;
+        self.media.register_media_paths(used_media_ids);
+
+        let mut guard = self.html_cache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(ref existing) = *guard {
+            return Ok(Arc::clone(existing));
+        }
+        *guard = Some(Arc::clone(&html));
+        Ok(html)
+    }
+
+    pub fn trim_caches(&self) {
+        *self.html_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.media.trim_caches();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_html_cached(&self) -> bool {
+        self.html_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+    }
+
+    pub fn extract_text_stream(
+        &self,
+        sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        const CHUNK_TARGET_BYTES: usize = 16 * 1024;
+        let cached_html = {
+            self.html_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .map(Arc::clone)
+        };
+        let Some(html_bytes) = cached_html else {
+            return stream_docx_body_xml_text(self.resource.as_ref(), CHUNK_TARGET_BYTES, sink);
+        };
+        let html = std::str::from_utf8(&html_bytes)
+            .map_err(|_| AppError::corrupted_document("docx html is not valid utf-8"))?;
+
+        let mut plain = String::new();
+        let mut cursor = 0usize;
+        let mut byte_offset = 0u64;
+
+        while let Some(rel_lt) = html[cursor..].find('<') {
+            let abs_lt = cursor + rel_lt;
+            if abs_lt > cursor {
+                append_unescaped_html(&html[cursor..abs_lt], &mut plain);
+            }
+            let Some(rel_gt) = html[abs_lt..].find('>') else {
+                cursor = html.len();
+                break;
+            };
+            let abs_gt = abs_lt + rel_gt;
+            let tag_inner = html[abs_lt + 1..abs_gt].trim();
+            let tag_name = tag_inner
+                .trim_start_matches('/')
+                .split(|c: char| c.is_ascii_whitespace() || c == '/')
+                .next()
+                .unwrap_or("");
+            let is_closing_or_br =
+                tag_inner.starts_with('/') || tag_name.eq_ignore_ascii_case("br");
+            if is_closing_or_br
+                && matches!(
+                    tag_name.to_ascii_lowercase().as_str(),
+                    "p" | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "li"
+                        | "tr"
+                        | "br"
+                        | "header"
+                        | "footer"
+                        | "blockquote"
+                )
+            {
+                if !plain.is_empty() && !plain.ends_with('\n') {
+                    plain.push('\n');
+                }
+            } else if is_closing_or_br
+                && (tag_name.eq_ignore_ascii_case("td") || tag_name.eq_ignore_ascii_case("th"))
+                && !plain.is_empty()
+                && !plain.ends_with('\t')
+                && !plain.ends_with('\n')
+            {
+                plain.push('\t');
+            }
+            if plain.len() >= CHUNK_TARGET_BYTES {
+                let text = std::mem::take(&mut plain);
+                let len = text.len() as u64;
+                sink(TextChunk { text, byte_offset })?;
+                byte_offset += len;
+            }
+            cursor = abs_gt + 1;
+        }
+        if cursor < html.len() {
+            append_unescaped_html(&html[cursor..], &mut plain);
+        }
+
+        let trimmed = plain.trim();
+        if !trimmed.is_empty() {
+            sink(TextChunk {
+                text: trimmed.to_string(),
+                byte_offset,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+type RenderedDocxHtml = (Arc<[u8]>, HashMap<String, String>);
+
+fn render_docx_html(resource: &Arc<dyn ResourceHandle>) -> Result<RenderedDocxHtml, AppError> {
+    let reader = resource.open_seekable_reader()?;
+    let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
+        .map_err(|_| AppError::corrupted_document("invalid docx zip archive"))?;
+
+    validate_zip_archive(&mut archive)?;
+
+    let doc_xml = read_zip_text_limited(&mut archive, "word/document.xml", MAX_TEXT_ENTRY_BYTES)?;
+    let rels_map = read_rels_map(&mut archive, "word/_rels/document.xml.rels", "word");
+    let styles = StyleRegistry::load(&mut archive);
+    let numbering = NumberingRegistry::load(&mut archive);
+    let footnotes = read_notes_map(&mut archive, "word/footnotes.xml", "footnote");
+    let endnotes = read_notes_map(&mut archive, "word/endnotes.xml", "endnote");
+
+    let parsed = Document::parse(&doc_xml)
+        .map_err(|_| AppError::corrupted_document("malformed word/document.xml"))?;
+
+    let Some(body) = parsed
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "body")
+    else {
+        return Err(AppError::corrupted_document("missing word/body"));
+    };
+
+    let sect_pr = find_sect_pr(body);
+    let (header_rel_id, footer_rel_id) = sect_pr
+        .map(extract_header_footer_refs)
+        .unwrap_or((None, None));
+
+    let mut used_media_ids: HashMap<String, String> = HashMap::new();
+    let mut used_footnotes: Vec<(String, String)> = Vec::new();
+    let mut outline = Vec::new();
+    let mut raw_html = String::with_capacity(doc_xml.len().min(65536));
+
+    // Optional header
+    if let Some(hdr_rid) = header_rel_id {
+        if let Some(hdr_part) = rels_map.get(&hdr_rid) {
+            if let Some(hdr_html) = render_header_footer_part(
+                &mut archive,
+                hdr_part,
+                &styles,
+                &numbering,
+                &mut used_media_ids,
+            ) {
+                raw_html.push_str("<header class=\"ov-docx-header\">");
+                raw_html.push_str(&hdr_html);
+                raw_html.push_str("</header>");
+            }
+        }
+    }
+
+    let mut ctx = DocxRenderCtx {
+        styles: &styles,
+        numbering: &numbering,
+        rels_map: &rels_map,
+        used_media_ids: &mut used_media_ids,
+        footnotes: &footnotes,
+        endnotes: &endnotes,
+        used_footnotes: &mut used_footnotes,
+        para_idx: 0,
+        emit_empty_paragraphs: true,
+        in_shape_textbox: false,
+        next_grad_id: 1,
+    };
+
+    let mut list_stack = ListStack::default();
+    for child in body.children().filter(|n| n.is_element()) {
+        render_body_element(
+            child,
+            &mut list_stack,
+            &mut outline,
+            &mut ctx,
+            &mut raw_html,
+        );
+    }
+    list_stack.close_all(&mut raw_html);
+
+    if !ctx.used_footnotes.is_empty() {
+        raw_html.push_str("<section class=\"ov-docx-footnotes\"><hr/><ol>");
+        for (note_id, note_text) in ctx.used_footnotes.iter() {
+            raw_html.push_str(&format!(
+                "<li id=\"ov-fn-{}\">{}</li>",
+                escape_html_text(note_id),
+                escape_html_text(note_text)
+            ));
+        }
+        raw_html.push_str("</ol></section>");
+    }
+
+    // Optional footer
+    if let Some(ftr_rid) = footer_rel_id {
+        if let Some(ftr_part) = rels_map.get(&ftr_rid) {
+            if let Some(ftr_html) = render_header_footer_part(
+                &mut archive,
+                ftr_part,
+                &styles,
+                &numbering,
+                &mut used_media_ids,
+            ) {
+                raw_html.push_str("<footer class=\"ov-docx-footer\">");
+                raw_html.push_str(&ftr_html);
+                raw_html.push_str("</footer>");
+            }
+        }
+    }
+
+    let clean_html = sanitize_office_html(&raw_html);
+    Ok((
+        Arc::from(clean_html.into_bytes().into_boxed_slice()),
+        used_media_ids,
+    ))
+}
+
+fn scan_docx_outline(body: Node<'_, '_>, styles: &StyleRegistry) -> Vec<DocxOutlineItem> {
+    let mut outline = Vec::new();
+    let mut para_idx: u32 = 0;
+    for child in body.children().filter(|n| n.is_element()) {
+        scan_body_element_outline(child, styles, &mut para_idx, &mut outline);
+    }
+    outline
+}
+
+fn scan_body_element_outline(
+    node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    outline: &mut Vec<DocxOutlineItem>,
+) {
+    match node.tag_name().name() {
+        "p" => scan_paragraph_outline(node, styles, para_idx, Some(outline)),
+        "tbl" => scan_table_outline(node, styles, para_idx),
+        "sdt" => {
+            if let Some(content) = child_named(node, "sdtContent") {
+                for inner in content.children().filter(|n| n.is_element()) {
+                    scan_body_element_outline(inner, styles, para_idx, outline);
+                }
+            }
+        }
+        "ins" => {
+            for inner in node.children().filter(|n| n.is_element()) {
+                scan_body_element_outline(inner, styles, para_idx, outline);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scan_paragraph_outline(
+    p_node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    outline: Option<&mut Vec<DocxOutlineItem>>,
+) {
+    let idx = *para_idx;
+    *para_idx += 1;
+
+    let ppr = child_named(p_node, "pPr");
+    let pstyle_id = ppr
+        .and_then(|p| child_named(p, "pStyle"))
+        .and_then(|n| attr_local(n, "val"));
+    let mut para_style = styles.resolve_para_style(pstyle_id);
+    if let Some(ppr_node) = ppr {
+        para_style.apply_overlay(&parse_ppr(ppr_node, &styles.theme));
+    }
+
+    let mut plain_text = String::new();
+    scan_p_children_outline(p_node, styles, para_idx, &mut plain_text);
+
+    if let Some(out) = outline {
+        if let Some(level) = para_style.heading_level {
+            let lvl = level.clamp(1, 6);
+            let title_trimmed = plain_text.trim().to_string();
+            if !title_trimmed.is_empty() {
+                out.push(DocxOutlineItem {
+                    title: title_trimmed,
+                    level: lvl,
+                    paragraph_index: idx,
+                });
+            }
+        }
+    }
+}
+
+fn scan_p_children_outline(
+    node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    plain_text: &mut String,
+) {
+    for child in node.children().filter(|n| n.is_element()) {
+        match child.tag_name().name() {
+            "r" => scan_run_outline(child, styles, para_idx, plain_text),
+            "hyperlink" => {
+                for inner in child.children().filter(|n| n.is_element()) {
+                    if inner.tag_name().name() == "r" {
+                        scan_run_outline(inner, styles, para_idx, plain_text);
+                    }
+                }
+            }
+            "AlternateContent" => scan_alt_content_outline(child, styles, para_idx, plain_text),
+            "ins" => scan_p_children_outline(child, styles, para_idx, plain_text),
+            "sdt" => {
+                if let Some(content) = child_named(child, "sdtContent") {
+                    scan_p_children_outline(content, styles, para_idx, plain_text);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn scan_run_outline(
+    run_node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    plain_accum: &mut String,
+) {
+    for child in run_node.children().filter(|n| n.is_element()) {
+        match child.tag_name().name() {
+            "t" => {
+                if let Some(txt) = child.text() {
+                    plain_accum.push_str(txt);
+                }
+            }
+            "tab" => plain_accum.push(' '),
+            "AlternateContent" => scan_alt_content_outline(child, styles, para_idx, plain_accum),
+            "drawing" => scan_drawing_outline(child, styles, para_idx, plain_accum),
+            "pict" => scan_pict_outline(child, styles, para_idx, plain_accum),
+            _ => {}
+        }
+    }
+}
+
+fn scan_alt_content_outline(
+    alt_node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    plain_accum: &mut String,
+) {
+    let mut rendered_choice = false;
+    for choice in alt_node
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "Choice")
+    {
+        let mut choice_has_content = false;
+        for ch in choice.children().filter(|n| n.is_element()) {
+            match ch.tag_name().name() {
+                "drawing" if scan_drawing_outline_nonempty(ch, styles, para_idx, plain_accum) => {
+                    choice_has_content = true;
+                }
+                "pict" if scan_pict_outline_nonempty(ch, styles, para_idx, plain_accum) => {
+                    choice_has_content = true;
+                }
+                _ => {}
+            }
+        }
+        if choice_has_content {
+            rendered_choice = true;
+            break;
+        }
+    }
+    if !rendered_choice {
+        if let Some(fb) = child_named(alt_node, "Fallback") {
+            for ch in fb.children().filter(|n| n.is_element()) {
+                match ch.tag_name().name() {
+                    "drawing" => scan_drawing_outline(ch, styles, para_idx, plain_accum),
+                    "pict" => scan_pict_outline(ch, styles, para_idx, plain_accum),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn scan_drawing_outline(
+    drawing_node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    plain_accum: &mut String,
+) {
+    let _ = scan_drawing_outline_nonempty(drawing_node, styles, para_idx, plain_accum);
+}
+
+fn scan_drawing_outline_nonempty(
+    drawing_node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    plain_accum: &mut String,
+) -> bool {
+    if let Some(wpc_node) = drawing_node
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "wpc")
+    {
+        scan_wpc_outline(wpc_node, styles, para_idx, plain_accum);
+        return true;
+    }
+    if let Some(wgp_node) = drawing_node
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "wgp")
+    {
+        scan_wgp_outline(wgp_node, styles, para_idx, plain_accum);
+        return true;
+    }
+    if let Some(wsp_node) = drawing_node
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "wsp")
+    {
+        scan_wsp_outline(wsp_node, styles, para_idx, plain_accum);
+        return true;
+    }
+    drawing_node
+        .descendants()
+        .any(|n| n.is_element() && n.tag_name().name() == "blip")
+}
+
+fn scan_wpc_outline(
+    wpc_node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    plain_accum: &mut String,
+) {
+    for child in wpc_node.children().filter(|n| n.is_element()) {
+        match child.tag_name().name() {
+            "wsp" => scan_wsp_outline(child, styles, para_idx, plain_accum),
+            "wgp" => scan_wgp_outline(child, styles, para_idx, plain_accum),
+            _ => {}
+        }
+    }
+}
+
+fn scan_wgp_outline(
+    wgp_node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    plain_accum: &mut String,
+) {
+    for child in wgp_node.children().filter(|n| n.is_element()) {
+        match child.tag_name().name() {
+            "wsp" => scan_wsp_outline(child, styles, para_idx, plain_accum),
+            "wgp" => scan_wgp_outline(child, styles, para_idx, plain_accum),
+            _ => {}
+        }
+    }
+}
+
+fn scan_wsp_outline(
+    wsp_node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    plain_accum: &mut String,
+) {
+    if let Some(tc) = child_named(wsp_node, "txbx").and_then(|tb| child_named(tb, "txbxContent")) {
+        for child in tc.children().filter(|n| n.is_element()) {
+            match child.tag_name().name() {
+                "p" => {
+                    for t in child
+                        .descendants()
+                        .filter(|n| n.is_element() && n.tag_name().name() == "t")
+                    {
+                        if let Some(txt) = t.text() {
+                            plain_accum.push_str(txt);
+                        }
+                    }
+                    scan_paragraph_outline(child, styles, para_idx, None);
+                }
+                "tbl" => scan_table_outline(child, styles, para_idx),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn scan_pict_outline(
+    pict_node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    plain_accum: &mut String,
+) {
+    let _ = scan_pict_outline_nonempty(pict_node, styles, para_idx, plain_accum);
+}
+
+fn scan_pict_outline_nonempty(
+    pict_node: Node<'_, '_>,
+    styles: &StyleRegistry,
+    para_idx: &mut u32,
+    plain_accum: &mut String,
+) -> bool {
+    let mut had = pict_node
+        .descendants()
+        .any(|n| n.is_element() && n.tag_name().name() == "imagedata");
+    for tc in pict_node
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "txbxContent")
+    {
+        had = true;
+        for child in tc.children().filter(|n| n.is_element()) {
+            if child.tag_name().name() == "p" {
+                scan_paragraph_outline(child, styles, para_idx, None);
+            } else if child.tag_name().name() == "tbl" {
+                scan_table_outline(child, styles, para_idx);
+            }
+        }
+        for t in tc
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "t")
+        {
+            if let Some(txt) = t.text() {
+                plain_accum.push_str(txt);
+            }
+        }
+    }
+    had
+}
+
+fn scan_table_outline(tbl_node: Node<'_, '_>, styles: &StyleRegistry, para_idx: &mut u32) {
+    let mut header_rows: Vec<Vec<(Node<'_, '_>, bool)>> = Vec::new();
+    let mut body_rows: Vec<Vec<(Node<'_, '_>, bool)>> = Vec::new();
+    let mut in_leading_headers = true;
+    for row_node in tbl_node
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "tr")
+    {
+        let is_header = child_named(row_node, "trPr")
+            .and_then(|trpr| child_named(trpr, "tblHeader"))
+            .is_some();
+        if !is_header {
+            in_leading_headers = false;
+        }
+        let cells: Vec<(Node<'_, '_>, bool)> = row_node
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "tc")
+            .map(|tc| {
+                let vmerge_cont = child_named(tc, "tcPr")
+                    .and_then(|p| child_named(p, "vMerge"))
+                    .is_some_and(|vm| {
+                        !attr_local(vm, "val").is_some_and(|v| v.eq_ignore_ascii_case("restart"))
+                    });
+                (tc, vmerge_cont)
+            })
+            .collect();
+        if in_leading_headers && is_header {
+            header_rows.push(cells);
+        } else {
+            body_rows.push(cells);
+        }
+    }
+    for row in header_rows.into_iter().chain(body_rows) {
+        for (tc, is_vmerge_cont) in row {
+            if is_vmerge_cont {
+                continue;
+            }
+            for child in tc.children().filter(|n| n.is_element()) {
+                match child.tag_name().name() {
+                    "p" => scan_paragraph_outline(child, styles, para_idx, None),
+                    "tbl" => scan_table_outline(child, styles, para_idx),
+                    "sdt" => {
+                        if let Some(content) = child_named(child, "sdtContent") {
+                            for inner in content.children().filter(|n| n.is_element()) {
+                                if inner.tag_name().name() == "p" {
+                                    scan_paragraph_outline(inner, styles, para_idx, None);
+                                } else if inner.tag_name().name() == "tbl" {
+                                    scan_table_outline(inner, styles, para_idx);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn stream_docx_body_xml_text(
+    resource: &dyn ResourceHandle,
+    chunk_target_bytes: usize,
+    sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    let reader = resource.open_seekable_reader()?;
+    let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
+        .map_err(|_| AppError::corrupted_document("invalid docx zip archive"))?;
+    let doc_xml = read_zip_text_limited(&mut archive, "word/document.xml", MAX_TEXT_ENTRY_BYTES)?;
+    let parsed = Document::parse(&doc_xml)
+        .map_err(|_| AppError::corrupted_document("malformed word/document.xml"))?;
+    let Some(body) = parsed
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "body")
+    else {
+        return Err(AppError::corrupted_document("missing word/body"));
+    };
+
+    let mut buf = String::new();
+    let mut byte_offset = 0u64;
+    for child in body.children().filter(|n| n.is_element()) {
+        collect_docx_xml_plain_text(child, &mut buf, chunk_target_bytes, &mut byte_offset, sink)?;
+    }
+    let trimmed = buf.trim();
+    if !trimmed.is_empty() {
+        sink(TextChunk {
+            text: trimmed.to_string(),
+            byte_offset,
+        })?;
+    }
+    Ok(())
+}
+
+fn flush_plain_chunk_if_needed(
+    buf: &mut String,
+    chunk_target_bytes: usize,
+    byte_offset: &mut u64,
+    sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    if buf.len() >= chunk_target_bytes {
+        let text = std::mem::take(buf);
+        let len = text.len() as u64;
+        sink(TextChunk {
+            text,
+            byte_offset: *byte_offset,
+        })?;
+        *byte_offset += len;
+    }
+    Ok(())
+}
+
+fn collect_docx_xml_plain_text(
+    node: Node<'_, '_>,
+    buf: &mut String,
+    chunk_target_bytes: usize,
+    byte_offset: &mut u64,
+    sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    match node.tag_name().name() {
+        "t" => {
+            if let Some(txt) = node.text() {
+                buf.push_str(txt);
+            }
+        }
+        "tab" => buf.push('\t'),
+        "br" => buf.push('\n'),
+        "AlternateContent" => {
+            let mut used_choice = false;
+            for choice in node
+                .children()
+                .filter(|n| n.is_element() && n.tag_name().name() == "Choice")
+            {
+                let prev_len = buf.len();
+                for ch in choice.children().filter(|n| n.is_element()) {
+                    collect_docx_xml_plain_text(ch, buf, chunk_target_bytes, byte_offset, sink)?;
+                }
+                if buf.len() > prev_len || choice.descendants().any(|n| n.is_element()) {
+                    used_choice = true;
+                    break;
+                }
+            }
+            if !used_choice {
+                if let Some(fb) = child_named(node, "Fallback") {
+                    for ch in fb.children().filter(|n| n.is_element()) {
+                        collect_docx_xml_plain_text(
+                            ch,
+                            buf,
+                            chunk_target_bytes,
+                            byte_offset,
+                            sink,
+                        )?;
+                    }
+                }
+            }
+        }
+        "p" | "tr" => {
+            let start_len = buf.len();
+            for ch in node.children().filter(|n| n.is_element()) {
+                collect_docx_xml_plain_text(ch, buf, chunk_target_bytes, byte_offset, sink)?;
+            }
+            if buf.len() > start_len && !buf.ends_with('\n') {
+                buf.push('\n');
+            }
+        }
+        "tc" => {
+            let start_len = buf.len();
+            for ch in node.children().filter(|n| n.is_element()) {
+                collect_docx_xml_plain_text(ch, buf, chunk_target_bytes, byte_offset, sink)?;
+            }
+            if buf.len() > start_len && !buf.ends_with('\t') && !buf.ends_with('\n') {
+                buf.push('\t');
+            }
+        }
+        _ => {
+            for ch in node.children().filter(|n| n.is_element()) {
+                collect_docx_xml_plain_text(ch, buf, chunk_target_bytes, byte_offset, sink)?;
+            }
+        }
+    }
+    flush_plain_chunk_if_needed(buf, chunk_target_bytes, byte_offset, sink)
+}
+
+fn append_unescaped_html(src: &str, out: &mut String) {
+    let mut rest = src;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';').filter(|&i| i <= 12) {
+            let entity = &after[..semi];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" | "#39" | "#x27" => Some('\''),
+                "nbsp" => Some(' '),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+            } else {
+                out.push('&');
+                out.push_str(entity);
+                out.push(';');
+            }
+            rest = &after[semi + 1..];
+        } else {
+            out.push('&');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
 }
 
 fn render_body_element(
@@ -968,7 +1644,8 @@ mod tests {
             ("word/footnotes.xml", footnotes_xml),
         ]);
         let doc = DocxDoc::open(handle).expect("open rich docx");
-        let html = std::str::from_utf8(&doc.html).expect("utf8");
+        let html_bytes = doc.read_html().expect("docx html");
+        let html = std::str::from_utf8(&html_bytes).expect("utf8");
 
         assert_eq!(doc.outline.len(), 1);
         assert_eq!(doc.outline[0].title, "Section Title");
@@ -1018,7 +1695,8 @@ mod tests {
             ("word/styles.xml", styles_xml),
         ]);
         let doc = DocxDoc::open(handle).expect("open cn cover docx");
-        let html = std::str::from_utf8(&doc.html).expect("utf8");
+        let html_bytes = doc.read_html().expect("docx html");
+        let html = std::str::from_utf8(&html_bytes).expect("utf8");
 
         // Paragraph-mark <w:pPr><w:rPr><w:u/> must NOT underline the label run
         assert!(!html.contains("<u>选题指南编号</u>"));
@@ -1100,7 +1778,8 @@ mod tests {
 
         let handle = build_docx_zip(&[("word/document.xml", doc_xml)]);
         let doc = DocxDoc::open(handle).expect("open wpc docx");
-        let html = std::str::from_utf8(&doc.html).expect("utf8");
+        let html_bytes = doc.read_html().expect("docx html");
+        let html = std::str::from_utf8(&html_bytes).expect("utf8");
 
         assert!(html.contains("ov-docx-canvas"));
         assert!(html.contains("<svg"));
@@ -1113,5 +1792,71 @@ mod tests {
         assert!(html.contains("纵向框"));
         assert!(html.contains("FloatingBadge"));
         assert!(!html.contains("DuplicateFallbackShouldSkip"));
+    }
+
+    #[test]
+    fn docx_lazy_html_starts_uncached_evicts_on_trim_and_preserves_outline_indices() {
+        let styles_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/>
+    <w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+  </w:style>
+</w:styles>"#;
+        let doc_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+  xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>First Chapter</w:t></w:r></w:p>
+    <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell One</w:t></w:r></w:p><w:p><w:r><w:t>Cell Two</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+    <w:p><w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="476250"/><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Shape Box</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Second Chapter</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+        let handle = build_docx_zip(&[
+            ("word/document.xml", doc_xml),
+            ("word/styles.xml", styles_xml),
+        ]);
+        let doc = DocxDoc::open(handle).expect("open lazy docx");
+        assert!(
+            !doc.is_html_cached(),
+            "open must not eagerly render/cache full HTML"
+        );
+        assert_eq!(doc.outline.len(), 2);
+        assert_eq!(doc.outline[0].paragraph_index, 0);
+        assert_eq!(doc.outline[1].paragraph_index, 5);
+
+        let mut streamed = String::new();
+        doc.extract_text_stream(&mut |chunk| {
+            streamed.push_str(&chunk.text);
+            Ok(())
+        })
+        .expect("extract text stream");
+        assert!(streamed.contains("First Chapter"));
+        assert!(streamed.contains("Second Chapter"));
+        assert!(
+            !doc.is_html_cached(),
+            "extract_text_stream should not populate html cache"
+        );
+
+        let html_bytes = doc.read_html().expect("lazy html");
+        assert!(doc.is_html_cached());
+        let html = std::str::from_utf8(&html_bytes).expect("utf8");
+        for item in &doc.outline {
+            assert!(
+                html.contains(&format!("id=\"ov-p-{}\"", item.paragraph_index)),
+                "missing outline anchor ov-p-{} in {html}",
+                item.paragraph_index
+            );
+        }
+
+        doc.trim_caches();
+        assert!(!doc.is_html_cached(), "trim_caches must evict cached HTML");
+
+        let rebuilt = doc.read_html().expect("rebuild html after trim");
+        assert_eq!(&*rebuilt, &*html_bytes);
+        assert!(doc.is_html_cached());
     }
 }

@@ -734,6 +734,8 @@
     "tone_tooltip": "PDF 용지 색상 전환 (테마 연동 / 원본 / 소프트 다크)",
     "trim_margins": "여백 자르기",
     "trim_margins_tooltip": "페이지 빈 여백을 자동으로 잘라 본문 확대",
+    "lossless_render": "무손실 PNG 렌더링",
+    "lossless_render_tooltip": "적응형 JPEG 대신 항상 무손실 PNG로 PDF 페이지를 인코딩합니다",
     "ctx_copy_raw": "텍스트 복사",
     "ctx_copy_smart": "줄바꿈 정리 복사",
     "ctx_search_selection": "선택 텍스트 찾기",
@@ -874,7 +876,8 @@
     "zoom_in": "확대",
     "zoom_out": "축소",
     "zoom_presets": "확대/축소 프리셋",
-    "zoom_percent": "{zoom}%"
+    "zoom_percent": "{zoom}%",
+    "search_truncated": "총 {total}개 중 {shown}개 표시"
   },
   "palette": {
     "button_label": "명령 팔레트 (Ctrl+K)",

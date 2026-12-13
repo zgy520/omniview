@@ -1,10 +1,14 @@
 use omniview_core::{AppError, CancelToken, ErrorCode, ResourceHandle};
-use omniview_viewer_text::encoding::{decode_bytes, decode_bytes_cow, resolve_encoding};
+use omniview_viewer_text::encoding::{
+    decode_bytes, decode_bytes_cow, resolve_encoding, stream_byte_lines, stream_utf16_lines,
+    LineSegment,
+};
 use omniview_viewer_text::index::is_utf16_encoding;
 pub use omniview_viewer_text::FilterCombineMode;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use std::io::Read;
+use std::io::SeekFrom;
+use std::ops::ControlFlow;
 
 pub const MAX_FILTER_MATCHES: usize = 1_000_000;
 pub const MAX_STACK_FOLLOW_LINES: usize = 200;
@@ -12,8 +16,8 @@ pub const FIRST_STAGE_TARGET_MATCHES: usize = 120;
 pub const FIRST_STAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub const BG_STAGE_BATCH_BYTES: u64 = 4 * 1024 * 1024;
 const FILTER_REGEX_SIZE_LIMIT: usize = 2 * 1024 * 1024;
-const STREAM_CHUNK_BYTES: usize = 256 * 1024;
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
+const MAX_REGEX_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 fn default_true() -> bool {
     true
@@ -234,6 +238,17 @@ impl PatternMatcher {
             Self::Literal { raw, .. } => (0, usize::MAX.saturating_sub(raw.len())),
             Self::Regex(_) => (1, 0),
             Self::None => (2, 0),
+        }
+    }
+
+    fn is_regex(&self) -> bool {
+        matches!(self, Self::Regex(_))
+    }
+
+    fn literal_utf8_len(&self) -> usize {
+        match self {
+            Self::Literal { raw, .. } => raw.len(),
+            Self::None | Self::Regex(_) => 0,
         }
     }
 
@@ -595,6 +610,82 @@ impl CompiledFilter {
         (ok && self.allows_level(level), level)
     }
 
+    pub fn include_count(&self) -> usize {
+        self.includes.len()
+    }
+
+    pub fn is_literal_only(&self) -> bool {
+        !self.includes.iter().any(PatternMatcher::is_regex)
+            && !self.excludes.iter().any(PatternMatcher::is_regex)
+    }
+
+    pub fn max_literal_pattern_bytes(&self) -> usize {
+        self.includes
+            .iter()
+            .chain(self.excludes.iter())
+            .map(PatternMatcher::literal_utf8_len)
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn eval_head_criteria(&self, head: &str) -> (bool, LogLevel) {
+        let level = detect_log_level(head);
+        if let Some((lo, hi)) = self.time_range {
+            let Some(ext) = crate::analysis::extract_line_timestamp(head) else {
+                return (false, level);
+            };
+            if ext.ts_ms < lo || ext.ts_ms > hi {
+                return (false, level);
+            }
+        }
+        (true, level)
+    }
+
+    pub fn eval_segment_flags(
+        &self,
+        segment: &str,
+        seen_includes: &mut [bool],
+        seen_exclude: &mut bool,
+    ) {
+        let mut lower: Option<String> = None;
+        if !*seen_exclude && !self.excludes.is_empty() {
+            if self.needs_exclude_non_ascii_lower {
+                lower = Some(segment.to_lowercase());
+            }
+            if self
+                .excludes
+                .iter()
+                .any(|ex| ex.is_match(segment, lower.as_deref(), self.case_sensitive))
+            {
+                *seen_exclude = true;
+            }
+        }
+        if !self.includes.is_empty() {
+            if lower.is_none() && self.needs_include_non_ascii_lower {
+                lower = Some(segment.to_lowercase());
+            }
+            for (idx, inc) in self.includes.iter().enumerate() {
+                if !seen_includes.get(idx).copied().unwrap_or(true)
+                    && inc.is_match(segment, lower.as_deref(), self.case_sensitive)
+                {
+                    if let Some(slot) = seen_includes.get_mut(idx) {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn includes_satisfied(&self, seen_includes: &[bool]) -> bool {
+        if self.includes.is_empty() {
+            return true;
+        }
+        match self.include_mode {
+            FilterCombineMode::All => seen_includes.iter().all(|&x| x),
+            FilterCombineMode::Any => seen_includes.iter().any(|&x| x),
+        }
+    }
+
     pub fn line_matches(&self, line: &str) -> (bool, LogLevel) {
         let (non_level_ok, level) = self.matches_non_level_criteria(line);
         (non_level_ok && self.allows_level(level), level)
@@ -726,6 +817,17 @@ impl StackFollowState {
         compiled: &CompiledFilter,
     ) -> (bool, bool, bool, LogLevel) {
         let (non_level_ok, level) = compiled.matches_non_level_criteria(line);
+        self.eval_line_precomputed(line, non_level_ok, level, None, compiled)
+    }
+
+    fn eval_line_precomputed(
+        &mut self,
+        line: &str,
+        non_level_ok: bool,
+        level: LogLevel,
+        precomputed_excluded: Option<bool>,
+        compiled: &CompiledFilter,
+    ) -> (bool, bool, bool, LogLevel) {
         let matched = non_level_ok && compiled.allows_level(level);
         if matched {
             if compiled.include_stack_traces {
@@ -761,7 +863,7 @@ impl StackFollowState {
             return (false, false, non_level_ok, level);
         }
 
-        if compiled.is_excluded(line) {
+        if precomputed_excluded.unwrap_or_else(|| compiled.is_excluded(line)) {
             self.follow_count += 1;
             self.expect_python_code_line = is_python_frame_line(line);
             return (false, false, non_level_ok, level);
@@ -1185,36 +1287,65 @@ pub fn scan_filter_large_chunked(
     let mut stack_state = req.initial_stack_state;
     let mut pre_last_stack_state = stack_state;
     let mut last_line_attached_stack = false;
-    let resolved_enc = resolve_encoding(encoding);
 
-    if is_utf16_encoding(encoding) {
-        let mut reader = handle.open_seekable_reader()?;
+    let utf16 = is_utf16_encoding(encoding);
+    let start_byte = if utf16 {
+        req.start_byte & !1
+    } else {
+        req.start_byte
+    };
+    let mut reader = handle.open_seekable_reader()?;
+    if start_byte > 0 {
         reader
-            .seek(std::io::SeekFrom::Start(req.start_byte))
+            .seek(SeekFrom::Start(start_byte))
             .map_err(|e| AppError::internal(format!("filter seek: {e}")))?;
-        let mut buf = Vec::new();
-        reader
-            .read_to_end(&mut buf)
-            .map_err(|e| AppError::internal(format!("filter read: {e}")))?;
-        let total_bytes = req.start_byte + buf.len() as u64;
-        let decoded = decode_bytes(&buf, encoding, req.start_byte == 0);
-        let mut next_line = req.start_line_number;
-        for (idx, line) in decoded.split('\n').enumerate() {
-            if cancel.is_cancelled() {
-                break;
-            }
+    }
+
+    let literal_only = compiled.is_literal_only();
+    let max_line_bytes = if literal_only {
+        MAX_LINE_SCAN_BYTES
+    } else {
+        MAX_REGEX_LINE_BYTES
+    };
+    let overlap_bytes = if literal_only {
+        let pat = compiled.max_literal_pattern_bytes();
+        if utf16 {
+            (pat * 2).max(64)
+        } else {
+            pat.max(64)
+        }
+    } else {
+        0
+    };
+
+    let mut line_num = req.start_line_number;
+    let mut line_head = String::new();
+    let mut head_ok = true;
+    let mut head_level = LogLevel::Other;
+    let mut seen_includes = vec![false; compiled.includes.len()];
+    let mut seen_exclude = false;
+    let mut budget_stopped = false;
+    let mut stopped_next_offset = start_byte;
+
+    let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
+        if cancel.is_cancelled() {
+            stopped_next_offset = seg.segment_start_offset;
+            return Ok(ControlFlow::Break(()));
+        }
+
+        if seg.is_first && seg.is_last {
             scanned += 1;
-            next_line = req.start_line_number + idx as u64 + 1;
-            let trimmed = line.strip_suffix('\r').unwrap_or(line);
             pre_last_stack_state = stack_state;
-            let (ok, is_attached, counts_for_facet, lvl) = stack_state.eval_line(trimmed, compiled);
+            let (ok, is_attached, counts_for_facet, lvl) =
+                stack_state.eval_line(seg.text.as_ref(), compiled);
             if counts_for_facet {
                 counts.record(lvl);
             }
             last_line_attached_stack = false;
             if ok {
                 if matched.len() < MAX_FILTER_MATCHES {
-                    matched.push(req.start_line_number + idx as u64);
+                    matched.push(line_num);
+                    matched_offsets.push(seg.line_start_offset);
                     matched_is_attached.push(is_attached);
                     if is_attached {
                         attached_stack_lines += 1;
@@ -1224,66 +1355,34 @@ pub fn scan_filter_large_chunked(
                     truncated = true;
                 }
             }
-        }
-        return Ok(FilterScanOutput {
-            matched_lines: matched,
-            matched_offsets,
-            matched_is_attached,
-            scanned_lines: scanned,
-            level_counts: counts,
-            truncated,
-            attached_stack_lines,
-            end_stack_state: stack_state,
-            pre_last_stack_state,
-            last_line_attached_stack,
-            next_byte_offset: total_bytes,
-            next_line_number: next_line,
-            reached_eof: true,
-        });
-    }
-
-    let mut reader = handle.open_seekable_reader()?;
-    if req.start_byte > 0 {
-        reader
-            .seek(std::io::SeekFrom::Start(req.start_byte))
-            .map_err(|e| AppError::internal(format!("filter seek: {e}")))?;
-    }
-
-    let mut read_buf = vec![0u8; STREAM_CHUNK_BYTES];
-    let mut carry: Vec<u8> = Vec::new();
-    let mut carry_start_offset = req.start_byte;
-    let mut file_offset = req.start_byte;
-    let mut line_num = req.start_line_number;
-
-    loop {
-        if cancel.is_cancelled() {
-            return Ok(FilterScanOutput {
-                matched_lines: matched,
-                matched_offsets,
-                matched_is_attached,
-                scanned_lines: scanned,
-                level_counts: counts,
-                truncated,
-                attached_stack_lines,
-                end_stack_state: stack_state,
-                pre_last_stack_state,
-                last_line_attached_stack,
-                next_byte_offset: file_offset,
-                next_line_number: line_num,
-                reached_eof: false,
-            });
-        }
-        let n = reader
-            .read(&mut read_buf)
-            .map_err(|e| AppError::internal(format!("filter read: {e}")))?;
-        if n == 0 {
-            if !carry.is_empty() {
-                let slice = strip_cr(&carry);
-                let decoded = decode_bytes_cow(slice, resolved_enc, line_num == 0);
+            line_num += 1;
+        } else {
+            if seg.is_first {
+                line_head.clear();
+                let mut end = seg.text.len().min(4096);
+                while end > 0 && !seg.text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                line_head.push_str(&seg.text[..end]);
+                let (h_ok, h_lvl) = compiled.eval_head_criteria(&line_head);
+                head_ok = h_ok;
+                head_level = h_lvl;
+                seen_includes.fill(false);
+                seen_exclude = false;
+            }
+            compiled.eval_segment_flags(seg.text.as_ref(), &mut seen_includes, &mut seen_exclude);
+            if seg.is_last {
                 scanned += 1;
+                let non_level_ok =
+                    head_ok && !seen_exclude && compiled.includes_satisfied(&seen_includes);
                 pre_last_stack_state = stack_state;
-                let (ok, is_attached, counts_for_facet, lvl) =
-                    stack_state.eval_line(&decoded, compiled);
+                let (ok, is_attached, counts_for_facet, lvl) = stack_state.eval_line_precomputed(
+                    &line_head,
+                    non_level_ok,
+                    head_level,
+                    Some(seen_exclude),
+                    compiled,
+                );
                 if counts_for_facet {
                     counts.record(lvl);
                 }
@@ -1291,7 +1390,7 @@ pub fn scan_filter_large_chunked(
                 if ok {
                     if matched.len() < MAX_FILTER_MATCHES {
                         matched.push(line_num);
-                        matched_offsets.push(carry_start_offset);
+                        matched_offsets.push(seg.line_start_offset);
                         matched_is_attached.push(is_attached);
                         if is_attached {
                             attached_stack_lines += 1;
@@ -1303,88 +1402,54 @@ pub fn scan_filter_large_chunked(
                 }
                 line_num += 1;
             }
-            break;
         }
 
-        let chunk = &read_buf[..n];
-        let mut cursor = 0usize;
-        while let Some(rel) = memchr::memchr(b'\n', &chunk[cursor..]) {
-            let nl_pos = cursor + rel;
-            let (line_start_offset, decoded) = if carry.is_empty() {
-                let slice = strip_cr(&chunk[cursor..nl_pos]);
-                (
-                    file_offset + cursor as u64,
-                    decode_bytes_cow(slice, resolved_enc, line_num == 0),
-                )
-            } else {
-                let space_left = MAX_LINE_SCAN_BYTES.saturating_sub(carry.len());
-                let take = (nl_pos - cursor).min(space_left);
-                carry.extend_from_slice(&chunk[cursor..cursor + take]);
-                let slice = strip_cr(&carry);
-                let text = decode_bytes(slice, encoding, line_num == 0);
-                carry.clear();
-                (carry_start_offset, std::borrow::Cow::Owned(text))
-            };
-            scanned += 1;
-            pre_last_stack_state = stack_state;
-            let (ok, is_attached, counts_for_facet, lvl) =
-                stack_state.eval_line(&decoded, compiled);
-            if counts_for_facet {
-                counts.record(lvl);
-            }
-            last_line_attached_stack = false;
-            if ok {
-                if matched.len() < MAX_FILTER_MATCHES {
-                    matched.push(line_num);
-                    matched_offsets.push(line_start_offset);
-                    matched_is_attached.push(is_attached);
-                    if is_attached {
-                        attached_stack_lines += 1;
-                        last_line_attached_stack = true;
-                    }
-                } else {
-                    truncated = true;
-                }
-            }
-            line_num += 1;
-            cursor = nl_pos + 1;
-            let next_offset = file_offset + cursor as u64;
-            if req.budget.max_matches.is_some_and(|m| matched.len() >= m)
+        if seg.is_last
+            && (req.budget.max_matches.is_some_and(|m| matched.len() >= m)
                 || req
                     .budget
                     .max_bytes
-                    .is_some_and(|b| next_offset.saturating_sub(req.start_byte) >= b)
-            {
-                return Ok(FilterScanOutput {
-                    matched_lines: matched,
-                    matched_offsets,
-                    matched_is_attached,
-                    scanned_lines: scanned,
-                    level_counts: counts,
-                    truncated,
-                    attached_stack_lines,
-                    end_stack_state: stack_state,
-                    pre_last_stack_state,
-                    last_line_attached_stack,
-                    next_byte_offset: next_offset,
-                    next_line_number: line_num,
-                    reached_eof: false,
-                });
-            }
+                    .is_some_and(|b| seg.next_offset.saturating_sub(start_byte) >= b))
+        {
+            budget_stopped = true;
+            stopped_next_offset = seg.next_offset;
+            return Ok(ControlFlow::Break(()));
         }
 
-        if cursor < chunk.len() {
-            if carry.is_empty() {
-                carry_start_offset = file_offset + cursor as u64;
-            }
-            if carry.len() < MAX_LINE_SCAN_BYTES {
-                let space_left = MAX_LINE_SCAN_BYTES - carry.len();
-                let take = (chunk.len() - cursor).min(space_left);
-                carry.extend_from_slice(&chunk[cursor..cursor + take]);
-            }
-        }
-        file_offset += n as u64;
-    }
+        Ok(ControlFlow::Continue(()))
+    };
+
+    let (end_offset, stream_eof) = if utf16 {
+        stream_utf16_lines(
+            reader.as_mut(),
+            encoding,
+            start_byte,
+            None,
+            max_line_bytes,
+            overlap_bytes,
+            cancel,
+            &mut handle_seg,
+        )?
+    } else {
+        stream_byte_lines(
+            reader.as_mut(),
+            encoding,
+            start_byte,
+            None,
+            true,
+            max_line_bytes,
+            overlap_bytes,
+            cancel,
+            &mut handle_seg,
+        )?
+    };
+
+    let reached_eof = !cancel.is_cancelled() && !budget_stopped && stream_eof;
+    let next_byte_offset = if budget_stopped {
+        stopped_next_offset
+    } else {
+        end_offset
+    };
 
     Ok(FilterScanOutput {
         matched_lines: matched,
@@ -1397,17 +1462,131 @@ pub fn scan_filter_large_chunked(
         end_stack_state: stack_state,
         pre_last_stack_state,
         last_line_attached_stack,
-        next_byte_offset: file_offset,
+        next_byte_offset,
         next_line_number: line_num,
-        reached_eof: true,
+        reached_eof,
     })
 }
 
-#[inline]
-fn strip_cr(slice: &[u8]) -> &[u8] {
-    if slice.last() == Some(&b'\r') {
-        &slice[..slice.len() - 1]
-    } else {
-        slice
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniview_core::ResourceUri;
+    use std::io::Cursor;
+
+    struct MemHandle {
+        uri: ResourceUri,
+        bytes: Vec<u8>,
+    }
+
+    impl ResourceHandle for MemHandle {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            Some(self.bytes.len() as u64)
+        }
+        fn try_local_path(&self) -> Option<&std::path::Path> {
+            None
+        }
+        fn open_reader(&self) -> Result<Box<dyn std::io::Read + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+        fn open_seekable_reader(
+            &self,
+        ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+    }
+
+    #[test]
+    fn chunked_filter_matches_long_lines_past_64kib_and_streams_utf16_with_budget() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"INFO boot\nERROR ");
+        raw.extend(std::iter::repeat_n(b'a', 110 * 1024));
+        raw.extend_from_slice(b" DEEP_INC_KEY\nERROR ");
+        raw.extend(std::iter::repeat_n(b'b', 110 * 1024));
+        raw.extend_from_slice(b" DEEP_INC_KEY DEEP_EXC_KEY\n");
+
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/long_filter.log").unwrap(),
+            bytes: raw,
+        };
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include: "DEEP_INC_KEY".into(),
+            exclude: "DEEP_EXC_KEY".into(),
+            case_sensitive: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let out = scan_filter_large_chunked(
+            &handle,
+            "UTF-8",
+            &compiled,
+            FilterScanRequest {
+                start_byte: 0,
+                start_line_number: 0,
+                initial_stack_state: StackFollowState::default(),
+                budget: FilterScanBudget::UNBOUNDED,
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(out.matched_lines, vec![1]);
+        assert!(out.reached_eof);
+
+        // UTF-16LE budgeted incremental filter scan (first 1 match, then resume to EOF)
+        let mut u16_bytes = vec![0xFF, 0xFE];
+        let mut push_u16 = |s: &str| {
+            for unit in s.encode_utf16() {
+                u16_bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+        };
+        push_u16("INFO ok\nERROR hit_one\nINFO mid\nERROR hit_two\n");
+        let u16_handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/u16_filter.log").unwrap(),
+            bytes: u16_bytes,
+        };
+        let u16_filter = CompiledFilter::compile(&TextFilterQuery {
+            include: "hit_".into(),
+            case_sensitive: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let part1 = scan_filter_large_chunked(
+            &u16_handle,
+            "UTF-16LE",
+            &u16_filter,
+            FilterScanRequest {
+                start_byte: 0,
+                start_line_number: 0,
+                initial_stack_state: StackFollowState::default(),
+                budget: FilterScanBudget {
+                    max_matches: Some(1),
+                    max_bytes: None,
+                },
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(part1.matched_lines, vec![1]);
+        assert_eq!(part1.matched_offsets.len(), 1);
+        assert!(!part1.reached_eof);
+
+        let part2 = scan_filter_large_chunked(
+            &u16_handle,
+            "UTF-16LE",
+            &u16_filter,
+            FilterScanRequest {
+                start_byte: part1.next_byte_offset,
+                start_line_number: part1.next_line_number,
+                initial_stack_state: part1.end_stack_state,
+                budget: FilterScanBudget::UNBOUNDED,
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(part2.matched_lines, vec![3]);
+        assert!(part2.reached_eof);
     }
 }

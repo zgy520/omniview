@@ -21,6 +21,7 @@ export interface AppState {
   theme: ThemeId;
   locale: string;
   defaultFitMode: DefaultViewportFitMode;
+  pdfLosslessRender: boolean;
   tocSide: TocSide;
   setTocSide: (side: TocSide) => void;
   entitlement: EntitlementStatus;
@@ -28,18 +29,26 @@ export interface AppState {
   adDelayElapsed: boolean;
   lastError: AppErrorPayload | null;
   zenMode: boolean;
+  trayHibernated: boolean;
+  hibernatedDocIds: number[];
+  protectedDocIds: number[];
   snapshotTriggerSeq: number;
   setLocale: (locale: string) => void;
   setTheme: (theme: ThemeId) => void;
   setDefaultFitMode: (mode: DefaultViewportFitMode) => void;
+  setPdfLosslessRender: (lossless: boolean) => void;
   setZenMode: (enabled: boolean) => void;
+  setTrayHibernated: (hibernated: boolean) => void;
+  markDocHibernated: (docId: number) => void;
+  clearDocHibernated: (docId: number) => void;
+  markDocProtected: (docId: number) => void;
   requestSnapshot: () => void;
   setRecentFiles: (items: RecentFileSummary[]) => void;
   setEntitlement: (status: EntitlementStatus) => void;
   setAdConfig: (cfg: AdSlotConfig) => void;
   setAdDelayElapsed: (ready: boolean) => void;
   setLastError: (err: AppErrorPayload | null) => void;
-  openTab: (doc: DocOpenResponse) => void;
+  openTab: (doc: DocOpenResponse, options?: { activate?: boolean }) => void;
   replaceTab: (oldDocId: number, newDoc: DocOpenResponse) => void;
   selectTab: (docId: number | null) => void;
   closeTab: (docId: number) => void;
@@ -66,14 +75,18 @@ export const useAppStore = create<AppState>((set) => ({
   theme: 'light',
   locale: 'en',
   defaultFitMode: 'auto',
+  pdfLosslessRender: false,
   tocSide: 'left',
   // Writes that change nothing return the current state: Zustand then notifies no subscriber.
   setTocSide: (tocSide) => set((s) => (s.tocSide === tocSide ? s : { tocSide })),
   entitlement: { tier: 'free', offline_grace_active: false },
-  adConfig: { enabled: true, delay_ms: 1500, consent_required: false, payload_ready: true },
+  adConfig: { enabled: false, delay_ms: 1500, consent_required: true, payload_ready: false },
   adDelayElapsed: false,
   lastError: null,
   zenMode: false,
+  trayHibernated: false,
+  hibernatedDocIds: [],
+  protectedDocIds: [],
   snapshotTriggerSeq: 0,
 
   setLocale: (locale) => set((s) => (s.locale === locale ? s : { locale })),
@@ -85,7 +98,27 @@ export const useAppStore = create<AppState>((set) => ({
   },
   setDefaultFitMode: (defaultFitMode) =>
     set((s) => (s.defaultFitMode === defaultFitMode ? s : { defaultFitMode })),
+  setPdfLosslessRender: (pdfLosslessRender) =>
+    set((s) => (s.pdfLosslessRender === pdfLosslessRender ? s : { pdfLosslessRender })),
   setZenMode: (zenMode) => set((s) => (s.zenMode === zenMode ? s : { zenMode })),
+  setTrayHibernated: (trayHibernated) =>
+    set((s) => (s.trayHibernated === trayHibernated ? s : { trayHibernated })),
+  markDocHibernated: (docId) =>
+    set((s) =>
+      s.hibernatedDocIds.includes(docId)
+        ? s
+        : { hibernatedDocIds: [...s.hibernatedDocIds, docId] },
+    ),
+  clearDocHibernated: (docId) =>
+    set((s) =>
+      s.hibernatedDocIds.includes(docId)
+        ? { hibernatedDocIds: s.hibernatedDocIds.filter((id) => id !== docId) }
+        : s,
+    ),
+  markDocProtected: (docId) =>
+    set((s) =>
+      s.protectedDocIds.includes(docId) ? s : { protectedDocIds: [...s.protectedDocIds, docId] },
+    ),
   requestSnapshot: () => set((s) => ({ snapshotTriggerSeq: s.snapshotTriggerSeq + 1 })),
   setRecentFiles: (recentFiles) => set({ recentFiles }),
   setEntitlement: (entitlement) => set({ entitlement }),
@@ -95,17 +128,19 @@ export const useAppStore = create<AppState>((set) => ({
   setLastError: (lastError) =>
     set((s) => (s.lastError === null && lastError === null ? s : { lastError })),
 
-  openTab: (doc) =>
+  openTab: (doc, options) =>
     set((state) => {
+      const activate = options?.activate ?? true;
       const existing = state.tabs.find((t) => t.uri === doc.uri);
       if (existing) {
+        if (!activate) return state;
         return state.activeDocId === existing.doc_id && state.lastError === null
           ? state
           : { activeDocId: existing.doc_id, lastError: null };
       }
       return {
         tabs: [...state.tabs, doc],
-        activeDocId: doc.doc_id,
+        activeDocId: activate ? doc.doc_id : (state.activeDocId ?? doc.doc_id),
         lastError: null,
       };
     }),
@@ -133,6 +168,8 @@ export const useAppStore = create<AppState>((set) => ({
         activeDocId: nextActive,
         viewerStates: restViewerStates,
         docStartPerf: restDocStartPerf,
+        hibernatedDocIds: state.hibernatedDocIds.filter((id) => id !== oldDocId),
+        protectedDocIds: state.protectedDocIds.filter((id) => id !== oldDocId),
         lastError: null,
       };
     }),
@@ -153,6 +190,8 @@ export const useAppStore = create<AppState>((set) => ({
         activeDocId: nextActive,
         viewerStates: restViewerStates,
         docStartPerf: restDocStartPerf,
+        hibernatedDocIds: state.hibernatedDocIds.filter((id) => id !== docId),
+        protectedDocIds: state.protectedDocIds.filter((id) => id !== docId),
       };
     }),
 

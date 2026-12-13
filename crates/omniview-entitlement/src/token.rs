@@ -2,10 +2,6 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use omniview_core::{AppError, EntitlementStatus, EntitlementTier};
 use serde::{Deserialize, Serialize};
 
-/// Compressed Ed25519 public key (RFC 8032 test vector #1 public point — non-privileged default key).
-pub const DEFAULT_PUBLIC_KEY_HEX: &str =
-    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfflineEntitlementToken {
     pub sub: String,

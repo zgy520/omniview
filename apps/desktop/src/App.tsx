@@ -122,13 +122,18 @@ export function App() {
   const adDelayElapsed = useAppStore((s) => s.adDelayElapsed);
   const lastError = useAppStore((s) => s.lastError);
   const zenMode = useAppStore((s) => s.zenMode);
+  const trayHibernated = useAppStore((s) => s.trayHibernated);
+  const hibernatedDocIds = useAppStore((s) => s.hibernatedDocIds);
   const snapshotTriggerSeq = useAppStore((s) => s.snapshotTriggerSeq);
   const {
     setTocSide,
     setLocale,
     setTheme,
     setDefaultFitMode,
+    setPdfLosslessRender,
     setZenMode,
+    setTrayHibernated,
+    markDocHibernated,
     setRecentFiles,
     setEntitlement,
     setAdConfig,
@@ -166,7 +171,7 @@ export function App() {
     viewerItems: ContextMenuContribution[];
   } | null>(null);
   const [draggingOver, setDraggingOver] = useState<boolean>(false);
-  const [adPrivacyConsent, setAdPrivacyConsent] = useState<boolean>(true);
+  const [adPrivacyConsent, setAdPrivacyConsent] = useState<boolean>(false);
   const [snapshotHotkey, setSnapshotHotkey] = useState<GlobalHotkeyStatus | null>(null);
   const [closeToTray, setCloseToTray] = useState<boolean>(true);
   const [trayReady, setTrayReady] = useState<boolean>(false);
@@ -205,6 +210,7 @@ export function App() {
   const handleAppQuitRef = useRef<() => Promise<void>>(async () => {});
   const sessionHydratedRef = useRef<boolean>(false);
   const closingWindowRef = useRef<boolean>(false);
+  const wakingDocIdsRef = useRef<Set<number>>(new Set());
 
   const persistWorkspaceSession = useCallback(async () => {
     const state = useAppStore.getState();
@@ -256,149 +262,202 @@ export function App() {
     let unlistenClose: (() => void) | undefined;
     let unlistenQuit: (() => void) | undefined;
 
+    const settled = <T,>(promise: Promise<T>, fallback: T): Promise<T> =>
+      promise.catch(() => fallback);
+
     async function bootstrap() {
-      const [
-        recent,
-        ent,
-        adCfg,
-        launchUri,
-        savedTheme,
-        savedLocale,
-        savedConsent,
-        savedSession,
-        hotkeyStatus,
-        savedDefaultFit,
-        savedTocSide,
-        savedCloseToTray,
-      ] = await Promise.all([
-        engineClient.docListRecent(12),
-        engineClient.entitlementStatus(),
-        engineClient.adSlotConfig(),
-        engineClient.takeLaunchFileUri(),
-        engineClient.prefsGet('theme'),
-        engineClient.prefsGet('locale'),
-        engineClient.prefsGet('ad_privacy_consent'),
-        engineClient.prefsGet('workspace_session'),
-        engineClient.getSnapshotHotkeyStatus(),
-        engineClient.prefsGet('default_fit_mode'),
-        engineClient.prefsGet('reader_toc_side'),
-        engineClient.prefsGet('close_to_tray'),
-      ]);
-      if (cancelled) return;
-      setRecentFiles(recent);
-      setEntitlement(ent);
-      setAdConfig(adCfg);
-      setSnapshotHotkey(hotkeyStatus);
-      setTocSide(savedTocSide === 'right' ? 'right' : 'left');
-      if (typeof savedCloseToTray === 'boolean') {
-        setCloseToTray(savedCloseToTray);
-      }
-      if (
-        savedDefaultFit === 'auto' ||
-        savedDefaultFit === 'fit_width' ||
-        savedDefaultFit === 'fit_page' ||
-        savedDefaultFit === 'actual_size'
-      ) {
-        setDefaultFitMode(savedDefaultFit);
-      }
-      if (typeof savedTheme === 'string' && THEME_IDS.includes(savedTheme as ThemeId)) {
-        setTheme(savedTheme as ThemeId);
-      }
-      if (typeof savedLocale === 'string' && defaultManifest.locales.some((l) => l.code === savedLocale)) {
-        await i18n.changeLanguage(savedLocale);
-        applyLocaleToDocument(defaultManifest, savedLocale);
-        setLocale(savedLocale);
-      }
-      if (typeof savedConsent === 'boolean') {
-        setAdPrivacyConsent(savedConsent);
-      }
-      timerId = window.setTimeout(() => {
-        if (!cancelled) setAdDelayElapsed(true);
-      }, adCfg.delay_ms);
-
-      unlistenEngine = await engineClient.onEngineEvent((evt) => {
-        if (evt.event === 'hash_computed') {
-          updateCanonicalHash(evt.file_id, evt.canonical_key);
+      try {
+        const [
+          recent,
+          ent,
+          adCfg,
+          launchUri,
+          savedTheme,
+          savedLocale,
+          savedConsent,
+          savedSession,
+          hotkeyStatus,
+          savedDefaultFit,
+          savedPdfLossless,
+          savedTocSide,
+          savedCloseToTray,
+        ] = await Promise.all([
+          settled(engineClient.docListRecent(12), []),
+          settled(engineClient.entitlementStatus(), {
+            tier: 'free' as const,
+            offline_grace_active: false,
+          }),
+          settled(engineClient.adSlotConfig(), {
+            enabled: false,
+            delay_ms: 1500,
+            consent_required: true,
+            payload_ready: false,
+          }),
+          settled(engineClient.takeLaunchFileUri(), null),
+          settled(engineClient.prefsGet('theme'), null),
+          settled(engineClient.prefsGet('locale'), null),
+          settled(engineClient.prefsGet('ad_privacy_consent'), null),
+          settled(engineClient.prefsGet('workspace_session'), null),
+          settled(engineClient.getSnapshotHotkeyStatus(), null),
+          settled(engineClient.prefsGet('default_fit_mode'), null),
+          settled(engineClient.prefsGet('pdf.lossless_render'), null),
+          settled(engineClient.prefsGet('reader_toc_side'), null),
+          settled(engineClient.prefsGet('close_to_tray'), null),
+        ]);
+        if (cancelled) return;
+        setRecentFiles(recent);
+        setEntitlement(ent);
+        setAdConfig(adCfg);
+        setSnapshotHotkey(hotkeyStatus);
+        setTocSide(savedTocSide === 'right' ? 'right' : 'left');
+        if (typeof savedCloseToTray === 'boolean') {
+          setCloseToTray(savedCloseToTray);
         }
-      });
-
-      unlistenExternal = await engineClient.onOpenExternalUri((uri) => {
-        if (!cancelled) {
-          void openUriRef.current(uri);
+        if (typeof savedPdfLossless === 'boolean') {
+          setPdfLosslessRender(savedPdfLossless);
         }
-      });
-
-      unlistenDrag = await engineClient.onDragState((dragging) => {
-        if (!cancelled) {
-          setDraggingOver(dragging);
+        if (
+          savedDefaultFit === 'auto' ||
+          savedDefaultFit === 'fit_width' ||
+          savedDefaultFit === 'fit_page' ||
+          savedDefaultFit === 'actual_size'
+        ) {
+          setDefaultFitMode(savedDefaultFit);
         }
-      });
-
-      unlistenClose = await engineClient.onCloseRequested(() => {
-        void handleWindowCloseRef.current();
-      });
-
-      unlistenQuit = await engineClient.onQuitRequested(() => {
-        void handleAppQuitRef.current();
-      });
-
-      // The tray icon may appear only now: the saved language is active for its menu, and the
-      // listeners its entries rely on are in place.
-      if (!cancelled) setTrayReady(true);
-
-      let anyRestored = false;
-      const sessionObj =
-        savedSession && typeof savedSession === 'object' && !Array.isArray(savedSession)
-          ? (savedSession as Record<string, unknown>)
-          : null;
-      const rawOpenUris = sessionObj && Array.isArray(sessionObj.open_uris) ? sessionObj.open_uris : [];
-      const activeSessionUri =
-        sessionObj && typeof sessionObj.active_uri === 'string' ? sessionObj.active_uri : null;
-      if (rawOpenUris.length > 0) {
-        const uniqueUris: string[] = [];
-        for (const raw of rawOpenUris) {
-          if (typeof raw === 'string' && raw.length > 0 && !uniqueUris.includes(raw)) {
-            uniqueUris.push(raw);
-            if (uniqueUris.length >= 24) break;
-          }
+        if (typeof savedTheme === 'string' && THEME_IDS.includes(savedTheme as ThemeId)) {
+          setTheme(savedTheme as ThemeId);
         }
-        const restoredTabs: DocOpenResponse[] = [];
-        for (const uri of uniqueUris) {
-          if (cancelled) return;
+        if (typeof savedLocale === 'string' && defaultManifest.locales.some((l) => l.code === savedLocale)) {
           try {
-            const startPerf = performance.now();
-            const opened = await engineClient.docOpen(uri);
-            if (cancelled) return;
-            useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
-            openTab(opened);
-            restoredTabs.push(opened);
-            anyRestored = true;
+            await i18n.changeLanguage(savedLocale);
+            applyLocaleToDocument(defaultManifest, savedLocale);
+            setLocale(savedLocale);
           } catch {
-            // Silently skip files deleted, moved, or inaccessible since last exit
+            // Keep initial locale if changing language fails during startup
           }
         }
-        if (!cancelled && activeSessionUri) {
-          const matched = restoredTabs.find((tb) => tb.uri === activeSessionUri);
-          if (matched) {
-            selectTab(matched.doc_id);
+        if (typeof savedConsent === 'boolean') {
+          setAdPrivacyConsent(savedConsent);
+        }
+        timerId = window.setTimeout(() => {
+          if (!cancelled) setAdDelayElapsed(true);
+        }, adCfg.delay_ms);
+
+        try {
+          unlistenEngine = await engineClient.onEngineEvent((evt) => {
+            if (evt.event === 'hash_computed') {
+              updateCanonicalHash(evt.file_id, evt.canonical_key);
+            }
+          });
+        } catch {
+          // Non-fatal: continue startup if event listener registration fails
+        }
+
+        try {
+          unlistenExternal = await engineClient.onOpenExternalUri((uri) => {
+            if (!cancelled) {
+              void openUriRef.current(uri);
+            }
+          });
+        } catch {
+          // Non-fatal
+        }
+
+        try {
+          unlistenDrag = await engineClient.onDragState((dragging) => {
+            if (!cancelled) {
+              setDraggingOver(dragging);
+            }
+          });
+        } catch {
+          // Non-fatal
+        }
+
+        try {
+          unlistenClose = await engineClient.onCloseRequested(() => {
+            void handleWindowCloseRef.current();
+          });
+        } catch {
+          // Non-fatal
+        }
+
+        try {
+          unlistenQuit = await engineClient.onQuitRequested(() => {
+            void handleAppQuitRef.current();
+          });
+        } catch {
+          // Non-fatal
+        }
+
+        // The tray icon may appear only now: the saved language is active for its menu, and the
+        // listeners its entries rely on are in place.
+        if (!cancelled) setTrayReady(true);
+
+        let anyRestored = false;
+        let launchOpened = false;
+        if (launchUri && !cancelled) {
+          try {
+            await openUriRef.current(launchUri);
+            launchOpened = useAppStore.getState().tabs.some((tb) => tb.uri === launchUri);
+            if (launchOpened) {
+              anyRestored = true;
+            }
+          } catch {
+            // Error banner handled inside handleOpenUri
           }
         }
-      }
 
-      if (launchUri && !cancelled) {
-        await openUriRef.current(launchUri);
-        anyRestored = true;
-      }
-
-      if (anyRestored && !cancelled) {
-        const refreshedRecent = await engineClient.docListRecent(12).catch(() => null);
-        if (!cancelled && refreshedRecent) {
-          setRecentFiles(refreshedRecent);
+        const sessionObj =
+          savedSession && typeof savedSession === 'object' && !Array.isArray(savedSession)
+            ? (savedSession as Record<string, unknown>)
+            : null;
+        const rawOpenUris = sessionObj && Array.isArray(sessionObj.open_uris) ? sessionObj.open_uris : [];
+        const activeSessionUri =
+          sessionObj && typeof sessionObj.active_uri === 'string' ? sessionObj.active_uri : null;
+        if (rawOpenUris.length > 0 && !cancelled) {
+          const uniqueUris: string[] = [];
+          for (const raw of rawOpenUris) {
+            if (typeof raw === 'string' && raw.length > 0 && !uniqueUris.includes(raw)) {
+              uniqueUris.push(raw);
+              if (uniqueUris.length >= 24) break;
+            }
+          }
+          const restoredTabs: DocOpenResponse[] = [];
+          for (const uri of uniqueUris) {
+            if (cancelled) return;
+            if (useAppStore.getState().tabs.some((tb) => tb.uri === uri)) {
+              continue;
+            }
+            try {
+              const startPerf = performance.now();
+              const opened = await engineClient.docOpen(uri);
+              if (cancelled) return;
+              useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+              openTab(opened, { activate: !launchOpened });
+              restoredTabs.push(opened);
+              anyRestored = true;
+            } catch {
+              // Silently skip files deleted, moved, or inaccessible since last exit
+            }
+          }
+          if (!cancelled && !launchOpened && activeSessionUri) {
+            const matched = restoredTabs.find((tb) => tb.uri === activeSessionUri);
+            if (matched) {
+              selectTab(matched.doc_id);
+            }
+          }
         }
-      }
 
-      if (!cancelled) {
-        sessionHydratedRef.current = true;
+        if (anyRestored && !cancelled) {
+          const refreshedRecent = await engineClient.docListRecent(12).catch(() => null);
+          if (!cancelled && refreshedRecent) {
+            setRecentFiles(refreshedRecent);
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          sessionHydratedRef.current = true;
+        }
       }
     }
 
@@ -577,13 +636,70 @@ export function App() {
     [setTheme],
   );
 
+  const wakeTabIfHibernated = useCallback(
+    async (docId: number) => {
+      const state = useAppStore.getState();
+      if (!state.hibernatedDocIds.includes(docId) || wakingDocIdsRef.current.has(docId)) {
+        return;
+      }
+      const target = state.tabs.find((tb) => tb.doc_id === docId);
+      if (!target) return;
+      wakingDocIdsRef.current.add(docId);
+      try {
+        const startPerf = performance.now();
+        const reopened = await engineClient.docOpen(target.uri);
+        useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
+        transferRemoteImageConsent(docId, reopened.doc_id);
+        replaceTab(docId, reopened);
+        setLastError(null);
+      } catch (err) {
+        setLastError(normalizeAppError(err));
+      } finally {
+        wakingDocIdsRef.current.delete(docId);
+      }
+    },
+    [replaceTab, setLastError],
+  );
+
+  const wakeFromTray = useCallback(() => {
+    if (!useAppStore.getState().trayHibernated) return;
+    setTrayHibernated(false);
+  }, [setTrayHibernated]);
+
+  useEffect(() => {
+    const onFocus = () => wakeFromTray();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        wakeFromTray();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [wakeFromTray]);
+
+  useEffect(() => {
+    if (!trayHibernated && activeDocId !== null && hibernatedDocIds.includes(activeDocId)) {
+      void wakeTabIfHibernated(activeDocId);
+    }
+  }, [trayHibernated, activeDocId, hibernatedDocIds, wakeTabIfHibernated]);
+
   async function handleOpenUri(uri: string, fragment?: string | null) {
+    if (useAppStore.getState().trayHibernated) {
+      setTrayHibernated(false);
+    }
     const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
     if (existing) {
       setLastError(null);
       // Registered before the tab's viewer mounts, which takes it once rendered.
       if (fragment) setPendingFragment(existing.uri, fragment);
       selectTab(existing.doc_id);
+      if (useAppStore.getState().hibernatedDocIds.includes(existing.doc_id)) {
+        await wakeTabIfHibernated(existing.doc_id);
+      }
       return;
     }
     try {
@@ -611,6 +727,10 @@ export function App() {
     setFileContextMenu(null);
     const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
     if (!target || reloadingDocIdRef.current === docId) return;
+    if (useAppStore.getState().hibernatedDocIds.includes(docId)) {
+      await wakeTabIfHibernated(docId);
+      return;
+    }
     reloadingDocIdRef.current = docId;
     try {
       await flushViewerState(docId);
@@ -633,18 +753,23 @@ export function App() {
   }
 
   async function handleCloseTab(docId: number) {
-    await flushViewerState(docId);
-    await engineClient.docClose(docId);
+    if (!useAppStore.getState().hibernatedDocIds.includes(docId)) {
+      await flushViewerState(docId);
+      await engineClient.docClose(docId);
+    }
     closeTab(docId);
   }
 
   async function handleCloseOtherTabs(keepDocId: number | null = activeDocId) {
     setTabMenuOpen(false);
     setFileContextMenu(null);
+    const hibernated = useAppStore.getState().hibernatedDocIds;
     for (const tb of [...tabs]) {
       if (tb.doc_id !== keepDocId) {
-        await flushViewerState(tb.doc_id);
-        await engineClient.docClose(tb.doc_id);
+        if (!hibernated.includes(tb.doc_id)) {
+          await flushViewerState(tb.doc_id);
+          await engineClient.docClose(tb.doc_id);
+        }
         closeTab(tb.doc_id);
       }
     }
@@ -653,9 +778,12 @@ export function App() {
   async function handleCloseAllTabs() {
     setTabMenuOpen(false);
     setFileContextMenu(null);
+    const hibernated = useAppStore.getState().hibernatedDocIds;
     for (const tb of [...tabs]) {
-      await flushViewerState(tb.doc_id);
-      await engineClient.docClose(tb.doc_id);
+      if (!hibernated.includes(tb.doc_id)) {
+        await flushViewerState(tb.doc_id);
+        await engineClient.docClose(tb.doc_id);
+      }
       closeTab(tb.doc_id);
     }
   }
@@ -690,6 +818,18 @@ export function App() {
     await saveStateBeforeLeaving();
     const hidden = await engineClient.windowHideToTray().catch(() => false);
     if (hidden) {
+      setTrayHibernated(true);
+      const {
+        tabs: openTabs,
+        hibernatedDocIds: alreadyHibernated,
+        protectedDocIds,
+      } = useAppStore.getState();
+      for (const tb of openTabs) {
+        if (!alreadyHibernated.includes(tb.doc_id) && !protectedDocIds.includes(tb.doc_id)) {
+          markDocHibernated(tb.doc_id);
+          await engineClient.docClose(tb.doc_id).catch(() => {});
+        }
+      }
       closingWindowRef.current = false;
       return;
     }
@@ -1647,7 +1787,13 @@ export function App() {
 
       {/* Main Content Workspace */}
       <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {activeTab ? (
+        {trayHibernated ? (
+          <div data-testid="tray-hibernated-placeholder" className="flex-1" />
+        ) : activeTab && hibernatedDocIds.includes(activeTab.doc_id) ? (
+          <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
+            {t('app.loading')}
+          </div>
+        ) : activeTab ? (
           <Suspense
             fallback={
               <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">

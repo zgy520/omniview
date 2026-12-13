@@ -10,7 +10,7 @@ use crate::archive::{
 use crate::docx::escape_html_text;
 use crate::docx::styles::attr_local;
 use crate::{BoxedReadSeek, PptxSearchHit, PptxSearchResponse, PptxSlideContent, PptxSlideSummary};
-use omniview_core::{AppError, CancelToken, ResourceHandle};
+use omniview_core::{AppError, CancelToken, ResourceHandle, TextChunk};
 use roxmltree::Document;
 use std::collections::{HashMap, VecDeque};
 use std::io::BufReader;
@@ -18,23 +18,41 @@ use std::sync::{Arc, Mutex};
 use zip::ZipArchive;
 
 const MAX_CACHED_SLIDES: usize = 16;
+const MAX_CACHED_SLIDE_BYTES: usize = 16 * 1024 * 1024;
 const LOGICAL_CANVAS_W: f64 = 960.0;
+
+fn estimate_slide_bytes(slide: &PptxSlideContent) -> usize {
+    slide
+        .html
+        .len()
+        .saturating_add(slide.title.len())
+        .saturating_add(slide.notes.as_ref().map_or(0, String::len))
+        .saturating_add(256)
+}
 
 struct SlideCache {
     order: VecDeque<u32>,
-    slides: HashMap<u32, PptxSlideContent>,
+    slides: HashMap<u32, (PptxSlideContent, usize)>,
+    max_bytes: usize,
+    total_bytes: usize,
 }
 
 impl SlideCache {
     fn new() -> Self {
+        Self::with_max_bytes(MAX_CACHED_SLIDE_BYTES)
+    }
+
+    fn with_max_bytes(max_bytes: usize) -> Self {
         Self {
             order: VecDeque::new(),
             slides: HashMap::new(),
+            max_bytes,
+            total_bytes: 0,
         }
     }
 
     fn get(&mut self, idx: u32) -> Option<PptxSlideContent> {
-        let slide = self.slides.get(&idx)?.clone();
+        let slide = self.slides.get(&idx)?.0.clone();
         if let Some(pos) = self.order.iter().position(|&x| x == idx) {
             self.order.remove(pos);
         }
@@ -43,16 +61,34 @@ impl SlideCache {
     }
 
     fn insert(&mut self, idx: u32, slide: PptxSlideContent) {
-        if !self.slides.contains_key(&idx) && self.slides.len() >= MAX_CACHED_SLIDES {
-            if let Some(oldest) = self.order.pop_front() {
-                self.slides.remove(&oldest);
+        let bytes = estimate_slide_bytes(&slide);
+        if let Some((_, prev_bytes)) = self.slides.remove(&idx) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev_bytes);
+            if let Some(pos) = self.order.iter().position(|&x| x == idx) {
+                self.order.remove(pos);
             }
         }
-        self.slides.insert(idx, slide);
-        if let Some(pos) = self.order.iter().position(|&x| x == idx) {
-            self.order.remove(pos);
+        while !self.slides.is_empty()
+            && (self.slides.len() >= MAX_CACHED_SLIDES
+                || self.total_bytes.saturating_add(bytes) > self.max_bytes)
+        {
+            if let Some(oldest) = self.order.pop_front() {
+                if let Some((_, evicted_bytes)) = self.slides.remove(&oldest) {
+                    self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
+                }
+            } else {
+                break;
+            }
         }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.slides.insert(idx, (slide, bytes));
         self.order.push_back(idx);
+    }
+
+    fn clear(&mut self) {
+        self.slides.clear();
+        self.order.clear();
+        self.total_bytes = 0;
     }
 }
 
@@ -504,6 +540,59 @@ impl PptxDoc {
             total_hits,
             truncated,
         })
+    }
+
+    pub fn extract_text_stream(
+        &self,
+        sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        let reader = self.resource.open_seekable_reader()?;
+        let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
+            .map_err(|_| AppError::corrupted_document("invalid pptx zip archive"))?;
+
+        let mut byte_offset = 0u64;
+        for (idx, path) in self.slide_paths.iter().enumerate() {
+            let Ok(xml) = read_zip_text_limited(&mut archive, path, MAX_TEXT_ENTRY_BYTES) else {
+                continue;
+            };
+            let mut text = extract_all_slide_text(&xml);
+            let slide_rels =
+                read_rels_for_all(&mut archive, &rels_path_for_part(path), "ppt/slides");
+            if let Some(notes) = slide_rels
+                .iter()
+                .find(|(_, target)| target.contains("notesSlides/"))
+                .and_then(|(_, target)| {
+                    read_zip_text_limited(&mut archive, target, MAX_TEXT_ENTRY_BYTES).ok()
+                })
+                .and_then(|notes_xml| extract_notes_text(notes_xml.as_str()))
+            {
+                if !notes.is_empty() {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&notes);
+                }
+            }
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                let mut chunk = trimmed.to_string();
+                if idx + 1 < self.slide_paths.len() {
+                    chunk.push('\n');
+                }
+                let len = chunk.len() as u64;
+                sink(TextChunk {
+                    text: chunk,
+                    byte_offset,
+                })?;
+                byte_offset += len;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn trim_caches(&self) {
+        self.cache.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.media.trim_caches();
     }
 }
 
@@ -998,5 +1087,33 @@ mod tests {
             .expect("bg media");
         assert_eq!(mime, "image/png");
         assert!(bg_bytes.starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn slide_cache_evicts_by_byte_budget() {
+        let make_slide = |idx: u32, html_len: usize| PptxSlideContent {
+            slide_index: idx,
+            title: format!("Slide {idx}"),
+            html: "x".repeat(html_len),
+            aspect_ratio: 16.0 / 9.0,
+            canvas_width: 960.0,
+            canvas_height: 540.0,
+            notes: None,
+        };
+        let mut cache = SlideCache::with_max_bytes(1500);
+        cache.insert(0, make_slide(0, 400));
+        cache.insert(1, make_slide(1, 400));
+        assert!(cache.get(0).is_some());
+        assert!(cache.get(1).is_some());
+
+        // Inserting slide 2 exceeds 1500-byte budget and evicts LRU oldest (0).
+        cache.insert(2, make_slide(2, 400));
+        assert!(cache.get(0).is_none());
+        assert!(cache.get(1).is_some());
+        assert!(cache.get(2).is_some());
+
+        cache.clear();
+        assert_eq!(cache.total_bytes, 0);
+        assert!(cache.slides.is_empty());
     }
 }

@@ -1,5 +1,9 @@
 use chardetng::EncodingDetector;
 use encoding_rs::Encoding;
+use omniview_core::{AppError, CancelToken};
+use std::borrow::Cow;
+use std::io::Read;
+use std::ops::ControlFlow;
 
 pub const SUPPORTED_ENCODINGS: &[&str] = &[
     // Unicode
@@ -137,4 +141,515 @@ pub fn decode_bytes_cow<'a>(
 pub fn decode_bytes(bytes: &[u8], encoding_name: &str, at_file_start: bool) -> String {
     let enc = resolve_encoding(encoding_name);
     decode_bytes_cow(bytes, enc, at_file_start).into_owned()
+}
+
+pub struct LineSegment<'a> {
+    pub line_start_offset: u64,
+    pub segment_start_offset: u64,
+    pub line_utf8_offset: usize,
+    pub next_offset: u64,
+    pub text: Cow<'a, str>,
+    pub is_first: bool,
+    pub is_last: bool,
+}
+
+#[inline]
+fn strip_ascii_cr(slice: &[u8]) -> &[u8] {
+    if slice.last() == Some(&b'\r') {
+        &slice[..slice.len() - 1]
+    } else {
+        slice
+    }
+}
+
+#[inline]
+fn utf8_complete_prefix_len(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Ok(_) => bytes.len(),
+        Err(err) if err.error_len().is_none() => err.valid_up_to(),
+        Err(_) => bytes.len(),
+    }
+}
+
+#[inline]
+fn align_overlap_start(buf: &[u8], target: usize, enc: &'static Encoding) -> usize {
+    if target >= buf.len() {
+        return buf.len();
+    }
+    if enc == encoding_rs::UTF_8 {
+        let mut idx = target;
+        let limit = (target + 3).min(buf.len());
+        while idx < limit && (buf[idx] & 0xC0) == 0x80 {
+            idx += 1;
+        }
+        return idx;
+    }
+    target
+}
+
+/// Streams a byte-oriented (UTF-8 / single-byte / legacy multi-byte) reader in bounded 256 KiB chunks.
+/// Lines exceeding `max_line_bytes` are streamed in overlapping windows when `overlap_bytes > 0`,
+/// or capped at `max_line_bytes` when `overlap_bytes == 0`.
+#[allow(clippy::too_many_arguments)]
+pub fn stream_byte_lines<F>(
+    reader: &mut dyn Read,
+    encoding: &str,
+    start_offset: u64,
+    max_bytes: Option<u64>,
+    emit_trailing_eof: bool,
+    max_line_bytes: usize,
+    overlap_bytes: usize,
+    cancel: &CancelToken,
+    mut on_segment: F,
+) -> Result<(u64, bool), AppError>
+where
+    F: FnMut(LineSegment<'_>) -> Result<ControlFlow<()>, AppError>,
+{
+    const CHUNK_BYTES: usize = 256 * 1024;
+    let resolved_enc = resolve_encoding(encoding);
+    let max_line = max_line_bytes.max(128);
+    let overlap = overlap_bytes.min(max_line / 2);
+
+    let mut buf = vec![0u8; CHUNK_BYTES];
+    let mut carry: Vec<u8> = Vec::new();
+    let mut bytes_read_total = 0u64;
+    let mut file_offset = start_offset;
+    let mut line_start_offset = start_offset;
+    let mut segment_start_offset = start_offset;
+    let mut line_utf8_offset = 0usize;
+    let mut line_is_first = true;
+    let mut line_capped = false;
+    let mut at_file_start = start_offset == 0;
+    let mut reached_eof = false;
+
+    loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let max_read = match max_bytes {
+            Some(limit) => {
+                if bytes_read_total >= limit {
+                    break;
+                }
+                ((limit - bytes_read_total) as usize).min(buf.len())
+            }
+            None => buf.len(),
+        };
+        if max_read == 0 {
+            break;
+        }
+        let n = reader
+            .read(&mut buf[..max_read])
+            .map_err(|e| AppError::internal(format!("byte stream read: {e}")))?;
+        bytes_read_total += n as u64;
+        if n == 0 {
+            reached_eof = true;
+            if emit_trailing_eof && (!carry.is_empty() || !line_is_first) {
+                let slice = strip_ascii_cr(&carry);
+                let decoded = decode_bytes_cow(slice, resolved_enc, at_file_start);
+                let _ = on_segment(LineSegment {
+                    line_start_offset,
+                    segment_start_offset,
+                    line_utf8_offset,
+                    next_offset: file_offset,
+                    text: decoded,
+                    is_first: line_is_first,
+                    is_last: true,
+                })?;
+            }
+            break;
+        }
+
+        let chunk = &buf[..n];
+        let mut cursor = 0usize;
+        let mut stopped = false;
+
+        while let Some(rel) = memchr::memchr(b'\n', &chunk[cursor..]) {
+            let nl_pos = cursor + rel;
+            let next_off = file_offset + (nl_pos + 1) as u64;
+            if line_capped {
+                let flow = on_segment(LineSegment {
+                    line_start_offset,
+                    segment_start_offset: next_off,
+                    line_utf8_offset,
+                    next_offset: next_off,
+                    text: Cow::Borrowed(""),
+                    is_first: false,
+                    is_last: true,
+                })?;
+                carry.clear();
+                line_is_first = true;
+                line_capped = false;
+                at_file_start = false;
+                line_start_offset = next_off;
+                segment_start_offset = next_off;
+                line_utf8_offset = 0;
+                cursor = nl_pos + 1;
+                if matches!(flow, ControlFlow::Break(())) {
+                    stopped = true;
+                    file_offset = next_off;
+                    break;
+                }
+                continue;
+            }
+
+            let seg_text = if carry.is_empty() {
+                let slice = strip_ascii_cr(&chunk[cursor..nl_pos]);
+                decode_bytes_cow(slice, resolved_enc, at_file_start)
+            } else {
+                let take = (nl_pos - cursor).min(max_line.saturating_sub(carry.len()));
+                carry.extend_from_slice(&chunk[cursor..cursor + take]);
+                let slice = strip_ascii_cr(&carry);
+                let owned = decode_bytes_cow(slice, resolved_enc, at_file_start).into_owned();
+                carry.clear();
+                Cow::Owned(owned)
+            };
+
+            let flow = on_segment(LineSegment {
+                line_start_offset,
+                segment_start_offset,
+                line_utf8_offset,
+                next_offset: next_off,
+                text: seg_text,
+                is_first: line_is_first,
+                is_last: true,
+            })?;
+            line_is_first = true;
+            line_capped = false;
+            at_file_start = false;
+            line_start_offset = next_off;
+            segment_start_offset = next_off;
+            line_utf8_offset = 0;
+            cursor = nl_pos + 1;
+            if matches!(flow, ControlFlow::Break(())) {
+                stopped = true;
+                file_offset = next_off;
+                break;
+            }
+        }
+        if stopped {
+            break;
+        }
+
+        if cursor < chunk.len() && !line_capped {
+            let mut rem_start = cursor;
+            while rem_start < chunk.len() {
+                let space_left = max_line.saturating_sub(carry.len());
+                let take = (chunk.len() - rem_start).min(space_left);
+                carry.extend_from_slice(&chunk[rem_start..rem_start + take]);
+                rem_start += take;
+
+                if carry.len() >= max_line {
+                    if overlap == 0 {
+                        line_capped = true;
+                        break;
+                    }
+                    let emit_end = if resolved_enc == encoding_rs::UTF_8 {
+                        utf8_complete_prefix_len(&carry)
+                    } else {
+                        carry.len()
+                    };
+                    let split_target = emit_end.saturating_sub(overlap);
+                    let split_at =
+                        align_overlap_start(&carry, split_target, resolved_enc).min(emit_end);
+                    let decoded = decode_bytes_cow(&carry[..emit_end], resolved_enc, at_file_start);
+                    let advance_utf8 =
+                        decode_bytes_cow(&carry[..split_at], resolved_enc, at_file_start).len();
+                    let cur_off = file_offset + rem_start as u64;
+                    let flow = on_segment(LineSegment {
+                        line_start_offset,
+                        segment_start_offset,
+                        line_utf8_offset,
+                        next_offset: cur_off,
+                        text: decoded,
+                        is_first: line_is_first,
+                        is_last: false,
+                    })?;
+                    line_is_first = false;
+                    at_file_start = false;
+                    line_utf8_offset += advance_utf8;
+                    let retained = carry[split_at..].to_vec();
+                    segment_start_offset = cur_off.saturating_sub(retained.len() as u64);
+                    carry = retained;
+                    if matches!(flow, ControlFlow::Break(())) {
+                        stopped = true;
+                        file_offset = cur_off;
+                        break;
+                    }
+                }
+            }
+            if stopped {
+                break;
+            }
+        }
+        file_offset += n as u64;
+    }
+
+    Ok((file_offset, reached_eof))
+}
+
+/// Streams a UTF-16LE or UTF-16BE reader in bounded 256 KiB chunks without `read_to_end`.
+/// Lines exceeding `max_line_bytes` are emitted as overlapping segments (`is_first` / `is_last`)
+/// when `overlap_bytes > 0`, or truncated at `max_line_bytes` when `overlap_bytes == 0`.
+#[allow(clippy::too_many_arguments)]
+pub fn stream_utf16_lines<F>(
+    reader: &mut dyn Read,
+    encoding: &str,
+    start_offset: u64,
+    max_bytes: Option<u64>,
+    max_line_bytes: usize,
+    overlap_bytes: usize,
+    cancel: &CancelToken,
+    mut on_segment: F,
+) -> Result<(u64, bool), AppError>
+where
+    F: FnMut(LineSegment<'_>) -> Result<ControlFlow<()>, AppError>,
+{
+    const CHUNK_BYTES: usize = 256 * 1024;
+    let resolved_enc = resolve_encoding(encoding);
+    let is_be = encoding.eq_ignore_ascii_case("UTF-16BE");
+    let max_line = (max_line_bytes.max(64)) & !1;
+    let overlap = (overlap_bytes.min(max_line / 2)) & !1;
+
+    let mut buf = vec![0u8; CHUNK_BYTES];
+    let mut carry: Vec<u8> = Vec::new();
+    let mut pending_byte: Option<u8> = None;
+    let mut bytes_read_total = 0u64;
+    let mut file_offset = start_offset;
+    let mut line_start_offset = start_offset;
+    let mut segment_start_offset = start_offset;
+    let mut line_utf8_offset = 0usize;
+    let mut line_is_first = true;
+    let mut line_capped = false;
+    let mut at_file_start = start_offset == 0;
+    let mut reached_eof = false;
+
+    loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let allowed = match max_bytes {
+            Some(limit) => {
+                if bytes_read_total >= limit {
+                    break;
+                }
+                (limit - bytes_read_total) as usize
+            }
+            None => usize::MAX,
+        };
+        let start_idx = if let Some(b) = pending_byte.take() {
+            buf[0] = b;
+            1
+        } else {
+            0
+        };
+        let max_read = (buf.len() - start_idx).min(allowed);
+        if max_read == 0 {
+            break;
+        }
+        let n = reader
+            .read(&mut buf[start_idx..start_idx + max_read])
+            .map_err(|e| AppError::internal(format!("utf16 stream read: {e}")))?;
+        bytes_read_total += n as u64;
+        let total = start_idx + n;
+        if n == 0 {
+            reached_eof = true;
+            if total > 0 && !line_capped {
+                let take = total.min(max_line.saturating_sub(carry.len()));
+                carry.extend_from_slice(&buf[..take]);
+            }
+            if !carry.is_empty() || !line_is_first {
+                let decoded = decode_bytes_cow(&carry, resolved_enc, at_file_start);
+                let clean = Cow::Owned(
+                    decoded
+                        .as_ref()
+                        .strip_suffix('\r')
+                        .unwrap_or(decoded.as_ref())
+                        .to_string(),
+                );
+                let end_off = file_offset + total as u64;
+                let _ = on_segment(LineSegment {
+                    line_start_offset,
+                    segment_start_offset,
+                    line_utf8_offset,
+                    next_offset: end_off,
+                    text: clean,
+                    is_first: line_is_first,
+                    is_last: true,
+                })?;
+                file_offset = end_off;
+            }
+            break;
+        }
+
+        let even_len = total & !1;
+        if total > even_len {
+            pending_byte = Some(buf[even_len]);
+        }
+        let chunk = &buf[..even_len];
+        let mut cursor = 0usize;
+        let mut i = 0usize;
+        let mut stopped = false;
+
+        while i + 1 < chunk.len() {
+            let is_nl = if is_be {
+                chunk[i] == 0 && chunk[i + 1] == b'\n'
+            } else {
+                chunk[i] == b'\n' && chunk[i + 1] == 0
+            };
+            if is_nl {
+                let next_off = file_offset + (i + 2 - start_idx) as u64;
+                if line_capped {
+                    let flow = on_segment(LineSegment {
+                        line_start_offset,
+                        segment_start_offset: next_off,
+                        line_utf8_offset,
+                        next_offset: next_off,
+                        text: Cow::Borrowed(""),
+                        is_first: false,
+                        is_last: true,
+                    })?;
+                    carry.clear();
+                    line_is_first = true;
+                    line_capped = false;
+                    at_file_start = false;
+                    line_start_offset = next_off;
+                    segment_start_offset = next_off;
+                    line_utf8_offset = 0;
+                    cursor = i + 2;
+                    i += 2;
+                    if matches!(flow, ControlFlow::Break(())) {
+                        stopped = true;
+                        file_offset = next_off;
+                        break;
+                    }
+                    continue;
+                }
+
+                let slice_end = i;
+                let seg_text = if carry.is_empty() {
+                    let raw = strip_utf16_cr(&chunk[cursor..slice_end], is_be);
+                    decode_bytes_cow(raw, resolved_enc, at_file_start)
+                } else {
+                    let take = (slice_end - cursor).min(max_line.saturating_sub(carry.len()));
+                    carry.extend_from_slice(&chunk[cursor..cursor + take]);
+                    let raw = strip_utf16_cr(&carry, is_be);
+                    let owned = decode_bytes_cow(raw, resolved_enc, at_file_start).into_owned();
+                    carry.clear();
+                    Cow::Owned(owned)
+                };
+                let flow = on_segment(LineSegment {
+                    line_start_offset,
+                    segment_start_offset,
+                    line_utf8_offset,
+                    next_offset: next_off,
+                    text: seg_text,
+                    is_first: line_is_first,
+                    is_last: true,
+                })?;
+                line_is_first = true;
+                line_capped = false;
+                at_file_start = false;
+                line_start_offset = next_off;
+                segment_start_offset = next_off;
+                line_utf8_offset = 0;
+                cursor = i + 2;
+                i += 2;
+                if matches!(flow, ControlFlow::Break(())) {
+                    stopped = true;
+                    file_offset = next_off;
+                    break;
+                }
+                continue;
+            }
+            i += 2;
+        }
+        if stopped {
+            break;
+        }
+
+        if cursor < chunk.len() && !line_capped {
+            let mut rem_start = cursor;
+            while rem_start < chunk.len() {
+                let space_left = max_line.saturating_sub(carry.len());
+                let take = (chunk.len() - rem_start).min(space_left);
+                carry.extend_from_slice(&chunk[rem_start..rem_start + take]);
+                rem_start += take;
+
+                if carry.len() >= max_line {
+                    if overlap == 0 {
+                        line_capped = true;
+                        break;
+                    }
+                    // Emit current window and retain aligned overlap tail for long-line streaming.
+                    let mut split_at = carry.len().saturating_sub(overlap) & !1;
+                    if split_at + 1 < carry.len()
+                        && is_utf16_low_surrogate(&carry[split_at..split_at + 2], is_be)
+                    {
+                        split_at = split_at.saturating_sub(2);
+                    }
+                    let emit_end = carry.len();
+                    let decoded = decode_bytes_cow(&carry[..emit_end], resolved_enc, at_file_start);
+                    let advance_utf8 =
+                        decode_bytes_cow(&carry[..split_at], resolved_enc, at_file_start).len();
+                    let cur_off = (file_offset + rem_start as u64).saturating_sub(start_idx as u64);
+                    let flow = on_segment(LineSegment {
+                        line_start_offset,
+                        segment_start_offset,
+                        line_utf8_offset,
+                        next_offset: cur_off,
+                        text: decoded,
+                        is_first: line_is_first,
+                        is_last: false,
+                    })?;
+                    line_is_first = false;
+                    at_file_start = false;
+                    line_utf8_offset += advance_utf8;
+                    let retained = carry[split_at..].to_vec();
+                    segment_start_offset = cur_off.saturating_sub(retained.len() as u64);
+                    carry = retained;
+                    if matches!(flow, ControlFlow::Break(())) {
+                        stopped = true;
+                        file_offset = cur_off;
+                        break;
+                    }
+                }
+            }
+            if stopped {
+                break;
+            }
+        }
+        file_offset += (even_len - start_idx) as u64;
+    }
+
+    Ok((file_offset, reached_eof))
+}
+
+#[inline]
+fn strip_utf16_cr(slice: &[u8], is_be: bool) -> &[u8] {
+    if slice.len() >= 2 {
+        let last = &slice[slice.len() - 2..];
+        let is_cr = if is_be {
+            last == [0, b'\r']
+        } else {
+            last == [b'\r', 0]
+        };
+        if is_cr {
+            return &slice[..slice.len() - 2];
+        }
+    }
+    slice
+}
+
+#[inline]
+fn is_utf16_low_surrogate(pair: &[u8], is_be: bool) -> bool {
+    if pair.len() < 2 {
+        return false;
+    }
+    let unit = if is_be {
+        u16::from_be_bytes([pair[0], pair[1]])
+    } else {
+        u16::from_le_bytes([pair[0], pair[1]])
+    };
+    (0xDC00..=0xDFFF).contains(&unit)
 }

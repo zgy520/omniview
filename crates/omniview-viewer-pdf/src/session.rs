@@ -1,8 +1,11 @@
-use crate::link_repair::DocumentLinkContext;
+use crate::link_repair::{DocumentLinkContext, RawExtractedLink};
 use crate::pdfium_ffi::{normalize_rotation_code, OpenPdfError, PdfiumDoc};
 use crate::precheck::{validate_pdf_stream, validate_pdf_structure};
 use crate::provider::{PdfPrefetchSlot, PDFIUM_PLUGIN_ID};
 use crate::scheduler::{PdfiumScheduler, RenderPriority};
+use crate::worker::{
+    PdfWorkerClient, PdfWorkerConfig, PdfWorkerLifecycle, PdfWorkerRegistry, WorkerOpenOutcome,
+};
 use omniview_core::{
     AppError, AssetPayload, AssetProvider, CancelToken, DocumentCapabilities, DocumentMetadata,
     DocumentSession, EventSink, InvokeContext, OutlineNode, PluginResolver, ResourceHandle,
@@ -12,12 +15,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 const MAX_RENDER_CACHE_BYTES: usize = 64 * 1024 * 1024;
-const DEFAULT_GLOBAL_RENDER_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const DEFAULT_GLOBAL_RENDER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BITMAP_DIM_F: f32 = 4096.0;
 const MAX_TEXT_CACHE_PAGES: usize = 64;
 const MAX_CONTENT_BOX_CACHE_PAGES: usize = 256;
@@ -252,6 +255,7 @@ pub struct PdfRenderRequest {
     pub rotation_deg: u16,
     pub crop: Option<PdfRenderCrop>,
     pub priority: RenderPriority,
+    pub lossless: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -280,6 +284,7 @@ struct RenderKey {
     scale_milli: u32,
     rotation_code: u8,
     crop: Option<QuantizedCrop>,
+    lossless: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -362,6 +367,12 @@ impl PagePngLruCache {
             }
         });
         self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+        self.total_bytes = 0;
     }
 }
 
@@ -449,6 +460,10 @@ impl GlobalPdfRenderCache {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|k, _| k.session_id != session_id);
+    }
+
+    pub fn clear(&self) {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
     fn contains(&self, key: GlobalRenderKey) -> bool {
@@ -627,11 +642,254 @@ impl<T: Clone> BoundedPageLru<T> {
         self.map.insert(page_index, value);
         self.order.push_back(page_index);
     }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
 }
 
 enum LockedBacking {
     Memory(Vec<u8>),
-    Stream { total_len: u64 },
+    #[allow(dead_code)]
+    Stream {
+        total_len: u64,
+    },
+}
+
+#[derive(Clone)]
+enum PdfBackend {
+    InProcess(Arc<PdfiumDoc>),
+    OutOfProcess(Arc<PdfWorkerClient>),
+}
+
+type PdfSummaryTuple = (
+    Vec<PdfPageMetric>,
+    Vec<PdfOutlineItem>,
+    Vec<PdfAttachmentItem>,
+    PdfDocumentMetadata,
+);
+
+impl PdfBackend {
+    fn is_streaming(&self) -> bool {
+        match self {
+            Self::InProcess(doc) => doc.is_streaming(),
+            Self::OutOfProcess(client) => client.is_streaming(),
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        match self {
+            Self::InProcess(_) => true,
+            Self::OutOfProcess(client) => client.is_alive(),
+        }
+    }
+
+    fn has_high_priority_waiter(&self) -> bool {
+        match self {
+            Self::InProcess(_) => PdfiumScheduler::global().has_high_priority_waiter(),
+            Self::OutOfProcess(client) => client.has_high_priority_in_flight(),
+        }
+    }
+
+    fn shutdown_worker(&self) {
+        if let Self::OutOfProcess(client) = self {
+            client.shutdown();
+        }
+    }
+
+    fn get_summary(&self) -> Result<PdfSummaryTuple, AppError> {
+        match self {
+            Self::InProcess(doc) => {
+                let pages = doc.page_metrics()?;
+                let outline = doc.outline_with_metrics(&pages)?;
+                let attachments = doc.list_attachments().unwrap_or_default();
+                let metadata = doc.metadata()?;
+                Ok((pages, outline, attachments, metadata))
+            }
+            Self::OutOfProcess(client) => {
+                let summary = client.get_summary()?;
+                Ok((
+                    summary.pages,
+                    summary.outline,
+                    summary.attachments,
+                    summary.metadata,
+                ))
+            }
+        }
+    }
+
+    fn page_metrics(&self) -> Result<Vec<PdfPageMetric>, AppError> {
+        match self {
+            Self::InProcess(doc) => doc.page_metrics(),
+            Self::OutOfProcess(client) => client.page_metrics(),
+        }
+    }
+
+    fn outline_with_metrics(
+        &self,
+        pages: &[PdfPageMetric],
+    ) -> Result<Vec<PdfOutlineItem>, AppError> {
+        match self {
+            Self::InProcess(doc) => doc.outline_with_metrics(pages),
+            Self::OutOfProcess(client) => client.outline_with_metrics(pages),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_page_encoded(
+        &self,
+        page_index: u32,
+        scale: f32,
+        rotation_deg: u16,
+        crop: Option<PdfRenderCrop>,
+        priority: RenderPriority,
+        lossless: bool,
+        cancel: &CancelToken,
+    ) -> Result<(Vec<u8>, &'static str), AppError> {
+        match self {
+            Self::InProcess(doc) => doc.render_page_encoded(
+                page_index,
+                scale,
+                rotation_deg,
+                crop,
+                priority,
+                lossless,
+                cancel,
+            ),
+            Self::OutOfProcess(client) => client.render_page_encoded(
+                page_index,
+                scale,
+                rotation_deg,
+                crop,
+                priority,
+                lossless,
+                cancel,
+            ),
+        }
+    }
+
+    fn extract_page_text_spans(&self, page_index: u32) -> Result<Vec<PdfTextSpan>, AppError> {
+        match self {
+            Self::InProcess(doc) => doc.extract_page_text_spans(page_index),
+            Self::OutOfProcess(client) => client.extract_page_text_spans(page_index),
+        }
+    }
+
+    fn compute_page_content_box(&self, page_index: u32) -> Result<PdfContentBox, AppError> {
+        match self {
+            Self::InProcess(doc) => doc.compute_page_content_box(page_index),
+            Self::OutOfProcess(client) => client.compute_page_content_box(page_index),
+        }
+    }
+
+    fn extract_page_links_with_text(
+        &self,
+        page_index: u32,
+    ) -> Result<Vec<RawExtractedLink>, AppError> {
+        match self {
+            Self::InProcess(doc) => doc.extract_page_links_with_text(page_index),
+            Self::OutOfProcess(client) => client.extract_page_links_with_text(page_index),
+        }
+    }
+
+    fn extract_page_annotations(
+        &self,
+        page_index: u32,
+    ) -> Result<Vec<PdfPageAnnotation>, AppError> {
+        match self {
+            Self::InProcess(doc) => doc.extract_page_annotations(page_index),
+            Self::OutOfProcess(client) => client.extract_page_annotations(page_index),
+        }
+    }
+
+    fn extract_attachment(&self, index: u32) -> Result<(String, Vec<u8>), AppError> {
+        match self {
+            Self::InProcess(doc) => doc.extract_attachment(index),
+            Self::OutOfProcess(client) => client.extract_attachment(index),
+        }
+    }
+
+    fn render_page_bgra_for_print(
+        &self,
+        page_index: u32,
+        max_dim_px: u32,
+        cancel: &CancelToken,
+    ) -> Result<PdfRenderedPrintPage, AppError> {
+        match self {
+            Self::InProcess(doc) => doc.render_page_bgra_for_print(page_index, max_dim_px, cancel),
+            Self::OutOfProcess(client) => {
+                client.render_page_bgra_for_print(page_index, max_dim_px, cancel)
+            }
+        }
+    }
+
+    fn search_document_detailed(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+        cancel: &CancelToken,
+    ) -> Result<PdfSearchResponse, AppError> {
+        match self {
+            Self::InProcess(doc) => {
+                doc.search_document_detailed(query, case_sensitive, whole_word, cancel)
+            }
+            Self::OutOfProcess(client) => client.search_document_detailed_streaming(
+                query,
+                case_sensitive,
+                whole_word,
+                cancel,
+                None,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_document_detailed_streaming(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+        cancel: &CancelToken,
+        stream_ctx: Option<(u64, u64, &dyn EventSink)>,
+    ) -> Result<PdfSearchResponse, AppError> {
+        match self {
+            Self::InProcess(doc) => doc.search_document_detailed_streaming(
+                query,
+                case_sensitive,
+                whole_word,
+                cancel,
+                stream_ctx,
+            ),
+            Self::OutOfProcess(client) => client.search_document_detailed_streaming(
+                query,
+                case_sensitive,
+                whole_word,
+                cancel,
+                stream_ctx,
+            ),
+        }
+    }
+
+    fn search_document(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        doc_id: u64,
+        request_id: u64,
+        cancel: &CancelToken,
+        sink: &dyn EventSink,
+    ) -> Result<usize, AppError> {
+        match self {
+            Self::InProcess(doc) => {
+                doc.search_document(query, case_sensitive, doc_id, request_id, cancel, sink)
+            }
+            Self::OutOfProcess(client) => {
+                client.search_document(query, case_sensitive, doc_id, request_id, cancel, sink)
+            }
+        }
+    }
 }
 
 enum PdfState {
@@ -640,9 +898,103 @@ enum PdfState {
         library_path: PathBuf,
         backing: LockedBacking,
     },
-    Ready {
-        doc: Arc<PdfiumDoc>,
+    Dormant {
+        library_path: PathBuf,
+        #[allow(dead_code)]
+        is_streaming: bool,
     },
+    Ready {
+        backend: PdfBackend,
+        library_path: PathBuf,
+    },
+}
+
+struct SessionWorkerController {
+    session_id: u64,
+    state: Mutex<PdfState>,
+    was_encrypted: AtomicBool,
+    worker_registry: Option<Arc<PdfWorkerRegistry>>,
+}
+
+impl SessionWorkerController {
+    fn touch_if_out_of_process(self: &Arc<Self>) {
+        if let Some(reg) = &self.worker_registry {
+            let lifecycle: Arc<dyn PdfWorkerLifecycle> = Arc::clone(self) as _;
+            reg.touch(self.session_id, &lifecycle);
+        }
+    }
+
+    fn handle_dead_client(&self, dead_client: &Arc<PdfWorkerClient>) {
+        let to_shutdown = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            match &*guard {
+                PdfState::Ready {
+                    backend: PdfBackend::OutOfProcess(cur),
+                    library_path,
+                } if Arc::ptr_eq(cur, dead_client) || !cur.is_alive() => {
+                    let lib = library_path.clone();
+                    let streaming = cur.is_streaming();
+                    let cur_clone = Arc::clone(cur);
+                    if self.was_encrypted.load(Ordering::Acquire) {
+                        *guard = PdfState::Locked {
+                            library_path: lib,
+                            backing: LockedBacking::Stream { total_len: 0 },
+                        };
+                    } else {
+                        *guard = PdfState::Dormant {
+                            library_path: lib,
+                            is_streaming: streaming,
+                        };
+                    }
+                    Some(cur_clone)
+                }
+                _ => None,
+            }
+        };
+        if let Some(reg) = &self.worker_registry {
+            reg.remove(self.session_id);
+        }
+        if let Some(client) = to_shutdown {
+            client.shutdown();
+        }
+    }
+}
+
+impl PdfWorkerLifecycle for SessionWorkerController {
+    fn is_hibernate_eligible(&self) -> bool {
+        !self.was_encrypted.load(Ordering::Acquire)
+    }
+
+    fn hibernate_worker(&self) {
+        if self.was_encrypted.load(Ordering::Acquire) {
+            return;
+        }
+        let to_shutdown = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            match &*guard {
+                PdfState::Ready {
+                    backend: PdfBackend::OutOfProcess(client),
+                    library_path,
+                } => {
+                    let lib = library_path.clone();
+                    let is_streaming = client.is_streaming();
+                    let client_clone = Arc::clone(client);
+                    *guard = PdfState::Dormant {
+                        library_path: lib,
+                        is_streaming,
+                    };
+                    Some(client_clone)
+                }
+                _ => None,
+            }
+        };
+        if let Some(reg) = &self.worker_registry {
+            reg.remove(self.session_id);
+        }
+        if let Some(client) = to_shutdown {
+            client.shutdown();
+        }
+    }
 }
 
 pub struct PdfViewerSession {
@@ -650,7 +1002,8 @@ pub struct PdfViewerSession {
     handle: Arc<dyn ResourceHandle>,
     title: String,
     stream_threshold_bytes: u64,
-    state: Mutex<PdfState>,
+    controller: Arc<SessionWorkerController>,
+    wake_lock: Mutex<()>,
     info_cache: Mutex<Option<PdfDocumentInfo>>,
     info_build_lock: Mutex<()>,
     render_cache: Arc<GlobalPdfRenderCache>,
@@ -660,14 +1013,25 @@ pub struct PdfViewerSession {
     annotations_cache: Mutex<BoundedPageLru<Vec<PdfPageAnnotation>>>,
     link_context: Mutex<Option<Arc<DocumentLinkContext>>>,
     prefetch_cancel: Mutex<CancelToken>,
-    was_encrypted: Mutex<bool>,
     plugin_resolver: Option<Arc<dyn PluginResolver>>,
     prefetch_slot: Option<Arc<Mutex<PdfPrefetchSlot>>>,
+    worker_config: Option<PdfWorkerConfig>,
 }
 
 impl Drop for PdfViewerSession {
     fn drop(&mut self) {
         self.render_cache.evict_session(self.session_id);
+        if let Some(reg) = &self.controller.worker_registry {
+            reg.remove(self.session_id);
+        }
+        let guard = self
+            .controller
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let PdfState::Ready { backend, .. } = &*guard {
+            backend.shutdown_worker();
+        }
     }
 }
 
@@ -691,6 +1055,8 @@ impl PdfViewerSession {
             pdfium_entry_path,
             STREAMING_THRESHOLD_BYTES,
             Arc::new(GlobalPdfRenderCache::new(MAX_RENDER_CACHE_BYTES)),
+            None,
+            None,
         )
     }
 
@@ -706,6 +1072,44 @@ impl PdfViewerSession {
             pdfium_entry_path,
             STREAMING_THRESHOLD_BYTES,
             shared_cache,
+            None,
+            None,
+        )
+    }
+
+    pub(crate) fn open_with_worker(
+        handle: Arc<dyn ResourceHandle>,
+        title: String,
+        pdfium_entry_path: Option<&Path>,
+        shared_cache: Arc<GlobalPdfRenderCache>,
+        worker_config: Option<PdfWorkerConfig>,
+        worker_registry: Option<Arc<PdfWorkerRegistry>>,
+    ) -> Result<Self, AppError> {
+        Self::open_with_options(
+            handle,
+            title,
+            pdfium_entry_path,
+            STREAMING_THRESHOLD_BYTES,
+            shared_cache,
+            worker_config,
+            worker_registry,
+        )
+    }
+
+    pub fn open_isolated(
+        handle: Arc<dyn ResourceHandle>,
+        title: String,
+        pdfium_entry_path: Option<&Path>,
+        worker_config: PdfWorkerConfig,
+    ) -> Result<Self, AppError> {
+        Self::open_with_options(
+            handle,
+            title,
+            pdfium_entry_path,
+            STREAMING_THRESHOLD_BYTES,
+            Arc::new(GlobalPdfRenderCache::new(MAX_RENDER_CACHE_BYTES)),
+            Some(worker_config),
+            None,
         )
     }
 
@@ -721,7 +1125,69 @@ impl PdfViewerSession {
             pdfium_entry_path,
             stream_threshold_bytes,
             Arc::new(GlobalPdfRenderCache::new(MAX_RENDER_CACHE_BYTES)),
+            None,
+            None,
         )
+    }
+
+    fn open_backend_with(
+        handle: &Arc<dyn ResourceHandle>,
+        entry: &Path,
+        stream_threshold_bytes: u64,
+        worker_config: Option<&PdfWorkerConfig>,
+        password: Option<&str>,
+        cached_small_bytes: Option<Vec<u8>>,
+    ) -> Result<PdfBackend, OpenPdfError> {
+        if let Some(cfg) = worker_config {
+            if let Some(local_path) = handle.try_local_path() {
+                let (client, outcome) = PdfWorkerClient::spawn_and_open_local(
+                    cfg,
+                    entry,
+                    local_path,
+                    stream_threshold_bytes,
+                    password,
+                )
+                .map_err(OpenPdfError::App)?;
+                return match outcome {
+                    WorkerOpenOutcome::Ready => Ok(PdfBackend::OutOfProcess(client)),
+                    WorkerOpenOutcome::PasswordRequired => {
+                        client.shutdown();
+                        Err(OpenPdfError::PasswordRequiredStream)
+                    }
+                };
+            }
+            let bytes = match cached_small_bytes {
+                Some(b) => b,
+                None => read_all_bytes(handle.as_ref(), resolve_stream_size(handle.as_ref()))
+                    .map_err(OpenPdfError::App)?,
+            };
+            let (client, outcome) =
+                PdfWorkerClient::spawn_and_open_memory(cfg, entry, &bytes, password)
+                    .map_err(OpenPdfError::App)?;
+            return match outcome {
+                WorkerOpenOutcome::Ready => Ok(PdfBackend::OutOfProcess(client)),
+                WorkerOpenOutcome::PasswordRequired => {
+                    client.shutdown();
+                    Err(OpenPdfError::PasswordRequiredMemory(bytes))
+                }
+            };
+        }
+
+        let size_hint = resolve_stream_size(handle.as_ref());
+        let use_streaming = size_hint.is_some_and(|sz| sz > stream_threshold_bytes);
+        if use_streaming {
+            let total_len = size_hint.unwrap_or(0);
+            let reader = handle.open_seekable_reader().map_err(OpenPdfError::App)?;
+            let doc = PdfiumDoc::open_stream(entry, reader, total_len, password)?;
+            Ok(PdfBackend::InProcess(Arc::new(doc)))
+        } else {
+            let bytes = match cached_small_bytes {
+                Some(b) => b,
+                None => read_all_bytes(handle.as_ref(), size_hint).map_err(OpenPdfError::App)?,
+            };
+            let doc = PdfiumDoc::open_memory(entry, bytes, password)?;
+            Ok(PdfBackend::InProcess(Arc::new(doc)))
+        }
     }
 
     fn open_with_options(
@@ -730,6 +1196,8 @@ impl PdfViewerSession {
         pdfium_entry_path: Option<&Path>,
         stream_threshold_bytes: u64,
         render_cache: Arc<GlobalPdfRenderCache>,
+        worker_config: Option<PdfWorkerConfig>,
+        worker_registry: Option<Arc<PdfWorkerRegistry>>,
     ) -> Result<Self, AppError> {
         let size_hint = resolve_stream_size(handle.as_ref());
         if let Some(sz) = size_hint {
@@ -744,9 +1212,20 @@ impl PdfViewerSession {
             let total_len = size_hint.unwrap_or(0);
             let mut reader = handle.open_seekable_reader()?;
             validate_pdf_stream(reader.as_mut(), total_len)?;
+            drop(reader);
             match pdfium_entry_path {
-                Some(entry) => match PdfiumDoc::open_stream(entry, reader, total_len, None) {
-                    Ok(doc) => PdfState::Ready { doc: Arc::new(doc) },
+                Some(entry) => match Self::open_backend_with(
+                    &handle,
+                    entry,
+                    stream_threshold_bytes,
+                    worker_config.as_ref(),
+                    None,
+                    None,
+                ) {
+                    Ok(backend) => PdfState::Ready {
+                        backend,
+                        library_path: entry.to_path_buf(),
+                    },
                     Err(OpenPdfError::PasswordRequiredStream) => PdfState::Locked {
                         library_path: entry.to_path_buf(),
                         backing: LockedBacking::Stream { total_len },
@@ -766,8 +1245,18 @@ impl PdfViewerSession {
             validate_pdf_structure(&bytes)?;
 
             match pdfium_entry_path {
-                Some(entry) => match PdfiumDoc::open_memory(entry, bytes, None) {
-                    Ok(doc) => PdfState::Ready { doc: Arc::new(doc) },
+                Some(entry) => match Self::open_backend_with(
+                    &handle,
+                    entry,
+                    stream_threshold_bytes,
+                    worker_config.as_ref(),
+                    None,
+                    Some(bytes),
+                ) {
+                    Ok(backend) => PdfState::Ready {
+                        backend,
+                        library_path: entry.to_path_buf(),
+                    },
                     Err(OpenPdfError::PasswordRequiredMemory(locked_bytes)) => PdfState::Locked {
                         library_path: entry.to_path_buf(),
                         backing: LockedBacking::Memory(locked_bytes),
@@ -785,13 +1274,31 @@ impl PdfViewerSession {
         };
 
         let initial_encrypted = matches!(initial_state, PdfState::Locked { .. });
+        let is_out_of_process = matches!(
+            &initial_state,
+            PdfState::Ready {
+                backend: PdfBackend::OutOfProcess(_),
+                ..
+            }
+        );
+        let session_id = NEXT_PDF_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        let controller = Arc::new(SessionWorkerController {
+            session_id,
+            state: Mutex::new(initial_state),
+            was_encrypted: AtomicBool::new(initial_encrypted),
+            worker_registry,
+        });
+        if is_out_of_process {
+            controller.touch_if_out_of_process();
+        }
 
         Ok(Self {
-            session_id: NEXT_PDF_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            session_id,
             handle,
             title,
             stream_threshold_bytes,
-            state: Mutex::new(initial_state),
+            controller,
+            wake_lock: Mutex::new(()),
             info_cache: Mutex::new(None),
             info_build_lock: Mutex::new(()),
             render_cache,
@@ -801,16 +1308,21 @@ impl PdfViewerSession {
             annotations_cache: Mutex::new(BoundedPageLru::new(MAX_ANNOTATIONS_CACHE_PAGES)),
             link_context: Mutex::new(None),
             prefetch_cancel: Mutex::new(CancelToken::new()),
-            was_encrypted: Mutex::new(initial_encrypted),
             plugin_resolver: None,
             prefetch_slot: None,
+            worker_config,
         })
     }
 
     pub fn is_streaming(&self) -> bool {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self
+            .controller
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         match &*guard {
-            PdfState::Ready { doc } => doc.is_streaming(),
+            PdfState::Ready { backend, .. } => backend.is_streaming(),
+            PdfState::Dormant { is_streaming, .. } => *is_streaming,
             PdfState::Locked {
                 backing: LockedBacking::Stream { .. },
                 ..
@@ -819,55 +1331,87 @@ impl PdfViewerSession {
         }
     }
 
+    pub fn is_worker_dormant(&self) -> bool {
+        matches!(
+            *self
+                .controller
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+            PdfState::Dormant { .. }
+        )
+    }
+
     pub fn attach_pdfium(&self, library_path: &Path) -> Result<PdfDocumentInfo, AppError> {
         let needs_load = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let guard = self
+                .controller
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             matches!(*guard, PdfState::PendingPlugin)
         };
         if needs_load {
             let size_hint = resolve_stream_size(self.handle.as_ref());
             let use_streaming = size_hint.is_some_and(|sz| sz > self.stream_threshold_bytes);
-            let next_state = if use_streaming {
+            let small_bytes = if use_streaming {
                 let total_len = size_hint.unwrap_or(0);
                 let mut reader = self.handle.open_seekable_reader()?;
                 validate_pdf_stream(reader.as_mut(), total_len)?;
-                match PdfiumDoc::open_stream(library_path, reader, total_len, None) {
-                    Ok(doc) => PdfState::Ready { doc: Arc::new(doc) },
-                    Err(OpenPdfError::PasswordRequiredStream) => PdfState::Locked {
-                        library_path: library_path.to_path_buf(),
-                        backing: LockedBacking::Stream { total_len },
-                    },
-                    Err(OpenPdfError::PasswordRequiredMemory(locked_bytes)) => PdfState::Locked {
-                        library_path: library_path.to_path_buf(),
-                        backing: LockedBacking::Memory(locked_bytes),
-                    },
-                    Err(OpenPdfError::App(e)) => return Err(e),
-                }
+                None
             } else {
                 let bytes = read_all_bytes(self.handle.as_ref(), size_hint)?;
                 validate_pdf_structure(&bytes)?;
-                match PdfiumDoc::open_memory(library_path, bytes, None) {
-                    Ok(doc) => PdfState::Ready { doc: Arc::new(doc) },
-                    Err(OpenPdfError::PasswordRequiredMemory(locked_bytes)) => PdfState::Locked {
-                        library_path: library_path.to_path_buf(),
-                        backing: LockedBacking::Memory(locked_bytes),
-                    },
-                    Err(OpenPdfError::PasswordRequiredStream) => PdfState::Locked {
-                        library_path: library_path.to_path_buf(),
-                        backing: LockedBacking::Stream {
-                            total_len: size_hint.unwrap_or(0),
-                        },
-                    },
-                    Err(OpenPdfError::App(e)) => return Err(e),
-                }
+                Some(bytes)
             };
-            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if matches!(*guard, PdfState::PendingPlugin) {
-                if matches!(next_state, PdfState::Locked { .. }) {
-                    *self.was_encrypted.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            let next_state = match Self::open_backend_with(
+                &self.handle,
+                library_path,
+                self.stream_threshold_bytes,
+                self.worker_config.as_ref(),
+                None,
+                small_bytes,
+            ) {
+                Ok(backend) => PdfState::Ready {
+                    backend,
+                    library_path: library_path.to_path_buf(),
+                },
+                Err(OpenPdfError::PasswordRequiredStream) => PdfState::Locked {
+                    library_path: library_path.to_path_buf(),
+                    backing: LockedBacking::Stream {
+                        total_len: size_hint.unwrap_or(0),
+                    },
+                },
+                Err(OpenPdfError::PasswordRequiredMemory(locked_bytes)) => PdfState::Locked {
+                    library_path: library_path.to_path_buf(),
+                    backing: LockedBacking::Memory(locked_bytes),
+                },
+                Err(OpenPdfError::App(e)) => return Err(e),
+            };
+            let mut touched_oop = false;
+            {
+                let mut guard = self
+                    .controller
+                    .state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if matches!(*guard, PdfState::PendingPlugin) {
+                    if matches!(next_state, PdfState::Locked { .. }) {
+                        self.controller.was_encrypted.store(true, Ordering::Release);
+                    }
+                    touched_oop = matches!(
+                        &next_state,
+                        PdfState::Ready {
+                            backend: PdfBackend::OutOfProcess(_),
+                            ..
+                        }
+                    );
+                    *guard = next_state;
+                    *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 }
-                *guard = next_state;
-                *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            }
+            if touched_oop {
+                self.controller.touch_if_out_of_process();
             }
         }
         self.info()
@@ -877,18 +1421,26 @@ impl PdfViewerSession {
     pub fn unlock(&self, password: &str) -> Result<PdfDocumentInfo, AppError> {
         enum UnlockSource {
             Memory(PathBuf, Vec<u8>),
-            Stream(PathBuf, u64),
+            Stream(PathBuf),
         }
 
         let source = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let guard = self
+                .controller
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             match &*guard {
                 PdfState::PendingPlugin => {
                     return Err(AppError::plugin_not_installed("omniview.viewer.pdfium"))
                 }
-                PdfState::Ready { .. } => {
+                PdfState::Ready { backend, .. } if backend.is_alive() => {
                     drop(guard);
                     return self.info();
+                }
+                PdfState::Ready { library_path, .. } => UnlockSource::Stream(library_path.clone()),
+                PdfState::Dormant { library_path, .. } => {
+                    UnlockSource::Stream(library_path.clone())
                 }
                 PdfState::Locked {
                     library_path,
@@ -896,27 +1448,41 @@ impl PdfViewerSession {
                 } => UnlockSource::Memory(library_path.clone(), bytes.clone()),
                 PdfState::Locked {
                     library_path,
-                    backing: LockedBacking::Stream { total_len },
-                } => UnlockSource::Stream(library_path.clone(), *total_len),
+                    backing: LockedBacking::Stream { .. },
+                } => UnlockSource::Stream(library_path.clone()),
             }
         };
 
-        let open_res = match source {
-            UnlockSource::Memory(library_path, bytes_clone) => {
-                PdfiumDoc::open_memory(&library_path, bytes_clone, Some(password))
-            }
-            UnlockSource::Stream(library_path, total_len) => {
-                let reader = self.handle.open_seekable_reader()?;
-                PdfiumDoc::open_stream(&library_path, reader, total_len, Some(password))
-            }
+        let (lib_path, small_bytes) = match source {
+            UnlockSource::Memory(library_path, bytes_clone) => (library_path, Some(bytes_clone)),
+            UnlockSource::Stream(library_path) => (library_path, None),
         };
 
-        match open_res {
-            Ok(doc) => {
-                let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                *guard = PdfState::Ready { doc: Arc::new(doc) };
-                *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                drop(guard);
+        match Self::open_backend_with(
+            &self.handle,
+            &lib_path,
+            self.stream_threshold_bytes,
+            self.worker_config.as_ref(),
+            Some(password),
+            small_bytes,
+        ) {
+            Ok(backend) => {
+                let is_oop = matches!(&backend, PdfBackend::OutOfProcess(_));
+                {
+                    let mut guard = self
+                        .controller
+                        .state
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    *guard = PdfState::Ready {
+                        backend,
+                        library_path: lib_path,
+                    };
+                    *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                }
+                if is_oop {
+                    self.controller.touch_if_out_of_process();
+                }
                 self.info()
             }
             Err(OpenPdfError::PasswordRequiredMemory(_) | OpenPdfError::PasswordRequiredStream) => {
@@ -927,8 +1493,12 @@ impl PdfViewerSession {
     }
 
     pub fn info(&self) -> Result<PdfDocumentInfo, AppError> {
-        let doc_opt = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let guard = self
+                .controller
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             match &*guard {
                 PdfState::PendingPlugin => {
                     return Ok(PdfDocumentInfo {
@@ -957,9 +1527,9 @@ impl PdfViewerSession {
                         attachments: Vec::new(),
                     });
                 }
-                PdfState::Ready { doc } => Arc::clone(doc),
+                PdfState::Dormant { .. } | PdfState::Ready { .. } => {}
             }
-        };
+        }
 
         {
             let cached = self.info_cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -980,11 +1550,9 @@ impl PdfViewerSession {
             }
         }
 
-        let pages = doc_opt.page_metrics()?;
-        let outline = doc_opt.outline_with_metrics(&pages)?;
-        let attachments = doc_opt.list_attachments().unwrap_or_default();
-        let mut metadata = doc_opt.metadata()?;
-        if *self.was_encrypted.lock().unwrap_or_else(|p| p.into_inner()) {
+        let (pages, outline, attachments, mut metadata) =
+            self.run_with_backend(|backend| backend.get_summary())?;
+        if self.controller.was_encrypted.load(Ordering::Acquire) {
             metadata.encrypted = true;
         }
         {
@@ -1010,15 +1578,143 @@ impl PdfViewerSession {
         Ok(built)
     }
 
-    fn get_ready_doc(&self) -> Result<Arc<PdfiumDoc>, AppError> {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        match &*guard {
-            PdfState::PendingPlugin => {
-                Err(AppError::plugin_not_installed("omniview.viewer.pdfium"))
+    fn get_ready_backend(&self) -> Result<PdfBackend, AppError> {
+        let respawn_lib = {
+            let mut guard = self
+                .controller
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            match &*guard {
+                PdfState::PendingPlugin => {
+                    return Err(AppError::plugin_not_installed("omniview.viewer.pdfium"))
+                }
+                PdfState::Locked { .. } => {
+                    return Err(AppError::permission_denied("pdf_password_required"))
+                }
+                PdfState::Ready {
+                    backend,
+                    library_path,
+                } => {
+                    if backend.is_alive() {
+                        let out = backend.clone();
+                        drop(guard);
+                        if matches!(out, PdfBackend::OutOfProcess(_)) {
+                            self.controller.touch_if_out_of_process();
+                        }
+                        return Ok(out);
+                    }
+                    let lib = library_path.clone();
+                    if self.controller.was_encrypted.load(Ordering::Acquire) {
+                        *guard = PdfState::Locked {
+                            library_path: lib,
+                            backing: LockedBacking::Stream { total_len: 0 },
+                        };
+                        return Err(AppError::permission_denied("pdf_password_required"));
+                    }
+                    let is_streaming = backend.is_streaming();
+                    *guard = PdfState::Dormant {
+                        library_path: lib.clone(),
+                        is_streaming,
+                    };
+                    lib
+                }
+                PdfState::Dormant { library_path, .. } => library_path.clone(),
             }
-            PdfState::Locked { .. } => Err(AppError::permission_denied("pdf_password_required")),
-            PdfState::Ready { doc } => Ok(Arc::clone(doc)),
+        };
+
+        let _wake = self.wake_lock.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let guard = self
+                .controller
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            match &*guard {
+                PdfState::Ready { backend, .. } if backend.is_alive() => {
+                    let out = backend.clone();
+                    drop(guard);
+                    if matches!(out, PdfBackend::OutOfProcess(_)) {
+                        self.controller.touch_if_out_of_process();
+                    }
+                    return Ok(out);
+                }
+                PdfState::Locked { .. } => {
+                    return Err(AppError::permission_denied("pdf_password_required"))
+                }
+                PdfState::PendingPlugin => {
+                    return Err(AppError::plugin_not_installed("omniview.viewer.pdfium"))
+                }
+                _ => {}
+            }
         }
+
+        let new_backend = Self::open_backend_with(
+            &self.handle,
+            &respawn_lib,
+            self.stream_threshold_bytes,
+            self.worker_config.as_ref(),
+            None,
+            None,
+        )
+        .map_err(|e| match e {
+            OpenPdfError::PasswordRequiredMemory(_) | OpenPdfError::PasswordRequiredStream => {
+                AppError::permission_denied("pdf_password_required")
+            }
+            OpenPdfError::App(err) => err,
+        })?;
+
+        let is_oop = matches!(&new_backend, PdfBackend::OutOfProcess(_));
+        {
+            let mut guard = self
+                .controller
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            *guard = PdfState::Ready {
+                backend: new_backend.clone(),
+                library_path: respawn_lib,
+            };
+        }
+        if is_oop {
+            self.controller.touch_if_out_of_process();
+        }
+        Ok(new_backend)
+    }
+
+    fn run_with_backend<T>(
+        &self,
+        f: impl FnOnce(&PdfBackend) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let backend = self.get_ready_backend()?;
+        let res = f(&backend);
+        if let Err(ref err) = res {
+            if let PdfBackend::OutOfProcess(ref client) = backend {
+                let crashed_reason = err
+                    .params
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|r| r == "plugin_worker_crashed");
+                if !client.is_alive() || crashed_reason {
+                    self.controller.handle_dead_client(client);
+                }
+            }
+        }
+        res
+    }
+
+    pub fn test_crash_worker(&self) -> Result<(), AppError> {
+        self.run_with_backend(|backend| match backend {
+            PdfBackend::OutOfProcess(client) => client.invoke_test_crash(),
+            PdfBackend::InProcess(_) => Err(AppError::unsupported_action("pdf", "test_crash")),
+        })
+    }
+
+    pub fn test_sleep_worker(&self, millis: u64, cancel: &CancelToken) -> Result<(), AppError> {
+        self.run_with_backend(|backend| match backend {
+            PdfBackend::OutOfProcess(client) => client.invoke_test_sleep(millis, cancel),
+            PdfBackend::InProcess(_) => Err(AppError::unsupported_action("pdf", "test_sleep")),
+        })
     }
 
     fn build_render_key_with_page_dims(
@@ -1040,6 +1736,7 @@ impl PdfViewerSession {
             scale_milli: (effective_scale * 1000.0).round() as u32,
             rotation_code: normalize_rotation_code(req.rotation_deg) as u8,
             crop: req.crop.map(QuantizedCrop::from_crop),
+            lossless: req.lossless,
         }
     }
 
@@ -1077,6 +1774,7 @@ impl PdfViewerSession {
                 } else {
                     RenderPriority::High
                 },
+                lossless: false,
             },
             cancel,
         )?;
@@ -1093,16 +1791,18 @@ impl PdfViewerSession {
             return Ok((hit_bytes, hit_mime));
         }
 
-        let doc = self.get_ready_doc()?;
         self.render_cache.get_or_render_with(key, cancel, || {
-            doc.render_page_encoded(
-                req.page_index,
-                req.scale,
-                req.rotation_deg,
-                req.crop,
-                req.priority,
-                cancel,
-            )
+            self.run_with_backend(|backend| {
+                backend.render_page_encoded(
+                    req.page_index,
+                    req.scale,
+                    req.rotation_deg,
+                    req.crop,
+                    req.priority,
+                    req.lossless,
+                    cancel,
+                )
+            })
         })
     }
 
@@ -1132,11 +1832,11 @@ impl PdfViewerSession {
         rotation_deg: u16,
         cancel: &CancelToken,
     ) {
-        let Ok(doc) = self.get_ready_doc() else {
+        let Ok(backend) = self.get_ready_backend() else {
             return;
         };
         for &page_index in page_indices.iter().take(4) {
-            if cancel.is_cancelled() || PdfiumScheduler::global().has_high_priority_waiter() {
+            if cancel.is_cancelled() || backend.has_high_priority_waiter() {
                 break;
             }
             let req = PdfRenderRequest {
@@ -1145,18 +1845,20 @@ impl PdfViewerSession {
                 rotation_deg,
                 crop: None,
                 priority: RenderPriority::Normal,
+                lossless: false,
             };
             let key = self.global_render_key(req);
             if self.render_cache.is_cached_or_in_flight(key) {
                 continue;
             }
             let _ = self.render_cache.get_or_render_with(key, cancel, || {
-                doc.render_page_encoded(
+                backend.render_page_encoded(
                     req.page_index,
                     req.scale,
                     req.rotation_deg,
                     None,
                     RenderPriority::Normal,
+                    req.lossless,
                     cancel,
                 )
             });
@@ -1170,8 +1872,7 @@ impl PdfViewerSession {
                 return Ok(hit);
             }
         }
-        let doc = self.get_ready_doc()?;
-        let spans = doc.extract_page_text_spans(page_index)?;
+        let spans = self.run_with_backend(|backend| backend.extract_page_text_spans(page_index))?;
         let mut cache = self.text_cache.lock().unwrap_or_else(|p| p.into_inner());
         cache.insert(page_index, spans.clone());
         Ok(spans)
@@ -1187,8 +1888,7 @@ impl PdfViewerSession {
                 return Ok(hit);
             }
         }
-        let doc = self.get_ready_doc()?;
-        let bbox = doc.compute_page_content_box(page_index)?;
+        let bbox = self.run_with_backend(|backend| backend.compute_page_content_box(page_index))?;
         let mut cache = self
             .content_box_cache
             .lock()
@@ -1199,7 +1899,7 @@ impl PdfViewerSession {
 
     fn get_or_build_link_context(
         &self,
-        doc: &PdfiumDoc,
+        backend: &PdfBackend,
     ) -> Result<Arc<DocumentLinkContext>, AppError> {
         {
             let guard = self.link_context.lock().unwrap_or_else(|p| p.into_inner());
@@ -1215,8 +1915,8 @@ impl PdfViewerSession {
                 return Ok(Arc::clone(ctx));
             }
         }
-        let pages = doc.page_metrics()?;
-        let outline = doc.outline_with_metrics(&pages)?;
+        let pages = backend.page_metrics()?;
+        let outline = backend.outline_with_metrics(&pages)?;
         let built = Arc::new(DocumentLinkContext::from_outline(
             &outline,
             pages.len() as u32,
@@ -1232,10 +1932,11 @@ impl PdfViewerSession {
                 return Ok(hit);
             }
         }
-        let doc = self.get_ready_doc()?;
-        let ctx = self.get_or_build_link_context(&doc)?;
-        let raw_links = doc.extract_page_links_with_text(page_index)?;
-        let links = ctx.repair_page_links(page_index, raw_links);
+        let links = self.run_with_backend(|backend| {
+            let ctx = self.get_or_build_link_context(backend)?;
+            let raw_links = backend.extract_page_links_with_text(page_index)?;
+            Ok(ctx.repair_page_links(page_index, raw_links))
+        })?;
         let mut cache = self.links_cache.lock().unwrap_or_else(|p| p.into_inner());
         cache.insert(page_index, links.clone());
         Ok(links)
@@ -1254,8 +1955,8 @@ impl PdfViewerSession {
                 return Ok(hit);
             }
         }
-        let doc = self.get_ready_doc()?;
-        let annots = doc.extract_page_annotations(page_index)?;
+        let annots =
+            self.run_with_backend(|backend| backend.extract_page_annotations(page_index))?;
         let mut cache = self
             .annotations_cache
             .lock()
@@ -1298,8 +1999,7 @@ impl PdfViewerSession {
     }
 
     pub fn extract_attachment(&self, index: u32) -> Result<(String, Vec<u8>), AppError> {
-        let doc = self.get_ready_doc()?;
-        doc.extract_attachment(index)
+        self.run_with_backend(|backend| backend.extract_attachment(index))
     }
 
     pub fn render_page_for_print(
@@ -1308,8 +2008,9 @@ impl PdfViewerSession {
         max_dim_px: u32,
         cancel: &CancelToken,
     ) -> Result<PdfRenderedPrintPage, AppError> {
-        let doc = self.get_ready_doc()?;
-        doc.render_page_bgra_for_print(page_index, max_dim_px, cancel)
+        self.run_with_backend(|backend| {
+            backend.render_page_bgra_for_print(page_index, max_dim_px, cancel)
+        })
     }
 
     pub fn search_detailed(
@@ -1319,8 +2020,9 @@ impl PdfViewerSession {
         whole_word: bool,
         cancel: &CancelToken,
     ) -> Result<PdfSearchResponse, AppError> {
-        let doc = self.get_ready_doc()?;
-        doc.search_document_detailed(query, case_sensitive, whole_word, cancel)
+        self.run_with_backend(|backend| {
+            backend.search_document_detailed(query, case_sensitive, whole_word, cancel)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1334,14 +2036,15 @@ impl PdfViewerSession {
         cancel: &CancelToken,
         sink: &dyn EventSink,
     ) -> Result<PdfSearchResponse, AppError> {
-        let doc = self.get_ready_doc()?;
-        doc.search_document_detailed_streaming(
-            query,
-            case_sensitive,
-            whole_word,
-            cancel,
-            Some((doc_id, request_id, sink)),
-        )
+        self.run_with_backend(|backend| {
+            backend.search_document_detailed_streaming(
+                query,
+                case_sensitive,
+                whole_word,
+                cancel,
+                Some((doc_id, request_id, sink)),
+            )
+        })
     }
 
     pub fn get_info_resolved(&self) -> Result<PdfDocumentInfo, AppError> {
@@ -1442,8 +2145,9 @@ impl PdfViewerSession {
         cancel: &CancelToken,
         sink: &dyn EventSink,
     ) -> Result<usize, AppError> {
-        let doc = self.get_ready_doc()?;
-        doc.search_document(query, case_sensitive, doc_id, request_id, cancel, sink)
+        self.run_with_backend(|backend| {
+            backend.search_document(query, case_sensitive, doc_id, request_id, cancel, sink)
+        })
     }
 }
 
@@ -1557,6 +2261,7 @@ impl AssetProvider for PdfViewerSession {
                 let mut cw: Option<f32> = None;
                 let mut ch: Option<f32> = None;
                 let mut pri_raw: Option<&str> = None;
+                let mut lossless = false;
                 if let Some(q) = query {
                     for pair in q.split('&') {
                         if let Some((k, v)) = pair.split_once('=') {
@@ -1576,6 +2281,9 @@ impl AssetProvider for PdfViewerSession {
                                 "cw" => cw = v.parse::<f32>().ok(),
                                 "ch" => ch = v.parse::<f32>().ok(),
                                 "pri" => pri_raw = Some(v),
+                                "lossless" => {
+                                    lossless = v == "1" || v.eq_ignore_ascii_case("true");
+                                }
                                 _ => {}
                             }
                         }
@@ -1599,6 +2307,7 @@ impl AssetProvider for PdfViewerSession {
                         rotation_deg,
                         crop,
                         priority,
+                        lossless,
                     },
                     &ctx.cancel,
                 )?;
@@ -1769,6 +2478,27 @@ impl DocumentSession for PdfViewerSession {
     fn as_asset_provider(&self) -> Option<&dyn AssetProvider> {
         Some(self)
     }
+
+    fn trim_memory(&self) {
+        self.text_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.content_box_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.links_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.annotations_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.render_cache.evict_session(self.session_id);
+        self.controller.hibernate_worker();
+    }
 }
 
 #[cfg(test)]
@@ -1809,6 +2539,7 @@ mod tests {
                 scale_milli: 500,
                 rotation_code: 0,
                 crop: None,
+                lossless: false,
             },
         };
         let key1 = GlobalRenderKey {
@@ -1823,6 +2554,7 @@ mod tests {
                     w: 500,
                     h: 500,
                 }),
+                lossless: false,
             },
         };
         cache.insert(key0, Arc::from(vec![1u8; 60]), "image/png");
@@ -2570,7 +3302,7 @@ mod tests {
                 draw_stream.len()
             )
             .into_bytes(),
-            img_obj,
+            img_obj.clone(),
         ]);
 
         let session = PdfViewerSession::open(
@@ -2603,6 +3335,53 @@ mod tests {
             .expect("render cached scanned page");
         assert_eq!(cached_mime, "image/jpeg");
         assert_eq!(cached_bytes, first_bytes);
+
+        // Lossless toggle forces PNG and stays isolated in cache key from JPEG entry.
+        let (lossless_bytes, lossless_mime) = session
+            .render_page_with_options(
+                PdfRenderRequest {
+                    page_index: 0,
+                    scale: 1.5,
+                    rotation_deg: 0,
+                    crop: None,
+                    priority: RenderPriority::High,
+                    lossless: true,
+                },
+                &CancelToken::new(),
+            )
+            .expect("render lossless scanned page");
+        assert_eq!(lossless_mime, "image/png");
+        assert!(lossless_bytes.starts_with(b"\x89PNG"));
+
+        // Hybrid page (text + high-entropy photo) forces PNG even with lossless=false.
+        let hybrid_draw =
+            "q 612 0 0 792 0 0 cm /Im0 Do Q\nBT /F1 12 Tf 40 740 Td (Caption Text) Tj ET\n";
+        let hybrid_pdf = assemble_test_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{hybrid_draw}endstream",
+                hybrid_draw.len()
+            )
+            .into_bytes(),
+            img_obj,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ]);
+        let hybrid_session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/hybrid_photo.pdf").unwrap(),
+                bytes: hybrid_pdf,
+            }),
+            "hybrid_photo.pdf".into(),
+            Some(&dll),
+        )
+        .expect("open hybrid pdf");
+        let (hybrid_bytes, hybrid_mime) = hybrid_session
+            .render_page(0, 1.5, &CancelToken::new())
+            .expect("render hybrid page");
+        assert_eq!(hybrid_mime, "image/png");
+        assert!(hybrid_bytes.starts_with(b"\x89PNG"));
     }
 
     #[test]
@@ -2890,6 +3669,7 @@ mod tests {
                     rotation_deg: 0,
                     crop: None,
                     priority: RenderPriority::High,
+                    lossless: false,
                 },
                 None,
             ),
@@ -2974,6 +3754,7 @@ mod tests {
             rotation_deg: 0,
             crop: None,
             priority: RenderPriority::High,
+            lossless: false,
         };
         let k1 = PdfViewerSession::build_render_key_with_page_dims(make_req(1.5), Some(7000.0));
         let k2 = PdfViewerSession::build_render_key_with_page_dims(make_req(2.5), Some(7000.0));

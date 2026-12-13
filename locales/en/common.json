@@ -734,6 +734,8 @@
     "tone_tooltip": "Cycle PDF paper tone (Auto Theme / Original / Soft Dark)",
     "trim_margins": "Trim Margins",
     "trim_margins_tooltip": "Automatically trim blank white page margins",
+    "lossless_render": "Lossless PNG",
+    "lossless_render_tooltip": "Always encode rendered PDF pages as lossless PNG instead of adaptive JPEG",
     "ctx_copy_raw": "Copy Text",
     "ctx_copy_smart": "Smart Copy (Unwrap Lines)",
     "ctx_search_selection": "Find Selected Text",
@@ -874,7 +876,8 @@
     "zoom_in": "Zoom In",
     "zoom_out": "Zoom Out",
     "zoom_presets": "Zoom Presets",
-    "zoom_percent": "{zoom}%"
+    "zoom_percent": "{zoom}%",
+    "search_truncated": "{shown} of {total} shown"
   },
   "palette": {
     "button_label": "Commands (Ctrl+K)",

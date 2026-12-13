@@ -42,6 +42,8 @@ export interface PdfViewerControlsProps {
   onSetPaperTone: (updater: (cur: PdfPaperToneMode) => PdfPaperToneMode) => void;
   trimMargins: boolean;
   onToggleTrimMargins: () => void;
+  losslessRender: boolean;
+  onToggleLosslessRender: () => void;
   canGoBack: boolean;
   canGoForward: boolean;
   onGoBack: () => void;
@@ -80,6 +82,8 @@ export function PdfViewerControls({
   onSetPaperTone,
   trimMargins,
   onToggleTrimMargins,
+  losslessRender,
+  onToggleLosslessRender,
   canGoBack,
   canGoForward,
   onGoBack,
@@ -243,6 +247,18 @@ export function PdfViewerControls({
               >
                 <span>{t('pdf_viewer.trim_margins')}</span>
                 {trimMargins && <span aria-hidden="true">✓</span>}
+              </button>
+              <button
+                type="button"
+                data-testid="pdf-lossless-render-btn"
+                title={t('pdf_viewer.lossless_render_tooltip')}
+                onClick={onToggleLosslessRender}
+                className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
+                  losslessRender ? 'font-medium text-[var(--ov-fg)]' : 'text-[var(--ov-muted)]'
+                }`}
+              >
+                <span>{t('pdf_viewer.lossless_render')}</span>
+                {losslessRender && <span aria-hidden="true">✓</span>}
               </button>
             </div>
           )}

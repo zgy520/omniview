@@ -89,6 +89,8 @@ export function SpreadsheetCanvasView({
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [searchHits, setSearchHits] = useState<SheetSearchHit[]>([]);
+  const [searchTotalHits, setSearchTotalHits] = useState<number>(0);
+  const [searchTruncated, setSearchTruncated] = useState<boolean>(false);
   const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
 
   const dragResizeRef = useRef<{ col: number; startX: number; startW: number } | null>(null);
@@ -405,11 +407,15 @@ export function SpreadsheetCanvasView({
       const q = queryText.trim();
       if (!q) {
         setSearchHits([]);
+        setSearchTotalHits(0);
+        setSearchTruncated(false);
         setActiveHitIdx(0);
         return;
       }
       const res = await engineClient.officeSearchSheet(docId, sheetIndex, q, false, 500);
       setSearchHits(res.hits);
+      setSearchTotalHits(res.total_hits);
+      setSearchTruncated(res.truncated);
       setActiveHitIdx(0);
       if (res.hits.length > 0) {
         const hit = res.hits[0];
@@ -946,6 +952,17 @@ export function SpreadsheetCanvasView({
           <span className="ov-num shrink-0 text-[11px] text-[var(--ov-muted)]">
             {searchHits.length > 0 ? `${activeHitIdx + 1} / ${searchHits.length}` : '0'}
           </span>
+          {searchTruncated && searchHits.length > 0 && (
+            <span
+              data-testid="office-search-truncated"
+              className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-600"
+            >
+              {t('office_viewer.search_truncated', {
+                shown: searchHits.length,
+                total: searchTotalHits,
+              })}
+            </span>
+          )}
           <button
             type="button"
             disabled={searchHits.length === 0}

@@ -734,6 +734,8 @@
     "tone_tooltip": "PDF 紙面モード切替（テーマ連動 / 原色 / ソフトダーク）",
     "trim_margins": "余白トリム",
     "trim_margins_tooltip": "ページの白い余白を自動トリミング",
+    "lossless_render": "ロスレス PNG 描画",
+    "lossless_render_tooltip": "適応型 JPEG ではなく常にロスレス PNG で PDF ページを描画します",
     "ctx_copy_raw": "テキストをコピー",
     "ctx_copy_smart": "改行を結合してコピー",
     "ctx_search_selection": "選択語句を検索",
@@ -874,7 +876,8 @@
     "zoom_in": "拡大",
     "zoom_out": "縮小",
     "zoom_presets": "ズームプリセット",
-    "zoom_percent": "{zoom}%"
+    "zoom_percent": "{zoom}%",
+    "search_truncated": "{total} 件中 {shown} 件を表示"
   },
   "palette": {
     "button_label": "コマンド (Ctrl+K)",

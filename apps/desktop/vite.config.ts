@@ -10,8 +10,9 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           const norm = id.replace(/\\/g, '/');
-          if (norm.includes('/locales/')) {
-            return 'locales';
+          const localeMatch = /\/locales\/([^/]+)\/common\.json$/.exec(norm);
+          if (localeMatch?.[1]) {
+            return `locale-${localeMatch[1]}`;
           }
           if (!norm.includes('/node_modules/')) {
             return undefined;

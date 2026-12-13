@@ -1,3 +1,4 @@
+use crate::worker::{PdfWorkerConfig, PdfWorkerRegistry};
 use crate::{GlobalPdfRenderCache, PdfViewerSession};
 use omniview_core::{
     AppError, CancelToken, DocumentProvider, DocumentSession, OpenRequest, PluginResolver,
@@ -83,6 +84,8 @@ pub struct PdfViewerProvider {
     plugin_resolver: Option<Arc<dyn PluginResolver>>,
     render_cache: Arc<GlobalPdfRenderCache>,
     prefetch_slot: Arc<Mutex<PdfPrefetchSlot>>,
+    worker_config: Option<PdfWorkerConfig>,
+    worker_registry: Arc<PdfWorkerRegistry>,
 }
 
 impl PdfViewerProvider {
@@ -91,7 +94,20 @@ impl PdfViewerProvider {
             plugin_resolver,
             render_cache: GlobalPdfRenderCache::default_shared(),
             prefetch_slot: Arc::new(Mutex::new(PdfPrefetchSlot::default())),
+            worker_config: None,
+            worker_registry: Arc::new(PdfWorkerRegistry::new(6)),
         }
+    }
+
+    pub fn with_worker_config(mut self, config: PdfWorkerConfig) -> Self {
+        let max_active = config.max_active_workers;
+        self.worker_config = Some(config);
+        self.worker_registry = Arc::new(PdfWorkerRegistry::new(max_active));
+        self
+    }
+
+    pub fn active_worker_count(&self) -> usize {
+        self.worker_registry.active_count()
     }
 }
 
@@ -121,16 +137,23 @@ impl DocumentProvider for PdfViewerProvider {
             .plugin_resolver
             .as_ref()
             .and_then(|r| r.resolve_verified_entry(PDFIUM_PLUGIN_ID).ok());
-        let mut session = PdfViewerSession::open_with_shared_cache(
+        let mut session = PdfViewerSession::open_with_worker(
             Arc::clone(&req.handle),
             req.display_name.to_string(),
             entry_path.as_deref(),
             Arc::clone(&self.render_cache),
+            self.worker_config.clone(),
+            Some(Arc::clone(&self.worker_registry)),
         )?;
         session.set_runtime_hooks(
             self.plugin_resolver.as_ref().map(Arc::clone),
             Arc::clone(&self.prefetch_slot),
         );
         Ok(Arc::new(session))
+    }
+
+    fn trim_memory(&self) {
+        self.render_cache.clear();
+        self.worker_registry.hibernate_all_idle();
     }
 }

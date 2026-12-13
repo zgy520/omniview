@@ -16,6 +16,7 @@ export interface PdfPageAssetOptions {
   rotation?: number;
   crop?: PdfRenderCrop | null;
   priority?: PdfRenderPriority;
+  lossless?: boolean;
 }
 
 export function buildPdfPageAssetUrl(
@@ -41,6 +42,9 @@ export function buildPdfPageAssetUrl(
   }
   if (options?.priority && options.priority !== 'high') {
     params.push(`pri=${options.priority}`);
+  }
+  if (options?.lossless) {
+    params.push('lossless=1');
   }
   if (requestId > 0) {
     params.push(`req=${requestId}`);

@@ -343,6 +343,10 @@ impl LargeTextStorage {
         Ok(arc)
     }
 
+    pub fn trim_caches(&self) {
+        self.cache.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
     fn read_range(&self, start_byte: u64, len: usize) -> Result<Vec<u8>, AppError> {
         let current_size = self.file_size();
         if start_byte >= current_size || len == 0 {

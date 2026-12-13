@@ -112,9 +112,9 @@ impl ImageViewerSession {
         }
     }
 
-    pub(crate) fn warm_preview(&self) -> Result<(), AppError> {
+    pub(crate) fn warm_preview_ephemeral(&self) -> Result<(), AppError> {
         if let ImagePayload::Tiled(pyramid) = &self.payload {
-            let _ = pyramid.preview_png()?;
+            pyramid.warm_preview_ephemeral()?;
         }
         Ok(())
     }
@@ -759,6 +759,16 @@ impl DocumentSession for ImageViewerSession {
 
     fn as_asset_provider(&self) -> Option<&dyn AssetProvider> {
         Some(self)
+    }
+
+    fn trim_memory(&self) {
+        self.thumb_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        if let ImagePayload::Tiled(pyramid) = &self.payload {
+            pyramid.trim_caches();
+        }
     }
 }
 

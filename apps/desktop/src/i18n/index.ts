@@ -20,15 +20,56 @@ export type LocaleDictionaries = Record<string, Record<string, unknown>>;
 
 const localeGlob = import.meta.glob<{ default: Record<string, unknown> }>(
   '../../../../locales/*/common.json',
-  { eager: true },
 );
 
-export function loadDefaultDictionaries(): LocaleDictionaries {
+const localeLoaders: Record<string, () => Promise<Record<string, unknown>>> = {};
+for (const [path, loader] of Object.entries(localeGlob)) {
+  const match = /locales\/([^/]+)\/common\.json$/.exec(path.replace(/\\/g, '/'));
+  if (match?.[1]) {
+    localeLoaders[match[1]] = async () => {
+      const mod = await loader();
+      return mod.default ?? (mod as unknown as Record<string, unknown>);
+    };
+  }
+}
+
+const loadedDictCache: LocaleDictionaries = {};
+const inFlightDictLoads = new Map<string, Promise<Record<string, unknown> | undefined>>();
+
+export async function loadLocaleDictionary(
+  code: string,
+): Promise<Record<string, unknown> | undefined> {
+  if (loadedDictCache[code]) {
+    return loadedDictCache[code];
+  }
+  const existing = inFlightDictLoads.get(code);
+  if (existing) {
+    return existing;
+  }
+  const loader = localeLoaders[code];
+  if (!loader) {
+    return undefined;
+  }
+  const promise = loader()
+    .then((dict) => {
+      loadedDictCache[code] = dict;
+      return dict;
+    })
+    .finally(() => {
+      inFlightDictLoads.delete(code);
+    });
+  inFlightDictLoads.set(code, promise);
+  return promise;
+}
+
+export async function loadDefaultDictionaries(): Promise<LocaleDictionaries> {
+  const entries = await Promise.all(
+    Object.keys(localeLoaders).map(async (code) => [code, await loadLocaleDictionary(code)] as const),
+  );
   const dicts: LocaleDictionaries = {};
-  for (const [path, mod] of Object.entries(localeGlob)) {
-    const match = /locales\/([^/]+)\/common\.json$/.exec(path.replace(/\\/g, '/'));
-    if (match?.[1]) {
-      dicts[match[1]] = mod.default ?? (mod as unknown as Record<string, unknown>);
+  for (const [code, dict] of entries) {
+    if (dict) {
+      dicts[code] = dict;
     }
   }
   return dicts;
@@ -63,39 +104,72 @@ export function applyLocaleToDocument(manifest: LocaleManifest, code: string): v
 
 export async function initI18nWithManifest(
   manifest: LocaleManifest = defaultManifest,
-  dictionaries: LocaleDictionaries = loadDefaultDictionaries(),
+  dictionaries?: LocaleDictionaries,
   initialLocale?: string,
 ): Promise<I18nInstance> {
   const instance = i18next.createInstance();
-  const resources: Record<string, { common: Record<string, unknown> }> = {};
   const fallbackLng: Record<string, string[]> = {
     default: [manifest.default_locale],
   };
 
   for (const loc of manifest.locales) {
-    const dict = dictionaries[loc.code];
-    if (dict) {
-      resources[loc.code] = { common: dict };
-    }
     if (loc.fallback_chain.length > 0) {
       fallbackLng[loc.code] = loc.fallback_chain;
     }
   }
 
   const startLang = initialLocale ?? detectInitialLocale(manifest);
-  await instance
-    .use(ICU)
-    .use(initReactI18next)
-    .init({
-      lng: startLang,
-      fallbackLng,
-      ns: ['common'],
-      defaultNS: 'common',
-      resources,
-      interpolation: {
-        escapeValue: false,
+  if (dictionaries) {
+    const resources: Record<string, { common: Record<string, unknown> }> = {};
+    for (const loc of manifest.locales) {
+      const dict = dictionaries[loc.code];
+      if (dict) {
+        resources[loc.code] = { common: dict };
+      }
+    }
+    await instance
+      .use(ICU)
+      .use(initReactI18next)
+      .init({
+        lng: startLang,
+        fallbackLng,
+        load: 'currentOnly',
+        ns: ['common'],
+        defaultNS: 'common',
+        resources,
+        interpolation: {
+          escapeValue: false,
+        },
+      });
+  } else {
+    const lazyBackend = {
+      type: 'backend' as const,
+      init() {},
+      read(
+        language: string,
+        _namespace: string,
+        callback: (error: Error | null, data: Record<string, unknown> | false) => void,
+      ) {
+        void loadLocaleDictionary(language)
+          .then((dict) => callback(null, dict ?? false))
+          .catch((err) => callback(err instanceof Error ? err : new Error(String(err)), false));
       },
-    });
+    };
+    await instance
+      .use(lazyBackend)
+      .use(ICU)
+      .use(initReactI18next)
+      .init({
+        lng: startLang,
+        fallbackLng,
+        load: 'currentOnly',
+        ns: ['common'],
+        defaultNS: 'common',
+        interpolation: {
+          escapeValue: false,
+        },
+      });
+  }
 
   applyLocaleToDocument(manifest, instance.language);
   return instance;

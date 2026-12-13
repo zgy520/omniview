@@ -55,98 +55,205 @@ impl StorageRepo {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Upserts global file identity (by fast_fingerprint or device binding) without storing OS paths in `files`.
+    /// Upserts global file identity without storing OS paths in `files`.
+    /// Existing path bindings are reused only if `fast_fingerprint`, `file_size`, and any known
+    /// `canonical_key` still match; unbound opens only merge by exact `full_blake3_hex`, never by `fast_fingerprint`.
     #[allow(clippy::too_many_arguments)]
     pub fn upsert_opened_file(
         &self,
         device_id: &str,
         uri: &ResourceUri,
         fast_fingerprint: &str,
+        full_blake3_hex: Option<&str>,
         file_size: Option<u64>,
         mime_or_ext: &str,
         display_name: &str,
         hlc_ts: &str,
     ) -> Result<OpenedFileRecord, AppError> {
         let now = now_epoch_secs();
+        let canonical_opt = full_blake3_hex.map(|h| format!("blake3:{h}"));
         let mut conn = self.lock_writer();
         let tx = conn.transaction().map_err(db_err)?;
 
-        // 1. Try matching existing file by local binding first, then fast_fingerprint.
-        let existing: Option<(String, Option<String>)> = tx
+        struct BoundFileRow {
+            id: String,
+            fast_fingerprint: Option<String>,
+            file_size: Option<i64>,
+            canonical_key: Option<String>,
+        }
+
+        // 1. Check whether this device's local URI is still bound to the exact same file.
+        let existing: Option<BoundFileRow> = tx
             .query_row(
-                "SELECT f.id, f.canonical_key
+                "SELECT f.id, f.fast_fingerprint, f.file_size, f.canonical_key
                  FROM device_file_bindings b
                  JOIN files f ON f.id = b.file_id
                  WHERE b.device_id = ?1 AND b.local_uri = ?2 AND f.deleted_at_hlc IS NULL
                  LIMIT 1;",
                 params![device_id, uri.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| {
+                    Ok(BoundFileRow {
+                        id: row.get(0)?,
+                        fast_fingerprint: row.get(1)?,
+                        file_size: row.get(2)?,
+                        canonical_key: row.get(3)?,
+                    })
+                },
             )
             .optional()
             .map_err(db_err)?;
 
-        let mut inserted_new = false;
-        let (file_id, canonical_key) = match existing {
-            Some(found) => found,
-            None => {
-                let by_fp: Option<(String, Option<String>)> = tx
-                    .query_row(
-                        "SELECT id, canonical_key FROM files
-                         WHERE fast_fingerprint = ?1 AND deleted_at_hlc IS NULL
-                         LIMIT 1;",
-                        params![fast_fingerprint],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+        let matched_bound = match existing {
+            Some(bound) => {
+                let fp_matches = bound.fast_fingerprint.as_deref() == Some(fast_fingerprint);
+                let size_matches = match (bound.file_size, file_size) {
+                    (Some(a), Some(b)) => a == b as i64,
+                    (None, None) => true,
+                    _ => false,
+                };
+                let canonical_matches = match (&bound.canonical_key, &canonical_opt) {
+                    (Some(old_ck), Some(new_ck)) => old_ck == new_ck,
+                    _ => true,
+                };
+                if fp_matches && size_matches && canonical_matches {
+                    Some((bound.id, bound.canonical_key))
+                } else {
+                    // File at this local URI was replaced or modified: detach stale binding
+                    // while keeping the old `files` row intact for any moved copy.
+                    tx.execute(
+                        "DELETE FROM device_file_bindings WHERE device_id = ?1 AND local_uri = ?2;",
+                        params![device_id, uri.as_str()],
                     )
-                    .optional()
                     .map_err(db_err)?;
+                    None
+                }
+            }
+            None => None,
+        };
 
-                match by_fp {
-                    Some(found) => found,
-                    None => {
-                        let new_id = Uuid::now_v7().to_string();
-                        tx.execute(
-                            "INSERT INTO files (
-                                id, fast_fingerprint, canonical_key, blake3_hash, file_size,
-                                mime_or_ext, display_name, hlc_ts, deleted_at_hlc, created_at, updated_at
-                            ) VALUES (?1, ?2, NULL, NULL, ?3, ?4, ?5, ?6, NULL, ?7, ?7);",
-                            params![
-                                new_id,
-                                fast_fingerprint,
-                                file_size.map(|s| s as i64),
-                                mime_or_ext,
-                                display_name,
-                                hlc_ts,
-                                now
-                            ],
+        let (file_id, canonical_key) = match matched_bound {
+            Some((bound_id, None)) if full_blake3_hex.is_some() => {
+                let hex = full_blake3_hex.expect("checked is_some");
+                let (effective_id, canonical) =
+                    apply_full_hash_in_tx(&tx, &bound_id, hex, hlc_ts, now)?;
+                tx.execute(
+                    "UPDATE files
+                     SET fast_fingerprint = ?2,
+                         file_size = COALESCE(?3, file_size),
+                         mime_or_ext = ?4,
+                         display_name = ?5,
+                         hlc_ts = ?6,
+                         updated_at = ?7
+                     WHERE id = ?1;",
+                    params![
+                        effective_id,
+                        fast_fingerprint,
+                        file_size.map(|s| s as i64),
+                        mime_or_ext,
+                        display_name,
+                        hlc_ts,
+                        now
+                    ],
+                )
+                .map_err(db_err)?;
+                (effective_id, Some(canonical))
+            }
+            Some((bound_id, bound_canonical)) => {
+                tx.execute(
+                    "UPDATE files
+                     SET mime_or_ext = ?2,
+                         display_name = ?3,
+                         hlc_ts = ?4,
+                         updated_at = ?5
+                     WHERE id = ?1;",
+                    params![bound_id, mime_or_ext, display_name, hlc_ts, now],
+                )
+                .map_err(db_err)?;
+                (bound_id, bound_canonical)
+            }
+            None => {
+                if let (Some(hex), Some(canonical)) = (full_blake3_hex, canonical_opt.as_ref()) {
+                    let by_canonical: Option<String> = tx
+                        .query_row(
+                            "SELECT id FROM files
+                             WHERE canonical_key = ?1 AND deleted_at_hlc IS NULL
+                             LIMIT 1;",
+                            params![canonical],
+                            |row| row.get(0),
                         )
+                        .optional()
                         .map_err(db_err)?;
-                        inserted_new = true;
-                        (new_id, None)
+
+                    match by_canonical {
+                        Some(existing_id) => {
+                            tx.execute(
+                                "UPDATE files
+                                 SET fast_fingerprint = ?2,
+                                     file_size = COALESCE(?3, file_size),
+                                     mime_or_ext = ?4,
+                                     display_name = ?5,
+                                     hlc_ts = ?6,
+                                     updated_at = ?7
+                                 WHERE id = ?1;",
+                                params![
+                                    existing_id,
+                                    fast_fingerprint,
+                                    file_size.map(|s| s as i64),
+                                    mime_or_ext,
+                                    display_name,
+                                    hlc_ts,
+                                    now
+                                ],
+                            )
+                            .map_err(db_err)?;
+                            (existing_id, Some(canonical.clone()))
+                        }
+                        None => {
+                            let new_id = Uuid::now_v7().to_string();
+                            tx.execute(
+                                "INSERT INTO files (
+                                    id, fast_fingerprint, canonical_key, blake3_hash, file_size,
+                                    mime_or_ext, display_name, hlc_ts, deleted_at_hlc, created_at, updated_at
+                                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?9);",
+                                params![
+                                    new_id,
+                                    fast_fingerprint,
+                                    canonical,
+                                    hex,
+                                    file_size.map(|s| s as i64),
+                                    mime_or_ext,
+                                    display_name,
+                                    hlc_ts,
+                                    now
+                                ],
+                            )
+                            .map_err(db_err)?;
+                            (new_id, Some(canonical.clone()))
+                        }
                     }
+                } else {
+                    // Large file without full BLAKE3 yet: never merge on fast_fingerprint alone.
+                    let new_id = Uuid::now_v7().to_string();
+                    tx.execute(
+                        "INSERT INTO files (
+                            id, fast_fingerprint, canonical_key, blake3_hash, file_size,
+                            mime_or_ext, display_name, hlc_ts, deleted_at_hlc, created_at, updated_at
+                        ) VALUES (?1, ?2, NULL, NULL, ?3, ?4, ?5, ?6, NULL, ?7, ?7);",
+                        params![
+                            new_id,
+                            fast_fingerprint,
+                            file_size.map(|s| s as i64),
+                            mime_or_ext,
+                            display_name,
+                            hlc_ts,
+                            now
+                        ],
+                    )
+                    .map_err(db_err)?;
+                    (new_id, None)
                 }
             }
         };
-
-        if !inserted_new {
-            tx.execute(
-                "UPDATE files
-                 SET fast_fingerprint = COALESCE(fast_fingerprint, ?2),
-                     file_size = COALESCE(?3, file_size),
-                     display_name = ?4,
-                     hlc_ts = ?5,
-                     updated_at = ?6
-                 WHERE id = ?1;",
-                params![
-                    file_id,
-                    fast_fingerprint,
-                    file_size.map(|s| s as i64),
-                    display_name,
-                    hlc_ts,
-                    now
-                ],
-            )
-            .map_err(db_err)?;
-        }
 
         tx.execute(
             "INSERT INTO device_file_bindings (device_id, file_id, uri_scheme, local_uri, last_seen_at)
@@ -207,103 +314,135 @@ impl StorageRepo {
         blake3_hex: &str,
         hlc_ts: &str,
     ) -> Result<(String, String), AppError> {
+        let now = now_epoch_secs();
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction().map_err(db_err)?;
+        let res = apply_full_hash_in_tx(&tx, file_id, blake3_hex, hlc_ts, now)?;
+        tx.commit().map_err(db_err)?;
+        Ok(res)
+    }
+
+    /// Reconciles a background full-BLAKE3 result for an opened session.
+    /// If `file_id` has no `canonical_key` yet, applies/merges it normally; if `file_id` already
+    /// owns a *different* `canonical_key` (e.g. middle bytes of a large file at the same path
+    /// changed while head/tail stayed identical), detaches `(device_id, uri)` into a distinct
+    /// identity without mutating or inheriting the old file's bookmarks or reading state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reconcile_opened_file_hash(
+        &self,
+        device_id: &str,
+        uri: &ResourceUri,
+        file_id: &str,
+        fast_fingerprint: &str,
+        file_size: Option<u64>,
+        mime_or_ext: &str,
+        display_name: &str,
+        blake3_hex: &str,
+        hlc_ts: &str,
+    ) -> Result<(String, String), AppError> {
         let canonical = format!("blake3:{blake3_hex}");
         let now = now_epoch_secs();
         let mut conn = self.lock_writer();
         let tx = conn.transaction().map_err(db_err)?;
 
-        let existing_owner: Option<String> = tx
+        let current_canonical: Option<Option<String>> = tx
             .query_row(
-                "SELECT id FROM files WHERE canonical_key = ?1 LIMIT 1;",
-                params![canonical],
+                "SELECT canonical_key FROM files WHERE id = ?1 LIMIT 1;",
+                params![file_id],
                 |row| row.get(0),
             )
             .optional()
             .map_err(db_err)?;
 
-        let effective_id = match existing_owner {
-            Some(owner_id) if owner_id != file_id => {
-                // Re-activate owner if it was previously tombstoned, and refresh timestamps.
+        let effective = match current_canonical {
+            Some(None) => apply_full_hash_in_tx(&tx, file_id, blake3_hex, hlc_ts, now)?,
+            Some(Some(existing_ck)) if existing_ck == canonical => (file_id.to_string(), canonical),
+            _ => {
+                // Content at this path changed relative to the bound `file_id`: detach only this
+                // device's local URI binding from `file_id` and resolve/create the true content row.
                 tx.execute(
-                    "UPDATE files
-                     SET blake3_hash = ?2, deleted_at_hlc = NULL, hlc_ts = ?3, updated_at = ?4
-                     WHERE id = ?1;",
-                    params![owner_id, blake3_hex, hlc_ts, now],
+                    "DELETE FROM device_file_bindings WHERE device_id = ?1 AND file_id = ?2 AND local_uri = ?3;",
+                    params![device_id, file_id, uri.as_str()],
                 )
                 .map_err(db_err)?;
 
-                // Migrate device bindings without violating (device_id, file_id) PK.
+                let existing_owner: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM files WHERE canonical_key = ?1 LIMIT 1;",
+                        params![canonical],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(db_err)?;
+
+                let new_effective_id = match existing_owner {
+                    Some(owner_id) => {
+                        tx.execute(
+                            "UPDATE files
+                             SET fast_fingerprint = ?2,
+                                 blake3_hash = ?3,
+                                 file_size = COALESCE(?4, file_size),
+                                 mime_or_ext = ?5,
+                                 display_name = ?6,
+                                 deleted_at_hlc = NULL,
+                                 hlc_ts = ?7,
+                                 updated_at = ?8
+                             WHERE id = ?1;",
+                            params![
+                                owner_id,
+                                fast_fingerprint,
+                                blake3_hex,
+                                file_size.map(|s| s as i64),
+                                mime_or_ext,
+                                display_name,
+                                hlc_ts,
+                                now
+                            ],
+                        )
+                        .map_err(db_err)?;
+                        owner_id
+                    }
+                    None => {
+                        let new_id = Uuid::now_v7().to_string();
+                        tx.execute(
+                            "INSERT INTO files (
+                                id, fast_fingerprint, canonical_key, blake3_hash, file_size,
+                                mime_or_ext, display_name, hlc_ts, deleted_at_hlc, created_at, updated_at
+                            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?9);",
+                            params![
+                                new_id,
+                                fast_fingerprint,
+                                canonical,
+                                blake3_hex,
+                                file_size.map(|s| s as i64),
+                                mime_or_ext,
+                                display_name,
+                                hlc_ts,
+                                now
+                            ],
+                        )
+                        .map_err(db_err)?;
+                        new_id
+                    }
+                };
+
                 tx.execute(
                     "INSERT INTO device_file_bindings (device_id, file_id, uri_scheme, local_uri, last_seen_at)
-                     SELECT device_id, ?1, uri_scheme, local_uri, last_seen_at
-                     FROM device_file_bindings
-                     WHERE file_id = ?2
+                     VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT(device_id, file_id) DO UPDATE SET
-                         uri_scheme = CASE WHEN excluded.last_seen_at >= device_file_bindings.last_seen_at THEN excluded.uri_scheme ELSE device_file_bindings.uri_scheme END,
-                         local_uri = CASE WHEN excluded.last_seen_at >= device_file_bindings.last_seen_at THEN excluded.local_uri ELSE device_file_bindings.local_uri END,
-                         last_seen_at = MAX(device_file_bindings.last_seen_at, excluded.last_seen_at);",
-                    params![owner_id, file_id],
-                )
-                .map_err(db_err)?;
-                tx.execute(
-                    "DELETE FROM device_file_bindings WHERE file_id = ?1;",
-                    params![file_id],
+                         uri_scheme = excluded.uri_scheme,
+                         local_uri = excluded.local_uri,
+                         last_seen_at = excluded.last_seen_at;",
+                    params![device_id, new_effective_id, uri.scheme(), uri.as_str(), now],
                 )
                 .map_err(db_err)?;
 
-                // Migrate per-device reading states keeping the newest open state.
-                tx.execute(
-                    "INSERT INTO reading_states (file_id, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at)
-                     SELECT ?1, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at
-                     FROM reading_states
-                     WHERE file_id = ?2
-                     ON CONFLICT(file_id, device_id) DO UPDATE SET
-                         anchor_json = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at AND excluded.anchor_json != '' THEN excluded.anchor_json ELSE reading_states.anchor_json END,
-                         zoom_scale = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN excluded.zoom_scale ELSE reading_states.zoom_scale END,
-                         view_state_json = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN COALESCE(excluded.view_state_json, reading_states.view_state_json) ELSE reading_states.view_state_json END,
-                         hlc_ts = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN excluded.hlc_ts ELSE reading_states.hlc_ts END,
-                         last_opened_at = MAX(reading_states.last_opened_at, excluded.last_opened_at);",
-                    params![owner_id, file_id],
-                )
-                .map_err(db_err)?;
-                tx.execute(
-                    "DELETE FROM reading_states WHERE file_id = ?1;",
-                    params![file_id],
-                )
-                .map_err(db_err)?;
-
-                // Re-parent all bookmarks to the canonical owner.
-                tx.execute(
-                    "UPDATE bookmarks SET file_id = ?1, hlc_ts = ?3 WHERE file_id = ?2;",
-                    params![owner_id, file_id, hlc_ts],
-                )
-                .map_err(db_err)?;
-
-                // Tombstone the redundant file row (no physical DELETE on synced entities).
-                tx.execute(
-                    "UPDATE files
-                     SET canonical_key = NULL, deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3
-                     WHERE id = ?1;",
-                    params![file_id, hlc_ts, now],
-                )
-                .map_err(db_err)?;
-
-                owner_id
-            }
-            _ => {
-                tx.execute(
-                    "UPDATE files
-                     SET canonical_key = ?2, blake3_hash = ?3, hlc_ts = ?4, updated_at = ?5
-                     WHERE id = ?1;",
-                    params![file_id, canonical, blake3_hex, hlc_ts, now],
-                )
-                .map_err(db_err)?;
-                file_id.to_string()
+                (new_effective_id, canonical)
             }
         };
 
         tx.commit().map_err(db_err)?;
-        Ok((effective_id, canonical))
+        Ok(effective)
     }
 
     pub fn save_reading_state(
@@ -721,6 +860,7 @@ impl StoragePort for StorageRepo {
         device_id: &str,
         uri: &ResourceUri,
         fast_fingerprint: &str,
+        full_blake3_hex: Option<&str>,
         file_size: Option<u64>,
         mime_or_ext: &str,
         display_name: &str,
@@ -731,6 +871,7 @@ impl StoragePort for StorageRepo {
             device_id,
             uri,
             fast_fingerprint,
+            full_blake3_hex,
             file_size,
             mime_or_ext,
             display_name,
@@ -745,6 +886,32 @@ impl StoragePort for StorageRepo {
         hlc_ts: &str,
     ) -> Result<(String, String), AppError> {
         StorageRepo::update_full_hash(self, file_id, blake3_hex, hlc_ts)
+    }
+
+    fn reconcile_opened_file_hash(
+        &self,
+        device_id: &str,
+        uri: &ResourceUri,
+        file_id: &str,
+        fast_fingerprint: &str,
+        file_size: Option<u64>,
+        mime_or_ext: &str,
+        display_name: &str,
+        blake3_hex: &str,
+        hlc_ts: &str,
+    ) -> Result<(String, String), AppError> {
+        StorageRepo::reconcile_opened_file_hash(
+            self,
+            device_id,
+            uri,
+            file_id,
+            fast_fingerprint,
+            file_size,
+            mime_or_ext,
+            display_name,
+            blake3_hex,
+            hlc_ts,
+        )
     }
 
     fn save_reading_state(
@@ -830,6 +997,102 @@ impl StoragePort for StorageRepo {
     }
 }
 
+fn apply_full_hash_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    file_id: &str,
+    blake3_hex: &str,
+    hlc_ts: &str,
+    now: i64,
+) -> Result<(String, String), AppError> {
+    let canonical = format!("blake3:{blake3_hex}");
+    let existing_owner: Option<String> = tx
+        .query_row(
+            "SELECT id FROM files WHERE canonical_key = ?1 LIMIT 1;",
+            params![canonical],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+
+    let effective_id = match existing_owner {
+        Some(owner_id) if owner_id != file_id => {
+            tx.execute(
+                "UPDATE files
+                 SET blake3_hash = ?2, deleted_at_hlc = NULL, hlc_ts = ?3, updated_at = ?4
+                 WHERE id = ?1;",
+                params![owner_id, blake3_hex, hlc_ts, now],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "INSERT INTO device_file_bindings (device_id, file_id, uri_scheme, local_uri, last_seen_at)
+                 SELECT device_id, ?1, uri_scheme, local_uri, last_seen_at
+                 FROM device_file_bindings
+                 WHERE file_id = ?2
+                 ON CONFLICT(device_id, file_id) DO UPDATE SET
+                     uri_scheme = CASE WHEN excluded.last_seen_at >= device_file_bindings.last_seen_at THEN excluded.uri_scheme ELSE device_file_bindings.uri_scheme END,
+                     local_uri = CASE WHEN excluded.last_seen_at >= device_file_bindings.last_seen_at THEN excluded.local_uri ELSE device_file_bindings.local_uri END,
+                     last_seen_at = MAX(device_file_bindings.last_seen_at, excluded.last_seen_at);",
+                params![owner_id, file_id],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "DELETE FROM device_file_bindings WHERE file_id = ?1;",
+                params![file_id],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "INSERT INTO reading_states (file_id, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at)
+                 SELECT ?1, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at
+                 FROM reading_states
+                 WHERE file_id = ?2
+                 ON CONFLICT(file_id, device_id) DO UPDATE SET
+                     anchor_json = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at AND excluded.anchor_json != '' THEN excluded.anchor_json ELSE reading_states.anchor_json END,
+                     zoom_scale = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN excluded.zoom_scale ELSE reading_states.zoom_scale END,
+                     view_state_json = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN COALESCE(excluded.view_state_json, reading_states.view_state_json) ELSE reading_states.view_state_json END,
+                     hlc_ts = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN excluded.hlc_ts ELSE reading_states.hlc_ts END,
+                     last_opened_at = MAX(reading_states.last_opened_at, excluded.last_opened_at);",
+                params![owner_id, file_id],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "DELETE FROM reading_states WHERE file_id = ?1;",
+                params![file_id],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "UPDATE bookmarks SET file_id = ?1, hlc_ts = ?3 WHERE file_id = ?2;",
+                params![owner_id, file_id, hlc_ts],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "UPDATE files
+                 SET canonical_key = NULL, deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3
+                 WHERE id = ?1;",
+                params![file_id, hlc_ts, now],
+            )
+            .map_err(db_err)?;
+
+            owner_id
+        }
+        _ => {
+            tx.execute(
+                "UPDATE files
+                 SET canonical_key = ?2, blake3_hash = ?3, hlc_ts = ?4, updated_at = ?5
+                 WHERE id = ?1;",
+                params![file_id, canonical, blake3_hex, hlc_ts, now],
+            )
+            .map_err(db_err)?;
+            file_id.to_string()
+        }
+    };
+
+    Ok((effective_id, canonical))
+}
+
 fn anchors_match(lhs: &AnchorCoordinate, rhs: &AnchorCoordinate) -> bool {
     if lhs == rhs {
         return true;
@@ -885,6 +1148,7 @@ mod tests {
                 "dev-win",
                 &uri_win,
                 "fp_abc123",
+                Some("blake3_abc123"),
                 Some(2048),
                 "pdf",
                 "spec.pdf",
@@ -910,13 +1174,14 @@ mod tests {
         )
         .expect("save win reading state");
 
-        // Second device opens same fingerprint from different local URI
+        // Second device opens same canonical file from different local URI
         let uri_ipad = ResourceUri::parse("file:///var/mobile/spec_copy.pdf").expect("ipad uri");
         let rec_ipad = repo
             .upsert_opened_file(
                 "dev-ipad",
                 &uri_ipad,
                 "fp_abc123",
+                Some("blake3_abc123"),
                 Some(2048),
                 "pdf",
                 "spec_copy.pdf",
@@ -992,6 +1257,7 @@ mod tests {
                 "dev-win",
                 &uri,
                 "fp_bm_01",
+                None,
                 Some(512),
                 "log",
                 "app.log",
@@ -1129,6 +1395,7 @@ mod tests {
                 "dev-win",
                 &uri,
                 "fp_v2",
+                None,
                 Some(1024),
                 "log",
                 "service.log",
@@ -1200,6 +1467,7 @@ mod tests {
                 "dev-win",
                 &uri,
                 "fp_v2",
+                None,
                 Some(1024),
                 "log",
                 "service.log",
@@ -1227,6 +1495,7 @@ mod tests {
                 "dev-win",
                 &uri_a,
                 "fp_copy_a",
+                None,
                 Some(4096),
                 "pdf",
                 "report.pdf",
@@ -1250,6 +1519,7 @@ mod tests {
                 "dev-ipad",
                 &uri_b,
                 "fp_copy_b",
+                None,
                 Some(4096),
                 "pdf",
                 "report_copy.pdf",
@@ -1340,6 +1610,7 @@ mod tests {
                 "dev-win",
                 &uri,
                 "fp_wal_1",
+                None,
                 Some(128),
                 "txt",
                 "wal_pool.txt",
@@ -1407,6 +1678,229 @@ mod tests {
         assert!(
             reader_write_err.is_err(),
             "read-only pool connection must reject write statements"
+        );
+
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_uri_replaced_file_detaches_old_identity_and_clears_state() {
+        let dir = std::env::temp_dir().join(format!("omniview_replace_id_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("omniview.db");
+        let repo = StorageRepo::open(&db_path).expect("open repo");
+
+        let uri = ResourceUri::parse("file:///D:/work/draft.md").expect("uri");
+        let rec_v1 = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri,
+                "fp_v1",
+                Some("hash_v1"),
+                Some(1200),
+                "md",
+                "draft.md",
+                "0000000000000100-00000-dev-win",
+            )
+            .expect("open v1");
+        assert_eq!(rec_v1.canonical_key.as_deref(), Some("blake3:hash_v1"));
+
+        let anchor_v1 = AnchorCoordinate::TextByteRange {
+            start_byte: 500,
+            end_byte: 500,
+            line_hint: Some(15),
+        };
+        repo.save_reading_state(
+            &rec_v1.file_id,
+            "dev-win",
+            Some(&anchor_v1),
+            1.25,
+            None,
+            "0000000000000150-00000-dev-win",
+        )
+        .expect("save state v1");
+        repo.upsert_bookmark(
+            &rec_v1.file_id,
+            "dev-win",
+            None,
+            "Old note",
+            &anchor_v1,
+            "0000000000000160-00000-dev-win",
+        )
+        .expect("bookmark v1");
+
+        // Replace file at the exact same URI -> must detach old file_id & return clean state
+        let rec_v2 = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri,
+                "fp_v2",
+                Some("hash_v2"),
+                Some(32),
+                "md",
+                "draft.md",
+                "0000000000000200-00000-dev-win",
+            )
+            .expect("open v2");
+        assert_ne!(rec_v2.file_id, rec_v1.file_id);
+        assert_eq!(rec_v2.canonical_key.as_deref(), Some("blake3:hash_v2"));
+        assert!(rec_v2.last_anchor.is_none());
+        assert!(repo
+            .list_bookmarks(&rec_v2.file_id)
+            .expect("bms v2")
+            .is_empty());
+
+        // Old `files` row and its bookmarks must remain intact if the original file opens elsewhere
+        let old_bms = repo.list_bookmarks(&rec_v1.file_id).expect("bms v1");
+        assert_eq!(old_bms.len(), 1);
+        assert_eq!(old_bms[0].title, "Old note");
+
+        let moved_uri = ResourceUri::parse("file:///D:/archive/draft_old.md").expect("moved");
+        let rec_moved = repo
+            .upsert_opened_file(
+                "dev-win",
+                &moved_uri,
+                "fp_v1",
+                Some("hash_v1"),
+                Some(1200),
+                "md",
+                "draft_old.md",
+                "0000000000000300-00000-dev-win",
+            )
+            .expect("open moved v1");
+        assert_eq!(rec_moved.file_id, rec_v1.file_id);
+        assert_eq!(rec_moved.last_anchor, Some(anchor_v1));
+
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn identical_fast_fingerprint_without_full_hash_does_not_merge_distinct_files() {
+        let dir = std::env::temp_dir().join(format!("omniview_fp_split_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("omniview.db");
+        let repo = StorageRepo::open(&db_path).expect("open repo");
+
+        let uri_a = ResourceUri::parse("file:///D:/big/a.bin").expect("uri a");
+        let uri_b = ResourceUri::parse("file:///D:/big/b.bin").expect("uri b");
+        let rec_a = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri_a,
+                "same_edge_fp",
+                None,
+                Some(2_000_000),
+                "log",
+                "a.bin",
+                "0000000000000100-00000-dev-win",
+            )
+            .expect("open a");
+        let rec_b = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri_b,
+                "same_edge_fp",
+                None,
+                Some(2_000_000),
+                "log",
+                "b.bin",
+                "0000000000000200-00000-dev-win",
+            )
+            .expect("open b");
+
+        assert_ne!(rec_a.file_id, rec_b.file_id);
+
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_opened_file_hash_splits_when_large_file_middle_changes() {
+        let dir = std::env::temp_dir().join(format!("omniview_reconcile_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("omniview.db");
+        let repo = StorageRepo::open(&db_path).expect("open repo");
+
+        let uri = ResourceUri::parse("file:///D:/logs/huge.log").expect("uri");
+        let rec1 = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri,
+                "edge_fp_same",
+                None,
+                Some(2_000_000),
+                "log",
+                "huge.log",
+                "0000000000000100-00000-dev-win",
+            )
+            .expect("open 1");
+        let (eff1, ck1) = repo
+            .reconcile_opened_file_hash(
+                "dev-win",
+                &uri,
+                &rec1.file_id,
+                "edge_fp_same",
+                Some(2_000_000),
+                "log",
+                "huge.log",
+                "full_hash_one",
+                "0000000000000150-00000-dev-win",
+            )
+            .expect("reconcile 1");
+        assert_eq!(eff1, rec1.file_id);
+        assert_eq!(ck1, "blake3:full_hash_one");
+
+        let anchor = AnchorCoordinate::TextByteRange {
+            start_byte: 42,
+            end_byte: 42,
+            line_hint: Some(2),
+        };
+        repo.upsert_bookmark(
+            &rec1.file_id,
+            "dev-win",
+            None,
+            "Important line",
+            &anchor,
+            "0000000000000160-00000-dev-win",
+        )
+        .expect("bm");
+
+        // Reopen same path: middle changed so edge fp and size match, then background hash differs
+        let rec2 = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri,
+                "edge_fp_same",
+                None,
+                Some(2_000_000),
+                "log",
+                "huge.log",
+                "0000000000000200-00000-dev-win",
+            )
+            .expect("open 2");
+        assert_eq!(rec2.file_id, rec1.file_id);
+
+        let (eff2, ck2) = repo
+            .reconcile_opened_file_hash(
+                "dev-win",
+                &uri,
+                &rec2.file_id,
+                "edge_fp_same",
+                Some(2_000_000),
+                "log",
+                "huge.log",
+                "full_hash_two",
+                "0000000000000250-00000-dev-win",
+            )
+            .expect("reconcile 2");
+        assert_ne!(eff2, rec1.file_id);
+        assert_eq!(ck2, "blake3:full_hash_two");
+        assert!(repo.list_bookmarks(&eff2).expect("new bms").is_empty());
+        assert_eq!(
+            repo.list_bookmarks(&rec1.file_id).expect("old bms").len(),
+            1
         );
 
         drop(repo);

@@ -1,19 +1,24 @@
 pub mod numfmt;
 pub mod xlsx_meta;
 
-use self::numfmt::{format_excel_serial_date, format_general_float, format_number_with_numfmt};
+use self::numfmt::{
+    format_excel_serial_date_with_epoch, format_general_float, format_number_with_numfmt_epoch,
+};
 use self::xlsx_meta::{SheetXmlMeta, WorkbookMeta};
 use crate::{
     SheetCellStyle, SheetFormulaCell, SheetMeta, SheetRangeResponse, SheetSearchHit,
     SheetSearchResponse,
 };
-use calamine::{open_workbook_auto_from_rs, Data, Range, Reader, Sheets};
-use omniview_core::{AppError, CancelToken, ReadSeek, ResourceHandle};
+use calamine::{
+    open_workbook_auto_from_rs, Data, ExcelDateTime, ExcelDateTimeType, Range, Reader, Sheets,
+};
+use omniview_core::{AppError, CancelToken, ReadSeek, ResourceHandle, TextChunk};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 
 const MAX_CACHED_SHEETS: usize = 4;
+pub const MAX_CACHED_SHEET_BYTES: usize = 32 * 1024 * 1024;
 
 pub struct ResourceReadSeek {
     handle: Arc<dyn ResourceHandle>,
@@ -77,16 +82,65 @@ struct CachedSheetData {
     range: Range<Data>,
     formulas: Option<Range<String>>,
     meta: SheetXmlMeta,
+    estimated_bytes: usize,
+}
+
+fn estimate_sheet_bytes(
+    range: &Range<Data>,
+    formulas: Option<&Range<String>>,
+    meta: &SheetXmlMeta,
+) -> usize {
+    let mut bytes = range.width().saturating_mul(range.height()) * std::mem::size_of::<Data>();
+    for (_, _, cell) in range.used_cells() {
+        match cell {
+            Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => {
+                bytes = bytes.saturating_add(s.len());
+            }
+            _ => {}
+        }
+    }
+    if let Some(f_range) = formulas {
+        bytes = bytes.saturating_add(
+            f_range.width().saturating_mul(f_range.height()) * std::mem::size_of::<String>(),
+        );
+        for (_, _, f) in f_range.used_cells() {
+            bytes = bytes.saturating_add(f.len());
+        }
+    }
+    bytes = bytes
+        .saturating_add(meta.cell_xf.len().saturating_mul(24))
+        .saturating_add(meta.col_widths.len().saturating_mul(16))
+        .saturating_add(meta.row_heights.len().saturating_mul(16))
+        .saturating_add(meta.merges.len().saturating_mul(32));
+    bytes.max(256)
 }
 
 struct WorkbookState {
-    workbook: Sheets<ResourceReadSeek>,
+    workbook: Option<Sheets<ResourceReadSeek>>,
     sheet_names: Vec<String>,
     cached_sheets: HashMap<usize, CachedSheetData>,
     lru_order: VecDeque<usize>,
+    max_cached_bytes: usize,
+    total_cached_bytes: usize,
 }
 
 impl WorkbookState {
+    fn ensure_workbook(
+        &mut self,
+        resource: &Arc<dyn ResourceHandle>,
+    ) -> Result<&mut Sheets<ResourceReadSeek>, AppError> {
+        if self.workbook.is_none() {
+            let wb = open_workbook_auto_from_rs(ResourceReadSeek::new(Arc::clone(resource)))
+                .map_err(|_| {
+                    AppError::corrupted_document("failed to reopen spreadsheet workbook")
+                })?;
+            self.workbook = Some(wb);
+        }
+        self.workbook
+            .as_mut()
+            .ok_or_else(|| AppError::internal("missing workbook handle"))
+    }
+
     fn touch(&mut self, idx: usize) {
         if let Some(pos) = self.lru_order.iter().position(|&x| x == idx) {
             self.lru_order.remove(pos);
@@ -95,11 +149,28 @@ impl WorkbookState {
     }
 
     fn insert_cached(&mut self, idx: usize, data: CachedSheetData) {
-        if !self.cached_sheets.contains_key(&idx) && self.cached_sheets.len() >= MAX_CACHED_SHEETS {
-            if let Some(oldest) = self.lru_order.pop_front() {
-                self.cached_sheets.remove(&oldest);
+        if let Some(prev) = self.cached_sheets.remove(&idx) {
+            self.total_cached_bytes = self.total_cached_bytes.saturating_sub(prev.estimated_bytes);
+            if let Some(pos) = self.lru_order.iter().position(|&x| x == idx) {
+                self.lru_order.remove(pos);
             }
         }
+        while !self.cached_sheets.is_empty()
+            && (self.cached_sheets.len() >= MAX_CACHED_SHEETS
+                || self.total_cached_bytes.saturating_add(data.estimated_bytes)
+                    > self.max_cached_bytes)
+        {
+            if let Some(oldest) = self.lru_order.pop_front() {
+                if let Some(removed) = self.cached_sheets.remove(&oldest) {
+                    self.total_cached_bytes = self
+                        .total_cached_bytes
+                        .saturating_sub(removed.estimated_bytes);
+                }
+            } else {
+                break;
+            }
+        }
+        self.total_cached_bytes = self.total_cached_bytes.saturating_add(data.estimated_bytes);
         self.cached_sheets.insert(idx, data);
         self.touch(idx);
     }
@@ -132,6 +203,7 @@ impl SpreadsheetDoc {
         let first_meta = wb_meta.load_sheet_meta(resource.as_ref(), &sheet_names[0]);
         let (first_rows, first_cols) = range_total_bounds(&first_range);
 
+        let first_bytes = estimate_sheet_bytes(&first_range, first_formulas.as_ref(), &first_meta);
         let mut cached_sheets = HashMap::new();
         cached_sheets.insert(
             0,
@@ -139,6 +211,7 @@ impl SpreadsheetDoc {
                 range: first_range,
                 formulas: first_formulas,
                 meta: first_meta,
+                estimated_bytes: first_bytes,
             },
         );
         let mut lru_order = VecDeque::new();
@@ -172,10 +245,12 @@ impl SpreadsheetDoc {
         Ok(Self {
             resource,
             state: Mutex::new(WorkbookState {
-                workbook,
+                workbook: Some(workbook),
                 sheet_names,
                 cached_sheets,
                 lru_order,
+                max_cached_bytes: MAX_CACHED_SHEET_BYTES,
+                total_cached_bytes: first_bytes,
             }),
             initial_sheets,
             wb_meta,
@@ -196,18 +271,23 @@ impl SpreadsheetDoc {
         })?;
 
         if !guard.cached_sheets.contains_key(&sheet_index) {
-            let range = guard
-                .workbook
-                .worksheet_range(&name)
-                .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?;
-            let formulas = guard.workbook.worksheet_formula(&name).ok();
+            let (range, formulas) = {
+                let wb = guard.ensure_workbook(&self.resource)?;
+                let range = wb
+                    .worksheet_range(&name)
+                    .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?;
+                let formulas = wb.worksheet_formula(&name).ok();
+                (range, formulas)
+            };
             let meta = self.wb_meta.load_sheet_meta(self.resource.as_ref(), &name);
+            let estimated_bytes = estimate_sheet_bytes(&range, formulas.as_ref(), &meta);
             guard.insert_cached(
                 sheet_index,
                 CachedSheetData {
                     range,
                     formulas,
                     meta,
+                    estimated_bytes,
                 },
             );
         } else {
@@ -278,6 +358,7 @@ impl SpreadsheetDoc {
                         cell,
                         num_fmt.map(|nf| nf.num_fmt_id).unwrap_or(0),
                         num_fmt.map(|nf| nf.format_code.as_str()).unwrap_or(""),
+                        self.wb_meta.is_date_1904,
                     ),
                     None => (String::new(), 0u8),
                 };
@@ -397,6 +478,7 @@ impl SpreadsheetDoc {
                     cell,
                     num_fmt.map(|nf| nf.num_fmt_id).unwrap_or(0),
                     num_fmt.map(|nf| nf.format_code.as_str()).unwrap_or(""),
+                    self.wb_meta.is_date_1904,
                 );
                 let hay = if case_sensitive {
                     text.clone()
@@ -424,6 +506,122 @@ impl SpreadsheetDoc {
             truncated,
         })
     }
+
+    pub fn extract_text_stream(
+        &self,
+        sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        const CHUNK_TARGET_BYTES: usize = 16 * 1024;
+        let sheet_count = self.initial_sheets.len();
+        let mut byte_offset = 0u64;
+        let mut buf = String::new();
+
+        for sheet_index in 0..sheet_count {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (sheet_name_ref, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+            let sheet_name = sheet_name_ref.to_string();
+            let (total_rows, total_cols) = range_total_bounds(&cached.range);
+
+            if !buf.is_empty() {
+                buf.push('\n');
+            }
+            buf.push('[');
+            buf.push_str(&sheet_name);
+            buf.push_str("]\n");
+
+            for r in 0..total_rows {
+                let mut row_has_text = false;
+                let mut row_line = String::new();
+                for c in 0..total_cols {
+                    if c > 0 {
+                        row_line.push('\t');
+                    }
+                    if let Some(cell) = cached.range.get_value((r as u32, c as u32)) {
+                        if !matches!(cell, Data::Empty) {
+                            let xf_idx =
+                                cached.meta.cell_xf.get(&(r, c)).copied().unwrap_or(0) as usize;
+                            let num_fmt = self.wb_meta.xf_numfmts.get(xf_idx);
+                            let (text, _) = format_cell_with_meta(
+                                cell,
+                                num_fmt.map(|nf| nf.num_fmt_id).unwrap_or(0),
+                                num_fmt.map(|nf| nf.format_code.as_str()).unwrap_or(""),
+                                self.wb_meta.is_date_1904,
+                            );
+                            if !text.is_empty() {
+                                row_has_text = true;
+                                row_line.push_str(&text);
+                            }
+                        }
+                    }
+                }
+                if row_has_text {
+                    buf.push_str(row_line.trim_end_matches('\t'));
+                    buf.push('\n');
+                }
+                if buf.len() >= CHUNK_TARGET_BYTES {
+                    let text = std::mem::take(&mut buf);
+                    let len = text.len() as u64;
+                    sink(TextChunk { text, byte_offset })?;
+                    byte_offset += len;
+                }
+            }
+        }
+
+        if !buf.is_empty() {
+            sink(TextChunk {
+                text: buf,
+                byte_offset,
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn trim_caches(&self) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.cached_sheets.clear();
+        guard.lru_order.clear();
+        guard.total_cached_bytes = 0;
+        guard.workbook = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_max_cached_bytes_for_test(&self, max_bytes: usize) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.max_cached_bytes = max_bytes;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_sheet_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .cached_sheets
+            .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_open_workbook(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .workbook
+            .is_some()
+    }
+}
+
+fn excel_datetime_is_1904(dt: &ExcelDateTime) -> bool {
+    let v = dt.as_f64();
+    *dt == ExcelDateTime::new(v, ExcelDateTimeType::DateTime, true)
+        || *dt == ExcelDateTime::new(v, ExcelDateTimeType::TimeDelta, true)
 }
 
 fn range_total_bounds(range: &Range<Data>) -> (usize, usize) {
@@ -433,7 +631,12 @@ fn range_total_bounds(range: &Range<Data>) -> (usize, usize) {
     }
 }
 
-fn format_cell_with_meta(cell: &Data, num_fmt_id: u32, format_code: &str) -> (String, u8) {
+fn format_cell_with_meta(
+    cell: &Data,
+    num_fmt_id: u32,
+    format_code: &str,
+    wb_is_date_1904: bool,
+) -> (String, u8) {
     match cell {
         Data::Empty => (String::new(), 0),
         Data::String(s) => (s.clone(), 1),
@@ -442,7 +645,12 @@ fn format_cell_with_meta(cell: &Data, num_fmt_id: u32, format_code: &str) -> (St
                 (v.to_string(), 2)
             } else {
                 (
-                    format_number_with_numfmt(*v as f64, format_code, num_fmt_id),
+                    format_number_with_numfmt_epoch(
+                        *v as f64,
+                        format_code,
+                        num_fmt_id,
+                        wb_is_date_1904,
+                    ),
                     2,
                 )
             }
@@ -451,16 +659,17 @@ fn format_cell_with_meta(cell: &Data, num_fmt_id: u32, format_code: &str) -> (St
             let txt = if num_fmt_id == 0 && format_code.is_empty() {
                 format_general_float(*v)
             } else {
-                format_number_with_numfmt(*v, format_code, num_fmt_id)
+                format_number_with_numfmt_epoch(*v, format_code, num_fmt_id, wb_is_date_1904)
             };
             (txt, 2)
         }
         Data::Bool(b) => ((if *b { "TRUE" } else { "FALSE" }).to_string(), 3),
         Data::DateTime(dt) => {
+            let is_date_1904 = wb_is_date_1904 || excel_datetime_is_1904(dt);
             let txt = if num_fmt_id == 0 && format_code.is_empty() {
-                format_excel_serial_date(dt.as_f64())
+                format_excel_serial_date_with_epoch(dt.as_f64(), is_date_1904)
             } else {
-                format_number_with_numfmt(dt.as_f64(), format_code, num_fmt_id)
+                format_number_with_numfmt_epoch(dt.as_f64(), format_code, num_fmt_id, is_date_1904)
             };
             (txt, 4)
         }
@@ -628,5 +837,192 @@ mod tests {
         assert!(doc
             .search_sheet(0, "revenue", false, 50, &cancelled)
             .is_err());
+    }
+
+    #[test]
+    fn formats_1904_date_system_xlsx_dates_accurately() {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            let files: &[(&str, &[u8])] = &[
+                (
+                    "[Content_Types].xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+                ),
+                (
+                    "_rels/.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "xl/workbook.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <workbookPr date1904="1"/>
+  <sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+                ),
+                (
+                    "xl/_rels/workbook.xml.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "xl/styles.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="1"><font><sz val="11"/></font></fonts>
+  <fills count="1"><fill><patternFill patternType="none"/></fill></fills>
+  <borders count="1"><border/></borders>
+  <cellXfs count="2">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+    <xf numFmtId="14" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>"#,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" s="1"><v>0</v></c>
+      <c r="B1" s="1"><v>44561</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#,
+                ),
+            ];
+            for (name, data) in files {
+                zw.start_file(*name, opts).expect("start");
+                zw.write_all(data).expect("write");
+            }
+            zw.finish().expect("finish");
+        }
+        let handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/date1904.xlsx").expect("uri"),
+            bytes: cursor.into_inner(),
+        });
+        let doc = SpreadsheetDoc::open(handle).expect("open 1904 xlsx");
+        let resp = doc.read_range(0, 0, 5, 0, 5).expect("range");
+        assert_eq!(resp.rows[0][0], "1904-01-01");
+        assert_eq!(resp.rows[0][1], "2026-01-01");
+    }
+
+    #[test]
+    fn enforces_sheet_byte_budget_and_reloads_transparently_after_trim() {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            let files: &[(&str, &[u8])] = &[
+                (
+                    "[Content_Types].xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+                ),
+                (
+                    "_rels/.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "xl/workbook.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="S1" sheetId="1" r:id="rId1"/>
+    <sheet name="S2" sheetId="2" r:id="rId2"/>
+    <sheet name="S3" sheetId="3" r:id="rId3"/>
+  </sheets>
+</workbook>"#,
+                ),
+                (
+                    "xl/_rels/workbook.xml.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Sheet1Payload</t></is></c></row></sheetData>
+</worksheet>"#,
+                ),
+                (
+                    "xl/worksheets/sheet2.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Sheet2PayloadAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</t></is></c></row></sheetData>
+</worksheet>"#,
+                ),
+                (
+                    "xl/worksheets/sheet3.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Sheet3PayloadBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB</t></is></c></row></sheetData>
+</worksheet>"#,
+                ),
+            ];
+            for (name, data) in files {
+                zw.start_file(*name, opts).expect("start");
+                zw.write_all(data).expect("write");
+            }
+            zw.finish().expect("finish");
+        }
+        let handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/budget.xlsx").expect("uri"),
+            bytes: cursor.into_inner(),
+        });
+        let doc = SpreadsheetDoc::open(handle).expect("open budget xlsx");
+        assert!(doc.has_open_workbook());
+        assert_eq!(doc.cached_sheet_count(), 1);
+
+        // Tight byte budget fits at most 1 sheet at a time even though count limit is 4.
+        doc.set_max_cached_bytes_for_test(300);
+        let r2 = doc.read_range(1, 0, 2, 0, 2).expect("read sheet 2");
+        assert!(r2.rows[0][0].starts_with("Sheet2Payload"));
+        assert_eq!(doc.cached_sheet_count(), 1);
+
+        let r3 = doc.read_range(2, 0, 2, 0, 2).expect("read sheet 3");
+        assert!(r3.rows[0][0].starts_with("Sheet3Payload"));
+        assert_eq!(doc.cached_sheet_count(), 1);
+
+        // trim_caches releases both cached sheets and workbook handle.
+        doc.trim_caches();
+        assert_eq!(doc.cached_sheet_count(), 0);
+        assert!(!doc.has_open_workbook());
+
+        // Subsequent read transparently reopens workbook and loads requested sheet.
+        let r1 = doc.read_range(0, 0, 2, 0, 2).expect("reload sheet 1");
+        assert_eq!(r1.rows[0][0], "Sheet1Payload");
+        assert!(doc.has_open_workbook());
+        assert_eq!(doc.cached_sheet_count(), 1);
     }
 }

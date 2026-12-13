@@ -1,13 +1,14 @@
-use crate::encoding::{decode_bytes, decode_bytes_cow, resolve_encoding};
+use crate::encoding::{decode_bytes, stream_byte_lines, stream_utf16_lines, LineSegment};
 use crate::index::{is_utf16_encoding, LargeTextStorage, SPARSE_STRIDE};
 use crate::matcher::{FilterCombineMode, SearchMatcher};
 use omniview_core::{
     AnchorCoordinate, AppError, CancelToken, EngineEvent, EventSink, ResourceHandle,
 };
-use std::io::{Read, SeekFrom};
+use std::io::SeekFrom;
+use std::ops::ControlFlow;
 
-const SEARCH_CHUNK_BYTES: usize = 256 * 1024;
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
+const MAX_REGEX_LINE_BYTES: usize = 4 * 1024 * 1024;
 const BATCH_SIZE: usize = 50;
 const MAX_SEARCH_HITS: usize = 10_000;
 
@@ -110,193 +111,113 @@ fn scan_range_for_match(
     if start_offset >= end_offset {
         return Ok(None);
     }
-    let resolved_enc = resolve_encoding(encoding);
     let mut reader = handle.open_seekable_reader()?;
     reader
         .seek(SeekFrom::Start(start_offset))
         .map_err(|e| AppError::internal(format!("find_next seek: {e}")))?;
 
-    let mut buf = vec![0u8; SEARCH_CHUNK_BYTES];
-    let mut carry: Vec<u8> = Vec::new();
-    let mut pos = start_offset;
+    let overlap = compiled.max_literal_pattern_bytes().max(64);
     let mut line_counter = start_line;
+    let mut line_matched = false;
     let mut last_hit: Option<u64> = None;
+    let cancel = CancelToken::new();
 
-    while pos < end_offset {
-        if let Some(limit) = stop_before_line {
-            if line_counter >= limit {
-                break;
-            }
-        }
-        let max_read = ((end_offset - pos) as usize).min(buf.len());
-        let n = reader
-            .read(&mut buf[..max_read])
-            .map_err(|e| AppError::internal(format!("find_next range read: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        pos += n as u64;
-        let chunk = &buf[..n];
-        let mut cursor = 0usize;
-        let mut done = false;
-
-        while let Some(rel) = memchr::memchr(b'\n', &chunk[cursor..]) {
-            if let Some(limit) = stop_before_line {
-                if line_counter >= limit {
-                    done = true;
-                    break;
+    stream_byte_lines(
+        reader.as_mut(),
+        encoding,
+        start_offset,
+        Some(end_offset - start_offset),
+        end_offset >= file_size,
+        MAX_LINE_SCAN_BYTES,
+        overlap,
+        &cancel,
+        |seg| {
+            if seg.is_first {
+                if let Some(limit) = stop_before_line {
+                    if line_counter >= limit {
+                        return Ok(ControlFlow::Break(()));
+                    }
                 }
+                line_matched = false;
             }
-            let nl_pos = cursor + rel;
-            let matched = if carry.is_empty() {
-                let slice = strip_cr(&chunk[cursor..nl_pos]);
-                let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-                compiled.line_matches(decoded.as_ref())
-            } else {
-                let space_left = MAX_LINE_SCAN_BYTES.saturating_sub(carry.len());
-                let take = (nl_pos - cursor).min(space_left);
-                carry.extend_from_slice(&chunk[cursor..cursor + take]);
-                let slice = strip_cr(&carry);
-                let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-                let ok = compiled.line_matches(decoded.as_ref());
-                carry.clear();
-                ok
-            };
-
-            if matched {
-                if !want_last {
-                    return Ok(Some(line_counter));
-                }
+            if !line_matched && compiled.line_matches(seg.text.as_ref()) {
+                line_matched = true;
                 last_hit = Some(line_counter);
-            }
-            line_counter += 1;
-            cursor = nl_pos + 1;
-        }
-        if done {
-            break;
-        }
-
-        if cursor < chunk.len() && carry.len() < MAX_LINE_SCAN_BYTES {
-            let space_left = MAX_LINE_SCAN_BYTES - carry.len();
-            let take = (chunk.len() - cursor).min(space_left);
-            carry.extend_from_slice(&chunk[cursor..cursor + take]);
-        }
-    }
-
-    if !carry.is_empty() && end_offset >= file_size {
-        let within_limit = stop_before_line.is_none_or(|limit| line_counter < limit);
-        if within_limit {
-            let slice = strip_cr(&carry);
-            let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-            if compiled.line_matches(decoded.as_ref()) {
                 if !want_last {
-                    return Ok(Some(line_counter));
+                    return Ok(ControlFlow::Break(()));
                 }
-                last_hit = Some(line_counter);
             }
-        }
-    }
+            if seg.is_last {
+                line_counter += 1;
+                line_matched = false;
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
 
     Ok(last_hit)
 }
 
-fn find_next_large_utf16(
+fn find_next_stream(
     handle: &dyn ResourceHandle,
     encoding: &str,
     compiled: &SearchMatcher,
     from_line: u64,
     backward: bool,
 ) -> Result<Option<u64>, AppError> {
-    let resolved_enc = resolve_encoding(encoding);
-    let is_be = encoding.eq_ignore_ascii_case("UTF-16BE");
+    let utf16 = is_utf16_encoding(encoding);
+    let pat_bytes = compiled.max_literal_pattern_bytes();
+    let overlap = if utf16 {
+        (pat_bytes * 2).max(64)
+    } else {
+        pat_bytes.max(64)
+    };
     let mut reader = handle.open_reader()?;
-    let mut buf = vec![0u8; SEARCH_CHUNK_BYTES];
-    let mut carry: Vec<u8> = Vec::new();
-    let mut pending_byte: Option<u8> = None;
     let mut line_counter = 0u64;
+    let mut line_matched = false;
     let mut nav = MatchNavigator::new(from_line, backward);
+    let cancel = CancelToken::new();
 
-    loop {
-        let start_idx = if let Some(b) = pending_byte.take() {
-            buf[0] = b;
-            1
-        } else {
-            0
-        };
-        let n = reader
-            .read(&mut buf[start_idx..])
-            .map_err(|e| AppError::internal(format!("find_next utf16 stream: {e}")))?;
-        let total = start_idx + n;
-        if n == 0 {
-            if total > 0 && carry.len() < MAX_LINE_SCAN_BYTES {
-                carry.extend_from_slice(&buf[..total]);
-            }
-            if !carry.is_empty() {
-                let decoded = decode_bytes_cow(&carry, resolved_enc, line_counter == 0);
-                let clean = decoded
-                    .as_ref()
-                    .strip_suffix('\r')
-                    .unwrap_or(decoded.as_ref());
-                if compiled.line_matches(clean) {
-                    let _ = nav.record(line_counter);
-                }
-            }
-            break;
+    let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
+        if seg.is_first {
+            line_matched = false;
         }
+        if !line_matched && compiled.line_matches(seg.text.as_ref()) {
+            line_matched = true;
+            if nav.record(line_counter) {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        if seg.is_last {
+            line_counter += 1;
+            line_matched = false;
+        }
+        Ok(ControlFlow::Continue(()))
+    };
 
-        let even_len = total & !1;
-        if total > even_len {
-            pending_byte = Some(buf[even_len]);
-        }
-        let chunk = &buf[..even_len];
-        let mut cursor = 0usize;
-        let mut i = 0usize;
-        let mut stop_early = false;
-        while i + 1 < chunk.len() {
-            let is_nl = if is_be {
-                chunk[i] == 0 && chunk[i + 1] == b'\n'
-            } else {
-                chunk[i] == b'\n' && chunk[i + 1] == 0
-            };
-            if is_nl {
-                let matched = if carry.is_empty() {
-                    let decoded =
-                        decode_bytes_cow(&chunk[cursor..i], resolved_enc, line_counter == 0);
-                    let clean = decoded
-                        .as_ref()
-                        .strip_suffix('\r')
-                        .unwrap_or(decoded.as_ref());
-                    compiled.line_matches(clean)
-                } else {
-                    let space_left = MAX_LINE_SCAN_BYTES.saturating_sub(carry.len());
-                    let take = (i - cursor).min(space_left);
-                    carry.extend_from_slice(&chunk[cursor..cursor + take]);
-                    let decoded = decode_bytes_cow(&carry, resolved_enc, line_counter == 0);
-                    let clean = decoded
-                        .as_ref()
-                        .strip_suffix('\r')
-                        .unwrap_or(decoded.as_ref());
-                    let ok = compiled.line_matches(clean);
-                    carry.clear();
-                    ok
-                };
-                if matched && nav.record(line_counter) {
-                    stop_early = true;
-                    break;
-                }
-                line_counter += 1;
-                cursor = i + 2;
-            }
-            i += 2;
-        }
-        if stop_early {
-            break;
-        }
-        if cursor < chunk.len() && carry.len() < MAX_LINE_SCAN_BYTES {
-            let space_left = MAX_LINE_SCAN_BYTES - carry.len();
-            let take = (chunk.len() - cursor).min(space_left);
-            carry.extend_from_slice(&chunk[cursor..cursor + take]);
-        }
+    if utf16 {
+        stream_utf16_lines(
+            reader.as_mut(),
+            encoding,
+            0,
+            None,
+            MAX_LINE_SCAN_BYTES,
+            overlap,
+            &cancel,
+            &mut handle_seg,
+        )?;
+    } else {
+        stream_byte_lines(
+            reader.as_mut(),
+            encoding,
+            0,
+            None,
+            true,
+            MAX_LINE_SCAN_BYTES,
+            overlap,
+            &cancel,
+            &mut handle_seg,
+        )?;
     }
 
     Ok(nav.finish())
@@ -319,7 +240,7 @@ pub fn find_next_large_indexed(
     let handle = large.handle().as_ref();
 
     if is_utf16_encoding(&encoding) {
-        return find_next_large_utf16(handle, &encoding, &compiled, from_line, backward);
+        return find_next_stream(handle, &encoding, &compiled, from_line, backward);
     }
 
     let file_size = large.file_size();
@@ -449,71 +370,7 @@ pub fn find_next_large(
         return Ok(None);
     }
     let compiled = SearchMatcher::compile_search(query, "", case_sensitive, false)?;
-    if is_utf16_encoding(encoding) {
-        return find_next_large_utf16(handle, encoding, &compiled, from_line, backward);
-    }
-
-    let resolved_enc = resolve_encoding(encoding);
-    let mut reader = handle.open_reader()?;
-    let mut buf = vec![0u8; SEARCH_CHUNK_BYTES];
-    let mut carry: Vec<u8> = Vec::new();
-    let mut line_counter = 0u64;
-    let mut nav = MatchNavigator::new(from_line, backward);
-
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| AppError::internal(format!("find_next stream read: {e}")))?;
-        if n == 0 {
-            if !carry.is_empty() {
-                let slice = strip_cr(&carry);
-                let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-                if compiled.line_matches(decoded.as_ref()) {
-                    let _ = nav.record(line_counter);
-                }
-            }
-            break;
-        }
-
-        let chunk = &buf[..n];
-        let mut cursor = 0usize;
-        let mut stop_early = false;
-        while let Some(rel) = memchr::memchr(b'\n', &chunk[cursor..]) {
-            let nl_pos = cursor + rel;
-            let matched = if carry.is_empty() {
-                let slice = strip_cr(&chunk[cursor..nl_pos]);
-                let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-                compiled.line_matches(decoded.as_ref())
-            } else {
-                let space_left = MAX_LINE_SCAN_BYTES.saturating_sub(carry.len());
-                let take = (nl_pos - cursor).min(space_left);
-                carry.extend_from_slice(&chunk[cursor..cursor + take]);
-                let slice = strip_cr(&carry);
-                let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-                let ok = compiled.line_matches(decoded.as_ref());
-                carry.clear();
-                ok
-            };
-
-            if matched && nav.record(line_counter) {
-                stop_early = true;
-                break;
-            }
-            line_counter += 1;
-            cursor = nl_pos + 1;
-        }
-        if stop_early {
-            break;
-        }
-
-        if cursor < chunk.len() && carry.len() < MAX_LINE_SCAN_BYTES {
-            let space_left = MAX_LINE_SCAN_BYTES - carry.len();
-            let take = (chunk.len() - cursor).min(space_left);
-            carry.extend_from_slice(&chunk[cursor..cursor + take]);
-        }
-    }
-
-    Ok(nav.finish())
+    find_next_stream(handle, encoding, &compiled, from_line, backward)
 }
 
 pub struct SearchParams<'a> {
@@ -590,7 +447,8 @@ pub fn search_small_buffer(
     Ok(total_hits)
 }
 
-/// Line-aligned streaming search for large files so matches straddling chunk boundaries are never missed.
+/// Line-aligned streaming search for large files (UTF-8, legacy encodings, and UTF-16)
+/// so matches straddling chunk or 64 KiB window boundaries are never missed.
 pub fn search_large_handle(
     handle: &dyn ResourceHandle,
     params: &SearchParams<'_>,
@@ -609,109 +467,147 @@ pub fn search_large_handle(
         params.case_sensitive,
         params.use_regex,
     )?;
-    let resolved_enc = resolve_encoding(params.encoding);
 
-    if is_utf16_encoding(params.encoding) {
-        let mut reader = handle.open_reader()?;
-        let mut all = Vec::new();
-        reader
-            .read_to_end(&mut all)
-            .map_err(|e| AppError::internal(format!("search read: {e}")))?;
-        return search_small_buffer(&all, params, cancel, sink);
-    }
+    let utf16 = is_utf16_encoding(params.encoding);
+    let literal_only = compiled.is_literal_only();
+    let max_line_bytes = if literal_only {
+        MAX_LINE_SCAN_BYTES
+    } else {
+        MAX_REGEX_LINE_BYTES
+    };
+    let overlap_bytes = if literal_only {
+        let pat = compiled.max_literal_pattern_bytes();
+        if utf16 {
+            (pat * 2).max(64)
+        } else {
+            pat.max(64)
+        }
+    } else {
+        0
+    };
 
     let mut reader = handle.open_reader()?;
-    let mut buf = vec![0u8; SEARCH_CHUNK_BYTES];
-    let mut carry: Vec<u8> = Vec::new();
-    let mut carry_start_offset = 0u64;
     let mut batch = Vec::with_capacity(BATCH_SIZE);
     let mut total_hits = 0usize;
-    let mut file_offset = 0u64;
     let mut line_counter = 0u64;
 
-    loop {
+    let immediate_emit =
+        compiled.include_mode() == FilterCombineMode::Any && !compiled.has_excludes();
+    let mut seen_includes = vec![false; compiled.include_count()];
+    let mut seen_exclude = false;
+    let mut pending_line_hits: Vec<AnchorCoordinate> = Vec::new();
+    let mut last_emitted_line_end = 0usize;
+
+    let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
         if cancel.is_cancelled() || total_hits >= MAX_SEARCH_HITS {
-            break;
+            return Ok(ControlFlow::Break(()));
         }
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| AppError::internal(format!("search read: {e}")))?;
-        if n == 0 {
-            if !carry.is_empty() {
-                let slice = strip_cr(&carry);
-                let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-                for (start, end) in compiled.find_line_hits(&decoded) {
-                    batch.push(AnchorCoordinate::TextByteRange {
-                        start_byte: carry_start_offset + start as u64,
-                        end_byte: carry_start_offset + end as u64,
+        if seg.is_first {
+            seen_includes.fill(false);
+            seen_exclude = false;
+            pending_line_hits.clear();
+            last_emitted_line_end = 0;
+        }
+
+        if immediate_emit || !seen_exclude {
+            let seg_hits =
+                compiled.eval_segment(seg.text.as_ref(), &mut seen_includes, &mut seen_exclude);
+            if !seen_exclude || immediate_emit {
+                for (start, end) in seg_hits {
+                    let abs_line_start = seg.line_utf8_offset + start;
+                    let abs_line_end = seg.line_utf8_offset + end;
+                    if abs_line_start < last_emitted_line_end {
+                        continue;
+                    }
+                    last_emitted_line_end = abs_line_end;
+                    let anchor = AnchorCoordinate::TextByteRange {
+                        start_byte: seg.line_start_offset + abs_line_start as u64,
+                        end_byte: seg.line_start_offset + abs_line_end as u64,
                         line_hint: Some(line_counter),
-                    });
-                    total_hits += 1;
-                    if total_hits >= MAX_SEARCH_HITS {
-                        break;
+                    };
+                    if immediate_emit {
+                        batch.push(anchor);
+                        total_hits += 1;
+                        if batch.len() >= BATCH_SIZE {
+                            sink.emit(EngineEvent::SearchHitBatch {
+                                request_id: params.request_id,
+                                doc_id: params.doc_id,
+                                anchors: std::mem::take(&mut batch),
+                            });
+                        }
+                        if total_hits >= MAX_SEARCH_HITS {
+                            break;
+                        }
+                    } else if total_hits + pending_line_hits.len() < MAX_SEARCH_HITS {
+                        pending_line_hits.push(anchor);
                     }
                 }
-            }
-            break;
-        }
-
-        let chunk = &buf[..n];
-        let mut cursor = 0usize;
-        while let Some(rel) = memchr::memchr(b'\n', &chunk[cursor..]) {
-            if cancel.is_cancelled() || total_hits >= MAX_SEARCH_HITS {
-                break;
-            }
-            let nl_pos = cursor + rel;
-            let (line_base_offset, decoded) = if carry.is_empty() {
-                let slice = strip_cr(&chunk[cursor..nl_pos]);
-                (
-                    file_offset + cursor as u64,
-                    decode_bytes_cow(slice, resolved_enc, line_counter == 0),
-                )
             } else {
-                let space_left = MAX_LINE_SCAN_BYTES.saturating_sub(carry.len());
-                let take = (nl_pos - cursor).min(space_left);
-                carry.extend_from_slice(&chunk[cursor..cursor + take]);
-                let slice = strip_cr(&carry);
-                let text = decode_bytes(slice, params.encoding, line_counter == 0);
-                carry.clear();
-                (carry_start_offset, std::borrow::Cow::Owned(text))
-            };
+                pending_line_hits.clear();
+            }
+        }
 
-            for (start, end) in compiled.find_line_hits(&decoded) {
-                batch.push(AnchorCoordinate::TextByteRange {
-                    start_byte: line_base_offset + start as u64,
-                    end_byte: line_base_offset + end as u64,
-                    line_hint: Some(line_counter),
-                });
-                total_hits += 1;
-                if batch.len() >= BATCH_SIZE {
-                    sink.emit(EngineEvent::SearchHitBatch {
-                        request_id: params.request_id,
-                        doc_id: params.doc_id,
-                        anchors: std::mem::take(&mut batch),
-                    });
-                }
-                if total_hits >= MAX_SEARCH_HITS {
-                    break;
+        if seg.is_last {
+            if !immediate_emit && !seen_exclude {
+                let inc_ok = if compiled.include_count() == 0 {
+                    true
+                } else {
+                    match compiled.include_mode() {
+                        FilterCombineMode::All => seen_includes.iter().all(|&x| x),
+                        FilterCombineMode::Any => seen_includes.iter().any(|&x| x),
+                    }
+                };
+                if inc_ok {
+                    for anchor in pending_line_hits.drain(..) {
+                        if total_hits >= MAX_SEARCH_HITS {
+                            break;
+                        }
+                        batch.push(anchor);
+                        total_hits += 1;
+                        if batch.len() >= BATCH_SIZE {
+                            sink.emit(EngineEvent::SearchHitBatch {
+                                request_id: params.request_id,
+                                doc_id: params.doc_id,
+                                anchors: std::mem::take(&mut batch),
+                            });
+                        }
+                    }
+                } else {
+                    pending_line_hits.clear();
                 }
             }
-
             line_counter += 1;
-            cursor = nl_pos + 1;
+            if total_hits >= MAX_SEARCH_HITS {
+                return Ok(ControlFlow::Break(()));
+            }
         }
 
-        if cursor < chunk.len() {
-            if carry.is_empty() {
-                carry_start_offset = file_offset + cursor as u64;
-            }
-            if carry.len() < MAX_LINE_SCAN_BYTES {
-                let space_left = MAX_LINE_SCAN_BYTES - carry.len();
-                let take = (chunk.len() - cursor).min(space_left);
-                carry.extend_from_slice(&chunk[cursor..cursor + take]);
-            }
-        }
-        file_offset += n as u64;
+        Ok(ControlFlow::Continue(()))
+    };
+
+    if utf16 {
+        stream_utf16_lines(
+            reader.as_mut(),
+            params.encoding,
+            0,
+            None,
+            max_line_bytes,
+            overlap_bytes,
+            cancel,
+            &mut handle_seg,
+        )?;
+    } else {
+        stream_byte_lines(
+            reader.as_mut(),
+            params.encoding,
+            0,
+            None,
+            true,
+            max_line_bytes,
+            overlap_bytes,
+            cancel,
+            &mut handle_seg,
+        )?;
     }
 
     if !batch.is_empty() && !cancel.is_cancelled() {
@@ -725,11 +621,158 @@ pub fn search_large_handle(
     Ok(total_hits)
 }
 
-#[inline]
-fn strip_cr(slice: &[u8]) -> &[u8] {
-    if slice.last() == Some(&b'\r') {
-        &slice[..slice.len() - 1]
-    } else {
-        slice
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniview_core::ResourceUri;
+    use std::io::Cursor;
+    use std::sync::Mutex;
+
+    struct MemHandle {
+        uri: ResourceUri,
+        bytes: Vec<u8>,
+    }
+
+    impl ResourceHandle for MemHandle {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            Some(self.bytes.len() as u64)
+        }
+        fn try_local_path(&self) -> Option<&std::path::Path> {
+            None
+        }
+        fn open_reader(&self) -> Result<Box<dyn std::io::Read + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+        fn open_seekable_reader(
+            &self,
+        ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+    }
+
+    struct CaptureSink(Mutex<Vec<AnchorCoordinate>>);
+    impl EventSink for CaptureSink {
+        fn emit(&self, event: EngineEvent) {
+            if let EngineEvent::SearchHitBatch { anchors, .. } = event {
+                self.0.lock().unwrap().extend(anchors);
+            }
+        }
+    }
+
+    #[test]
+    fn streams_lines_exceeding_64kib_and_utf16_without_silent_misses() {
+        // 1. Line > 150 KiB with match at ~120 KiB and another match straddling 64 KiB boundary.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"first normal line\n");
+        let long_line_start = raw.len();
+        let mut long_line = vec![b'x'; 160 * 1024];
+        let straddle_needle = b"STRADDLE_64K";
+        long_line[65530..65530 + straddle_needle.len()].copy_from_slice(straddle_needle);
+        let tail_needle = b"NEEDLE_AT_120K";
+        long_line[120 * 1024..120 * 1024 + tail_needle.len()].copy_from_slice(tail_needle);
+        raw.extend_from_slice(&long_line);
+        raw.push(b'\n');
+
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/long_line.log").unwrap(),
+            bytes: raw,
+        };
+        let sink = CaptureSink(Mutex::new(Vec::new()));
+        let hits_tail = search_large_handle(
+            &handle,
+            &SearchParams {
+                encoding: "UTF-8",
+                query: "NEEDLE_AT_120K",
+                include_terms: &[],
+                exclude: "",
+                exclude_terms: &[],
+                include_mode: FilterCombineMode::All,
+                case_sensitive: true,
+                use_regex: false,
+                doc_id: 1,
+                request_id: 1,
+            },
+            &CancelToken::new(),
+            &sink,
+        )
+        .expect("search tail");
+        assert_eq!(hits_tail, 1);
+        assert_eq!(
+            sink.0.lock().unwrap()[0],
+            AnchorCoordinate::TextByteRange {
+                start_byte: (long_line_start + 120 * 1024) as u64,
+                end_byte: (long_line_start + 120 * 1024 + tail_needle.len()) as u64,
+                line_hint: Some(1),
+            }
+        );
+
+        let sink_straddle = CaptureSink(Mutex::new(Vec::new()));
+        let hits_straddle = search_large_handle(
+            &handle,
+            &SearchParams {
+                encoding: "UTF-8",
+                query: "STRADDLE_64K",
+                include_terms: &[],
+                exclude: "",
+                exclude_terms: &[],
+                include_mode: FilterCombineMode::All,
+                case_sensitive: true,
+                use_regex: false,
+                doc_id: 1,
+                request_id: 2,
+            },
+            &CancelToken::new(),
+            &sink_straddle,
+        )
+        .expect("search straddle");
+        assert_eq!(hits_straddle, 1);
+        assert_eq!(
+            find_next_large(&handle, "UTF-8", "NEEDLE_AT_120K", 0, false, true).unwrap(),
+            Some(1)
+        );
+
+        // 2. UTF-16LE > 512 KiB streaming search (with BOM + 150 KiB line)
+        let mut utf16 = vec![0xFF, 0xFE];
+        let mut push_u16 = |s: &str| {
+            for unit in s.encode_utf16() {
+                utf16.extend_from_slice(&unit.to_le_bytes());
+            }
+        };
+        push_u16("header line\n");
+        let pad = "a".repeat(80 * 1024);
+        push_u16(&pad);
+        push_u16("UTF16_DEEP_NEEDLE");
+        push_u16("\nfooter\n");
+        let u16_handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/huge_u16.log").unwrap(),
+            bytes: utf16,
+        };
+        let u16_sink = CaptureSink(Mutex::new(Vec::new()));
+        let u16_hits = search_large_handle(
+            &u16_handle,
+            &SearchParams {
+                encoding: "UTF-16LE",
+                query: "UTF16_DEEP_NEEDLE",
+                include_terms: &[],
+                exclude: "",
+                exclude_terms: &[],
+                include_mode: FilterCombineMode::All,
+                case_sensitive: true,
+                use_regex: false,
+                doc_id: 2,
+                request_id: 3,
+            },
+            &CancelToken::new(),
+            &u16_sink,
+        )
+        .expect("utf16 search");
+        assert_eq!(u16_hits, 1);
+        assert_eq!(
+            find_next_large(&u16_handle, "UTF-16LE", "UTF16_DEEP_NEEDLE", 0, false, true).unwrap(),
+            Some(1)
+        );
     }
 }

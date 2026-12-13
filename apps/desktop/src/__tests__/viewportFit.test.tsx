@@ -5,7 +5,7 @@ import { EntitlementModal } from '../components/EntitlementModal';
 import { ImageViewer } from '../components/ImageViewer';
 import { OfficeViewer } from '../components/OfficeViewer';
 import { ShellSlotsProvider } from '../components/ShellSlots';
-import { defaultManifest, initI18nWithManifest, loadDefaultDictionaries } from '../i18n';
+import { defaultManifest, initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
@@ -79,7 +79,7 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
   });
 
   it('exposes Fit Width on ImageViewer and registers system fit controller', async () => {
-    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    const i18n = await initI18nWithManifest(defaultManifest, undefined, 'en');
     vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
       width: 1000,
       height: 3000,
@@ -139,7 +139,7 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
   });
 
   it('cycles DOCX width mode via toolbar & system controller while keeping spreadsheets unregistered', async () => {
-    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    const i18n = await initI18nWithManifest(defaultManifest, undefined, 'en');
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue(undefined);
     vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
       kind: 'docx',
@@ -185,7 +185,7 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
   });
 
   it('persists default viewport fit preference from Settings modal', async () => {
-    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    const i18n = await initI18nWithManifest(defaultManifest, undefined, 'en');
     const onChangeDefaultFit = vi.fn().mockResolvedValue(undefined);
 
     render(

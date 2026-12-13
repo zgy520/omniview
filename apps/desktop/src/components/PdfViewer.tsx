@@ -222,6 +222,14 @@ export function PdfViewer({
   const zenMode = useAppStore((s) => s.zenMode);
   const setZenMode = useAppStore((s) => s.setZenMode);
   const tocSide = useAppStore((s) => s.tocSide);
+  const pdfLosslessRender = useAppStore((s) => s.pdfLosslessRender);
+  const setPdfLosslessRender = useAppStore((s) => s.setPdfLosslessRender);
+
+  const handleToggleLosslessRender = useCallback(() => {
+    const next = !pdfLosslessRender;
+    setPdfLosslessRender(next);
+    void engineClient.prefsSet('pdf.lossless_render', next).catch(() => {});
+  }, [pdfLosslessRender, setPdfLosslessRender]);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const zoomCanvasRef = useRef<HTMLDivElement | null>(null);
@@ -436,6 +444,9 @@ export function PdfViewer({
     try {
       const res = await engineClient.pdfGetInfo(tab.doc_id);
       setInfo(res);
+      if (res.metadata?.encrypted && !res.password_required) {
+        useAppStore.getState().markDocProtected(tab.doc_id);
+      }
       if (res.plugin_installed && !res.password_required && res.page_count > 0) {
         setCurrentPage((p) => Math.min(p, res.page_count - 1));
       }
@@ -777,7 +788,8 @@ export function PdfViewer({
         } else {
           unlisten = fn;
         }
-      });
+      })
+      .catch(() => {});
     return () => {
       disposed = true;
       if (unlisten) unlisten();
@@ -1909,6 +1921,7 @@ export function PdfViewer({
               searching={search.searching}
               searchProgress={search.searchProgress}
               searchMatchesCount={search.searchMatches.length}
+              searchTruncated={search.searchTruncated}
               searchScannedNoText={search.searchScannedNoText}
               activeMatchIdx={search.activeMatchIdx}
               highlightsMuted={search.highlightsMuted}
@@ -2036,6 +2049,7 @@ export function PdfViewer({
                             handMode={effectiveHandMode}
                             paperTone={paperTone}
                             theme={theme}
+                            lossless={pdfLosslessRender}
                             contentBox={trimBox}
                             viewportCrop={viewportCrop}
                             nextReqId={nextReqId}
@@ -2107,6 +2121,7 @@ export function PdfViewer({
                       handMode={effectiveHandMode}
                       paperTone={paperTone}
                       theme={theme}
+                      lossless={pdfLosslessRender}
                       contentBox={trimBox}
                       viewportCrop={viewportCrop}
                       nextReqId={nextReqId}
@@ -2144,6 +2159,7 @@ export function PdfViewer({
             rotation={rotation}
             paperTone={paperTone}
             theme={theme}
+            lossless={pdfLosslessRender}
             contentBox={trimMargins ? (contentBoxes[splitPage] ?? null) : null}
             nextReqId={nextReqId}
             onExternalLinkClick={nav.handleExternalLinkClick}
@@ -2178,6 +2194,7 @@ export function PdfViewer({
           rotation={rotation}
           paperTone={paperTone}
           theme={theme}
+          lossless={pdfLosslessRender}
           nextReqId={nextReqId}
           onExternalLinkClick={nav.handleExternalLinkClick}
         />
@@ -2286,6 +2303,8 @@ export function PdfViewer({
         onSetPaperTone={setPaperTone}
         trimMargins={trimMargins}
         onToggleTrimMargins={() => setTrimMargins((v) => !v)}
+        losslessRender={pdfLosslessRender}
+        onToggleLosslessRender={handleToggleLosslessRender}
         canGoBack={nav.canGoBack}
         canGoForward={nav.canGoForward}
         onGoBack={nav.goBack}

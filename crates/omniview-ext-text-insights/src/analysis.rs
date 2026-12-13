@@ -2,11 +2,14 @@ use crate::filter::{
     detect_log_level, is_stack_continuation_line, CompiledFilter, LogLevel, LogLevelCounts,
 };
 use omniview_core::{AppError, CancelToken, ResourceHandle};
-use omniview_viewer_text::encoding::{decode_bytes, decode_bytes_cow, resolve_encoding};
+use omniview_viewer_text::encoding::{
+    decode_bytes, stream_byte_lines, stream_utf16_lines, LineSegment,
+};
 use omniview_viewer_text::index::is_utf16_encoding;
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
+use std::ops::ControlFlow;
 use std::sync::OnceLock;
 
 const FULL_MINIMAP_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -1159,18 +1162,30 @@ fn read_probe_timestamps<R: Read + Seek>(
     len: usize,
     encoding: &str,
 ) -> Vec<(i64, bool)> {
-    if reader.seek(SeekFrom::Start(offset)).is_err() {
+    let utf16 = is_utf16_encoding(encoding);
+    let aligned_off = if utf16 { offset & !1 } else { offset };
+    let aligned_len = if utf16 { len & !1 } else { len };
+    if aligned_len == 0 || reader.seek(SeekFrom::Start(aligned_off)).is_err() {
         return Vec::new();
     }
-    let mut buf = vec![0u8; len];
+    let mut buf = vec![0u8; aligned_len];
     let n = match reader.read(&mut buf) {
-        Ok(n) if n > 0 => n,
+        Ok(n) if n > 0 => {
+            if utf16 {
+                n & !1
+            } else {
+                n
+            }
+        }
         _ => return Vec::new(),
     };
-    let text = decode_bytes(&buf[..n], encoding, offset == 0);
+    if n == 0 {
+        return Vec::new();
+    }
+    let text = decode_bytes(&buf[..n], encoding, aligned_off == 0);
     let mut lines = text.lines();
     // Skip potential leading partial line when probing mid/tail offset
-    if offset > 0 {
+    if aligned_off > 0 {
         let _ = lines.next();
     }
     let mut out = Vec::new();
@@ -1189,20 +1204,31 @@ fn probe_first_ts_after_offset<R: Read + Seek>(
     encoding: &str,
     ref_day_ms: Option<i64>,
 ) -> Option<i64> {
-    if offset >= file_size {
+    let utf16 = is_utf16_encoding(encoding);
+    let aligned_off = if utf16 { offset & !1 } else { offset };
+    if aligned_off >= file_size {
         return None;
     }
-    if reader.seek(SeekFrom::Start(offset)).is_err() {
+    if reader.seek(SeekFrom::Start(aligned_off)).is_err() {
         return None;
     }
     let mut buf = vec![0u8; 16 * 1024];
     let n = match reader.read(&mut buf) {
-        Ok(n) if n > 0 => n,
+        Ok(n) if n > 0 => {
+            if utf16 {
+                n & !1
+            } else {
+                n
+            }
+        }
         _ => return None,
     };
-    let text = decode_bytes(&buf[..n], encoding, offset == 0);
+    if n == 0 {
+        return None;
+    }
+    let text = decode_bytes(&buf[..n], encoding, aligned_off == 0);
     let mut lines = text.lines();
-    if offset > 0 {
+    if aligned_off > 0 {
         let _ = lines.next();
     }
     for line in lines {
@@ -1283,20 +1309,6 @@ pub fn compute_time_histogram_large_with_options(
 ) -> Result<TextTimeHistogramResponse, AppError> {
     let utf16 = is_utf16_encoding(encoding);
     let filtered = opts.filter.is_some();
-    if utf16 {
-        let mut reader = handle.open_seekable_reader()?;
-        let mut all = Vec::new();
-        reader
-            .read_to_end(&mut all)
-            .map_err(|e| AppError::internal(format!("histogram utf16 read: {e}")))?;
-        return Ok(compute_time_histogram_small_with_options(
-            &all,
-            encoding,
-            total_lines,
-            opts,
-            cancel,
-        ));
-    }
 
     if file_size == 0 {
         return Ok(empty_histogram(false, filtered));
@@ -1308,7 +1320,10 @@ pub fn compute_time_histogram_large_with_options(
     let head_len = (file_size as usize).min(BOUNDARY_PROBE_BYTES);
     let mut probe_pts = read_probe_timestamps(&mut reader, 0, head_len, encoding);
     if file_size > BOUNDARY_PROBE_BYTES as u64 {
-        let tail_off = file_size.saturating_sub(BOUNDARY_PROBE_BYTES as u64);
+        let mut tail_off = file_size.saturating_sub(BOUNDARY_PROBE_BYTES as u64);
+        if utf16 {
+            tail_off &= !1;
+        }
         let tail_len = (file_size - tail_off) as usize;
         probe_pts.extend(read_probe_timestamps(
             &mut reader,
@@ -1319,7 +1334,10 @@ pub fn compute_time_histogram_large_with_options(
     }
     if probe_pts.is_empty() {
         for idx in 1..8u64 {
-            let off = (idx * file_size) / 8;
+            let mut off = (idx * file_size) / 8;
+            if utf16 {
+                off &= !1;
+            }
             probe_pts.extend(read_probe_timestamps(
                 &mut reader,
                 off,
@@ -1405,6 +1423,15 @@ pub fn compute_time_histogram_large_with_options(
             scan_end = file_size;
         }
     }
+    if utf16 {
+        scan_start &= !1;
+        scan_end &= !1;
+    }
+    if scan_end <= scan_start {
+        return Ok(enrich_histogram_anomalies(
+            buckets, min_ms, max_ms, false, filtered,
+        ));
+    }
 
     if reader.seek(SeekFrom::Start(scan_start)).is_err() {
         return Ok(enrich_histogram_anomalies(
@@ -1412,10 +1439,6 @@ pub fn compute_time_histogram_large_with_options(
         ));
     }
 
-    let resolved_enc = resolve_encoding(encoding);
-    let mut read_buf = vec![0u8; STREAM_CHUNK_BYTES];
-    let mut carry: Vec<u8> = Vec::new();
-    let mut file_offset = scan_start;
     let mut line_no = if scan_start == 0 {
         0u64
     } else {
@@ -1425,82 +1448,43 @@ pub fn compute_time_histogram_large_with_options(
 
     // If starting mid-file on non-zero offset, discard partial first line cleanly
     let mut skip_first_partial = scan_start > 0;
+    let max_bytes = scan_end.saturating_sub(scan_start);
+    let overlap_bytes = match opts.filter {
+        Some(f) if f.is_literal_only() => {
+            let pat = f.max_literal_pattern_bytes();
+            if utf16 {
+                (pat * 2).max(64)
+            } else {
+                pat.max(64)
+            }
+        }
+        _ => 0,
+    };
 
-    while file_offset < scan_end {
+    let mut line_head = String::new();
+    let mut head_lvl = LogLevel::Other;
+    let mut seen_includes: Vec<bool> = Vec::new();
+    let mut seen_exclude = false;
+
+    let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
         if cancel.is_cancelled() {
-            break;
+            return Ok(ControlFlow::Break(()));
         }
-        let max_to_read = ((scan_end - file_offset) as usize).min(read_buf.len());
-        let n = reader
-            .read(&mut read_buf[..max_to_read])
-            .map_err(|e| AppError::internal(format!("histogram stream read: {e}")))?;
-        if n == 0 {
-            if !carry.is_empty() && !skip_first_partial {
-                let trimmed = trim_raw_line_end(&carry, 0, carry.len(), false);
-                let decoded = decode_bytes_cow(&carry[..trimmed], resolved_enc, line_no == 0);
-                let (ok, lvl) = if let Some(f) = opts.filter {
-                    f.matches_without_time_range(&decoded)
-                } else {
-                    (true, detect_log_level(&decoded))
-                };
-                if ok {
-                    let ts_opt = line_comparable_ts(&decoded, ref_day_ms).map(|p| p.0);
-                    if let Some(ts) = ts_opt {
-                        last_ts = Some(ts);
-                    }
-                    let chosen_ts = if opts.filter.is_some() {
-                        ts_opt
-                    } else {
-                        ts_opt.or(last_ts)
-                    };
-                    if let Some(ts) = chosen_ts {
-                        if ts >= min_ms && ts <= max_ms {
-                            record_bucket_hit(
-                                &mut buckets,
-                                &mut bucket_has_line,
-                                min_ms,
-                                span_ms,
-                                ts,
-                                line_no,
-                                lvl,
-                            );
-                        }
-                    }
-                }
-            }
-            break;
-        }
-
-        let chunk = &read_buf[..n];
-        let mut cursor = 0usize;
-        while let Some(rel) = memchr::memchr(b'\n', &chunk[cursor..]) {
-            let nl = cursor + rel;
-            if skip_first_partial {
+        if skip_first_partial {
+            if seg.is_last {
                 skip_first_partial = false;
-                carry.clear();
-                cursor = nl + 1;
-                continue;
             }
-            let decoded = if carry.is_empty() {
-                let slice = trim_raw_line_end(chunk, cursor, nl, false);
-                decode_bytes_cow(&chunk[cursor..slice], resolved_enc, line_no == 0)
-            } else {
-                let space_left = (64 * 1024usize).saturating_sub(carry.len());
-                let take = (nl - cursor).min(space_left);
-                carry.extend_from_slice(&chunk[cursor..cursor + take]);
-                let slice = trim_raw_line_end(&carry, 0, carry.len(), false);
-                let owned = decode_bytes(&carry[..slice], encoding, line_no == 0);
-                carry.clear();
-                std::borrow::Cow::Owned(owned)
-            };
+            return Ok(ControlFlow::Continue(()));
+        }
 
+        if seg.is_first && seg.is_last {
             let (ok, lvl) = if let Some(f) = opts.filter {
-                f.matches_without_time_range(&decoded)
+                f.matches_without_time_range(seg.text.as_ref())
             } else {
-                (true, detect_log_level(&decoded))
+                (true, detect_log_level(seg.text.as_ref()))
             };
             if ok {
-                let ts_opt = line_comparable_ts(&decoded, ref_day_ms).map(|p| p.0);
+                let ts_opt = line_comparable_ts(seg.text.as_ref(), ref_day_ms).map(|p| p.0);
                 if let Some(ts) = ts_opt {
                     last_ts = Some(ts);
                 }
@@ -1523,17 +1507,87 @@ pub fn compute_time_histogram_large_with_options(
                     }
                 }
             }
-
             line_no += 1;
-            cursor = nl + 1;
+        } else {
+            if seg.is_first {
+                line_head.clear();
+                let mut end = seg.text.len().min(4096);
+                while end > 0 && !seg.text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                line_head.push_str(&seg.text[..end]);
+                head_lvl = detect_log_level(&line_head);
+                if let Some(f) = opts.filter {
+                    seen_includes.resize(f.include_count(), false);
+                    seen_includes.fill(false);
+                    seen_exclude = false;
+                }
+            }
+            if let Some(f) = opts.filter {
+                f.eval_segment_flags(seg.text.as_ref(), &mut seen_includes, &mut seen_exclude);
+            }
+            if seg.is_last {
+                let (ok, lvl) = if let Some(f) = opts.filter {
+                    let matched = !seen_exclude
+                        && f.includes_satisfied(&seen_includes)
+                        && f.allows_level(head_lvl);
+                    (matched, head_lvl)
+                } else {
+                    (true, head_lvl)
+                };
+                if ok {
+                    let ts_opt = line_comparable_ts(&line_head, ref_day_ms).map(|p| p.0);
+                    if let Some(ts) = ts_opt {
+                        last_ts = Some(ts);
+                    }
+                    let chosen_ts = if opts.filter.is_some() {
+                        ts_opt
+                    } else {
+                        ts_opt.or(last_ts)
+                    };
+                    if let Some(ts) = chosen_ts {
+                        if ts >= min_ms && ts <= max_ms {
+                            record_bucket_hit(
+                                &mut buckets,
+                                &mut bucket_has_line,
+                                min_ms,
+                                span_ms,
+                                ts,
+                                line_no,
+                                lvl,
+                            );
+                        }
+                    }
+                }
+                line_no += 1;
+            }
         }
+        Ok(ControlFlow::Continue(()))
+    };
 
-        if cursor < n && !skip_first_partial && carry.len() < 64 * 1024 {
-            let space_left = (64 * 1024) - carry.len();
-            let take = (n - cursor).min(space_left);
-            carry.extend_from_slice(&chunk[cursor..cursor + take]);
-        }
-        file_offset += n as u64;
+    if utf16 {
+        stream_utf16_lines(
+            reader.as_mut(),
+            encoding,
+            scan_start,
+            Some(max_bytes),
+            64 * 1024,
+            overlap_bytes,
+            cancel,
+            &mut handle_seg,
+        )?;
+    } else {
+        stream_byte_lines(
+            reader.as_mut(),
+            encoding,
+            scan_start,
+            Some(max_bytes),
+            scan_end >= file_size,
+            64 * 1024,
+            overlap_bytes,
+            cancel,
+            &mut handle_seg,
+        )?;
     }
 
     Ok(enrich_histogram_anomalies(
@@ -1769,5 +1823,63 @@ mod tests {
         assert!(clean.contains("local=127.0.0.1"));
         assert!(clean.contains("jwt=[REDACTED_JWT]"));
         assert_eq!(count, 5);
+    }
+
+    #[test]
+    fn large_utf16_histogram_streams_without_read_to_end() {
+        use omniview_core::ResourceUri;
+        use std::io::Cursor;
+
+        struct MemHandle {
+            uri: ResourceUri,
+            bytes: Vec<u8>,
+        }
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.len() as u64)
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn open_reader(&self) -> Result<Box<dyn std::io::Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+        }
+
+        let mut u16_bytes = vec![0xFF, 0xFE];
+        let mut push_u16 = |s: &str| {
+            for u in s.encode_utf16() {
+                u16_bytes.extend_from_slice(&u.to_le_bytes());
+            }
+        };
+        push_u16("2026-12-05T10:00:00Z INFO start\n");
+        push_u16("2026-12-05T10:05:00Z ERROR boom\n");
+        push_u16("2026-12-05T10:10:00Z WARN end\n");
+        let len = u16_bytes.len() as u64;
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/hist_u16.log").unwrap(),
+            bytes: u16_bytes,
+        };
+        let res = compute_time_histogram_large_with_options(
+            &handle,
+            "UTF-16LE",
+            len,
+            3,
+            &TimeHistogramOptions::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(res.has_timestamps);
+        assert_eq!(res.total_matched, 3);
+        assert_eq!(res.total_errors, 1);
+        assert_eq!(res.total_warns, 1);
     }
 }

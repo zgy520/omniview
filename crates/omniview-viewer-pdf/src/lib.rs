@@ -5,6 +5,7 @@ pub mod precheck;
 pub mod provider;
 pub mod scheduler;
 pub mod session;
+pub mod worker;
 
 pub use precheck::validate_pdf_structure;
 pub use provider::PdfViewerProvider;
@@ -17,3 +18,4 @@ pub use session::{
     PdfSearchProgress, PdfSearchResponse, PdfTextSpan, PdfViewerSession, PrefetchPagesArgs,
     UnlockArgs, GET_INFO_ACTION, LIST_ALL_ANNOTATIONS_ACTION,
 };
+pub use worker::{run_pdf_worker_stdio, PdfWorkerConfig};

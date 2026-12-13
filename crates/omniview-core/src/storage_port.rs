@@ -56,6 +56,7 @@ pub trait StoragePort: Send + Sync {
         device_id: &str,
         uri: &ResourceUri,
         fast_fingerprint: &str,
+        full_blake3_hex: Option<&str>,
         file_size: Option<u64>,
         mime_or_ext: &str,
         display_name: &str,
@@ -65,6 +66,20 @@ pub trait StoragePort: Send + Sync {
     fn update_full_hash(
         &self,
         file_id: &str,
+        blake3_hex: &str,
+        hlc_ts: &str,
+    ) -> Result<(String, String), AppError>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn reconcile_opened_file_hash(
+        &self,
+        device_id: &str,
+        uri: &ResourceUri,
+        file_id: &str,
+        fast_fingerprint: &str,
+        file_size: Option<u64>,
+        mime_or_ext: &str,
+        display_name: &str,
         blake3_hex: &str,
         hlc_ts: &str,
     ) -> Result<(String, String), AppError>;

@@ -1,6 +1,6 @@
 use omniview_core::{
     AppError, CancelToken, DocumentCapabilities, DocumentMetadata, DocumentProvider, EngineEvent,
-    EventSink, InvokeContext, OpenRequest, ReadSeek, ResourceHandle, ResourceUri,
+    ErrorCode, EventSink, InvokeContext, OpenRequest, ReadSeek, ResourceHandle, ResourceUri,
 };
 use omniview_plugin_host::{
     encode_binary_asset_frame, read_frame, write_frame, FrameKind, WorkerDocumentProvider,
@@ -9,6 +9,7 @@ use omniview_plugin_host::{
 use serde_json::json;
 use std::io::{self, Cursor};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const WORKER_ENV_FLAG: &str = "OMNIVIEW_MOCK_WORKER_MODE";
 
@@ -81,6 +82,26 @@ fn run_mock_worker_loop() {
                     // Immediately abort child process without sending a response.
                     std::process::exit(137);
                 }
+                if action == "simulate_stall" {
+                    let sleep_ms = req.params["payload"]["sleep_ms"].as_u64().unwrap_or(5000);
+                    std::thread::sleep(Duration::from_millis(sleep_ms));
+                }
+                if action == "simulate_bad_id" {
+                    let resp = WorkerResponse {
+                        id: req.id.saturating_add(999),
+                        ok: true,
+                        result: Some(json!({ "bad": true })),
+                        error: None,
+                    };
+                    let bytes = serde_json::to_vec(&resp).expect("serialize bad id");
+                    write_frame(&mut stdout, FrameKind::JsonRpc, &bytes).expect("write bad id");
+                    continue;
+                }
+                if action == "simulate_corrupt_json" {
+                    write_frame(&mut stdout, FrameKind::JsonRpc, b"{not valid json")
+                        .expect("write corrupt");
+                    continue;
+                }
                 let resp = WorkerResponse {
                     id: req.id,
                     ok: true,
@@ -140,7 +161,7 @@ fn main() {
     }
 
     let exe = std::env::current_exe().expect("current test exe");
-    let spec = WorkerLaunchSpec::new(exe).with_env(WORKER_ENV_FLAG, "1");
+    let spec = WorkerLaunchSpec::new(exe.clone()).with_env(WORKER_ENV_FLAG, "1");
     let supervisor = Arc::new(WorkerProcessSupervisor::new("omniview.worker.ofd", spec));
     let provider = WorkerDocumentProvider::new(
         "worker.ofd",
@@ -215,4 +236,124 @@ fn main() {
 
     drop(session);
     supervisor.shutdown();
+
+    // 5. Timeout & CancelToken & Protocol Mismatch hardening tests
+    let spec_hardened = WorkerLaunchSpec::new(exe.clone()).with_env(WORKER_ENV_FLAG, "1");
+    let timed_sup = Arc::new(
+        WorkerProcessSupervisor::new("omniview.worker.ofd", spec_hardened)
+            .with_request_timeout(Duration::from_millis(120)),
+    );
+    let timed_provider = WorkerDocumentProvider::new(
+        "worker.ofd",
+        "ofd",
+        vec!["ofd".to_string()],
+        Arc::clone(&timed_sup),
+    );
+    let h_req = OpenRequest {
+        uri: &uri,
+        display_name: "hardened.ofd",
+        mime_or_ext: "ofd",
+        handle: Arc::new(MemoryHandle {
+            uri: uri.clone(),
+            data: b"PK\x03\x04mock-ofd".to_vec(),
+        }),
+    };
+    let s2 = timed_provider.open(&h_req).expect("open hardened");
+
+    // 5a) Request timeout kills stalled worker and respawns cleanly on next call
+    let timeout_start = Instant::now();
+    let timeout_err = Arc::clone(&s2)
+        .invoke("simulate_stall", json!({ "sleep_ms": 2000 }), &ctx)
+        .expect_err("stalled worker must time out");
+    assert_eq!(timeout_err.code, ErrorCode::InternalError);
+    assert_eq!(timeout_err.params["reason"], json!("plugin_worker_crashed"));
+    assert!(timeout_start.elapsed() < Duration::from_secs(1));
+
+    let after_timeout = Arc::clone(&s2)
+        .invoke("ping_after_timeout", json!({}), &ctx)
+        .expect("fresh worker respawns after timeout");
+    assert_eq!(after_timeout["echo_action"], json!("ping_after_timeout"));
+    assert_eq!(timed_sup.restart_count(), 1);
+
+    // 5b) CancelToken aborts slow worker call promptly and kills worker before respawn
+    let slow_cancel = CancelToken::new();
+    let trigger_cancel = slow_cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        trigger_cancel.cancel();
+    });
+    let cancel_ctx = InvokeContext {
+        doc_id: 2,
+        doc_uri: &uri,
+        request_id: 43,
+        cancel: slow_cancel,
+        sink: Arc::clone(&sink),
+    };
+    let cancel_sup = Arc::new(
+        WorkerProcessSupervisor::new(
+            "omniview.worker.ofd",
+            WorkerLaunchSpec::new(exe.clone()).with_env(WORKER_ENV_FLAG, "1"),
+        )
+        .with_request_timeout(Duration::from_secs(10)),
+    );
+    let cancel_provider = WorkerDocumentProvider::new(
+        "worker.ofd",
+        "ofd",
+        vec!["ofd".to_string()],
+        Arc::clone(&cancel_sup),
+    );
+    let s_cancel = cancel_provider
+        .open(&OpenRequest {
+            uri: &uri,
+            display_name: "cancel.ofd",
+            mime_or_ext: "ofd",
+            handle: Arc::new(MemoryHandle {
+                uri: uri.clone(),
+                data: b"PK\x03\x04mock-ofd".to_vec(),
+            }),
+        })
+        .expect("open cancel doc");
+    let cancel_start = Instant::now();
+    let cancelled_err = Arc::clone(&s_cancel)
+        .invoke("simulate_stall", json!({ "sleep_ms": 3000 }), &cancel_ctx)
+        .expect_err("cancelled call must abort promptly");
+    assert_eq!(cancelled_err.code, ErrorCode::InternalError);
+    assert_eq!(cancelled_err.params["detail"], json!("cancelled"));
+    assert!(cancel_start.elapsed() < Duration::from_secs(1));
+    let after_cancel = Arc::clone(&s_cancel)
+        .invoke("ping_after_cancel", json!({}), &ctx)
+        .expect("fresh worker respawns cleanly after cancel");
+    assert_eq!(after_cancel["echo_action"], json!("ping_after_cancel"));
+    assert_eq!(cancel_sup.restart_count(), 1);
+    cancel_sup.shutdown();
+
+    // 5c) Protocol mismatches (wrong id & corrupt json) kill worker and cleanly respawn
+    let bad_id_err = Arc::clone(&s2)
+        .invoke("simulate_bad_id", json!({}), &ctx)
+        .expect_err("mismatched response id must kill worker");
+    assert_eq!(bad_id_err.code, ErrorCode::InternalError);
+    assert_eq!(bad_id_err.params["reason"], json!("plugin_worker_crashed"));
+    assert_eq!(
+        Arc::clone(&s2)
+            .invoke("ping_after_bad_id", json!({}), &ctx)
+            .expect("respawn after bad id")["echo_action"],
+        json!("ping_after_bad_id")
+    );
+    assert_eq!(timed_sup.restart_count(), 2);
+
+    let corrupt_err = Arc::clone(&s2)
+        .invoke("simulate_corrupt_json", json!({}), &ctx)
+        .expect_err("corrupt response must kill worker");
+    assert_eq!(corrupt_err.code, ErrorCode::InternalError);
+    assert_eq!(corrupt_err.params["reason"], json!("plugin_worker_crashed"));
+    assert_eq!(
+        Arc::clone(&s2)
+            .invoke("ping_after_corrupt", json!({}), &ctx)
+            .expect("respawn after corrupt json")["echo_action"],
+        json!("ping_after_corrupt")
+    );
+    assert_eq!(timed_sup.restart_count(), 3);
+
+    drop(s2);
+    timed_sup.shutdown();
 }

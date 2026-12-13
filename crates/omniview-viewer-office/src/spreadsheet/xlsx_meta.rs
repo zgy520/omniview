@@ -29,6 +29,7 @@ pub struct SheetInfoEntry {
 #[derive(Debug, Clone, Default)]
 pub struct WorkbookMeta {
     pub sheets: HashMap<String, SheetInfoEntry>,
+    pub is_date_1904: bool,
     pub styles: Vec<SheetCellStyle>,
     pub xf_to_style: Vec<usize>,
     pub xf_numfmts: Vec<XfNumFmt>,
@@ -56,12 +57,13 @@ impl WorkbookMeta {
             return Ok(Self::default());
         }
 
-        let sheets = parse_workbook_sheets(&mut archive);
+        let (sheets, is_date_1904) = parse_workbook_sheets(&mut archive);
         let theme = load_xl_theme(&mut archive);
         let (styles, xf_to_style, xf_numfmts) = parse_styles(&mut archive, &theme);
 
         Ok(Self {
             sheets,
+            is_date_1904,
             styles,
             xf_to_style,
             xf_numfmts,
@@ -96,14 +98,19 @@ fn load_xl_theme<R: std::io::Read + std::io::Seek>(archive: &mut ZipArchive<R>) 
 
 fn parse_workbook_sheets<R: std::io::Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
-) -> HashMap<String, SheetInfoEntry> {
+) -> (HashMap<String, SheetInfoEntry>, bool) {
     let mut map = HashMap::new();
     let Ok(wb_xml) = read_zip_text_limited(archive, "xl/workbook.xml", MAX_TEXT_ENTRY_BYTES) else {
-        return map;
+        return (map, false);
     };
     let Ok(wb_doc) = Document::parse(&wb_xml) else {
-        return map;
+        return (map, false);
     };
+    let is_date_1904 = wb_doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "workbookPr")
+        .and_then(|n| attr_local(n, "date1904"))
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
     let mut rels = HashMap::new();
     if let Ok(rels_xml) =
@@ -143,7 +150,7 @@ fn parse_workbook_sheets<R: std::io::Read + std::io::Seek>(
             }
         }
     }
-    map
+    (map, is_date_1904)
 }
 
 fn parse_styles<R: std::io::Read + std::io::Seek>(

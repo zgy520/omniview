@@ -1,21 +1,38 @@
-use crate::token::{decode_hex_32, OfflineEntitlementToken, DEFAULT_PUBLIC_KEY_HEX};
+use crate::token::{decode_hex_32, OfflineEntitlementToken};
 use ed25519_dalek::VerifyingKey;
 use omniview_core::{AppError, EntitlementStatus, EntitlementTier, PlatformHost};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECURE_KEY_TOKEN: &str = "entitlement.offline_token";
+const PRODUCTION_PUBLIC_KEY_HEX: Option<&str> = option_env!("OMNIVIEW_ENTITLEMENT_PUBLIC_KEY_HEX");
 
 pub struct EntitlementService {
-    verifying_key: VerifyingKey,
+    verifying_key: Option<VerifyingKey>,
     cached_token: Mutex<Option<OfflineEntitlementToken>>,
 }
 
 impl EntitlementService {
     pub fn load_from_host(host: &dyn PlatformHost) -> Result<Self, AppError> {
-        let pk_bytes = decode_hex_32(DEFAULT_PUBLIC_KEY_HEX)?;
+        match PRODUCTION_PUBLIC_KEY_HEX
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(hex) => Self::load_with_verifying_key_hex(host, hex),
+            None => Ok(Self {
+                verifying_key: None,
+                cached_token: Mutex::new(None),
+            }),
+        }
+    }
+
+    pub fn load_with_verifying_key_hex(
+        host: &dyn PlatformHost,
+        key_hex: &str,
+    ) -> Result<Self, AppError> {
+        let pk_bytes = decode_hex_32(key_hex)?;
         let verifying_key = VerifyingKey::from_bytes(&pk_bytes)
-            .map_err(|_| AppError::internal("invalid embedded entitlement verifying key"))?;
+            .map_err(|_| AppError::internal("invalid entitlement verifying key"))?;
         Self::load_with_verifying_key(host, verifying_key)
     }
 
@@ -33,9 +50,13 @@ impl EntitlementService {
             _ => None,
         };
         Ok(Self {
-            verifying_key,
+            verifying_key: Some(verifying_key),
             cached_token: Mutex::new(loaded),
         })
+    }
+
+    pub fn is_verification_configured(&self) -> bool {
+        self.verifying_key.is_some()
     }
 
     pub fn status(&self) -> EntitlementStatus {
@@ -61,9 +82,12 @@ impl EntitlementService {
         host: &dyn PlatformHost,
         token_json: &str,
     ) -> Result<EntitlementStatus, AppError> {
+        let Some(verifying_key) = &self.verifying_key else {
+            return Err(AppError::entitlement_required());
+        };
         let tok: OfflineEntitlementToken =
             serde_json::from_str(token_json).map_err(|_| AppError::entitlement_required())?;
-        tok.verify_with_key(&self.verifying_key)?;
+        tok.verify_with_key(verifying_key)?;
         let canonical = serde_json::to_string(&tok)
             .map_err(|e| AppError::internal(format!("serialize token: {e}")))?;
         host.secure_store_set(SECURE_KEY_TOKEN, &canonical)?;
@@ -213,5 +237,24 @@ mod tests {
         // Clear token resets to Free
         let cleared = svc2.clear_token(&host).expect("clear");
         assert_eq!(cleared.tier, EntitlementTier::Free);
+    }
+
+    #[test]
+    fn unconfigured_production_host_stays_free_and_rejects_rfc8032_test_key() {
+        let host = MemSecureHost::new();
+        // Seed secure store with a token signed using RFC 8032 test vector #1 private seed.
+        let rfc_token = r#"{"sub":"forged","tier":"pro","issued_at":1700000000,"expires_at":4102444800,"grace_until":4105036800,"features":["batch_export"],"signature":"9c42d1bac011a2802bf8fb1f10e11b8e665dfbbc6f38ff57bb62c0348dbc208b637adc8363cc442087908634711563f68231f81d0ff9992560fdd39924b7a106"}"#;
+        host.secure_store_set(SECURE_KEY_TOKEN, rfc_token)
+            .expect("seed");
+
+        let svc = EntitlementService::load_from_host(&host).expect("load unconfigured");
+        assert!(!svc.is_verification_configured());
+        assert_eq!(svc.status().tier, EntitlementTier::Free);
+
+        let err = svc
+            .apply_token_json(&host, rfc_token)
+            .expect_err("RFC 8032 test vector token must be rejected when unconfigured");
+        assert_eq!(err.code, omniview_core::ErrorCode::EntitlementRequired);
+        assert_eq!(svc.status().tier, EntitlementTier::Free);
     }
 }

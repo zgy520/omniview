@@ -30,6 +30,7 @@ export interface PdfSplitPaneProps {
   rotation: PdfRotation;
   paperTone: PdfPaperToneMode;
   theme: ThemeId;
+  lossless?: boolean;
   contentBox: PdfContentBox | null;
   nextReqId: () => number;
   onExternalLinkClick: (uri: string) => void;
@@ -47,6 +48,7 @@ export function PdfSplitPane({
   rotation,
   paperTone,
   theme,
+  lossless = false,
   contentBox,
   nextReqId,
   onExternalLinkClick,
@@ -266,6 +268,7 @@ export function PdfSplitPane({
             handMode={false}
             paperTone={paperTone}
             theme={theme}
+            lossless={lossless}
             contentBox={contentBox}
             viewportCrop={splitCrop}
             nextReqId={nextReqId}

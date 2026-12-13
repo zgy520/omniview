@@ -20,8 +20,8 @@ function flattenKeys(obj: Record<string, unknown>, prefix = ''): string[] {
 }
 
 describe('Data-driven i18n manifest and zero-code dynamic locale support', () => {
-  it('loads all 7 registered locales with identical key sets', () => {
-    const dicts = loadDefaultDictionaries();
+  it('loads all 7 registered locales with identical key sets', async () => {
+    const dicts = await loadDefaultDictionaries();
     const expectedCodes = defaultManifest.locales.map((l) => l.code);
     expect(expectedCodes).toEqual(['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'de', 'fr']);
 
@@ -32,8 +32,21 @@ describe('Data-driven i18n manifest and zero-code dynamic locale support', () =>
     }
   });
 
+  it('lazy-loads only active locale and fallback chain on startup, loading others on demand', async () => {
+    const i18n = await initI18nWithManifest(defaultManifest, undefined, 'ja');
+    expect(i18n.hasResourceBundle('ja', 'common')).toBe(true);
+    expect(i18n.hasResourceBundle('en', 'common')).toBe(true);
+    expect(i18n.hasResourceBundle('de', 'common')).toBe(false);
+    expect(i18n.hasResourceBundle('fr', 'common')).toBe(false);
+    expect(i18n.hasResourceBundle('zh-CN', 'common')).toBe(false);
+
+    await i18n.changeLanguage('de');
+    expect(i18n.hasResourceBundle('de', 'common')).toBe(true);
+    expect(i18n.t('app.name')).toBe('OmniView');
+  });
+
   it('supports adding an 8th locale via manifest alone with zero code changes', async () => {
-    const dicts = loadDefaultDictionaries();
+    const dicts = await loadDefaultDictionaries();
     const extendedManifest: LocaleManifest = {
       default_locale: defaultManifest.default_locale,
       locales: [

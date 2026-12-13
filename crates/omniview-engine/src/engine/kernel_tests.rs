@@ -351,6 +351,7 @@ impl StoragePort for InMemoryStorage {
         _device_id: &str,
         uri: &ResourceUri,
         _fast_fingerprint: &str,
+        full_blake3_hex: Option<&str>,
         file_size: Option<u64>,
         mime_or_ext: &str,
         display_name: &str,
@@ -367,7 +368,7 @@ impl StoragePort for InMemoryStorage {
         });
         Ok(omniview_core::OpenedFileRecord {
             file_id,
-            canonical_key: Some("blake3:inmem".into()),
+            canonical_key: full_blake3_hex.map(|hex| format!("blake3:{hex}")),
             last_anchor: None,
             zoom_scale: 1.0,
             view_state: None,
@@ -377,6 +378,21 @@ impl StoragePort for InMemoryStorage {
     fn update_full_hash(
         &self,
         file_id: &str,
+        blake3_hex: &str,
+        _hlc_ts: &str,
+    ) -> Result<(String, String), AppError> {
+        Ok((file_id.to_string(), format!("blake3:{blake3_hex}")))
+    }
+
+    fn reconcile_opened_file_hash(
+        &self,
+        _device_id: &str,
+        _uri: &ResourceUri,
+        file_id: &str,
+        _fast_fingerprint: &str,
+        _file_size: Option<u64>,
+        _mime_or_ext: &str,
+        _display_name: &str,
         blake3_hex: &str,
         _hlc_ts: &str,
     ) -> Result<(String, String), AppError> {
@@ -530,6 +546,99 @@ fn microkernel_runs_with_in_memory_storage_port_without_sqlite() {
     assert_eq!(engine.doc_list_recent(5).expect("recent").len(), 1);
     engine.doc_close(opened.doc_id).unwrap();
 
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn engine_trim_memory_notifies_open_sessions_and_registered_providers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TrimSession {
+        session_trims: Arc<AtomicUsize>,
+    }
+    impl DocumentSession for TrimSession {
+        fn viewer_kind(&self) -> &'static str {
+            "trim"
+        }
+        fn capabilities(&self) -> DocumentCapabilities {
+            DocumentCapabilities {
+                read: true,
+                ..Default::default()
+            }
+        }
+        fn metadata(&self) -> Result<DocumentMetadata, AppError> {
+            Ok(DocumentMetadata {
+                title: "trim.mock".into(),
+                mime_or_ext: "mock".into(),
+                size_bytes: None,
+            })
+        }
+        fn outline(&self) -> Result<Vec<omniview_core::OutlineNode>, AppError> {
+            Ok(Vec::new())
+        }
+        fn extract_text_stream(
+            &self,
+            _sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn trim_memory(&self) {
+            self.session_trims.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct TrimProvider {
+        provider_trims: Arc<AtomicUsize>,
+        session_trims: Arc<AtomicUsize>,
+    }
+    impl DocumentProvider for TrimProvider {
+        fn id(&self) -> &'static str {
+            "omniview.viewer.trim"
+        }
+        fn viewer_kind(&self) -> &'static str {
+            "trim"
+        }
+        fn match_extension(&self, ext: &str) -> Option<String> {
+            (ext == "trim").then(|| "trim".into())
+        }
+        fn open(&self, _req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError> {
+            Ok(Arc::new(TrimSession {
+                session_trims: Arc::clone(&self.session_trims),
+            }))
+        }
+        fn trim_memory(&self) {
+            self.provider_trims.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_trim_mem_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let sample = root.join("doc.trim");
+    fs::write(&sample, b"trim").unwrap();
+    let uri = uri_from_local_path(&sample).unwrap();
+
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let provider_trims = Arc::new(AtomicUsize::new(0));
+    let session_trims = Arc::new(AtomicUsize::new(0));
+
+    let engine = OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .register_provider(Arc::new(TrimProvider {
+            provider_trims: Arc::clone(&provider_trims),
+            session_trims: Arc::clone(&session_trims),
+        }))
+        .build();
+
+    let opened = engine.doc_open(uri.as_str()).expect("open trim doc");
+    engine.trim_memory();
+    assert_eq!(session_trims.load(Ordering::SeqCst), 1);
+    assert_eq!(provider_trims.load(Ordering::SeqCst), 1);
+
+    engine.doc_close(opened.doc_id).unwrap();
     drop(engine);
     let _ = fs::remove_dir_all(&root);
 }

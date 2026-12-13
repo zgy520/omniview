@@ -734,6 +734,8 @@
     "tone_tooltip": "切换 PDF 纸面护眼模式（跟随主题 / 原色 / 暗黑护眼）",
     "trim_margins": "裁白边",
     "trim_margins_tooltip": "自动裁剪页面空白边距，放大正文有效视野",
+    "lossless_render": "无损 PNG 渲染",
+    "lossless_render_tooltip": "始终以无损 PNG 编码 PDF 渲染页面，避免自适应 JPEG 压缩文字",
     "ctx_copy_raw": "复制原文",
     "ctx_copy_smart": "智能去换行复制",
     "ctx_search_selection": "在文档中查找",
@@ -874,7 +876,8 @@
     "zoom_in": "放大",
     "zoom_out": "缩小",
     "zoom_presets": "缩放预设",
-    "zoom_percent": "{zoom}%"
+    "zoom_percent": "{zoom}%",
+    "search_truncated": "已显示 {shown} / 共 {total} 项"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",

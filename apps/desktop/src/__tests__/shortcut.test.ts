@@ -81,7 +81,7 @@ describe('snapshot shortcut parsing and matching', () => {
   });
 
   it('renders the shortcut into the snapshot labels of every registered locale', async () => {
-    const dictionaries = loadDefaultDictionaries();
+    const dictionaries = await loadDefaultDictionaries();
     for (const { code } of defaultManifest.locales) {
       const i18n = await initI18nWithManifest(defaultManifest, dictionaries, code);
       for (const key of ['snapshot.trigger_tooltip', 'palette.action_snapshot']) {

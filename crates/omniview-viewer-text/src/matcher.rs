@@ -103,6 +103,17 @@ impl PatternMatcher {
         }
     }
 
+    fn is_regex(&self) -> bool {
+        matches!(self, Self::Regex(_))
+    }
+
+    fn literal_utf8_len(&self) -> usize {
+        match self {
+            Self::Literal { raw, .. } => raw.len(),
+            Self::None | Self::Regex(_) => 0,
+        }
+    }
+
     #[inline]
     fn matches(&self, line: &str) -> bool {
         match self {
@@ -250,6 +261,82 @@ impl SearchMatcher {
             exclude_terms,
             case_sensitive,
         })
+    }
+
+    pub fn is_literal_only(&self) -> bool {
+        !self.include_terms.iter().any(PatternMatcher::is_regex)
+            && !self.exclude_terms.iter().any(PatternMatcher::is_regex)
+    }
+
+    pub fn max_literal_pattern_bytes(&self) -> usize {
+        self.include_terms
+            .iter()
+            .chain(self.exclude_terms.iter())
+            .map(PatternMatcher::literal_utf8_len)
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn include_count(&self) -> usize {
+        self.include_terms.len()
+    }
+
+    pub fn has_excludes(&self) -> bool {
+        !self.exclude_terms.is_empty()
+    }
+
+    pub fn include_mode(&self) -> FilterCombineMode {
+        self.include_mode
+    }
+
+    /// Evaluates one streaming segment of a line: updates per-include and exclude flags and returns
+    /// sorted deduplicated include match byte offsets within `segment`.
+    pub fn eval_segment(
+        &self,
+        segment: &str,
+        seen_includes: &mut [bool],
+        seen_exclude: &mut bool,
+    ) -> Vec<(usize, usize)> {
+        let needs_lower = !self.case_sensitive
+            && (self
+                .include_terms
+                .iter()
+                .chain(self.exclude_terms.iter())
+                .any(|m| matches!(m, PatternMatcher::Literal { .. })));
+        let lower = if needs_lower {
+            Some(segment.to_lowercase())
+        } else {
+            None
+        };
+        if !*seen_exclude
+            && !self.exclude_terms.is_empty()
+            && self.exclude_terms.iter().any(|m| m.matches(segment))
+        {
+            *seen_exclude = true;
+        }
+        let mut ranges = Vec::new();
+        for (idx, inc) in self.include_terms.iter().enumerate() {
+            let found = inc.find_all_byte_ranges(segment, lower.as_deref(), self.case_sensitive);
+            if !found.is_empty() {
+                if let Some(slot) = seen_includes.get_mut(idx) {
+                    *slot = true;
+                }
+                ranges.extend(found);
+            }
+        }
+        if ranges.len() > 1 {
+            ranges.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+            let mut tail = 0usize;
+            for (start, end) in ranges {
+                if start >= tail && end > start {
+                    merged.push((start, end));
+                    tail = end;
+                }
+            }
+            return merged;
+        }
+        ranges
     }
 
     #[inline]

@@ -2257,11 +2257,16 @@ fn serve() -> Result<(), Box<dyn Error>> {
             json!(omniview_vfs::uri_from_local_path(&res_dir)?),
         );
     }
+    // Contract-runner test verifying key (matches RFC 8032 test vector #1 fixtures above).
+    // Production builds do NOT embed or trust this key.
+    const CONTRACT_TEST_ENTITLEMENT_PUBLIC_KEY_HEX: &str =
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
     let sink = Arc::new(Sink::default());
-    let mut engine = Some(omniview_wiring::create_desktop_engine(
-        host.clone(),
-        sink.clone(),
-    )?);
+    let mut engine = Some(
+        omniview_wiring::create_desktop_engine_builder(host.clone(), sink.clone())?
+            .with_entitlement_verifying_key_hex(CONTRACT_TEST_ENTITLEMENT_PUBLIC_KEY_HEX)?
+            .build(),
+    );
     let mut task_probe = None;
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -2274,10 +2279,11 @@ fn serve() -> Result<(), Box<dyn Error>> {
             drop(task_probe.take());
             drop(engine.take());
             sink.0.lock().unwrap().clear();
-            engine = Some(omniview_wiring::create_desktop_engine(
-                host.clone(),
-                sink.clone(),
-            )?);
+            engine = Some(
+                omniview_wiring::create_desktop_engine_builder(host.clone(), sink.clone())?
+                    .with_entitlement_verifying_key_hex(CONTRACT_TEST_ENTITLEMENT_PUBLIC_KEY_HEX)?
+                    .build(),
+            );
             Ok(Value::Null)
         } else {
             dispatch(

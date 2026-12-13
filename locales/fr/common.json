@@ -734,6 +734,8 @@
     "tone_tooltip": "Changer la teinte du papier PDF (Thème / Original / Sombre)",
     "trim_margins": "Rogner marges",
     "trim_margins_tooltip": "Rogner automatiquement les marges blanches",
+    "lossless_render": "PNG sans perte",
+    "lossless_render_tooltip": "Toujours encoder les pages PDF rendues en PNG sans perte au lieu de JPEG adaptatif",
     "ctx_copy_raw": "Copier le texte",
     "ctx_copy_smart": "Copie intelligente (fusion lignes)",
     "ctx_search_selection": "Rechercher la sélection",
@@ -874,7 +876,8 @@
     "zoom_in": "Zoom avant",
     "zoom_out": "Zoom arrière",
     "zoom_presets": "Préréglages de zoom",
-    "zoom_percent": "{zoom}%"
+    "zoom_percent": "{zoom}%",
+    "search_truncated": "{shown} sur {total} affichés"
   },
   "palette": {
     "button_label": "Commandes (Ctrl+K)",

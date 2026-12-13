@@ -734,6 +734,8 @@
     "tone_tooltip": "PDF-Papiermodus wechseln (Theme / Original / Dunkel)",
     "trim_margins": "Ränder beschneiden",
     "trim_margins_tooltip": "Weiße Seitenränder automatisch beschneiden",
+    "lossless_render": "Verlustfreies PNG",
+    "lossless_render_tooltip": "Gerenderte PDF-Seiten immer verlustfrei als PNG statt als adaptives JPEG kodieren",
     "ctx_copy_raw": "Text kopieren",
     "ctx_copy_smart": "Intelligent kopieren (Zeilen verbinden)",
     "ctx_search_selection": "Auswahl suchen",
@@ -874,7 +876,8 @@
     "zoom_in": "Vergrößern",
     "zoom_out": "Verkleinern",
     "zoom_presets": "Zoom-Voreinstellungen",
-    "zoom_percent": "{zoom}%"
+    "zoom_percent": "{zoom}%",
+    "search_truncated": "{shown} von {total} angezeigt"
   },
   "palette": {
     "button_label": "Befehle (Ctrl+K)",

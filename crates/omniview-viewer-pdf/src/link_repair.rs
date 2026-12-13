@@ -1,9 +1,10 @@
 use crate::session::{PdfLinkTarget, PdfOutlineItem, PdfPageLink};
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Raw page link paired with the text bounded by its annotation rectangle.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawExtractedLink {
     pub link: PdfPageLink,
     pub label_text: String,
@@ -23,7 +24,9 @@ pub struct DocumentLinkContext {
 impl DocumentLinkContext {
     pub fn from_outline(outline: &[PdfOutlineItem], page_count: u32) -> Self {
         let mut outline_by_norm = HashMap::new();
+        let mut duplicate_norms = HashSet::new();
         let mut section_prefix_by_num = HashMap::new();
+        let mut duplicate_secs = HashSet::new();
 
         for item in outline {
             let Some(page_index) = item.page_index else {
@@ -33,11 +36,23 @@ impl DocumentLinkContext {
                 continue;
             }
             let norm = normalize_label(&item.title);
-            if !norm.is_empty() {
-                outline_by_norm.entry(norm).or_insert(page_index);
+            if !norm.is_empty() && !duplicate_norms.contains(&norm) {
+                if let Some(prev) = outline_by_norm.insert(norm.clone(), page_index) {
+                    if prev != page_index {
+                        outline_by_norm.remove(&norm);
+                        duplicate_norms.insert(norm);
+                    }
+                }
             }
             if let Some(sec_num) = extract_leading_dotted_section(&item.title) {
-                section_prefix_by_num.entry(sec_num).or_insert(page_index);
+                if !duplicate_secs.contains(&sec_num) {
+                    if let Some(prev) = section_prefix_by_num.insert(sec_num.clone(), page_index) {
+                        if prev != page_index {
+                            section_prefix_by_num.remove(&sec_num);
+                            duplicate_secs.insert(sec_num);
+                        }
+                    }
+                }
             }
         }
 
@@ -72,8 +87,8 @@ impl DocumentLinkContext {
             return raw_links.into_iter().map(|r| r.link).collect();
         }
 
-        let mut internal_count = 0usize;
-        let mut evidence_count = 0usize;
+        let mut strong_evidence = 0usize;
+        let mut weak_evidence = 0usize;
         let mut valid_outline_matches = 0usize;
 
         for item in &raw_links {
@@ -84,7 +99,6 @@ impl DocumentLinkContext {
             else {
                 continue;
             };
-            internal_count += 1;
             let norm = normalize_label(&item.label_text);
             if norm.is_empty() {
                 continue;
@@ -98,13 +112,13 @@ impl DocumentLinkContext {
                     continue;
                 }
                 if raw_dest == 0 && expected > 0 {
-                    evidence_count += 1;
+                    strong_evidence += 1;
                     continue;
                 }
                 if let Some((chap_num, _)) = extract_link_chapter_ref(&item.label_text) {
                     if let Some(&(start, _end)) = self.chapter_ranges.get(&chap_num) {
                         if start > 0 && start.saturating_add(raw_dest) == expected {
-                            evidence_count += 1;
+                            strong_evidence += 1;
                             continue;
                         }
                     }
@@ -114,22 +128,37 @@ impl DocumentLinkContext {
             if let Some((chap_num, opt_sec)) = extract_link_chapter_ref(&item.label_text) {
                 if let Some(&(start, end)) = self.chapter_ranges.get(&chap_num) {
                     let chap_len = end.saturating_sub(start);
+                    if let Some(sec_target) = opt_sec
+                        .as_deref()
+                        .and_then(|s| self.section_prefix_by_num.get(s).copied())
+                    {
+                        if raw_dest == sec_target && sec_target > 0 {
+                            valid_outline_matches += 1;
+                            continue;
+                        }
+                    }
                     if start > 0 && raw_dest < start && raw_dest < chap_len {
                         let confirmed_by_section = opt_sec
                             .as_deref()
                             .and_then(|s| self.section_prefix_by_num.get(s).copied())
                             .is_some_and(|exp| start.saturating_add(raw_dest) == exp);
-                        let in_same_chapter_body = page_index >= start && page_index < end;
-                        if confirmed_by_section || in_same_chapter_body || raw_dest == 0 {
-                            evidence_count += 1;
+                        if confirmed_by_section {
+                            strong_evidence += 1;
+                        } else {
+                            let in_same_chapter_body = page_index >= start && page_index < end;
+                            if in_same_chapter_body || raw_dest == 0 {
+                                weak_evidence += 1;
+                            }
                         }
                     }
                 }
             }
         }
 
-        let page_corrupted = (evidence_count >= 2 && evidence_count > valid_outline_matches)
-            || (evidence_count == 1 && valid_outline_matches == 0 && internal_count <= 2);
+        let total_evidence = strong_evidence + weak_evidence;
+        let page_corrupted = strong_evidence >= 1
+            && total_evidence > valid_outline_matches
+            && (strong_evidence >= 2 || total_evidence >= 2);
 
         if page_corrupted {
             self.chapter_offset_detected.store(true, Ordering::Relaxed);
@@ -187,6 +216,16 @@ impl DocumentLinkContext {
         // `Listing 8.21`, `Section 8.4`, `Figure 8.6`, `Figures 1.6-`, `第 2 章`).
         if let Some((chap_num, opt_sec)) = extract_link_chapter_ref(label_text) {
             if let Some(&(start, end)) = self.chapter_ranges.get(&chap_num) {
+                // Do not rebase links that already target a known section or point directly into [start, end)
+                // when referencing the chapter root itself.
+                if let Some(sec) = opt_sec.as_deref() {
+                    if self.section_prefix_by_num.get(sec).copied() == Some(raw_dest) {
+                        return None;
+                    }
+                } else if raw_dest >= start && raw_dest < end {
+                    return None;
+                }
+
                 let chap_len = end.saturating_sub(start);
                 if raw_dest < chap_len {
                     let candidate = start.saturating_add(raw_dest);
@@ -509,11 +548,29 @@ fn extract_link_chapter_ref(label: &str) -> Option<(u32, Option<String>)> {
         }
     }
 
-    let ref_keywords = [
-        "chapters ",
-        "chapter ",
-        "ch. ",
-        "ch ",
+    let chapter_keywords = ["chapters ", "chapter ", "ch. ", "ch "];
+    for kw in chapter_keywords {
+        if let Some(rest) = lower.strip_prefix(kw) {
+            let rest = rest.trim_start();
+            if let Some((sec, after)) = take_dotted_section(rest) {
+                if is_number_boundary(after) {
+                    let chap_num: u32 = sec.split('.').next()?.parse().ok()?;
+                    if (1..=200).contains(&chap_num) {
+                        return Some((chap_num, Some(sec)));
+                    }
+                }
+            }
+            if let Some((num, after)) = take_leading_u32(rest) {
+                if (1..=200).contains(&num) && is_number_boundary(after) {
+                    return Some((num, None));
+                }
+            }
+        }
+    }
+
+    // Require dotted X.Y syntax for Figure/Table/Listing/Example/Exercise so sequential numbers
+    // like "Figure 2" or "Table 1" are never misidentified as Chapter N references.
+    let dotted_ref_keywords = [
         "listings ",
         "listing ",
         "figures ",
@@ -528,20 +585,15 @@ fn extract_link_chapter_ref(label: &str) -> Option<(u32, Option<String>)> {
         "exercises ",
         "exercise ",
     ];
-    for kw in ref_keywords {
+    for kw in dotted_ref_keywords {
         if let Some(rest) = lower.strip_prefix(kw) {
             let rest = rest.trim_start();
             if let Some((sec, after)) = take_dotted_section(rest) {
                 if is_number_boundary(after) {
                     let chap_num: u32 = sec.split('.').next()?.parse().ok()?;
                     if (1..=200).contains(&chap_num) {
-                        return Some((chap_num, None));
+                        return Some((chap_num, Some(sec)));
                     }
-                }
-            }
-            if let Some((num, after)) = take_leading_u32(rest) {
-                if (1..=200).contains(&num) && is_number_boundary(after) {
-                    return Some((num, None));
                 }
             }
         }
@@ -831,5 +883,37 @@ mod tests {
         // Plural "Figures 1.4," rebases to 17 + 12 = 29 and preserves target_y = 0.601
         assert_eq!(dest_of(&out[2]), 29);
         assert_eq!(target_y_of(&out[2]), Some(0.601));
+    }
+
+    #[test]
+    fn ignores_non_dotted_figure_table_and_ambiguous_duplicate_outline_entries() {
+        let mut outline = mk_outline();
+        outline.push(PdfOutlineItem {
+            title: "Summary".into(),
+            level: 2,
+            page_index: Some(40),
+            target_y: None,
+        });
+        outline.push(PdfOutlineItem {
+            title: "Summary".into(),
+            level: 2,
+            page_index: Some(160),
+            target_y: None,
+        });
+        let ctx = DocumentLinkContext::from_outline(&outline, 220);
+
+        // Non-dotted Figure 2 / Table 1 must not trigger chapter-2 / chapter-1 heuristics,
+        // and ambiguous duplicate outline title "Summary" must stay untouched.
+        let raw = vec![
+            mk_raw_link(18, "Figure 2"),
+            mk_raw_link(19, "Table 1"),
+            mk_raw_link(160, "Summary"),
+        ];
+        let out = ctx.repair_page_links(19, raw);
+        assert!(!ctx.is_corruption_detected());
+        assert_eq!(
+            out.iter().map(dest_of).collect::<Vec<_>>(),
+            vec![18, 19, 160]
+        );
     }
 }

@@ -56,7 +56,7 @@ impl ImageViewerProvider {
         let decoded_pool = Arc::clone(&self.decoded_pool);
         std::thread::spawn(move || {
             let mut warm_targets: Vec<Arc<ImageViewerSession>> = Vec::new();
-            for (idx, raw) in uris.into_iter().take(4).enumerate() {
+            for raw in uris.into_iter().take(4) {
                 if cancel.is_cancelled() {
                     return;
                 }
@@ -71,7 +71,7 @@ impl ImageViewerProvider {
                         .map(|(_, s)| Arc::clone(s))
                 };
                 if let Some(session) = existing {
-                    if idx < 2 && session.info().is_tiled {
+                    if warm_targets.is_empty() && session.info().is_tiled {
                         warm_targets.push(session);
                     }
                     continue;
@@ -98,7 +98,7 @@ impl ImageViewerProvider {
                             guard.push_back((uri.as_str().to_string(), Arc::clone(&session_arc)));
                         }
                     }
-                    if idx < 2 && session_arc.info().is_tiled {
+                    if warm_targets.is_empty() && session_arc.info().is_tiled {
                         warm_targets.push(session_arc);
                     }
                 }
@@ -107,7 +107,7 @@ impl ImageViewerProvider {
                 if cancel.is_cancelled() {
                     break;
                 }
-                let _ = session.warm_preview();
+                let _ = session.warm_preview_ephemeral();
             }
         });
     }
@@ -196,6 +196,22 @@ impl DocumentProvider for ImageViewerProvider {
             }
             _ => Err(AppError::unsupported_action("image", action)),
         }
+    }
+
+    fn trim_memory(&self) {
+        self.prefetch_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.thumb_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.preview_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.decoded_pool.clear();
     }
 }
 

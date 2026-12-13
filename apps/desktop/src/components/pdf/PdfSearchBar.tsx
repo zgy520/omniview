@@ -10,6 +10,7 @@ export interface PdfSearchBarProps {
   searching: boolean;
   searchProgress: { scanned: number; total: number } | null;
   searchMatchesCount: number;
+  searchTruncated?: boolean;
   searchScannedNoText: boolean;
   activeMatchIdx: number;
   highlightsMuted: boolean;
@@ -33,6 +34,7 @@ export function PdfSearchBar({
   searching,
   searchProgress,
   searchMatchesCount,
+  searchTruncated = false,
   searchScannedNoText,
   activeMatchIdx,
   highlightsMuted,
@@ -107,6 +109,14 @@ export function PdfSearchBar({
                 current: searchMatchesCount > 0 ? activeMatchIdx + 1 : 0,
               })}
       </span>
+      {!searching && searchTruncated && searchMatchesCount > 0 && (
+        <span
+          data-testid="pdf-search-truncated"
+          className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-600"
+        >
+          {t('pdf_viewer.search_truncated')}
+        </span>
+      )}
       {searching && (
         <button
           type="button"

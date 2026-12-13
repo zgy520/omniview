@@ -8,7 +8,7 @@ import { TOOL_SETTINGS_PREF_KEY } from '../components/snapshot/model/toolSetting
 import { SnapshotOverlayApp } from '../components/snapshot/SnapshotOverlayApp';
 import { SnapshotStudio } from '../components/snapshot/SnapshotStudio';
 import { forgetToolSettings } from '../components/snapshot/useToolSettings';
-import { defaultManifest, initI18nWithManifest, loadDefaultDictionaries } from '../i18n';
+import { defaultManifest, initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 
@@ -156,7 +156,7 @@ function handleDot(handle: string): [number, number] {
 }
 
 async function renderStudio(frame: SnapshotFrame) {
-  const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+  const i18n = await initI18nWithManifest(defaultManifest, undefined, 'en');
   const handlers = { onClose: vi.fn(), onCopied: vi.fn(), onSaved: vi.fn(), onError: vi.fn() };
   const view = render(
     <I18nextProvider i18n={i18n}>
@@ -1485,7 +1485,7 @@ describe('Snapshot capture UI', () => {
   });
 
   it('starts the system capture from the shell button and the default in-app shortcut', async () => {
-    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    const i18n = await initI18nWithManifest(defaultManifest, undefined, 'en');
     const triggerSpy = vi.spyOn(engineClient, 'triggerSystemSnapshot').mockResolvedValue(true);
 
     render(
@@ -1523,7 +1523,7 @@ describe('Snapshot capture UI', () => {
   });
 
   it('follows the configured hotkey in the in-app shortcut, the button tooltip and the palette entry', async () => {
-    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    const i18n = await initI18nWithManifest(defaultManifest, undefined, 'en');
     const triggerSpy = vi.spyOn(engineClient, 'triggerSystemSnapshot').mockResolvedValue(true);
     vi.spyOn(engineClient, 'getSnapshotHotkeyStatus').mockResolvedValue({
       shortcut: 'Ctrl+Alt+A',
@@ -1564,7 +1564,7 @@ describe('Snapshot capture UI', () => {
   });
 
   it('keeps the default in-app shortcut while the system-wide hotkey is switched off', async () => {
-    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    const i18n = await initI18nWithManifest(defaultManifest, undefined, 'en');
     const triggerSpy = vi.spyOn(engineClient, 'triggerSystemSnapshot').mockResolvedValue(true);
     const statusSpy = vi.spyOn(engineClient, 'getSnapshotHotkeyStatus').mockResolvedValue({
       shortcut: '',
@@ -1594,7 +1594,7 @@ describe('Snapshot capture UI', () => {
   });
 
   it('loads the pending frame in the overlay window and manages hotkey presets in Settings', async () => {
-    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    const i18n = await initI18nWithManifest(defaultManifest, undefined, 'en');
     const mockFrame = makeSolidWithContentBox(1280, 720, [250, 250, 250], [20, 40, 80], {
       x: 100,
       y: 80,
