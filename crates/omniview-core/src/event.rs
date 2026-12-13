@@ -99,8 +99,14 @@ pub enum EngineEvent {
         total_bytes: Option<u64>,
     },
     HashComputed {
+        doc_id: u64,
         file_id: String,
         canonical_key: String,
+        /// Previous identity when background hashing merged/split this document
+        /// into a different `file_id`; the shell must refresh bookmarks/anchor.
+        #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+        #[serde(default)]
+        previous_file_id: Option<String>,
     },
     SyncHandoffReceived {
         file_id: String,

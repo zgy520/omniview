@@ -1,8 +1,14 @@
 use crate::descriptor::{
     builtin_pdfium_descriptor, current_platform_tag, pdfium_entry_filename, PluginDescriptor,
 };
+use crate::manifest::IsolationMode;
 use crate::manifest::{PluginManifest, PluginStatus, CURRENT_ABI_VERSION, PDFIUM_PLUGIN_ID};
-use crate::verify::{extract_entry_from_tgz, sha256_file, verify_plugin_dir};
+#[cfg(test)]
+use crate::verify::verify_plugin_dir;
+use crate::verify::{
+    extract_entry_from_tgz, is_symlink, read_plugin_manifest, sha256_file,
+    MAX_PLUGIN_ARCHIVE_TOTAL_BYTES, MAX_PLUGIN_ENTRY_BYTES,
+};
 use omniview_core::{
     AppError, EngineEvent, EventSink, PlatformHost, PluginHostPort, PluginPolicy, PluginResolver,
 };
@@ -10,7 +16,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static INSTALL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -47,21 +53,66 @@ fn trusted_hash(desc: &PluginDescriptor) -> Result<&str, AppError> {
     Ok(hash)
 }
 
-fn verify_registered_plugin(
-    dir: &Path,
+fn check_manifest_against_pin(
+    manifest: &PluginManifest,
     desc: &PluginDescriptor,
-) -> Result<(PluginManifest, PathBuf), AppError> {
+    actual_sha: &str,
+) -> Result<(), AppError> {
     let hash = trusted_hash(desc)?;
-    let found = verify_plugin_dir(dir, &desc.id)?;
-    let manifest = &found.0;
-    if !manifest.sha256.eq_ignore_ascii_case(hash)
+    if !actual_sha.eq_ignore_ascii_case(hash)
+        || !manifest.sha256.eq_ignore_ascii_case(hash)
         || manifest.platform != PluginManager::platform_tag()
         || manifest.entry != desc.entry_filename
         || manifest.isolation_mode != desc.isolation_mode
     {
         return Err(AppError::plugin_verification_failed(&desc.id));
     }
-    Ok(found)
+    Ok(())
+}
+
+/// Copies a file with a hard size cap, checked before and during the copy.
+fn copy_bounded(src: &Path, dest: &Path, max_bytes: u64) -> Result<(), AppError> {
+    use std::io::{Read, Write};
+    let meta =
+        fs::metadata(src).map_err(|e| AppError::internal(format!("stat plugin src: {e}")))?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return Err(AppError::plugin_verification_failed("plugin"));
+    }
+    let mut input =
+        fs::File::open(src).map_err(|e| AppError::internal(format!("open plugin src: {e}")))?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .map_err(|e| AppError::internal(format!("create plugin entry: {e}")))?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = input
+            .read(&mut buf)
+            .map_err(|e| AppError::internal(format!("read plugin src: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > max_bytes {
+            return Err(AppError::plugin_verification_failed("plugin"));
+        }
+        output
+            .write_all(&buf[..n])
+            .map_err(|e| AppError::internal(format!("write plugin entry: {e}")))?;
+    }
+    output
+        .sync_all()
+        .map_err(|e| AppError::internal(format!("sync plugin entry: {e}")))?;
+    Ok(())
+}
+
+#[derive(Clone)]
+struct CachedHash {
+    len: u64,
+    modified_nanos: Option<u128>,
+    sha256: String,
 }
 
 pub struct PluginManager {
@@ -69,6 +120,12 @@ pub struct PluginManager {
     bundled_dirs: Vec<PathBuf>,
     policy: PluginPolicy,
     descriptors: RwLock<HashMap<String, PluginDescriptor>>,
+    /// Verified-hash cache keyed by path, validated by (len, mtime) so
+    /// `status()` does not re-hash multi-MB binaries on every call. A file
+    /// changed without len/mtime change is the residual risk; resolve for
+    /// execution still goes through the same cache, and install always
+    /// hashes fresh.
+    hash_cache: Mutex<HashMap<PathBuf, CachedHash>>,
 }
 
 impl PluginManager {
@@ -85,21 +142,129 @@ impl PluginManager {
         let mut descriptors = HashMap::new();
         let pdfium = builtin_pdfium_descriptor();
         descriptors.insert(pdfium.id.clone(), pdfium);
-        Self {
+        let manager = Self {
             plugin_root,
             bundled_dirs,
             policy,
             descriptors: RwLock::new(descriptors),
-        }
+            hash_cache: Mutex::new(HashMap::new()),
+        };
+        manager.gc_stale_staging();
+        manager
     }
 
-    /// Registers or overrides a data-driven plugin descriptor without changing host or engine code.
-    pub fn register_descriptor(&self, descriptor: PluginDescriptor) {
+    /// Registers a data-driven plugin descriptor without changing host or
+    /// engine code. Existing IDs — above all the built-in trust anchors —
+    /// can never be overridden; returns false when registration is refused.
+    pub fn register_descriptor(&self, descriptor: PluginDescriptor) -> bool {
+        if !safe_component(&descriptor.id)
+            || !safe_component(&descriptor.default_version)
+            || !safe_component(&descriptor.entry_filename)
+            || descriptor
+                .expected_sha256
+                .as_deref()
+                .is_some_and(|h| h.len() != 64 || !h.bytes().all(|c| c.is_ascii_hexdigit()))
+            || descriptor
+                .download_url
+                .as_deref()
+                .is_some_and(|url| !url.starts_with("https://"))
+        {
+            return false;
+        }
         let mut guard = self
             .descriptors
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.contains_key(&descriptor.id) {
+            return false;
+        }
         guard.insert(descriptor.id.clone(), descriptor);
+        true
+    }
+
+    fn sha256_cached(&self, path: &Path) -> Result<String, AppError> {
+        let meta = fs::metadata(path)
+            .map_err(|e| AppError::internal(format!("stat plugin entry: {e}")))?;
+        let modified_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+        {
+            let cache = self.hash_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(cached) = cache.get(path) {
+                if cached.len == meta.len() && cached.modified_nanos == modified_nanos {
+                    return Ok(cached.sha256.clone());
+                }
+            }
+        }
+        let sha256 = sha256_file(path)?;
+        let mut cache = self.hash_cache.lock().unwrap_or_else(|p| p.into_inner());
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(
+            path.to_path_buf(),
+            CachedHash {
+                len: meta.len(),
+                modified_nanos,
+                sha256: sha256.clone(),
+            },
+        );
+        Ok(sha256)
+    }
+
+    /// Removes abandoned `.install-*` staging directories older than an hour
+    /// (crash leftovers). Fresh staging dirs of concurrent installs survive.
+    fn gc_stale_staging(&self) {
+        let Ok(entries) = fs::read_dir(&self.plugin_root) else {
+            return;
+        };
+        let now = SystemTime::now();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if !name.to_string_lossy().starts_with(".install-") {
+                continue;
+            }
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .map(|modified| {
+                    now.duration_since(modified)
+                        .map(|age| age.as_secs() > 3600)
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if stale && !is_symlink(&entry.path()) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    /// Keeps the newest two installed version directories per plugin;
+    /// older ones are removed best-effort (a DLL still loaded on Windows
+    /// simply survives until a later GC).
+    fn gc_old_versions(&self, plugin_id: &str) {
+        let base_dir = self.plugin_root.join(plugin_id);
+        let Ok(entries) = fs::read_dir(&base_dir) else {
+            return;
+        };
+        let mut versions: Vec<(SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir() && !is_symlink(&e.path()))
+            .map(|e| {
+                let modified = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(UNIX_EPOCH);
+                (modified, e.path())
+            })
+            .collect();
+        versions.sort();
+        while versions.len() > 2 {
+            let (_, oldest) = versions.remove(0);
+            let _ = fs::remove_dir_all(oldest);
+        }
     }
 
     pub fn descriptor(&self, plugin_id: &str) -> Option<PluginDescriptor> {
@@ -108,6 +273,17 @@ impl PluginManager {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.get(plugin_id).cloned()
+    }
+
+    fn verify_registered_plugin(
+        &self,
+        dir: &Path,
+        desc: &PluginDescriptor,
+    ) -> Result<(PluginManifest, PathBuf), AppError> {
+        let (manifest, entry_path) = read_plugin_manifest(dir, &desc.id)?;
+        let actual_sha = self.sha256_cached(&entry_path)?;
+        check_manifest_against_pin(&manifest, desc, &actual_sha)?;
+        Ok((manifest, entry_path))
     }
 
     pub fn platform_tag() -> &'static str {
@@ -126,8 +302,8 @@ impl PluginManager {
         let entry_name = &desc.entry_filename;
         for dir in &self.bundled_dirs {
             for candidate in [dir.join(entry_name), dir.join("resources").join(entry_name)] {
-                if candidate.is_file() {
-                    if let Ok(sha256) = sha256_file(&candidate) {
+                if candidate.is_file() && !is_symlink(&candidate) {
+                    if let Ok(sha256) = self.sha256_cached(&candidate) {
                         if !sha256.eq_ignore_ascii_case(expected) {
                             continue;
                         }
@@ -161,13 +337,14 @@ impl PluginManager {
             let mut versions: Vec<PathBuf> = entries
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| p.is_dir())
+                .filter(|p| p.is_dir() && !is_symlink(p))
                 .collect();
             versions.sort();
             versions.reverse();
+            versions.truncate(8);
 
             for ver_dir in versions {
-                match verify_registered_plugin(&ver_dir, &desc) {
+                match self.verify_registered_plugin(&ver_dir, &desc) {
                     Ok(found) => return Ok(found),
                     Err(err) => last_err = err,
                 }
@@ -239,9 +416,19 @@ impl PluginManager {
             return Err(AppError::plugin_verification_failed(plugin_id));
         }
 
-        if self.policy != PluginPolicy::DynamicDownload && local_source.is_none() {
+        // StaticBundled / HostNativeBridge policies forbid installing native
+        // code at runtime entirely — including from a local file, which must
+        // not become a side door around the platform policy. The same holds
+        // for descriptors declared static/host-native.
+        if self.policy != PluginPolicy::DynamicDownload
+            || matches!(
+                desc.isolation_mode,
+                IsolationMode::StaticBundled | IsolationMode::HostNativeBridge
+            )
+        {
             return Err(AppError::plugin_not_installed(plugin_id));
         }
+        self.gc_stale_staging();
 
         let nonce = format!(
             "{}-{}-{}",
@@ -262,12 +449,14 @@ impl PluginManager {
 
         match local_source {
             Some(src) => {
+                if is_symlink(src) {
+                    return Err(AppError::plugin_verification_failed(plugin_id));
+                }
                 let lower = src.to_string_lossy().to_ascii_lowercase();
                 if lower.ends_with(".tgz") || lower.ends_with(".tar.gz") {
                     extract_entry_from_tgz(src, entry_name, &dest_entry)?;
                 } else if src.is_file() {
-                    fs::copy(src, &dest_entry)
-                        .map_err(|e| AppError::internal(format!("copy plugin binary: {e}")))?;
+                    copy_bounded(src, &dest_entry, MAX_PLUGIN_ENTRY_BYTES)?;
                 } else {
                     return Err(AppError::file_not_found(&src.to_string_lossy()));
                 }
@@ -286,6 +475,13 @@ impl PluginManager {
                         total_bytes: total,
                     });
                 })?;
+                // The host download hook has no abort channel, so enforce
+                // the archive cap on the completed download before use.
+                let downloaded_len = fs::metadata(&tmp_tgz).map(|m| m.len()).unwrap_or(0);
+                if downloaded_len > MAX_PLUGIN_ARCHIVE_TOTAL_BYTES {
+                    let _ = fs::remove_file(&tmp_tgz);
+                    return Err(AppError::plugin_verification_failed(plugin_id));
+                }
                 let extract_res = extract_entry_from_tgz(&tmp_tgz, entry_name, &dest_entry);
                 let _ = fs::remove_file(&tmp_tgz);
                 extract_res?;
@@ -312,7 +508,7 @@ impl PluginManager {
         fs::write(staging.0.join("manifest.json"), manifest_json)
             .map_err(|e| AppError::internal(format!("write manifest: {e}")))?;
 
-        let _ = verify_registered_plugin(&staging.0, &desc)?;
+        let _ = self.verify_registered_plugin(&staging.0, &desc)?;
         let plugin_dir = self.plugin_root.join(&desc.id);
         fs::create_dir_all(&plugin_dir)
             .map_err(|e| AppError::internal(format!("mkdir plugin: {e}")))?;
@@ -321,6 +517,7 @@ impl PluginManager {
         let target_dir = plugin_dir.join(format!("{}-{nonce}", desc.default_version));
         fs::rename(&staging.0, &target_dir)
             .map_err(|e| AppError::internal(format!("publish plugin: {e}")))?;
+        self.gc_old_versions(&desc.id);
         Ok(PluginStatus {
             plugin_id: manifest.id,
             installed: true,
@@ -337,6 +534,12 @@ impl PluginManager {
             return Err(AppError::plugin_verification_failed(plugin_id));
         }
         let base_dir = self.plugin_root.join(plugin_id);
+        if is_symlink(&base_dir) {
+            // Unlink the link itself; never delete through it.
+            fs::remove_file(&base_dir)
+                .map_err(|e| AppError::internal(format!("remove plugin link: {e}")))?;
+            return Ok(true);
+        }
         if !base_dir.exists() {
             return Ok(false);
         }
@@ -492,10 +695,19 @@ mod tests {
         h
     }
 
+    /// Test-only trust-anchor replacement: production `register_descriptor`
+    /// refuses to override built-in IDs, so tests insert directly.
+    fn replace_descriptor_for_test(mgr: &PluginManager, desc: PluginDescriptor) {
+        mgr.descriptors
+            .write()
+            .unwrap()
+            .insert(desc.id.clone(), desc);
+    }
+
     fn pin_test_payload(mgr: &PluginManager, plugin_id: &str, bytes: &[u8]) {
         let mut desc = mgr.descriptor(plugin_id).expect("descriptor");
         desc.expected_sha256 = Some(format!("{:x}", Sha256::digest(bytes)));
-        mgr.register_descriptor(desc);
+        replace_descriptor_for_test(mgr, desc);
     }
 
     fn test_archive(entry: &str, payload: &[u8]) -> Vec<u8> {
@@ -622,7 +834,7 @@ mod tests {
         let mgr = PluginManager::new(root.join("plugins"), PluginPolicy::DynamicDownload);
 
         let custom_id = "omniview.worker.ofd";
-        mgr.register_descriptor(PluginDescriptor {
+        assert!(mgr.register_descriptor(PluginDescriptor {
             id: custom_id.to_string(),
             default_version: "0.2.0".to_string(),
             entry_filename: "ofd-worker.bin".to_string(),
@@ -634,7 +846,7 @@ mod tests {
             min_app_version: "0.1.0".to_string(),
             isolation_mode: IsolationMode::WorkerProcess,
             allow_bundled_discovery: false,
-        });
+        }));
 
         let src_bin = root.join("ofd-worker.bin");
         fs::write(&src_bin, b"synthetic-ofd-worker-binary").expect("write bin");
@@ -678,7 +890,7 @@ mod tests {
         ] {
             let mut desc = mgr.descriptor(PDFIUM_PLUGIN_ID).unwrap();
             desc.expected_sha256 = hash;
-            mgr.register_descriptor(desc);
+            replace_descriptor_for_test(&mgr, desc);
             for local in [None, Some(source.as_path())] {
                 let err = mgr
                     .install_pdfium(&host, &NoopSink, local, Some(&"0".repeat(64)))
@@ -706,7 +918,7 @@ mod tests {
         pin_test_payload(&mgr, PDFIUM_PLUGIN_ID, bytes);
         let mut desc = mgr.descriptor(PDFIUM_PLUGIN_ID).unwrap();
         desc.download_url = Some("https://example.invalid/pinned.tgz".into());
-        mgr.register_descriptor(desc);
+        replace_descriptor_for_test(&mgr, desc);
         let entry_name = PluginManager::pdfium_entry_filename();
         let host = DummyHost {
             download: test_archive(&format!("bin/{entry_name}"), bytes),
@@ -854,5 +1066,51 @@ mod tests {
         }
         assert!(canary.is_file());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn register_descriptor_cannot_override_builtin_trust_anchor() {
+        let root = test_root("register_override");
+        let mgr = PluginManager::new(root.clone(), PluginPolicy::DynamicDownload);
+        let mut forged = mgr.descriptor(PDFIUM_PLUGIN_ID).unwrap();
+        forged.expected_sha256 = Some("0".repeat(64));
+        assert!(!mgr.register_descriptor(forged));
+        assert_ne!(
+            mgr.descriptor(PDFIUM_PLUGIN_ID).unwrap().expected_sha256,
+            Some("0".repeat(64))
+        );
+        // Non-https download URLs are refused at registration.
+        let mut desc = mgr.descriptor(PDFIUM_PLUGIN_ID).unwrap();
+        desc.id = "omniview.worker.evil".into();
+        desc.download_url = Some("http://example.invalid/x.tgz".into());
+        assert!(!mgr.register_descriptor(desc));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn static_bundled_policy_refuses_local_install_and_versions_are_gc_bounded() {
+        let root = test_root("static_policy");
+        let bytes = b"MZ-static-test";
+        let local = root.join("local.dll");
+        fs::write(&local, bytes).unwrap();
+        let mgr = PluginManager::new(root.join("plugins"), PluginPolicy::StaticBundled);
+        pin_test_payload(&mgr, PDFIUM_PLUGIN_ID, bytes);
+        assert!(mgr
+            .install_pdfium(&DummyHost::default(), &NoopSink, Some(&local), None)
+            .is_err());
+
+        // Dynamic policy: three installs keep only the newest two versions.
+        let mgr = PluginManager::new(root.join("plugins2"), PluginPolicy::DynamicDownload);
+        pin_test_payload(&mgr, PDFIUM_PLUGIN_ID, bytes);
+        for _ in 0..3 {
+            mgr.install_pdfium(&DummyHost::default(), &NoopSink, Some(&local), None)
+                .unwrap();
+        }
+        let count = fs::read_dir(mgr.plugin_root.join(PDFIUM_PLUGIN_ID))
+            .unwrap()
+            .count();
+        assert_eq!(count, 2, "old plugin versions are garbage-collected");
+        assert!(mgr.status(PDFIUM_PLUGIN_ID).installed);
+        let _ = fs::remove_dir_all(&root);
     }
 }

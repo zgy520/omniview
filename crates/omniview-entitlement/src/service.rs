@@ -1,14 +1,19 @@
-use crate::token::{decode_hex_32, OfflineEntitlementToken};
+use crate::token::{decode_hex_32, OfflineEntitlementToken, ISSUED_SKEW_SECS};
 use ed25519_dalek::VerifyingKey;
 use omniview_core::{AppError, EntitlementStatus, EntitlementTier, PlatformHost};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECURE_KEY_TOKEN: &str = "entitlement.offline_token";
+const SECURE_KEY_HIGH_WATER: &str = "entitlement_clock_high_water";
+const MAX_TOKEN_JSON_BYTES: usize = 16 * 1024;
 const PRODUCTION_PUBLIC_KEY_HEX: Option<&str> = option_env!("OMNIVIEW_ENTITLEMENT_PUBLIC_KEY_HEX");
 
 pub struct EntitlementService {
     verifying_key: Option<VerifyingKey>,
+    /// Highest wall-clock time ever observed (persisted), so rolling the
+    /// system clock back cannot extend an expired entitlement.
+    clock_high_water: Mutex<u64>,
     cached_token: Mutex<Option<OfflineEntitlementToken>>,
 }
 
@@ -21,6 +26,7 @@ impl EntitlementService {
             Some(hex) => Self::load_with_verifying_key_hex(host, hex),
             None => Ok(Self {
                 verifying_key: None,
+                clock_high_water: Mutex::new(0),
                 cached_token: Mutex::new(None),
             }),
         }
@@ -49,8 +55,15 @@ impl EntitlementService {
             }
             _ => None,
         };
+        let high_water = host
+            .secure_store_get(SECURE_KEY_HIGH_WATER)
+            .ok()
+            .flatten()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .unwrap_or(0);
         Ok(Self {
             verifying_key: Some(verifying_key),
+            clock_high_water: Mutex::new(high_water),
             cached_token: Mutex::new(loaded),
         })
     }
@@ -60,7 +73,33 @@ impl EntitlementService {
     }
 
     pub fn status(&self) -> EntitlementStatus {
-        self.status_at(now_epoch_secs())
+        let now = now_epoch_secs();
+        let effective_now = {
+            let mut guard = self
+                .clock_high_water
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if now > *guard {
+                *guard = now;
+            }
+            *guard
+        };
+        self.status_at(effective_now)
+    }
+
+    fn persist_high_water(&self, host: &dyn PlatformHost) {
+        let now = now_epoch_secs();
+        let value = {
+            let mut guard = self
+                .clock_high_water
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if now > *guard {
+                *guard = now;
+            }
+            *guard
+        };
+        let _ = host.secure_store_set(SECURE_KEY_HIGH_WATER, &value.to_string());
     }
 
     pub fn status_at(&self, now_epoch_secs: u64) -> EntitlementStatus {
@@ -85,12 +124,19 @@ impl EntitlementService {
         let Some(verifying_key) = &self.verifying_key else {
             return Err(AppError::entitlement_required());
         };
+        if token_json.len() > MAX_TOKEN_JSON_BYTES {
+            return Err(AppError::entitlement_required());
+        }
         let tok: OfflineEntitlementToken =
             serde_json::from_str(token_json).map_err(|_| AppError::entitlement_required())?;
         tok.verify_with_key(verifying_key)?;
+        if tok.issued_at > now_epoch_secs().saturating_add(ISSUED_SKEW_SECS) {
+            return Err(AppError::entitlement_required());
+        }
         let canonical = serde_json::to_string(&tok)
             .map_err(|e| AppError::internal(format!("serialize token: {e}")))?;
         host.secure_store_set(SECURE_KEY_TOKEN, &canonical)?;
+        self.persist_high_water(host);
         {
             let mut guard = self
                 .cached_token
@@ -255,6 +301,61 @@ mod tests {
             .apply_token_json(&host, rfc_token)
             .expect_err("RFC 8032 test vector token must be rejected when unconfigured");
         assert_eq!(err.code, omniview_core::ErrorCode::EntitlementRequired);
+        assert_eq!(svc.status().tier, EntitlementTier::Free);
+    }
+
+    #[test]
+    fn rejects_excessive_grace_future_issuance_and_featureless_paid_tokens() {
+        let secret = [0x41u8; 32];
+        let signing_key = SigningKey::from_bytes(&secret);
+        let host = MemSecureHost::new();
+        let svc = EntitlementService::load_with_verifying_key(&host, signing_key.verifying_key())
+            .expect("load");
+        let now = now_epoch_secs();
+        let base = OfflineEntitlementToken {
+            sub: "user-002".into(),
+            tier: EntitlementTier::Pro,
+            issued_at: now - 60,
+            expires_at: now + 3600,
+            grace_until: now + 3600 + 14 * 86_400,
+            features: vec!["pro".into()],
+            signature: String::new(),
+        };
+        // Grace beyond 30 days.
+        let mut tok = base.clone();
+        tok.grace_until = tok.expires_at + 31 * 86_400;
+        assert!(svc
+            .apply_token_json(&host, &sign_token(&signing_key, tok))
+            .is_err());
+        // Issued in the future.
+        let mut tok = base.clone();
+        tok.issued_at = now + 86_400;
+        tok.expires_at = now + 2 * 86_400;
+        tok.grace_until = tok.expires_at + 14 * 86_400;
+        assert!(svc
+            .apply_token_json(&host, &sign_token(&signing_key, tok))
+            .is_err());
+        // Paid tier without features.
+        let mut tok = base.clone();
+        tok.features = Vec::new();
+        assert!(svc
+            .apply_token_json(&host, &sign_token(&signing_key, tok))
+            .is_err());
+        // Expiry before issuance.
+        let mut tok = base.clone();
+        tok.expires_at = tok.issued_at - 1;
+        assert!(svc
+            .apply_token_json(&host, &sign_token(&signing_key, tok))
+            .is_err());
+        assert_eq!(svc.status().tier, EntitlementTier::Free);
+
+        // Valid token applies; a rolled-back clock (high-water ahead of
+        // expiry+grace) cannot resurrect it.
+        let applied = svc
+            .apply_token_json(&host, &sign_token(&signing_key, base.clone()))
+            .expect("apply valid");
+        assert_eq!(applied.tier, EntitlementTier::Pro);
+        *svc.clock_high_water.lock().unwrap() = base.grace_until + 1;
         assert_eq!(svc.status().tier, EntitlementTier::Free);
     }
 }

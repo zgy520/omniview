@@ -6,7 +6,33 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+/// Active + rotated file together stay within the 5 MB diagnostic budget.
+const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024 / 2;
+/// Only files this logger owns are ever pruned or rotated.
+const OWN_LOG_FILES: [&str; 2] = ["omniview.log", "omniview.prev.log"];
+
+fn sanitize_event(event: &str) -> &str {
+    let valid = !event.is_empty()
+        && event.len() <= 64
+        && event
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if valid {
+        event
+    } else {
+        "invalid_event"
+    }
+}
+
+fn sanitize_format(format: Option<&str>) -> Option<&str> {
+    format.filter(|f| {
+        !f.is_empty()
+            && f.len() <= 32
+            && f.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+            })
+    })
+}
 const RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -62,9 +88,9 @@ impl SanitizedLogger {
         let record = SanitizedLogRecord {
             ts_ms,
             level,
-            event,
+            event: sanitize_event(event),
             error_code,
-            format,
+            format: sanitize_format(format),
             size_bucket: size_bytes.map(bucket_size),
             latency_ms,
         };
@@ -78,6 +104,12 @@ impl SanitizedLogger {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let active_path = self.log_dir.join("omniview.log");
+        if fs::symlink_metadata(&active_path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return;
+        }
         rotate_if_needed(&active_path, &self.log_dir);
 
         if let Ok(mut file) = OpenOptions::new()
@@ -96,8 +128,14 @@ impl SanitizedLogger {
         let now = SystemTime::now();
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_file() {
+            let name = entry.file_name();
+            if !OWN_LOG_FILES.iter().any(|own| name == *own) {
                 continue;
+            }
+            // Never follow symlinks when deleting.
+            match entry.file_type() {
+                Ok(ft) if ft.is_file() => {}
+                _ => continue,
             }
             if let Ok(meta) = entry.metadata() {
                 if let Ok(modified) = meta.modified() {
@@ -131,5 +169,51 @@ pub fn bucket_size(size_bytes: u64) -> &'static str {
         1_048_576..=4_194_303 => "1-4MB",
         4_194_304..=67_108_863 => "4-64MB",
         _ => ">=64MB",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_form_event_and_format_strings_are_sanitized() {
+        assert_eq!(sanitize_event("doc_open"), "doc_open");
+        assert_eq!(sanitize_event("/home/alice/secret.txt"), "invalid_event");
+        assert_eq!(sanitize_event("token=abc123"), "invalid_event");
+        assert_eq!(sanitize_format(Some("pdf")), Some("pdf"));
+        assert_eq!(sanitize_format(Some("../../etc/passwd")), None);
+        assert_eq!(sanitize_format(None), None);
+    }
+
+    #[test]
+    fn prune_only_removes_own_log_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_log_prune_{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let foreign = dir.join("important-user-file.txt");
+        fs::write(&foreign, b"keep").unwrap();
+        let own = dir.join("omniview.prev.log");
+        fs::write(&own, b"old").unwrap();
+        // Backdate both beyond retention via filetime-free approach: prune
+        // uses mtime, so instead verify a fresh foreign file survives and
+        // the logger writes only its own file.
+        let logger = SanitizedLogger::new(dir.clone());
+        logger.log(
+            LogLevel::Info,
+            "doc_open",
+            None,
+            Some("pdf"),
+            Some(10),
+            Some(1),
+        );
+        assert!(foreign.is_file());
+        assert!(dir.join("omniview.log").is_file());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

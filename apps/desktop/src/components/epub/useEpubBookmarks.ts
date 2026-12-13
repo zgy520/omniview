@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
+import { useAppStore } from '../../store/appStore';
 import type { DocBookmarkItem, EpubBookInfo } from '../../types/engine';
 import { formatInteger } from './epubFormat';
 import { formatStandardEpubCfi } from './epubPagination';
@@ -30,8 +31,10 @@ export function useEpubBookmarks({
 }: EpubBookmarksOptions) {
   const { t, i18n } = useTranslation('common');
   const [bookmarks, setBookmarks] = useState<DocBookmarkItem[]>([]);
+  const identityRevision = useAppStore((s) => s.identityRevisions[docId] ?? 0);
 
-  // Load persisted SQLite bookmarks with hydrated previews
+  // Load persisted SQLite bookmarks with hydrated previews; reload when
+  // background hashing merges/splits this document's identity.
   useEffect(() => {
     let cancelled = false;
     void engineClient
@@ -43,7 +46,7 @@ export function useEpubBookmarks({
     return () => {
       cancelled = true;
     };
-  }, [docId]);
+  }, [docId, identityRevision]);
 
   const handleAddBookmark = useCallback(
     async (targetSpine: number, targetBlock: number, charOffset = 0, customLabel?: string) => {

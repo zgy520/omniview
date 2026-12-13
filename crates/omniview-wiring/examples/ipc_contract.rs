@@ -2278,7 +2278,7 @@ fn serve() -> Result<(), Box<dyn Error>> {
     );
     fixtures.insert(
         "entitlementGraceToken".into(),
-        json!(r#"{"sub": "contract-qa", "tier": "pro_ai_addon", "issued_at": 1700000000, "expires_at": 1700000001, "grace_until": 4102444800, "features": ["ai_summary"], "signature": "1cc1f03cdde4f9e500efd5c905d4565695fc6f0dd170237ba2228893bf0e3e167ff97901f1ae74a99bea99e2e26e5b372a0b9d87e3a4d5dbe7e9b93c4de9c90a"}"#),
+        json!(r#"{"sub": "contract-qa", "tier": "pro_ai_addon", "issued_at": 1700000000, "expires_at": 1700000001, "grace_until": 1701209601, "features": ["ai_summary"], "signature": "940faae6068bce744b5b7ae9cc22dd15240efd714c56d6c4f38dab93314fb4820bc07dc7fbb3520d7a3f9ae3811fb5e42f4aa6310e9040341ada714b198c7301"}"#),
     );
     let bad_plugin_path = sandbox.0.join("corrupted-plugin.dll");
     fs::write(&bad_plugin_path, b"not-a-verified-plugin-binary")?;

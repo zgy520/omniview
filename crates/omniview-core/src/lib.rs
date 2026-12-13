@@ -26,7 +26,7 @@ pub use host::{
     new_device_id, FormFactor, PlatformHost, PlatformKind, PluginPolicy, RenderPixelBuffer,
 };
 pub use plugin_port::{IsolationMode, PluginHostPort, PluginStatus};
-pub use scheduler::{WorkPriority, WorkScheduler};
+pub use scheduler::{SubmitError, WorkPriority, WorkScheduler, MAX_QUEUED_JOBS};
 pub use storage_port::{
     BookmarkRecord, OpenedFileRecord, PreferenceScope, RecentFileSummary, StoragePort,
 };

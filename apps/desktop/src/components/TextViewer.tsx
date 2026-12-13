@@ -100,6 +100,7 @@ export function TextViewer({
 }: TextViewerProps) {
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
+  const identityRevision = useAppStore((s) => s.identityRevisions[tab.doc_id] ?? 0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const initializedRef = useRef<boolean>(false);
   const viewportSeqRef = useRef<number>(0);
@@ -823,6 +824,27 @@ export function TextViewer({
       cancelled = true;
     };
   }, [tab.doc_id]);
+
+  // Background hashing merged/split this document's identity: reload
+  // bookmarks from the effective identity.
+  useEffect(() => {
+    if (identityRevision === 0) return;
+    let cancelled = false;
+    void engineClient
+      .docListBookmarks(tab.doc_id)
+      .then((refreshed) => {
+        if (!cancelled && activeDocIdRef.current === tab.doc_id) {
+          bookmarkSuite.hydrateBookmarks(refreshed, undefined, true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // bookmarkSuite identity is stable enough for this refresh; tab.doc_id
+    // and identityRevision are the triggers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.doc_id, identityRevision]);
 
   const persistCurrentState = useCallback(async () => {
     if (!initializedRef.current) return;

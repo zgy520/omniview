@@ -516,7 +516,11 @@ impl StoragePort for InMemoryStorage {
         Ok(())
     }
 
-    fn get_preference(&self, key: &str) -> Result<Option<(String, serde_json::Value)>, AppError> {
+    fn get_preference(
+        &self,
+        key: &str,
+        _device_id: &str,
+    ) -> Result<Option<(String, serde_json::Value)>, AppError> {
         Ok(self.prefs.lock().unwrap().get(key).cloned())
     }
 }

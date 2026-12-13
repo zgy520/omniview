@@ -154,7 +154,6 @@ export function App() {
     selectTab,
     closeTab,
     reorderTab,
-    updateCanonicalHash,
   } = useAppStore.getState();
 
   const activeTab = tabs.find((tab) => tab.doc_id === activeDocId) ?? null;
@@ -378,7 +377,7 @@ export function App() {
         try {
           unlistenEngine = await engineClient.onEngineEvent((evt) => {
             if (evt.event === 'hash_computed') {
-              updateCanonicalHash(evt.file_id, evt.canonical_key);
+              useAppStore.getState().applyHashComputed(evt.doc_id, evt.file_id, evt.canonical_key, evt.previous_file_id);
             }
           });
         } catch {

@@ -57,6 +57,16 @@ pub trait VfsProvider: Send + Sync {
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
     fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
+    /// Opens `uri` only if its canonical location stays inside `base_dir_uri`
+    /// (symlink/junction escape check for document-relative resources).
+    /// Providers without a filesystem boundary fall back to `open_read`.
+    fn open_read_within(
+        &self,
+        _base_dir_uri: &ResourceUri,
+        uri: &ResourceUri,
+    ) -> Result<Box<dyn ResourceHandle>, AppError> {
+        self.open_read(uri)
+    }
     /// Optional atomic write port for Phase 2+ editing (ISP: read-only VFS returns `None`).
     fn as_writer(&self) -> Option<&dyn VfsWriter> {
         None
@@ -78,6 +88,13 @@ pub trait VfsAccessor: Send + Sync {
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
     fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
+    fn open_read_within(
+        &self,
+        _base_dir_uri: &ResourceUri,
+        uri: &ResourceUri,
+    ) -> Result<Box<dyn ResourceHandle>, AppError> {
+        self.open_read(uri)
+    }
 }
 
 /// Core-owned plugin entry resolver port decoupling viewers from `omniview-plugin-host`.

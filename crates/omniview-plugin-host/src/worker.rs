@@ -7,7 +7,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
@@ -157,6 +157,8 @@ pub struct WorkerLaunchSpec {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: HashMap<String, String>,
+    /// Working directory for the worker; defaults to the program's directory.
+    pub cwd: Option<PathBuf>,
 }
 
 impl WorkerLaunchSpec {
@@ -165,6 +167,7 @@ impl WorkerLaunchSpec {
             program,
             args: Vec::new(),
             env: HashMap::new(),
+            cwd: None,
         }
     }
 
@@ -177,11 +180,37 @@ impl WorkerLaunchSpec {
         self.env.insert(key.into(), value.into());
         self
     }
+
+    pub fn with_cwd(mut self, cwd: PathBuf) -> Self {
+        self.cwd = Some(cwd);
+        self
+    }
+}
+
+/// Environment variables passed through to workers (the rest of the parent
+/// environment — which may hold credentials — is cleared). Explicit
+/// `WorkerLaunchSpec::env` entries are added on top.
+const WORKER_ENV_ALLOWLIST: &[&str] = &[
+    "SystemRoot",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+];
+
+struct WriteRequest {
+    kind: FrameKind,
+    payload: Vec<u8>,
+    ack: mpsc::Sender<io::Result<()>>,
 }
 
 struct RunningWorker {
     child: Arc<Mutex<Option<Child>>>,
-    stdin: Option<ChildStdin>,
+    writer_tx: Option<mpsc::Sender<WriteRequest>>,
+    writer_thread: Option<JoinHandle<()>>,
     rx: mpsc::Receiver<Result<(FrameKind, Vec<u8>), String>>,
     reader_thread: Option<JoinHandle<()>>,
 }
@@ -195,8 +224,91 @@ impl RunningWorker {
         }
     }
 
+    /// Sends one frame through the writer thread and waits for the write to
+    /// complete, bounded by `timeout` and the cancel token. A worker that
+    /// stops reading stdin therefore cannot block the caller forever.
+    fn send_frame(
+        &self,
+        kind: FrameKind,
+        payload: Vec<u8>,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> io::Result<()> {
+        let Some(tx) = &self.writer_tx else {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "worker stdin closed",
+            ));
+        };
+        let (ack_tx, ack_rx) = mpsc::channel();
+        tx.send(WriteRequest {
+            kind,
+            payload,
+            ack: ack_tx,
+        })
+        .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "worker writer gone"))?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "worker write timed out",
+                ));
+            }
+            match ack_rx.recv_timeout((deadline - now).min(WORKER_POLL_INTERVAL)) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "worker writer gone",
+                    ))
+                }
+            }
+        }
+    }
+
+    fn wait_exit(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            {
+                let mut guard = self.child.lock().unwrap_or_else(|p| p.into_inner());
+                match guard.as_mut() {
+                    None => return true,
+                    Some(ch) => match ch.try_wait() {
+                        Ok(Some(_)) => {
+                            *guard = None;
+                            return true;
+                        }
+                        Ok(None) => {}
+                        Err(_) => return true,
+                    },
+                }
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn join_threads(&mut self) {
+        if let Some(handle) = self.reader_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.writer_thread.take() {
+            let _ = handle.join();
+        }
+    }
+
+    /// Hard termination: kill first so blocked reader/writer threads unblock,
+    /// then reap and join. Used after crashes/timeouts, not for graceful
+    /// shutdown (see `WorkerProcessSupervisor::shutdown`).
     fn terminate(mut self) {
-        drop(self.stdin.take());
         {
             let mut guard = self.child.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(mut ch) = guard.take() {
@@ -204,9 +316,8 @@ impl RunningWorker {
                 let _ = ch.wait();
             }
         }
-        if let Some(handle) = self.reader_thread.take() {
-            let _ = handle.join();
-        }
+        drop(self.writer_tx.take());
+        self.join_threads();
     }
 }
 
@@ -255,14 +366,33 @@ impl WorkerProcessSupervisor {
     fn spawn_worker(&self) -> Result<RunningWorker, AppError> {
         let mut cmd = Command::new(&self.launch.program);
         cmd.args(&self.launch.args)
-            .envs(&self.launch.env)
+            .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        for key in WORKER_ENV_ALLOWLIST {
+            if let Ok(value) = std::env::var(key) {
+                cmd.env(key, value);
+            }
+        }
+        cmd.envs(&self.launch.env);
+        let cwd = self
+            .launch
+            .cwd
+            .clone()
+            .or_else(|| {
+                self.launch
+                    .program
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .map(|parent| parent.to_path_buf())
+            })
+            .unwrap_or_else(std::env::temp_dir);
+        cmd.current_dir(cwd);
         let mut child = cmd.spawn().map_err(|e| {
             AppError::plugin_crashed(&self.plugin_id, format!("spawn worker failed: {e}"))
         })?;
-        let stdin = child
+        let mut stdin = child
             .stdin
             .take()
             .ok_or_else(|| AppError::plugin_crashed(&self.plugin_id, "missing worker stdin"))?;
@@ -271,7 +401,9 @@ impl WorkerProcessSupervisor {
             .take()
             .ok_or_else(|| AppError::plugin_crashed(&self.plugin_id, "missing worker stdout"))?;
 
-        let (tx, rx) = mpsc::channel();
+        // Bounded reader channel: a flooding worker gets pipe backpressure
+        // instead of unbounded host memory growth.
+        let (tx, rx) = mpsc::sync_channel(4);
         let reader_thread = std::thread::spawn(move || loop {
             match read_frame(&mut stdout) {
                 Ok(frame) => {
@@ -286,6 +418,19 @@ impl WorkerProcessSupervisor {
             }
         });
 
+        let (writer_tx, writer_rx) = mpsc::channel::<WriteRequest>();
+        let writer_thread = std::thread::spawn(move || {
+            while let Ok(request) = writer_rx.recv() {
+                let result = write_frame(&mut stdin, request.kind, &request.payload);
+                let failed = result.is_err();
+                let _ = request.ack.send(result);
+                if failed {
+                    break;
+                }
+            }
+            // Dropping stdin here signals EOF to the worker.
+        });
+
         let child_arc = Arc::new(Mutex::new(Some(child)));
         *self
             .active_child
@@ -294,7 +439,8 @@ impl WorkerProcessSupervisor {
 
         Ok(RunningWorker {
             child: child_arc,
-            stdin: Some(stdin),
+            writer_tx: Some(writer_tx),
+            writer_thread: Some(writer_thread),
             rx,
             reader_thread: Some(reader_thread),
         })
@@ -378,13 +524,8 @@ impl WorkerProcessSupervisor {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let running = self.ensure_running(&mut guard)?;
 
-        let write_res = match running.stdin.as_mut() {
-            Some(stdin) => write_frame(stdin, FrameKind::JsonRpc, &encoded),
-            None => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "worker stdin closed",
-            )),
-        };
+        let write_res =
+            running.send_frame(FrameKind::JsonRpc, encoded, self.request_timeout, cancel);
         if let Err(err) = write_res {
             self.terminate_worker_locked(&mut guard);
             return Err(AppError::plugin_crashed(
@@ -422,7 +563,7 @@ impl WorkerProcessSupervisor {
                 if resp.ok {
                     Ok(resp.result.unwrap_or(serde_json::Value::Null))
                 } else {
-                    Err(resp.error.unwrap_or_else(|| {
+                    Err(resp.error.map(|e| e.sanitized()).unwrap_or_else(|| {
                         AppError::plugin_crashed(&self.plugin_id, "worker returned error")
                     }))
                 }
@@ -483,13 +624,8 @@ impl WorkerProcessSupervisor {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let running = self.ensure_running(&mut guard)?;
 
-        let write_res = match running.stdin.as_mut() {
-            Some(stdin) => write_frame(stdin, FrameKind::JsonRpc, &encoded),
-            None => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "worker stdin closed",
-            )),
-        };
+        let write_res =
+            running.send_frame(FrameKind::JsonRpc, encoded, self.request_timeout, cancel);
         if let Err(err) = write_res {
             self.terminate_worker_locked(&mut guard);
             return Err(AppError::plugin_crashed(
@@ -541,7 +677,7 @@ impl WorkerProcessSupervisor {
                         format!("mismatched worker error response id {}", resp.id),
                     ));
                 }
-                Err(resp.error.unwrap_or_else(|| {
+                Err(resp.error.map(|e| e.sanitized()).unwrap_or_else(|| {
                     AppError::plugin_crashed(&self.plugin_id, "worker asset call failed")
                 }))
             }
@@ -569,35 +705,110 @@ impl WorkerProcessSupervisor {
         }
     }
 
-    pub fn shutdown(&self) {
-        let active_child = self
-            .active_child
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some(child_arc) = active_child {
-            let mut ch_guard = child_arc.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(mut ch) = ch_guard.take() {
-                let _ = ch.kill();
-                let _ = ch.wait();
-            }
+    /// Best-effort session close for `Drop`: never respawns a dead worker,
+    /// never blocks on a busy supervisor, and bounds the whole exchange.
+    /// Returns false when the close could not be delivered/confirmed.
+    pub fn close_session_best_effort(&self, remote_session_id: u64) -> bool {
+        let Ok(mut guard) = self.state.try_lock() else {
+            return false;
+        };
+        let Some(running) = guard.as_ref() else {
+            return false;
+        };
+        if running.is_dead() {
+            self.terminate_worker_locked(&mut guard);
+            return false;
         }
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(mut running) = guard.take() {
-            if let Some(mut stdin) = running.stdin.take() {
-                let req = WorkerRequest {
-                    id: 0,
-                    method: "shutdown".to_string(),
-                    params: serde_json::Value::Null,
-                };
-                if let Ok(bytes) = serde_json::to_vec(&req) {
-                    let _ = write_frame(&mut stdin, FrameKind::JsonRpc, &bytes);
+        let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
+        let req = WorkerRequest {
+            id: req_id,
+            method: "doc.close".to_string(),
+            params: json!({ "session_id": remote_session_id }),
+        };
+        let Ok(encoded) = serde_json::to_vec(&req) else {
+            return false;
+        };
+        let budget = Duration::from_millis(250);
+        let cancel = CancelToken::new();
+        let sent = guard
+            .as_ref()
+            .map(|running| running.send_frame(FrameKind::JsonRpc, encoded, budget, &cancel))
+            .transpose();
+        if !matches!(sent, Ok(Some(()))) {
+            self.terminate_worker_locked(&mut guard);
+            return false;
+        }
+        // Consume the response so the next call does not read it as its own.
+        let confirmed = guard.as_ref().is_some_and(|running| {
+            matches!(
+                running.rx.recv_timeout(budget),
+                Ok(Ok((FrameKind::JsonRpc, payload)))
+                    if serde_json::from_slice::<WorkerResponse>(&payload)
+                        .map(|resp| resp.id == req_id)
+                        .unwrap_or(false)
+            )
+        });
+        if !confirmed {
+            self.terminate_worker_locked(&mut guard);
+        }
+        confirmed
+    }
+
+    /// Graceful, bounded shutdown: send the shutdown frame first, close
+    /// stdin, give the worker a short grace period to exit, then kill.
+    /// If a request is in flight, the child is killed to unblock it first.
+    pub fn shutdown(&self) {
+        // Acquire state, waiting briefly for an in-flight call; if it does
+        // not finish, kill the child so the call fails and releases the lock.
+        let mut guard = loop {
+            match self.state.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    let active_child = self
+                        .active_child
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone();
+                    if let Some(child_arc) = active_child {
+                        let mut ch_guard = child_arc.lock().unwrap_or_else(|p| p.into_inner());
+                        if let Some(ch) = ch_guard.as_mut() {
+                            let _ = ch.kill();
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
                 }
             }
-            running.terminate();
+        };
+        *self
+            .active_child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        if let Some(mut running) = guard.take() {
+            drop(guard);
+            let req = WorkerRequest {
+                id: 0,
+                method: "shutdown".to_string(),
+                params: serde_json::Value::Null,
+            };
+            if let Ok(bytes) = serde_json::to_vec(&req) {
+                let _ = running.send_frame(
+                    FrameKind::JsonRpc,
+                    bytes,
+                    Duration::from_millis(250),
+                    &CancelToken::new(),
+                );
+            }
+            // Closing stdin (writer channel drop) signals EOF.
+            drop(running.writer_tx.take());
+            if !running.wait_exit(Duration::from_millis(500)) {
+                let mut ch_guard = running.child.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(mut ch) = ch_guard.take() {
+                    let _ = ch.kill();
+                    let _ = ch.wait();
+                }
+            }
+            running.join_threads();
         }
     }
 }
@@ -755,8 +966,57 @@ impl DocumentSession for WorkerDocumentSession {
 
     fn extract_text_stream(
         &self,
-        _sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+        sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
     ) -> Result<(), AppError> {
+        if !self.capabilities.text_extract {
+            return Err(AppError::unsupported_action(
+                self.viewer_kind,
+                "extract_text",
+            ));
+        }
+        let val = self.supervisor.call_json(
+            "doc.extract_text",
+            json!({ "session_id": self.remote_session_id }),
+            &CancelToken::new(),
+        )?;
+        let chunks = val
+            .get("chunks")
+            .and_then(|c| c.as_array())
+            .ok_or_else(|| {
+                AppError::plugin_crashed(
+                    self.supervisor.plugin_id(),
+                    "missing chunks in worker extract_text response",
+                )
+            })?;
+        if chunks.len() > 10_000 {
+            return Err(AppError::plugin_crashed(
+                self.supervisor.plugin_id(),
+                "worker extract_text chunk count exceeds cap",
+            ));
+        }
+        let mut total_bytes: usize = 0;
+        for chunk in chunks {
+            let text = chunk.get("text").and_then(|t| t.as_str()).ok_or_else(|| {
+                AppError::plugin_crashed(
+                    self.supervisor.plugin_id(),
+                    "bad chunk in worker extract_text response",
+                )
+            })?;
+            total_bytes += text.len();
+            if total_bytes > 16 * 1024 * 1024 {
+                return Err(AppError::plugin_crashed(
+                    self.supervisor.plugin_id(),
+                    "worker extract_text total exceeds cap",
+                ));
+            }
+            sink(TextChunk {
+                text: text.to_string(),
+                byte_offset: chunk
+                    .get("byte_offset")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+            })?;
+        }
         Ok(())
     }
 
@@ -785,10 +1045,10 @@ impl DocumentSession for WorkerDocumentSession {
 
 impl Drop for WorkerDocumentSession {
     fn drop(&mut self) {
-        let _ = self.supervisor.call_json(
-            "doc.close",
-            json!({ "session_id": self.remote_session_id }),
-            &CancelToken::new(),
-        );
+        // Bounded and non-respawning: dropping a session must never block
+        // teardown for the request timeout or relaunch a dead worker.
+        let _ = self
+            .supervisor
+            .close_session_best_effort(self.remote_session_id);
     }
 }

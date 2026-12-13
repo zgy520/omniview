@@ -37,6 +37,17 @@ impl VfsRouter {
     pub fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
         self.provider_for(uri)?.open_read(uri)
     }
+
+    pub fn open_read_within(
+        &self,
+        base_dir_uri: &ResourceUri,
+        uri: &ResourceUri,
+    ) -> Result<Box<dyn ResourceHandle>, AppError> {
+        if base_dir_uri.scheme() != uri.scheme() {
+            return Err(AppError::invalid_uri(uri.as_str()));
+        }
+        self.provider_for(uri)?.open_read_within(base_dir_uri, uri)
+    }
 }
 
 impl Default for VfsRouter {
@@ -56,6 +67,14 @@ impl VfsAccessor for VfsRouter {
 
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
         VfsRouter::open_read(self, uri)
+    }
+
+    fn open_read_within(
+        &self,
+        base_dir_uri: &ResourceUri,
+        uri: &ResourceUri,
+    ) -> Result<Box<dyn ResourceHandle>, AppError> {
+        VfsRouter::open_read_within(self, base_dir_uri, uri)
     }
 }
 

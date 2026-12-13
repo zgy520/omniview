@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
+import { useAppStore } from '../../store/appStore';
 import type { DocBookmarkItem } from '../../types/core';
 import type {
   PdfDocumentAnnotationItem,
@@ -61,7 +62,10 @@ export function usePdfDocumentActions({
   const [unlocking, setUnlocking] = useState<boolean>(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
-  // Load persisted SQLite bookmarks for this PDF
+  const identityRevision = useAppStore((s) => s.identityRevisions[docId] ?? 0);
+
+  // Load persisted SQLite bookmarks for this PDF; reload when background
+  // hashing merges/splits this document's identity.
   useEffect(() => {
     let cancelled = false;
     void engineClient
@@ -73,7 +77,7 @@ export function usePdfDocumentActions({
     return () => {
       cancelled = true;
     };
-  }, [docId]);
+  }, [docId, identityRevision]);
 
   // Reset cached document-wide annotations when switching doc
   useEffect(() => {

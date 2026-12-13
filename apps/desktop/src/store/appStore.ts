@@ -89,6 +89,9 @@ export interface AppState {
   tabs: DocOpenResponse[];
   activeDocId: number | null;
   viewerStates: Record<number, Record<string, unknown>>;
+  /** Bumped when background hashing merges/splits a document identity;
+   * bookmark/anchor consumers reload when their doc's revision changes. */
+  identityRevisions: Record<number, number>;
   docStartPerf: Record<number, number>;
   recentFiles: RecentFileSummary[];
   theme: ThemeId;
@@ -139,12 +142,19 @@ export interface AppState {
     zoomScale?: number,
   ) => void;
   updateCanonicalHash: (fileId: string, canonicalKey: string) => void;
+  applyHashComputed: (
+    docId: number,
+    fileId: string,
+    canonicalKey: string,
+    previousFileId?: string | null,
+  ) => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
   tabs: [],
   activeDocId: null,
   viewerStates: {},
+  identityRevisions: {},
   docStartPerf: {},
   recentFiles: [],
   theme: 'light',
@@ -374,6 +384,26 @@ export const useAppStore = create<AppState>((set) => ({
           }
         : state,
     ),
+
+  applyHashComputed: (docId, fileId, canonicalKey, previousFileId) =>
+    set((state) => {
+      const tab = state.tabs.find((t) => t.doc_id === docId);
+      if (!tab) return state;
+      const identityChanged =
+        tab.file_id !== fileId || (previousFileId != null && previousFileId !== fileId);
+      if (!identityChanged && tab.canonical_key === canonicalKey) return state;
+      return {
+        tabs: state.tabs.map((t) =>
+          t.doc_id === docId ? { ...t, file_id: fileId, canonical_key: canonicalKey } : t,
+        ),
+        identityRevisions: identityChanged
+          ? {
+              ...state.identityRevisions,
+              [docId]: (state.identityRevisions[docId] ?? 0) + 1,
+            }
+          : state.identityRevisions,
+      };
+    }),
 }));
 
 export function getViewerState<T>(docId: number): T | undefined {

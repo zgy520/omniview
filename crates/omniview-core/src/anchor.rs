@@ -1,3 +1,4 @@
+use crate::error::AppError;
 use serde::{Deserialize, Serialize};
 
 /// Cross-phase universal coordinate protocol shared by reading progress, annotations, and RAG citations.
@@ -46,6 +47,84 @@ pub enum AnchorCoordinate {
     },
 }
 
+/// Upper bounds for anchor string fields persisted in SQLite / sent over IPC.
+pub const MAX_ANCHOR_STRING_BYTES: usize = 8 * 1024;
+pub const MAX_ANCHOR_PAYLOAD_BYTES: usize = 16 * 1024;
+
+impl AnchorCoordinate {
+    /// Validates ranges and string sizes before an anchor is persisted or trusted.
+    /// Returns a structured error (no user content echoed) on violation.
+    pub fn validate(&self) -> Result<(), AppError> {
+        fn bad() -> AppError {
+            AppError::internal("invalid_anchor")
+        }
+        fn check_str(value: &str, allow_empty: bool) -> Result<(), AppError> {
+            if (!allow_empty && value.trim().is_empty())
+                || value.len() > MAX_ANCHOR_STRING_BYTES
+                || value.chars().any(|c| c.is_control() && c != '\t')
+            {
+                return Err(bad());
+            }
+            Ok(())
+        }
+        match self {
+            Self::TextByteRange {
+                start_byte,
+                end_byte,
+                ..
+            } => {
+                if end_byte < start_byte {
+                    return Err(bad());
+                }
+            }
+            Self::PdfPageRect { x, y, w, h, .. } => {
+                // Normalized page rect: finite, origin inside page, positive size,
+                // and the rect must not extend absurdly past the page.
+                let finite = [x, y, w, h].iter().all(|v| v.is_finite());
+                if !finite
+                    || *x < -0.5
+                    || *y < -0.5
+                    || *x > 1.5
+                    || *y > 1.5
+                    || *w <= 0.0
+                    || *h <= 0.0
+                    || *w > 2.0
+                    || *h > 2.0
+                {
+                    return Err(bad());
+                }
+            }
+            Self::EpubCfi { cfi, .. } => check_str(cfi, false)?,
+            Self::SpreadsheetCell { sheet, .. } => check_str(sheet, false)?,
+            Self::OfficeParagraph { section_id, .. } => check_str(section_id, true)?,
+            Self::MediaTimestamp { start_ms, end_ms } => {
+                if end_ms.is_some_and(|end| end < *start_ms) {
+                    return Err(bad());
+                }
+            }
+            Self::WebSelection {
+                css_selector,
+                text_quote,
+                url_fragment,
+            } => {
+                check_str(css_selector, true)?;
+                check_str(text_quote, true)?;
+                if let Some(fragment) = url_fragment {
+                    check_str(fragment, true)?;
+                }
+            }
+            Self::Custom { format, payload } => {
+                check_str(format, false)?;
+                let encoded = serde_json::to_string(payload).map_err(|_| bad())?;
+                if encoded.len() > MAX_ANCHOR_PAYLOAD_BYTES {
+                    return Err(bad());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +140,53 @@ mod tests {
         assert!(encoded.contains("\"kind\":\"text_byte_range\""));
         let decoded: AnchorCoordinate = serde_json::from_str(&encoded).expect("deserialize anchor");
         assert_eq!(decoded, anchor);
+    }
+
+    #[test]
+    fn validate_rejects_inverted_ranges_non_finite_rects_and_oversized_strings() {
+        assert!(AnchorCoordinate::TextByteRange {
+            start_byte: 10,
+            end_byte: 9,
+            line_hint: None,
+        }
+        .validate()
+        .is_err());
+        assert!(AnchorCoordinate::PdfPageRect {
+            page_index: 0,
+            x: f32::NAN,
+            y: 0.0,
+            w: 0.5,
+            h: 0.5,
+        }
+        .validate()
+        .is_err());
+        assert!(AnchorCoordinate::PdfPageRect {
+            page_index: 0,
+            x: 0.1,
+            y: 0.1,
+            w: 0.0,
+            h: 0.5,
+        }
+        .validate()
+        .is_err());
+        assert!(AnchorCoordinate::EpubCfi {
+            spine_index: 0,
+            cfi: "x".repeat(MAX_ANCHOR_STRING_BYTES + 1),
+        }
+        .validate()
+        .is_err());
+        assert!(AnchorCoordinate::MediaTimestamp {
+            start_ms: 5,
+            end_ms: Some(4),
+        }
+        .validate()
+        .is_err());
+        assert!(AnchorCoordinate::TextByteRange {
+            start_byte: 0,
+            end_byte: 0,
+            line_hint: Some(0),
+        }
+        .validate()
+        .is_ok());
     }
 }

@@ -11,6 +11,58 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const DEFAULT_READER_POOL_SIZE: usize = 2;
+/// Bounds enforced at the storage boundary regardless of caller.
+pub const MAX_RECENT_LIMIT: usize = 200;
+pub const MAX_BOOKMARKS_PER_FILE: usize = 5_000;
+pub const MAX_BOOKMARK_TITLE_CHARS: usize = 512;
+pub const MAX_PREFERENCE_VALUE_BYTES: usize = 64 * 1024;
+pub const MAX_VIEW_STATE_BYTES: usize = 64 * 1024;
+const ORPHAN_IDENTITY_MIN_AGE_SECS: i64 = 30 * 24 * 60 * 60;
+const ORPHAN_CLEANUP_BATCH: i64 = 500;
+
+fn invalid_input(reason: &'static str) -> AppError {
+    AppError::internal(reason)
+}
+
+fn validate_id(value: &str, reason: &'static str) -> Result<(), AppError> {
+    if value.is_empty()
+        || value.len() > 256
+        || value.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(invalid_input(reason));
+    }
+    Ok(())
+}
+
+fn validate_preference_key(key: &str) -> Result<(), AppError> {
+    let valid = !key.is_empty()
+        && key.len() <= 128
+        && key.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && key.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid_input("invalid_preference_key"))
+    }
+}
+
+fn validate_bookmark_title(title: &str) -> Result<(), AppError> {
+    if title.chars().count() > MAX_BOOKMARK_TITLE_CHARS
+        || title.chars().any(|c| c.is_control() && c != '\t')
+    {
+        return Err(invalid_input("invalid_bookmark_title"));
+    }
+    Ok(())
+}
+
+fn validate_zoom(zoom_scale: f64) -> Result<(), AppError> {
+    if !zoom_scale.is_finite() || !(0.01..=100.0).contains(&zoom_scale) {
+        return Err(invalid_input("invalid_zoom_scale"));
+    }
+    Ok(())
+}
 
 /// SQLite storage adapter using WAL single-writer + bounded read-only reader pool.
 pub struct StorageRepo {
@@ -31,11 +83,15 @@ impl StorageRepo {
         for _ in 0..count {
             readers.push(Mutex::new(open_readonly(db_path)?));
         }
-        Ok(Self {
+        let repo = Self {
             writer: Mutex::new(writer),
             readers,
             next_reader: AtomicUsize::new(0),
-        })
+        };
+        // Bounded best-effort cleanup of orphan identity rows; failure must not
+        // prevent opening the database.
+        let _ = repo.cleanup_orphan_identities(now_epoch_secs());
+        Ok(repo)
     }
 
     pub fn reader_pool_size(&self) -> usize {
@@ -106,10 +162,11 @@ impl StorageRepo {
         let matched_bound = match existing {
             Some(bound) => {
                 let fp_matches = bound.fast_fingerprint.as_deref() == Some(fast_fingerprint);
+                // Unknown size on either side is not evidence of replacement:
+                // only a known-vs-known mismatch detaches the binding.
                 let size_matches = match (bound.file_size, file_size) {
                     (Some(a), Some(b)) => a == b as i64,
-                    (None, None) => true,
-                    _ => false,
+                    _ => true,
                 };
                 let canonical_matches = match (&bound.canonical_key, &canonical_opt) {
                     (Some(old_ck), Some(new_ck)) => old_ck == new_ck,
@@ -454,6 +511,12 @@ impl StorageRepo {
         view_state: Option<&serde_json::Value>,
         hlc_ts: &str,
     ) -> Result<(), AppError> {
+        validate_id(file_id, "invalid_file_id")?;
+        validate_id(device_id, "invalid_device_id")?;
+        validate_zoom(zoom_scale)?;
+        if let Some(a) = anchor {
+            a.validate()?;
+        }
         let anchor_json = match anchor {
             Some(a) => {
                 serde_json::to_string(a).map_err(|e| AppError::internal(format!("json: {e}")))?
@@ -461,15 +524,25 @@ impl StorageRepo {
             None => String::new(),
         };
         let view_state_json = match view_state {
-            Some(v) => Some(
-                serde_json::to_string(v)
-                    .map_err(|e| AppError::internal(format!("view_state json: {e}")))?,
-            ),
+            Some(v) => {
+                let encoded = serde_json::to_string(v)
+                    .map_err(|e| AppError::internal(format!("view_state json: {e}")))?;
+                if encoded.len() > MAX_VIEW_STATE_BYTES {
+                    return Err(invalid_input("view_state_too_large"));
+                }
+                Some(encoded)
+            }
             None => None,
         };
         let now = now_epoch_secs();
-        let conn = self.lock_writer();
-        conn.execute(
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction().map_err(db_err)?;
+        // Resolve merged-away tombstones to the surviving identity; never
+        // write reading state onto a tombstone row itself.
+        let effective_file_id = resolve_live_file_id(&tx, file_id)?
+            .ok_or_else(|| invalid_input("identity_not_live"))?;
+        let file_id = effective_file_id.as_str();
+        tx.execute(
             "INSERT INTO reading_states (
                 file_id, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at
              )
@@ -494,6 +567,7 @@ impl StorageRepo {
             ],
         )
         .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
         Ok(())
     }
 
@@ -553,6 +627,10 @@ impl StorageRepo {
         device_id: &str,
         limit: usize,
     ) -> Result<Vec<RecentFileSummary>, AppError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = limit.min(MAX_RECENT_LIMIT);
         let conn = self.lock_reader();
         let mut stmt = conn
             .prepare(
@@ -609,16 +687,22 @@ impl StorageRepo {
 
     pub fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError> {
         let conn = self.lock_reader();
+        let effective = resolve_live_file_id(&conn, file_id)?;
+        let Some(effective_file_id) = effective else {
+            return Ok(Vec::new());
+        };
+        let file_id = effective_file_id.as_str();
         let mut stmt = conn
             .prepare(
                 "SELECT id, file_id, device_id, title, anchor_json, hlc_ts, created_at
                  FROM bookmarks
                  WHERE file_id = ?1 AND deleted_at_hlc IS NULL
-                 ORDER BY created_at ASC, id ASC;",
+                 ORDER BY created_at ASC, id ASC
+                 LIMIT ?2;",
             )
             .map_err(db_err)?;
         let rows = stmt
-            .query_map(params![file_id], |row| {
+            .query_map(params![file_id, MAX_BOOKMARKS_PER_FILE as i64], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -659,71 +743,117 @@ impl StorageRepo {
         anchor: &AnchorCoordinate,
         hlc_ts: &str,
     ) -> Result<BookmarkRecord, AppError> {
+        validate_id(file_id, "invalid_file_id")?;
+        validate_id(device_id, "invalid_device_id")?;
+        validate_bookmark_title(title)?;
+        anchor.validate()?;
+        if let Some(bid) = bookmark_id {
+            validate_id(bid, "invalid_bookmark_id")?;
+        }
         let anchor_json =
             serde_json::to_string(anchor).map_err(|e| AppError::internal(format!("json: {e}")))?;
         let mut conn = self.lock_writer();
         let tx = conn.transaction().map_err(db_err)?;
 
+        // Resolve merged-away tombstones to the surviving identity; never
+        // attach bookmarks to a tombstone row itself.
+        let effective_file_id = resolve_live_file_id(&tx, file_id)?
+            .ok_or_else(|| invalid_input("identity_not_live"))?;
+        let file_id = effective_file_id.as_str();
+
+        // Explicit-ID ownership: an ID that already exists must belong to this
+        // file and be live. Foreign or soft-deleted IDs are rejected instead
+        // of being silently rebound/resurrected onto this file.
         let existing_by_id: Option<(String, i64)> = if let Some(bid) = bookmark_id {
-            tx.query_row(
-                "SELECT id, created_at FROM bookmarks
-                 WHERE id = ?1 AND file_id = ?2 AND deleted_at_hlc IS NULL
-                 LIMIT 1;",
-                params![bid, file_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(db_err)?
+            let owner: Option<(String, Option<String>, i64)> = tx
+                .query_row(
+                    "SELECT file_id, deleted_at_hlc, created_at FROM bookmarks
+                     WHERE id = ?1 LIMIT 1;",
+                    params![bid],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+            match owner {
+                Some((owner_file, None, created_at)) if owner_file == file_id => {
+                    Some((bid.to_string(), created_at))
+                }
+                Some(_) => return Err(invalid_input("bookmark_id_conflict")),
+                None => None,
+            }
         } else {
             None
         };
 
+        // Dedup only on a complete anchor match. Same line_hint with a
+        // different selection is a different bookmark. The exact-JSON query
+        // uses the (file_id, deleted_at_hlc, ...) index; a bounded parsed
+        // scan covers legacy JSON formatting differences.
         let existing_match: Option<(String, i64)> = match existing_by_id {
             Some(found) => Some(found),
             None => {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT id, anchor_json, created_at
-                         FROM bookmarks
-                         WHERE file_id = ?1 AND deleted_at_hlc IS NULL
-                         ORDER BY created_at ASC, id ASC;",
+                let exact: Option<(String, i64)> = tx
+                    .query_row(
+                        "SELECT id, created_at FROM bookmarks
+                         WHERE file_id = ?1 AND deleted_at_hlc IS NULL AND anchor_json = ?2
+                         ORDER BY created_at ASC, id ASC LIMIT 1;",
+                        params![file_id, anchor_json],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
+                    .optional()
                     .map_err(db_err)?;
-                let rows = stmt
-                    .query_map(params![file_id], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, i64>(2)?,
-                        ))
-                    })
-                    .map_err(db_err)?;
-
-                let mut matched = None;
-                for item in rows {
-                    let (id, existing_json, created_at) = item.map_err(db_err)?;
-                    if let Ok(existing_anchor) =
-                        serde_json::from_str::<AnchorCoordinate>(&existing_json)
-                    {
-                        if anchors_match(&existing_anchor, anchor) {
-                            matched = Some((id, created_at));
-                            break;
+                match exact {
+                    Some(found) => Some(found),
+                    None => {
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT id, anchor_json, created_at
+                                 FROM bookmarks
+                                 WHERE file_id = ?1 AND deleted_at_hlc IS NULL
+                                 ORDER BY created_at ASC, id ASC
+                                 LIMIT ?2;",
+                            )
+                            .map_err(db_err)?;
+                        let rows = stmt
+                            .query_map(params![file_id, MAX_BOOKMARKS_PER_FILE as i64], |row| {
+                                Ok((
+                                    row.get::<_, String>(0)?,
+                                    row.get::<_, String>(1)?,
+                                    row.get::<_, i64>(2)?,
+                                ))
+                            })
+                            .map_err(db_err)?;
+                        let mut matched = None;
+                        for item in rows {
+                            let (id, existing_json, created_at) = item.map_err(db_err)?;
+                            if let Ok(existing_anchor) =
+                                serde_json::from_str::<AnchorCoordinate>(&existing_json)
+                            {
+                                if existing_anchor == *anchor {
+                                    matched = Some((id, created_at));
+                                    break;
+                                }
+                            }
                         }
+                        matched
                     }
                 }
-                matched
             }
         };
 
         let record = match existing_match {
             Some((id, created_at)) => {
-                tx.execute(
-                    "UPDATE bookmarks
-                     SET device_id = ?2, title = ?3, anchor_json = ?4, hlc_ts = ?5
-                     WHERE id = ?1 AND file_id = ?6 AND deleted_at_hlc IS NULL;",
-                    params![id, device_id, title, anchor_json, hlc_ts, file_id],
-                )
-                .map_err(db_err)?;
+                let affected = tx
+                    .execute(
+                        "UPDATE bookmarks
+                         SET device_id = ?2, title = ?3, anchor_json = ?4, hlc_ts = ?5
+                         WHERE id = ?1 AND file_id = ?6 AND deleted_at_hlc IS NULL;",
+                        params![id, device_id, title, anchor_json, hlc_ts, file_id],
+                    )
+                    .map_err(db_err)?;
+                if affected == 0 {
+                    return Err(invalid_input("bookmark_id_conflict"));
+                }
                 BookmarkRecord {
                     id,
                     file_id: file_id.to_string(),
@@ -735,22 +865,28 @@ impl StorageRepo {
                 }
             }
             None => {
+                // Enforce the per-file bound on live bookmarks.
+                let live_count: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM bookmarks
+                         WHERE file_id = ?1 AND deleted_at_hlc IS NULL;",
+                        params![file_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_err)?;
+                if live_count >= MAX_BOOKMARKS_PER_FILE as i64 {
+                    return Err(invalid_input("bookmark_limit_reached"));
+                }
                 let id = bookmark_id
                     .map(str::to_string)
                     .unwrap_or_else(|| Uuid::now_v7().to_string());
                 let created_at = now_epoch_secs();
+                // Plain INSERT: ownership was checked above, so a conflict
+                // here is an error, never a silent rebind/resurrect.
                 tx.execute(
                     "INSERT INTO bookmarks (
                         id, file_id, device_id, title, anchor_json, hlc_ts, deleted_at_hlc, created_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)
-                     ON CONFLICT(id) DO UPDATE SET
-                        file_id = excluded.file_id,
-                        device_id = excluded.device_id,
-                        title = excluded.title,
-                        anchor_json = excluded.anchor_json,
-                        hlc_ts = excluded.hlc_ts,
-                        deleted_at_hlc = NULL,
-                        created_at = excluded.created_at;",
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7);",
                     params![id, file_id, device_id, title, anchor_json, hlc_ts, created_at],
                 )
                 .map_err(db_err)?;
@@ -813,16 +949,19 @@ impl StorageRepo {
         value: &serde_json::Value,
         hlc_ts: &str,
     ) -> Result<(), AppError> {
+        validate_preference_key(key)?;
+        validate_id(device_id, "invalid_device_id")?;
         let value_json =
             serde_json::to_string(value).map_err(|e| AppError::internal(format!("json: {e}")))?;
+        if value_json.len() > MAX_PREFERENCE_VALUE_BYTES {
+            return Err(invalid_input("preference_value_too_large"));
+        }
         let now = now_epoch_secs();
         let conn = self.lock_writer();
         conn.execute(
             "INSERT INTO preferences (key, scope, device_id, value_json, hlc_ts, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(key) DO UPDATE SET
-                 scope = excluded.scope,
-                 device_id = excluded.device_id,
+             ON CONFLICT(scope, device_id, key) DO UPDATE SET
                  value_json = excluded.value_json,
                  hlc_ts = excluded.hlc_ts,
                  updated_at = excluded.updated_at;",
@@ -832,27 +971,67 @@ impl StorageRepo {
         Ok(())
     }
 
+    /// Reads a preference for `device_id`: a device-local value for this
+    /// device wins; otherwise the newest global-sync value (any device) is
+    /// returned. Other devices' device-local values are never visible.
     pub fn get_preference(
         &self,
         key: &str,
+        device_id: &str,
     ) -> Result<Option<(String, serde_json::Value)>, AppError> {
+        validate_preference_key(key)?;
         let conn = self.lock_reader();
         let row: Option<(String, String)> = conn
             .query_row(
-                "SELECT scope, value_json FROM preferences WHERE key = ?1;",
-                params![key],
+                "SELECT scope, value_json FROM preferences
+                 WHERE key = ?1
+                   AND ((scope = 'device_local' AND device_id = ?2)
+                        OR scope = 'global_sync')
+                 ORDER BY CASE WHEN scope = 'device_local' THEN 0 ELSE 1 END,
+                          updated_at DESC
+                 LIMIT 1;",
+                params![key, device_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(db_err)?;
         match row {
             Some((scope, raw)) => {
+                if raw.len() > MAX_PREFERENCE_VALUE_BYTES {
+                    return Err(invalid_input("preference_value_too_large"));
+                }
                 let val = serde_json::from_str(&raw)
                     .map_err(|e| AppError::internal(format!("decode pref: {e}")))?;
                 Ok(Some((scope, val)))
             }
             None => Ok(None),
         }
+    }
+
+    /// Bounded cleanup of orphan identity rows: live rows with no canonical
+    /// key, no device binding, no bookmarks, and no reading state, plus
+    /// merged-away tombstones in the same condition, older than 30 days.
+    /// Rows carrying any user data are never touched. Returns rows removed.
+    pub fn cleanup_orphan_identities(&self, now_epoch_secs: i64) -> Result<usize, AppError> {
+        let cutoff = now_epoch_secs.saturating_sub(ORPHAN_IDENTITY_MIN_AGE_SECS);
+        let conn = self.lock_writer();
+        let removed = conn
+            .execute(
+                "DELETE FROM files
+                 WHERE id IN (
+                     SELECT f.id FROM files f
+                     WHERE f.updated_at < ?1
+                       AND (f.deleted_at_hlc IS NOT NULL OR f.canonical_key IS NULL)
+                       AND NOT EXISTS (SELECT 1 FROM device_file_bindings b WHERE b.file_id = f.id)
+                       AND NOT EXISTS (SELECT 1 FROM bookmarks bm WHERE bm.file_id = f.id)
+                       AND NOT EXISTS (SELECT 1 FROM reading_states r WHERE r.file_id = f.id)
+                     ORDER BY f.updated_at ASC
+                     LIMIT ?2
+                 );",
+                params![cutoff, ORPHAN_CLEANUP_BATCH],
+            )
+            .map_err(db_err)?;
+        Ok(removed)
     }
 
     /// Exposes FTS5 compilation check for Phase 3 readiness without creating Phase 3 tables in V001.
@@ -868,6 +1047,8 @@ impl StorageRepo {
         Ok(ok == 1)
     }
 
+    /// Test-only escape hatch; never available in production builds.
+    #[cfg(test)]
     pub fn raw_connection_execute_for_test(&self, sql: &str) -> Result<usize, rusqlite::Error> {
         let conn = self.lock_writer();
         conn.execute(sql, [])
@@ -1020,8 +1201,12 @@ impl StoragePort for StorageRepo {
         StorageRepo::set_preference(self, key, scope, device_id, value, hlc_ts)
     }
 
-    fn get_preference(&self, key: &str) -> Result<Option<(String, serde_json::Value)>, AppError> {
-        StorageRepo::get_preference(self, key)
+    fn get_preference(
+        &self,
+        key: &str,
+        device_id: &str,
+    ) -> Result<Option<(String, serde_json::Value)>, AppError> {
+        StorageRepo::get_preference(self, key, device_id)
     }
 }
 
@@ -1033,6 +1218,19 @@ fn apply_full_hash_in_tx(
     now: i64,
 ) -> Result<(String, String), AppError> {
     let canonical = format!("blake3:{blake3_hex}");
+    // Refuse to attach a hash to a missing or soft-deleted (merged-away)
+    // identity row; that would resurrect a tombstone as a live file.
+    let source_live: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM files WHERE id = ?1 AND deleted_at_hlc IS NULL LIMIT 1;",
+            params![file_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+    if source_live.is_none() {
+        return Err(invalid_input("identity_not_live"));
+    }
     let existing_owner: Option<String> = tx
         .query_row(
             "SELECT id FROM files WHERE canonical_key = ?1 LIMIT 1;",
@@ -1098,9 +1296,10 @@ fn apply_full_hash_in_tx(
 
             tx.execute(
                 "UPDATE files
-                 SET canonical_key = NULL, deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3
+                 SET canonical_key = NULL, deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3,
+                     merged_into_file_id = ?4
                  WHERE id = ?1;",
-                params![file_id, hlc_ts, now],
+                params![file_id, hlc_ts, now, owner_id],
             )
             .map_err(db_err)?;
 
@@ -1121,23 +1320,26 @@ fn apply_full_hash_in_tx(
     Ok((effective_id, canonical))
 }
 
-fn anchors_match(lhs: &AnchorCoordinate, rhs: &AnchorCoordinate) -> bool {
-    if lhs == rhs {
-        return true;
+/// Follows `merged_into_file_id` from a tombstone to the live identity row.
+/// Returns `None` for missing rows, dead ends, or cycles (bounded hops).
+fn resolve_live_file_id(conn: &Connection, file_id: &str) -> Result<Option<String>, AppError> {
+    let mut current = file_id.to_string();
+    for _ in 0..8 {
+        let row: Option<(Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT deleted_at_hlc, merged_into_file_id FROM files WHERE id = ?1 LIMIT 1;",
+                params![current],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match row {
+            Some((None, _)) => return Ok(Some(current)),
+            Some((Some(_), Some(next))) => current = next,
+            _ => return Ok(None),
+        }
     }
-    matches!(
-        (lhs, rhs),
-        (
-            AnchorCoordinate::TextByteRange {
-                line_hint: Some(a),
-                ..
-            },
-            AnchorCoordinate::TextByteRange {
-                line_hint: Some(b),
-                ..
-            }
-        ) if a == b
-    )
+    Ok(None)
 }
 
 fn db_err(err: rusqlite::Error) -> AppError {
@@ -1309,18 +1511,39 @@ mod tests {
             )
             .expect("insert bookmark a");
 
-        // Upserting on same line_hint deduplicates and preserves ID while updating title
+        // Same line_hint but a different selection is a DIFFERENT bookmark:
+        // it must not overwrite the existing one.
+        let same_line = repo
+            .upsert_bookmark(
+                &rec.file_id,
+                "dev-win",
+                None,
+                "Same line other selection",
+                &AnchorCoordinate::TextByteRange {
+                    start_byte: 100,
+                    end_byte: 100,
+                    line_hint: Some(4),
+                },
+                "0000000000000250-00000-dev-win",
+            )
+            .expect("same-line distinct selection");
+        assert_ne!(same_line.id, created_a.id);
+        repo.soft_delete_bookmark(
+            &rec.file_id,
+            &same_line.id,
+            "0000000000000260-00000-dev-win",
+        )
+        .expect("remove same-line probe");
+
+        // Upserting the complete identical anchor deduplicates and preserves
+        // ID while updating title.
         let updated_a = repo
             .upsert_bookmark(
                 &rec.file_id,
                 "dev-win",
                 None,
                 "Root timeout",
-                &AnchorCoordinate::TextByteRange {
-                    start_byte: 100,
-                    end_byte: 100,
-                    line_hint: Some(4),
-                },
+                &anchor_a,
                 "0000000000000300-00000-dev-win",
             )
             .expect("dedup update bookmark a");
@@ -1381,7 +1604,7 @@ mod tests {
             )
             .expect("count tombstones")
         };
-        assert_eq!(tombstone_count, 2);
+        assert_eq!(tombstone_count, 3);
 
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
@@ -1674,7 +1897,7 @@ mod tests {
                     .expect("read recent");
                 assert_eq!(recent.len(), 1);
                 let pref = repo_bg
-                    .get_preference("theme")
+                    .get_preference("theme", "dev-win")
                     .expect("read pref")
                     .expect("pref exists");
                 // Snapshot isolation: reader sees committed 'dark', not uncommitted 'paper'.
@@ -1690,7 +1913,7 @@ mod tests {
 
         // After commit, reader pool sees the updated value.
         let updated_pref = repo
-            .get_preference("theme")
+            .get_preference("theme", "dev-win")
             .expect("read updated pref")
             .expect("pref exists");
         assert_eq!(updated_pref.1, serde_json::json!("paper"));
@@ -1991,6 +2214,372 @@ mod tests {
         assert!(repo.list_recent_files("dev-win", 10).unwrap().is_empty());
         assert_eq!(repo.list_bookmarks(&rec1.file_id).unwrap().len(), 1);
 
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn open_test_file(repo: &StorageRepo, uri_str: &str, fp: &str) -> OpenedFileRecord {
+        let uri = ResourceUri::parse(uri_str).expect("uri");
+        repo.upsert_opened_file(
+            "dev-win",
+            &uri,
+            fp,
+            None,
+            Some(1024),
+            "log",
+            "app.log",
+            "0000000000000100-00000-dev-win",
+        )
+        .expect("open file")
+    }
+
+    #[test]
+    fn bookmark_explicit_id_ownership_is_enforced() {
+        let dir = std::env::temp_dir().join(format!("omniview_bm_owner_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let repo = StorageRepo::open(&dir.join("omniview.db")).unwrap();
+        let rec_a = open_test_file(&repo, "file:///D:/logs/a.log", "fp_a");
+        let rec_b = open_test_file(&repo, "file:///D:/logs/b.log", "fp_b");
+        let anchor = AnchorCoordinate::TextByteRange {
+            start_byte: 0,
+            end_byte: 10,
+            line_hint: Some(1),
+        };
+        let created = repo
+            .upsert_bookmark(
+                &rec_a.file_id,
+                "dev-win",
+                Some("bm-fixed"),
+                "A",
+                &anchor,
+                "h1",
+            )
+            .unwrap();
+        assert_eq!(created.id, "bm-fixed");
+        // Same ID on another file: rejected, original untouched.
+        assert!(repo
+            .upsert_bookmark(
+                &rec_b.file_id,
+                "dev-win",
+                Some("bm-fixed"),
+                "steal",
+                &anchor,
+                "h2"
+            )
+            .is_err());
+        assert_eq!(repo.list_bookmarks(&rec_a.file_id).unwrap()[0].title, "A");
+        assert!(repo.list_bookmarks(&rec_b.file_id).unwrap().is_empty());
+        // Soft-deleted ID: rejected instead of resurrecting the tombstone.
+        repo.soft_delete_bookmark(&rec_a.file_id, "bm-fixed", "h3")
+            .unwrap();
+        assert!(repo
+            .upsert_bookmark(
+                &rec_a.file_id,
+                "dev-win",
+                Some("bm-fixed"),
+                "revive",
+                &anchor,
+                "h4"
+            )
+            .is_err());
+        assert!(repo.list_bookmarks(&rec_a.file_id).unwrap().is_empty());
+        // Oversized title / invalid anchor rejected.
+        assert!(repo
+            .upsert_bookmark(
+                &rec_a.file_id,
+                "dev-win",
+                None,
+                &"x".repeat(MAX_BOOKMARK_TITLE_CHARS + 1),
+                &anchor,
+                "h5",
+            )
+            .is_err());
+        assert!(repo
+            .upsert_bookmark(
+                &rec_a.file_id,
+                "dev-win",
+                None,
+                "bad anchor",
+                &AnchorCoordinate::TextByteRange {
+                    start_byte: 9,
+                    end_byte: 1,
+                    line_hint: None,
+                },
+                "h6",
+            )
+            .is_err());
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preferences_scopes_coexist_and_inputs_are_bounded() {
+        let dir = std::env::temp_dir().join(format!("omniview_prefs_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let repo = StorageRepo::open(&dir.join("omniview.db")).unwrap();
+        repo.set_preference(
+            "theme",
+            PreferenceScope::GlobalSync,
+            "dev-win",
+            &serde_json::json!("paper"),
+            "h1",
+        )
+        .unwrap();
+        repo.set_preference(
+            "theme",
+            PreferenceScope::DeviceLocal,
+            "dev-win",
+            &serde_json::json!("dark"),
+            "h2",
+        )
+        .unwrap();
+        repo.set_preference(
+            "theme",
+            PreferenceScope::DeviceLocal,
+            "dev-ipad",
+            &serde_json::json!("light"),
+            "h3",
+        )
+        .unwrap();
+        // Device-local wins for its device; other device sees its own;
+        // a third device falls back to global-sync.
+        assert_eq!(
+            repo.get_preference("theme", "dev-win").unwrap().unwrap().1,
+            serde_json::json!("dark")
+        );
+        assert_eq!(
+            repo.get_preference("theme", "dev-ipad").unwrap().unwrap().1,
+            serde_json::json!("light")
+        );
+        assert_eq!(
+            repo.get_preference("theme", "dev-other")
+                .unwrap()
+                .unwrap()
+                .1,
+            serde_json::json!("paper")
+        );
+        // Writing device-local must not clobber global-sync.
+        repo.set_preference(
+            "theme",
+            PreferenceScope::DeviceLocal,
+            "dev-win",
+            &serde_json::json!("sepia"),
+            "h4",
+        )
+        .unwrap();
+        assert_eq!(
+            repo.get_preference("theme", "dev-other")
+                .unwrap()
+                .unwrap()
+                .1,
+            serde_json::json!("paper")
+        );
+        // Bounds.
+        assert!(repo
+            .set_preference(
+                "Bad Key!",
+                PreferenceScope::DeviceLocal,
+                "dev-win",
+                &serde_json::json!(1),
+                "h5"
+            )
+            .is_err());
+        assert!(repo
+            .set_preference(
+                "theme",
+                PreferenceScope::DeviceLocal,
+                "dev-win",
+                &serde_json::json!("x".repeat(MAX_PREFERENCE_VALUE_BYTES)),
+                "h6"
+            )
+            .is_err());
+        // Recent limit clamps instead of overflowing to a negative LIMIT.
+        assert!(repo
+            .list_recent_files("dev-win", usize::MAX)
+            .unwrap()
+            .is_empty());
+        assert!(repo.list_recent_files("dev-win", 0).unwrap().is_empty());
+        // Zoom / view_state validation.
+        let rec = open_test_file(&repo, "file:///D:/logs/z.log", "fp_z");
+        assert!(repo
+            .save_reading_state(&rec.file_id, "dev-win", None, f64::NAN, None, "h7")
+            .is_err());
+        assert!(repo
+            .save_reading_state(
+                &rec.file_id,
+                "dev-win",
+                None,
+                1.0,
+                Some(&serde_json::json!("x".repeat(MAX_VIEW_STATE_BYTES))),
+                "h8"
+            )
+            .is_err());
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_legacy_v002_database_preserving_preferences_and_backs_up() {
+        let dir = std::env::temp_dir().join(format!("omniview_v003_mig_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("omniview.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(include_str!("../migrations/V001__init.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("../migrations/V002__reading_view_state.sql"))
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO schema_migrations VALUES (1, 100), (2, 200);
+                 INSERT INTO preferences VALUES ('theme', 'global_sync', 'dev-win', '\"paper\"', 'h1', 100);
+                 INSERT INTO files VALUES ('f1', 'fp', NULL, NULL, 10, 'log', 'a.log', 'h1', NULL, 100, 100);
+                 INSERT INTO bookmarks VALUES ('b1', 'f1', 'dev-win', 'T', '{\"kind\":\"text_byte_range\",\"start_byte\":0,\"end_byte\":1,\"line_hint\":1}', 'h1', NULL, 100);",
+            )
+            .unwrap();
+        }
+        let repo = StorageRepo::open(&db_path).expect("upgrade v2 -> v3");
+        assert_eq!(
+            repo.get_preference("theme", "dev-win").unwrap().unwrap().1,
+            serde_json::json!("paper")
+        );
+        assert_eq!(repo.list_bookmarks("f1").unwrap().len(), 1);
+        // Device-local can now coexist with the migrated global row.
+        repo.set_preference(
+            "theme",
+            PreferenceScope::DeviceLocal,
+            "dev-win",
+            &serde_json::json!("dark"),
+            "h2",
+        )
+        .unwrap();
+        assert_eq!(
+            repo.get_preference("theme", "dev-other")
+                .unwrap()
+                .unwrap()
+                .1,
+            serde_json::json!("paper")
+        );
+        let version: i64 = {
+            let conn = repo.lock_reader();
+            conn.query_row("SELECT MAX(version) FROM schema_migrations;", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(version, 3);
+        drop(repo);
+        // A pre-migration backup was taken.
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
+            .collect();
+        assert_eq!(backups.len(), 1, "expected one pre-migration backup");
+        // Reopen is idempotent and takes no new backup.
+        let repo = StorageRepo::open(&db_path).expect("reopen v3");
+        drop(repo);
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_future_schema_version() {
+        let dir = std::env::temp_dir().join(format!("omniview_future_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("omniview.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+                 INSERT INTO schema_migrations VALUES (99, 100);",
+            )
+            .unwrap();
+        }
+        assert!(StorageRepo::open(&db_path).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn orphan_cleanup_removes_only_old_unbound_rows_without_user_data() {
+        let dir = std::env::temp_dir().join(format!("omniview_orphan_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("omniview.db");
+        let repo = StorageRepo::open(&db_path).unwrap();
+        let now = now_epoch_secs();
+        let old = now - ORPHAN_IDENTITY_MIN_AGE_SECS - 100;
+        {
+            let conn = repo.lock_writer();
+            // Orphan: old, unbound, no canonical, no user data -> removed.
+            conn.execute(
+                "INSERT INTO files VALUES ('orphan', 'fp', NULL, NULL, 10, 'log', 'o.log', 'h', NULL, ?1, ?1, NULL);",
+                params![old],
+            )
+            .unwrap();
+            // With bookmark -> kept.
+            conn.execute(
+                "INSERT INTO files VALUES ('kept-bm', 'fp', NULL, NULL, 10, 'log', 'k.log', 'h', NULL, ?1, ?1, NULL);",
+                params![old],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO bookmarks VALUES ('bm1', 'kept-bm', 'dev-win', 'T', '{\"kind\":\"text_byte_range\",\"start_byte\":0,\"end_byte\":1,\"line_hint\":1}', 'h', NULL, ?1);",
+                params![old],
+            )
+            .unwrap();
+            // Recent orphan -> kept (not old enough).
+            conn.execute(
+                "INSERT INTO files VALUES ('fresh', 'fp', NULL, NULL, 10, 'log', 'f.log', 'h', NULL, ?1, ?1, NULL);",
+                params![now],
+            )
+            .unwrap();
+            // Canonical identity -> kept even when unbound.
+            conn.execute(
+                "INSERT INTO files VALUES ('canon', 'fp', 'blake3:abc', 'abc', 10, 'log', 'c.log', 'h', NULL, ?1, ?1, NULL);",
+                params![old],
+            )
+            .unwrap();
+        }
+        assert_eq!(repo.cleanup_orphan_identities(now).unwrap(), 1);
+        let remaining: Vec<String> = {
+            let conn = repo.lock_reader();
+            let mut stmt = conn.prepare("SELECT id FROM files ORDER BY id;").unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(remaining, vec!["canon", "fresh", "kept-bm"]);
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_file_size_does_not_detach_binding() {
+        let dir = std::env::temp_dir().join(format!("omniview_size_none_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let repo = StorageRepo::open(&dir.join("omniview.db")).unwrap();
+        let uri = ResourceUri::parse("file:///D:/logs/s.log").unwrap();
+        let first = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri,
+                "fp_s",
+                None,
+                Some(2048),
+                "log",
+                "s.log",
+                "h1",
+            )
+            .unwrap();
+        // Reopen with unknown size: same identity, binding kept.
+        let second = repo
+            .upsert_opened_file("dev-win", &uri, "fp_s", None, None, "log", "s.log", "h2")
+            .unwrap();
+        assert_eq!(first.file_id, second.file_id);
+        assert_eq!(repo.list_recent_files("dev-win", 10).unwrap().len(), 1);
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
     }

@@ -146,5 +146,9 @@ pub trait StoragePort: Send + Sync {
         hlc_ts: &str,
     ) -> Result<(), AppError>;
 
-    fn get_preference(&self, key: &str) -> Result<Option<(String, serde_json::Value)>, AppError>;
+    fn get_preference(
+        &self,
+        key: &str,
+        device_id: &str,
+    ) -> Result<Option<(String, serde_json::Value)>, AppError>;
 }

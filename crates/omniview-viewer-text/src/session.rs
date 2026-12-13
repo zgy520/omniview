@@ -199,7 +199,7 @@ impl TextViewerSession {
             }
         };
         if let Some(s) = sched {
-            s.submit(WorkPriority::Normal, job);
+            let _ = s.submit(WorkPriority::Normal, job);
         } else {
             std::thread::spawn(job);
         }
@@ -293,7 +293,7 @@ impl TextViewerSession {
             }
         };
         if let Some(s) = sched {
-            s.submit(WorkPriority::Low, job);
+            let _ = s.submit(WorkPriority::Low, job);
         } else {
             std::thread::spawn(job);
         }
@@ -1508,7 +1508,11 @@ impl AssetProvider for TextViewerSession {
         let img_uri = ctx
             .doc_uri
             .resolve_relative_in_ancestor(levels, clean_rel)?;
-        let handle = vfs.open_read(&img_uri)?;
+        // Boundary: the canonical image path must stay inside the ancestor
+        // directory the relative reference was resolved against, so a
+        // symlink/junction inside the document folder cannot escape it.
+        let base_dir_uri = ctx.doc_uri.resolve_relative_in_ancestor(levels, ".")?;
+        let handle = vfs.open_read_within(&base_dir_uri, &img_uri)?;
         let mut reader = handle.open_reader()?;
         const MAX_MD_IMAGE_BYTES: usize = 16 * 1024 * 1024;
         let mut buf = Vec::new();

@@ -14,6 +14,13 @@ pub struct OfflineEntitlementToken {
     pub signature: String,
 }
 
+/// Maximum offline grace window after expiry (AGENTS: 14-30 days).
+pub const MAX_GRACE_SECS: u64 = 30 * 24 * 60 * 60;
+/// Clock-skew allowance for `issued_at` slightly in the future.
+pub const ISSUED_SKEW_SECS: u64 = 300;
+const MAX_FEATURES: usize = 32;
+const MAX_SUB_CHARS: usize = 128;
+
 impl OfflineEntitlementToken {
     pub fn canonical_payload(&self) -> Vec<u8> {
         let tier_str = match self.tier {
@@ -35,10 +42,47 @@ impl OfflineEntitlementToken {
         .into_bytes()
     }
 
-    pub fn verify_with_key(&self, verifying_key: &VerifyingKey) -> Result<(), AppError> {
-        if self.sub.trim().is_empty() || self.grace_until < self.expires_at {
+    /// Structural validation independent of the signature: bounded grace,
+    /// sane issuance/expiry ordering, well-formed subject and feature list.
+    /// Paid tiers must carry at least one feature so `features` participates
+    /// in the entitlement decision instead of being decorative.
+    pub fn validate_structure(&self) -> Result<(), AppError> {
+        let sub = self.sub.trim();
+        if sub.is_empty()
+            || sub.chars().count() > MAX_SUB_CHARS
+            || sub.chars().any(|c| c.is_control() || c == '|')
+        {
             return Err(AppError::entitlement_required());
         }
+        if self.issued_at == 0
+            || self.expires_at < self.issued_at
+            || self.grace_until < self.expires_at
+            || self.grace_until - self.expires_at > MAX_GRACE_SECS
+        {
+            return Err(AppError::entitlement_required());
+        }
+        if self.features.len() > MAX_FEATURES {
+            return Err(AppError::entitlement_required());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for feature in &self.features {
+            let valid = !feature.is_empty()
+                && feature.len() <= 64
+                && feature.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+                });
+            if !valid || !seen.insert(feature.as_str()) {
+                return Err(AppError::entitlement_required());
+            }
+        }
+        if self.tier != EntitlementTier::Free && self.features.is_empty() {
+            return Err(AppError::entitlement_required());
+        }
+        Ok(())
+    }
+
+    pub fn verify_with_key(&self, verifying_key: &VerifyingKey) -> Result<(), AppError> {
+        self.validate_structure()?;
         let sig_bytes = decode_hex_64(&self.signature)?;
         let signature = Signature::from_bytes(&sig_bytes);
         verifying_key
@@ -47,6 +91,16 @@ impl OfflineEntitlementToken {
     }
 
     pub fn evaluate_at(&self, now_epoch_secs: u64) -> EntitlementStatus {
+        // Structurally invalid or not-yet-issued tokens (clock rolled back
+        // before issuance) grant nothing.
+        if self.validate_structure().is_err()
+            || now_epoch_secs.saturating_add(ISSUED_SKEW_SECS) < self.issued_at
+        {
+            return EntitlementStatus {
+                tier: EntitlementTier::Free,
+                offline_grace_active: false,
+            };
+        }
         if self.tier == EntitlementTier::Free {
             return EntitlementStatus {
                 tier: EntitlementTier::Free,

@@ -20,7 +20,12 @@ export type ProviderInvokeArgs = { viewerKind: string, action: string, payload?:
 
 export type DocOpenResponse = { doc_id: number, file_id: string, uri: string, viewer_kind: string, capabilities: DocumentCapabilities, metadata: DocumentMetadata, fast_fingerprint: string, canonical_key: string | null, last_anchor: AnchorCoordinate | null, zoom_scale: number, view_state: JsonValue | null, open_ms: number, };
 
-export type EngineEvent = { "event": "search_hit_batch", request_id: number, doc_id: number, anchors: Array<AnchorCoordinate>, } | { "event": "plugin_download_progress", plugin_id: string, received_bytes: number, total_bytes: number | null, } | { "event": "hash_computed", file_id: string, canonical_key: string, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
+export type EngineEvent = { "event": "search_hit_batch", request_id: number, doc_id: number, anchors: Array<AnchorCoordinate>, } | { "event": "plugin_download_progress", plugin_id: string, received_bytes: number, total_bytes: number | null, } | { "event": "hash_computed", doc_id: number, file_id: string, canonical_key: string,
+/**
+ * Previous identity when background hashing merged/split this document
+ * into a different `file_id`; the shell must refresh bookmarks/anchor.
+ */
+previous_file_id?: string | null, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
 
 export type RecentFileSummary = { file_id: string, display_name: string, local_uri: string, mime_or_ext: string, file_size: number | null, last_opened_at: number, };
 

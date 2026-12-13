@@ -29,29 +29,29 @@ describe('Rust-owned Preferences, Entitlement & AdSlot IPC contracts (M7)', () =
   });
 
   it('persists preferences across engine restarts and normalizes wire JSON safely', async () => {
-    expect(await systemClient.prefsGet('missing.key')).toBeNull();
+    expect(await systemClient.prefsGet('ext.missing')).toBeNull();
     expect(requests.at(-1)).toEqual({
       command: 'prefs_get',
-      args: { key: 'missing.key' },
+      args: { key: 'ext.missing' },
     });
 
-    await systemClient.prefsSet('explicit.null', null);
-    expect(await systemClient.prefsGet('explicit.null')).toBeNull();
+    await systemClient.prefsSet('ext.explicit_null', null);
+    expect(await systemClient.prefsGet('ext.explicit_null')).toBeNull();
 
-    await systemClient.prefsSet('ui.theme', 'sepia');
-    await systemClient.prefsSet('nested.json', {
+    await systemClient.prefsSet('ext.ui_theme', 'sepia');
+    await systemClient.prefsSet('ext.nested_json', {
       label: '偏好🙂',
       dropped: undefined,
       arr: [1, undefined, Number.NaN, true],
     });
-    await systemClient.prefsSet('undef.value', undefined);
-    expect(await systemClient.prefsGet('undef.value')).toBeNull();
+    await systemClient.prefsSet('ext.undef_value', undefined);
+    expect(await systemClient.prefsGet('ext.undef_value')).toBeNull();
 
     // Restart engine on the same sandbox SQLite database to verify real persistence.
     await invoke('contract.restart_engine');
 
-    expect(await systemClient.prefsGet('ui.theme')).toBe('sepia');
-    expect(await systemClient.prefsGet('nested.json')).toEqual({
+    expect(await systemClient.prefsGet('ext.ui_theme')).toBe('sepia');
+    expect(await systemClient.prefsGet('ext.nested_json')).toEqual({
       label: '偏好🙂',
       arr: [1, null, null, true],
     });
@@ -90,10 +90,12 @@ describe('Rust-owned Preferences, Entitlement & AdSlot IPC contracts (M7)', () =
       offline_grace_active: false,
     });
 
+    // The grace fixture expired long ago with a bounded (<=30d) grace
+    // window, so it no longer grants the paid tier.
     const graceStatus = await systemClient.entitlementApplyToken(fixtures.entitlementGraceToken);
     expect(graceStatus).toEqual({
-      tier: 'pro_ai_addon',
-      offline_grace_active: true,
+      tier: 'free',
+      offline_grace_active: false,
     });
 
     const cleared = await systemClient.entitlementClearToken();
@@ -149,8 +151,8 @@ describe('Rust-owned Preferences, Entitlement & AdSlot IPC contracts (M7)', () =
     const prevTauri = win.__TAURI_INTERNALS__;
     delete win.__TAURI_INTERNALS__;
     try {
-      expect(await systemClient.prefsGet('ui.theme')).toBeNull();
-      await expect(systemClient.prefsSet('ui.theme', 'dark')).resolves.toBeUndefined();
+      expect(await systemClient.prefsGet('ext.ui_theme')).toBeNull();
+      await expect(systemClient.prefsSet('ext.ui_theme', 'dark')).resolves.toBeUndefined();
       expect(await systemClient.entitlementStatus()).toEqual({
         tier: 'free',
         offline_grace_active: false,

@@ -31,14 +31,40 @@ export function isAppError(err: unknown): err is AppError {
   );
 }
 
+function sanitizeParamValue(key: string, value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  if (key === 'uri' || key === 'path' || key === 'local_uri') {
+    // Never render directory components in the UI.
+    const leaf = value.split(/[?#]/)[0].replace(/[/\\]+$/, '').split(/[/\\]/).pop() ?? '';
+    try {
+      return decodeURIComponent(leaf).slice(0, 80) || 'resource';
+    } catch {
+      return leaf.slice(0, 80) || 'resource';
+    }
+  }
+  if (key === 'detail') {
+    const suspicious =
+      value.includes('/') ||
+      value.includes('\\') ||
+      /token|password|secret|api[_-]?key|authorization|bearer /i.test(value);
+    return suspicious ? 'internal' : value.slice(0, 160);
+  }
+  return value.slice(0, 128);
+}
+
 function normalizeParams(params: unknown): Record<string, unknown> {
   if (params !== null && typeof params === 'object' && !Array.isArray(params)) {
-    return params as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.entries(params as Record<string, unknown>).map(([k, v]) => [
+        k,
+        sanitizeParamValue(k, v),
+      ]),
+    );
   }
   if (params === null || params === undefined) {
     return {};
   }
-  return { detail: String(params) };
+  return { detail: sanitizeParamValue('detail', String(params)) };
 }
 
 /**
@@ -66,7 +92,7 @@ export function normalizeAppError(
     }
     return {
       code: fallbackCode,
-      params: { detail: err.message },
+      params: { detail: sanitizeParamValue('detail', err.message) },
       recoverable: true,
     };
   }
@@ -82,7 +108,9 @@ export function normalizeAppError(
   }
   return {
     code: fallbackCode,
-    params: { detail: err === undefined || err === null ? '' : String(err) },
+    params: {
+      detail: sanitizeParamValue('detail', err === undefined || err === null ? '' : String(err)),
+    },
     recoverable: true,
   };
 }

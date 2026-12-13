@@ -11,14 +11,17 @@ pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
 pub use event_bus::DomainEventBus;
 pub use registry::ProviderRegistry;
 
-use crate::fingerprint::{compute_full_blake3, compute_initial_fingerprints};
+use crate::fingerprint::{
+    compute_full_blake3_verified, compute_initial_fingerprints, IdentityStat,
+};
 use crate::logger::{LogLevel, SanitizedLogger};
 use omniview_core::{
     AdSlotConfig, AnchorCoordinate, AppError, CancelHandle, CancelToken, DocumentCapabilities,
     DocumentMetadata, DocumentProvider, DocumentSession, DomainEvent, DomainEventSubscriber,
-    EngineEvent, EntitlementStatus, EventSink, HlcClock, InvokeContext, OpenRequest, PlatformHost,
-    PluginHostPort, PluginResolver, PreferenceScope, ProviderInvokeContext, RecentFileSummary,
-    ResourceHandle, ResourceUri, StoragePort, VfsAccessor, WorkPriority, WorkScheduler,
+    EngineEvent, EntitlementStatus, EntitlementTier, EventSink, HlcClock, InvokeContext,
+    OpenRequest, PlatformHost, PluginHostPort, PluginResolver, PreferenceScope,
+    ProviderInvokeContext, RecentFileSummary, ResourceHandle, ResourceUri, StoragePort,
+    VfsAccessor, WorkPriority, WorkScheduler,
 };
 use omniview_entitlement::EntitlementService;
 use omniview_plugin_host::PluginManager;
@@ -119,36 +122,62 @@ pub(super) struct OpenDocSession {
 }
 
 const MAX_PRE_CANCELLED_IDS: usize = 256;
+/// How long a pre-cancel (cancel arriving before its task registers) is
+/// remembered. After this, the ID is forgotten so a later, unrelated task
+/// reusing the ID is not cancelled by a stale request.
+const PRE_CANCEL_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct TaskCancelRegistry {
-    active: HashMap<u64, CancelHandle>,
-    pre_cancelled: VecDeque<u64>,
+    /// request_id -> (generation, handle). A duplicate registration gets a
+    /// fresh generation and cancels the previous owner instead of silently
+    /// orphaning it; cleanup only removes its own generation.
+    active: HashMap<u64, (u64, CancelHandle)>,
+    next_generation: u64,
+    pre_cancelled: VecDeque<(u64, std::time::Instant)>,
 }
 
 impl TaskCancelRegistry {
     pub(super) fn register(registry: &Arc<Mutex<Self>>, request_id: u64) -> CancelToken {
-        let mut guard = registry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(pos) = guard.pre_cancelled.iter().position(|&id| id == request_id) {
-            guard.pre_cancelled.remove(pos);
-            let token = CancelToken::new();
-            token.cancel();
-            return token;
-        }
-        let weak_reg = Arc::downgrade(registry);
-        let (token, handle) = CancelToken::with_cleanup(move || {
-            if let Some(reg) = weak_reg.upgrade() {
-                let mut g = reg.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(existing) = g.active.get(&request_id) {
-                    if !existing.is_alive() {
+        let (token, superseded) = {
+            let mut guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let now = std::time::Instant::now();
+            guard
+                .pre_cancelled
+                .retain(|(_, at)| now.duration_since(*at) < PRE_CANCEL_TTL);
+            if let Some(pos) = guard
+                .pre_cancelled
+                .iter()
+                .position(|(id, _)| *id == request_id)
+            {
+                guard.pre_cancelled.remove(pos);
+                let token = CancelToken::new();
+                token.cancel();
+                return token;
+            }
+            guard.next_generation += 1;
+            let generation = guard.next_generation;
+            let weak_reg = Arc::downgrade(registry);
+            let (token, handle) = CancelToken::with_cleanup(move || {
+                if let Some(reg) = weak_reg.upgrade() {
+                    let mut g = reg.lock().unwrap_or_else(|p| p.into_inner());
+                    // Only remove our own generation; a newer registration
+                    // for the same ID must survive our completion.
+                    if matches!(g.active.get(&request_id), Some((gen, _)) if *gen == generation) {
                         g.active.remove(&request_id);
                     }
                 }
-            }
-        });
-        guard.active.insert(request_id, handle);
+            });
+            let superseded = guard.active.insert(request_id, (generation, handle));
+            (token, superseded)
+        };
+        // A duplicate request_id supersedes the previous task: cancel it
+        // explicitly rather than leaving it running untracked.
+        if let Some((_, old_handle)) = superseded {
+            old_handle.cancel();
+        }
         token
     }
 
@@ -157,14 +186,18 @@ impl TaskCancelRegistry {
             let mut guard = registry
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(handle) = guard.active.remove(&request_id) {
+            if let Some((_, handle)) = guard.active.remove(&request_id) {
                 Some(handle)
             } else {
-                if !guard.pre_cancelled.contains(&request_id) {
+                let now = std::time::Instant::now();
+                guard
+                    .pre_cancelled
+                    .retain(|(_, at)| now.duration_since(*at) < PRE_CANCEL_TTL);
+                if !guard.pre_cancelled.iter().any(|(id, _)| *id == request_id) {
                     if guard.pre_cancelled.len() >= MAX_PRE_CANCELLED_IDS {
                         guard.pre_cancelled.pop_front();
                     }
-                    guard.pre_cancelled.push_back(request_id);
+                    guard.pre_cancelled.push_back((request_id, now));
                 }
                 None
             }
@@ -238,7 +271,11 @@ impl EngineBuilder {
             entitlement,
             providers: ProviderRegistry::new(),
             event_bus: Arc::new(DomainEventBus::new()),
-            scheduler: Arc::new(WorkScheduler::new(4)),
+            scheduler: Arc::new(WorkScheduler::new(
+                std::thread::available_parallelism()
+                    .map(|n| n.get().clamp(2, 4))
+                    .unwrap_or(2),
+            )),
         })
     }
 
@@ -307,7 +344,7 @@ impl EngineBuilder {
             scheduler: self.scheduler,
             next_doc_id: AtomicU64::new(1),
             sessions: Arc::new(Mutex::new(HashMap::new())),
-            recent_closed_files: Mutex::new(VecDeque::with_capacity(32)),
+            recent_closed_files: Arc::new(Mutex::new(VecDeque::with_capacity(32))),
             tasks: Arc::new(Mutex::new(TaskCancelRegistry::default())),
         }
     }
@@ -327,7 +364,7 @@ pub struct OmniViewEngine {
     scheduler: Arc<WorkScheduler>,
     next_doc_id: AtomicU64,
     sessions: Arc<Mutex<HashMap<u64, OpenDocSession>>>,
-    recent_closed_files: Mutex<VecDeque<(u64, String)>>,
+    recent_closed_files: Arc<Mutex<VecDeque<(u64, String)>>>,
     tasks: Arc<Mutex<TaskCancelRegistry>>,
 }
 
@@ -422,6 +459,8 @@ impl OmniViewEngine {
         };
 
         let entry = self.vfs.stat(&uri)?;
+        // Canonical identity URI (symlink/junction aliases collapse to one).
+        let uri = entry.uri.clone();
         let handle = self.vfs.open_read(&uri)?;
         let (detected, provider) = match self.providers.detect(handle.as_ref()) {
             Ok(found) => found,
@@ -457,6 +496,7 @@ impl OmniViewEngine {
         })?;
 
         let record_recent = self.should_record_recent_files();
+        let identity_stat = IdentityStat::capture(handle_arc.as_ref());
         let (fast_fp, sync_full_hash) = compute_initial_fingerprints(handle_arc.as_ref())?;
         let hlc_str = self.clock.now().to_canonical();
         let opened = self.storage.upsert_opened_file(
@@ -518,17 +558,19 @@ impl OmniViewEngine {
                     merged_from: None,
                 });
                 self.sink.emit(EngineEvent::HashComputed {
+                    doc_id,
                     file_id: opened.file_id.clone(),
                     canonical_key: canonical,
+                    previous_file_id: None,
                 });
             }
         } else {
-            let vfs = Arc::clone(&self.vfs);
             let storage = Arc::clone(&self.storage);
             let clock = Arc::clone(&self.clock);
             let sink = Arc::clone(&self.sink);
             let event_bus = Arc::clone(&self.event_bus);
             let sessions_ref = Arc::clone(&self.sessions);
+            let recent_closed_ref = Arc::clone(&self.recent_closed_files);
             let device_id = self.host.device_id().to_string();
             let file_id_bg = opened.file_id.clone();
             let uri_bg = uri.clone();
@@ -536,55 +578,88 @@ impl OmniViewEngine {
             let size_bg = entry.size_bytes;
             let mime_bg = detected.mime_or_ext.clone();
             let name_bg = entry.name.clone();
-            let opened_had_canonical = opened.canonical_key.is_some();
             let cancel_bg = cancel_hash.clone();
+            // Reuse the opened handle instead of reopening by URI: a replaced
+            // file at the same path is then caught by stat/fingerprint
+            // re-verification instead of being hashed as this document.
+            let handle_bg = Arc::clone(&handle_arc);
 
-            self.scheduler.submit(WorkPriority::Low, move || {
-                if let Ok(bg_handle) = vfs.open_read(&uri_bg) {
-                    if let Ok(Some(hex)) = compute_full_blake3(bg_handle.as_ref(), &cancel_bg) {
-                        let ts = clock.now().to_canonical();
-                        if let Ok((effective_file_id, canonical)) = storage
-                            .reconcile_opened_file_hash(
-                                &device_id,
-                                &uri_bg,
-                                &file_id_bg,
-                                &fast_fp_bg,
-                                size_bg,
-                                &mime_bg,
-                                &name_bg,
-                                &hex,
-                                &ts,
-                            )
-                        {
-                            if !record_recent {
-                                let _ = storage.remove_recent_file(&device_id, uri_bg.as_str());
-                            }
-                            let merged_from = if effective_file_id != file_id_bg {
+            let submit_result = self.scheduler.submit(WorkPriority::Low, move || {
+                let verified = compute_full_blake3_verified(
+                    handle_bg.as_ref(),
+                    &cancel_bg,
+                    &fast_fp_bg,
+                    identity_stat,
+                );
+                if let Ok(Some(hex)) = verified {
+                    let ts = clock.now().to_canonical();
+                    if let Ok((effective_file_id, canonical)) = storage.reconcile_opened_file_hash(
+                        &device_id,
+                        &uri_bg,
+                        &file_id_bg,
+                        &fast_fp_bg,
+                        size_bg,
+                        &mime_bg,
+                        &name_bg,
+                        &hex,
+                        &ts,
+                    ) {
+                        if !record_recent {
+                            let _ = storage.remove_recent_file(&device_id, uri_bg.as_str());
+                        }
+                        let merged_from = if effective_file_id != file_id_bg {
+                            {
                                 let mut guard = sessions_ref
                                     .lock()
                                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                                 if let Some(open) = guard.get_mut(&doc_id) {
                                     open.file_id = effective_file_id.clone();
                                 }
-                                Some(file_id_bg.clone())
-                            } else {
-                                None
-                            };
-                            if !opened_had_canonical || merged_from.is_some() {
-                                event_bus.publish(&DomainEvent::DocumentHashComputed {
-                                    file_id: effective_file_id.clone(),
-                                    canonical_key: canonical.clone(),
-                                    merged_from,
-                                });
-                                sink.emit(EngineEvent::HashComputed {
-                                    file_id: effective_file_id,
-                                    canonical_key: canonical,
-                                });
                             }
-                        }
+                            // If the document already closed, point the
+                            // save-after-close fallback at the effective
+                            // identity, never the tombstone.
+                            {
+                                let mut closed = recent_closed_ref
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                for (closed_doc, closed_file) in closed.iter_mut() {
+                                    if *closed_doc == doc_id {
+                                        *closed_file = effective_file_id.clone();
+                                    }
+                                }
+                            }
+                            Some(file_id_bg.clone())
+                        } else {
+                            None
+                        };
+                        // Always notify: the shell refreshes bookmarks and
+                        // the reading anchor for this doc_id, which matters
+                        // most when the identity merged/split.
+                        event_bus.publish(&DomainEvent::DocumentHashComputed {
+                            file_id: effective_file_id.clone(),
+                            canonical_key: canonical.clone(),
+                            merged_from: merged_from.clone(),
+                        });
+                        sink.emit(EngineEvent::HashComputed {
+                            doc_id,
+                            file_id: effective_file_id,
+                            canonical_key: canonical,
+                            previous_file_id: merged_from,
+                        });
                     }
                 }
             });
+            if submit_result.is_err() {
+                self.logger.log(
+                    LogLevel::Warn,
+                    "hash_job_rejected",
+                    None,
+                    Some(viewer_kind),
+                    entry.size_bytes,
+                    None,
+                );
+            }
         }
 
         let open_ms = start.elapsed().as_millis() as u64;
@@ -750,18 +825,20 @@ impl OmniViewEngine {
     }
 
     pub fn prefs_get(&self, key: &str) -> Result<Option<serde_json::Value>, AppError> {
-        Ok(self.storage.get_preference(key)?.map(|(_, v)| v))
+        preference_scope_for_key(key)?;
+        Ok(self
+            .storage
+            .get_preference(key, self.host.device_id())?
+            .map(|(_, v)| v))
     }
 
     pub fn prefs_set(&self, key: &str, value: serde_json::Value) -> Result<(), AppError> {
+        // Scope is decided by the key registry, never by the caller: syncable
+        // preferences go to GlobalSync, device-bound ones stay DeviceLocal.
+        let scope = preference_scope_for_key(key)?;
         let hlc = self.clock.now().to_canonical();
-        self.storage.set_preference(
-            key,
-            PreferenceScope::DeviceLocal,
-            self.host.device_id(),
-            &value,
-            &hlc,
-        )?;
+        self.storage
+            .set_preference(key, scope, self.host.device_id(), &value, &hlc)?;
         self.event_bus.publish(&DomainEvent::PreferenceUpdated {
             key: key.to_string(),
         });
@@ -771,13 +848,16 @@ impl OmniViewEngine {
     pub fn ad_slot_config(&self) -> AdSlotConfig {
         let ad_consent_granted = self
             .storage
-            .get_preference("ad_privacy_consent")
+            .get_preference("ad_privacy_consent", self.host.device_id())
             .ok()
             .flatten()
             .and_then(|(_, v)| v.as_bool())
             .unwrap_or(false);
+        // Paid tiers never see ads; with no sponsor payload shipped, the slot
+        // stays disabled regardless of consent.
+        let is_free_tier = self.entitlement.status().tier == EntitlementTier::Free;
         AdSlotConfig {
-            enabled: ad_consent_granted,
+            enabled: is_free_tier && ad_consent_granted,
             delay_ms: 1500,
             consent_required: !ad_consent_granted,
             // Open-source Community builds ship with no live sponsor payload.
@@ -800,5 +880,95 @@ impl OmniViewEngine {
         for provider in self.providers.iter() {
             provider.trim_memory();
         }
+    }
+}
+
+/// Registry of preference keys the shell may read/write, with the storage
+/// scope each key belongs to. Unknown keys are rejected so arbitrary
+/// key/value data cannot be persisted through the generic prefs IPC.
+/// Namespaced extension keys (`ext.<name>`) are device-local and size-bounded
+/// by the storage layer.
+fn preference_scope_for_key(key: &str) -> Result<PreferenceScope, AppError> {
+    let scope = match key {
+        // Syncable user preferences.
+        "theme"
+        | "locale"
+        | "default_fit_mode"
+        | "reader_toc_side"
+        | "pdf.lossless_render"
+        | "epub_typography_defaults"
+        | "epub_search_prefs"
+        | "structured_view_prefs" => PreferenceScope::GlobalSync,
+        // Device-bound state: paths/session, consent, hotkeys, tool settings.
+        "workspace_session"
+        | "ad_privacy_consent"
+        | "close_to_tray"
+        | "record_recent_files"
+        | "restore_session"
+        | "snapshot_global_hotkey"
+        | "snapshot_tool_settings" => PreferenceScope::DeviceLocal,
+        _ if key.starts_with("ext.")
+            && key.len() <= 128
+            && key[4..].bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+            }) =>
+        {
+            PreferenceScope::DeviceLocal
+        }
+        _ => return Err(AppError::internal("unknown_preference_key")),
+    };
+    Ok(scope)
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_request_id_supersedes_previous_and_cleanup_is_generation_scoped() {
+        let registry = Arc::new(Mutex::new(TaskCancelRegistry::default()));
+        let first = TaskCancelRegistry::register(&registry, 7);
+        let second = TaskCancelRegistry::register(&registry, 7);
+        assert!(first.is_cancelled(), "superseded task is cancelled");
+        assert!(!second.is_cancelled());
+        assert_eq!(TaskCancelRegistry::active_count(&registry), 1);
+        // Completing the superseded task must not unregister the newer one.
+        drop(first);
+        assert_eq!(TaskCancelRegistry::active_count(&registry), 1);
+        TaskCancelRegistry::cancel(&registry, 7);
+        assert!(second.is_cancelled());
+        drop(second);
+        assert_eq!(TaskCancelRegistry::active_count(&registry), 0);
+    }
+
+    #[test]
+    fn pre_cancel_is_consumed_once() {
+        let registry = Arc::new(Mutex::new(TaskCancelRegistry::default()));
+        TaskCancelRegistry::cancel(&registry, 9);
+        let token = TaskCancelRegistry::register(&registry, 9);
+        assert!(token.is_cancelled());
+        drop(token);
+        // A later task reusing the ID is not cancelled by the consumed request.
+        let token2 = TaskCancelRegistry::register(&registry, 9);
+        assert!(!token2.is_cancelled());
+    }
+
+    #[test]
+    fn preference_registry_scopes_and_rejects_unknown_keys() {
+        assert_eq!(
+            preference_scope_for_key("theme").unwrap(),
+            PreferenceScope::GlobalSync
+        );
+        assert_eq!(
+            preference_scope_for_key("workspace_session").unwrap(),
+            PreferenceScope::DeviceLocal
+        );
+        assert_eq!(
+            preference_scope_for_key("ext.my_feature").unwrap(),
+            PreferenceScope::DeviceLocal
+        );
+        assert!(preference_scope_for_key("arbitrary_key").is_err());
+        assert!(preference_scope_for_key("../../etc/passwd").is_err());
+        assert!(preference_scope_for_key("").is_err());
     }
 }

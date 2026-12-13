@@ -1533,7 +1533,7 @@ impl TextInsightsPort for TextInsightsSession {
                     let ext_bg = Arc::clone(&self);
                     let bridge_bg = Arc::clone(&bridge);
                     if let Some(sched) = &self.scheduler {
-                        sched.submit(WorkPriority::Normal, move || {
+                        let _ = sched.submit(WorkPriority::Normal, move || {
                             let _ =
                                 ext_bg.run_progressive_filter_job(bridge_bg.as_ref(), job, &cancel);
                         });
