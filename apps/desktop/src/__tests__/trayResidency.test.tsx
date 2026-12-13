@@ -5,6 +5,11 @@ import type { DocOpenResponse } from '../types/core';
 import { App } from '../App';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
+import {
+  clearImageDirectoryCache,
+  getCachedImageSiblings,
+  setCachedImageSiblings,
+} from '../components/image/imageDirectoryCache';
 import { useAppStore } from '../store/appStore';
 
 function makeDoc(docId: number, uri: string, title: string, viewerKind = 'text'): DocOpenResponse {
@@ -320,5 +325,51 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
       open_uris: ['file:///D:/a.txt', 'file:///D:/b.txt', 'file:///D:/secret.pdf'],
       active_uri: 'file:///D:/b.txt',
     });
+  });
+
+  it('S7: closes non-protected sessions and clears frontend caches before windowHideToTray', async () => {
+    clearImageDirectoryCache();
+    setCachedImageSiblings('file:///D:/album/01.jpg', [
+      {
+        uri: 'file:///D:/album/01.jpg',
+        display_name: '01.jpg',
+        size_bytes: 1024,
+        modified_at: null,
+      },
+    ]);
+    expect(getCachedImageSiblings('file:///D:/album/01.jpg')).not.toBeNull();
+
+    const doc1 = makeDoc(301, 'file:///D:/album/01.jpg', '01.jpg', 'image');
+    const doc2 = makeDoc(302, 'file:///D:/notes.txt', 'notes.txt', 'text');
+    const docProtected = makeDoc(303, 'file:///D:/secret.pdf', 'secret.pdf', 'pdf');
+    useAppStore.setState({
+      tabs: [doc1, doc2, docProtected],
+      activeDocId: 301,
+      protectedDocIds: [303],
+    });
+
+    const order: string[] = [];
+    vi.spyOn(engineClient, 'docClose').mockImplementation(async (docId) => {
+      order.push(`close:${docId}`);
+    });
+    const hideSpy = vi.spyOn(engineClient, 'windowHideToTray').mockImplementation(async () => {
+      order.push('hide');
+      return true;
+    });
+    vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+
+    await renderShell();
+    clickWindowClose();
+
+    await waitFor(() => {
+      expect(hideSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(order.indexOf('close:301')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('close:302')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('close:301')).toBeLessThan(order.indexOf('hide'));
+    expect(order.indexOf('close:302')).toBeLessThan(order.indexOf('hide'));
+    expect(order).not.toContain('close:303');
+    expect(useAppStore.getState().trayHibernated).toBe(true);
+    expect(getCachedImageSiblings('file:///D:/album/01.jpg')).toBeNull();
   });
 });

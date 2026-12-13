@@ -37,6 +37,14 @@ async function fetchChapterPart(
  */
 const spineHrefsByDoc = new Map<number, string[]>();
 
+export function clearEpubSpineCache(docId?: number): void {
+  if (docId === undefined) {
+    spineHrefsByDoc.clear();
+  } else {
+    spineHrefsByDoc.delete(docId);
+  }
+}
+
 export const epubClient = {
   async epubGetBookInfo(docId: number): Promise<EpubBookInfo> {
     const info = await invokeDocumentAction(docId, 'epub.get_book_info', null);

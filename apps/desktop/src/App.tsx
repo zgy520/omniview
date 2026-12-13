@@ -35,7 +35,9 @@ import { ShellSlotsProvider } from './components/ShellSlots';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
 import { shouldShowAdSlot } from './policy/adSlot';
 import { engineClient } from './services/engineClient';
+import { clearEpubSpineCache } from './services/epubClient';
 import { systemClient } from './services/systemClient';
+import { clearImageDirectoryCache } from './components/image/imageDirectoryCache';
 import { isTauriRuntime } from './services/transport';
 import {
   allocateDormantDocId,
@@ -716,6 +718,12 @@ export function App() {
     void persistWorkspaceSession();
   }, [sessionKey, persistWorkspaceSession]);
 
+  useEffect(() => {
+    if (!sessionHydratedRef.current || tabs.length > 0) return;
+    clearImageDirectoryCache();
+    clearEpubSpineCache();
+  }, [tabs.length]);
+
   // The desktop shell holds no dictionaries, so the tray texts are sent in the active language
   // when close-to-tray is turned on, and removed as soon as it is turned off.
   const sendTrayLabels = useCallback(async () => {
@@ -915,6 +923,7 @@ export function App() {
           void engineClient.docClose(reopened.doc_id).catch(() => {});
           return;
         }
+        clearEpubSpineCache(docId);
         useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
         transferRemoteImageConsent(docId, reopened.doc_id);
         setWakeError(docId, null);
@@ -1007,6 +1016,7 @@ export function App() {
         if (useAppStore.getState().hibernatedDocIds.includes(duplicate.doc_id)) {
           const replaced = replaceTab(duplicate.doc_id, opened);
           if (replaced) {
+            clearEpubSpineCache(duplicate.doc_id);
             useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
             if (options.activate ?? true) selectTab(opened.doc_id);
           } else {
@@ -1270,6 +1280,7 @@ export function App() {
         void engineClient.docClose(reopened.doc_id).catch(() => {});
         return;
       }
+      clearEpubSpineCache(docId);
       useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
       // Still the same opening of the file: choices made for it carry over.
       transferRemoteImageConsent(docId, reopened.doc_id);
@@ -1315,8 +1326,13 @@ export function App() {
         closedBeforeHydrationUrisRef.current.add(target.uri);
       }
       revokeRemoteImageConsent(docId);
+      clearEpubSpineCache(docId);
       setWakeError(docId, null);
       closeTab(docId);
+      if (useAppStore.getState().tabs.length === 0) {
+        clearImageDirectoryCache();
+        clearEpubSpineCache();
+      }
       return true;
     } finally {
       closingDocIdsRef.current.delete(docId);
@@ -1390,28 +1406,39 @@ export function App() {
       // it here, create it now rather than quitting against the preference.
       await sendTrayLabelsRef.current().catch(() => {});
     }
+    // Unmount viewers, close non-protected backend sessions, and drop shell caches
+    // BEFORE hiding so Rust's `window_hide_to_tray` trims memory on an idle session set.
+    setTrayHibernated(true);
+    const {
+      tabs: openTabs,
+      hibernatedDocIds: alreadyHibernated,
+      protectedDocIds,
+    } = useAppStore.getState();
+    const toCloseDocIds: number[] = [];
+    for (const tb of openTabs) {
+      if (!alreadyHibernated.includes(tb.doc_id) && !protectedDocIds.includes(tb.doc_id)) {
+        markDocHibernated(tb.doc_id);
+        toCloseDocIds.push(tb.doc_id);
+      }
+    }
+    clearImageDirectoryCache();
+    clearEpubSpineCache();
+    if (toCloseDocIds.length > 0) {
+      await Promise.all(
+        toCloseDocIds.map((docId) => engineClient.docClose(docId).catch(() => {})),
+      );
+    }
     const hidden = await engineClient.windowHideToTray().catch(() => false);
     if (hidden) {
-      setTrayHibernated(true);
-      const {
-        tabs: openTabs,
-        hibernatedDocIds: alreadyHibernated,
-        protectedDocIds,
-      } = useAppStore.getState();
-      for (const tb of openTabs) {
-        if (!alreadyHibernated.includes(tb.doc_id) && !protectedDocIds.includes(tb.doc_id)) {
-          markDocHibernated(tb.doc_id);
-          await engineClient.docClose(tb.doc_id).catch(() => {});
-        }
-      }
       closingWindowRef.current = false;
       return;
     }
+    setTrayHibernated(false);
     // No tray icon to come back from: close for real.
     await engineClient.windowClose().catch(() => {
       closingWindowRef.current = false;
     });
-  }, [handleAppQuit, saveStateBeforeLeaving]);
+  }, [handleAppQuit, markDocHibernated, saveStateBeforeLeaving, setTrayHibernated]);
   handleWindowCloseRef.current = handleWindowClose;
 
   function openFileContextMenu(
@@ -1742,6 +1769,7 @@ export function App() {
             if (curState.hibernatedDocIds.includes(collision.doc_id)) {
               const replacedCollision = replaceTab(collision.doc_id, opened);
               if (replacedCollision) {
+                clearEpubSpineCache(collision.doc_id);
                 useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
                 if (curState.activeDocId === oldDocId) selectTab(opened.doc_id);
               } else {
@@ -1758,6 +1786,7 @@ export function App() {
             void engineClient.docClose(opened.doc_id).catch(() => {});
             return;
           }
+          clearEpubSpineCache(oldDocId);
           useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
           clearShellErrorsForUri(nextUri);
           clearShellErrorsForUri(opened.uri);

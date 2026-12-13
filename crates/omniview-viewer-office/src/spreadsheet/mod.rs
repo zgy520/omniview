@@ -607,6 +607,11 @@ impl SpreadsheetDoc {
         if cached.formulas_loaded() {
             return Ok(cached.formulas());
         }
+        if cached.meta.parsed_xml && !cached.meta.has_formulas {
+            // Sheet XML pre-scan saw zero `<f>` tags; skip re-parsing workbook formulas.
+            *cached.formulas.lock().unwrap_or_else(|p| p.into_inner()) = Some(None);
+            return Ok(None);
+        }
         let name = guard.sheet_names.get(sheet_index).cloned().ok_or_else(|| {
             AppError::internal(format!("sheet index {sheet_index} out of bounds"))
         })?;
@@ -1664,5 +1669,52 @@ mod tests {
             "non-first sheet complexity must refresh: {:?}",
             doc.complex_element_reasons()
         );
+    }
+
+    #[test]
+    fn skips_formula_scan_for_formula_free_xlsx_while_preserving_formula_sheets() {
+        let plain_sheet = r#"<?xml version="1.0"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1"><v>42</v></c></row>
+  </sheetData>
+</worksheet>"#;
+        let plain_doc = SpreadsheetDoc::open(build_xlsx_with_sheets(&[plain_sheet], &[]))
+            .expect("open formula-free xlsx");
+        {
+            let mut guard = plain_doc.state.lock().unwrap();
+            guard.workbook = None;
+        }
+        let plain_resp = plain_doc
+            .read_range(0, 0, 5, 0, 5)
+            .expect("read plain range");
+        assert_eq!(plain_resp.rows[0][0], "Name");
+        assert_eq!(plain_resp.rows[0][1], "42");
+        assert!(plain_resp.formulas.is_empty());
+        assert!(plain_doc.is_sheet_formulas_loaded(0));
+        assert!(
+            !plain_doc.has_open_workbook(),
+            "formula-free xlsx must not reopen workbook to scan formulas"
+        );
+
+        let formula_sheet = r#"<?xml version="1.0"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1"><f>10+20</f><v>30</v></c></row>
+  </sheetData>
+</worksheet>"#;
+        let formula_doc = SpreadsheetDoc::open(build_xlsx_with_sheets(&[formula_sheet], &[]))
+            .expect("open formula xlsx");
+        {
+            let mut guard = formula_doc.state.lock().unwrap();
+            guard.workbook = None;
+        }
+        let formula_resp = formula_doc
+            .read_range(0, 0, 5, 0, 5)
+            .expect("read formula range");
+        assert!(formula_doc.is_sheet_formulas_loaded(0));
+        assert!(formula_doc.has_open_workbook());
+        assert_eq!(formula_resp.formulas.len(), 1);
+        assert_eq!(formula_resp.formulas[0].formula, "=10+20");
     }
 }

@@ -700,7 +700,7 @@ impl OmniViewEngine {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.remove(&doc_id)
         };
-        if let Some(session) = removed {
+        let closed = if let Some(session) = removed {
             session.cancel_hash.cancel();
             session.cancel_index.cancel();
             let closed_file_id = session.file_id.clone();
@@ -717,6 +717,22 @@ impl OmniViewEngine {
                 doc_id,
                 file_id: closed_file_id,
             });
+            true
+        } else {
+            false
+        };
+        if closed {
+            // Reclaim shared provider caches once the closed session is dropped and none remain open.
+            let is_empty = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_empty();
+            if is_empty {
+                for provider in self.providers.iter() {
+                    provider.trim_memory();
+                }
+            }
         }
         Ok(())
     }

@@ -704,3 +704,68 @@ fn recent_remove_clear_and_opt_out_work() {
     drop(engine);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn doc_close_last_session_trims_providers_while_non_empty_close_does_not() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingTrimProvider {
+        provider_trims: Arc<AtomicUsize>,
+    }
+
+    impl DocumentProvider for CountingTrimProvider {
+        fn id(&self) -> &'static str {
+            "omniview.viewer.counting-trim"
+        }
+        fn viewer_kind(&self) -> &'static str {
+            "mock"
+        }
+        fn match_extension(&self, ext: &str) -> Option<String> {
+            (ext == "mock").then(|| "mock".into())
+        }
+        fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError> {
+            Ok(Arc::new(MockSession {
+                title: req.display_name.to_string(),
+            }))
+        }
+        fn trim_memory(&self) {
+            self.provider_trims.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_close_trim_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let f1 = root.join("one.mock");
+    let f2 = root.join("two.mock");
+    fs::write(&f1, b"1").unwrap();
+    fs::write(&f2, b"2").unwrap();
+    let u1 = uri_from_local_path(&f1).unwrap();
+    let u2 = uri_from_local_path(&f2).unwrap();
+
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let provider_trims = Arc::new(AtomicUsize::new(0));
+    let engine = OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .register_provider(Arc::new(CountingTrimProvider {
+            provider_trims: Arc::clone(&provider_trims),
+        }))
+        .build();
+
+    let d1 = engine.doc_open(u1.as_str()).unwrap();
+    let d2 = engine.doc_open(u2.as_str()).unwrap();
+    assert_eq!(provider_trims.load(Ordering::SeqCst), 0);
+
+    // Closing one of two sessions must leave shared provider pools intact.
+    engine.doc_close(d1.doc_id).unwrap();
+    assert_eq!(provider_trims.load(Ordering::SeqCst), 0);
+
+    // Closing the final open session must reclaim shared provider pools immediately.
+    engine.doc_close(d2.doc_id).unwrap();
+    assert_eq!(provider_trims.load(Ordering::SeqCst), 1);
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}

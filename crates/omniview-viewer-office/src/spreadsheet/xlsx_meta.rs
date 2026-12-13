@@ -167,6 +167,8 @@ pub struct SheetXmlMeta {
     pub cell_xf: HashMap<(usize, usize), u16>,
     pub has_conditional_formatting: bool,
     pub styles_truncated: bool,
+    pub parsed_xml: bool,
+    pub has_formulas: bool,
 }
 
 impl WorkbookMeta {
@@ -576,6 +578,15 @@ fn apply_xl_tint(hex: &str, tint: f64) -> String {
     format!("#{:02X}{:02X}{:02X}", adj(r), adj(g), adj(b))
 }
 
+fn contains_formula_element(xml: &str) -> bool {
+    xml.contains("<f>")
+        || xml.contains("<f ")
+        || xml.contains("<f/>")
+        || xml.contains(":f>")
+        || xml.contains(":f ")
+        || xml.contains(":f/>")
+}
+
 fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
     let mut meta = SheetXmlMeta::default();
     if xml.contains("<conditionalFormatting") || xml.contains(":conditionalFormatting") {
@@ -584,6 +595,8 @@ fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
     if xml.len() > FULL_CELL_STYLE_XML_LIMIT {
         // Fast path for massive sheets (e.g., 100k rows): extract only header/footer meta tags.
         // Per-cell styles are dropped; surface that instead of degrading silently.
+        meta.parsed_xml = true;
+        meta.has_formulas = contains_formula_element(xml);
         meta.styles_truncated = true;
         extract_tag_slice_meta(xml, &mut meta);
         return meta;
@@ -592,6 +605,7 @@ fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
     let Ok(doc) = Document::parse(xml) else {
         return meta;
     };
+    meta.parsed_xml = true;
 
     if let Some(pane) = doc
         .descendants()
@@ -658,6 +672,17 @@ fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "row")
     {
+        if !meta.has_formulas
+            && row
+                .children()
+                .filter(|n| n.is_element() && n.tag_name().name() == "c")
+                .any(|c| {
+                    c.children()
+                        .any(|n| n.is_element() && n.tag_name().name() == "f")
+                })
+        {
+            meta.has_formulas = true;
+        }
         let row_idx = attr_local(row, "r")
             .and_then(|s| s.parse::<usize>().ok())
             .map(|r| r.saturating_sub(1));
@@ -808,5 +833,41 @@ mod tests {
             err.code,
             omniview_core::ErrorCode::CorruptedDocument
         ));
+    }
+
+    #[test]
+    fn parse_sheet_xml_meta_tracks_formula_presence_across_normal_and_fast_paths() {
+        let plain_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1"><v>42</v></c></row></sheetData>
+</worksheet>"#;
+        let plain_meta = parse_sheet_xml_meta(plain_xml);
+        assert!(plain_meta.parsed_xml);
+        assert!(!plain_meta.has_formulas);
+
+        let formula_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1"><f>1+2</f><v>3</v></c></row></sheetData>
+</worksheet>"#;
+        let formula_meta = parse_sheet_xml_meta(formula_xml);
+        assert!(formula_meta.parsed_xml);
+        assert!(formula_meta.has_formulas);
+
+        let pad = " ".repeat(FULL_CELL_STYLE_XML_LIMIT + 64);
+        let big_plain = format!(
+            "<worksheet><sheetData>{pad}<row r=\"1\"><c r=\"A1\"><v>1</v></c></row></sheetData></worksheet>"
+        );
+        let big_plain_meta = parse_sheet_xml_meta(&big_plain);
+        assert!(big_plain_meta.parsed_xml);
+        assert!(big_plain_meta.styles_truncated);
+        assert!(!big_plain_meta.has_formulas);
+
+        let big_formula = format!(
+            "<worksheet><sheetData>{pad}<row r=\"1\"><c r=\"A1\"><f>SUM(B1:B2)</f><v>5</v></c></row></sheetData></worksheet>"
+        );
+        let big_formula_meta = parse_sheet_xml_meta(&big_formula);
+        assert!(big_formula_meta.parsed_xml);
+        assert!(big_formula_meta.styles_truncated);
+        assert!(big_formula_meta.has_formulas);
     }
 }

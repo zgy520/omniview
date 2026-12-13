@@ -6,6 +6,11 @@ import { CommandPalette } from '../components/CommandPalette';
 import { SettingsModal } from '../components/SettingsModal';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
+import {
+  clearImageDirectoryCache,
+  getCachedImageSiblings,
+  setCachedImageSiblings,
+} from '../components/image/imageDirectoryCache';
 import { createDormantTabPlaceholder, useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/core';
 import { sanitizeErrorParamsForDisplay } from '../utils/appError';
@@ -998,5 +1003,37 @@ describe('shell hardening (review item 9)', () => {
     expect(st.activeDocId).toBe(800);
     expect(maxInFlight).toBeLessThanOrEqual(4);
     expect(recentSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('S7: closing the last open tab clears frontend image directory cache while keeping it across non-empty closes', async () => {
+    clearImageDirectoryCache();
+    setCachedImageSiblings('file:///D:/album/01.jpg', [
+      {
+        uri: 'file:///D:/album/01.jpg',
+        display_name: '01.jpg',
+        size_bytes: 1024,
+        modified_at: null,
+      },
+    ]);
+    expect(getCachedImageSiblings('file:///D:/album/01.jpg')).not.toBeNull();
+
+    const closeSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+    const t1 = makeDoc(901, 'file:///D:/one.txt', 'one.txt');
+    const t2 = makeDoc(902, 'file:///D:/two.txt', 'two.txt');
+    useAppStore.setState({ tabs: [t1, t2], activeDocId: 902 });
+
+    await renderApp();
+
+    // Closing the active tab when another tab remains keeps shared shell caches warm.
+    fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledWith(902));
+    await waitFor(() => expect(useAppStore.getState().tabs).toHaveLength(1));
+    expect(getCachedImageSiblings('file:///D:/album/01.jpg')).not.toBeNull();
+
+    // Closing the final remaining tab reclaims shell caches immediately.
+    fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledWith(901));
+    await waitFor(() => expect(useAppStore.getState().tabs).toEqual([]));
+    expect(getCachedImageSiblings('file:///D:/album/01.jpg')).toBeNull();
   });
 });
