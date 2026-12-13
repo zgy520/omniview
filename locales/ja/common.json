@@ -903,7 +903,14 @@
     "reason_text_boxes": "テキストボックス",
     "reason_math": "数式",
     "reason_smartart": "SmartArt",
-    "reason_ole_objects": "埋め込みオブジェクト"
+    "reason_ole_objects": "埋め込みオブジェクト",
+    "load_failed": "Office ドキュメントの読み込みに失敗しました。",
+    "retry": "再試行",
+    "search_failed": "検索に失敗しました。もう一度お試しください。",
+    "copy_failed": "コピーに失敗しました",
+    "copy_truncated": "選択範囲が大きすぎるため、切り詰めてコピーしました",
+    "reason_large_media": "大きな埋め込みメディア",
+    "reason_styles_truncated": "切り詰められたスタイル"
   },
   "palette": {
     "button_label": "コマンド (Ctrl+K)",

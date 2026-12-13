@@ -37,6 +37,7 @@ export interface SpreadsheetCanvasViewProps {
   initialRow: number;
   initialCol: number;
   initialFreezeHeader: boolean;
+  onInfoChange?: (info: OfficeDocumentInfo) => void;
   onStateChange: (patch: {
     sheetIndex?: number;
     selectedRow?: number;
@@ -52,6 +53,7 @@ export function SpreadsheetCanvasView({
   initialRow,
   initialCol,
   initialFreezeHeader,
+  onInfoChange,
   onStateChange,
 }: SpreadsheetCanvasViewProps) {
   const { t, i18n } = useTranslation('common');
@@ -82,7 +84,15 @@ export function SpreadsheetCanvasView({
   const [colStart, setColStart] = useState<number>(0);
   const [rangeData, setRangeData] = useState<SheetRangeResponse | null>(null);
   const [headerRangeData, setHeaderRangeData] = useState<SheetRangeResponse | null>(null);
-  const [copiedNotice, setCopiedNotice] = useState<boolean>(false);
+  const [copyNotice, setCopyNotice] = useState<'copied' | 'failed' | 'truncated' | null>(null);
+  const [rangeError, setRangeError] = useState<boolean>(false);
+  const [rangeRetryNonce, setRangeRetryNonce] = useState<number>(0);
+  const [searchError, setSearchError] = useState<boolean>(false);
+  const rangeSeqRef = useRef<number>(0);
+  const headerSeqRef = useRef<number>(0);
+  const searchSeqRef = useRef<number>(0);
+  const searchedQueryRef = useRef<string>('');
+  const infoRefreshedSheetRef = useRef<number>(initialSheetIndex);
   const [paintTick, setPaintTick] = useState<number>(0);
 
   // Search state
@@ -183,9 +193,10 @@ export function SpreadsheetCanvasView({
     setPaintTick((t0) => t0 + 1);
   }, []);
 
-  // Fetch chunk-aligned active viewport cell window
+  // Fetch chunk-aligned active viewport cell window. Sequence-guarded;
+  // failures show an error banner with retry instead of a silent blank grid.
   useEffect(() => {
-    let active = true;
+    const seq = ++rangeSeqRef.current;
     const reqRowStart = Math.floor(rowStart / CHUNK_ROWS) * CHUNK_ROWS;
     const reqColStart = Math.floor(colStart / CHUNK_COLS) * CHUNK_COLS;
     const reqRowCount = Math.max(CHUNK_ROWS, visibleRowCapacity);
@@ -193,30 +204,60 @@ export function SpreadsheetCanvasView({
     void engineClient
       .officeSheetRange(docId, sheetIndex, reqRowStart, reqRowCount, reqColStart, reqColCount)
       .then((res) => {
-        if (!active) return;
+        if (rangeSeqRef.current !== seq) return;
+        setRangeError(false);
         ingestRange(res);
         setRangeData(res);
+        // Non-first sheets can add complexity reasons (e.g. conditional
+        // formatting) once loaded; refresh info once per sheet switch.
+        if (onInfoChange && infoRefreshedSheetRef.current !== sheetIndex) {
+          infoRefreshedSheetRef.current = sheetIndex;
+          void engineClient
+            .officeGetInfo(docId)
+            .then((nextInfo) => {
+              if (rangeSeqRef.current === seq) onInfoChange(nextInfo);
+            })
+            .catch(() => {
+              infoRefreshedSheetRef.current = -1;
+            });
+        }
+      })
+      .catch(() => {
+        if (rangeSeqRef.current === seq) setRangeError(true);
       });
     return () => {
-      active = false;
+      rangeSeqRef.current += 1;
     };
-  }, [docId, sheetIndex, rowStart, colStart, visibleRowCapacity, visibleColCapacity, ingestRange]);
+  }, [
+    docId,
+    sheetIndex,
+    rowStart,
+    colStart,
+    visibleRowCapacity,
+    visibleColCapacity,
+    ingestRange,
+    rangeRetryNonce,
+    onInfoChange,
+  ]);
 
   // Keep frozen header rows fetched separately when scrolled past chunk 0
   useEffect(() => {
     if (freezeRows <= 0 || rowStart < CHUNK_ROWS) return;
-    let active = true;
+    const seq = ++headerSeqRef.current;
     void engineClient
       .officeSheetRange(docId, sheetIndex, 0, Math.max(freezeRows, 4), colStart, visibleColCapacity)
       .then((res) => {
-        if (!active) return;
+        if (headerSeqRef.current !== seq) return;
         ingestRange(res);
         setHeaderRangeData(res);
+      })
+      .catch(() => {
+        if (headerSeqRef.current === seq) setRangeError(true);
       });
     return () => {
-      active = false;
+      headerSeqRef.current += 1;
     };
-  }, [docId, sheetIndex, freezeRows, rowStart, colStart, visibleColCapacity, ingestRange]);
+  }, [docId, sheetIndex, freezeRows, rowStart, colStart, visibleColCapacity, ingestRange, rangeRetryNonce]);
 
   const totalRows = rangeData?.total_rows ?? info.sheets[sheetIndex]?.row_count ?? 0;
   const totalCols = rangeData?.total_cols ?? info.sheets[sheetIndex]?.col_count ?? 0;
@@ -265,15 +306,24 @@ export function SpreadsheetCanvasView({
   );
 
   const copySelection = useCallback(() => {
+    const truncated =
+      normSel.r1 - normSel.r0 > 2000 || normSel.c1 - normSel.c0 > 200;
     const payload =
       normSel.r0 === normSel.r1 && normSel.c0 === normSel.c1
         ? selectedCellInfo.text
         : serializeSelectionTsv(normSel, (r, c) => lookupCell(r, c).text);
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(payload);
-      setCopiedNotice(true);
-      window.setTimeout(() => setCopiedNotice(false), 1200);
+    const showNotice = (notice: 'copied' | 'failed' | 'truncated') => {
+      setCopyNotice(notice);
+      window.setTimeout(() => setCopyNotice(null), 2400);
+    };
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      showNotice('failed');
+      return;
     }
+    void navigator.clipboard
+      .writeText(payload)
+      .then(() => showNotice(truncated ? 'truncated' : 'copied'))
+      .catch(() => showNotice('failed'));
   }, [normSel, selectedCellInfo.text, lookupCell]);
 
   const moveSelection = useCallback(
@@ -401,32 +451,48 @@ export function SpreadsheetCanvasView({
     });
   }, [copySelection, moveSelection, selection.endRow, selection.endCol, totalRows, totalCols, visibleRowCapacity]);
 
-  // Execute search via Rust engine
+  // Execute search via Rust engine. Sequence-guarded so a slow earlier
+  // query can never overwrite a newer one; failures surface in the bar.
   const runSearch = useCallback(
     async (queryText: string) => {
       const q = queryText.trim();
+      const seq = ++searchSeqRef.current;
       if (!q) {
+        searchedQueryRef.current = '';
         setSearchHits([]);
         setSearchTotalHits(0);
         setSearchTruncated(false);
+        setSearchError(false);
         setActiveHitIdx(0);
         return;
       }
-      const res = await engineClient.officeSearchSheet(docId, sheetIndex, q, false, 500);
-      setSearchHits(res.hits);
-      setSearchTotalHits(res.total_hits);
-      setSearchTruncated(res.truncated);
-      setActiveHitIdx(0);
-      if (res.hits.length > 0) {
-        const hit = res.hits[0];
-        setSelection({
-          startRow: hit.row,
-          startCol: hit.col,
-          endRow: hit.row,
-          endCol: hit.col,
-        });
-        setRowStart(Math.max(0, hit.row - 2));
-        setColStart(Math.max(0, hit.col - 1));
+      try {
+        const res = await engineClient.officeSearchSheet(docId, sheetIndex, q, false, 500);
+        if (searchSeqRef.current !== seq) return;
+        searchedQueryRef.current = q;
+        setSearchError(false);
+        setSearchHits(res.hits);
+        setSearchTotalHits(res.total_hits);
+        setSearchTruncated(res.truncated);
+        setActiveHitIdx(0);
+        if (res.hits.length > 0) {
+          const hit = res.hits[0];
+          setSelection({
+            startRow: hit.row,
+            startCol: hit.col,
+            endRow: hit.row,
+            endCol: hit.col,
+          });
+          setRowStart(Math.max(0, hit.row - 2));
+          setColStart(Math.max(0, hit.col - 1));
+        }
+      } catch {
+        if (searchSeqRef.current !== seq) return;
+        searchedQueryRef.current = '';
+        setSearchHits([]);
+        setSearchTotalHits(0);
+        setSearchTruncated(false);
+        setSearchError(true);
       }
     },
     [docId, sheetIndex],
@@ -455,8 +521,10 @@ export function SpreadsheetCanvasView({
       if (!searchOpen) {
         setSearchOpen(true);
       }
-      if (searchHits.length > 0) {
+      if (searchHits.length > 0 && searchedQueryRef.current === searchQuery.trim()) {
         jumpHit(activeHitIdx + delta);
+      } else {
+        void runSearch(searchQuery);
       }
       return;
     }
@@ -620,11 +688,25 @@ export function SpreadsheetCanvasView({
       }
       ctx.stroke();
 
-      // Lookup merge span helper
-      const findMerge = (r: number, c: number): SheetMergeRange | undefined =>
-        activeMergeList.find(
-          (m) => r >= m.start_row && r <= m.end_row && c >= m.start_col && c <= m.end_col,
-        );
+      // Merge lookup bounded by visible cells, not merge count x cells.
+      const mergeStartByCell = new Map<string, SheetMergeRange>();
+      const mergeCoveredCells = new Set<string>();
+      const visRowSet = new Set(visRows.map((r) => r.row));
+      const visColSet = new Set(visCols.map((c) => c.col));
+      for (const m of activeMergeList) {
+        if (visRowSet.has(m.start_row) && visColSet.has(m.start_col)) {
+          mergeStartByCell.set(`${m.start_row}:${m.start_col}`, m);
+        }
+        for (const vr of visRows) {
+          if (vr.row < m.start_row || vr.row > m.end_row) continue;
+          for (const vc of visCols) {
+            if (vc.col < m.start_col || vc.col > m.end_col) continue;
+            if (vr.row !== m.start_row || vc.col !== m.start_col) {
+              mergeCoveredCells.add(`${vr.row}:${vc.col}`);
+            }
+          }
+        }
+      }
 
       const measureText = (font: string, txt: string): number => {
         const key = `${font}|${txt.length}|${txt.slice(0, 24)}`;
@@ -641,20 +723,30 @@ export function SpreadsheetCanvasView({
       // Paint cells & merged spans
       for (const vr of visRows) {
         for (const vc of visCols) {
-          const merge = findMerge(vr.row, vc.col);
-          if (merge && (merge.start_row !== vr.row || merge.start_col !== vc.col)) {
+          if (mergeCoveredCells.has(`${vr.row}:${vc.col}`)) {
             continue;
           }
+          const merge = mergeStartByCell.get(`${vr.row}:${vc.col}`);
 
           let cellW = vc.w;
           let cellH = vr.h;
           if (merge) {
+            // Span accumulation stops at the viewport edge: a merge
+            // spanning to XFD must not iterate every column/row.
             cellW = 0;
-            for (let mc = merge.start_col; mc <= merge.end_col; mc += 1) {
+            for (
+              let mc = merge.start_col;
+              mc <= merge.end_col && cellW <= viewportSize.w;
+              mc += 1
+            ) {
               cellW += getColWidth(mc);
             }
             cellH = 0;
-            for (let mr = merge.start_row; mr <= merge.end_row; mr += 1) {
+            for (
+              let mr = merge.start_row;
+              mr <= merge.end_row && cellH <= viewportSize.h;
+              mr += 1
+            ) {
               cellH += getRowHeight(mr);
             }
           }
@@ -797,13 +889,52 @@ export function SpreadsheetCanvasView({
     MAX_VIRTUAL_PX,
   );
 
-  const virtualWidth = useMemo(() => {
-    let totalW = ROW_GUTTER;
-    for (let c = 0; c < totalCols; c += 1) {
-      totalW += getColWidth(c);
+  // Column geometry without scanning every column: default width for all
+  // columns plus deltas for the (sparse) customized/native-width columns.
+  // A far-column sheet (XFD = 16384 cols) stays O(custom widths), and
+  // scroll-to-column is a binary search over prefix sums.
+  const colGeometry = useMemo(() => {
+    const deltas = new Map<number, number>();
+    for (const [k, w] of Object.entries(nativeColWidths)) {
+      const col = Number(k);
+      if (col < totalCols) deltas.set(col, w - DEFAULT_COL_W);
     }
-    return totalW;
-  }, [totalCols, getColWidth]);
+    for (const [k, w] of Object.entries(colWidths)) {
+      const col = Number(k);
+      if (col < totalCols) deltas.set(col, w - DEFAULT_COL_W);
+    }
+    const cols = [...deltas.keys()].sort((a, b) => a - b);
+    const prefix: number[] = [];
+    let acc = 0;
+    for (const col of cols) {
+      acc += deltas.get(col) ?? 0;
+      prefix.push(acc);
+    }
+    const widthUpTo = (col: number): number => {
+      // Width of columns [0, col).
+      let lo = 0;
+      let hi = cols.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cols[mid] < col) lo = mid + 1;
+        else hi = mid;
+      }
+      return col * DEFAULT_COL_W + (lo > 0 ? prefix[lo - 1] : 0);
+    };
+    const colAtOffset = (offset: number): number => {
+      let lo = 0;
+      let hi = Math.max(0, totalCols - 1);
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (widthUpTo(mid) <= offset) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    };
+    return { widthUpTo, colAtOffset };
+  }, [colWidths, nativeColWidths, totalCols]);
+
+  const virtualWidth = ROW_GUTTER + colGeometry.widthUpTo(totalCols);
 
   function autoFitColumn(colIdx: number) {
     let maxLen = 6;
@@ -869,16 +1000,7 @@ export function SpreadsheetCanvasView({
       setRowStart((prev) => (prev === nextRow ? prev : nextRow));
     }
 
-    let accW = 0;
-    let nextCol = 0;
-    for (let c = 0; c < totalCols; c += 1) {
-      const cw = getColWidth(c);
-      if (accW + cw > el.scrollLeft) {
-        nextCol = c;
-        break;
-      }
-      accW += cw;
-    }
+    const nextCol = totalCols > 0 ? colGeometry.colAtOffset(el.scrollLeft) : 0;
     setColStart((prev) => (prev === nextCol ? prev : nextCol));
   }
 
@@ -906,6 +1028,15 @@ export function SpreadsheetCanvasView({
               {selectedCellInfo.formula}
             </span>
           )}
+          {copyNotice && (
+            <span data-testid="office-copy-notice" className="shrink-0 text-[11px] text-[var(--ov-muted)]">
+              {copyNotice === 'copied'
+                ? t('office_viewer.copied')
+                : copyNotice === 'truncated'
+                  ? t('office_viewer.copy_truncated')
+                  : t('office_viewer.copy_failed')}
+            </span>
+          )}
           <div
             data-testid="office-cell-value"
             className="min-w-0 flex-1 truncate rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-2 py-0.5 font-mono text-[11px]"
@@ -929,7 +1060,11 @@ export function SpreadsheetCanvasView({
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
-                if (searchHits.length > 0 && searchQuery.trim() !== '') {
+                if (
+                  searchHits.length > 0 &&
+                  searchedQueryRef.current === searchQuery.trim() &&
+                  searchQuery.trim() !== ''
+                ) {
                   jumpHit(e.shiftKey ? activeHitIdx - 1 : activeHitIdx + 1);
                 } else {
                   void runSearch(searchQuery);
@@ -961,6 +1096,11 @@ export function SpreadsheetCanvasView({
                 shown: searchHits.length,
                 total: searchTotalHits,
               })}
+            </span>
+          )}
+          {searchError && (
+            <span data-testid="office-search-error" className="shrink-0 text-[11px] text-red-600">
+              {t('office_viewer.search_failed')}
             </span>
           )}
           <button
@@ -1006,7 +1146,7 @@ export function SpreadsheetCanvasView({
         <button
           type="button"
           data-testid="xlsx-copy-cell-btn"
-          aria-label={copiedNotice ? t('office_viewer.copied') : t('office_viewer.copy_cell')}
+          aria-label={copyNotice === 'copied' ? t('office_viewer.copied') : t('office_viewer.copy_cell')}
           onClick={copySelection}
           className="ov-btn-ghost ov-md-tool"
         >
@@ -1020,7 +1160,7 @@ export function SpreadsheetCanvasView({
           <span
             data-testid="office-complex-notice"
             title={formatOfficeComplexNotice(info, t)}
-            className="hidden min-w-0 truncate text-[11px] md:inline"
+            className="block max-w-[420px] break-words text-[11px]"
           >
             {formatOfficeComplexNotice(info, t)}
           </span>
@@ -1042,6 +1182,23 @@ export function SpreadsheetCanvasView({
           {t('office_viewer.meta_dims', { rows: fmtRows, cols: fmtCols })}
         </span>
       </ViewerStatusItems>
+
+      {rangeError && (
+        <div
+          data-testid="office-range-error"
+          className="flex shrink-0 items-center gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1.5 text-xs"
+        >
+          <span className="min-w-0 flex-1 truncate">{t('office_viewer.load_failed')}</span>
+          <button
+            type="button"
+            data-testid="office-range-retry"
+            className="ov-btn-ghost shrink-0"
+            onClick={() => setRangeRetryNonce((n) => n + 1)}
+          >
+            {t('office_viewer.retry')}
+          </button>
+        </div>
+      )}
 
       {/* Decoupled Canvas Layer + Virtual Scrollbar Overlay */}
       <div ref={stageRef} className="relative min-h-0 flex-1 overflow-hidden">
@@ -1069,6 +1226,15 @@ export function SpreadsheetCanvasView({
             key={sh.index}
             type="button"
             onClick={() => {
+              searchSeqRef.current += 1;
+              searchedQueryRef.current = '';
+              setSearchHits([]);
+              setSearchTotalHits(0);
+              setSearchTruncated(false);
+              setSearchError(false);
+              setRangeData(null);
+              setHeaderRangeData(null);
+              setRangeError(false);
               setSheetIndex(sh.index);
               setFreezeOverride(null);
               setRowStart(0);

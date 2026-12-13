@@ -3,51 +3,215 @@ use ammonia::Builder;
 use omniview_core::{AppError, ResourceHandle};
 use roxmltree::{Document, Node};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read, Seek};
 use std::sync::{Arc, Mutex, RwLock};
 use zip::ZipArchive;
 
 pub const MAX_ZIP_ENTRIES: usize = 20_000;
+/// Hard cap for a single part we actually decompress into memory (media, sheet XML).
 pub const MAX_SINGLE_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+/// Cap on the summed uncompressed size of *core* parts (parts parsed at open time).
+/// Non-core parts (media, embeddings, unviewed slides/sheets) are never decompressed
+/// at open, so they do not count against this budget.
 pub const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
-pub const MAX_TEXT_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+/// Absolute sanity cap on declared uncompressed size of the whole archive.
+pub const MAX_ARCHIVE_DECLARED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// Cap for a single XML/text part read into memory. Raised from 16 MiB: long
+/// documents legitimately exceed that in `word/document.xml`.
+pub const MAX_TEXT_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
 pub const MEDIA_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 pub const MEDIA_CACHE_MAX_ITEMS: usize = 64;
+/// Maximum XML element nesting accepted before parsing. Recursive renderers
+/// (sdt/ins/AlternateContent/tables/shape groups/SVG) walk the parsed tree, so
+/// unbounded nesting is a stack-overflow vector; legitimate OOXML stays far
+/// below this.
+pub const MAX_XML_DEPTH: usize = 256;
+const MAX_COMPRESSION_RATIO: u64 = 200;
+const RATIO_CHECK_MIN_BYTES: u64 = 1024 * 1024;
+
+/// Outcome of tiered ZIP validation: oversized non-core parts are skipped
+/// (never decompressed) and surfaced as complex-element reasons instead of
+/// rejecting the whole document.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ZipValidation {
+    pub complex_reasons: Vec<String>,
+}
+
+/// Parts that must be parsed to open/render the document. Oversized or
+/// zip-bomb core parts reject the document; anything else is deferrable.
+fn is_core_part(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower == "[content_types].xml" || lower.starts_with("_rels/") {
+        return true;
+    }
+    if lower.contains("/_rels/") && lower.ends_with(".rels") {
+        return true;
+    }
+    // Only parts parsed eagerly at open (or by calamine's workbook load)
+    // reject the document when oversized. Styles, numbering, notes,
+    // headers/footers, masters/layouts/themes degrade visibly instead.
+    matches!(
+        lower.as_str(),
+        "word/document.xml"
+            | "ppt/presentation.xml"
+            | "xl/workbook.xml"
+            | "xl/styles.xml"
+            | "xl/sharedstrings.xml"
+            | "content.xml"
+            | "meta.xml"
+            | "styles.xml"
+    )
+}
+
+/// True when a ZIP entry name would escape the archive root after segment
+/// normalization. Legal names such as `a..b.png` or `dir/a:b.png` pass: we
+/// never extract to the filesystem, entries are only looked up by name.
+fn is_unsafe_zip_path(name: &str) -> bool {
+    if name.starts_with('/') || name.starts_with('\\') {
+        return true;
+    }
+    let bytes = name.as_bytes();
+    // Drive-absolute `C:/...` or `C:\...`
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'/' || bytes[2] == b'\\')
+    {
+        return true;
+    }
+    name.split(['/', '\\']).any(|seg| seg == "..")
+}
 
 pub(crate) fn validate_zip_archive<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
-) -> Result<(), AppError> {
+) -> Result<ZipValidation, AppError> {
     if archive.len() > MAX_ZIP_ENTRIES {
         return Err(AppError::corrupted_document(
             "zip archive exceeds entry limit",
         ));
     }
-    let mut total_uncompressed: u64 = 0;
+    let mut core_uncompressed: u64 = 0;
+    let mut declared_total: u64 = 0;
+    let mut reasons: BTreeSet<String> = BTreeSet::new();
     for i in 0..archive.len() {
         let file = archive
             .by_index(i)
             .map_err(|_| AppError::corrupted_document("corrupted zip entry"))?;
         let name = file.name();
-        if name.starts_with('/')
-            || name.starts_with('\\')
-            || name.contains("..")
-            || name.contains(':')
-        {
+        if is_unsafe_zip_path(name) {
             return Err(AppError::corrupted_document("unsafe zip archive path"));
         }
         let size = file.size();
-        if size > MAX_SINGLE_ENTRY_BYTES {
-            return Err(AppError::corrupted_document("zip entry exceeds size limit"));
-        }
-        total_uncompressed = total_uncompressed.saturating_add(size);
-        if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES {
+        declared_total = declared_total.saturating_add(size);
+        if declared_total > MAX_ARCHIVE_DECLARED_BYTES {
             return Err(AppError::corrupted_document(
                 "zip archive exceeds uncompressed size limit",
             ));
         }
+        let compressed = file.compressed_size().max(1);
+        let ratio_bomb = size > RATIO_CHECK_MIN_BYTES && size / compressed > MAX_COMPRESSION_RATIO;
+        if is_core_part(name) {
+            if size > MAX_SINGLE_ENTRY_BYTES {
+                return Err(AppError::corrupted_document(
+                    "core zip entry exceeds size limit",
+                ));
+            }
+            if ratio_bomb {
+                return Err(AppError::corrupted_document(
+                    "core zip entry exceeds compression ratio limit",
+                ));
+            }
+            core_uncompressed = core_uncompressed.saturating_add(size);
+            if core_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(AppError::corrupted_document(
+                    "zip archive exceeds uncompressed size limit",
+                ));
+            }
+        } else if size > MAX_SINGLE_ENTRY_BYTES || ratio_bomb {
+            // Unrelated large media / OLE / unviewed slide or sheet: skip it.
+            // It is only decompressed on demand, where the per-part limit in
+            // read_zip_bytes_limited still applies.
+            reasons.insert("large_media".to_string());
+        }
     }
-    Ok(())
+    Ok(ZipValidation {
+        complex_reasons: reasons.into_iter().collect(),
+    })
+}
+
+/// Scan XML text for element nesting depth without building a tree.
+/// Handles comments, CDATA, processing instructions and quoted attributes.
+pub(crate) fn xml_depth_exceeds(xml: &str, max_depth: usize) -> bool {
+    let bytes = xml.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let rest = &xml[i..];
+        if rest.starts_with("<!--") {
+            match rest.find("-->") {
+                Some(end) => i += end + 3,
+                None => return false,
+            }
+            continue;
+        }
+        if rest.starts_with("<![CDATA[") {
+            match rest.find("]]>") {
+                Some(end) => i += end + 3,
+                None => return false,
+            }
+            continue;
+        }
+        if rest.starts_with("<?") {
+            match rest.find("?>") {
+                Some(end) => i += end + 2,
+                None => return false,
+            }
+            continue;
+        }
+        if rest.starts_with("<!") {
+            match rest.find('>') {
+                Some(end) => i += end + 1,
+                None => return false,
+            }
+            continue;
+        }
+        // Element tag: find closing '>' respecting quoted attribute values.
+        let mut j = i + 1;
+        let mut quote: u8 = 0;
+        while j < bytes.len() {
+            let b = bytes[j];
+            if quote != 0 {
+                if b == quote {
+                    quote = 0;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = b;
+            } else if b == b'>' {
+                break;
+            }
+            j += 1;
+        }
+        if j >= bytes.len() {
+            return false;
+        }
+        let closing = rest.starts_with("</");
+        let self_closing = j > i && bytes[j - 1] == b'/';
+        if closing {
+            depth = depth.saturating_sub(1);
+        } else if !self_closing {
+            depth += 1;
+            if depth > max_depth {
+                return true;
+            }
+        }
+        i = j + 1;
+    }
+    false
 }
 
 fn read_entry_limited<R: Read>(
@@ -87,14 +251,41 @@ pub(crate) fn read_zip_bytes_limited<R: Read + Seek>(
     read_entry_limited(entry, path, max_bytes, declared_size)
 }
 
+/// Read at most `max_bytes` from the start of an entry (for bounded scans
+/// such as slide titles); oversized entries are truncated, not rejected.
+pub(crate) fn read_zip_bytes_prefix<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    path: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, AppError> {
+    let entry = archive
+        .by_name(path)
+        .map_err(|_| AppError::corrupted_document(format!("missing archive part {path}")))?;
+    let mut buf = Vec::new();
+    entry
+        .take(max_bytes)
+        .read_to_end(&mut buf)
+        .map_err(|_| AppError::corrupted_document(format!("failed reading archive part {path}")))?;
+    Ok(buf)
+}
+
 pub(crate) fn read_zip_text_limited<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     path: &str,
     max_bytes: u64,
 ) -> Result<String, AppError> {
     let bytes = read_zip_bytes_limited(archive, path, max_bytes)?;
-    String::from_utf8(bytes)
-        .map_err(|_| AppError::corrupted_document(format!("invalid utf8 in {path}")))
+    let text = String::from_utf8(bytes)
+        .map_err(|_| AppError::corrupted_document(format!("invalid utf8 in {path}")))?;
+    let lower = path.to_ascii_lowercase();
+    if (lower.ends_with(".xml") || lower.ends_with(".rels") || lower.ends_with(".xml.rels"))
+        && xml_depth_exceeds(&text, MAX_XML_DEPTH)
+    {
+        return Err(AppError::corrupted_document(format!(
+            "archive part {path} exceeds xml depth limit"
+        )));
+    }
+    Ok(text)
 }
 
 pub(crate) fn normalize_ooxml_target(base_dir: &str, target: &str) -> Option<String> {
@@ -123,22 +314,36 @@ pub(crate) fn normalize_ooxml_target(base_dir: &str, target: &str) -> Option<Str
     Some(parts.join("/"))
 }
 
-pub(crate) fn guess_media_mime(path: &str) -> &'static str {
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".png") {
-        "image/png"
-    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-        "image/jpeg"
-    } else if lower.ends_with(".webp") {
-        "image/webp"
-    } else if lower.ends_with(".gif") {
-        "image/gif"
-    } else if lower.ends_with(".svg") {
-        "image/svg+xml"
-    } else if lower.ends_with(".bmp") {
-        "image/bmp"
+/// Determine media type from magic bytes, not the (attacker-controlled)
+/// extension. Returns None for content that is not a recognized image.
+pub(crate) fn sniff_media_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("image/bmp")
+    } else if bytes.len() >= 4 && &bytes[0..4] == b"\x00\x00\x01\x00" {
+        Some("image/x-icon")
+    } else if bytes.starts_with(b"II*\x00") || bytes.starts_with(b"MM\x00*") {
+        Some("image/tiff")
     } else {
-        "application/octet-stream"
+        // SVG is text: allow an XML prolog / comments before the root element.
+        let head = &bytes[..bytes.len().min(4096)];
+        let text = std::str::from_utf8(head).ok()?;
+        let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+        if trimmed.starts_with("<svg")
+            || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"))
+            || (trimmed.starts_with("<!--") && trimmed.contains("<svg"))
+        {
+            Some("image/svg+xml")
+        } else {
+            None
+        }
     }
 }
 
@@ -330,6 +535,9 @@ fn serialize_svg_node(node: Node<'_, '_>, is_root: bool, out: &mut String) {
 
 pub(crate) fn sanitize_svg_bytes(raw: &[u8]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(raw).ok()?;
+    if xml_depth_exceeds(text, MAX_XML_DEPTH) {
+        return None;
+    }
     let doc = Document::parse(text).ok()?;
     let root = doc.root_element();
     if root.tag_name().name() != "svg" {
@@ -469,10 +677,22 @@ impl LazyMediaStore {
         let reader = self.resource.open_seekable_reader()?;
         let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
             .map_err(|_| AppError::corrupted_document("invalid office zip archive"))?;
+        // Re-validate on every reopen: the file may have been replaced since
+        // the document was opened.
+        validate_zip_archive(&mut archive)?;
 
         let raw_bytes =
             read_zip_bytes_limited(&mut archive, &archive_path, MAX_SINGLE_ENTRY_BYTES)?;
-        let mime = guess_media_mime(&archive_path);
+        // Magic bytes win over the extension; unrecognized content (e.g. HTML
+        // or script renamed to .png) is refused rather than served.
+        let mime = match sniff_media_mime(&raw_bytes) {
+            Some(m) => m,
+            None => {
+                return Err(AppError::corrupted_document(
+                    "embedded media has unrecognized content type",
+                ))
+            }
+        };
         let final_bytes = if mime == "image/svg+xml" {
             sanitize_svg_bytes(&raw_bytes)
                 .ok_or_else(|| AppError::corrupted_document("unsafe or malformed svg media"))?
@@ -598,7 +818,79 @@ fn is_safe_css_value(prop: &str, val: &str) -> bool {
     true
 }
 
-pub(crate) fn sanitize_inline_css(raw: &str) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CssPolicy {
+    /// Flowing document: absolutely positioned shapes must stay bounded and
+    /// must never intercept clicks or stack above app chrome.
+    Docx,
+    /// Slide stage: content is clipped by the stage container, so positioning
+    /// is freer but still bounded.
+    Slide,
+}
+
+/// Rewrite every `<number>px` length in a value clamped to `[min, max]`.
+fn clamp_css_px_lengths(val: &str, min: f64, max: f64) -> String {
+    let mut out = String::with_capacity(val.len());
+    let bytes = val.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let is_num_start = bytes[i].is_ascii_digit()
+            || (bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit())
+            || (bytes[i] == b'.' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit());
+        if is_num_start {
+            let start = i;
+            if bytes[i] == b'-' {
+                i += 1;
+            }
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            if val[i..].starts_with("px") {
+                if let Ok(n) = val[start..i].parse::<f64>() {
+                    out.push_str(&format!("{}px", n.clamp(min, max)));
+                    i += 2;
+                    continue;
+                }
+            }
+            out.push_str(&val[start..i]);
+            continue;
+        }
+        // Copy one UTF-8 char.
+        let ch_len = val[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&val[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
+}
+
+fn sanitize_transform(val: &str) -> Option<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for part in val.split_whitespace() {
+        let lower = part.to_ascii_lowercase();
+        if let Some(inner) = lower
+            .strip_prefix("rotate(")
+            .and_then(|r| r.strip_suffix("deg)"))
+        {
+            if let Ok(deg) = inner.parse::<f64>() {
+                kept.push(format!("rotate({}deg)", deg.clamp(-360.0, 360.0)));
+            }
+        } else if matches!(
+            lower.as_str(),
+            "scalex(-1)" | "scaley(-1)" | "scale(-1)" | "scale(1)"
+        ) {
+            kept.push(part.to_string());
+        }
+        // translate/matrix/skew etc. are dropped: they can move content over
+        // UI chrome outside its layout box.
+    }
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(" "))
+    }
+}
+
+fn sanitize_inline_css(raw: &str, policy: CssPolicy) -> String {
     let mut kept = Vec::new();
     for decl in raw.split(';') {
         let trimmed = decl.trim();
@@ -610,40 +902,170 @@ pub(crate) fn sanitize_inline_css(raw: &str) -> String {
         };
         let prop = prop_raw.trim().to_ascii_lowercase();
         let val = val_raw.trim();
-        if is_allowed_inline_css_prop(&prop) && is_safe_css_value(&prop, val) {
-            kept.push(format!("{prop}:{val}"));
+        if !is_allowed_inline_css_prop(&prop) || !is_safe_css_value(&prop, val) {
+            continue;
         }
+        let lower = val.to_ascii_lowercase();
+        let sanitized: Option<String> = match prop.as_str() {
+            "pointer-events" => match policy {
+                // Document shapes never intercept clicks meant for the app.
+                CssPolicy::Docx => {
+                    if lower == "none" {
+                        Some(val.to_string())
+                    } else {
+                        None
+                    }
+                }
+                CssPolicy::Slide => {
+                    if matches!(lower.as_str(), "none" | "auto") {
+                        Some(val.to_string())
+                    } else {
+                        None
+                    }
+                }
+            },
+            "z-index" => val.parse::<i64>().ok().map(|z| {
+                let cap = match policy {
+                    CssPolicy::Docx => 5,
+                    CssPolicy::Slide => 1000,
+                };
+                z.clamp(0, cap).to_string()
+            }),
+            "transform" => sanitize_transform(val),
+            "left" | "right" => Some(clamp_css_px_lengths(
+                val,
+                match policy {
+                    CssPolicy::Docx => 0.0,
+                    CssPolicy::Slide => -2000.0,
+                },
+                4000.0,
+            )),
+            "top" | "bottom" => Some(clamp_css_px_lengths(
+                val,
+                match policy {
+                    CssPolicy::Docx => 0.0,
+                    CssPolicy::Slide => -2000.0,
+                },
+                6000.0,
+            )),
+            "width" | "min-width" | "max-width" => Some(clamp_css_px_lengths(val, 0.0, 4000.0)),
+            "height" | "min-height" | "max-height" => Some(clamp_css_px_lengths(val, 0.0, 6000.0)),
+            "font-size" => Some(clamp_css_px_lengths(val, 6.0, 200.0)),
+            _ if prop.starts_with("margin") || prop.starts_with("padding") => {
+                Some(clamp_css_px_lengths(val, -200.0, 1000.0))
+            }
+            _ => Some(val.to_string()),
+        };
+        if let Some(v) = sanitized {
+            kept.push(format!("{prop}:{v}"));
+        }
+    }
+    // Absolutely positioned document shapes are decorative overlays: they
+    // must never intercept clicks meant for text or app chrome.
+    if policy == CssPolicy::Docx
+        && kept.iter().any(|d| d == "position:absolute")
+        && !kept.iter().any(|d| d.starts_with("pointer-events:"))
+    {
+        kept.push("pointer-events:none".to_string());
     }
     kept.join(";")
 }
 
-fn office_style_filter<'a>(
+/// Explicit external-link scheme whitelist. Internal anchors must use our
+/// `ov-` namespace so document content cannot forge app anchors.
+fn is_allowed_href(value: &str) -> bool {
+    let v = value.trim();
+    if v.is_empty() || v.chars().any(|c| c.is_control() || c == '\\') || v.starts_with("//") {
+        return false;
+    }
+    if let Some(frag) = v.strip_prefix('#') {
+        return frag.starts_with("ov-")
+            && frag
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    }
+    let Some((scheme, rest)) = v.split_once(':') else {
+        return false;
+    };
+    if !scheme
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        || !scheme
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => rest.starts_with("//") && rest.len() > 2,
+        "mailto" | "tel" => !rest.is_empty(),
+        _ => false,
+    }
+}
+
+fn is_ov_prefixed_token(token: &str) -> bool {
+    token.starts_with("ov-")
+        && token.len() > 3
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn office_attribute_filter<'a>(
+    policy: CssPolicy,
     _element: &str,
     attribute: &str,
     value: &'a str,
 ) -> Option<Cow<'a, str>> {
-    if attribute == "style" {
-        let clean = sanitize_inline_css(value);
-        if clean.is_empty() {
-            None
-        } else {
-            Some(Cow::Owned(clean))
+    match attribute {
+        "style" => {
+            let clean = sanitize_inline_css(value, policy);
+            if clean.is_empty() {
+                None
+            } else {
+                Some(Cow::Owned(clean))
+            }
         }
-    } else if matches!(attribute, "fill" | "stroke") && value.to_ascii_lowercase().contains("url(")
-    {
-        let trim = value.trim();
-        let ok = trim.starts_with("url(#")
-            && trim.ends_with(')')
-            && trim[5..trim.len() - 1]
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-        if ok {
-            Some(Cow::Borrowed(trim))
-        } else {
-            None
+        "href" => {
+            if is_allowed_href(value) {
+                Some(Cow::Borrowed(value.trim()))
+            } else {
+                None
+            }
         }
-    } else {
-        Some(Cow::Borrowed(value))
+        "id" => {
+            if is_ov_prefixed_token(value.trim()) {
+                Some(Cow::Borrowed(value.trim()))
+            } else {
+                None
+            }
+        }
+        "class" => {
+            let kept: Vec<&str> = value
+                .split_whitespace()
+                .filter(|t| is_ov_prefixed_token(t))
+                .collect();
+            if kept.is_empty() {
+                None
+            } else {
+                Some(Cow::Owned(kept.join(" ")))
+            }
+        }
+        "fill" | "stroke" if value.to_ascii_lowercase().contains("url(") => {
+            let trim = value.trim();
+            let ok = trim.starts_with("url(#ov-")
+                && trim.ends_with(')')
+                && trim[5..trim.len() - 1]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+            if ok {
+                Some(Cow::Borrowed(trim))
+            } else {
+                None
+            }
+        }
+        _ => Some(Cow::Borrowed(value)),
     }
 }
 
@@ -833,7 +1255,8 @@ pub(crate) fn sanitize_office_html(raw: &str) -> String {
         .add_tag_attributes("polyline", office_svg_attrs)
         .add_tag_attributes("polygon", office_svg_attrs)
         .link_rel(Some("noopener noreferrer"))
-        .attribute_filter(office_style_filter)
+        .url_schemes(HashSet::from(["http", "https", "mailto", "tel"]))
+        .attribute_filter(|el, attr, val| office_attribute_filter(CssPolicy::Docx, el, attr, val))
         .clean(raw)
         .to_string()
 }
@@ -993,7 +1416,8 @@ pub(crate) fn sanitize_slide_html(raw: &str) -> String {
         .add_tag_attributes("polyline", svg_attrs)
         .add_tag_attributes("polygon", svg_attrs)
         .link_rel(Some("noopener noreferrer"))
-        .attribute_filter(office_style_filter)
+        .url_schemes(HashSet::from(["http", "https", "mailto", "tel"]))
+        .attribute_filter(|el, attr, val| office_attribute_filter(CssPolicy::Slide, el, attr, val))
         .clean(raw)
         .to_string()
 }
@@ -1162,5 +1586,162 @@ mod tests {
         assert!(slide_html.contains("<svg"), "got: {slide_html}");
         assert!(slide_html.contains("<rect"), "got: {slide_html}");
         assert!(slide_html.contains("#2563eb"), "got: {slide_html}");
+    }
+    fn build_zip_deflated(entries: &[(&str, usize)]) -> Vec<u8> {
+        // Entries filled with zeros, deflated: declared size is large while
+        // the archive itself stays tiny.
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            let chunk = vec![0u8; 1024 * 1024];
+            for (name, mib) in entries {
+                zw.start_file(*name, opts).expect("start");
+                for _ in 0..*mib {
+                    zw.write_all(&chunk).expect("write");
+                }
+            }
+            zw.finish().expect("finish");
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn tiered_zip_validation_skips_large_media_but_rejects_core_bombs() {
+        // Unrelated 40 MiB video + OLE embedding: skipped with a reason.
+        let zip = build_zip_deflated(&[
+            ("word/document.xml", 1),
+            ("word/media/video.mp4", 40),
+            ("word/embeddings/oleObject1.bin", 40),
+        ]);
+        let mut archive = ZipArchive::new(Cursor::new(zip)).unwrap();
+        let validation = validate_zip_archive(&mut archive).expect("large media must not reject");
+        assert!(validation
+            .complex_reasons
+            .contains(&"large_media".to_string()));
+
+        // Total declared size far beyond the old 256 MiB cap, all non-core.
+        let many: Vec<(String, usize)> = (0..9)
+            .map(|i| (format!("ppt/media/movie{i}.mp4"), 40))
+            .collect();
+        let refs: Vec<(&str, usize)> = many.iter().map(|(n, m)| (n.as_str(), *m)).collect();
+        let zip = build_zip_deflated(&refs);
+        let mut archive = ZipArchive::new(Cursor::new(zip)).unwrap();
+        assert!(validate_zip_archive(&mut archive).is_ok());
+
+        // Oversized core part still rejects.
+        let zip = build_zip_deflated(&[("word/document.xml", 40)]);
+        let mut archive = ZipArchive::new(Cursor::new(zip)).unwrap();
+        assert!(validate_zip_archive(&mut archive).is_err());
+
+        // Compression-ratio bomb in a core part rejects even below size cap.
+        let zip = build_zip_deflated(&[("xl/sharedStrings.xml", 4)]);
+        let mut archive = ZipArchive::new(Cursor::new(zip)).unwrap();
+        assert!(validate_zip_archive(&mut archive).is_err());
+    }
+
+    #[test]
+    fn zip_path_validation_allows_legal_dots_and_colons() {
+        for ok_name in [
+            "word/media/a..b.png",
+            "word/media/dir/a:b.png",
+            "a.../b.xml",
+        ] {
+            let zip = build_zip(&[(ok_name, b"x")]);
+            let mut archive = ZipArchive::new(Cursor::new(zip)).unwrap();
+            assert!(
+                validate_zip_archive(&mut archive).is_ok(),
+                "{ok_name} should be allowed"
+            );
+        }
+        for bad_name in [
+            "../evil.xml",
+            "word/../../evil.xml",
+            "word\\..\\evil.xml",
+            "/abs.xml",
+        ] {
+            let zip = build_zip(&[(bad_name, b"x")]);
+            let mut archive = ZipArchive::new(Cursor::new(zip)).unwrap();
+            assert!(
+                validate_zip_archive(&mut archive).is_err(),
+                "{bad_name} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn prefixed_zip_archive_is_recognized() {
+        let zip = build_zip(&[("word/document.xml", b"<w:document/>")]);
+        let mut prefixed = b"SELF-EXTRACTING-STUB-PREFIX".to_vec();
+        prefixed.extend_from_slice(&zip);
+        let mut archive = ZipArchive::new(Cursor::new(prefixed)).expect("prefixed zip opens");
+        assert!(validate_zip_archive(&mut archive).is_ok());
+        let text = read_zip_text_limited(&mut archive, "word/document.xml", 1024)
+            .expect("read prefixed entry");
+        assert!(text.contains("w:document"));
+    }
+
+    #[test]
+    fn xml_depth_guard_rejects_deep_nesting() {
+        let deep = format!("{}x{}", "<a>".repeat(400), "</a>".repeat(400));
+        assert!(xml_depth_exceeds(&deep, MAX_XML_DEPTH));
+        let shallow = format!("{}x{}", "<a>".repeat(50), "</a>".repeat(50));
+        assert!(!xml_depth_exceeds(&shallow, MAX_XML_DEPTH));
+        // Comments / CDATA / quoted attrs must not count as nesting.
+        let tricky = format!(
+            "<a title=\"{}\"><!-- {} --><![CDATA[{}]]></a>",
+            "<b>".repeat(400),
+            "<b>".repeat(400),
+            "<b>".repeat(400)
+        );
+        assert!(!xml_depth_exceeds(&tricky, MAX_XML_DEPTH));
+
+        let zip = build_zip(&[("word/document.xml", deep.as_bytes())]);
+        let mut archive = ZipArchive::new(Cursor::new(zip)).unwrap();
+        assert!(read_zip_text_limited(&mut archive, "word/document.xml", 1 << 20).is_err());
+    }
+
+    #[test]
+    fn docx_sanitizer_bounds_positioning_and_forged_anchors() {
+        let html = sanitize_office_html(
+            r##"<div id="app-root" class="ov-docx-shape evil" style="position:absolute;left:-99999px;top:-99999px;width:99999px;height:99999px;z-index:99999;pointer-events:auto;transform:translate(5000px,5000px) rotate(720deg)">x</div><a href="javascript:alert(1)">a</a><a href="data:text/html;base64,PHNjcmlwdD4=">b</a><a href="//evil.test/x">c</a><a href="relative/path">d</a><a href="https://example.com/x">e</a><a href="mailto:a@example.com">f</a><a href="#ov-fn-1">g</a><a href="#app-root">h</a><p id="ov-p-3" class="ov-align-center">i</p>"##,
+        );
+        assert!(!html.contains("app-root"), "got: {html}");
+        assert!(!html.contains("evil"), "got: {html}");
+        assert!(html.contains("ov-docx-shape"), "got: {html}");
+        assert!(!html.contains("-99999"), "got: {html}");
+        assert!(!html.contains("99999"), "got: {html}");
+        assert!(!html.contains("pointer-events:auto"), "got: {html}");
+        assert!(!html.contains("translate"), "got: {html}");
+        assert!(html.contains("rotate(360deg)"), "got: {html}");
+        assert!(!html.contains("javascript:"), "got: {html}");
+        assert!(!html.contains("data:text"), "got: {html}");
+        assert!(!html.contains("evil.test"), "got: {html}");
+        assert!(!html.contains("relative/path"), "got: {html}");
+        assert!(html.contains("https://example.com/x"), "got: {html}");
+        assert!(html.contains("mailto:a@example.com"), "got: {html}");
+        assert!(html.contains("href=\"#ov-fn-1\""), "got: {html}");
+        assert!(html.contains("id=\"ov-p-3\""), "got: {html}");
+    }
+
+    #[test]
+    fn media_mime_comes_from_magic_bytes_not_extension() {
+        let zip_bytes = build_zip(&[
+            ("word/media/fake.png", b"\xff\xd8\xff\xe0jpeg-bytes"),
+            (
+                "word/media/evil.png",
+                b"<html><script>alert(1)</script></html>",
+            ),
+        ]);
+        let handle = Arc::new(CountingMemHandle::new(zip_bytes));
+        let paths = HashMap::from([
+            ("fake".to_string(), "word/media/fake.png".to_string()),
+            ("evil".to_string(), "word/media/evil.png".to_string()),
+        ]);
+        let store = LazyMediaStore::new(handle, paths);
+        let (_, mime) = store.read_media("fake").expect("jpeg in png clothing");
+        assert_eq!(mime, "image/jpeg");
+        assert!(store.read_media("evil").is_err());
     }
 }

@@ -12,6 +12,8 @@ const REASON_KEYS: Readonly<Record<string, string>> = {
   math: 'office_viewer.reason_math',
   smartart: 'office_viewer.reason_smartart',
   ole_objects: 'office_viewer.reason_ole_objects',
+  large_media: 'office_viewer.reason_large_media',
+  styles_truncated: 'office_viewer.reason_styles_truncated',
 };
 
 export function formatOfficeComplexNotice(

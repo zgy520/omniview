@@ -4,8 +4,8 @@ pub mod theme;
 use self::shapes::{render_sp_tree, PlaceholderDefaults, SlideRenderCtx};
 use self::theme::{resolve_bg, PptxTheme, SlideBackground};
 use crate::archive::{
-    normalize_ooxml_target, read_zip_text_limited, sanitize_slide_html, validate_zip_archive,
-    LazyMediaStore, MAX_TEXT_ENTRY_BYTES,
+    normalize_ooxml_target, read_zip_bytes_prefix, read_zip_text_limited, sanitize_slide_html,
+    validate_zip_archive, LazyMediaStore, MAX_TEXT_ENTRY_BYTES,
 };
 use crate::docx::escape_html_text;
 use crate::docx::styles::attr_local;
@@ -22,12 +22,15 @@ const MAX_CACHED_SLIDE_BYTES: usize = 16 * 1024 * 1024;
 const LOGICAL_CANVAS_W: f64 = 960.0;
 
 fn estimate_slide_bytes(slide: &PptxSlideContent) -> usize {
+    // Include String capacity / allocation overhead headroom.
     slide
         .html
         .len()
         .saturating_add(slide.title.len())
         .saturating_add(slide.notes.as_ref().map_or(0, String::len))
-        .saturating_add(256)
+        .saturating_mul(5)
+        .saturating_div(4)
+        .saturating_add(512)
 }
 
 struct SlideCache {
@@ -62,6 +65,11 @@ impl SlideCache {
 
     fn insert(&mut self, idx: u32, slide: PptxSlideContent) {
         let bytes = estimate_slide_bytes(&slide);
+        // Hard budget: a single slide larger than the whole cache is served
+        // transiently, never resident.
+        if bytes > self.max_bytes {
+            return;
+        }
         if let Some((_, prev_bytes)) = self.slides.remove(&idx) {
             self.total_bytes = self.total_bytes.saturating_sub(prev_bytes);
             if let Some(pos) = self.order.iter().position(|&x| x == idx) {
@@ -106,6 +114,21 @@ pub struct PptxDoc {
     pub complex_element_reasons: Vec<String>,
     pub media: LazyMediaStore,
     cache: Mutex<SlideCache>,
+    layout_cache: Mutex<HashMap<String, Arc<LayoutBundle>>>,
+}
+
+/// Parsed master/layout/theme bundle shared by slides using the same layout,
+/// so get_slide does not re-read and re-parse them for every slide.
+#[derive(Clone)]
+struct LayoutBundle {
+    master_xml: Option<Arc<str>>,
+    layout_xml: Option<Arc<str>>,
+    master_rels: HashMap<String, String>,
+    layout_rels: HashMap<String, String>,
+    placeholders: PlaceholderDefaults,
+    theme: PptxTheme,
+    inherited_bg: Option<(SlideBackground, HashMap<String, String>, &'static str)>,
+    estimated_bytes: usize,
 }
 
 impl PptxDoc {
@@ -113,7 +136,7 @@ impl PptxDoc {
         let reader = resource.open_seekable_reader()?;
         let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
             .map_err(|_| AppError::corrupted_document("invalid pptx zip archive"))?;
-        validate_zip_archive(&mut archive)?;
+        let validation = validate_zip_archive(&mut archive)?;
 
         let pres_xml =
             read_zip_text_limited(&mut archive, "ppt/presentation.xml", MAX_TEXT_ENTRY_BYTES)?;
@@ -166,26 +189,41 @@ impl PptxDoc {
             return Err(AppError::corrupted_document("pptx has no slides"));
         }
 
-        // Fast lightweight title & complexity scan only (shapes/layouts/notes are parsed lazily on get_slide).
+        // Bounded title scan: opening a deck must not parse every slide.
+        // Read only a prefix of each slide, cap the number of slides scanned
+        // and the total bytes; unscanned slides get an empty title and the
+        // UI falls back to a localized slide counter. An oversized unviewed
+        // slide therefore cannot reject or stall the open.
+        const TITLE_SCAN_MAX_SLIDES: usize = 200;
+        const TITLE_SCAN_PREFIX_BYTES: u64 = 256 * 1024;
+        const TITLE_SCAN_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
         let mut summaries = Vec::with_capacity(slide_paths.len());
-        let mut complex_reasons = std::collections::BTreeSet::new();
+        let mut complex_reasons: std::collections::BTreeSet<String> =
+            validation.complex_reasons.into_iter().collect();
+        let mut scanned_bytes: u64 = 0;
         for (idx, slide_path) in slide_paths.iter().enumerate() {
-            let slide_xml = read_zip_text_limited(&mut archive, slide_path, MAX_TEXT_ENTRY_BYTES)?;
-            if slide_xml.contains("<c:chart") || slide_xml.contains(":chart") {
-                complex_reasons.insert("charts".to_string());
+            let mut title = String::new();
+            if idx < TITLE_SCAN_MAX_SLIDES && scanned_bytes < TITLE_SCAN_TOTAL_BYTES {
+                if let Ok(prefix) =
+                    read_zip_bytes_prefix(&mut archive, slide_path, TITLE_SCAN_PREFIX_BYTES)
+                {
+                    scanned_bytes = scanned_bytes.saturating_add(prefix.len() as u64);
+                    let text = String::from_utf8_lossy(&prefix);
+                    if text.contains(":chart") {
+                        complex_reasons.insert("charts".to_string());
+                    }
+                    if text.contains("<dgm:") {
+                        complex_reasons.insert("smartart".to_string());
+                    }
+                    if text.contains("oleObj") {
+                        complex_reasons.insert("ole_objects".to_string());
+                    }
+                    if text.contains("AlternateContent") {
+                        complex_reasons.insert("text_boxes".to_string());
+                    }
+                    title = extract_quick_slide_title(&text).unwrap_or_default();
+                }
             }
-            if slide_xml.contains("<dgm:") {
-                complex_reasons.insert("smartart".to_string());
-            }
-            if slide_xml.contains("oleObj") {
-                complex_reasons.insert("ole_objects".to_string());
-            }
-            if slide_xml.contains("AlternateContent") {
-                complex_reasons.insert("text_boxes".to_string());
-            }
-            let title = extract_quick_slide_title(&slide_xml)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| format!("Slide {}", idx + 1));
             summaries.push(PptxSlideSummary {
                 slide_index: idx as u32,
                 title,
@@ -221,6 +259,7 @@ impl PptxDoc {
             complex_element_reasons,
             media,
             cache: Mutex::new(SlideCache::new()),
+            layout_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -244,6 +283,8 @@ impl PptxDoc {
         let reader = self.resource.open_seekable_reader()?;
         let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
             .map_err(|_| AppError::corrupted_document("invalid pptx zip archive"))?;
+        // Re-validate on reopen: the file may have changed since open.
+        validate_zip_archive(&mut archive)?;
 
         let slide_xml = read_zip_text_limited(&mut archive, slide_path, MAX_TEXT_ENTRY_BYTES)?;
         let slide_doc = Document::parse(&slide_xml)
@@ -256,87 +297,54 @@ impl PptxDoc {
             .unwrap_or("ppt/slides");
         let slide_rels = read_rels_for_all(&mut archive, &slide_rels_path, slide_dir);
 
-        // Load layout + master placeholders, color maps, theme overrides & background inheritance
-        let mut placeholders = PlaceholderDefaults::default();
-        let mut effective_theme = self.theme.clone();
-        let mut master_xml_opt: Option<String> = None;
-        let mut master_rels: HashMap<String, String> = HashMap::new();
-        let mut layout_xml_opt: Option<String> = None;
-        let mut layout_rels: HashMap<String, String> = HashMap::new();
-        let mut inherited_bg: Option<(SlideBackground, HashMap<String, String>, &'static str)> =
-            None;
-
-        if let Some(layout_path) = slide_rels
+        // Load layout + master placeholders, color maps, theme overrides &
+        // background inheritance, cached per layout across slides.
+        let bundle = match slide_rels
             .iter()
             .find(|(_, target)| target.contains("slideLayouts/"))
-            .map(|(_, target)| target.as_str())
+            .map(|(_, target)| target.clone())
         {
-            let layout_dir = layout_path
-                .rsplit_once('/')
-                .map(|(d, _)| d)
-                .unwrap_or("ppt/slideLayouts");
-            layout_rels =
-                read_rels_for_all(&mut archive, &rels_path_for_part(layout_path), layout_dir);
-
-            if let Some(master_path) = layout_rels
-                .iter()
-                .find(|(_, target)| target.contains("slideMasters/"))
-                .map(|(_, target)| target.as_str())
-            {
-                let master_dir = master_path
-                    .rsplit_once('/')
-                    .map(|(d, _)| d)
-                    .unwrap_or("ppt/slideMasters");
-                master_rels =
-                    read_rels_for_all(&mut archive, &rels_path_for_part(master_path), master_dir);
-                if let Some(theme_path) = master_rels
-                    .values()
-                    .find(|t| t.contains("theme/theme") && t.ends_with(".xml"))
-                {
-                    let master_theme = PptxTheme::load_path(&mut archive, theme_path);
-                    if !master_theme.canonical_colors.is_empty() {
-                        effective_theme = master_theme;
-                    }
-                }
-                if let Ok(master_xml) =
-                    read_zip_text_limited(&mut archive, master_path, MAX_TEXT_ENTRY_BYTES)
-                {
-                    if let Ok(master_doc) = Document::parse(&master_xml) {
-                        effective_theme = effective_theme.with_clr_map(&master_doc);
-                        placeholders.collect_from(
-                            &master_doc,
-                            self.slide_emu_w,
-                            self.slide_emu_h,
-                            self.canvas_width,
-                            self.canvas_height,
-                        );
-                        if let Some(m_bg) = resolve_bg(&master_doc, &effective_theme) {
-                            inherited_bg = Some((m_bg, master_rels.clone(), "masterbg"));
+            Some(layout_path) => {
+                let cached = self
+                    .layout_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&layout_path)
+                    .cloned();
+                match cached {
+                    Some(bundle) => bundle,
+                    None => {
+                        let bundle = Arc::new(self.load_layout_bundle(&mut archive, &layout_path));
+                        // Bounded cache: at most 8 layouts / 8 MiB resident.
+                        let mut guard = self.layout_cache.lock().unwrap_or_else(|p| p.into_inner());
+                        let total: usize = guard.values().map(|b| b.estimated_bytes).sum();
+                        if guard.len() < 8
+                            && total.saturating_add(bundle.estimated_bytes) <= 8 * 1024 * 1024
+                        {
+                            guard.insert(layout_path, Arc::clone(&bundle));
                         }
-                    }
-                    master_xml_opt = Some(master_xml);
-                }
-            }
-
-            if let Ok(layout_xml) =
-                read_zip_text_limited(&mut archive, layout_path, MAX_TEXT_ENTRY_BYTES)
-            {
-                if let Ok(layout_doc) = Document::parse(&layout_xml) {
-                    effective_theme = effective_theme.with_clr_map(&layout_doc);
-                    placeholders.collect_from(
-                        &layout_doc,
-                        self.slide_emu_w,
-                        self.slide_emu_h,
-                        self.canvas_width,
-                        self.canvas_height,
-                    );
-                    if let Some(l_bg) = resolve_bg(&layout_doc, &effective_theme) {
-                        inherited_bg = Some((l_bg, layout_rels.clone(), "layoutbg"));
+                        bundle
                     }
                 }
-                layout_xml_opt = Some(layout_xml);
             }
-        }
+            None => Arc::new(LayoutBundle {
+                master_xml: None,
+                layout_xml: None,
+                master_rels: HashMap::new(),
+                layout_rels: HashMap::new(),
+                placeholders: PlaceholderDefaults::default(),
+                theme: self.theme.clone(),
+                inherited_bg: None,
+                estimated_bytes: 0,
+            }),
+        };
+        let placeholders = bundle.placeholders.clone();
+        let mut effective_theme = bundle.theme.clone();
+        let master_xml_opt = bundle.master_xml.clone();
+        let master_rels = bundle.master_rels.clone();
+        let layout_xml_opt = bundle.layout_xml.clone();
+        let layout_rels = bundle.layout_rels.clone();
+        let inherited_bg = bundle.inherited_bg.clone();
 
         effective_theme = effective_theme.with_clr_map(&slide_doc);
         let slide_bg = resolve_bg(&slide_doc, &effective_theme)
@@ -473,7 +481,7 @@ impl PptxDoc {
             self.summaries
                 .get(slide_index as usize)
                 .map(|s| s.title.clone())
-                .unwrap_or_else(|| format!("Slide {}", slide_index + 1))
+                .unwrap_or_default()
         };
 
         let slide = PptxSlideContent {
@@ -489,6 +497,100 @@ impl PptxDoc {
         let mut guard = self.cache.lock().unwrap_or_else(|p| p.into_inner());
         guard.insert(slide_index, slide.clone());
         Ok(slide)
+    }
+
+    fn load_layout_bundle<R: std::io::Read + std::io::Seek>(
+        &self,
+        archive: &mut ZipArchive<R>,
+        layout_path: &str,
+    ) -> LayoutBundle {
+        let mut placeholders = PlaceholderDefaults::default();
+        let mut effective_theme = self.theme.clone();
+        let mut master_xml_opt: Option<Arc<str>> = None;
+        let mut master_rels: HashMap<String, String> = HashMap::new();
+        let mut layout_xml_opt: Option<Arc<str>> = None;
+        let mut inherited_bg: Option<(SlideBackground, HashMap<String, String>, &'static str)> =
+            None;
+
+        let layout_dir = layout_path
+            .rsplit_once('/')
+            .map(|(d, _)| d)
+            .unwrap_or("ppt/slideLayouts");
+        let layout_rels = read_rels_for_all(archive, &rels_path_for_part(layout_path), layout_dir);
+
+        if let Some(master_path) = layout_rels
+            .iter()
+            .find(|(_, target)| target.contains("slideMasters/"))
+            .map(|(_, target)| target.clone())
+        {
+            let master_dir = master_path
+                .rsplit_once('/')
+                .map(|(d, _)| d)
+                .unwrap_or("ppt/slideMasters");
+            master_rels = read_rels_for_all(archive, &rels_path_for_part(&master_path), master_dir);
+            if let Some(theme_path) = master_rels
+                .values()
+                .find(|t| t.contains("theme/theme") && t.ends_with(".xml"))
+                .cloned()
+            {
+                let master_theme = PptxTheme::load_path(archive, &theme_path);
+                if !master_theme.canonical_colors.is_empty() {
+                    effective_theme = master_theme;
+                }
+            }
+            if let Ok(master_xml) =
+                read_zip_text_limited(archive, &master_path, MAX_TEXT_ENTRY_BYTES)
+            {
+                if let Ok(master_doc) = Document::parse(&master_xml) {
+                    effective_theme = effective_theme.with_clr_map(&master_doc);
+                    placeholders.collect_from(
+                        &master_doc,
+                        self.slide_emu_w,
+                        self.slide_emu_h,
+                        self.canvas_width,
+                        self.canvas_height,
+                    );
+                    if let Some(m_bg) = resolve_bg(&master_doc, &effective_theme) {
+                        inherited_bg = Some((m_bg, master_rels.clone(), "masterbg"));
+                    }
+                }
+                master_xml_opt = Some(Arc::from(master_xml.as_str()));
+            }
+        }
+
+        if let Ok(layout_xml) = read_zip_text_limited(archive, layout_path, MAX_TEXT_ENTRY_BYTES) {
+            if let Ok(layout_doc) = Document::parse(&layout_xml) {
+                effective_theme = effective_theme.with_clr_map(&layout_doc);
+                placeholders.collect_from(
+                    &layout_doc,
+                    self.slide_emu_w,
+                    self.slide_emu_h,
+                    self.canvas_width,
+                    self.canvas_height,
+                );
+                if let Some(l_bg) = resolve_bg(&layout_doc, &effective_theme) {
+                    inherited_bg = Some((l_bg, layout_rels.clone(), "layoutbg"));
+                }
+            }
+            layout_xml_opt = Some(Arc::from(layout_xml.as_str()));
+        }
+
+        let estimated_bytes = master_xml_opt
+            .as_ref()
+            .map_or(0, |x| x.len())
+            .saturating_add(layout_xml_opt.as_ref().map_or(0, |x| x.len()))
+            .saturating_add(effective_theme.raw_xml.len())
+            .saturating_add(4096);
+        LayoutBundle {
+            master_xml: master_xml_opt,
+            layout_xml: layout_xml_opt,
+            master_rels,
+            layout_rels,
+            placeholders,
+            theme: effective_theme,
+            inherited_bg,
+            estimated_bytes,
+        }
     }
 
     pub fn search_pptx(
@@ -516,6 +618,7 @@ impl PptxDoc {
         let reader = self.resource.open_seekable_reader()?;
         let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
             .map_err(|_| AppError::corrupted_document("invalid pptx zip archive"))?;
+        validate_zip_archive(&mut archive)?;
 
         let mut hits = Vec::new();
         let mut total_hits: u32 = 0;
@@ -526,6 +629,9 @@ impl PptxDoc {
                 return Err(AppError::internal("pptx search cancelled"));
             }
             let Ok(xml) = read_zip_text_limited(&mut archive, path, MAX_TEXT_ENTRY_BYTES) else {
+                // Oversized/malformed slide: surface as truncated results
+                // instead of silently pretending it was searched.
+                truncated = true;
                 continue;
             };
             let plain = extract_all_slide_text(&xml);
@@ -542,7 +648,7 @@ impl PptxDoc {
                         .summaries
                         .get(idx)
                         .map(|s| s.title.clone())
-                        .unwrap_or_else(|| format!("Slide {}", idx + 1));
+                        .unwrap_or_default();
                     hits.push(PptxSearchHit {
                         slide_index: idx as u32,
                         title,
@@ -568,6 +674,7 @@ impl PptxDoc {
         let reader = self.resource.open_seekable_reader()?;
         let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
             .map_err(|_| AppError::corrupted_document("invalid pptx zip archive"))?;
+        validate_zip_archive(&mut archive)?;
 
         let mut byte_offset = 0u64;
         for (idx, path) in self.slide_paths.iter().enumerate() {
@@ -611,6 +718,10 @@ impl PptxDoc {
 
     pub fn trim_caches(&self) {
         self.cache.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.layout_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.media.trim_caches();
     }
 }
@@ -631,38 +742,91 @@ fn parse_slide_emu_size(pres_doc: &Document<'_>) -> (f64, f64) {
     (12_192_000.0, 6_858_000.0)
 }
 
-fn extract_quick_slide_title(slide_xml: &str) -> Option<String> {
-    let doc = Document::parse(slide_xml).ok()?;
-    for sp in doc
-        .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "sp")
-    {
-        let is_title = sp.descendants().any(|n| {
-            n.is_element()
-                && n.tag_name().name() == "ph"
-                && matches!(
-                    n.attribute("type"),
-                    Some("title") | Some("ctrTitle") | Some("subTitle")
-                )
-        });
-        if !is_title {
-            continue;
-        }
-        let mut out = String::new();
-        for t in sp
-            .descendants()
-            .filter(|n| n.is_element() && n.tag_name().name() == "t")
-        {
-            if let Some(s) = t.text() {
-                out.push_str(s);
+/// Extract a slide title from a (possibly truncated) XML prefix without
+/// building a DOM: prefer text after a title placeholder, else first text run.
+fn extract_quick_slide_title(slide_xml_prefix: &str) -> Option<String> {
+    fn first_text_run(xml: &str, from: usize) -> Option<String> {
+        let rest = &xml[from.min(xml.len())..];
+        // Find `<a:t>` / `<t>` style text elements (any namespace prefix).
+        let mut search = rest;
+        loop {
+            let lt = search.find('<')?;
+            let after = &search[lt + 1..];
+            let gt = after.find('>')?;
+            let tag = &after[..gt];
+            let local = tag.rsplit(':').next().unwrap_or(tag).trim();
+            if local == "t" {
+                let content_start = lt + 1 + gt + 1;
+                let content = &search[content_start..];
+                let end = content.find('<')?;
+                let decoded = decode_xml_entities(&content[..end]);
+                let trimmed = decoded.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.chars().take(200).collect());
+                }
+                search = &search[content_start + end..];
+            } else {
+                search = &search[lt + 1 + gt + 1..];
             }
         }
-        let trimmed = out.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+    }
+    for marker in [
+        "type=\"title\"",
+        "type=\"ctrTitle\"",
+        "type='title'",
+        "type='ctrTitle'",
+    ] {
+        if let Some(pos) = slide_xml_prefix.find(marker) {
+            if let Some(title) = first_text_run(slide_xml_prefix, pos) {
+                return Some(title);
+            }
         }
     }
+    // No title placeholder: empty title; the UI shows a localized counter
+    // instead of body text masquerading as a title.
     None
+}
+
+fn decode_xml_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let Some(semi) = after.find(';') else {
+            out.push('&');
+            rest = after;
+            continue;
+        };
+        let entity = &after[..semi];
+        match entity {
+            "amp" => out.push('&'),
+            "lt" => out.push('<'),
+            "gt" => out.push('>'),
+            "quot" => out.push('"'),
+            "apos" => out.push('\''),
+            _ => {
+                let code = entity
+                    .strip_prefix("#x")
+                    .and_then(|h| u32::from_str_radix(h, 16).ok())
+                    .or_else(|| entity.strip_prefix('#').and_then(|d| d.parse::<u32>().ok()));
+                match code.and_then(char::from_u32) {
+                    Some(c) => out.push(c),
+                    None => {
+                        out.push('&');
+                        out.push_str(entity);
+                        out.push(';');
+                    }
+                }
+            }
+        }
+        rest = &after[semi + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn extract_all_slide_text(xml: &str) -> String {
@@ -1119,17 +1283,21 @@ mod tests {
             canvas_height: 540.0,
             notes: None,
         };
-        let mut cache = SlideCache::with_max_bytes(1500);
+        let mut cache = SlideCache::with_max_bytes(2100);
         cache.insert(0, make_slide(0, 400));
         cache.insert(1, make_slide(1, 400));
         assert!(cache.get(0).is_some());
         assert!(cache.get(1).is_some());
 
-        // Inserting slide 2 exceeds 1500-byte budget and evicts LRU oldest (0).
+        // Inserting slide 2 exceeds the byte budget and evicts LRU oldest (0).
         cache.insert(2, make_slide(2, 400));
         assert!(cache.get(0).is_none());
         assert!(cache.get(1).is_some());
         assert!(cache.get(2).is_some());
+
+        // A single slide larger than the whole budget is never resident.
+        cache.insert(3, make_slide(3, 5000));
+        assert!(cache.get(3).is_none());
 
         cache.clear();
         assert_eq!(cache.total_bytes, 0);

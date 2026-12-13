@@ -64,6 +64,7 @@ export function DocxReaderView({
 
   const [rawHtml, setRawHtml] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState<boolean>(false);
+  const [loadRetryNonce, setLoadRetryNonce] = useState<number>(0);
   const [activePara, setActivePara] = useState<number>(paragraphIndex);
   const zoomRef = useRef<number>(docxZoom);
   zoomRef.current = docxZoom;
@@ -102,7 +103,7 @@ export function DocxReaderView({
     return () => {
       controller.abort();
     };
-  }, [docId]);
+  }, [docId, loadRetryNonce]);
 
   const docxHtmlWithMedia = useMemo(() => {
     if (!rawHtml) return '';
@@ -490,8 +491,19 @@ export function DocxReaderView({
 
         <div ref={scrollRef} className="min-h-0 min-w-0 flex-1 overflow-auto bg-[var(--ov-surface)] p-6">
           {loadFailed ? (
-            <div className="flex min-h-full items-center-safe justify-center-safe p-6 text-sm text-[var(--ov-muted)]">
-              {t('office_viewer.docx_load_failed')}
+            <div
+              data-testid="office-docx-error"
+              className="flex min-h-full flex-col items-center-safe justify-center-safe gap-3 p-6 text-sm text-[var(--ov-muted)]"
+            >
+              <span>{t('office_viewer.docx_load_failed')}</span>
+              <button
+                type="button"
+                data-testid="office-docx-retry"
+                className="ov-btn-ghost"
+                onClick={() => setLoadRetryNonce((n) => n + 1)}
+              >
+                {t('office_viewer.retry')}
+              </button>
             </div>
           ) : rawHtml === null ? (
             <div className="flex min-h-full items-center-safe justify-center-safe p-6 text-sm text-[var(--ov-muted)]">
@@ -527,7 +539,7 @@ export function DocxReaderView({
           <span
             data-testid="office-complex-notice"
             title={formatOfficeComplexNotice(info, t)}
-            className="hidden min-w-0 truncate text-[11px] md:inline"
+            className="block max-w-[420px] break-words text-[11px]"
           >
             {formatOfficeComplexNotice(info, t)}
           </span>

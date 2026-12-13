@@ -20,9 +20,14 @@ use std::io::{BufReader, Read, Seek};
 use std::sync::{Arc, Mutex};
 use zip::ZipArchive;
 
+/// Hard cap for resident rendered HTML; larger documents re-render on demand.
+const MAX_CACHED_HTML_BYTES: usize = 16 * 1024 * 1024;
+
 pub struct DocxDoc {
     resource: Arc<dyn ResourceHandle>,
     html_cache: Mutex<Option<Arc<[u8]>>>,
+    /// Single-flight gate: concurrent read_html callers share one render.
+    render_gate: Mutex<()>,
     pub outline: Vec<DocxOutlineItem>,
     pub page_layout: Option<DocxPageLayout>,
     pub has_complex_elements: bool,
@@ -50,7 +55,7 @@ impl DocxDoc {
         let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
             .map_err(|_| AppError::corrupted_document("invalid docx zip archive"))?;
 
-        validate_zip_archive(&mut archive)?;
+        let validation = validate_zip_archive(&mut archive)?;
 
         let doc_xml =
             read_zip_text_limited(&mut archive, "word/document.xml", MAX_TEXT_ENTRY_BYTES)?;
@@ -66,7 +71,8 @@ impl DocxDoc {
             return Err(AppError::corrupted_document("missing word/body"));
         };
 
-        let mut complex_reasons = std::collections::BTreeSet::new();
+        let mut complex_reasons: std::collections::BTreeSet<String> =
+            validation.complex_reasons.into_iter().collect();
         for node in parsed.descendants().filter(|n| n.is_element()) {
             match node.tag_name().name() {
                 "txbxContent" | "AlternateContent" => {
@@ -114,6 +120,7 @@ impl DocxDoc {
         Ok(Self {
             resource,
             html_cache: Mutex::new(None),
+            render_gate: Mutex::new(()),
             outline,
             page_layout,
             has_complex_elements,
@@ -129,15 +136,21 @@ impl DocxDoc {
                 return Ok(Arc::clone(bytes));
             }
         }
-
+        // Single-flight: serialize renders; waiters reuse the cached result
+        // instead of rendering the whole document again.
+        let _gate = self.render_gate.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let guard = self.html_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(ref bytes) = *guard {
+                return Ok(Arc::clone(bytes));
+            }
+        }
         let (html, used_media_ids) = render_docx_html(&self.resource)?;
         self.media.register_media_paths(used_media_ids);
-
-        let mut guard = self.html_cache.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(ref existing) = *guard {
-            return Ok(Arc::clone(existing));
+        if html.len() <= MAX_CACHED_HTML_BYTES {
+            let mut guard = self.html_cache.lock().unwrap_or_else(|p| p.into_inner());
+            *guard = Some(Arc::clone(&html));
         }
-        *guard = Some(Arc::clone(&html));
         Ok(html)
     }
 

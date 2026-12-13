@@ -903,7 +903,14 @@
     "reason_text_boxes": "텍스트 상자",
     "reason_math": "수식",
     "reason_smartart": "SmartArt",
-    "reason_ole_objects": "포함된 개체"
+    "reason_ole_objects": "포함된 개체",
+    "load_failed": "Office 문서를 불러오지 못했습니다.",
+    "retry": "다시 시도",
+    "search_failed": "검색에 실패했습니다. 다시 시도하세요.",
+    "copy_failed": "복사에 실패했습니다",
+    "copy_truncated": "선택 영역이 너무 커서 잘린 범위를 복사했습니다",
+    "reason_large_media": "대용량 포함 미디어",
+    "reason_styles_truncated": "잘린 스타일"
   },
   "palette": {
     "button_label": "명령 팔레트 (Ctrl+K)",

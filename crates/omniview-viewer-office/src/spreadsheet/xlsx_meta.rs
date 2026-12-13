@@ -1,6 +1,6 @@
 use crate::archive::{
-    normalize_ooxml_target, read_zip_text_limited, validate_zip_archive, MAX_SINGLE_ENTRY_BYTES,
-    MAX_TEXT_ENTRY_BYTES,
+    normalize_ooxml_target, read_zip_text_limited, validate_zip_archive, ZipValidation,
+    MAX_SINGLE_ENTRY_BYTES, MAX_TEXT_ENTRY_BYTES,
 };
 use crate::docx::styles::{attr_local, child_named, ThemeData};
 use crate::{BoxedReadSeek, SheetCellStyle, SheetMergeRange};
@@ -15,31 +15,109 @@ const FULL_CELL_STYLE_XML_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_STYLED_CELLS: usize = 250_000;
 
 fn is_zip_container(resource: &dyn ResourceHandle) -> Result<bool, AppError> {
+    // Scan a bounded prefix for the local-file-header signature so prefixed
+    // (e.g. self-extracting) archives are still recognized; the zip reader
+    // itself resolves the archive offset from the end-of-central-directory.
     let mut reader = resource.open_reader()?;
-    let mut magic = [0u8; 4];
+    let mut buf = vec![0u8; 64 * 1024];
     let mut read = 0usize;
-    while read < magic.len() {
+    while read < buf.len() {
         let n = reader
-            .read(&mut magic[read..])
+            .read(&mut buf[read..])
             .map_err(|e| AppError::internal(format!("peek spreadsheet header: {e}")))?;
         if n == 0 {
             break;
         }
         read += n;
     }
-    Ok(read >= 2 && &magic[..2] == b"PK")
+    let buf = &buf[..read];
+    Ok(buf
+        .windows(4)
+        .any(|w| w == b"PK\x03\x04" || w == b"PK\x05\x06" || w == b"PK\x07\x08"))
 }
 
 pub(crate) fn validate_spreadsheet_zip_if_applicable(
     resource: &dyn ResourceHandle,
-) -> Result<(), AppError> {
+) -> Result<ZipValidation, AppError> {
     if !is_zip_container(resource)? {
-        return Ok(());
+        return Ok(ZipValidation::default());
     }
     let reader = resource.open_seekable_reader()?;
     let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
         .map_err(|_| AppError::corrupted_document("invalid spreadsheet zip archive"))?;
     validate_zip_archive(&mut archive)
+}
+
+/// ODS sheets are parsed eagerly and densely by calamine, expanding
+/// `number-rows/columns-repeated`. Pre-scan `content.xml` and reject sheets
+/// whose non-empty bounding box would force a huge dense allocation.
+fn check_ods_dense_bounds<R: std::io::Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+) -> Result<(), AppError> {
+    const MAX_ODS_DENSE_CELLS: u64 = 8_000_000;
+    let Ok(xml) = read_zip_text_limited(archive, "content.xml", MAX_TEXT_ENTRY_BYTES) else {
+        return Ok(());
+    };
+    let Ok(doc) = Document::parse(&xml) else {
+        return Ok(());
+    };
+    for table in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "table")
+    {
+        let mut row_cursor: u64 = 0;
+        let mut first_nonempty: Option<u64> = None;
+        let mut last_nonempty: u64 = 0;
+        let mut max_col_extent: u64 = 0;
+        for row in table
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "table-row")
+        {
+            let row_repeats: u64 = attr_local(row, "number-rows-repeated")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1)
+                .max(1);
+            let mut col_cursor: u64 = 0;
+            let mut row_nonempty_extent: u64 = 0;
+            for cell in row.children().filter(|n| {
+                n.is_element() && matches!(n.tag_name().name(), "table-cell" | "covered-table-cell")
+            }) {
+                let col_repeats: u64 = attr_local(cell, "number-columns-repeated")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                let has_value = cell.attributes().any(|a| {
+                    matches!(
+                        a.name(),
+                        "value" | "date-value" | "time-value" | "boolean-value"
+                    )
+                }) || cell
+                    .descendants()
+                    .any(|n| n.is_text() && n.text().is_some_and(|t| !t.trim().is_empty()));
+                if has_value {
+                    row_nonempty_extent = col_cursor.saturating_add(1);
+                }
+                col_cursor = col_cursor.saturating_add(col_repeats);
+            }
+            if row_nonempty_extent > 0 {
+                if first_nonempty.is_none() {
+                    first_nonempty = Some(row_cursor);
+                }
+                last_nonempty = row_cursor.saturating_add(row_repeats - 1);
+                max_col_extent = max_col_extent.max(row_nonempty_extent);
+            }
+            row_cursor = row_cursor.saturating_add(row_repeats);
+        }
+        if let Some(first) = first_nonempty {
+            let rows = last_nonempty.saturating_sub(first).saturating_add(1);
+            if rows.saturating_mul(max_col_extent) > MAX_ODS_DENSE_CELLS {
+                return Err(AppError::corrupted_document(
+                    "spreadsheet sheet exceeds sparse cell budget",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +151,7 @@ pub struct SheetXmlMeta {
     pub freeze_cols: usize,
     pub cell_xf: HashMap<(usize, usize), u16>,
     pub has_conditional_formatting: bool,
+    pub styles_truncated: bool,
 }
 
 impl WorkbookMeta {
@@ -83,9 +162,16 @@ impl WorkbookMeta {
         let reader = resource.open_seekable_reader()?;
         let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
             .map_err(|_| AppError::corrupted_document("invalid spreadsheet zip archive"))?;
-        validate_zip_archive(&mut archive)?;
+        let validation = validate_zip_archive(&mut archive)?;
+        // ODS (content.xml, no xl/workbook.xml) needs the dense-bounds pre-scan
+        // before calamine eagerly expands repeated rows/columns.
+        let has_xl_workbook = archive.by_name("xl/workbook.xml").is_ok();
+        let has_ods_content = archive.by_name("content.xml").is_ok();
+        if has_ods_content && !has_xl_workbook {
+            check_ods_dense_bounds(&mut archive)?;
+        }
 
-        let mut reasons = BTreeSet::new();
+        let mut reasons: BTreeSet<String> = validation.complex_reasons.into_iter().collect();
         for i in 0..archive.len() {
             if let Ok(entry) = archive.by_index(i) {
                 let name = entry.name();
@@ -105,7 +191,11 @@ impl WorkbookMeta {
 
         let (sheets, is_date_1904) = parse_workbook_sheets(&mut archive);
         let theme = load_xl_theme(&mut archive);
-        let (styles, xf_to_style, xf_numfmts) = parse_styles(&mut archive, &theme);
+        let (styles, xf_to_style, xf_numfmts, styles_truncated) =
+            parse_styles(&mut archive, &theme);
+        if styles_truncated {
+            reasons.insert("styles_truncated".to_string());
+        }
 
         Ok(Self {
             sheets,
@@ -129,9 +219,21 @@ impl WorkbookMeta {
         };
         let Ok(xml) = read_zip_text_limited(&mut archive, &entry.path, MAX_SINGLE_ENTRY_BYTES)
         else {
-            return SheetXmlMeta::default();
+            return SheetXmlMeta {
+                styles_truncated: true,
+                ..SheetXmlMeta::default()
+            };
         };
         parse_sheet_xml_meta(&xml)
+    }
+}
+
+impl WorkbookMeta {
+    pub fn sheet_entry_size(&self, resource: &dyn ResourceHandle, sheet_name: &str) -> Option<u64> {
+        let entry = self.sheets.get(sheet_name)?;
+        let reader = resource.open_seekable_reader().ok()?;
+        let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader))).ok()?;
+        archive.by_name(&entry.path).ok().map(|f| f.size())
     }
 }
 
@@ -203,14 +305,19 @@ fn parse_workbook_sheets<R: std::io::Read + std::io::Seek>(
 fn parse_styles<R: std::io::Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     theme: &ThemeData,
-) -> (Vec<SheetCellStyle>, Vec<usize>, Vec<XfNumFmt>) {
+) -> (Vec<SheetCellStyle>, Vec<usize>, Vec<XfNumFmt>, bool) {
+    const MAX_STYLE_DEFS: usize = 100_000;
     let default_style = SheetCellStyle::default();
     let Ok(xml) = read_zip_text_limited(archive, "xl/styles.xml", MAX_TEXT_ENTRY_BYTES) else {
-        return (vec![default_style], Vec::new(), Vec::new());
+        // Missing styles.xml is normal; an unreadable/oversized one is a
+        // visible degradation, not a silent one.
+        let present = archive.by_name("xl/styles.xml").is_ok();
+        return (vec![default_style], Vec::new(), Vec::new(), present);
     };
     let Ok(doc) = Document::parse(&xml) else {
-        return (vec![default_style], Vec::new(), Vec::new());
+        return (vec![default_style], Vec::new(), Vec::new(), true);
     };
+    let mut truncated = false;
 
     let mut num_fmts: HashMap<u32, String> = HashMap::new();
     if let Some(nfs) = doc
@@ -245,6 +352,7 @@ fn parse_styles<R: std::io::Read + std::io::Seek>(
         for f in fs
             .children()
             .filter(|n| n.is_element() && n.tag_name().name() == "font")
+            .take(MAX_STYLE_DEFS)
         {
             let bold = child_named(f, "b").is_some_and(|n| attr_local(n, "val") != Some("0"));
             let italic = child_named(f, "i").is_some_and(|n| attr_local(n, "val") != Some("0"));
@@ -270,6 +378,7 @@ fn parse_styles<R: std::io::Read + std::io::Seek>(
         for fl in fls
             .children()
             .filter(|n| n.is_element() && n.tag_name().name() == "fill")
+            .take(MAX_STYLE_DEFS)
         {
             let mut bg = None;
             if let Some(pf) = child_named(fl, "patternFill") {
@@ -289,6 +398,7 @@ fn parse_styles<R: std::io::Read + std::io::Seek>(
         for bd in bds
             .children()
             .filter(|n| n.is_element() && n.tag_name().name() == "border")
+            .take(MAX_STYLE_DEFS)
         {
             let mut mask = 0u8;
             if child_named(bd, "top").is_some_and(|s| attr_local(s, "style").is_some()) {
@@ -315,9 +425,17 @@ fn parse_styles<R: std::io::Read + std::io::Seek>(
         .descendants()
         .find(|n| n.is_element() && n.tag_name().name() == "cellXfs")
     {
+        let xf_total = xfs
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "xf")
+            .count();
+        if xf_total > MAX_STYLE_DEFS {
+            truncated = true;
+        }
         for xf in xfs
             .children()
             .filter(|n| n.is_element() && n.tag_name().name() == "xf")
+            .take(MAX_STYLE_DEFS)
         {
             let num_fmt_id = attr_local(xf, "numFmtId")
                 .and_then(|s| s.parse::<u32>().ok())
@@ -382,7 +500,7 @@ fn parse_styles<R: std::io::Read + std::io::Seek>(
         }
     }
 
-    (styles, xf_to_style, xf_numfmts)
+    (styles, xf_to_style, xf_numfmts, truncated)
 }
 
 fn resolve_xl_color(node: Node<'_, '_>, theme: &ThemeData) -> Option<String> {
@@ -449,7 +567,9 @@ fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
         meta.has_conditional_formatting = true;
     }
     if xml.len() > FULL_CELL_STYLE_XML_LIMIT {
-        // Fast path for massive sheets (e.g., 100k rows): extract only header/footer meta tags
+        // Fast path for massive sheets (e.g., 100k rows): extract only header/footer meta tags.
+        // Per-cell styles are dropped; surface that instead of degrading silently.
+        meta.styles_truncated = true;
         extract_tag_slice_meta(xml, &mut meta);
         return meta;
     }
@@ -510,7 +630,11 @@ fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
     {
         if let Some(ref_str) = attr_local(mc, "ref") {
             if let Some(range) = parse_a1_range(ref_str) {
-                meta.merges.push(range);
+                if meta.merges.len() < 50_000 {
+                    meta.merges.push(range);
+                } else {
+                    meta.styles_truncated = true;
+                }
             }
         }
     }
@@ -524,11 +648,14 @@ fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
             .map(|r| r.saturating_sub(1));
         if let Some(r) = row_idx {
             if let Some(ht) = attr_local(row, "ht").and_then(|s| s.parse::<f64>().ok()) {
-                let px = (ht * 96.0 / 72.0).round().clamp(18.0, 240.0) as u16;
-                meta.row_heights.insert(r, px);
+                if meta.row_heights.len() < MAX_STYLED_CELLS {
+                    let px = (ht * 96.0 / 72.0).round().clamp(18.0, 240.0) as u16;
+                    meta.row_heights.insert(r, px);
+                }
             }
         }
         if meta.cell_xf.len() >= MAX_STYLED_CELLS {
+            meta.styles_truncated = true;
             continue;
         }
         for c in row

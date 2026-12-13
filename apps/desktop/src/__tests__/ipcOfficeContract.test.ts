@@ -153,7 +153,8 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
     expect(info.aspect_ratio).toBeCloseTo(16 / 9, 4);
     expect(info.slides).toEqual([
       { slide_index: 0, title: 'Architecture Deck' },
-      { slide_index: 1, title: 'Slide 2' },
+      // No title placeholder: empty title, UI falls back to a localized counter.
+      { slide_index: 1, title: '' },
     ]);
 
     const slide0 = await officeClient.officeGetSlide(doc.doc_id, 0);
@@ -168,7 +169,7 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
     expect(slide0.aspect_ratio).toBeCloseTo(16 / 9, 4);
 
     const slide1 = await officeClient.officeGetSlide(doc.doc_id, 1);
-    expect(slide1.title).toBe('Slide 2');
+    expect(slide1.title).toBe('');
     expect(slide1.html).toContain('Second slide body');
     expect(slide1.canvas_width).toBeGreaterThan(0);
     expect(slide1.canvas_height).toBeGreaterThan(0);

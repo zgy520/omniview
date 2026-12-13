@@ -29,6 +29,8 @@ export interface PptxStageViewProps {
   info: OfficeDocumentInfo;
   slideIndex: number;
   activeSlide: PptxSlideContent | null;
+  slideLoadError?: boolean;
+  onRetrySlide?: () => void;
   onSelectSlide: (slideIndex: number) => void;
   onPrevSlide: () => void;
   onNextSlide: () => void;
@@ -39,6 +41,8 @@ export function PptxStageView({
   info,
   slideIndex,
   activeSlide,
+  slideLoadError,
+  onRetrySlide,
   onSelectSlide,
   onPrevSlide,
   onNextSlide,
@@ -65,6 +69,9 @@ export function PptxStageView({
   const [searchTotalHits, setSearchTotalHits] = useState<number>(0);
   const [searchTruncated, setSearchTruncated] = useState<boolean>(false);
   const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
+  const [searchError, setSearchError] = useState<boolean>(false);
+  const searchSeqRef = useRef<number>(0);
+  const searchedQueryRef = useRef<string>('');
 
   const canvasW = activeSlide?.canvas_width || info.canvas_width || 960;
   const canvasH = activeSlide?.canvas_height || info.canvas_height || 540;
@@ -216,20 +223,35 @@ export function PptxStageView({
   const runSearch = useCallback(
     async (queryText: string) => {
       const q = queryText.trim();
+      const seq = ++searchSeqRef.current;
       if (!q) {
+        searchedQueryRef.current = '';
         setSearchHits([]);
         setSearchTotalHits(0);
         setSearchTruncated(false);
+        setSearchError(false);
         setActiveHitIdx(0);
         return;
       }
-      const res = await engineClient.officeSearchPptx(docId, q, false, 200);
-      setSearchHits(res.hits);
-      setSearchTotalHits(res.total_hits);
-      setSearchTruncated(res.truncated);
-      setActiveHitIdx(0);
-      if (res.hits.length > 0) {
-        onSelectSlide(res.hits[0].slide_index);
+      try {
+        const res = await engineClient.officeSearchPptx(docId, q, false, 200);
+        if (searchSeqRef.current !== seq) return;
+        searchedQueryRef.current = q;
+        setSearchError(false);
+        setSearchHits(res.hits);
+        setSearchTotalHits(res.total_hits);
+        setSearchTruncated(res.truncated);
+        setActiveHitIdx(0);
+        if (res.hits.length > 0) {
+          onSelectSlide(res.hits[0].slide_index);
+        }
+      } catch {
+        if (searchSeqRef.current !== seq) return;
+        searchedQueryRef.current = '';
+        setSearchHits([]);
+        setSearchTotalHits(0);
+        setSearchTruncated(false);
+        setSearchError(true);
       }
     },
     [docId, onSelectSlide],
@@ -250,8 +272,10 @@ export function PptxStageView({
       if (!searchOpen) {
         setSearchOpen(true);
       }
-      if (searchHits.length > 0) {
+      if (searchHits.length > 0 && searchedQueryRef.current === searchQuery.trim()) {
         jumpHit(activeHitIdx + delta);
+      } else {
+        void runSearch(searchQuery);
       }
       return;
     }
@@ -298,7 +322,11 @@ export function PptxStageView({
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
-                if (searchHits.length > 0 && searchQuery.trim() !== '') {
+                if (
+                  searchHits.length > 0 &&
+                  searchedQueryRef.current === searchQuery.trim() &&
+                  searchQuery.trim() !== ''
+                ) {
                   jumpHit(e.shiftKey ? activeHitIdx - 1 : activeHitIdx + 1);
                 } else {
                   void runSearch(searchQuery);
@@ -330,6 +358,11 @@ export function PptxStageView({
                 shown: searchHits.length,
                 total: searchTotalHits,
               })}
+            </span>
+          )}
+          {searchError && (
+            <span data-testid="office-search-error" className="shrink-0 text-[11px] text-red-600">
+              {t('office_viewer.search_failed')}
             </span>
           )}
           <button
@@ -405,7 +438,13 @@ export function PptxStageView({
                     }`}
                   >
                     <div className="ov-num text-[10px] text-[var(--ov-muted)]">{s.slide_index + 1}</div>
-                    <div className="truncate">{s.title}</div>
+                    <div className="truncate">
+                      {s.title ||
+                        t('office_viewer.slide_counter', {
+                          current: new Intl.NumberFormat(i18n.language).format(s.slide_index + 1),
+                          total: totalSlidesFmt,
+                        })}
+                    </div>
                   </button>
                 </li>
               ))}
@@ -436,6 +475,26 @@ export function PptxStageView({
                 className="ov-office-slide ov-office-slide-canvas relative overflow-hidden bg-white text-neutral-900"
                 dangerouslySetInnerHTML={{ __html: slideHtmlWithMedia }}
               />
+              {!activeSlide && (
+                <div
+                  data-testid={slideLoadError ? 'office-slide-error' : 'office-slide-loading'}
+                  className="absolute inset-0 flex flex-col items-center-safe justify-center-safe gap-3 bg-white text-sm text-neutral-600"
+                >
+                  <span>
+                    {slideLoadError ? t('office_viewer.load_failed') : t('office_viewer.loading')}
+                  </span>
+                  {slideLoadError && onRetrySlide && (
+                    <button
+                      type="button"
+                      data-testid="office-slide-retry"
+                      className="ov-btn-ghost"
+                      onClick={onRetrySlide}
+                    >
+                      {t('office_viewer.retry')}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -497,7 +556,7 @@ export function PptxStageView({
           <span
             data-testid="office-complex-notice"
             title={formatOfficeComplexNotice(info, t)}
-            className="hidden min-w-0 truncate text-[11px] md:inline"
+            className="block max-w-[420px] break-words text-[11px]"
           >
             {formatOfficeComplexNotice(info, t)}
           </span>

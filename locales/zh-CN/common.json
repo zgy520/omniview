@@ -903,7 +903,14 @@
     "reason_text_boxes": "文本框/浮层",
     "reason_math": "公式",
     "reason_smartart": "SmartArt 图形",
-    "reason_ole_objects": "嵌入对象"
+    "reason_ole_objects": "嵌入对象",
+    "load_failed": "Office 文档加载失败。",
+    "retry": "重试",
+    "search_failed": "搜索失败，请重试。",
+    "copy_failed": "复制失败",
+    "copy_truncated": "选区过大，已复制截断范围",
+    "reason_large_media": "大型嵌入媒体",
+    "reason_styles_truncated": "样式已截断"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",

@@ -903,7 +903,14 @@
     "reason_text_boxes": "text boxes",
     "reason_math": "math formulas",
     "reason_smartart": "SmartArt diagrams",
-    "reason_ole_objects": "embedded objects"
+    "reason_ole_objects": "embedded objects",
+    "load_failed": "Failed to load this Office document.",
+    "retry": "Retry",
+    "search_failed": "Search failed. Please try again.",
+    "copy_failed": "Copy failed",
+    "copy_truncated": "Selection too large; copied a truncated range",
+    "reason_large_media": "large embedded media",
+    "reason_styles_truncated": "truncated styles"
   },
   "palette": {
     "button_label": "Commands (Ctrl+K)",

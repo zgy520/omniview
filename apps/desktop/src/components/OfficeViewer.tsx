@@ -37,6 +37,12 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     tab.last_anchor?.kind === 'office_paragraph' ? tab.last_anchor.paragraph_index : 0;
 
   const [info, setInfo] = useState<OfficeDocumentInfo | null>(null);
+  const [infoError, setInfoError] = useState<boolean>(false);
+  const [infoRetryNonce, setInfoRetryNonce] = useState<number>(0);
+  const [slideError, setSlideError] = useState<boolean>(false);
+  const [slideRetryNonce, setSlideRetryNonce] = useState<number>(0);
+  const infoSeqRef = useRef<number>(0);
+  const slideSeqRef = useRef<number>(0);
   const [outlineOpen, setOutlineOpen] = useState<boolean>(saved?.outlineOpen ?? false);
   const [paragraphIndex, setParagraphIndex] = useState<number>(
     saved?.paragraphIndex ?? initialAnchorPara,
@@ -78,27 +84,39 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     info,
   };
 
-  // Load metadata & resolve saved sheet index by anchor name if needed
+  // Load metadata & resolve saved sheet index by anchor name if needed.
+  // Request sequence guards against stale responses; failures surface an
+  // error state with retry instead of infinite loading, and switching
+  // documents clears the previous document's info/slide immediately.
   useEffect(() => {
-    let active = true;
-    void engineClient.officeGetInfo(tab.doc_id).then((res) => {
-      if (!active) return;
-      setInfo(res);
-      if (res.kind === 'spreadsheet' && !saved && initialAnchorSheetName) {
-        const matchedIdx = res.sheets.findIndex((s) => s.name === initialAnchorSheetName);
-        if (matchedIdx >= 0) {
-          setSheetIndex(matchedIdx);
+    const seq = ++infoSeqRef.current;
+    setInfo(null);
+    setInfoError(false);
+    setActiveSlide(null);
+    setSlideError(false);
+    void engineClient
+      .officeGetInfo(tab.doc_id)
+      .then((res) => {
+        if (infoSeqRef.current !== seq) return;
+        setInfo(res);
+        if (res.kind === 'spreadsheet' && !saved && initialAnchorSheetName) {
+          const matchedIdx = res.sheets.findIndex((s) => s.name === initialAnchorSheetName);
+          if (matchedIdx >= 0) {
+            setSheetIndex(matchedIdx);
+          }
         }
-      }
-      if (res.kind === 'pptx' && res.slide_count > 0) {
-        setSlideIndex((prev) => Math.min(prev, res.slide_count - 1));
-      }
-    });
+        if (res.kind === 'pptx' && res.slide_count > 0) {
+          setSlideIndex((prev) => Math.min(prev, res.slide_count - 1));
+        }
+      })
+      .catch(() => {
+        if (infoSeqRef.current === seq) setInfoError(true);
+      });
     return () => {
-      active = false;
+      infoSeqRef.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.doc_id]);
+  }, [tab.doc_id, infoRetryNonce]);
 
   const persistOfficeState = useCallback(async () => {
     const s = latestRef.current;
@@ -184,17 +202,25 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     persistOfficeState,
   ]);
 
-  // Load active PPTX slide
+  // Load active PPTX slide. Clear the previous slide first so a slow or
+  // failed load never shows the wrong page; sequence-guarded against races.
   useEffect(() => {
     if (!info || info.kind !== 'pptx') return;
-    let active = true;
-    void engineClient.officeGetSlide(tab.doc_id, slideIndex).then((res) => {
-      if (active) setActiveSlide(res);
-    });
+    const seq = ++slideSeqRef.current;
+    setActiveSlide((prev) => (prev?.slide_index === slideIndex ? prev : null));
+    setSlideError(false);
+    void engineClient
+      .officeGetSlide(tab.doc_id, slideIndex)
+      .then((res) => {
+        if (slideSeqRef.current === seq) setActiveSlide(res);
+      })
+      .catch(() => {
+        if (slideSeqRef.current === seq) setSlideError(true);
+      });
     return () => {
-      active = false;
+      slideSeqRef.current += 1;
     };
-  }, [tab.doc_id, info, slideIndex]);
+  }, [tab.doc_id, info, slideIndex, slideRetryNonce]);
 
   // PPTX keyboard navigation
   useEffect(() => {
@@ -222,6 +248,24 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   }, [tab.uri]);
 
   if (!info) {
+    if (infoError) {
+      return (
+        <div
+          data-testid="office-info-error"
+          className="flex flex-1 flex-col items-center-safe justify-center-safe gap-3 text-sm text-[var(--ov-muted)]"
+        >
+          <span>{t('office_viewer.load_failed')}</span>
+          <button
+            type="button"
+            data-testid="office-info-retry"
+            className="ov-btn-ghost"
+            onClick={() => setInfoRetryNonce((n) => n + 1)}
+          >
+            {t('office_viewer.retry')}
+          </button>
+        </div>
+      );
+    }
     return (
       <div className="flex flex-1 items-center justify-center text-sm text-[var(--ov-muted)]">
         {t('office_viewer.loading')}
@@ -247,6 +291,9 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         initialRow={selectedRow}
         initialCol={selectedCol}
         initialFreezeHeader={freezeHeader}
+        onInfoChange={(nextInfo) => {
+          if (nextInfo.kind === 'spreadsheet') setInfo(nextInfo);
+        }}
         onStateChange={(patch) => {
           if (patch.sheetIndex !== undefined) setSheetIndex(patch.sheetIndex);
           if (patch.selectedRow !== undefined) setSelectedRow(patch.selectedRow);
@@ -284,7 +331,9 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       docId={tab.doc_id}
       info={info}
       slideIndex={slideIndex}
-      activeSlide={activeSlide}
+      activeSlide={activeSlide?.slide_index === slideIndex ? activeSlide : null}
+      slideLoadError={slideError}
+      onRetrySlide={() => setSlideRetryNonce((n) => n + 1)}
       onSelectSlide={setSlideIndex}
       onPrevSlide={() => setSlideIndex((s) => Math.max(0, s - 1))}
       onNextSlide={() => setSlideIndex((s) => Math.min(info.slide_count - 1, s + 1))}

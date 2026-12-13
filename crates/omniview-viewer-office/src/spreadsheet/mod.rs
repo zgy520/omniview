@@ -10,17 +10,26 @@ use crate::{
     SheetSearchResponse,
 };
 use calamine::{
-    open_workbook_auto_from_rs, Data, ExcelDateTime, ExcelDateTimeType, Range, Reader, Sheets,
+    open_workbook_auto_from_rs, Data, ExcelDateTime, ExcelDateTimeType, Reader, Sheets,
 };
 use omniview_core::{AppError, CancelToken, ReadSeek, ResourceHandle, TextChunk};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const MAX_CACHED_SHEETS: usize = 4;
 pub const MAX_CACHED_SHEET_BYTES: usize = 32 * 1024 * 1024;
 const MAX_READ_RANGE_ROWS: usize = 500;
 const MAX_READ_RANGE_COLS: usize = 200;
+/// Hard budgets for one sheet load. Cells are stored sparsely (only used
+/// cells), so a far-corner cell (XFD1048576) costs one entry, not a dense
+/// bounding-box allocation. calamine's `Range::from_sparse` is dense
+/// (`vec![default; rows * cols]`), so XLSX/XLSB are streamed cell-by-cell
+/// via its cells reader instead of `worksheet_range()`.
+const MAX_USED_CELLS: usize = 2_000_000;
+const MAX_SHEET_ESTIMATED_BYTES: usize = 128 * 1024 * 1024;
+const MAX_SHEET_XML_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct ResourceReadSeek {
     handle: Arc<dyn ResourceHandle>,
@@ -80,54 +89,116 @@ impl Seek for ResourceReadSeek {
     }
 }
 
-struct CachedSheetData {
-    range: Range<Data>,
-    formulas: Option<Range<String>>,
-    formulas_loaded: bool,
-    meta: SheetXmlMeta,
+/// Sparse used-cell storage: sorted by (row, col), binary-searched.
+struct SparseCells {
+    cells: Vec<((u32, u32), Data)>,
+    end: Option<(u32, u32)>,
     estimated_bytes: usize,
 }
 
-fn estimate_sheet_bytes(
-    range: &Range<Data>,
-    formulas: Option<&Range<String>>,
-    meta: &SheetXmlMeta,
-) -> usize {
-    let mut bytes = range
-        .width()
-        .saturating_mul(range.height())
-        .saturating_mul(std::mem::size_of::<Data>());
-    for (_, _, cell) in range.used_cells() {
-        match cell {
-            Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => {
-                bytes = bytes.saturating_add(s.len());
+impl SparseCells {
+    fn get(&self, row: u32, col: u32) -> Option<&Data> {
+        self.cells
+            .binary_search_by_key(&(row, col), |e| e.0)
+            .ok()
+            .map(|i| &self.cells[i].1)
+    }
+    fn total_bounds(&self) -> (usize, usize) {
+        match self.end {
+            Some((r, c)) => (r as usize + 1, c as usize + 1),
+            None => (0, 0),
+        }
+    }
+}
+
+struct SparseFormulas {
+    cells: Vec<((u32, u32), String)>,
+    estimated_bytes: usize,
+}
+
+impl SparseFormulas {
+    fn get(&self, row: u32, col: u32) -> Option<&str> {
+        self.cells
+            .binary_search_by_key(&(row, col), |e| e.0)
+            .ok()
+            .map(|i| self.cells[i].1.as_str())
+    }
+}
+
+fn data_string_bytes(cell: &Data) -> usize {
+    match cell {
+        Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => s.len(),
+        _ => 0,
+    }
+}
+
+fn build_sparse_cells(mut cells: Vec<((u32, u32), Data)>) -> SparseCells {
+    cells.sort_by_key(|e| e.0);
+    // Last occurrence wins for duplicate positions.
+    let mut deduped: Vec<((u32, u32), Data)> = Vec::with_capacity(cells.len());
+    for entry in cells {
+        if let Some(last) = deduped.last_mut() {
+            if last.0 == entry.0 {
+                *last = entry;
+                continue;
             }
-            _ => {}
         }
+        deduped.push(entry);
     }
-    if let Some(f_range) = formulas {
-        bytes = bytes.saturating_add(
-            f_range
-                .width()
-                .saturating_mul(f_range.height())
-                .saturating_mul(std::mem::size_of::<String>()),
-        );
-        for (_, _, f) in f_range.used_cells() {
-            bytes = bytes.saturating_add(f.len());
-        }
+    let end = deduped.iter().fold(None::<(u32, u32)>, |acc, e| {
+        Some(match acc {
+            None => e.0,
+            Some((r, c)) => (r.max(e.0 .0), c.max(e.0 .1)),
+        })
+    });
+    let estimated_bytes = deduped.iter().fold(128usize, |acc, e| {
+        acc.saturating_add(48)
+            .saturating_add(data_string_bytes(&e.1))
+    });
+    SparseCells {
+        cells: deduped,
+        end,
+        estimated_bytes,
     }
-    bytes = bytes
-        .saturating_add(meta.cell_xf.len().saturating_mul(24))
-        .saturating_add(meta.col_widths.len().saturating_mul(16))
-        .saturating_add(meta.row_heights.len().saturating_mul(16))
-        .saturating_add(meta.merges.len().saturating_mul(32));
-    bytes.max(256)
+}
+
+struct CachedSheetData {
+    cells: SparseCells,
+    /// `None` = not loaded yet; `Some(None)` = load attempted, unavailable.
+    formulas: Mutex<Option<Option<Arc<SparseFormulas>>>>,
+    meta: SheetXmlMeta,
+    estimated_bytes: AtomicUsize,
+}
+
+impl CachedSheetData {
+    fn formulas_loaded(&self) -> bool {
+        self.formulas
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+    }
+    fn formulas(&self) -> Option<Arc<SparseFormulas>> {
+        self.formulas
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .flatten()
+    }
+}
+
+fn estimate_meta_bytes(meta: &SheetXmlMeta) -> usize {
+    meta.cell_xf
+        .len()
+        .saturating_mul(32)
+        .saturating_add(meta.col_widths.len().saturating_mul(24))
+        .saturating_add(meta.row_heights.len().saturating_mul(24))
+        .saturating_add(meta.merges.len().saturating_mul(48))
 }
 
 struct WorkbookState {
     workbook: Option<Sheets<ResourceReadSeek>>,
     sheet_names: Vec<String>,
-    cached_sheets: HashMap<usize, CachedSheetData>,
+    cached_sheets: HashMap<usize, Arc<CachedSheetData>>,
     lru_order: VecDeque<usize>,
     max_cached_bytes: usize,
     total_cached_bytes: usize,
@@ -158,32 +229,197 @@ impl WorkbookState {
         self.lru_order.push_back(idx);
     }
 
-    fn insert_cached(&mut self, idx: usize, data: CachedSheetData) {
+    /// Insert under a hard byte budget: a single sheet larger than the whole
+    /// budget is returned transiently by the caller and never resident.
+    fn insert_cached(&mut self, idx: usize, data: Arc<CachedSheetData>) {
+        let data_bytes = data.estimated_bytes.load(Ordering::Relaxed);
+        if data_bytes > self.max_cached_bytes {
+            return;
+        }
         if let Some(prev) = self.cached_sheets.remove(&idx) {
-            self.total_cached_bytes = self.total_cached_bytes.saturating_sub(prev.estimated_bytes);
+            self.total_cached_bytes = self
+                .total_cached_bytes
+                .saturating_sub(prev.estimated_bytes.load(Ordering::Relaxed));
             if let Some(pos) = self.lru_order.iter().position(|&x| x == idx) {
                 self.lru_order.remove(pos);
             }
         }
         while !self.cached_sheets.is_empty()
             && (self.cached_sheets.len() >= MAX_CACHED_SHEETS
-                || self.total_cached_bytes.saturating_add(data.estimated_bytes)
-                    > self.max_cached_bytes)
+                || self.total_cached_bytes.saturating_add(data_bytes) > self.max_cached_bytes)
         {
             if let Some(oldest) = self.lru_order.pop_front() {
                 if let Some(removed) = self.cached_sheets.remove(&oldest) {
                     self.total_cached_bytes = self
                         .total_cached_bytes
-                        .saturating_sub(removed.estimated_bytes);
+                        .saturating_sub(removed.estimated_bytes.load(Ordering::Relaxed));
                 }
             } else {
                 break;
             }
         }
-        self.total_cached_bytes = self.total_cached_bytes.saturating_add(data.estimated_bytes);
+        self.total_cached_bytes = self.total_cached_bytes.saturating_add(data_bytes);
         self.cached_sheets.insert(idx, data);
         self.touch(idx);
     }
+}
+
+fn sheet_too_large() -> AppError {
+    AppError::corrupted_document("spreadsheet sheet exceeds sparse cell budget")
+}
+
+/// Stream used cells for XLSX/XLSB; convert the dense range for XLS/ODS
+/// (whose formats bound or pre-scan the bounding box — see xlsx_meta).
+fn load_sheet_cells(
+    wb: &mut Sheets<ResourceReadSeek>,
+    name: &str,
+) -> Result<SparseCells, AppError> {
+    let mut cells: Vec<((u32, u32), Data)> = Vec::new();
+    let mut est_bytes = 0usize;
+    let mut push = |pos: (u32, u32), val: Data, cells: &mut Vec<((u32, u32), Data)>| {
+        est_bytes = est_bytes
+            .saturating_add(48)
+            .saturating_add(data_string_bytes(&val));
+        cells.push((pos, val));
+        cells.len() <= MAX_USED_CELLS && est_bytes <= MAX_SHEET_ESTIMATED_BYTES
+    };
+    match wb {
+        Sheets::Xlsx(xlsx) => {
+            let mut reader = xlsx
+                .worksheet_cells_reader(name)
+                .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?;
+            loop {
+                match reader.next_cell() {
+                    Ok(Some(cell)) => {
+                        let val: Data = cell.get_value().clone().into();
+                        if matches!(val, Data::Empty) {
+                            continue;
+                        }
+                        if !push(cell.get_position(), val, &mut cells) {
+                            return Err(sheet_too_large());
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        return Err(AppError::corrupted_document("failed to parse worksheet"))
+                    }
+                }
+            }
+        }
+        Sheets::Xlsb(xlsb) => {
+            let mut reader = xlsb
+                .worksheet_cells_reader(name)
+                .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?;
+            loop {
+                match reader.next_cell() {
+                    Ok(Some(cell)) => {
+                        let val: Data = cell.get_value().clone().into();
+                        if matches!(val, Data::Empty) {
+                            continue;
+                        }
+                        if !push(cell.get_position(), val, &mut cells) {
+                            return Err(sheet_too_large());
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        return Err(AppError::corrupted_document("failed to parse worksheet"))
+                    }
+                }
+            }
+        }
+        other => {
+            let range = other
+                .worksheet_range(name)
+                .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?;
+            let (start_r, start_c) = range.start().unwrap_or((0, 0));
+            for (rel_r, rel_c, cell) in range.used_cells() {
+                if matches!(cell, Data::Empty) {
+                    continue;
+                }
+                let pos = (
+                    start_r.saturating_add(rel_r as u32),
+                    start_c.saturating_add(rel_c as u32),
+                );
+                if !push(pos, cell.clone(), &mut cells) {
+                    return Err(sheet_too_large());
+                }
+            }
+        }
+    }
+    Ok(build_sparse_cells(cells))
+}
+
+fn load_sheet_formulas(wb: &mut Sheets<ResourceReadSeek>, name: &str) -> Option<SparseFormulas> {
+    let mut cells: Vec<((u32, u32), String)> = Vec::new();
+    let mut est_bytes = 0usize;
+    let mut push = |pos: (u32, u32), val: String, cells: &mut Vec<((u32, u32), String)>| {
+        est_bytes = est_bytes.saturating_add(40).saturating_add(val.len());
+        cells.push((pos, val));
+        cells.len() <= MAX_USED_CELLS && est_bytes <= MAX_SHEET_ESTIMATED_BYTES
+    };
+    match wb {
+        Sheets::Xlsx(xlsx) => {
+            let mut reader = xlsx.worksheet_cells_reader(name).ok()?;
+            loop {
+                match reader.next_formula() {
+                    Ok(Some(cell)) => {
+                        if cell.get_value().is_empty() {
+                            continue;
+                        }
+                        if !push(cell.get_position(), cell.get_value().clone(), &mut cells) {
+                            return None;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => return None,
+                }
+            }
+        }
+        Sheets::Xlsb(xlsb) => {
+            let mut reader = xlsb.worksheet_cells_reader(name).ok()?;
+            loop {
+                match reader.next_formula() {
+                    Ok(Some(cell)) => {
+                        if cell.get_value().is_empty() {
+                            continue;
+                        }
+                        if !push(cell.get_position(), cell.get_value().clone(), &mut cells) {
+                            return None;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => return None,
+                }
+            }
+        }
+        other => {
+            let range = other.worksheet_formula(name).ok()?;
+            // Dense formula range: refuse to walk an absurd bounding box.
+            if range.width().saturating_mul(range.height()) > MAX_USED_CELLS.saturating_mul(4) {
+                return None;
+            }
+            let (start_r, start_c) = range.start().unwrap_or((0, 0));
+            for (rel_r, rel_c, f) in range.used_cells() {
+                if f.is_empty() {
+                    continue;
+                }
+                let pos = (
+                    start_r.saturating_add(rel_r as u32),
+                    start_c.saturating_add(rel_c as u32),
+                );
+                if !push(pos, f.clone(), &mut cells) {
+                    return None;
+                }
+            }
+        }
+    }
+    cells.sort_by_key(|e| e.0);
+    cells.dedup_by_key(|e| e.0);
+    Some(SparseFormulas {
+        estimated_bytes: est_bytes.saturating_add(128),
+        cells,
+    })
 }
 
 pub struct SpreadsheetDoc {
@@ -208,31 +444,44 @@ impl SpreadsheetDoc {
         }
 
         // Eagerly validate & measure sheet 0 so corrupted sheets fail before Recent Files entry.
-        let first_range = workbook
-            .worksheet_range(&sheet_names[0])
-            .map_err(|_| AppError::corrupted_document("failed to parse first worksheet"))?;
+        if let Some(size) = wb_meta.sheet_entry_size(resource.as_ref(), &sheet_names[0]) {
+            if size > MAX_SHEET_XML_BYTES {
+                return Err(sheet_too_large());
+            }
+        }
+        let first_cells = load_sheet_cells(&mut workbook, &sheet_names[0])?;
         let first_meta = wb_meta.load_sheet_meta(resource.as_ref(), &sheet_names[0]);
-        let (first_rows, first_cols) = range_total_bounds(&first_range);
+        let (first_rows, first_cols) = first_cells.total_bounds();
 
         let mut reasons: BTreeSet<String> = wb_meta.complex_reasons.iter().cloned().collect();
         if first_meta.has_conditional_formatting {
             reasons.insert("conditional_formatting".to_string());
         }
+        if first_meta.styles_truncated {
+            reasons.insert("styles_truncated".to_string());
+        }
 
-        let first_bytes = estimate_sheet_bytes(&first_range, None, &first_meta);
+        let first_bytes = first_cells
+            .estimated_bytes
+            .saturating_add(estimate_meta_bytes(&first_meta));
+        // Hard cache budget: an oversized first sheet is not kept resident;
+        // it is re-streamed on demand instead.
         let mut cached_sheets = HashMap::new();
-        cached_sheets.insert(
-            0,
-            CachedSheetData {
-                range: first_range,
-                formulas: None,
-                formulas_loaded: false,
-                meta: first_meta,
-                estimated_bytes: first_bytes,
-            },
-        );
         let mut lru_order = VecDeque::new();
-        lru_order.push_back(0);
+        let mut total_cached_bytes = 0usize;
+        if first_bytes <= MAX_CACHED_SHEET_BYTES {
+            cached_sheets.insert(
+                0,
+                Arc::new(CachedSheetData {
+                    cells: first_cells,
+                    formulas: Mutex::new(None),
+                    meta: first_meta,
+                    estimated_bytes: AtomicUsize::new(first_bytes),
+                }),
+            );
+            lru_order.push_back(0);
+            total_cached_bytes = first_bytes;
+        }
 
         let initial_sheets = sheet_names
             .iter()
@@ -267,7 +516,7 @@ impl SpreadsheetDoc {
                 cached_sheets,
                 lru_order,
                 max_cached_bytes: MAX_CACHED_SHEET_BYTES,
-                total_cached_bytes: first_bytes,
+                total_cached_bytes,
             }),
             initial_sheets,
             wb_meta,
@@ -286,106 +535,98 @@ impl SpreadsheetDoc {
             .clone()
     }
 
-    fn ensure_sheet_loaded<'a>(
+    fn note_sheet_complexity(&self, meta: &SheetXmlMeta) {
+        let mut extra: Vec<&str> = Vec::new();
+        if meta.has_conditional_formatting {
+            extra.push("conditional_formatting");
+        }
+        if meta.styles_truncated {
+            extra.push("styles_truncated");
+        }
+        if extra.is_empty() {
+            return;
+        }
+        let mut reasons = self
+            .complex_reasons
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for r in extra {
+            if !reasons.iter().any(|x| x == r) {
+                reasons.push(r.to_string());
+            }
+        }
+        reasons.sort();
+    }
+
+    fn ensure_sheet_loaded(
         &self,
-        guard: &'a mut WorkbookState,
+        guard: &mut WorkbookState,
         sheet_index: usize,
-    ) -> Result<(&'a str, &'a CachedSheetData), AppError> {
+    ) -> Result<(String, Arc<CachedSheetData>), AppError> {
         let name = guard.sheet_names.get(sheet_index).cloned().ok_or_else(|| {
             AppError::internal(format!("sheet index {sheet_index} out of bounds"))
         })?;
 
-        if !guard.cached_sheets.contains_key(&sheet_index) {
-            let range = {
-                let wb = guard.ensure_workbook(&self.resource)?;
-                wb.worksheet_range(&name)
-                    .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?
-            };
-            let meta = self.wb_meta.load_sheet_meta(self.resource.as_ref(), &name);
-            if meta.has_conditional_formatting {
-                let mut reasons = self
-                    .complex_reasons
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                if !reasons.iter().any(|r| r == "conditional_formatting") {
-                    reasons.push("conditional_formatting".to_string());
-                    reasons.sort();
-                }
-            }
-            let estimated_bytes = estimate_sheet_bytes(&range, None, &meta);
-            guard.insert_cached(
-                sheet_index,
-                CachedSheetData {
-                    range,
-                    formulas: None,
-                    formulas_loaded: false,
-                    meta,
-                    estimated_bytes,
-                },
-            );
-        } else {
+        if let Some(cached) = guard.cached_sheets.get(&sheet_index) {
+            let cached = Arc::clone(cached);
             guard.touch(sheet_index);
+            return Ok((name, cached));
         }
 
-        let name_ref = guard.sheet_names[sheet_index].as_str();
-        let cached = guard
-            .cached_sheets
-            .get(&sheet_index)
-            .ok_or_else(|| AppError::internal("missing cached sheet"))?;
-        Ok((name_ref, cached))
+        if let Some(size) = self.wb_meta.sheet_entry_size(self.resource.as_ref(), &name) {
+            if size > MAX_SHEET_XML_BYTES {
+                return Err(sheet_too_large());
+            }
+        }
+        let cells = {
+            let wb = guard.ensure_workbook(&self.resource)?;
+            load_sheet_cells(wb, &name)?
+        };
+        let meta = self.wb_meta.load_sheet_meta(self.resource.as_ref(), &name);
+        self.note_sheet_complexity(&meta);
+        let estimated_bytes = cells
+            .estimated_bytes
+            .saturating_add(estimate_meta_bytes(&meta));
+        let data = Arc::new(CachedSheetData {
+            cells,
+            formulas: Mutex::new(None),
+            meta,
+            estimated_bytes: AtomicUsize::new(estimated_bytes),
+        });
+        // Oversized sheets stay transient (hard budget), others are cached.
+        guard.insert_cached(sheet_index, Arc::clone(&data));
+        Ok((name, data))
     }
 
     fn ensure_sheet_formulas_loaded(
         &self,
         guard: &mut WorkbookState,
         sheet_index: usize,
-    ) -> Result<(), AppError> {
-        let already_loaded = guard
-            .cached_sheets
-            .get(&sheet_index)
-            .is_some_and(|c| c.formulas_loaded);
-        if already_loaded {
-            return Ok(());
+        cached: &Arc<CachedSheetData>,
+    ) -> Result<Option<Arc<SparseFormulas>>, AppError> {
+        if cached.formulas_loaded() {
+            return Ok(cached.formulas());
         }
         let name = guard.sheet_names.get(sheet_index).cloned().ok_or_else(|| {
             AppError::internal(format!("sheet index {sheet_index} out of bounds"))
         })?;
-        let formulas = guard
-            .ensure_workbook(&self.resource)?
-            .worksheet_formula(&name)
-            .ok();
-
-        let delta: isize;
-        if let Some(entry) = guard.cached_sheets.get_mut(&sheet_index) {
-            let old_bytes = entry.estimated_bytes;
-            entry.formulas = formulas;
-            entry.formulas_loaded = true;
-            let new_bytes =
-                estimate_sheet_bytes(&entry.range, entry.formulas.as_ref(), &entry.meta);
-            entry.estimated_bytes = new_bytes;
-            delta = (new_bytes as isize).saturating_sub(old_bytes as isize);
-        } else {
-            return Ok(());
+        let formulas = {
+            let wb = guard.ensure_workbook(&self.resource)?;
+            load_sheet_formulas(wb, &name).map(Arc::new)
+        };
+        // Hard budget: formulas that would push the resident cache over the
+        // cap are used for this request only, not retained.
+        let formula_bytes = formulas.as_ref().map_or(0, |f| f.estimated_bytes);
+        let retain = guard.cached_sheets.contains_key(&sheet_index)
+            && guard.total_cached_bytes.saturating_add(formula_bytes) <= guard.max_cached_bytes;
+        if retain {
+            *cached.formulas.lock().unwrap_or_else(|p| p.into_inner()) = Some(formulas.clone());
+            cached
+                .estimated_bytes
+                .fetch_add(formula_bytes, Ordering::Relaxed);
+            guard.total_cached_bytes = guard.total_cached_bytes.saturating_add(formula_bytes);
         }
-        if delta >= 0 {
-            guard.total_cached_bytes = guard.total_cached_bytes.saturating_add(delta as usize);
-        } else {
-            guard.total_cached_bytes = guard
-                .total_cached_bytes
-                .saturating_sub(delta.unsigned_abs());
-        }
-        while guard.cached_sheets.len() > 1 && guard.total_cached_bytes > guard.max_cached_bytes {
-            let Some(oldest_pos) = guard.lru_order.iter().position(|&id| id != sheet_index) else {
-                break;
-            };
-            let oldest = guard.lru_order.remove(oldest_pos).expect("valid pos");
-            if let Some(removed) = guard.cached_sheets.remove(&oldest) {
-                guard.total_cached_bytes = guard
-                    .total_cached_bytes
-                    .saturating_sub(removed.estimated_bytes);
-            }
-        }
-        Ok(())
+        Ok(formulas)
     }
 
     pub fn read_range(
@@ -400,15 +641,11 @@ impl SpreadsheetDoc {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
-        self.ensure_sheet_formulas_loaded(&mut guard, sheet_index)?;
-        let sheet_name = guard.sheet_names[sheet_index].clone();
-        let cached = guard
-            .cached_sheets
-            .get(&sheet_index)
-            .ok_or_else(|| AppError::internal("missing cached sheet"))?;
+        let (sheet_name, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+        let sheet_formulas = self.ensure_sheet_formulas_loaded(&mut guard, sheet_index, &cached)?;
+        drop(guard);
 
-        let (total_rows, total_cols) = range_total_bounds(&cached.range);
+        let (total_rows, total_cols) = cached.cells.total_bounds();
         let row_end =
             (row_start.saturating_add(row_count.min(MAX_READ_RANGE_ROWS))).min(total_rows);
         let col_end =
@@ -446,7 +683,7 @@ impl SpreadsheetDoc {
                 row_styles.push(local_style_idx);
 
                 let num_fmt = self.wb_meta.xf_numfmts.get(xf_idx);
-                let (text, kind) = match cached.range.get_value((r as u32, c as u32)) {
+                let (text, kind) = match cached.cells.get(r as u32, c as u32) {
                     Some(cell) => format_cell_with_meta(
                         cell,
                         num_fmt.map(|nf| nf.num_fmt_id).unwrap_or(0),
@@ -458,14 +695,14 @@ impl SpreadsheetDoc {
                 row_cells.push(text);
                 row_types.push(kind);
 
-                if let Some(ref f_range) = cached.formulas {
-                    if let Some(f_str) = f_range.get_value((r as u32, c as u32)) {
+                if let Some(ref f_range) = sheet_formulas {
+                    if let Some(f_str) = f_range.get(r as u32, c as u32) {
                         if !f_str.is_empty() {
                             formulas.push(SheetFormulaCell {
                                 row: r,
                                 col: c,
                                 formula: if f_str.starts_with('=') {
-                                    f_str.clone()
+                                    f_str.to_string()
                                 } else {
                                     format!("={f_str}")
                                 },
@@ -548,21 +785,18 @@ impl SpreadsheetDoc {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (_, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
-        let (start_r, start_c) = cached.range.start().unwrap_or((0, 0));
+        drop(guard);
 
         let mut hits = Vec::new();
         let mut total_hits: u32 = 0;
         let mut truncated = false;
 
-        for (visited, (rel_r, rel_c, cell)) in cached.range.used_cells().enumerate() {
+        for (visited, ((abs_r, abs_c), cell)) in cached.cells.cells.iter().enumerate() {
             if visited % 1024 == 0 && cancel.is_cancelled() {
                 return Err(AppError::internal("sheet search cancelled"));
             }
-            if matches!(cell, Data::Empty) {
-                continue;
-            }
-            let r = (start_r as usize).saturating_add(rel_r);
-            let c = (start_c as usize).saturating_add(rel_c);
+            let r = *abs_r as usize;
+            let c = *abs_c as usize;
             let xf_idx = cached.meta.cell_xf.get(&(r, c)).copied().unwrap_or(0) as usize;
             let num_fmt = self.wb_meta.xf_numfmts.get(xf_idx);
             let (text, _) = format_cell_with_meta(
@@ -611,9 +845,8 @@ impl SpreadsheetDoc {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let (sheet_name_ref, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
-            let sheet_name = sheet_name_ref.to_string();
-            let (start_r, start_c) = cached.range.start().unwrap_or((0, 0));
+            let (sheet_name, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+            drop(guard);
 
             if !buf.is_empty() {
                 buf.push('\n');
@@ -626,12 +859,9 @@ impl SpreadsheetDoc {
             let mut prev_col: usize = 0;
             let mut row_line = String::new();
 
-            for (rel_r, rel_c, cell) in cached.range.used_cells() {
-                if matches!(cell, Data::Empty) {
-                    continue;
-                }
-                let r = (start_r as usize).saturating_add(rel_r);
-                let c = (start_c as usize).saturating_add(rel_c);
+            for ((abs_r, abs_c), cell) in cached.cells.cells.iter() {
+                let r = *abs_r as usize;
+                let c = *abs_c as usize;
                 let xf_idx = cached.meta.cell_xf.get(&(r, c)).copied().unwrap_or(0) as usize;
                 let num_fmt = self.wb_meta.xf_numfmts.get(xf_idx);
                 let (text, _) = format_cell_with_meta(
@@ -742,7 +972,7 @@ impl SpreadsheetDoc {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .cached_sheets
             .get(&sheet_index)
-            .is_some_and(|c| c.formulas_loaded)
+            .is_some_and(|c| c.formulas_loaded())
     }
 }
 
@@ -750,13 +980,6 @@ fn excel_datetime_is_1904(dt: &ExcelDateTime) -> bool {
     let v = dt.as_f64();
     *dt == ExcelDateTime::new(v, ExcelDateTimeType::DateTime, true)
         || *dt == ExcelDateTime::new(v, ExcelDateTimeType::TimeDelta, true)
-}
-
-fn range_total_bounds(range: &Range<Data>) -> (usize, usize) {
-    match range.end() {
-        Some((end_r, end_c)) => ((end_r as usize) + 1, (end_c as usize) + 1),
-        None => range.get_size(),
-    }
 }
 
 fn format_cell_with_meta(
@@ -1305,5 +1528,141 @@ mod tests {
         })
         .expect("extract sparse");
         assert!(extracted.contains("FarCornerNeedle"));
+    }
+    fn build_xlsx_with_sheets(
+        sheet_xmls: &[&str],
+        extra: &[(&str, usize)],
+    ) -> Arc<dyn ResourceHandle> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            let mut content_types = String::from(
+                "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>",
+            );
+            let mut sheets = String::new();
+            let mut rels = String::new();
+            for i in 0..sheet_xmls.len() {
+                content_types.push_str(&format!(
+                    "<Override PartName=\"/xl/worksheets/sheet{}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>",
+                    i + 1
+                ));
+                sheets.push_str(&format!(
+                    "<sheet name=\"S{}\" sheetId=\"{}\" r:id=\"rId{}\"/>",
+                    i + 1,
+                    i + 1,
+                    i + 1
+                ));
+                rels.push_str(&format!(
+                    "<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet{}.xml\"/>",
+                    i + 1,
+                    i + 1
+                ));
+            }
+            content_types.push_str("</Types>");
+            let workbook = format!(
+                "<?xml version=\"1.0\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>{sheets}</sheets></workbook>"
+            );
+            let workbook_rels = format!(
+                "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{rels}</Relationships>"
+            );
+            let root_rels = "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>";
+            for (name, data) in [
+                ("[Content_Types].xml", content_types.as_bytes()),
+                ("_rels/.rels", root_rels.as_bytes()),
+                ("xl/workbook.xml", workbook.as_bytes()),
+                ("xl/_rels/workbook.xml.rels", workbook_rels.as_bytes()),
+            ] {
+                zw.start_file(name, opts).expect("start");
+                zw.write_all(data).expect("write");
+            }
+            for (i, xml) in sheet_xmls.iter().enumerate() {
+                zw.start_file(format!("xl/worksheets/sheet{}.xml", i + 1), opts)
+                    .expect("start sheet");
+                zw.write_all(xml.as_bytes()).expect("write sheet");
+            }
+            let chunk = vec![0u8; 1024 * 1024];
+            for (name, mib) in extra {
+                zw.start_file(*name, opts).expect("start extra");
+                for _ in 0..*mib {
+                    zw.write_all(&chunk).expect("write extra");
+                }
+            }
+            zw.finish().expect("finish");
+        }
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/sparse2.xlsx").expect("uri"),
+            bytes: cursor.into_inner(),
+        })
+    }
+
+    #[test]
+    fn sparse_far_corner_with_origin_cell_and_formula_stays_sparse() {
+        // A1 + XFD1048576: a dense Range would try to allocate
+        // 16384 * 1048576 cells. Streaming sparse storage must handle it.
+        let sheet = r#"<?xml version="1.0"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Origin</t></is></c></row>
+    <row r="1048576"><c r="XFD1048576"><f>1+2</f><v>3</v></c></row>
+  </sheetData>
+</worksheet>"#;
+        let doc = SpreadsheetDoc::open(build_xlsx_with_sheets(&[sheet], &[]))
+            .expect("open sparse far-corner xlsx");
+        assert_eq!(doc.initial_sheets()[0].row_count, 1_048_576);
+        assert_eq!(doc.initial_sheets()[0].col_count, 16_384);
+
+        let origin = doc.read_range(0, 0, 2, 0, 2).expect("origin window");
+        assert_eq!(origin.rows[0][0], "Origin");
+        assert_eq!(origin.total_rows, 1_048_576);
+        assert_eq!(origin.total_cols, 16_384);
+
+        let far = doc
+            .read_range(0, 1_048_575, 1, 16_383, 1)
+            .expect("far window");
+        assert_eq!(far.rows[0][0], "3");
+        assert_eq!(far.formulas.len(), 1);
+        assert_eq!(far.formulas[0].row, 1_048_575);
+        assert_eq!(far.formulas[0].col, 16_383);
+
+        let hits = doc
+            .search_sheet(0, "origin", false, 10, &CancelToken::new())
+            .expect("search");
+        assert_eq!(hits.total_hits, 1);
+    }
+
+    #[test]
+    fn large_unrelated_media_and_second_sheet_complexity_are_surfaced() {
+        let sheet1 = r#"<?xml version="1.0"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>
+</worksheet>"#;
+        let sheet2 = r#"<?xml version="1.0"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1"><v>2</v></c></row></sheetData>
+  <conditionalFormatting sqref="A1"><cfRule type="cellIs" priority="1"/></conditionalFormatting>
+</worksheet>"#;
+        let doc = SpreadsheetDoc::open(build_xlsx_with_sheets(
+            &[sheet1, sheet2],
+            &[("xl/media/video.mp4", 40)],
+        ))
+        .expect("large unrelated media must not reject the workbook");
+        assert!(
+            doc.complex_element_reasons()
+                .contains(&"large_media".to_string()),
+            "reasons: {:?}",
+            doc.complex_element_reasons()
+        );
+        assert!(!doc
+            .complex_element_reasons()
+            .contains(&"conditional_formatting".to_string()));
+        let _ = doc.read_range(1, 0, 2, 0, 2).expect("second sheet");
+        assert!(
+            doc.complex_element_reasons()
+                .contains(&"conditional_formatting".to_string()),
+            "non-first sheet complexity must refresh: {:?}",
+            doc.complex_element_reasons()
+        );
     }
 }

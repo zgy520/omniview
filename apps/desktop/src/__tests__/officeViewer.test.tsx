@@ -490,4 +490,207 @@ describe('OfficeViewer component', () => {
     const pptxBadge = await screen.findByTestId('office-search-truncated');
     expect(pptxBadge).toHaveTextContent('1 of 320 shown');
   });
+  it('shows info error with retry instead of infinite loading', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const infoSpy = vi
+      .spyOn(engineClient, 'officeGetInfo')
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValue(
+        makeOfficeInfo({
+          kind: 'legacy_unsupported',
+          title: 'legacy_sample.doc',
+          format_ext: 'doc',
+          has_complex_elements: true,
+        }),
+      );
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 61 }} />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByTestId('office-info-error')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('office-info-retry'));
+    expect(await screen.findByTestId('office-legacy-card')).toBeInTheDocument();
+    expect(infoSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears stale slide and shows slide error with retry on failure', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'pptx',
+        slide_count: 2,
+        canvas_width: 960,
+        canvas_height: 540,
+        slides: [
+          { slide_index: 0, title: 'First' },
+          { slide_index: 1, title: 'Second' },
+        ],
+      }),
+    );
+    let secondAttempts = 0;
+    vi.spyOn(engineClient, 'officeGetSlide').mockImplementation(async (_docId, idx) => {
+      if (idx === 1) {
+        secondAttempts += 1;
+        if (secondAttempts === 1) throw new Error('slide failed');
+      }
+      return {
+        slide_index: idx,
+        title: idx === 0 ? 'First' : 'Second',
+        html: `<p>${idx === 0 ? 'FirstBody' : 'SecondBody'}</p>`,
+        aspect_ratio: 16 / 9,
+        canvas_width: 960,
+        canvas_height: 540,
+        notes: null,
+      };
+    });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 62 }} />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText('FirstBody')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Second'));
+    expect(await screen.findByTestId('office-slide-error')).toBeInTheDocument();
+    expect(screen.queryByText('FirstBody')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('office-slide-retry'));
+    expect(await screen.findByText('SecondBody')).toBeInTheDocument();
+  });
+
+  it('sheet search race: stale response cannot overwrite newer query; Enter after editing re-searches', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'spreadsheet',
+        sheets: [{ index: 0, name: 'S1', row_count: 5, col_count: 2, hidden: false }],
+      }),
+    );
+    vi.spyOn(engineClient, 'officeSheetRange').mockResolvedValue(
+      makeSheetRange({ total_rows: 5, total_cols: 2, rows: [['A', 'B']] }),
+    );
+    let resolveFirst: ((v: { hits: { row: number; col: number; value: string }[]; total_hits: number; truncated: boolean }) => void) | null =
+      null;
+    const searchSpy = vi
+      .spyOn(engineClient, 'officeSearchSheet')
+      .mockImplementation((_docId, _sheet, q) => {
+        if (q === 'first') {
+          return new Promise((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve({
+          hits: [{ row: 3, col: 1, value: 'second-hit' }],
+          total_hits: 1,
+          truncated: false,
+        });
+      });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 63 }} />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('office-sheet-scroller');
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const bar = await screen.findByTestId('office-search-bar');
+    const input = bar.querySelector('input')!;
+    fireEvent.change(input, { target: { value: 'first' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(63, 0, 'first', false, 500));
+    // Edit query and press Enter: must run a new search, not jump old hits.
+    fireEvent.change(input, { target: { value: 'second' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(63, 0, 'second', false, 500));
+    await waitFor(() => expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('B4'));
+    // Late first response must not overwrite the second query's result.
+    await act(async () => {
+      resolveFirst?.({
+        hits: [{ row: 0, col: 0, value: 'first-hit' }],
+        total_hits: 1,
+        truncated: false,
+      });
+    });
+    expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('B4');
+  });
+
+  it('sheet range and search failures surface errors; copy failure is not reported as copied', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'spreadsheet',
+        sheets: [{ index: 0, name: 'S1', row_count: 5, col_count: 2, hidden: false }],
+      }),
+    );
+    const rangeSpy = vi
+      .spyOn(engineClient, 'officeSheetRange')
+      .mockRejectedValueOnce(new Error('range failed'))
+      .mockResolvedValue(makeSheetRange({ total_rows: 5, total_cols: 2, rows: [['A', 'B']] }));
+    vi.spyOn(engineClient, 'officeSearchSheet').mockRejectedValue(new Error('search failed'));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+    const slotMenu = document.createElement('div');
+    document.body.appendChild(slotMenu);
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+          <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 64 }} />
+        </ShellSlotsProvider>
+      </I18nextProvider>,
+    );
+    expect(await screen.findByTestId('office-range-error')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('office-range-retry'));
+    await waitFor(() => expect(rangeSpy.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() =>
+      expect(screen.queryByTestId('office-range-error')).not.toBeInTheDocument(),
+    );
+
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const bar = await screen.findByTestId('office-search-bar');
+    const input = bar.querySelector('input')!;
+    fireEvent.change(input, { target: { value: 'nope' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByTestId('office-search-error')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('xlsx-copy-cell-btn'));
+    expect(await screen.findByTestId('office-copy-notice')).toHaveTextContent('Copy failed');
+    unmount();
+    document.body.removeChild(slotMenu);
+  });
+
+  it('pptx search failure surfaces an error in the search bar', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'pptx',
+        slide_count: 1,
+        canvas_width: 960,
+        canvas_height: 540,
+        slides: [{ slide_index: 0, title: '' }],
+      }),
+    );
+    vi.spyOn(engineClient, 'officeGetSlide').mockResolvedValue({
+      slide_index: 0,
+      title: '',
+      html: '<p>Body</p>',
+      aspect_ratio: 16 / 9,
+      canvas_width: 960,
+      canvas_height: 540,
+      notes: null,
+    });
+    vi.spyOn(engineClient, 'officeSearchPptx').mockRejectedValue(new Error('nope'));
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 65 }} />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('pptx-slide-stage');
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const bar = await screen.findByTestId('office-search-bar');
+    const input = bar.querySelector('input')!;
+    fireEvent.change(input, { target: { value: 'x' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByTestId('office-search-error')).toBeInTheDocument();
+  });
+
 });

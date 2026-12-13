@@ -903,7 +903,14 @@
     "reason_text_boxes": "Textfelder",
     "reason_math": "Formeln",
     "reason_smartart": "SmartArt",
-    "reason_ole_objects": "Eingebettete Objekte"
+    "reason_ole_objects": "Eingebettete Objekte",
+    "load_failed": "Office-Dokument konnte nicht geladen werden.",
+    "retry": "Erneut versuchen",
+    "search_failed": "Suche fehlgeschlagen. Bitte erneut versuchen.",
+    "copy_failed": "Kopieren fehlgeschlagen",
+    "copy_truncated": "Auswahl zu groß; gekürzter Bereich kopiert",
+    "reason_large_media": "große eingebettete Medien",
+    "reason_styles_truncated": "gekürzte Formatvorlagen"
   },
   "palette": {
     "button_label": "Befehle (Ctrl+K)",

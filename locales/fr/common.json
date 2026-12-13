@@ -903,7 +903,14 @@
     "reason_text_boxes": "zones de texte",
     "reason_math": "formules mathématiques",
     "reason_smartart": "diagrammes SmartArt",
-    "reason_ole_objects": "objets incorporés"
+    "reason_ole_objects": "objets incorporés",
+    "load_failed": "Échec du chargement du document Office.",
+    "retry": "Réessayer",
+    "search_failed": "Échec de la recherche. Veuillez réessayer.",
+    "copy_failed": "Échec de la copie",
+    "copy_truncated": "Sélection trop grande ; plage tronquée copiée",
+    "reason_large_media": "médias incorporés volumineux",
+    "reason_styles_truncated": "styles tronqués"
   },
   "palette": {
     "button_label": "Commandes (Ctrl+K)",

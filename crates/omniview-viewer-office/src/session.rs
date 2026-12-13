@@ -854,4 +854,129 @@ mod tests {
             .complex_element_reasons
             .contains(&"comments".to_string()));
     }
+    #[test]
+    fn docx_deep_nesting_is_rejected_not_stack_overflow_and_large_ole_is_skipped() {
+        // 400-deep sdt nesting exceeds the XML depth budget.
+        let mut body = String::new();
+        for _ in 0..400 {
+            body.push_str("<w:sdt><w:sdtContent>");
+        }
+        body.push_str("<w:p><w:r><w:t>deep</w:t></w:r></w:p>");
+        for _ in 0..400 {
+            body.push_str("</w:sdtContent></w:sdt>");
+        }
+        let doc_xml = format!(
+            "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>{body}</w:body></w:document>"
+        );
+        let deep = build_zip_handle(
+            "file:///D:/offices/deep.docx",
+            &[("word/document.xml", doc_xml.as_bytes())],
+        );
+        let err = OfficeViewerSession::open(deep, "docx")
+            .err()
+            .expect("deep nesting must be rejected");
+        assert_eq!(err.code, ErrorCode::CorruptedDocument);
+
+        // 40 MiB OLE embedding does not reject the document.
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("word/document.xml", opts).expect("start");
+            std::io::Write::write_all(
+                &mut zw,
+                br#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>"#,
+            )
+            .expect("write");
+            zw.start_file("word/embeddings/oleObject1.bin", opts)
+                .expect("start ole");
+            let chunk = vec![0u8; 1024 * 1024];
+            for _ in 0..40 {
+                std::io::Write::write_all(&mut zw, &chunk).expect("write ole");
+            }
+            zw.finish().expect("finish");
+        }
+        let handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/ole.docx").expect("uri"),
+            bytes: cursor.into_inner(),
+        });
+        let session = OfficeViewerSession::open(handle, "docx").expect("large OLE must open");
+        let info = session.info();
+        assert!(info.has_complex_elements);
+        assert!(
+            info.complex_element_reasons
+                .contains(&"large_media".to_string()),
+            "reasons: {:?}",
+            info.complex_element_reasons
+        );
+        let html = session.read_docx_html().expect("docx html");
+        assert!(String::from_utf8_lossy(&html).contains("Hello"));
+    }
+
+    #[test]
+    fn pptx_oversized_unviewed_slide_does_not_reject_open() {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            let files: &[(&str, &[u8])] = &[
+                (
+                    "ppt/presentation.xml",
+                    br#"<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst></p:presentation>"#,
+                ),
+                (
+                    "ppt/_rels/presentation.xml.rels",
+                    br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/></Relationships>"#,
+                ),
+                (
+                    "ppt/slides/slide1.xml",
+                    br#"<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>First Slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#,
+                ),
+            ];
+            for (name, data) in files {
+                zw.start_file(*name, opts).expect("start");
+                std::io::Write::write_all(&mut zw, data).expect("write");
+            }
+            // Slide 2 is a 40 MiB XML part (padding comment).
+            zw.start_file("ppt/slides/slide2.xml", opts)
+                .expect("start s2");
+            std::io::Write::write_all(
+                &mut zw,
+                br#"<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><!--"#,
+            )
+            .expect("write s2 head");
+            let chunk = vec![b'x'; 1024 * 1024];
+            for _ in 0..40 {
+                std::io::Write::write_all(&mut zw, &chunk).expect("write s2 pad");
+            }
+            std::io::Write::write_all(&mut zw, b"--><p:cSld/></p:sld>").expect("write s2 tail");
+            zw.finish().expect("finish");
+        }
+        let handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/big.pptx").expect("uri"),
+            bytes: cursor.into_inner(),
+        });
+        let session =
+            OfficeViewerSession::open(handle, "pptx").expect("oversized unviewed slide opens");
+        assert_eq!(session.info().slide_count, 2);
+        let first = session.get_slide(0).expect("first slide renders");
+        assert!(first.html.contains("First Slide"));
+        // Viewing the oversized slide fails explicitly for that slide only.
+        assert!(session.get_slide(1).is_err());
+        // Search reports truncation instead of silently skipping it.
+        let search = session
+            .search_pptx(
+                PptxSearchArgs {
+                    query: "First".to_string(),
+                    case_sensitive: false,
+                    max_hits: Some(10),
+                },
+                &omniview_core::CancelToken::new(),
+            )
+            .expect("search");
+        assert_eq!(search.total_hits, 1);
+        assert!(search.truncated);
+    }
 }
