@@ -72,6 +72,8 @@ describe('File tab and recent card right-click context menu', () => {
       activeDocId: null,
       recentFiles: [recentEpub],
       lastError: null,
+      shellErrors: [],
+      wakeErrors: {},
       zenMode: false,
     });
   });

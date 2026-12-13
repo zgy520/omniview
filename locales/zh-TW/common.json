@@ -53,7 +53,7 @@
     "recent_heading": "最近開啟",
     "recent_count": "{count, plural, =0 {暫無最近檔案} other {共 {count} 個最近檔案}}",
     "empty_recent": "尚未開啟過任何檔案",
-    "recent_clear_all": "清除記錄",
+    "recent_clear_all": "清除最近記錄與已儲存工作階段",
     "recent_remove_item": "從最近開啟中移除"
   },
   "viewer": {
@@ -996,7 +996,7 @@
     "global_hotkey_disabled": "關閉全域快速鍵",
     "global_hotkey_status_active": "已全域生效：{shortcut}",
     "global_hotkey_status_conflict": "快速鍵 {shortcut} 已被其他軟體佔用，請切換備用組合鍵",
-    "global_hotkey_status_off": "全域快速鍵已關閉（僅在軟體內可用）",
+    "global_hotkey_status_off": "全域快速鍵已關閉——無快速鍵，請使用工具列截圖按鈕",
     "global_hotkey_status_local": "目前僅在應用程式視窗內可用：{shortcut}",
     "global_hotkey_enable_cta": "啟用全域快捷鍵 ({shortcut})"
   },
@@ -1049,6 +1049,7 @@
     "INTERNAL_ERROR": "發生內部錯誤（代碼：{detail}）"
   },
   "settings": {
+    "title": "設定",
     "history_privacy_title": "歷史記錄與隱私",
     "record_recent_toggle": "記錄最近開啟的檔案歷史",
     "restore_session_toggle": "啟動時還原上次未關閉的分頁"

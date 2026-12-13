@@ -53,7 +53,7 @@
     "recent_heading": "Fichiers récents",
     "recent_count": "{count, plural, =0 {Aucun fichier récent} one {# fichier récent} other {# fichiers récents}}",
     "empty_recent": "Aucun fichier ouvert pour le moment",
-    "recent_clear_all": "Tout effacer",
+    "recent_clear_all": "Effacer les récents et la session enregistrée",
     "recent_remove_item": "Retirer des récents"
   },
   "viewer": {
@@ -996,7 +996,7 @@
     "global_hotkey_disabled": "Désactivé",
     "global_hotkey_status_active": "Actif sur tout le système : {shortcut}",
     "global_hotkey_status_conflict": "{shortcut} est déjà utilisé par une autre application — choisissez un autre raccourci",
-    "global_hotkey_status_off": "Raccourci global désactivé (capture interne uniquement)",
+    "global_hotkey_status_off": "Raccourci global désactivé — aucun raccourci ; utilisez le bouton de la barre d’outils",
     "global_hotkey_status_local": "Disponible dans la fenêtre de l'application : {shortcut}",
     "global_hotkey_enable_cta": "Activer le raccourci global ({shortcut})"
   },
@@ -1049,6 +1049,7 @@
     "INTERNAL_ERROR": "Une erreur interne est survenue ({detail})"
   },
   "settings": {
+    "title": "Paramètres",
     "history_privacy_title": "Historique et confidentialité",
     "record_recent_toggle": "Enregistrer les fichiers récents",
     "restore_session_toggle": "Restaurer les onglets de la session précédente"

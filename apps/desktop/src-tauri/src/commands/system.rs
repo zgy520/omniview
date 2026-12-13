@@ -250,15 +250,29 @@ pub(crate) async fn pick_file_uris(app: tauri::AppHandle) -> Result<Vec<String>,
 }
 
 /// Returns and consumes the initial file URI passed via CLI / OS "Open with", if any.
+/// Also marks the frontend ready for external-URI events (see `shell`).
 #[tauri::command]
 pub(crate) fn take_launch_file_uri(state: State<'_, AppState>) -> Option<String> {
-    take_launch_uri_slot(&state.launch_uris)
+    let queued = crate::shell::drain_queued_external_uris();
+    let mut launch = take_launch_uri_slots(&state.launch_uris);
+    launch.extend(queued);
+    if launch.is_empty() {
+        None
+    } else {
+        let first = launch.remove(0);
+        // Keep the rest for the multi-file take instead of dropping them.
+        *state.launch_uris.lock().unwrap_or_else(|p| p.into_inner()) = launch;
+        Some(first)
+    }
 }
 
-/// Returns and consumes all initial file URIs passed via CLI / OS multi-selection launch.
+/// Returns and consumes all initial file URIs passed via CLI / OS multi-selection launch,
+/// plus any external URIs queued while the frontend was still starting.
 #[tauri::command]
 pub(crate) fn take_launch_file_uris(state: State<'_, AppState>) -> Vec<String> {
-    take_launch_uri_slots(&state.launch_uris)
+    let mut launch = take_launch_uri_slots(&state.launch_uris);
+    launch.extend(crate::shell::drain_queued_external_uris());
+    launch
 }
 
 /// Opens validated external `http`/`https`/`mailto` URLs in the system default browser/handler.

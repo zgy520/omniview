@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { IconSearch } from './Icons';
+import { useModalFocusTrap } from '../utils/focusTrap';
 import { defaultManifest } from '../i18n';
 import type { ThemeId } from '../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../types/engine';
@@ -76,11 +77,10 @@ function CommandPaletteDialog({
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
-    return () => window.clearTimeout(timer);
-  }, []);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  // Focus starts in the query box, Tab cycles inside, and closing returns
+  // focus to whatever opened the palette.
+  useModalFocusTrap(true, dialogRef, inputRef);
 
   const items = useMemo<PaletteItem[]>(() => {
     const out: PaletteItem[] = [
@@ -95,7 +95,9 @@ function CommandPaletteDialog({
             {
               id: 'action-snapshot',
               group: t('palette.group_actions'),
-              label: t('palette.action_snapshot', { shortcut: snapshotShortcut }),
+              label: snapshotShortcut
+                ? t('palette.action_snapshot', { shortcut: snapshotShortcut })
+                : t('tray.snapshot'),
               run: onCaptureSnapshot,
             },
           ]
@@ -103,7 +105,7 @@ function CommandPaletteDialog({
       {
         id: 'action-entitlement',
         group: t('palette.group_actions'),
-        label: t('palette.action_entitlement'),
+        label: t('settings.title'),
         run: onOpenEntitlement,
       },
     ];
@@ -230,12 +232,18 @@ function CommandPaletteDialog({
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 pt-16 backdrop-blur-xs"
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
+        aria-labelledby="command-palette-title"
+        tabIndex={-1}
         data-testid="command-palette"
         onClick={(e) => e.stopPropagation()}
         className="ov-popover flex w-full max-w-xl flex-col overflow-hidden rounded-xl"
       >
+        <h2 id="command-palette-title" className="sr-only">
+          {t('palette.button_label')}
+        </h2>
         <div className="flex items-center gap-2 border-b border-[var(--ov-border-subtle)] px-3.5 py-2.5">
           <IconSearch size={14} className="shrink-0 text-[var(--ov-muted)]" />
           <input
@@ -267,22 +275,25 @@ function CommandPaletteDialog({
                 onClose();
               }
             }}
+            aria-label={t('palette.placeholder')}
             placeholder={t('palette.placeholder')}
             className="w-full bg-transparent text-[13px] text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
           />
           <kbd className="ov-kbd shrink-0">Esc</kbd>
         </div>
 
-        <ul className="max-h-80 overflow-auto p-1.5 text-[13px]">
+        <ul role="listbox" aria-label={t('palette.button_label')} className="max-h-80 overflow-auto p-1.5 text-[13px]">
           {filtered.length === 0 ? (
             <li className="px-3 py-6 text-center text-xs text-[var(--ov-muted)]">
               {t('palette.empty')}
             </li>
           ) : (
             filtered.map((item, idx) => (
-              <li key={item.id}>
+              <li key={item.id} role="presentation">
                 <button
                   type="button"
+                  role="option"
+                  aria-selected={idx === clampedIdx}
                   onClick={() => executeItem(item)}
                   className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-start transition-colors ${
                     idx === clampedIdx

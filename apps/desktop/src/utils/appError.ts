@@ -115,6 +115,32 @@ export function normalizeAppError(
   };
 }
 
+/**
+ * Parameters safe to interpolate into a user-facing error message. Raw
+ * exception text (`detail`) is never shown: it can carry paths, tokens or
+ * backend internals, so it collapses to a fixed token. Path-like values are
+ * reduced to their leaf name. Applied at render time as a second line of
+ * defence, whatever produced the payload.
+ */
+export function sanitizeErrorParamsForDisplay(
+  params: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (key === 'detail') {
+      out[key] = 'internal';
+    } else if (key === 'uri' || key === 'path' || key === 'local_uri') {
+      out[key] = sanitizeParamValue(key, value);
+    } else if (typeof value === 'string') {
+      out[key] = value.slice(0, 80);
+    } else {
+      out[key] = value;
+    }
+  }
+  if (!('detail' in out)) out.detail = 'internal';
+  return out;
+}
+
 /** Maps a structured error payload to its user-facing locale key, preserving DRM hints. */
 export function appErrorI18nKey(err: AppErrorPayload): string {
   if (err.code === 'UNSUPPORTED_FORMAT' && err.params.reason === 'epub_drm_protected') {

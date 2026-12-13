@@ -263,6 +263,8 @@ describe('S4 unified F3/Shift+F3, Ctrl+P print, Alt+Enter properties/EXIF, and s
       viewerStates: {},
       zenMode: false,
       lastError: null,
+      shellErrors: [],
+      wakeErrors: {},
     });
     useImageSessionPrefs.setState({
       filmstripOpen: false,

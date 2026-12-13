@@ -1,21 +1,23 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DefaultViewportFitMode, TocSide } from '../store/appStore';
 import type { EntitlementStatus, GlobalHotkeyStatus } from '../types/engine';
-import { normalizeAppError } from '../utils/appError';
+import { appErrorI18nKey, normalizeAppError, sanitizeErrorParamsForDisplay } from '../utils/appError';
+import { useModalFocusTrap } from '../utils/focusTrap';
 import {
   DEFAULT_SNAPSHOT_SHORTCUT,
   DISMISS_PRIORITY,
   registerDismissible,
 } from '../utils/shortcut';
 
+// F1 and Alt+A are deliberately not offered: they collide with help and
+// menu mnemonics in other apps. A previously saved one still appears as the
+// current value (see below) until the user picks something else.
 const HOTKEY_PRESETS = [
   DEFAULT_SNAPSHOT_SHORTCUT,
   'Ctrl+Shift+A',
-  'Alt+A',
   'Ctrl+Alt+A',
   'Ctrl+Shift+S',
-  'F1',
   'off',
 ] as const;
 const DEFAULT_FIT_OPTIONS: readonly DefaultViewportFitMode[] = [
@@ -25,7 +27,7 @@ const DEFAULT_FIT_OPTIONS: readonly DefaultViewportFitMode[] = [
   'actual_size',
 ];
 
-interface EntitlementModalProps {
+interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
   entitlement: EntitlementStatus;
@@ -49,7 +51,7 @@ interface EntitlementModalProps {
   allowOfflineToken?: boolean;
 }
 
-export function EntitlementModal({
+export function SettingsModal({
   open,
   onClose,
   entitlement,
@@ -71,13 +73,30 @@ export function EntitlementModal({
   onChangeTocSide,
   onChangeDefaultFitMode,
   allowOfflineToken = false,
-}: EntitlementModalProps) {
+}: SettingsModalProps) {
   const { t } = useTranslation('common');
   const [tokenText, setTokenText] = useState('');
   const [busy, setBusy] = useState(false);
   const [hotkeyBusy, setHotkeyBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusTrap(open, dialogRef, closeBtnRef);
+
+  /** Runs a settings change; a failure is shown (sanitized) and the caller
+   *  has already rolled the optimistic value back. */
+  async function runSetting(action: () => Promise<void>) {
+    setErrorMessage(null);
+    try {
+      await action();
+    } catch (err) {
+      const normalized = normalizeAppError(err);
+      setErrorMessage(
+        t(appErrorI18nKey(normalized), sanitizeErrorParamsForDisplay(normalized.params)),
+      );
+    }
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -100,7 +119,9 @@ export function EntitlementModal({
       setTokenText('');
     } catch (err) {
       const normalized = normalizeAppError(err, 'ENTITLEMENT_REQUIRED');
-      setErrorMessage(t(`errors.${normalized.code}`, normalized.params));
+      setErrorMessage(
+        t(appErrorI18nKey(normalized), sanitizeErrorParamsForDisplay(normalized.params)),
+      );
     } finally {
       setBusy(false);
     }
@@ -112,6 +133,11 @@ export function EntitlementModal({
     setStatusMessage(null);
     try {
       await onClearToken();
+    } catch (err) {
+      const normalized = normalizeAppError(err, 'ENTITLEMENT_REQUIRED');
+      setErrorMessage(
+        t(appErrorI18nKey(normalized), sanitizeErrorParamsForDisplay(normalized.params)),
+      );
     } finally {
       setBusy(false);
     }
@@ -119,22 +145,29 @@ export function EntitlementModal({
 
   return (
     <div
-      data-testid="entitlement-modal-backdrop"
+      data-testid="settings-modal-backdrop"
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        data-testid="entitlement-modal"
+        aria-labelledby="settings-modal-title"
+        tabIndex={-1}
+        data-testid="settings-modal"
         onClick={(e) => e.stopPropagation()}
         className="ov-popover flex max-h-full w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-xl p-5"
       >
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-[var(--ov-fg)]">
-            {t('entitlement.modal_title')}
+          <h2
+            id="settings-modal-title"
+            className="text-base font-semibold text-[var(--ov-fg)]"
+          >
+            {t('settings.title')}
           </h2>
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
             className="rounded border border-[var(--ov-border)] px-2.5 py-1 text-xs hover:bg-[var(--ov-popover-hover)]"
@@ -142,6 +175,13 @@ export function EntitlementModal({
             {t('entitlement.close')}
           </button>
         </div>
+
+        {errorMessage && (
+          <div role="alert" data-testid="settings-error" className="text-xs text-[var(--ov-danger)]">
+            {errorMessage}
+          </div>
+        )}
+        {statusMessage && <div className="text-xs text-green-600">{statusMessage}</div>}
 
         {onChangeDefaultFitMode && (
           <div
@@ -157,7 +197,9 @@ export function EntitlementModal({
                 aria-label={t('viewport_fit.default_pref_title')}
                 value={defaultFitMode}
                 onChange={(e) =>
-                  void onChangeDefaultFitMode(e.target.value as DefaultViewportFitMode)
+                  void runSetting(() =>
+                    onChangeDefaultFitMode(e.target.value as DefaultViewportFitMode),
+                  )
                 }
                 className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-[11px] text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
               >
@@ -176,7 +218,11 @@ export function EntitlementModal({
                 {t('text_viewer.md_toc_side')}
                 <select
                   value={tocSide}
-                  onChange={(e) => void onChangeTocSide(e.target.value === 'right' ? 'right' : 'left')}
+                  onChange={(e) =>
+                    void runSetting(() =>
+                      onChangeTocSide(e.target.value === 'right' ? 'right' : 'left'),
+                    )
+                  }
                   className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1"
                 >
                   <option value="left">{t('text_viewer.md_side_left')}</option>
@@ -208,10 +254,17 @@ export function EntitlementModal({
                 onChange={(e) => {
                   const next = e.target.value;
                   setHotkeyBusy(true);
-                  void onChangeSnapshotHotkey(next).finally(() => setHotkeyBusy(false));
+                  void runSetting(() => onChangeSnapshotHotkey(next)).finally(() =>
+                    setHotkeyBusy(false),
+                  );
                 }}
                 className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 font-mono text-[11px] text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
               >
+                {snapshotHotkey.enabled &&
+                  snapshotHotkey.shortcut &&
+                  !(HOTKEY_PRESETS as readonly string[]).includes(snapshotHotkey.shortcut) && (
+                    <option value={snapshotHotkey.shortcut}>{snapshotHotkey.shortcut}</option>
+                  )}
                 {HOTKEY_PRESETS.map((preset) => (
                   <option key={preset} value={preset}>
                     {preset === 'off' ? t('snapshot.global_hotkey_disabled') : preset}
@@ -232,8 +285,8 @@ export function EntitlementModal({
                     disabled={hotkeyBusy}
                     onClick={() => {
                       setHotkeyBusy(true);
-                      void onChangeSnapshotHotkey(DEFAULT_SNAPSHOT_SHORTCUT).finally(() =>
-                        setHotkeyBusy(false),
+                      void runSetting(() => onChangeSnapshotHotkey(DEFAULT_SNAPSHOT_SHORTCUT)).finally(
+                        () => setHotkeyBusy(false),
                       );
                     }}
                     className="shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--ov-fg)] hover:bg-[var(--ov-popover-hover)] disabled:opacity-50"
@@ -276,7 +329,7 @@ export function EntitlementModal({
                 type="checkbox"
                 data-testid="close-to-tray-toggle"
                 checked={closeToTray}
-                onChange={(e) => void onToggleCloseToTray(e.target.checked)}
+                onChange={(e) => void runSetting(() => onToggleCloseToTray(e.target.checked))}
                 className="mt-0.5 shrink-0"
               />
               <span className="min-w-0">{t('tray.close_to_tray_title')}</span>
@@ -299,7 +352,7 @@ export function EntitlementModal({
                   type="checkbox"
                   data-testid="record-recent-toggle"
                   checked={recordRecentFiles}
-                  onChange={(e) => void onToggleRecordRecentFiles(e.target.checked)}
+                  onChange={(e) => void runSetting(() => onToggleRecordRecentFiles(e.target.checked))}
                   className="mt-0.5 shrink-0"
                 />
                 <span className="min-w-0">{t('settings.record_recent_toggle')}</span>
@@ -311,7 +364,7 @@ export function EntitlementModal({
                   type="checkbox"
                   data-testid="restore-session-toggle"
                   checked={restoreSession}
-                  onChange={(e) => void onToggleRestoreSession(e.target.checked)}
+                  onChange={(e) => void runSetting(() => onToggleRestoreSession(e.target.checked))}
                   className="mt-0.5 shrink-0"
                 />
                 <span className="min-w-0">{t('settings.restore_session_toggle')}</span>
@@ -322,7 +375,7 @@ export function EntitlementModal({
                 <button
                   type="button"
                   data-testid="settings-clear-recent-btn"
-                  onClick={() => void onClearRecentFiles()}
+                  onClick={() => void runSetting(onClearRecentFiles)}
                   className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2.5 py-1 text-xs text-[var(--ov-fg)] hover:bg-[var(--ov-popover-hover)]"
                 >
                   {t('home.recent_clear_all')}
@@ -350,7 +403,7 @@ export function EntitlementModal({
             <input
               type="checkbox"
               checked={adPrivacyConsent}
-              onChange={(e) => void onToggleAdPrivacy(e.target.checked)}
+              onChange={(e) => void runSetting(() => onToggleAdPrivacy(e.target.checked))}
             />
             <span>{t('entitlement.privacy_toggle')}</span>
           </label>
@@ -370,10 +423,6 @@ export function EntitlementModal({
                   placeholder={t('entitlement.token_placeholder')}
                   className="w-full rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-2 font-mono text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
                 />
-                {statusMessage && <div className="text-xs text-green-600">{statusMessage}</div>}
-                {errorMessage && (
-                  <div className="text-xs text-[var(--ov-danger)]">{errorMessage}</div>
-                )}
               </>
             )}
             <div className="flex flex-wrap items-center gap-2">

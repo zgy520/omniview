@@ -14,6 +14,8 @@ describe('Global external link interception', () => {
       activeDocId: null,
       recentFiles: [],
       lastError: null,
+      shellErrors: [],
+      wakeErrors: {},
     });
   });
 

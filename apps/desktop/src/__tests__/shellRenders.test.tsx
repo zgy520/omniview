@@ -129,6 +129,8 @@ describe('shell and viewer re-renders', () => {
       docStartPerf: {},
       recentFiles: [],
       lastError: null,
+      shellErrors: [],
+      wakeErrors: {},
       zenMode: false,
     });
   });

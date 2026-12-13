@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -34,6 +35,10 @@ interface OpenTabsBarProps {
   onToggleTabMenu: () => void;
   onCloseTabMenu: () => void;
   onOpenContextMenu: (e: ReactMouseEvent, uri: string, docId: number) => void;
+  /** False in privacy mode (recent recording off): directories are not shown. */
+  showFilePaths?: boolean;
+  /** Dormant tabs that failed to wake; marked so the failure is visible in the strip. */
+  wakeErrorDocIds?: number[];
 }
 
 interface OverflowMetrics {
@@ -71,9 +76,11 @@ export function OpenTabsBar({
   onToggleTabMenu,
   onCloseTabMenu,
   onOpenContextMenu,
+  showFilePaths = true,
+  wakeErrorDocIds = [],
 }: OpenTabsBarProps) {
   const { t } = useTranslation('common');
-  const stripRef = useRef<HTMLElement | null>(null);
+  const stripRef = useRef<HTMLDivElement | null>(null);
   const tabElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const revealPendingRef = useRef<boolean>(false);
@@ -200,6 +207,29 @@ export function OpenTabsBar({
     }
   }, [tabMenuOpen, tabs.length]);
 
+  const handleTabListKeyDown = (e: ReactKeyboardEvent) => {
+    if (!['ArrowRight', 'ArrowLeft', 'Home', 'End', 'Delete'].includes(e.key)) return;
+    const strip = stripRef.current;
+    if (!strip) return;
+    const tabButtons = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]'));
+    const activeEl = document.activeElement as HTMLElement | null;
+    const idx = activeEl ? tabButtons.indexOf(activeEl) : -1;
+    if (idx < 0) return;
+    e.preventDefault();
+    if (e.key === 'Delete') {
+      onCloseTab(tabs[idx].doc_id);
+      return;
+    }
+    const rtl = document.documentElement.dir === 'rtl';
+    let nextIdx = idx;
+    if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = tabs.length - 1;
+    else if (e.key === 'ArrowRight') nextIdx = (idx + (rtl ? -1 : 1) + tabs.length) % tabs.length;
+    else nextIdx = (idx + (rtl ? 1 : -1) + tabs.length) % tabs.length;
+    onSelectTab(tabs[nextIdx].doc_id);
+    tabButtons[nextIdx]?.focus({ preventScroll: true });
+  };
+
   const scrollStripBy = (direction: -1 | 1) => {
     const el = stripRef.current;
     if (!el) return;
@@ -227,9 +257,9 @@ export function OpenTabsBar({
     return tabMetaList.filter(
       ({ tab, loc }) =>
         tab.metadata.title.toLowerCase().includes(q) ||
-        loc.directory.toLowerCase().includes(q),
+        (showFilePaths && loc.directory.toLowerCase().includes(q)),
     );
-  }, [tabMetaList, filterText]);
+  }, [tabMetaList, filterText, showFilePaths]);
 
   const hasOverflow = overflow.canLeft || overflow.canRight;
 
@@ -480,9 +510,11 @@ export function OpenTabsBar({
           />
         )}
 
-        <nav
+        <div
           ref={stripRef}
+          role="tablist"
           data-testid="tab-bar"
+          onKeyDown={handleTabListKeyDown}
           onScroll={recomputeOverflow}
           onClickCapture={(e) => {
             if (suppressClickRef.current) {
@@ -494,14 +526,16 @@ export function OpenTabsBar({
           className={`ov-tab-strip flex h-full min-w-0 flex-1 items-end overflow-x-auto ${
             dragUi ? 'ov-tab-strip-dragging' : ''
           }`}
-          aria-label={t('app.name')}
+          aria-label={t('app_shell.tabs_all_open', { count: tabs.length })}
         >
           {tabMetaList.map(({ tab, loc }, index) => {
             const isActive = tab.doc_id === activeDocId;
             const isDragging = dragUi?.draggingDocId === tab.doc_id;
-            const tooltip = loc.directory
-              ? `${tab.metadata.title}\n${loc.directory}`
-              : tab.metadata.title;
+            const tooltip =
+              showFilePaths && loc.directory
+                ? `${tab.metadata.title}\n${loc.directory}`
+                : tab.metadata.title;
+            const hasWakeError = wakeErrorDocIds.includes(tab.doc_id);
             return (
               <div
                 key={tab.doc_id}
@@ -511,6 +545,7 @@ export function OpenTabsBar({
                 }}
                 data-testid={`open-tab-${tab.doc_id}`}
                 data-active={isActive ? 'true' : 'false'}
+                data-wake-error={hasWakeError ? 'true' : undefined}
                 data-dragging={isDragging ? 'true' : undefined}
                 onPointerDown={(e) => handleTabPointerDown(e, tab.doc_id, index)}
                 onClick={(e) => {
@@ -531,7 +566,9 @@ export function OpenTabsBar({
               >
                 <button
                   type="button"
-                  aria-current={isActive ? 'page' : undefined}
+                  role="tab"
+                  aria-selected={isActive}
+                  tabIndex={isActive || (activeDocId === null && index === 0) ? 0 : -1}
                   onClick={() => onSelectTab(tab.doc_id)}
                   title={tooltip}
                   className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 ps-2.5 pe-1.5 text-start"
@@ -548,6 +585,11 @@ export function OpenTabsBar({
                     />
                   </span>
                   <span className="truncate">{tab.metadata.title}</span>
+                  {hasWakeError && (
+                    <span aria-hidden="true" className="shrink-0 font-semibold text-[var(--ov-danger)]">
+                      !
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -557,7 +599,7 @@ export function OpenTabsBar({
                     e.stopPropagation();
                     onCloseTab(tab.doc_id);
                   }}
-                  className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] ${
+                  className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 ${
                     isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
                   }`}
                 >
@@ -566,7 +608,7 @@ export function OpenTabsBar({
               </div>
             );
           })}
-        </nav>
+        </div>
 
         {dragUi?.dropTarget && (
           <div
@@ -636,6 +678,8 @@ export function OpenTabsBar({
 
           {tabMenuOpen && (
             <div
+              role="dialog"
+              aria-label={t('app_shell.tabs_all_open', { count: tabs.length })}
               data-testid="tab-overflow-popover"
               className="ov-popover absolute end-0 top-full z-40 mt-1 flex w-72 flex-col rounded-lg p-1.5 text-xs"
             >
@@ -703,7 +747,7 @@ export function OpenTabsBar({
                             >
                               {tab.metadata.title}
                             </span>
-                            {loc.directory && (
+                            {showFilePaths && loc.directory && (
                               <span className="truncate font-mono text-[10px] text-[var(--ov-muted)]">
                                 {loc.directory}
                               </span>
@@ -721,7 +765,7 @@ export function OpenTabsBar({
                             e.stopPropagation();
                             onCloseTab(tab.doc_id);
                           }}
-                          className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
+                          className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
                         >
                           <IconClose size={10} />
                         </button>

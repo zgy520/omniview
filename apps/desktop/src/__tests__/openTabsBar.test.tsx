@@ -94,7 +94,8 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     expect(inactiveTabEl).toHaveAttribute('data-active', 'false');
     expect(inactiveTabEl.className).not.toContain('ov-tab-active');
     const activeTabBtn = activeTabEl.querySelector('button');
-    expect(activeTabBtn).toHaveAttribute('aria-current', 'page');
+    expect(activeTabBtn).toHaveAttribute('role', 'tab');
+    expect(activeTabBtn).toHaveAttribute('aria-selected', 'true');
     expect(activeTabBtn?.getAttribute('title')).toContain('document-12.toml');
     expect(activeTabBtn?.getAttribute('title')).toMatch(/D:[\\/]repo[\\/]b/);
 

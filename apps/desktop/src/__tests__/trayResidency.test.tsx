@@ -80,6 +80,8 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
       viewerStates: {},
       recentFiles: [],
       lastError: null,
+      shellErrors: [],
+      wakeErrors: {},
       zenMode: false,
       trayHibernated: false,
       hibernatedDocIds: [],
@@ -167,7 +169,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
     const closeSpy = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
     const { destroySpy } = await renderShell();
 
-    fireEvent.click(screen.getByLabelText('Subscription & Ad Privacy'));
+    fireEvent.click(screen.getByLabelText('Settings'));
     const toggle = await screen.findByTestId('close-to-tray-toggle');
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
@@ -176,7 +178,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
       expect(destroySpy).toHaveBeenCalled();
     });
     expect(screen.getByTestId('close-to-tray-toggle')).not.toBeChecked();
-    fireEvent.click(within(screen.getByTestId('entitlement-modal')).getByText('Close'));
+    fireEvent.click(within(screen.getByTestId('settings-modal')).getByText('Close'));
 
     clickWindowClose();
     await waitFor(() => {

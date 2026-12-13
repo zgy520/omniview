@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { EntitlementModal } from '../components/EntitlementModal';
+import { SettingsModal } from '../components/SettingsModal';
 import type { SnapshotFrame, StageWindow } from '../components/snapshot/model/frame';
 import { TOOL_SETTINGS_PREF_KEY } from '../components/snapshot/model/toolSettings';
 import { SnapshotOverlayApp } from '../components/snapshot/SnapshotOverlayApp';
@@ -197,6 +197,8 @@ describe('Snapshot capture UI', () => {
       activeDocId: null,
       recentFiles: [],
       lastError: null,
+      shellErrors: [],
+      wakeErrors: {},
       zenMode: false,
       snapshotTriggerSeq: 0,
     });
@@ -1563,7 +1565,7 @@ describe('Snapshot capture UI', () => {
     });
   });
 
-  it('keeps the default in-app shortcut while the system-wide hotkey is switched off', async () => {
+  it('disables the in-app shortcut too while the system-wide hotkey is switched off', async () => {
     const i18n = await initI18nWithManifest(defaultManifest, undefined, 'en');
     const triggerSpy = vi.spyOn(engineClient, 'triggerSystemSnapshot').mockResolvedValue(true);
     const statusSpy = vi.spyOn(engineClient, 'getSnapshotHotkeyStatus').mockResolvedValue({
@@ -1583,11 +1585,18 @@ describe('Snapshot capture UI', () => {
     await waitFor(() => {
       expect(statusSpy).toHaveBeenCalled();
     });
-    expect(await screen.findByTestId('shell-snapshot-btn')).toHaveAttribute(
-      'title',
-      'Capture & Annotate Snapshot (Alt+Shift+S)',
-    );
+    // Off means off everywhere: no shortcut in the label, none in-app.
+    await waitFor(() => {
+      expect(screen.getByTestId('shell-snapshot-btn')).toHaveAttribute(
+        'title',
+        'Capture Snapshot',
+      );
+    });
     fireEvent.keyDown(window, { key: 'S', altKey: true, shiftKey: true });
+    await act(async () => {});
+    expect(triggerSpy).not.toHaveBeenCalled();
+    // The toolbar button still captures.
+    fireEvent.click(screen.getByTestId('shell-snapshot-btn'));
     await waitFor(() => {
       expect(triggerSpy).toHaveBeenCalledTimes(1);
     });
@@ -1648,7 +1657,7 @@ describe('Snapshot capture UI', () => {
     const onChangeHotkey = vi.fn().mockResolvedValue(undefined);
     render(
       <I18nextProvider i18n={i18n}>
-        <EntitlementModal
+        <SettingsModal
           open={true}
           onClose={vi.fn()}
           entitlement={{
@@ -1671,26 +1680,25 @@ describe('Snapshot capture UI', () => {
       </I18nextProvider>,
     );
 
-    const modal = screen.getByTestId('entitlement-modal');
+    const modal = screen.getByTestId('settings-modal');
     expect(within(modal).getByTestId('snapshot-hotkey-status')).toHaveTextContent(
       'Ctrl+Shift+A is already used by another app',
     );
     // The new default leads the presets; a previously saved shortcut stays selected and offered.
     const hotkeySelect = within(modal).getByTestId<HTMLSelectElement>('snapshot-hotkey-select');
+    // High-conflict F1 / Alt+A are no longer offered as presets.
     expect(Array.from(hotkeySelect.options, (option) => option.value)).toEqual([
       'Alt+Shift+S',
       'Ctrl+Shift+A',
-      'Alt+A',
       'Ctrl+Alt+A',
       'Ctrl+Shift+S',
-      'F1',
       'off',
     ]);
     expect(hotkeySelect.value).toBe('Ctrl+Shift+A');
     fireEvent.change(hotkeySelect, {
-      target: { value: 'Alt+A' },
+      target: { value: 'Ctrl+Alt+A' },
     });
-    expect(onChangeHotkey).toHaveBeenCalledWith('Alt+A');
+    expect(onChangeHotkey).toHaveBeenCalledWith('Ctrl+Alt+A');
   });
 
   it('keeps edge selections, size labels, and dead-zone clamping accurate across mixed-DPI monitors', async () => {

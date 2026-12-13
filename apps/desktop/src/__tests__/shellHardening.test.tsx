@@ -1,0 +1,468 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { CommandPalette } from '../components/CommandPalette';
+import { SettingsModal } from '../components/SettingsModal';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import { createDormantTabPlaceholder, useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/core';
+import { sanitizeErrorParamsForDisplay } from '../utils/appError';
+import { attemptSessionCandidates } from '../utils/startup';
+
+function makeDoc(docId: number, uri: string, title: string): DocOpenResponse {
+  return {
+    doc_id: docId,
+    file_id: `fid-${docId}`,
+    fast_fingerprint: `fp-${docId}`,
+    canonical_key: null,
+    uri,
+    viewer_kind: 'shell-hardening-unknown',
+    capabilities: {
+      read: true,
+      search: false,
+      outline: false,
+      text_extract: false,
+      edit: false,
+      export: false,
+    },
+    last_anchor: null,
+    zoom_scale: 1,
+    view_state: null,
+    metadata: { title, mime_or_ext: 'txt', size_bytes: 128 },
+    open_ms: 5,
+  };
+}
+
+async function renderApp() {
+  const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+  render(
+    <I18nextProvider i18n={i18n}>
+      <App />
+    </I18nextProvider>,
+  );
+  return i18n;
+}
+
+describe('shell hardening (review item 9)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({
+      tabs: [],
+      activeDocId: null,
+      viewerStates: {},
+      recentFiles: [],
+      lastError: null,
+      shellErrors: [],
+      wakeErrors: {},
+      zenMode: false,
+      trayHibernated: false,
+      hibernatedDocIds: [],
+      protectedDocIds: [],
+      entitlement: { tier: 'free', offline_grace_active: false },
+    });
+    vi.spyOn(engineClient, 'prefsGet').mockResolvedValue(null);
+    vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'takeLaunchFileUris').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'onOpenExternalUri').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'onDragState').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'onCloseRequested').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'onQuitRequested').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'traySetLabels').mockResolvedValue();
+    vi.spyOn(engineClient, 'trayDestroy').mockResolvedValue();
+  });
+
+  it('registers listeners first and opens the launch file without waiting for entitlement/recent', async () => {
+    const order: string[] = [];
+    vi.spyOn(engineClient, 'onOpenExternalUri').mockImplementation(async () => {
+      order.push('listen');
+      return () => {};
+    });
+    vi.spyOn(engineClient, 'takeLaunchFileUris').mockImplementation(async () => {
+      order.push('take-launch');
+      return ['file:///D:/docs/launch.txt'];
+    });
+    // Non-core work that never lands must not hold the first file hostage.
+    vi.spyOn(engineClient, 'entitlementStatus').mockReturnValue(new Promise(() => {}));
+    vi.spyOn(engineClient, 'docListRecent').mockReturnValue(new Promise(() => {}));
+    vi.spyOn(engineClient, 'docOpen').mockResolvedValue(
+      makeDoc(11, 'file:///D:/docs/launch.txt', 'launch.txt'),
+    );
+
+    await renderApp();
+
+    expect(await screen.findByTestId('titlebar-filename')).toHaveTextContent('launch.txt');
+    expect(order).toEqual(['listen', 'take-launch']);
+  });
+
+  it('bounds session candidate attempts and reports late opens for cleanup', async () => {
+    let resolveLate: ((v: string) => void) | undefined;
+    const late = new Promise<string>((resolve) => {
+      resolveLate = resolve;
+    });
+    const onLateOpened = vi.fn();
+    const result = await attemptSessionCandidates(
+      ['file:///slow.txt', 'file:///fast.txt'],
+      (uri) => (uri.includes('slow') ? late : Promise.resolve('fast-doc')),
+      { totalMs: 500, perCandidateMs: 30, onLateOpened },
+    );
+    expect(result.opened).toBe('fast-doc');
+    expect(result.timedOutUris.has('file:///slow.txt')).toBe(true);
+    resolveLate?.('slow-doc');
+    await waitFor(() => expect(onLateOpened).toHaveBeenCalledWith('file:///slow.txt', 'slow-doc'));
+  });
+
+  it('keeps a dormant tab whose wake fails, with retry/remove actions', async () => {
+    const dormant = createDormantTabPlaceholder('file:///D:/docs/gone.txt', -42);
+    useAppStore.setState({
+      tabs: [dormant],
+      activeDocId: dormant.doc_id,
+      hibernatedDocIds: [dormant.doc_id],
+    });
+    const openSpy = vi
+      .spyOn(engineClient, 'docOpen')
+      .mockRejectedValue({ code: 'FILE_NOT_FOUND', params: { uri: dormant.uri }, recoverable: true });
+
+    await renderApp();
+
+    const placeholder = await screen.findByTestId('wake-error-placeholder');
+    expect(placeholder).toHaveTextContent('gone.txt');
+    // The session entry survives the failed wake.
+    expect(useAppStore.getState().tabs.map((tb) => tb.doc_id)).toContain(-42);
+    expect(screen.getByTestId('open-tab--42')).toHaveAttribute('data-wake-error', 'true');
+
+    openSpy.mockResolvedValue(makeDoc(43, dormant.uri, 'gone.txt'));
+    fireEvent.click(screen.getByTestId('wake-error-retry-btn'));
+    await waitFor(() => {
+      expect(useAppStore.getState().tabs.map((tb) => tb.doc_id)).toEqual([43]);
+    });
+    expect(screen.queryByTestId('wake-error-placeholder')).not.toBeInTheDocument();
+  });
+
+  it('close-all continues past a failing tab and keeps it open with a retryable error', async () => {
+    const tabs = [1, 2, 3].map((id) => makeDoc(id, `file:///D:/docs/${id}.txt`, `${id}.txt`));
+    useAppStore.setState({ tabs, activeDocId: 1 });
+    const closeSpy = vi.spyOn(engineClient, 'docClose').mockImplementation(async (docId) => {
+      if (docId === 2) throw { code: 'INTERNAL_ERROR', params: { detail: 'x' }, recoverable: true };
+    });
+
+    await renderApp();
+    fireEvent.click(await screen.findByTestId('tab-list-menu-btn'));
+    fireEvent.click(screen.getByRole('button', { name: 'Close All Tabs' }));
+
+    await waitFor(() => {
+      expect(useAppStore.getState().tabs.map((tb) => tb.doc_id)).toEqual([2]);
+    });
+    const banner = await screen.findByTestId('shell-error-banner');
+    expect(banner).toHaveTextContent('2.txt');
+
+    closeSpy.mockResolvedValue();
+    fireEvent.click(screen.getByTestId('shell-error-retry-btn'));
+    await waitFor(() => expect(useAppStore.getState().tabs).toEqual([]));
+  });
+
+  it('pick failure is visible and retryable; multi-open refreshes recent once', async () => {
+    const pickSpy = vi
+      .spyOn(engineClient, 'pickFileUris')
+      .mockRejectedValueOnce(new Error('dialog exploded at C:\\secret\\path'))
+      .mockResolvedValue(['file:///D:/a.txt', 'file:///D:/b.txt', 'file:///D:/c.txt']);
+    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) =>
+      makeDoc(uri.charCodeAt(9), uri, uri.split('/').pop() ?? uri),
+    );
+    const recentSpy = vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+
+    await renderApp();
+    fireEvent.click(screen.getByText('Open Files'));
+    const banner = await screen.findByTestId('shell-error-banner');
+    expect(banner).not.toHaveTextContent('secret');
+
+    recentSpy.mockClear();
+    fireEvent.click(screen.getByTestId('shell-error-retry-btn'));
+    await waitFor(() => expect(useAppStore.getState().tabs).toHaveLength(3));
+    expect(pickSpy).toHaveBeenCalledTimes(2);
+    expect(recentSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('turning off recent recording clears the UI, palette and backend immediately', async () => {
+    useAppStore.setState({
+      recentFiles: [
+        {
+          file_id: 'r1',
+          display_name: 'secret-plan.txt',
+          local_uri: 'file:///D:/private/secret-plan.txt',
+          mime_or_ext: 'txt',
+          file_size: 10,
+          last_opened_at: 1,
+        },
+      ],
+    });
+    const clearSpy = vi.spyOn(engineClient, 'docClearRecent').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue(
+      useAppStore.getState().recentFiles,
+    );
+
+    await renderApp();
+    expect(await screen.findByText('secret-plan.txt')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Settings'));
+    fireEvent.click(await screen.findByTestId('record-recent-toggle'));
+    await waitFor(() => expect(clearSpy).toHaveBeenCalled());
+    fireEvent.click(within(screen.getByTestId('settings-modal')).getByText('Close'));
+
+    await waitFor(() => expect(screen.queryByText('secret-plan.txt')).not.toBeInTheDocument());
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const palette = await screen.findByTestId('command-palette');
+    expect(within(palette).queryByText(/secret-plan/)).not.toBeInTheDocument();
+  });
+
+  it('clearing recent also clears the saved session', async () => {
+    useAppStore.setState({
+      recentFiles: [
+        {
+          file_id: 'r1',
+          display_name: 'a.txt',
+          local_uri: 'file:///D:/a.txt',
+          mime_or_ext: 'txt',
+          file_size: 10,
+          last_opened_at: 1,
+        },
+      ],
+    });
+    vi.spyOn(engineClient, 'docClearRecent').mockResolvedValue();
+    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+
+    await renderApp();
+    fireEvent.click(await screen.findByTestId('recent-clear-btn'));
+    await waitFor(() => {
+      expect(prefsSetSpy).toHaveBeenCalledWith('workspace_session', {
+        open_uris: [],
+        active_uri: null,
+      });
+    });
+    expect(useAppStore.getState().recentFiles).toEqual([]);
+  });
+
+  it('error banner never renders raw detail and offers retry/reveal/default-app', async () => {
+    expect(
+      sanitizeErrorParamsForDisplay({ detail: 'token=abc C:\\Users\\x\\file.txt', uri: 'file:///D:/private/a.txt' }),
+    ).toEqual({ detail: 'internal', uri: 'a.txt' });
+
+    useAppStore.setState({
+      shellErrors: [
+        {
+          id: 7,
+          code: 'INTERNAL_ERROR',
+          params: { detail: 'bearer abc123 at C:\\Users\\x' },
+          recoverable: true,
+          uri: 'file:///D:/private/a.txt',
+          retryKind: 'open',
+        },
+      ],
+    });
+    vi.spyOn(engineClient, 'docOpen').mockResolvedValue(makeDoc(9, 'file:///D:/private/a.txt', 'a.txt'));
+
+    await renderApp();
+    const banner = await screen.findByTestId('shell-error-banner');
+    expect(banner).toHaveTextContent('a.txt');
+    expect(banner).not.toHaveTextContent('abc123');
+    expect(banner).not.toHaveTextContent('private');
+    expect(screen.getByTestId('shell-error-reveal-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('shell-error-open-default-btn')).toBeInTheDocument();
+    // Dismiss uses the generic Close label, not "Close Tab".
+    expect(within(banner).getByLabelText('Close')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('shell-error-retry-btn'));
+    await waitFor(() => expect(useAppStore.getState().tabs).toHaveLength(1));
+    expect(screen.queryByTestId('shell-error-banner')).not.toBeInTheDocument();
+  });
+
+  it('settings toggle rolls back and shows the error when saving fails', async () => {
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) =>
+      key === 'close_to_tray' ? (true as never) : null,
+    );
+    vi.spyOn(engineClient, 'prefsSet').mockRejectedValue(new Error('disk full at C:\\secret'));
+
+    await renderApp();
+    fireEvent.click(screen.getByLabelText('Settings'));
+    const toggle = await screen.findByTestId('close-to-tray-toggle');
+    await waitFor(() => expect(toggle).toBeChecked());
+    fireEvent.click(toggle);
+
+    const error = await screen.findByTestId('settings-error');
+    expect(error).not.toHaveTextContent('secret');
+    expect(screen.getByTestId('close-to-tray-toggle')).toBeChecked();
+  });
+
+  it('does not hijack Ctrl+W inside an editable control, but still closes from the shell', async () => {
+    const tab = makeDoc(5, 'file:///D:/docs/a.txt', 'a.txt');
+    useAppStore.setState({ tabs: [tab], activeDocId: 5 });
+    const closeSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+
+    await renderApp();
+    await screen.findByTestId('titlebar-filename');
+
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+    fireEvent.keyDown(input, { key: 'w', ctrlKey: true, bubbles: true });
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(useAppStore.getState().tabs).toHaveLength(1);
+
+    input.remove();
+    fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
+    await waitFor(() => expect(useAppStore.getState().tabs).toEqual([]));
+  });
+
+  it('global hotkey off means no in-app shortcut either, and presets drop F1/Alt+A', async () => {
+    vi.spyOn(engineClient, 'getSnapshotHotkeyStatus').mockResolvedValue({
+      shortcut: '',
+      enabled: false,
+      registered: false,
+      conflict: false,
+      supported: true,
+    });
+    const captureSpy = vi.spyOn(engineClient, 'triggerSystemSnapshot').mockResolvedValue(true);
+
+    await renderApp();
+    // Wait for the deferred hotkey status to land.
+    await waitFor(() =>
+      expect(screen.getByTestId('shell-snapshot-btn')).toHaveAttribute(
+        'aria-label',
+        'Capture Snapshot',
+      ),
+    );
+    fireEvent.keyDown(window, { key: 'S', code: 'KeyS', altKey: true, shiftKey: true });
+    await act(async () => {});
+    expect(captureSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('Settings'));
+    const select = await screen.findByTestId('snapshot-hotkey-select');
+    const values = Array.from(select.querySelectorAll('option')).map((o) => o.value);
+    expect(values).not.toContain('F1');
+    expect(values).not.toContain('Alt+A');
+    expect(screen.getByTestId('snapshot-hotkey-status')).toHaveTextContent(/no shortcut/);
+  });
+
+  it('closing before bootstrap finishes waits for the close-to-tray preference', async () => {
+    let resolvePref: ((v: boolean) => void) | undefined;
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
+      if (key === 'close_to_tray') {
+        return new Promise<boolean>((resolve) => {
+          resolvePref = resolve;
+        }) as never;
+      }
+      return null;
+    });
+    const hideSpy = vi.spyOn(engineClient, 'windowHideToTray').mockResolvedValue(true);
+    const closeSpy = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
+
+    await renderApp();
+    fireEvent.click(within(screen.getByTestId('app-titlebar')).getByLabelText('Close'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(hideSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolvePref?.(true);
+    });
+    await waitFor(() => expect(hideSpy).toHaveBeenCalledTimes(1));
+    expect(closeSpy).not.toHaveBeenCalled();
+  });
+
+  it('tablist and menubar expose semantics and arrow-key navigation', async () => {
+    const tabs = [1, 2].map((id) => makeDoc(id, `file:///D:/docs/${id}.txt`, `${id}.txt`));
+    useAppStore.setState({ tabs, activeDocId: 1 });
+
+    await renderApp();
+    const tablist = await screen.findByRole('tablist');
+    const tabButtons = within(tablist).getAllByRole('tab');
+    expect(tabButtons[0]).toHaveAttribute('aria-selected', 'true');
+    tabButtons[0].focus();
+    fireEvent.keyDown(tabButtons[0], { key: 'ArrowRight' });
+    expect(useAppStore.getState().activeDocId).toBe(2);
+    expect(document.activeElement).toBe(tabButtons[1]);
+
+    const menubar = screen.getByTestId('app-menubar');
+    const fileButton = within(menubar).getByRole('menuitem', { name: 'File' });
+    fileButton.focus();
+    fireEvent.keyDown(fileButton, { key: 'ArrowDown' });
+    const menu = await screen.findByRole('menu', { name: 'File' });
+    const items = within(menu).getAllByRole('menuitem');
+    await waitFor(() => expect(document.activeElement).toBe(items[0]));
+    fireEvent.keyDown(items[0], { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(items[1]);
+  });
+
+  it('settings dialog traps focus and restores it on close', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <SettingsModal
+          open
+          onClose={() => {}}
+          entitlement={{ tier: 'free', offline_grace_active: false }}
+          adPrivacyConsent={false}
+          onToggleAdPrivacy={async () => {}}
+          onApplyToken={async () => {}}
+          onClearToken={async () => {}}
+        />
+      </I18nextProvider>,
+    );
+    const dialog = await screen.findByTestId('settings-modal');
+    expect(dialog).toHaveAttribute('aria-labelledby', 'settings-modal-title');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input, select, textarea'),
+    );
+    focusables[focusables.length - 1].focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(focusables[0]);
+
+    unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
+
+  it('command palette traps focus and restores it on close', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <CommandPalette
+          open
+          onClose={() => {}}
+          tabs={[]}
+          activeDocId={null}
+          recentFiles={[]}
+          themeIds={['light']}
+          onPickFile={() => {}}
+          onSelectTab={() => {}}
+          onCloseActiveTab={() => {}}
+          onOpenRecent={() => {}}
+          onSetTheme={() => {}}
+          onChangeLocale={() => {}}
+          onOpenEntitlement={() => {}}
+        />
+      </I18nextProvider>,
+    );
+    const dialog = await screen.findByTestId('command-palette');
+    expect(dialog).toHaveAttribute('aria-labelledby', 'command-palette-title');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
+});

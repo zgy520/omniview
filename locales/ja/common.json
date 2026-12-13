@@ -53,7 +53,7 @@
     "recent_heading": "最近のファイル",
     "recent_count": "{count, plural, =0 {最近のファイルはありません} other {{count} 件の最近のファイル}}",
     "empty_recent": "まだファイルを開いていません",
-    "recent_clear_all": "履歴を消去",
+    "recent_clear_all": "最近の履歴と保存済みセッションを消去",
     "recent_remove_item": "履歴から削除"
   },
   "viewer": {
@@ -996,7 +996,7 @@
     "global_hotkey_disabled": "無効",
     "global_hotkey_status_active": "システム全体で有効：{shortcut}",
     "global_hotkey_status_conflict": "{shortcut} は他のアプリで使用中です。別のキーを選択してください",
-    "global_hotkey_status_off": "グローバルホットキーは無効です（アプリ内のみ利用可能）",
+    "global_hotkey_status_off": "グローバルホットキーは無効です（ショートカットなし。ツールバーのボタンを使用）",
     "global_hotkey_status_local": "アプリウィンドウ内のみ有効：{shortcut}",
     "global_hotkey_enable_cta": "グローバルホットキーを有効化 ({shortcut})"
   },
@@ -1049,6 +1049,7 @@
     "INTERNAL_ERROR": "内部エラーが発生しました ({detail})"
   },
   "settings": {
+    "title": "設定",
     "history_privacy_title": "履歴とプライバシー",
     "record_recent_toggle": "最近使ったファイルを記録する",
     "restore_session_toggle": "起動時に前回のタブを復元する"

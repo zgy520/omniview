@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { EntitlementModal } from '../components/EntitlementModal';
+import { SettingsModal } from '../components/SettingsModal';
 import { EpubViewer } from '../components/EpubViewer';
 import { ImageViewer } from '../components/ImageViewer';
 import { OfficeViewer } from '../components/OfficeViewer';
@@ -1102,7 +1102,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const i18n = await initI18nWithManifest(undefined, undefined, 'de');
     render(
       <I18nextProvider i18n={i18n}>
-        <EntitlementModal
+        <SettingsModal
           open
           onClose={() => {}}
           entitlement={{ tier: 'pro', offline_grace_active: true }}
@@ -1133,7 +1133,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       </I18nextProvider>,
     );
 
-    const modal = await screen.findByTestId('entitlement-modal');
+    const modal = await screen.findByTestId('settings-modal');
     const traySection = within(modal).getByTestId('close-to-tray-section');
     expect(traySection).toHaveTextContent('Beim Schließen des Fensters im Infobereich weiterlaufen');
     expect(traySection).toHaveTextContent('„Beenden“');
@@ -1338,7 +1338,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     useAppStore.setState({
       tabs: [tab, ...siblings],
       activeDocId: tab.doc_id,
-      lastError: { code: 'INVALID_RESOURCE_URI', params: { uri: LONG_URI }, recoverable: true },
+      lastError: { id: 1, code: 'INVALID_RESOURCE_URI', params: { uri: LONG_URI }, recoverable: true },
+      shellErrors: [
+        { id: 1, code: 'INVALID_RESOURCE_URI', params: { uri: LONG_URI }, recoverable: true },
+      ],
     });
 
     await renderWithI18n(<App />);
@@ -1349,7 +1352,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.getByTestId('titlebar-filename')).toHaveClass('min-w-0', 'truncate');
     expect(screen.getByTestId('titlebar-filename')).not.toHaveClass('shrink-0');
     expect(screen.getByTestId('titlebar-filepath')).toHaveClass('min-w-0', 'shrink-[999]', 'truncate');
-    expect(screen.getByRole('alert')).toHaveTextContent('%E6%8A%80');
+    // The error shows only the leaf name, never the percent-encoded directory path.
+    expect(screen.getByRole('alert')).toHaveTextContent('rollout-2026');
+    expect(screen.getByRole('alert')).not.toHaveTextContent('%E6%8A%80');
     expect(screen.getByTestId('viewer-unavailable-card')).toHaveTextContent(LONG_FILE);
     expect(screen.getByTestId('open-tab-535')).toHaveTextContent(LONG_FILE);
     assertNoLayoutViolations();
@@ -1525,7 +1530,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const i18n = await initI18nWithManifest(undefined, undefined, 'de');
     render(
       <I18nextProvider i18n={i18n}>
-        <EntitlementModal
+        <SettingsModal
           open
           onClose={() => {}}
           entitlement={{ tier: 'free', offline_grace_active: false }}

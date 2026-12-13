@@ -130,6 +130,8 @@ describe('Theme contrast, surface separation, and dropdown menu adaptation', () 
       locale: 'en',
       recentFiles: [],
       lastError: null,
+      shellErrors: [],
+      wakeErrors: {},
     });
   });
 

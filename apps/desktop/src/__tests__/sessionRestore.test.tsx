@@ -25,6 +25,8 @@ describe('Full workspace session & per-file view state restoration', () => {
       locale: 'en',
       entitlement: { tier: 'free', offline_grace_active: false },
       lastError: null,
+      shellErrors: [],
+      wakeErrors: {},
       trayHibernated: false,
       hibernatedDocIds: [],
       protectedDocIds: [],
@@ -383,10 +385,14 @@ describe('Full workspace session & per-file view state restoration', () => {
     expect(saveIdx).toBeGreaterThanOrEqual(0);
     expect(saveIdx).toBeLessThan(closeIdx);
 
-    // Clicking the dormant deleted.log tab surfaces FILE_NOT_FOUND and removes the stale placeholder
+    // Clicking the dormant deleted.log tab surfaces FILE_NOT_FOUND and keeps
+    // the placeholder (marked, retryable) instead of dropping the session entry
     const deletedBtn = within(tabBar).getByText('deleted.log');
     fireEvent.click(deletedBtn);
-    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(await screen.findByTestId('wake-error-placeholder')).toBeInTheDocument();
+    expect(within(tabBar).getByText('deleted.log')).toBeInTheDocument();
+    // Removing it explicitly is what drops it; b.png becomes active again
+    fireEvent.click(screen.getByTestId('wake-error-remove-btn'));
     await waitFor(() => {
       expect(within(tabBar).queryByText('deleted.log')).not.toBeInTheDocument();
       expect(useAppStore.getState().activeDocId).toBe(802);

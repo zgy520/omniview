@@ -85,6 +85,25 @@ export function createDormantTabPlaceholder(uri: string, dormantDocId: number): 
   };
 }
 
+export type ShellErrorRetryKind = 'open' | 'wake' | 'reload' | 'close' | 'pick';
+
+/** A shell-level error the banner can act on: retry the failed operation,
+ *  reveal the file, or open it with the default app. */
+export interface ShellError extends AppErrorPayload {
+  id: number;
+  uri?: string;
+  docId?: number;
+  retryKind?: ShellErrorRetryKind;
+}
+
+export type ShellErrorInput = AppErrorPayload & {
+  uri?: string;
+  docId?: number;
+  retryKind?: ShellErrorRetryKind;
+};
+
+let nextShellErrorId = 1;
+
 export interface AppState {
   tabs: DocOpenResponse[];
   activeDocId: number | null;
@@ -103,7 +122,13 @@ export interface AppState {
   entitlement: EntitlementStatus;
   adConfig: AdSlotConfig;
   adDelayElapsed: boolean;
-  lastError: AppErrorPayload | null;
+  lastError: ShellError | null;
+  /** Every shell error still on screen; a new failure never silently
+   *  overwrites an earlier one the user has not seen. */
+  shellErrors: ShellError[];
+  /** Wake-up failures by dormant/hibernated doc id: the tab stays as a
+   *  placeholder the user can retry, reveal, or remove. */
+  wakeErrors: Record<number, AppErrorPayload>;
   zenMode: boolean;
   trayHibernated: boolean;
   hibernatedDocIds: number[];
@@ -123,7 +148,10 @@ export interface AppState {
   setEntitlement: (status: EntitlementStatus) => void;
   setAdConfig: (cfg: AdSlotConfig) => void;
   setAdDelayElapsed: (ready: boolean) => void;
-  setLastError: (err: AppErrorPayload | null) => void;
+  setLastError: (err: ShellErrorInput | null) => void;
+  dismissShellError: (id: number) => void;
+  clearShellErrorsForUri: (uri: string) => void;
+  setWakeError: (docId: number, err: AppErrorPayload | null) => void;
   openTab: (doc: DocOpenResponse, options?: { activate?: boolean }) => void;
   appendDormantTabs: (dormantTabs: DocOpenResponse[], options?: { activateDocId?: number | null }) => void;
   restoreSessionTabs: (orderedTabs: DocOpenResponse[], activeDocId: number | null, dormantIds: number[]) => void;
@@ -168,6 +196,8 @@ export const useAppStore = create<AppState>((set) => ({
   adConfig: { enabled: false, delay_ms: 1500, consent_required: true, payload_ready: false },
   adDelayElapsed: false,
   lastError: null,
+  shellErrors: [],
+  wakeErrors: {},
   zenMode: false,
   trayHibernated: false,
   hibernatedDocIds: [],
@@ -210,8 +240,47 @@ export const useAppStore = create<AppState>((set) => ({
   setAdConfig: (adConfig) => set({ adConfig }),
   setAdDelayElapsed: (adDelayElapsed) =>
     set((s) => (s.adDelayElapsed === adDelayElapsed ? s : { adDelayElapsed })),
-  setLastError: (lastError) =>
-    set((s) => (s.lastError === null && lastError === null ? s : { lastError })),
+  setLastError: (err) =>
+    set((s) => {
+      if (err === null) {
+        return s.lastError === null && s.shellErrors.length === 0
+          ? s
+          : { lastError: null, shellErrors: [] };
+      }
+      const entry: ShellError = { ...err, id: nextShellErrorId++ };
+      const rest = s.shellErrors.filter(
+        (e) => !(e.code === entry.code && e.uri === entry.uri && e.retryKind === entry.retryKind),
+      );
+      const shellErrors = [...rest, entry].slice(-5);
+      return { lastError: entry, shellErrors };
+    }),
+  dismissShellError: (id) =>
+    set((s) => {
+      if (!s.shellErrors.some((e) => e.id === id)) return s;
+      const shellErrors = s.shellErrors.filter((e) => e.id !== id);
+      return {
+        shellErrors,
+        lastError: shellErrors.length > 0 ? shellErrors[shellErrors.length - 1] : null,
+      };
+    }),
+  clearShellErrorsForUri: (uri) =>
+    set((s) => {
+      if (!s.shellErrors.some((e) => e.uri === uri)) return s;
+      const shellErrors = s.shellErrors.filter((e) => e.uri !== uri);
+      return {
+        shellErrors,
+        lastError: shellErrors.length > 0 ? shellErrors[shellErrors.length - 1] : null,
+      };
+    }),
+  setWakeError: (docId, err) =>
+    set((s) => {
+      if (err === null) {
+        if (!(docId in s.wakeErrors)) return s;
+        const { [docId]: _cleared, ...rest } = s.wakeErrors;
+        return { wakeErrors: rest };
+      }
+      return { wakeErrors: { ...s.wakeErrors, [docId]: err } };
+    }),
 
   openTab: (doc, options) =>
     set((state) => {
@@ -219,14 +288,13 @@ export const useAppStore = create<AppState>((set) => ({
       const existing = state.tabs.find((t) => t.uri === doc.uri);
       if (existing) {
         if (!activate) return state;
-        return state.activeDocId === existing.doc_id && state.lastError === null
+        return state.activeDocId === existing.doc_id
           ? state
-          : { activeDocId: existing.doc_id, lastError: null };
+          : { activeDocId: existing.doc_id };
       }
       return {
         tabs: [...state.tabs, doc],
         activeDocId: activate ? doc.doc_id : (state.activeDocId ?? doc.doc_id),
-        lastError: null,
       };
     }),
 
@@ -259,15 +327,12 @@ export const useAppStore = create<AppState>((set) => ({
         tabs: nextTabs,
         hibernatedDocIds: nextHibernated,
         activeDocId: state.activeDocId ?? activeDocId ?? nextTabs[0]?.doc_id ?? null,
-        lastError: null,
       };
     }),
 
   selectTab: (activeDocId) =>
     set((state) =>
-      state.activeDocId === activeDocId && state.lastError === null
-        ? state
-        : { activeDocId, lastError: null },
+      state.activeDocId === activeDocId ? state : { activeDocId },
     ),
 
   replaceTab: (oldDocId, newDoc) =>
@@ -288,6 +353,9 @@ export const useAppStore = create<AppState>((set) => ({
         docStartPerf: restDocStartPerf,
         hibernatedDocIds: state.hibernatedDocIds.filter((id) => id !== oldDocId),
         protectedDocIds: state.protectedDocIds.filter((id) => id !== oldDocId),
+        wakeErrors: Object.fromEntries(
+          Object.entries(state.wakeErrors).filter(([id]) => Number(id) !== oldDocId),
+        ),
       };
     }),
 
@@ -309,6 +377,9 @@ export const useAppStore = create<AppState>((set) => ({
         docStartPerf: restDocStartPerf,
         hibernatedDocIds: state.hibernatedDocIds.filter((id) => id !== docId),
         protectedDocIds: state.protectedDocIds.filter((id) => id !== docId),
+        wakeErrors: Object.fromEntries(
+          Object.entries(state.wakeErrors).filter(([id]) => Number(id) !== docId),
+        ),
       };
     }),
 

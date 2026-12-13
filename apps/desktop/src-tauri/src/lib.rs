@@ -18,7 +18,8 @@ use omniview_vfs::uri_from_local_path;
 use omniview_wiring::{create_desktop_engine_with_pdf_worker, PdfWorkerConfig};
 use remote_image::RemoteImageAllowlist;
 use shell::{
-    is_allowed_webview_url, launch_external_url, normalize_arg_to_uri, resolve_launch_uris,
+    is_allowed_webview_url, launch_external_url, normalize_arg_to_uri, queue_external_uri,
+    resolve_launch_uris,
 };
 use state::{
     AppState, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_OPEN_EXTERNAL_URI,
@@ -49,7 +50,12 @@ pub fn run() {
             tray::show_main_window(app);
             for arg in argv.iter().skip(1) {
                 if let Some(uri) = normalize_arg_to_uri(arg) {
-                    let _ = app.emit(EVENT_OPEN_EXTERNAL_URI, uri);
+                    // During startup the frontend may not be listening yet;
+                    // the URI queues in the shell and is handed over with
+                    // the launch files instead of being lost.
+                    if queue_external_uri(uri.clone()) {
+                        let _ = app.emit(EVENT_OPEN_EXTERNAL_URI, uri);
+                    }
                 }
             }
         }))
@@ -81,7 +87,9 @@ pub fn run() {
                     for path in paths {
                         if path.is_file() {
                             if let Ok(uri) = uri_from_local_path(path) {
-                                let _ = window.emit(EVENT_OPEN_EXTERNAL_URI, uri.as_str());
+                                if queue_external_uri(uri.as_str().to_string()) {
+                                    let _ = window.emit(EVENT_OPEN_EXTERNAL_URI, uri.as_str());
+                                }
                             }
                         }
                     }

@@ -28,6 +28,7 @@ import {
   registerViewerKeyHandler,
 } from '../../utils/shortcut';
 import { MarkdownTocPanel, type MarkdownTocItem } from './MarkdownTocPanel';
+import { useModalFocusTrap } from '../../utils/focusTrap';
 import { resolveMarkdownAnchor } from './utils/markdownAnchors';
 import {
   classifyMarkdownLink,
@@ -220,6 +221,9 @@ export function MarkdownViewerPane({
   const [isTruncatedLarge, setIsTruncatedLarge] = useState(false);
   const [previewLineCount, setPreviewLineCount] = useState(2000);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt: string } | null>(null);
+  const lightboxRef = useRef<HTMLDivElement | null>(null);
+  const lightboxCloseRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusTrap(lightboxImg !== null, lightboxRef, lightboxCloseRef);
   const [remoteImageCount, setRemoteImageCount] = useState(0);
   const [blockedRemoteCount, setBlockedRemoteCount] = useState(0);
   const [blockedRemoteHosts, setBlockedRemoteHosts] = useState<string[]>([]);
@@ -1379,12 +1383,28 @@ export function MarkdownViewerPane({
       {/* Click-to-Zoom Image Lightbox (Dismiss on outside click or Escape) */}
       {lightboxImg && (
         <div
+          ref={lightboxRef}
           data-testid="md-image-lightbox"
           role="dialog"
           aria-modal="true"
+          aria-label={lightboxImg.alt || t('epub_viewer.lightbox_close')}
+          tabIndex={-1}
           onClick={() => setLightboxImg(null)}
           className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-6"
         >
+          <button
+            ref={lightboxCloseRef}
+            type="button"
+            data-testid="md-lightbox-close-btn"
+            aria-label={t('epub_viewer.lightbox_close')}
+            onClick={(e) => {
+              e.stopPropagation();
+              setLightboxImg(null);
+            }}
+            className="absolute end-4 top-4 rounded-md bg-black/60 px-2.5 py-1 text-xs text-white hover:bg-black/80"
+          >
+            ✕
+          </button>
           <img
             src={lightboxImg.src}
             alt={lightboxImg.alt}

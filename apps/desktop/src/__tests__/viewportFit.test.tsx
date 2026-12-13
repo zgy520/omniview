@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { EntitlementModal } from '../components/EntitlementModal';
+import { SettingsModal } from '../components/SettingsModal';
 import { ImageViewer } from '../components/ImageViewer';
 import { OfficeViewer } from '../components/OfficeViewer';
 import { ShellSlotsProvider } from '../components/ShellSlots';
@@ -191,7 +191,7 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
 
     render(
       <I18nextProvider i18n={i18n}>
-        <EntitlementModal
+        <SettingsModal
           open={true}
           onClose={vi.fn()}
           entitlement={{ tier: 'free', offline_grace_active: false }}

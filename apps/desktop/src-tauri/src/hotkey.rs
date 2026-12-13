@@ -182,10 +182,26 @@ mod win32 {
         reply: mpsc::SyncSender<GlobalHotkeyStatus>,
     }
 
+    fn off_status() -> GlobalHotkeyStatus {
+        GlobalHotkeyStatus {
+            shortcut: String::new(),
+            enabled: false,
+            registered: false,
+            conflict: false,
+            supported: true,
+        }
+    }
+
+    /// The hotkey thread exists only while a shortcut is enabled: switching
+    /// the hotkey off unregisters it and ends the thread instead of leaving
+    /// it resident, and switching back on spawns a fresh one.
     pub struct GlobalHotkeyManager {
+        on_trigger: Arc<dyn Fn() + Send + Sync>,
         thread_id: AtomicU32,
+        join_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
         pending_rebind: Arc<Mutex<Option<RebindCommand>>>,
         status: Mutex<GlobalHotkeyStatus>,
+        op_lock: Mutex<()>,
     }
 
     impl GlobalHotkeyManager {
@@ -193,12 +209,29 @@ mod win32 {
         where
             F: Fn() + Send + Sync + 'static,
         {
-            let pending_rebind: Arc<Mutex<Option<RebindCommand>>> = Arc::new(Mutex::new(None));
-            let pending_worker = Arc::clone(&pending_rebind);
-            let (ready_tx, ready_rx) = mpsc::sync_channel::<u32>(1);
-            let on_trigger = Arc::new(on_trigger);
+            let mgr = Self {
+                on_trigger: Arc::new(on_trigger),
+                thread_id: AtomicU32::new(0),
+                join_handle: Mutex::new(None),
+                pending_rebind: Arc::new(Mutex::new(None)),
+                status: Mutex::new(off_status()),
+                op_lock: Mutex::new(()),
+            };
+            if matches!(parse_hotkey(initial_shortcut), Ok(Some(_))) {
+                let _ = mgr.set_shortcut(initial_shortcut);
+            }
+            mgr
+        }
 
-            let _ = std::thread::Builder::new()
+        fn ensure_thread(&self) -> Result<u32, String> {
+            let tid = self.thread_id.load(Ordering::SeqCst);
+            if tid != 0 {
+                return Ok(tid);
+            }
+            let pending_worker = Arc::clone(&self.pending_rebind);
+            let on_trigger = Arc::clone(&self.on_trigger);
+            let (ready_tx, ready_rx) = mpsc::sync_channel::<u32>(1);
+            let handle = std::thread::Builder::new()
                 .name("omniview-hotkey".to_string())
                 .spawn(move || {
                     let mut msg = Msg::default();
@@ -210,7 +243,7 @@ mod win32 {
                     let _ = ready_tx.send(tid);
 
                     let mut active = false;
-                    loop {
+                    'message_loop: loop {
                         let res = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
                         if res <= 0 {
                             break;
@@ -235,14 +268,12 @@ mod win32 {
                                         }
                                         active = false;
                                     }
-                                    let status = match cmd.parsed {
-                                        None => GlobalHotkeyStatus {
-                                            shortcut: String::new(),
-                                            enabled: false,
-                                            registered: false,
-                                            conflict: false,
-                                            supported: true,
-                                        },
+                                    match cmd.parsed {
+                                        // Off: report, then end the thread.
+                                        None => {
+                                            let _ = cmd.reply.send(off_status());
+                                            break 'message_loop;
+                                        }
                                         Some(hk) => {
                                             let ok = unsafe {
                                                 RegisterHotKey(
@@ -252,7 +283,7 @@ mod win32 {
                                                     hk.vk,
                                                 )
                                             };
-                                            if ok != 0 {
+                                            let status = if ok != 0 {
                                                 active = true;
                                                 GlobalHotkeyStatus {
                                                     shortcut: hk.canonical,
@@ -272,10 +303,10 @@ mod win32 {
                                                         || err != 0,
                                                     supported: true,
                                                 }
-                                            }
+                                            };
+                                            let _ = cmd.reply.send(status);
                                         }
-                                    };
-                                    let _ = cmd.reply.send(status);
+                                    }
                                 }
                             }
                             WM_APP_QUIT => {
@@ -290,42 +321,36 @@ mod win32 {
                             UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID);
                         }
                     }
-                });
-
-            let tid = ready_rx.recv().unwrap_or(0);
-            let mgr = Self {
-                thread_id: AtomicU32::new(tid),
-                pending_rebind,
-                status: Mutex::new(GlobalHotkeyStatus {
-                    shortcut: String::new(),
-                    enabled: false,
-                    registered: false,
-                    conflict: false,
-                    supported: tid != 0,
-                }),
-            };
-            let _ = mgr.set_shortcut(initial_shortcut);
-            mgr
+                })
+                .map_err(|e| format!("failed to spawn hotkey thread: {e}"))?;
+            let tid = ready_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .map_err(|_| "hotkey thread did not start".to_string())?;
+            if tid == 0 {
+                return Err("hotkey thread did not start".to_string());
+            }
+            self.thread_id.store(tid, Ordering::SeqCst);
+            *self.join_handle.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+            Ok(tid)
         }
 
-        pub fn set_shortcut(&self, raw: &str) -> Result<GlobalHotkeyStatus, String> {
-            let parsed = parse_hotkey(raw)?;
-            let tid = self.thread_id.load(Ordering::SeqCst);
-            if tid == 0 {
-                let st = GlobalHotkeyStatus {
-                    shortcut: parsed
-                        .as_ref()
-                        .map(|p| p.canonical.clone())
-                        .unwrap_or_default(),
-                    enabled: parsed.is_some(),
-                    registered: false,
-                    conflict: false,
-                    supported: false,
-                };
-                *self.status.lock().unwrap_or_else(|p| p.into_inner()) = st.clone();
-                return Ok(st);
+        fn join_thread(&self) {
+            self.thread_id.store(0, Ordering::SeqCst);
+            if let Some(handle) = self
+                .join_handle
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                let _ = handle.join();
             }
+        }
 
+        fn send_rebind(
+            &self,
+            tid: u32,
+            parsed: Option<ParsedHotkey>,
+        ) -> Result<GlobalHotkeyStatus, String> {
             let (tx, rx) = mpsc::sync_channel(1);
             {
                 let mut guard = self
@@ -338,9 +363,30 @@ mod win32 {
             if posted == 0 {
                 return Err("failed to dispatch hotkey rebind message".to_string());
             }
-            let next_status = rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .map_err(|_| "hotkey rebind timed out".to_string())?;
+            rx.recv_timeout(std::time::Duration::from_secs(2))
+                .map_err(|_| "hotkey rebind timed out".to_string())
+        }
+
+        pub fn set_shortcut(&self, raw: &str) -> Result<GlobalHotkeyStatus, String> {
+            let _op = self.op_lock.lock().unwrap_or_else(|p| p.into_inner());
+            let parsed = parse_hotkey(raw)?;
+            let next_status = match parsed {
+                None => {
+                    let tid = self.thread_id.load(Ordering::SeqCst);
+                    if tid == 0 {
+                        off_status()
+                    } else {
+                        // The thread unregisters, replies, and exits.
+                        let status = self.send_rebind(tid, None)?;
+                        self.join_thread();
+                        status
+                    }
+                }
+                Some(hk) => {
+                    let tid = self.ensure_thread()?;
+                    self.send_rebind(tid, Some(hk))?
+                }
+            };
             *self.status.lock().unwrap_or_else(|p| p.into_inner()) = next_status.clone();
             Ok(next_status)
         }
@@ -358,7 +404,16 @@ mod win32 {
                 unsafe {
                     PostThreadMessageW(tid, WM_APP_QUIT, 0, 0);
                 }
+                if let Some(handle) = self
+                    .join_handle
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+                {
+                    let _ = handle.join();
+                }
             }
+            *self.status.lock().unwrap_or_else(|p| p.into_inner()) = off_status();
         }
     }
 

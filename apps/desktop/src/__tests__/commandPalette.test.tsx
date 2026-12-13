@@ -2,10 +2,10 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '../components/CommandPalette';
-import { EntitlementModal } from '../components/EntitlementModal';
+import { SettingsModal } from '../components/SettingsModal';
 import { initI18nWithManifest } from '../i18n';
 
-describe('CommandPalette and EntitlementModal components', () => {
+describe('CommandPalette and SettingsModal components', () => {
   it('filters commands and switches theme via keyboard in CommandPalette', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const onSetTheme = vi.fn();
@@ -77,7 +77,7 @@ describe('CommandPalette and EntitlementModal components', () => {
 
     render(
       <I18nextProvider i18n={i18n}>
-        <EntitlementModal
+        <SettingsModal
           open
           onClose={vi.fn()}
           entitlement={{ tier: 'pro', offline_grace_active: true }}

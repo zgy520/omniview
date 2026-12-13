@@ -1105,7 +1105,7 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
         );
         assert!(ch.css.contains("omniview-epub://res/OEBPS/images/ok.png"));
         assert!(ch.css.contains("color: #b91c1c;"));
-        assert!(ch.css.contains("font-family: 宋体;"));
+        assert!(ch.css.contains("font-family: \"ov-epub-宋体\", 宋体;"));
         engine.doc_close(hostile_doc.doc_id).expect("close hostile");
     }
 

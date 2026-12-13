@@ -271,7 +271,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(await within(commonMenu).findByTestId('shell-find-btn')).toBeInTheDocument();
 
     // Left View menu exposes Chrome-style zoom controls & Zen Mode; Ctrl++ triggers transient zoom toast
-    fireEvent.click(within(commonMenu).getByRole('button', { name: 'View' }));
+    fireEvent.click(within(commonMenu).getByRole('menuitem', { name: 'View' }));
     const viewPopover = await screen.findByTestId('view-menu-popover');
     expect(within(viewPopover).getByTestId('view-menu-zoom-label')).toHaveTextContent('100%');
     fireEvent.click(within(viewPopover).getByTestId('view-menu-zoom-in'));
@@ -285,7 +285,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(await screen.findByTestId('shell-zoom-toast')).toHaveTextContent('107%');
 
     // Left File menu exposes Print for Markdown Reader
-    fireEvent.click(within(commonMenu).getByRole('button', { name: 'File' }));
+    fireEvent.click(within(commonMenu).getByRole('menuitem', { name: 'File' }));
     const filePopover = await screen.findByTestId('file-menu-popover');
     expect(within(filePopover).getByTestId('file-menu-print-btn')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -295,7 +295,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     const edge = await screen.findByRole('button', { name: 'Show table of contents' });
     expect(edge.parentElement).toHaveAttribute('data-side', 'right');
     fireEvent.click(edge);
-    fireEvent.click(screen.getByRole('button', { name: 'Subscription & Ad Privacy' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     fireEvent.change(screen.getByRole('combobox', { name: 'Markdown outline position' }), { target: { value: 'left' } });
     expect(savePref).toHaveBeenCalledWith('reader_toc_side', 'left');
     expect(edge.parentElement).toHaveAttribute('data-side', 'left');
@@ -355,7 +355,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
       expect(within(menuSlot).getByTestId('image-more-tools-btn')).toBeInTheDocument();
     });
     expect(within(commonMenu).queryByTestId('shell-find-btn')).not.toBeInTheDocument();
-    fireEvent.click(within(commonMenu).getByRole('button', { name: 'File' }));
+    fireEvent.click(within(commonMenu).getByRole('menuitem', { name: 'File' }));
     const imgFilePopover = await screen.findByTestId('file-menu-popover');
     expect(within(imgFilePopover).getByTestId('file-menu-print-btn')).toBeInTheDocument();
     expect(within(imgFilePopover).getByTestId('file-menu-properties-btn')).toBeInTheDocument();
@@ -575,7 +575,22 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     useAppStore.setState({
       tabs: [aTab],
       activeDocId: aTab.doc_id,
-      lastError: { code: 'CORRUPTED_DOCUMENT', params: {}, recoverable: true },
+      lastError: {
+        id: 1,
+        code: 'CORRUPTED_DOCUMENT',
+        params: {},
+        recoverable: true,
+        uri: 'file:///D:/images/corrupted.png',
+      },
+      shellErrors: [
+        {
+          id: 1,
+          code: 'CORRUPTED_DOCUMENT',
+          params: {},
+          recoverable: true,
+          uri: 'file:///D:/images/corrupted.png',
+        },
+      ],
     });
 
     render(

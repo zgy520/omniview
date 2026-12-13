@@ -1,6 +1,63 @@
 use omniview_core::{AppError, ResourceUri};
 use omniview_vfs::{uri_from_local_path, uri_to_local_path};
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+/// External URIs (second-instance opens, drag-and-drop) that arrive before
+/// the frontend has registered its listener and taken the launch files.
+/// Emitting into the void would lose the file the user just double-clicked,
+/// so they queue here and are handed over with the launch URIs instead.
+#[derive(Debug, Default)]
+pub(crate) struct ExternalUriQueue {
+    ready: bool,
+    queued: Vec<String>,
+}
+
+const MAX_QUEUED_EXTERNAL_URIS: usize = 64;
+
+impl ExternalUriQueue {
+    /// Returns true when the frontend is listening and the URI should be
+    /// emitted as an event; otherwise it is queued (bounded, de-duplicated
+    /// against the tail so a repeated double-click opens one tab).
+    pub(crate) fn push(&mut self, uri: String) -> bool {
+        if self.ready {
+            return true;
+        }
+        if self.queued.last() != Some(&uri) && self.queued.len() < MAX_QUEUED_EXTERNAL_URIS {
+            self.queued.push(uri);
+        }
+        false
+    }
+
+    /// Marks the frontend ready and drains everything queued so far.
+    pub(crate) fn mark_ready_and_drain(&mut self) -> Vec<String> {
+        self.ready = true;
+        std::mem::take(&mut self.queued)
+    }
+}
+
+fn external_uri_queue() -> &'static Mutex<ExternalUriQueue> {
+    static QUEUE: OnceLock<Mutex<ExternalUriQueue>> = OnceLock::new();
+    QUEUE.get_or_init(|| Mutex::new(ExternalUriQueue::default()))
+}
+
+/// Queues an external URI until the frontend is ready. True = emit it now.
+pub(crate) fn queue_external_uri(uri: String) -> bool {
+    external_uri_queue()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push(uri)
+}
+
+/// Called when the frontend takes the launch files (its listener is already
+/// registered by then): returns the queued external URIs and switches to
+/// direct emission.
+pub(crate) fn drain_queued_external_uris() -> Vec<String> {
+    external_uri_queue()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .mark_ready_and_drain()
+}
 
 pub(crate) fn is_allowed_webview_url(url: &tauri::Url) -> bool {
     match url.scheme() {
@@ -420,7 +477,7 @@ pub(crate) fn resolve_launch_uri() -> Option<String> {
 mod tests {
     use super::{
         is_allowed_webview_url, resolve_default_open_target, resolve_reveal_target,
-        validate_external_url, RevealTarget,
+        validate_external_url, ExternalUriQueue, RevealTarget,
     };
     use omniview_core::ErrorCode;
     use omniview_vfs::uri_from_local_path;
@@ -453,6 +510,34 @@ mod tests {
             let url = tauri::Url::parse(raw).expect("valid blocked test url");
             assert!(!is_allowed_webview_url(&url), "should block {raw}");
         }
+    }
+
+    #[test]
+    fn external_uris_queue_until_the_frontend_is_ready() {
+        let mut queue = ExternalUriQueue::default();
+        // Before readiness: queued, not emitted, tail duplicates collapsed.
+        assert!(!queue.push("file:///D:/a.txt".to_string()));
+        assert!(!queue.push("file:///D:/a.txt".to_string()));
+        assert!(!queue.push("file:///D:/b.txt".to_string()));
+        assert_eq!(
+            queue.mark_ready_and_drain(),
+            vec![
+                "file:///D:/a.txt".to_string(),
+                "file:///D:/b.txt".to_string()
+            ]
+        );
+        // After readiness: emitted directly, nothing left queued.
+        assert!(queue.push("file:///D:/c.txt".to_string()));
+        assert!(queue.mark_ready_and_drain().is_empty());
+    }
+
+    #[test]
+    fn external_uri_queue_is_bounded() {
+        let mut queue = ExternalUriQueue::default();
+        for i in 0..200 {
+            assert!(!queue.push(format!("file:///D:/f{i}.txt")));
+        }
+        assert_eq!(queue.mark_ready_and_drain().len(), 64);
     }
 
     #[test]

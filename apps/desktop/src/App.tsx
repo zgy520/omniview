@@ -5,11 +5,13 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CommandPalette } from './components/CommandPalette';
-import { EntitlementModal } from './components/EntitlementModal';
+import { SettingsModal } from './components/SettingsModal';
+import { ShellErrorBanner, WakeErrorPlaceholder } from './components/ShellErrorBanner';
 import { FileContextMenuActions } from './components/FileContextMenuActions';
 import {
   FileTypeBadgeIcon,
@@ -59,8 +61,13 @@ import {
   type ContextMenuContribution,
 } from './utils/contextMenuContributions';
 import { formatResourceUriLocation } from './utils/resourceUri';
-import { appErrorI18nKey } from './utils/appError';
-import { normalizeAppError } from './utils/appError';
+import {
+  appErrorI18nKey,
+  normalizeAppError,
+  sanitizeErrorParamsForDisplay,
+} from './utils/appError';
+import { focusFirstMenuItem, handleMenuKeyDown } from './utils/focusTrap';
+import { attemptSessionCandidates, settled, withDeadline } from './utils/startup';
 import {
   DEFAULT_SNAPSHOT_SHORTCUT,
   DISMISS_PRIORITY,
@@ -128,7 +135,8 @@ export function App() {
   const entitlement = useAppStore((s) => s.entitlement);
   const adConfig = useAppStore((s) => s.adConfig);
   const adDelayElapsed = useAppStore((s) => s.adDelayElapsed);
-  const lastError = useAppStore((s) => s.lastError);
+  const shellErrors = useAppStore((s) => s.shellErrors);
+  const wakeErrors = useAppStore((s) => s.wakeErrors);
   const zenMode = useAppStore((s) => s.zenMode);
   const trayHibernated = useAppStore((s) => s.trayHibernated);
   const hibernatedDocIds = useAppStore((s) => s.hibernatedDocIds);
@@ -147,6 +155,9 @@ export function App() {
     setAdConfig,
     setAdDelayElapsed,
     setLastError,
+    dismissShellError,
+    clearShellErrorsForUri,
+    setWakeError,
     openTab,
     appendDormantTabs,
     restoreSessionTabs,
@@ -200,14 +211,21 @@ export function App() {
   const restoreSessionRef = useRef<boolean>(true);
   restoreSessionRef.current = restoreSession;
 
-  // The in-app listener and the labels follow the configured hotkey; with the system-wide
-  // hotkey switched off, the default combination still works inside the window.
+  // The in-app listener and the labels follow the configured hotkey. "Off"
+  // means off everywhere: no system-wide and no in-app shortcut (the toolbar
+  // button and command palette still capture). Before the status loads, the
+  // default combination applies inside the window.
   const snapshotShortcut =
-    snapshotHotkey?.enabled && snapshotHotkey.shortcut
-      ? snapshotHotkey.shortcut
-      : DEFAULT_SNAPSHOT_SHORTCUT;
+    snapshotHotkey === null
+      ? DEFAULT_SNAPSHOT_SHORTCUT
+      : snapshotHotkey.enabled
+        ? snapshotHotkey.shortcut || DEFAULT_SNAPSHOT_SHORTCUT
+        : '';
   const snapshotKeysRef = useRef<ParsedShortcut | null>(null);
-  snapshotKeysRef.current = useMemo(() => parseShortcut(snapshotShortcut), [snapshotShortcut]);
+  snapshotKeysRef.current = useMemo(
+    () => (snapshotShortcut ? parseShortcut(snapshotShortcut) : null),
+    [snapshotShortcut],
+  );
 
   const fileMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const viewMenuWrapRef = useRef<HTMLDivElement | null>(null);
@@ -215,6 +233,7 @@ export function App() {
   const mainWorkspaceRef = useRef<HTMLElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const openUriRef = useRef<(uri: string) => Promise<void>>(async () => {});
+  const openManyRef = useRef<(uris: string[]) => Promise<boolean>>(async () => false);
   const pickFilesRef = useRef<() => Promise<void>>(async () => {});
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
   const reloadTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
@@ -222,14 +241,31 @@ export function App() {
   const handleWindowCloseRef = useRef<() => Promise<void>>(async () => {});
   const handleAppQuitRef = useRef<() => Promise<void>>(async () => {});
   const sessionHydratedRef = useRef<boolean>(false);
+  /** Resolves once the close-to-tray preference is known; closing before
+   *  bootstrap finishes waits for it instead of quitting against the pref. */
+  const closePrefReadyRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
+  if (closePrefReadyRef.current === null) {
+    let resolveFn: () => void = () => {};
+    const promise = new Promise<void>((resolve) => {
+      resolveFn = resolve;
+    });
+    closePrefReadyRef.current = { promise, resolve: resolveFn };
+  }
+  const trayReadyRef = useRef<boolean>(false);
+  const recordRecentRef = useRef<boolean>(true);
+  /** Session key at the moment history was cleared; persisting that exact
+   *  session again would resurrect what the user just cleared. */
+  const clearedSessionKeyRef = useRef<string | null>(null);
+  const [wakingDocIds, setWakingDocIds] = useState<number[]>([]);
   const closingWindowRef = useRef<boolean>(false);
   const wakingDocIdsRef = useRef<Set<number>>(new Set());
 
   const persistWorkspaceSession = useCallback(async () => {
-    if (!restoreSessionRef.current) return;
+    if (!restoreSessionRef.current || !sessionHydratedRef.current) return;
     const state = useAppStore.getState();
     const open_uris = state.tabs.map((tb) => tb.uri);
     const active_uri = state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null;
+    if (clearedSessionKeyRef.current === JSON.stringify([open_uris, active_uri])) return;
     await engineClient.prefsSet('workspace_session', { open_uris, active_uri });
   }, []);
 
@@ -270,175 +306,161 @@ export function App() {
     setLocale(i18n.language);
     let cancelled = false;
     let timerId: number | undefined;
-    let unlistenEngine: (() => void) | undefined;
-    let unlistenExternal: (() => void) | undefined;
-    let unlistenDrag: (() => void) | undefined;
-    let unlistenClose: (() => void) | undefined;
-    let unlistenQuit: (() => void) | undefined;
+    const unlisteners: Array<() => void> = [];
 
-    const settled = <T,>(promise: Promise<T>, fallback: T): Promise<T> =>
-      promise.catch(() => fallback);
-
+    // Startup order: (1) event listeners, so a second-instance open, drag-drop
+    // or close request can never arrive before anyone is listening (the Rust
+    // shell also queues external URIs until the launch files are taken);
+    // (2) the launch files, opened as soon as they are known; (3) session
+    // restore under a total time budget; (4) non-core state (recent list,
+    // entitlement, ads, hotkey status) whenever it lands. No step waits on a
+    // slower, less important one.
     async function bootstrap() {
-      try {
-        const readLaunchUris = () => {
-          const useMulti =
-            isTauriRuntime() ||
-            engineClient.takeLaunchFileUris !== systemClient.takeLaunchFileUris ||
-            engineClient.takeLaunchFileUri === systemClient.takeLaunchFileUri;
-          return useMulti
-            ? settled(engineClient.takeLaunchFileUris(), [])
-            : settled(engineClient.takeLaunchFileUri(), null).then((u) => (u ? [u] : []));
-        };
-        const [
-          recent,
-          ent,
-          adCfg,
-          launchUris,
-          savedTheme,
-          savedLocale,
-          savedConsent,
-          savedSession,
-          hotkeyStatus,
-          savedDefaultFit,
-          savedPdfLossless,
-          savedTocSide,
-          savedCloseToTray,
-          savedRecordRecent,
-          savedRestoreSession,
-        ] = await Promise.all([
-          settled(engineClient.docListRecent(12), []),
-          settled(engineClient.entitlementStatus(), {
-            tier: 'free' as const,
-            offline_grace_active: false,
+      const register = async (pending: Promise<() => void>) => {
+        try {
+          const unlisten = await pending;
+          if (cancelled) unlisten();
+          else unlisteners.push(unlisten);
+        } catch {
+          // Non-fatal: continue startup if a listener cannot be registered.
+        }
+      };
+      await Promise.all([
+        register(
+          engineClient.onEngineEvent((evt) => {
+            if (evt.event === 'hash_computed') {
+              useAppStore
+                .getState()
+                .applyHashComputed(evt.doc_id, evt.file_id, evt.canonical_key, evt.previous_file_id);
+            }
           }),
-          settled(engineClient.adSlotConfig(), {
-            enabled: false,
-            delay_ms: 1500,
-            consent_required: true,
-            payload_ready: false,
+        ),
+        register(
+          engineClient.onOpenExternalUri((uri) => {
+            if (!cancelled) void openUriRef.current(uri);
           }),
-          readLaunchUris(),
-          settled(engineClient.prefsGet('theme'), null),
-          settled(engineClient.prefsGet('locale'), null),
-          settled(engineClient.prefsGet('ad_privacy_consent'), null),
-          settled(engineClient.prefsGet('workspace_session'), null),
-          settled(engineClient.getSnapshotHotkeyStatus(), null),
-          settled(engineClient.prefsGet('default_fit_mode'), null),
-          settled(engineClient.prefsGet('pdf.lossless_render'), null),
-          settled(engineClient.prefsGet('reader_toc_side'), null),
-          settled(engineClient.prefsGet('close_to_tray'), null),
-          settled(engineClient.prefsGet('record_recent_files'), null),
-          settled(engineClient.prefsGet('restore_session'), null),
-        ]);
-        if (cancelled) return;
-        setRecentFiles(recent);
-        setEntitlement(ent);
-        setAdConfig(adCfg);
-        setSnapshotHotkey(hotkeyStatus);
-        setTocSide(savedTocSide === 'right' ? 'right' : 'left');
-        if (typeof savedCloseToTray === 'boolean') {
-          setCloseToTray(savedCloseToTray);
-        }
-        const nextRecordRecent = savedRecordRecent !== false;
-        setRecordRecentFiles(nextRecordRecent);
-        const nextRestoreSession = savedRestoreSession !== false;
-        setRestoreSession(nextRestoreSession);
-        if (typeof savedPdfLossless === 'boolean') {
-          setPdfLosslessRender(savedPdfLossless);
-        }
-        if (
-          savedDefaultFit === 'auto' ||
-          savedDefaultFit === 'fit_width' ||
-          savedDefaultFit === 'fit_page' ||
-          savedDefaultFit === 'actual_size'
-        ) {
-          setDefaultFitMode(savedDefaultFit);
-        }
-        if (typeof savedTheme === 'string' && THEME_IDS.includes(savedTheme as ThemeId)) {
+        ),
+        register(
+          engineClient.onDragState((dragging) => {
+            if (!cancelled) setDraggingOver(dragging);
+          }),
+        ),
+        register(
+          engineClient.onCloseRequested(() => {
+            void handleWindowCloseRef.current();
+          }),
+        ),
+        register(
+          engineClient.onQuitRequested(() => {
+            void handleAppQuitRef.current();
+          }),
+        ),
+      ]);
+      if (cancelled) return;
+
+      const readLaunchUris = () => {
+        const useMulti =
+          isTauriRuntime() ||
+          engineClient.takeLaunchFileUris !== systemClient.takeLaunchFileUris ||
+          engineClient.takeLaunchFileUri === systemClient.takeLaunchFileUri;
+        return useMulti
+          ? settled(engineClient.takeLaunchFileUris(), [])
+          : settled(engineClient.takeLaunchFileUri(), null).then((u) => (u ? [u] : []));
+      };
+      // Taking the launch files also releases the Rust-side external-URI
+      // queue, so anything a second instance sent during startup is in here.
+      const launchUrisPromise = readLaunchUris();
+
+      // Critical preferences apply individually as they land; none of them
+      // gates opening the launch files.
+      const pref = (key: string) => settled(engineClient.prefsGet(key), null);
+      const themeDone = pref('theme').then((savedTheme) => {
+        if (!cancelled && typeof savedTheme === 'string' && THEME_IDS.includes(savedTheme as ThemeId)) {
           setTheme(savedTheme as ThemeId);
         }
-        if (typeof savedLocale === 'string' && defaultManifest.locales.some((l) => l.code === savedLocale)) {
+      });
+      const localeDone = pref('locale').then(async (savedLocale) => {
+        if (
+          !cancelled &&
+          typeof savedLocale === 'string' &&
+          defaultManifest.locales.some((l) => l.code === savedLocale)
+        ) {
           try {
             await i18n.changeLanguage(savedLocale);
             applyLocaleToDocument(defaultManifest, savedLocale);
             setLocale(savedLocale);
           } catch {
-            // Keep initial locale if changing language fails during startup
+            // Keep the initial locale if changing language fails during startup.
           }
         }
-        if (typeof savedConsent === 'boolean') {
-          setAdPrivacyConsent(savedConsent);
+      });
+      const closeToTrayDone = pref('close_to_tray').then((saved) => {
+        if (!cancelled && typeof saved === 'boolean') {
+          setCloseToTray(saved);
+          // A close request waiting on this preference reads the ref before
+          // React re-renders, so update it synchronously here.
+          closeToTrayRef.current = saved;
         }
-        timerId = window.setTimeout(() => {
-          if (!cancelled) setAdDelayElapsed(true);
-        }, adCfg.delay_ms);
-
-        try {
-          unlistenEngine = await engineClient.onEngineEvent((evt) => {
-            if (evt.event === 'hash_computed') {
-              useAppStore.getState().applyHashComputed(evt.doc_id, evt.file_id, evt.canonical_key, evt.previous_file_id);
-            }
-          });
-        } catch {
-          // Non-fatal: continue startup if event listener registration fails
+        closePrefReadyRef.current?.resolve();
+      });
+      const recordRecentDone = pref('record_recent_files').then((saved) => {
+        const next = saved !== false;
+        recordRecentRef.current = next;
+        if (!cancelled) {
+          setRecordRecentFiles(next);
+          if (!next) {
+            // Privacy mode: history recorded before it was switched on (or by
+            // an older build) must not resurface in the UI or the palette.
+            setRecentFiles([]);
+            void engineClient.docClearRecent().catch(() => {});
+          }
         }
-
-        try {
-          unlistenExternal = await engineClient.onOpenExternalUri((uri) => {
-            if (!cancelled) {
-              void openUriRef.current(uri);
-            }
-          });
-        } catch {
-          // Non-fatal
+        return next;
+      });
+      const restoreSessionDone = pref('restore_session').then((saved) => {
+        const next = saved !== false;
+        restoreSessionRef.current = next;
+        if (!cancelled) setRestoreSession(next);
+        return next;
+      });
+      const sessionDone = pref('workspace_session');
+      void pref('default_fit_mode').then((saved) => {
+        if (
+          !cancelled &&
+          (saved === 'auto' || saved === 'fit_width' || saved === 'fit_page' || saved === 'actual_size')
+        ) {
+          setDefaultFitMode(saved);
         }
+      });
+      void pref('pdf.lossless_render').then((saved) => {
+        if (!cancelled && typeof saved === 'boolean') setPdfLosslessRender(saved);
+      });
+      void pref('reader_toc_side').then((saved) => {
+        if (!cancelled) setTocSide(saved === 'right' ? 'right' : 'left');
+      });
+      void themeDone;
 
-        try {
-          unlistenDrag = await engineClient.onDragState((dragging) => {
-            if (!cancelled) {
-              setDraggingOver(dragging);
-            }
-          });
-        } catch {
-          // Non-fatal
-        }
-
-        try {
-          unlistenClose = await engineClient.onCloseRequested(() => {
-            void handleWindowCloseRef.current();
-          });
-        } catch {
-          // Non-fatal
-        }
-
-        try {
-          unlistenQuit = await engineClient.onQuitRequested(() => {
-            void handleAppQuitRef.current();
-          });
-        } catch {
-          // Non-fatal
-        }
-
-        // The tray icon may appear only now: the saved language is active for its menu, and the
-        // listeners its entries rely on are in place.
+      // The tray icon may appear once the saved language is active for its
+      // menu and the close preference is known.
+      void Promise.all([localeDone, closeToTrayDone]).then(() => {
         if (!cancelled) setTrayReady(true);
+      });
 
-        let anyRestored = false;
-        let launchOpened = false;
-        for (const launchUri of launchUris) {
-          if (cancelled) break;
-          try {
-            await openUriRef.current(launchUri);
-            if (useAppStore.getState().tabs.some((tb) => tb.uri === launchUri)) {
-              launchOpened = true;
-              anyRestored = true;
-            }
-          } catch {
-            // Error banner handled inside handleOpenUri
-          }
-        }
+      // Launch files first: the first one opens immediately, the rest in
+      // parallel, with a single recent-list refresh for the batch.
+      const launchUris = await launchUrisPromise;
+      let launchOpened = false;
+      if (!cancelled && launchUris.length > 0) {
+        launchOpened = await openManyRef.current(launchUris);
+      }
 
+      // Session restore, bounded: a vanished or stalled file cannot hold the
+      // shell hostage; whatever does not open in time stays a dormant tab.
+      const [nextRestoreSession, savedSession] = await Promise.all([
+        restoreSessionDone,
+        sessionDone,
+      ]);
+      if (!cancelled) {
         const sessionObj =
           nextRestoreSession &&
           savedSession &&
@@ -446,98 +468,125 @@ export function App() {
           !Array.isArray(savedSession)
             ? (savedSession as Record<string, unknown>)
             : null;
-        const rawOpenUris = sessionObj && Array.isArray(sessionObj.open_uris) ? sessionObj.open_uris : [];
+        const rawOpenUris =
+          sessionObj && Array.isArray(sessionObj.open_uris) ? sessionObj.open_uris : [];
         const activeSessionUri =
           sessionObj && typeof sessionObj.active_uri === 'string' ? sessionObj.active_uri : null;
-        if (rawOpenUris.length > 0 && !cancelled) {
-          const uniqueUris: string[] = [];
-          for (const raw of rawOpenUris) {
-            if (typeof raw === 'string' && raw.length > 0 && !uniqueUris.includes(raw)) {
-              uniqueUris.push(raw);
-              if (uniqueUris.length >= 24) break;
-            }
+        const uniqueUris: string[] = [];
+        for (const raw of rawOpenUris) {
+          if (typeof raw === 'string' && raw.length > 0 && !uniqueUris.includes(raw)) {
+            uniqueUris.push(raw);
+            if (uniqueUris.length >= 24) break;
           }
-
-          if (launchOpened) {
-            const existingUris = new Set(useAppStore.getState().tabs.map((tb) => tb.uri));
-            const dormantTabs = uniqueUris
-              .filter((uri) => !existingUris.has(uri))
-              .map((uri) => createDormantTabPlaceholder(uri, allocateDormantDocId()));
-            if (dormantTabs.length > 0) {
-              appendDormantTabs(dormantTabs);
-            }
+        }
+        if (uniqueUris.length > 0) {
+          const existingUris = new Set(useAppStore.getState().tabs.map((tb) => tb.uri));
+          const missingUris = uniqueUris.filter((uri) => !existingUris.has(uri));
+          if (launchOpened || missingUris.length === 0) {
+            const dormantTabs = missingUris.map((uri) =>
+              createDormantTabPlaceholder(uri, allocateDormantDocId()),
+            );
+            if (dormantTabs.length > 0) appendDormantTabs(dormantTabs);
           } else {
             const candidates: string[] = [];
-            if (activeSessionUri && uniqueUris.includes(activeSessionUri)) {
+            if (activeSessionUri && missingUris.includes(activeSessionUri)) {
               candidates.push(activeSessionUri);
             }
-            for (const uri of uniqueUris) {
-              if (!candidates.includes(uri)) {
-                candidates.push(uri);
-              }
+            for (const uri of missingUris) {
+              if (!candidates.includes(uri)) candidates.push(uri);
             }
-
-            const failedUris = new Set<string>();
-            let openedActive: DocOpenResponse | null = null;
-            for (const candidateUri of candidates) {
-              if (cancelled) return;
-              if (useAppStore.getState().tabs.some((tb) => tb.uri === candidateUri)) {
-                continue;
-              }
-              try {
+            const result = await attemptSessionCandidates(
+              candidates,
+              async (uri) => {
                 const startPerf = performance.now();
-                const opened = await engineClient.docOpen(candidateUri);
-                if (cancelled) return;
+                const opened = await engineClient.docOpen(uri);
                 useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
-                openedActive = opened;
-                anyRestored = true;
-                break;
-              } catch {
-                // Silently skip files deleted, moved, or inaccessible since last exit
-                failedUris.add(candidateUri);
-              }
-            }
-
-            if (openedActive && !cancelled) {
+                return opened;
+              },
+              {
+                isCancelled: () => cancelled,
+                onLateOpened: (_uri, opened) => {
+                  // Abandoned for exceeding its slice; close the orphan
+                  // unless the user has since woken that tab for real.
+                  if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === opened.doc_id)) {
+                    void engineClient.docClose(opened.doc_id).catch(() => {});
+                  }
+                },
+              },
+            );
+            if (!cancelled) {
               const orderedTabs: DocOpenResponse[] = [];
               const dormantIds: number[] = [];
               for (const uri of uniqueUris) {
-                if (failedUris.has(uri)) continue;
-                if (uri === openedActive.uri) {
-                  orderedTabs.push(openedActive);
+                if (result.failedUris.has(uri)) continue;
+                if (result.opened && uri === result.opened.uri) {
+                  orderedTabs.push(result.opened);
                 } else if (!useAppStore.getState().tabs.some((tb) => tb.uri === uri)) {
                   const dormantId = allocateDormantDocId();
                   dormantIds.push(dormantId);
                   orderedTabs.push(createDormantTabPlaceholder(uri, dormantId));
                 }
               }
-              restoreSessionTabs(orderedTabs, openedActive.doc_id, dormantIds);
+              if (orderedTabs.length > 0) {
+                restoreSessionTabs(
+                  orderedTabs,
+                  result.opened?.doc_id ?? orderedTabs[0].doc_id,
+                  dormantIds,
+                );
+              }
             }
           }
         }
-
-        if (anyRestored && !cancelled) {
-          const refreshedRecent = await engineClient.docListRecent(12).catch(() => null);
-          if (!cancelled && refreshedRecent) {
-            setRecentFiles(refreshedRecent);
-          }
-        }
-      } finally {
-        if (!cancelled) {
-          sessionHydratedRef.current = true;
-        }
       }
+
+      if (!cancelled) {
+        sessionHydratedRef.current = true;
+        // Tabs opened before hydration still need their session persisted.
+        void persistWorkspaceSession().catch(() => {});
+      }
+
+      // Non-core state, deferred until the shell is already usable.
+      void recordRecentDone.then(async (recordRecent) => {
+        if (!recordRecent || cancelled) return;
+        const recent = await settled(engineClient.docListRecent(12), null);
+        if (!cancelled && recent && recordRecentRef.current) setRecentFiles(recent);
+      });
+      void settled(engineClient.entitlementStatus(), {
+        tier: 'free' as const,
+        offline_grace_active: false,
+      }).then((ent) => {
+        if (!cancelled) setEntitlement(ent);
+      });
+      void settled(engineClient.getSnapshotHotkeyStatus(), null).then((status) => {
+        if (!cancelled) setSnapshotHotkey(status);
+      });
+      void pref('ad_privacy_consent').then((saved) => {
+        if (!cancelled && typeof saved === 'boolean') setAdPrivacyConsent(saved);
+      });
+      void settled(engineClient.adSlotConfig(), {
+        enabled: false,
+        delay_ms: 1500,
+        consent_required: true,
+        payload_ready: false,
+      }).then((adCfg) => {
+        if (cancelled) return;
+        setAdConfig(adCfg);
+        timerId = window.setTimeout(() => {
+          if (!cancelled) setAdDelayElapsed(true);
+        }, adCfg.delay_ms);
+      });
     }
 
-    void bootstrap();
+    void bootstrap().catch(() => {
+      // Every step above is individually settled; this only guards the
+      // sequencing itself so startup can never wedge half-hydrated.
+      sessionHydratedRef.current = true;
+      closePrefReadyRef.current?.resolve();
+    });
     return () => {
       cancelled = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
-      if (unlistenEngine) unlistenEngine();
-      if (unlistenExternal) unlistenExternal();
-      if (unlistenDrag) unlistenDrag();
-      if (unlistenClose) unlistenClose();
-      if (unlistenQuit) unlistenQuit();
+      for (const unlisten of unlisteners) unlisten();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -555,23 +604,27 @@ export function App() {
 
   // The desktop shell holds no dictionaries, so the tray texts are sent in the active language
   // when close-to-tray is turned on, and removed as soon as it is turned off.
+  const sendTrayLabels = useCallback(async () => {
+    await engineClient.traySetLabels({
+      tooltip: t('app.name'),
+      open: t('tray.open'),
+      snapshot: t('tray.snapshot'),
+      quit: t('tray.quit'),
+    });
+  }, [t]);
+  const sendTrayLabelsRef = useRef(sendTrayLabels);
+  sendTrayLabelsRef.current = sendTrayLabels;
   useEffect(() => {
+    trayReadyRef.current = trayReady;
     if (!trayReady) return;
     if (!closeToTray) {
       void engineClient.trayDestroy().catch(() => {});
       return;
     }
-    void engineClient
-      .traySetLabels({
-        tooltip: t('app.name'),
-        open: t('tray.open'),
-        snapshot: t('tray.snapshot'),
-        quit: t('tray.quit'),
-      })
-      .catch(() => {
-        // Without a tray icon the close button exits instead of hiding (see handleWindowClose).
-      });
-  }, [trayReady, closeToTray, t]);
+    void sendTrayLabels().catch(() => {
+      // Without a tray icon the close button exits instead of hiding (see handleWindowClose).
+    });
+  }, [trayReady, closeToTray, sendTrayLabels]);
 
   // Click-outside dismissal for compact popovers & file context menu
   useEffect(() => {
@@ -605,12 +658,20 @@ export function App() {
 
   const handleLocaleChange = useCallback(
     async (nextLocale: string) => {
+      const prevLocale = useAppStore.getState().locale;
       await i18n.changeLanguage(nextLocale);
       applyLocaleToDocument(defaultManifest, nextLocale);
       setLocale(nextLocale);
-      void engineClient.prefsSet('locale', nextLocale);
+      try {
+        await engineClient.prefsSet('locale', nextLocale);
+      } catch (err) {
+        await i18n.changeLanguage(prevLocale).catch(() => {});
+        applyLocaleToDocument(defaultManifest, prevLocale);
+        setLocale(prevLocale);
+        setLastError(normalizeAppError(err));
+      }
     },
-    [i18n, setLocale],
+    [i18n, setLocale, setLastError],
   );
 
   // Viewers re-register their fit/menu actions often (an image viewer on every resize step). The
@@ -677,8 +738,14 @@ export function App() {
 
   const handleDefaultFitChange = useCallback(
     async (mode: DefaultViewportFitMode) => {
+      const prev = useAppStore.getState().defaultFitMode;
       setDefaultFitMode(mode);
-      await engineClient.prefsSet('default_fit_mode', mode);
+      try {
+        await engineClient.prefsSet('default_fit_mode', mode);
+      } catch (err) {
+        setDefaultFitMode(prev);
+        throw err;
+      }
     },
     [setDefaultFitMode],
   );
@@ -702,10 +769,14 @@ export function App() {
 
   const handleThemeChange = useCallback(
     (nextTheme: ThemeId) => {
+      const prev = useAppStore.getState().theme;
       setTheme(nextTheme);
-      void engineClient.prefsSet('theme', nextTheme);
+      void engineClient.prefsSet('theme', nextTheme).catch((err) => {
+        setTheme(prev);
+        setLastError(normalizeAppError(err));
+      });
     },
-    [setTheme],
+    [setTheme, setLastError],
   );
 
   const wakeTabIfHibernated = useCallback(
@@ -717,20 +788,28 @@ export function App() {
       const target = state.tabs.find((tb) => tb.doc_id === docId);
       if (!target) return;
       wakingDocIdsRef.current.add(docId);
+      setWakingDocIds((ids) => [...ids, docId]);
       try {
         const startPerf = performance.now();
         const reopened = await engineClient.docOpen(target.uri);
         useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
         transferRemoteImageConsent(docId, reopened.doc_id);
+        setWakeError(docId, null);
+        clearShellErrorsForUri(target.uri);
         replaceTab(docId, reopened);
       } catch (err) {
-        closeTab(docId);
-        setLastError(normalizeAppError(err));
+        // Keep the placeholder: dropping the tab would silently lose the
+        // session entry. It stays marked with the error and can be retried,
+        // revealed in the folder, opened externally, or removed.
+        const normalized = normalizeAppError(err);
+        setWakeError(docId, normalized);
+        setLastError({ ...normalized, uri: target.uri, docId, retryKind: 'wake' });
       } finally {
         wakingDocIdsRef.current.delete(docId);
+        setWakingDocIds((ids) => ids.filter((id) => id !== docId));
       }
     },
-    [closeTab, replaceTab, setLastError],
+    [replaceTab, setLastError, setWakeError, clearShellErrorsForUri],
   );
 
   const wakeFromTray = useCallback(() => {
@@ -759,40 +838,111 @@ export function App() {
     }
   }, [trayHibernated, activeDocId, hibernatedDocIds, wakeTabIfHibernated]);
 
-  async function handleOpenUri(uri: string, fragment?: string | null) {
+  /** Refreshes the recent list once; a failure here never fails the open. */
+  const refreshRecentFiles = useCallback(async () => {
+    if (!recordRecentRef.current) return;
+    const recent = await engineClient.docListRecent(12).catch(() => null);
+    if (recent && recordRecentRef.current) setRecentFiles(recent);
+  }, [setRecentFiles]);
+
+  /**
+   * Opens one URI without touching the recent list. Returns true when a tab
+   * for it is (now) open. Failures land in the error banner with the URI so
+   * they can be retried / revealed / opened externally.
+   */
+  async function openUriInternal(
+    uri: string,
+    options: { fragment?: string | null; activate?: boolean } = {},
+  ): Promise<boolean> {
     if (useAppStore.getState().trayHibernated) {
       setTrayHibernated(false);
     }
     const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
     if (existing) {
-      setLastError(null);
-      // Registered before the tab's viewer mounts, which takes it once rendered.
-      if (fragment) setPendingFragment(existing.uri, fragment);
-      selectTab(existing.doc_id);
+      clearShellErrorsForUri(uri);
+      if (options.fragment) setPendingFragment(existing.uri, options.fragment);
+      if (options.activate ?? true) selectTab(existing.doc_id);
       if (useAppStore.getState().hibernatedDocIds.includes(existing.doc_id)) {
         await wakeTabIfHibernated(existing.doc_id);
+        return !useAppStore.getState().hibernatedDocIds.includes(existing.doc_id);
       }
-      return;
+      return true;
     }
     try {
       const startPerf = performance.now();
       const opened = await engineClient.docOpen(uri);
       useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
-      setLastError(null);
-      if (fragment) setPendingFragment(opened.uri, fragment);
-      openTab(opened);
-      const recent = await engineClient.docListRecent(12);
-      setRecentFiles(recent);
+      clearShellErrorsForUri(uri);
+      if (options.fragment) setPendingFragment(opened.uri, options.fragment);
+      openTab(opened, { activate: options.activate ?? true });
+      return true;
     } catch (err) {
-      setLastError(normalizeAppError(err));
+      setLastError({ ...normalizeAppError(err), uri, retryKind: 'open' });
+      return false;
     }
   }
 
-  async function handlePickFiles() {
-    const uris = await engineClient.pickFileUris();
-    for (const uri of uris) {
-      await handleOpenUri(uri);
+  async function handleOpenUri(uri: string, fragment?: string | null) {
+    const opened = await openUriInternal(uri, { fragment });
+    if (opened) await refreshRecentFiles();
+  }
+
+  /**
+   * Opens several files: the first immediately (it is what the user is
+   * waiting for), the rest in parallel, tabs in the requested order, one
+   * recent-list refresh at the end. One failure never blocks the others.
+   */
+  async function handleOpenMany(uris: string[]): Promise<boolean> {
+    const unique = [...new Set(uris.filter((uri) => uri.length > 0))];
+    if (unique.length === 0) return false;
+    const [first, ...rest] = unique;
+    let anyOpened = await openUriInternal(first);
+    if (rest.length > 0) {
+      // Open in parallel but insert in request order: collect first, then add.
+      const results = await Promise.all(
+        rest.map(async (uri) => {
+          const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
+          if (existing) {
+            if (useAppStore.getState().hibernatedDocIds.includes(existing.doc_id)) {
+              await wakeTabIfHibernated(existing.doc_id);
+            }
+            return { uri, opened: null as DocOpenResponse | null, existing: true };
+          }
+          try {
+            const startPerf = performance.now();
+            const opened = await engineClient.docOpen(uri);
+            useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+            return { uri, opened, existing: false };
+          } catch (err) {
+            setLastError({ ...normalizeAppError(err), uri, retryKind: 'open' as const });
+            return { uri, opened: null, existing: false };
+          }
+        }),
+      );
+      for (const result of results) {
+        if (result.opened) {
+          clearShellErrorsForUri(result.uri);
+          openTab(result.opened, { activate: false });
+          anyOpened = true;
+        } else if (result.existing) {
+          anyOpened = true;
+        }
+      }
     }
+    if (anyOpened) await refreshRecentFiles();
+    return anyOpened;
+  }
+  openManyRef.current = handleOpenMany;
+
+  async function handlePickFiles() {
+    let uris: string[];
+    try {
+      uris = await engineClient.pickFileUris();
+    } catch (err) {
+      setLastError({ ...normalizeAppError(err), retryKind: 'pick' });
+      return;
+    }
+    await handleOpenMany(uris);
   }
 
   async function handleReloadTab(docId: number) {
@@ -811,12 +961,14 @@ export function App() {
       useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
       // Still the same opening of the file: choices made for it carry over.
       transferRemoteImageConsent(docId, reopened.doc_id);
+      clearShellErrorsForUri(target.uri);
       replaceTab(docId, reopened);
-      await engineClient.docClose(docId);
-      const recent = await engineClient.docListRecent(12);
-      setRecentFiles(recent);
+      // Closing the superseded session is best-effort: the tab already shows
+      // the fresh document either way.
+      await engineClient.docClose(docId).catch(() => {});
+      await refreshRecentFiles();
     } catch (err) {
-      setLastError(normalizeAppError(err));
+      setLastError({ ...normalizeAppError(err), uri: target.uri, docId, retryKind: 'reload' });
     } finally {
       if (reloadingDocIdRef.current === docId) {
         reloadingDocIdRef.current = null;
@@ -824,43 +976,55 @@ export function App() {
     }
   }
 
-  async function handleCloseTab(docId: number) {
-    revokeRemoteImageConsent(docId);
+  /**
+   * Closes one tab. Returns false (and keeps the tab) when the backend
+   * session could not be closed, so UI and backend never disagree about
+   * what is open; the failure is visible and retryable.
+   */
+  async function closeOneTab(docId: number): Promise<boolean> {
+    const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
+    if (!target) return true;
     if (!useAppStore.getState().hibernatedDocIds.includes(docId)) {
       await flushViewerState(docId);
-      await engineClient.docClose(docId);
+      try {
+        await engineClient.docClose(docId);
+      } catch (err) {
+        setLastError({ ...normalizeAppError(err), uri: target.uri, docId, retryKind: 'close' });
+        return false;
+      }
     }
+    revokeRemoteImageConsent(docId);
+    setWakeError(docId, null);
     closeTab(docId);
+    return true;
+  }
+
+  async function handleCloseTab(docId: number) {
+    await closeOneTab(docId);
+  }
+
+  /** Batch close: every tab is attempted; failures stay open and visible. */
+  async function closeTabsBatch(docIds: number[]) {
+    for (const docId of docIds) {
+      await closeOneTab(docId);
+    }
   }
 
   async function handleCloseOtherTabs(keepDocId: number | null = activeDocId) {
     setTabMenuOpen(false);
     setFileContextMenu(null);
-    const hibernated = useAppStore.getState().hibernatedDocIds;
-    for (const tb of [...tabs]) {
-      if (tb.doc_id !== keepDocId) {
-        revokeRemoteImageConsent(tb.doc_id);
-        if (!hibernated.includes(tb.doc_id)) {
-          await flushViewerState(tb.doc_id);
-          await engineClient.docClose(tb.doc_id);
-        }
-        closeTab(tb.doc_id);
-      }
-    }
+    await closeTabsBatch(
+      useAppStore
+        .getState()
+        .tabs.map((tb) => tb.doc_id)
+        .filter((docId) => docId !== keepDocId),
+    );
   }
 
   async function handleCloseAllTabs() {
     setTabMenuOpen(false);
     setFileContextMenu(null);
-    const hibernated = useAppStore.getState().hibernatedDocIds;
-    for (const tb of [...tabs]) {
-      revokeRemoteImageConsent(tb.doc_id);
-      if (!hibernated.includes(tb.doc_id)) {
-        await flushViewerState(tb.doc_id);
-        await engineClient.docClose(tb.doc_id);
-      }
-      closeTab(tb.doc_id);
-    }
+    await closeTabsBatch(useAppStore.getState().tabs.map((tb) => tb.doc_id));
   }
 
   // Saves what the next start restores (viewer positions, open tabs). Bounded and tolerant of
@@ -877,12 +1041,18 @@ export function App() {
     if (closingWindowRef.current) return;
     closingWindowRef.current = true;
     await saveStateBeforeLeaving();
-    await engineClient.windowClose();
+    await engineClient.windowClose().catch(() => {
+      closingWindowRef.current = false;
+    });
   }, [saveStateBeforeLeaving]);
   handleAppQuitRef.current = handleAppQuit;
 
   /** The close button, Alt+F4 and the taskbar: hide to the tray, or quit when that is off. */
   const handleWindowClose = useCallback(async () => {
+    if (closingWindowRef.current) return;
+    // Bootstrap may not have read the preference yet; quitting now would
+    // violate a saved close-to-tray setting. Wait (bounded) for it.
+    await withDeadline(closePrefReadyRef.current?.promise ?? Promise.resolve(), 3000);
     if (closingWindowRef.current) return;
     if (!closeToTrayRef.current) {
       await handleAppQuit();
@@ -891,6 +1061,11 @@ export function App() {
     closingWindowRef.current = true;
     // Saved now because a hidden app can be ended without another chance, e.g. at sign-out.
     await saveStateBeforeLeaving();
+    if (!trayReadyRef.current) {
+      // The tray icon is normally created during bootstrap; if the user beat
+      // it here, create it now rather than quitting against the preference.
+      await sendTrayLabelsRef.current().catch(() => {});
+    }
     const hidden = await engineClient.windowHideToTray().catch(() => false);
     if (hidden) {
       setTrayHibernated(true);
@@ -909,7 +1084,9 @@ export function App() {
       return;
     }
     // No tray icon to come back from: close for real.
-    await engineClient.windowClose();
+    await engineClient.windowClose().catch(() => {
+      closingWindowRef.current = false;
+    });
   }, [handleAppQuit, saveStateBeforeLeaving]);
   handleWindowCloseRef.current = handleWindowClose;
 
@@ -985,7 +1162,7 @@ export function App() {
     try {
       await engineClient.revealInFileManager(uri);
     } catch (err) {
-      setLastError(normalizeAppError(err));
+      setLastError({ ...normalizeAppError(err), uri });
     }
   }
 
@@ -995,7 +1172,7 @@ export function App() {
     try {
       await engineClient.openWithDefaultApp(uri);
     } catch (err) {
-      setLastError(normalizeAppError(err));
+      setLastError({ ...normalizeAppError(err), uri, retryKind: 'open' });
     }
   }
 
@@ -1055,6 +1232,9 @@ export function App() {
           void triggerSnapshotRef.current();
           return true;
         }
+        // Inside a text field / editor, Ctrl+W/O/K/R, tab switching and F11
+        // belong to the editor, not the shell.
+        if (ctx.isEditable) return false;
         const lower = e.key.toLowerCase();
         if (ctx.mod && lower === 'k') {
           e.preventDefault();
@@ -1120,6 +1300,7 @@ export function App() {
         return false;
       },
       fallback: (e, ctx) => {
+        if (ctx.isEditable) return false;
         if (e.key === 'F5' && !ctx.mod && !e.altKey) {
           e.preventDefault();
           const state = useAppStore.getState();
@@ -1135,6 +1316,7 @@ export function App() {
 
   useEffect(() => {
     if (!fileContextMenu) return;
+    focusFirstMenuItem(contextMenuRef.current);
     return registerDismissible(DISMISS_PRIORITY.CONTEXT_MENU, () => {
       setFileContextMenu(null);
       return true;
@@ -1205,7 +1387,7 @@ export function App() {
     for (const nextUri of candidates) {
       const existing = useAppStore.getState().tabs.find((tb) => tb.uri === nextUri);
       if (existing) {
-        setLastError(null);
+        clearShellErrorsForUri(nextUri);
         if (existing.doc_id !== oldDocId) {
           selectTab(existing.doc_id);
         }
@@ -1215,17 +1397,22 @@ export function App() {
         const startPerf = performance.now();
         const opened = await engineClient.docOpen(nextUri);
         useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
-        setLastError(null);
+        clearShellErrorsForUri(nextUri);
+        if (skippedUri) clearShellErrorsForUri(skippedUri);
         replaceTab(oldDocId, opened);
         if (skippedErr && skippedUri) {
           const skippedName = formatResourceUriLocation(skippedUri).fileName;
-          showShellToast(`${skippedName}: ${t(appErrorI18nKey(skippedErr), skippedErr.params)}`);
+          showShellToast(
+            `${skippedName}: ${t(
+              appErrorI18nKey(skippedErr),
+              sanitizeErrorParamsForDisplay(skippedErr.params),
+            )}`,
+          );
         }
         void (async () => {
           await flushViewerState(oldDocId);
-          await engineClient.docClose(oldDocId);
-          const recent = await engineClient.docListRecent(12);
-          setRecentFiles(recent);
+          await engineClient.docClose(oldDocId).catch(() => {});
+          await refreshRecentFiles();
         })().catch(() => {});
         return;
       } catch (err) {
@@ -1234,8 +1421,89 @@ export function App() {
       }
     }
 
-    if (skippedErr) {
-      setLastError(skippedErr);
+    if (skippedErr && skippedUri) {
+      setLastError({ ...skippedErr, uri: skippedUri, docId: oldDocId, retryKind: 'open' });
+    }
+  }
+
+
+  /**
+   * Clears history everywhere it lives: the recent list and the saved
+   * workspace session. Open tabs stay open, but that exact session is not
+   * re-persisted until it changes. Rolls the UI back on failure.
+   */
+  async function handleClearRecentFiles() {
+    const prevRecent = useAppStore.getState().recentFiles;
+    const state = useAppStore.getState();
+    const sessionKeyNow = JSON.stringify([
+      state.tabs.map((tb) => tb.uri),
+      state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null,
+    ]);
+    setRecentFiles([]);
+    clearedSessionKeyRef.current = sessionKeyNow;
+    try {
+      await engineClient.docClearRecent();
+      await engineClient.prefsSet('workspace_session', { open_uris: [], active_uri: null });
+    } catch (err) {
+      setRecentFiles(prevRecent);
+      clearedSessionKeyRef.current = null;
+      throw err;
+    }
+  }
+
+  function retryShellError(error: (typeof shellErrors)[number]) {
+    dismissShellError(error.id);
+    switch (error.retryKind) {
+      case 'pick':
+        void handlePickFiles();
+        break;
+      case 'close':
+        if (error.docId !== undefined) void handleCloseTab(error.docId);
+        break;
+      case 'reload':
+        if (error.docId !== undefined) void handleReloadTab(error.docId);
+        break;
+      case 'wake':
+        if (error.docId !== undefined) void wakeTabIfHibernated(error.docId);
+        break;
+      default:
+        if (error.uri) void handleOpenUri(error.uri);
+    }
+  }
+
+  // Menubar keyboard support: Left/Right move between the top menus,
+  // Down opens the focused menu and lands on its first item.
+  const menubarButtonsRef = useRef<Array<HTMLButtonElement | null>>([]);
+  function handleMenubarKeyDown(e: ReactKeyboardEvent, index: number) {
+    const buttons = menubarButtonsRef.current.filter(Boolean) as HTMLButtonElement[];
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const rtl = document.documentElement.dir === 'rtl';
+      const step = (e.key === 'ArrowRight') !== rtl ? 1 : -1;
+      buttons[(index + step + buttons.length) % buttons.length]?.focus();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (index === 0) {
+        setViewMenuOpen(false);
+        setTabMenuOpen(false);
+        setFileMenuOpen(true);
+        window.setTimeout(
+          () =>
+            focusFirstMenuItem(
+              fileMenuWrapRef.current?.querySelector<HTMLElement>('[role="menu"]') ?? null,
+            ),
+          0,
+        );
+      } else {
+        setFileMenuOpen(false);
+        setTabMenuOpen(false);
+        setViewMenuOpen(true);
+        window.setTimeout(() => {
+          viewMenuWrapRef.current
+            ?.querySelector<HTMLElement>('button:not([disabled]), select:not([disabled])')
+            ?.focus();
+        }, 0);
+      }
     }
   }
 
@@ -1288,7 +1556,7 @@ export function App() {
                 </span>
                 {/* The directory gives way first (large shrink factor); the file name only
                     truncates once the directory is fully collapsed. */}
-                {activeLocation.directory && (
+                {recordRecentFiles && activeLocation.directory && (
                   <span
                     data-testid="titlebar-filepath"
                     title={activeLocation.fullPath}
@@ -1354,8 +1622,14 @@ export function App() {
             {/* File Menu */}
             <div ref={fileMenuWrapRef} className="relative">
               <button
+                ref={(el) => {
+                  menubarButtonsRef.current[0] = el;
+                }}
                 type="button"
+                role="menuitem"
+                aria-haspopup="menu"
                 aria-expanded={fileMenuOpen}
+                onKeyDown={(e) => handleMenubarKeyDown(e, 0)}
                 onClick={() => {
                   setViewMenuOpen(false);
                   setTabMenuOpen(false);
@@ -1368,11 +1642,15 @@ export function App() {
 
               {fileMenuOpen && (
                 <div
+                  role="menu"
+                  aria-label={t('menu.file')}
+                  onKeyDown={(e) => handleMenuKeyDown(fileMenuWrapRef.current, e)}
                   data-testid="file-menu-popover"
                   className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 flex-col rounded-lg p-1 text-xs"
                 >
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setFileMenuOpen(false);
                       void handlePickFiles();
@@ -1386,6 +1664,7 @@ export function App() {
                   {tabs.length > 0 && (
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => {
                         setFileMenuOpen(false);
                         selectTab(null);
@@ -1401,6 +1680,7 @@ export function App() {
                       <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
                       <button
                         type="button"
+                        role="menuitem"
                         onClick={() => {
                           setFileMenuOpen(false);
                           void handleRevealInFolder(activeTab.uri);
@@ -1411,6 +1691,7 @@ export function App() {
                       </button>
                       <button
                         type="button"
+                        role="menuitem"
                         data-testid="file-menu-open-default-btn"
                         onClick={() => {
                           void handleOpenWithDefaultApp(activeTab.uri);
@@ -1421,6 +1702,7 @@ export function App() {
                       </button>
                       <button
                         type="button"
+                        role="menuitem"
                         onClick={() => void handleCopyFilePath(activeLocation.fullPath)}
                         className="ov-menu-item"
                       >
@@ -1432,6 +1714,7 @@ export function App() {
                           {activeFitCtrl.print && (
                             <button
                               type="button"
+                              role="menuitem"
                               data-testid="file-menu-print-btn"
                               disabled={activeFitCtrl.isPrinting?.() ?? false}
                               onClick={() => {
@@ -1447,6 +1730,7 @@ export function App() {
                           {activeFitCtrl.openProperties && (
                             <button
                               type="button"
+                              role="menuitem"
                               data-testid="file-menu-properties-btn"
                               onClick={() => {
                                 setFileMenuOpen(false);
@@ -1465,6 +1749,7 @@ export function App() {
                       <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
                       <button
                         type="button"
+                        role="menuitem"
                         onClick={() => {
                           setFileMenuOpen(false);
                           void handleCloseTab(activeTab.doc_id);
@@ -1478,6 +1763,7 @@ export function App() {
                         <>
                           <button
                             type="button"
+                            role="menuitem"
                             onClick={() => {
                               setFileMenuOpen(false);
                               void handleCloseOtherTabs(activeTab.doc_id);
@@ -1488,6 +1774,7 @@ export function App() {
                           </button>
                           <button
                             type="button"
+                            role="menuitem"
                             onClick={() => {
                               setFileMenuOpen(false);
                               void handleCloseAllTabs();
@@ -1507,8 +1794,14 @@ export function App() {
             {/* View Menu (Theme + Language) */}
             <div ref={viewMenuWrapRef} className="relative">
               <button
+                ref={(el) => {
+                  menubarButtonsRef.current[1] = el;
+                }}
                 type="button"
+                role="menuitem"
+                aria-haspopup="true"
                 aria-expanded={viewMenuOpen}
+                onKeyDown={(e) => handleMenubarKeyDown(e, 1)}
                 onClick={() => {
                   setFileMenuOpen(false);
                   setTabMenuOpen(false);
@@ -1531,6 +1824,8 @@ export function App() {
                   })();
                   return (
                     <div
+                      role="dialog"
+                      aria-label={t('menu.view')}
                       data-testid="view-menu-popover"
                       className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 flex-col gap-3 rounded-xl p-3.5 text-xs"
                     >
@@ -1748,8 +2043,16 @@ export function App() {
             <button
               type="button"
               data-testid="shell-snapshot-btn"
-              title={t('snapshot.trigger_tooltip', { shortcut: snapshotShortcut })}
-              aria-label={t('snapshot.trigger_tooltip', { shortcut: snapshotShortcut })}
+              title={
+                snapshotShortcut
+                  ? t('snapshot.trigger_tooltip', { shortcut: snapshotShortcut })
+                  : t('tray.snapshot')
+              }
+              aria-label={
+                snapshotShortcut
+                  ? t('snapshot.trigger_tooltip', { shortcut: snapshotShortcut })
+                  : t('tray.snapshot')
+              }
               onClick={() => void triggerWindowSnapshot()}
               className="ov-btn-ghost"
             >
@@ -1790,8 +2093,8 @@ export function App() {
 
             <button
               type="button"
-              title={t('app_shell.settings_account')}
-              aria-label={t('app_shell.settings_account')}
+              title={t('settings.title')}
+              aria-label={t('settings.title')}
               onClick={() => {
                 setFileMenuOpen(false);
                 setViewMenuOpen(false);
@@ -1840,32 +2143,35 @@ export function App() {
             }}
             onCloseTabMenu={() => setTabMenuOpen(false)}
             onOpenContextMenu={openFileContextMenu}
+            showFilePaths={recordRecentFiles}
+            wakeErrorDocIds={Object.keys(wakeErrors).map(Number)}
           />
         )}
 
-      {lastError && (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-2 border-b border-red-300 bg-red-50 px-4 py-2 text-xs text-red-800"
-        >
-          <span className="min-w-0 wrap-anywhere">
-            {t(appErrorI18nKey(lastError), lastError.params)}
-          </span>
-          <button
-            type="button"
-            aria-label={t('toolbar.close_tab')}
-            onClick={() => setLastError(null)}
-            className="shrink-0 rounded p-1 hover:bg-red-100"
-          >
-            <IconClose size={12} />
-          </button>
-        </div>
-      )}
+      <ShellErrorBanner
+        errors={shellErrors}
+        onDismiss={dismissShellError}
+        onRetry={retryShellError}
+        onReveal={(uri) => void handleRevealInFolder(uri)}
+        onOpenWithDefaultApp={(uri) => void handleOpenWithDefaultApp(uri)}
+      />
 
       {/* Main Content Workspace */}
       <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {trayHibernated ? (
           <div data-testid="tray-hibernated-placeholder" className="flex-1" />
+        ) : activeTab &&
+          hibernatedDocIds.includes(activeTab.doc_id) &&
+          wakeErrors[activeTab.doc_id] &&
+          !wakingDocIds.includes(activeTab.doc_id) ? (
+          <WakeErrorPlaceholder
+            fileName={activeTab.metadata.title}
+            error={wakeErrors[activeTab.doc_id]}
+            onRetry={() => void wakeTabIfHibernated(activeTab.doc_id)}
+            onReveal={() => void handleRevealInFolder(activeTab.uri)}
+            onOpenWithDefaultApp={() => void handleOpenWithDefaultApp(activeTab.uri)}
+            onRemove={() => void handleCloseTab(activeTab.doc_id)}
+          />
         ) : activeTab && hibernatedDocIds.includes(activeTab.doc_id) ? (
           <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
             {t('app.loading')}
@@ -1941,7 +2247,7 @@ export function App() {
               </div>
 
               {/* Completely Borderless & Cardless Recent Files List */}
-              {recentFiles.length > 0 && (
+              {recordRecentFiles && recentFiles.length > 0 && (
                 <div>
                   <div className="mb-2 flex items-center justify-between gap-2 px-2">
                     <h2 className="min-w-0 truncate text-[11px] font-medium text-[var(--ov-muted)]">
@@ -1951,10 +2257,9 @@ export function App() {
                       type="button"
                       data-testid="recent-clear-btn"
                       onClick={() => {
-                        void engineClient
-                          .docClearRecent()
-                          .then(() => setRecentFiles([]))
-                          .catch((err) => setLastError(normalizeAppError(err)));
+                        void handleClearRecentFiles().catch((err) =>
+                          setLastError(normalizeAppError(err)),
+                        );
                       }}
                       className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
                     >
@@ -1997,7 +2302,7 @@ export function App() {
                               e.stopPropagation();
                               void handleRevealInFolder(item.local_uri);
                             }}
-                            className="shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
+                            className="shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
                           >
                             <IconFolderOpen size={12} />
                           </button>
@@ -2019,7 +2324,7 @@ export function App() {
                                 )
                                 .catch((err) => setLastError(normalizeAppError(err)));
                             }}
-                            className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
+                            className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
                           >
                             <IconClose size={12} />
                           </button>
@@ -2106,7 +2411,7 @@ export function App() {
           type="button"
           data-testid="zen-exit-btn"
           onClick={() => setZenMode(false)}
-          className="fixed end-3 top-3 z-50 rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)]/90 px-3 py-1 text-[11px] font-medium text-[var(--ov-fg)] opacity-40 shadow-md backdrop-blur-xs transition-opacity hover:opacity-100"
+          className="fixed end-3 top-3 z-50 rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)]/90 px-3 py-1 text-[11px] font-medium text-[var(--ov-fg)] opacity-90 shadow-md backdrop-blur-xs transition-opacity hover:opacity-100 focus-visible:opacity-100"
         >
           {t('app_shell.zen_exit')}
         </button>
@@ -2135,7 +2440,7 @@ export function App() {
         onClose={() => setPaletteOpen(false)}
         tabs={tabs}
         activeDocId={activeDocId}
-        recentFiles={recentFiles}
+        recentFiles={recordRecentFiles ? recentFiles : []}
         themeIds={THEME_IDS}
         onPickFile={() => void handlePickFiles()}
         onSelectTab={selectTab}
@@ -2179,16 +2484,23 @@ export function App() {
         </div>
       )}
 
-      <EntitlementModal
+      <SettingsModal
         open={entitlementOpen}
         onClose={() => setEntitlementOpen(false)}
         entitlement={entitlement}
         adPrivacyConsent={adPrivacyConsent}
         onToggleAdPrivacy={async (granted) => {
+          const prevConsent = adPrivacyConsent;
+          const prevConfig = useAppStore.getState().adConfig;
           setAdPrivacyConsent(granted);
-          await engineClient.prefsSet('ad_privacy_consent', granted);
-          const nextCfg = await engineClient.adSlotConfig();
-          setAdConfig(nextCfg);
+          try {
+            await engineClient.prefsSet('ad_privacy_consent', granted);
+            setAdConfig(await engineClient.adSlotConfig());
+          } catch (err) {
+            setAdPrivacyConsent(prevConsent);
+            setAdConfig(prevConfig);
+            throw err;
+          }
         }}
         onApplyToken={async (tokenJson) => {
           const next = await engineClient.entitlementApplyToken(tokenJson);
@@ -2205,31 +2517,69 @@ export function App() {
         }}
         closeToTray={closeToTray}
         onToggleCloseToTray={async (enabled) => {
+          const prev = closeToTray;
           setCloseToTray(enabled);
-          await engineClient.prefsSet('close_to_tray', enabled);
+          closeToTrayRef.current = enabled;
+          try {
+            await engineClient.prefsSet('close_to_tray', enabled);
+          } catch (err) {
+            setCloseToTray(prev);
+            closeToTrayRef.current = prev;
+            throw err;
+          }
         }}
         recordRecentFiles={recordRecentFiles}
         onToggleRecordRecentFiles={async (enabled) => {
+          const prev = recordRecentFiles;
+          const prevRecent = useAppStore.getState().recentFiles;
           setRecordRecentFiles(enabled);
-          await engineClient.prefsSet('record_recent_files', enabled);
+          recordRecentRef.current = enabled;
+          if (!enabled) setRecentFiles([]);
+          try {
+            await engineClient.prefsSet('record_recent_files', enabled);
+            if (!enabled) await engineClient.docClearRecent();
+            if (enabled) await refreshRecentFiles();
+          } catch (err) {
+            setRecordRecentFiles(prev);
+            recordRecentRef.current = prev;
+            setRecentFiles(prevRecent);
+            throw err;
+          }
         }}
         restoreSession={restoreSession}
         onToggleRestoreSession={async (enabled) => {
+          const prev = restoreSession;
           setRestoreSession(enabled);
-          await engineClient.prefsSet('restore_session', enabled);
-          if (!enabled) {
-            await engineClient.prefsSet('workspace_session', { open_uris: [], active_uri: null });
+          restoreSessionRef.current = enabled;
+          try {
+            await engineClient.prefsSet('restore_session', enabled);
+            if (!enabled) {
+              await engineClient.prefsSet('workspace_session', {
+                open_uris: [],
+                active_uri: null,
+              });
+            } else {
+              clearedSessionKeyRef.current = null;
+              await persistWorkspaceSession();
+            }
+          } catch (err) {
+            setRestoreSession(prev);
+            restoreSessionRef.current = prev;
+            throw err;
           }
         }}
-        onClearRecentFiles={async () => {
-          await engineClient.docClearRecent();
-          setRecentFiles([]);
-        }}
+        onClearRecentFiles={handleClearRecentFiles}
         defaultFitMode={defaultFitMode}
         tocSide={tocSide}
         onChangeTocSide={async (side) => {
+          const prev = useAppStore.getState().tocSide;
           setTocSide(side);
-          await engineClient.prefsSet('reader_toc_side', side);
+          try {
+            await engineClient.prefsSet('reader_toc_side', side);
+          } catch (err) {
+            setTocSide(prev);
+            throw err;
+          }
         }}
         onChangeDefaultFitMode={handleDefaultFitChange}
       />
@@ -2238,6 +2588,8 @@ export function App() {
         <div
           ref={contextMenuRef}
           role="menu"
+          aria-label={t('menu.file')}
+          onKeyDown={(e) => handleMenuKeyDown(contextMenuRef.current, e)}
           data-testid="file-context-menu"
           style={{
             insetInlineStart: `${fileContextMenu.x}px`,

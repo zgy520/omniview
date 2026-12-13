@@ -265,6 +265,8 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
       zenMode: false,
       defaultFitMode: 'fit_width',
       lastError: null,
+      shellErrors: [],
+      wakeErrors: {},
     });
     useImageSessionPrefs.setState({
       filmstripOpen: false,
