@@ -221,14 +221,14 @@ pub fn sanitize_detail(detail: &str) -> String {
         || trimmed.chars().any(|c| c.is_control())
         || has_long_hex_run(trimmed);
     if suspicious || trimmed.is_empty() {
-        // Preserve a leading machine-readable reason code (`invalid_anchor: ...`)
-        // when it is a bare snake_case token; drop everything after it.
+        // Preserve a leading machine-readable reason code (`invalid_anchor: ...`,
+        // `INVALID_REGEX:...`) when it is a bare snake_case token; drop the rest.
         if let Some((head, _)) = trimmed.split_once([':', ' ']) {
             if head.contains('_')
                 && head.len() <= 48
                 && head
                     .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    .all(|b| b.is_ascii_alphabetic() || b.is_ascii_digit() || b == b'_')
             {
                 return head.to_string();
             }
@@ -288,6 +288,9 @@ mod tests {
         assert_eq!(err.params["detail"], json!("internal"));
         let err = AppError::internal("invalid_anchor: file:///etc/passwd");
         assert_eq!(err.params["detail"], json!("invalid_anchor"));
+        // Uppercase machine codes survive too; the regex parser text does not.
+        let err = AppError::internal("INVALID_REGEX:regex parse error:\n    [\n    ^");
+        assert_eq!(err.params["detail"], json!("INVALID_REGEX"));
         // Short plain diagnostics survive for supportability.
         let err = AppError::internal("worker request timed out after 30000ms");
         assert_eq!(

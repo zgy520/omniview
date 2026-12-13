@@ -6,6 +6,7 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
+import type { EngineEvent } from '../generated/core';
 
 const p2LogTab: DocOpenResponse = {
   doc_id: 501,
@@ -794,7 +795,7 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
 
   it('hydrates truncated JSON line via textReadFullLine, shows Tools active dot & click-outside dismiss, and shows 10,000+ Find cap', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    let emitEvent: ((evt: { event: 'search_hit_batch'; request_id: number; doc_id: number; anchors: Array<{ kind: 'text_byte_range'; start_byte: number; end_byte: number; line_hint: number }> }) => void) | undefined;
+    let emitEvent: ((evt: EngineEvent) => void) | undefined;
     vi.spyOn(engineClient, 'onEngineEvent').mockImplementation(async (cb) => {
       emitEvent = cb as typeof emitEvent;
       return () => {};
@@ -846,6 +847,24 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
         request_id: reqId,
         doc_id: p2LogTab.doc_id,
         anchors,
+      });
+      // Scanning ends on the search_completed event; the ack alone no longer
+      // implies completion, and truncation comes from its payload.
+      emitEvent?.({
+        event: 'viewer_event',
+        viewer_kind: 'text',
+        topic: 'search_completed',
+        request_id: reqId,
+        doc_id: p2LogTab.doc_id,
+        payload: {
+          total_hits: 10_000,
+          scanned_lines: 10_005,
+          truncated: true,
+          partial: false,
+          cancelled: false,
+          completed: true,
+          failed: false,
+        },
       });
     });
 

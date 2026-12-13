@@ -3027,6 +3027,11 @@ describe('EpubViewer component', () => {
     expect(frameScreen.getByTestId('epub-stale-anchor-toast')).toBeInTheDocument();
     expect(resolveSpy).toHaveBeenCalledWith(75, 'epubcfi(/6/4[removed]!/4/99)');
 
+    // Let the adjacent-chapter prefetch (80 ms timer) land first so the
+    // reload count below only measures the stale-bookmark click.
+    await waitFor(() => {
+      expect(readSpy).toHaveBeenCalledWith(75, 1);
+    });
     // Clicking a stale bookmark shows the stale toast without triggering chapter reload.
     const callsBefore = readSpy.mock.calls.length;
     fireEvent.click(frameScreen.getByTestId('epub-toc-toggle-btn'));

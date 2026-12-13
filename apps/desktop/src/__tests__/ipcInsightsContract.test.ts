@@ -58,7 +58,7 @@ describe('search and insights through real clients, events and Rust extension di
   it('validates regexes before accepting a search and honours cancellation arriving before dispatch', async () => {
     const doc = await docClient.docOpen(fixtures.matches);
     await expect(textClient.textSearch(doc.doc_id, '[', true, 9201, true))
-      .rejects.toMatchObject({ code: 'INTERNAL_ERROR', params: { detail: expect.stringContaining('INVALID_REGEX:') } });
+      .rejects.toMatchObject({ code: 'INTERNAL_ERROR', params: { detail: 'INVALID_REGEX' } });
     const events: EngineEvent[] = [];
     const unlisten = await systemClient.onEngineEvent(e => events.push(e));
     await docClient.requestCancel(9202);
@@ -87,7 +87,7 @@ describe('search and insights through real clients, events and Rust extension di
     const noStacks = await textClient.textFilterApply(doc.doc_id, { ...filter, include_stack_traces: false }, 9302);
     expect(noStacks).toMatchObject({ matched_lines: 2, attached_stack_lines: 0 });
     await expect(textClient.textFilterApply(doc.doc_id, { ...query('['), use_regex: true }, 9303))
-      .rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+      .rejects.toMatchObject({ code: 'INTERNAL_ERROR', params: { detail: 'INVALID_REGEX' } });
     expect(await textClient.textFilterApply(doc.doc_id, query(), 9304)).toMatchObject({ active: false, scanning: false });
     await docClient.docClose(doc.doc_id);
   });

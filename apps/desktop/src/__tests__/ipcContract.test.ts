@@ -162,7 +162,7 @@ describe('Rust-owned IPC contracts through the real clients and headless engine'
   it('keeps full-line null results, Unicode offsets and the default/minimum byte budgets', async () => {
     const doc = await docClient.docOpen(fixtures.unicode);
     expect(await textClient.textReadFullLine(doc.doc_id, 1)).toEqual({
-      line_number: 1, byte_offset: 6, text: '中文🙂', total_line_bytes: 10, truncated: false,
+      line_number: 1, byte_offset: 6, text: '中文🙂', total_line_bytes: 10, truncated: false, line_bytes_exact: true,
     });
     expect(requests.at(-1)).toEqual({ command: 'doc_invoke', args: {
       docId: doc.doc_id, action: 'text.read_full_line', requestId: 0,
@@ -206,23 +206,23 @@ describe('Rust-owned IPC contracts through the real clients and headless engine'
   it('polls real external appends, truncation and replacement without changing the Tail wire states', async () => {
     const doc = await docClient.docOpen(fixtures.tail);
     expect(await textClient.textPollTail(doc.doc_id)).toEqual({
-      kind: 'unchanged', total_lines: 2, added_lines: 0, file_size: 11, filtered_total_lines: null,
+      kind: 'unchanged', total_lines: 2, added_lines: 0, file_size: 11, filtered_total_lines: null, indexing_complete: true,
     });
     expect(requests.at(-1)).toEqual({ command: 'doc_invoke', args: {
       docId: doc.doc_id, action: 'text.poll_tail', payload: null, requestId: 0,
     } });
     await bridge.request('contract.mutate_tail', { operation: 'append' });
     expect(await textClient.textPollTail(doc.doc_id)).toEqual({
-      kind: 'appended', total_lines: 3, added_lines: 1, file_size: 16, filtered_total_lines: null,
+      kind: 'appended', total_lines: 3, added_lines: 1, file_size: 16, filtered_total_lines: null, indexing_complete: true,
     });
     expect((await textClient.textReadFullLine(doc.doc_id, 2))?.text).toBe('next');
     await bridge.request('contract.mutate_tail', { operation: 'truncate' });
     expect(await textClient.textPollTail(doc.doc_id)).toEqual({
-      kind: 'truncated', total_lines: 1, added_lines: 1, file_size: 1, filtered_total_lines: null,
+      kind: 'truncated', total_lines: 1, added_lines: 1, file_size: 1, filtered_total_lines: null, indexing_complete: true,
     });
     await bridge.request('contract.mutate_tail', { operation: 'replace' });
     expect(await textClient.textPollTail(doc.doc_id)).toEqual({
-      kind: 'rotated', total_lines: 2, added_lines: 2, file_size: 19, filtered_total_lines: null,
+      kind: 'rotated', total_lines: 2, added_lines: 2, file_size: 19, filtered_total_lines: null, indexing_complete: true,
     });
     expect((await textClient.textReadLines(doc.doc_id, [0, 1])).map(l => l.text)).toEqual(['replacement', 'rotated']);
     expect(await textClient.textPollTail(doc.doc_id)).toMatchObject({ kind: 'unchanged', added_lines: 0 });

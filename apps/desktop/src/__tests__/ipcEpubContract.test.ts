@@ -203,7 +203,9 @@ describe('Rust-owned EPUB IPC contracts (M6)', () => {
     expect(resolved.block_index).toBe(hit.block_index);
     expect(resolved.char_offset).toBe(hit.char_offset);
     expect(hit.cfi).toMatch(/\[[^\]]+\]!/);
-    expect(resolved.fragment).toBe('p1');
+    // Unified landing: block + char offset are authoritative, fragment stays null
+    // so the shell never re-lands on the id element.
+    expect(resolved.fragment).toBeNull();
     expect(resolved.stale).toBe(false);
     expect(resolved.migrated_cfi).toBeNull();
 
