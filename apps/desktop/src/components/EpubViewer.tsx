@@ -481,6 +481,7 @@ export function EpubViewer({
         <EpubSearchBar
           inputRef={search.searchInputRef}
           query={searchQuery}
+          recentQueries={search.searchHistory}
           caseSensitive={search.searchCaseSensitive}
           wholeWord={search.searchWholeWord}
           useRegex={search.searchUseRegex}
@@ -493,20 +494,28 @@ export function EpubViewer({
           onQueryChange={searchApi.resetSearchCapAndQuery}
           onToggleCaseSensitive={() => {
             setSearchMaxHits(200);
-            search.setSearchCaseSensitive((c) => !c);
+            const next = !search.searchCaseSensitive;
+            search.setSearchCaseSensitive(next);
+            search.persistSearchPrefs({ caseSensitive: next });
           }}
           onToggleWholeWord={() => {
             setSearchMaxHits(200);
-            search.setSearchWholeWord((w) => !w);
+            const next = !search.searchWholeWord;
+            search.setSearchWholeWord(next);
+            search.persistSearchPrefs({ wholeWord: next });
           }}
           onToggleRegex={() => {
             setSearchMaxHits(200);
-            search.setSearchUseRegex((r) => !r);
+            const next = !search.searchUseRegex;
+            search.setSearchUseRegex(next);
+            search.persistSearchPrefs({ useRegex: next });
           }}
           onLoadMore={searchApi.handleLoadMoreSearch}
           onToggleScope={() => {
             setSearchMaxHits(200);
-            search.setSearchScope((s) => (s === 'book' ? 'chapter' : 'book'));
+            const next = search.searchScope === 'book' ? 'chapter' : 'book';
+            search.setSearchScope(next);
+            search.persistSearchPrefs({ scope: next });
           }}
           onStepHit={(delta) => searchApi.jumpToSearchHit(activeSearchHitIndex + delta)}
           onOpenResultsSidebar={() => {

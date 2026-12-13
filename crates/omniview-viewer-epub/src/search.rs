@@ -38,6 +38,39 @@ pub struct EpubSearchResponse {
     pub regex_invalid: bool,
 }
 
+fn extract_block_slice_ranges(sanitized_html: &str) -> HashMap<usize, (usize, usize)> {
+    let mut ranges = HashMap::new();
+    let needle = "data-ov-block=\"";
+    let mut positions = Vec::new();
+
+    for idx in memmem::find_iter(sanitized_html.as_bytes(), needle.as_bytes()) {
+        let num_start = idx + needle.len();
+        if let Some(quote_rel) = sanitized_html[num_start..].find('"') {
+            if let Ok(block_idx) = sanitized_html[num_start..num_start + quote_rel].parse::<usize>()
+            {
+                if let Some(gt_rel) = sanitized_html[num_start + quote_rel..].find('>') {
+                    let content_start = num_start + quote_rel + gt_rel + 1;
+                    positions.push((idx, block_idx, content_start));
+                }
+            }
+        }
+    }
+
+    for (pos_i, &(_, block_idx, content_start)) in positions.iter().enumerate() {
+        let slice_end = positions
+            .get(pos_i + 1)
+            .and_then(|&(next_attr_idx, _, _)| sanitized_html[..next_attr_idx].rfind('<'))
+            .unwrap_or(sanitized_html.len());
+        if content_start >= slice_end {
+            continue;
+        }
+        ranges
+            .entry(block_idx)
+            .or_insert((content_start, slice_end));
+    }
+    ranges
+}
+
 fn extract_block_slices(sanitized_html: &str) -> Vec<(usize, &str)> {
     let mut slices = Vec::new();
     let needle = "data-ov-block=\"";
@@ -376,6 +409,7 @@ pub fn search_epub_book_with_options(
 
         let mut chapter_raw_text: Option<String> = None;
         let mut chapter_sanitized: Option<String> = None;
+        let mut chapter_block_ranges: Option<HashMap<usize, (usize, usize)>> = None;
 
         let blocks: Arc<Vec<(usize, String)>> = match cached_blocks {
             Some(hit) => hit,
@@ -425,26 +459,46 @@ pub fn search_epub_book_with_options(
                     chapter_sanitized = Some(sanitized);
                 }
             }
+            if chapter_block_ranges.is_none() {
+                if let Some(san) = chapter_sanitized.as_deref() {
+                    chapter_block_ranges = Some(extract_block_slice_ranges(san));
+                }
+            }
             let u16_map_for_block = chapter_sanitized.as_deref().and_then(|san| {
-                let slices = extract_block_slices(san);
-                let slice = slices
-                    .into_iter()
-                    .find(|(idx, _)| idx == block_index)
-                    .map(|(_, s)| s)
+                let slice = chapter_block_ranges
+                    .as_ref()
+                    .and_then(|ranges| ranges.get(block_index).copied())
+                    .map(|(s, e)| &san[s..e])
                     .or(if *block_index == 0 { Some(san) } else { None })?;
                 let (norm, u16_map, _) = strip_html_to_plain_and_raw_u16(slice);
                 (norm == *block_text).then_some(u16_map)
             });
+
+            let mut fallback_byte_pos = 0usize;
+            let mut fallback_u16_acc = 0usize;
 
             for (occ_idx, (byte_start, byte_end)) in matches.into_iter().enumerate() {
                 if hits.len() >= cap {
                     truncated = true;
                     break;
                 }
-                let char_offset = u16_map_for_block
+                let char_offset = if let Some(m) = u16_map_for_block
                     .as_ref()
                     .and_then(|m| m.get(byte_start).copied())
-                    .unwrap_or_else(|| block_text[..byte_start].encode_utf16().count());
+                {
+                    m
+                } else {
+                    if byte_start >= fallback_byte_pos {
+                        fallback_u16_acc += block_text[fallback_byte_pos..byte_start]
+                            .encode_utf16()
+                            .count();
+                        fallback_byte_pos = byte_start;
+                    } else {
+                        fallback_u16_acc = block_text[..byte_start].encode_utf16().count();
+                        fallback_byte_pos = byte_start;
+                    }
+                    fallback_u16_acc
+                };
                 let match_text = block_text[byte_start..byte_end].to_string();
                 let snippet = build_context_snippet(
                     block_text,
@@ -524,8 +578,43 @@ fn find_matches_in_text(text: &str, query: &str, case_sensitive: bool) -> Vec<(u
     find_matches_in_text_opts(text, query, case_sensitive, false)
 }
 
+fn is_cjk_script_char(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x3040..=0x309F // Hiragana
+            | 0x30A0..=0x30FF // Katakana
+            | 0x3100..=0x312F // Bopomofo
+            | 0x3130..=0x318F // Hangul Compatibility Jamo
+            | 0x31F0..=0x31FF // Katakana Phonetic Extensions
+            | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs
+            | 0x1100..=0x11FF // Hangul Jamo
+            | 0xAC00..=0xD7AF // Hangul Syllables
+            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+            | 0xFF65..=0xFF9F // Halfwidth Katakana
+            | 0x20000..=0x2FA1F // CJK Extensions B..F & Compatibility Supplement
+    )
+}
+
+fn is_cjk_join_char(ch: char) -> bool {
+    let cp = ch as u32;
+    is_cjk_script_char(ch) || matches!(cp, 0x3001..=0x303F | 0xFF01..=0xFF60)
+}
+
 fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    (ch.is_alphanumeric() || ch == '_') && !is_cjk_script_char(ch)
+}
+
+fn fold_case_insensitive_char(ch: char) -> char {
+    let cp = ch as u32;
+    if (0xFF01..=0xFF5E).contains(&cp) {
+        char::from_u32(cp - 0xFEE0).unwrap_or(ch)
+    } else if cp == 0x3000 {
+        ' '
+    } else {
+        ch
+    }
 }
 
 fn passes_word_boundary(text: &str, query: &str, byte_start: usize, byte_end: usize) -> bool {
@@ -572,11 +661,12 @@ fn find_matches_in_text_opts(
         return out;
     }
 
-    // Unicode-aware case-insensitive match mapping lowered byte offsets back to original byte indices
+    // Unicode-aware case-insensitive + fullwidth-ASCII match mapping folded offsets back to original bytes
     let mut lower_buf = String::with_capacity(text.len());
     let mut byte_map: Vec<usize> = Vec::with_capacity(text.len() + 1);
     for (orig_byte, ch) in text.char_indices() {
-        for lc in ch.to_lowercase() {
+        let folded = fold_case_insensitive_char(ch);
+        for lc in folded.to_lowercase() {
             let lc_len = lc.len_utf8();
             lower_buf.push(lc);
             for _ in 0..lc_len {
@@ -586,7 +676,10 @@ fn find_matches_in_text_opts(
     }
     byte_map.push(text.len());
 
-    let query_lower = query.to_lowercase();
+    let query_lower: String = query
+        .chars()
+        .flat_map(|c| fold_case_insensitive_char(c).to_lowercase())
+        .collect();
     if query_lower.is_empty() {
         return out;
     }
@@ -651,7 +744,10 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
     let mut norm_u16_map: Vec<usize> = Vec::with_capacity(html.len() / 2 + 16);
     let mut raw_u16_len = 0usize;
     let mut pending_space = false;
+    let mut pending_hard_space = false;
+    let mut pending_has_newline = false;
     let mut pending_space_raw_u16 = 0usize;
+    let mut last_norm_char: Option<char> = None;
 
     let bytes = html.as_bytes();
     let mut i = 0usize;
@@ -663,24 +759,40 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
                      norm_u16_map: &mut Vec<usize>,
                      raw_u16_len: &mut usize,
                      pending_space: &mut bool,
-                     pending_space_raw_u16: &mut usize| {
+                     pending_hard_space: &mut bool,
+                     pending_has_newline: &mut bool,
+                     pending_space_raw_u16: &mut usize,
+                     last_norm_char: &mut Option<char>| {
         if ch.is_whitespace() {
             if !*pending_space {
                 *pending_space = true;
+                *pending_has_newline = false;
                 *pending_space_raw_u16 = *raw_u16_len;
+            }
+            if ch == '\n' || ch == '\r' {
+                *pending_has_newline = true;
             }
         } else {
             if !norm_text.is_empty() && *pending_space {
-                norm_text.push(' ');
-                norm_u16_map.push(*pending_space_raw_u16);
+                let join_cjk = !*pending_hard_space
+                    && *pending_has_newline
+                    && last_norm_char.is_some_and(is_cjk_join_char)
+                    && is_cjk_join_char(ch);
+                if !join_cjk {
+                    norm_text.push(' ');
+                    norm_u16_map.push(*pending_space_raw_u16);
+                }
             }
             *pending_space = false;
+            *pending_hard_space = false;
+            *pending_has_newline = false;
             let u16_start = *raw_u16_len;
             let utf8_len = ch.len_utf8();
             norm_text.push(ch);
             for _ in 0..utf8_len {
                 norm_u16_map.push(u16_start);
             }
+            *last_norm_char = Some(ch);
         }
         raw_text.push(ch);
         *raw_u16_len += ch.len_utf16();
@@ -707,7 +819,6 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
                     skip_subtree_depth += 1;
                 }
             } else if skip_subtree_depth == 0
-                && !pending_space
                 && matches!(
                     tag_name,
                     "p" | "br"
@@ -726,8 +837,12 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
                         | "pre"
                 )
             {
-                pending_space = true;
-                pending_space_raw_u16 = raw_u16_len;
+                if !pending_space {
+                    pending_space = true;
+                    pending_has_newline = false;
+                    pending_space_raw_u16 = raw_u16_len;
+                }
+                pending_hard_space = true;
             }
             i += gt_rel + 1;
             continue;
@@ -758,7 +873,10 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
                         &mut norm_u16_map,
                         &mut raw_u16_len,
                         &mut pending_space,
+                        &mut pending_hard_space,
+                        &mut pending_has_newline,
                         &mut pending_space_raw_u16,
+                        &mut last_norm_char,
                     );
                     i = end_idx + 1;
                     continue;
@@ -776,7 +894,10 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
                 &mut norm_u16_map,
                 &mut raw_u16_len,
                 &mut pending_space,
+                &mut pending_hard_space,
+                &mut pending_has_newline,
                 &mut pending_space_raw_u16,
+                &mut last_norm_char,
             );
         }
         i += ch.len_utf8();
@@ -1029,5 +1150,40 @@ mod tests {
         cache.clear();
         assert_eq!(cache.len(), 0);
         assert_eq!(cache.total_bytes(), 0);
+    }
+
+    #[test]
+    fn joins_cjk_source_linebreaks_without_breaking_latin_or_block_boundaries() {
+        let html = r#"<p data-ov-block="0">中文
+词语 与 Hello
+world</p><p data-ov-block="1"><td>苹果</td><td>香蕉</td></p>"#;
+        let blocks = extract_block_texts(html);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].1, "中文词语 与 Hello world");
+        assert_eq!(blocks[1].1, "苹果 香蕉");
+
+        let (norm, u16_map, raw) = strip_html_to_plain_and_raw_u16("<p>中文\n词语</p>");
+        assert_eq!(norm, "中文词语");
+        assert_eq!(raw, "中文\n词语");
+        let idx = norm.find("词语").unwrap();
+        assert_eq!(u16_map[idx], 3);
+    }
+
+    #[test]
+    fn whole_word_allows_cjk_and_mixed_cjk_latin_while_guarding_latin_words() {
+        let m_cjk = find_matches_in_text_opts("这是测试文本", "测试", false, true);
+        assert_eq!(m_cjk.len(), 1);
+        let m_mix = find_matches_in_text_opts("这是Rust语言", "Rust", false, true);
+        assert_eq!(m_mix.len(), 1);
+        let m_latin_miss = find_matches_in_text_opts("programming", "gram", false, true);
+        assert!(m_latin_miss.is_empty());
+    }
+
+    #[test]
+    fn case_insensitive_folds_fullwidth_ascii() {
+        let sample = "Using Ｒｕｓｔ engine";
+        let matches = find_matches_in_text_opts(sample, "rust", false, false);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(&sample[matches[0].0..matches[0].1], "Ｒｕｓｔ");
     }
 }

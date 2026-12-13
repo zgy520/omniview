@@ -242,24 +242,29 @@ export function useEpubScrollSync({
       pageStride: number,
       preserveStableAnchor = false,
       charOffset?: number | null,
+      rangeOverride?: Range | null,
     ) => {
       const stage = stageRef.current;
       if (!stage) return;
 
       let targetRect: DOMRect | null = null;
-      if (typeof charOffset === 'number' && charOffset > 0) {
-        const range = locateCharRangeInBlock(el, charOffset);
-        if (range) {
-          const rRects =
-            typeof range.getClientRects === 'function' ? Array.from(range.getClientRects()) : [];
-          const firstRangeRect = rRects.find((r) => r.width > 0 || r.height > 0);
-          if (firstRangeRect) {
-            targetRect = firstRangeRect;
-          } else if (typeof range.getBoundingClientRect === 'function') {
-            const bRect = range.getBoundingClientRect();
-            if (bRect.width > 0 || bRect.height > 0) {
-              targetRect = bRect;
-            }
+      const targetRange =
+        rangeOverride ??
+        (typeof charOffset === 'number' && charOffset > 0
+          ? locateCharRangeInBlock(el, charOffset)
+          : null);
+      if (targetRange) {
+        const rRects =
+          typeof targetRange.getClientRects === 'function'
+            ? Array.from(targetRange.getClientRects())
+            : [];
+        const firstRangeRect = rRects.find((r) => r.width > 0 || r.height > 0);
+        if (firstRangeRect) {
+          targetRect = firstRangeRect;
+        } else if (typeof targetRange.getBoundingClientRect === 'function') {
+          const bRect = targetRange.getBoundingClientRect();
+          if (bRect.width > 0 || bRect.height > 0) {
+            targetRect = bRect;
           }
         }
       }

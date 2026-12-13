@@ -3618,4 +3618,111 @@ describe('EpubViewer component', () => {
       window.matchMedia = origMatchMedia;
     }
   });
+
+  it('highlights search snippets, windows >200 sidebar hits, and hydrates/persists search prefs', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Search Deep Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'c0', href: 'OEBPS/c0.xhtml', media_type: 'application/xhtml+xml', byte_len: 3600, linear: true },
+      ],
+      toc: [{ title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c0.xhtml' }],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
+      spine_index: 0,
+      title: 'Chapter 1',
+      href: 'OEBPS/c0.xhtml',
+      html: '<p data-ov-block="0">Rust engine powers fast EPUB rendering.</p>',
+      prev_index: null,
+      next_index: null,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
+      if (key === 'epub_search_prefs') {
+        return {
+          caseSensitive: true,
+          wholeWord: false,
+          useRegex: false,
+          scope: 'chapter',
+          recentQueries: ['PreviousTerm'],
+        };
+      }
+      return null;
+    });
+    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+
+    const hits = Array.from({ length: 240 }, (_, i) => ({
+      spine_index: 0,
+      chapter_title: 'Chapter 1',
+      block_index: 0,
+      occurrence_in_block: i,
+      char_offset: i,
+      snippet: `...item ${i} Rust match...`,
+      match_text: 'Rust',
+      cfi: `epubcfi(/6/2!/4/2/1:${i})`,
+    }));
+    const searchSpy = vi.spyOn(engineClient, 'epubSearch').mockResolvedValue(
+      epubSearchResult({
+        hits,
+        truncated: false,
+        scanned_chapters: 1,
+        cancelled: false,
+      }),
+    );
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 85 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await frameScreen.findByText(/Rust engine powers/)).toBeInTheDocument();
+
+    // Open search bar -> hydrated prefs (caseSensitive: true, scope: chapter) & recent query datalist
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    await waitFor(() => {
+      expect(frameScreen.getByTestId('epub-search-case').className).toContain('ov-btn-ghost-active');
+      expect(frameScreen.getByTestId('epub-search-scope')).toHaveTextContent('Chapter');
+    });
+    const searchInput = frameScreen.getByTestId('epub-search-input');
+    expect(searchInput).toHaveAttribute('list', 'epub-search-history');
+
+    // Toggle wholeWord -> persists via prefsSet
+    fireEvent.click(frameScreen.getByTestId('epub-search-whole-word'));
+    expect(prefsSetSpy).toHaveBeenCalledWith(
+      'epub_search_prefs',
+      expect.objectContaining({
+        caseSensitive: true,
+        wholeWord: true,
+        scope: 'chapter',
+      }),
+    );
+
+    // Search -> records query in recentQueries, renders 200 windowed hits with highlighted match_text
+    fireEvent.change(searchInput, { target: { value: 'Rust' } });
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith(85, 'Rust', true, 200, expect.any(Number), true, 0);
+      expect(prefsSetSpy).toHaveBeenCalledWith(
+        'epub_search_prefs',
+        expect.objectContaining({
+          recentQueries: ['Rust', 'PreviousTerm'],
+        }),
+      );
+    });
+
+    fireEvent.click(frameScreen.getByTestId('epub-search-results-btn'));
+    const list = frameScreen.getByTestId('epub-search-hit-list');
+    expect(list.querySelectorAll('li')).toHaveLength(200);
+    expect(list.querySelector('[data-testid="epub-snippet-match"]')?.textContent).toBe('Rust');
+
+    fireEvent.click(frameScreen.getByTestId('epub-search-show-more-rendered'));
+    expect(list.querySelectorAll('li')).toHaveLength(240);
+  });
 });

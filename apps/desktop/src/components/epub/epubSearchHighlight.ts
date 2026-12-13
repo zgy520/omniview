@@ -28,8 +28,97 @@ interface NodeSliceMark {
   occIndex: number;
 }
 
+export interface EpubHighlightMatch {
+  blockIndex: number;
+  occIndex: number;
+  ranges: Range[];
+  anchorNode: Node;
+}
+
+export interface EpubSearchHighlightResult {
+  mode: 'css-highlight' | 'dom-mark';
+  matchCount: number;
+  activeRange: Range | null;
+  activeElement: HTMLElement | null;
+}
+
+const MAX_HIGHLIGHT_MATCHES = 10_000;
+const MAX_DOM_MARKS = 500;
+
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isCjkScriptChar(ch: string): boolean {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return false;
+  return (
+    (cp >= 0x3040 && cp <= 0x309f) || // Hiragana
+    (cp >= 0x30a0 && cp <= 0x30ff) || // Katakana
+    (cp >= 0x3100 && cp <= 0x312f) || // Bopomofo
+    (cp >= 0x3130 && cp <= 0x318f) || // Hangul Compatibility Jamo
+    (cp >= 0x31f0 && cp <= 0x31ff) || // Katakana Phonetic Extensions
+    (cp >= 0x3400 && cp <= 0x4dbf) || // CJK Unified Ideographs Extension A
+    (cp >= 0x4e00 && cp <= 0x9fff) || // CJK Unified Ideographs
+    (cp >= 0x1100 && cp <= 0x11ff) || // Hangul Jamo
+    (cp >= 0xac00 && cp <= 0xd7af) || // Hangul Syllables
+    (cp >= 0xf900 && cp <= 0xfaff) || // CJK Compatibility Ideographs
+    (cp >= 0xff65 && cp <= 0xff9f) || // Halfwidth Katakana
+    (cp >= 0x20000 && cp <= 0x2fa1f) // CJK Extensions B..F & Compatibility Supplement
+  );
+}
+
+function isCjkJoinChar(ch: string): boolean {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return false;
+  return (
+    isCjkScriptChar(ch) ||
+    (cp >= 0x3001 && cp <= 0x303f) ||
+    (cp >= 0xff01 && cp <= 0xff60)
+  );
+}
+
+function foldFullwidthAsciiChar(ch: string): string {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return ch;
+  if (cp >= 0xff01 && cp <= 0xff5e) {
+    return String.fromCodePoint(cp - 0xfee0);
+  }
+  if (cp === 0x3000) {
+    return ' ';
+  }
+  return ch;
+}
+
+function foldFullwidthStringPreservingOffsets(s: string): string {
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code >= 0xff01 && code <= 0xff5e) {
+      out += String.fromCharCode(code - 0xfee0);
+    } else if (code === 0x3000) {
+      out += ' ';
+    } else {
+      out += s[i];
+    }
+  }
+  return out;
+}
+
+function elementOfNode(node: Node | null | undefined): HTMLElement | null {
+  if (!node) return null;
+  if (node.nodeType === Node.ELEMENT_NODE) return node as HTMLElement;
+  return node.parentElement;
+}
+
+export function supportsCssHighlights(doc: Document): boolean {
+  const win = doc.defaultView as
+    | (Window & {
+        CSS?: { highlights?: HighlightRegistry };
+        Highlight?: new (...ranges: AbstractRange[]) => Highlight;
+      })
+    | null;
+  return Boolean(win && win.CSS && win.CSS.highlights && typeof win.Highlight === 'function');
 }
 
 export function unwrapEpubSearchMarks(root: HTMLElement): void {
@@ -42,14 +131,28 @@ export function unwrapEpubSearchMarks(root: HTMLElement): void {
   }
 }
 
+export function clearEpubSearchHighlights(root: HTMLElement): void {
+  const doc = root.ownerDocument;
+  const win = doc.defaultView as (Window & { CSS?: { highlights?: HighlightRegistry } }) | null;
+  win?.CSS?.highlights?.delete('ov-epub-hit');
+  win?.CSS?.highlights?.delete('ov-epub-hit-active');
+  unwrapEpubSearchMarks(root);
+}
+
 function collectBlockFlatText(blockRoot: HTMLElement, isScopedBlock: boolean) {
   let flat = '';
   const map: Array<CharMapEntry | null> = [];
+  let pendingSpace: { entry: CharMapEntry | null; hard: boolean; hasNewline: boolean } | null = null;
+  let lastNormChar: string | null = null;
 
-  const pushSpace = (entry: CharMapEntry | null) => {
-    if (flat.length === 0 || flat.endsWith(' ')) return;
-    flat += ' ';
-    map.push(entry);
+  const scheduleSpace = (entry: CharMapEntry | null, hard: boolean, hasNewline: boolean) => {
+    if (flat.length === 0 && !pendingSpace) return;
+    if (!pendingSpace) {
+      pendingSpace = { entry, hard, hasNewline };
+    } else {
+      if (hard) pendingSpace.hard = true;
+      if (hasNewline) pendingSpace.hasNewline = true;
+    }
   };
 
   const walk = (node: Node) => {
@@ -62,10 +165,30 @@ function collectBlockFlatText(blockRoot: HTMLElement, isScopedBlock: boolean) {
         const step = cp !== undefined && cp > 0xffff ? 2 : 1;
         const ch = val.slice(i, i + step);
         if (/\s/.test(ch)) {
-          pushSpace({ node: textNode, start: i, end: i + step });
+          scheduleSpace(
+            { node: textNode, start: i, end: i + step },
+            false,
+            ch === '\n' || ch === '\r',
+          );
         } else {
+          if (flat.length > 0 && pendingSpace) {
+            const joinCjk =
+              !pendingSpace.hard &&
+              pendingSpace.hasNewline &&
+              lastNormChar !== null &&
+              isCjkJoinChar(lastNormChar) &&
+              isCjkJoinChar(ch);
+            if (!joinCjk) {
+              flat += ' ';
+              map.push(pendingSpace.entry);
+            }
+          }
+          pendingSpace = null;
           flat += ch;
-          map.push({ node: textNode, start: i, end: i + step });
+          for (let u = 0; u < step; u += 1) {
+            map.push({ node: textNode, start: i, end: i + step });
+          }
+          lastNormChar = ch;
         }
         i += step;
       }
@@ -75,7 +198,14 @@ function collectBlockFlatText(blockRoot: HTMLElement, isScopedBlock: boolean) {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node as HTMLElement;
     const tag = el.tagName.toUpperCase();
-    if (tag === 'BUTTON' || tag === 'RT' || tag === 'RP' || tag === 'SCRIPT' || tag === 'STYLE') {
+    if (
+      tag === 'BUTTON' ||
+      tag === 'RT' ||
+      tag === 'RP' ||
+      tag === 'ANNOTATION' ||
+      tag === 'SCRIPT' ||
+      tag === 'STYLE'
+    ) {
       return;
     }
     if (isScopedBlock && el !== blockRoot && el.hasAttribute('data-ov-block')) {
@@ -83,13 +213,13 @@ function collectBlockFlatText(blockRoot: HTMLElement, isScopedBlock: boolean) {
     }
     const isBreak = el !== blockRoot && BLOCK_BREAK_TAGS.has(tag);
     if (isBreak) {
-      pushSpace(null);
+      scheduleSpace(null, true, false);
     }
     for (const child of Array.from(el.childNodes)) {
       walk(child);
     }
     if (isBreak) {
-      pushSpace(null);
+      scheduleSpace(null, true, false);
     }
   };
 
@@ -98,7 +228,7 @@ function collectBlockFlatText(blockRoot: HTMLElement, isScopedBlock: boolean) {
 }
 
 function isWordChar(ch: string): boolean {
-  return /[\p{L}\p{N}_]/u.test(ch);
+  return /[\p{L}\p{N}_]/u.test(ch) && !isCjkScriptChar(ch);
 }
 
 function passesWordBoundary(text: string, query: string, start: number, end: number): boolean {
@@ -116,48 +246,95 @@ function passesWordBoundary(text: string, query: string, start: number, end: num
   return true;
 }
 
+function compileSearchRegex(query: string, caseSensitive: boolean, useRegex: boolean): RegExp | null {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  const source = useRegex
+    ? trimmed
+    : escapeRegExp(caseSensitive ? trimmed : foldFullwidthStringPreservingOffsets(trimmed));
+  try {
+    return new RegExp(source, caseSensitive ? 'gu' : 'giu');
+  } catch {
+    return null;
+  }
+}
+
+function parseBlockIndex(el: HTMLElement, fallbackIndex: number): number {
+  const raw = el.getAttribute('data-ov-block');
+  if (raw === null) return fallbackIndex;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallbackIndex;
+}
+
+function buildTextSegmentsForSpan(
+  map: ReadonlyArray<CharMapEntry | null>,
+  start: number,
+  end: number,
+): Array<{ node: Text; start: number; end: number }> {
+  const segments: Array<{ node: Text; start: number; end: number }> = [];
+  let activeNode: Text | null = null;
+  let segStart = 0;
+  let segEnd = 0;
+
+  const flushSegment = () => {
+    if (!activeNode) return;
+    segments.push({ node: activeNode, start: segStart, end: segEnd });
+    activeNode = null;
+  };
+
+  for (let pos = start; pos < end; pos += 1) {
+    const entry = map[pos];
+    if (!entry) continue;
+    const contiguousOrWhitespaceGap =
+      activeNode === entry.node &&
+      (entry.start <= segEnd ||
+        /^\s+$/.test((entry.node.nodeValue ?? '').slice(segEnd, entry.start)));
+    if (contiguousOrWhitespaceGap) {
+      segEnd = Math.max(segEnd, entry.end);
+    } else {
+      flushSegment();
+      activeNode = entry.node;
+      segStart = entry.start;
+      segEnd = entry.end;
+    }
+  }
+  flushSegment();
+  return segments;
+}
+
 /**
- * Highlights all matches of `query` across inline elements (such as `<code>`, `<b>`, `<em>`)
- * within each `[data-ov-block]` container while skipping `<rt>/<rp>` ruby annotations and buttons.
+ * Collects DOM `Range` objects for all matches of `query` within `root` without mutating the DOM.
  */
-export function applyEpubSearchMarks(
+export function collectEpubSearchMatchRanges(
   root: HTMLElement,
   query: string,
   caseSensitive: boolean,
   wholeWord = false,
   useRegex = false,
-): HTMLElement[] {
-  const trimmed = query.trim();
-  if (!trimmed) return [];
-  let re: RegExp;
-  try {
-    re = new RegExp(useRegex ? trimmed : escapeRegExp(trimmed), caseSensitive ? 'g' : 'gi');
-  } catch {
-    return [];
-  }
+): EpubHighlightMatch[] {
+  const re = compileSearchRegex(query, caseSensitive, useRegex);
+  if (!re) return [];
 
-  const blockEls = Array.from(root.querySelectorAll<HTMLElement>('[data-ov-block]'));
-  // Marks are created by the chapter's own document (its book frame).
   const doc = root.ownerDocument;
+  const blockEls = Array.from(root.querySelectorAll<HTMLElement>('[data-ov-block]'));
   const targets =
     blockEls.length > 0
-      ? blockEls.map((el) => ({ el, isScopedBlock: true }))
-      : [{ el: root, isScopedBlock: false }];
+      ? blockEls.map((el, idx) => ({ el, isScopedBlock: true, blockIndex: parseBlockIndex(el, idx) }))
+      : [{ el: root, isScopedBlock: false, blockIndex: 0 }];
 
-  const allMarks: HTMLElement[] = [];
-  const maxMarks = 500;
+  const matches: EpubHighlightMatch[] = [];
 
-  for (const { el: blockEl, isScopedBlock } of targets) {
-    if (allMarks.length >= maxMarks) break;
+  for (const { el: blockEl, isScopedBlock, blockIndex } of targets) {
+    if (matches.length >= MAX_HIGHLIGHT_MATCHES) break;
     const { flat, map } = collectBlockFlatText(blockEl, isScopedBlock);
     if (!flat) continue;
 
+    const searchTarget = !caseSensitive && !useRegex ? foldFullwidthStringPreservingOffsets(flat) : flat;
     re.lastIndex = 0;
-    const perNode = new Map<Text, NodeSliceMark[]>();
     let occIndex = 0;
     let m: RegExpExecArray | null;
 
-    while ((m = re.exec(flat)) !== null && occIndex < maxMarks) {
+    while ((m = re.exec(searchTarget)) !== null && matches.length < MAX_HIGHLIGHT_MATCHES) {
       if (m[0].length === 0) {
         re.lastIndex += 1;
         continue;
@@ -167,36 +344,86 @@ export function applyEpubSearchMarks(
       if (wholeWord && !passesWordBoundary(flat, m[0], start, end)) {
         continue;
       }
-      let activeNode: Text | null = null;
-      let segStart = 0;
-      let segEnd = 0;
-
-      const flushSegment = () => {
-        if (!activeNode) return;
-        const list = perNode.get(activeNode) ?? [];
-        list.push({ start: segStart, end: segEnd, occIndex });
-        perNode.set(activeNode, list);
-        activeNode = null;
-      };
-
-      for (let pos = start; pos < end; pos++) {
-        const entry = map[pos];
-        if (!entry) continue;
-        if (activeNode === entry.node && entry.start <= segEnd) {
-          segEnd = Math.max(segEnd, entry.end);
-        } else {
-          flushSegment();
-          activeNode = entry.node;
-          segStart = entry.start;
-          segEnd = entry.end;
-        }
+      const segments = buildTextSegmentsForSpan(map, start, end);
+      const ranges: Range[] = [];
+      for (const seg of segments) {
+        const range = doc.createRange();
+        const maxLen = seg.node.nodeValue?.length ?? 0;
+        range.setStart(seg.node, Math.min(maxLen, seg.start));
+        range.setEnd(seg.node, Math.min(maxLen, seg.end));
+        ranges.push(range);
       }
-      flushSegment();
+      if (ranges.length > 0) {
+        matches.push({
+          blockIndex,
+          occIndex,
+          ranges,
+          anchorNode: ranges[0].startContainer,
+        });
+      }
+      occIndex += 1;
+    }
+  }
+
+  return matches;
+}
+
+/**
+ * Highlights all matches of `query` across inline elements (such as `<code>`, `<b>`, `<em>`)
+ * within each `[data-ov-block]` container while skipping `<rt>/<rp>` ruby annotations and buttons.
+ * Uses `<mark class="ov-epub-hit">` DOM marks (used directly by footnote popups and fallback browsers).
+ */
+export function applyEpubSearchMarks(
+  root: HTMLElement,
+  query: string,
+  caseSensitive: boolean,
+  wholeWord = false,
+  useRegex = false,
+): HTMLElement[] {
+  const re = compileSearchRegex(query, caseSensitive, useRegex);
+  if (!re) return [];
+
+  const blockEls = Array.from(root.querySelectorAll<HTMLElement>('[data-ov-block]'));
+  const doc = root.ownerDocument;
+  const targets =
+    blockEls.length > 0
+      ? blockEls.map((el) => ({ el, isScopedBlock: true }))
+      : [{ el: root, isScopedBlock: false }];
+
+  const allMarks: HTMLElement[] = [];
+
+  for (const { el: blockEl, isScopedBlock } of targets) {
+    if (allMarks.length >= MAX_DOM_MARKS) break;
+    const { flat, map } = collectBlockFlatText(blockEl, isScopedBlock);
+    if (!flat) continue;
+
+    const searchTarget = !caseSensitive && !useRegex ? foldFullwidthStringPreservingOffsets(flat) : flat;
+    re.lastIndex = 0;
+    const perNode = new Map<Text, NodeSliceMark[]>();
+    let occIndex = 0;
+    let m: RegExpExecArray | null;
+
+    while ((m = re.exec(searchTarget)) !== null && occIndex < MAX_DOM_MARKS) {
+      if (m[0].length === 0) {
+        re.lastIndex += 1;
+        continue;
+      }
+      const start = m.index;
+      const end = start + m[0].length;
+      if (wholeWord && !passesWordBoundary(flat, m[0], start, end)) {
+        continue;
+      }
+      const segments = buildTextSegmentsForSpan(map, start, end);
+      for (const seg of segments) {
+        const list = perNode.get(seg.node) ?? [];
+        list.push({ start: seg.start, end: seg.end, occIndex });
+        perNode.set(seg.node, list);
+      }
       occIndex += 1;
     }
 
     for (const [textNode, slices] of perNode.entries()) {
-      if (allMarks.length >= maxMarks) break;
+      if (allMarks.length >= MAX_DOM_MARKS) break;
       const raw = textNode.nodeValue ?? '';
       if (!textNode.parentNode || slices.length === 0) continue;
       slices.sort((a, b) => a.start - b.start);
@@ -204,7 +431,7 @@ export function applyEpubSearchMarks(
       const frag = doc.createDocumentFragment();
       let cursor = 0;
       for (const slice of slices) {
-        if (allMarks.length >= maxMarks) break;
+        if (allMarks.length >= MAX_DOM_MARKS) break;
         const s = Math.max(cursor, slice.start);
         const e = Math.min(raw.length, slice.end);
         if (e <= s) continue;
@@ -229,3 +456,90 @@ export function applyEpubSearchMarks(
 
   return allMarks;
 }
+
+/**
+ * Applies search highlights to `root`: prefers non-mutating CSS Custom Highlight API inside the
+ * frame window (`CSS.highlights`) when available, and falls back to `<mark.ov-epub-hit>` DOM
+ * markers otherwise.
+ */
+export function applyEpubSearchHighlights(
+  root: HTMLElement,
+  query: string,
+  caseSensitive: boolean,
+  wholeWord = false,
+  useRegex = false,
+  activeHit?: { blockIndex: number; occurrenceInBlock: number } | null,
+): EpubSearchHighlightResult {
+  const doc = root.ownerDocument;
+  if (supportsCssHighlights(doc)) {
+    const win = doc.defaultView as Window & {
+      CSS: { highlights: HighlightRegistry };
+      Highlight: new (...ranges: AbstractRange[]) => Highlight;
+    };
+    const matches = collectEpubSearchMatchRanges(root, query, caseSensitive, wholeWord, useRegex);
+    if (matches.length === 0) {
+      win.CSS.highlights.delete('ov-epub-hit');
+      win.CSS.highlights.delete('ov-epub-hit-active');
+      return { mode: 'css-highlight', matchCount: 0, activeRange: null, activeElement: null };
+    }
+
+    let activeMatch: EpubHighlightMatch | undefined;
+    if (activeHit) {
+      activeMatch =
+        matches.find(
+          (m) => m.blockIndex === activeHit.blockIndex && m.occIndex === activeHit.occurrenceInBlock,
+        ) ?? matches.find((m) => m.blockIndex === activeHit.blockIndex);
+    }
+    if (!activeMatch) {
+      activeMatch = matches[0];
+    }
+
+    const allRanges = matches.flatMap((m) => m.ranges);
+    win.CSS.highlights.set('ov-epub-hit', new win.Highlight(...allRanges));
+    win.CSS.highlights.set('ov-epub-hit-active', new win.Highlight(...activeMatch.ranges));
+
+    return {
+      mode: 'css-highlight',
+      matchCount: matches.length,
+      activeRange: activeMatch.ranges[0] ?? null,
+      activeElement: elementOfNode(activeMatch.anchorNode),
+    };
+  }
+
+  const marks = applyEpubSearchMarks(root, query, caseSensitive, wholeWord, useRegex);
+  if (marks.length === 0) {
+    return { mode: 'dom-mark', matchCount: 0, activeRange: null, activeElement: null };
+  }
+
+  let targetMarks: HTMLElement[] = [];
+  if (activeHit) {
+    const blockEl = root.querySelector<HTMLElement>(`[data-ov-block="${activeHit.blockIndex}"]`);
+    if (blockEl) {
+      const occMarks = Array.from(
+        blockEl.querySelectorAll<HTMLElement>(
+          `mark.ov-epub-hit[data-ov-hit-occ="${activeHit.occurrenceInBlock}"]`,
+        ),
+      );
+      if (occMarks.length > 0) {
+        targetMarks = occMarks;
+      } else {
+        const fallback = blockEl.querySelector<HTMLElement>('mark.ov-epub-hit');
+        if (fallback) targetMarks = [fallback];
+      }
+    }
+  }
+  if (targetMarks.length === 0) {
+    targetMarks = [marks[0]];
+  }
+  for (const tm of targetMarks) {
+    tm.classList.add('ov-epub-hit-active');
+  }
+  return {
+    mode: 'dom-mark',
+    matchCount: marks.length,
+    activeRange: null,
+    activeElement: targetMarks[0],
+  };
+}
+
+export { foldFullwidthAsciiChar };

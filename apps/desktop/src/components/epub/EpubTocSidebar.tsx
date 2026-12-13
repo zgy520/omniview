@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../../services/engineClient';
 import type { DocBookmarkItem } from '../../types/core';
@@ -10,6 +10,32 @@ import type {
   EpubTocItem,
 } from '../../types/epub';
 import { buildEpubTocTree, type EpubTocTreeNode } from './epubPagination';
+
+const SEARCH_RENDER_BATCH = 200;
+
+function renderHighlightedSnippet(snippet: string, matchText: string): ReactNode {
+  if (!matchText) return snippet;
+  let idx = snippet.indexOf(matchText);
+  if (idx < 0) {
+    idx = snippet.toLowerCase().indexOf(matchText.toLowerCase());
+  }
+  if (idx < 0) return snippet;
+  const before = snippet.slice(0, idx);
+  const matched = snippet.slice(idx, idx + matchText.length);
+  const after = snippet.slice(idx + matchText.length);
+  return (
+    <>
+      {before}
+      <mark
+        data-testid="epub-snippet-match"
+        className="rounded-xs bg-[var(--ov-hit-bg)] px-0.5 text-inherit"
+      >
+        {matched}
+      </mark>
+      {after}
+    </>
+  );
+}
 
 interface EpubTocSidebarProps {
   docId: number;
@@ -62,7 +88,20 @@ export function EpubTocSidebar({
   const [landmarksOpen, setLandmarksOpen] = useState(false);
   const [figuresOpen, setFiguresOpen] = useState(false);
   const [pageJumpQuery, setPageJumpQuery] = useState('');
+  const [visibleSearchCount, setVisibleSearchCount] = useState<number>(SEARCH_RENDER_BATCH);
   const navRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setVisibleSearchCount(SEARCH_RENDER_BATCH);
+  }, [searchHits]);
+
+  useEffect(() => {
+    if (activeSearchHitIndex >= visibleSearchCount) {
+      setVisibleSearchCount(
+        Math.min(searchHits.length, activeSearchHitIndex + SEARCH_RENDER_BATCH),
+      );
+    }
+  }, [activeSearchHitIndex, visibleSearchCount, searchHits.length]);
   const coverUrl = book.cover_href
     ? rewriteEpubResourceUrls(`omniview-epub://res/${book.cover_href}`, docId)
     : null;
@@ -471,8 +510,8 @@ export function EpubTocSidebar({
                   ))}
                 </div>
               )}
-              <ul className="flex flex-col gap-1">
-                {searchHits.map((hit, idx) => {
+              <ul data-testid="epub-search-hit-list" className="flex flex-col gap-1">
+                {searchHits.slice(0, visibleSearchCount).map((hit, idx) => {
                   const active = idx === activeSearchHitIndex;
                   return (
                     <li key={`${hit.spine_index}-${hit.block_index}-${hit.occurrence_in_block}-${idx}`}>
@@ -488,12 +527,24 @@ export function EpubTocSidebar({
                         <div className="text-[10px] font-medium text-[var(--ov-muted)]">
                           {hit.chapter_title}
                         </div>
-                        <div className="mt-0.5 text-[11px] text-[var(--ov-fg)]">{hit.snippet}</div>
+                        <div className="mt-0.5 text-[11px] text-[var(--ov-fg)]">
+                          {renderHighlightedSnippet(hit.snippet, hit.match_text)}
+                        </div>
                       </button>
                     </li>
                   );
                 })}
               </ul>
+              {visibleSearchCount < searchHits.length && (
+                <button
+                  type="button"
+                  data-testid="epub-search-show-more-rendered"
+                  onClick={() => setVisibleSearchCount((c) => c + SEARCH_RENDER_BATCH)}
+                  className="ov-btn-ghost w-full justify-center border border-[var(--ov-border)] bg-[var(--ov-bg)] py-1 text-[11px]"
+                >
+                  {t('epub_viewer.search_load_more')}
+                </button>
+              )}
               {searchTruncated && onLoadMoreSearch && (
                 <button
                   type="button"

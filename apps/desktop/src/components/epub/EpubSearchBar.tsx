@@ -5,6 +5,7 @@ import { formatInteger } from './epubFormat';
 interface EpubSearchBarProps {
   inputRef: RefObject<HTMLInputElement | null>;
   query: string;
+  recentQueries?: string[];
   caseSensitive: boolean;
   wholeWord: boolean;
   useRegex?: boolean;
@@ -28,6 +29,7 @@ interface EpubSearchBarProps {
 export function EpubSearchBar({
   inputRef,
   query,
+  recentQueries = [],
   caseSensitive,
   wholeWord,
   useRegex = false,
@@ -60,6 +62,7 @@ export function EpubSearchBar({
         data-testid="epub-search-input"
         type="search"
         value={query}
+        list={recentQueries.length > 0 ? 'epub-search-history' : undefined}
         placeholder={t('epub_viewer.search_placeholder')}
         onChange={(e) => onQueryChange(e.target.value)}
         onKeyDown={(e) => {
@@ -74,6 +77,13 @@ export function EpubSearchBar({
         }}
         className="ov-input"
       />
+      {recentQueries.length > 0 && (
+        <datalist id="epub-search-history">
+          {recentQueries.map((item) => (
+            <option key={item} value={item} />
+          ))}
+        </datalist>
+      )}
       <button
         type="button"
         data-testid="epub-search-case"

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import type {
   DocOpenResponse,
@@ -10,7 +10,22 @@ import type {
 import { rectOfElement, type EpubFootnoteData } from './EpubFootnotePopover';
 import { findNoteReference, findPopupFootnoteContainer } from './epubFootnotes';
 import { COLUMN_GAP } from './epubPagination';
-import { applyEpubSearchMarks, unwrapEpubSearchMarks } from './epubSearchHighlight';
+import {
+  applyEpubSearchHighlights,
+  applyEpubSearchMarks,
+  clearEpubSearchHighlights,
+} from './epubSearchHighlight';
+
+const EPUB_SEARCH_PREFS_KEY = 'epub_search_prefs';
+const MAX_SEARCH_HISTORY = 10;
+
+interface PersistedEpubSearchPrefs {
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  useRegex: boolean;
+  scope: 'book' | 'chapter';
+  recentQueries: string[];
+}
 
 /** Full-book search state. State only; `useEpubSearchSync` runs the requests and highlights. */
 export function useEpubSearchState() {
@@ -31,10 +46,103 @@ export function useEpubSearchState() {
   const [searchRegexInvalid, setSearchRegexInvalid] = useState<boolean>(false);
   const [searchMaxHits, setSearchMaxHits] = useState<number>(200);
   const [searchScope, setSearchScope] = useState<'book' | 'chapter'>('book');
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const [searching, setSearching] = useState<boolean>(false);
   const [searchHits, setSearchHits] = useState<EpubSearchHit[]>([]);
   const [searchTruncated, setSearchTruncated] = useState<boolean>(false);
   const [activeSearchHitIndex, setActiveSearchHitIndex] = useState<number>(0);
+
+  const dirtyPrefsRef = useRef({
+    caseSensitive: false,
+    wholeWord: false,
+    useRegex: false,
+    scope: false,
+    history: false,
+  });
+  const prefsRef = useRef<PersistedEpubSearchPrefs>({
+    caseSensitive: searchCaseSensitive,
+    wholeWord: searchWholeWord,
+    useRegex: searchUseRegex,
+    scope: searchScope,
+    recentQueries: searchHistory,
+  });
+  prefsRef.current = {
+    caseSensitive: searchCaseSensitive,
+    wholeWord: searchWholeWord,
+    useRegex: searchUseRegex,
+    scope: searchScope,
+    recentQueries: searchHistory,
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const maybePromise = engineClient.prefsGet?.(EPUB_SEARCH_PREFS_KEY);
+    if (!maybePromise || typeof maybePromise.then !== 'function') return undefined;
+    void maybePromise
+      .then((raw) => {
+        if (cancelled || !raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+        const obj = raw as Record<string, unknown>;
+        if (!dirtyPrefsRef.current.caseSensitive && typeof obj.caseSensitive === 'boolean') {
+          setSearchCaseSensitive(obj.caseSensitive);
+        }
+        if (!dirtyPrefsRef.current.wholeWord && typeof obj.wholeWord === 'boolean') {
+          setSearchWholeWord(obj.wholeWord);
+        }
+        if (!dirtyPrefsRef.current.useRegex && typeof obj.useRegex === 'boolean') {
+          setSearchUseRegex(obj.useRegex);
+        }
+        if (
+          !dirtyPrefsRef.current.scope &&
+          (obj.scope === 'book' || obj.scope === 'chapter')
+        ) {
+          setSearchScope(obj.scope);
+        }
+        if (!dirtyPrefsRef.current.history && Array.isArray(obj.recentQueries)) {
+          const clean = obj.recentQueries
+            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            .slice(0, MAX_SEARCH_HISTORY);
+          setSearchHistory(clean);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const persistSearchPrefs = useCallback(
+    (patch: Partial<PersistedEpubSearchPrefs>) => {
+      const next: PersistedEpubSearchPrefs = {
+        ...prefsRef.current,
+        ...patch,
+      };
+      if (patch.caseSensitive !== undefined) dirtyPrefsRef.current.caseSensitive = true;
+      if (patch.wholeWord !== undefined) dirtyPrefsRef.current.wholeWord = true;
+      if (patch.useRegex !== undefined) dirtyPrefsRef.current.useRegex = true;
+      if (patch.scope !== undefined) dirtyPrefsRef.current.scope = true;
+      if (patch.recentQueries !== undefined) dirtyPrefsRef.current.history = true;
+      prefsRef.current = next;
+      const maybeSet = engineClient.prefsSet?.(EPUB_SEARCH_PREFS_KEY, next);
+      if (maybeSet && typeof maybeSet.catch === 'function') {
+        void maybeSet.catch(() => {});
+      }
+    },
+    [],
+  );
+
+  const recordSearchQuery = useCallback(
+    (rawQuery: string) => {
+      const q = rawQuery.trim();
+      if (!q) return;
+      const prev = prefsRef.current.recentQueries;
+      if (prev[0] === q) return;
+      const nextHistory = [q, ...prev.filter((item) => item !== q)].slice(0, MAX_SEARCH_HISTORY);
+      dirtyPrefsRef.current.history = true;
+      setSearchHistory(nextHistory);
+      persistSearchPrefs({ recentQueries: nextHistory });
+    },
+    [persistSearchPrefs],
+  );
 
   return {
     searchInputRef,
@@ -57,6 +165,7 @@ export function useEpubSearchState() {
     setSearchMaxHits,
     searchScope,
     setSearchScope,
+    searchHistory,
     searching,
     setSearching,
     searchHits,
@@ -65,6 +174,8 @@ export function useEpubSearchState() {
     setSearchTruncated,
     activeSearchHitIndex,
     setActiveSearchHitIndex,
+    persistSearchPrefs,
+    recordSearchQuery,
   };
 }
 
@@ -89,6 +200,8 @@ interface EpubSearchSyncOptions {
     totalPageCount: number,
     pageStride: number,
     preserveStableAnchor?: boolean,
+    charOffset?: number | null,
+    rangeOverride?: Range | null,
   ) => void;
   openFootnote: (data: EpubFootnoteData, reference: HTMLElement | null) => void;
   loadChapter: (
@@ -154,6 +267,7 @@ export function useEpubSearchSync({
     setSearchRegexInvalid,
     activeSearchHitIndex,
     setActiveSearchHitIndex,
+    recordSearchQuery,
   } = search;
 
   useEffect(() => {
@@ -214,6 +328,9 @@ export function useEpubSearchSync({
           setSearchHits(res.hits);
           setSearchTruncated(res.truncated);
           setActiveSearchHitIndex(0);
+          if (!res.regex_invalid) {
+            recordSearchQuery(trimmed);
+          }
           if (res.hits.length > 0) {
             const first = res.hits[0];
             pendingSearchTargetRef.current = {
@@ -258,60 +375,43 @@ export function useEpubSearchSync({
     effectiveSearchSpine,
   ]);
 
-  // Apply live search highlights inside active chapter & jump to active hit mark
+  // Apply live search highlights inside active chapter (CSS.highlights preferred) & focus active hit
   useEffect(() => {
     const article = contentRef.current;
     const stage = stageRef.current;
     if (!article || !chapter) return;
 
-    unwrapEpubSearchMarks(article);
+    clearEpubSearchHighlights(article);
     if (!searchOpen || !searchQuery.trim() || searchRegexInvalid) {
       searchFootnoteKeyRef.current = null;
       return;
     }
 
-    const marks = applyEpubSearchMarks(
+    const activeHit = searchHits[activeSearchHitIndex];
+    const activeHitForChapter =
+      activeHit && activeHit.spine_index === chapter.spine_index
+        ? {
+            blockIndex: activeHit.block_index,
+            occurrenceInBlock: activeHit.occurrence_in_block,
+          }
+        : null;
+
+    const result = applyEpubSearchHighlights(
       article,
       searchQuery,
       searchCaseSensitive,
       searchWholeWord,
       searchUseRegex,
+      activeHitForChapter,
     );
-    if (marks.length === 0) return;
+    if (result.matchCount === 0) return () => clearEpubSearchHighlights(article);
 
-    const activeHit = searchHits[activeSearchHitIndex];
-    let targetMarks: HTMLElement[] = [];
-    if (activeHit && activeHit.spine_index === chapter.spine_index) {
-      const blockEl = article.querySelector<HTMLElement>(
-        `[data-ov-block="${activeHit.block_index}"]`,
-      );
-      if (blockEl) {
-        const occMarks = Array.from(
-          blockEl.querySelectorAll<HTMLElement>(
-            `mark.ov-epub-hit[data-ov-hit-occ="${activeHit.occurrence_in_block}"]`,
-          ),
-        );
-        if (occMarks.length > 0) {
-          targetMarks = occMarks;
-        } else {
-          const fallback = blockEl.querySelector<HTMLElement>('mark.ov-epub-hit');
-          if (fallback) targetMarks = [fallback];
-        }
-      }
-    }
-    if (targetMarks.length === 0) {
-      targetMarks = [marks[0]];
-    }
-
-    for (const tm of targetMarks) {
-      tm.classList.add('ov-epub-hit-active');
-    }
-    const firstMark = targetMarks[0];
+    const activeEl = result.activeElement;
     const innerW = stage ? Math.max(240, stage.clientWidth || stageWidth) : 0;
     const pageStride = writingMode === 'horizontal' ? innerW + COLUMN_GAP : Math.max(200, innerW);
     // A hit inside a footnote that pop-up mode hides: show its reference and the note itself.
     const hiddenNote =
-      footnoteDisplay === 'popup' && firstMark ? findPopupFootnoteContainer(firstMark) : null;
+      footnoteDisplay === 'popup' && activeEl ? findPopupFootnoteContainer(activeEl) : null;
     if (hiddenNote) {
       const reference = findNoteReference(article, hiddenNote);
       if (stage && reference) {
@@ -320,10 +420,25 @@ export function useEpubSearchSync({
       const key = `${chapter.spine_index}\u0000${searchQuery}\u0000${activeSearchHitIndex}`;
       if (searchFootnoteKeyRef.current !== key) {
         searchFootnoteKeyRef.current = key;
+        let popupHtml = hiddenNote.innerHTML;
+        if (result.mode === 'css-highlight') {
+          const clone = hiddenNote.cloneNode(true) as HTMLElement;
+          const cloneMarks = applyEpubSearchMarks(
+            clone,
+            searchQuery,
+            searchCaseSensitive,
+            searchWholeWord,
+            searchUseRegex,
+          );
+          for (const cm of cloneMarks) {
+            cm.classList.add('ov-epub-hit-active');
+          }
+          popupHtml = clone.innerHTML;
+        }
         openFootnote(
           {
             label: reference?.textContent?.trim() ?? '',
-            html: hiddenNote.innerHTML,
+            html: popupHtml,
             targetSpine: chapter.spine_index,
             targetFragment: hiddenNote.id || null,
             mode: 'footnote',
@@ -336,10 +451,20 @@ export function useEpubSearchSync({
           null,
         );
       }
-    } else if (stage && firstMark) {
-      focusElementInStage(firstMark, totalPages, pageStride);
+    } else if (stage && (activeEl || result.activeRange)) {
+      focusElementInStage(
+        activeEl ?? article,
+        totalPages,
+        pageStride,
+        false,
+        undefined,
+        result.activeRange,
+      );
     }
     pendingSearchTargetRef.current = null;
+    return () => {
+      clearEpubSearchHighlights(article);
+    };
   }, [
     processedHtml,
     chapter,
