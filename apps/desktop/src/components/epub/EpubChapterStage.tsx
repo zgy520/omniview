@@ -32,6 +32,7 @@ interface EpubChapterStageProps {
   /** Publisher stylesheet of `chapter` (empty in clean mode). */
   processedCss: string;
   fxlPartnerChapter: EpubChapterContent | null;
+  fxlVisualOrder?: 'ltr' | 'rtl';
   isFixedLayout: boolean;
   isPaginated: boolean;
   hidePaginatedScrollbar: boolean;
@@ -69,6 +70,7 @@ export function EpubChapterStage({
   processedHtml,
   processedCss,
   fxlPartnerChapter,
+  fxlVisualOrder = 'ltr',
   isFixedLayout,
   isPaginated,
   hidePaginatedScrollbar,
@@ -86,6 +88,7 @@ export function EpubChapterStage({
   const {
     layout,
     writingMode,
+    verticalDirection,
     verticalStepMode,
     fontSize,
     lineHeight,
@@ -98,6 +101,7 @@ export function EpubChapterStage({
     paragraphSpacing,
     fontWeight,
     footnoteDisplay,
+    showRuby,
     textDirection,
     fxlZoom,
     fxlSpreadEnabled,
@@ -117,6 +121,7 @@ export function EpubChapterStage({
     'data-ov-measure': measureWidth,
     'data-ov-spacing': paragraphSpacing,
     'data-ov-weight': fontWeight,
+    'data-ov-ruby': showRuby ? undefined : 'hidden',
   };
   const readerTextStyle: ArticleStyle = {
     fontSize: `${fontSize}px`,
@@ -128,6 +133,12 @@ export function EpubChapterStage({
   };
   // Right-to-left text in horizontal layouts; page order stays left-to-right for now.
   const contentDir = writingMode === 'horizontal' && textDirection === 'rtl' ? 'rtl' : undefined;
+  const verticalClass =
+    writingMode === 'vertical'
+      ? verticalDirection === 'lr'
+        ? 'ov-epub-vertical ov-epub-vertical-lr'
+        : 'ov-epub-vertical'
+      : '';
   const isLargeChapterScroll = !isPaginated && (chapter?.html.length ?? 0) >= 350_000;
   const { onClick, onMouseOver, onMouseOut, onContextMenu } = contentHandlers;
   // The chapter-end buttons follow the app's reading direction, not the book's.
@@ -185,7 +196,10 @@ export function EpubChapterStage({
     return (
       <div
         data-testid={hasPair ? 'epub-fxl-spread' : undefined}
-        className="flex min-h-full min-w-full items-center-safe justify-center-safe gap-2 p-4"
+        data-spread-dir={hasPair ? fxlVisualOrder : undefined}
+        className={`flex min-h-full min-w-full items-center-safe justify-center-safe gap-2 p-4 ${
+          hasPair && fxlVisualOrder === 'rtl' ? 'flex-row-reverse' : ''
+        }`}
       >
         <div
           data-testid="epub-fxl-canvas"
@@ -320,7 +334,7 @@ export function EpubChapterStage({
           onMouseOver={onMouseOver}
           onMouseOut={onMouseOut}
           onContextMenu={onContextMenu}
-          className={`ov-epub-content ov-epub-vertical ov-epub-paginated ${publisherClass}`}
+          className={`ov-epub-content ${verticalClass} ov-epub-paginated ${publisherClass}`}
           style={
             {
               ...readerTextStyle,
@@ -353,11 +367,11 @@ export function EpubChapterStage({
           onMouseOver={onMouseOver}
           onMouseOut={onMouseOut}
           onContextMenu={onContextMenu}
-          className={`ov-epub-content ${publisherClass} ${
-            writingMode === 'vertical' ? 'ov-epub-vertical' : ''
-          } ${isPaginated ? 'ov-epub-paginated' : ''} ${
-            isLargeChapterScroll ? 'ov-epub-large-scroll' : ''
-          } ${horizontalScroll ? 'ov-epub-scroll-article' : ''}`}
+          className={`ov-epub-content ${publisherClass} ${verticalClass} ${
+            isPaginated ? 'ov-epub-paginated' : ''
+          } ${isLargeChapterScroll ? 'ov-epub-large-scroll' : ''} ${
+            horizontalScroll ? 'ov-epub-scroll-article' : ''
+          }`}
           style={
             {
               ...readerTextStyle,
@@ -451,7 +465,7 @@ export function EpubChapterStage({
       ? 'overflow-x-auto overflow-y-hidden'
       : 'overflow-y-auto overflow-x-hidden';
   const stageModifiers = `${hidePaginatedScrollbar ? ' ov-scrollbar-none' : ''}${
-    chapter && writingMode === 'vertical' && !isFixedLayout ? ' ov-epub-vertical' : ''
+    chapter && writingMode === 'vertical' && !isFixedLayout ? ` ${verticalClass}` : ''
   }`;
 
   return (

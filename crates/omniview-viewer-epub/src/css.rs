@@ -1058,10 +1058,15 @@ fn is_allowed_css_property(prop: &str, is_root_selector: bool) -> bool {
         || prop.starts_with("ruby-")
         || prop.starts_with("-webkit-ruby-")
         || prop.starts_with("-webkit-writing-mode")
+        || prop.starts_with("-webkit-text-emphasis")
         || prop.starts_with("-epub-")
         || matches!(
             prop,
-            "color"
+            "-webkit-text-combine"
+                | "-webkit-text-orientation"
+                | "hanging-punctuation"
+                | "punctuation-trim"
+                | "color"
                 | "opacity"
                 | "display"
                 | "visibility"
@@ -1816,5 +1821,41 @@ mod tests {
         assert!(fixed.contains("ov-body { font-size: 12pt; line-height: 18px; }"));
         assert!(fixed.contains("width: 10rem;"));
         assert!(!fixed.contains("--ov-epub"));
+    }
+
+    #[test]
+    fn allows_safe_cjk_typography_properties_while_blocking_unsafe_values() {
+        let css = r#"
+            .tcy {
+                text-combine-upright: all;
+                -webkit-text-combine: horizontal;
+                text-orientation: upright;
+                -webkit-text-orientation: sideways-right;
+            }
+            .em {
+                text-emphasis-style: filled sesame;
+                -webkit-text-emphasis: dot #b91c1c;
+                text-spacing-trim: space-first;
+                hanging-punctuation: allow-end;
+            }
+            .evil {
+                text-emphasis: expression(alert(1));
+                background-image: url("https://tracker.example/x.png");
+            }
+        "#;
+        let out = sanitize_and_scope_css(css, "OEBPS/styles/cjk.css");
+        assert!(out.contains("text-combine-upright: all;"), "{out}");
+        assert!(out.contains("-webkit-text-combine: horizontal;"), "{out}");
+        assert!(out.contains("text-orientation: upright;"), "{out}");
+        assert!(
+            out.contains("-webkit-text-orientation: sideways-right;"),
+            "{out}"
+        );
+        assert!(out.contains("text-emphasis-style: filled sesame;"), "{out}");
+        assert!(out.contains("-webkit-text-emphasis: dot #b91c1c;"), "{out}");
+        assert!(out.contains("text-spacing-trim: space-first;"), "{out}");
+        assert!(out.contains("hanging-punctuation: allow-end;"), "{out}");
+        assert!(!out.contains("expression("), "{out}");
+        assert!(!out.contains("tracker.example"), "{out}");
     }
 }

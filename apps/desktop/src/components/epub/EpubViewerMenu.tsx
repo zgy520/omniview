@@ -70,6 +70,8 @@ export function EpubViewerMenu({
     setCodeLineNumbers,
     footnoteDisplay,
     setFootnoteDisplay,
+    showRuby,
+    setShowRuby,
     splitOpen,
     setSplitOpen,
     setSplitSpineIndex,
@@ -151,6 +153,7 @@ export function EpubViewerMenu({
             fontWeight={fontWeight}
             codeLineNumbers={codeLineNumbers}
             footnoteDisplay={footnoteDisplay}
+            showRuby={showRuby}
             writingMode={writingMode}
             verticalStepMode={verticalStepMode}
             onChangeLayout={handleLayoutChange}
@@ -167,6 +170,7 @@ export function EpubViewerMenu({
             onChangeFontWeight={setFontWeight}
             onToggleCodeLineNumbers={() => setCodeLineNumbers((v) => !v)}
             onChangeFootnoteDisplay={isFixedLayout ? undefined : setFootnoteDisplay}
+            onToggleShowRuby={isFixedLayout ? undefined : () => setShowRuby((v) => !v)}
             onChangeWritingMode={handleWritingModeChange}
             onChangeVerticalStepMode={handleVerticalStepModeChange}
           />

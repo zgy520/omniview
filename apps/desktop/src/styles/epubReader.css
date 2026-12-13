@@ -316,6 +316,10 @@ html[data-ov-frame="media"] {
       display: none !important;
     }
   }
+  .ov-epub-content[data-ov-ruby="hidden"] rt,
+  .ov-epub-content[data-ov-ruby="hidden"] rp {
+    display: none !important;
+  }
 }
 
 .ov-epub-content {
@@ -553,6 +557,10 @@ mark.ov-epub-hit-active {
 .ov-epub-vertical {
   writing-mode: vertical-rl;
   text-orientation: mixed;
+}
+
+.ov-epub-vertical.ov-epub-vertical-lr {
+  writing-mode: vertical-lr;
 }
 
 /* ---------- Printing ----------

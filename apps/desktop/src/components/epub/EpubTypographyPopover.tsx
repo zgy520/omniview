@@ -36,6 +36,7 @@ interface EpubTypographyPopoverProps {
   fontWeight?: EpubFontWeight;
   codeLineNumbers?: boolean;
   footnoteDisplay?: EpubFootnoteDisplay;
+  showRuby?: boolean;
   writingMode: EpubWritingMode;
   verticalStepMode: EpubVerticalStepMode;
   onChangeLayout: (next: EpubLayoutMode) => void;
@@ -52,6 +53,7 @@ interface EpubTypographyPopoverProps {
   onChangeFontWeight?: (next: EpubFontWeight) => void;
   onToggleCodeLineNumbers?: () => void;
   onChangeFootnoteDisplay?: (next: EpubFootnoteDisplay) => void;
+  onToggleShowRuby?: () => void;
   onChangeWritingMode: (next: EpubWritingMode) => void;
   onChangeVerticalStepMode: (next: EpubVerticalStepMode) => void;
 }
@@ -74,6 +76,7 @@ export function EpubTypographyPopover({
   fontWeight = 'normal',
   codeLineNumbers = false,
   footnoteDisplay = 'popup',
+  showRuby = true,
   writingMode,
   verticalStepMode,
   onChangeLayout,
@@ -90,6 +93,7 @@ export function EpubTypographyPopover({
   onChangeFontWeight,
   onToggleCodeLineNumbers,
   onChangeFootnoteDisplay,
+  onToggleShowRuby,
   onChangeWritingMode,
   onChangeVerticalStepMode,
 }: EpubTypographyPopoverProps) {
@@ -347,19 +351,39 @@ export function EpubTypographyPopover({
         </button>
       </div>
 
-      {onToggleCodeLineNumbers && (
-        <button
-          type="button"
-          data-testid="epub-code-linenums-toggle"
-          onClick={onToggleCodeLineNumbers}
-          className={`w-full rounded-md border px-2 py-1 text-center transition-colors ${
-            codeLineNumbers
-              ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] text-[var(--ov-popover-fg)]'
-              : 'border-[var(--ov-border)] bg-[var(--ov-surface)] hover:bg-[var(--ov-popover-hover)]'
-          }`}
-        >
-          {t('epub_viewer.code_line_numbers')}
-        </button>
+      {(onToggleCodeLineNumbers || onToggleShowRuby) && (
+        <div className="grid grid-cols-2 gap-1.5">
+          {onToggleCodeLineNumbers && (
+            <button
+              type="button"
+              data-testid="epub-code-linenums-toggle"
+              aria-pressed={codeLineNumbers}
+              onClick={onToggleCodeLineNumbers}
+              className={`rounded-md border px-2 py-1 text-center transition-colors ${
+                codeLineNumbers
+                  ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] text-[var(--ov-popover-fg)]'
+                  : 'border-[var(--ov-border)] bg-[var(--ov-surface)] hover:bg-[var(--ov-popover-hover)]'
+              }`}
+            >
+              {t('epub_viewer.code_line_numbers')}
+            </button>
+          )}
+          {onToggleShowRuby && (
+            <button
+              type="button"
+              data-testid="epub-ruby-toggle"
+              aria-pressed={showRuby}
+              onClick={onToggleShowRuby}
+              className={`rounded-md border px-2 py-1 text-center transition-colors ${
+                showRuby
+                  ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] text-[var(--ov-popover-fg)]'
+                  : 'border-[var(--ov-border)] bg-[var(--ov-surface)] hover:bg-[var(--ov-popover-hover)]'
+              }`}
+            >
+              {t('epub_viewer.show_ruby')}
+            </button>
+          )}
+        </div>
       )}
 
       {onChangeFootnoteDisplay && (

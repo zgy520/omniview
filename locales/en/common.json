@@ -649,6 +649,7 @@
     "weight_medium": "Medium",
     "font_system_sans": "System Sans",
     "code_line_numbers": "Code Line Nos.",
+    "show_ruby": "Show Ruby",
     "media_unavailable": "Embedded media cannot be played offline or in this format.",
     "missing_anchor_hint": "Target anchor not found; opened top of chapter.",
     "stale_anchor_hint": "Saved reading anchor is stale or out of range for this book.",

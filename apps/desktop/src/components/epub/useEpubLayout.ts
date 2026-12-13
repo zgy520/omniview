@@ -8,6 +8,7 @@ import type {
   EpubParagraphSpacing,
   EpubStyleMode,
   EpubTextAlign,
+  EpubVerticalDirection,
   EpubVerticalStepMode,
   EpubWritingMode,
 } from '../../types/engine';
@@ -30,6 +31,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
   const {
     layout,
     writingMode,
+    verticalDirection,
     verticalStepMode,
     fontSize,
     lineHeight,
@@ -45,6 +47,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     fontWeight,
     codeLineNumbers,
     footnoteDisplay,
+    showRuby,
     tocOpen,
     splitOpen,
   } = view;
@@ -89,7 +92,9 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     fontWeight: EpubFontWeight;
     codeLineNumbers: boolean;
     footnoteDisplay: EpubFootnoteDisplay;
+    showRuby: boolean;
     writingMode: EpubWritingMode;
+    verticalDirection: EpubVerticalDirection;
     verticalStepMode: EpubVerticalStepMode;
     stageW: number;
     stageH: number;
@@ -175,7 +180,9 @@ export function useEpubLayout(options: EpubLayoutOptions) {
         prevSnap.fontWeight !== fontWeight ||
         prevSnap.codeLineNumbers !== codeLineNumbers ||
         prevSnap.footnoteDisplay !== footnoteDisplay ||
+        prevSnap.showRuby !== showRuby ||
         prevSnap.writingMode !== writingMode ||
+        prevSnap.verticalDirection !== verticalDirection ||
         prevSnap.stageW !== stageSize.w ||
         prevSnap.stageH !== stageSize.h);
     const layoutChanged = prevSnap !== null && prevSnap.layout !== layout;
@@ -195,7 +202,9 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       fontWeight,
       codeLineNumbers,
       footnoteDisplay,
+      showRuby,
       writingMode,
+      verticalDirection,
       verticalStepMode,
       stageW: stageSize.w,
       stageH: stageSize.h,
@@ -318,7 +327,11 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       } else if (pendingTarget === 'start') {
         scrollToPage(0, pageStride);
       } else if (pendingRestore) {
-        const dist = resolveVerticalAnchorDistance(article, pendingRestore.anchor);
+        const dist = resolveVerticalAnchorDistance(
+          article,
+          pendingRestore.anchor,
+          verticalDirection,
+        );
         if (dist !== null) {
           if (pendingRestore.targetStepMode === 'page') {
             const targetPage = Math.max(0, Math.min(count - 1, Math.floor(dist / pageStride)));
@@ -387,7 +400,11 @@ export function useEpubLayout(options: EpubLayoutOptions) {
         stage.scrollTop = 0;
         stage.scrollLeft = 0;
       } else if (pendingRestore && writingMode === 'vertical') {
-        const dist = resolveVerticalAnchorDistance(article, pendingRestore.anchor);
+        const dist = resolveVerticalAnchorDistance(
+          article,
+          pendingRestore.anchor,
+          verticalDirection,
+        );
         const pageStride = Math.max(200, stage.clientWidth || stageSize.w);
         if (dist !== null) {
           scrollToVerticalPixel(Math.max(0, Math.round(dist - padPx)), pageStride, 1);
@@ -430,7 +447,9 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     fontWeight,
     codeLineNumbers,
     footnoteDisplay,
+    showRuby,
     writingMode,
+    verticalDirection,
     verticalStepMode,
     padPx,
     stageSize.w,

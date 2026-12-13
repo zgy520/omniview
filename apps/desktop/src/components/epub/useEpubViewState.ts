@@ -13,6 +13,7 @@ import type {
   EpubTabViewState,
   EpubTextAlign,
   EpubTextDirection,
+  EpubVerticalDirection,
   EpubVerticalStepMode,
   EpubWritingMode,
   EpubWritingModeSource,
@@ -89,6 +90,7 @@ export function useEpubViewState(tab: DocOpenResponse) {
   const [footnoteDisplay, setFootnoteDisplay] = useState<EpubFootnoteDisplay>(
     savedView?.footnoteDisplay ?? 'popup',
   );
+  const [showRuby, setShowRuby] = useState<boolean>(savedView?.showRuby ?? true);
   const [splitOpen, setSplitOpen] = useState<boolean>(
     savedView?.splitSpineIndex !== null && savedView?.splitSpineIndex !== undefined,
   );
@@ -111,6 +113,8 @@ export function useEpubViewState(tab: DocOpenResponse) {
   }
   // Inline direction of the book text for horizontal layouts (right-to-left scripts).
   const [textDirection, setTextDirection] = useState<EpubTextDirection>('ltr');
+  // Block progression for vertical layouts: `'rl'` (CJK default) or `'lr'`.
+  const [verticalDirection, setVerticalDirection] = useState<EpubVerticalDirection>('rl');
 
   const lineHeight = LINE_HEIGHTS[lineHeightIdx] ?? 1.75;
   const padPx = MARGIN_VALUES[marginLevel] ?? 40;
@@ -197,6 +201,8 @@ export function useEpubViewState(tab: DocOpenResponse) {
     setCodeLineNumbers,
     footnoteDisplay,
     setFootnoteDisplay,
+    showRuby,
+    setShowRuby,
     splitOpen,
     setSplitOpen,
     splitSpineIndex,
@@ -215,6 +221,8 @@ export function useEpubViewState(tab: DocOpenResponse) {
     writingModeSourceRef,
     textDirection,
     setTextDirection,
+    verticalDirection,
+    setVerticalDirection,
   };
 }
 

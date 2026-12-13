@@ -1,5 +1,6 @@
 export type EpubLayoutMode = 'scroll' | 'single' | 'spread';
 export type EpubWritingMode = 'horizontal' | 'vertical';
+export type EpubVerticalDirection = 'rl' | 'lr';
 /** Whether the saved writing mode came from detection or from the reader's own choice. */
 export type EpubWritingModeSource = 'auto' | 'user';
 export type EpubTextDirection = 'ltr' | 'rtl';
@@ -41,6 +42,7 @@ export interface EpubTabViewState {
   fontWeight?: EpubFontWeight;
   codeLineNumbers?: boolean;
   footnoteDisplay?: EpubFootnoteDisplay;
+  showRuby?: boolean;
   typographyVersion?: number;
   splitSpineIndex?: number | null;
   tocOpen: boolean;

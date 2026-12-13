@@ -3156,4 +3156,200 @@ describe('EpubViewer component', () => {
     });
     createRangeSpy.mockRestore();
   });
+
+  it('keeps RTL Japanese FXL manga horizontal, pairs spreads RTL with page-spread-*, and turns pages with ArrowLeft', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: '日本語漫画',
+      author: 'QA',
+      language: 'ja',
+      page_progression: 'rtl',
+      rendition_layout: 'pre-paginated',
+      rendition_spread: 'both',
+      spine_count: 4,
+      spine: [
+        { index: 0, id: 'p0', href: 'OEBPS/p0.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'p1', href: 'OEBPS/p1.xhtml', media_type: 'application/xhtml+xml', properties: 'page-spread-right' },
+        { index: 2, id: 'p2', href: 'OEBPS/p2.xhtml', media_type: 'application/xhtml+xml', properties: 'page-spread-left' },
+        { index: 3, id: 'p3', href: 'OEBPS/p3.xhtml', media_type: 'application/xhtml+xml', properties: 'page-spread-center' },
+      ],
+      toc: [{ title: 'Cover', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/p0.xhtml' }],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
+      epubChapter({
+        spine_index: idx,
+        title: `Page ${idx + 1}`,
+        href: `OEBPS/p${idx}.xhtml`,
+        html: `<p data-ov-block="0">Manga Page ${idx + 1}</p>`,
+        is_fixed_layout: true,
+        fixed_viewport: [800, 1200],
+        prev_index: idx > 0 ? idx - 1 : null,
+        next_index: idx < 3 ? idx + 1 : null,
+      }),
+    );
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 77 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await frameScreen.findByText('Manga Page 1')).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-reading-stage').className).not.toContain('ov-epub-vertical');
+
+    // RTL manga: ArrowLeft advances from cover (0) to spread [1 (right), 2 (left)]
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(await frameScreen.findByText('Manga Page 2')).toBeInTheDocument();
+    const spread = await frameScreen.findByTestId('epub-fxl-spread');
+    expect(spread).toHaveAttribute('data-spread-dir', 'rtl');
+    expect(spread.className).toContain('flex-row-reverse');
+    expect(await frameScreen.findByText('Manga Page 3')).toBeInTheDocument();
+
+    // ArrowLeft advances past [1, 2] to splash page 3; ArrowRight turns back to spread [1, 2]
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(await frameScreen.findByText('Manga Page 4')).toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-fxl-spread')).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(await frameScreen.findByText('Manga Page 2')).toBeInTheDocument();
+  });
+
+  it('renders vertical-lr books vertically with positive right-ward page turns and mirrors RTL Arabic arrows', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Vertical LR',
+      author: 'QA',
+      language: 'mn-Mong',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      writing_mode_hint: 'vertical-lr',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'c0', href: 'OEBPS/c0.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: 'Ch 0', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c0.xhtml' }],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
+      spine_index: 0,
+      title: 'Ch 0',
+      href: 'OEBPS/c0.xhtml',
+      html: '<p data-ov-block="0">Mongolian vertical-lr text.</p>',
+      prev_index: null,
+      next_index: null,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    const vlr = render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 78 }} />
+      </I18nextProvider>,
+    );
+    expect(await frameScreen.findByText('Mongolian vertical-lr text.')).toBeInTheDocument();
+    const stage = frameScreen.getByTestId('epub-reading-stage');
+    const article = frameScreen.getByTestId('epub-chapter-article');
+    expect(stage.className).toContain('ov-epub-vertical-lr');
+    expect(article.className).toContain('ov-epub-vertical-lr');
+    Object.defineProperty(stage, 'clientWidth', { value: 600, configurable: true });
+    Object.defineProperty(article, 'scrollWidth', { value: 1800, configurable: true });
+    fireEvent.keyDown(window, { key: '=', code: 'Equal', ctrlKey: true });
+
+    // Font zoom triggers re-measurement -> 3 pages; ArrowRight advances positively (scrollLeft = +600)
+    await waitFor(() => expect(frameScreen.getByText('Page 1 / 3')).toBeInTheDocument());
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => expect(frameScreen.getByText('Page 2 / 3')).toBeInTheDocument());
+    expect(stage.scrollLeft).toBe(600);
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    await waitFor(() => expect(frameScreen.getByText('Page 1 / 3')).toBeInTheDocument());
+    expect(stage.scrollLeft).toBe(0);
+    vlr.unmount();
+
+    // RTL Arabic reflowable chapters mirror ArrowLeft -> next chapter
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'كتاب',
+      author: 'QA',
+      language: 'ar',
+      page_progression: 'rtl',
+      rendition_layout: 'reflowable',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'a0', href: 'OEBPS/a0.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'a1', href: 'OEBPS/a1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
+      epubChapter({
+        spine_index: idx,
+        title: `Ar ${idx + 1}`,
+        href: `OEBPS/a${idx}.xhtml`,
+        html: `<p data-ov-block="0">Arabic chapter ${idx + 1}</p>`,
+        prev_index: idx > 0 ? idx - 1 : null,
+        next_index: idx === 0 ? 1 : null,
+      }),
+    );
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer
+          tab={{
+            ...baseEpubTab,
+            doc_id: 79,
+            view_state: { spineIndex: 0, blockIndex: 0, layout: 'single', writingMode: 'horizontal' },
+          }}
+        />
+      </I18nextProvider>,
+    );
+    expect(await frameScreen.findByText('Arabic chapter 1')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(await frameScreen.findByText('Arabic chapter 2')).toBeInTheDocument();
+  });
+
+  it('toggles Show Ruby visibility on reflowable chapters and persists showRuby in viewState', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Ruby Novel',
+      author: 'QA',
+      language: 'ja',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'r0', href: 'OEBPS/r0.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: 'One', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/r0.xhtml' }],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
+      spine_index: 0,
+      title: 'One',
+      href: 'OEBPS/r0.xhtml',
+      html: '<p data-ov-block="0"><ruby>漢字<rt>かんじ</rt></ruby></p>',
+      prev_index: null,
+      next_index: null,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const saveSpy = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 80 }} />
+      </I18nextProvider>,
+    );
+
+    const article = await frameScreen.findByTestId('epub-chapter-article');
+    expect(article).not.toHaveAttribute('data-ov-ruby');
+    fireEvent.click(frameScreen.getByLabelText('Appearance'));
+    const rubyBtn = frameScreen.getByTestId('epub-ruby-toggle');
+    expect(rubyBtn).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(rubyBtn);
+
+    expect(rubyBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(article).toHaveAttribute('data-ov-ruby', 'hidden');
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenLastCalledWith(
+        80,
+        expect.anything(),
+        expect.any(Number),
+        expect.objectContaining({ showRuby: false }),
+      );
+    });
+  });
 });

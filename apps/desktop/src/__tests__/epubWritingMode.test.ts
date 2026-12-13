@@ -6,6 +6,7 @@ import {
   formatPercent,
 } from '../components/epub/epubFormat';
 import { computeFontStack, parsePersistedEpubState } from '../components/epub/epubPagination';
+import { resolveFxlSpread } from '../components/epub/epubFxlSpread';
 import {
   reconcileSavedWritingMode,
   resolveBookLayout,
@@ -37,15 +38,28 @@ describe('EPUB writing-mode detection', () => {
     // RTL progression for a right-to-left script is horizontal RTL, never vertical.
     expect(resolveBookLayout(book({ language: 'ar', page_progression: 'rtl' }))).toEqual({
       writingMode: 'horizontal',
+      verticalDirection: 'rl',
       direction: 'rtl',
     });
     expect(resolveBookLayout(book({ language: 'he', page_progression: 'rtl' }))).toEqual({
       writingMode: 'horizontal',
+      verticalDirection: 'rl',
       direction: 'rtl',
     });
     // RTL progression for a left-to-right script means top-to-bottom (CJK) writing.
     expect(resolveBookLayout(book({ language: 'zh-Hant', page_progression: 'rtl' }))).toEqual({
       writingMode: 'vertical',
+      verticalDirection: 'rl',
+      direction: 'ltr',
+    });
+    // Fixed-layout RTL manga stay horizontal so FXL spread & RTL page turns run cleanly.
+    expect(
+      resolveBookLayout(
+        book({ language: 'ja', page_progression: 'rtl', rendition_layout: 'pre-paginated' }),
+      ),
+    ).toEqual({
+      writingMode: 'horizontal',
+      verticalDirection: 'rl',
       direction: 'ltr',
     });
     // Unknown language keeps the previous behaviour.
@@ -54,6 +68,7 @@ describe('EPUB writing-mode detection', () => {
     );
     expect(resolveBookLayout(book({ language: 'en', page_progression: 'ltr' }))).toEqual({
       writingMode: 'horizontal',
+      verticalDirection: 'rl',
       direction: 'ltr',
     });
   });
@@ -66,16 +81,17 @@ describe('EPUB writing-mode detection', () => {
       ).writingMode,
     ).toBe('horizontal');
     expect(
-      resolveBookLayout(book({ language: 'ja', writing_mode_hint: 'vertical-rl' })).writingMode,
-    ).toBe('vertical');
-    // vertical-lr is not rendered vertically yet.
+      resolveBookLayout(book({ language: 'ja', writing_mode_hint: 'vertical-rl' })),
+    ).toMatchObject({ writingMode: 'vertical', verticalDirection: 'rl', direction: 'ltr' });
+    // vertical-lr is rendered vertically with left-to-right block progression.
     expect(
-      resolveBookLayout(book({ language: 'mn-Mong', writing_mode_hint: 'vertical-lr' })).writingMode,
-    ).toBe('horizontal');
+      resolveBookLayout(book({ language: 'mn-Mong', writing_mode_hint: 'vertical-lr' })),
+    ).toMatchObject({ writingMode: 'vertical', verticalDirection: 'lr', direction: 'ltr' });
     // A declared direction beats the language default; the runtime lookup can be injected.
     expect(resolveBookLayout(book({ language: 'en', direction_hint: 'rtl' })).direction).toBe('rtl');
     expect(resolveBookLayout(book({ language: 'xx', page_progression: 'rtl' }), 'rtl')).toEqual({
       writingMode: 'horizontal',
+      verticalDirection: 'rl',
       direction: 'rtl',
     });
   });
@@ -125,6 +141,96 @@ describe('EPUB font stacks', () => {
     }
     // The publisher option leaves the article unstyled so the book's own body font applies.
     expect(computeFontStack('publisher')).toBeUndefined();
+  });
+});
+
+describe('EPUB FXL spread pairing', () => {
+  const mkSpine = (propsList: string[]) =>
+    propsList.map((properties, index) => ({
+      index,
+      id: `p${index}`,
+      href: `OEBPS/p${index}.xhtml`,
+      media_type: 'application/xhtml+xml',
+      linear: true,
+      properties,
+      byte_len: 100,
+    }));
+
+  it('pairs RTL manga spreads right-to-left and honors page-spread-* / spread-none overrides', () => {
+    const rtlManga = {
+      page_progression: 'rtl',
+      rendition_spread: 'both',
+      spine: mkSpine([
+        '', // 0 cover standalone
+        'page-spread-right', // 1 leading right
+        'page-spread-left', // 2 trailing left
+        'page-spread-center', // 3 standalone splash
+        'page-spread-right', // 4 leading right
+        'page-spread-left', // 5 trailing left
+      ]),
+    };
+
+    expect(resolveFxlSpread(rtlManga, 0, true)).toEqual({
+      primaryIndex: 0,
+      partnerIndex: null,
+      visualOrder: 'rtl',
+      prevSpreadIndex: null,
+      nextSpreadIndex: 1,
+    });
+    expect(resolveFxlSpread(rtlManga, 1, true)).toEqual({
+      primaryIndex: 1,
+      partnerIndex: 2,
+      visualOrder: 'rtl',
+      prevSpreadIndex: 0,
+      nextSpreadIndex: 3,
+    });
+    // Opening page 2 directly preserves page 2 on left and partner 1 on right
+    expect(resolveFxlSpread(rtlManga, 2, true)).toEqual({
+      primaryIndex: 2,
+      partnerIndex: 1,
+      visualOrder: 'ltr',
+      prevSpreadIndex: 0,
+      nextSpreadIndex: 3,
+    });
+    expect(resolveFxlSpread(rtlManga, 3, true)).toEqual({
+      primaryIndex: 3,
+      partnerIndex: null,
+      visualOrder: 'rtl',
+      prevSpreadIndex: 1,
+      nextSpreadIndex: 4,
+    });
+    expect(resolveFxlSpread(rtlManga, 4, true)).toEqual({
+      primaryIndex: 4,
+      partnerIndex: 5,
+      visualOrder: 'rtl',
+      prevSpreadIndex: 3,
+      nextSpreadIndex: null,
+    });
+    // Single-page mode when rendition:spread=none or user disabled spread
+    expect(resolveFxlSpread(rtlManga, 1, false)).toEqual({
+      primaryIndex: 1,
+      partnerIndex: null,
+      visualOrder: 'rtl',
+      prevSpreadIndex: 0,
+      nextSpreadIndex: 2,
+    });
+  });
+
+  it('pairs LTR unannotated books with standalone cover and sequential spreads', () => {
+    const ltrBook = {
+      page_progression: 'ltr',
+      rendition_spread: 'both',
+      spine: mkSpine(['', '', '', '', '']),
+    };
+    expect(resolveFxlSpread(ltrBook, 0, true).nextSpreadIndex).toBe(1);
+    expect(resolveFxlSpread(ltrBook, 1, true)).toEqual({
+      primaryIndex: 1,
+      partnerIndex: 2,
+      visualOrder: 'ltr',
+      prevSpreadIndex: 0,
+      nextSpreadIndex: 3,
+    });
+    expect(resolveFxlSpread(ltrBook, 3, true).prevSpreadIndex).toBe(1);
   });
 });
 

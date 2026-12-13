@@ -84,7 +84,11 @@ pub fn process_chapter_xhtml(
 ) -> ProcessedChapter {
     let opts = CssOptions::for_layout(fixed_layout);
     let css = extract_and_sanitize_chapter_css(raw_xhtml, chapter_path, archive, opts);
-    let viewport = extract_viewport_dimensions(raw_xhtml);
+    let viewport = extract_viewport_dimensions(raw_xhtml).or_else(|| {
+        fixed_layout
+            .then(|| extract_fixed_viewport_fallback(raw_xhtml, chapter_path, archive))
+            .flatten()
+    });
     let root = extract_chapter_root(raw_xhtml, chapter_path, opts);
     let html = sanitize_chapter_html_with(raw_xhtml, chapter_path, opts);
     ProcessedChapter {
@@ -249,6 +253,159 @@ pub fn extract_viewport_dimensions(raw_xhtml: &str) -> Option<[u32; 2]> {
         }
     }
     None
+}
+
+fn valid_fxl_dim(w: u32, h: u32) -> Option<[u32; 2]> {
+    ((16..=16_000).contains(&w) && (16..=16_000).contains(&h)).then_some([w, h])
+}
+
+fn parse_svg_len(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.ends_with('%') {
+        return None;
+    }
+    let numeric = trimmed
+        .strip_suffix("px")
+        .or_else(|| trimmed.strip_suffix("pt"))
+        .unwrap_or(trimmed)
+        .trim();
+    let v = numeric.parse::<f32>().ok()?;
+    (v.is_finite() && (16.0..=16_000.0).contains(&v)).then(|| v.round() as u32)
+}
+
+fn extract_svg_viewport_dimensions(svg_text: &str) -> Option<[u32; 2]> {
+    let prefix = &svg_text[..floor_char_boundary(svg_text, 16 * 1024)];
+    for tag in scan_tags(prefix, "svg") {
+        if let Some(vb) = extract_attr(tag, "viewbox").or_else(|| extract_attr(tag, "viewBox")) {
+            let nums: Vec<f32> = vb
+                .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.parse::<f32>().ok())
+                .collect();
+            if nums.len() == 4
+                && nums[2].is_finite()
+                && nums[3].is_finite()
+                && (16.0..=16_000.0).contains(&nums[2])
+                && (16.0..=16_000.0).contains(&nums[3])
+            {
+                return Some([nums[2].round() as u32, nums[3].round() as u32]);
+            }
+        }
+        if let (Some(w_raw), Some(h_raw)) =
+            (extract_attr(tag, "width"), extract_attr(tag, "height"))
+        {
+            if let (Some(w), Some(h)) = (parse_svg_len(&w_raw), parse_svg_len(&h_raw)) {
+                return Some([w, h]);
+            }
+        }
+    }
+    None
+}
+
+/// Probes natural pixel dimensions of PNG, GIF, JPEG, WebP, or SVG bytes without external crates.
+pub fn probe_image_dimensions(bytes: &[u8], media_type: &str) -> Option<[u32; 2]> {
+    if bytes.len() >= 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return valid_fxl_dim(w, h);
+    }
+    if bytes.len() >= 10 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+        let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+        return valid_fxl_dim(w, h);
+    }
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 1 < bytes.len() {
+            while i < bytes.len() && bytes[i] != 0xFF {
+                i += 1;
+            }
+            while i < bytes.len() && bytes[i] == 0xFF {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            if marker == 0x00 || marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                break;
+            }
+            if (0xC0..=0xCF).contains(&marker)
+                && !matches!(marker, 0xC4 | 0xC8 | 0xCC)
+                && seg_len >= 7
+            {
+                let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+                let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+                return valid_fxl_dim(w, h);
+            }
+            i += seg_len;
+        }
+    }
+    if bytes.len() >= 30 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        let chunk = &bytes[12..16];
+        if chunk == b"VP8X" {
+            let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+            let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+            return valid_fxl_dim(w, h);
+        }
+        if chunk == b"VP8L" && bytes[20] == 0x2F {
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            let w = (bits & 0x3FFF) + 1;
+            let h = ((bits >> 14) & 0x3FFF) + 1;
+            return valid_fxl_dim(w, h);
+        }
+        if chunk == b"VP8 " && &bytes[23..26] == b"\x9D\x01\x2A" {
+            let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF);
+            let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF);
+            return valid_fxl_dim(w, h);
+        }
+    }
+    if media_type.to_ascii_lowercase().contains("svg")
+        || std::str::from_utf8(&bytes[..bytes.len().min(512)])
+            .is_ok_and(|s| s.to_ascii_lowercase().contains("<svg"))
+    {
+        if let Ok(svg_str) = std::str::from_utf8(bytes) {
+            return extract_svg_viewport_dimensions(svg_str);
+        }
+    }
+    None
+}
+
+fn extract_fixed_viewport_fallback(
+    raw_xhtml: &str,
+    chapter_path: &str,
+    archive: &EpubArchive,
+) -> Option<[u32; 2]> {
+    let body = extract_body_inner(raw_xhtml);
+    if let Some(svg_dims) = extract_svg_viewport_dimensions(body) {
+        return Some(svg_dims);
+    }
+    let img_tags = scan_tags(body, "img");
+    let image_tags = scan_tags(body, "image");
+    let href = if img_tags.len() == 1 {
+        extract_attr(img_tags[0], "src")
+    } else if image_tags.len() == 1 {
+        extract_attr(image_tags[0], "href").or_else(|| extract_attr(image_tags[0], "xlink:href"))
+    } else {
+        None
+    }?;
+    if has_scheme_or_protocol_rel(&href) {
+        return None;
+    }
+    let resolved = resolve_relative_archive_path(chapter_path, &href)?;
+    let bytes = archive.read_entry_arc(&resolved).ok()?;
+    probe_image_dimensions(&bytes, "")
 }
 
 fn extract_and_sanitize_chapter_css(
@@ -2197,5 +2354,84 @@ mod tests {
 
         assert!(clean.contains("data-type=\"xref\""));
         assert!(clean.contains("data-code-language=\"rust\""));
+    }
+
+    #[test]
+    fn probes_png_gif_jpeg_webp_svg_dimensions_and_falls_back_in_fixed_layout() {
+        // Minimal valid PNG header (24 bytes): 1200x1600
+        let mut png = Vec::from(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".as_slice());
+        png.extend_from_slice(&1200u32.to_be_bytes());
+        png.extend_from_slice(&1600u32.to_be_bytes());
+        assert_eq!(
+            probe_image_dimensions(&png, "image/png"),
+            Some([1200, 1600])
+        );
+
+        // Minimal GIF89a header: 800x600
+        let mut gif = Vec::from(b"GIF89a".as_slice());
+        gif.extend_from_slice(&800u16.to_le_bytes());
+        gif.extend_from_slice(&600u16.to_le_bytes());
+        assert_eq!(probe_image_dimensions(&gif, "image/gif"), Some([800, 600]));
+
+        // Minimal JPEG SOF0 header: 1024x1448
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x05,
+            0xA8, // 1448
+            0x04, 0x00, // 1024
+            0x03, 0x01, 0x11, 0x00, 0xFF, 0xD9,
+        ];
+        assert_eq!(
+            probe_image_dimensions(&jpeg, "image/jpeg"),
+            Some([1024, 1448])
+        );
+
+        // SVG viewBox fallback in FXL XHTML lacking <meta name="viewport">
+        let svg_xhtml = br#"<html><body><svg viewBox="0 0 900 1280"><rect width="900" height="1280"/></svg></body></html>"#;
+        let arc = mem_archive(&[("OEBPS/p1.xhtml", std::str::from_utf8(svg_xhtml).unwrap())]);
+        let processed = process_chapter_xhtml(
+            std::str::from_utf8(svg_xhtml).unwrap(),
+            "OEBPS/p1.xhtml",
+            &arc,
+            true,
+        );
+        assert_eq!(processed.viewport, Some([900, 1280]));
+
+        // Image-only FXL XHTML fallback reading referenced PNG from archive
+        struct MemArcHandle(Vec<u8>);
+        impl omniview_core::ResourceHandle for MemArcHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(
+                &self,
+            ) -> Result<Box<dyn std::io::Read + Send>, omniview_core::AppError> {
+                Ok(Box::new(std::io::Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, omniview_core::AppError>
+            {
+                Ok(Box::new(std::io::Cursor::new(self.0.clone())))
+            }
+        }
+        let mut zip_buf = Vec::new();
+        {
+            use std::io::Write;
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("OEBPS/page.png", opts).unwrap();
+            w.write_all(&png).unwrap();
+            w.finish().unwrap();
+        }
+        let img_arc = EpubArchive::open(std::sync::Arc::new(MemArcHandle(zip_buf))).unwrap();
+        let img_xhtml = r#"<html><body><img src="page.png" alt="Manga"/></body></html>"#;
+        let img_proc = process_chapter_xhtml(img_xhtml, "OEBPS/p2.xhtml", &img_arc, true);
+        assert_eq!(img_proc.viewport, Some([1200, 1600]));
     }
 }

@@ -10,6 +10,7 @@ import {
   type EpubTabViewState,
   type EpubTextAlign,
   type EpubTocItem,
+  type EpubVerticalDirection,
   type EpubVerticalStepMode,
   type EpubWritingMode,
   type EpubWritingModeSource,
@@ -258,6 +259,7 @@ export function parsePersistedEpubState(
   const fontWeight: EpubFontWeight = raw.fontWeight === 'medium' ? 'medium' : 'normal';
   const codeLineNumbers = typeof raw.codeLineNumbers === 'boolean' ? raw.codeLineNumbers : false;
   const footnoteDisplay: EpubFootnoteDisplay = raw.footnoteDisplay === 'inline' ? 'inline' : 'popup';
+  const showRuby = typeof raw.showRuby === 'boolean' ? raw.showRuby : true;
   const splitSpineIndex =
     typeof raw.splitSpineIndex === 'number' && Number.isFinite(raw.splitSpineIndex)
       ? Math.max(0, Math.floor(raw.splitSpineIndex))
@@ -296,6 +298,7 @@ export function parsePersistedEpubState(
     fontWeight,
     codeLineNumbers,
     footnoteDisplay,
+    showRuby,
     typographyVersion: EPUB_TYPOGRAPHY_VERSION,
     splitSpineIndex,
     tocOpen,
@@ -314,12 +317,14 @@ export function captureVisibleBlockIndex(
   writingMode: EpubWritingMode,
   isPaginated: boolean,
   fallbackBlockIndex: number,
+  verticalDirection: EpubVerticalDirection = 'rl',
 ): number {
   const blocks = article.querySelectorAll<HTMLElement>('[data-ov-block]');
   const len = blocks.length;
   if (len === 0) return fallbackBlockIndex;
   const stageRect = stage.getBoundingClientRect();
   if (stageRect.width <= 0 && stageRect.height <= 0) return fallbackBlockIndex;
+  const isVerticalRtl = writingMode === 'vertical' && verticalDirection === 'rl';
 
   const isVisible = (rect: DOMRect): boolean => {
     if (rect.width <= 0 && rect.height <= 0) return false;
@@ -350,12 +355,11 @@ export function captureVisibleBlockIndex(
         lo = mid + 1;
         continue;
       }
-      const pastOrInView =
-        writingMode === 'vertical'
-          ? rect.left <= stageRect.right - 2
-          : isPaginated
-            ? rect.right > stageRect.left + 2
-            : rect.bottom >= stageRect.top + 4;
+      const pastOrInView = isVerticalRtl
+        ? rect.left <= stageRect.right - 2
+        : isPaginated || writingMode === 'vertical'
+          ? rect.right > stageRect.left + 2
+          : rect.bottom >= stageRect.top + 4;
       if (pastOrInView) {
         candidate = mid;
         hi = mid - 1;
@@ -423,9 +427,10 @@ export function resolvePageScrollLeft(
   targetPage: number,
   pageStride: number,
   writingMode: EpubWritingMode,
+  verticalDirection: EpubVerticalDirection = 'rl',
 ): number {
   const offset = Math.max(0, targetPage) * pageStride;
-  return writingMode === 'vertical' ? -offset : offset;
+  return writingMode === 'vertical' && verticalDirection === 'rl' ? -offset : offset;
 }
 
 export function resolvePageFromScrollLeft(
@@ -625,13 +630,17 @@ export function captureVerticalLineAnchor(
   stage: HTMLElement,
   article: HTMLElement,
   fallbackBlockIndex: number,
+  verticalDirection: EpubVerticalDirection = 'rl',
 ): VerticalLineAnchor {
   const stageRect = stage.getBoundingClientRect();
   if (stageRect.width <= 0 || stageRect.height <= 0) {
     return { blockIndex: fallbackBlockIndex, charOffset: 0, intraBlockRatio: 0 };
   }
 
-  const probeXs = [stageRect.right - 20, stageRect.right - 36, stageRect.right - 56];
+  const probeXs =
+    verticalDirection === 'lr'
+      ? [stageRect.left + 20, stageRect.left + 36, stageRect.left + 56]
+      : [stageRect.right - 20, stageRect.right - 36, stageRect.right - 56];
   const probeYs = [
     stageRect.top + 36,
     stageRect.top + stageRect.height * 0.25,
@@ -755,22 +764,23 @@ export function captureVisibleAnchor(
   isPaginated: boolean,
   fallbackBlockIndex: number,
   fallbackCharOffset = 0,
+  verticalDirection: EpubVerticalDirection = 'rl',
 ): { blockIndex: number; charOffset: number } {
   const stageRect = stage.getBoundingClientRect();
   const hasStageRect = stageRect.width > 0 && stageRect.height > 0;
+  const isVerticalRtl = writingMode === 'vertical' && verticalDirection === 'rl';
   if (hasStageRect) {
-    const probes: Array<[number, number]> =
-      writingMode === 'vertical'
-        ? [
-            [stageRect.right - 20, stageRect.top + 36],
-            [stageRect.right - 36, stageRect.top + stageRect.height * 0.25],
-            [stageRect.right - 56, stageRect.top + stageRect.height * 0.5],
-          ]
-        : [
-            [stageRect.left + 16, stageRect.top + 16],
-            [stageRect.left + 32, stageRect.top + 28],
-            [stageRect.left + 56, stageRect.top + 48],
-          ];
+    const probes: Array<[number, number]> = isVerticalRtl
+      ? [
+          [stageRect.right - 20, stageRect.top + 36],
+          [stageRect.right - 36, stageRect.top + stageRect.height * 0.25],
+          [stageRect.right - 56, stageRect.top + stageRect.height * 0.5],
+        ]
+      : [
+          [stageRect.left + 16, stageRect.top + 16],
+          [stageRect.left + 32, stageRect.top + 28],
+          [stageRect.left + 56, stageRect.top + 48],
+        ];
     for (const [x, y] of probes) {
       if (x < stageRect.left || x > stageRect.right || y < stageRect.top || y > stageRect.bottom) {
         continue;
@@ -796,6 +806,7 @@ export function captureVisibleAnchor(
     writingMode,
     isPaginated,
     fallbackBlockIndex,
+    verticalDirection,
   );
   if (!hasStageRect) {
     return {
@@ -808,12 +819,11 @@ export function captureVisibleAnchor(
     return { blockIndex, charOffset: 0 };
   }
   const rect = blockEl.getBoundingClientRect();
-  const spansLeadingEdge =
-    writingMode === 'vertical'
-      ? rect.right > stageRect.right + 4
-      : isPaginated
-        ? rect.left < stageRect.left - 8
-        : rect.top < stageRect.top - 4;
+  const spansLeadingEdge = isVerticalRtl
+    ? rect.right > stageRect.right + 4
+    : isPaginated || writingMode === 'vertical'
+      ? rect.left < stageRect.left - 8
+      : rect.top < stageRect.top - 4;
   if (!spansLeadingEdge) {
     return { blockIndex, charOffset: 0 };
   }
@@ -834,12 +844,11 @@ export function captureVisibleAnchor(
     const r = range.getBoundingClientRect();
     if (r.width <= 0 && r.height <= 0) break;
     probeMeasured = true;
-    const inOrAfterEdge =
-      writingMode === 'vertical'
-        ? r.right <= stageRect.right - 2
-        : isPaginated
-          ? r.right > stageRect.left + 2
-          : r.bottom >= stageRect.top + 4;
+    const inOrAfterEdge = isVerticalRtl
+      ? r.right <= stageRect.right - 2
+      : isPaginated || writingMode === 'vertical'
+        ? r.right > stageRect.left + 2
+        : r.bottom >= stageRect.top + 4;
     if (inOrAfterEdge) {
       best = mid;
       hi = mid - 1;
@@ -857,12 +866,13 @@ export function captureVisibleAnchor(
 }
 
 /**
- * Resolves the positive horizontal pixel distance from the right start edge of `article`
+ * Resolves the positive horizontal pixel distance from the leading start edge of `article`
  * to the vertical line identified by `anchor`.
  */
 export function resolveVerticalAnchorDistance(
   article: HTMLElement,
   anchor: VerticalLineAnchor,
+  verticalDirection: EpubVerticalDirection = 'rl',
 ): number | null {
   const blockEl = article.querySelector<HTMLElement>(`[data-ov-block="${anchor.blockIndex}"]`);
   if (!blockEl) return null;
@@ -874,10 +884,16 @@ export function resolveVerticalAnchorDistance(
   if (charRange && typeof charRange.getBoundingClientRect === 'function') {
     const charRect = charRange.getBoundingClientRect();
     if (charRect.width > 0 || charRect.height > 0) {
-      return Math.max(0, articleRect.right - charRect.right);
+      return verticalDirection === 'lr'
+        ? Math.max(0, charRect.left - articleRect.left)
+        : Math.max(0, articleRect.right - charRect.right);
     }
   }
 
+  if (verticalDirection === 'lr') {
+    const blockStartFromLeft = Math.max(0, blockRect.left - articleRect.left);
+    return Math.max(0, blockStartFromLeft + anchor.intraBlockRatio * blockRect.width);
+  }
   const blockStartFromRight = Math.max(0, articleRect.right - blockRect.right);
   return Math.max(0, blockStartFromRight + anchor.intraBlockRatio * blockRect.width);
 }

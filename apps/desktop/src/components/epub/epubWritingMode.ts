@@ -2,11 +2,14 @@ import type {
   EpubBookInfo,
   EpubTabViewState,
   EpubTextDirection,
+  EpubVerticalDirection,
   EpubWritingMode,
 } from '../../types/epub';
 
 export interface EpubAutoLayout {
   writingMode: EpubWritingMode;
+  /** Block progression direction for vertical writing: `'rl'` (CJK) or `'lr'` (Mongolian, etc.). */
+  verticalDirection: EpubVerticalDirection;
   /** Inline direction of the book text; always `ltr` for vertical books. */
   direction: EpubTextDirection;
 }
@@ -14,7 +17,9 @@ export interface EpubAutoLayout {
 type BookLayoutSignals = Pick<
   EpubBookInfo,
   'language' | 'page_progression' | 'writing_mode_hint' | 'direction_hint'
->;
+> & {
+  rendition_layout?: string;
+};
 
 interface TextInfo {
   direction?: string;
@@ -47,12 +52,13 @@ function asDirection(value: string | null | undefined): EpubTextDirection | null
 
 /**
  * Layout a book asks for, strongest signal first:
- * 1. the writing mode the publication declares (OPF meta or root styling, reported by the core);
- * 2. otherwise right-to-left page progression for a book whose text does not run right-to-left
- *    means vertical writing (CJK and other top-to-bottom scripts);
- * 3. otherwise horizontal.
- *
- * Only `vertical-rl` is rendered vertically; `vertical-lr` falls back to horizontal.
+ * 1. the writing mode the publication declares (OPF meta or root styling, reported by the core),
+ *    supporting both `vertical-rl` and `vertical-lr`;
+ * 2. fixed-layout (`pre-paginated`) books stay horizontal (e.g. RTL manga use page progression
+ *    for spread/turn order rather than CSS vertical text writing);
+ * 3. otherwise right-to-left page progression for a book whose text does not run right-to-left
+ *    means vertical-rl writing (CJK top-to-bottom scripts);
+ * 4. otherwise horizontal.
  */
 export function resolveBookLayout(
   book: BookLayoutSignals,
@@ -60,14 +66,25 @@ export function resolveBookLayout(
 ): EpubAutoLayout {
   const direction = asDirection(book.direction_hint) ?? languageDirection ?? 'ltr';
   let writingMode: EpubWritingMode;
+  let verticalDirection: EpubVerticalDirection = 'rl';
   if (book.writing_mode_hint === 'vertical-rl') {
     writingMode = 'vertical';
+    verticalDirection = 'rl';
+  } else if (book.writing_mode_hint === 'vertical-lr') {
+    writingMode = 'vertical';
+    verticalDirection = 'lr';
   } else if (book.writing_mode_hint) {
+    writingMode = 'horizontal';
+  } else if (book.rendition_layout === 'pre-paginated') {
     writingMode = 'horizontal';
   } else {
     writingMode = book.page_progression === 'rtl' && direction !== 'rtl' ? 'vertical' : 'horizontal';
   }
-  return { writingMode, direction: writingMode === 'vertical' ? 'ltr' : direction };
+  return {
+    writingMode,
+    verticalDirection,
+    direction: writingMode === 'vertical' ? 'ltr' : direction,
+  };
 }
 
 /**
@@ -80,7 +97,7 @@ export function resolveBookLayout(
  */
 export function reconcileSavedWritingMode(
   saved: Pick<EpubTabViewState, 'writingMode' | 'writingModeSource'>,
-  auto: EpubAutoLayout,
+  auto: Pick<EpubAutoLayout, 'writingMode' | 'direction'>,
 ): EpubWritingMode | null {
   if (saved.writingModeSource === 'user') return null;
   if (saved.writingModeSource === 'auto') {

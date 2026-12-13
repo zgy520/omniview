@@ -649,6 +649,7 @@
     "weight_medium": "중간",
     "font_system_sans": "시스템 고딕",
     "code_line_numbers": "코드 줄 번호",
+    "show_ruby": "루비 표시",
     "media_unavailable": "내장 미디어를 재생할 수 없습니다.",
     "missing_anchor_hint": "대상 앵커가 없어 장 처음으로 이동했습니다.",
     "stale_anchor_hint": "저장된 위치 앵커가 유효하지 않거나 책 범위를 벗어났습니다.",

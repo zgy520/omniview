@@ -408,15 +408,22 @@ impl EpubViewerSession {
         self.chapter_process_count
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
-        let is_fixed_layout = self.package.rendition_layout == "pre-paginated"
-            || item
-                .properties
-                .split_whitespace()
-                .any(|p| p == "rendition:layout-pre-paginated");
+        let mut item_layout_override: Option<bool> = None;
+        for prop in item.properties.split_whitespace() {
+            if prop == "rendition:layout-pre-paginated" {
+                item_layout_override = Some(true);
+            } else if prop == "rendition:layout-reflowable" {
+                item_layout_override = Some(false);
+            }
+        }
+        let is_fixed_layout =
+            item_layout_override.unwrap_or(self.package.rendition_layout == "pre-paginated");
 
         let (processed_html, processed_css, processed_viewport, processed_root) =
             if is_image_spine_media_type(&item.media_type) {
-                let _ = self.archive.read_entry_arc(&item.href)?;
+                let raw_bytes = self.archive.read_entry_arc(&item.href)?;
+                let viewport =
+                    crate::sanitize::probe_image_dimensions(&raw_bytes, &item.media_type);
                 let encoded_href = percent_encode_archive_path(&item.href);
                 let alt_source = self
                     .package
@@ -430,7 +437,7 @@ impl EpubViewerSession {
                     escape_html_attr(alt_source)
                 );
                 let css = ".ov-epub-image-spine{margin:0;display:flex;align-items:center;justify-content:center;min-height:100%;}.ov-epub-image-spine img{max-width:100%;max-height:100%;object-fit:contain;}".to_string();
-                (html, css, None, EpubChapterRoot::default())
+                (html, css, viewport, EpubChapterRoot::default())
             } else {
                 let raw_bytes = self.archive.read_entry_arc(&item.href)?;
                 let raw_text = decode_text_bytes(&raw_bytes);
@@ -1395,5 +1402,41 @@ mod tests {
             .as_deref()
             .is_some_and(|p| p.contains("beta") && !p.contains("にほんご")));
         assert!(previews[1].stale);
+    }
+
+    #[test]
+    fn per_item_rendition_layout_overrides_package_and_image_spine_populates_viewport() {
+        let mut png = Vec::from(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".as_slice());
+        png.extend_from_slice(&1400u32.to_be_bytes());
+        png.extend_from_slice(&2000u32.to_be_bytes());
+        let handle = build_mem_epub(&[
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            ),
+            (
+                "OEBPS/content.opf",
+                br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Manga Mix</dc:title><dc:language>ja</dc:language><meta property="rendition:layout">pre-paginated</meta><meta property="rendition:spread">both</meta></metadata><manifest><item id="m0" href="images/p0.png" media-type="image/png"/><item id="m1" href="text/afterword.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="rtl"><itemref idref="m0" properties="page-spread-right"/><itemref idref="m1" properties="rendition:layout-reflowable"/></spine></package>"#,
+            ),
+            ("OEBPS/images/p0.png", &png),
+            (
+                "OEBPS/text/afterword.xhtml",
+                br#"<html><body><p>Reflowable afterword in fixed-layout manga.</p></body></html>"#,
+            ),
+        ]);
+        let session = EpubViewerSession::open(handle).unwrap();
+        let info = session.book_info();
+        assert_eq!(info.page_progression, "rtl");
+        assert!(info.spine[0].properties.contains("page-spread-right"));
+
+        let ch0 = session.read_chapter(0).unwrap();
+        assert!(ch0.is_fixed_layout);
+        assert_eq!(ch0.fixed_viewport, Some([1400, 2000]));
+
+        let ch1 = session.read_chapter(1).unwrap();
+        assert!(
+            !ch1.is_fixed_layout,
+            "spine item rendition:layout-reflowable must override package pre-paginated"
+        );
     }
 }

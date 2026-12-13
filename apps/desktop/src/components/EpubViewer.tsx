@@ -178,8 +178,9 @@ export function EpubViewer({
   const nav = useEpubNavigation({
     view,
     pos,
+    book,
     chapter,
-    fxlPartnerChapter: loader.fxlPartnerChapter,
+    fxlSpreadSlot: loader.fxlSpreadSlot,
     isPaginated,
     isFixedLayout,
     loadChapter,
@@ -631,6 +632,7 @@ export function EpubViewer({
             processedHtml={processedHtml}
             processedCss={processedCss}
             fxlPartnerChapter={loader.fxlPartnerChapter}
+            fxlVisualOrder={loader.fxlSpreadSlot?.visualOrder ?? 'ltr'}
             isFixedLayout={isFixedLayout}
             isPaginated={isPaginated}
             hidePaginatedScrollbar={hidePaginatedScrollbar}

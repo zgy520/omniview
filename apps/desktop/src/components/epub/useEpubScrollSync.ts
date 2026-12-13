@@ -38,7 +38,7 @@ export function useEpubScrollSync({
   footnoteOpenedAtRef,
   closeFootnote,
 }: EpubScrollSyncOptions) {
-  const { writingMode } = view;
+  const { writingMode, verticalDirection } = view;
   const {
     stageRef,
     contentRef,
@@ -107,6 +107,7 @@ export function useEpubScrollSync({
         isPaginated,
         blockIndexRef.current,
         charOffsetRef.current,
+        verticalDirection,
       );
       if (captured.blockIndex !== blockIndexRef.current) {
         blockIndexRef.current = captured.blockIndex;
@@ -125,7 +126,7 @@ export function useEpubScrollSync({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isPaginated, writingMode, chapter],
+    [isPaginated, writingMode, verticalDirection, chapter],
   );
 
   const scrollToPage = useCallback(
@@ -139,7 +140,7 @@ export function useEpubScrollSync({
           (writingMode === 'horizontal'
             ? Math.max(240, stage.clientWidth || stageSize.w) + COLUMN_GAP
             : Math.max(200, stage.clientWidth || stageSize.w));
-        const nextLeft = resolvePageScrollLeft(targetPage, stride, writingMode);
+        const nextLeft = resolvePageScrollLeft(targetPage, stride, writingMode, verticalDirection);
         armIgnoreScrollSync(140, { left: nextLeft, top: 0 });
         stage.scrollTop = 0;
         stage.scrollLeft = nextLeft;
@@ -151,7 +152,7 @@ export function useEpubScrollSync({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [armIgnoreScrollSync, writingMode, stageSize.w, syncVisibleBlock],
+    [armIgnoreScrollSync, writingMode, verticalDirection, stageSize.w, syncVisibleBlock],
   );
 
   const scrollToVerticalPixel = useCallback(
@@ -170,7 +171,7 @@ export function useEpubScrollSync({
           )
         : targetAbsOffset;
       const clampedAbs = Math.max(0, Math.min(maxScroll, targetAbsOffset));
-      const nextLeft = clampedAbs > 0 ? -clampedAbs : 0;
+      const nextLeft = verticalDirection === 'lr' ? clampedAbs : clampedAbs > 0 ? -clampedAbs : 0;
       armIgnoreScrollSync(140, { left: nextLeft, top: 0 });
       if (stage) {
         stage.scrollTop = 0;
@@ -179,12 +180,12 @@ export function useEpubScrollSync({
           syncVisibleBlock(stage, contentRef.current, !preserveStableAnchor);
         }
       }
-      const snapped = resolvePageFromScrollLeft(-clampedAbs, pageStride, totalPageCount);
+      const snapped = resolvePageFromScrollLeft(nextLeft, pageStride, totalPageCount);
       pageIndexRef.current = snapped;
       setPageIndex(snapped);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [armIgnoreScrollSync, stageSize.w, syncVisibleBlock],
+    [armIgnoreScrollSync, verticalDirection, stageSize.w, syncVisibleBlock],
   );
 
   // Scroll/snap an arbitrary element or UTF-16 char offset inside the stage
@@ -235,22 +236,26 @@ export function useEpubScrollSync({
       } else if (isPaginated) {
         const stageRect = stage.getBoundingClientRect();
         const rect = targetRect ?? el.getBoundingClientRect();
-        const rightOffset =
-          stageRect.right > 0
-            ? stageRect.right - rect.right + Math.abs(stage.scrollLeft)
-            : Math.max(0, rect.left);
+        const edgeOffset =
+          verticalDirection === 'lr'
+            ? rect.left - stageRect.left + Math.max(0, stage.scrollLeft)
+            : stageRect.right > 0
+              ? stageRect.right - rect.right + Math.abs(stage.scrollLeft)
+              : Math.max(0, rect.left);
         const targetPage = Math.max(
           0,
-          Math.min(totalPageCount - 1, Math.floor(Math.max(0, rightOffset) / pageStride)),
+          Math.min(totalPageCount - 1, Math.floor(Math.max(0, edgeOffset) / pageStride)),
         );
         scrollToPage(targetPage, pageStride, preserveStableAnchor);
       } else if (targetRect && writingMode === 'vertical') {
         const stageRect = stage.getBoundingClientRect();
-        const rightOffset =
-          stageRect.right > 0
-            ? stageRect.right - targetRect.right + Math.abs(stage.scrollLeft)
-            : Math.max(0, targetRect.left);
-        scrollToVerticalPixel(Math.max(0, Math.round(rightOffset)), pageStride, totalPageCount, preserveStableAnchor);
+        const edgeOffset =
+          verticalDirection === 'lr'
+            ? targetRect.left - stageRect.left + Math.max(0, stage.scrollLeft)
+            : stageRect.right > 0
+              ? stageRect.right - targetRect.right + Math.abs(stage.scrollLeft)
+              : Math.max(0, targetRect.left);
+        scrollToVerticalPixel(Math.max(0, Math.round(edgeOffset)), pageStride, totalPageCount, preserveStableAnchor);
       } else if (targetRect && stage.clientHeight > 0) {
         const stageRect = stage.getBoundingClientRect();
         const delta = targetRect.top - stageRect.top - Math.max(24, stageRect.height * 0.25);
@@ -310,7 +315,12 @@ export function useEpubScrollSync({
           scrollSnapTimerRef.current = null;
           const activeStage = stageRef.current;
           if (!activeStage || ignoreScrollSyncRef.current) return;
-          const expectedLeft = resolvePageScrollLeft(snapped, pageStride, writingMode);
+          const expectedLeft = resolvePageScrollLeft(
+            snapped,
+            pageStride,
+            writingMode,
+            verticalDirection,
+          );
           if (Math.abs(activeStage.scrollLeft - expectedLeft) > 2) {
             armIgnoreScrollSync(100);
             activeStage.scrollLeft = expectedLeft;

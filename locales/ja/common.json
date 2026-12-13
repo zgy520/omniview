@@ -649,6 +649,7 @@
     "weight_medium": "中太",
     "font_system_sans": "システムゴシック",
     "code_line_numbers": "コード行番号",
+    "show_ruby": "ルビ表示",
     "media_unavailable": "埋め込みメディアを再生できません。",
     "missing_anchor_hint": "対象アンカーが見つからないため章の先頭へ移動しました。",
     "stale_anchor_hint": "保存された位置アンカーが無効か書籍の範囲外です。",

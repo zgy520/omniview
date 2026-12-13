@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, type MouseEvent, type RefObject, type WheelEvent } from 'react';
 import { useAppStore } from '../../store/appStore';
 import type {
+  EpubBookInfo,
   EpubChapterContent,
   EpubLayoutMode,
   EpubVerticalStepMode,
@@ -15,6 +16,7 @@ import {
 } from '../../utils/shortcut';
 import { emitZoomFeedback } from '../../utils/viewportFitRegistry';
 import { isElementNode, ownerDocumentOf } from './epubDom';
+import type { FxlSpreadSlot } from './epubFxlSpread';
 import {
   captureVerticalLineAnchor,
   captureVisibleAnchor,
@@ -29,8 +31,9 @@ import type { EpubViewState } from './useEpubViewState';
 interface EpubNavigationOptions {
   view: EpubViewState;
   pos: EpubPositionState;
+  book: EpubBookInfo | null;
   chapter: EpubChapterContent | null;
-  fxlPartnerChapter: EpubChapterContent | null;
+  fxlSpreadSlot: FxlSpreadSlot | null;
   isPaginated: boolean;
   isFixedLayout: boolean;
   loadChapter: EpubLoadChapter;
@@ -51,8 +54,9 @@ interface EpubNavigationOptions {
 export function useEpubNavigation({
   view,
   pos,
+  book,
   chapter,
-  fxlPartnerChapter,
+  fxlSpreadSlot,
   isPaginated,
   isFixedLayout,
   loadChapter,
@@ -69,6 +73,8 @@ export function useEpubNavigation({
     setLayout,
     writingMode,
     setWritingMode,
+    textDirection,
+    verticalDirection,
     verticalStepMode,
     setVerticalStepMode,
     fontSize,
@@ -76,7 +82,6 @@ export function useEpubNavigation({
     applyFontSize,
     lineHeight,
     writingModeSourceRef,
-    fxlSpreadEnabled,
     applyFxlZoom,
     stepFxlZoom,
   } = view;
@@ -111,6 +116,12 @@ export function useEpubNavigation({
   const lastWheelFlipRef = useRef<number>(0);
   const actionsRef = useRef({ onFindStep, onPrint, onToggleProperties });
   actionsRef.current = { onFindStep, onPrint, onToggleProperties };
+  const isRtlProgression =
+    writingMode === 'vertical'
+      ? verticalDirection === 'rl'
+      : isFixedLayout
+        ? book?.page_progression === 'rtl'
+        : book?.page_progression === 'rtl' || textDirection === 'rtl';
 
   const currentNavLocation = useCallback(
     () => ({
@@ -154,6 +165,13 @@ export function useEpubNavigation({
       if (!chapter) return;
       closeFootnote(false);
       preservedVerticalAnchorRef.current = null;
+      if (isFixedLayout) {
+        const target = delta > 0 ? fxlSpreadSlot?.nextSpreadIndex : fxlSpreadSlot?.prevSpreadIndex;
+        if (target !== null && target !== undefined) {
+          void loadChapter(target, 0, null, delta > 0 ? 'start' : 'end');
+        }
+        return;
+      }
       if (isPaginated && !(writingMode === 'vertical' && verticalStepMode === 'line')) {
         const nextPage = pageIndexRef.current + delta;
         if (nextPage >= 0 && nextPage < totalPages) {
@@ -192,17 +210,6 @@ export function useEpubNavigation({
         }
         return;
       }
-      if (delta > 0 && isFixedLayout && fxlSpreadEnabled && fxlPartnerChapter) {
-        if (fxlPartnerChapter.next_index !== null) {
-          void loadChapter(fxlPartnerChapter.next_index, 0, null, 'start');
-        }
-        return;
-      }
-      if (delta < 0 && isFixedLayout && fxlSpreadEnabled && chapter.prev_index !== null && chapter.prev_index > 1) {
-        const pairLeft = chapter.prev_index % 2 === 0 ? chapter.prev_index - 1 : chapter.prev_index;
-        void loadChapter(pairLeft, 0, null, 'end');
-        return;
-      }
       if (delta > 0 && chapter.next_index !== null) {
         void loadChapter(chapter.next_index, 0, null, 'start');
       } else if (delta < 0 && chapter.prev_index !== null) {
@@ -217,8 +224,7 @@ export function useEpubNavigation({
       chapter,
       isPaginated,
       isFixedLayout,
-      fxlSpreadEnabled,
-      fxlPartnerChapter,
+      fxlSpreadSlot,
       totalPages,
       writingMode,
       verticalStepMode,
@@ -314,7 +320,12 @@ export function useEpubNavigation({
         const anchor =
           preservedVerticalAnchorRef.current?.spineIndex === chapter.spine_index
             ? preservedVerticalAnchorRef.current.anchor
-            : captureVerticalLineAnchor(stage, article, blockIndexRef.current);
+            : captureVerticalLineAnchor(
+                stage,
+                article,
+                blockIndexRef.current,
+                verticalDirection,
+              );
         preservedVerticalAnchorRef.current = { spineIndex: chapter.spine_index, anchor };
         pendingVerticalRestoreRef.current = {
           spineIndex: chapter.spine_index,
@@ -343,6 +354,7 @@ export function useEpubNavigation({
             isPaginated,
             blockIndexRef.current,
             charOffsetRef.current,
+            verticalDirection,
           )
         : { blockIndex: blockIndexRef.current, charOffset: charOffsetRef.current };
     if (live.blockIndex !== blockIndexRef.current) {
@@ -370,7 +382,7 @@ export function useEpubNavigation({
       const anchor =
         preservedVerticalAnchorRef.current?.spineIndex === chapter.spine_index
           ? preservedVerticalAnchorRef.current.anchor
-          : captureVerticalLineAnchor(stage, article, liveBlock);
+          : captureVerticalLineAnchor(stage, article, liveBlock, verticalDirection);
       preservedVerticalAnchorRef.current = { spineIndex: chapter.spine_index, anchor };
       pendingVerticalRestoreRef.current = {
         spineIndex: chapter.spine_index,
@@ -527,31 +539,33 @@ export function useEpubNavigation({
       }
       if (e.key === 'ArrowRight') {
         e.preventDefault();
-        if (writingMode === 'vertical') {
+        const dir = isRtlProgression ? -1 : 1;
+        if (writingMode === 'vertical' && !isFixedLayout) {
           if (e.shiftKey) {
-            stepVerticalLines(-1);
+            stepVerticalLines(dir);
           } else if (verticalStepMode === 'line') {
-            stepVerticalLines(-2);
+            stepVerticalLines(dir * 2);
           } else {
-            stepPageOrChapter(-1);
+            stepPageOrChapter(dir);
           }
         } else {
-          stepPageOrChapter(1);
+          stepPageOrChapter(dir);
         }
         return true;
       }
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        if (writingMode === 'vertical') {
+        const dir = isRtlProgression ? 1 : -1;
+        if (writingMode === 'vertical' && !isFixedLayout) {
           if (e.shiftKey) {
-            stepVerticalLines(1);
+            stepVerticalLines(dir);
           } else if (verticalStepMode === 'line') {
-            stepVerticalLines(2);
+            stepVerticalLines(dir * 2);
           } else {
-            stepPageOrChapter(1);
+            stepPageOrChapter(dir);
           }
         } else {
-          stepPageOrChapter(-1);
+          stepPageOrChapter(dir);
         }
         return true;
       }
@@ -581,6 +595,8 @@ export function useEpubNavigation({
     stepVerticalLines,
     scrollByScreen,
     writingMode,
+    verticalDirection,
+    isRtlProgression,
     verticalStepMode,
     isPaginated,
     isFixedLayout,
@@ -657,9 +673,9 @@ export function useEpubNavigation({
     const point = toTopClientPoint(targetEl ?? stage, e.clientX, e.clientY);
     const ratioX = (point.x - rect.left) / width;
     if (ratioX <= 0.14) {
-      stepPageOrChapter(writingMode === 'vertical' ? 1 : -1);
+      stepPageOrChapter(isRtlProgression ? 1 : -1);
     } else if (ratioX >= 0.86) {
-      stepPageOrChapter(writingMode === 'vertical' ? -1 : 1);
+      stepPageOrChapter(isRtlProgression ? -1 : 1);
     }
   }
 

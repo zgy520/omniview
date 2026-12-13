@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
 import { getViewerState } from '../../store/appStore';
@@ -9,6 +9,7 @@ import type {
   EpubTabViewState,
 } from '../../types/engine';
 import type { EpubFootnoteData } from './EpubFootnotePopover';
+import { resolveFxlSpread } from './epubFxlSpread';
 import { parsePersistedEpubState } from './epubPagination';
 import { reconcileSavedWritingMode, resolveBookLayout } from './epubWritingMode';
 import type { EpubPositionState } from './useEpubPositionState';
@@ -40,6 +41,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
     initialMetaRef,
     writingModeSourceRef,
     setTextDirection,
+    setVerticalDirection,
     setWritingMode,
     setLayout,
     setVerticalStepMode,
@@ -74,8 +76,20 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
   const [fxlPartnerChapter, setFxlPartnerChapter] = useState<EpubChapterContent | null>(null);
   const chapterLoadSeqRef = useRef<number>(0);
 
+  const currentSpineProps = chapter
+    ? (book?.spine[chapter.spine_index]?.properties ?? '')
+    : '';
+  const itemOverridesReflowable = currentSpineProps
+    .split(/\s+/)
+    .includes('rendition:layout-reflowable');
   const isFixedLayout =
-    Boolean(chapter?.is_fixed_layout) || book?.rendition_layout === 'pre-paginated';
+    Boolean(chapter?.is_fixed_layout) ||
+    (!itemOverridesReflowable && book?.rendition_layout === 'pre-paginated');
+
+  const fxlSpreadSlot = useMemo(() => {
+    if (!isFixedLayout || !book || !chapter) return null;
+    return resolveFxlSpread(book, chapter.spine_index, fxlSpreadEnabled);
+  }, [isFixedLayout, book, chapter, fxlSpreadEnabled]);
 
   const chapterCacheRef = useRef<{ docId: number; map: Map<number, EpubChapterContent> }>({
     docId: tab.doc_id,
@@ -199,13 +213,18 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
     [tab.doc_id, spineIndex, chapter, cacheChapter, formatEpubLoadError],
   );
 
-  // Background prefetch adjacent chapters (`next_index` & `prev_index`) into bounded LRU cache
+  // Background prefetch adjacent chapters/spreads into bounded LRU cache
   useEffect(() => {
     if (!chapter || !book) return;
-    const rawTargets = [chapter.next_index, chapter.prev_index];
-    if (isFixedLayout && chapter.next_index !== null && chapter.next_index + 1 < book.spine.length) {
-      rawTargets.push(chapter.next_index + 1);
-    }
+    const rawTargets = isFixedLayout && fxlSpreadSlot
+      ? [
+          fxlSpreadSlot.nextSpreadIndex,
+          fxlSpreadSlot.nextSpreadIndex !== null
+            ? resolveFxlSpread(book, fxlSpreadSlot.nextSpreadIndex, fxlSpreadEnabled).partnerIndex
+            : null,
+          fxlSpreadSlot.prevSpreadIndex,
+        ]
+      : [chapter.next_index, chapter.prev_index];
     const targets = rawTargets.filter(
       (idx): idx is number =>
         idx !== null && idx !== undefined && !chapterCacheRef.current.map.has(idx),
@@ -227,20 +246,19 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [tab.doc_id, book, chapter, isFixedLayout, cacheChapter]);
+  }, [tab.doc_id, book, chapter, isFixedLayout, fxlSpreadSlot, fxlSpreadEnabled, cacheChapter]);
 
-  // Load FXL partner page when two-page fixed-layout spread is active
+  // Load FXL partner page honoring page progression & spine `page-spread-*` properties
   useEffect(() => {
-    if (!isFixedLayout || !fxlSpreadEnabled || !chapter || !book) {
+    if (!isFixedLayout || !fxlSpreadEnabled || !chapter || !book || !fxlSpreadSlot) {
       setFxlPartnerChapter(null);
       return;
     }
-    // Keep page 0 (cover) standalone; pair subsequent pages (1+2, 3+4, ...)
-    if (chapter.spine_index === 0 || chapter.spine_index % 2 === 0 || chapter.next_index === null) {
+    const partnerIdx = fxlSpreadSlot.partnerIndex;
+    if (partnerIdx === null) {
       setFxlPartnerChapter(null);
       return;
     }
-    const partnerIdx = chapter.next_index;
     const cached = chapterCacheRef.current.map.get(partnerIdx);
     if (cached) {
       setFxlPartnerChapter(cached);
@@ -260,7 +278,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
     return () => {
       cancelled = true;
     };
-  }, [tab.doc_id, isFixedLayout, fxlSpreadEnabled, chapter, book, cacheChapter]);
+  }, [tab.doc_id, isFixedLayout, fxlSpreadEnabled, chapter, book, fxlSpreadSlot, cacheChapter]);
 
   // Initial load: book metadata + CFI resolution
   useEffect(() => {
@@ -280,6 +298,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
           parsePersistedEpubState(initialMetaRef.current.viewState);
         const autoLayout = resolveBookLayout(info);
         setTextDirection(autoLayout.direction);
+        setVerticalDirection(autoLayout.verticalDirection);
         if (!curSaved) {
           writingModeSourceRef.current.source = 'auto';
           if (autoLayout.writingMode === 'vertical') {
@@ -367,6 +386,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
     loadError,
     setLoadError,
     fxlPartnerChapter,
+    fxlSpreadSlot,
     isFixedLayout,
     chapterCacheRef,
     cacheChapter,

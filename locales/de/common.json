@@ -649,6 +649,7 @@
     "weight_medium": "Mittel",
     "font_system_sans": "System-Sans",
     "code_line_numbers": "Code-Zeilennr.",
+    "show_ruby": "Ruby anzeigen",
     "media_unavailable": "Eingebettetes Medium nicht abspielbar.",
     "missing_anchor_hint": "Zielanker nicht gefunden; Kapitelanfang geöffnet.",
     "stale_anchor_hint": "Der gespeicherte Leseanker ist ungültig oder liegt außerhalb des Buchs.",
