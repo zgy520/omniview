@@ -408,6 +408,54 @@ fn main() {
     assert_eq!(provider.active_worker_count(), 1);
 
     drop(sessions);
+
+    // 6. Idle TTL auto-hibernation & transparent wake on subsequent render
+    let ttl_provider = PdfViewerProvider::new(Some(Arc::new(BundledPdfiumResolver(dll))))
+        .with_worker_config(worker_cfg(&exe, 2).with_idle_ttl(Some(Duration::from_millis(120))));
+    let ttl_uri = ResourceUri::parse("file:///D:/pdfs/idle_ttl.pdf").expect("uri");
+    let ttl_handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+        uri: ttl_uri.clone(),
+        bytes: rich_pdf,
+    });
+    let ttl_doc = ttl_provider
+        .open(&OpenRequest {
+            uri: &ttl_uri,
+            display_name: "idle_ttl.pdf",
+            mime_or_ext: "pdf",
+            handle: ttl_handle,
+        })
+        .expect("open ttl pdf");
+    assert_eq!(ttl_doc.outline().expect("ttl outline").len(), 1);
+    assert_eq!(ttl_provider.active_worker_count(), 1);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while ttl_provider.active_worker_count() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        ttl_provider.active_worker_count(),
+        0,
+        "idle worker should auto-hibernate after idle_ttl expires"
+    );
+
+    let ttl_ctx = InvokeContext {
+        doc_id: 100,
+        doc_uri: &ttl_uri,
+        request_id: 3,
+        cancel: CancelToken::new(),
+        sink: Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        }),
+    };
+    let woken = ttl_doc
+        .as_asset_provider()
+        .expect("asset")
+        .read_asset("page/0", Some("scale=1.5"), &ttl_ctx)
+        .expect("render after idle ttl");
+    assert!(woken.bytes.starts_with(b"\x89PNG"));
+    assert_eq!(ttl_provider.active_worker_count(), 1);
+
+    drop(ttl_doc);
     let _ = std::fs::remove_dir_all(&temp_dir);
     println!("pdf_worker_isolation integration suite passed.");
 }

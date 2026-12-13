@@ -81,6 +81,7 @@ impl Seek for ResourceReadSeek {
 struct CachedSheetData {
     range: Range<Data>,
     formulas: Option<Range<String>>,
+    formulas_loaded: bool,
     meta: SheetXmlMeta,
     estimated_bytes: usize,
 }
@@ -199,17 +200,17 @@ impl SpreadsheetDoc {
         let first_range = workbook
             .worksheet_range(&sheet_names[0])
             .map_err(|_| AppError::corrupted_document("failed to parse first worksheet"))?;
-        let first_formulas = workbook.worksheet_formula(&sheet_names[0]).ok();
         let first_meta = wb_meta.load_sheet_meta(resource.as_ref(), &sheet_names[0]);
         let (first_rows, first_cols) = range_total_bounds(&first_range);
 
-        let first_bytes = estimate_sheet_bytes(&first_range, first_formulas.as_ref(), &first_meta);
+        let first_bytes = estimate_sheet_bytes(&first_range, None, &first_meta);
         let mut cached_sheets = HashMap::new();
         cached_sheets.insert(
             0,
             CachedSheetData {
                 range: first_range,
-                formulas: first_formulas,
+                formulas: None,
+                formulas_loaded: false,
                 meta: first_meta,
                 estimated_bytes: first_bytes,
             },
@@ -271,21 +272,19 @@ impl SpreadsheetDoc {
         })?;
 
         if !guard.cached_sheets.contains_key(&sheet_index) {
-            let (range, formulas) = {
+            let range = {
                 let wb = guard.ensure_workbook(&self.resource)?;
-                let range = wb
-                    .worksheet_range(&name)
-                    .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?;
-                let formulas = wb.worksheet_formula(&name).ok();
-                (range, formulas)
+                wb.worksheet_range(&name)
+                    .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?
             };
             let meta = self.wb_meta.load_sheet_meta(self.resource.as_ref(), &name);
-            let estimated_bytes = estimate_sheet_bytes(&range, formulas.as_ref(), &meta);
+            let estimated_bytes = estimate_sheet_bytes(&range, None, &meta);
             guard.insert_cached(
                 sheet_index,
                 CachedSheetData {
                     range,
-                    formulas,
+                    formulas: None,
+                    formulas_loaded: false,
                     meta,
                     estimated_bytes,
                 },
@@ -302,6 +301,59 @@ impl SpreadsheetDoc {
         Ok((name_ref, cached))
     }
 
+    fn ensure_sheet_formulas_loaded(
+        &self,
+        guard: &mut WorkbookState,
+        sheet_index: usize,
+    ) -> Result<(), AppError> {
+        let already_loaded = guard
+            .cached_sheets
+            .get(&sheet_index)
+            .is_some_and(|c| c.formulas_loaded);
+        if already_loaded {
+            return Ok(());
+        }
+        let name = guard.sheet_names.get(sheet_index).cloned().ok_or_else(|| {
+            AppError::internal(format!("sheet index {sheet_index} out of bounds"))
+        })?;
+        let formulas = guard
+            .ensure_workbook(&self.resource)?
+            .worksheet_formula(&name)
+            .ok();
+
+        let delta: isize;
+        if let Some(entry) = guard.cached_sheets.get_mut(&sheet_index) {
+            let old_bytes = entry.estimated_bytes;
+            entry.formulas = formulas;
+            entry.formulas_loaded = true;
+            let new_bytes =
+                estimate_sheet_bytes(&entry.range, entry.formulas.as_ref(), &entry.meta);
+            entry.estimated_bytes = new_bytes;
+            delta = (new_bytes as isize).saturating_sub(old_bytes as isize);
+        } else {
+            return Ok(());
+        }
+        if delta >= 0 {
+            guard.total_cached_bytes = guard.total_cached_bytes.saturating_add(delta as usize);
+        } else {
+            guard.total_cached_bytes = guard
+                .total_cached_bytes
+                .saturating_sub(delta.unsigned_abs());
+        }
+        while guard.cached_sheets.len() > 1 && guard.total_cached_bytes > guard.max_cached_bytes {
+            let Some(oldest_pos) = guard.lru_order.iter().position(|&id| id != sheet_index) else {
+                break;
+            };
+            let oldest = guard.lru_order.remove(oldest_pos).expect("valid pos");
+            if let Some(removed) = guard.cached_sheets.remove(&oldest) {
+                guard.total_cached_bytes = guard
+                    .total_cached_bytes
+                    .saturating_sub(removed.estimated_bytes);
+            }
+        }
+        Ok(())
+    }
+
     pub fn read_range(
         &self,
         sheet_index: usize,
@@ -314,8 +366,13 @@ impl SpreadsheetDoc {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (name_ref, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
-        let sheet_name = name_ref.to_string();
+        let _ = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+        self.ensure_sheet_formulas_loaded(&mut guard, sheet_index)?;
+        let sheet_name = guard.sheet_names[sheet_index].clone();
+        let cached = guard
+            .cached_sheets
+            .get(&sheet_index)
+            .ok_or_else(|| AppError::internal("missing cached sheet"))?;
 
         let (total_rows, total_cols) = range_total_bounds(&cached.range);
         let row_end = (row_start.saturating_add(row_count)).min(total_rows);
@@ -615,6 +672,16 @@ impl SpreadsheetDoc {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .workbook
             .is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_sheet_formulas_loaded(&self, sheet_index: usize) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .cached_sheets
+            .get(&sheet_index)
+            .is_some_and(|c| c.formulas_loaded)
     }
 }
 
@@ -1024,5 +1091,40 @@ mod tests {
         assert_eq!(r1.rows[0][0], "Sheet1Payload");
         assert!(doc.has_open_workbook());
         assert_eq!(doc.cached_sheet_count(), 1);
+    }
+
+    #[test]
+    fn defers_formula_parsing_until_read_range_and_skips_for_search_and_text_stream() {
+        let doc = SpreadsheetDoc::open(build_rich_xlsx()).expect("open rich xlsx");
+        assert!(
+            !doc.is_sheet_formulas_loaded(0),
+            "open must defer formula parsing until read_range"
+        );
+
+        let hit = doc
+            .search_sheet(0, "revenue", false, 50, &CancelToken::new())
+            .expect("search");
+        assert_eq!(hit.total_hits, 1);
+        assert!(
+            !doc.is_sheet_formulas_loaded(0),
+            "search_sheet must not parse formulas"
+        );
+
+        let mut streamed = String::new();
+        doc.extract_text_stream(&mut |chunk| {
+            streamed.push_str(&chunk.text);
+            Ok(())
+        })
+        .expect("extract text stream");
+        assert!(streamed.contains("Revenue"));
+        assert!(
+            !doc.is_sheet_formulas_loaded(0),
+            "extract_text_stream must not parse formulas"
+        );
+
+        let resp = doc.read_range(0, 0, 10, 0, 10).expect("read range");
+        assert!(doc.is_sheet_formulas_loaded(0));
+        assert_eq!(resp.formulas.len(), 1);
+        assert_eq!(resp.formulas[0].formula, "=1000+234.5");
     }
 }

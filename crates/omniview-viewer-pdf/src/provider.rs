@@ -95,14 +95,15 @@ impl PdfViewerProvider {
             render_cache: GlobalPdfRenderCache::default_shared(),
             prefetch_slot: Arc::new(Mutex::new(PdfPrefetchSlot::default())),
             worker_config: None,
-            worker_registry: Arc::new(PdfWorkerRegistry::new(6)),
+            worker_registry: Arc::new(PdfWorkerRegistry::new(6, None)),
         }
     }
 
     pub fn with_worker_config(mut self, config: PdfWorkerConfig) -> Self {
         let max_active = config.max_active_workers;
+        let idle_ttl = config.idle_ttl;
         self.worker_config = Some(config);
-        self.worker_registry = Arc::new(PdfWorkerRegistry::new(max_active));
+        self.worker_registry = Arc::new(PdfWorkerRegistry::new(max_active, idle_ttl));
         self
     }
 

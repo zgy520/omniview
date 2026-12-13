@@ -21,6 +21,7 @@ const PDF_WORKER_MAGIC: [u8; 4] = *b"OVPF";
 const MAX_PDF_WORKER_FRAME_BYTES: usize = 128 * 1024 * 1024;
 const PDF_WORKER_PLUGIN_ID: &str = "omniview.viewer.pdfium";
 const DEFAULT_MAX_ACTIVE_PDF_WORKERS: usize = 6;
+pub(crate) const DEFAULT_PDF_WORKER_IDLE_TTL: Duration = Duration::from_secs(180);
 const DEFAULT_PDF_WORKER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const PDF_WORKER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const PDF_WORKER_POOL_THREADS: usize = 4;
@@ -33,6 +34,7 @@ pub struct PdfWorkerConfig {
     pub env: Vec<(String, String)>,
     pub max_active_workers: usize,
     pub request_timeout: Duration,
+    pub idle_ttl: Option<Duration>,
 }
 
 impl PdfWorkerConfig {
@@ -43,6 +45,7 @@ impl PdfWorkerConfig {
             env: Vec::new(),
             max_active_workers: DEFAULT_MAX_ACTIVE_PDF_WORKERS,
             request_timeout: DEFAULT_PDF_WORKER_REQUEST_TIMEOUT,
+            idle_ttl: Some(DEFAULT_PDF_WORKER_IDLE_TTL),
         }
     }
 
@@ -58,6 +61,11 @@ impl PdfWorkerConfig {
 
     pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
         self.request_timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    pub fn with_idle_ttl(mut self, idle_ttl: Option<Duration>) -> Self {
+        self.idle_ttl = idle_ttl.map(|d| d.max(Duration::from_millis(1)));
         self
     }
 }
@@ -900,46 +908,107 @@ pub(crate) trait PdfWorkerLifecycle: Send + Sync {
     fn hibernate_worker(&self);
 }
 
-pub(crate) struct PdfWorkerRegistry {
+struct RegistryEntry {
+    session_id: u64,
+    hook: Weak<dyn PdfWorkerLifecycle>,
+    last_used: Instant,
+}
+
+struct RegistryInner {
+    lru: VecDeque<RegistryEntry>,
+    shutdown: bool,
+    reaper_spawned: bool,
+}
+
+struct RegistryState {
     max_active: usize,
-    lru: Mutex<VecDeque<(u64, Weak<dyn PdfWorkerLifecycle>)>>,
+    idle_ttl: Option<Duration>,
+    inner: Mutex<RegistryInner>,
+    cv: Condvar,
+}
+
+pub(crate) struct PdfWorkerRegistry {
+    state: Arc<RegistryState>,
 }
 
 impl PdfWorkerRegistry {
-    pub(crate) fn new(max_active: usize) -> Self {
+    pub(crate) fn new(max_active: usize, idle_ttl: Option<Duration>) -> Self {
         Self {
-            max_active: max_active.max(1),
-            lru: Mutex::new(VecDeque::new()),
+            state: Arc::new(RegistryState {
+                max_active: max_active.max(1),
+                idle_ttl: idle_ttl.map(|d| d.max(Duration::from_millis(1))),
+                inner: Mutex::new(RegistryInner {
+                    lru: VecDeque::new(),
+                    shutdown: false,
+                    reaper_spawned: false,
+                }),
+                cv: Condvar::new(),
+            }),
         }
     }
 
     pub(crate) fn touch(&self, session_id: u64, hook: &Arc<dyn PdfWorkerLifecycle>) {
         let mut to_hibernate: Vec<Arc<dyn PdfWorkerLifecycle>> = Vec::new();
         {
-            let mut lru = self.lru.lock().unwrap_or_else(|p| p.into_inner());
-            lru.retain(|(id, w)| *id != session_id && w.strong_count() > 0);
-            lru.push_back((session_id, Arc::downgrade(hook)));
+            let now = Instant::now();
+            let mut guard = self.state.inner.lock().unwrap_or_else(|p| p.into_inner());
+            guard
+                .lru
+                .retain(|e| e.session_id != session_id && e.hook.strong_count() > 0);
+            guard.lru.push_back(RegistryEntry {
+                session_id,
+                hook: Arc::downgrade(hook),
+                last_used: now,
+            });
+
+            if let Some(ttl) = self.state.idle_ttl {
+                let mut keep = VecDeque::with_capacity(guard.lru.len());
+                while let Some(entry) = guard.lru.pop_front() {
+                    if entry.session_id != session_id && now.duration_since(entry.last_used) >= ttl
+                    {
+                        if let Some(strong) = entry.hook.upgrade() {
+                            if strong.is_hibernate_eligible() {
+                                to_hibernate.push(strong);
+                                continue;
+                            }
+                            keep.push_back(entry);
+                        }
+                    } else {
+                        keep.push_back(entry);
+                    }
+                }
+                guard.lru = keep;
+            }
 
             let mut pinned = VecDeque::new();
-            while lru.len() + pinned.len() > self.max_active {
-                let Some((ev_id, weak)) = lru.pop_front() else {
+            while guard.lru.len() + pinned.len() > self.state.max_active {
+                let Some(entry) = guard.lru.pop_front() else {
                     break;
                 };
-                if ev_id == session_id {
-                    pinned.push_back((ev_id, weak));
+                if entry.session_id == session_id {
+                    pinned.push_back(entry);
                     break;
                 }
-                if let Some(strong) = weak.upgrade() {
+                if let Some(strong) = entry.hook.upgrade() {
                     if strong.is_hibernate_eligible() {
                         to_hibernate.push(strong);
                     } else {
-                        pinned.push_back((ev_id, weak));
+                        pinned.push_back(entry);
                     }
                 }
             }
             while let Some(item) = pinned.pop_back() {
-                lru.push_front(item);
+                guard.lru.push_front(item);
             }
+
+            if self.state.idle_ttl.is_some() && !guard.reaper_spawned && !guard.shutdown {
+                guard.reaper_spawned = true;
+                let weak_state = Arc::downgrade(&self.state);
+                let _ = std::thread::Builder::new()
+                    .name("omniview-pdf-reaper".to_string())
+                    .spawn(move || run_idle_reaper(weak_state));
+            }
+            self.state.cv.notify_one();
         }
         for victim in to_hibernate {
             victim.hibernate_worker();
@@ -949,33 +1018,146 @@ impl PdfWorkerRegistry {
     pub(crate) fn hibernate_all_idle(&self) {
         let mut to_hibernate: Vec<Arc<dyn PdfWorkerLifecycle>> = Vec::new();
         {
-            let mut lru = self.lru.lock().unwrap_or_else(|p| p.into_inner());
+            let mut guard = self.state.inner.lock().unwrap_or_else(|p| p.into_inner());
             let mut keep = VecDeque::new();
-            while let Some((id, weak)) = lru.pop_front() {
-                if let Some(strong) = weak.upgrade() {
+            while let Some(entry) = guard.lru.pop_front() {
+                if let Some(strong) = entry.hook.upgrade() {
                     if strong.is_hibernate_eligible() {
                         to_hibernate.push(strong);
                     } else {
-                        keep.push_back((id, weak));
+                        keep.push_back(entry);
                     }
                 }
             }
-            *lru = keep;
+            guard.lru = keep;
+            self.state.cv.notify_one();
         }
         for victim in to_hibernate {
             victim.hibernate_worker();
         }
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn reap_expired_idle(&self) -> usize {
+        let Some(ttl) = self.state.idle_ttl else {
+            return 0;
+        };
+        let to_hibernate = collect_expired_from_state(&self.state, ttl);
+        let count = to_hibernate.len();
+        for victim in to_hibernate {
+            victim.hibernate_worker();
+        }
+        count
+    }
+
     pub(crate) fn remove(&self, session_id: u64) {
-        let mut lru = self.lru.lock().unwrap_or_else(|p| p.into_inner());
-        lru.retain(|(id, w)| *id != session_id && w.strong_count() > 0);
+        let mut guard = self.state.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .lru
+            .retain(|e| e.session_id != session_id && e.hook.strong_count() > 0);
+        self.state.cv.notify_one();
     }
 
     pub(crate) fn active_count(&self) -> usize {
-        let mut lru = self.lru.lock().unwrap_or_else(|p| p.into_inner());
-        lru.retain(|(_, w)| w.strong_count() > 0);
-        lru.len()
+        let mut guard = self.state.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.lru.retain(|e| e.hook.strong_count() > 0);
+        guard.lru.len()
+    }
+}
+
+impl Drop for PdfWorkerRegistry {
+    fn drop(&mut self) {
+        {
+            let mut guard = self.state.inner.lock().unwrap_or_else(|p| p.into_inner());
+            guard.shutdown = true;
+        }
+        self.state.cv.notify_all();
+    }
+}
+
+fn collect_expired_from_state(
+    state: &RegistryState,
+    ttl: Duration,
+) -> Vec<Arc<dyn PdfWorkerLifecycle>> {
+    let now = Instant::now();
+    let mut to_hibernate = Vec::new();
+    let mut guard = state.inner.lock().unwrap_or_else(|p| p.into_inner());
+    let mut keep = VecDeque::with_capacity(guard.lru.len());
+    while let Some(entry) = guard.lru.pop_front() {
+        if let Some(strong) = entry.hook.upgrade() {
+            if now.duration_since(entry.last_used) >= ttl && strong.is_hibernate_eligible() {
+                to_hibernate.push(strong);
+            } else {
+                keep.push_back(entry);
+            }
+        }
+    }
+    guard.lru = keep;
+    to_hibernate
+}
+
+fn run_idle_reaper(weak_state: Weak<RegistryState>) {
+    loop {
+        let Some(state) = weak_state.upgrade() else {
+            return;
+        };
+        let Some(ttl) = state.idle_ttl else {
+            return;
+        };
+
+        let mut to_hibernate: Vec<Arc<dyn PdfWorkerLifecycle>> = Vec::new();
+        {
+            let mut guard = state.inner.lock().unwrap_or_else(|p| p.into_inner());
+            loop {
+                if guard.shutdown {
+                    return;
+                }
+                guard.lru.retain(|e| e.hook.strong_count() > 0);
+                let now = Instant::now();
+                let mut next_wait: Option<Duration> = None;
+                let mut keep = VecDeque::with_capacity(guard.lru.len());
+
+                while let Some(entry) = guard.lru.pop_front() {
+                    if let Some(strong) = entry.hook.upgrade() {
+                        let elapsed = now.duration_since(entry.last_used);
+                        let eligible = strong.is_hibernate_eligible();
+                        if elapsed >= ttl && eligible {
+                            to_hibernate.push(strong);
+                        } else {
+                            if eligible {
+                                let remaining = ttl.saturating_sub(elapsed);
+                                next_wait = Some(match next_wait {
+                                    Some(cur) => cur.min(remaining),
+                                    None => remaining,
+                                });
+                            }
+                            keep.push_back(entry);
+                        }
+                    }
+                }
+                guard.lru = keep;
+
+                if !to_hibernate.is_empty() {
+                    break;
+                }
+                match next_wait {
+                    Some(wait_dur) => {
+                        let (next_guard, _) = state
+                            .cv
+                            .wait_timeout(guard, wait_dur)
+                            .unwrap_or_else(|p| p.into_inner());
+                        guard = next_guard;
+                    }
+                    None => {
+                        guard = state.cv.wait(guard).unwrap_or_else(|p| p.into_inner());
+                    }
+                }
+            }
+        }
+
+        for victim in to_hibernate {
+            victim.hibernate_worker();
+        }
     }
 }
 
@@ -1498,5 +1680,59 @@ pub fn run_pdf_worker_stdio() -> i32 {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockWorker {
+        eligible: bool,
+        hibernated: AtomicBool,
+    }
+
+    impl PdfWorkerLifecycle for MockWorker {
+        fn is_hibernate_eligible(&self) -> bool {
+            self.eligible && !self.hibernated.load(Ordering::SeqCst)
+        }
+
+        fn hibernate_worker(&self) {
+            self.hibernated.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn registry_idle_ttl_auto_hibernates_eligible_and_skips_encrypted_workers() {
+        let registry = PdfWorkerRegistry::new(4, Some(Duration::from_millis(60)));
+        let normal = Arc::new(MockWorker {
+            eligible: true,
+            hibernated: AtomicBool::new(false),
+        });
+        let encrypted = Arc::new(MockWorker {
+            eligible: false,
+            hibernated: AtomicBool::new(false),
+        });
+        let normal_hook: Arc<dyn PdfWorkerLifecycle> = normal.clone();
+        let enc_hook: Arc<dyn PdfWorkerLifecycle> = encrypted.clone();
+
+        registry.touch(1, &normal_hook);
+        registry.touch(2, &enc_hook);
+        assert_eq!(registry.active_count(), 2);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !normal.hibernated.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        assert!(
+            normal.hibernated.load(Ordering::SeqCst),
+            "eligible idle worker must hibernate after TTL"
+        );
+        assert!(
+            !encrypted.hibernated.load(Ordering::SeqCst),
+            "encrypted non-eligible worker must never be hibernated by TTL"
+        );
+        assert_eq!(registry.active_count(), 1);
     }
 }
