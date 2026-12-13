@@ -121,6 +121,8 @@ export function EpubTypographyPopover({
   return (
     <div
       data-testid="epub-typography-popover"
+      role="dialog"
+      aria-label={t('epub_viewer.typography_toggle')}
       className="ov-popover absolute end-0 top-full z-40 mt-1.5 flex w-72 flex-col gap-2.5 rounded-xl p-3 text-xs text-[var(--ov-popover-fg)]"
     >
       <div className="flex items-center justify-between gap-2">
@@ -129,6 +131,7 @@ export function EpubTypographyPopover({
           <button
             type="button"
             data-testid="epub-fxl-spread-btn"
+            aria-pressed={fxlSpreadEnabled}
             onClick={onToggleFxlSpread}
             className={`rounded-md border px-2.5 py-1 transition-colors ${
               fxlSpreadEnabled
@@ -144,6 +147,7 @@ export function EpubTypographyPopover({
               <button
                 key={opt.id}
                 type="button"
+                aria-pressed={layout === opt.id}
                 onClick={() => onChangeLayout(opt.id)}
                 className={`ov-seg-item ${layout === opt.id ? 'ov-seg-item-active' : ''}`}
               >
@@ -159,6 +163,7 @@ export function EpubTypographyPopover({
         <div className="ov-segmented">
           <button
             type="button"
+            aria-pressed={styleMode === 'publisher'}
             onClick={() => onChangeStyleMode('publisher')}
             className={`ov-seg-item ${styleMode === 'publisher' ? 'ov-seg-item-active' : ''}`}
           >
@@ -166,6 +171,7 @@ export function EpubTypographyPopover({
           </button>
           <button
             type="button"
+            aria-pressed={styleMode === 'clean'}
             onClick={() => onChangeStyleMode('clean')}
             className={`ov-seg-item ${styleMode === 'clean' ? 'ov-seg-item-active' : ''}`}
           >
@@ -209,6 +215,7 @@ export function EpubTypographyPopover({
           <button
             type="button"
             data-testid="epub-writing-horizontal"
+            aria-pressed={writingMode === 'horizontal'}
             onClick={() => onChangeWritingMode('horizontal')}
             className={`ov-seg-item flex-1 ${
               writingMode === 'horizontal' ? 'ov-seg-item-active' : ''
@@ -219,6 +226,7 @@ export function EpubTypographyPopover({
           <button
             type="button"
             data-testid="epub-writing-vertical"
+            aria-pressed={writingMode === 'vertical'}
             onClick={() => onChangeWritingMode('vertical')}
             className={`ov-seg-item flex-1 ${
               writingMode === 'vertical' ? 'ov-seg-item-active' : ''
@@ -243,6 +251,7 @@ export function EpubTypographyPopover({
               key={id}
               type="button"
               data-testid={`epub-align-${id}`}
+              aria-pressed={textAlign === id}
               onClick={() => onChangeTextAlign(id)}
               className={`ov-seg-item ${textAlign === id ? 'ov-seg-item-active' : ''}`}
             >
@@ -266,6 +275,7 @@ export function EpubTypographyPopover({
               key={id}
               type="button"
               data-testid={`epub-measure-${id}`}
+              aria-pressed={measureWidth === id}
               onClick={() => onChangeMeasureWidth(id)}
               className={`ov-seg-item ${measureWidth === id ? 'ov-seg-item-active' : ''}`}
             >
@@ -290,6 +300,7 @@ export function EpubTypographyPopover({
                 key={id}
                 type="button"
                 data-testid={`epub-spacing-${id}`}
+                aria-pressed={paragraphSpacing === id}
                 onClick={() => onChangeParagraphSpacing(id)}
                 className={`ov-seg-item ${paragraphSpacing === id ? 'ov-seg-item-active' : ''}`}
               >
@@ -314,6 +325,7 @@ export function EpubTypographyPopover({
                 key={id}
                 type="button"
                 data-testid={`epub-weight-${id}`}
+                aria-pressed={fontWeight === id}
                 onClick={() => onChangeFontWeight(id)}
                 className={`ov-seg-item ${fontWeight === id ? 'ov-seg-item-active' : ''}`}
               >
@@ -328,6 +340,7 @@ export function EpubTypographyPopover({
         <button
           type="button"
           data-testid="epub-hyphens-toggle"
+          aria-pressed={hyphens}
           onClick={onToggleHyphens}
           className={`rounded-md border px-2 py-1 text-center transition-colors ${
             hyphens
@@ -340,6 +353,7 @@ export function EpubTypographyPopover({
         <button
           type="button"
           data-testid="epub-orphan-tighten-toggle"
+          aria-pressed={orphanTighten}
           onClick={onToggleOrphanTighten}
           className={`rounded-md border px-2 py-1 text-center transition-colors ${
             orphanTighten
@@ -418,6 +432,7 @@ export function EpubTypographyPopover({
             <button
               type="button"
               data-testid="epub-vertical-step-page"
+              aria-pressed={verticalStepMode === 'page'}
               onClick={() => onChangeVerticalStepMode('page')}
               className={`ov-seg-item ${verticalStepMode === 'page' ? 'ov-seg-item-active' : ''}`}
             >
@@ -426,6 +441,7 @@ export function EpubTypographyPopover({
             <button
               type="button"
               data-testid="epub-vertical-step-line"
+              aria-pressed={verticalStepMode === 'line'}
               onClick={() => onChangeVerticalStepMode('line')}
               className={`ov-seg-item ${verticalStepMode === 'line' ? 'ov-seg-item-active' : ''}`}
             >

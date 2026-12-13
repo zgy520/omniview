@@ -1,4 +1,10 @@
-import { useState, type MouseEvent, type MutableRefObject, type RefObject } from 'react';
+import {
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type MutableRefObject,
+  type RefObject,
+} from 'react';
 import { engineClient, rewriteEpubResourceUrls } from '../../services/engineClient';
 import type {
   EpubBookInfo,
@@ -242,22 +248,32 @@ export function useEpubContentInteractions({
     }
   }
 
-  function handleContentContextMenu(e: MouseEvent<HTMLElement>) {
+  function openSelectionMenuFromSelection(coords?: { x: number; y: number }): boolean {
     const article = contentRef.current;
     // The chapter has its own document (book frame), hence its own selection.
     const sel = article ? ownerDocumentOf(article).getSelection() : null;
-    if (!article || !sel || sel.isCollapsed) return;
+    if (!article || !sel || sel.isCollapsed) return false;
     const selectedText = sel.toString().trim();
-    if (!selectedText) return;
-    if (!article.contains(sel.anchorNode)) return;
-    e.preventDefault();
-    e.stopPropagation();
+    if (!selectedText) return false;
+    if (!article.contains(sel.anchorNode)) return false;
     const range = sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
     const { blockIndex: blk, charOffset } = range
       ? resolveSelectionBlockAndOffset(article, range)
       : { blockIndex, charOffset: 0 };
+    let clientX = coords?.x;
+    let clientY = coords?.y;
+    if (clientX === undefined || clientY === undefined) {
+      const rect = range?.getBoundingClientRect?.();
+      if (rect && (rect.width > 0 || rect.height > 0)) {
+        clientX = rect.left + Math.min(rect.width / 2, 16);
+        clientY = rect.bottom + 6;
+      } else {
+        clientX = 48;
+        clientY = 48;
+      }
+    }
     // The menu is drawn by the app, over the frame.
-    const point = toTopClientPoint(article, e.clientX, e.clientY);
+    const point = toTopClientPoint(article, clientX, clientY);
     setSelectionMenu({
       x: point.x,
       y: point.y,
@@ -265,6 +281,22 @@ export function useEpubContentInteractions({
       blockIndex: blk,
       charOffset,
     });
+    return true;
+  }
+
+  function handleContentContextMenu(e: MouseEvent<HTMLElement>) {
+    if (!openSelectionMenuFromSelection({ x: e.clientX, y: e.clientY })) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function handleContentKeyDown(e: KeyboardEvent<HTMLElement>) {
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      if (openSelectionMenuFromSelection()) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }
   }
 
   return {
@@ -278,6 +310,7 @@ export function useEpubContentInteractions({
       onMouseOver: handleContentMouseOver,
       onMouseOut: handleContentMouseOut,
       onContextMenu: handleContentContextMenu,
+      onKeyDown: handleContentKeyDown,
     },
   };
 }

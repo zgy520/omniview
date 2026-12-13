@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { trapModalFocusKeyDown } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { EpubFrame } from './EpubFrame';
 
@@ -17,6 +18,7 @@ interface EpubImageLightboxProps {
 export function EpubImageLightbox({ docId, media, onClose }: EpubImageLightboxProps) {
   const { t } = useTranslation('common');
   const [zoomed, setZoomed] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -34,11 +36,13 @@ export function EpubImageLightbox({ docId, media, onClose }: EpubImageLightboxPr
 
   return (
     <div
+      ref={dialogRef}
       data-testid="epub-image-lightbox"
       role="dialog"
       aria-modal="true"
       aria-label={media.alt || t('epub_viewer.lightbox_close')}
       onClick={onClose}
+      onKeyDown={(e) => trapModalFocusKeyDown(dialogRef.current, e)}
       className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-6"
     >
       <button

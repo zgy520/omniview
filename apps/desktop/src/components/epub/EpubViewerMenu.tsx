@@ -122,7 +122,7 @@ export function EpubViewerMenu({
           type="button"
           data-testid="epub-typography-btn"
           aria-label={t('epub_viewer.typography_toggle')}
-          aria-haspopup="menu"
+          aria-haspopup="dialog"
           aria-expanded={openToolbarMenu === 'typography'}
           onClick={() =>
             setOpenToolbarMenu((cur) => (cur === 'typography' ? 'none' : 'typography'))

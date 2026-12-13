@@ -630,6 +630,8 @@
     "search_regex": "정규식",
     "search_regex_invalid": "잘못된 정규식",
     "search_load_more": "더 많은 결과 불러오기",
+    "search_prev": "이전 일치 항목",
+    "search_next": "다음 일치 항목",
     "figures_heading": "도표 목록",
     "fxl_zoom_out": "축소",
     "fxl_zoom_in": "확대",

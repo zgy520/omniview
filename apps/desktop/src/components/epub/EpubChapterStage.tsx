@@ -149,7 +149,7 @@ export function EpubChapterStage({
         : 'ov-epub-vertical'
       : '';
   const isLargeChapterScroll = !isPaginated && (chapter?.html.length ?? 0) >= 350_000;
-  const { onClick, onMouseOver, onMouseOut, onContextMenu } = contentHandlers;
+  const { onClick, onMouseOver, onMouseOut, onContextMenu, onKeyDown } = contentHandlers;
   // The chapter-end buttons follow the app's reading direction, not the book's.
   const uiDir = typeof document !== 'undefined' ? document.documentElement.dir || undefined : undefined;
 
@@ -172,6 +172,7 @@ export function EpubChapterStage({
             lang={lang}
             onClick={onClick}
             onContextMenu={onContextMenu}
+            onKeyDown={onKeyDown}
             className={`ov-epub-content ov-epub-fixed-layout ov-epub-fxl-flow ${publisherClass}`}
             style={{ '--ov-page-h': `${Math.max(240, stageSize.h)}px` } as ArticleStyle}
             dangerouslySetInnerHTML={{ __html: processedHtml }}
@@ -234,6 +235,7 @@ export function EpubChapterStage({
               lang={lang}
               onClick={onClick}
               onContextMenu={onContextMenu}
+              onKeyDown={onKeyDown}
               className={`ov-epub-content ov-epub-fixed-layout ${publisherClass}`}
               style={{
                 width: `${vpW}px`,
@@ -301,6 +303,7 @@ export function EpubChapterStage({
           onMouseOver={onMouseOver}
           onMouseOut={onMouseOut}
           onContextMenu={onContextMenu}
+          onKeyDown={onKeyDown}
           className={`ov-epub-content ov-epub-paginated ${
             layout === 'single' ? 'ov-epub-paginated-single' : ''
           } ${publisherClass}`}
@@ -343,6 +346,7 @@ export function EpubChapterStage({
           onMouseOver={onMouseOver}
           onMouseOut={onMouseOut}
           onContextMenu={onContextMenu}
+          onKeyDown={onKeyDown}
           className={`ov-epub-content ${verticalClass} ov-epub-paginated ${publisherClass}`}
           style={
             {
@@ -376,6 +380,7 @@ export function EpubChapterStage({
           onMouseOver={onMouseOver}
           onMouseOut={onMouseOut}
           onContextMenu={onContextMenu}
+          onKeyDown={onKeyDown}
           className={`ov-epub-content ${publisherClass} ${verticalClass} ${
             isPaginated ? 'ov-epub-paginated' : ''
           } ${isLargeChapterScroll ? 'ov-epub-large-scroll' : ''} ${

@@ -630,6 +630,8 @@
     "search_regex": "Expression rationnelle",
     "search_regex_invalid": "Regex invalide",
     "search_load_more": "Charger plus de résultats",
+    "search_prev": "Résultat précédent",
+    "search_next": "Résultat suivant",
     "figures_heading": "Figures et tableaux",
     "fxl_zoom_out": "Dézoomer",
     "fxl_zoom_in": "Zoomer",

@@ -1232,3 +1232,11 @@ body,
     animation: none !important;
   }
 }
+@media (forced-colors: active) {
+  .ov-seg-item-active,
+  .ov-btn-ghost-active,
+  [role="tab"][aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

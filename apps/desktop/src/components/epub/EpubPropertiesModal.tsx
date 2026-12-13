@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../../services/engineClient';
+import { trapModalFocusKeyDown } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import type { EpubBookInfo } from '../../types/epub';
 import { formatFileSize, formatInteger, formatLanguageName, formatList } from './epubFormat';
@@ -23,13 +24,21 @@ export function EpubPropertiesModal({
   onClose,
 }: EpubPropertiesModalProps) {
   const { t, i18n } = useTranslation('common');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+    const prevFocused = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus({ preventScroll: true });
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.MODAL, () => {
       onClose();
       return true;
     });
+    return () => {
+      unregisterDismiss();
+      prevFocused?.focus?.({ preventScroll: true });
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -94,7 +103,9 @@ export function EpubPropertiesModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
     >
       <div
+        ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => trapModalFocusKeyDown(dialogRef.current, e)}
         className="ov-popover flex max-h-[85vh] w-full max-w-md flex-col gap-3 overflow-auto rounded-xl p-4 text-xs text-[var(--ov-popover-fg)]"
       >
         <div className="flex items-start justify-between gap-2 border-b border-[var(--ov-border-subtle)] pb-2.5">
@@ -116,6 +127,7 @@ export function EpubPropertiesModal({
             </div>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             aria-label={t('epub_viewer.close')}
             onClick={onClose}

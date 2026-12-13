@@ -87,6 +87,8 @@ export function EpubSearchBar({
       <button
         type="button"
         data-testid="epub-search-case"
+        aria-pressed={caseSensitive}
+        aria-label={t('epub_viewer.search_case_sensitive')}
         title={t('epub_viewer.search_case_sensitive')}
         onClick={onToggleCaseSensitive}
         className={`ov-btn-ghost font-mono text-[11px] ${
@@ -98,6 +100,8 @@ export function EpubSearchBar({
       <button
         type="button"
         data-testid="epub-search-whole-word"
+        aria-pressed={wholeWord}
+        aria-label={t('epub_viewer.search_whole_word')}
         title={t('epub_viewer.search_whole_word')}
         onClick={onToggleWholeWord}
         className={`ov-btn-ghost font-mono text-[11px] ${
@@ -110,6 +114,8 @@ export function EpubSearchBar({
         <button
           type="button"
           data-testid="epub-search-regex"
+          aria-pressed={useRegex}
+          aria-label={t('epub_viewer.search_regex')}
           title={t('epub_viewer.search_regex')}
           onClick={onToggleRegex}
           className={`ov-btn-ghost font-mono text-[11px] ${
@@ -129,6 +135,9 @@ export function EpubSearchBar({
       </button>
       <span
         data-testid="epub-search-status"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
         className={`ov-num font-mono text-[11px] ${
           regexInvalid ? 'text-[var(--ov-danger)]' : 'text-[var(--ov-muted)]'
         }`}
@@ -146,6 +155,8 @@ export function EpubSearchBar({
         <button
           type="button"
           data-testid="epub-search-bar-load-more"
+          aria-label={t('epub_viewer.search_load_more')}
+          title={t('epub_viewer.search_load_more')}
           onClick={onLoadMore}
           className="ov-btn-ghost text-[10px]"
         >
@@ -154,6 +165,9 @@ export function EpubSearchBar({
       )}
       <button
         type="button"
+        data-testid="epub-search-prev"
+        aria-label={t('epub_viewer.search_prev')}
+        title={t('epub_viewer.search_prev')}
         disabled={hitCount === 0}
         onClick={() => onStepHit(-1)}
         className="ov-btn-ghost"
@@ -162,6 +176,9 @@ export function EpubSearchBar({
       </button>
       <button
         type="button"
+        data-testid="epub-search-next"
+        aria-label={t('epub_viewer.search_next')}
+        title={t('epub_viewer.search_next')}
         disabled={hitCount === 0}
         onClick={() => onStepHit(1)}
         className="ov-btn-ghost"

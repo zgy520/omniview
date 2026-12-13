@@ -549,6 +549,29 @@ mark.ov-epub-hit-active {
   background-color: var(--ov-bracket-bg);
   color: inherit;
 }
+.ov-epub-content a:focus-visible,
+.ov-epub-nav-btn:focus-visible,
+.ov-epub-code-btn:focus-visible {
+  outline: 2px solid var(--ov-accent);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  mark.ov-epub-hit,
+  ::highlight(ov-epub-hit) {
+    background-color: Mark;
+    color: MarkText;
+  }
+  mark.ov-epub-hit-active,
+  ::highlight(ov-epub-hit-active) {
+    background-color: Highlight;
+    color: HighlightText;
+    outline: 2px solid Highlight;
+  }
+  .ov-epub-nav-btn:focus-visible,
+  .ov-epub-code-btn:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
 .ov-epub-content table { max-width: 100%; }
 .ov-epub-table-wrap { max-width: 100%; overflow-x: auto; margin-block: 0.75em; }
 .ov-epub-content .ov-epub-table-wrap > table { width: auto; min-width: 100%; max-width: none; table-layout: auto; margin-block: 0; }

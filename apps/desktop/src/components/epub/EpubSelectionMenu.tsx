@@ -36,6 +36,10 @@ export function EpubSelectionMenu({
 
   useEffect(() => {
     if (!menu) return;
+    const firstItem = menuRef.current?.querySelector<HTMLElement>(
+      '[role="menuitem"]:not([disabled])',
+    );
+    firstItem?.focus({ preventScroll: true });
     const onMouseDown = (e: MouseEvent) => {
       if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
       onClose();
@@ -60,6 +64,31 @@ export function EpubSelectionMenu({
       ref={menuRef}
       data-testid="epub-selection-menu"
       role="menu"
+      onKeyDown={(e) => {
+        const items = Array.from(
+          menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [],
+        );
+        if (items.length === 0) return;
+        const active = document.activeElement as HTMLElement | null;
+        const curIdx = active ? items.indexOf(active) : -1;
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          const next = items[(curIdx + 1) % items.length];
+          next.focus({ preventScroll: true });
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          const prev = items[(curIdx - 1 + items.length) % items.length];
+          prev.focus({ preventScroll: true });
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          items[0].focus({ preventScroll: true });
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          items[items.length - 1].focus({ preventScroll: true });
+        } else if (e.key === 'Tab') {
+          onClose();
+        }
+      }}
       style={{ left: `${clamped.x}px`, top: `${clamped.y}px` }}
       className="ov-popover fixed z-50 flex min-w-52 flex-col gap-0.5 rounded-lg p-1.5 text-xs"
     >

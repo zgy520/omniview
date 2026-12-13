@@ -3725,4 +3725,119 @@ describe('EpubViewer component', () => {
     fireEvent.click(frameScreen.getByTestId('epub-search-show-more-rendered'));
     expect(list.querySelectorAll('li')).toHaveLength(240);
   });
+
+  it('exposes ARIA semantics, keyboard tab/selection menu loops, Shift+F10 shortcut, and modal focus trap', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Accessible Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'c0', href: 'OEBPS/c0.xhtml', media_type: 'application/xhtml+xml', byte_len: 1800, linear: true },
+      ],
+      toc: [{ title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c0.xhtml' }],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
+      spine_index: 0,
+      title: 'Chapter 1',
+      href: 'OEBPS/c0.xhtml',
+      html: '<p data-ov-block="0">Accessible paragraph text.</p>',
+      prev_index: null,
+      next_index: null,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'epubSearch').mockResolvedValue(epubSearchResult({
+      hits: [],
+      truncated: true,
+      scanned_chapters: 1,
+      cancelled: false,
+    }));
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 86 }} />
+      </I18nextProvider>,
+    );
+
+    const article = await frameScreen.findByTestId('epub-chapter-article');
+    expect(await frameScreen.findByText('Accessible paragraph text.')).toBeInTheDocument();
+
+    // 1. Search bar ARIA attributes
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const caseBtn = frameScreen.getByTestId('epub-search-case');
+    expect(caseBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(caseBtn).toHaveAttribute('aria-label', 'Match case');
+    const wholeBtn = frameScreen.getByTestId('epub-search-whole-word');
+    expect(wholeBtn).toHaveAttribute('aria-pressed', 'false');
+    const statusEl = frameScreen.getByTestId('epub-search-status');
+    expect(statusEl).toHaveAttribute('role', 'status');
+    expect(statusEl).toHaveAttribute('aria-live', 'polite');
+    expect(frameScreen.getByTestId('epub-search-prev')).toHaveAttribute('aria-label', 'Previous match');
+    expect(frameScreen.getByTestId('epub-search-next')).toHaveAttribute('aria-label', 'Next match');
+    const searchInput = frameScreen.getByTestId('epub-search-input');
+    await waitFor(() => expect(document.activeElement).toBe(searchInput));
+    fireEvent.keyDown(searchInput, { key: 'Escape' });
+
+    // 2. Typography popover dialog & segmented aria-pressed
+    const typoBtn = frameScreen.getByTestId('epub-typography-btn');
+    expect(typoBtn).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(typoBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(typoBtn);
+    expect(typoBtn).toHaveAttribute('aria-expanded', 'true');
+    const popover = frameScreen.getByTestId('epub-typography-popover');
+    expect(popover).toHaveAttribute('role', 'dialog');
+    expect(frameScreen.getByTestId('epub-writing-horizontal')).toHaveAttribute('aria-pressed', 'true');
+    expect(frameScreen.getByTestId('epub-writing-vertical')).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(typoBtn);
+
+    // 3. Sidebar tablist keyboard ArrowRight navigation
+    fireEvent.click(frameScreen.getByTestId('epub-toc-toggle-btn'));
+    const tocTab = frameScreen.getByTestId('epub-sidebar-tab-toc');
+    const bmTab = frameScreen.getByTestId('epub-sidebar-tab-bookmarks');
+    expect(tocTab).toHaveAttribute('role', 'tab');
+    expect(tocTab).toHaveAttribute('aria-selected', 'true');
+    expect(frameScreen.getByRole('tabpanel')).toBeInTheDocument();
+    tocTab.focus();
+    fireEvent.keyDown(tocTab, { key: 'ArrowRight' });
+    expect(bmTab).toHaveAttribute('aria-selected', 'true');
+    expect(frameScreen.getByTestId('epub-bookmarks-panel')).toHaveAttribute('role', 'tabpanel');
+
+    // 4. Selection menu via Shift+F10 + keyboard navigation loop
+    const textNode = article.querySelector('p')!.firstChild!;
+    const frameDoc = article.ownerDocument;
+    const range = frameDoc.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 10);
+    const sel = frameDoc.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    fireEvent.keyDown(article, { key: 'F10', shiftKey: true });
+
+    const selMenu = await frameScreen.findByTestId('epub-selection-menu');
+    const menuItems = within(selMenu).getAllByRole('menuitem');
+    expect(document.activeElement).toBe(menuItems[0]);
+    fireEvent.keyDown(selMenu, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(menuItems[1]);
+    fireEvent.keyDown(selMenu, { key: 'End' });
+    expect(document.activeElement).toBe(menuItems[menuItems.length - 1]);
+    fireEvent.keyDown(selMenu, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(menuItems[0]);
+    fireEvent.keyDown(selMenu, { key: 'Escape' });
+
+    // 5. Properties modal focus trap and restore
+    const restoreAnchorBtn = frameScreen.getByTestId('epub-toc-toggle-btn');
+    restoreAnchorBtn.focus();
+    fireEvent.keyDown(window, { key: 'Enter', altKey: true });
+    const propsModal = await frameScreen.findByTestId('epub-properties-modal');
+    const closePropsBtn = within(propsModal).getByRole('button', { name: 'Close' });
+    expect(document.activeElement).toBe(closePropsBtn);
+    fireEvent.keyDown(closePropsBtn, { key: 'Tab' });
+    expect(document.activeElement).toBe(closePropsBtn);
+    fireEvent.click(closePropsBtn);
+    expect(document.activeElement).toBe(restoreAnchorBtn);
+  });
 });

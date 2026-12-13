@@ -90,6 +90,15 @@ export function EpubTocSidebar({
   const [pageJumpQuery, setPageJumpQuery] = useState('');
   const [visibleSearchCount, setVisibleSearchCount] = useState<number>(SEARCH_RENDER_BATCH);
   const navRef = useRef<HTMLElement | null>(null);
+  const pendingFocusTabRef = useRef<EpubSidebarTab | null>(null);
+
+  useEffect(() => {
+    if (pendingFocusTabRef.current !== sidebarTab) return;
+    pendingFocusTabRef.current = null;
+    document
+      .getElementById(`epub-sidebar-tab-${docId}-${sidebarTab}`)
+      ?.focus({ preventScroll: true });
+  }, [docId, sidebarTab]);
 
   useEffect(() => {
     setVisibleSearchCount(SEARCH_RENDER_BATCH);
@@ -238,9 +247,32 @@ export function EpubTocSidebar({
       </div>
 
       {/* Sidebar Section Tabs: Contents / Bookmarks / Search */}
-      <div className="flex items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5">
+      <div
+        role="tablist"
+        aria-label={t('epub_viewer.toc_heading')}
+        onKeyDown={(e) => {
+          const order: EpubSidebarTab[] = ['toc', 'bookmarks', 'search'];
+          const curIdx = order.indexOf(sidebarTab);
+          let nextIdx: number | null = null;
+          if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % order.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + order.length) % order.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = order.length - 1;
+          if (nextIdx === null) return;
+          e.preventDefault();
+          const nextTab = order[nextIdx];
+          pendingFocusTabRef.current = nextTab;
+          onChangeSidebarTab(nextTab);
+        }}
+        className="flex items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5"
+      >
         <button
           type="button"
+          role="tab"
+          id={`epub-sidebar-tab-${docId}-toc`}
+          aria-selected={sidebarTab === 'toc'}
+          aria-controls={`epub-sidebar-panel-${docId}-toc`}
+          tabIndex={sidebarTab === 'toc' ? 0 : -1}
           data-testid="epub-sidebar-tab-toc"
           onClick={() => onChangeSidebarTab('toc')}
           className={`ov-seg-item flex-1 truncate text-[11px] ${
@@ -251,6 +283,11 @@ export function EpubTocSidebar({
         </button>
         <button
           type="button"
+          role="tab"
+          id={`epub-sidebar-tab-${docId}-bookmarks`}
+          aria-selected={sidebarTab === 'bookmarks'}
+          aria-controls={`epub-sidebar-panel-${docId}-bookmarks`}
+          tabIndex={sidebarTab === 'bookmarks' ? 0 : -1}
           data-testid="epub-sidebar-tab-bookmarks"
           onClick={() => onChangeSidebarTab('bookmarks')}
           className={`ov-seg-item flex-1 truncate text-[11px] ${
@@ -261,6 +298,11 @@ export function EpubTocSidebar({
         </button>
         <button
           type="button"
+          role="tab"
+          id={`epub-sidebar-tab-${docId}-search`}
+          aria-selected={sidebarTab === 'search'}
+          aria-controls={`epub-sidebar-panel-${docId}-search`}
+          tabIndex={sidebarTab === 'search' ? 0 : -1}
           data-testid="epub-sidebar-tab-search"
           onClick={() => onChangeSidebarTab('search')}
           className={`ov-seg-item flex-1 truncate text-[11px] ${
@@ -272,7 +314,12 @@ export function EpubTocSidebar({
       </div>
 
       {sidebarTab === 'toc' && (
-        <>
+        <div
+          role="tabpanel"
+          id={`epub-sidebar-panel-${docId}-toc`}
+          aria-labelledby={`epub-sidebar-tab-${docId}-toc`}
+          className="flex min-h-0 flex-1 flex-col"
+        >
           <div className="flex items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5">
             {book.toc.length >= 4 && (
               <input
@@ -430,11 +477,17 @@ export function EpubTocSidebar({
               <ul className="flex flex-col gap-0.5">{renderTreeNodes(tocTree)}</ul>
             )}
           </nav>
-        </>
+        </div>
       )}
 
       {sidebarTab === 'bookmarks' && (
-        <div data-testid="epub-bookmarks-panel" className="flex min-h-0 flex-1 flex-col">
+        <div
+          role="tabpanel"
+          id={`epub-sidebar-panel-${docId}-bookmarks`}
+          aria-labelledby={`epub-sidebar-tab-${docId}-bookmarks`}
+          data-testid="epub-bookmarks-panel"
+          className="flex min-h-0 flex-1 flex-col"
+        >
           <div className="border-b border-[var(--ov-border-subtle)] p-2">
             <button
               type="button"
@@ -486,7 +539,13 @@ export function EpubTocSidebar({
       )}
 
       {sidebarTab === 'search' && (
-        <div data-testid="epub-search-results-panel" className="min-h-0 flex-1 overflow-y-auto p-2">
+        <div
+          role="tabpanel"
+          id={`epub-sidebar-panel-${docId}-search`}
+          aria-labelledby={`epub-sidebar-tab-${docId}-search`}
+          data-testid="epub-search-results-panel"
+          className="min-h-0 flex-1 overflow-y-auto p-2"
+        >
           {searchHits.length === 0 ? (
             <div className="px-2 py-4 text-center text-[11px] text-[var(--ov-muted)]">
               {t('epub_viewer.search_empty')}

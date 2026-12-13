@@ -693,6 +693,11 @@ pub fn sanitize_chapter_html_with(raw_xhtml: &str, chapter_path: &str, opts: Css
         "dir",
         "title",
         "role",
+        "aria-label",
+        "aria-labelledby",
+        "aria-describedby",
+        "aria-hidden",
+        "aria-current",
         "epub:type",
         "data-type",
     ]);
@@ -2433,5 +2438,26 @@ mod tests {
         let img_xhtml = r#"<html><body><img src="page.png" alt="Manga"/></body></html>"#;
         let img_proc = process_chapter_xhtml(img_xhtml, "OEBPS/p2.xhtml", &img_arc, true);
         assert_eq!(img_proc.viewport, Some([1200, 1600]));
+    }
+
+    #[test]
+    fn preserves_safe_aria_attributes_while_stripping_event_handlers_and_scripts() {
+        let html = r#"
+          <nav aria-label="Chapter Navigation" aria-describedby="nav-desc" onclick="alert(1)">
+            <span id="nav-desc" aria-hidden="true">Summary</span>
+            <a href="ch2.xhtml" aria-labelledby="ch2-lbl" aria-current="page">
+              <span id="ch2-lbl">Next</span>
+            </a>
+            <script>alert(1)</script>
+          </nav>
+        "#;
+        let sanitized = sanitize_chapter_html(html, "OEBPS/ch1.xhtml");
+        assert!(sanitized.contains(r#"aria-label="Chapter Navigation""#));
+        assert!(sanitized.contains(r#"aria-describedby="nav-desc""#));
+        assert!(sanitized.contains(r#"aria-hidden="true""#));
+        assert!(sanitized.contains(r#"aria-labelledby="ch2-lbl""#));
+        assert!(sanitized.contains(r#"aria-current="page""#));
+        assert!(!sanitized.contains("onclick"));
+        assert!(!sanitized.contains("<script"));
     }
 }

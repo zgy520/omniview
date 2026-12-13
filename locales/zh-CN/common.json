@@ -630,6 +630,8 @@
     "search_regex": "正则表达式",
     "search_regex_invalid": "正则无效",
     "search_load_more": "加载更多结果",
+    "search_prev": "上一个匹配项",
+    "search_next": "下一个匹配项",
     "figures_heading": "图表索引",
     "fxl_zoom_out": "缩小页面",
     "fxl_zoom_in": "放大页面",
