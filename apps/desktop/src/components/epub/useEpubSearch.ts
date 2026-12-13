@@ -96,7 +96,15 @@ interface EpubSearchSyncOptions {
     targetBlock?: number,
     targetFragment?: string | null,
     targetPageEdge?: 'start' | 'end' | null,
+    targetCharOffset?: number,
   ) => Promise<EpubChapterContent | null>;
+  navigateWithHistory?: (
+    targetSpine: number,
+    targetBlock?: number,
+    targetFragment?: string | null,
+    targetCharOffset?: number,
+  ) => void;
+  pushNavLocation?: () => void;
   /** Changes when a book frame of the stage becomes ready (see EpubViewer). */
   frameEpoch: number;
 }
@@ -118,6 +126,8 @@ export function useEpubSearchSync({
   focusElementInStage,
   openFootnote,
   loadChapter,
+  navigateWithHistory,
+  pushNavLocation,
   frameEpoch,
 }: EpubSearchSyncOptions) {
   // Read when a note pop-up opens; a style change alone must not re-run the highlighting.
@@ -212,7 +222,17 @@ export function useEpubSearchSync({
               occurrenceInBlock: first.occurrence_in_block,
             };
             if (first.spine_index !== spineIndex) {
-              void loadChapter(first.spine_index, first.block_index, null, 'start');
+              if (navigateWithHistory) {
+                navigateWithHistory(first.spine_index, first.block_index, null, first.char_offset);
+              } else {
+                void loadChapter(
+                  first.spine_index,
+                  first.block_index,
+                  null,
+                  'start',
+                  first.char_offset,
+                );
+              }
             }
           }
         })
@@ -355,7 +375,13 @@ export function useEpubSearchSync({
       occurrenceInBlock: hit.occurrence_in_block,
     };
     if (hit.spine_index !== spineIndex) {
-      void loadChapter(hit.spine_index, hit.block_index, null, 'start');
+      if (navigateWithHistory) {
+        navigateWithHistory(hit.spine_index, hit.block_index, null, hit.char_offset);
+      } else {
+        void loadChapter(hit.spine_index, hit.block_index, null, 'start', hit.char_offset);
+      }
+    } else {
+      pushNavLocation?.();
     }
   };
 

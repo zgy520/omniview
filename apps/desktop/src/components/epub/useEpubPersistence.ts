@@ -6,6 +6,7 @@ import {
   type AnchorCoordinate,
   type EpubBookInfo,
   type EpubChapterContent,
+  type EpubNavLocation,
   type EpubTabViewState,
 } from '../../types/engine';
 import { registerViewerFlusher } from '../../utils/viewerFlush';
@@ -19,10 +20,20 @@ interface EpubPersistenceOptions {
   pos: EpubPositionState;
   book: EpubBookInfo | null;
   chapter: EpubChapterContent | null;
+  navBackStack?: EpubNavLocation[];
+  navForwardStack?: EpubNavLocation[];
 }
 
 /** Saves the reading position and settings: debounced while reading, and when the tab closes. */
-export function useEpubPersistence({ docId, view, pos, book, chapter }: EpubPersistenceOptions) {
+export function useEpubPersistence({
+  docId,
+  view,
+  pos,
+  book,
+  chapter,
+  navBackStack = [],
+  navForwardStack = [],
+}: EpubPersistenceOptions) {
   const {
     layout,
     writingMode,
@@ -73,6 +84,8 @@ export function useEpubPersistence({ docId, view, pos, book, chapter }: EpubPers
     splitSpineIndex: splitOpen ? splitSpineIndex : null,
     tocOpen,
     pageIndex,
+    navBackStack,
+    navForwardStack,
     ready: book !== null && chapter !== null,
   };
   const latestRef = useRef(latest);
@@ -110,6 +123,8 @@ export function useEpubPersistence({ docId, view, pos, book, chapter }: EpubPers
       splitSpineIndex: s.splitSpineIndex,
       tocOpen: s.tocOpen,
       pageIndex: s.pageIndex,
+      ...(s.navBackStack.length > 0 ? { navBackStack: s.navBackStack } : {}),
+      ...(s.navForwardStack.length > 0 ? { navForwardStack: s.navForwardStack } : {}),
     };
     store.setViewerState(docId, viewSnapshot as unknown as Record<string, unknown>);
     const anchor: AnchorCoordinate = {
@@ -182,6 +197,8 @@ export function useEpubPersistence({ docId, view, pos, book, chapter }: EpubPers
     splitSpineIndex,
     tocOpen,
     pageIndex,
+    navBackStack,
+    navForwardStack,
     persistEpubState,
   ]);
 }

@@ -17,6 +17,7 @@ import { useEpubScrollSync, type EpubScrollSyncOptions } from './useEpubScrollSy
 
 interface EpubLayoutOptions extends EpubScrollSyncOptions {
   searchOpen: boolean;
+  zenMode?: boolean;
   /** Changes when a book frame of the stage becomes ready (see EpubViewer). */
   frameEpoch: number;
 }
@@ -27,7 +28,7 @@ interface EpubLayoutOptions extends EpubScrollSyncOptions {
  * `useEpubScrollSync`.
  */
 export function useEpubLayout(options: EpubLayoutOptions) {
-  const { view, pos, chapter, isPaginated, searchOpen, frameEpoch } = options;
+  const { view, pos, chapter, isPaginated, searchOpen, zenMode = false, frameEpoch } = options;
   const {
     layout,
     writingMode,
@@ -122,7 +123,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     }
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tocOpen, layout, writingMode, marginLevel, searchOpen, splitOpen, frameEpoch]);
+  }, [tocOpen, layout, writingMode, marginLevel, searchOpen, splitOpen, zenMode, frameEpoch]);
 
   // Re-paginate when chapter article dimensions change (e.g. async image/font loads)
   useEffect(() => {
@@ -466,6 +467,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     scrollToPage,
     scrollToVerticalPixel,
     focusElementInStage,
+    triggerPageTurnAnimation: scroll.triggerPageTurnAnimation,
     handleStageScroll: scroll.handleStageScroll,
   };
 }

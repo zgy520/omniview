@@ -12,6 +12,17 @@ import { FOOTNOTE_SCROLL_GRACE_MS } from './useEpubFootnotes';
 import type { EpubPositionState } from './useEpubPositionState';
 import type { EpubViewState } from './useEpubViewState';
 
+function prefersReducedMotion(win?: Window | null): boolean {
+  try {
+    const query = '(prefers-reduced-motion: reduce)';
+    const topMatches = typeof window !== 'undefined' && Boolean(window.matchMedia?.(query).matches);
+    const frameMatches = Boolean(win && win !== window && win.matchMedia?.(query).matches);
+    return topMatches || frameMatches;
+  } catch {
+    return false;
+  }
+}
+
 export interface EpubScrollSyncOptions {
   view: EpubViewState;
   pos: EpubPositionState;
@@ -61,6 +72,7 @@ export function useEpubScrollSync({
   const ignoreScrollTimerRef = useRef<number | null>(null);
   const expectedScrollRef = useRef<{ left: number; top: number } | null>(null);
   const scrollSnapTimerRef = useRef<number | null>(null);
+  const pageTurnAnimTimerRef = useRef<number | null>(null);
   /** Until this time, scroll sync keeps the stable anchor (the stage is being resized). */
   const resizeLockUntilRef = useRef<number>(0);
 
@@ -74,8 +86,42 @@ export function useEpubScrollSync({
         window.clearTimeout(scrollSnapTimerRef.current);
         scrollSnapTimerRef.current = null;
       }
+      if (pageTurnAnimTimerRef.current !== null) {
+        window.clearTimeout(pageTurnAnimTimerRef.current);
+        pageTurnAnimTimerRef.current = null;
+      }
     };
   }, []);
+
+  const triggerPageTurnAnimation = useCallback(
+    (visualDir: 'next' | 'prev') => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      const win = stage.ownerDocument.defaultView ?? (typeof window !== 'undefined' ? window : null);
+      if (prefersReducedMotion(win)) return;
+      const target = stage.firstElementChild as HTMLElement | null;
+      if (!target) return;
+      if (pageTurnAnimTimerRef.current !== null) {
+        window.clearTimeout(pageTurnAnimTimerRef.current);
+        pageTurnAnimTimerRef.current = null;
+      }
+      target.classList.remove('ov-epub-turn-next', 'ov-epub-turn-prev');
+      stage.setAttribute('data-ov-page-turn', visualDir);
+      const cls = visualDir === 'next' ? 'ov-epub-turn-next' : 'ov-epub-turn-prev';
+      target.classList.add(cls);
+      const clearAnim = () => {
+        target.classList.remove('ov-epub-turn-next', 'ov-epub-turn-prev');
+        stage.removeAttribute('data-ov-page-turn');
+        if (pageTurnAnimTimerRef.current !== null) {
+          window.clearTimeout(pageTurnAnimTimerRef.current);
+          pageTurnAnimTimerRef.current = null;
+        }
+      };
+      target.addEventListener('animationend', clearAnim, { once: true });
+      pageTurnAnimTimerRef.current = window.setTimeout(clearAnim, 200);
+    },
+    [stageRef],
+  );
 
   const armIgnoreScrollSync = useCallback(
     (durationMs = 140, expected?: { left: number; top: number } | null) => {
@@ -351,6 +397,7 @@ export function useEpubScrollSync({
     scrollToPage,
     scrollToVerticalPixel,
     focusElementInStage,
+    triggerPageTurnAnimation,
     handleStageScroll,
   };
 }

@@ -149,6 +149,40 @@ export function bridgeEpubFrameEvents(
     frame.dispatchEvent(copy);
   };
 
+  const forwardPointer = (e: PointerEvent) => {
+    const rawX = Number.isFinite(e.clientX) ? e.clientX : 0;
+    const rawY = Number.isFinite(e.clientY) ? e.clientY : 0;
+    const point = toTopClientPoint(doc, rawX, rawY);
+    const PointerCtor = parentView.PointerEvent ?? parentView.MouseEvent;
+    const copy = new PointerCtor(e.type, {
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      isPrimary: e.isPrimary,
+      button: e.button,
+      buttons: e.buttons,
+      clientX: Number.isFinite(point.x) ? point.x : rawX,
+      clientY: Number.isFinite(point.y) ? point.y : rawY,
+      screenX: Number.isFinite(e.screenX) ? e.screenX : 0,
+      screenY: Number.isFinite(e.screenY) ? e.screenY : 0,
+      ctrlKey: e.ctrlKey,
+      shiftKey: e.shiftKey,
+      altKey: e.altKey,
+      metaKey: e.metaKey,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    });
+    if (!parentView.PointerEvent) {
+      Object.assign(copy, {
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        isPrimary: e.isPrimary,
+      });
+    }
+    markForwardedEventOrigin(copy, e.target);
+    frame.dispatchEvent(copy);
+  };
+
   const interceptLink = (e: MouseEvent) => {
     if (e.type === 'auxclick' && e.button !== 1) return;
     const anchor = isElementNode(e.target) ? e.target.closest('a[href]') : null;
@@ -164,12 +198,20 @@ export function bridgeEpubFrameEvents(
   doc.addEventListener('keydown', forwardKey);
   doc.addEventListener('keyup', forwardKey);
   doc.addEventListener('mousedown', forwardPress, true);
+  doc.addEventListener('pointerdown', forwardPointer, true);
+  doc.addEventListener('pointermove', forwardPointer, true);
+  doc.addEventListener('pointerup', forwardPointer, true);
+  doc.addEventListener('pointercancel', forwardPointer, true);
   doc.addEventListener('click', interceptLink, true);
   doc.addEventListener('auxclick', interceptLink, true);
   return () => {
     doc.removeEventListener('keydown', forwardKey);
     doc.removeEventListener('keyup', forwardKey);
     doc.removeEventListener('mousedown', forwardPress, true);
+    doc.removeEventListener('pointerdown', forwardPointer, true);
+    doc.removeEventListener('pointermove', forwardPointer, true);
+    doc.removeEventListener('pointerup', forwardPointer, true);
+    doc.removeEventListener('pointercancel', forwardPointer, true);
     doc.removeEventListener('click', interceptLink, true);
     doc.removeEventListener('auxclick', interceptLink, true);
   };

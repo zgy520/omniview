@@ -468,6 +468,25 @@ describe('book frame document', () => {
     expect(originalTargetOf(presses[0])).toBe(p);
     window.removeEventListener('mousedown', onPress);
 
+    // Pointer gestures (for touch swipe) reach the app on the frame element in app coordinates.
+    const pointers: Array<Event & { pointerType?: string; pointerId?: number }> = [];
+    const onPtr = (e: Event) => pointers.push(e as Event & { pointerType?: string; pointerId?: number });
+    window.addEventListener('pointerdown', onPtr);
+    const ptrDown = new MouseEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 20,
+      clientY: 40,
+    });
+    Object.assign(ptrDown, { pointerId: 7, pointerType: 'touch', isPrimary: true });
+    fireEvent(p, ptrDown);
+    expect(pointers).toHaveLength(1);
+    expect(pointers[0].target).toBe(frame);
+    expect(pointers[0].pointerId).toBe(7);
+    expect(pointers[0].pointerType).toBe('touch');
+    expect(originalTargetOf(pointers[0])).toBe(p);
+    window.removeEventListener('pointerdown', onPtr);
+
     expect(fireEvent.click(doc.querySelector('a')!)).toBe(false);
     expect(external).toHaveBeenCalledWith('mailto:a@b.c');
 

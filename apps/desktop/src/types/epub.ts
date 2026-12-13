@@ -21,6 +21,14 @@ export type EpubFootnoteDisplay = 'popup' | 'inline';
  */
 export const EPUB_TYPOGRAPHY_VERSION = 2;
 
+export interface EpubNavLocation {
+  spineIndex: number;
+  blockIndex: number;
+  charOffset: number;
+  pageIndex: number;
+  fragment: string | null;
+}
+
 export interface EpubTabViewState {
   spineIndex: number;
   blockIndex: number;
@@ -47,6 +55,8 @@ export interface EpubTabViewState {
   splitSpineIndex?: number | null;
   tocOpen: boolean;
   pageIndex: number;
+  navBackStack?: EpubNavLocation[];
+  navForwardStack?: EpubNavLocation[];
 }
 
 import type { EpubChapterMeta } from '../generated/epub';

@@ -5,6 +5,7 @@ import {
   type EpubFootnoteDisplay,
   type EpubLayoutMode,
   type EpubMeasureWidth,
+  type EpubNavLocation,
   type EpubParagraphSpacing,
   type EpubStyleMode,
   type EpubTabViewState,
@@ -16,6 +17,7 @@ import {
   type EpubWritingModeSource,
 } from '../../types/epub';
 import { ownerDocumentOf } from './epubDom';
+import { computeLinearBookProgress } from './epubProgress';
 
 export const DEFAULT_EPUB_FONT_SIZE = 17;
 export const LINE_HEIGHTS = [1.45, 1.75, 2.05] as const;
@@ -186,6 +188,39 @@ export function formatStandardEpubCfi(
   return `epubcfi(${spineSeg}!${blockCfiPath}${chosenRel}:${inNodeOffset})`;
 }
 
+const MAX_NAV_STACK_PERSIST = 40;
+
+export function parsePersistedNavStack(raw: unknown): EpubNavLocation[] {
+  if (!Array.isArray(raw)) return [];
+  const out: EpubNavLocation[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const spineIndex =
+      typeof obj.spineIndex === 'number' && Number.isFinite(obj.spineIndex)
+        ? Math.max(0, Math.floor(obj.spineIndex))
+        : null;
+    if (spineIndex === null) continue;
+    const blockIndex =
+      typeof obj.blockIndex === 'number' && Number.isFinite(obj.blockIndex)
+        ? Math.max(0, Math.floor(obj.blockIndex))
+        : 0;
+    const charOffset =
+      typeof obj.charOffset === 'number' && Number.isFinite(obj.charOffset)
+        ? Math.max(0, Math.floor(obj.charOffset))
+        : 0;
+    const pageIndex =
+      typeof obj.pageIndex === 'number' && Number.isFinite(obj.pageIndex)
+        ? Math.max(0, Math.floor(obj.pageIndex))
+        : 0;
+    const fragment = typeof obj.fragment === 'string' && obj.fragment.length > 0 ? obj.fragment : null;
+    out.push({ spineIndex, blockIndex, charOffset, pageIndex, fragment });
+  }
+  return out.length > MAX_NAV_STACK_PERSIST
+    ? out.slice(out.length - MAX_NAV_STACK_PERSIST)
+    : out;
+}
+
 export function parsePersistedEpubState(
   raw: Record<string, unknown> | null | undefined,
 ): EpubTabViewState | null {
@@ -277,6 +312,8 @@ export function parsePersistedEpubState(
     raw.writingModeSource === 'auto' || raw.writingModeSource === 'user'
       ? raw.writingModeSource
       : undefined;
+  const navBackStack = parsePersistedNavStack(raw.navBackStack);
+  const navForwardStack = parsePersistedNavStack(raw.navForwardStack);
   return {
     spineIndex,
     blockIndex,
@@ -303,6 +340,8 @@ export function parsePersistedEpubState(
     splitSpineIndex,
     tocOpen,
     pageIndex,
+    ...(navBackStack.length > 0 ? { navBackStack } : {}),
+    ...(navForwardStack.length > 0 ? { navForwardStack } : {}),
   };
 }
 
@@ -444,25 +483,11 @@ export function resolvePageFromScrollLeft(
 }
 
 export function computeBookProgressPercent(
-  spine: ReadonlyArray<{ byte_len?: number }>,
+  spine: ReadonlyArray<{ byte_len?: number; linear?: boolean }>,
   spineIndex: number,
   intraChapterRatio: number,
 ): number {
-  if (spine.length === 0) return 0;
-  const clampedIntra = Math.min(1, Math.max(0, intraChapterRatio));
-  const weights = spine.map((s) => (typeof s.byte_len === 'number' && s.byte_len > 0 ? s.byte_len : 0));
-  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
-  if (totalWeight <= 0) {
-    const uniform = ((spineIndex + clampedIntra) / spine.length) * 100;
-    return Math.min(100, Math.max(0, Math.round(uniform)));
-  }
-  let completed = 0;
-  for (let i = 0; i < Math.min(spineIndex, weights.length); i++) {
-    completed += weights[i];
-  }
-  const currentWeight = weights[spineIndex] ?? 0;
-  completed += currentWeight * clampedIntra;
-  return Math.min(100, Math.max(0, Math.round((completed / totalWeight) * 100)));
+  return computeLinearBookProgress(spine, spineIndex, intraChapterRatio).percent;
 }
 
 export function computeMeasureMaxWidth(measureWidth: EpubMeasureWidth): string | undefined {

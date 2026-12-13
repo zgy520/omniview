@@ -3352,4 +3352,270 @@ describe('EpubViewer component', () => {
       );
     });
   });
+
+  it('pushes pre-search location to nav history, persists navBackStack, and restores Back across remount', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'History Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 3,
+      spine: [
+        { index: 0, id: 'c0', href: 'OEBPS/c0.xhtml', media_type: 'application/xhtml+xml', byte_len: 1800, linear: true },
+        { index: 1, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml', byte_len: 1800, linear: true },
+        { index: 2, id: 'c2', href: 'OEBPS/c2.xhtml', media_type: 'application/xhtml+xml', byte_len: 1800, linear: true },
+      ],
+      toc: [],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
+      epubChapter({
+        spine_index: idx,
+        title: `Ch ${idx + 1}`,
+        href: `OEBPS/c${idx}.xhtml`,
+        html: `<p data-ov-block="0">Chapter ${idx + 1} Needle paragraph.</p>`,
+        prev_index: idx > 0 ? idx - 1 : null,
+        next_index: idx < 2 ? idx + 1 : null,
+      }),
+    );
+    vi.spyOn(engineClient, 'epubSearch').mockResolvedValue({
+      hits: [
+        {
+          spine_index: 2,
+          chapter_title: 'Ch 3',
+          block_index: 0,
+          occurrence_in_block: 0,
+          char_offset: 10,
+          snippet: 'Chapter 3 Needle paragraph.',
+          match_text: 'Needle',
+          cfi: 'epubcfi(/6/6!/4/2/1:10)',
+        },
+      ],
+      truncated: false,
+      scanned_chapters: 3,
+      cancelled: false,
+      regex_invalid: false,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const saveSpy = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    const firstMount = render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 81 }} />
+      </I18nextProvider>,
+    );
+    expect(await frameScreen.findByText('Chapter 1 Needle paragraph.')).toBeInTheDocument();
+
+    // Jump via search to Chapter 3 -> pushes Chapter 1 onto nav history
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.change(frameScreen.getByTestId('epub-search-input'), {
+      target: { value: 'Needle' },
+    });
+    expect(await frameScreen.findByText('Chapter 3 Needle paragraph.')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenLastCalledWith(
+        81,
+        expect.anything(),
+        expect.any(Number),
+        expect.objectContaining({
+          spineIndex: 2,
+          navBackStack: [
+            expect.objectContaining({ spineIndex: 0, blockIndex: 0 }),
+          ],
+        }),
+      );
+    });
+
+    // Grab persisted view state and remount tab -> Alt+ArrowLeft restores Chapter 1
+    const lastCall = saveSpy.mock.calls[saveSpy.mock.calls.length - 1];
+    const savedState = lastCall[3] as Record<string, unknown>;
+    firstMount.unmount();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer
+          tab={{
+            ...baseEpubTab,
+            doc_id: 82,
+            last_anchor: { kind: 'epub_cfi', spine_index: 2, cfi: 'epubcfi(/6/6!/4/2/1:10)' },
+            view_state: savedState,
+          }}
+        />
+      </I18nextProvider>,
+    );
+    expect(await frameScreen.findByText('Chapter 3 Needle paragraph.')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'ArrowLeft', altKey: true });
+    expect(await frameScreen.findByText('Chapter 1 Needle paragraph.')).toBeInTheDocument();
+  });
+
+  it('shows whole-book location, print page, and remaining time excluding non-linear chapters', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Metric Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 3,
+      spine: [
+        { index: 0, id: 'c0', href: 'OEBPS/c0.xhtml', media_type: 'application/xhtml+xml', byte_len: 9000, linear: true },
+        { index: 1, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml', byte_len: 9000, linear: true },
+        { index: 2, id: 'app', href: 'OEBPS/app.xhtml', media_type: 'application/xhtml+xml', byte_len: 18000, linear: false },
+      ],
+      page_list: [
+        { title: '42', level: 0, spine_index: 0, fragment: 'p42', href: 'OEBPS/c0.xhtml#p42' },
+      ],
+      toc: [],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
+      spine_index: 0,
+      title: 'Part One',
+      href: 'OEBPS/c0.xhtml',
+      html: '<p data-ov-block="0"><span id="p42">Page 42 marker</span> body text</p>',
+      prev_index: null,
+      next_index: 1,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 83 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await frameScreen.findByText('Page 42 marker')).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-print-page')).toHaveTextContent('p. 42');
+    const locBefore = frameScreen.getByTestId('epub-book-location').textContent;
+    expect(locBefore).toBe('Loc 1 / 10');
+    expect(frameScreen.getByTestId('epub-remaining-time')).toHaveTextContent('~10 min left');
+
+    // Increasing font size does not inflate total whole-book locations (non-linear chapter excluded)
+    fireEvent.keyDown(window, { key: '=', code: 'Equal', ctrlKey: true });
+    expect(frameScreen.getByTestId('epub-book-location').textContent).toBe(locBefore);
+  });
+
+  it('supports Home/End and Ctrl+Home/End, pointer swipe, center-click Zen toggle, and reduced-motion animation', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Nav Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'c0', href: 'OEBPS/c0.xhtml', media_type: 'application/xhtml+xml', byte_len: 3600, linear: true },
+        { index: 1, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml', byte_len: 3600, linear: true },
+      ],
+      toc: [{ title: 'Ch 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c0.xhtml' }],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
+      epubChapter({
+        spine_index: idx,
+        title: `Chapter ${idx + 1}`,
+        href: `OEBPS/c${idx}.xhtml`,
+        html: `<p data-ov-block="0">Nav body ${idx + 1}</p>`,
+        prev_index: idx > 0 ? idx - 1 : null,
+        next_index: idx === 0 ? 1 : null,
+      }),
+    );
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    const origMatchMedia = window.matchMedia;
+    let reduceMotion = false;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)' ? reduceMotion : false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      render(
+        <I18nextProvider i18n={i18n}>
+          <EpubViewer
+            tab={{
+              ...baseEpubTab,
+              doc_id: 84,
+              view_state: { spineIndex: 0, blockIndex: 0, layout: 'single', writingMode: 'horizontal' },
+            }}
+          />
+        </I18nextProvider>,
+      );
+
+      expect(await frameScreen.findByText('Nav body 1')).toBeInTheDocument();
+      const stage = frameScreen.getByTestId('epub-reading-stage');
+      const article = frameScreen.getByTestId('epub-chapter-article');
+      Object.defineProperty(stage, 'clientWidth', { value: 600, configurable: true });
+      Object.defineProperty(stage, 'getBoundingClientRect', {
+        value: () => ({ left: 0, right: 600, top: 0, bottom: 500, width: 600, height: 500 }),
+        configurable: true,
+      });
+      Object.defineProperty(article, 'scrollWidth', { value: 1896, configurable: true });
+      fireEvent.keyDown(window, { key: '=', code: 'Equal', ctrlKey: true });
+      await waitFor(() => expect(frameScreen.getByText('Page 1 / 3')).toBeInTheDocument());
+
+      // Touch swipe left -> flips to page 2 and triggers page-turn animation attribute
+      const ptrDown = new MouseEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 420,
+        clientY: 200,
+      });
+      Object.assign(ptrDown, { pointerId: 1, pointerType: 'touch', isPrimary: true });
+      fireEvent(stage, ptrDown);
+      const ptrUp = new MouseEvent('pointerup', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 220,
+        clientY: 205,
+      });
+      Object.assign(ptrUp, { pointerId: 1, pointerType: 'touch', isPrimary: true });
+      fireEvent(stage, ptrUp);
+      await waitFor(() => expect(frameScreen.getByText('Page 2 / 3')).toBeInTheDocument());
+      expect(stage.scrollLeft).toBe(648);
+      expect(stage).toHaveAttribute('data-ov-page-turn', 'next');
+
+      // Reduced motion suppresses animation class/attribute
+      reduceMotion = true;
+      stage.removeAttribute('data-ov-page-turn');
+      fireEvent.keyDown(window, { key: 'ArrowRight' });
+      await waitFor(() => expect(frameScreen.getByText('Page 3 / 3')).toBeInTheDocument());
+      expect(stage).not.toHaveAttribute('data-ov-page-turn');
+
+      // Home / End move within chapter
+      fireEvent.keyDown(window, { key: 'Home' });
+      await waitFor(() => expect(frameScreen.getByText('Page 1 / 3')).toBeInTheDocument());
+      expect(stage.scrollLeft).toBe(0);
+      fireEvent.keyDown(window, { key: 'End' });
+      await waitFor(() => expect(frameScreen.getByText('Page 3 / 3')).toBeInTheDocument());
+
+      // Ctrl+End jumps to last linear chapter; Ctrl+Home returns to first
+      fireEvent.keyDown(window, { key: 'End', ctrlKey: true });
+      expect(await frameScreen.findByText('Nav body 2')).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: 'Home', ctrlKey: true });
+      expect(await frameScreen.findByText('Nav body 1')).toBeInTheDocument();
+
+      // Center click toggles Zen mode and hides running header
+      expect(useAppStore.getState().zenMode).toBe(false);
+      expect(frameScreen.getByTestId('epub-running-header')).toBeInTheDocument();
+      fireEvent.click(stage, { clientX: 300, clientY: 200 });
+      expect(useAppStore.getState().zenMode).toBe(true);
+      expect(frameScreen.queryByTestId('epub-running-header')).not.toBeInTheDocument();
+      fireEvent.click(stage, { clientX: 300, clientY: 200 });
+      expect(useAppStore.getState().zenMode).toBe(false);
+    } finally {
+      useAppStore.getState().setZenMode(false);
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });

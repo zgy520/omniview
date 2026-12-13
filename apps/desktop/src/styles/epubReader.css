@@ -120,6 +120,39 @@ html[data-ov-frame="media"] {
   padding: 1.25rem;
 }
 
+@keyframes ov-epub-turn-next {
+  from {
+    opacity: 0.88;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes ov-epub-turn-prev {
+  from {
+    opacity: 0.88;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.ov-epub-turn-next {
+  animation: ov-epub-turn-next 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ov-epub-turn-prev {
+  animation: ov-epub-turn-prev 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ov-epub-turn-next,
+  .ov-epub-turn-prev {
+    animation: none !important;
+  }
+}
+
 /* Continuous scroll: the article is centred with side gutters; the block padding comes from the
    margin setting (inline style). */
 .ov-epub-scroll-article {

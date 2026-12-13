@@ -26,6 +26,12 @@ import {
   computeBookProgressPercent,
   formatStandardEpubCfi,
 } from './epub/epubPagination';
+import {
+  computeLinearBookProgress,
+  estimateBookLocation,
+  estimateRemainingMinutes,
+  resolveCurrentPrintPage,
+} from './epub/epubProgress';
 import { wrapEpubChapterHtml } from './epub/epubRoot';
 import { useEpubBookmarks } from './epub/useEpubBookmarks';
 import { useEpubChapterDecorations } from './epub/useEpubChapterDecorations';
@@ -59,6 +65,7 @@ export function EpubViewer({
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
   const theme = useAppStore((s) => s.theme);
+  const zenMode = useAppStore((s) => s.zenMode);
   const viewerRootRef = useRef<HTMLDivElement | null>(null);
   const tocToggleRef = useRef<HTMLButtonElement | null>(null);
   const tocPanelRef = useRef<HTMLElement | null>(null);
@@ -115,6 +122,7 @@ export function EpubViewer({
     isPaginated,
     hidePaginatedScrollbar,
     searchOpen: search.searchOpen,
+    zenMode,
     footnote: footnotes.footnote,
     footnoteOpenedAtRef: footnotes.footnoteOpenedAtRef,
     closeFootnote: footnotes.closeFootnote,
@@ -148,27 +156,6 @@ export function EpubViewer({
     frameEpoch,
   });
 
-  const searchApi = useEpubSearchSync({
-    tab,
-    search,
-    spineIndex,
-    chapter,
-    processedHtml,
-    processedCss,
-    stageRef: pos.stageRef,
-    contentRef: pos.contentRef,
-    stageWidth: pos.stageSize.w,
-    totalPages,
-    writingMode,
-    footnoteDisplay: view.footnoteDisplay,
-    focusElementInStage: layoutApi.focusElementInStage,
-    openFootnote: footnotes.openFootnote,
-    loadChapter,
-    frameEpoch,
-  });
-
-  useEpubPersistence({ docId: tab.doc_id, view, pos, book, chapter });
-
   const navActionsRef = useRef<{
     onFindStep?: (delta: -1 | 1) => void;
     onPrint?: () => void;
@@ -193,6 +180,37 @@ export function EpubViewer({
     onToggleProperties: () => navActionsRef.current.onToggleProperties?.(),
   });
   const { navigateWithHistory } = nav;
+
+  const searchApi = useEpubSearchSync({
+    tab,
+    search,
+    spineIndex,
+    chapter,
+    processedHtml,
+    processedCss,
+    stageRef: pos.stageRef,
+    contentRef: pos.contentRef,
+    stageWidth: pos.stageSize.w,
+    totalPages,
+    writingMode,
+    footnoteDisplay: view.footnoteDisplay,
+    focusElementInStage: layoutApi.focusElementInStage,
+    openFootnote: footnotes.openFootnote,
+    loadChapter,
+    navigateWithHistory: nav.navigateWithHistory,
+    pushNavLocation: nav.pushCurrentNavLocation,
+    frameEpoch,
+  });
+
+  useEpubPersistence({
+    docId: tab.doc_id,
+    view,
+    pos,
+    book,
+    chapter,
+    navBackStack: nav.history.backStack,
+    navForwardStack: nav.history.forwardStack,
+  });
 
   const { bookmarks, handleAddBookmark, handleSelectBookmark, handleDeleteBookmark } =
     useEpubBookmarks({
@@ -402,9 +420,29 @@ export function EpubViewer({
   const intraChapterProgress = isPaginated
     ? (pageIndex + 1) / Math.max(1, totalPages)
     : pos.scrollRatio;
+  const bookProgress = book
+    ? computeLinearBookProgress(book.spine, spineIndex, intraChapterProgress)
+    : null;
   const bookProgressPct = book
     ? computeBookProgressPercent(book.spine, spineIndex, intraChapterProgress)
     : 0;
+  const bookLocation = book
+    ? estimateBookLocation(book.spine, spineIndex, intraChapterProgress)
+    : null;
+  const remainingMinutes = bookProgress
+    ? estimateRemainingMinutes(bookProgress.totalBytes, bookProgress.completedBytes)
+    : null;
+  const currentPrintPage = book
+    ? resolveCurrentPrintPage(
+        book.page_list,
+        spineIndex,
+        pos.contentRef.current,
+        pos.stageRef.current,
+        writingMode,
+        isPaginated,
+        view.verticalDirection,
+      )
+    : null;
 
   const locale = i18n.language;
   const chapterProgressLabel = book
@@ -514,7 +552,7 @@ export function EpubViewer({
       <div
         className="ov-md-stage relative flex min-h-0 flex-1 overflow-hidden"
         data-side={tocSide}
-        data-open={tocOpen && hasSidebar}
+        data-open={!zenMode && tocOpen && hasSidebar}
         onKeyDown={(e) => {
           if (e.key === 'Escape' && tocPanelRef.current) {
             e.preventDefault();
@@ -523,7 +561,7 @@ export function EpubViewer({
           }
         }}
       >
-        {hasSidebar && (
+        {!zenMode && hasSidebar && (
           <button
             ref={tocToggleRef}
             type="button"
@@ -539,7 +577,7 @@ export function EpubViewer({
           </button>
         )}
 
-        {tocOpen && book && hasSidebar && (
+        {!zenMode && tocOpen && book && hasSidebar && (
           <EpubTocSidebar
             docId={tab.doc_id}
             book={book}
@@ -586,7 +624,7 @@ export function EpubViewer({
               {t('epub_viewer.stale_anchor_hint')}
             </div>
           )}
-          {chapter && book && (
+          {!zenMode && chapter && book && (
             <div
               data-testid="epub-running-header"
               className="flex h-6 shrink-0 items-center justify-between gap-3 border-b border-[var(--ov-border-subtle)]/50 px-4 text-[11px] text-[var(--ov-muted)]"
@@ -640,6 +678,10 @@ export function EpubViewer({
             trackWidth={pos.trackWidth}
             contentHandlers={content.contentHandlers}
             onStageClick={nav.handleStageClick}
+            onStagePointerDown={nav.handleStagePointerDown}
+            onStagePointerMove={nav.handleStagePointerMove}
+            onStagePointerUp={nav.handleStagePointerUp}
+            onStagePointerCancel={nav.handleStagePointerCancel}
             onStageScroll={layoutApi.handleStageScroll}
             onStageWheel={nav.handleWheelPageTurn}
             onStageLoad={() => {
@@ -724,11 +766,27 @@ export function EpubViewer({
               const targetSpine = book.spine.findIndex(
                 (s) => s.href.toLowerCase() === pathPart.toLowerCase(),
               );
-              if (targetSpine >= 0 && fragPart) {
-                void content.tryOpenFootnote(anchorEl, targetSpine, fragPart);
+              if (targetSpine >= 0) {
+                if (fragPart) {
+                  void content.tryOpenFootnote(anchorEl, targetSpine, fragPart).then((opened) => {
+                    if (!opened) {
+                      closeFootnote(false);
+                      navigateWithHistory(targetSpine, 0, fragPart);
+                    }
+                  });
+                } else {
+                  closeFootnote(false);
+                  navigateWithHistory(targetSpine, 0, null);
+                }
               }
             } else if (href.startsWith('#') && href.length > 1) {
-              void content.tryOpenFootnote(anchorEl, footnote.targetSpine, href.slice(1));
+              const frag = href.slice(1);
+              void content.tryOpenFootnote(anchorEl, footnote.targetSpine, frag).then((opened) => {
+                if (!opened) {
+                  closeFootnote(false);
+                  navigateWithHistory(footnote.targetSpine, 0, frag);
+                }
+              });
             }
           }}
           onClose={() => closeFootnote(true)}
@@ -857,6 +915,35 @@ export function EpubViewer({
             >
               {bookProgressLabel}
             </span>
+            {currentPrintPage && (
+              <span
+                data-testid="epub-print-page"
+                className="ov-num shrink-0 whitespace-nowrap font-mono text-[11px] text-[var(--ov-muted)]"
+              >
+                {t('epub_viewer.print_page_short', { page: currentPrintPage })}
+              </span>
+            )}
+            {bookLocation && (
+              <span
+                data-testid="epub-book-location"
+                className="ov-num shrink-0 whitespace-nowrap font-mono text-[11px] text-[var(--ov-muted)]"
+              >
+                {t('epub_viewer.book_location_short', {
+                  current: formatInteger(locale, bookLocation.currentPage),
+                  total: formatInteger(locale, bookLocation.totalPages),
+                })}
+              </span>
+            )}
+            {remainingMinutes !== null && (
+              <span
+                data-testid="epub-remaining-time"
+                className="ov-num shrink-0 whitespace-nowrap font-mono text-[11px] text-[var(--ov-muted)]"
+              >
+                {remainingMinutes <= 0
+                  ? t('epub_viewer.time_left_less_than_min')
+                  : t('epub_viewer.time_left_minutes', { count: remainingMinutes })}
+              </span>
+            )}
           </>
         )}
       </ViewerStatusItems>

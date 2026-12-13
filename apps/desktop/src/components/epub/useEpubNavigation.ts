@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, type MouseEvent, type RefObject, type WheelEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  type MouseEvent,
+  type PointerEvent,
+  type RefObject,
+  type WheelEvent,
+} from 'react';
 import { useAppStore } from '../../store/appStore';
 import type {
   EpubBookInfo,
@@ -110,10 +118,21 @@ export function useEpubNavigation({
     pendingVerticalRestoreRef,
     scrollAtBottomSinceRef,
   } = pos;
-  const { scrollToPage, scrollToVerticalPixel, armIgnoreScrollSync } = layoutApi;
+  const { scrollToPage, scrollToVerticalPixel, armIgnoreScrollSync, triggerPageTurnAnimation } =
+    layoutApi;
 
-  const history = useEpubNavigationHistory();
+  const history = useEpubNavigationHistory(
+    view.savedView?.navBackStack,
+    view.savedView?.navForwardStack,
+  );
   const lastWheelFlipRef = useRef<number>(0);
+  const pointerSwipeRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startTime: number;
+  } | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
   const actionsRef = useRef({ onFindStep, onPrint, onToggleProperties });
   actionsRef.current = { onFindStep, onPrint, onToggleProperties };
   const isRtlProgression =
@@ -134,6 +153,10 @@ export function useEpubNavigation({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [spineIndex, blockIndex, charOffset, activeFragment],
   );
+
+  const pushCurrentNavLocation = useCallback(() => {
+    history.pushLocation(currentNavLocation());
+  }, [history, currentNavLocation]);
 
   const navigateWithHistory = useCallback(
     (
@@ -162,12 +185,14 @@ export function useEpubNavigation({
 
   const stepPageOrChapter = useCallback(
     (delta: number) => {
-      if (!chapter) return;
+      if (!chapter || delta === 0) return;
       closeFootnote(false);
       preservedVerticalAnchorRef.current = null;
+      const visualDir: 'next' | 'prev' = (delta > 0) !== isRtlProgression ? 'next' : 'prev';
       if (isFixedLayout) {
         const target = delta > 0 ? fxlSpreadSlot?.nextSpreadIndex : fxlSpreadSlot?.prevSpreadIndex;
         if (target !== null && target !== undefined) {
+          triggerPageTurnAnimation(visualDir);
           void loadChapter(target, 0, null, delta > 0 ? 'start' : 'end');
         }
         return;
@@ -175,12 +200,15 @@ export function useEpubNavigation({
       if (isPaginated && !(writingMode === 'vertical' && verticalStepMode === 'line')) {
         const nextPage = pageIndexRef.current + delta;
         if (nextPage >= 0 && nextPage < totalPages) {
+          triggerPageTurnAnimation(visualDir);
           scrollToPage(nextPage);
           return;
         }
         if (delta > 0 && chapter.next_index !== null) {
+          triggerPageTurnAnimation(visualDir);
           void loadChapter(chapter.next_index, 0, null, 'start');
         } else if (delta < 0 && chapter.prev_index !== null) {
+          triggerPageTurnAnimation(visualDir);
           void loadChapter(chapter.prev_index, 0, null, 'end');
         }
         return;
@@ -193,17 +221,20 @@ export function useEpubNavigation({
         const curAbs = Math.abs(stage.scrollLeft);
         if (delta > 0 && curAbs >= maxScroll - 2) {
           if (chapter.next_index !== null) {
+            triggerPageTurnAnimation(visualDir);
             void loadChapter(chapter.next_index, 0, null, 'start');
           }
           return;
         }
         if (delta < 0 && curAbs <= 2) {
           if (chapter.prev_index !== null) {
+            triggerPageTurnAnimation(visualDir);
             void loadChapter(chapter.prev_index, 0, null, 'end');
           }
           return;
         }
         const nextAbs = Math.max(0, Math.min(maxScroll, curAbs + delta * pageStride));
+        triggerPageTurnAnimation(visualDir);
         scrollToVerticalPixel(nextAbs, pageStride, Math.max(1, totalPages));
         if (!isPaginated) {
           setScrollRatio(maxScroll > 0 ? Math.min(1, nextAbs / maxScroll) : 0);
@@ -224,6 +255,7 @@ export function useEpubNavigation({
       chapter,
       isPaginated,
       isFixedLayout,
+      isRtlProgression,
       fxlSpreadSlot,
       totalPages,
       writingMode,
@@ -232,6 +264,7 @@ export function useEpubNavigation({
       loadChapter,
       scrollToPage,
       scrollToVerticalPixel,
+      triggerPageTurnAnimation,
       closeFootnote,
     ],
   );
@@ -519,6 +552,67 @@ export function useEpubNavigation({
         handleGoForward();
         return true;
       }
+      if (e.key === 'Home' && !e.altKey && !e.shiftKey) {
+        suppressClickUntilRef.current = 0;
+        e.preventDefault();
+        if (ctx.mod) {
+          if (!book || book.spine_count === 0) return true;
+          const firstLinear = book.spine.findIndex((s) => s.linear !== false);
+          navigateWithHistory(firstLinear >= 0 ? firstLinear : 0, 0, null, 0);
+        } else if (isFixedLayout) {
+          if (stageRef.current) {
+            stageRef.current.scrollTop = 0;
+            stageRef.current.scrollLeft = 0;
+          }
+        } else if (isPaginated) {
+          scrollToPage(0);
+        } else if (writingMode === 'vertical' && stageRef.current) {
+          const pageStride = Math.max(200, stageRef.current.clientWidth || stageSize.w);
+          scrollToVerticalPixel(0, pageStride, Math.max(1, totalPages));
+          setScrollRatio(0);
+        } else if (stageRef.current) {
+          stageRef.current.scrollTop = 0;
+          setScrollRatio(0);
+        }
+        return true;
+      }
+      if (e.key === 'End' && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        if (ctx.mod) {
+          if (!book || book.spine_count === 0) return true;
+          let lastLinear = book.spine_count - 1;
+          for (let i = book.spine.length - 1; i >= 0; i -= 1) {
+            if (book.spine[i].linear !== false) {
+              lastLinear = i;
+              break;
+            }
+          }
+          history.pushLocation(currentNavLocation());
+          void loadChapter(lastLinear, 0, null, 'end', 0);
+        } else if (isFixedLayout) {
+          if (stageRef.current) {
+            stageRef.current.scrollTop = Math.max(
+              0,
+              stageRef.current.scrollHeight - stageRef.current.clientHeight,
+            );
+          }
+        } else if (isPaginated) {
+          scrollToPage(Math.max(0, totalPages - 1));
+        } else if (writingMode === 'vertical' && stageRef.current) {
+          const stage = stageRef.current;
+          const pageStride = Math.max(200, stage.clientWidth || stageSize.w);
+          const contentW = Math.max(contentRef.current?.scrollWidth ?? 0, stage.scrollWidth);
+          const maxScroll = Math.max(0, contentW - pageStride);
+          scrollToVerticalPixel(maxScroll, pageStride, Math.max(1, totalPages));
+          setScrollRatio(maxScroll > 0 ? 1 : 0);
+        } else if (stageRef.current) {
+          const stage = stageRef.current;
+          const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
+          stage.scrollTop = maxScroll;
+          setScrollRatio(maxScroll > 0 ? 1 : 0);
+        }
+        return true;
+      }
       if (e.key === 'PageDown') {
         e.preventDefault();
         if (horizontalScroll) {
@@ -654,7 +748,57 @@ export function useEpubNavigation({
     }
   }
 
+  function handleStagePointerDown(e: PointerEvent<HTMLDivElement>) {
+    suppressClickUntilRef.current = 0;
+    if (!isPaginated && !isFixedLayout) return;
+    if (writingMode === 'vertical' && verticalStepMode === 'line') return;
+    if (e.isPrimary === false) return;
+    if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+    const targetEl = isElementNode(e.target) ? e.target : null;
+    if (targetEl?.closest('a, button, input, pre, [role="button"]')) return;
+    const rawX = Number.isFinite(e.clientX) ? e.clientX : 0;
+    const rawY = Number.isFinite(e.clientY) ? e.clientY : 0;
+    const point = toTopClientPoint(targetEl ?? e.currentTarget, rawX, rawY);
+    pointerSwipeRef.current = {
+      pointerId: e.pointerId,
+      startX: point.x,
+      startY: point.y,
+      startTime: Date.now(),
+    };
+  }
+
+  function handleStagePointerMove(_e: PointerEvent<HTMLDivElement>) {
+    // Swipe gesture is evaluated on pointerup cleanly without intermediate DOM mutations.
+  }
+
+  function handleStagePointerUp(e: PointerEvent<HTMLDivElement>) {
+    const active = pointerSwipeRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+    pointerSwipeRef.current = null;
+    if (Date.now() - active.startTime > 800) return;
+    const targetEl = isElementNode(e.target) ? e.target : null;
+    const sel = targetEl ? ownerDocumentOf(targetEl).getSelection() : window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    const rawX = Number.isFinite(e.clientX) ? e.clientX : 0;
+    const rawY = Number.isFinite(e.clientY) ? e.clientY : 0;
+    const point = toTopClientPoint(targetEl ?? e.currentTarget, rawX, rawY);
+    const dx = point.x - active.startX;
+    const dy = point.y - active.startY;
+    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      suppressClickUntilRef.current = Date.now() + 120;
+      const swipeDelta = dx < 0 ? (isRtlProgression ? -1 : 1) : isRtlProgression ? 1 : -1;
+      stepPageOrChapter(swipeDelta);
+    }
+  }
+
+  function handleStagePointerCancel(e: PointerEvent<HTMLDivElement>) {
+    if (pointerSwipeRef.current?.pointerId === e.pointerId) {
+      pointerSwipeRef.current = null;
+    }
+  }
+
   function handleStageClick(e: MouseEvent<HTMLDivElement>) {
+    if (Date.now() < suppressClickUntilRef.current || e.defaultPrevented) return;
     if (!isPaginated && !isFixedLayout) return;
     if (writingMode === 'vertical' && verticalStepMode === 'line') return;
     const stage = stageRef.current;
@@ -676,11 +820,19 @@ export function useEpubNavigation({
       stepPageOrChapter(isRtlProgression ? 1 : -1);
     } else if (ratioX >= 0.86) {
       stepPageOrChapter(isRtlProgression ? -1 : 1);
+    } else if (
+      ratioX >= 0.3 &&
+      ratioX <= 0.7 &&
+      !targetEl?.closest('a, button, img, svg, input, pre, code, summary, details, [role="button"]')
+    ) {
+      const st = useAppStore.getState();
+      st.setZenMode(!st.zenMode);
     }
   }
 
   return {
     history,
+    pushCurrentNavLocation,
     navigateWithHistory,
     handleGoBack,
     handleGoForward,
@@ -690,6 +842,10 @@ export function useEpubNavigation({
     handleLayoutChange,
     handleWritingModeChange,
     handleWheelPageTurn,
+    handleStagePointerDown,
+    handleStagePointerMove,
+    handleStagePointerUp,
+    handleStagePointerCancel,
     handleStageClick,
   };
 }

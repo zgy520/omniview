@@ -1,6 +1,7 @@
 import type {
   CSSProperties,
   MouseEvent,
+  PointerEvent,
   RefObject,
   SyntheticEvent,
   WheelEvent,
@@ -40,6 +41,10 @@ interface EpubChapterStageProps {
   trackWidth: number | null;
   contentHandlers: EpubContentHandlers;
   onStageClick: (e: MouseEvent<HTMLDivElement>) => void;
+  onStagePointerDown?: (e: PointerEvent<HTMLDivElement>) => void;
+  onStagePointerMove?: (e: PointerEvent<HTMLDivElement>) => void;
+  onStagePointerUp?: (e: PointerEvent<HTMLDivElement>) => void;
+  onStagePointerCancel?: (e: PointerEvent<HTMLDivElement>) => void;
   onStageScroll: () => void;
   onStageWheel: (e: WheelEvent<HTMLDivElement>) => void;
   onStageLoad: (e: SyntheticEvent<HTMLDivElement>) => void;
@@ -78,6 +83,10 @@ export function EpubChapterStage({
   trackWidth,
   contentHandlers,
   onStageClick,
+  onStagePointerDown,
+  onStagePointerMove,
+  onStagePointerUp,
+  onStagePointerCancel,
   onStageScroll,
   onStageWheel,
   onStageLoad,
@@ -485,6 +494,10 @@ export function EpubChapterStage({
           ref={stageRef}
           data-testid="epub-reading-stage"
           onClick={onStageClick}
+          onPointerDown={onStagePointerDown}
+          onPointerMove={onStagePointerMove}
+          onPointerUp={onStagePointerUp}
+          onPointerCancel={onStagePointerCancel}
           onScroll={onStageScroll}
           onWheel={onStageWheel}
           onLoadCapture={onStageLoad}
@@ -511,6 +524,10 @@ export function EpubChapterStage({
               ref={stageRef}
               data-testid="epub-reading-stage"
               onClick={onStageClick}
+              onPointerDown={onStagePointerDown}
+              onPointerMove={onStagePointerMove}
+              onPointerUp={onStagePointerUp}
+              onPointerCancel={onStagePointerCancel}
               onScroll={onStageScroll}
               onWheel={onStageWheel}
               onLoadCapture={onStageLoad}
