@@ -143,6 +143,14 @@ export function LogHistogramPanel({
               {t('text_viewer.histogram_filtered_linked')}
             </span>
           )}
+          {histogram?.partial && (
+            <span
+              data-testid="histogram-partial-badge"
+              className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1.5 py-0 font-mono text-[10px] text-[var(--ov-log-warn)]"
+            >
+              {t('text_viewer.long_line_partial_hint')}
+            </span>
+          )}
           {histogram?.sampled && (
             <span className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1.5 py-0 font-mono text-[10px] text-[var(--ov-muted)]">
               {t('text_viewer.histogram_sampled')}

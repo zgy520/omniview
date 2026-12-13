@@ -1,8 +1,8 @@
 use crate::encoding::{
-    decode_bytes, decode_bytes_cow, resolve_encoding, stream_byte_lines, stream_utf16_lines,
-    LineSegment,
+    decode_bytes, decode_bytes_cow_with_errors, resolve_encoding, stream_byte_lines,
+    stream_utf16_lines, LineSegment,
 };
-use crate::index::{is_utf16_encoding, LargeTextStorage, SPARSE_STRIDE};
+use crate::index::{is_utf16_encoding, LargeTextStorage};
 use crate::matcher::{FilterCombineMode, SearchMatcher};
 use encoding_rs::Encoding;
 use omniview_core::{
@@ -13,8 +13,97 @@ use std::ops::ControlFlow;
 
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
 const MAX_REGEX_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Overlap between regex scan windows of an over-long line. Matches longer than
+/// this (or anchored across a window boundary) can still be missed, which is why
+/// windowed lines are reported as `partial` instead of silently complete.
+const REGEX_WINDOW_OVERLAP_BYTES: usize = 64 * 1024;
 const BATCH_SIZE: usize = 50;
 const MAX_SEARCH_HITS: usize = 10_000;
+const PROGRESS_EVERY_LINES: u64 = 262_144;
+
+/// Outcome of one streaming search, reported to the UI as a completion event so a
+/// capped / windowed / cancelled scan is never presented as a complete result.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchOutcome {
+    pub total_hits: usize,
+    pub scanned_lines: u64,
+    /// The hit cap was reached; more matches may exist.
+    pub truncated: bool,
+    /// Some lines were scanned in windows (or contained invalid bytes), so matches
+    /// may have been missed or anchors may be approximate.
+    pub partial: bool,
+    pub cancelled: bool,
+}
+
+/// `text` viewer event payload: search progress (`completed: false`) and the final
+/// completion (`completed: true`) for one `text.search` request.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct TextSearchCompleted {
+    pub total_hits: u64,
+    pub scanned_lines: u64,
+    pub truncated: bool,
+    pub partial: bool,
+    pub cancelled: bool,
+    pub completed: bool,
+    #[serde(default)]
+    pub failed: bool,
+}
+
+impl TextSearchCompleted {
+    pub const TOPIC: &'static str = "search_completed";
+}
+
+fn emit_search_progress(
+    sink: &dyn EventSink,
+    params: &SearchParams<'_>,
+    outcome: &SearchOutcome,
+    completed: bool,
+) {
+    sink.emit(EngineEvent::viewer_event(
+        params.doc_id,
+        "text",
+        TextSearchCompleted::TOPIC,
+        Some(params.request_id),
+        serde_json::to_value(TextSearchCompleted {
+            total_hits: outcome.total_hits as u64,
+            scanned_lines: outcome.scanned_lines,
+            truncated: outcome.truncated,
+            partial: outcome.partial,
+            cancelled: outcome.cancelled,
+            completed,
+            failed: false,
+        })
+        .expect("search progress serialization"),
+    ));
+}
+
+/// Emits the terminal search event for one request; the UI keeps its scanning
+/// state until this arrives, including on failure.
+pub fn emit_search_outcome(
+    sink: &dyn EventSink,
+    doc_id: u64,
+    request_id: u64,
+    outcome: &SearchOutcome,
+    failed: bool,
+) {
+    sink.emit(EngineEvent::viewer_event(
+        doc_id,
+        "text",
+        TextSearchCompleted::TOPIC,
+        Some(request_id),
+        serde_json::to_value(TextSearchCompleted {
+            total_hits: outcome.total_hits as u64,
+            scanned_lines: outcome.scanned_lines,
+            truncated: outcome.truncated,
+            partial: outcome.partial,
+            cancelled: outcome.cancelled,
+            completed: true,
+            failed,
+        })
+        .expect("search completion serialization"),
+    ));
+}
 
 struct MatchNavigator {
     from_line: u64,
@@ -72,6 +161,7 @@ pub fn find_next_small(
     from_line: u64,
     backward: bool,
     case_sensitive: bool,
+    cancel: &CancelToken,
 ) -> Result<Option<u64>, AppError> {
     if query.is_empty() {
         return Ok(None);
@@ -81,6 +171,9 @@ pub fn find_next_small(
     let mut nav = MatchNavigator::new(from_line, backward);
 
     for (idx, line) in text.split('\n').enumerate() {
+        if idx % 4096 == 0 && cancel.is_cancelled() {
+            return Err(AppError::internal("find_next cancelled"));
+        }
         let clean = line.strip_suffix('\r').unwrap_or(line);
         if compiled.line_matches(clean) && nav.record(idx as u64) {
             break;
@@ -103,6 +196,7 @@ fn scan_range_for_match(
     encoding: &str,
     compiled: &SearchMatcher,
     spec: RangeScanSpec,
+    cancel: &CancelToken,
 ) -> Result<Option<u64>, AppError> {
     let RangeScanSpec {
         start_offset,
@@ -120,45 +214,66 @@ fn scan_range_for_match(
         .seek(SeekFrom::Start(start_offset))
         .map_err(|e| AppError::internal(format!("find_next seek: {e}")))?;
 
-    let overlap = compiled.max_literal_pattern_bytes().max(64);
+    let utf16 = is_utf16_encoding(encoding);
+    let overlap = if utf16 {
+        (compiled.max_literal_pattern_bytes() * 2).max(64)
+    } else {
+        compiled.max_literal_pattern_bytes().max(64)
+    };
     let mut line_counter = start_line;
     let mut line_matched = false;
     let mut last_hit: Option<u64> = None;
-    let cancel = CancelToken::new();
 
-    stream_byte_lines(
-        reader.as_mut(),
-        encoding,
-        start_offset,
-        Some(end_offset - start_offset),
-        end_offset >= file_size,
-        MAX_LINE_SCAN_BYTES,
-        overlap,
-        &cancel,
-        |seg| {
-            if seg.is_first {
-                if let Some(limit) = stop_before_line {
-                    if line_counter >= limit {
-                        return Ok(ControlFlow::Break(()));
-                    }
-                }
-                line_matched = false;
-            }
-            if !line_matched && compiled.line_matches(seg.text.as_ref()) {
-                line_matched = true;
-                last_hit = Some(line_counter);
-                if !want_last {
+    let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
+        if seg.is_first {
+            if let Some(limit) = stop_before_line {
+                if line_counter >= limit {
                     return Ok(ControlFlow::Break(()));
                 }
             }
-            if seg.is_last {
-                line_counter += 1;
-                line_matched = false;
+            line_matched = false;
+        }
+        if !line_matched && compiled.line_matches(seg.text.as_ref()) {
+            line_matched = true;
+            last_hit = Some(line_counter);
+            if !want_last {
+                return Ok(ControlFlow::Break(()));
             }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
+        }
+        if seg.is_last {
+            line_counter += 1;
+            line_matched = false;
+        }
+        Ok(ControlFlow::Continue(()))
+    };
 
+    if utf16 {
+        stream_utf16_lines(
+            reader.as_mut(),
+            encoding,
+            start_offset,
+            Some(end_offset - start_offset),
+            MAX_LINE_SCAN_BYTES,
+            overlap,
+            cancel,
+            &mut handle_seg,
+        )?;
+    } else {
+        stream_byte_lines(
+            reader.as_mut(),
+            encoding,
+            start_offset,
+            Some(end_offset - start_offset),
+            end_offset >= file_size,
+            MAX_LINE_SCAN_BYTES,
+            overlap,
+            cancel,
+            &mut handle_seg,
+        )?;
+    }
+    if cancel.is_cancelled() {
+        return Err(AppError::internal("find_next cancelled"));
+    }
     Ok(last_hit)
 }
 
@@ -168,6 +283,7 @@ fn find_next_stream(
     compiled: &SearchMatcher,
     from_line: u64,
     backward: bool,
+    cancel: &CancelToken,
 ) -> Result<Option<u64>, AppError> {
     let utf16 = is_utf16_encoding(encoding);
     let pat_bytes = compiled.max_literal_pattern_bytes();
@@ -180,7 +296,6 @@ fn find_next_stream(
     let mut line_counter = 0u64;
     let mut line_matched = false;
     let mut nav = MatchNavigator::new(from_line, backward);
-    let cancel = CancelToken::new();
 
     let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
         if seg.is_first {
@@ -207,7 +322,7 @@ fn find_next_stream(
             None,
             MAX_LINE_SCAN_BYTES,
             overlap,
-            &cancel,
+            cancel,
             &mut handle_seg,
         )?;
     } else {
@@ -219,11 +334,14 @@ fn find_next_stream(
             true,
             MAX_LINE_SCAN_BYTES,
             overlap,
-            &cancel,
+            cancel,
             &mut handle_seg,
         )?;
     }
 
+    if cancel.is_cancelled() {
+        return Err(AppError::internal("find_next cancelled"));
+    }
     Ok(nav.finish())
 }
 
@@ -235,6 +353,7 @@ pub fn find_next_large_indexed(
     from_line: u64,
     backward: bool,
     case_sensitive: bool,
+    cancel: &CancelToken,
 ) -> Result<Option<u64>, AppError> {
     if query.is_empty() {
         return Ok(None);
@@ -243,10 +362,8 @@ pub fn find_next_large_indexed(
     let compiled = SearchMatcher::compile_search(query, "", case_sensitive, false)?;
     let handle = large.handle().as_ref();
 
-    if is_utf16_encoding(&encoding) {
-        return find_next_stream(handle, &encoding, &compiled, from_line, backward);
-    }
-
+    // UTF-16 uses the same sparse checkpoints: checkpoint offsets are line starts,
+    // hence even, so range scans stay unit-aligned instead of streaming from 0.
     let file_size = large.file_size();
     if file_size == 0 || total_lines == 0 {
         return Ok(None);
@@ -268,6 +385,7 @@ pub fn find_next_large_indexed(
                     want_last: false,
                     stop_before_line: None,
                 },
+                cancel,
             )? {
                 return Ok(Some(hit));
             }
@@ -283,6 +401,7 @@ pub fn find_next_large_indexed(
                     want_last: false,
                     stop_before_line: Some(start_line),
                 },
+                cancel,
             );
         }
         if complete {
@@ -298,20 +417,32 @@ pub fn find_next_large_indexed(
                     want_last: false,
                     stop_before_line: None,
                 },
+                cancel,
             );
         }
-        return find_next_large(handle, &encoding, query, from_line, false, case_sensitive);
+        return find_next_large(
+            handle,
+            &encoding,
+            query,
+            from_line,
+            false,
+            case_sensitive,
+            cancel,
+        );
     }
 
     // Backward jump: walk sparse checkpoint segments in reverse order (O(distance) I/O).
     if !checkpoints.is_empty() && from_line <= total_lines {
         if from_line > 0 {
-            let max_cp =
-                ((from_line.saturating_sub(1) as usize) / SPARSE_STRIDE).min(checkpoints.len() - 1);
+            let max_cp = checkpoints
+                .partition_point(|&(line, _)| line < from_line)
+                .saturating_sub(1);
             for cp_idx in (0..=max_cp).rev() {
-                let seg_start = checkpoints[cp_idx];
-                let seg_end = checkpoints.get(cp_idx + 1).copied().unwrap_or(file_size);
-                let seg_start_line = (cp_idx * SPARSE_STRIDE) as u64;
+                let (seg_start_line, seg_start) = checkpoints[cp_idx];
+                let seg_end = checkpoints
+                    .get(cp_idx + 1)
+                    .map(|&(_, off)| off)
+                    .unwrap_or(file_size);
                 if let Some(hit) = scan_range_for_match(
                     handle,
                     &encoding,
@@ -324,6 +455,7 @@ pub fn find_next_large_indexed(
                         want_last: true,
                         stop_before_line: Some(from_line),
                     },
+                    cancel,
                 )? {
                     return Ok(Some(hit));
                 }
@@ -332,11 +464,15 @@ pub fn find_next_large_indexed(
 
         // Wrap around from EOF down to `from_line` when complete.
         if complete {
-            let min_cp = ((from_line as usize) / SPARSE_STRIDE).min(checkpoints.len() - 1);
+            let min_cp = checkpoints
+                .partition_point(|&(line, _)| line <= from_line)
+                .saturating_sub(1);
             for cp_idx in (min_cp..checkpoints.len()).rev() {
-                let seg_start = checkpoints[cp_idx];
-                let seg_end = checkpoints.get(cp_idx + 1).copied().unwrap_or(file_size);
-                let seg_start_line = (cp_idx * SPARSE_STRIDE) as u64;
+                let (seg_start_line, seg_start) = checkpoints[cp_idx];
+                let seg_end = checkpoints
+                    .get(cp_idx + 1)
+                    .map(|&(_, off)| off)
+                    .unwrap_or(file_size);
                 if let Some(hit) = scan_range_for_match(
                     handle,
                     &encoding,
@@ -349,6 +485,7 @@ pub fn find_next_large_indexed(
                         want_last: true,
                         stop_before_line: None,
                     },
+                    cancel,
                 )? {
                     if hit >= from_line {
                         return Ok(Some(hit));
@@ -359,7 +496,15 @@ pub fn find_next_large_indexed(
         }
     }
 
-    find_next_large(handle, &encoding, query, from_line, true, case_sensitive)
+    find_next_large(
+        handle,
+        &encoding,
+        query,
+        from_line,
+        true,
+        case_sensitive,
+        cancel,
+    )
 }
 
 pub fn find_next_large(
@@ -369,12 +514,13 @@ pub fn find_next_large(
     from_line: u64,
     backward: bool,
     case_sensitive: bool,
+    cancel: &CancelToken,
 ) -> Result<Option<u64>, AppError> {
     if query.is_empty() {
         return Ok(None);
     }
     let compiled = SearchMatcher::compile_search(query, "", case_sensitive, false)?;
-    find_next_stream(handle, encoding, &compiled, from_line, backward)
+    find_next_stream(handle, encoding, &compiled, from_line, backward, cancel)
 }
 
 pub struct SearchParams<'a> {
@@ -402,22 +548,67 @@ fn leading_bom_bytes(head: &[u8], enc: &'static Encoding) -> usize {
     }
 }
 
-fn raw_byte_offset_in_line(clean: &str, utf8_offset: usize, enc: &'static Encoding) -> usize {
-    let clamped = utf8_offset.min(clean.len());
-    if clamped == 0 {
-        return 0;
+/// Maps decoded-text byte offsets back to raw byte offsets in one incremental
+/// decode pass over `raw`. Re-encoding a decoded prefix is not a valid inverse:
+/// invalid sequences become U+FFFD and some legacy mappings do not round-trip, so
+/// anchors computed that way drift. `targets` must be ascending.
+fn map_utf8_offsets_to_raw(
+    raw: &[u8],
+    enc: &'static Encoding,
+    had_decode_errors: bool,
+    targets: &[usize],
+) -> Vec<usize> {
+    if targets.is_empty() {
+        return Vec::new();
     }
-    if enc == encoding_rs::UTF_8 {
-        return clamped;
+    let bom = leading_bom_bytes(raw, enc);
+    if enc == encoding_rs::UTF_8 && !had_decode_errors {
+        return targets.iter().map(|t| t + bom).collect();
     }
-    let prefix = &clean[..clamped];
-    if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE {
-        return prefix.encode_utf16().count() * 2;
+    let raw = &raw[bom.min(raw.len())..];
+    let mut out = Vec::with_capacity(targets.len());
+    let mut next = 0usize;
+    let mut decoder = enc.new_decoder_without_bom_handling();
+    let mut decoded = String::new();
+    let mut cumulative = 0usize;
+    for i in 0..raw.len() {
+        while next < targets.len() && targets[next] <= cumulative {
+            out.push(i + bom);
+            next += 1;
+        }
+        if next >= targets.len() {
+            return out;
+        }
+        decoded.clear();
+        decoded.reserve(8);
+        let _ = decoder.decode_to_string(&raw[i..i + 1], &mut decoded, false);
+        cumulative += decoded.len();
     }
-    if prefix.is_ascii() {
-        return clamped;
+    while next < targets.len() {
+        out.push(raw.len() + bom);
+        next += 1;
     }
-    enc.encode(prefix).0.len()
+    out
+}
+
+fn anchors_for_hits(
+    raw: &[u8],
+    hits: &[(usize, usize)],
+    enc: &'static Encoding,
+    had_decode_errors: bool,
+    base_offset: u64,
+    line_number: u64,
+) -> Vec<AnchorCoordinate> {
+    let targets: Vec<usize> = hits.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let mapped = map_utf8_offsets_to_raw(raw, enc, had_decode_errors, &targets);
+    hits.iter()
+        .enumerate()
+        .map(|(i, _)| AnchorCoordinate::TextByteRange {
+            start_byte: base_offset + mapped[2 * i] as u64,
+            end_byte: base_offset + mapped[2 * i + 1] as u64,
+            line_hint: Some(line_number),
+        })
+        .collect()
 }
 
 /// Runs streaming substring/regex search across raw bytes/decoded text, emitting batches via `EventSink`.
@@ -426,9 +617,10 @@ pub fn search_small_buffer(
     params: &SearchParams<'_>,
     cancel: &CancelToken,
     sink: &dyn EventSink,
-) -> Result<usize, AppError> {
+) -> Result<SearchOutcome, AppError> {
+    let mut outcome = SearchOutcome::default();
     if params.query.is_empty() && params.include_terms.iter().all(|s| s.trim().is_empty()) {
-        return Ok(0);
+        return Ok(outcome);
     }
     let compiled = SearchMatcher::compile_search_multi(
         params.query,
@@ -443,7 +635,47 @@ pub fn search_small_buffer(
     let enc = resolve_encoding(params.encoding);
     let bom = leading_bom_bytes(raw_bytes, enc);
     let mut batch = Vec::with_capacity(BATCH_SIZE);
-    let mut total_hits = 0usize;
+
+    // One decoded line: collect its anchors (capped), update the outcome.
+    macro_rules! scan_line {
+        ($raw_line:expr, $line_start:expr, $line_idx:expr) => {{
+            let (clean, had_errors) = decode_bytes_cow_with_errors($raw_line, enc, false);
+            if had_errors {
+                outcome.partial = true;
+            }
+            let hits = compiled.find_line_hits(clean.as_ref());
+            let anchors = anchors_for_hits(
+                $raw_line,
+                &hits,
+                enc,
+                had_errors,
+                $line_start as u64,
+                $line_idx,
+            );
+            for anchor in anchors {
+                if outcome.total_hits >= MAX_SEARCH_HITS {
+                    outcome.truncated = true;
+                    break;
+                }
+                batch.push(anchor);
+                outcome.total_hits += 1;
+                if batch.len() >= BATCH_SIZE {
+                    sink.emit(EngineEvent::SearchHitBatch {
+                        request_id: params.request_id,
+                        doc_id: params.doc_id,
+                        anchors: std::mem::take(&mut batch),
+                    });
+                }
+            }
+            if outcome.total_hits >= MAX_SEARCH_HITS {
+                outcome.truncated = true;
+            }
+            outcome.scanned_lines += 1;
+            if outcome.scanned_lines.is_multiple_of(PROGRESS_EVERY_LINES) {
+                emit_search_progress(sink, params, &outcome, false);
+            }
+        }};
+    }
 
     if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE {
         let is_be = enc == encoding_rs::UTF_16BE;
@@ -451,7 +683,7 @@ pub fn search_small_buffer(
         let mut line_idx = 0u64;
         let mut pos = bom;
         while pos <= raw_bytes.len() {
-            if cancel.is_cancelled() || total_hits >= MAX_SEARCH_HITS {
+            if cancel.is_cancelled() || outcome.truncated {
                 break;
             }
             let is_eol = if pos + 1 < raw_bytes.len() {
@@ -481,27 +713,7 @@ pub fn search_small_buffer(
                         line_slice = &line_slice[..line_slice.len() - 2];
                     }
                 }
-                let clean = decode_bytes_cow(line_slice, enc, false);
-                for (start, end) in compiled.find_line_hits(clean.as_ref()) {
-                    let raw_start = raw_byte_offset_in_line(clean.as_ref(), start, enc);
-                    let raw_end = raw_byte_offset_in_line(clean.as_ref(), end, enc);
-                    batch.push(AnchorCoordinate::TextByteRange {
-                        start_byte: (line_start + raw_start) as u64,
-                        end_byte: (line_start + raw_end) as u64,
-                        line_hint: Some(line_idx),
-                    });
-                    total_hits += 1;
-                    if batch.len() >= BATCH_SIZE {
-                        sink.emit(EngineEvent::SearchHitBatch {
-                            request_id: params.request_id,
-                            doc_id: params.doc_id,
-                            anchors: std::mem::take(&mut batch),
-                        });
-                    }
-                    if total_hits >= MAX_SEARCH_HITS {
-                        break;
-                    }
-                }
+                scan_line!(line_slice, line_start, line_idx);
                 if pos + 1 >= raw_bytes.len() {
                     break;
                 }
@@ -516,7 +728,7 @@ pub fn search_small_buffer(
         let mut line_start = bom;
         let mut line_idx = 0u64;
         loop {
-            if cancel.is_cancelled() || total_hits >= MAX_SEARCH_HITS {
+            if cancel.is_cancelled() || outcome.truncated {
                 break;
             }
             let nl_pos =
@@ -524,27 +736,7 @@ pub fn search_small_buffer(
             let line_end = nl_pos.unwrap_or(raw_bytes.len());
             let raw_line = &raw_bytes[line_start..line_end];
             let trimmed_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-            let clean = decode_bytes_cow(trimmed_line, enc, false);
-            for (start, end) in compiled.find_line_hits(clean.as_ref()) {
-                let raw_start = raw_byte_offset_in_line(clean.as_ref(), start, enc);
-                let raw_end = raw_byte_offset_in_line(clean.as_ref(), end, enc);
-                batch.push(AnchorCoordinate::TextByteRange {
-                    start_byte: (line_start + raw_start) as u64,
-                    end_byte: (line_start + raw_end) as u64,
-                    line_hint: Some(line_idx),
-                });
-                total_hits += 1;
-                if batch.len() >= BATCH_SIZE {
-                    sink.emit(EngineEvent::SearchHitBatch {
-                        request_id: params.request_id,
-                        doc_id: params.doc_id,
-                        anchors: std::mem::take(&mut batch),
-                    });
-                }
-                if total_hits >= MAX_SEARCH_HITS {
-                    break;
-                }
-            }
+            scan_line!(trimmed_line, line_start, line_idx);
             let Some(nl) = nl_pos else {
                 break;
             };
@@ -553,26 +745,29 @@ pub fn search_small_buffer(
         }
     }
 
-    if !batch.is_empty() && !cancel.is_cancelled() {
+    outcome.cancelled = cancel.is_cancelled();
+    if !batch.is_empty() && !outcome.cancelled {
         sink.emit(EngineEvent::SearchHitBatch {
             request_id: params.request_id,
             doc_id: params.doc_id,
             anchors: batch,
         });
     }
-    Ok(total_hits)
+    Ok(outcome)
 }
 
-/// Line-aligned streaming search for large files (UTF-8, legacy encodings, and UTF-16)
-/// so matches straddling chunk or 64 KiB window boundaries are never missed.
+/// Line-aligned streaming search for large files (UTF-8, legacy encodings, and UTF-16).
+/// Literal matches straddling window boundaries are covered by pattern-sized overlap;
+/// regex scans use overlapping 4 MiB windows and report windowed lines as partial.
 pub fn search_large_handle(
     handle: &dyn ResourceHandle,
     params: &SearchParams<'_>,
     cancel: &CancelToken,
     sink: &dyn EventSink,
-) -> Result<usize, AppError> {
+) -> Result<SearchOutcome, AppError> {
+    let mut outcome = SearchOutcome::default();
     if params.query.is_empty() && params.include_terms.iter().all(|s| s.trim().is_empty()) {
-        return Ok(0);
+        return Ok(outcome);
     }
     let compiled = SearchMatcher::compile_search_multi(
         params.query,
@@ -600,18 +795,23 @@ pub fn search_large_handle(
     };
     let overlap_bytes = if literal_only {
         let pat = compiled.max_literal_pattern_bytes();
+        if pat > MAX_LINE_SCAN_BYTES / 2 {
+            // The window overlap cannot cover a pattern this long across windows.
+            outcome.partial = true;
+        }
         if utf16 {
             (pat * 2).max(64)
         } else {
             pat.max(64)
         }
+    } else if utf16 {
+        REGEX_WINDOW_OVERLAP_BYTES * 2
     } else {
-        0
+        REGEX_WINDOW_OVERLAP_BYTES
     };
 
     let mut reader = handle.open_reader()?;
     let mut batch = Vec::with_capacity(BATCH_SIZE);
-    let mut total_hits = 0usize;
     let mut line_counter = 0u64;
 
     let immediate_emit =
@@ -622,8 +822,11 @@ pub fn search_large_handle(
     let mut last_emitted_line_end = 0usize;
 
     let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
-        if cancel.is_cancelled() || total_hits >= MAX_SEARCH_HITS {
+        if cancel.is_cancelled() || outcome.truncated {
             return Ok(ControlFlow::Break(()));
+        }
+        if seg.partial || seg.had_decode_errors {
+            outcome.partial = true;
         }
         if seg.is_first {
             seen_includes.fill(false);
@@ -636,28 +839,36 @@ pub fn search_large_handle(
             let seg_hits =
                 compiled.eval_segment(seg.text.as_ref(), &mut seen_includes, &mut seen_exclude);
             if !seen_exclude || immediate_emit {
+                let mut fresh: Vec<(usize, usize)> = Vec::new();
                 for (start, end) in seg_hits {
                     let abs_line_start = seg.line_utf8_offset + start;
-                    let abs_line_end = seg.line_utf8_offset + end;
                     if abs_line_start < last_emitted_line_end {
                         continue;
                     }
-                    last_emitted_line_end = abs_line_end;
-                    let base_offset = if seg.segment_start_offset == 0 {
-                        bom_len
-                    } else {
-                        seg.segment_start_offset
-                    };
-                    let raw_start = raw_byte_offset_in_line(seg.text.as_ref(), start, enc) as u64;
-                    let raw_end = raw_byte_offset_in_line(seg.text.as_ref(), end, enc) as u64;
-                    let anchor = AnchorCoordinate::TextByteRange {
-                        start_byte: base_offset + raw_start,
-                        end_byte: base_offset + raw_end,
-                        line_hint: Some(line_counter),
-                    };
+                    last_emitted_line_end = seg.line_utf8_offset + end;
+                    fresh.push((start, end));
+                }
+                let base_offset = if seg.segment_start_offset == 0 {
+                    bom_len
+                } else {
+                    seg.segment_start_offset
+                };
+                let anchors = anchors_for_hits(
+                    seg.raw,
+                    &fresh,
+                    enc,
+                    seg.had_decode_errors,
+                    base_offset,
+                    line_counter,
+                );
+                for anchor in anchors {
+                    if outcome.total_hits + pending_line_hits.len() >= MAX_SEARCH_HITS {
+                        outcome.truncated = true;
+                        break;
+                    }
                     if immediate_emit {
                         batch.push(anchor);
-                        total_hits += 1;
+                        outcome.total_hits += 1;
                         if batch.len() >= BATCH_SIZE {
                             sink.emit(EngineEvent::SearchHitBatch {
                                 request_id: params.request_id,
@@ -665,10 +876,11 @@ pub fn search_large_handle(
                                 anchors: std::mem::take(&mut batch),
                             });
                         }
-                        if total_hits >= MAX_SEARCH_HITS {
+                        if outcome.total_hits >= MAX_SEARCH_HITS {
+                            outcome.truncated = true;
                             break;
                         }
-                    } else if total_hits + pending_line_hits.len() < MAX_SEARCH_HITS {
+                    } else {
                         pending_line_hits.push(anchor);
                     }
                 }
@@ -689,11 +901,12 @@ pub fn search_large_handle(
                 };
                 if inc_ok {
                     for anchor in pending_line_hits.drain(..) {
-                        if total_hits >= MAX_SEARCH_HITS {
+                        if outcome.total_hits >= MAX_SEARCH_HITS {
+                            outcome.truncated = true;
                             break;
                         }
                         batch.push(anchor);
-                        total_hits += 1;
+                        outcome.total_hits += 1;
                         if batch.len() >= BATCH_SIZE {
                             sink.emit(EngineEvent::SearchHitBatch {
                                 request_id: params.request_id,
@@ -702,12 +915,19 @@ pub fn search_large_handle(
                             });
                         }
                     }
+                    if outcome.total_hits >= MAX_SEARCH_HITS {
+                        outcome.truncated = true;
+                    }
                 } else {
                     pending_line_hits.clear();
                 }
             }
             line_counter += 1;
-            if total_hits >= MAX_SEARCH_HITS {
+            outcome.scanned_lines = line_counter;
+            if line_counter.is_multiple_of(PROGRESS_EVERY_LINES) {
+                emit_search_progress(sink, params, &outcome, false);
+            }
+            if outcome.truncated {
                 return Ok(ControlFlow::Break(()));
             }
         }
@@ -740,7 +960,8 @@ pub fn search_large_handle(
         )?;
     }
 
-    if !batch.is_empty() && !cancel.is_cancelled() {
+    outcome.cancelled = cancel.is_cancelled();
+    if !batch.is_empty() && !outcome.cancelled {
         sink.emit(EngineEvent::SearchHitBatch {
             request_id: params.request_id,
             doc_id: params.doc_id,
@@ -748,7 +969,7 @@ pub fn search_large_handle(
         });
     }
 
-    Ok(total_hits)
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -829,7 +1050,7 @@ mod tests {
             &sink,
         )
         .expect("search tail");
-        assert_eq!(hits_tail, 1);
+        assert_eq!(hits_tail.total_hits, 1);
         assert_eq!(
             sink.0.lock().unwrap()[0],
             AnchorCoordinate::TextByteRange {
@@ -858,9 +1079,18 @@ mod tests {
             &sink_straddle,
         )
         .expect("search straddle");
-        assert_eq!(hits_straddle, 1);
+        assert_eq!(hits_straddle.total_hits, 1);
         assert_eq!(
-            find_next_large(&handle, "UTF-8", "NEEDLE_AT_120K", 0, false, true).unwrap(),
+            find_next_large(
+                &handle,
+                "UTF-8",
+                "NEEDLE_AT_120K",
+                0,
+                false,
+                true,
+                &CancelToken::new()
+            )
+            .unwrap(),
             Some(1)
         );
 
@@ -899,9 +1129,18 @@ mod tests {
             &u16_sink,
         )
         .expect("utf16 search");
-        assert_eq!(u16_hits, 1);
+        assert_eq!(u16_hits.total_hits, 1);
         assert_eq!(
-            find_next_large(&u16_handle, "UTF-16LE", "UTF16_DEEP_NEEDLE", 0, false, true).unwrap(),
+            find_next_large(
+                &u16_handle,
+                "UTF-16LE",
+                "UTF16_DEEP_NEEDLE",
+                0,
+                false,
+                true,
+                &CancelToken::new()
+            )
+            .unwrap(),
             Some(1)
         );
         let u16_anchors = u16_sink.0.lock().unwrap();
@@ -957,7 +1196,7 @@ mod tests {
             &small_sink,
         )
         .expect("gbk small search");
-        assert_eq!(hits, 1);
+        assert_eq!(hits.total_hits, 1);
         assert_eq!(
             small_sink.0.lock().unwrap()[0],
             AnchorCoordinate::TextByteRange {
@@ -990,7 +1229,7 @@ mod tests {
             &large_sink,
         )
         .expect("gbk large search");
-        assert_eq!(large_hits, 1);
+        assert_eq!(large_hits.total_hits, 1);
         assert_eq!(
             large_sink.0.lock().unwrap()[0],
             AnchorCoordinate::TextByteRange {
@@ -1024,7 +1263,7 @@ mod tests {
             &u16_sink,
         )
         .expect("utf16 small search");
-        assert_eq!(u16_hits, 1);
+        assert_eq!(u16_hits.total_hits, 1);
         let u16_start = 2 + ("alpha\n中文".encode_utf16().count() * 2);
         let u16_end = u16_start + ("TARGET".encode_utf16().count() * 2);
         assert_eq!(
@@ -1035,5 +1274,73 @@ mod tests {
                 line_hint: Some(1),
             }
         );
+    }
+
+    fn params<'a>(query: &'a str, use_regex: bool) -> SearchParams<'a> {
+        SearchParams {
+            encoding: "UTF-8",
+            query,
+            include_terms: &[],
+            exclude: "",
+            exclude_terms: &[],
+            include_mode: FilterCombineMode::All,
+            case_sensitive: true,
+            use_regex,
+            doc_id: 1,
+            request_id: 1,
+        }
+    }
+
+    #[test]
+    fn regex_search_scans_past_4mib_line_cap_and_marks_partial() {
+        let mut raw = vec![b'x'; 5 * 1024 * 1024];
+        raw[100..112].copy_from_slice(b"HEAD_NEEDLE_");
+        let tail = raw.len() - 100;
+        raw[tail..tail + 12].copy_from_slice(b"TAIL_NEEDLE_");
+        raw.extend_from_slice(b"\nshort\n");
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/long_regex.log").unwrap(),
+            bytes: raw,
+        };
+        let sink = CaptureSink(Mutex::new(Vec::new()));
+        let outcome = search_large_handle(
+            &handle,
+            &params("(HEAD|TAIL)_NEEDLE_[0-9]*", true),
+            &CancelToken::new(),
+            &sink,
+        )
+        .expect("regex search");
+        assert_eq!(outcome.total_hits, 2, "{outcome:?}");
+        assert!(outcome.partial, "windowed line must be marked partial");
+        assert!(!outcome.truncated);
+    }
+
+    #[test]
+    fn search_hit_cap_reports_truncated_and_scanned_lines() {
+        let mut raw = Vec::new();
+        for _ in 0..10_050 {
+            raw.extend_from_slice(b"needle line\n");
+        }
+        let sink = CaptureSink(Mutex::new(Vec::new()));
+        let outcome =
+            search_small_buffer(&raw, &params("needle", false), &CancelToken::new(), &sink)
+                .expect("capped search");
+        assert_eq!(outcome.total_hits, MAX_SEARCH_HITS);
+        assert!(outcome.truncated);
+        assert!(outcome.scanned_lines >= MAX_SEARCH_HITS as u64);
+        assert_eq!(sink.0.lock().unwrap().len(), MAX_SEARCH_HITS);
+    }
+
+    #[test]
+    fn find_next_honours_precancelled_token() {
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/cancel.log").unwrap(),
+            bytes: b"alpha\nbeta\n".to_vec(),
+        };
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let err = find_next_large(&handle, "UTF-8", "alpha", 0, false, true, &cancel)
+            .expect_err("cancelled find_next must error");
+        assert!(format!("{err:?}").contains("cancelled"), "{err:?}");
     }
 }

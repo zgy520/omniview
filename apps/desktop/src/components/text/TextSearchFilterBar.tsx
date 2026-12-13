@@ -30,6 +30,8 @@ export interface TextSearchFilterBarProps {
   hitsTruncatedHint?: string;
   activeHitIdx: number;
   searchScanning: boolean;
+  searchPartial?: boolean;
+  searchTruncated?: boolean;
   resultsDrawerOpen: boolean;
   historyOpen: boolean;
   searchHistory: SearchHistoryItem[];
@@ -100,6 +102,8 @@ export function TextSearchFilterBar({
   hitsTruncatedHint,
   activeHitIdx,
   searchScanning,
+  searchPartial = false,
+  searchTruncated = false,
   resultsDrawerOpen,
   historyOpen,
   searchHistory,
@@ -389,6 +393,11 @@ export function TextSearchFilterBar({
                 {t('text_viewer.filter_indexing_partial')}
               </span>
             ) : null}
+            {filterSummary?.partial && (
+              <span data-testid="filter-partial-badge" className="ms-1 text-[var(--ov-log-warn)]">
+                {t('text_viewer.filter_long_line_partial')}
+              </span>
+            )}
             {(filterSummary?.attached_stack_lines ?? 0) > 0 && (
               <span data-testid="filter-attached-stacks-count" className="ms-1 opacity-80">
                 {t('text_viewer.filter_attached_stacks', {
@@ -403,9 +412,11 @@ export function TextSearchFilterBar({
               type="button"
               data-testid="search-results-count-trigger"
               title={
-                searchHitsCount >= maxSearchHits
+                searchTruncated || searchHitsCount >= maxSearchHits
                   ? hitsTruncatedHint ?? t('text_viewer.search_hits_truncated_hint')
-                  : undefined
+                  : searchPartial
+                    ? t('text_viewer.long_line_partial_hint')
+                    : undefined
               }
               onClick={onToggleResultsDrawer}
               className="ov-num cursor-pointer rounded px-1 font-mono text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
@@ -414,8 +425,13 @@ export function TextSearchFilterBar({
                 count: searchHitsCount,
                 current: searchHitsCount > 0 ? activeHitIdx + 1 : 0,
               })}
-              {!searchScanning && searchHitsCount >= maxSearchHits ? '+' : ''}
+              {!searchScanning && (searchTruncated || searchHitsCount >= maxSearchHits) ? '+' : ''}
             </button>
+            {searchPartial && (
+              <span data-testid="search-partial-badge" className="text-[11px] text-[var(--ov-log-warn)]">
+                {t('text_viewer.long_line_partial_hint')}
+              </span>
+            )}
             <button type="button" onClick={() => onStepSearchHit(-1)} className="ov-btn-ghost">
               {t('text_viewer.search_prev')}
             </button>

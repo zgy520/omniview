@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { decodeTextIndexCompleted } from '../services/textClient';
+import { decodeTextIndexCompleted, decodeTextSearchCompleted } from '../services/textClient';
 import { engineClient } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
 import type {
@@ -158,7 +158,7 @@ export function TextViewer({
   } | null>(null);
   const [inspectedLine, setInspectedLine] = useState<TextLineSlice | null>(null);
   const [expandedLines, setExpandedLines] = useState<
-    Record<number, { text: string; truncated: boolean; nextColStart: number }>
+    Record<number, { text: string; truncated: boolean; nextColStart: number; capped?: boolean }>
   >({});
   const expandedLinesRef = useRef(expandedLines);
   expandedLinesRef.current = expandedLines;
@@ -981,6 +981,11 @@ export function TextViewer({
           evt.viewer_kind === 'text' &&
           evt.doc_id === tab.doc_id
         ) {
+          const searchCompleted = decodeTextSearchCompleted(evt);
+          if (searchCompleted) {
+            searchFilter.handleSearchCompleted(searchCompleted.requestId, searchCompleted.payload);
+            return;
+          }
           const completed = decodeTextIndexCompleted(evt);
           if (!completed) return;
           const totalLines = completed.total_lines;
@@ -1001,7 +1006,7 @@ export function TextViewer({
     return () => {
       if (unlisten) unlisten();
     };
-  }, [tab.doc_id, searchFilter.enqueueSearchHitBatch]);
+  }, [tab.doc_id, searchFilter.enqueueSearchHitBatch, searchFilter.handleSearchCompleted]);
 
   // Fallback polling while large-file background indexing is running in case completion event raced
   const hasInfo = info !== null;
@@ -1474,6 +1479,8 @@ export function TextViewer({
             text: combinedText,
             truncated: nextChunk.truncated,
             nextColStart: nextOffset,
+            // Empty chunk that still claims truncation = column cap reached.
+            capped: nextChunk.text.length === 0 && nextChunk.truncated,
           },
         }));
       } catch {
@@ -1812,6 +1819,8 @@ export function TextViewer({
           isMarkdownReaderFind ? richViews.mdReaderHitIdx : searchFilter.activeHitIdx
         }
         searchScanning={isMarkdownReaderFind ? false : searchFilter.searchScanning}
+        searchPartial={!isMarkdownReaderFind && Boolean(searchFilter.searchOutcome?.partial)}
+        searchTruncated={!isMarkdownReaderFind && Boolean(searchFilter.searchOutcome?.truncated)}
         resultsDrawerOpen={searchFilter.resultsDrawerOpen}
         historyOpen={searchFilter.historyOpen}
         searchHistory={searchFilter.searchHistory}
@@ -2182,7 +2191,12 @@ export function TextViewer({
         cacheResetKey={String(searchFilter.drawerCacheEpoch)}
         groupedHits={searchFilter.groupedSearchHits}
         totalRawHits={searchFilter.searchHits.length}
-        hitsTruncated={searchFilter.searchHits.length >= MAX_SEARCH_HITS}
+        hitsTruncated={
+          searchFilter.searchOutcome?.truncated ??
+          searchFilter.searchHits.length >= MAX_SEARCH_HITS
+        }
+        partial={Boolean(searchFilter.searchOutcome?.partial)}
+        scannedLines={searchFilter.searchOutcome?.scanned_lines}
         activeLineNumber={searchFilter.activeHitLine ?? null}
         scanning={searchFilter.searchScanning}
         query={[

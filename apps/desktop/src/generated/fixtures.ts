@@ -324,6 +324,22 @@ export const samples = {
     },
     {
       "doc_id": 3,
+      "event": "viewer_event",
+      "payload": {
+        "cancelled": false,
+        "completed": true,
+        "failed": false,
+        "partial": true,
+        "scanned_lines": 10,
+        "total_hits": 2,
+        "truncated": false
+      },
+      "request_id": 7,
+      "topic": "search_completed",
+      "viewer_kind": "text"
+    },
+    {
+      "doc_id": 3,
       "event": "document_external_modified",
       "uri": "file:///contract/example.txt"
     }
@@ -755,6 +771,7 @@ export const samples = {
       "added_lines": 0,
       "file_size": 10,
       "filtered_total_lines": null,
+      "indexing_complete": true,
       "kind": "unchanged",
       "total_lines": 1
     },
@@ -762,6 +779,7 @@ export const samples = {
       "added_lines": 1,
       "file_size": 10,
       "filtered_total_lines": 0,
+      "indexing_complete": true,
       "kind": "appended",
       "total_lines": 1
     },
@@ -769,6 +787,7 @@ export const samples = {
       "added_lines": 1,
       "file_size": 10,
       "filtered_total_lines": 0,
+      "indexing_complete": true,
       "kind": "truncated",
       "total_lines": 1
     },
@@ -776,6 +795,7 @@ export const samples = {
       "added_lines": 1,
       "file_size": 10,
       "filtered_total_lines": 0,
+      "indexing_complete": true,
       "kind": "rotated",
       "total_lines": 1
     }
@@ -784,6 +804,7 @@ export const samples = {
     "detected_encoding": "UTF-8",
     "encoding": "UTF-8",
     "file_size": 10,
+    "indexed_bytes": 10,
     "indexing_complete": true,
     "is_csv": false,
     "is_markdown": false,
@@ -797,6 +818,7 @@ export const samples = {
     "lines": [
       {
         "byte_offset": 0,
+        "line_bytes_exact": true,
         "line_number": 0,
         "text": "中文🙂",
         "total_line_bytes": 10,

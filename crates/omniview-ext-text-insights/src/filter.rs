@@ -1,9 +1,10 @@
 use omniview_core::{AppError, CancelToken, ErrorCode, ResourceHandle};
 use omniview_viewer_text::encoding::{
-    decode_bytes, decode_bytes_cow, resolve_encoding, stream_byte_lines, stream_utf16_lines,
+    decode_bytes_cow_with_errors, resolve_encoding, stream_byte_lines, stream_utf16_lines,
     LineSegment,
 };
 use omniview_viewer_text::index::is_utf16_encoding;
+use omniview_viewer_text::matcher::{fold_pattern, FoldedText};
 pub use omniview_viewer_text::FilterCombineMode;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,8 @@ pub const BG_STAGE_BATCH_BYTES: u64 = 4 * 1024 * 1024;
 const FILTER_REGEX_SIZE_LIMIT: usize = 2 * 1024 * 1024;
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
 const MAX_REGEX_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Overlap between regex scan windows of an over-long line (see search).
+const REGEX_WINDOW_OVERLAP_BYTES: usize = 64 * 1024;
 
 fn default_true() -> bool {
     true
@@ -140,6 +143,11 @@ pub struct TextFilterSummary {
     pub attached_stack_lines: u64,
     #[serde(default)]
     pub scanning: bool,
+    /// Some lines were scanned in windows (or had invalid bytes): matches may
+    /// have been missed, so an empty result is not proof of absence.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +157,12 @@ pub struct TextFilteredViewportResponse {
     pub total_matched: u64,
     pub total_lines: u64,
     pub lines: Vec<omniview_viewer_text::TextLineSlice>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub scanning: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub partial: bool,
 }
 
 #[inline]
@@ -215,7 +229,7 @@ impl PatternMatcher {
                 let bytes = low.as_bytes().to_vec();
                 (low, Some(bytes))
             } else {
-                (pattern.to_lowercase(), None)
+                (fold_pattern(pattern), None)
             };
             let finder = if case_sensitive {
                 Some(Box::new(
@@ -263,7 +277,7 @@ impl PatternMatcher {
         )
     }
 
-    fn is_match(&self, text: &str, text_lower: Option<&str>, case_sensitive: bool) -> bool {
+    fn is_match(&self, text: &str, text_lower: Option<&FoldedText>, case_sensitive: bool) -> bool {
         match self {
             Self::None => true,
             Self::Literal {
@@ -278,12 +292,15 @@ impl PatternMatcher {
                     } else {
                         text.contains(raw.as_str())
                     }
-                } else if let Some(needle) = ascii_lower {
-                    contains_ascii_case_insensitive(text.as_bytes(), needle)
-                } else if let Some(tl) = text_lower {
-                    tl.contains(lower.as_str())
+                } else if text.is_ascii() {
+                    match ascii_lower {
+                        Some(needle) => contains_ascii_case_insensitive(text.as_bytes(), needle),
+                        None => text.to_ascii_lowercase().contains(lower.as_str()),
+                    }
+                } else if let Some(folded) = text_lower {
+                    folded.contains(lower)
                 } else {
-                    text.to_lowercase().contains(lower.as_str())
+                    FoldedText::new(text).contains(lower)
                 }
             }
             Self::Regex(re) => re.is_match(text),
@@ -293,7 +310,7 @@ impl PatternMatcher {
     pub fn find_all_byte_ranges(
         &self,
         text: &str,
-        text_lower: Option<&str>,
+        text_lower: Option<&FoldedText>,
         case_sensitive: bool,
     ) -> Vec<(usize, usize)> {
         let mut ranges = Vec::new();
@@ -324,17 +341,19 @@ impl PatternMatcher {
                             from = end.max(start + 1);
                         }
                     }
-                } else {
-                    let hay = match text_lower {
-                        Some(tl) => std::borrow::Cow::Borrowed(tl),
-                        None => std::borrow::Cow::Owned(text.to_lowercase()),
-                    };
+                } else if text.is_ascii() && lower.is_ascii() {
+                    let hay = text.to_ascii_lowercase();
                     let mut from = 0;
                     while let Some(pos) = hay[from..].find(lower.as_str()) {
                         let start = from + pos;
                         let end = start + lower.len();
                         ranges.push((start, end));
                         from = end.max(start + 1);
+                    }
+                } else {
+                    match text_lower {
+                        Some(folded) => ranges.extend(folded.find_ranges(lower)),
+                        None => ranges.extend(FoldedText::new(text).find_ranges(lower)),
                     }
                 }
             }
@@ -529,13 +548,13 @@ impl CompiledFilter {
             return false;
         }
         let lower = if self.needs_exclude_non_ascii_lower {
-            Some(line.to_lowercase())
+            (!line.is_ascii()).then(|| FoldedText::new(line))
         } else {
             None
         };
         self.excludes
             .iter()
-            .any(|ex| ex.is_match(line, lower.as_deref(), self.case_sensitive))
+            .any(|ex| ex.is_match(line, lower.as_ref(), self.case_sensitive))
     }
 
     pub fn include_stack_traces_enabled(&self) -> bool {
@@ -562,8 +581,8 @@ impl CompiledFilter {
             }
         }
 
-        let mut lower: Option<String> = if self.needs_exclude_non_ascii_lower {
-            Some(line.to_lowercase())
+        let mut lower: Option<FoldedText> = if self.needs_exclude_non_ascii_lower {
+            (!line.is_ascii()).then(|| FoldedText::new(line))
         } else {
             None
         };
@@ -572,24 +591,24 @@ impl CompiledFilter {
             && self
                 .excludes
                 .iter()
-                .any(|ex| ex.is_match(line, lower.as_deref(), self.case_sensitive))
+                .any(|ex| ex.is_match(line, lower.as_ref(), self.case_sensitive))
         {
             return (false, level);
         }
 
         if !self.includes.is_empty() {
             if lower.is_none() && self.needs_include_non_ascii_lower {
-                lower = Some(line.to_lowercase());
+                lower = (!line.is_ascii()).then(|| FoldedText::new(line));
             }
             let matched = match self.include_mode {
                 FilterCombineMode::All => self
                     .includes
                     .iter()
-                    .all(|inc| inc.is_match(line, lower.as_deref(), self.case_sensitive)),
+                    .all(|inc| inc.is_match(line, lower.as_ref(), self.case_sensitive)),
                 FilterCombineMode::Any => self
                     .includes
                     .iter()
-                    .any(|inc| inc.is_match(line, lower.as_deref(), self.case_sensitive)),
+                    .any(|inc| inc.is_match(line, lower.as_ref(), self.case_sensitive)),
             };
             if !matched {
                 return (false, level);
@@ -647,26 +666,26 @@ impl CompiledFilter {
         seen_includes: &mut [bool],
         seen_exclude: &mut bool,
     ) {
-        let mut lower: Option<String> = None;
+        let mut lower: Option<FoldedText> = None;
         if !*seen_exclude && !self.excludes.is_empty() {
             if self.needs_exclude_non_ascii_lower {
-                lower = Some(segment.to_lowercase());
+                lower = (!segment.is_ascii()).then(|| FoldedText::new(segment));
             }
             if self
                 .excludes
                 .iter()
-                .any(|ex| ex.is_match(segment, lower.as_deref(), self.case_sensitive))
+                .any(|ex| ex.is_match(segment, lower.as_ref(), self.case_sensitive))
             {
                 *seen_exclude = true;
             }
         }
         if !self.includes.is_empty() {
             if lower.is_none() && self.needs_include_non_ascii_lower {
-                lower = Some(segment.to_lowercase());
+                lower = (!segment.is_ascii()).then(|| FoldedText::new(segment));
             }
             for (idx, inc) in self.includes.iter().enumerate() {
                 if !seen_includes.get(idx).copied().unwrap_or(true)
-                    && inc.is_match(segment, lower.as_deref(), self.case_sensitive)
+                    && inc.is_match(segment, lower.as_ref(), self.case_sensitive)
                 {
                     if let Some(slot) = seen_includes.get_mut(idx) {
                         *slot = true;
@@ -705,13 +724,13 @@ impl CompiledFilter {
                 .iter()
                 .any(|m| matches!(m, PatternMatcher::Literal { .. }));
         let lower = if needs_lower {
-            Some(line.to_lowercase())
+            (!line.is_ascii()).then(|| FoldedText::new(line))
         } else {
             None
         };
         let mut ranges = Vec::new();
         for inc in &self.includes {
-            ranges.extend(inc.find_all_byte_ranges(line, lower.as_deref(), self.case_sensitive));
+            ranges.extend(inc.find_all_byte_ranges(line, lower.as_ref(), self.case_sensitive));
         }
         if ranges.len() > 1 {
             ranges.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
@@ -1080,6 +1099,7 @@ pub struct FilterScanOutput {
     pub scanned_lines: u64,
     pub level_counts: LogLevelCounts,
     pub truncated: bool,
+    pub partial: bool,
     pub attached_stack_lines: u64,
     pub end_stack_state: StackFollowState,
     pub pre_last_stack_state: StackFollowState,
@@ -1123,9 +1143,11 @@ pub fn scan_filter_small_with_state(
     let mut last_line_attached_stack = false;
     let utf16 = is_utf16_encoding(encoding);
     let resolved_enc = resolve_encoding(encoding);
+    let mut partial = false;
 
     if utf16 {
-        let decoded = decode_bytes(raw_bytes, encoding, true);
+        let (decoded, had_errors) = decode_bytes_cow_with_errors(raw_bytes, resolved_enc, true);
+        partial = had_errors;
         let mut total_lines = 0u64;
         for (idx, line) in decoded.split('\n').enumerate() {
             if cancel.is_cancelled() {
@@ -1160,6 +1182,7 @@ pub fn scan_filter_small_with_state(
             scanned_lines: scanned,
             level_counts: counts,
             truncated,
+            partial,
             attached_stack_lines,
             end_stack_state: stack_state,
             pre_last_stack_state,
@@ -1183,7 +1206,9 @@ pub fn scan_filter_small_with_state(
         } else {
             &raw_bytes[pos..end]
         };
-        let decoded = decode_bytes_cow(line_slice, resolved_enc, line_num == 0);
+        let (decoded, had_errors) =
+            decode_bytes_cow_with_errors(line_slice, resolved_enc, line_num == 0);
+        partial = partial || had_errors;
         scanned += 1;
         pre_last_stack_state = stack_state;
         let (ok, is_attached, counts_for_facet, lvl) = stack_state.eval_line(&decoded, compiled);
@@ -1218,6 +1243,7 @@ pub fn scan_filter_small_with_state(
         scanned_lines: scanned,
         level_counts: counts,
         truncated,
+        partial,
         attached_stack_lines,
         end_stack_state: stack_state,
         pre_last_stack_state,
@@ -1307,15 +1333,21 @@ pub fn scan_filter_large_chunked(
     } else {
         MAX_REGEX_LINE_BYTES
     };
+    let mut partial = false;
     let overlap_bytes = if literal_only {
         let pat = compiled.max_literal_pattern_bytes();
+        if pat > MAX_LINE_SCAN_BYTES / 2 {
+            partial = true;
+        }
         if utf16 {
             (pat * 2).max(64)
         } else {
             pat.max(64)
         }
+    } else if utf16 {
+        REGEX_WINDOW_OVERLAP_BYTES * 2
     } else {
-        0
+        REGEX_WINDOW_OVERLAP_BYTES
     };
 
     let mut line_num = req.start_line_number;
@@ -1331,6 +1363,9 @@ pub fn scan_filter_large_chunked(
         if cancel.is_cancelled() {
             stopped_next_offset = seg.segment_start_offset;
             return Ok(ControlFlow::Break(()));
+        }
+        if seg.partial || seg.had_decode_errors {
+            partial = true;
         }
 
         if seg.is_first && seg.is_last {
@@ -1458,6 +1493,7 @@ pub fn scan_filter_large_chunked(
         scanned_lines: scanned,
         level_counts: counts,
         truncated,
+        partial,
         attached_stack_lines,
         end_stack_state: stack_state,
         pre_last_stack_state,
@@ -1588,5 +1624,64 @@ mod tests {
         .unwrap();
         assert_eq!(part2.matched_lines, vec![3]);
         assert!(part2.reached_eof);
+    }
+
+    #[test]
+    fn regex_filter_scans_past_4mib_line_and_marks_partial() {
+        let mut raw = vec![b'x'; 5 * 1024 * 1024];
+        let tail = raw.len() - 64;
+        raw[tail..tail + 12].copy_from_slice(b"TAIL_NEEDLE_");
+        raw.extend_from_slice(b"\nINFO short\n");
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/long_regex_filter.log").unwrap(),
+            bytes: raw,
+        };
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include: "TAIL_NEEDLE_[0-9]*".into(),
+            case_sensitive: true,
+            use_regex: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let out = scan_filter_large_chunked(
+            &handle,
+            "UTF-8",
+            &compiled,
+            FilterScanRequest {
+                start_byte: 0,
+                start_line_number: 0,
+                initial_stack_state: StackFollowState::default(),
+                budget: FilterScanBudget::UNBOUNDED,
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(out.matched_lines, vec![0]);
+        assert!(out.partial);
+    }
+
+    #[test]
+    fn case_fold_filter_ranges_stay_on_original_boundaries() {
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include: "target".into(),
+            case_sensitive: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let line = "İstanbul TARGET straße ΟΣ";
+        let (ok, _) = compiled.line_matches(line);
+        assert!(ok);
+        let hits = compiled.find_line_hits(line);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(&line[hits[0].0..hits[0].1], "TARGET");
+        let sharp = CompiledFilter::compile(&TextFilterQuery {
+            include: "strasse".into(),
+            case_sensitive: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(sharp.line_matches(line).0);
+        let hits = sharp.find_line_hits(line);
+        assert_eq!(&line[hits[0].0..hits[0].1], "straße");
     }
 }

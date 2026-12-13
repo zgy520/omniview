@@ -16,6 +16,8 @@ interface SearchResultsDrawerProps {
   groupedHits: GroupedSearchHitRow[];
   totalRawHits: number;
   hitsTruncated?: boolean;
+  partial?: boolean;
+  scannedLines?: number;
   activeLineNumber: number | null;
   scanning: boolean;
   query: string | string[];
@@ -41,6 +43,8 @@ export function SearchResultsDrawer({
   groupedHits,
   totalRawHits,
   hitsTruncated = false,
+  partial = false,
+  scannedLines,
   activeLineNumber,
   scanning,
   query,
@@ -263,6 +267,19 @@ export function SearchResultsDrawer({
               className="truncate rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-log-warn)]"
             >
               {t('text_viewer.search_hits_truncated_hint')}
+            </span>
+          )}
+          {partial && (
+            <span
+              data-testid="search-partial-badge"
+              className="truncate rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-log-warn)]"
+            >
+              {t('text_viewer.long_line_partial_hint')}
+            </span>
+          )}
+          {scanning && scannedLines !== undefined && scannedLines > 0 && (
+            <span data-testid="search-scanned-lines" className="ov-num font-mono text-[10px] text-[var(--ov-muted)]">
+              {t('text_viewer.search_scanned_lines', { count: scannedLines })}
             </span>
           )}
           {scanning && (

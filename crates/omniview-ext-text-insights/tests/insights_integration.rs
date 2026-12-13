@@ -330,7 +330,7 @@ fn finds_matches_across_256kb_chunk_boundary_and_filters_with_context() {
             &sink,
         )
         .unwrap();
-    assert_eq!(hits, 1);
+    assert_eq!(hits.total_hits, 1);
 
     // Regex + exclude + level filter
     let summary = session
@@ -921,7 +921,15 @@ fn e2e_user_journey_large_log_all_features_before_and_after_bg_index() {
     assert_eq!(ctx.len(), 6);
     assert_eq!(ctx[2].line_number, error_line_num);
 
-    // 4. Read viewport directly at warn_line_num (4500)
+    // 4. Read viewport directly at warn_line_num (4500): the viewport advances
+    // one bounded index segment and reports scanning state instead of blocking
+    // on a full index build.
+    let warn_vp = session.read_viewport(warn_line_num, 5, 0, 512).unwrap();
+    assert!(warn_vp.total_lines > warn_line_num);
+    assert!(warn_vp.lines[0].text.contains("tr-4500"));
+    session
+        .complete_background_index(&CancelToken::new())
+        .unwrap();
     let warn_vp = session.read_viewport(warn_line_num, 5, 0, 512).unwrap();
     assert!(warn_vp.indexing_complete);
     assert_eq!(warn_vp.total_lines, initial_total_lines);
@@ -974,7 +982,7 @@ fn e2e_user_journey_large_log_all_features_before_and_after_bg_index() {
             &sink,
         )
         .unwrap();
-    assert_eq!(hits, 1);
+    assert_eq!(hits.total_hits, 1);
     let picked = fresh_session
         .read_lines_by_numbers(&[error_line_num, warn_line_num], 0, 256)
         .unwrap();
@@ -1228,7 +1236,7 @@ fn multi_term_include_and_or_and_multi_exclude_filters_accurately() {
         )
         .unwrap();
     // Line 0 matches both include terms (2 hit anchors on line 0) and neither exclude term
-    assert_eq!(hits_and, 2);
+    assert_eq!(hits_and.total_hits, 2);
     let collected_and = sink_and.0.lock().unwrap();
     assert_eq!(collected_and.len(), 1);
     if let EngineEvent::SearchHitBatch { anchors, .. } = &collected_and[0] {
@@ -1257,7 +1265,7 @@ fn multi_term_include_and_or_and_multi_exclude_filters_accurately() {
         )
         .unwrap();
     // Matches line 0 (search-engine) and line 4 (支付timeout) = 2 hits
-    assert_eq!(hits_or, 2);
+    assert_eq!(hits_or.total_hits, 2);
 }
 
 #[test]
@@ -1540,5 +1548,54 @@ fn json_inspect_children_action_treats_preview_chars_as_optional_on_small_and_la
             )
             .expect_err("string budget must not deserialize");
         assert_eq!(err.code, ErrorCode::InternalError, "{label}");
+    }
+}
+
+#[test]
+fn excerpt_export_is_byte_capped_and_reports_partial_lines() {
+    // 600 lines x 16 KiB: uncapped this would export ~9.6 MiB.
+    let mut raw = Vec::new();
+    for i in 0..600 {
+        raw.extend_from_slice(format!("line-{i:04} ").as_bytes());
+        raw.extend(std::iter::repeat_n(b'y', 16 * 1024));
+        raw.push(b'\n');
+    }
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/excerpt_cap.log").unwrap(),
+            data: Arc::new(raw),
+        }),
+        "log",
+    )
+    .unwrap();
+    session
+        .complete_background_index(&CancelToken::new())
+        .unwrap();
+    let bookmarks: Vec<u64> = (0..600).collect();
+    for format in [TextExcerptFormat::Plain, TextExcerptFormat::Markdown] {
+        let resp = session
+            .build_excerpt_with_options(
+                TextExcerptSource::Bookmarks,
+                &bookmarks,
+                false,
+                50_000,
+                &TextExcerptOptions {
+                    format,
+                    include_line_numbers: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(
+            resp.content.len() <= 4 * 1024 * 1024,
+            "{format:?} content {} bytes exceeds cap",
+            resp.content.len()
+        );
+        assert!(resp.truncated, "{format:?} must report truncation");
+        assert!(
+            resp.partial_lines > 0,
+            "{format:?} must report partial lines"
+        );
+        assert!(resp.line_count < 600);
     }
 }

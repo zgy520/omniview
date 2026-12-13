@@ -46,7 +46,10 @@ export interface TextLineViewportProps {
   useRegex: boolean;
   highlightRules: HighlightRule[];
   expandedContexts: Record<number, { radius: number; lines: TextLineSlice[] }>;
-  expandedLines?: Record<number, { text: string; truncated: boolean; nextColStart: number }>;
+  expandedLines?: Record<
+    number,
+    { text: string; truncated: boolean; nextColStart: number; capped?: boolean }
+  >;
   bookmarks: LogBookmarkItem[];
   wrap: boolean;
   onFocusLine: (line: TextLineSlice) => void;
@@ -655,18 +658,27 @@ export function TextLineViewport({
                     >
                       … {t('text_viewer.line_truncated_badge')}
                     </button>
-                    {onLoadMoreLine && (
-                      <button
-                        type="button"
-                        data-testid={`line-load-more-${line.line_number}`}
+                    {expandedLine?.capped ? (
+                      <span
+                        data-testid={`line-col-cap-${line.line_number}`}
+                        className="ms-1 inline-block rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 font-mono text-[10px] text-[var(--ov-log-warn)]"
+                      >
+                        {t('text_viewer.line_col_cap_hint')}
+                      </span>
+                    ) : (
+                      onLoadMoreLine && (
+                        <button
+                          type="button"
+                          data-testid={`line-load-more-${line.line_number}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           onLoadMoreLine(line);
                         }}
                         className="ms-1 inline-block cursor-pointer rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 font-mono text-[10px] text-[var(--ov-muted)] hover:border-[var(--ov-border)] hover:text-[var(--ov-fg)]"
                       >
-                        {t('text_viewer.load_more_line')}
-                      </button>
+                          {t('text_viewer.load_more_line')}
+                        </button>
+                      )
                     )}
                   </>
                 )}

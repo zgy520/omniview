@@ -39,6 +39,105 @@ fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool
     false
 }
 
+/// Full case folding of one character for search: Unicode simple folding plus the
+/// multi-character full foldings `to_lowercase` misses (`ß` -> `ss`, ligatures),
+/// with final sigma folded to `σ` so `ΟΣ` / `ος` / `οσ` all compare equal.
+fn fold_char(ch: char, out: &mut String) {
+    match ch {
+        'ß' | 'ẞ' => out.push_str("ss"),
+        'ς' | 'Σ' => out.push('σ'),
+        '\u{FB00}' => out.push_str("ff"),
+        '\u{FB01}' => out.push_str("fi"),
+        '\u{FB02}' => out.push_str("fl"),
+        '\u{FB03}' => out.push_str("ffi"),
+        '\u{FB04}' => out.push_str("ffl"),
+        '\u{FB05}' | '\u{FB06}' => out.push_str("st"),
+        _ => out.extend(ch.to_lowercase()),
+    }
+}
+
+/// Case-folded pattern text (see [`FoldedText`]).
+pub fn fold_pattern(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    for ch in pattern.chars() {
+        fold_char(ch, &mut out);
+    }
+    out
+}
+
+/// Case-folded text with a map from folded byte offsets back to original byte
+/// offsets. Folding can change byte lengths (`İ` -> `i̇`, `ß` -> `ss`), so offsets
+/// found in the folded string must never be used as original offsets directly:
+/// they can land mid-character or on the wrong character entirely.
+pub struct FoldedText {
+    folded: String,
+    /// `(folded_start, original_start)` per original character, plus a sentinel
+    /// `(folded_len, original_len)`.
+    map: Vec<(u32, u32)>,
+    original_len: usize,
+}
+
+impl FoldedText {
+    pub fn new(text: &str) -> Self {
+        let mut folded = String::with_capacity(text.len());
+        let mut map = Vec::with_capacity(text.len() / 2 + 1);
+        for (orig_start, ch) in text.char_indices() {
+            map.push((folded.len() as u32, orig_start as u32));
+            fold_char(ch, &mut folded);
+        }
+        map.push((folded.len() as u32, text.len() as u32));
+        Self {
+            folded,
+            map,
+            original_len: text.len(),
+        }
+    }
+
+    pub fn contains(&self, folded_pattern: &str) -> bool {
+        self.folded.contains(folded_pattern)
+    }
+
+    /// Original byte offset for a folded byte offset. An offset inside one
+    /// character's expansion maps to that character's start (for a match start)
+    /// or end (for a match end), so ranges always cover whole characters.
+    fn original_offset(&self, folded_pos: usize, is_end: bool) -> usize {
+        if folded_pos >= self.folded.len() {
+            return self.original_len;
+        }
+        let idx = match self
+            .map
+            .binary_search_by_key(&(folded_pos as u32), |&(f, _)| f)
+        {
+            Ok(i) => return self.map[i].1 as usize,
+            Err(i) => i - 1,
+        };
+        if is_end {
+            self.map[idx + 1].1 as usize
+        } else {
+            self.map[idx].1 as usize
+        }
+    }
+
+    /// All non-overlapping occurrences of `folded_pattern`, as original byte ranges.
+    pub fn find_ranges(&self, folded_pattern: &str) -> Vec<(usize, usize)> {
+        let mut ranges = Vec::new();
+        if folded_pattern.is_empty() {
+            return ranges;
+        }
+        let mut from = 0usize;
+        while let Some(pos) = self.folded[from..].find(folded_pattern) {
+            let start = from + pos;
+            let end = start + folded_pattern.len();
+            ranges.push((
+                self.original_offset(start, false),
+                self.original_offset(end, true),
+            ));
+            from = end.max(start + 1);
+        }
+        ranges
+    }
+}
+
 #[derive(Debug, Clone)]
 enum PatternMatcher {
     None,
@@ -77,7 +176,7 @@ impl PatternMatcher {
                 let bytes = low.as_bytes().to_vec();
                 (low, Some(bytes))
             } else {
-                (pattern.to_lowercase(), None)
+                (fold_pattern(pattern), None)
             };
             let finder = if case_sensitive {
                 Some(Box::new(
@@ -126,12 +225,15 @@ impl PatternMatcher {
             } => {
                 if let Some(f) = finder {
                     f.find(line.as_bytes()).is_some()
-                } else if let Some(needle) = ascii_lower {
-                    contains_ascii_case_insensitive(line.as_bytes(), needle)
                 } else if lower.is_empty() {
                     line.contains(raw.as_str())
+                } else if line.is_ascii() {
+                    match ascii_lower {
+                        Some(needle) => contains_ascii_case_insensitive(line.as_bytes(), needle),
+                        None => line.to_ascii_lowercase().contains(lower.as_str()),
+                    }
                 } else {
-                    line.to_lowercase().contains(lower.as_str())
+                    FoldedText::new(line).contains(lower)
                 }
             }
             Self::Regex(re) => re.is_match(line),
@@ -140,7 +242,7 @@ impl PatternMatcher {
     fn find_all_byte_ranges(
         &self,
         text: &str,
-        text_lower: Option<&str>,
+        text_lower: Option<&FoldedText>,
         case_sensitive: bool,
     ) -> Vec<(usize, usize)> {
         let mut ranges = Vec::new();
@@ -171,17 +273,19 @@ impl PatternMatcher {
                             from = end.max(start + 1);
                         }
                     }
-                } else {
-                    let hay = match text_lower {
-                        Some(tl) => std::borrow::Cow::Borrowed(tl),
-                        None => std::borrow::Cow::Owned(text.to_lowercase()),
-                    };
+                } else if text.is_ascii() && lower.is_ascii() {
+                    let hay = text.to_ascii_lowercase();
                     let mut from = 0;
                     while let Some(pos) = hay[from..].find(lower.as_str()) {
                         let start = from + pos;
                         let end = start + lower.len();
                         ranges.push((start, end));
                         from = end.max(start + 1);
+                    }
+                } else {
+                    match text_lower {
+                        Some(folded) => ranges.extend(folded.find_ranges(lower)),
+                        None => ranges.extend(FoldedText::new(text).find_ranges(lower)),
                     }
                 }
             }
@@ -303,8 +407,8 @@ impl SearchMatcher {
                 .iter()
                 .chain(self.exclude_terms.iter())
                 .any(|m| matches!(m, PatternMatcher::Literal { .. })));
-        let lower = if needs_lower {
-            Some(segment.to_lowercase())
+        let lower = if needs_lower && !segment.is_ascii() {
+            Some(FoldedText::new(segment))
         } else {
             None
         };
@@ -316,7 +420,7 @@ impl SearchMatcher {
         }
         let mut ranges = Vec::new();
         for (idx, inc) in self.include_terms.iter().enumerate() {
-            let found = inc.find_all_byte_ranges(segment, lower.as_deref(), self.case_sensitive);
+            let found = inc.find_all_byte_ranges(segment, lower.as_ref(), self.case_sensitive);
             if !found.is_empty() {
                 if let Some(slot) = seen_includes.get_mut(idx) {
                     *slot = true;
@@ -362,14 +466,14 @@ impl SearchMatcher {
                 .include_terms
                 .iter()
                 .any(|m| matches!(m, PatternMatcher::Literal { .. }));
-        let lower = if needs_lower {
-            Some(line.to_lowercase())
+        let lower = if needs_lower && !line.is_ascii() {
+            Some(FoldedText::new(line))
         } else {
             None
         };
         let mut ranges = Vec::new();
         for inc in &self.include_terms {
-            ranges.extend(inc.find_all_byte_ranges(line, lower.as_deref(), self.case_sensitive));
+            ranges.extend(inc.find_all_byte_ranges(line, lower.as_ref(), self.case_sensitive));
         }
         if ranges.len() > 1 {
             ranges.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
@@ -384,5 +488,59 @@ impl SearchMatcher {
             return merged;
         }
         ranges
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hits(query: &str, line: &str) -> Vec<(usize, usize)> {
+        SearchMatcher::compile_search(query, "", false, false)
+            .expect("compile")
+            .find_line_hits(line)
+    }
+
+    #[test]
+    fn case_fold_ranges_map_back_to_original_bytes() {
+        // İ (2 bytes) folds to i + combining dot (3 bytes): the match after it
+        // must not shift, and slicing the original at the range must not panic.
+        let line = "İstanbul TARGET";
+        let ranges = hits("target", line);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(&line[ranges[0].0..ranges[0].1], "TARGET");
+        // Searching the folded form finds the whole original character.
+        let ranges = hits("i̇stanbul", line);
+        assert_eq!(&line[ranges[0].0..ranges[0].1], "İstanbul");
+        // ASCII pattern matching inside an expansion covers the whole character.
+        let ranges = hits("i", "xİy");
+        assert_eq!(ranges, vec![(1, 3)]);
+
+        // ß folds to ss in both directions.
+        let line = "Die Straße ist lang";
+        let ranges = hits("STRASSE", line);
+        assert_eq!(&line[ranges[0].0..ranges[0].1], "Straße");
+        let ranges = hits("straße", "STRASSE");
+        assert_eq!(ranges, vec![(0, 7)]);
+
+        // Final sigma: ΟΣ / ος / οσ are the same search.
+        for query in ["ΟΣ", "ος", "οσ"] {
+            let ranges = hits(query, "xΟΣy");
+            assert_eq!(ranges.len(), 1, "{query}");
+            assert_eq!(&"xΟΣy"[ranges[0].0..ranges[0].1], "ΟΣ");
+        }
+
+        // Ligature ﬀ folds to ff and maps to the single original character.
+        let line = "aﬀb";
+        let ranges = hits("FF", line);
+        assert_eq!(&line[ranges[0].0..ranges[0].1], "ﬀ");
+    }
+
+    #[test]
+    fn case_fold_boolean_matches_agree_with_ranges() {
+        let matcher = SearchMatcher::compile_search("strasse", "", false, false).unwrap();
+        assert!(matcher.line_matches("STRASSE"));
+        assert!(matcher.line_matches("straße"));
+        assert!(!matcher.line_matches("strase"));
     }
 }

@@ -2,15 +2,29 @@
 
 export type ReadViewportArgs = { start_line: number, line_count: number, col_start: number, max_cols: number, };
 
-export type TextLineSlice = { line_number: number, byte_offset: number, text: string, truncated: boolean, total_line_bytes: number, };
+export type TextLineSlice = { line_number: number, byte_offset: number, text: string, truncated: boolean, total_line_bytes: number,
+/**
+ * False when `total_line_bytes` is only a lower bound (the line end was
+ * beyond the bounded scan budget and was not scanned to).
+ */
+line_bytes_exact?: boolean, };
 
 export type TextViewportResponse = { start_line: number, total_lines: number, indexing_complete: boolean, lines: Array<TextLineSlice>, };
 
-export type TextDocumentInfo = { encoding: string, detected_encoding: string, supported_encodings: Array<string>, total_lines: number, indexing_complete: boolean, is_markdown: boolean, is_csv: boolean, file_size: number, };
+export type TextDocumentInfo = { encoding: string, detected_encoding: string, supported_encodings: Array<string>, total_lines: number, indexing_complete: boolean, is_markdown: boolean, is_csv: boolean, file_size: number,
+/**
+ * Bytes covered by the sparse line index so far (== file_size when complete).
+ */
+indexed_bytes?: number, };
 
 export type TailPollKind = "unchanged" | "appended" | "truncated" | "rotated";
 
-export type TextTailPollResponse = { kind: TailPollKind, total_lines: number, added_lines: number, file_size: number, filtered_total_lines: number | null, };
+export type TextTailPollResponse = { kind: TailPollKind, total_lines: number, added_lines: number, file_size: number, filtered_total_lines: number | null,
+/**
+ * False while the sparse index is still catching up (rotation/append of a
+ * large file); `total_lines` is then a lower bound, not the final count.
+ */
+indexing_complete?: boolean, };
 
 export type SetEncodingArgs = { encoding_name: string, };
 
@@ -28,6 +42,8 @@ export type TextSearchArgs = { query?: string, include_terms?: Array<string>, ex
 
 export type TextIndexCompleted = { total_lines: number, };
 
+export type TextSearchCompleted = { total_hits: number, scanned_lines: number, truncated: boolean, partial: boolean, cancelled: boolean, completed: boolean, failed: boolean, };
+
 export type TextActionMap = {
   "text.search": { request: TextSearchArgs; response: null };
   "text.get_info": { request: null; response: TextDocumentInfo };
@@ -39,4 +55,4 @@ export type TextActionMap = {
   "text.poll_tail": { request: null; response: TextTailPollResponse };
   "text.find_next": { request: FindNextArgs; response: number | null };
 };
-export const TEXT_EVENT_TOPICS = { indexCompleted: "index_completed" } as const;
+export const TEXT_EVENT_TOPICS = { indexCompleted: "index_completed", searchCompleted: "search_completed" } as const;

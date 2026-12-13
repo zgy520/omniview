@@ -19,6 +19,10 @@ export function LogMinimapRuler({
 }: LogMinimapRulerProps) {
   const { t } = useTranslation('common');
   const buckets = minimap?.buckets ?? [];
+  const sampled = Boolean(minimap?.sampled || minimap?.partial);
+  const label = sampled
+    ? `${t('text_viewer.minimap_label')} · ${t('text_viewer.minimap_sampled_hint')}`
+    : t('text_viewer.minimap_label');
   if (totalLines <= 0) return null;
 
   const viewportTopPct =
@@ -38,11 +42,11 @@ export function LogMinimapRuler({
     <div
       data-testid="log-minimap-ruler"
       role="slider"
-      aria-label={t('text_viewer.minimap_label')}
+      aria-label={label}
       aria-valuemin={1}
       aria-valuemax={Math.max(1, totalLines)}
       aria-valuenow={Math.min(Math.max(1, totalLines), currentStartLine + 1)}
-      title={t('text_viewer.minimap_label')}
+      title={label}
       onClick={handleClick}
       className="relative w-3.5 shrink-0 cursor-pointer border-s border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] select-none"
     >

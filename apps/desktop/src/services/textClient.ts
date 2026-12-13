@@ -21,7 +21,7 @@ import { buildMarkdownHtmlUrl } from './assets';
 import { invokeDesktopCommand, invokeDocumentAction } from './contractClient';
 import { DESKTOP_COMMANDS } from '../generated/desktop/text';
 import { isTauriRuntime } from './transport';
-import { TEXT_EVENT_TOPICS, type TextIndexCompleted } from '../generated/text';
+import { TEXT_EVENT_TOPICS, type TextIndexCompleted, type TextSearchCompleted } from '../generated/text';
 import type { EngineEvent } from '../generated/core';
 
 export function decodeTextIndexCompleted(event: EngineEvent): TextIndexCompleted | null {
@@ -30,6 +30,31 @@ export function decodeTextIndexCompleted(event: EngineEvent): TextIndexCompleted
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return null;
   const total = payload.total_lines;
   return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? { total_lines: total } : null;
+}
+
+export function decodeTextSearchCompleted(
+  event: EngineEvent,
+): { requestId: number; payload: TextSearchCompleted } | null {
+  if (event.event !== 'viewer_event' || event.viewer_kind !== 'text' || event.topic !== TEXT_EVENT_TOPICS.searchCompleted) return null;
+  if (typeof event.request_id !== 'number') return null;
+  const payload = event.payload;
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null);
+  const totalHits = num(payload.total_hits);
+  const scannedLines = num(payload.scanned_lines);
+  if (totalHits === null || scannedLines === null) return null;
+  return {
+    requestId: event.request_id,
+    payload: {
+      total_hits: totalHits,
+      scanned_lines: scannedLines,
+      truncated: payload.truncated === true,
+      partial: payload.partial === true,
+      cancelled: payload.cancelled === true,
+      completed: payload.completed === true,
+      failed: payload.failed === true,
+    },
+  };
 }
 
 /** The engine answered the rendered-Markdown request without content (cancelled or failed). */
@@ -332,16 +357,22 @@ export const textClient = {
     fromLine: number,
     backward = false,
     caseSensitive = false,
+    requestId?: number,
   ): Promise<number | null> {
     if (!isTauriRuntime()) {
       return null;
     }
-    return invokeDocumentAction(docId, 'text.find_next', {
-      query,
-      from_line: fromLine,
-      backward,
-      case_sensitive: caseSensitive,
-    });
+    return invokeDocumentAction(
+      docId,
+      'text.find_next',
+      {
+        query,
+        from_line: fromLine,
+        backward,
+        case_sensitive: caseSensitive,
+      },
+      requestId,
+    );
   },
 
   async textSaveExcerptFile(

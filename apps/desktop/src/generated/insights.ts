@@ -6,19 +6,36 @@ export type LogLevelCounts = { error: number, warn: number, info: number, debug:
 
 export type TextFilterQuery = { include: string, exclude: string, include_terms?: Array<string>, exclude_terms?: Array<string>, include_mode?: FilterCombineMode, case_sensitive: boolean, use_regex: boolean, levels: Array<string>, start_ts_ms?: number | null, end_ts_ms?: number | null, include_stack_traces?: boolean, };
 
-export type TextFilterSummary = { active: boolean, matched_lines: number, scanned_lines: number, level_counts: LogLevelCounts, truncated: boolean, attached_stack_lines: number, scanning: boolean, };
+export type TextFilterSummary = { active: boolean, matched_lines: number, scanned_lines: number, level_counts: LogLevelCounts, truncated: boolean, attached_stack_lines: number, scanning: boolean,
+/**
+ * Some lines were scanned in windows (or had invalid bytes): matches may
+ * have been missed, so an empty result is not proof of absence.
+ */
+partial?: boolean, };
 
-export type TextFilteredViewportResponse = { start_index: number, total_matched: number, total_lines: number, lines: Array<TextLineSlice>, };
+export type TextFilteredViewportResponse = { start_index: number, total_matched: number, total_lines: number, lines: Array<TextLineSlice>, scanning?: boolean, partial?: boolean, };
 
-export type TextTimestampJumpResponse = { found: boolean, line_number: number, matched_timestamp: string | null, exact: boolean, };
+export type TextTimestampJumpResponse = { found: boolean, line_number: number, matched_timestamp: string | null, exact: boolean,
+/**
+ * The line index was incomplete, so the search covered only the indexed prefix.
+ */
+partial?: boolean, };
 
 export type MinimapBucket = { start_line: number, error_count: number, warn_count: number, match_count: number, };
 
-export type TextMinimapResponse = { total_lines: number, buckets: Array<MinimapBucket>, sampled: boolean, level_counts: LogLevelCounts, has_timestamps: boolean, has_stack_traces: boolean, };
+export type TextMinimapResponse = { total_lines: number, buckets: Array<MinimapBucket>, sampled: boolean,
+/**
+ * Sampled, cancelled, or windowed: bucket counts are not exhaustive.
+ */
+partial?: boolean, level_counts: LogLevelCounts, has_timestamps: boolean, has_stack_traces: boolean, };
 
 export type TimeHistogramBucket = { start_ms: number, end_ms: number, label: string, start_line: number, total_count: number, error_count: number, warn_count: number, };
 
-export type TextTimeHistogramResponse = { has_timestamps: boolean, min_ms: number | null, max_ms: number | null, buckets: Array<TimeHistogramBucket>, sampled: boolean, total_matched: number, total_errors: number, total_warns: number, filtered: boolean, peak_error_bucket_idx: number | null, peak_total_bucket_idx: number | null, largest_gap_start_idx: number | null, largest_gap_end_idx: number | null, };
+export type TextTimeHistogramResponse = { has_timestamps: boolean, min_ms: number | null, max_ms: number | null, buckets: Array<TimeHistogramBucket>, sampled: boolean,
+/**
+ * Windowed/cancelled scan: some lines may not have been counted.
+ */
+partial?: boolean, total_matched: number, total_errors: number, total_warns: number, filtered: boolean, peak_error_bucket_idx: number | null, peak_total_bucket_idx: number | null, largest_gap_start_idx: number | null, largest_gap_end_idx: number | null, };
 
 export type TextExcerptSource = "filtered" | "bookmarks" | "bookmark_span";
 
@@ -28,7 +45,11 @@ export type ExcerptBookmarkMeta = { line_number: number, note?: string | null, d
 
 export type TextExcerptOptions = { context_radius?: number, include_line_numbers?: boolean, format?: TextExcerptFormat, title?: string | null, bookmark_meta?: Array<ExcerptBookmarkMeta>, };
 
-export type TextExportExcerptResponse = { content: string, line_count: number, redacted_count: number, truncated: boolean, };
+export type TextExportExcerptResponse = { content: string, line_count: number, redacted_count: number, truncated: boolean,
+/**
+ * Lines whose text was cut by the per-line column cap.
+ */
+partial_lines?: number, };
 
 export type JsonLazyKind = "object" | "array" | "string" | "number" | "boolean" | "null";
 

@@ -477,7 +477,11 @@ export function LargeJsonTreeView({
         data-testid="json-large-error"
         className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-xs text-[var(--ov-muted)]"
       >
-        <span className="max-w-full text-[var(--ov-log-error)] wrap-anywhere">{rootMeta.error}</span>
+        <span className="max-w-full text-[var(--ov-log-error)] wrap-anywhere">
+          {rootMeta.error === 'non_utf8_large_json_unsupported'
+            ? t('text_viewer.json_non_utf8_too_large', { limit: '16 MiB' })
+            : rootMeta.error}
+        </span>
         <button
           type="button"
           onClick={onSwitchToSource}

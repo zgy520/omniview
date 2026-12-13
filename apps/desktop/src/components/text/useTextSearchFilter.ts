@@ -33,6 +33,7 @@ import {
 } from './utils/searchHistory';
 import type { FilterChipItem } from './utils/textViewerHelpers';
 import type { GroupedSearchHitRow } from './SearchResultsDrawer';
+import type { TextSearchCompleted } from '../../generated/text';
 import type { TextTimeRange } from './useTextTimeline';
 
 export interface RunSearchOrFilterOptions {
@@ -141,6 +142,8 @@ export function useTextSearchFilter({
   const [searchHits, setSearchHits] = useState<AnchorCoordinate[]>([]);
   const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
   const [searchScanning, setSearchScanning] = useState<boolean>(false);
+  const [searchOutcome, setSearchOutcome] = useState<TextSearchCompleted | null>(null);
+  const findNextIdRef = useRef<number>(0);
   const [resultsDrawerOpen, setResultsDrawerOpen] = useState<boolean>(false);
   // A find whose engine search was skipped in the reader view (see runSearchOrFilter).
   const engineFindDeferredRef = useRef(false);
@@ -202,6 +205,8 @@ export function useTextSearchFilter({
           ? {
               ...prev,
               matched_lines: resp.total_matched,
+              scanning: resp.scanning ?? prev.scanning,
+              partial: resp.partial ?? prev.partial,
             }
           : prev,
       );
@@ -229,6 +234,20 @@ export function useTextSearchFilter({
         hitFlushTimerRef.current = window.setTimeout(() => {
           flushPendingHitBatch();
         }, 50);
+      }
+    },
+    [flushPendingHitBatch],
+  );
+
+  const handleSearchCompleted = useCallback(
+    (requestId: number, payload: TextSearchCompleted) => {
+      if (requestId !== activeSearchIdRef.current) return;
+      setSearchOutcome(payload);
+      if (payload.completed) {
+        flushPendingHitBatch();
+        setSearchScanning(false);
+      } else {
+        setSearchScanning(true);
       }
     },
     [flushPendingHitBatch],
@@ -412,6 +431,7 @@ export function useTextSearchFilter({
     setCsvFilterPending(false);
     resetBackendFilterIfActive(Boolean(filterSummary?.active));
     setSearchScanning(false);
+    setSearchOutcome(null);
     setSearchHits([]);
     setActiveHitIdx(0);
     setSearchQuery('');
@@ -458,6 +478,7 @@ export function useTextSearchFilter({
           hitFlushTimerRef.current = null;
         }
         setSearchHits([]);
+        setSearchOutcome(null);
         setActiveHitIdx(0);
         const activeIncludeTerms = (opts.includeTerms ?? includeChips)
           .filter((c) => c.enabled && c.term.trim().length > 0)
@@ -520,8 +541,8 @@ export function useTextSearchFilter({
             );
           }
           if (nextId === activeSearchIdRef.current) {
-            flushPendingHitBatch();
-            setSearchScanning(false);
+            // The ack only means the job started; scanning ends on the
+            // search_completed event (truncated/partial/scanned totals).
             if (opts.commitHistoryMode === 'immediate') {
               commitHistoryEntry(opts);
             } else if (opts.commitHistoryMode === 'dwell') {
@@ -550,6 +571,7 @@ export function useTextSearchFilter({
       }
       activeSearchIdRef.current += 1;
       setSearchScanning(false);
+      setSearchOutcome(null);
       if (activeFilterIdRef.current > 0) {
         await engineClient.requestCancel(activeFilterIdRef.current);
       }
@@ -1136,13 +1158,15 @@ export function useTextSearchFilter({
         );
       }
       const fromLine = focusedLine?.line_number ?? startLine;
-      const targetLine = await engineClient.textFindNext(
-        docId,
-        rule.pattern,
-        fromLine,
-        backward,
-        rule.caseSensitive,
-      );
+      if (findNextIdRef.current > 0) {
+        void engineClient.requestCancel(findNextIdRef.current);
+      }
+      const findNextId = findNextIdRef.current + 1;
+      findNextIdRef.current = findNextId;
+      const targetLine = await engineClient
+        .textFindNext(docId, rule.pattern, fromLine, backward, rule.caseSensitive, findNextId)
+        .catch(() => null);
+      if (findNextId !== findNextIdRef.current) return;
       if (targetLine === null) return;
       pendingRevealRef.current = { lineNumber: targetLine, slot: rule.slot };
       clearFilterViewState();
@@ -1903,6 +1927,7 @@ export function useTextSearchFilter({
     setSearchHits([]);
     setActiveHitIdx(0);
     setSearchScanning(false);
+    setSearchOutcome(null);
     setResultsDrawerOpen(params.resultsDrawerOpen && params.searchMode === 'find');
     setHistoryOpen(false);
     setHistoryCycleIdx(-1);
@@ -2020,6 +2045,7 @@ export function useTextSearchFilter({
     activeHitIdx,
     setActiveHitIdx,
     searchScanning,
+    searchOutcome,
     resultsDrawerOpen,
     setResultsDrawerOpen,
     drawerCacheEpoch,
@@ -2050,6 +2076,7 @@ export function useTextSearchFilter({
     groupedSearchHits,
     loadFilteredViewport,
     enqueueSearchHitBatch,
+    handleSearchCompleted,
     cancelPendingSearchTimers,
     clearFilterViewState,
     handleClearAllFilters,

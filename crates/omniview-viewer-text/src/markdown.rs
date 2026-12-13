@@ -401,7 +401,7 @@ fn render(
     }
     let html_out = match sanitize_mode {
         SanitizeMode::None => html_out,
-        SanitizeMode::Whole => sanitize::sanitize_document(&html_out),
+        SanitizeMode::Whole => sanitize::sanitize_whole_document(&html_out),
         SanitizeMode::Regions(count) => sanitize::sanitize_regions(&html_out, count),
     };
     Some(html_out)
@@ -1185,12 +1185,28 @@ mod tests {
         // The whole document goes through the whitelist here, renderer output included.
         let sanitized = render(&format!("{md}\n<br>\n"), None, true).expect("rendered");
         assert_ne!(plain, sanitized, "the raw <br> must trigger sanitizing");
+        // Whole-document sanitizing re-prefixes renderer ids too (author ids
+        // must never impersonate them); every other attribute is unchanged.
+        assert_eq!(
+            attribute_values(&sanitized, "id"),
+            attribute_values(&plain, "id")
+                .iter()
+                .map(|id| format!("ov-md-user-{id}"))
+                .collect::<Vec<_>>(),
+            "{sanitized}"
+        );
+        assert_eq!(
+            attribute_values(&sanitized, "href"),
+            attribute_values(&plain, "href")
+                .iter()
+                .map(|href| href.replace("#ov-md-", "#ov-md-user-ov-md-"))
+                .collect::<Vec<_>>(),
+            "{sanitized}"
+        );
         for attr in [
-            "id",
             "class",
             "role",
             "style",
-            "href",
             "src",
             "alt",
             "title",
@@ -1408,8 +1424,14 @@ mod tests {
         for md in RAW_HTML_DOCS {
             let regions = render_markdown_safe(md);
             let whole = render(md, None, true).expect("rendered");
-            // Re-sanitizing normalizes the renderer output outside the regions the same way.
-            assert_eq!(sanitize::sanitize_document(&regions), whole, "{md}");
+            // Re-sanitizing normalizes the renderer output outside the regions the same
+            // way; author ids already prefixed in the regions gain a second prefix.
+            assert_eq!(
+                sanitize::sanitize_document(&regions)
+                    .replace("ov-md-user-ov-md-user-", "ov-md-user-"),
+                whole.replace("href=\"#ov-md-user-ov-md-", "href=\"#ov-md-"),
+                "{md}"
+            );
             assert!(!regions.contains('\u{E000}'), "marker left in {regions}");
         }
     }
@@ -1454,7 +1476,10 @@ mod tests {
         }
         let regions = render_markdown_safe(&md);
         let whole = render(&md, None, true).expect("rendered");
-        assert_eq!(sanitize::sanitize_document(&regions), whole);
+        assert_eq!(
+            sanitize::sanitize_document(&regions).replace("ov-md-user-ov-md-user-", "ov-md-user-"),
+            whole.replace("href=\"#ov-md-user-ov-md-", "href=\"#ov-md-")
+        );
         // Everything after the first paragraph is the renderer's own output.
         let plain = render_markdown_safe(&md.replacen("<br>", "", 1));
         let tail = &plain[plain.find("<h2").unwrap()..];

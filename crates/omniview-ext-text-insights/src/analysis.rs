@@ -27,6 +27,10 @@ pub struct TextTimestampJumpResponse {
     pub line_number: u64,
     pub matched_timestamp: Option<String>,
     pub exact: bool,
+    /// The line index was incomplete, so the search covered only the indexed prefix.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +48,10 @@ pub struct TextMinimapResponse {
     pub total_lines: u64,
     pub buckets: Vec<MinimapBucket>,
     pub sampled: bool,
+    /// Sampled, cancelled, or windowed: bucket counts are not exhaustive.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub partial: bool,
     #[serde(default)]
     pub level_counts: LogLevelCounts,
     #[serde(default)]
@@ -72,6 +80,10 @@ pub struct TextTimeHistogramResponse {
     pub max_ms: Option<i64>,
     pub buckets: Vec<TimeHistogramBucket>,
     pub sampled: bool,
+    /// Windowed/cancelled scan: some lines may not have been counted.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub partial: bool,
     #[serde(default)]
     pub total_matched: u64,
     #[serde(default)]
@@ -151,6 +163,10 @@ pub struct TextExportExcerptResponse {
     pub line_count: usize,
     pub redacted_count: usize,
     pub truncated: bool,
+    /// Lines whose text was cut by the per-line column cap.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub partial_lines: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,6 +423,7 @@ where
             line_number: 0,
             matched_timestamp: None,
             exact: false,
+            partial: false,
         });
     }
 
@@ -429,6 +446,7 @@ where
             line_number: 0,
             matched_timestamp: None,
             exact: false,
+            partial: false,
         });
     };
 
@@ -490,6 +508,7 @@ where
             line_number,
             matched_timestamp: Some(matched),
             exact: (ts - target_ms).abs() < 1000,
+            partial: false,
         });
     }
 
@@ -499,6 +518,7 @@ where
             line_number,
             matched_timestamp: Some(matched),
             exact: (ts - target_ms).abs() < 1000,
+            partial: false,
         });
     }
 
@@ -507,6 +527,7 @@ where
         line_number: 0,
         matched_timestamp: None,
         exact: false,
+        partial: false,
     })
 }
 
@@ -597,6 +618,7 @@ pub fn compute_minimap_small(
         total_lines,
         buckets,
         sampled: false,
+        partial: cancel.is_cancelled(),
         level_counts,
         has_timestamps,
         has_stack_traces,
@@ -628,6 +650,8 @@ pub fn compute_minimap_large(
         let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
         let mut line_no = 0u64;
         let mut is_first = true;
+        let mut minimap_partial = false;
+        let mut skipping_huge_line = false;
 
         loop {
             if cancel.is_cancelled() {
@@ -668,7 +692,51 @@ pub fn compute_minimap_large(
                 break;
             }
 
-            pending.extend_from_slice(&buf[..n]);
+            if skipping_huge_line {
+                match memchr::memchr(b'\n', &buf[..n]) {
+                    Some(nl) => {
+                        skipping_huge_line = false;
+                        pending.extend_from_slice(&buf[nl + 1..n]);
+                    }
+                    None => continue,
+                }
+            } else {
+                pending.extend_from_slice(&buf[..n]);
+            }
+            if !pending.contains(&b'\n') && pending.len() > 1024 * 1024 {
+                // One huge line: classify from its head window and skip the rest
+                // instead of accumulating the whole line.
+                minimap_partial = true;
+                let head = pending[..64 * 1024].to_vec();
+                pending.clear();
+                skipping_huge_line = true;
+                let decoded = decode_bytes(&head, encoding, is_first);
+                is_first = false;
+                let lvl = detect_log_level(&decoded);
+                level_counts.record(lvl);
+                if !has_timestamps
+                    && (ts_probes < 256 || lvl != LogLevel::Other)
+                    && extract_line_timestamp(&decoded).is_some()
+                {
+                    has_timestamps = true;
+                }
+                if !has_stack_traces && is_stack_continuation_line(&decoded) {
+                    has_stack_traces = true;
+                }
+                let b_idx = ((line_no.min(effective_total - 1) * (clamped_buckets as u64))
+                    / effective_total) as usize;
+                if let Some(bucket) = buckets.get_mut(b_idx) {
+                    match lvl {
+                        LogLevel::Error => {
+                            bucket.error_count = bucket.error_count.saturating_add(1)
+                        }
+                        LogLevel::Warn => bucket.warn_count = bucket.warn_count.saturating_add(1),
+                        _ => {}
+                    }
+                }
+                line_no += 1;
+                continue;
+            }
             let mut cursor = 0usize;
             for nl in memchr::memchr_iter(b'\n', &pending) {
                 let trimmed = trim_raw_line_end(&pending, cursor, nl, false);
@@ -704,11 +772,15 @@ pub fn compute_minimap_large(
             }
         }
 
+        if cancel.is_cancelled() {
+            minimap_partial = true;
+        }
         apply_matched_lines(&mut buckets, total_lines, matched_lines);
         return Ok(TextMinimapResponse {
             total_lines,
             buckets,
             sampled: false,
+            partial: minimap_partial,
             level_counts,
             has_timestamps,
             has_stack_traces,
@@ -756,6 +828,7 @@ pub fn compute_minimap_large(
         total_lines,
         buckets,
         sampled: true,
+        partial: true,
         level_counts,
         has_timestamps,
         has_stack_traces,
@@ -848,6 +921,7 @@ fn empty_histogram(sampled: bool, filtered: bool) -> TextTimeHistogramResponse {
         max_ms: None,
         buckets: Vec::new(),
         sampled,
+        partial: false,
         total_matched: 0,
         total_errors: 0,
         total_warns: 0,
@@ -950,6 +1024,7 @@ fn enrich_histogram_anomalies(
         max_ms: Some(max_ms),
         buckets,
         sampled,
+        partial: false,
         total_matched,
         total_errors,
         total_warns,
@@ -1153,7 +1228,9 @@ pub fn compute_time_histogram_small_with_options(
         );
     }
 
-    finalize_histogram(samples, opts, total_lines, false)
+    let mut resp = finalize_histogram(samples, opts, total_lines, false);
+    resp.partial = cancel.is_cancelled() && pos < bytes.len();
+    resp
 }
 
 fn read_probe_timestamps<R: Read + Seek>(
@@ -1449,16 +1526,28 @@ pub fn compute_time_histogram_large_with_options(
     // If starting mid-file on non-zero offset, discard partial first line cleanly
     let mut skip_first_partial = scan_start > 0;
     let max_bytes = scan_end.saturating_sub(scan_start);
+    let mut partial_scan = false;
     let overlap_bytes = match opts.filter {
         Some(f) if f.is_literal_only() => {
             let pat = f.max_literal_pattern_bytes();
+            if pat > 32 * 1024 {
+                partial_scan = true;
+            }
             if utf16 {
                 (pat * 2).max(64)
             } else {
                 pat.max(64)
             }
         }
-        _ => 0,
+        // Regex / unfiltered: stream over-long lines in overlapping windows
+        // instead of dropping everything past the first 64 KiB.
+        _ => {
+            if utf16 {
+                64 * 1024
+            } else {
+                32 * 1024
+            }
+        }
     };
 
     let mut line_head = String::new();
@@ -1468,7 +1557,11 @@ pub fn compute_time_histogram_large_with_options(
 
     let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
         if cancel.is_cancelled() {
+            partial_scan = true;
             return Ok(ControlFlow::Break(()));
+        }
+        if seg.partial || seg.had_decode_errors {
+            partial_scan = true;
         }
         if skip_first_partial {
             if seg.is_last {
@@ -1590,14 +1683,19 @@ pub fn compute_time_histogram_large_with_options(
         )?;
     }
 
-    Ok(enrich_histogram_anomalies(
-        buckets, min_ms, max_ms, false, filtered,
-    ))
+    let mut resp = enrich_histogram_anomalies(buckets, min_ms, max_ms, false, filtered);
+    resp.partial = partial_scan;
+    Ok(resp)
 }
 
 struct SanitizerRegexes {
+    pem_private_key: Regex,
     jwt: Regex,
     bearer: Regex,
+    header_secret: Regex,
+    url_password: Regex,
+    github_token: Regex,
+    aws_access_key: Regex,
     secret_kv: Regex,
     email: Regex,
     ipv4: Regex,
@@ -1606,12 +1704,26 @@ struct SanitizerRegexes {
 fn sanitizer_regexes() -> &'static SanitizerRegexes {
     static REGEXES: OnceLock<SanitizerRegexes> = OnceLock::new();
     REGEXES.get_or_init(|| SanitizerRegexes {
+        pem_private_key: Regex::new(
+            r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+        )
+        .expect("valid pem regex"),
         jwt: Regex::new(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+")
             .expect("valid jwt regex"),
         bearer: Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}")
             .expect("valid bearer regex"),
+        header_secret: Regex::new(
+            r"(?im)^([ \t]*(?:x-api-key|api-key|cookie|set-cookie|authorization)[ \t]*:[ \t]*)([^\r\n]+)$",
+        )
+        .expect("valid header secret regex"),
+        url_password: Regex::new(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s/@:]+:)([^\s/@]+)(@)")
+            .expect("valid url password regex"),
+        github_token: Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")
+            .expect("valid github token regex"),
+        aws_access_key: Regex::new(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
+            .expect("valid aws access key regex"),
         secret_kv: Regex::new(
-            r#"(?i)("?(?:password|passwd|secret|api_?key|access_?token|refresh_?token|private_?key|client_secret)"?\s*[:=]\s*"?)([^\s",;}{]{4,})("?)"#,
+            r#"(?i)("?(?:password|passwd|secret|api_?key|x-api-key|access_?token|refresh_?token|private_?key|client_secret|aws_secret_access_key)"?\s*[:=]\s*"?)([^\s",;}{]{4,})("?)"#,
         )
         .expect("valid secret_kv regex"),
         email: Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -1628,9 +1740,17 @@ pub fn sanitize_log_text(input: &str) -> (String, usize) {
     let re = sanitizer_regexes();
     let mut redactions = 0usize;
 
+    let step0 = re
+        .pem_private_key
+        .replace_all(input, |_: &Captures| {
+            redactions += 1;
+            "[REDACTED_PRIVATE_KEY]"
+        })
+        .into_owned();
+
     let step1 = re
         .jwt
-        .replace_all(input, |_: &Captures| {
+        .replace_all(&step0, |_: &Captures| {
             redactions += 1;
             "[REDACTED_JWT]"
         })
@@ -1644,9 +1764,44 @@ pub fn sanitize_log_text(input: &str) -> (String, usize) {
         })
         .into_owned();
 
+    let step2b = re
+        .header_secret
+        .replace_all(&step2, |caps: &Captures| {
+            if caps[2].contains("[REDACTED") {
+                return caps[0].to_string();
+            }
+            redactions += 1;
+            format!("{}[REDACTED]", &caps[1])
+        })
+        .into_owned();
+
+    let step2c = re
+        .url_password
+        .replace_all(&step2b, |caps: &Captures| {
+            redactions += 1;
+            format!("{}[REDACTED]{}", &caps[1], &caps[3])
+        })
+        .into_owned();
+
+    let step2d = re
+        .github_token
+        .replace_all(&step2c, |_: &Captures| {
+            redactions += 1;
+            "[REDACTED_TOKEN]"
+        })
+        .into_owned();
+
+    let step2e = re
+        .aws_access_key
+        .replace_all(&step2d, |_: &Captures| {
+            redactions += 1;
+            "[REDACTED_TOKEN]"
+        })
+        .into_owned();
+
     let step3 = re
         .secret_kv
-        .replace_all(&step2, |caps: &Captures| {
+        .replace_all(&step2e, |caps: &Captures| {
             if caps[2].starts_with("[REDACTED") {
                 return caps[0].to_string();
             }
@@ -1881,5 +2036,96 @@ mod tests {
         assert_eq!(res.total_matched, 3);
         assert_eq!(res.total_errors, 1);
         assert_eq!(res.total_warns, 1);
+    }
+
+    #[test]
+    fn sanitizes_headers_url_passwords_private_keys_and_cloud_tokens() {
+        let input = concat!(
+            "x-api-key: sk-live-1234567890\n",
+            "Cookie: session=abc123; theme=dark\n",
+            "GET https://deploy:s3cret-pass@example.com/path HTTP/1.1\n",
+            "aws AKIAIOSFODNN7EXAMPLE gh ghp_1234567890abcdefghij1234567890abcd\n",
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIsecretmaterial\n-----END RSA PRIVATE KEY-----\n",
+            "Authorization: Token abcdefghijklmnop\n",
+        );
+        let (clean, count) = sanitize_log_text(input);
+        for secret in [
+            "sk-live-1234567890",
+            "session=abc123",
+            "s3cret-pass",
+            "AKIAIOSFODNN7EXAMPLE",
+            "ghp_1234567890abcdefghij1234567890abcd",
+            "MIIsecretmaterial",
+            "abcdefghijklmnop",
+        ] {
+            assert!(!clean.contains(secret), "{secret} leaked in {clean}");
+        }
+        assert!(clean.contains("[REDACTED_PRIVATE_KEY]"));
+        assert!(clean.contains("https://deploy:[REDACTED]@example.com/path"));
+        assert_eq!(count, 7, "{clean}");
+    }
+
+    #[test]
+    fn large_histogram_regex_filter_scans_long_line_windows_and_marks_partial() {
+        use omniview_core::ResourceUri;
+        use std::io::Cursor;
+
+        struct MemHandle {
+            uri: ResourceUri,
+            bytes: Vec<u8>,
+        }
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.len() as u64)
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn open_reader(&self) -> Result<Box<dyn std::io::Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+        }
+
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"2026-12-05T10:00:00Z INFO start\n");
+        raw.extend_from_slice(b"2026-12-05T10:05:00Z ERROR ");
+        raw.extend(std::iter::repeat_n(b'x', 200 * 1024));
+        raw.extend_from_slice(b" DEEP_NEEDLE_42\n");
+        raw.extend_from_slice(b"2026-12-05T10:10:00Z INFO end\n");
+        let len = raw.len() as u64;
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/hist_long.log").unwrap(),
+            bytes: raw,
+        };
+        let compiled = CompiledFilter::compile(&crate::filter::TextFilterQuery {
+            include: "DEEP_NEEDLE_[0-9]+".to_string(),
+            case_sensitive: true,
+            use_regex: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let res = compute_time_histogram_large_with_options(
+            &handle,
+            "UTF-8",
+            len,
+            3,
+            &TimeHistogramOptions {
+                bucket_count: 12,
+                filter: Some(&compiled),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(res.total_matched, 1, "{res:?}");
+        assert!(res.partial, "windowed long line must be marked partial");
     }
 }

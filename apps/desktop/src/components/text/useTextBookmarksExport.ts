@@ -289,8 +289,12 @@ export function useTextBookmarksExport({
         lines: res.line_count,
         redacted: res.redacted_count,
       });
+      const partialHint =
+        (res.partial_lines ?? 0) > 0
+          ? ` ${t('text_viewer.export_partial_lines_hint', { count: res.partial_lines ?? 0 })}`
+          : '';
       setExportStatusMsg(
-        res.truncated ? `${baseMsg} ${t('text_viewer.export_truncated_hint')}` : baseMsg,
+        `${baseMsg}${res.truncated ? ` ${t('text_viewer.export_truncated_hint')}` : ''}${partialHint}`,
       );
     } catch (err) {
       if (isAppError(err)) {

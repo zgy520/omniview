@@ -67,9 +67,39 @@ pub fn detect_encoding(sample: &[u8]) -> &'static str {
     canonical_name(enc)
 }
 
-/// Multi-point encoding detection: when the initial 64 KiB head sample is pure ASCII
-/// and the file is larger, inspects middle (32 KiB) and tail (32 KiB) windows so logs
-/// with an ASCII header followed by GBK/Shift_JIS/UTF-8 payloads are classified accurately.
+/// BOM-less UTF-16 heuristic: ASCII-heavy UTF-16 has a NUL in almost every second byte.
+/// Returns the encoding when one parity is overwhelmingly NUL and the other mostly printable.
+fn detect_bomless_utf16(sample: &[u8]) -> Option<&'static str> {
+    let pairs = sample.len() / 2;
+    if pairs < 16 {
+        return None;
+    }
+    let (mut even_nul, mut odd_nul, mut even_print, mut odd_print) = (0usize, 0, 0, 0);
+    for i in 0..pairs {
+        let (a, b) = (sample[2 * i], sample[2 * i + 1]);
+        even_nul += usize::from(a == 0);
+        odd_nul += usize::from(b == 0);
+        even_print += usize::from(
+            a.is_ascii_graphic() || a == b' ' || a == b'\n' || a == b'\r' || a == b'\t',
+        );
+        odd_print += usize::from(
+            b.is_ascii_graphic() || b == b' ' || b == b'\n' || b == b'\r' || b == b'\t',
+        );
+    }
+    // LE: low byte printable, high byte NUL. BE: the reverse.
+    if odd_nul * 10 >= pairs * 9 && even_print * 10 >= pairs * 7 {
+        return Some("UTF-16LE");
+    }
+    if even_nul * 10 >= pairs * 9 && odd_print * 10 >= pairs * 7 {
+        return Some("UTF-16BE");
+    }
+    None
+}
+
+/// Multi-point encoding detection. Beyond the 64 KiB head sample, quarter / half /
+/// three-quarter / tail windows (16 KiB each) are inspected whenever the file is larger
+/// than the head, so logs with an ASCII (or UTF-8) header followed by a GBK/Shift_JIS
+/// payload — or the reverse — are classified from the whole file, not just its head.
 pub fn detect_encoding_from_handle(
     handle: &dyn ResourceHandle,
     head_sample: &[u8],
@@ -78,48 +108,52 @@ pub fn detect_encoding_from_handle(
     if head_sample.is_empty() {
         return "UTF-8";
     }
-    if Encoding::for_bom(head_sample).is_some() || head_sample.iter().any(|&b| b >= 0x80) {
+    if Encoding::for_bom(head_sample).is_some() {
         return detect_encoding(head_sample);
+    }
+    if let Some(utf16) = detect_bomless_utf16(head_sample) {
+        return utf16;
     }
     let total_size = file_size.or_else(|| handle.size_bytes()).unwrap_or(0);
     if total_size <= head_sample.len() as u64 {
-        return "UTF-8";
+        return detect_encoding(head_sample);
     }
     let Ok(mut reader) = handle.open_seekable_reader() else {
-        return "UTF-8";
+        return detect_encoding(head_sample);
     };
 
-    const EXTRA_WINDOW_BYTES: usize = 32 * 1024;
+    const EXTRA_WINDOW_BYTES: usize = 16 * 1024;
     let head_len = head_sample.len() as u64;
-    let tail_pos = total_size
-        .saturating_sub(EXTRA_WINDOW_BYTES as u64)
-        .max(head_len);
-    let mid_pos = (total_size / 2).max(head_len);
-
-    let mut windows: Vec<Vec<u8>> = Vec::with_capacity(2);
-    if mid_pos < tail_pos {
-        let len = (tail_pos - mid_pos).min(EXTRA_WINDOW_BYTES as u64) as usize;
-        if let Some(buf) = read_window_at(reader.as_mut(), mid_pos, len) {
-            if buf.iter().any(|&b| b >= 0x80) {
-                windows.push(buf);
-            }
-        }
+    let mut positions: Vec<u64> = [total_size / 4, total_size / 2, total_size * 3 / 4]
+        .into_iter()
+        .filter(|&pos| pos >= head_len)
+        .collect();
+    let tail_pos = total_size.saturating_sub(EXTRA_WINDOW_BYTES as u64);
+    if tail_pos >= head_len {
+        positions.push(tail_pos);
     }
-    if tail_pos < total_size {
-        let len = (total_size - tail_pos).min(EXTRA_WINDOW_BYTES as u64) as usize;
-        if let Some(buf) = read_window_at(reader.as_mut(), tail_pos, len) {
+    positions.sort_unstable();
+    positions.dedup();
+
+    let mut windows: Vec<Vec<u8>> = Vec::new();
+    for pos in positions {
+        let len = (total_size - pos).min(EXTRA_WINDOW_BYTES as u64) as usize;
+        if let Some(buf) = read_window_at(reader.as_mut(), pos, len) {
             if buf.iter().any(|&b| b >= 0x80) {
                 windows.push(buf);
             }
         }
     }
 
+    let head_has_high = head_sample.iter().any(|&b| b >= 0x80);
     if windows.is_empty() {
-        return "UTF-8";
+        return detect_encoding(head_sample);
     }
-    if windows
-        .iter()
-        .all(|w| is_valid_utf8_prefix(trim_utf8_leading_continuations(w)))
+    let head_utf8 = !head_has_high || is_valid_utf8_prefix(head_sample);
+    if head_utf8
+        && windows
+            .iter()
+            .all(|w| is_valid_utf8_prefix(trim_utf8_leading_continuations(w)))
     {
         return "UTF-8";
     }
@@ -214,6 +248,17 @@ pub fn decode_bytes_cow<'a>(
     enc: &'static Encoding,
     at_file_start: bool,
 ) -> std::borrow::Cow<'a, str> {
+    decode_bytes_cow_with_errors(bytes, enc, at_file_start).0
+}
+
+/// Like [`decode_bytes_cow`], also reporting whether decoding replaced any invalid
+/// byte sequences (callers mapping decoded offsets back to raw bytes need this:
+/// re-encoding a replacement character does not reproduce the original bytes).
+pub fn decode_bytes_cow_with_errors<'a>(
+    bytes: &'a [u8],
+    enc: &'static Encoding,
+    at_file_start: bool,
+) -> (std::borrow::Cow<'a, str>, bool) {
     let sliced = if at_file_start {
         if enc == encoding_rs::UTF_8 && bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
             &bytes[3..]
@@ -230,12 +275,12 @@ pub fn decode_bytes_cow<'a>(
 
     if enc == encoding_rs::UTF_8 {
         if let Ok(utf8) = std::str::from_utf8(sliced) {
-            return std::borrow::Cow::Borrowed(utf8);
+            return (std::borrow::Cow::Borrowed(utf8), false);
         }
     }
 
-    let (decoded, _) = enc.decode_without_bom_handling(sliced);
-    decoded
+    let (decoded, had_errors) = enc.decode_without_bom_handling(sliced);
+    (decoded, had_errors)
 }
 
 /// Decodes raw bytes into UTF-8 using the selected encoding, optionally stripping a leading BOM.
@@ -250,8 +295,17 @@ pub struct LineSegment<'a> {
     pub line_utf8_offset: usize,
     pub next_offset: u64,
     pub text: Cow<'a, str>,
+    /// Raw bytes `text` was decoded from (may include a BOM on the first segment and
+    /// a trailing CR; empty for the synthetic end-of-capped-line segment).
+    pub raw: &'a [u8],
     pub is_first: bool,
     pub is_last: bool,
+    /// The line exceeded the scan window: this segment is one window of a longer line
+    /// (or the empty terminator of a capped line), so per-segment matching is partial
+    /// and must never be reported as a complete scan of the line.
+    pub partial: bool,
+    /// Decoding replaced invalid byte sequences in this segment.
+    pub had_decode_errors: bool,
 }
 
 #[inline]
@@ -320,6 +374,7 @@ where
     let mut line_utf8_offset = 0usize;
     let mut line_is_first = true;
     let mut line_capped = false;
+    let mut line_windowed = false;
     let mut at_file_start = start_offset == 0;
     let mut reached_eof = false;
 
@@ -347,15 +402,19 @@ where
             reached_eof = true;
             if emit_trailing_eof && (!carry.is_empty() || !line_is_first) {
                 let slice = strip_ascii_cr(&carry);
-                let decoded = decode_bytes_cow(slice, resolved_enc, at_file_start);
+                let (decoded, had_errors) =
+                    decode_bytes_cow_with_errors(slice, resolved_enc, at_file_start);
                 let _ = on_segment(LineSegment {
                     line_start_offset,
                     segment_start_offset,
                     line_utf8_offset,
                     next_offset: file_offset,
                     text: decoded,
+                    raw: slice,
                     is_first: line_is_first,
                     is_last: true,
+                    partial: line_windowed || line_capped,
+                    had_decode_errors: had_errors,
                 })?;
             }
             break;
@@ -375,12 +434,16 @@ where
                     line_utf8_offset,
                     next_offset: next_off,
                     text: Cow::Borrowed(""),
+                    raw: &[],
                     is_first: false,
                     is_last: true,
+                    partial: true,
+                    had_decode_errors: false,
                 })?;
                 carry.clear();
                 line_is_first = true;
                 line_capped = false;
+                line_windowed = false;
                 at_file_start = false;
                 line_start_offset = next_off;
                 segment_start_offset = next_off;
@@ -394,29 +457,123 @@ where
                 continue;
             }
 
-            let seg_text = if carry.is_empty() {
+            if carry.len() + (nl_pos - cursor) > max_line {
+                // Whole line is in hand but exceeds the window cap: emit it in
+                // overlapping windows (or first window + terminator when overlap
+                // is 0) instead of one oversized segment.
+                let mut combined = std::mem::take(&mut carry);
+                combined.extend_from_slice(&chunk[cursor..nl_pos]);
+                let combined = strip_ascii_cr(&combined).to_vec();
+                let mut start = 0usize;
+                let mut first = line_is_first;
+                let mut utf8_off = line_utf8_offset;
+                let mut seg_start_off = segment_start_offset;
+                let mut flow;
+                loop {
+                    let end = (start + max_line).min(combined.len());
+                    let is_last = end >= combined.len() || overlap == 0;
+                    let (decoded, had_errors) = decode_bytes_cow_with_errors(
+                        &combined[start..end],
+                        resolved_enc,
+                        at_file_start && first,
+                    );
+                    flow = on_segment(LineSegment {
+                        line_start_offset,
+                        segment_start_offset: seg_start_off,
+                        line_utf8_offset: utf8_off,
+                        next_offset: next_off,
+                        text: decoded,
+                        raw: &combined[start..end],
+                        is_first: first,
+                        is_last,
+                        partial: true,
+                        had_decode_errors: had_errors,
+                    })?;
+                    first = false;
+                    if is_last || matches!(flow, ControlFlow::Break(())) {
+                        break;
+                    }
+                    let split =
+                        align_overlap_start(&combined, end.saturating_sub(overlap), resolved_enc)
+                            .max(start + 1);
+                    utf8_off +=
+                        decode_bytes_cow(&combined[start..split], resolved_enc, at_file_start)
+                            .len();
+                    seg_start_off = line_start_offset + split as u64;
+                    start = split;
+                }
+                if overlap == 0
+                    && combined.len() > max_line
+                    && !matches!(flow, ControlFlow::Break(()))
+                {
+                    flow = on_segment(LineSegment {
+                        line_start_offset,
+                        segment_start_offset: next_off,
+                        line_utf8_offset: utf8_off,
+                        next_offset: next_off,
+                        text: Cow::Borrowed(""),
+                        raw: &[],
+                        is_first: false,
+                        is_last: true,
+                        partial: true,
+                        had_decode_errors: false,
+                    })?;
+                }
+                line_is_first = true;
+                line_capped = false;
+                line_windowed = false;
+                at_file_start = false;
+                line_start_offset = next_off;
+                segment_start_offset = next_off;
+                line_utf8_offset = 0;
+                cursor = nl_pos + 1;
+                if matches!(flow, ControlFlow::Break(())) {
+                    stopped = true;
+                    file_offset = next_off;
+                    break;
+                }
+                continue;
+            }
+
+            let mut seg_partial = line_windowed;
+            let from_carry = !carry.is_empty();
+            let (seg_text, seg_raw, seg_errors): (Cow<'_, str>, &[u8], bool) = if !from_carry {
                 let slice = strip_ascii_cr(&chunk[cursor..nl_pos]);
-                decode_bytes_cow(slice, resolved_enc, at_file_start)
+                let (text, errors) =
+                    decode_bytes_cow_with_errors(slice, resolved_enc, at_file_start);
+                (text, slice, errors)
             } else {
                 let take = (nl_pos - cursor).min(max_line.saturating_sub(carry.len()));
+                if take < nl_pos - cursor {
+                    seg_partial = true;
+                }
                 carry.extend_from_slice(&chunk[cursor..cursor + take]);
                 let slice = strip_ascii_cr(&carry);
-                let owned = decode_bytes_cow(slice, resolved_enc, at_file_start).into_owned();
-                carry.clear();
-                Cow::Owned(owned)
+                let (text, errors) =
+                    decode_bytes_cow_with_errors(slice, resolved_enc, at_file_start);
+                (Cow::Owned(text.into_owned()), &[], errors)
             };
-
+            let seg_raw = if from_carry {
+                strip_ascii_cr(&carry)
+            } else {
+                seg_raw
+            };
             let flow = on_segment(LineSegment {
                 line_start_offset,
                 segment_start_offset,
                 line_utf8_offset,
                 next_offset: next_off,
                 text: seg_text,
+                raw: seg_raw,
                 is_first: line_is_first,
                 is_last: true,
+                partial: seg_partial,
+                had_decode_errors: seg_errors,
             })?;
+            carry.clear();
             line_is_first = true;
             line_capped = false;
+            line_windowed = false;
             at_file_start = false;
             line_start_offset = next_off;
             segment_start_offset = next_off;
@@ -442,7 +599,36 @@ where
 
                 if carry.len() >= max_line {
                     if overlap == 0 {
+                        // Emit the first window before capping: a capped line must
+                        // never be silently reported as having no matches. The rest
+                        // of the line is skipped; the terminator carries partial.
+                        let (decoded, had_errors) =
+                            decode_bytes_cow_with_errors(&carry, resolved_enc, at_file_start);
+                        let decoded_len = decoded.len();
+                        let cur_off = file_offset + rem_start as u64;
+                        let flow = on_segment(LineSegment {
+                            line_start_offset,
+                            segment_start_offset,
+                            line_utf8_offset,
+                            next_offset: cur_off,
+                            text: decoded,
+                            raw: &carry,
+                            is_first: line_is_first,
+                            is_last: false,
+                            partial: true,
+                            had_decode_errors: had_errors,
+                        })?;
+                        line_is_first = false;
                         line_capped = true;
+                        line_windowed = true;
+                        at_file_start = false;
+                        line_utf8_offset += decoded_len;
+                        segment_start_offset = cur_off;
+                        carry.clear();
+                        if matches!(flow, ControlFlow::Break(())) {
+                            stopped = true;
+                            file_offset = cur_off;
+                        }
                         break;
                     }
                     let emit_end = if resolved_enc == encoding_rs::UTF_8 {
@@ -453,7 +639,11 @@ where
                     let split_target = emit_end.saturating_sub(overlap);
                     let split_at =
                         align_overlap_start(&carry, split_target, resolved_enc).min(emit_end);
-                    let decoded = decode_bytes_cow(&carry[..emit_end], resolved_enc, at_file_start);
+                    let (decoded, had_errors) = decode_bytes_cow_with_errors(
+                        &carry[..emit_end],
+                        resolved_enc,
+                        at_file_start,
+                    );
                     let advance_utf8 =
                         decode_bytes_cow(&carry[..split_at], resolved_enc, at_file_start).len();
                     let cur_off = file_offset + rem_start as u64;
@@ -463,10 +653,14 @@ where
                         line_utf8_offset,
                         next_offset: cur_off,
                         text: decoded,
+                        raw: &carry[..emit_end],
                         is_first: line_is_first,
                         is_last: false,
+                        partial: true,
+                        had_decode_errors: had_errors,
                     })?;
                     line_is_first = false;
+                    line_windowed = true;
                     at_file_start = false;
                     line_utf8_offset += advance_utf8;
                     let retained = carry[split_at..].to_vec();
@@ -522,6 +716,7 @@ where
     let mut line_utf8_offset = 0usize;
     let mut line_is_first = true;
     let mut line_capped = false;
+    let mut line_windowed = false;
     let mut at_file_start = start_offset == 0;
     let mut reached_eof = false;
 
@@ -560,7 +755,8 @@ where
                 carry.extend_from_slice(&buf[..take]);
             }
             if !carry.is_empty() || !line_is_first {
-                let decoded = decode_bytes_cow(&carry, resolved_enc, at_file_start);
+                let (decoded, had_errors) =
+                    decode_bytes_cow_with_errors(&carry, resolved_enc, at_file_start);
                 let clean = Cow::Owned(
                     decoded
                         .as_ref()
@@ -575,8 +771,11 @@ where
                     line_utf8_offset,
                     next_offset: end_off,
                     text: clean,
+                    raw: &carry,
                     is_first: line_is_first,
                     is_last: true,
+                    partial: line_windowed || line_capped,
+                    had_decode_errors: had_errors,
                 })?;
                 file_offset = end_off;
             }
@@ -607,12 +806,16 @@ where
                         line_utf8_offset,
                         next_offset: next_off,
                         text: Cow::Borrowed(""),
+                        raw: &[],
                         is_first: false,
                         is_last: true,
+                        partial: true,
+                        had_decode_errors: false,
                     })?;
                     carry.clear();
                     line_is_first = true;
                     line_capped = false;
+                    line_windowed = false;
                     at_file_start = false;
                     line_start_offset = next_off;
                     segment_start_offset = next_off;
@@ -628,16 +831,104 @@ where
                 }
 
                 let slice_end = i;
-                let seg_text = if carry.is_empty() {
+                if carry.len() + (slice_end - cursor) > max_line {
+                    // Same windowed emission as the byte stream for a whole
+                    // over-long line that fits in one chunk.
+                    let mut combined = std::mem::take(&mut carry);
+                    combined.extend_from_slice(&chunk[cursor..slice_end]);
+                    let combined = strip_utf16_cr(&combined, is_be).to_vec();
+                    let mut start = 0usize;
+                    let mut first = line_is_first;
+                    let mut utf8_off = line_utf8_offset;
+                    let mut seg_start_off = segment_start_offset;
+                    let mut flow;
+                    loop {
+                        let end = ((start + max_line).min(combined.len())) & !1;
+                        let end = if end <= start { combined.len() } else { end };
+                        let is_last = end >= combined.len() || overlap == 0;
+                        let (decoded, had_errors) = decode_bytes_cow_with_errors(
+                            &combined[start..end],
+                            resolved_enc,
+                            at_file_start && first,
+                        );
+                        flow = on_segment(LineSegment {
+                            line_start_offset,
+                            segment_start_offset: seg_start_off,
+                            line_utf8_offset: utf8_off,
+                            next_offset: next_off,
+                            text: decoded,
+                            raw: &combined[start..end],
+                            is_first: first,
+                            is_last,
+                            partial: true,
+                            had_decode_errors: had_errors,
+                        })?;
+                        first = false;
+                        if is_last || matches!(flow, ControlFlow::Break(())) {
+                            break;
+                        }
+                        let split = (end.saturating_sub(overlap) & !1).max(start + 2);
+                        utf8_off +=
+                            decode_bytes_cow(&combined[start..split], resolved_enc, at_file_start)
+                                .len();
+                        seg_start_off = line_start_offset + split as u64;
+                        start = split;
+                    }
+                    if overlap == 0
+                        && combined.len() > max_line
+                        && !matches!(flow, ControlFlow::Break(()))
+                    {
+                        flow = on_segment(LineSegment {
+                            line_start_offset,
+                            segment_start_offset: next_off,
+                            line_utf8_offset: utf8_off,
+                            next_offset: next_off,
+                            text: Cow::Borrowed(""),
+                            raw: &[],
+                            is_first: false,
+                            is_last: true,
+                            partial: true,
+                            had_decode_errors: false,
+                        })?;
+                    }
+                    line_is_first = true;
+                    line_capped = false;
+                    line_windowed = false;
+                    at_file_start = false;
+                    line_start_offset = next_off;
+                    segment_start_offset = next_off;
+                    line_utf8_offset = 0;
+                    cursor = i + 2;
+                    i += 2;
+                    if matches!(flow, ControlFlow::Break(())) {
+                        stopped = true;
+                        file_offset = next_off;
+                        break;
+                    }
+                    continue;
+                }
+                let mut seg_partial = line_windowed;
+                let from_carry = !carry.is_empty();
+                let (seg_text, seg_raw, seg_errors): (Cow<'_, str>, &[u8], bool) = if !from_carry {
                     let raw = strip_utf16_cr(&chunk[cursor..slice_end], is_be);
-                    decode_bytes_cow(raw, resolved_enc, at_file_start)
+                    let (text, errors) =
+                        decode_bytes_cow_with_errors(raw, resolved_enc, at_file_start);
+                    (text, raw, errors)
                 } else {
                     let take = (slice_end - cursor).min(max_line.saturating_sub(carry.len()));
+                    if take < slice_end - cursor {
+                        seg_partial = true;
+                    }
                     carry.extend_from_slice(&chunk[cursor..cursor + take]);
                     let raw = strip_utf16_cr(&carry, is_be);
-                    let owned = decode_bytes_cow(raw, resolved_enc, at_file_start).into_owned();
-                    carry.clear();
-                    Cow::Owned(owned)
+                    let (text, errors) =
+                        decode_bytes_cow_with_errors(raw, resolved_enc, at_file_start);
+                    (Cow::Owned(text.into_owned()), &[], errors)
+                };
+                let seg_raw = if from_carry {
+                    strip_utf16_cr(&carry, is_be)
+                } else {
+                    seg_raw
                 };
                 let flow = on_segment(LineSegment {
                     line_start_offset,
@@ -645,11 +936,16 @@ where
                     line_utf8_offset,
                     next_offset: next_off,
                     text: seg_text,
+                    raw: seg_raw,
                     is_first: line_is_first,
                     is_last: true,
+                    partial: seg_partial,
+                    had_decode_errors: seg_errors,
                 })?;
+                carry.clear();
                 line_is_first = true;
                 line_capped = false;
+                line_windowed = false;
                 at_file_start = false;
                 line_start_offset = next_off;
                 segment_start_offset = next_off;
@@ -679,7 +975,34 @@ where
 
                 if carry.len() >= max_line {
                     if overlap == 0 {
+                        let (decoded, had_errors) =
+                            decode_bytes_cow_with_errors(&carry, resolved_enc, at_file_start);
+                        let decoded_len = decoded.len();
+                        let cur_off =
+                            (file_offset + rem_start as u64).saturating_sub(start_idx as u64);
+                        let flow = on_segment(LineSegment {
+                            line_start_offset,
+                            segment_start_offset,
+                            line_utf8_offset,
+                            next_offset: cur_off,
+                            text: decoded,
+                            raw: &carry,
+                            is_first: line_is_first,
+                            is_last: false,
+                            partial: true,
+                            had_decode_errors: had_errors,
+                        })?;
+                        line_is_first = false;
                         line_capped = true;
+                        line_windowed = true;
+                        at_file_start = false;
+                        line_utf8_offset += decoded_len;
+                        segment_start_offset = cur_off;
+                        carry.clear();
+                        if matches!(flow, ControlFlow::Break(())) {
+                            stopped = true;
+                            file_offset = cur_off;
+                        }
                         break;
                     }
                     // Emit current window and retain aligned overlap tail for long-line streaming.
@@ -690,7 +1013,11 @@ where
                         split_at = split_at.saturating_sub(2);
                     }
                     let emit_end = carry.len();
-                    let decoded = decode_bytes_cow(&carry[..emit_end], resolved_enc, at_file_start);
+                    let (decoded, had_errors) = decode_bytes_cow_with_errors(
+                        &carry[..emit_end],
+                        resolved_enc,
+                        at_file_start,
+                    );
                     let advance_utf8 =
                         decode_bytes_cow(&carry[..split_at], resolved_enc, at_file_start).len();
                     let cur_off = (file_offset + rem_start as u64).saturating_sub(start_idx as u64);
@@ -700,10 +1027,14 @@ where
                         line_utf8_offset,
                         next_offset: cur_off,
                         text: decoded,
+                        raw: &carry[..emit_end],
                         is_first: line_is_first,
                         is_last: false,
+                        partial: true,
+                        had_decode_errors: had_errors,
                     })?;
                     line_is_first = false;
+                    line_windowed = true;
                     at_file_start = false;
                     line_utf8_offset += advance_utf8;
                     let retained = carry[split_at..].to_vec();
@@ -820,5 +1151,52 @@ mod tests {
             detect_encoding_from_handle(&handle, head, Some(raw.len() as u64)),
             "UTF-8"
         );
+    }
+
+    #[test]
+    fn multipoint_detection_catches_gbk_tail_after_utf8_head() {
+        let mut raw = Vec::new();
+        for _ in 0..4000 {
+            raw.extend_from_slice("日志开头是正常UTF8文本\n".as_bytes());
+        }
+        let (gbk_bytes, _, _) =
+            encoding_rs::GB18030.encode("日志结尾出现中文错误信息：数据库连接超时\n");
+        for _ in 0..200 {
+            raw.extend_from_slice(&gbk_bytes);
+        }
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/logs/utf8_head_gbk_tail.log").unwrap(),
+            bytes: raw.clone(),
+        };
+        let head = &raw[..64 * 1024];
+        assert_eq!(
+            detect_encoding_from_handle(&handle, head, Some(raw.len() as u64)),
+            "GB18030"
+        );
+    }
+
+    #[test]
+    fn detects_bomless_utf16_ascii_logs() {
+        for (label, be) in [("UTF-16LE", false), ("UTF-16BE", true)] {
+            let mut raw = Vec::new();
+            for i in 0..200 {
+                for unit in format!("2026-12-13 INFO line {i} ok\n").encode_utf16() {
+                    raw.extend_from_slice(&if be {
+                        unit.to_be_bytes()
+                    } else {
+                        unit.to_le_bytes()
+                    });
+                }
+            }
+            let handle = MemHandle {
+                uri: ResourceUri::parse("file:///D:/logs/bomless.log").unwrap(),
+                bytes: raw.clone(),
+            };
+            let head = &raw[..(64 * 1024).min(raw.len())];
+            assert_eq!(
+                detect_encoding_from_handle(&handle, head, Some(raw.len() as u64)),
+                label
+            );
+        }
     }
 }

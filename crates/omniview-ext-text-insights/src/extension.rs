@@ -26,6 +26,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const MAX_VIEWPORT_LINES: usize = 500;
+/// Hard cap on exported excerpt content bytes, regardless of line/column caps.
+const MAX_EXCERPT_BYTES: usize = 4 * 1024 * 1024;
 
 struct ActiveFilterState {
     generation: u64,
@@ -36,6 +38,7 @@ struct ActiveFilterState {
     scanned_lines: u64,
     level_counts: LogLevelCounts,
     truncated: bool,
+    partial: bool,
     attached_stack_lines: u64,
     tail_stack_state: StackFollowState,
     pre_last_stack_state: StackFollowState,
@@ -62,6 +65,9 @@ struct CachedDecodedJson {
 /// Pluggable per-session state for log filtering, histograms, minimap, JSON lazy tree, and excerpts.
 pub struct TextInsightsSession {
     active_filter: Mutex<Option<ActiveFilterState>>,
+    /// Progressive re-apply job (encoding switch / rotation / huge append) that
+    /// has no background thread yet; `filter_status` steps it one chunk at a time.
+    pending_filter_job: Mutex<Option<(ProgressiveFilterJob, CancelToken)>>,
     filter_generation: AtomicU64,
     scheduler: Option<Arc<WorkScheduler>>,
     decoded_json_cache: Mutex<Option<CachedDecodedJson>>,
@@ -77,6 +83,7 @@ impl TextInsightsSession {
     pub fn new(scheduler: Option<Arc<WorkScheduler>>) -> Self {
         Self {
             active_filter: Mutex::new(None),
+            pending_filter_job: Mutex::new(None),
             filter_generation: AtomicU64::new(0),
             scheduler,
             decoded_json_cache: Mutex::new(None),
@@ -157,6 +164,7 @@ impl TextInsightsSession {
                     truncated: false,
                     attached_stack_lines: 0,
                     scanning: false,
+                    partial: false,
                 });
             }
         }
@@ -191,6 +199,7 @@ impl TextInsightsSession {
                 truncated: scan_out.truncated,
                 attached_stack_lines: 0,
                 scanning: false,
+                partial: scan_out.partial,
             });
         }
 
@@ -202,6 +211,7 @@ impl TextInsightsSession {
             truncated: scan_out.truncated,
             attached_stack_lines: scan_out.attached_stack_lines,
             scanning: false,
+            partial: scan_out.partial,
         };
 
         let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
@@ -214,6 +224,7 @@ impl TextInsightsSession {
             scanned_lines: scan_out.scanned_lines,
             level_counts: scan_out.level_counts,
             truncated: scan_out.truncated,
+            partial: scan_out.partial,
             attached_stack_lines: scan_out.attached_stack_lines,
             tail_stack_state: scan_out.end_stack_state,
             pre_last_stack_state: scan_out.pre_last_stack_state,
@@ -250,6 +261,7 @@ impl TextInsightsSession {
                         truncated: false,
                         attached_stack_lines: 0,
                         scanning: false,
+                        partial: false,
                     },
                     None,
                 ));
@@ -274,6 +286,7 @@ impl TextInsightsSession {
                         truncated: scan_out.truncated,
                         attached_stack_lines: 0,
                         scanning: false,
+                        partial: scan_out.partial,
                     },
                     None,
                 ));
@@ -286,6 +299,7 @@ impl TextInsightsSession {
                 truncated: scan_out.truncated,
                 attached_stack_lines: scan_out.attached_stack_lines,
                 scanning: false,
+                partial: scan_out.partial,
             };
             let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
             *guard = Some(ActiveFilterState {
@@ -297,6 +311,7 @@ impl TextInsightsSession {
                 scanned_lines: scan_out.scanned_lines,
                 level_counts: scan_out.level_counts,
                 truncated: scan_out.truncated,
+                partial: scan_out.partial,
                 attached_stack_lines: scan_out.attached_stack_lines,
                 tail_stack_state: scan_out.end_stack_state,
                 pre_last_stack_state: scan_out.pre_last_stack_state,
@@ -337,6 +352,7 @@ impl TextInsightsSession {
                     truncated: scan_out.truncated,
                     attached_stack_lines: 0,
                     scanning: false,
+                    partial: scan_out.partial,
                 },
                 None,
             ));
@@ -351,6 +367,7 @@ impl TextInsightsSession {
             truncated: scan_out.truncated,
             attached_stack_lines: scan_out.attached_stack_lines,
             scanning,
+            partial: scan_out.partial,
         };
 
         let job = if scanning {
@@ -376,6 +393,7 @@ impl TextInsightsSession {
             scanned_lines: scan_out.scanned_lines,
             level_counts: scan_out.level_counts,
             truncated: scan_out.truncated,
+            partial: scan_out.partial,
             attached_stack_lines: scan_out.attached_stack_lines,
             tail_stack_state: scan_out.end_stack_state,
             pre_last_stack_state: scan_out.pre_last_stack_state,
@@ -387,18 +405,21 @@ impl TextInsightsSession {
         Ok((summary, job))
     }
 
-    pub fn run_progressive_filter_job(
+    /// Runs one bounded chunk of a progressive filter job; returns the job
+    /// back when more chunks remain.
+    pub fn step_progressive_filter_job(
         &self,
         bridge: &dyn TextSessionBridge,
         mut job: ProgressiveFilterJob,
         cancel: &CancelToken,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<ProgressiveFilterJob>, AppError> {
         let handle = bridge.handle();
-        loop {
+        {
             if cancel.is_cancelled()
                 || self.filter_generation.load(Ordering::Acquire) != job.generation
             {
-                break;
+                self.finish_filter_scanning(job.generation);
+                return Ok(None);
             }
 
             let out = match scan_filter_large_chunked(
@@ -431,17 +452,18 @@ impl TextInsightsSession {
             if cancel.is_cancelled()
                 || self.filter_generation.load(Ordering::Acquire) != job.generation
             {
-                break;
+                self.finish_filter_scanning(job.generation);
+                return Ok(None);
             }
 
             let mut done = false;
             {
                 let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
                 let Some(state) = guard.as_mut() else {
-                    break;
+                    return Ok(None);
                 };
                 if state.generation != job.generation {
-                    break;
+                    return Ok(None);
                 }
 
                 let track_offsets = state.matched_offsets.len() == state.matched_lines.len()
@@ -467,6 +489,7 @@ impl TextInsightsSession {
                 state.level_counts.debug += out.level_counts.debug;
                 state.level_counts.other += out.level_counts.other;
                 state.truncated = state.truncated || out.truncated;
+                state.partial = state.partial || out.partial;
                 state.tail_stack_state = out.end_stack_state;
                 state.pre_last_stack_state = out.pre_last_stack_state;
                 state.last_line_attached_stack = out.last_line_attached_stack;
@@ -478,24 +501,39 @@ impl TextInsightsSession {
             }
 
             if done {
-                return Ok(());
+                return Ok(None);
             }
 
             job.next_byte = out.next_byte_offset;
             job.next_line = out.next_line_number;
             job.stack_state = out.end_stack_state;
+            Ok(Some(job))
         }
+    }
 
+    fn finish_filter_scanning(&self, generation: u64) {
         let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(state) = guard.as_mut() {
-            if state.generation == job.generation {
+            if state.generation == generation {
                 state.scanning = false;
             }
+        }
+    }
+
+    pub fn run_progressive_filter_job(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        mut job: ProgressiveFilterJob,
+        cancel: &CancelToken,
+    ) -> Result<(), AppError> {
+        while let Some(next) = self.step_progressive_filter_job(bridge, job, cancel)? {
+            job = next;
         }
         Ok(())
     }
 
     pub fn filter_status(&self, bridge: &dyn TextSessionBridge) -> TextFilterSummary {
+        self.step_pending_filter_job(bridge);
         let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(state) = guard.as_ref() {
             return TextFilterSummary {
@@ -506,6 +544,7 @@ impl TextInsightsSession {
                 truncated: state.truncated,
                 attached_stack_lines: state.attached_stack_lines,
                 scanning: state.scanning,
+                partial: state.partial,
             };
         }
         drop(guard);
@@ -518,6 +557,24 @@ impl TextInsightsSession {
             truncated: false,
             attached_stack_lines: 0,
             scanning: false,
+            partial: false,
+        }
+    }
+
+    /// Advances a pending progressive re-apply by one bounded chunk.
+    fn step_pending_filter_job(&self, bridge: &dyn TextSessionBridge) {
+        let pending = self
+            .pending_filter_job
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some((job, cancel)) = pending {
+            if let Ok(Some(job)) = self.step_progressive_filter_job(bridge, job, &cancel) {
+                *self
+                    .pending_filter_job
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = Some((job, cancel));
+            }
         }
     }
 
@@ -530,7 +587,8 @@ impl TextInsightsSession {
         max_cols: usize,
     ) -> Result<TextFilteredViewportResponse, AppError> {
         let clamped_count = line_count.clamp(1, MAX_VIEWPORT_LINES);
-        let (slice_nums, slice_pairs, total_matched) = {
+        self.step_pending_filter_job(bridge);
+        let (slice_nums, slice_pairs, total_matched, scanning, partial) = {
             let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
             let Some(state) = guard.as_ref() else {
                 drop(guard);
@@ -540,6 +598,8 @@ impl TextInsightsSession {
                     total_matched: vp.total_lines,
                     total_lines: vp.total_lines,
                     lines: vp.lines,
+                    scanning: !vp.indexing_complete,
+                    partial: !vp.indexing_complete,
                 });
             };
             let total = state.matched_lines.len();
@@ -556,7 +616,7 @@ impl TextInsightsSession {
             } else {
                 None
             };
-            (nums, pairs, total as u64)
+            (nums, pairs, total as u64, state.scanning, state.partial)
         };
 
         let lines = if let Some(pairs) = slice_pairs {
@@ -573,6 +633,8 @@ impl TextInsightsSession {
             total_matched,
             total_lines,
             lines,
+            scanning,
+            partial,
         })
     }
 
@@ -659,7 +721,7 @@ impl TextInsightsSession {
             {
                 return Ok(read_json_node_small(&utf8, start_byte, end_byte, max_bytes));
             }
-            return Err(AppError::unsupported_format());
+            return Err(AppError::internal("non_utf8_large_json_unsupported"));
         }
         read_json_node_large(
             bridge.handle().as_ref(),
@@ -676,10 +738,12 @@ impl TextInsightsSession {
         query: &str,
     ) -> Result<TextTimestampJumpResponse, AppError> {
         let total_lines = bridge.ensure_total_lines(None)?;
-        binary_search_timestamp(total_lines, query, |line_no| {
+        let mut resp = binary_search_timestamp(total_lines, query, |line_no| {
             let slices = bridge.read_lines_by_numbers(&[line_no], 0, 256)?;
             Ok(slices.into_iter().next().map(|s| s.text))
-        })
+        })?;
+        resp.partial = !bridge.info().indexing_complete;
+        Ok(resp)
     }
 
     pub fn compute_minimap(
@@ -712,7 +776,7 @@ impl TextInsightsSession {
         } else {
             info.total_lines
         };
-        compute_minimap_large(
+        let mut resp = compute_minimap_large(
             bridge.handle().as_ref(),
             &info.encoding,
             info.file_size,
@@ -720,7 +784,9 @@ impl TextInsightsSession {
             bucket_count,
             matched_snapshot.as_deref(),
             cancel,
-        )
+        )?;
+        resp.partial = resp.partial || !bridge.info().indexing_complete;
+        Ok(resp)
     }
 
     pub fn compute_time_histogram_with_options(
@@ -764,14 +830,16 @@ impl TextInsightsSession {
             return Ok(small_res.expect("small histogram"));
         }
         let info = bridge.info();
-        compute_time_histogram_large_with_options(
+        let mut resp = compute_time_histogram_large_with_options(
             bridge.handle().as_ref(),
             &info.encoding,
             info.file_size,
             info.total_lines,
             &opts,
             cancel,
-        )
+        )?;
+        resp.partial = resp.partial || !info.indexing_complete;
+        Ok(resp)
     }
 
     pub fn build_excerpt_with_options(
@@ -788,7 +856,7 @@ impl TextInsightsSession {
         sorted_bookmarks.sort_unstable();
         sorted_bookmarks.dedup();
 
-        let (target_lines, truncated) = match source {
+        let (target_lines, mut truncated) = match source {
             TextExcerptSource::Bookmarks => {
                 if sorted_bookmarks.is_empty() {
                     (Vec::new(), false)
@@ -874,66 +942,124 @@ impl TextInsightsSession {
                 content: String::new(),
                 line_count: 0,
                 redacted_count: 0,
-                truncated: false,
+                truncated,
+                partial_lines: 0,
             });
         }
 
         let max_needed = target_lines.iter().copied().max();
         let _ = bridge.ensure_total_lines(max_needed)?;
-        let slices = bridge.read_lines_by_numbers(&target_lines, 0, 16_384)?;
+        let info = bridge.info();
+        if !info.indexing_complete && max_needed.is_some_and(|m| m >= info.total_lines) {
+            // Targets beyond the indexed prefix cannot be served yet.
+            truncated = true;
+        }
 
-        let line_count = slices.len();
         let bookmark_set: std::collections::HashSet<u64> = sorted_bookmarks
             .iter()
             .copied()
             .chain(opts.bookmark_meta.iter().map(|m| m.line_number))
             .collect();
-        let width = slices
+        let width = target_lines
             .last()
-            .map(|s| (s.line_number + 1).to_string().len())
+            .map(|n| (n + 1).to_string().len())
             .unwrap_or(1);
-
         let insert_gap_markers = matches!(source, TextExcerptSource::Bookmarks)
             && (opts.context_radius > 0
                 || opts.include_line_numbers
                 || matches!(opts.format, TextExcerptFormat::Markdown));
-
-        let mut body_lines = Vec::with_capacity(slices.len() + 8);
-        let mut prev_ln: Option<u64> = None;
-        for slice in &slices {
-            if insert_gap_markers {
-                if let Some(prev) = prev_ln {
-                    if slice.line_number > prev + 1 {
-                        let gap = slice.line_number - prev - 1;
-                        body_lines.push(format!("--- ... omitted {gap} lines ... ---"));
-                    }
-                }
-            }
-            if opts.include_line_numbers {
-                let star = if bookmark_set.contains(&slice.line_number) {
-                    '★'
-                } else {
-                    ' '
-                };
-                body_lines.push(format!(
-                    "L{:>width$} {star} | {}",
-                    slice.line_number + 1,
-                    slice.text
-                ));
-            } else {
-                body_lines.push(slice.text.clone());
-            }
-            prev_ln = Some(slice.line_number);
-        }
-
-        let joined = body_lines.join("\n");
-        let (sanitized_body, mut redacted_count) = if sanitize {
-            sanitize_log_text(&joined)
-        } else {
-            (joined, 0)
+        let body_budget = match opts.format {
+            TextExcerptFormat::Plain => MAX_EXCERPT_BYTES,
+            // Reserve room for the Markdown header/timeline inside the same cap.
+            TextExcerptFormat::Markdown => MAX_EXCERPT_BYTES - 64 * 1024,
         };
 
-        let final_content = match opts.format {
+        // Single-pass chunked build: never materialize all slices at once and
+        // never exceed the byte budget (line prefixes/gaps count against it).
+        use std::fmt::Write as _;
+        let mut body = String::new();
+        let mut line_count = 0usize;
+        let mut partial_lines = 0usize;
+        let mut prev_ln: Option<u64> = None;
+        let mut previews: std::collections::HashMap<u64, String> = std::collections::HashMap::new();
+        let meta_lines: std::collections::HashSet<u64> =
+            opts.bookmark_meta.iter().map(|m| m.line_number).collect();
+        let mut budget_exhausted = false;
+        for chunk in target_lines.chunks(128) {
+            if budget_exhausted {
+                break;
+            }
+            let slices = bridge.read_lines_by_numbers(chunk, 0, 16_384)?;
+            if slices.len() < chunk.len() {
+                truncated = true;
+            }
+            for slice in &slices {
+                if meta_lines.contains(&slice.line_number) {
+                    previews.insert(slice.line_number, slice.text.chars().take(96).collect());
+                }
+                let mut prefix = String::new();
+                if insert_gap_markers {
+                    if let Some(prev) = prev_ln {
+                        if slice.line_number > prev + 1 {
+                            let gap = slice.line_number - prev - 1;
+                            let _ = writeln!(prefix, "--- ... omitted {gap} lines ... ---");
+                        }
+                    }
+                }
+                if opts.include_line_numbers {
+                    let star = if bookmark_set.contains(&slice.line_number) {
+                        '★'
+                    } else {
+                        ' '
+                    };
+                    let _ = write!(prefix, "L{:>width$} {star} | ", slice.line_number + 1);
+                }
+                let separator = if body.is_empty() { 0 } else { 1 };
+                let needed = separator + prefix.len() + slice.text.len();
+                if body.len() + needed > body_budget {
+                    // Fill the remaining budget with a char-boundary prefix of
+                    // this line, then stop: the cap is hard.
+                    truncated = true;
+                    partial_lines += 1;
+                    let room = body_budget.saturating_sub(body.len() + separator);
+                    if room > prefix.len() {
+                        if separator == 1 {
+                            body.push('\n');
+                        }
+                        body.push_str(&prefix);
+                        let mut take = room - prefix.len();
+                        while take > 0 && !slice.text.is_char_boundary(take.min(slice.text.len())) {
+                            take -= 1;
+                        }
+                        body.push_str(&slice.text[..take.min(slice.text.len())]);
+                        line_count += 1;
+                    }
+                    budget_exhausted = true;
+                    break;
+                }
+                if separator == 1 {
+                    body.push('\n');
+                }
+                body.push_str(&prefix);
+                body.push_str(&slice.text);
+                if slice.truncated {
+                    partial_lines += 1;
+                }
+                line_count += 1;
+                prev_ln = Some(slice.line_number);
+            }
+        }
+        if budget_exhausted && line_count < target_lines.len() {
+            truncated = true;
+        }
+
+        let (sanitized_body, mut redacted_count) = if sanitize {
+            sanitize_log_text(&body)
+        } else {
+            (body, 0)
+        };
+
+        let mut final_content = match opts.format {
             TextExcerptFormat::Plain => sanitized_body,
             TextExcerptFormat::Markdown => {
                 let title_str = opts
@@ -960,12 +1086,12 @@ impl TextInsightsSession {
                         .collect()
                 };
                 metas.sort_by_key(|m| m.line_number);
+                if metas.len() > 500 {
+                    metas.truncate(500);
+                    truncated = true;
+                }
 
                 if !metas.is_empty() {
-                    let preview_map: std::collections::HashMap<u64, &str> = slices
-                        .iter()
-                        .map(|s| (s.line_number, s.text.as_str()))
-                        .collect();
                     md.push_str("\n## Bookmarks Timeline\n");
                     md.push_str("| Line | Delta | Note | Preview |\n");
                     md.push_str("| :--- | :--- | :--- | :--- |\n");
@@ -982,13 +1108,7 @@ impl TextInsightsSession {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .unwrap_or("-");
-                        let raw_prev: String = preview_map
-                            .get(&meta.line_number)
-                            .copied()
-                            .unwrap_or("")
-                            .chars()
-                            .take(96)
-                            .collect();
+                        let raw_prev = previews.get(&meta.line_number).cloned().unwrap_or_default();
                         let clean_prev = if sanitize && !raw_prev.is_empty() {
                             let (clean, r_cnt) = sanitize_log_text(&raw_prev);
                             redacted_count += r_cnt;
@@ -1016,12 +1136,21 @@ impl TextInsightsSession {
                 md
             }
         };
+        if final_content.len() > MAX_EXCERPT_BYTES {
+            let mut cut = MAX_EXCERPT_BYTES;
+            while cut > 0 && !final_content.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            final_content.truncate(cut);
+            truncated = true;
+        }
 
         Ok(TextExportExcerptResponse {
             content: final_content,
             line_count,
             redacted_count,
             truncated,
+            partial_lines,
         })
     }
 
@@ -1031,7 +1160,14 @@ impl TextInsightsSession {
             guard.as_ref().map(|f| f.query.clone())
         };
         if let Some(q) = existing_query {
-            let _ = self.apply_filter(bridge, q, &CancelToken::new())?;
+            // Bounded first stage; remaining chunks run via filter_status steps
+            // instead of a synchronous full rescan on encoding switch/rotation.
+            let cancel = CancelToken::new();
+            let (_summary, job) = self.start_filter_progressive(bridge, q, &cancel)?;
+            *self
+                .pending_filter_job
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = job.map(|job| (job, cancel));
         }
         Ok(())
     }
@@ -1058,9 +1194,18 @@ impl TextInsightsSession {
             return Ok(());
         };
 
+        let info = bridge.info();
+        let appended_lines = info.total_lines.saturating_sub(old_total_lines);
+        if !info.indexing_complete || appended_lines > 200_000 {
+            // Huge append (or index still catching up): progressive re-apply
+            // instead of a synchronous tail rescan.
+            return self.reapply_active_filter(bridge);
+        }
         let start_line = old_total_lines.saturating_sub(1);
         let tail_start_byte = bridge.line_start_offset(start_line)?;
-        let info = bridge.info();
+        if info.file_size.saturating_sub(tail_start_byte) > 16 * 1024 * 1024 {
+            return self.reapply_active_filter(bridge);
+        }
 
         let mut is_small = false;
         bridge.with_small_bytes(&mut |_, _, _| {
@@ -1071,6 +1216,7 @@ impl TextInsightsSession {
             let total = info.total_lines;
             let nums: Vec<u64> = (start_line..total).collect();
             let slices = bridge.read_lines_by_numbers(&nums, 0, 1024)?;
+            let tail_partial = slices.iter().any(|s| s.truncated);
             let mut matched = Vec::new();
             let mut matched_offsets = Vec::new();
             let mut matched_is_attached = Vec::new();
@@ -1104,6 +1250,7 @@ impl TextInsightsSession {
                 scanned_lines: nums.len() as u64,
                 level_counts: counts,
                 truncated: false,
+                partial: tail_partial,
                 attached_stack_lines,
                 end_stack_state: stack_state,
                 pre_last_stack_state,
@@ -1206,6 +1353,7 @@ impl TextInsightsSession {
             state.level_counts.other += tail_out.level_counts.other;
             state.scanned_lines += tail_out.scanned_lines;
             state.truncated = state.truncated || tail_out.truncated;
+            state.partial = state.partial || tail_out.partial;
         }
         Ok(())
     }

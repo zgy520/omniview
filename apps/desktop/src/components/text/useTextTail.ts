@@ -92,7 +92,23 @@ export function useTextTail({
       void engineClient
         .textPollTail(docId)
         .then((resp) => {
-          if (!active || resp.kind === 'unchanged') return;
+          if (!active) return;
+          if (resp.kind === 'unchanged') {
+            // Polling also advances a catching-up index; reflect its progress.
+            setInfo((prev) =>
+              prev &&
+              (prev.total_lines !== resp.total_lines ||
+                prev.indexing_complete !== (resp.indexing_complete ?? true))
+                ? {
+                    ...prev,
+                    total_lines: resp.total_lines,
+                    file_size: resp.file_size,
+                    indexing_complete: resp.indexing_complete ?? true,
+                  }
+                : prev,
+            );
+            return;
+          }
 
           setInfo((prev) =>
             prev
@@ -100,7 +116,7 @@ export function useTextTail({
                   ...prev,
                   total_lines: resp.total_lines,
                   file_size: resp.file_size,
-                  indexing_complete: true,
+                  indexing_complete: resp.indexing_complete ?? true,
                 }
               : prev,
           );

@@ -50,8 +50,8 @@ use omniview_viewer_pdf::{
 use omniview_viewer_text::{
     FilterCombineMode, FindNextArgs, ReadContextLinesArgs, ReadFullLineArgs, ReadLinesArgs,
     ReadViewportArgs, SetEncodingArgs, TailPollKind, TextDocumentInfo, TextIndexCompleted,
-    TextLineSlice, TextSearchArgs, TextSessionBridge, TextTailPollResponse, TextViewerSession,
-    TextViewportResponse, GET_INFO_ACTION, POLL_TAIL_ACTION,
+    TextLineSlice, TextSearchArgs, TextSearchCompleted, TextSessionBridge, TextTailPollResponse,
+    TextViewerSession, TextViewportResponse, GET_INFO_ACTION, POLL_TAIL_ACTION,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -308,6 +308,7 @@ fn samples() -> Value {
             text: "中文🙂".into(),
             truncated: false,
             total_line_bytes: 10,
+            line_bytes_exact: true,
         }],
     };
     let info = TextDocumentInfo {
@@ -319,6 +320,7 @@ fn samples() -> Value {
         is_markdown: false,
         is_csv: false,
         file_size: 10,
+        indexed_bytes: 10,
     };
     let tail_states: Vec<_> = [
         TailPollKind::Unchanged,
@@ -334,6 +336,7 @@ fn samples() -> Value {
         added_lines: u64::from(i != 0),
         file_size: 10,
         filtered_total_lines: if i == 0 { None } else { Some(0) },
+        indexing_complete: true,
     })
     .collect();
     let pdf_info = PdfDocumentInfo {
@@ -770,6 +773,7 @@ fn samples() -> Value {
         "events": [
             EngineEvent::SearchHitBatch { doc_id: 3, request_id: 7, anchors: vec![anchors[1].clone()] },
             EngineEvent::viewer_event(3, "text", TextIndexCompleted::TOPIC, None, serde_json::to_value(TextIndexCompleted { total_lines: 5 }).unwrap()),
+            EngineEvent::viewer_event(3, "text", TextSearchCompleted::TOPIC, Some(7), serde_json::to_value(TextSearchCompleted { total_hits: 2, scanned_lines: 10, truncated: false, partial: true, cancelled: false, completed: true, failed: false }).unwrap()),
             EngineEvent::DocumentExternalModified { doc_id: 3, uri: ResourceUri::parse("file:///contract/example.txt").unwrap() },
         ],
         "error": AppError::invalid_uri("invalid"),
@@ -957,6 +961,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<FilterCombineMode>(&cfg),
         declaration::<TextSearchArgs>(&cfg),
         declaration::<TextIndexCompleted>(&cfg),
+        declaration::<TextSearchCompleted>(&cfg),
     ]
     .concat();
     let text_actions = [
@@ -995,7 +1000,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
     ]
     .concat();
-    let text = format!("{HEADER}{text_types}export type TextActionMap = {{\n{text_actions}}};\nexport const TEXT_EVENT_TOPICS = {{ indexCompleted: {:?} }} as const;\n", TextIndexCompleted::TOPIC);
+    let text = format!("{HEADER}{text_types}export type TextActionMap = {{\n{text_actions}}};\nexport const TEXT_EVENT_TOPICS = {{ indexCompleted: {:?}, searchCompleted: {:?} }} as const;\n", TextIndexCompleted::TOPIC, TextSearchCompleted::TOPIC);
     let insight_types = [
         declaration::<insights::LogLevelCounts>(&cfg),
         declaration::<insights::TextFilterQuery>(&cfg),

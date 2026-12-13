@@ -237,15 +237,25 @@ const RENDERER_CLASSES: &[&str] = &[
     "ov-md-math-defs",
 ];
 
-/// Sanitizes a rendered document that contains raw HTML, then defers remote image loading.
+/// Sanitizes author raw HTML, then defers remote image loading. Author ids are
+/// always re-prefixed: an author-written `ov-md-h-0` must not impersonate a
+/// renderer heading/footnote/math id.
 pub(super) fn sanitize_document(html: &str) -> String {
-    let clean = builder().clean(html).to_string();
+    let clean = builder(true).clean(html).to_string();
     defer_remote_image_sources(&clean)
 }
 
-/// Sanitizes one complete fragment (a formula's MathML).
+/// Sanitizes a whole rendered document (fallback when raw-HTML regions cannot
+/// be trusted): renderer ids are re-prefixed along with author ids, and
+/// fragment hrefs are rewritten to match so footnote/math links still resolve.
+pub(super) fn sanitize_whole_document(html: &str) -> String {
+    sanitize_document(html).replace("href=\"#ov-md-", "href=\"#ov-md-user-ov-md-")
+}
+
+/// Sanitizes one complete renderer fragment (a formula's MathML), whose ids and
+/// fragment hrefs are renderer-generated and must stay paired.
 pub(super) fn sanitize_fragment(html: &str) -> String {
-    builder().clean(html).to_string()
+    builder(false).clean(html).to_string()
 }
 
 /// Delimiters of raw-HTML regions in the rendered output. Private-use characters only reach the
@@ -277,7 +287,8 @@ pub(super) fn sanitize_regions(html: &str, count: usize) -> String {
             }
             out
         }
-        None => sanitize_document(&strip_markers(html)),
+        // Marker forgery fallback: author rules apply to the whole document.
+        None => sanitize_whole_document(&strip_markers(html)),
     }
 }
 
@@ -392,9 +403,15 @@ fn tag_end(tag: &str) -> Option<usize> {
     None
 }
 
-fn builder() -> &'static Builder<'static> {
-    static BUILDER: OnceLock<Builder<'static>> = OnceLock::new();
-    BUILDER.get_or_init(|| {
+fn builder(author: bool) -> &'static Builder<'static> {
+    static AUTHOR_BUILDER: OnceLock<Builder<'static>> = OnceLock::new();
+    static RENDERER_BUILDER: OnceLock<Builder<'static>> = OnceLock::new();
+    let cell = if author {
+        &AUTHOR_BUILDER
+    } else {
+        &RENDERER_BUILDER
+    };
+    cell.get_or_init(|| {
         let mut tag_attributes = TAG_ATTRIBUTES
             .iter()
             .map(|&(tag, attrs)| (tag, attrs.iter().copied().collect::<HashSet<_>>()))
@@ -418,14 +435,39 @@ fn builder() -> &'static Builder<'static> {
             .set_tag_attribute_value("input", "disabled", "")
             // Links are opened by the reader, never by the browser, so no `rel` is needed.
             .link_rel(None)
-            .attribute_filter(filter_attribute);
+            .attribute_filter(if author {
+                filter_attribute_author
+            } else {
+                filter_attribute_renderer
+            });
         builder
     })
 }
 
-fn filter_attribute<'u>(element: &str, attribute: &str, value: &'u str) -> Option<Cow<'u, str>> {
+fn filter_attribute_author<'u>(
+    element: &str,
+    attribute: &str,
+    value: &'u str,
+) -> Option<Cow<'u, str>> {
+    filter_attribute(element, attribute, value, true)
+}
+
+fn filter_attribute_renderer<'u>(
+    element: &str,
+    attribute: &str,
+    value: &'u str,
+) -> Option<Cow<'u, str>> {
+    filter_attribute(element, attribute, value, false)
+}
+
+fn filter_attribute<'u>(
+    element: &str,
+    attribute: &str,
+    value: &'u str,
+    author: bool,
+) -> Option<Cow<'u, str>> {
     match (element, attribute) {
-        (_, "id") | ("a", "name") => Some(author_scoped_id(value)),
+        (_, "id") | ("a", "name") if author => Some(author_scoped_id(value)),
         (_, "class") => renderer_classes(value),
         ("div", "role") => (value == "note").then_some(Cow::Borrowed(value)),
         ("img", "src") => image_src(value),
@@ -448,11 +490,9 @@ fn filter_attribute<'u>(element: &str, attribute: &str, value: &'u str) -> Optio
 }
 
 fn author_scoped_id(value: &str) -> Cow<'_, str> {
-    if value.starts_with("ov-md-") {
-        Cow::Borrowed(value)
-    } else {
-        Cow::Owned(format!("{AUTHOR_ID_PREFIX}{value}"))
-    }
+    // Always prefix, even when the author already used the renderer namespace:
+    // `ov-md-h-0` becomes `ov-md-user-ov-md-h-0`, never the heading's own id.
+    Cow::Owned(format!("{AUTHOR_ID_PREFIX}{value}"))
 }
 
 fn renderer_classes(value: &str) -> Option<Cow<'_, str>> {
@@ -641,7 +681,20 @@ mod tests {
         );
         assert_eq!(renderer_classes(r#"language-x"y"#), None);
         assert_eq!(author_scoped_id("root"), "ov-md-user-root");
-        assert_eq!(author_scoped_id("ov-md-h-2"), "ov-md-h-2");
+        assert_eq!(author_scoped_id("ov-md-h-2"), "ov-md-user-ov-md-h-2");
+        assert_eq!(
+            author_scoped_id("ov-md-user-ov-md-h-2"),
+            "ov-md-user-ov-md-user-ov-md-h-2"
+        );
+        let forged = sanitize_document(
+            r##"<div id="ov-md-h-0"></div><a name="ov-md-fn-1" href="#ov-md-h-0">x</a>"##,
+        );
+        assert!(forged.contains(r#"id="ov-md-user-ov-md-h-0""#), "{forged}");
+        assert!(
+            forged.contains(r#"name="ov-md-user-ov-md-fn-1""#),
+            "{forged}"
+        );
+        assert!(!forged.contains(r#"id="ov-md-h-0""#), "{forged}");
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { docClient } from '../services/docClient';
-import { textClient, decodeTextIndexCompleted } from '../services/textClient';
+import { textClient, decodeTextIndexCompleted, decodeTextSearchCompleted } from '../services/textClient';
 import { systemClient } from '../services/systemClient';
 import { samples } from '../generated/fixtures';
 import type { EngineEvent, JsonValue } from '../generated/core';
@@ -192,8 +192,20 @@ describe('search and insights through real clients, events and Rust extension di
 
   it('checks serialized event samples and complete browser-only fallback responses', async () => {
     expect(samples.events[0]).toMatchObject({ event: 'search_hit_batch', doc_id: 3, request_id: 7 });
-    expect(decodeTextIndexCompleted(samples.events[1])).toEqual({ total_lines: 5 });
-    expect(samples.events[2]).toMatchObject({ event: 'document_external_modified', uri: 'file:///contract/example.txt' });
+    expect(decodeTextIndexCompleted(samples.events[1] as EngineEvent)).toEqual({ total_lines: 5 });
+    expect(decodeTextSearchCompleted(samples.events[2] as EngineEvent)).toEqual({
+      requestId: 7,
+      payload: {
+        total_hits: 2,
+        scanned_lines: 10,
+        truncated: false,
+        partial: true,
+        cancelled: false,
+        completed: true,
+        failed: false,
+      },
+    });
+    expect(samples.events[3]).toMatchObject({ event: 'document_external_modified', uri: 'file:///contract/example.txt' });
     clearMocks();
     const marker = Object.getOwnPropertyDescriptor(window, '__TAURI_INTERNALS__');
     Reflect.deleteProperty(window, '__TAURI_INTERNALS__');

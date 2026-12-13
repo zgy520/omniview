@@ -7,8 +7,8 @@ use crate::insights_port::{TextInsightsPort, TextSessionBridge};
 use crate::markdown::{render_markdown_cancellable, MAX_IMAGE_PARENT_LEVELS};
 use crate::matcher::{FilterCombineMode, SearchMatcher};
 use crate::search::{
-    find_next_large_indexed, find_next_small, search_large_handle, search_small_buffer,
-    SearchParams,
+    emit_search_outcome, find_next_large_indexed, find_next_small, search_large_handle,
+    search_small_buffer, SearchOutcome, SearchParams,
 };
 use omniview_core::{
     AnchorCoordinate, AppError, AssetPayload, AssetProvider, BookmarkPreview, CancelToken,
@@ -32,6 +32,10 @@ pub struct TextDocumentInfo {
     pub is_markdown: bool,
     pub is_csv: bool,
     pub file_size: u64,
+    /// Bytes covered by the sparse line index so far (== file_size when complete).
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub indexed_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +65,15 @@ pub struct TextTailPollResponse {
     pub added_lines: u64,
     pub file_size: u64,
     pub filtered_total_lines: Option<u64>,
+    /// False while the sparse index is still catching up (rotation/append of a
+    /// large file); `total_lines` is then a lower bound, not the final count.
+    #[serde(default = "default_true")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub indexing_complete: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub const GET_INFO_ACTION: &str = "text.get_info";
@@ -78,8 +91,17 @@ impl TextIndexCompleted {
 
 enum TextStorage {
     Small(SmallTextStorage),
-    Large(LargeTextStorage),
+    /// Behind an `Arc` so long scans (search, indexing) run without holding the
+    /// storage lock; the storage itself commits index progress per chunk.
+    Large(Arc<LargeTextStorage>),
 }
+
+/// Bounded index segment a viewport-style read may advance synchronously.
+const VIEWPORT_ADVANCE_BYTES: u64 = 8 * 1024 * 1024;
+/// Bounded index segment for bridge callers (excerpt/filter span resolution).
+const ENSURE_ADVANCE_BYTES: u64 = 32 * 1024 * 1024;
+/// Bounded index segment one tail poll may advance synchronously.
+const TAIL_ADVANCE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Upper bound of lines returned by one viewport read; callers needing more must page.
 pub const MAX_VIEWPORT_LINES: usize = 500;
@@ -119,6 +141,9 @@ pub struct TextViewerSession {
     vfs: Option<Arc<dyn VfsAccessor>>,
     insights: Option<Arc<dyn TextInsightsPort>>,
     scheduler: Option<Arc<WorkScheduler>>,
+    /// Cancel token of the current background index job, if any; a new job
+    /// (encoding switch, rotation) cancels the previous one.
+    index_cancel: Mutex<Option<CancelToken>>,
 }
 
 impl TextViewerSession {
@@ -143,7 +168,7 @@ impl TextViewerSession {
         let sink = Arc::clone(&ctx.sink);
         let sched = self.scheduler.clone();
         let job = move || {
-            let _ = self.search_multi(
+            let result = self.search_multi(
                 &args.query,
                 &args.include_terms,
                 &args.exclude,
@@ -156,6 +181,22 @@ impl TextViewerSession {
                 &cancel,
                 sink.as_ref(),
             );
+            match result {
+                Ok(outcome) => {
+                    emit_search_outcome(sink.as_ref(), doc_id, request_id, &outcome, false)
+                }
+                Err(_) => emit_search_outcome(
+                    sink.as_ref(),
+                    doc_id,
+                    request_id,
+                    &SearchOutcome {
+                        partial: true,
+                        cancelled: cancel.is_cancelled(),
+                        ..SearchOutcome::default()
+                    },
+                    true,
+                ),
+            }
         };
         if let Some(s) = sched {
             s.submit(WorkPriority::Normal, job);
@@ -200,6 +241,62 @@ impl TextViewerSession {
             args.backward,
             args.case_sensitive,
         )
+    }
+
+    pub fn find_next_args_cancellable(
+        &self,
+        args: FindNextArgs,
+        cancel: &CancelToken,
+    ) -> Result<Option<u64>, AppError> {
+        self.find_next_occurrence_cancellable(
+            &args.query,
+            args.from_line,
+            args.backward,
+            args.case_sensitive,
+            cancel,
+        )
+    }
+
+    /// Schedules (or reschedules) background index completion, cancelling any
+    /// previous job; emits `index_completed` when the index reaches EOF.
+    pub fn schedule_background_index(
+        self: Arc<Self>,
+        doc_id: u64,
+        sink: Arc<dyn EventSink>,
+        cancel: Option<CancelToken>,
+    ) {
+        if self.info().indexing_complete {
+            return;
+        }
+        let token = match cancel {
+            Some(token) => token,
+            None => {
+                let token = CancelToken::new();
+                let mut slot = self.index_cancel.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(previous) = slot.replace(token.clone()) {
+                    previous.cancel();
+                }
+                token
+            }
+        };
+        let sched = self.scheduler.clone();
+        let job = move || {
+            if let Ok((total_lines, true)) = self.complete_background_index(&token) {
+                sink.emit(EngineEvent::viewer_event(
+                    doc_id,
+                    "text",
+                    TextIndexCompleted::TOPIC,
+                    None,
+                    serde_json::to_value(TextIndexCompleted { total_lines })
+                        .expect("index event serialization"),
+                ));
+            }
+        };
+        if let Some(s) = sched {
+            s.submit(WorkPriority::Low, job);
+        } else {
+            std::thread::spawn(job);
+        }
     }
 
     pub fn read_viewport_args(
@@ -277,6 +374,7 @@ impl TextViewerSession {
                 vfs: None,
                 insights: None,
                 scheduler: None,
+                index_cancel: Mutex::new(None),
             });
         }
 
@@ -291,7 +389,7 @@ impl TextViewerSession {
         Ok(Self {
             handle,
             mime_or_ext: ext_lower,
-            storage: RwLock::new(TextStorage::Large(large)),
+            storage: RwLock::new(TextStorage::Large(Arc::new(large))),
             content_rev: AtomicU64::new(0),
             markdown_html: Mutex::new(None),
             detected_encoding,
@@ -301,21 +399,24 @@ impl TextViewerSession {
             vfs: None,
             insights: None,
             scheduler: None,
+            index_cancel: Mutex::new(None),
         })
     }
 
     pub fn info(&self) -> TextDocumentInfo {
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        let (total_lines, indexing_complete, encoding, file_size) = match &*storage {
+        let (total_lines, indexing_complete, encoding, file_size, indexed_bytes) = match &*storage {
             TextStorage::Small(small) => (
                 small.total_lines(),
                 true,
                 small.encoding().to_string(),
                 small.byte_len(),
+                small.byte_len(),
             ),
             TextStorage::Large(large) => {
                 let (lines, complete, enc) = large.snapshot_stats();
-                (lines, complete, enc, large.file_size())
+                let (_, _, scanned) = large.snapshot_progress();
+                (lines, complete, enc, large.file_size(), scanned)
             }
         };
 
@@ -339,6 +440,15 @@ impl TextViewerSession {
             is_markdown: self.is_markdown,
             is_csv: self.is_csv,
             file_size,
+            indexed_bytes,
+        }
+    }
+
+    fn large_storage(&self) -> Option<Arc<LargeTextStorage>> {
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        match &*storage {
+            TextStorage::Large(large) => Some(Arc::clone(large)),
+            TextStorage::Small(_) => None,
         }
     }
 
@@ -362,12 +472,17 @@ impl TextViewerSession {
                 })
             }
             TextStorage::Large(large) => {
+                let large = Arc::clone(large);
+                drop(storage);
                 let (mut total_lines, mut indexing_complete, _) = large.snapshot_stats();
-                if !indexing_complete
-                    && start_line.saturating_add(clamped_count as u64) > total_lines
-                {
-                    total_lines = large.complete_background_index(&CancelToken::new())?;
-                    indexing_complete = true;
+                let wanted_end = start_line.saturating_add(clamped_count as u64);
+                if !indexing_complete && wanted_end > total_lines {
+                    // Advance one bounded segment instead of blocking the viewport
+                    // on a full index build; the response reports scanning state.
+                    let (total, complete) =
+                        large.advance_index_bounded(VIEWPORT_ADVANCE_BYTES, Some(wanted_end))?;
+                    total_lines = total;
+                    indexing_complete = complete;
                 }
                 let lines = large.read_viewport(start_line, clamped_count, col_start, max_cols)?;
                 Ok(TextViewportResponse {
@@ -390,16 +505,17 @@ impl TextViewerSession {
         };
         let canonical = canonical_selected_name(encoding_name, enc);
 
-        {
+        if let Some(large) = self.large_storage() {
+            // Bounded initial rescan only; the rest is background indexing, and
+            // no storage lock is held while scanning.
+            large.set_encoding(canonical)?;
+            let _storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
+            self.content_changed();
+        } else {
             let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
             self.content_changed();
-            match &mut *storage {
-                TextStorage::Small(small) => {
-                    small.set_encoding(canonical);
-                }
-                TextStorage::Large(large) => {
-                    let _ = large.set_encoding(canonical)?;
-                }
+            if let TextStorage::Small(small) = &mut *storage {
+                small.set_encoding(canonical);
             }
         }
 
@@ -565,6 +681,9 @@ impl TextViewerSession {
                 LARGE_MD_PREVIEW_COLS,
             )?;
             if vp.lines.is_empty() {
+                if !vp.indexing_complete {
+                    has_more = true;
+                }
                 break;
             }
             for line in vp.lines {
@@ -660,7 +779,7 @@ impl TextViewerSession {
         request_id: u64,
         cancel: &CancelToken,
         sink: &dyn EventSink,
-    ) -> Result<usize, AppError> {
+    ) -> Result<SearchOutcome, AppError> {
         self.search_multi(
             query,
             &[],
@@ -690,7 +809,7 @@ impl TextViewerSession {
         request_id: u64,
         cancel: &CancelToken,
         sink: &dyn EventSink,
-    ) -> Result<usize, AppError> {
+    ) -> Result<SearchOutcome, AppError> {
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
         match &*storage {
             TextStorage::Small(small) => {
@@ -709,6 +828,8 @@ impl TextViewerSession {
                 search_small_buffer(small.raw_bytes(), &params, cancel, sink)
             }
             TextStorage::Large(large) => {
+                let large = Arc::clone(large);
+                drop(storage);
                 let (_, _, encoding) = large.snapshot_stats();
                 let params = SearchParams {
                     encoding: &encoding,
@@ -761,9 +882,12 @@ impl TextViewerSession {
                 Ok(small.read_lines_by_numbers(target_nums, col_start, clamped_cols))
             }
             TextStorage::Large(large) => {
+                let large = Arc::clone(large);
+                drop(storage);
                 let (total, complete, _) = large.snapshot_stats();
                 if !complete && target_nums.iter().any(|&n| n >= total) {
-                    let _ = large.complete_background_index(&CancelToken::new())?;
+                    let stop = target_nums.iter().max().map(|m| m + 1);
+                    let _ = large.advance_index_bounded(VIEWPORT_ADVANCE_BYTES, stop)?;
                 }
                 large.read_lines_by_numbers(target_nums, col_start, clamped_cols)
             }
@@ -779,9 +903,12 @@ impl TextViewerSession {
         match &*storage {
             TextStorage::Small(small) => Ok(small.read_full_line(line_number, max_bytes)),
             TextStorage::Large(large) => {
+                let large = Arc::clone(large);
+                drop(storage);
                 let (total, complete, _) = large.snapshot_stats();
                 if !complete && line_number >= total {
-                    let _ = large.complete_background_index(&CancelToken::new())?;
+                    let _ = large
+                        .advance_index_bounded(VIEWPORT_ADVANCE_BYTES, Some(line_number + 1))?;
                 }
                 large.read_full_line(line_number, max_bytes)
             }
@@ -792,26 +919,10 @@ impl TextViewerSession {
         let stat_res = self.handle.live_stat();
         let new_stat = match stat_res {
             Ok(Some(st)) => st,
-            Ok(None) => {
-                let info = self.info();
-                return Ok(TextTailPollResponse {
-                    kind: TailPollKind::Unchanged,
-                    total_lines: info.total_lines,
-                    added_lines: 0,
-                    file_size: info.file_size,
-                    filtered_total_lines: self.current_filtered_total(),
-                });
-            }
+            Ok(None) => return Ok(self.unchanged_tail_response()),
             Err(err) if err.code == ErrorCode::FileNotFound => {
                 // Transient gap during log rotation
-                let info = self.info();
-                return Ok(TextTailPollResponse {
-                    kind: TailPollKind::Unchanged,
-                    total_lines: info.total_lines,
-                    added_lines: 0,
-                    file_size: info.file_size,
-                    filtered_total_lines: self.current_filtered_total(),
-                });
+                return Ok(self.unchanged_tail_response());
             }
             Err(err) => return Err(err),
         };
@@ -863,48 +974,62 @@ impl TextViewerSession {
         }
 
         if kind == TailPollKind::Unchanged {
-            let info = self.info();
-            return Ok(TextTailPollResponse {
-                kind: TailPollKind::Unchanged,
-                total_lines: info.total_lines,
-                added_lines: 0,
-                file_size: info.file_size,
-                filtered_total_lines: self.current_filtered_total(),
-            });
+            // The file did not change, but a large index may still be catching up
+            // (encoding switch / rotation): advance one bounded segment and
+            // report newly indexed lines as appended so the UI keeps moving.
+            if let Some(large) = self.large_storage() {
+                let (old_total, complete, _) = large.snapshot_stats();
+                if !complete {
+                    let (total, _) = large.advance_index_bounded(TAIL_ADVANCE_BYTES, None)?;
+                    if total > old_total {
+                        if let Some(ext) = &self.insights {
+                            ext.on_tail_appended(self, old_total)?;
+                        }
+                        let info = self.info();
+                        return Ok(TextTailPollResponse {
+                            kind: TailPollKind::Appended,
+                            total_lines: info.total_lines,
+                            added_lines: total - old_total,
+                            file_size: info.file_size,
+                            filtered_total_lines: self.current_filtered_total(),
+                            indexing_complete: info.indexing_complete,
+                        });
+                    }
+                }
+            }
+            return Ok(self.unchanged_tail_response());
         }
 
         if matches!(kind, TailPollKind::Rotated | TailPollKind::Truncated) {
             let encoding = self.info().encoding;
-            {
+            // Prepare the replacement outside the storage write lock; large
+            // content only gets the bounded initial scan here.
+            if new_stat.size_bytes < SMALL_FILE_THRESHOLD {
+                let all_bytes = read_full_handle(self.handle.as_ref())?;
                 let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
                 self.content_changed();
-                if new_stat.size_bytes < SMALL_FILE_THRESHOLD {
-                    let all_bytes = read_full_handle(self.handle.as_ref())?;
-                    match &mut *storage {
-                        TextStorage::Small(small) => small.replace_bytes(all_bytes),
-                        TextStorage::Large(_) => {
-                            *storage = TextStorage::Small(SmallTextStorage::from_bytes(
-                                all_bytes,
-                                encoding.clone(),
-                            ));
-                        }
-                    }
-                } else {
-                    match &mut *storage {
-                        TextStorage::Large(large) => {
-                            let _ = large.reset_for_new_size(new_stat.size_bytes)?;
-                        }
-                        TextStorage::Small(_) => {
-                            let large = LargeTextStorage::open(
-                                Arc::clone(&self.handle),
-                                new_stat.size_bytes,
-                                encoding.clone(),
-                            )?;
-                            let _ = large.complete_background_index(&CancelToken::new())?;
-                            *storage = TextStorage::Large(large);
-                        }
+                match &mut *storage {
+                    TextStorage::Small(small) => small.replace_bytes(all_bytes),
+                    TextStorage::Large(_) => {
+                        *storage = TextStorage::Small(SmallTextStorage::from_bytes(
+                            all_bytes,
+                            encoding.clone(),
+                        ));
                     }
                 }
+            } else if let Some(large) = self.large_storage() {
+                large.reset_for_new_size(new_stat.size_bytes)?;
+                let _storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
+                self.content_changed();
+            } else {
+                let large = LargeTextStorage::open(
+                    Arc::clone(&self.handle),
+                    new_stat.size_bytes,
+                    encoding.clone(),
+                )?;
+                let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
+                self.content_changed();
+                *storage = TextStorage::Large(Arc::new(large));
             }
 
             *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_stat);
@@ -920,40 +1045,44 @@ impl TextViewerSession {
                 added_lines: info.total_lines,
                 file_size: info.file_size,
                 filtered_total_lines: self.current_filtered_total(),
+                indexing_complete: info.indexing_complete,
             });
         }
 
         // TailPollKind::Appended
         let old_total_lines = self.info().total_lines;
         let encoding = self.info().encoding;
-        let added_lines = {
-            let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
-            self.content_changed();
-            if new_stat.size_bytes >= SMALL_FILE_THRESHOLD
-                && matches!(&*storage, TextStorage::Small(_))
-            {
+        let added_lines =
+            if new_stat.size_bytes >= SMALL_FILE_THRESHOLD && self.large_storage().is_none() {
                 let large = LargeTextStorage::open(
                     Arc::clone(&self.handle),
                     new_stat.size_bytes,
                     encoding.clone(),
                 )?;
-                let new_total = large.complete_background_index(&CancelToken::new())?;
-                *storage = TextStorage::Large(large);
-                new_total.saturating_sub(old_total_lines)
+                let (known_total, _) = large.advance_index_bounded(TAIL_ADVANCE_BYTES, None)?;
+                let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
+                self.content_changed();
+                *storage = TextStorage::Large(Arc::new(large));
+                known_total.saturating_sub(old_total_lines)
+            } else if let Some(large) = self.large_storage() {
+                let (added, _) =
+                    large.sync_appended_bounded(new_stat.size_bytes, TAIL_ADVANCE_BYTES)?;
+                let _storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
+                self.content_changed();
+                added
             } else {
+                let extra = read_range_from_handle(
+                    self.handle.as_ref(),
+                    prev_size,
+                    new_stat.size_bytes - prev_size,
+                )?;
+                let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
+                self.content_changed();
                 match &mut *storage {
-                    TextStorage::Small(small) => {
-                        let extra = read_range_from_handle(
-                            self.handle.as_ref(),
-                            prev_size,
-                            new_stat.size_bytes - prev_size,
-                        )?;
-                        small.append_bytes(&extra)
-                    }
-                    TextStorage::Large(large) => large.sync_appended(new_stat.size_bytes)?,
+                    TextStorage::Small(small) => small.append_bytes(&extra),
+                    TextStorage::Large(_) => 0,
                 }
-            }
-        };
+            };
 
         *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_stat);
         if let Some(ext) = &self.insights {
@@ -967,7 +1096,20 @@ impl TextViewerSession {
             added_lines,
             file_size: info.file_size,
             filtered_total_lines: self.current_filtered_total(),
+            indexing_complete: info.indexing_complete,
         })
+    }
+
+    fn unchanged_tail_response(&self) -> TextTailPollResponse {
+        let info = self.info();
+        TextTailPollResponse {
+            kind: TailPollKind::Unchanged,
+            total_lines: info.total_lines,
+            added_lines: 0,
+            file_size: info.file_size,
+            filtered_total_lines: self.current_filtered_total(),
+            indexing_complete: info.indexing_complete,
+        }
     }
 
     fn current_filtered_total(&self) -> Option<u64> {
@@ -983,6 +1125,41 @@ impl TextViewerSession {
         backward: bool,
         case_sensitive: bool,
     ) -> Result<Option<u64>, AppError> {
+        self.find_next_occurrence_cancellable(
+            query,
+            from_line,
+            backward,
+            case_sensitive,
+            &CancelToken::new(),
+        )
+    }
+
+    pub fn find_next_occurrence_cancellable(
+        &self,
+        query: &str,
+        from_line: u64,
+        backward: bool,
+        case_sensitive: bool,
+        cancel: &CancelToken,
+    ) -> Result<Option<u64>, AppError> {
+        if let Some(large) = self.large_storage() {
+            let (total_lines, complete, _) = large.snapshot_stats();
+            let found = find_next_large_indexed(
+                &large,
+                query,
+                from_line,
+                backward,
+                case_sensitive,
+                cancel,
+            )?;
+            if let Some(target_line) = found {
+                if !complete && target_line >= total_lines {
+                    let _ = large
+                        .advance_index_bounded(VIEWPORT_ADVANCE_BYTES, Some(target_line + 1))?;
+                }
+            }
+            return Ok(found);
+        }
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
         match &*storage {
             TextStorage::Small(small) => find_next_small(
@@ -992,18 +1169,9 @@ impl TextViewerSession {
                 from_line,
                 backward,
                 case_sensitive,
+                cancel,
             ),
-            TextStorage::Large(large) => {
-                let (total_lines, complete, _) = large.snapshot_stats();
-                let found =
-                    find_next_large_indexed(large, query, from_line, backward, case_sensitive)?;
-                if let Some(target_line) = found {
-                    if !complete && target_line >= total_lines {
-                        let _ = large.complete_background_index(&CancelToken::new())?;
-                    }
-                }
-                Ok(found)
-            }
+            TextStorage::Large(_) => unreachable!("large handled above"),
         }
     }
 }
@@ -1207,9 +1375,14 @@ impl TextSessionBridge for TextViewerSession {
         match &*storage {
             TextStorage::Small(small) => Ok(small.total_lines()),
             TextStorage::Large(large) => {
+                let large = Arc::clone(large);
+                drop(storage);
                 let (total, complete, _) = large.snapshot_stats();
                 if !complete && max_needed.is_none_or(|m| m >= total) {
-                    large.complete_background_index(&CancelToken::new())
+                    // Bounded segment: callers must check `info().indexing_complete`
+                    // instead of assuming the returned total is final.
+                    let stop = max_needed.map(|m| m + 1);
+                    Ok(large.advance_index_bounded(ENSURE_ADVANCE_BYTES, stop)?.0)
                 } else {
                     Ok(total)
                 }
@@ -1244,9 +1417,12 @@ impl TextSessionBridge for TextViewerSession {
                 Ok(small.read_lines_by_numbers(line_numbers, col_start, clamped_cols))
             }
             TextStorage::Large(large) => {
+                let large = Arc::clone(large);
+                drop(storage);
                 let (total, complete, _) = large.snapshot_stats();
                 if !complete && line_numbers.iter().any(|&n| n >= total) {
-                    let _ = large.complete_background_index(&CancelToken::new())?;
+                    let stop = line_numbers.iter().max().map(|m| m + 1);
+                    let _ = large.advance_index_bounded(ENSURE_ADVANCE_BYTES, stop)?;
                 }
                 large.read_lines_by_numbers(line_numbers, col_start, clamped_cols)
             }
@@ -1408,6 +1584,17 @@ impl DocumentSession for TextViewerSession {
         loop {
             let page = self.read_viewport(cursor, MAX_VIEWPORT_LINES, 0, 8192)?;
             if page.lines.is_empty() {
+                if !page.indexing_complete {
+                    // Extraction is inherently whole-file: keep advancing bounded
+                    // index segments (progress commits per chunk) until EOF.
+                    if let Some(large) = self.large_storage() {
+                        let (_, complete) =
+                            large.advance_index_bounded(ENSURE_ADVANCE_BYTES, None)?;
+                        if !complete || cursor < self.info().total_lines {
+                            continue;
+                        }
+                    }
+                }
                 break;
             }
             let first_offset = page.lines[0].byte_offset;
@@ -1423,7 +1610,7 @@ impl DocumentSession for TextViewerSession {
                 byte_offset: first_offset,
             })?;
             cursor = cursor.saturating_add(read_count);
-            if cursor >= page.total_lines || read_count == 0 {
+            if page.indexing_complete && cursor >= page.total_lines {
                 break;
             }
         }
@@ -1431,26 +1618,7 @@ impl DocumentSession for TextViewerSession {
     }
 
     fn on_opened(self: Arc<Self>, doc_id: u64, cancel: CancelToken, sink: Arc<dyn EventSink>) {
-        if !self.info().indexing_complete {
-            let sched = self.scheduler.clone();
-            let job = move || {
-                if let Ok((total_lines, true)) = self.complete_background_index(&cancel) {
-                    sink.emit(EngineEvent::viewer_event(
-                        doc_id,
-                        "text",
-                        TextIndexCompleted::TOPIC,
-                        None,
-                        serde_json::to_value(TextIndexCompleted { total_lines })
-                            .expect("index event serialization"),
-                    ));
-                }
-            };
-            if let Some(s) = sched {
-                s.submit(WorkPriority::Low, job);
-            } else {
-                std::thread::spawn(job);
-            }
-        }
+        self.schedule_background_index(doc_id, sink, Some(cancel));
     }
 
     fn invoke(
@@ -1472,7 +1640,13 @@ impl DocumentSession for TextViewerSession {
             SetEncodingArgs::ACTION => {
                 let args: SetEncodingArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.set_encoding: {e}")))?;
-                to_json(serde_json::to_value(self.set_encoding_args(args)?))
+                let info = self.set_encoding_args(args)?;
+                Arc::clone(&self).schedule_background_index(
+                    ctx.doc_id,
+                    Arc::clone(&ctx.sink),
+                    None,
+                );
+                to_json(serde_json::to_value(info))
             }
             TextSearchArgs::ACTION => {
                 let args: TextSearchArgs = serde_json::from_value(payload)
@@ -1496,11 +1670,23 @@ impl DocumentSession for TextViewerSession {
                     .map_err(|e| AppError::internal(format!("invalid text.read_full_line: {e}")))?;
                 to_json(serde_json::to_value(self.read_full_line_args(args)?))
             }
-            POLL_TAIL_ACTION => to_json(serde_json::to_value(self.poll_tail()?)),
+            POLL_TAIL_ACTION => {
+                let resp = self.poll_tail()?;
+                if !resp.indexing_complete {
+                    Arc::clone(&self).schedule_background_index(
+                        ctx.doc_id,
+                        Arc::clone(&ctx.sink),
+                        None,
+                    );
+                }
+                to_json(serde_json::to_value(resp))
+            }
             FindNextArgs::ACTION => {
                 let args: FindNextArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.find_next: {e}")))?;
-                to_json(serde_json::to_value(self.find_next_args(args)?))
+                to_json(serde_json::to_value(
+                    self.find_next_args_cancellable(args, &ctx.cancel)?,
+                ))
             }
             _ => {
                 if let Some(ext) = self.insights.as_ref().map(Arc::clone) {
@@ -1745,14 +1931,16 @@ mod tests {
         let hits = small
             .search("alpha", "", false, false, 1, 99, &cancel, &sink)
             .unwrap();
-        assert_eq!(hits, 2);
+        assert_eq!(hits.total_hits, 2);
+        assert!(!hits.truncated && !hits.cancelled);
 
         let cancelled = CancelToken::new();
         cancelled.cancel();
         let zero_hits = small
             .search("alpha", "", false, false, 1, 100, &cancelled, &sink)
             .unwrap();
-        assert_eq!(zero_hits, 0);
+        assert_eq!(zero_hits.total_hits, 0);
+        assert!(zero_hits.cancelled);
     }
 
     #[test]
