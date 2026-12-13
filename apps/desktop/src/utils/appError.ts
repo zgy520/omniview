@@ -86,3 +86,11 @@ export function normalizeAppError(
     recoverable: true,
   };
 }
+
+/** Maps a structured error payload to its user-facing locale key, preserving DRM hints. */
+export function appErrorI18nKey(err: AppErrorPayload): string {
+  if (err.code === 'UNSUPPORTED_FORMAT' && err.params.reason === 'epub_drm_protected') {
+    return 'errors.EPUB_DRM_PROTECTED';
+  }
+  return `errors.${err.code}`;
+}

@@ -54,6 +54,7 @@ import {
   type ContextMenuContribution,
 } from './utils/contextMenuContributions';
 import { formatResourceUriLocation } from './utils/resourceUri';
+import { appErrorI18nKey } from './utils/appError';
 import { normalizeAppError } from './utils/appError';
 import {
   DEFAULT_SNAPSHOT_SHORTCUT,
@@ -1181,7 +1182,7 @@ export function App() {
         replaceTab(oldDocId, opened);
         if (skippedErr && skippedUri) {
           const skippedName = formatResourceUriLocation(skippedUri).fileName;
-          showShellToast(`${skippedName}: ${t(`errors.${skippedErr.code}`, skippedErr.params)}`);
+          showShellToast(`${skippedName}: ${t(appErrorI18nKey(skippedErr), skippedErr.params)}`);
         }
         void (async () => {
           await flushViewerState(oldDocId);
@@ -1810,7 +1811,9 @@ export function App() {
           role="alert"
           className="flex items-center justify-between gap-2 border-b border-red-300 bg-red-50 px-4 py-2 text-xs text-red-800"
         >
-          <span className="min-w-0 wrap-anywhere">{t(`errors.${lastError.code}`, lastError.params)}</span>
+          <span className="min-w-0 wrap-anywhere">
+            {t(appErrorI18nKey(lastError), lastError.params)}
+          </span>
           <button
             type="button"
             aria-label={t('toolbar.close_tab')}

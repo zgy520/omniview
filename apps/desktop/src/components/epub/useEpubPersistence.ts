@@ -55,6 +55,8 @@ export function useEpubPersistence({
     splitOpen,
     splitSpineIndex,
     tocOpen,
+    fxlZoom,
+    fxlSpreadEnabled,
     writingModeSourceRef,
   } = view;
   const { spineIndex, blockIndex, charOffset, pageIndex, contentRef } = pos;
@@ -84,6 +86,8 @@ export function useEpubPersistence({
     splitSpineIndex: splitOpen ? splitSpineIndex : null,
     tocOpen,
     pageIndex,
+    fxlZoom,
+    fxlSpreadEnabled,
     navBackStack,
     navForwardStack,
     ready: book !== null && chapter !== null,
@@ -123,6 +127,8 @@ export function useEpubPersistence({
       splitSpineIndex: s.splitSpineIndex,
       tocOpen: s.tocOpen,
       pageIndex: s.pageIndex,
+      fxlZoom: s.fxlZoom,
+      fxlSpreadEnabled: s.fxlSpreadEnabled,
       ...(s.navBackStack.length > 0 ? { navBackStack: s.navBackStack } : {}),
       ...(s.navForwardStack.length > 0 ? { navForwardStack: s.navForwardStack } : {}),
     };
@@ -197,6 +203,8 @@ export function useEpubPersistence({
     splitSpineIndex,
     tocOpen,
     pageIndex,
+    fxlZoom,
+    fxlSpreadEnabled,
     navBackStack,
     navForwardStack,
     persistEpubState,

@@ -1,10 +1,21 @@
 use crate::archive::{normalize_archive_path, EpubArchive};
-use omniview_core::AppError;
+use omniview_core::{AppError, ErrorCode};
 use roxmltree::Document;
 use std::collections::HashMap;
 
 pub const IDPF_FONT_OBFUSCATION_URI: &str = "http://www.idpf.org/2008/embedding";
 pub const ADOBE_FONT_OBFUSCATION_URI: &str = "http://ns.adobe.com/pdf/enc#encryption";
+
+fn drm_protected_error(algorithm: &str) -> AppError {
+    AppError::new(
+        ErrorCode::UnsupportedFormat,
+        serde_json::json!({
+            "reason": "epub_drm_protected",
+            "algorithm": algorithm,
+        }),
+        true,
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontObfuscation {
@@ -29,7 +40,7 @@ pub fn parse_encryption_xml(
     let text = crate::archive::decode_text_bytes(&bytes);
     let clean = crate::opf::strip_harmless_xml_doctype(&text);
     let Ok(doc) = Document::parse(&clean) else {
-        return Err(AppError::unsupported_format());
+        return Err(drm_protected_error("malformed_encryption_xml"));
     };
 
     for enc_data in doc
@@ -45,7 +56,7 @@ pub fn parse_encryption_xml(
         let kind = match algorithm {
             IDPF_FONT_OBFUSCATION_URI => FontObfuscation::Idpf,
             ADOBE_FONT_OBFUSCATION_URI => FontObfuscation::Adobe,
-            _ => return Err(AppError::unsupported_format()),
+            other => return Err(drm_protected_error(other)),
         };
 
         let uri = enc_data
@@ -53,7 +64,7 @@ pub fn parse_encryption_xml(
             .find(|n| n.is_element() && n.tag_name().name() == "CipherReference")
             .and_then(|n| n.attribute("URI"))
             .and_then(normalize_archive_path)
-            .ok_or_else(AppError::unsupported_format)?;
+            .ok_or_else(|| drm_protected_error(algorithm))?;
 
         map.insert(uri.to_ascii_lowercase(), kind);
     }
@@ -220,6 +231,54 @@ mod tests {
         assert_eq!(
             deobfuscate_font(FontObfuscation::Adobe, id, adobe_obf),
             original
+        );
+    }
+
+    #[test]
+    fn rejects_drm_encrypted_epub_with_drm_reason_param() {
+        use omniview_core::ResourceHandle;
+        use std::io::{Cursor, Read, Write};
+        use zip::write::SimpleFileOptions;
+
+        struct MemHandle(Vec<u8>);
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            w.start_file("META-INF/encryption.xml", opts).unwrap();
+            w.write_all(
+                br#"<?xml version="1.0"?><encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData><enc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><enc:CipherData><enc:CipherReference URI="OEBPS/ch1.xhtml"/></enc:CipherData></enc:EncryptedData></encryption>"#,
+            )
+            .unwrap();
+            w.finish().unwrap();
+        }
+        let archive = EpubArchive::open(std::sync::Arc::new(MemHandle(buf))).unwrap();
+        let err = parse_encryption_xml(&archive).unwrap_err();
+        assert_eq!(err.code, ErrorCode::UnsupportedFormat);
+        assert_eq!(err.params["reason"], "epub_drm_protected");
+        assert_eq!(
+            err.params["algorithm"],
+            "http://www.w3.org/2001/04/xmlenc#aes128-cbc"
         );
     }
 }

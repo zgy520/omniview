@@ -679,7 +679,10 @@
     "more_tools": "더 많은 읽기 도구",
     "fxl_zoom_presets": "확대/축소 프리셋",
     "fxl_actual_size": "100%",
-    "section_layout": "페이지 레이아웃"
+    "section_layout": "페이지 레이아웃",
+    "save_as_default": "기본값 설정",
+    "saved_as_default": "기본값 저장됨",
+    "reset_typography": "모두 초기화"
   },
   "plugin": {
     "pdf_title": "내장 PDF 엔진 복구",
@@ -1006,6 +1009,7 @@
     "INVALID_RESOURCE_URI": "잘못된 리소스 URI입니다: {uri}",
     "UNSUPPORTED_URI_SCHEME": "지원하지 않는 URI 스킴입니다: {scheme}",
     "UNSUPPORTED_FORMAT": "아직 지원하지 않는 파일 형식입니다",
+    "EPUB_DRM_PROTECTED": "이 전자책은 DRM으로 보호되어 있습니다. 현재 DRM 없는 EPUB 파일만 지원합니다.",
     "CORRUPTED_DOCUMENT": "문서가 손상되었거나 읽을 수 없습니다",
     "ENCODING_DETECTION_FAILED": "텍스트 인코딩 감지에 실패했습니다",
     "PLUGIN_NOT_INSTALLED": "필수 플러그인이 설치되지 않았습니다: {plugin_id}",

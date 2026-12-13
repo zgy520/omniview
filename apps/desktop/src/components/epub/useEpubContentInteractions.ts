@@ -1,4 +1,5 @@
 import {
+  useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent,
@@ -72,6 +73,23 @@ export function useEpubContentInteractions({
   } = footnotes;
   const [lightboxMedia, setLightboxMedia] = useState<EpubLightboxMedia | null>(null);
   const [selectionMenu, setSelectionMenu] = useState<EpubSelectionMenuState | null>(null);
+  const parsedFootnoteDocCacheRef = useRef<{ docId: number; map: WeakMap<EpubChapterContent, Document> }>({
+    docId,
+    map: new WeakMap(),
+  });
+  if (parsedFootnoteDocCacheRef.current.docId !== docId) {
+    parsedFootnoteDocCacheRef.current = { docId, map: new WeakMap() };
+  }
+
+  const getParsedChapterDoc = (targetChapter: EpubChapterContent): Document => {
+    const cache = parsedFootnoteDocCacheRef.current.map;
+    const hit = cache.get(targetChapter);
+    if (hit) return hit;
+    const rewritten = rewriteEpubResourceUrls(targetChapter.html, docId);
+    const parsed = new DOMParser().parseFromString(rewritten, 'text/html');
+    cache.set(targetChapter, parsed);
+    return parsed;
+  };
 
   /** Publisher stylesheet a note from `source` is shown with in its pop-up. */
   const noteCssOf = (source: EpubChapterContent | null | undefined): string =>
@@ -115,14 +133,12 @@ export function useEpubContentInteractions({
     }
     const cached = chapterCacheRef.current.map.get(targetSpine);
     if (cached) {
-      const rewritten = rewriteEpubResourceUrls(cached.html, docId);
-      return show(new DOMParser().parseFromString(rewritten, 'text/html'), cached);
+      return show(getParsedChapterDoc(cached), cached);
     }
     try {
       const targetChapter = await engineClient.epubReadChapter(docId, targetSpine);
       cacheChapter(targetChapter);
-      const rewritten = rewriteEpubResourceUrls(targetChapter.html, docId);
-      return show(new DOMParser().parseFromString(rewritten, 'text/html'), targetChapter);
+      return show(getParsedChapterDoc(targetChapter), targetChapter);
     } catch {
       // Fallback to chapter navigation
     }

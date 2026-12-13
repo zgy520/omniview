@@ -715,6 +715,10 @@ export function EpubViewer({
             textAlign={view.textAlign}
             paragraphSpacing={view.paragraphSpacing}
             fontWeight={view.fontWeight}
+            hyphens={view.hyphens}
+            measureWidth={view.measureWidth}
+            padPx={view.padPx}
+            showRuby={view.showRuby}
             loadChapterForSplit={loader.loadChapterForSplit}
             onChangeSplitLocation={(idx, frag) => {
               view.setSplitSpineIndex(idx);
@@ -752,6 +756,7 @@ export function EpubViewer({
           docId={tab.doc_id}
           footnote={footnote}
           boundsRef={viewerRootRef}
+          readerFontSize={view.fontSize}
           onJumpToSource={() => {
             const targetSpine = footnote.targetSpine;
             const targetFragment = footnote.targetFragment;

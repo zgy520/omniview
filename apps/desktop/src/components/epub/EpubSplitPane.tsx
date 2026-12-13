@@ -7,6 +7,7 @@ import type {
   EpubChapterContent,
   EpubFontFamily,
   EpubFontWeight,
+  EpubMeasureWidth,
   EpubParagraphSpacing,
   EpubStyleMode,
   EpubTextAlign,
@@ -16,7 +17,7 @@ import { applyEpubThemeContrastGuard } from './epubContrast';
 import { isElementNode } from './epubDom';
 import { formatInteger } from './epubFormat';
 import { EpubFrame } from './EpubFrame';
-import { computeFontStack } from './epubPagination';
+import { computeFontStack, computeMeasureMaxWidth } from './epubPagination';
 import { wrapEpubChapterHtml } from './epubRoot';
 import { resolveBookLayout } from './epubWritingMode';
 
@@ -34,6 +35,10 @@ export interface EpubSplitPaneProps {
   textAlign: EpubTextAlign;
   paragraphSpacing: EpubParagraphSpacing;
   fontWeight: EpubFontWeight;
+  hyphens?: boolean;
+  measureWidth?: EpubMeasureWidth;
+  padPx?: number;
+  showRuby?: boolean;
   loadChapterForSplit: (spineIndex: number) => Promise<EpubChapterContent | null>;
   onChangeSplitLocation: (spineIndex: number, fragment: string | null) => void;
   onSyncFromMain: () => void;
@@ -55,6 +60,10 @@ export function EpubSplitPane({
   textAlign,
   paragraphSpacing,
   fontWeight,
+  hyphens = false,
+  measureWidth = 'normal',
+  padPx = 20,
+  showRuby = true,
   loadChapterForSplit,
   onChangeSplitLocation,
   onSyncFromMain,
@@ -241,8 +250,11 @@ export function EpubSplitPane({
               lang={book.language || undefined}
               data-ov-dir={contentDir}
               data-ov-align={textAlign}
+              data-ov-hyphens={hyphens ? 'auto' : 'manual'}
+              data-ov-measure={measureWidth}
               data-ov-spacing={paragraphSpacing}
               data-ov-weight={fontWeight}
+              data-ov-ruby={showRuby ? undefined : 'hidden'}
               onClick={(e) => {
                 const anchor = isElementNode(e.target) ? e.target.closest('a') : null;
                 if (!anchor) return;
@@ -269,6 +281,9 @@ export function EpubSplitPane({
                   fontSize: `${fontSize}px`,
                   lineHeight: `${lineHeight}`,
                   fontFamily: fontStack,
+                  maxWidth: computeMeasureMaxWidth(measureWidth) ?? 'none',
+                  marginInline: 'auto',
+                  paddingInline: `${padPx}px`,
                   '--ov-epub-fs': `${fontSize}px`,
                   '--ov-epub-lh': `${lineHeight}`,
                   ...(fontStack ? { '--ov-epub-font': fontStack } : {}),

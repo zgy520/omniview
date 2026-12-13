@@ -78,6 +78,10 @@ export function EpubViewerMenu({
     setSplitFragment,
     fxlSpreadEnabled,
     setFxlSpreadEnabled,
+    defaultsSaved,
+    markUserTouched,
+    saveTypographyAsDefault,
+    resetTypographyDefaults,
   } = view;
   const {
     history,
@@ -173,6 +177,12 @@ export function EpubViewerMenu({
             onToggleShowRuby={isFixedLayout ? undefined : () => setShowRuby((v) => !v)}
             onChangeWritingMode={handleWritingModeChange}
             onChangeVerticalStepMode={handleVerticalStepModeChange}
+            defaultsSaved={defaultsSaved}
+            onSaveAsDefault={saveTypographyAsDefault}
+            onResetTypography={() => {
+              markUserTouched();
+              resetTypographyDefaults();
+            }}
           />
         )}
       </div>

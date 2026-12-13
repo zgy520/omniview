@@ -679,7 +679,10 @@
     "more_tools": "Plus d'outils de lecture",
     "fxl_zoom_presets": "Préréglages de zoom",
     "fxl_actual_size": "100%",
-    "section_layout": "Mise en page"
+    "section_layout": "Mise en page",
+    "save_as_default": "Par défaut",
+    "saved_as_default": "Enregistré",
+    "reset_typography": "Réinitialiser"
   },
   "plugin": {
     "pdf_title": "Restaurer le moteur PDF intégré",
@@ -1006,6 +1009,7 @@
     "INVALID_RESOURCE_URI": "URI de ressource invalide : {uri}",
     "UNSUPPORTED_URI_SCHEME": "Schéma d'URI non pris en charge : {scheme}",
     "UNSUPPORTED_FORMAT": "Ce format de fichier n'est pas encore pris en charge",
+    "EPUB_DRM_PROTECTED": "Ce livre numérique est protégé par DRM. OmniView ne prend en charge que les EPUB sans DRM.",
     "CORRUPTED_DOCUMENT": "Le document semble corrompu ou illisible",
     "ENCODING_DETECTION_FAILED": "Échec de la détection de l'encodage texte",
     "PLUGIN_NOT_INSTALLED": "Module requis non installé : {plugin_id}",

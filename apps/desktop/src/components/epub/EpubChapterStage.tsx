@@ -1,10 +1,11 @@
-import type {
-  CSSProperties,
-  MouseEvent,
-  PointerEvent,
-  RefObject,
-  SyntheticEvent,
-  WheelEvent,
+import {
+  useMemo,
+  type CSSProperties,
+  type MouseEvent,
+  type PointerEvent,
+  type RefObject,
+  type SyntheticEvent,
+  type WheelEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../../services/engineClient';
@@ -153,6 +154,19 @@ export function EpubChapterStage({
   // The chapter-end buttons follow the app's reading direction, not the book's.
   const uiDir = typeof document !== 'undefined' ? document.documentElement.dir || undefined : undefined;
 
+  const partnerHtml = useMemo(() => {
+    if (!fxlSpreadEnabled || !fxlPartnerChapter) return null;
+    return wrapEpubChapterHtml(
+      rewriteEpubResourceUrls(fxlPartnerChapter.html, docId),
+      fxlPartnerChapter.root,
+    );
+  }, [fxlSpreadEnabled, fxlPartnerChapter, docId]);
+
+  const partnerCss = useMemo(() => {
+    if (!partnerHtml || !fxlPartnerChapter?.css || styleMode !== 'publisher') return '';
+    return rewriteEpubResourceUrls(fxlPartnerChapter.css, docId);
+  }, [partnerHtml, fxlPartnerChapter, styleMode, docId]);
+
   function renderFixedLayout(current: EpubChapterContent) {
     if (!current.fixed_viewport) {
       return (
@@ -181,17 +195,6 @@ export function EpubChapterStage({
       );
     }
     const [vpW, vpH] = current.fixed_viewport;
-    const partnerHtml =
-      fxlSpreadEnabled && fxlPartnerChapter
-        ? wrapEpubChapterHtml(
-            rewriteEpubResourceUrls(fxlPartnerChapter.html, docId),
-            fxlPartnerChapter.root,
-          )
-        : null;
-    const partnerCss =
-      partnerHtml && fxlPartnerChapter?.css && styleMode === 'publisher'
-        ? rewriteEpubResourceUrls(fxlPartnerChapter.css, docId)
-        : '';
     const hasPair = Boolean(partnerHtml && fxlPartnerChapter);
     const pairVpW = fxlPartnerChapter?.fixed_viewport?.[0] ?? vpW;
     const pairVpH = fxlPartnerChapter?.fixed_viewport?.[1] ?? vpH;

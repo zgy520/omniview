@@ -72,6 +72,8 @@ export function useEpubScrollSync({
   const ignoreScrollTimerRef = useRef<number | null>(null);
   const expectedScrollRef = useRef<{ left: number; top: number } | null>(null);
   const scrollSnapTimerRef = useRef<number | null>(null);
+  const scrollRafIdRef = useRef<number | null>(null);
+  const scrollLastRunAtRef = useRef<number>(0);
   const pageTurnAnimTimerRef = useRef<number | null>(null);
   /** Until this time, scroll sync keeps the stable anchor (the stage is being resized). */
   const resizeLockUntilRef = useRef<number>(0);
@@ -85,6 +87,10 @@ export function useEpubScrollSync({
       if (scrollSnapTimerRef.current !== null) {
         window.clearTimeout(scrollSnapTimerRef.current);
         scrollSnapTimerRef.current = null;
+      }
+      if (scrollRafIdRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafIdRef.current);
+        scrollRafIdRef.current = null;
       }
       if (pageTurnAnimTimerRef.current !== null) {
         window.clearTimeout(pageTurnAnimTimerRef.current);
@@ -321,7 +327,7 @@ export function useEpubScrollSync({
     [isPaginated, writingMode, scrollToPage, scrollToVerticalPixel, armIgnoreScrollSync],
   );
 
-  function handleStageScroll() {
+  function flushStageScroll() {
     const stage = stageRef.current;
     const article = contentRef.current;
     if (!stage || !article || !chapter) return;
@@ -394,6 +400,24 @@ export function useEpubScrollSync({
       (stage.clientWidth > 0 && Math.abs(stage.clientWidth - stageSize.w) > 1) ||
       (stage.clientHeight > 0 && Math.abs(stage.clientHeight - stageSize.h) > 1);
     syncVisibleBlock(stage, article, !stageResizing && Date.now() > resizeLockUntilRef.current);
+  }
+
+  function handleStageScroll() {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // Leading edge runs synchronously (keeps single events & tests immediate); bursts coalesce via rAF.
+    if (now - scrollLastRunAtRef.current >= 16) {
+      scrollLastRunAtRef.current = now;
+      flushStageScroll();
+      return;
+    }
+    if (scrollRafIdRef.current === null) {
+      scrollRafIdRef.current = window.requestAnimationFrame(() => {
+        scrollRafIdRef.current = null;
+        scrollLastRunAtRef.current =
+          typeof performance !== 'undefined' ? performance.now() : Date.now();
+        flushStageScroll();
+      });
+    }
   }
 
   return {

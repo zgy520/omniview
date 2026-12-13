@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { engineClient } from '../../services/engineClient';
 import { getViewerState } from '../../store/appStore';
 import type {
   AnchorCoordinate,
@@ -26,6 +27,7 @@ import {
 } from './epubPagination';
 
 const FXL_ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5];
+const EPUB_TYPOGRAPHY_DEFAULTS_KEY = 'epub_typography_defaults';
 
 /**
  * Reader settings of one open book: layout, writing mode, typography, panels and the saved
@@ -99,10 +101,65 @@ export function useEpubViewState(tab: DocOpenResponse) {
   );
   const [splitFragment, setSplitFragment] = useState<string | null>(null);
   const [tocOpen, setTocOpen] = useState<boolean>(savedView?.tocOpen ?? false);
-  const [fxlZoom, setFxlZoom] = useState<'fit' | number>('fit');
+  const [fxlZoom, setFxlZoom] = useState<'fit' | number>(savedView?.fxlZoom ?? 'fit');
   const fxlZoomRef = useRef<'fit' | number>(fxlZoom);
   fxlZoomRef.current = fxlZoom;
-  const [fxlSpreadEnabled, setFxlSpreadEnabled] = useState<boolean>(false);
+  const [fxlSpreadEnabled, setFxlSpreadEnabled] = useState<boolean>(
+    savedView?.fxlSpreadEnabled ?? false,
+  );
+  const [defaultsSaved, setDefaultsSaved] = useState<boolean>(false);
+  const savedFeedbackTimerRef = useRef<number | null>(null);
+  const initialHasSavedViewRef = useRef<boolean>(Boolean(savedView));
+  const userTouchedTypographyRef = useRef<boolean>(false);
+
+  const markUserTouched = () => {
+    userTouchedTypographyRef.current = true;
+    setDefaultsSaved(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (savedFeedbackTimerRef.current !== null) {
+        window.clearTimeout(savedFeedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Only hydrate global typography defaults when opening a fresh book without per-book saved state.
+  useEffect(() => {
+    if (initialHasSavedViewRef.current) return undefined;
+    let cancelled = false;
+    const maybePromise = engineClient.prefsGet?.(EPUB_TYPOGRAPHY_DEFAULTS_KEY);
+    if (!maybePromise || typeof maybePromise.then !== 'function') return undefined;
+    void maybePromise
+      .then((raw) => {
+        if (cancelled || userTouchedTypographyRef.current || !raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          return;
+        }
+        const def = parsePersistedEpubState(raw as Record<string, unknown>);
+        if (!def) return;
+        setLayout(def.layout);
+        setFontSize(def.fontSize);
+        const lhIdx = LINE_HEIGHTS.findIndex((v) => Math.abs(v - def.lineHeight) < 0.05);
+        if (lhIdx >= 0) setLineHeightIdx(lhIdx);
+        setMarginLevel(def.marginLevel);
+        setFontFamily(def.fontFamily);
+        if (def.styleMode) setStyleMode(def.styleMode);
+        if (def.textAlign) setTextAlign(def.textAlign);
+        if (def.hyphens !== undefined) setHyphens(def.hyphens);
+        if (def.orphanTighten !== undefined) setOrphanTighten(def.orphanTighten);
+        if (def.measureWidth) setMeasureWidth(def.measureWidth);
+        if (def.paragraphSpacing) setParagraphSpacing(def.paragraphSpacing);
+        if (def.fontWeight) setFontWeight(def.fontWeight);
+        if (def.codeLineNumbers !== undefined) setCodeLineNumbers(def.codeLineNumbers);
+        if (def.footnoteDisplay) setFootnoteDisplay(def.footnoteDisplay);
+        if (def.showRuby !== undefined) setShowRuby(def.showRuby);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const writingModeSourceRef = useRef<{ docId: number; source?: EpubWritingModeSource }>({
     docId: tab.doc_id,
@@ -158,6 +215,59 @@ export function useEpubViewState(tab: DocOpenResponse) {
     fontSizeRef.current = clamped;
     setFontSize(clamped);
     return clamped;
+  }
+
+  function saveTypographyAsDefault(): void {
+    const payload = {
+      layout,
+      fontSize,
+      lineHeight,
+      marginLevel,
+      fontFamily,
+      styleMode,
+      textAlign,
+      hyphens,
+      orphanTighten,
+      measureWidth,
+      paragraphSpacing,
+      fontWeight,
+      codeLineNumbers,
+      footnoteDisplay,
+      showRuby,
+      typographyVersion: 2,
+    };
+    const maybeSet = engineClient.prefsSet?.(EPUB_TYPOGRAPHY_DEFAULTS_KEY, payload);
+    if (maybeSet && typeof maybeSet.catch === 'function') {
+      void maybeSet.catch(() => {});
+    }
+    setDefaultsSaved(true);
+    if (savedFeedbackTimerRef.current !== null) {
+      window.clearTimeout(savedFeedbackTimerRef.current);
+    }
+    savedFeedbackTimerRef.current = window.setTimeout(() => {
+      setDefaultsSaved(false);
+    }, 1800);
+  }
+
+  function resetTypographyDefaults(): void {
+    markUserTouched();
+    setLayout('scroll');
+    applyFontSize(DEFAULT_EPUB_FONT_SIZE);
+    setLineHeightIdx(1);
+    setMarginLevel(1);
+    setFontFamily('publisher');
+    setStyleMode('publisher');
+    setTextAlign('auto');
+    setHyphens(false);
+    setOrphanTighten(true);
+    setMeasureWidth('normal');
+    setParagraphSpacing('normal');
+    setFontWeight('normal');
+    setCodeLineNumbers(false);
+    setFootnoteDisplay('popup');
+    setShowRuby(true);
+    applyFxlZoom('fit');
+    setFxlSpreadEnabled(false);
   }
 
   return {
@@ -223,6 +333,10 @@ export function useEpubViewState(tab: DocOpenResponse) {
     setTextDirection,
     verticalDirection,
     setVerticalDirection,
+    defaultsSaved,
+    markUserTouched,
+    saveTypographyAsDefault,
+    resetTypographyDefaults,
   };
 }
 

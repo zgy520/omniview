@@ -55,6 +55,8 @@ export interface EpubTabViewState {
   splitSpineIndex?: number | null;
   tocOpen: boolean;
   pageIndex: number;
+  fxlZoom?: 'fit' | number;
+  fxlSpreadEnabled?: boolean;
   navBackStack?: EpubNavLocation[];
   navForwardStack?: EpubNavLocation[];
 }

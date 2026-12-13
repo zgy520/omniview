@@ -679,7 +679,10 @@
     "more_tools": "更多阅读工具",
     "fxl_zoom_presets": "缩放预设",
     "fxl_actual_size": "100%",
-    "section_layout": "页面布局"
+    "section_layout": "页面布局",
+    "save_as_default": "设为默认",
+    "saved_as_default": "已设为默认",
+    "reset_typography": "重置排版"
   },
   "plugin": {
     "pdf_title": "恢复内置 PDF 渲染引擎",
@@ -1006,6 +1009,7 @@
     "INVALID_RESOURCE_URI": "无效的资源 URI：{uri}",
     "UNSUPPORTED_URI_SCHEME": "不支持的 URI 协议：{scheme}",
     "UNSUPPORTED_FORMAT": "暂不支持此文件格式",
+    "EPUB_DRM_PROTECTED": "此电子书受 DRM 数字版权保护，当前仅支持无 DRM 的 EPUB 文件。",
     "CORRUPTED_DOCUMENT": "文档内容已损坏或无法解析",
     "ENCODING_DETECTION_FAILED": "未能识别文本编码",
     "PLUGIN_NOT_INSTALLED": "尚未安装所需插件：{plugin_id}",

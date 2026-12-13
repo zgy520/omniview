@@ -314,6 +314,14 @@ export function parsePersistedEpubState(
       : undefined;
   const navBackStack = parsePersistedNavStack(raw.navBackStack);
   const navForwardStack = parsePersistedNavStack(raw.navForwardStack);
+  const fxlZoom: 'fit' | number | undefined =
+    raw.fxlZoom === 'fit'
+      ? 'fit'
+      : typeof raw.fxlZoom === 'number' && Number.isFinite(raw.fxlZoom)
+        ? Math.min(2.5, Math.max(0.5, raw.fxlZoom))
+        : undefined;
+  const fxlSpreadEnabled =
+    typeof raw.fxlSpreadEnabled === 'boolean' ? raw.fxlSpreadEnabled : undefined;
   return {
     spineIndex,
     blockIndex,
@@ -340,6 +348,8 @@ export function parsePersistedEpubState(
     splitSpineIndex,
     tocOpen,
     pageIndex,
+    ...(fxlZoom !== undefined ? { fxlZoom } : {}),
+    ...(fxlSpreadEnabled !== undefined ? { fxlSpreadEnabled } : {}),
     ...(navBackStack.length > 0 ? { navBackStack } : {}),
     ...(navForwardStack.length > 0 ? { navForwardStack } : {}),
   };

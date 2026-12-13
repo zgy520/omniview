@@ -3840,4 +3840,175 @@ describe('EpubViewer component', () => {
     fireEvent.click(closePropsBtn);
     expect(document.activeElement).toBe(restoreAnchorBtn);
   });
+
+  it('hydrates and saves global typography defaults, resets typography, persists FXL zoom/spread, matches Split Pane settings, and scales footnotes', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Slice J Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'c0', href: 'OEBPS/c0.xhtml', media_type: 'application/xhtml+xml', byte_len: 1800, linear: true },
+        { index: 1, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml', byte_len: 1800, linear: true },
+      ],
+      toc: [],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
+      spine_index: 0,
+      title: 'Chapter 1',
+      href: 'OEBPS/c0.xhtml',
+      html: '<p data-ov-block="0">Body with <a id="fnref" epub:type="noteref" href="#fn1">1</a></p><aside id="fn1" epub:type="footnote"><p>Scaled note text</p></aside>',
+      prev_index: null,
+      next_index: 1,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const saveSpy = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
+      if (key === 'epub_typography_defaults') {
+        return {
+          spineIndex: 0,
+          blockIndex: 0,
+          layout: 'single',
+          writingMode: 'horizontal',
+          fontSize: 22,
+          lineHeight: 2.05,
+          marginLevel: 2,
+          fontFamily: 'sans',
+          hyphens: true,
+          measureWidth: 'wide',
+          showRuby: false,
+          tocOpen: false,
+          pageIndex: 0,
+        };
+      }
+      return null;
+    });
+    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+
+    const first = render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 87 }} />
+      </I18nextProvider>,
+    );
+
+    const article = await frameScreen.findByTestId('epub-chapter-article');
+    // Global defaults hydrated (fontSize: 22, hyphens: true, measure: wide, showRuby: false)
+    await waitFor(() => {
+      expect(article.style.fontSize).toBe('22px');
+      expect(article).toHaveAttribute('data-ov-hyphens', 'auto');
+      expect(article).toHaveAttribute('data-ov-measure', 'wide');
+      expect(article).toHaveAttribute('data-ov-ruby', 'hidden');
+    });
+
+    // Footnote pop-up scales with readerFontSize (~22 * 0.82 = 18px) instead of hardcoded 13px
+    fireEvent.click(frameScreen.getByText('1'));
+    const pop = await frameScreen.findByTestId('epub-footnote-popover');
+    const noteBody = querySelectorWithFrames(pop, '[data-ov-reflow]') as HTMLElement;
+    expect(noteBody.style.fontSize).toBe('18px');
+
+    // Open Split View -> inherits hyphens, measureWidth, and showRuby
+    fireEvent.click(frameScreen.getByTestId('epub-more-tools-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-split-toggle-btn'));
+    const splitArticle = await frameScreen.findByTestId('epub-split-article');
+    expect(splitArticle).toHaveAttribute('data-ov-hyphens', 'auto');
+    expect(splitArticle).toHaveAttribute('data-ov-measure', 'wide');
+    expect(splitArticle).toHaveAttribute('data-ov-ruby', 'hidden');
+
+    // Save as Default & Reset All
+    fireEvent.click(frameScreen.getByTestId('epub-typography-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-save-defaults-btn'));
+    expect(prefsSetSpy).toHaveBeenCalledWith(
+      'epub_typography_defaults',
+      expect.objectContaining({
+        fontSize: 22,
+        hyphens: true,
+        measureWidth: 'wide',
+        showRuby: false,
+      }),
+    );
+
+    fireEvent.click(frameScreen.getByTestId('epub-reset-typography-btn'));
+    await waitFor(() => {
+      const resetArticle = frameScreen.getByTestId('epub-chapter-article');
+      expect(resetArticle.style.fontSize).toBe('17px');
+      expect(resetArticle).toHaveAttribute('data-ov-hyphens', 'manual');
+      expect(resetArticle).toHaveAttribute('data-ov-measure', 'normal');
+      expect(resetArticle).not.toHaveAttribute('data-ov-ruby');
+    });
+    first.unmount();
+
+    // FXL zoom & spread persist in viewState
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'FXL Persist Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'pre-paginated',
+      rendition_spread: 'auto',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'f0', href: 'OEBPS/f0.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'f1', href: 'OEBPS/f1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
+      epubChapter({
+        spine_index: idx,
+        title: `Page ${idx + 1}`,
+        href: `OEBPS/f${idx}.xhtml`,
+        html: `<p data-ov-block="0">FXL ${idx + 1}</p>`,
+        is_fixed_layout: true,
+        fixed_viewport: [800, 1200],
+        prev_index: idx > 0 ? idx - 1 : null,
+        next_index: idx === 0 ? 1 : null,
+      }),
+    );
+    saveSpy.mockClear();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 88 }} />
+      </I18nextProvider>,
+    );
+    expect(await frameScreen.findByText('FXL 1')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-typography-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-fxl-spread-btn'));
+    fireEvent.keyDown(window, { key: '=', code: 'Equal', ctrlKey: true });
+
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenLastCalledWith(
+        88,
+        expect.anything(),
+        expect.any(Number),
+        expect.objectContaining({
+          fxlZoom: 1.25,
+          fxlSpreadEnabled: true,
+        }),
+      );
+    });
+  });
+
+  it('shows clear localized DRM error message when book rejects with epub_drm_protected', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockRejectedValue({
+      code: 'UNSUPPORTED_FORMAT',
+      params: { reason: 'epub_drm_protected', algorithm: 'http://www.idpf.org/epub/lcp' },
+      recoverable: true,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 89 }} />
+      </I18nextProvider>,
+    );
+
+    const errBanner = await frameScreen.findByTestId('epub-load-error');
+    expect(errBanner).toHaveTextContent(
+      'This e-book is protected by DRM. OmniView currently supports DRM-free EPUB files only.',
+    );
+  });
 });

@@ -56,6 +56,9 @@ interface EpubTypographyPopoverProps {
   onToggleShowRuby?: () => void;
   onChangeWritingMode: (next: EpubWritingMode) => void;
   onChangeVerticalStepMode: (next: EpubVerticalStepMode) => void;
+  defaultsSaved?: boolean;
+  onSaveAsDefault?: () => void;
+  onResetTypography?: () => void;
 }
 
 const FONT_CYCLE: EpubFontFamily[] = ['publisher', 'serif', 'sans', 'system_sans', 'mono'];
@@ -96,6 +99,9 @@ export function EpubTypographyPopover({
   onToggleShowRuby,
   onChangeWritingMode,
   onChangeVerticalStepMode,
+  defaultsSaved = false,
+  onSaveAsDefault,
+  onResetTypography,
 }: EpubTypographyPopoverProps) {
   const { t, i18n } = useTranslation('common');
   const locale = i18n.language;
@@ -448,6 +454,31 @@ export function EpubTypographyPopover({
               {t('epub_viewer.step_by_line')}
             </button>
           </div>
+        </div>
+      )}
+
+      {(onSaveAsDefault || onResetTypography) && (
+        <div className="grid grid-cols-2 gap-1.5 border-t border-[var(--ov-border-subtle)] pt-2">
+          {onSaveAsDefault && (
+            <button
+              type="button"
+              data-testid="epub-save-defaults-btn"
+              onClick={onSaveAsDefault}
+              className="rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 py-1 text-center transition-colors hover:bg-[var(--ov-popover-hover)]"
+            >
+              {t(defaultsSaved ? 'epub_viewer.saved_as_default' : 'epub_viewer.save_as_default')}
+            </button>
+          )}
+          {onResetTypography && (
+            <button
+              type="button"
+              data-testid="epub-reset-typography-btn"
+              onClick={onResetTypography}
+              className="rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 py-1 text-center transition-colors hover:bg-[var(--ov-popover-hover)]"
+            >
+              {t('epub_viewer.reset_typography')}
+            </button>
+          )}
         </div>
       )}
     </div>

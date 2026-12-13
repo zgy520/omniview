@@ -679,7 +679,10 @@
     "more_tools": "その他の読書ツール",
     "fxl_zoom_presets": "ズームプリセット",
     "fxl_actual_size": "100%",
-    "section_layout": "ページレイアウト"
+    "section_layout": "ページレイアウト",
+    "save_as_default": "既定に設定",
+    "saved_as_default": "既定に保存済",
+    "reset_typography": "設定を戻す"
   },
   "plugin": {
     "pdf_title": "組み込み PDF エンジンを修復",
@@ -1006,6 +1009,7 @@
     "INVALID_RESOURCE_URI": "無効なリソース URI です: {uri}",
     "UNSUPPORTED_URI_SCHEME": "未対応の URI スキームです: {scheme}",
     "UNSUPPORTED_FORMAT": "このファイル形式はまだサポートされていません",
+    "EPUB_DRM_PROTECTED": "この電子書籍は DRM で保護されています。現在、DRM フリー EPUB のみ対応しています。",
     "CORRUPTED_DOCUMENT": "ドキュメントが破損しているか読み取れません",
     "ENCODING_DETECTION_FAILED": "文字エンコーディングの判別に失敗しました",
     "PLUGIN_NOT_INSTALLED": "必要なプラグインが未導入です: {plugin_id}",

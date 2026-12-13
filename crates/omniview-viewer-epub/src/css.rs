@@ -1104,15 +1104,24 @@ fn is_allowed_css_property(prop: &str, is_root_selector: bool) -> bool {
                 | "counter-increment"
                 | "content"
                 | "object-fit"
+                | "object-position"
+                | "aspect-ratio"
+                | "overflow-y"
                 | "flex"
                 | "flex-direction"
                 | "flex-wrap"
                 | "align-items"
                 | "justify-content"
+                | "place-items"
+                | "justify-items"
                 | "gap"
                 | "row-gap"
                 | "column-gap"
                 | "grid-template-columns"
+                | "grid-template-rows"
+                | "grid-column"
+                | "grid-row"
+                | "grid-auto-flow"
                 | "transform"
                 | "transform-origin"
                 | "fill"
@@ -1857,5 +1866,34 @@ mod tests {
         assert!(out.contains("hanging-punctuation: allow-end;"), "{out}");
         assert!(!out.contains("expression("), "{out}");
         assert!(!out.contains("tracker.example"), "{out}");
+    }
+
+    #[test]
+    fn allows_safe_modern_layout_css_on_inner_elements_only() {
+        let css = r#"
+            body { overflow-y: scroll; }
+            .card {
+                aspect-ratio: 3 / 4;
+                object-position: center top;
+                grid-template-rows: auto 1fr;
+                grid-column: span 2;
+                grid-row: 1;
+                grid-auto-flow: dense;
+                place-items: center;
+                justify-items: stretch;
+                overflow-y: auto;
+                position: fixed;
+                z-index: 9999;
+            }
+        "#;
+        let out = sanitize_and_scope_css(css, "OEBPS/styles/grid.css");
+        assert!(!out.contains("overflow-y: scroll;"), "{out}");
+        assert!(out.contains("aspect-ratio: 3 / 4;"), "{out}");
+        assert!(out.contains("object-position: center top;"), "{out}");
+        assert!(out.contains("grid-template-rows: auto 1fr;"), "{out}");
+        assert!(out.contains("grid-column: span 2;"), "{out}");
+        assert!(out.contains("overflow-y: auto;"), "{out}");
+        assert!(!out.contains("position: fixed"), "{out}");
+        assert!(!out.contains("z-index: 9999"), "{out}");
     }
 }

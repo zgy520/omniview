@@ -679,7 +679,10 @@
     "more_tools": "更多閱讀工具",
     "fxl_zoom_presets": "縮放預設",
     "fxl_actual_size": "100%",
-    "section_layout": "頁面布局"
+    "section_layout": "頁面布局",
+    "save_as_default": "設為預設",
+    "saved_as_default": "已設為預設",
+    "reset_typography": "重設排版"
   },
   "plugin": {
     "pdf_title": "修復內建 PDF 算繪引擎",
@@ -1006,6 +1009,7 @@
     "INVALID_RESOURCE_URI": "無效的資源 URI：{uri}",
     "UNSUPPORTED_URI_SCHEME": "不支援的 URI 協定：{scheme}",
     "UNSUPPORTED_FORMAT": "暫不支援此檔案格式",
+    "EPUB_DRM_PROTECTED": "此電子書受 DRM 數位版權保護，目前僅支援無 DRM 的 EPUB 檔案。",
     "CORRUPTED_DOCUMENT": "文件內容已損毀或無法解析",
     "ENCODING_DETECTION_FAILED": "無法識別文字編碼",
     "PLUGIN_NOT_INSTALLED": "尚未安裝所需外掛：{plugin_id}",

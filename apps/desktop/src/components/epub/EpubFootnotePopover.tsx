@@ -46,6 +46,8 @@ interface EpubFootnotePopoverProps {
   footnote: EpubFootnoteData;
   /** Positioned container the pop-up is laid out in (the viewer root). */
   boundsRef: RefObject<HTMLElement | null>;
+  /** Current main reader font size, used to scale pop-up note text proportionally. */
+  readerFontSize?: number;
   onJumpToSource: () => void;
   onOpenInSplit?: () => void;
   onNavigateLink?: (href: string, anchorEl: HTMLAnchorElement) => void;
@@ -80,6 +82,7 @@ export function EpubFootnotePopover({
   docId,
   footnote,
   boundsRef,
+  readerFontSize = 17,
   onJumpToSource,
   onOpenInSplit,
   onNavigateLink,
@@ -162,6 +165,10 @@ export function EpubFootnotePopover({
   }, [footnote]);
 
   const isXref = footnote.mode === 'xref';
+  const noteFontSize = Math.max(
+    12,
+    Math.min(18, Math.round(readerFontSize * 0.82) || NOTE_FONT_SIZE_PX),
+  );
   const titleText = t(isXref ? 'epub_viewer.xref_title' : 'epub_viewer.footnote_title');
   const jumpText = t(isXref ? 'epub_viewer.xref_jump' : 'epub_viewer.footnote_jump');
 
@@ -241,9 +248,9 @@ export function EpubFootnotePopover({
           data-ov-reflow=""
           style={
             {
-              fontSize: `${NOTE_FONT_SIZE_PX}px`,
+              fontSize: `${noteFontSize}px`,
               lineHeight: `${NOTE_LINE_HEIGHT}`,
-              '--ov-epub-fs': `${NOTE_FONT_SIZE_PX}px`,
+              '--ov-epub-fs': `${noteFontSize}px`,
               '--ov-epub-lh': `${NOTE_LINE_HEIGHT}`,
             } as Record<string, string>
           }

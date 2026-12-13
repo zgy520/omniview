@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 const CHAPTER_CACHE_MAX_ITEMS: usize = 6;
 const CHAPTER_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const CHAPTER_CACHE_MAX_SINGLE_BYTES: usize = 16 * 1024 * 1024;
+const FONT_CACHE_MAX_ITEMS: usize = 16;
+const FONT_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) fn is_image_spine_media_type(media_type: &str) -> bool {
     media_type.trim().to_ascii_lowercase().starts_with("image/")
@@ -211,10 +213,16 @@ pub struct EpubResolvedLocation {
     pub migrated_cfi: Option<String>,
 }
 
+pub struct CachedChapter {
+    pub content: EpubChapterContent,
+    pub html_bytes: Arc<[u8]>,
+    pub css_bytes: Arc<[u8]>,
+}
+
 struct ChapterLruCache {
     total_bytes: usize,
     order: VecDeque<usize>,
-    map: HashMap<usize, EpubChapterContent>,
+    map: HashMap<usize, Arc<CachedChapter>>,
 }
 
 impl ChapterLruCache {
@@ -226,22 +234,29 @@ impl ChapterLruCache {
         }
     }
 
-    fn get(&mut self, spine_index: usize) -> Option<EpubChapterContent> {
+    fn get(&mut self, spine_index: usize) -> Option<Arc<CachedChapter>> {
         let hit = self.map.get(&spine_index).cloned()?;
         self.order.retain(|&idx| idx != spine_index);
         self.order.push_back(spine_index);
         Some(hit)
     }
 
-    fn insert(&mut self, spine_index: usize, content: EpubChapterContent) {
+    fn insert(&mut self, spine_index: usize, content: EpubChapterContent) -> Arc<CachedChapter> {
         let size = content.html.len() + content.css.len();
+        let html_bytes: Arc<[u8]> = Arc::from(content.html.as_bytes());
+        let css_bytes: Arc<[u8]> = Arc::from(content.css.as_bytes());
+        let entry = Arc::new(CachedChapter {
+            content,
+            html_bytes,
+            css_bytes,
+        });
         if size > CHAPTER_CACHE_MAX_SINGLE_BYTES {
-            return;
+            return entry;
         }
         if let Some(prev) = self.map.remove(&spine_index) {
             self.total_bytes = self
                 .total_bytes
-                .saturating_sub(prev.html.len() + prev.css.len());
+                .saturating_sub(prev.html_bytes.len() + prev.css_bytes.len());
             self.order.retain(|&idx| idx != spine_index);
         }
         while !self.order.is_empty()
@@ -254,12 +269,13 @@ impl ChapterLruCache {
             if let Some(removed) = self.map.remove(&oldest) {
                 self.total_bytes = self
                     .total_bytes
-                    .saturating_sub(removed.html.len() + removed.css.len());
+                    .saturating_sub(removed.html_bytes.len() + removed.css_bytes.len());
             }
         }
         self.total_bytes += size;
         self.order.push_back(spine_index);
-        self.map.insert(spine_index, content);
+        self.map.insert(spine_index, Arc::clone(&entry));
+        entry
     }
 
     fn clear(&mut self) {
@@ -269,11 +285,60 @@ impl ChapterLruCache {
     }
 }
 
+struct DeobfuscatedFontCache {
+    total_bytes: usize,
+    order: VecDeque<String>,
+    map: HashMap<String, Arc<[u8]>>,
+}
+
+impl DeobfuscatedFontCache {
+    fn new() -> Self {
+        Self {
+            total_bytes: 0,
+            order: VecDeque::new(),
+            map: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<Arc<[u8]>> {
+        let hit = self.map.get(key).cloned()?;
+        self.order.retain(|k| k != key);
+        self.order.push_back(key.to_string());
+        Some(hit)
+    }
+
+    fn insert(&mut self, key: String, bytes: Arc<[u8]>) {
+        let size = bytes.len();
+        if size > FONT_CACHE_MAX_BYTES {
+            return;
+        }
+        if let Some(prev) = self.map.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.len());
+            self.order.retain(|k| k != &key);
+        }
+        while !self.order.is_empty()
+            && (self.order.len() >= FONT_CACHE_MAX_ITEMS
+                || self.total_bytes.saturating_add(size) > FONT_CACHE_MAX_BYTES)
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.map.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.len());
+            }
+        }
+        self.total_bytes += size;
+        self.order.push_back(key.clone());
+        self.map.insert(key, bytes);
+    }
+}
+
 pub struct EpubViewerSession {
     archive: EpubArchive,
     package: EpubPackage,
     chapter_cache: Mutex<ChapterLruCache>,
     in_flight_chapters: Mutex<HashMap<usize, Arc<Mutex<()>>>>,
+    deobfuscated_fonts: Mutex<DeobfuscatedFontCache>,
     search_block_cache: ChapterBlockCache,
     /// Computed on first `book_info()` so `doc_open` stays a pure container/OPF parse.
     layout_hints: OnceLock<EpubLayoutHints>,
@@ -325,6 +390,7 @@ impl EpubViewerSession {
             package,
             chapter_cache: Mutex::new(ChapterLruCache::new()),
             in_flight_chapters: Mutex::new(HashMap::new()),
+            deobfuscated_fonts: Mutex::new(DeobfuscatedFontCache::new()),
             search_block_cache: ChapterBlockCache::new(),
             layout_hints: OnceLock::new(),
             #[cfg(test)]
@@ -382,6 +448,10 @@ impl EpubViewerSession {
     }
 
     pub fn read_chapter(&self, spine_index: usize) -> Result<EpubChapterContent, AppError> {
+        Ok(self.read_chapter_cached(spine_index)?.content.clone())
+    }
+
+    pub fn read_chapter_cached(&self, spine_index: usize) -> Result<Arc<CachedChapter>, AppError> {
         {
             let mut cache = self.chapter_cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(hit) = cache.get(spine_index) {
@@ -493,8 +563,7 @@ impl EpubViewerSession {
             next_index,
         };
         let mut cache = self.chapter_cache.lock().unwrap_or_else(|p| p.into_inner());
-        cache.insert(spine_index, content.clone());
-        Ok(content)
+        Ok(cache.insert(spine_index, content))
     }
 
     fn stale_resolved_location() -> EpubResolvedLocation {
@@ -701,15 +770,26 @@ impl EpubViewerSession {
     ) -> Result<(Arc<[u8]>, &'static str), AppError> {
         let normalized = normalize_archive_path(internal_path)
             .ok_or_else(|| AppError::invalid_uri(&format!("epub resource: {internal_path}")))?;
-        let mut bytes = self.archive.read_resource_arc(&normalized)?;
-        if let Some(&obf_kind) = self
-            .package
-            .font_obfuscation
-            .get(&normalized.to_ascii_lowercase())
-        {
-            let plain = deobfuscate_font(obf_kind, &self.package.unique_identifier, bytes.to_vec());
-            bytes = Arc::from(plain.into_boxed_slice());
+        let lower_path = normalized.to_ascii_lowercase();
+        if let Some(&obf_kind) = self.package.font_obfuscation.get(&lower_path) {
+            if let Some(cached) = self
+                .deobfuscated_fonts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&lower_path)
+            {
+                return Ok((cached, mime_for_path(&normalized)));
+            }
+            let raw = self.archive.read_resource_arc(&normalized)?;
+            let plain = deobfuscate_font(obf_kind, &self.package.unique_identifier, raw.to_vec());
+            let shared: Arc<[u8]> = Arc::from(plain.into_boxed_slice());
+            self.deobfuscated_fonts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(lower_path, Arc::clone(&shared));
+            return Ok((shared, mime_for_path(&normalized)));
         }
+        let bytes = self.archive.read_resource_arc(&normalized)?;
         let mime = mime_for_path(&normalized);
         Ok((bytes, mime))
     }
@@ -764,13 +844,13 @@ impl EpubViewerSession {
                 "epub chapter part outside the spine: {internal_path}"
             ))
         })?;
-        let content = self.read_chapter(spine_index)?;
+        let content = self.read_chapter_cached(spine_index)?;
         Ok(match part {
             ChapterPart::Body => {
-                AssetPayload::from_vec(content.html.into_bytes(), "text/html; charset=utf-8")
+                AssetPayload::from_arc(Arc::clone(&content.html_bytes), "text/html; charset=utf-8")
             }
             ChapterPart::Css => {
-                AssetPayload::from_vec(content.css.into_bytes(), "text/css; charset=utf-8")
+                AssetPayload::from_arc(Arc::clone(&content.css_bytes), "text/css; charset=utf-8")
             }
         })
     }
@@ -1438,5 +1518,45 @@ mod tests {
             !ch1.is_fixed_layout,
             "spine item rendition:layout-reflowable must override package pre-paginated"
         );
+    }
+
+    #[test]
+    fn shares_cached_chapter_parts_and_caches_deobfuscated_fonts() {
+        let mut raw_font = Vec::from(b"\x00\x01\x00\x00FONT_PAYLOAD_DATA".as_slice());
+        raw_font.resize(64, b'A');
+        let idpf_obf = crate::font::deobfuscate_font(
+            crate::font::FontObfuscation::Idpf,
+            "urn:uuid:test-id",
+            raw_font.clone(),
+        );
+        let handle = build_mem_epub(&[
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            ),
+            (
+                "META-INF/encryption.xml",
+                br#"<?xml version="1.0"?><encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData><enc:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/><enc:CipherData><enc:CipherReference URI="OEBPS/fonts/book.woff2"/></enc:CipherData></enc:EncryptedData></encryption>"#,
+            ),
+            (
+                "OEBPS/content.opf",
+                br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Perf</dc:title><dc:identifier id="uid">urn:uuid:test-id</dc:identifier></metadata><manifest><item id="c0" href="c0.xhtml" media-type="application/xhtml+xml"/><item id="f0" href="fonts/book.woff2" media-type="font/woff2"/></manifest><spine><itemref idref="c0"/></spine></package>"#,
+            ),
+            (
+                "OEBPS/c0.xhtml",
+                br#"<html><body><p>Cached body text.</p></body></html>"#,
+            ),
+            ("OEBPS/fonts/book.woff2", &idpf_obf),
+        ]);
+        let session = EpubViewerSession::open(handle).unwrap();
+        let a = session.read_chapter_cached(0).unwrap();
+        let b = session.read_chapter_cached(0).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        assert!(std::sync::Arc::ptr_eq(&a.html_bytes, &b.html_bytes));
+
+        let (f1, _) = session.read_resource_arc("OEBPS/fonts/book.woff2").unwrap();
+        let (f2, _) = session.read_resource_arc("OEBPS/fonts/book.woff2").unwrap();
+        assert_eq!(f1.as_ref(), raw_font.as_slice());
+        assert!(std::sync::Arc::ptr_eq(&f1, &f2));
     }
 }
