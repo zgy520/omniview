@@ -3,6 +3,12 @@ import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OfficeViewer } from '../components/OfficeViewer';
 import { ShellSlotsProvider } from '../components/ShellSlots';
+import {
+  CHUNK_COLS,
+  CHUNK_ROWS,
+  SpreadsheetChunkCache,
+  computeRequiredSpreadsheetChunks,
+} from '../components/office/spreadsheetCache';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
@@ -694,6 +700,454 @@ describe('OfficeViewer component', () => {
     fireEvent.change(input, { target: { value: 'x' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(await screen.findByTestId('office-search-error')).toBeInTheDocument();
+  });
+
+  it('spreadsheetCache plans cross-chunk, frozen-pane, and bounded selection chunks with LRU lookup states', () => {
+    const reqs = computeRequiredSpreadsheetChunks({
+      rowStart: 62,
+      colStart: 22,
+      visibleRows: 26,
+      visibleCols: 8,
+      totalRows: 10000,
+      totalCols: 30,
+      freezeRows: 1,
+      freezeCols: 1,
+      selectedRow: 64,
+      selectedCol: 24,
+    });
+    expect(reqs).toEqual([
+      { cr: 0, cc: 0 },
+      { cr: 0, cc: 1 },
+      { cr: 1, cc: 0 },
+      { cr: 1, cc: 1 },
+    ]);
+
+    const cache = new SpreadsheetChunkCache(2);
+    cache.reset(1, 0);
+    expect(cache.lookupCell(64, 0)).toEqual({ loaded: false, text: '', cellType: 0 });
+
+    const chunk00 = makeSheetRange({
+      total_rows: 200,
+      total_cols: 30,
+      row_start: 0,
+      col_start: 0,
+      rows: Array.from({ length: CHUNK_ROWS }, (_, r) =>
+        Array.from({ length: CHUNK_COLS }, (__, c) => (r === 1 && c === 1 ? '' : `R${r + 1}C${c + 1}`)),
+      ),
+      cell_types: Array.from({ length: CHUNK_ROWS }, (_, r) =>
+        Array.from({ length: CHUNK_COLS }, (__, c) => (r === 1 && c === 1 ? 0 : 1)),
+      ),
+    });
+    const chunk10 = makeSheetRange({
+      total_rows: 200,
+      total_cols: 30,
+      row_start: CHUNK_ROWS,
+      col_start: 0,
+      rows: Array.from({ length: CHUNK_ROWS }, (_, r) =>
+        Array.from({ length: CHUNK_COLS }, (__, c) => `R${CHUNK_ROWS + r + 1}C${c + 1}`),
+      ),
+    });
+    const chunk20 = makeSheetRange({
+      total_rows: 200,
+      total_cols: 30,
+      row_start: CHUNK_ROWS * 2,
+      col_start: 0,
+      rows: Array.from({ length: CHUNK_ROWS }, (_, r) =>
+        Array.from({ length: CHUNK_COLS }, (__, c) => `R${CHUNK_ROWS * 2 + r + 1}C${c + 1}`),
+      ),
+    });
+
+    cache.put(chunk00);
+    expect(cache.lookupCell(1, 1)).toEqual({
+      loaded: true,
+      text: '',
+      cellType: 0,
+      style: undefined,
+      formula: undefined,
+    });
+    expect(cache.lookupCell(0, 0).text).toBe('R1C1');
+
+    cache.put(chunk10);
+    expect(cache.isRangeLoaded({ r0: 63, c0: 0, r1: 65, c1: 0 }, 200, 30)).toBe(true);
+
+    // Touch chunk00 then insert chunk20 -> chunk10 is evicted by LRU
+    expect(cache.getChunk(0, 0)).toBeDefined();
+    cache.put(chunk20);
+    expect(cache.hasChunk(0, 0)).toBe(true);
+    expect(cache.hasChunk(1, 0)).toBe(false);
+    expect(cache.hasChunk(2, 0)).toBe(true);
+    expect(cache.lookupCell(64, 0)).toEqual({ loaded: false, text: '', cellType: 0 });
+    expect(cache.isRangeLoaded({ r0: 63, c0: 0, r1: 65, c1: 0 }, 200, 30)).toBe(false);
+  });
+
+  it('S2: fixes A65 cross-chunk read/copy, true empty cell B65, X-Z horizontal chunk, and cross-chunk stats/TSV', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const TOTAL_ROWS = 10000;
+    const TOTAL_COLS = 30;
+    const cellValueAt = (r: number, c: number): string => {
+      if (r === 64 && c === 1) return ''; // B65 is truly empty
+      if (c === 2 && r >= 62 && r <= 65) return String((r - 61) * 10); // C63..C66 = 10, 20, 30, 40
+      return `R${r + 1}C${c + 1}`;
+    };
+
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'spreadsheet',
+        sheets: [{ index: 0, name: 'Big', row_count: TOTAL_ROWS, col_count: TOTAL_COLS, hidden: false }],
+      }),
+    );
+
+    const rangeSpy = vi
+      .spyOn(engineClient, 'officeSheetRange')
+      .mockImplementation(async (_docId, _sheetIdx, rStart, rCount, cStart, cCount) => {
+        const rEnd = Math.min(TOTAL_ROWS, rStart + rCount);
+        const cEnd = Math.min(TOTAL_COLS, cStart + cCount);
+        const rows: string[][] = [];
+        const cellTypes: number[][] = [];
+        for (let r = rStart; r < rEnd; r += 1) {
+          const rowVals: string[] = [];
+          const rowTypes: number[] = [];
+          for (let c = cStart; c < cEnd; c += 1) {
+            const val = cellValueAt(r, c);
+            rowVals.push(val);
+            rowTypes.push(val === '' ? 0 : c === 2 && r >= 62 && r <= 65 ? 2 : 1);
+          }
+          rows.push(rowVals);
+          cellTypes.push(rowTypes);
+        }
+        return makeSheetRange({
+          sheet_index: 0,
+          sheet_name: 'Big',
+          total_rows: TOTAL_ROWS,
+          total_cols: TOTAL_COLS,
+          row_start: rStart,
+          col_start: cStart,
+          rows,
+          cell_types: cellTypes,
+          cell_styles: rows.map((row) => row.map(() => 0)),
+        });
+      });
+
+    vi.spyOn(engineClient, 'officeSearchSheet').mockImplementation(async (_docId, _sheet, q) => {
+      if (q === 'R65C1') {
+        return { hits: [{ row: 64, col: 0, value: 'R65C1' }], total_hits: 1, truncated: false };
+      }
+      if (q === 'R1C25') {
+        return { hits: [{ row: 0, col: 24, value: 'R1C25' }], total_hits: 1, truncated: false };
+      }
+      if (q === 'C63') {
+        return { hits: [{ row: 62, col: 2, value: '10' }], total_hits: 1, truncated: false };
+      }
+      return { hits: [], total_hits: 0, truncated: false };
+    });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const slotMenu = document.createElement('div');
+    const slotStatus = document.createElement('div');
+    document.body.appendChild(slotMenu);
+    document.body.appendChild(slotStatus);
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={slotStatus}>
+          <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 70 }} />
+        </ShellSlotsProvider>
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent('R1C1');
+    });
+    expect(rangeSpy).toHaveBeenCalledTimes(1);
+    expect(rangeSpy).toHaveBeenLastCalledWith(70, 0, 0, CHUNK_ROWS, 0, CHUNK_COLS);
+
+    // Search R65C1 -> jumps to A65 (row 64, rowStart 62 -> spans chunks (0,0) and (1,0))
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchBar = await screen.findByTestId('office-search-bar');
+    const searchInput = searchBar.querySelector('input')!;
+    fireEvent.change(searchInput, { target: { value: 'R65C1' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A65');
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent('R65C1');
+    });
+    // Chunk (0,0) was already cached: only (1,0) should have been fetched.
+    expect(rangeSpy).toHaveBeenCalledTimes(2);
+    expect(rangeSpy).toHaveBeenLastCalledWith(70, 0, CHUNK_ROWS, CHUNK_ROWS, 0, CHUNK_COLS);
+
+    fireEvent.click(screen.getByTestId('xlsx-copy-cell-btn'));
+    await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith('R65C1'));
+    expect(await screen.findByTestId('office-copy-notice')).toHaveTextContent('Copied');
+
+    // Close search bar, move right to truly empty B65 -> displays (Empty) and copies ''
+    fireEvent.keyDown(searchInput, { key: 'Escape' });
+    searchInput.blur();
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('B65');
+      expect(screen.getByTestId('office-cell-value')).toHaveAttribute('data-loaded', 'true');
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent('(Empty)');
+    });
+    fireEvent.click(screen.getByTestId('xlsx-copy-cell-btn'));
+    await waitFor(() => expect(writeTextMock).toHaveBeenLastCalledWith(''));
+
+    // Cross-chunk vertical selection C63:C66 (rows 62..65 across chunk 0 and chunk 1)
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchInput2 = (await screen.findByTestId('office-search-bar')).querySelector('input')!;
+    fireEvent.change(searchInput2, { target: { value: 'C63' } });
+    fireEvent.keyDown(searchInput2, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('C63');
+    });
+    fireEvent.keyDown(searchInput2, { key: 'Escape' });
+    searchInput2.blur();
+    fireEvent.keyDown(window, { key: 'ArrowDown', shiftKey: true });
+    fireEvent.keyDown(window, { key: 'ArrowDown', shiftKey: true });
+    fireEvent.keyDown(window, { key: 'ArrowDown', shiftKey: true });
+    expect(await screen.findByTestId('office-selection-stats')).toHaveTextContent('4 cells · Sum 100 · Avg 25');
+    fireEvent.click(screen.getByTestId('xlsx-copy-cell-btn'));
+    await waitFor(() => expect(writeTextMock).toHaveBeenLastCalledWith('10\n20\n30\n40'));
+
+    // Horizontal X-Z boundary: jump to Y1 (row 0, col 24, colStart 23 -> spans chunk (0,0) and (0,1))
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchInput3 = (await screen.findByTestId('office-search-bar')).querySelector('input')!;
+    fireEvent.change(searchInput3, { target: { value: 'R1C25' } });
+    fireEvent.keyDown(searchInput3, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('Y1');
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent('R1C25');
+    });
+    expect(
+      rangeSpy.mock.calls.some(
+        ([, , rStart, rCnt, cStart, cCnt]) =>
+          rStart === 0 && rCnt === CHUNK_ROWS && cStart === CHUNK_COLS && cCnt === CHUNK_COLS,
+      ),
+    ).toBe(true);
+
+    unmount();
+    document.body.removeChild(slotMenu);
+    document.body.removeChild(slotStatus);
+  });
+
+  it('S2: deduplicates 10 consecutive row scrolls inside chunk 0 and preserves frozen headers past chunk 2', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const TOTAL_ROWS = 10000;
+    const TOTAL_COLS = 10;
+
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'spreadsheet',
+        sheets: [{ index: 0, name: 'Frozen', row_count: TOTAL_ROWS, col_count: TOTAL_COLS, hidden: false }],
+      }),
+    );
+
+    const rangeSpy = vi
+      .spyOn(engineClient, 'officeSheetRange')
+      .mockImplementation(async (_docId, _sheetIdx, rStart, rCount, cStart, cCount) => {
+        const rEnd = Math.min(TOTAL_ROWS, rStart + rCount);
+        const cEnd = Math.min(TOTAL_COLS, cStart + cCount);
+        const rows = Array.from({ length: rEnd - rStart }, (_, r) =>
+          Array.from({ length: cEnd - cStart }, (__, c) => `V_${rStart + r}_${cStart + c}`),
+        );
+        return makeSheetRange({
+          sheet_index: 0,
+          sheet_name: 'Frozen',
+          total_rows: TOTAL_ROWS,
+          total_cols: TOTAL_COLS,
+          row_start: rStart,
+          col_start: cStart,
+          rows,
+          freeze_rows: 1,
+          freeze_cols: 1,
+        });
+      });
+
+    vi.spyOn(engineClient, 'officeSearchSheet').mockImplementation(async (_docId, _sheet, q) => {
+      if (q === 'row140') {
+        return { hits: [{ row: 140, col: 2, value: 'V_140_2' }], total_hits: 1, truncated: false };
+      }
+      if (q === 'row10') {
+        return { hits: [{ row: 10, col: 0, value: 'V_10_0' }], total_hits: 1, truncated: false };
+      }
+      return { hits: [], total_hits: 0, truncated: false };
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 71 }} />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent('V_0_0');
+    });
+    expect(rangeSpy).toHaveBeenCalledTimes(1);
+
+    const scroller = screen.getByTestId('office-sheet-scroller');
+    Object.defineProperty(scroller, 'clientHeight', { value: 520, configurable: true });
+    // Scroll 10 consecutive steps moving rowStart across rows 1..10 (all within chunk 0)
+    const maxScrollTop = TOTAL_ROWS * 26 + 26 - 520;
+    const maxRowStart = TOTAL_ROWS - 21;
+    for (let r = 1; r <= 10; r += 1) {
+      scroller.scrollTop = Math.round((r / maxRowStart) * maxScrollTop);
+      fireEvent.scroll(scroller);
+    }
+    await waitFor(() => {
+      expect(rangeSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Jump past chunk 2 (row 140): chunk (0,0) must NEVER be overwritten by a 4-row partial request
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchInput = (await screen.findByTestId('office-search-bar')).querySelector('input')!;
+    fireEvent.change(searchInput, { target: { value: 'row140' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('C141');
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent('V_140_2');
+    });
+    for (const call of rangeSpy.mock.calls) {
+      expect(call[3]).toBe(CHUNK_ROWS);
+      expect(call[5]).toBe(CHUNK_COLS);
+    }
+    const callsBeforeBack = rangeSpy.mock.calls.length;
+
+    // Jump back to row 10: chunk (0,0) is intact in cache -> 0 new IPC calls
+    fireEvent.change(searchInput, { target: { value: 'row10' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A11');
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent('V_10_0');
+    });
+    expect(rangeSpy).toHaveBeenCalledTimes(callsBeforeBack);
+  });
+
+  it('S2: copy dedupes in-flight chunk read and never writes to clipboard when chunk fetch fails', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const TOTAL_ROWS = 1000;
+    const TOTAL_COLS = 10;
+
+    let resolveChunk2: ((res: SheetRangeResponse) => void) | null = null;
+    const rangeSpy = vi
+      .spyOn(engineClient, 'officeSheetRange')
+      .mockImplementation((_docId, _sheetIdx, rStart, rCount, cStart, cCount) => {
+        if (rStart === CHUNK_ROWS * 2) {
+          return new Promise<SheetRangeResponse>((resolve) => {
+            resolveChunk2 = resolve;
+          });
+        }
+        if (rStart === CHUNK_ROWS * 3) {
+          return Promise.reject(new Error('chunk 3 failed'));
+        }
+        const rEnd = Math.min(TOTAL_ROWS, rStart + rCount);
+        const cEnd = Math.min(TOTAL_COLS, cStart + cCount);
+        const rows = Array.from({ length: rEnd - rStart }, (_, r) =>
+          Array.from({ length: cEnd - cStart }, (__, c) => `K_${rStart + r}_${cStart + c}`),
+        );
+        return Promise.resolve(
+          makeSheetRange({
+            sheet_index: 0,
+            sheet_name: 'S1',
+            total_rows: TOTAL_ROWS,
+            total_cols: TOTAL_COLS,
+            row_start: rStart,
+            col_start: cStart,
+            rows,
+          }),
+        );
+      });
+
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'spreadsheet',
+        sheets: [{ index: 0, name: 'S1', row_count: TOTAL_ROWS, col_count: TOTAL_COLS, hidden: false }],
+      }),
+    );
+    vi.spyOn(engineClient, 'officeSearchSheet').mockImplementation(async (_docId, _sheet, q) => {
+      if (q === 'chunk2') {
+        return { hits: [{ row: CHUNK_ROWS * 2 + 2, col: 0, value: 'K_130_0' }], total_hits: 1, truncated: false };
+      }
+      if (q === 'chunk3') {
+        return { hits: [{ row: CHUNK_ROWS * 3 + 2, col: 0, value: 'K_194_0' }], total_hits: 1, truncated: false };
+      }
+      return { hits: [], total_hits: 0, truncated: false };
+    });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const slotMenu = document.createElement('div');
+    document.body.appendChild(slotMenu);
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+          <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 72 }} />
+        </ShellSlotsProvider>
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent('K_0_0');
+    });
+
+    // Jump to chunk 2 (row 130) while chunk 2 fetch is still pending, then click Copy
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchInput = (await screen.findByTestId('office-search-bar')).querySelector('input')!;
+    fireEvent.change(searchInput, { target: { value: 'chunk2' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A131');
+      expect(screen.getByTestId('office-cell-value')).toHaveAttribute('data-loaded', 'false');
+    });
+
+    fireEvent.click(screen.getByTestId('xlsx-copy-cell-btn'));
+    const chunk2Calls = rangeSpy.mock.calls.filter((c) => c[2] === CHUNK_ROWS * 2);
+    expect(chunk2Calls).toHaveLength(1);
+    expect(writeTextMock).not.toHaveBeenCalled();
+
+    // Resolve chunk 2 -> clipboard receives real cell text (not '')
+    await act(async () => {
+      const rows = Array.from({ length: CHUNK_ROWS }, (_, r) =>
+        Array.from({ length: CHUNK_COLS }, (__, c) => `K_${CHUNK_ROWS * 2 + r}_${c}`),
+      );
+      resolveChunk2?.(
+        makeSheetRange({
+          sheet_index: 0,
+          sheet_name: 'S1',
+          total_rows: TOTAL_ROWS,
+          total_cols: TOTAL_COLS,
+          row_start: CHUNK_ROWS * 2,
+          col_start: 0,
+          rows,
+        }),
+      );
+    });
+    await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith('K_130_0'));
+    expect(await screen.findByTestId('office-copy-notice')).toHaveTextContent('Copied');
+    writeTextMock.mockClear();
+
+    // Jump to chunk 3 (failing chunk): Copy must NOT overwrite clipboard, must report Copy failed
+    fireEvent.change(searchInput, { target: { value: 'chunk3' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    expect(await screen.findByTestId('office-range-error')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('xlsx-copy-cell-btn'));
+    expect(await screen.findByTestId('office-copy-notice')).toHaveTextContent('Copy failed');
+    expect(writeTextMock).not.toHaveBeenCalled();
+
+    unmount();
+    document.body.removeChild(slotMenu);
   });
 
 });

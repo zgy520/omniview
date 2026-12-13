@@ -16,10 +16,15 @@ import {
   CHUNK_COLS,
   CHUNK_ROWS,
   SpreadsheetChunkCache,
+  computeRequiredSpreadsheetChunks,
   computeSelectionStats,
+  enumerateRangeChunks,
   normalizeSelection,
+  readCellFromRange,
   serializeSelectionTsv,
   type CellSelectionRange,
+  type ChunkCoord,
+  type NormalizedSelection,
 } from './spreadsheetCache';
 
 const DEFAULT_ROW_H = 26;
@@ -82,14 +87,22 @@ export function SpreadsheetCanvasView({
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 860, h: 520 });
   const [rowStart, setRowStart] = useState<number>(Math.max(0, initialRow));
   const [colStart, setColStart] = useState<number>(0);
-  const [rangeData, setRangeData] = useState<SheetRangeResponse | null>(null);
-  const [headerRangeData, setHeaderRangeData] = useState<SheetRangeResponse | null>(null);
+  const [sheetMeta, setSheetMeta] = useState<{
+    totalRows: number;
+    totalCols: number;
+    freezeRows: number;
+    freezeCols: number;
+  } | null>(null);
   const [copyNotice, setCopyNotice] = useState<'copied' | 'failed' | 'truncated' | null>(null);
   const [rangeError, setRangeError] = useState<boolean>(false);
   const [rangeRetryNonce, setRangeRetryNonce] = useState<number>(0);
   const [searchError, setSearchError] = useState<boolean>(false);
   const rangeSeqRef = useRef<number>(0);
-  const headerSeqRef = useRef<number>(0);
+  const copySeqRef = useRef<number>(0);
+  const copyNoticeTimerRef = useRef<number | null>(null);
+  const inFlightRef = useRef<Map<string, Promise<SheetRangeResponse>>>(new Map());
+  const sheetKeyRef = useRef<string>('');
+  const unmountedRef = useRef<boolean>(false);
   const searchSeqRef = useRef<number>(0);
   const searchedQueryRef = useRef<string>('');
   const infoRefreshedSheetRef = useRef<number>(initialSheetIndex);
@@ -110,7 +123,24 @@ export function SpreadsheetCanvasView({
   const selectedCol = selection.startCol;
   const normSel = useMemo(() => normalizeSelection(selection), [selection]);
 
-  chunkCacheRef.current.reset(docId, sheetIndex);
+  const sheetKey = `${docId}:${sheetIndex}`;
+  if (chunkCacheRef.current.reset(docId, sheetIndex) || sheetKeyRef.current !== sheetKey) {
+    sheetKeyRef.current = sheetKey;
+    inFlightRef.current.clear();
+    copySeqRef.current += 1;
+  }
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      inFlightRef.current.clear();
+      if (copyNoticeTimerRef.current !== null) {
+        window.clearTimeout(copyNoticeTimerRef.current);
+        copyNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const getColWidth = useCallback(
     (colIdx: number) => colWidths[colIdx] ?? nativeColWidths[colIdx] ?? DEFAULT_COL_W,
@@ -126,14 +156,16 @@ export function SpreadsheetCanvasView({
     freezeOverride === false
       ? 0
       : freezeOverride === true
-        ? Math.max(1, rangeData?.freeze_rows ?? 1)
-        : rangeData && rangeData.freeze_rows > 0
-          ? rangeData.freeze_rows
+        ? Math.max(1, sheetMeta?.freezeRows ?? 1)
+        : sheetMeta && sheetMeta.freezeRows > 0
+          ? sheetMeta.freezeRows
           : initialFreezeHeader
             ? 1
             : 0;
-  const freezeCols = freezeOverride === false ? 0 : (rangeData?.freeze_cols ?? 0);
+  const freezeCols = freezeOverride === false ? 0 : (sheetMeta?.freezeCols ?? 0);
   const freezeActive = freezeRows > 0 || freezeCols > 0;
+  const totalRows = sheetMeta?.totalRows ?? info.sheets[sheetIndex]?.row_count ?? 0;
+  const totalCols = sheetMeta?.totalCols ?? info.sheets[sheetIndex]?.col_count ?? 0;
 
   // Measure outer stage container
   useEffect(() => {
@@ -158,143 +190,227 @@ export function SpreadsheetCanvasView({
   }, []);
 
   const visibleRowCapacity = Math.max(12, Math.ceil((viewportSize.h - HEADER_H) / DEFAULT_ROW_H) + 6);
-  const visibleColCapacity = Math.max(8, Math.ceil(viewportSize.w / MIN_COL_W) + 4);
+
+  // Visible columns & rows descriptors (supports frozen cols + frozen rows)
+  const visCols = useMemo(() => {
+    const out: { col: number; x: number; w: number; frozen: boolean }[] = [];
+    let curX = ROW_GUTTER;
+    const maxCols = Math.max(totalCols, colStart + 16);
+    for (let c = 0; c < Math.min(freezeCols, maxCols) && curX < viewportSize.w; c += 1) {
+      const cw = getColWidth(c);
+      out.push({ col: c, x: curX, w: cw, frozen: true });
+      curX += cw;
+    }
+    for (let c = Math.max(colStart, freezeCols); c < maxCols && curX < viewportSize.w; c += 1) {
+      const cw = getColWidth(c);
+      out.push({ col: c, x: curX, w: cw, frozen: false });
+      curX += cw;
+    }
+    return out;
+  }, [colStart, freezeCols, totalCols, viewportSize.w, getColWidth]);
+
+  const visRows = useMemo(() => {
+    const out: { row: number; y: number; h: number; frozen: boolean }[] = [];
+    let curY = HEADER_H;
+    for (let r = 0; r < Math.min(freezeRows, totalRows || freezeRows) && curY < viewportSize.h; r += 1) {
+      const rh = getRowHeight(r);
+      out.push({ row: r, y: curY, h: rh, frozen: true });
+      curY += rh;
+    }
+    const bodyStart = Math.max(rowStart, freezeRows);
+    for (let r = bodyStart; (totalRows === 0 || r < totalRows) && curY < viewportSize.h; r += 1) {
+      const rh = getRowHeight(r);
+      out.push({ row: r, y: curY, h: rh, frozen: false });
+      curY += rh;
+    }
+    return out;
+  }, [rowStart, freezeRows, totalRows, viewportSize.h, getRowHeight]);
+
+  const visibleRowsForFetch = Math.max(
+    visibleRowCapacity,
+    visRows.filter((r) => !r.frozen).length + 2,
+  );
+  const visibleColsForFetch = Math.max(8, visCols.filter((c) => !c.frozen).length + 2);
+
+  const requiredChunks = useMemo(
+    () =>
+      computeRequiredSpreadsheetChunks({
+        rowStart,
+        colStart,
+        visibleRows: visibleRowsForFetch,
+        visibleCols: visibleColsForFetch,
+        totalRows,
+        totalCols,
+        freezeRows,
+        freezeCols,
+        selectedRow,
+        selectedCol,
+        selection: normSel,
+      }),
+    [
+      rowStart,
+      colStart,
+      visibleRowsForFetch,
+      visibleColsForFetch,
+      totalRows,
+      totalCols,
+      freezeRows,
+      freezeCols,
+      selectedRow,
+      selectedCol,
+      normSel,
+    ],
+  );
+  const requiredChunksKey = useMemo(
+    () => requiredChunks.map((c) => `${c.cr}:${c.cc}`).join(','),
+    [requiredChunks],
+  );
+  const requiredChunksRef = useRef<ChunkCoord[]>(requiredChunks);
+  requiredChunksRef.current = requiredChunks;
 
   const onInfoChangeRef = useRef(onInfoChange);
   onInfoChangeRef.current = onInfoChange;
 
-  const ingestRange = useCallback((res: SheetRangeResponse) => {
-    chunkCacheRef.current.put(res);
-    if (res.col_widths && res.col_widths.length > 0) {
-      setNativeColWidths((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (let i = 0; i < res.col_widths.length; i += 1) {
-          const w = res.col_widths[i];
-          if (w > 0 && next[res.col_start + i] !== w) {
-            next[res.col_start + i] = w;
-            changed = true;
-          }
+  const ingestChunk = useCallback(
+    (cr: number, cc: number, res: SheetRangeResponse, expectedSheetKey: string) => {
+      chunkCacheRef.current.putChunk(cr, cc, res);
+      setSheetMeta((prev) => {
+        if (
+          prev &&
+          prev.totalRows === res.total_rows &&
+          prev.totalCols === res.total_cols &&
+          prev.freezeRows === res.freeze_rows &&
+          prev.freezeCols === res.freeze_cols
+        ) {
+          return prev;
         }
-        return changed ? next : prev;
+        return {
+          totalRows: res.total_rows,
+          totalCols: res.total_cols,
+          freezeRows: res.freeze_rows,
+          freezeCols: res.freeze_cols,
+        };
       });
-    }
-    if (res.row_heights && res.row_heights.length > 0) {
-      setNativeRowHeights((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (let i = 0; i < res.row_heights.length; i += 1) {
-          const h = res.row_heights[i];
-          if (h > 0 && next[res.row_start + i] !== h) {
-            next[res.row_start + i] = h;
-            changed = true;
+      if (res.col_widths && res.col_widths.length > 0) {
+        setNativeColWidths((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (let i = 0; i < res.col_widths.length; i += 1) {
+            const w = res.col_widths[i];
+            if (w > 0 && next[res.col_start + i] !== w) {
+              next[res.col_start + i] = w;
+              changed = true;
+            }
           }
-        }
-        return changed ? next : prev;
-      });
-    }
-    setPaintTick((t0) => t0 + 1);
-  }, []);
+          return changed ? next : prev;
+        });
+      }
+      if (res.row_heights && res.row_heights.length > 0) {
+        setNativeRowHeights((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (let i = 0; i < res.row_heights.length; i += 1) {
+            const h = res.row_heights[i];
+            if (h > 0 && next[res.row_start + i] !== h) {
+              next[res.row_start + i] = h;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+      setPaintTick((t0) => t0 + 1);
+      // Non-first sheets can add complexity reasons (e.g. conditional
+      // formatting) once loaded; refresh info once per sheet switch.
+      if (onInfoChangeRef.current && infoRefreshedSheetRef.current !== sheetIndex) {
+        infoRefreshedSheetRef.current = sheetIndex;
+        void engineClient
+          .officeGetInfo(docId)
+          .then((nextInfo) => {
+            if (!unmountedRef.current && sheetKeyRef.current === expectedSheetKey) {
+              onInfoChangeRef.current?.(nextInfo);
+            }
+          })
+          .catch(() => {
+            if (sheetKeyRef.current === expectedSheetKey) {
+              infoRefreshedSheetRef.current = -1;
+            }
+          });
+      }
+    },
+    [docId, sheetIndex],
+  );
 
-  // Fetch chunk-aligned active viewport cell window. Sequence-guarded;
-  // failures show an error banner with retry instead of a silent blank grid.
+  const fetchChunk = useCallback(
+    (cr: number, cc: number): Promise<SheetRangeResponse> => {
+      const cached = chunkCacheRef.current.getChunk(cr, cc);
+      if (cached) {
+        return Promise.resolve(cached);
+      }
+      const expectedSheetKey = `${docId}:${sheetIndex}`;
+      const k = `${expectedSheetKey}:${cr}:${cc}`;
+      const existing = inFlightRef.current.get(k);
+      if (existing) {
+        return existing;
+      }
+      const req = engineClient
+        .officeSheetRange(
+          docId,
+          sheetIndex,
+          cr * CHUNK_ROWS,
+          CHUNK_ROWS,
+          cc * CHUNK_COLS,
+          CHUNK_COLS,
+        )
+        .then((res) => {
+          if (inFlightRef.current.get(k) === req) {
+            inFlightRef.current.delete(k);
+          }
+          if (!unmountedRef.current && sheetKeyRef.current === expectedSheetKey) {
+            ingestChunk(cr, cc, res, expectedSheetKey);
+          }
+          return res;
+        })
+        .catch((err) => {
+          if (inFlightRef.current.get(k) === req) {
+            inFlightRef.current.delete(k);
+          }
+          throw err;
+        });
+      inFlightRef.current.set(k, req);
+      return req;
+    },
+    [docId, sheetIndex, ingestChunk],
+  );
+
+  // Fetch missing fixed chunks covering the active viewport, frozen panes,
+  // and current selection. Sequence-guarded & deduplicated across identical chunks.
   useEffect(() => {
     const seq = ++rangeSeqRef.current;
-    const reqRowStart = Math.floor(rowStart / CHUNK_ROWS) * CHUNK_ROWS;
-    const reqColStart = Math.floor(colStart / CHUNK_COLS) * CHUNK_COLS;
-    const reqRowCount = Math.max(CHUNK_ROWS, visibleRowCapacity);
-    const reqColCount = Math.max(CHUNK_COLS, visibleColCapacity);
-    void engineClient
-      .officeSheetRange(docId, sheetIndex, reqRowStart, reqRowCount, reqColStart, reqColCount)
-      .then((res) => {
-        if (rangeSeqRef.current !== seq) return;
-        setRangeError(false);
-        ingestRange(res);
-        setRangeData(res);
-        // Non-first sheets can add complexity reasons (e.g. conditional
-        // formatting) once loaded; refresh info once per sheet switch.
-        if (onInfoChangeRef.current && infoRefreshedSheetRef.current !== sheetIndex) {
-          infoRefreshedSheetRef.current = sheetIndex;
-          void engineClient
-            .officeGetInfo(docId)
-            .then((nextInfo) => {
-              if (rangeSeqRef.current === seq) onInfoChangeRef.current?.(nextInfo);
-            })
-            .catch(() => {
-              infoRefreshedSheetRef.current = -1;
-            });
-        }
-      })
-      .catch(() => {
-        if (rangeSeqRef.current === seq) setRangeError(true);
-      });
+    const needed = requiredChunksRef.current;
+    const missing: ChunkCoord[] = [];
+    for (const coord of needed) {
+      if (!chunkCacheRef.current.getChunk(coord.cr, coord.cc)) {
+        missing.push(coord);
+      }
+    }
+    if (missing.length === 0) {
+      setRangeError(false);
+      return undefined;
+    }
+    void Promise.allSettled(missing.map(({ cr, cc }) => fetchChunk(cr, cc))).then((results) => {
+      if (rangeSeqRef.current !== seq || unmountedRef.current) return;
+      const anyRejected = results.some((r) => r.status === 'rejected');
+      setRangeError(anyRejected);
+    });
     return () => {
       rangeSeqRef.current += 1;
     };
-  }, [
-    docId,
-    sheetIndex,
-    rowStart,
-    colStart,
-    visibleRowCapacity,
-    visibleColCapacity,
-    ingestRange,
-    rangeRetryNonce,
-  ]);
-
-  // Keep frozen header rows fetched separately when scrolled past chunk 0
-  useEffect(() => {
-    if (freezeRows <= 0 || rowStart < CHUNK_ROWS) return;
-    const seq = ++headerSeqRef.current;
-    void engineClient
-      .officeSheetRange(docId, sheetIndex, 0, Math.max(freezeRows, 4), colStart, visibleColCapacity)
-      .then((res) => {
-        if (headerSeqRef.current !== seq) return;
-        ingestRange(res);
-        setHeaderRangeData(res);
-      })
-      .catch(() => {
-        if (headerSeqRef.current === seq) setRangeError(true);
-      });
-    return () => {
-      headerSeqRef.current += 1;
-    };
-  }, [docId, sheetIndex, freezeRows, rowStart, colStart, visibleColCapacity, ingestRange, rangeRetryNonce]);
-
-  const totalRows = rangeData?.total_rows ?? info.sheets[sheetIndex]?.row_count ?? 0;
-  const totalCols = rangeData?.total_cols ?? info.sheets[sheetIndex]?.col_count ?? 0;
+  }, [docId, sheetIndex, requiredChunksKey, rangeRetryNonce, fetchChunk]);
 
   const lookupCell = useCallback(
-    (r: number, c: number) => {
-      if (r < freezeRows && headerRangeData && r >= headerRangeData.row_start) {
-        const lr = r - headerRangeData.row_start;
-        const lc = c - headerRangeData.col_start;
-        if (lr >= 0 && lr < headerRangeData.rows.length && lc >= 0) {
-          const text = headerRangeData.rows[lr]?.[lc] ?? '';
-          const cellType = headerRangeData.cell_types?.[lr]?.[lc] ?? (text ? 1 : 0);
-          const styleIdx = headerRangeData.cell_styles?.[lr]?.[lc] ?? 0;
-          const style = headerRangeData.styles?.[styleIdx];
-          const formula = headerRangeData.formulas?.find(
-            (f) => f.row === r && f.col === c,
-          )?.formula;
-          return { text, cellType, style, formula };
-        }
-      }
-      if (rangeData && r >= rangeData.row_start && r < rangeData.row_start + rangeData.rows.length) {
-        const lr = r - rangeData.row_start;
-        const lc = c - rangeData.col_start;
-        if (lc >= 0 && lc < (rangeData.rows[lr]?.length ?? 0)) {
-          const text = rangeData.rows[lr]?.[lc] ?? '';
-          const cellType = rangeData.cell_types?.[lr]?.[lc] ?? (text ? 1 : 0);
-          const styleIdx = rangeData.cell_styles?.[lr]?.[lc] ?? 0;
-          const style = rangeData.styles?.[styleIdx];
-          const formula = rangeData.formulas?.find((f) => f.row === r && f.col === c)?.formula;
-          return { text, cellType, style, formula };
-        }
-      }
-      return chunkCacheRef.current.getCell(r, c);
-    },
-    [freezeRows, headerRangeData, rangeData],
+    (r: number, c: number) => chunkCacheRef.current.lookupCell(r, c),
+    [],
   );
 
   const selectedCellInfo = useMemo(
@@ -302,31 +418,119 @@ export function SpreadsheetCanvasView({
     [lookupCell, selectedRow, selectedCol, paintTick],
   );
 
+  const selectionLoaded = useMemo(
+    () => chunkCacheRef.current.isRangeLoaded(normSel, totalRows, totalCols),
+    [normSel, totalRows, totalCols, paintTick],
+  );
+
   const selectionStats = useMemo(
-    () => computeSelectionStats(normSel, (r, c) => lookupCell(r, c).text),
-    [normSel, lookupCell, paintTick],
+    () =>
+      selectionLoaded
+        ? computeSelectionStats(normSel, (r, c) => lookupCell(r, c).text)
+        : { cellCount: 0, numericCount: 0, sum: 0, avg: 0 },
+    [selectionLoaded, normSel, lookupCell, paintTick],
   );
 
   const copySelection = useCallback(() => {
-    const truncated =
-      normSel.r1 - normSel.r0 > 2000 || normSel.c1 - normSel.c0 > 200;
-    const payload =
-      normSel.r0 === normSel.r1 && normSel.c0 === normSel.c1
-        ? selectedCellInfo.text
-        : serializeSelectionTsv(normSel, (r, c) => lookupCell(r, c).text);
     const showNotice = (notice: 'copied' | 'failed' | 'truncated') => {
       setCopyNotice(notice);
-      window.setTimeout(() => setCopyNotice(null), 2400);
+      if (copyNoticeTimerRef.current !== null) {
+        window.clearTimeout(copyNoticeTimerRef.current);
+      }
+      copyNoticeTimerRef.current = window.setTimeout(() => {
+        copyNoticeTimerRef.current = null;
+        setCopyNotice(null);
+      }, 2400);
     };
     if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
       showNotice('failed');
       return;
     }
-    void navigator.clipboard
-      .writeText(payload)
-      .then(() => showNotice(truncated ? 'truncated' : 'copied'))
-      .catch(() => showNotice('failed'));
-  }, [normSel, selectedCellInfo.text, lookupCell]);
+
+    const rowCap = Math.min(normSel.r1, normSel.r0 + 2000);
+    const colCap = Math.min(normSel.c1, normSel.c0 + 200);
+    const truncated = normSel.r1 - normSel.r0 > 2000 || normSel.c1 - normSel.c0 > 200;
+    const boundedSel: NormalizedSelection = {
+      r0: normSel.r0,
+      c0: normSel.c0,
+      r1: rowCap,
+      c1: colCap,
+    };
+    const needed = enumerateRangeChunks(boundedSel, totalRows, totalCols);
+    const localChunks = new Map<string, SheetRangeResponse>();
+    const missing: ChunkCoord[] = [];
+    for (const { cr, cc } of needed) {
+      const hit = chunkCacheRef.current.getChunk(cr, cc);
+      if (hit) {
+        localChunks.set(`${cr}:${cc}`, hit);
+      } else {
+        missing.push({ cr, cc });
+      }
+    }
+
+    const serializeAndWrite = (chunksMap: Map<string, SheetRangeResponse>) => {
+      const getText = (r: number, c: number): string => {
+        const cr = Math.floor(r / CHUNK_ROWS);
+        const cc = Math.floor(c / CHUNK_COLS);
+        const chunk = chunksMap.get(`${cr}:${cc}`);
+        return chunk ? readCellFromRange(chunk, r, c).text : '';
+      };
+      const payload =
+        boundedSel.r0 === boundedSel.r1 && boundedSel.c0 === boundedSel.c1
+          ? getText(boundedSel.r0, boundedSel.c0)
+          : serializeSelectionTsv(boundedSel, getText);
+      void navigator.clipboard
+        .writeText(payload)
+        .then(() => {
+          if (!unmountedRef.current) showNotice(truncated ? 'truncated' : 'copied');
+        })
+        .catch(() => {
+          if (!unmountedRef.current) showNotice('failed');
+        });
+    };
+
+    if (missing.length === 0) {
+      serializeAndWrite(localChunks);
+      return;
+    }
+
+    const copySeq = ++copySeqRef.current;
+    const expectedSheetKey = sheetKeyRef.current;
+    void (async () => {
+      let nextIdx = 0;
+      const workerCount = Math.min(4, missing.length);
+      try {
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (nextIdx < missing.length) {
+              const current = missing[nextIdx];
+              nextIdx += 1;
+              if (!current) return;
+              const res = await fetchChunk(current.cr, current.cc);
+              localChunks.set(`${current.cr}:${current.cc}`, res);
+            }
+          }),
+        );
+      } catch {
+        if (
+          copySeqRef.current === copySeq &&
+          sheetKeyRef.current === expectedSheetKey &&
+          !unmountedRef.current
+        ) {
+          showNotice('failed');
+        }
+        return;
+      }
+      if (
+        copySeqRef.current !== copySeq ||
+        sheetKeyRef.current !== expectedSheetKey ||
+        unmountedRef.current
+      ) {
+        return;
+      }
+      serializeAndWrite(localChunks);
+    })();
+  }, [normSel, totalRows, totalCols, fetchChunk]);
 
   const moveSelection = useCallback(
     (nextR: number, nextC: number, extend: boolean) => {
@@ -347,9 +551,25 @@ export function SpreadsheetCanvasView({
       }
       if (c < colStart + freezeCols && c >= freezeCols) {
         setColStart(Math.max(0, c - freezeCols));
+      } else {
+        const nonFrozenCols = visCols.filter((vc) => !vc.frozen);
+        const lastVisCol = nonFrozenCols[nonFrozenCols.length - 1]?.col;
+        if (lastVisCol !== undefined && c >= lastVisCol) {
+          setColStart(Math.max(freezeCols, c - Math.max(1, nonFrozenCols.length - 2)));
+        }
       }
     },
-    [totalRows, totalCols, rowStart, colStart, freezeRows, freezeCols, visibleRowCapacity, onStateChange],
+    [
+      totalRows,
+      totalCols,
+      rowStart,
+      colStart,
+      freezeRows,
+      freezeCols,
+      visibleRowCapacity,
+      visCols,
+      onStateChange,
+    ],
   );
 
   const f3StepRef = useRef<(delta: -1 | 1) => void>(() => {});
@@ -567,52 +787,10 @@ export function SpreadsheetCanvasView({
     };
   });
 
-  const activeMergeList = useMemo(() => {
-    const merged = chunkCacheRef.current.collectMerges();
-    if (rangeData?.merges) {
-      const seen = new Set(merged.map((m) => `${m.start_row}:${m.start_col}:${m.end_row}:${m.end_col}`));
-      for (const m of rangeData.merges) {
-        const k = `${m.start_row}:${m.start_col}:${m.end_row}:${m.end_col}`;
-        if (!seen.has(k)) merged.push(m);
-      }
-    }
-    return merged;
-  }, [rangeData, paintTick]);
-
-  // Visible columns & rows descriptors (supports frozen cols + frozen rows)
-  const visCols = useMemo(() => {
-    const out: { col: number; x: number; w: number; frozen: boolean }[] = [];
-    let curX = ROW_GUTTER;
-    const maxCols = Math.max(totalCols, colStart + 16);
-    for (let c = 0; c < Math.min(freezeCols, maxCols) && curX < viewportSize.w; c += 1) {
-      const cw = getColWidth(c);
-      out.push({ col: c, x: curX, w: cw, frozen: true });
-      curX += cw;
-    }
-    for (let c = Math.max(colStart, freezeCols); c < maxCols && curX < viewportSize.w; c += 1) {
-      const cw = getColWidth(c);
-      out.push({ col: c, x: curX, w: cw, frozen: false });
-      curX += cw;
-    }
-    return out;
-  }, [colStart, freezeCols, totalCols, viewportSize.w, getColWidth]);
-
-  const visRows = useMemo(() => {
-    const out: { row: number; y: number; h: number; frozen: boolean }[] = [];
-    let curY = HEADER_H;
-    for (let r = 0; r < Math.min(freezeRows, totalRows || freezeRows) && curY < viewportSize.h; r += 1) {
-      const rh = getRowHeight(r);
-      out.push({ row: r, y: curY, h: rh, frozen: true });
-      curY += rh;
-    }
-    const bodyStart = Math.max(rowStart, freezeRows);
-    for (let r = bodyStart; (totalRows === 0 || r < totalRows) && curY < viewportSize.h; r += 1) {
-      const rh = getRowHeight(r);
-      out.push({ row: r, y: curY, h: rh, frozen: false });
-      curY += rh;
-    }
-    return out;
-  }, [rowStart, freezeRows, totalRows, viewportSize.h, getRowHeight]);
+  const activeMergeList = useMemo(
+    () => chunkCacheRef.current.collectMerges(),
+    [docId, sheetIndex, paintTick],
+  );
 
   const hitTestGrid = useCallback(
     (clickX: number, clickY: number): { row: number; col: number } | null => {
@@ -1041,9 +1219,10 @@ export function SpreadsheetCanvasView({
           )}
           <div
             data-testid="office-cell-value"
+            data-loaded={selectedCellInfo.loaded ? 'true' : 'false'}
             className="min-w-0 flex-1 truncate rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-2 py-0.5 font-mono text-[11px]"
           >
-            {selectedCellInfo.text || t('office_viewer.cell_empty')}
+            {selectedCellInfo.loaded ? selectedCellInfo.text || t('office_viewer.cell_empty') : '\u00A0'}
           </div>
         </div>
       </div>
@@ -1167,7 +1346,7 @@ export function SpreadsheetCanvasView({
             {formatOfficeComplexNotice(info, t)}
           </span>
         )}
-        {isMultiSelected && selectionStats.numericCount > 0 && (
+        {isMultiSelected && selectionLoaded && selectionStats.numericCount > 0 && (
           <span data-testid="office-selection-stats" className="ov-num font-mono text-[11px]">
             {t('office_viewer.selection_stats', {
               count: selectionStats.cellCount,
@@ -1234,8 +1413,7 @@ export function SpreadsheetCanvasView({
               setSearchTotalHits(0);
               setSearchTruncated(false);
               setSearchError(false);
-              setRangeData(null);
-              setHeaderRangeData(null);
+              setSheetMeta(null);
               setRangeError(false);
               setSheetIndex(sh.index);
               setFreezeOverride(null);
