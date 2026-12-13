@@ -1,3 +1,4 @@
+use crate::remote_image::fetch_allowed_remote_image;
 use crate::state::AppState;
 use std::sync::Arc;
 use tauri::{http::Response, Manager, UriSchemeContext, UriSchemeResponder};
@@ -35,6 +36,24 @@ fn asset_cache_control(path: &str, query: Option<&str>) -> &'static str {
     }
 }
 
+fn parse_remote_image_query(query: Option<&str>) -> Option<(u64, String)> {
+    let q = query?;
+    let dummy =
+        tauri::Url::parse(&format!("http://omniview-asset.localhost/remote-img?{q}")).ok()?;
+    let mut doc_id: Option<u64> = None;
+    let mut url: Option<String> = None;
+    for (k, v) in dummy.query_pairs() {
+        match k.as_ref() {
+            "doc_id" => doc_id = v.parse::<u64>().ok(),
+            "url" if !v.is_empty() => {
+                url = Some(v.into_owned());
+            }
+            _ => {}
+        }
+    }
+    Some((doc_id?, url?))
+}
+
 pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: tauri::http::Request<Vec<u8>>,
@@ -46,6 +65,28 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
         return;
     }
     let query = request.uri().query().map(ToString::to_string);
+    if path.trim_end_matches('/') == "/remote-img" {
+        let Some((doc_id, remote_url)) = parse_remote_image_query(query.as_deref()) else {
+            responder.respond(empty_404());
+            return;
+        };
+        let allowlist = Arc::clone(&ctx.app_handle().state::<AppState>().remote_image_allowlist);
+        tauri::async_runtime::spawn_blocking(move || {
+            let resp = match fetch_allowed_remote_image(&allowlist, doc_id, &remote_url) {
+                Ok(payload) => Response::builder()
+                    .status(200)
+                    .header("Content-Type", payload.mime)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Cache-Control", "no-store")
+                    .body(payload.bytes)
+                    .unwrap_or_else(|_| Response::new(Vec::new())),
+                Err(_) => empty_404(),
+            };
+            responder.respond(resp);
+        });
+        return;
+    }
     let cache_control = asset_cache_control(&path, query.as_deref());
     let engine = Arc::clone(&ctx.app_handle().state::<AppState>().engine);
     tauri::async_runtime::spawn_blocking(move || {
@@ -176,6 +217,7 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
 mod tests {
     use super::{
         asset_cache_control, epub_cache_control, is_internal_only_asset_path, parse_byte_range,
+        parse_remote_image_query,
     };
 
     #[test]
@@ -235,5 +277,18 @@ mod tests {
         assert_eq!(parse_byte_range("bytes=-200", 1000), Some((800, 999)));
         assert_eq!(parse_byte_range("bytes=1000-1200", 1000), None);
         assert_eq!(parse_byte_range("bytes=500-200", 1000), None);
+    }
+
+    #[test]
+    fn parses_remote_img_proxy_query_params() {
+        assert_eq!(
+            parse_remote_image_query(Some(
+                "doc_id=42&url=https%3A%2F%2Fcdn.example.com%2Fa.png%3Fw%3D800"
+            )),
+            Some((42, "https://cdn.example.com/a.png?w=800".to_string()))
+        );
+        assert!(parse_remote_image_query(Some("doc_id=bad&url=https://a.com/a.png")).is_none());
+        assert!(parse_remote_image_query(Some("doc_id=42&url=")).is_none());
+        assert!(parse_remote_image_query(None).is_none());
     }
 }

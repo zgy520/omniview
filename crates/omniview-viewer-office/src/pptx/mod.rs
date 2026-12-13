@@ -103,6 +103,7 @@ pub struct PptxDoc {
     slide_emu_h: f64,
     theme: PptxTheme,
     pub has_complex_elements: bool,
+    pub complex_element_reasons: Vec<String>,
     pub media: LazyMediaStore,
     cache: Mutex<SlideCache>,
 }
@@ -167,17 +168,20 @@ impl PptxDoc {
 
         // Fast lightweight title & complexity scan only (shapes/layouts/notes are parsed lazily on get_slide).
         let mut summaries = Vec::with_capacity(slide_paths.len());
-        let mut has_complex_elements = false;
+        let mut complex_reasons = std::collections::BTreeSet::new();
         for (idx, slide_path) in slide_paths.iter().enumerate() {
             let slide_xml = read_zip_text_limited(&mut archive, slide_path, MAX_TEXT_ENTRY_BYTES)?;
-            if !has_complex_elements
-                && (slide_xml.contains("<c:chart")
-                    || slide_xml.contains(":chart")
-                    || slide_xml.contains("<dgm:")
-                    || slide_xml.contains("oleObj")
-                    || slide_xml.contains("AlternateContent"))
-            {
-                has_complex_elements = true;
+            if slide_xml.contains("<c:chart") || slide_xml.contains(":chart") {
+                complex_reasons.insert("charts".to_string());
+            }
+            if slide_xml.contains("<dgm:") {
+                complex_reasons.insert("smartart".to_string());
+            }
+            if slide_xml.contains("oleObj") {
+                complex_reasons.insert("ole_objects".to_string());
+            }
+            if slide_xml.contains("AlternateContent") {
+                complex_reasons.insert("text_boxes".to_string());
             }
             let title = extract_quick_slide_title(&slide_xml)
                 .filter(|s| !s.trim().is_empty())
@@ -187,6 +191,20 @@ impl PptxDoc {
                 title,
             });
         }
+        for i in 0..archive.len() {
+            if let Ok(entry) = archive.by_index(i) {
+                let name = entry.name();
+                if name.starts_with("ppt/charts/") {
+                    complex_reasons.insert("charts".to_string());
+                } else if name.starts_with("ppt/comments/") {
+                    complex_reasons.insert("comments".to_string());
+                } else if name.starts_with("ppt/diagrams/") {
+                    complex_reasons.insert("smartart".to_string());
+                }
+            }
+        }
+        let complex_element_reasons: Vec<String> = complex_reasons.into_iter().collect();
+        let has_complex_elements = !complex_element_reasons.is_empty();
 
         let media = LazyMediaStore::new(Arc::clone(&resource), HashMap::new());
         Ok(Self {
@@ -200,6 +218,7 @@ impl PptxDoc {
             slide_emu_h,
             theme,
             has_complex_elements,
+            complex_element_reasons,
             media,
             cache: Mutex::new(SlideCache::new()),
         })

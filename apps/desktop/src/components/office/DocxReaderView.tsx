@@ -22,7 +22,7 @@ import {
   IconWidthCentered,
 } from '../Icons';
 import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
-import { rewriteOfficeMediaHtml } from './officeHelpers';
+import { formatOfficeComplexNotice, rewriteOfficeMediaHtml } from './officeHelpers';
 
 const LONG_DOCX_HTML_CHARS = 256_000;
 
@@ -526,9 +526,10 @@ export function DocxReaderView({
         {info.has_complex_elements && (
           <span
             data-testid="office-complex-notice"
+            title={formatOfficeComplexNotice(info, t)}
             className="hidden min-w-0 truncate text-[11px] md:inline"
           >
-            {t('office_viewer.complex_notice')}
+            {formatOfficeComplexNotice(info, t)}
           </span>
         )}
       </ViewerStatusItems>

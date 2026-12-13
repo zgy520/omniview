@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; font-src 'self' data: blob: omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; img-src 'self' data: blob: omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost https:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none';"
+      "csp": "default-src 'self' omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; font-src 'self' data: blob: omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; img-src 'self' data: blob: omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none';"
     }
   },
   "bundle": {
@@ -47,12 +47,12 @@
         "role": "Viewer"
       },
       {
-        "ext": ["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tif", "tiff", "svg"],
+        "ext": ["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tif", "tiff", "svg", "avif"],
         "name": "Image File",
         "role": "Viewer"
       },
       {
-        "ext": ["txt", "log", "md", "markdown", "json", "csv", "tsv"],
+        "ext": ["txt", "log", "md", "markdown", "json", "csv", "tsv", "xml", "yaml", "yml", "toml", "ini"],
         "name": "Text Document",
         "role": "Viewer"
       }

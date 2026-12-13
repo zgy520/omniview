@@ -52,7 +52,9 @@
     "open_cta": "選擇檔案開啟",
     "recent_heading": "最近開啟",
     "recent_count": "{count, plural, =0 {暫無最近檔案} other {共 {count} 個最近檔案}}",
-    "empty_recent": "尚未開啟過任何檔案"
+    "empty_recent": "尚未開啟過任何檔案",
+    "recent_clear_all": "清除記錄",
+    "recent_remove_item": "從最近開啟中移除"
   },
   "viewer": {
     "phase0_notice": "Phase 0 微核心骨架已就緒（具體格式渲染器將於 Slice 1~5 接入）",
@@ -455,7 +457,9 @@
     "csv_col_stats_window_suffix": "（目前視窗 {rows, number} 列）",
     "export_failed": "匯出失敗，請檢查目標路徑或重試。",
     "filter_indexing_partial": "（索引中）",
-    "zoom_presets": "縮放預設"
+    "zoom_presets": "縮放預設",
+    "load_more_line": "載入此行更多內容",
+    "md_remote_images_blocked_hosts": "{count, plural, other {為保護隱私，已封鎖來自 {hosts} 的 # 張遠端圖片}}"
   },
   "image_viewer": {
     "prev": "上一張",
@@ -870,7 +874,7 @@
     "cell_empty": "(空白)",
     "outline_toggle": "大綱",
     "empty_outline": "此文件沒有標題大綱",
-    "complex_notice": "目前為輕量極速預覽模式，部分複雜文字方塊、圖表或公式可能以簡化版面呈現。",
+    "complex_notice": "極速預覽模式：圖表、註解、追蹤修訂或複雜排版等元素可能會被簡化或略過。",
     "prev_slide": "上一頁",
     "next_slide": "下一頁",
     "slide_counter": "第 {current} / {total} 頁",
@@ -888,7 +892,17 @@
     "zoom_out": "縮小",
     "zoom_presets": "縮放預設",
     "zoom_percent": "{zoom}%",
-    "search_truncated": "已顯示 {shown} / 共 {total} 項"
+    "search_truncated": "已顯示 {shown} / 共 {total} 項",
+    "complex_notice_with_reasons": "極速預覽模式：偵測到 {reasons}，可能會被簡化或略過。",
+    "reason_charts": "圖表",
+    "reason_comments": "註解",
+    "reason_tracked_changes": "追蹤修訂",
+    "reason_conditional_formatting": "條件式格式",
+    "reason_pivot_tables": "樞紐分析表",
+    "reason_text_boxes": "文字方塊",
+    "reason_math": "公式",
+    "reason_smartart": "SmartArt 圖形",
+    "reason_ole_objects": "內嵌物件"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",
@@ -967,7 +981,8 @@
     "global_hotkey_status_active": "已全域生效：{shortcut}",
     "global_hotkey_status_conflict": "快速鍵 {shortcut} 已被其他軟體佔用，請切換備用組合鍵",
     "global_hotkey_status_off": "全域快速鍵已關閉（僅在軟體內可用）",
-    "global_hotkey_status_local": "目前僅在應用程式視窗內可用：{shortcut}"
+    "global_hotkey_status_local": "目前僅在應用程式視窗內可用：{shortcut}",
+    "global_hotkey_enable_cta": "啟用全域快捷鍵 ({shortcut})"
   },
   "tray": {
     "open": "開啟 OmniView",
@@ -1016,5 +1031,10 @@
     "PLUGIN_VERIFICATION_FAILED": "外掛完整性驗證失敗：{plugin_id}",
     "ENTITLEMENT_REQUIRED": "此功能需要升級訂閱權益",
     "INTERNAL_ERROR": "發生內部錯誤（代碼：{detail}）"
+  },
+  "settings": {
+    "history_privacy_title": "歷史記錄與隱私",
+    "record_recent_toggle": "記錄最近開啟的檔案歷史",
+    "restore_session_toggle": "啟動時還原上次未關閉的分頁"
   }
 }

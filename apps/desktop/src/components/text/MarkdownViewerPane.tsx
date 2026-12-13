@@ -9,7 +9,11 @@ import {
   type MutableRefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { buildMarkdownLocalImageUrl, engineClient } from '../../services/engineClient';
+import {
+  buildMarkdownLocalImageUrl,
+  buildMarkdownRemoteImageProxyUrl,
+  engineClient,
+} from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
 import { IconChevronLeft, IconChevronRight } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
@@ -54,6 +58,7 @@ import {
   hasRemoteImageConsent,
   isLoadableRemoteImage,
   remoteImageHost,
+  remoteImageHostname,
   type RemoteImageState,
 } from './utils/remoteImages';
 import { resolveFenceLanguage } from './utils/syntaxHighlight';
@@ -214,9 +219,10 @@ export function MarkdownViewerPane({
   const [previewLineCount, setPreviewLineCount] = useState(2000);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt: string } | null>(null);
   const [remoteImageCount, setRemoteImageCount] = useState(0);
-  // Consent lives outside React (per document opening); this re-renders after granting it.
-  const [, setRemoteConsentTick] = useState(0);
-  const remoteImagesAllowed = hasRemoteImageConsent(docId);
+  const [blockedRemoteCount, setBlockedRemoteCount] = useState(0);
+  const [blockedRemoteHosts, setBlockedRemoteHosts] = useState<string[]>([]);
+  // Consent lives outside React (per document opening and host); this re-renders after granting it.
+  const [remoteConsentTick, setRemoteConsentTick] = useState(0);
 
   const copyLabel = t('text_viewer.md_copy_code');
   const copiedLabel = t('text_viewer.json_copied');
@@ -703,10 +709,13 @@ export function MarkdownViewerPane({
       article.querySelectorAll<HTMLImageElement>(`img[${REMOTE_IMAGE_ATTR}]`),
     );
     setRemoteImageCount(images.length);
+    let blockedCount = 0;
+    const hostSet = new Set<string>();
     const cleanups: Array<() => void> = [];
     for (const img of images) {
       const url = img.getAttribute(REMOTE_IMAGE_ATTR) ?? '';
       const host = remoteImageHost(url);
+      const hostname = remoteImageHostname(url);
       const existing = img.previousElementSibling;
       const placeholder =
         existing instanceof HTMLElement && existing.classList.contains(REMOTE_IMAGE_PLACEHOLDER_CLASS)
@@ -730,12 +739,23 @@ export function MarkdownViewerPane({
         placeholder.title = t(titleKey, { host });
       };
 
-      if (!remoteImagesAllowed) {
-        setState('blocked');
+      const anyHostConsented = hasRemoteImageConsent(docId);
+      if (!isLoadableRemoteImage(url)) {
+        if (!anyHostConsented) {
+          blockedCount += 1;
+          setState('blocked');
+        } else {
+          setState('insecure');
+        }
         continue;
       }
-      if (!isLoadableRemoteImage(url)) {
-        setState('insecure');
+      const hostAllowed = hostname ? hasRemoteImageConsent(docId, hostname) : anyHostConsented;
+      if (!hostAllowed) {
+        blockedCount += 1;
+        if (hostname) {
+          hostSet.add(hostname);
+        }
+        setState('blocked');
         continue;
       }
       const previous = img.getAttribute(REMOTE_IMAGE_STATE_ATTR);
@@ -754,23 +774,41 @@ export function MarkdownViewerPane({
         img.removeEventListener('load', onLoad);
         img.removeEventListener('error', onError);
       });
+      const proxyUrl = buildMarkdownRemoteImageProxyUrl(docId, url);
       setState('loading');
-      if (img.getAttribute('src') !== url) {
-        img.setAttribute('src', url);
+      if (img.getAttribute('src') !== proxyUrl) {
+        img.setAttribute('src', proxyUrl);
       } else if (img.complete) {
         // Finished while this effect was being re-run.
         setState(img.naturalWidth > 0 ? 'loaded' : 'failed');
       }
     }
+    setBlockedRemoteCount(blockedCount);
+    setBlockedRemoteHosts(Array.from(hostSet));
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [docId, html, remoteImagesAllowed, t]);
+  }, [docId, html, remoteConsentTick, t]);
+
+  const allowHostsForDoc = useCallback(
+    async (hosts: string[]) => {
+      for (const h of hosts) {
+        await engineClient.remoteImageAllowHost(docId, h).catch(() => {});
+        grantRemoteImageConsent(docId, h);
+      }
+      setRemoteConsentTick((n) => n + 1);
+    },
+    [docId],
+  );
 
   const handleLoadRemoteImages = useCallback(() => {
+    if (blockedRemoteHosts.length > 0) {
+      void allowHostsForDoc(blockedRemoteHosts);
+      return;
+    }
     grantRemoteImageConsent(docId);
     setRemoteConsentTick((n) => n + 1);
-  }, [docId]);
+  }, [allowHostsForDoc, blockedRemoteHosts, docId]);
 
   const onReaderSearchCountChangeRef = useRef(onReaderSearchCountChange);
   onReaderSearchCountChangeRef.current = onReaderSearchCountChange;
@@ -1166,23 +1204,42 @@ export function MarkdownViewerPane({
           )}
         </div>
       )}
-      {remoteImageCount > 0 && !remoteImagesAllowed && (
+      {remoteImageCount > 0 && blockedRemoteCount > 0 && (
         <div
           data-testid="md-remote-images-banner"
           role="status"
-          className="flex items-center justify-between gap-2 border-b border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
         >
-          <span className="min-w-0">
-            {t('text_viewer.md_remote_images_blocked', { count: remoteImageCount })}
+          <span className="min-w-0 break-all">
+            {blockedRemoteHosts.length > 0
+              ? t('text_viewer.md_remote_images_blocked_hosts', {
+                  count: blockedRemoteCount,
+                  hosts: blockedRemoteHosts.join(', '),
+                })
+              : t('text_viewer.md_remote_images_blocked', { count: blockedRemoteCount })}
           </span>
-          <button
-            type="button"
-            data-testid="md-remote-images-load-btn"
-            onClick={handleLoadRemoteImages}
-            className="ov-btn-ghost border border-[var(--ov-border)] px-2 text-[11px]"
-          >
-            {t('text_viewer.md_remote_images_load')}
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {blockedRemoteHosts.length > 1 &&
+              blockedRemoteHosts.map((host) => (
+                <button
+                  key={host}
+                  type="button"
+                  data-testid={`md-remote-host-allow-${host}`}
+                  onClick={() => void allowHostsForDoc([host])}
+                  className="ov-btn-ghost border border-[var(--ov-border)] px-2 text-[11px]"
+                >
+                  {host}
+                </button>
+              ))}
+            <button
+              type="button"
+              data-testid="md-remote-images-load-btn"
+              onClick={handleLoadRemoteImages}
+              className="ov-btn-ghost border border-[var(--ov-border)] px-2 text-[11px]"
+            >
+              {t('text_viewer.md_remote_images_load')}
+            </button>
+          </div>
         </div>
       )}
 

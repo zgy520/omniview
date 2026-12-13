@@ -92,7 +92,7 @@ interface WebImageDecoderInstance {
     selectedTrack: { frameCount: number } | null;
   };
   decode: (opts: { frameIndex: number }) => Promise<{
-    image: CanvasImageSource & { close(): void };
+    image: CanvasImageSource & { close(): void; duration?: number | null };
   }>;
   close: () => void;
 }
@@ -201,6 +201,12 @@ export function ImageViewer({
   const [animPaused, setAnimPaused] = useState<boolean>(false);
   const [animFrameIndex, setAnimFrameIndex] = useState<number>(0);
   const [animFrameCount, setAnimFrameCount] = useState<number | null>(null);
+  const [animCanvasReady, setAnimCanvasReady] = useState<boolean>(false);
+  const animPlayTimerRef = useRef<number | null>(null);
+  const animFrameIndexRef = useRef<number>(0);
+  const animFrameCountRef = useRef<number | null>(null);
+  animFrameIndexRef.current = animFrameIndex;
+  animFrameCountRef.current = animFrameCount;
   const [eyedropperLocked, setEyedropperLocked] = useState<boolean>(false);
   const [altHeld, setAltHeld] = useState<boolean>(false);
   const [probeSample, setProbeSample] = useState<{
@@ -316,6 +322,11 @@ export function ImageViewer({
     setAnimPaused(false);
     setAnimFrameIndex(0);
     setAnimFrameCount(null);
+    setAnimCanvasReady(false);
+    if (animPlayTimerRef.current !== null) {
+      window.clearTimeout(animPlayTimerRef.current);
+      animPlayTimerRef.current = null;
+    }
     setProbeSample(null);
     eyedropperCacheRef.current = null;
     lastTileSignatureRef.current = '';
@@ -331,6 +342,10 @@ export function ImageViewer({
       stopInertia();
       animSeqRef.current += 1;
       animDecoderEpochRef.current += 1;
+      if (animPlayTimerRef.current !== null) {
+        window.clearTimeout(animPlayTimerRef.current);
+        animPlayTimerRef.current = null;
+      }
       animDecoderPromiseRef.current = null;
       animDecoderRef.current?.close();
       animDecoderRef.current = null;
@@ -707,19 +722,24 @@ export function ImageViewer({
   }, [info, animSupported, tab.doc_id]);
 
   const showAnimFrame = useCallback(
-    async (targetIdx: number) => {
-      if (!info) return;
+    async (targetIdx: number): Promise<number | null> => {
+      if (!info) return null;
       const seq = ++animSeqRef.current;
       try {
         const decoder = await ensureAnimDecoder();
-        if (!decoder || seq !== animSeqRef.current) return;
-        const total = decoder.tracks.selectedTrack?.frameCount ?? animFrameCount ?? 1;
+        if (!decoder || seq !== animSeqRef.current) return null;
+        const total = decoder.tracks.selectedTrack?.frameCount ?? animFrameCountRef.current ?? 1;
         const wrapped = ((targetIdx % total) + total) % total;
         const decoded = await decoder.decode({ frameIndex: wrapped });
         if (seq !== animSeqRef.current) {
           decoded.image.close();
-          return;
+          return null;
         }
+        const rawDurUs = decoded.image.duration;
+        const delayMs =
+          typeof rawDurUs === 'number' && Number.isFinite(rawDurUs) && rawDurUs > 0
+            ? Math.max(20, Math.round(rawDurUs / 1000))
+            : 100;
         const canvas = animCanvasRef.current;
         if (canvas) {
           canvas.width = info.width;
@@ -730,14 +750,46 @@ export function ImageViewer({
         }
         decoded.image.close();
         eyedropperCacheRef.current = null;
+        animFrameIndexRef.current = wrapped;
+        animFrameCountRef.current = total;
+        setAnimCanvasReady(true);
         setAnimFrameIndex(wrapped);
         setAnimFrameCount(total);
+        return delayMs;
       } catch {
-        // Ignore decode errors on malformed/unsupported animated frames
+        setAnimCanvasReady(false);
+        return null;
       }
     },
-    [info, ensureAnimDecoder, animFrameCount],
+    [info, ensureAnimDecoder],
   );
+
+  useEffect(() => {
+    if (!animSupported || animPaused) {
+      if (animPlayTimerRef.current !== null) {
+        window.clearTimeout(animPlayTimerRef.current);
+        animPlayTimerRef.current = null;
+      }
+      return undefined;
+    }
+    let cancelled = false;
+    const stepLoop = async (targetIdx: number) => {
+      const delayMs = await showAnimFrame(targetIdx);
+      if (cancelled || delayMs === null) return;
+      animPlayTimerRef.current = window.setTimeout(() => {
+        if (cancelled) return;
+        void stepLoop(animFrameIndexRef.current + 1);
+      }, delayMs);
+    };
+    void stepLoop(animFrameIndexRef.current);
+    return () => {
+      cancelled = true;
+      if (animPlayTimerRef.current !== null) {
+        window.clearTimeout(animPlayTimerRef.current);
+        animPlayTimerRef.current = null;
+      }
+    };
+  }, [animSupported, animPaused, showAnimFrame]);
 
   const toggleAnimPause = useCallback(() => {
     if (!animSupported) return;
@@ -745,19 +797,27 @@ export function ImageViewer({
       setAnimPaused(false);
       eyedropperCacheRef.current = null;
     } else {
+      if (animPlayTimerRef.current !== null) {
+        window.clearTimeout(animPlayTimerRef.current);
+        animPlayTimerRef.current = null;
+      }
       setAnimPaused(true);
-      void showAnimFrame(animFrameIndex);
+      void showAnimFrame(animFrameIndexRef.current);
     }
-  }, [animSupported, animPaused, animFrameIndex, showAnimFrame]);
+  }, [animSupported, animPaused, showAnimFrame]);
 
   const stepAnimFrame = useCallback(
     (delta: number) => {
       if (!animSupported) return;
-      const nextBase = animFrameIndex + delta;
+      if (animPlayTimerRef.current !== null) {
+        window.clearTimeout(animPlayTimerRef.current);
+        animPlayTimerRef.current = null;
+      }
+      const nextBase = animFrameIndexRef.current + delta;
       setAnimPaused(true);
       void showAnimFrame(nextBase);
     },
-    [animSupported, animFrameIndex, showAnimFrame],
+    [animSupported, showAnimFrame],
   );
 
   const handleCopyImage = useCallback(async () => {
@@ -1546,14 +1606,16 @@ export function ImageViewer({
                   draggable={false}
                   onLoad={handleBaseImageReady}
                   onError={handleBaseImageError}
-                  className={`block h-full w-full select-none object-contain ${animPaused ? 'invisible' : ''}`}
+                  className={`block h-full w-full select-none object-contain ${
+                    animSupported && (animPaused || animCanvasReady) ? 'invisible' : ''
+                  }`}
                   style={imgStyle}
                 />
               )}
-              {animPaused && (
+              {animSupported && (animPaused || animCanvasReady) && (
                 <canvas
                   ref={animCanvasRef}
-                  data-testid="image-anim-paused-canvas"
+                  data-testid={animPaused ? 'image-anim-paused-canvas' : 'image-anim-live-canvas'}
                   width={info.width}
                   height={info.height}
                   className="pointer-events-none absolute inset-0 block h-full w-full"

@@ -392,6 +392,7 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
         canvas_width: 960,
         canvas_height: 540,
         has_complex_elements: false,
+        complex_element_reasons: [],
       });
       const officeSlot = document.createElement('div');
       const officeStatus = document.createElement('div');

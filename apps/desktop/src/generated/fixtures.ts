@@ -377,6 +377,7 @@ export const samples = {
       "aspect_ratio": 1.7777777777777777,
       "canvas_height": 540.0,
       "canvas_width": 960.0,
+      "complex_element_reasons": [],
       "docx_outline": [],
       "docx_page_layout": null,
       "format_ext": "xlsx",
@@ -399,6 +400,10 @@ export const samples = {
       "aspect_ratio": 1.7777777777777777,
       "canvas_height": 540.0,
       "canvas_width": 960.0,
+      "complex_element_reasons": [
+        "charts",
+        "comments"
+      ],
       "docx_outline": [
         {
           "level": 1,
@@ -427,6 +432,7 @@ export const samples = {
       "aspect_ratio": 1.7777777777777777,
       "canvas_height": 540.0,
       "canvas_width": 960.0,
+      "complex_element_reasons": [],
       "docx_outline": [],
       "docx_page_layout": null,
       "format_ext": "pptx",
@@ -446,6 +452,7 @@ export const samples = {
       "aspect_ratio": 1.7777777777777777,
       "canvas_height": 540.0,
       "canvas_width": 960.0,
+      "complex_element_reasons": [],
       "docx_outline": [],
       "docx_page_layout": null,
       "format_ext": "doc",

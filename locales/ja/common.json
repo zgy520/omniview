@@ -52,7 +52,9 @@
     "open_cta": "ファイルを選択",
     "recent_heading": "最近のファイル",
     "recent_count": "{count, plural, =0 {最近のファイルはありません} other {{count} 件の最近のファイル}}",
-    "empty_recent": "まだファイルを開いていません"
+    "empty_recent": "まだファイルを開いていません",
+    "recent_clear_all": "履歴を消去",
+    "recent_remove_item": "履歴から削除"
   },
   "viewer": {
     "phase0_notice": "Phase 0 マイクロカーネル稼働中（各形式ビューアは Slice 1〜5 で順次追加）",
@@ -455,7 +457,9 @@
     "csv_col_stats_window_suffix": "（表示範囲 {rows, number} 行）",
     "export_failed": "エクスポートに失敗しました。保存先を確認して再試行してください。",
     "filter_indexing_partial": "（インデックス作成中）",
-    "zoom_presets": "ズームプリセット"
+    "zoom_presets": "ズームプリセット",
+    "load_more_line": "この行の続きを読み込む",
+    "md_remote_images_blocked_hosts": "{count, plural, other {プライバシー保護のため、{hosts} からのリモート画像 # 件をブロックしました}}"
   },
   "image_viewer": {
     "prev": "前へ",
@@ -870,7 +874,7 @@
     "cell_empty": "(空)",
     "outline_toggle": "見出し",
     "empty_outline": "この文書に見出しはありません",
-    "complex_notice": "軽量プレビューモードで表示中です。複雑なテキストボックスやグラフ・数式は簡易表示される場合があります。",
+    "complex_notice": "高速プレビューモード：グラフ、コメント、変更履歴、複雑なレイアウトなどは簡略化または省略される場合があります。",
     "prev_slide": "前のスライド",
     "next_slide": "次のスライド",
     "slide_counter": "スライド {current} / {total}",
@@ -888,7 +892,17 @@
     "zoom_out": "縮小",
     "zoom_presets": "ズームプリセット",
     "zoom_percent": "{zoom}%",
-    "search_truncated": "{total} 件中 {shown} 件を表示"
+    "search_truncated": "{total} 件中 {shown} 件を表示",
+    "complex_notice_with_reasons": "高速プレビューモード：{reasons} が検出されました。簡略化または省略される場合があります。",
+    "reason_charts": "グラフ",
+    "reason_comments": "コメント",
+    "reason_tracked_changes": "変更履歴",
+    "reason_conditional_formatting": "条件付き書式",
+    "reason_pivot_tables": "ピボットテーブル",
+    "reason_text_boxes": "テキストボックス",
+    "reason_math": "数式",
+    "reason_smartart": "SmartArt",
+    "reason_ole_objects": "埋め込みオブジェクト"
   },
   "palette": {
     "button_label": "コマンド (Ctrl+K)",
@@ -967,7 +981,8 @@
     "global_hotkey_status_active": "システム全体で有効：{shortcut}",
     "global_hotkey_status_conflict": "{shortcut} は他のアプリで使用中です。別のキーを選択してください",
     "global_hotkey_status_off": "グローバルホットキーは無効です（アプリ内のみ利用可能）",
-    "global_hotkey_status_local": "アプリウィンドウ内のみ有効：{shortcut}"
+    "global_hotkey_status_local": "アプリウィンドウ内のみ有効：{shortcut}",
+    "global_hotkey_enable_cta": "グローバルホットキーを有効化 ({shortcut})"
   },
   "tray": {
     "open": "OmniView を開く",
@@ -1016,5 +1031,10 @@
     "PLUGIN_VERIFICATION_FAILED": "プラグインの検証に失敗しました: {plugin_id}",
     "ENTITLEMENT_REQUIRED": "この機能には Pro プランが必要です",
     "INTERNAL_ERROR": "内部エラーが発生しました ({detail})"
+  },
+  "settings": {
+    "history_privacy_title": "履歴とプライバシー",
+    "record_recent_toggle": "最近使ったファイルを記録する",
+    "restore_session_toggle": "起動時に前回のタブを復元する"
   }
 }

@@ -587,6 +587,26 @@ impl StorageRepo {
         Ok(out)
     }
 
+    pub fn remove_recent_file(&self, device_id: &str, uri: &str) -> Result<(), AppError> {
+        let conn = self.lock_writer();
+        conn.execute(
+            "DELETE FROM device_file_bindings WHERE device_id = ?1 AND local_uri = ?2;",
+            params![device_id, uri],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn clear_recent_files(&self, device_id: &str) -> Result<(), AppError> {
+        let conn = self.lock_writer();
+        conn.execute(
+            "DELETE FROM device_file_bindings WHERE device_id = ?1;",
+            params![device_id],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
     pub fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError> {
         let conn = self.lock_reader();
         let mut stmt = conn
@@ -950,6 +970,14 @@ impl StoragePort for StorageRepo {
         limit: usize,
     ) -> Result<Vec<RecentFileSummary>, AppError> {
         StorageRepo::list_recent_files(self, device_id, limit)
+    }
+
+    fn remove_recent_file(&self, device_id: &str, uri: &str) -> Result<(), AppError> {
+        StorageRepo::remove_recent_file(self, device_id, uri)
+    }
+
+    fn clear_recent_files(&self, device_id: &str) -> Result<(), AppError> {
+        StorageRepo::clear_recent_files(self, device_id)
     }
 
     fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError> {
@@ -1902,6 +1930,66 @@ mod tests {
             repo.list_bookmarks(&rec1.file_id).expect("old bms").len(),
             1
         );
+
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_and_clear_recent_files_preserve_file_and_bookmark_records() {
+        let dir = std::env::temp_dir().join(format!("omniview_recent_rm_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let repo = StorageRepo::open(&dir.join("db.sqlite")).unwrap();
+
+        let uri1 = ResourceUri::parse("file:///D:/a.txt").unwrap();
+        let uri2 = ResourceUri::parse("file:///D:/b.txt").unwrap();
+        let rec1 = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri1,
+                "fp-a",
+                Some("hash-a"),
+                Some(10),
+                "text/plain",
+                "a.txt",
+                "0000000000000100-00000-dev-win",
+            )
+            .unwrap();
+        repo.upsert_opened_file(
+            "dev-win",
+            &uri2,
+            "fp-b",
+            Some("hash-b"),
+            Some(20),
+            "text/plain",
+            "b.txt",
+            "0000000000000110-00000-dev-win",
+        )
+        .unwrap();
+        repo.upsert_bookmark(
+            &rec1.file_id,
+            "dev-win",
+            None,
+            "Keep me",
+            &AnchorCoordinate::TextByteRange {
+                start_byte: 0,
+                end_byte: 5,
+                line_hint: Some(1),
+            },
+            "0000000000000120-00000-dev-win",
+        )
+        .unwrap();
+
+        assert_eq!(repo.list_recent_files("dev-win", 10).unwrap().len(), 2);
+        repo.remove_recent_file("dev-win", uri1.as_str()).unwrap();
+        let remaining = repo.list_recent_files("dev-win", 10).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].local_uri, uri2.as_str());
+        assert_eq!(repo.list_bookmarks(&rec1.file_id).unwrap().len(), 1);
+
+        repo.clear_recent_files("dev-win").unwrap();
+        assert!(repo.list_recent_files("dev-win", 10).unwrap().is_empty());
+        assert_eq!(repo.list_bookmarks(&rec1.file_id).unwrap().len(), 1);
 
         drop(repo);
         let _ = fs::remove_dir_all(&dir);

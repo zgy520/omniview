@@ -23,6 +23,8 @@ const MAX_RENDER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_GLOBAL_RENDER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BITMAP_DIM_F: f32 = 4096.0;
 const MAX_TEXT_CACHE_PAGES: usize = 64;
+const MAX_TEXT_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const INITIAL_PAGE_METRICS_LIMIT: u32 = 32;
 const MAX_CONTENT_BOX_CACHE_PAGES: usize = 256;
 const MAX_LINKS_CACHE_PAGES: usize = 128;
 const MAX_ANNOTATIONS_CACHE_PAGES: usize = 128;
@@ -32,6 +34,8 @@ const MAX_PDF_STREAM_BYTES: u64 = 2 * 1024 * 1024 * 1024 - 1;
 static NEXT_PDF_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 pub const GET_INFO_ACTION: &str = "pdf.get_info";
+pub const GET_INITIAL_INFO_ACTION: &str = "pdf.get_initial_info";
+pub const GET_DOCUMENT_DETAILS_ACTION: &str = "pdf.get_document_details";
 pub const LIST_ALL_ANNOTATIONS_ACTION: &str = "pdf.list_all_annotations";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +92,30 @@ pub struct PdfDocumentInfo {
     pub password_required: bool,
     pub page_count: u32,
     pub title: String,
+    pub pages: Vec<PdfPageMetric>,
+    pub outline: Vec<PdfOutlineItem>,
+    #[serde(default)]
+    pub metadata: PdfDocumentMetadata,
+    #[serde(default)]
+    pub attachments: Vec<PdfAttachmentItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PdfInitialInfo {
+    pub plugin_installed: bool,
+    pub password_required: bool,
+    pub page_count: u32,
+    pub title: String,
+    pub initial_pages: Vec<PdfPageMetric>,
+    pub encrypted: bool,
+    pub details_complete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PdfDocumentDetails {
+    pub page_count: u32,
     pub pages: Vec<PdfPageMetric>,
     pub outline: Vec<PdfOutlineItem>,
     #[serde(default)]
@@ -649,6 +677,78 @@ impl<T: Clone> BoundedPageLru<T> {
     }
 }
 
+struct BoundedBytePageLru<T: Clone> {
+    map: HashMap<u32, (T, usize)>,
+    order: VecDeque<u32>,
+    total_bytes: usize,
+    max_pages: usize,
+    max_bytes: usize,
+}
+
+impl<T: Clone> BoundedBytePageLru<T> {
+    fn new(max_pages: usize, max_bytes: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            total_bytes: 0,
+            max_pages: max_pages.max(1),
+            max_bytes: max_bytes.max(1),
+        }
+    }
+
+    fn get(&mut self, page_index: u32) -> Option<T> {
+        if let Some((hit, _)) = self.map.get(&page_index) {
+            let cloned = hit.clone();
+            if let Some(pos) = self.order.iter().position(|&k| k == page_index) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(page_index);
+            return Some(cloned);
+        }
+        None
+    }
+
+    fn insert(&mut self, page_index: u32, value: T, size_bytes: usize) {
+        let clamped_bytes = size_bytes.max(1);
+        if let Some((_, old_bytes)) = self.map.remove(&page_index) {
+            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+            if let Some(pos) = self.order.iter().position(|&k| k == page_index) {
+                self.order.remove(pos);
+            }
+        }
+        if clamped_bytes > self.max_bytes {
+            return;
+        }
+        while (self.order.len() >= self.max_pages
+            || self.total_bytes.saturating_add(clamped_bytes) > self.max_bytes)
+            && !self.order.is_empty()
+        {
+            if let Some(evict) = self.order.pop_front() {
+                if let Some((_, evicted_bytes)) = self.map.remove(&evict) {
+                    self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
+                }
+            }
+        }
+        self.map.insert(page_index, (value, clamped_bytes));
+        self.order.push_back(page_index);
+        self.total_bytes = self.total_bytes.saturating_add(clamped_bytes);
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
+fn estimate_text_spans_bytes(spans: &[PdfTextSpan]) -> usize {
+    spans
+        .iter()
+        .map(|span| span.text.len().saturating_add(64))
+        .sum::<usize>()
+        .max(64)
+}
+
 enum LockedBacking {
     Memory(Vec<u8>),
     #[allow(dead_code)]
@@ -709,6 +809,49 @@ impl PdfBackend {
             }
             Self::OutOfProcess(client) => {
                 let summary = client.get_summary()?;
+                Ok((
+                    summary.pages,
+                    summary.outline,
+                    summary.attachments,
+                    summary.metadata,
+                ))
+            }
+        }
+    }
+
+    fn get_initial_info(
+        &self,
+        max_initial_pages: u32,
+    ) -> Result<(u32, Vec<PdfPageMetric>), AppError> {
+        match self {
+            Self::InProcess(doc) => doc.initial_page_metrics(max_initial_pages),
+            Self::OutOfProcess(client) => {
+                let summary = client.get_initial_info(max_initial_pages)?;
+                Ok((summary.page_count, summary.initial_pages))
+            }
+        }
+    }
+
+    fn get_document_details(&self, cancel: &CancelToken) -> Result<PdfSummaryTuple, AppError> {
+        match self {
+            Self::InProcess(doc) => {
+                let pages = doc.page_metrics_cancellable(cancel)?;
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("pdf details cancelled"));
+                }
+                let outline = doc.outline_with_metrics_cancellable(&pages, cancel)?;
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("pdf details cancelled"));
+                }
+                let attachments = doc.list_attachments().unwrap_or_default();
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("pdf details cancelled"));
+                }
+                let metadata = doc.metadata()?;
+                Ok((pages, outline, attachments, metadata))
+            }
+            Self::OutOfProcess(client) => {
+                let summary = client.get_document_details(cancel)?;
                 Ok((
                     summary.pages,
                     summary.outline,
@@ -1007,7 +1150,7 @@ pub struct PdfViewerSession {
     info_cache: Mutex<Option<PdfDocumentInfo>>,
     info_build_lock: Mutex<()>,
     render_cache: Arc<GlobalPdfRenderCache>,
-    text_cache: Mutex<BoundedPageLru<Vec<PdfTextSpan>>>,
+    text_cache: Mutex<BoundedBytePageLru<Vec<PdfTextSpan>>>,
     content_box_cache: Mutex<BoundedPageLru<PdfContentBox>>,
     links_cache: Mutex<BoundedPageLru<Vec<PdfPageLink>>>,
     annotations_cache: Mutex<BoundedPageLru<Vec<PdfPageAnnotation>>>,
@@ -1302,7 +1445,10 @@ impl PdfViewerSession {
             info_cache: Mutex::new(None),
             info_build_lock: Mutex::new(()),
             render_cache,
-            text_cache: Mutex::new(BoundedPageLru::new(MAX_TEXT_CACHE_PAGES)),
+            text_cache: Mutex::new(BoundedBytePageLru::new(
+                MAX_TEXT_CACHE_PAGES,
+                MAX_TEXT_CACHE_BYTES,
+            )),
             content_box_cache: Mutex::new(BoundedPageLru::new(MAX_CONTENT_BOX_CACHE_PAGES)),
             links_cache: Mutex::new(BoundedPageLru::new(MAX_LINKS_CACHE_PAGES)),
             annotations_cache: Mutex::new(BoundedPageLru::new(MAX_ANNOTATIONS_CACHE_PAGES)),
@@ -1342,7 +1488,7 @@ impl PdfViewerSession {
         )
     }
 
-    pub fn attach_pdfium(&self, library_path: &Path) -> Result<PdfDocumentInfo, AppError> {
+    fn attach_pdfium_state(&self, library_path: &Path) -> Result<(), AppError> {
         let needs_load = {
             let guard = self
                 .controller
@@ -1414,6 +1560,11 @@ impl PdfViewerSession {
                 self.controller.touch_if_out_of_process();
             }
         }
+        Ok(())
+    }
+
+    pub fn attach_pdfium(&self, library_path: &Path) -> Result<PdfDocumentInfo, AppError> {
+        self.attach_pdfium_state(library_path)?;
         self.info()
     }
 
@@ -1576,6 +1727,162 @@ impl PdfViewerSession {
         };
         *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(built.clone());
         Ok(built)
+    }
+
+    pub fn initial_info(&self) -> Result<PdfInitialInfo, AppError> {
+        {
+            let guard = self
+                .controller
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            match &*guard {
+                PdfState::PendingPlugin => {
+                    return Ok(PdfInitialInfo {
+                        plugin_installed: false,
+                        password_required: false,
+                        page_count: 0,
+                        title: self.title.clone(),
+                        initial_pages: Vec::new(),
+                        encrypted: false,
+                        details_complete: true,
+                    });
+                }
+                PdfState::Locked { .. } => {
+                    return Ok(PdfInitialInfo {
+                        plugin_installed: true,
+                        password_required: true,
+                        page_count: 0,
+                        title: self.title.clone(),
+                        initial_pages: Vec::new(),
+                        encrypted: true,
+                        details_complete: true,
+                    });
+                }
+                PdfState::Dormant { .. } | PdfState::Ready { .. } => {}
+            }
+        }
+
+        {
+            let cached = self.info_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(info) = cached.as_ref() {
+                let limit = INITIAL_PAGE_METRICS_LIMIT as usize;
+                return Ok(PdfInitialInfo {
+                    plugin_installed: true,
+                    password_required: false,
+                    page_count: info.page_count,
+                    title: self.title.clone(),
+                    initial_pages: info.pages.iter().take(limit).cloned().collect(),
+                    encrypted: info.metadata.encrypted,
+                    details_complete: true,
+                });
+            }
+        }
+
+        let (page_count, initial_pages) =
+            self.run_with_backend(|backend| backend.get_initial_info(INITIAL_PAGE_METRICS_LIMIT))?;
+        Ok(PdfInitialInfo {
+            plugin_installed: true,
+            password_required: false,
+            page_count,
+            title: self.title.clone(),
+            initial_pages,
+            encrypted: self.controller.was_encrypted.load(Ordering::Acquire),
+            details_complete: false,
+        })
+    }
+
+    pub fn get_document_details(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<PdfDocumentDetails, AppError> {
+        {
+            let guard = self
+                .controller
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            match &*guard {
+                PdfState::PendingPlugin => {
+                    return Err(AppError::plugin_not_installed("omniview.viewer.pdfium"));
+                }
+                PdfState::Locked { .. } => {
+                    return Err(AppError::permission_denied("pdf_password_required"));
+                }
+                PdfState::Dormant { .. } | PdfState::Ready { .. } => {}
+            }
+        }
+
+        {
+            let cached = self.info_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(info) = cached.as_ref() {
+                return Ok(PdfDocumentDetails {
+                    page_count: info.page_count,
+                    pages: info.pages.clone(),
+                    outline: info.outline.clone(),
+                    metadata: info.metadata.clone(),
+                    attachments: info.attachments.clone(),
+                });
+            }
+        }
+
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("pdf details cancelled"));
+        }
+
+        let _build_guard = self
+            .info_build_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        {
+            let cached = self.info_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(info) = cached.as_ref() {
+                return Ok(PdfDocumentDetails {
+                    page_count: info.page_count,
+                    pages: info.pages.clone(),
+                    outline: info.outline.clone(),
+                    metadata: info.metadata.clone(),
+                    attachments: info.attachments.clone(),
+                });
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("pdf details cancelled"));
+        }
+
+        let (pages, outline, attachments, mut metadata) =
+            self.run_with_backend(|backend| backend.get_document_details(cancel))?;
+        if self.controller.was_encrypted.load(Ordering::Acquire) {
+            metadata.encrypted = true;
+        }
+        {
+            let mut ctx_guard = self.link_context.lock().unwrap_or_else(|p| p.into_inner());
+            if ctx_guard.is_none() {
+                *ctx_guard = Some(Arc::new(DocumentLinkContext::from_outline(
+                    &outline,
+                    pages.len() as u32,
+                )));
+            }
+        }
+        let page_count = pages.len() as u32;
+        let built = PdfDocumentInfo {
+            plugin_installed: true,
+            password_required: false,
+            page_count,
+            title: self.title.clone(),
+            pages: pages.clone(),
+            outline: outline.clone(),
+            metadata: metadata.clone(),
+            attachments: attachments.clone(),
+        };
+        *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(built);
+        Ok(PdfDocumentDetails {
+            page_count,
+            pages,
+            outline,
+            metadata,
+            attachments,
+        })
     }
 
     fn get_ready_backend(&self) -> Result<PdfBackend, AppError> {
@@ -1873,8 +2180,9 @@ impl PdfViewerSession {
             }
         }
         let spans = self.run_with_backend(|backend| backend.extract_page_text_spans(page_index))?;
+        let byte_size = estimate_text_spans_bytes(&spans);
         let mut cache = self.text_cache.lock().unwrap_or_else(|p| p.into_inner());
-        cache.insert(page_index, spans.clone());
+        cache.insert(page_index, spans.clone(), byte_size);
         Ok(spans)
     }
 
@@ -2053,6 +2361,19 @@ impl PdfViewerSession {
             if let Some(resolver) = &self.plugin_resolver {
                 if let Ok(entry) = resolver.resolve_verified_entry(PDFIUM_PLUGIN_ID) {
                     info = self.attach_pdfium(&entry)?;
+                }
+            }
+        }
+        Ok(info)
+    }
+
+    pub fn get_initial_info_resolved(&self) -> Result<PdfInitialInfo, AppError> {
+        let mut info = self.initial_info()?;
+        if !info.plugin_installed {
+            if let Some(resolver) = &self.plugin_resolver {
+                if let Ok(entry) = resolver.resolve_verified_entry(PDFIUM_PLUGIN_ID) {
+                    self.attach_pdfium_state(&entry)?;
+                    info = self.initial_info()?;
                 }
             }
         }
@@ -2424,6 +2745,12 @@ impl DocumentSession for PdfViewerSession {
         };
         match action {
             GET_INFO_ACTION => to_json(serde_json::to_value(self.get_info_resolved()?)),
+            GET_INITIAL_INFO_ACTION => {
+                to_json(serde_json::to_value(self.get_initial_info_resolved()?))
+            }
+            GET_DOCUMENT_DETAILS_ACTION => to_json(serde_json::to_value(
+                self.get_document_details(&ctx.cancel)?,
+            )),
             UnlockArgs::ACTION => {
                 let args: UnlockArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid pdf.unlock: {e}")))?;
@@ -3801,5 +4128,59 @@ mod tests {
             .expect("render 3.5x hit");
         assert_eq!(mime, "image/png");
         assert_eq!(session.render_cache.entry_count(), 1);
+    }
+
+    #[test]
+    fn bounded_byte_page_lru_evicts_by_byte_budget() {
+        let mut lru: BoundedBytePageLru<String> = BoundedBytePageLru::new(64, 100);
+        lru.insert(0, "a".repeat(60), 60);
+        lru.insert(1, "b".repeat(60), 60);
+        assert!(lru.get(0).is_none());
+        assert!(lru.get(1).is_some());
+        // Single entry larger than max_bytes is skipped rather than blowing the budget.
+        lru.insert(2, "c".repeat(200), 200);
+        assert!(lru.get(2).is_none());
+        assert!(lru.get(1).is_some());
+    }
+
+    #[test]
+    fn initial_info_and_cancellable_details_respect_cancel_token() {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/pdfium.dll");
+        if !dll.exists() {
+            return;
+        }
+        let pdf = build_broken_toc_test_pdf();
+        let session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/progressive_cancel.pdf").unwrap(),
+                bytes: pdf,
+            }),
+            "progressive_cancel.pdf".into(),
+            Some(&dll),
+        )
+        .expect("open");
+
+        let init = session.initial_info().expect("initial_info");
+        assert!(init.plugin_installed);
+        assert_eq!(init.page_count, 10);
+        assert_eq!(init.initial_pages.len(), 10);
+        assert!(!init.details_complete);
+
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let err = session
+            .get_document_details(&cancelled)
+            .expect_err("cancelled details must abort");
+        assert_eq!(err.code, ErrorCode::InternalError);
+
+        let active = CancelToken::new();
+        let details = session.get_document_details(&active).expect("details");
+        assert_eq!(details.page_count, 10);
+        assert_eq!(details.pages.len(), 10);
+        assert!(!details.outline.is_empty());
+
+        let init_after = session.initial_info().expect("initial_info after cache");
+        assert!(init_after.details_complete);
     }
 }

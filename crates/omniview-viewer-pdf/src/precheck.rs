@@ -2,7 +2,7 @@ use omniview_core::{AppError, ReadSeek};
 use std::io::SeekFrom;
 
 const HEAD_SCAN_BYTES: usize = 1024;
-const TAIL_EOF_SCAN_BYTES: usize = 16 * 1024;
+const TAIL_EOF_SCAN_BYTES: usize = 64 * 1024;
 const OBJ_HEAD_SCAN_BYTES: usize = 256 * 1024;
 const OBJ_TAIL_SCAN_BYTES: usize = 64 * 1024;
 
@@ -71,10 +71,9 @@ fn validate_pdf_windows(obj_head: &[u8], obj_tail: &[u8], total_len: u64) -> Res
 
     let tail_eof_start = obj_tail.len().saturating_sub(TAIL_EOF_SCAN_BYTES);
     let trailer_scan = &obj_tail[tail_eof_start..];
-    if !contains_subslice(trailer_scan, b"%%EOF") {
-        return Err(AppError::corrupted_document("missing %%EOF marker"));
-    }
+    let has_eof = contains_subslice(trailer_scan, b"%%EOF");
 
+    let mut has_valid_startxref = false;
     if let Some(pos) = rfind_subslice(trailer_scan, b"startxref") {
         let after = &trailer_scan[pos + b"startxref".len()..];
         let num_str: String = after
@@ -90,10 +89,11 @@ fn validate_pdf_windows(obj_head: &[u8], obj_tail: &[u8], total_len: u64) -> Res
         if offset >= total_len {
             return Err(AppError::corrupted_document("startxref offset past EOF"));
         }
+        has_valid_startxref = true;
     }
 
-    if !contains_subslice(obj_head, b"obj") && !contains_subslice(obj_tail, b"obj") {
-        return Err(AppError::corrupted_document("missing PDF objects"));
+    if !has_eof && !has_valid_startxref {
+        return Err(AppError::corrupted_document("missing %%EOF marker"));
     }
 
     Ok(())
@@ -126,6 +126,21 @@ mod tests {
             b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n10\n%%EOF\n".to_vec();
         bytes.extend(vec![b' '; 6000]);
         assert!(validate_pdf_structure(&bytes).is_ok());
+    }
+
+    #[test]
+    fn accepts_pdf_with_32kb_trailing_garbage_and_object_stream_without_plain_obj() {
+        // 1. 32 KiB trailing garbage after %%EOF
+        let mut trailing =
+            b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n10\n%%EOF\n".to_vec();
+        trailing.extend(vec![0u8; 32 * 1024]);
+        assert!(validate_pdf_structure(&trailing).is_ok());
+
+        // 2. PDF whose head/tail windows contain a large compressed stream without literal `obj`
+        let mut compressed_like = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        compressed_like.extend(vec![0xABu8; 400 * 1024]);
+        compressed_like.extend_from_slice(b"\nstartxref\n16\n%%EOF\n");
+        assert!(validate_pdf_structure(&compressed_like).is_ok());
     }
 
     #[test]

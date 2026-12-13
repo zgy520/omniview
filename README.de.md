@@ -32,14 +32,14 @@ PDFs, E-Books, Office-Dokumente, Bilder und große Protokolldateien in einem Fen
 | Text, Code und Protokolle | `.txt`, `.md`, `.log`, `.json`, `.xml`, `.csv`, `.tsv`, `.yaml`, `.toml` und Quellcode | Automatische Zeichensatzerkennung, blockweises Lesen und virtuelles Scrollen auch bei Protokollen über 100 MB. Markdown mit Inhaltsverzeichnis, Baumansichten für JSON/XML und Filter für CSV. In Protokollen lassen sich die zeitliche Verteilung ansehen, Suchwörter farbig hervorheben, Stacktraces einklappen und Auszüge als Lesezeichen speichern. |
 | Bilder | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.svg` | Verschieben, zoomen, drehen, an Breite oder Fenster anpassen und in Originalgröße ansehen. Hintergrund wechseln, benachbarte Bilder im Ordner vorladen und EXIF-Daten einsehen. |
 | E-Books | `.epub` | Fortlaufend, seitenweise oder auf Doppelseiten lesen, auch mit vertikalem ostasiatischem Textsatz. Über das Inhaltsverzeichnis springen und Schriftart, Schriftgröße sowie Zeilenabstand einstellen. |
-| Office | `.docx`, `.xlsx`, `.xls`, `.ods`, `.pptx` | DOCX mit Gliederung und einstellbarer Textbreite lesen. In Tabellen virtuell scrollen, die Kopfzeile fixieren, Blätter wechseln und Zellen kopieren. PPTX-Folien über die Gliederung aufrufen. |
+| Office | `.docx`, `.xlsx`, `.xls`, `.ods`, `.pptx` | Schnelle Lesevorschau: DOCX mit Gliederung und einstellbarer Textbreite; Tabellen mit virtuellem Scrollen, fixierter Kopfzeile, Blattwechsel und Zellkopie; PPTX-Folien per Gliederung mit Hinweis bei vereinfachten komplexen Elementen. |
 
 ## Arbeitsbereich und Datenschutz
 
 - **Lesen:** Dokumente in Tabs öffnen und zwischen vier Farbschemata wählen: hell, Papier, augenschonend und dunkel. Lesezeichen und Sitzungen werden lokal in SQLite gespeichert und lassen sich wiederherstellen.
 - **Ansicht anpassen:** Im Ansichtsmenü oder über `Ctrl+K` PDFs auf Seitenbreite oder Seitengröße bringen, Bilder ans Fenster anpassen, die Textbreite in Markdown/DOCX ändern oder lange Code- und Protokollzeilen umbrechen. Die Voreinstellung lässt sich in den Einstellungen ändern.
-- **Bildschirmfoto aus jeder Anwendung:** Solange OmniView läuft, friert `Alt+Shift+S` den Bildschirm ein, auch bei minimiertem Fenster. Den Auswahlrahmen einrasten lassen oder feinjustieren, Formen, Pfeile, Pinselstriche, Hervorhebungen, Verpixelungen oder Text hinzufügen. Änderungen lassen sich rückgängig machen und wiederholen, das Ergebnis in die Zwischenablage kopieren oder als PNG speichern.
-- **Offline arbeiten:** Die Oberfläche ist in den sieben oben aufgeführten Sprachen verfügbar. OmniView erfasst keine Telemetriedaten und lädt keine Dokumente hoch. HTML aus EPUB- und Office-Dateien wird mit `ammonia` bereinigt und unter einer strikten Content Security Policy angezeigt.
+- **Bildschirmfoto & Markierungen:** Im Fenster mit `Alt+Shift+S` aufnehmen (systemweiter Hotkey und Infobereich-Minimierung sind in den Einstellungen optional aktivierbar; standardmäßig beendet das Schließen direkt). Auswahlrahmen einrasten oder feinjustieren, Formen, Pfeile, Pinselstriche, Hervorhebungen, Verpixelungen oder Text hinzufügen, rückgängig/wiederholen und in die Zwischenablage oder als PNG speichern.
+- **Offline arbeiten:** Die Oberfläche ist in den sieben oben aufgeführten Sprachen verfügbar. OmniView erfasst keine Telemetriedaten und lädt keine Dokumente hoch. HTML aus EPUB-, Office- und Markdown-Dateien wird mit `ammonia` bereinigt und unter einer strikten Content Security Policy ohne direkte externe Bildzugriffe angezeigt.
 
 ## Tastenkürzel
 
@@ -47,13 +47,13 @@ Auf einer deutschen Tastatur steht `Ctrl` für die Strg-Taste und `Shift` für d
 
 | Tasten | Aktion |
 | :--- | :--- |
-| `Alt+Shift+S` | Bildschirmfoto aufnehmen und markieren. In den Einstellungen stehen u. a. `Alt+A`, `Ctrl+Alt+A` und `F1` zur Wahl. |
+| `Alt+Shift+S` | Bildschirmfoto aufnehmen und markieren (systemweiter Hotkey sowie Alternativen wie `Alt+A`, `Ctrl+Alt+A`, `F1` in den Einstellungen wählbar). |
 | `Ctrl+O` | Lokale Dateien öffnen (Mehrfachauswahl möglich). |
 | `Ctrl+K` | Befehlspalette öffnen, etwa für Tab-, Design- und Sprachwechsel oder zum Anpassen der Ansicht. |
 | `Ctrl+F` | Im Dokument suchen oder filtern. |
 | `Ctrl+W` / `Ctrl+Tab` / `Ctrl+1..9` | Aktuellen Tab schließen / zum nächsten Tab wechseln / Tab nach Nummer auswählen. |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Vergrößern / verkleinern / auf 100 % zurücksetzen. |
-| `F11` / `F5` | Fokusmodus / PDF-Präsentation. |
+| `F11` / `F5` | Fokusmodus / PDF- & PPTX-Präsentation. |
 | `Esc` | Dialog, Suchleiste oder Aufnahmeansicht schließen. |
 
 ## Architektur

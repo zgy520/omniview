@@ -46,10 +46,12 @@ export interface TextLineViewportProps {
   useRegex: boolean;
   highlightRules: HighlightRule[];
   expandedContexts: Record<number, { radius: number; lines: TextLineSlice[] }>;
+  expandedLines?: Record<number, { text: string; truncated: boolean; nextColStart: number }>;
   bookmarks: LogBookmarkItem[];
   wrap: boolean;
   onFocusLine: (line: TextLineSlice) => void;
   onInspectLine: (line: TextLineSlice) => void;
+  onLoadMoreLine?: (line: TextLineSlice) => void;
   onOpenContextMenu: (payload: TextLineContextMenuPayload) => void;
   onToggleBookmark: (line: TextLineSlice) => void;
   onToggleStackHead: (headLine: number, currentlyCollapsed: boolean) => void;
@@ -295,10 +297,12 @@ export function TextLineViewport({
   useRegex,
   highlightRules,
   expandedContexts,
+  expandedLines,
   bookmarks,
   wrap,
   onFocusLine,
   onInspectLine,
+  onLoadMoreLine,
   onOpenContextMenu,
   onToggleBookmark,
   onToggleStackHead,
@@ -411,8 +415,11 @@ export function TextLineViewport({
                 .map((c) => c.term),
               ...(searchQuery.trim().length > 0 ? [searchQuery] : []),
             ];
+        const expandedLine = expandedLines?.[line.line_number];
+        const effectiveText = expandedLine ? expandedLine.text : line.text;
+        const effectiveTruncated = expandedLine ? expandedLine.truncated : line.truncated;
         const segments = highlightTextSegmentsMulti(
-          line.text,
+          effectiveText,
           activeHighlightTerms,
           caseSensitive,
           useRegex,
@@ -588,7 +595,7 @@ export function TextLineViewport({
                       ),
                     )
                   : isCsvSource
-                    ? renderRainbowCsvLine(line.text, isTsvSource ? '\t' : ',', `csv-${line.line_number}`)
+                    ? renderRainbowCsvLine(effectiveText, isTsvSource ? '\t' : ',', `csv-${line.line_number}`)
                     : (() => {
                         const showGuides =
                           syntaxLang !== null &&
@@ -596,7 +603,7 @@ export function TextLineViewport({
                           syntaxLang !== 'diff' &&
                           syntaxLang !== 'ignore';
                         const guided = showGuides
-                          ? renderIndentGuidesPrefix(line.text, `l-${line.line_number}`)
+                          ? renderIndentGuidesPrefix(effectiveText, `l-${line.line_number}`)
                           : null;
                         const bracketCtx: BracketRenderContext | undefined =
                           syntaxLang && BRACKET_LANGS.has(syntaxLang)
@@ -624,29 +631,44 @@ export function TextLineViewport({
                           );
                         }
                         return renderWithWordOccurrences(
-                          line.text,
+                          effectiveText,
                           selectedWord,
                           syntaxLang,
                           `l-${line.line_number}`,
                           bracketCtx,
                         );
                       })()}
-                {line.truncated && (
-                  <button
-                    type="button"
-                    data-testid={`line-truncated-ellipsis-${line.line_number}`}
-                    title={t('text_viewer.line_truncated', {
-                      bytes: new Intl.NumberFormat(i18n.language).format(line.total_line_bytes),
-                      col: 1,
-                    })}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onInspectLine(line);
-                    }}
-                    className="ms-1 inline-block cursor-pointer rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 font-mono text-[10px] text-[var(--ov-muted)] hover:border-[var(--ov-border)] hover:text-[var(--ov-fg)]"
-                  >
-                    … {t('text_viewer.line_truncated_badge')}
-                  </button>
+                {effectiveTruncated && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid={`line-truncated-ellipsis-${line.line_number}`}
+                      title={t('text_viewer.line_truncated', {
+                        bytes: new Intl.NumberFormat(i18n.language).format(line.total_line_bytes),
+                        col: 1,
+                      })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onInspectLine(line);
+                      }}
+                      className="ms-1 inline-block cursor-pointer rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 font-mono text-[10px] text-[var(--ov-muted)] hover:border-[var(--ov-border)] hover:text-[var(--ov-fg)]"
+                    >
+                      … {t('text_viewer.line_truncated_badge')}
+                    </button>
+                    {onLoadMoreLine && (
+                      <button
+                        type="button"
+                        data-testid={`line-load-more-${line.line_number}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onLoadMoreLine(line);
+                        }}
+                        className="ms-1 inline-block cursor-pointer rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 font-mono text-[10px] text-[var(--ov-muted)] hover:border-[var(--ov-border)] hover:text-[var(--ov-fg)]"
+                      >
+                        {t('text_viewer.load_more_line')}
+                      </button>
+                    )}
+                  </>
                 )}
                 {row.collapsed && row.hiddenStackLines > 0 && (
                   <button

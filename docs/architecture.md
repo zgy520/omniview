@@ -451,7 +451,7 @@ pub struct AppError {
 
 - 所有跨格式稳定业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
   - **轨道 A（跨格式稳定核心命令）**：
-    - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`
+    - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_remove_recent(uri)` / `doc_clear_recent()` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`（`doc_remove_recent` / `doc_clear_recent` 仅清理本地 `device_file_bindings`；偏好 `record_recent_files = false` 时开篇跳过记录）
     - 统一编辑与导出（Phase 2/3）：`doc_apply_patch(doc_id, patch)` / `doc_undo(doc_id)` / `doc_redo(doc_id)` / `doc_save(doc_id, target_uri)` / `doc_export(doc_id, target_ext, out_uri)`
     - 通用任务取消：`request_cancel(request_id)`（RAII `TaskGuard` 自动回收）
     - VFS 与网页：`vfs_list_dir(uri)` / `vfs_stat(uri)` / `vfs_list_volumes()` / `web_fetch_preview(uri)`
@@ -460,7 +460,7 @@ pub struct AppError {
   - **轨道 B（高易变格式与扩展动作统一分发）**：
     - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`），覆盖 `text.*`、`insights.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作，**外壳层与 `omniview-ffi` 零样板扩张**。
     - `read_doc_asset(doc_id, sub_path, query, request_id)`：透传至 `AssetProvider::read_asset`，返回零拷贝 `AssetPayload { bytes: Arc<[u8]>, mime }`。
-      - **Markdown 资产路由**：`text/<doc_id>/md-html` 返回已清洗的 `text/html; charset=utf-8` 原始字节（已移除 JSON 动作 `text.render_markdown`），带 `?req=<id>` 时渲染可被 `request_cancel` 中止；本地图片经 `omniview-asset://localhost/md-img/<doc_id>/<path>?up=N` 读取，`up` 为上溯的目录层数（[ADR-004](adr/004-markdown-parent-directory-images.md)）。渲染缓存、源码行号、安全清洗（[ADR-003](adr/003-markdown-raw-html-and-remote-images.md)）、数学公式与阅读器性能约定见 [`markdown-reader.md`](markdown-reader.md)。
+      - **Markdown 资产路由**：`text/<doc_id>/md-html` 返回已清洗的 `text/html; charset=utf-8` 原始字节（已移除 JSON 动作 `text.render_markdown`），带 `?req=<id>` 时渲染可被 `request_cancel` 中止；本地图片经 `omniview-asset://localhost/md-img/<doc_id>/<path>?up=N` 读取，`up` 为上溯的目录层数（[ADR-004](adr/004-markdown-parent-directory-images.md)）；远程 `https://` 图片由桌面 CSP 禁止直连，仅经显式逐 `(doc_id, host)` 授权后通过桌面壳 `/remote-img?doc_id=...&url=...`（WinHTTP 无 Cookie/无 Referer、阻断私网 IP、限 16 MiB 栅格 MIME）代理加载并在关标签时撤销。渲染缓存、源码行号、安全清洗（[ADR-003](adr/003-markdown-raw-html-and-remote-images.md)）、数学公式与阅读器性能约定见 [`markdown-reader.md`](markdown-reader.md)。
       - **EPUB 章节路由**（[ADR-006](adr/006-epub-chapter-transport-and-iframe-isolation.md)）：`epub.read_chapter` 只返回章节元数据；正文与出版社 CSS 经 `omniview-epub://<doc_id>/<spine_href>?ov=body`（`text/html; charset=utf-8`）与 `?ov=css`（`text/css; charset=utf-8`）读取，路径必须是本书 spine 条目，带 `Cache-Control: no-store`；书内资源仍为 `omniview-epub://<doc_id>/<archive_path>`。桌面阅读器把每个显示中的章节文档放进独立的 `sandbox="allow-same-origin allow-modals"` iframe（无脚本，书专用 CSP），父页面同源操作其 DOM。
 - **各端零复制映射方式**：
   - **桌面端 Tauri 壳 (`apps/desktop`)**：将核心命令 + `doc_invoke` 透传为 Tauri Commands；大位图、瓦片与内嵌资源严禁走 JSON Base64，强制通过 Tauri Custom Protocol（`omniview-asset://<viewer_kind>/<doc_id>/<sub_path>?...`、`omniview-epub://<doc_id>/<archive_path>[?ov=body|css]`）或原始字节流传输。
@@ -476,7 +476,8 @@ pub struct AppError {
 | 窗口 | `window_minimize()` / `window_toggle_maximize()` | 无边框主窗口的标题栏按钮 |
 | 窗口 | `window_hide_to_tray() -> bool` | 把主窗口隐藏到托盘。没有托盘时返回 `false`，调用方须改为真正关闭 |
 | 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭全部贴图、关闭主窗口 |
-| 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` | 首次调用时创建托盘图标，之后每次调用重设菜单文字。文字由前端按当前语言渲染 |
+| 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` / `tray_destroy()` | 开启托盘驻留后按需创建/更新托盘图标文案；关闭驻留时调用 `tray_destroy` 销毁图标 |
+| 启动/代理 | `take_launch_file_uris()` / `remote_image_allow_host` / `remote_image_revoke_doc` | 冷启动消费全部多选参数 URI；Markdown 远程图按 `(doc_id, host)` 登记/撤销白名单（走 `/remote-img` WinHTTP 代理） |
 | 截图 | `trigger_system_snapshot()` | 冻结桌面并打开遮罩窗口 `snapshot-overlay`，遮罩铺满被冻结的区域 |
 | 截图 | `take_pending_screen_snapshot() -> bytes` | 取走待处理的冻结帧（格式见下），取后即释放 |
 | 截图 | `show_snapshot_overlay()` / `close_snapshot_overlay()` | 前端画好冻结帧后再显示遮罩；关闭时释放像素缓冲 |

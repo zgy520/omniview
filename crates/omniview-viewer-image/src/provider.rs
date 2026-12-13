@@ -11,7 +11,59 @@ use omniview_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+const MAX_CONCURRENT_THUMB_DECODES: usize = 2;
+
+pub(crate) struct ThumbSemaphore {
+    state: Mutex<usize>,
+    cv: Condvar,
+    max_permits: usize,
+}
+
+impl ThumbSemaphore {
+    pub(crate) fn new(max_permits: usize) -> Self {
+        Self {
+            state: Mutex::new(0),
+            cv: Condvar::new(),
+            max_permits: max_permits.max(1),
+        }
+    }
+
+    pub(crate) fn acquire(
+        &self,
+        cancel: &omniview_core::CancelToken,
+    ) -> Result<ThumbPermit<'_>, AppError> {
+        let mut active = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("thumbnail decode cancelled"));
+            }
+            if *active < self.max_permits {
+                *active += 1;
+                return Ok(ThumbPermit { sem: self });
+            }
+            let (guard, _) = self
+                .cv
+                .wait_timeout(active, Duration::from_millis(25))
+                .unwrap_or_else(|p| p.into_inner());
+            active = guard;
+        }
+    }
+}
+
+pub(crate) struct ThumbPermit<'a> {
+    sem: &'a ThumbSemaphore,
+}
+
+impl Drop for ThumbPermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self.sem.state.lock().unwrap_or_else(|p| p.into_inner());
+        *active = active.saturating_sub(1);
+        self.sem.cv.notify_one();
+    }
+}
 
 type ImagePrefetchQueue = Arc<Mutex<VecDeque<(String, Arc<ImageViewerSession>)>>>;
 
@@ -22,6 +74,7 @@ pub struct ImageViewerProvider {
     thumb_cache: SharedThumbCache,
     preview_cache: SharedPreviewCache,
     decoded_pool: Arc<DecodedImagePool>,
+    thumb_semaphore: Arc<ThumbSemaphore>,
 }
 
 impl ImageViewerProvider {
@@ -33,6 +86,7 @@ impl ImageViewerProvider {
             thumb_cache: Arc::new(Mutex::new(ByteLruCache::new(MAX_THUMB_CACHE_BYTES))),
             preview_cache: Arc::new(Mutex::new(ByteLruCache::new(MAX_PREVIEW_CACHE_BYTES))),
             decoded_pool: Arc::new(DecodedImagePool::default()),
+            thumb_semaphore: Arc::new(ThumbSemaphore::new(MAX_CONCURRENT_THUMB_DECODES)),
         }
     }
 
@@ -54,6 +108,7 @@ impl ImageViewerProvider {
         let thumb_cache = Arc::clone(&self.thumb_cache);
         let preview_cache = Arc::clone(&self.preview_cache);
         let decoded_pool = Arc::clone(&self.decoded_pool);
+        let thumb_semaphore = Arc::clone(&self.thumb_semaphore);
         std::thread::spawn(move || {
             let mut warm_targets: Vec<Arc<ImageViewerSession>> = Vec::new();
             for raw in uris.into_iter().take(4) {
@@ -88,6 +143,7 @@ impl ImageViewerProvider {
                     session.set_thumb_cache(Arc::clone(&thumb_cache));
                     session.set_preview_cache(Arc::clone(&preview_cache));
                     session.set_decoded_pool(Arc::clone(&decoded_pool));
+                    session.set_thumb_semaphore(Arc::clone(&thumb_semaphore));
                     let session_arc = Arc::new(session);
                     {
                         let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -175,6 +231,7 @@ impl DocumentProvider for ImageViewerProvider {
                 opened.set_thumb_cache(Arc::clone(&self.thumb_cache));
                 opened.set_preview_cache(Arc::clone(&self.preview_cache));
                 opened.set_decoded_pool(Arc::clone(&self.decoded_pool));
+                opened.set_thumb_semaphore(Arc::clone(&self.thumb_semaphore));
                 Arc::new(opened)
             }
         };

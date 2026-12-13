@@ -112,6 +112,10 @@ pub trait StoragePort: Send + Sync {
         limit: usize,
     ) -> Result<Vec<RecentFileSummary>, AppError>;
 
+    fn remove_recent_file(&self, device_id: &str, uri: &str) -> Result<(), AppError>;
+
+    fn clear_recent_files(&self, device_id: &str) -> Result<(), AppError>;
+
     fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError>;
 
     fn upsert_bookmark(

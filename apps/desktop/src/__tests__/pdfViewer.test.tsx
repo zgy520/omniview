@@ -2553,4 +2553,50 @@ describe('PdfViewer component', () => {
     });
     useAppStore.getState().setPdfLosslessRender(false);
   });
+
+  it('renders first page immediately via progressive info and cancels pending details on unmount', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    let rejectDetails!: (reason?: unknown) => void;
+    let detailsReqId = 0;
+    const initSpy = vi.spyOn(engineClient, 'pdfGetInitialInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 50,
+      title: 'huge.pdf',
+      initial_pages: makePdfPages(2),
+      encrypted: false,
+      details_complete: false,
+    });
+    const detailsSpy = vi
+      .spyOn(engineClient, 'pdfGetDocumentDetails')
+      .mockImplementation((_docId, reqId) => {
+        detailsReqId = reqId;
+        return new Promise((_, reject) => {
+          rejectDetails = reject;
+        });
+      });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const cancelSpy = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 110 }} />
+      </I18nextProvider>,
+    );
+
+    const visual = await screen.findByTestId('pdf-page-visual-0');
+    expect(visual).toBeInTheDocument();
+    expect(initSpy).toHaveBeenCalledWith(110);
+    await waitFor(() => expect(detailsSpy).toHaveBeenCalledTimes(1));
+
+    unmount();
+    expect(detailsReqId).toBeGreaterThan(0);
+    expect(cancelSpy).toHaveBeenCalledWith(detailsReqId);
+    rejectDetails(new Error('cancelled'));
+  });
 });

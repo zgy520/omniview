@@ -835,4 +835,68 @@ describe('TextViewer component', () => {
     expect(within(inspector).getByText('payload.role')).toBeInTheDocument();
     expect(within(inspector).getByText('assistant')).toBeInTheDocument();
   });
+
+  it('loads additional columns inline in main viewport when clicking load-more on a truncated line', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const prefix = 'PREFIX_PART_';
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 1,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 20000,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 1,
+      indexing_complete: true,
+      lines: [
+        {
+          line_number: 0,
+          byte_offset: 0,
+          text: prefix,
+          truncated: true,
+          total_line_bytes: 20000,
+        },
+      ],
+    });
+    const readLinesSpy = vi.spyOn(engineClient, 'textReadLines').mockResolvedValue([
+      {
+        line_number: 0,
+        byte_offset: 0,
+        text: 'TAIL_CHUNK_REACHED',
+        truncated: false,
+        total_line_bytes: 20000,
+      },
+    ]);
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer
+          tab={{
+            ...baseTab,
+            doc_id: 79,
+            metadata: { title: 'wide.log', mime_or_ext: 'log', size_bytes: 20000 },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    const loadMoreBtn = await screen.findByTestId('line-load-more-0');
+    fireEvent.click(loadMoreBtn);
+
+    await waitFor(() => {
+      expect(readLinesSpy).toHaveBeenCalledWith(79, [0], Array.from(prefix).length, 8192);
+    });
+    expect(await screen.findByTestId('log-line-0')).toHaveTextContent(
+      'PREFIX_PART_TAIL_CHUNK_REACHED',
+    );
+    expect(screen.queryByTestId('line-load-more-0')).not.toBeInTheDocument();
+  });
 });

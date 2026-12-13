@@ -83,6 +83,15 @@ pub(crate) fn apply_labels(app: &AppHandle, labels: &TrayLabels) -> Result<(), A
         .map_err(|e| AppError::internal(format!("tray icon: {e}")))
 }
 
+pub(crate) fn destroy(app: &AppHandle) -> Result<(), AppError> {
+    if app.tray_by_id(TRAY_ID).is_some() {
+        let _ = app
+            .remove_tray_by_id(TRAY_ID)
+            .ok_or_else(|| AppError::internal("tray remove failed"))?;
+    }
+    Ok(())
+}
+
 fn build_menu(app: &AppHandle, labels: &TrayLabels) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(app, MENU_OPEN, menu_text(&labels.open), true, None::<&str>)?;
     let snapshot = MenuItem::with_id(

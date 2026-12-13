@@ -10,6 +10,10 @@ export type PdfAttachmentItem = { index: number, name: string, size_bytes: numbe
 
 export type PdfDocumentInfo = { plugin_installed: boolean, password_required: boolean, page_count: number, title: string, pages: Array<PdfPageMetric>, outline: Array<PdfOutlineItem>, metadata: PdfDocumentMetadata, attachments: Array<PdfAttachmentItem>, };
 
+export type PdfInitialInfo = { plugin_installed: boolean, password_required: boolean, page_count: number, title: string, initial_pages: Array<PdfPageMetric>, encrypted: boolean, details_complete: boolean, };
+
+export type PdfDocumentDetails = { page_count: number, pages: Array<PdfPageMetric>, outline: Array<PdfOutlineItem>, metadata: PdfDocumentMetadata, attachments: Array<PdfAttachmentItem>, };
+
 export type PdfLinkTarget = { "target_kind": "internal_page", page_index: number, target_y: number | null, } | { "target_kind": "external_uri", uri: string, };
 
 export type PdfPageLink = { x: number, y: number, w: number, h: number, target: PdfLinkTarget, label?: string | null, };
@@ -46,6 +50,8 @@ export type PdfSearchDetailedArgs = { query: string, case_sensitive?: boolean, w
 
 export type PdfActionMap = {
   "pdf.get_info": { request: null; response: PdfDocumentInfo };
+  "pdf.get_initial_info": { request: null; response: PdfInitialInfo };
+  "pdf.get_document_details": { request: null; response: PdfDocumentDetails };
   "pdf.unlock": { request: UnlockArgs; response: PdfDocumentInfo };
   "pdf.prefetch_pages": { request: PrefetchPagesArgs; response: null };
   "pdf.get_page_text": { request: PageIndexArgs; response: Array<PdfTextSpan> };

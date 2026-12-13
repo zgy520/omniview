@@ -10,6 +10,7 @@ import { textClient } from './textClient';
 export {
   buildImageAssetUrl,
   buildMarkdownLocalImageUrl,
+  buildMarkdownRemoteImageProxyUrl,
   buildOfficeDocxHtmlUrl,
   buildOfficeMediaAssetUrl,
   buildPdfPageAssetUrl,

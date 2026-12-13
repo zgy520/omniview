@@ -58,14 +58,14 @@ const FilmstripThumb = memo(function FilmstripThumb({
       setBlobSrc(hit);
       return;
     }
-    let cancelled = false;
-    void loadCachedThumbObjectUrl(itemUri, rawUrl).then((resolved) => {
-      if (!cancelled && resolved) {
+    const controller = new AbortController();
+    void loadCachedThumbObjectUrl(itemUri, rawUrl, controller.signal).then((resolved) => {
+      if (!controller.signal.aborted && resolved) {
         setBlobSrc(resolved);
       }
     });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [useBlobCache, itemUri, rawUrl]);
 

@@ -42,6 +42,8 @@ export type DocSaveReadingStateArgs = { docId: number, anchor?: AnchorCoordinate
 
 export type DocListRecentArgs = { limit?: number | null, };
 
+export type DocRemoveRecentArgs = { uri: string, };
+
 export type DocListBookmarksArgs = { docId: number, };
 
 export type DocUpsertBookmarkArgs = { docId: number, bookmarkId?: string | null, title: string, anchor: AnchorCoordinate, };
@@ -67,6 +69,8 @@ export type CoreCommandMap = {
   "doc_close": { request: DocCloseArgs; response: null };
   "doc_save_reading_state": { request: DocSaveReadingStateArgs; response: null };
   "doc_list_recent": { request: DocListRecentArgs; response: Array<RecentFileSummary> };
+  "doc_remove_recent": { request: DocRemoveRecentArgs; response: null };
+  "doc_clear_recent": { request: undefined; response: null };
   "doc_list_bookmarks": { request: DocListBookmarksArgs; response: Array<DocBookmarkItem> };
   "doc_upsert_bookmark": { request: DocUpsertBookmarkArgs; response: DocBookmarkItem };
   "doc_delete_bookmark": { request: DocDeleteBookmarkArgs; response: boolean };
@@ -88,6 +92,8 @@ export const CORE_COMMANDS = {
   docClose: "doc_close",
   docSaveReadingState: "doc_save_reading_state",
   docListRecent: "doc_list_recent",
+  docRemoveRecent: "doc_remove_recent",
+  docClearRecent: "doc_clear_recent",
   docListBookmarks: "doc_list_bookmarks",
   docUpsertBookmark: "doc_upsert_bookmark",
   docDeleteBookmark: "doc_delete_bookmark",

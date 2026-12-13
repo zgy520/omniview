@@ -12,10 +12,11 @@ pub use provider::PdfViewerProvider;
 pub use scheduler::RenderPriority;
 pub use session::{
     GlobalPdfRenderCache, PageIndexArgs, PdfAttachmentItem, PdfContentBox,
-    PdfDocumentAnnotationItem, PdfDocumentInfo, PdfDocumentMetadata, PdfLinkTarget, PdfOutlineItem,
-    PdfPageAnnotation, PdfPageLink, PdfPageMetric, PdfRenderCrop, PdfRenderRequest,
-    PdfRenderedPrintPage, PdfSearchArgs, PdfSearchDetailedArgs, PdfSearchMatch, PdfSearchMatchRect,
-    PdfSearchProgress, PdfSearchResponse, PdfTextSpan, PdfViewerSession, PrefetchPagesArgs,
-    UnlockArgs, GET_INFO_ACTION, LIST_ALL_ANNOTATIONS_ACTION,
+    PdfDocumentAnnotationItem, PdfDocumentDetails, PdfDocumentInfo, PdfDocumentMetadata,
+    PdfInitialInfo, PdfLinkTarget, PdfOutlineItem, PdfPageAnnotation, PdfPageLink, PdfPageMetric,
+    PdfRenderCrop, PdfRenderRequest, PdfRenderedPrintPage, PdfSearchArgs, PdfSearchDetailedArgs,
+    PdfSearchMatch, PdfSearchMatchRect, PdfSearchProgress, PdfSearchResponse, PdfTextSpan,
+    PdfViewerSession, PrefetchPagesArgs, UnlockArgs, GET_DOCUMENT_DETAILS_ACTION, GET_INFO_ACTION,
+    GET_INITIAL_INFO_ACTION, LIST_ALL_ANNOTATIONS_ACTION,
 };
 pub use worker::{run_pdf_worker_stdio, PdfWorkerConfig};

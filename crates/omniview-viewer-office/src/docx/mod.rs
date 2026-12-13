@@ -26,6 +26,7 @@ pub struct DocxDoc {
     pub outline: Vec<DocxOutlineItem>,
     pub page_layout: Option<DocxPageLayout>,
     pub has_complex_elements: bool,
+    pub complex_element_reasons: Vec<String>,
     pub media: LazyMediaStore,
 }
 
@@ -65,13 +66,46 @@ impl DocxDoc {
             return Err(AppError::corrupted_document("missing word/body"));
         };
 
-        let has_complex_elements = parsed.descendants().any(|node| {
-            node.is_element()
-                && matches!(
-                    node.tag_name().name(),
-                    "txbxContent" | "AlternateContent" | "oMath" | "oMathPara"
-                )
-        });
+        let mut complex_reasons = std::collections::BTreeSet::new();
+        for node in parsed.descendants().filter(|n| n.is_element()) {
+            match node.tag_name().name() {
+                "txbxContent" | "AlternateContent" => {
+                    complex_reasons.insert("text_boxes".to_string());
+                }
+                "oMath" | "oMathPara" => {
+                    complex_reasons.insert("math".to_string());
+                }
+                "commentReference" | "commentRangeStart" | "commentRangeEnd" => {
+                    complex_reasons.insert("comments".to_string());
+                }
+                "ins" | "del" | "moveFrom" | "moveTo" => {
+                    complex_reasons.insert("tracked_changes".to_string());
+                }
+                "chart" => {
+                    complex_reasons.insert("charts".to_string());
+                }
+                "relIds" => {
+                    complex_reasons.insert("smartart".to_string());
+                }
+                _ => {}
+            }
+        }
+        for i in 0..archive.len() {
+            if let Ok(entry) = archive.by_index(i) {
+                let name = entry.name();
+                if name.starts_with("word/charts/") {
+                    complex_reasons.insert("charts".to_string());
+                } else if name.starts_with("word/comments") {
+                    complex_reasons.insert("comments".to_string());
+                } else if name.starts_with("word/diagrams/") {
+                    complex_reasons.insert("smartart".to_string());
+                } else if name.starts_with("word/embeddings/") {
+                    complex_reasons.insert("ole_objects".to_string());
+                }
+            }
+        }
+        let complex_element_reasons: Vec<String> = complex_reasons.into_iter().collect();
+        let has_complex_elements = !complex_element_reasons.is_empty();
 
         let page_layout = find_sect_pr(body).and_then(parse_page_layout);
         let outline = scan_docx_outline(body, &styles);
@@ -83,6 +117,7 @@ impl DocxDoc {
             outline,
             page_layout,
             has_complex_elements,
+            complex_element_reasons,
             media,
         })
     }

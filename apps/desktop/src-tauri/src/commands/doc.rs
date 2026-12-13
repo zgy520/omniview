@@ -2,8 +2,8 @@ use crate::state::{cleanup_attachment_temp_dirs, spawn_engine, AppState};
 use omniview_core::{AnchorCoordinate, AppError, RecentFileSummary};
 use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
-    DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocSaveReadingStateArgs,
-    DocUpsertBookmarkArgs, ProviderInvokeArgs, RequestCancelArgs,
+    DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs,
+    DocSaveReadingStateArgs, DocUpsertBookmarkArgs, ProviderInvokeArgs, RequestCancelArgs,
 };
 use tauri::State;
 
@@ -21,6 +21,7 @@ pub(crate) async fn doc_open(
 #[tauri::command]
 pub(crate) async fn doc_close(state: State<'_, AppState>, doc_id: u64) -> Result<(), AppError> {
     cleanup_attachment_temp_dirs(&state, Some(doc_id));
+    state.remote_image_allowlist.revoke_doc(doc_id);
     spawn_engine(&state, move |engine| {
         engine.doc_close_args(DocCloseArgs { doc_id })
     })
@@ -93,6 +94,22 @@ pub(crate) async fn doc_list_recent(
         engine.doc_list_recent_args(DocListRecentArgs { limit })
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn doc_remove_recent(
+    state: State<'_, AppState>,
+    uri: String,
+) -> Result<(), AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.doc_remove_recent_args(DocRemoveRecentArgs { uri })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn doc_clear_recent(state: State<'_, AppState>) -> Result<(), AppError> {
+    spawn_engine(&state, move |engine| engine.doc_clear_recent()).await
 }
 
 #[tauri::command]

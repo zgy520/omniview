@@ -1,8 +1,8 @@
 use chardetng::EncodingDetector;
 use encoding_rs::Encoding;
-use omniview_core::{AppError, CancelToken};
+use omniview_core::{AppError, CancelToken, ResourceHandle};
 use std::borrow::Cow;
-use std::io::Read;
+use std::io::{Read, SeekFrom};
 use std::ops::ControlFlow;
 
 pub const SUPPORTED_ENCODINGS: &[&str] = &[
@@ -65,6 +65,107 @@ pub fn detect_encoding(sample: &[u8]) -> &'static str {
     detector.feed(sample, sample.len() < 64 * 1024);
     let enc = detector.guess(None, true);
     canonical_name(enc)
+}
+
+/// Multi-point encoding detection: when the initial 64 KiB head sample is pure ASCII
+/// and the file is larger, inspects middle (32 KiB) and tail (32 KiB) windows so logs
+/// with an ASCII header followed by GBK/Shift_JIS/UTF-8 payloads are classified accurately.
+pub fn detect_encoding_from_handle(
+    handle: &dyn ResourceHandle,
+    head_sample: &[u8],
+    file_size: Option<u64>,
+) -> &'static str {
+    if head_sample.is_empty() {
+        return "UTF-8";
+    }
+    if Encoding::for_bom(head_sample).is_some() || head_sample.iter().any(|&b| b >= 0x80) {
+        return detect_encoding(head_sample);
+    }
+    let total_size = file_size.or_else(|| handle.size_bytes()).unwrap_or(0);
+    if total_size <= head_sample.len() as u64 {
+        return "UTF-8";
+    }
+    let Ok(mut reader) = handle.open_seekable_reader() else {
+        return "UTF-8";
+    };
+
+    const EXTRA_WINDOW_BYTES: usize = 32 * 1024;
+    let head_len = head_sample.len() as u64;
+    let tail_pos = total_size
+        .saturating_sub(EXTRA_WINDOW_BYTES as u64)
+        .max(head_len);
+    let mid_pos = (total_size / 2).max(head_len);
+
+    let mut windows: Vec<Vec<u8>> = Vec::with_capacity(2);
+    if mid_pos < tail_pos {
+        let len = (tail_pos - mid_pos).min(EXTRA_WINDOW_BYTES as u64) as usize;
+        if let Some(buf) = read_window_at(reader.as_mut(), mid_pos, len) {
+            if buf.iter().any(|&b| b >= 0x80) {
+                windows.push(buf);
+            }
+        }
+    }
+    if tail_pos < total_size {
+        let len = (total_size - tail_pos).min(EXTRA_WINDOW_BYTES as u64) as usize;
+        if let Some(buf) = read_window_at(reader.as_mut(), tail_pos, len) {
+            if buf.iter().any(|&b| b >= 0x80) {
+                windows.push(buf);
+            }
+        }
+    }
+
+    if windows.is_empty() {
+        return "UTF-8";
+    }
+    if windows
+        .iter()
+        .all(|w| is_valid_utf8_prefix(trim_utf8_leading_continuations(w)))
+    {
+        return "UTF-8";
+    }
+
+    let mut detector = EncodingDetector::new();
+    detector.feed(head_sample, false);
+    for (idx, win) in windows.iter().enumerate() {
+        let is_last = idx + 1 == windows.len();
+        detector.feed(win, is_last);
+    }
+    canonical_name(detector.guess(None, true))
+}
+
+fn read_window_at(
+    reader: &mut dyn omniview_core::ReadSeek,
+    offset: u64,
+    len: usize,
+) -> Option<Vec<u8>> {
+    if len == 0 {
+        return None;
+    }
+    reader.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = vec![0u8; len];
+    let mut total = 0usize;
+    while total < len {
+        let n = reader.read(&mut buf[total..]).ok()?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    buf.truncate(total);
+    if buf.is_empty() {
+        None
+    } else {
+        Some(buf)
+    }
+}
+
+fn trim_utf8_leading_continuations(sample: &[u8]) -> &[u8] {
+    let mut skip = 0usize;
+    let limit = sample.len().min(3);
+    while skip < limit && (sample[skip] & 0xC0) == 0x80 {
+        skip += 1;
+    }
+    &sample[skip..]
 }
 
 fn is_valid_utf8_prefix(sample: &[u8]) -> bool {
@@ -652,4 +753,72 @@ fn is_utf16_low_surrogate(pair: &[u8], is_be: bool) -> bool {
         u16::from_le_bytes([pair[0], pair[1]])
     };
     (0xDC00..=0xDFFF).contains(&unit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniview_core::{ReadSeek, ResourceUri};
+    use std::io::Cursor;
+    use std::path::Path;
+
+    struct MemHandle {
+        uri: ResourceUri,
+        bytes: Vec<u8>,
+    }
+
+    impl ResourceHandle for MemHandle {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn try_local_path(&self) -> Option<&Path> {
+            None
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            Some(self.bytes.len() as u64)
+        }
+        fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+        fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+    }
+
+    #[test]
+    fn multipoint_detection_catches_trailing_gbk_after_80kib_ascii_prefix() {
+        let mut raw = vec![b'A'; 80 * 1024];
+        let (gbk_bytes, _, _) =
+            encoding_rs::GB18030.encode("日志结尾出现中文错误信息：数据库连接超时\n日志结束\n");
+        for _ in 0..20 {
+            raw.extend_from_slice(&gbk_bytes);
+        }
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/logs/ascii_head_gbk_tail.log").unwrap(),
+            bytes: raw.clone(),
+        };
+        let head = &raw[..64 * 1024];
+        assert_eq!(detect_encoding(head), "UTF-8");
+        assert_eq!(
+            detect_encoding_from_handle(&handle, head, Some(raw.len() as u64)),
+            "GB18030"
+        );
+    }
+
+    #[test]
+    fn multipoint_detection_preserves_utf8_with_trailing_multibyte_chars() {
+        let mut raw = vec![b'B'; 80 * 1024];
+        for _ in 0..20 {
+            raw.extend_from_slice("日志结尾正常UTF8文本\n".as_bytes());
+        }
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/logs/ascii_head_utf8_tail.log").unwrap(),
+            bytes: raw.clone(),
+        };
+        let head = &raw[..64 * 1024];
+        assert_eq!(
+            detect_encoding_from_handle(&handle, head, Some(raw.len() as u64)),
+            "UTF-8"
+        );
+    }
 }

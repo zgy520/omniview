@@ -37,6 +37,11 @@ interface EntitlementModalProps {
   onChangeSnapshotHotkey?: (shortcut: string) => Promise<void>;
   closeToTray?: boolean;
   onToggleCloseToTray?: (enabled: boolean) => Promise<void>;
+  recordRecentFiles?: boolean;
+  onToggleRecordRecentFiles?: (enabled: boolean) => Promise<void>;
+  restoreSession?: boolean;
+  onToggleRestoreSession?: (enabled: boolean) => Promise<void>;
+  onClearRecentFiles?: () => Promise<void>;
   defaultFitMode?: DefaultViewportFitMode;
   tocSide?: TocSide;
   onChangeTocSide?: (side: TocSide) => Promise<void>;
@@ -54,8 +59,13 @@ export function EntitlementModal({
   onClearToken,
   snapshotHotkey,
   onChangeSnapshotHotkey,
-  closeToTray = true,
+  closeToTray = false,
   onToggleCloseToTray,
+  recordRecentFiles = true,
+  onToggleRecordRecentFiles,
+  restoreSession = true,
+  onToggleRestoreSession,
+  onClearRecentFiles,
   defaultFitMode = 'auto',
   tocSide = 'left',
   onChangeTocSide,
@@ -210,11 +220,29 @@ export function EntitlementModal({
               </select>
             </div>
             <p className="text-xs text-[var(--ov-muted)]">{t('snapshot.global_hotkey_desc')}</p>
-            <div data-testid="snapshot-hotkey-status" className="text-[11px]">
+            <div data-testid="snapshot-hotkey-status" className="flex items-center justify-between gap-2 text-[11px]">
               {!snapshotHotkey.enabled ? (
-                <span className="text-[var(--ov-muted)]">
-                  {t('snapshot.global_hotkey_status_off')}
-                </span>
+                <>
+                  <span className="min-w-0 text-[var(--ov-muted)]">
+                    {t('snapshot.global_hotkey_status_off')}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="snapshot-hotkey-enable-btn"
+                    disabled={hotkeyBusy}
+                    onClick={() => {
+                      setHotkeyBusy(true);
+                      void onChangeSnapshotHotkey(DEFAULT_SNAPSHOT_SHORTCUT).finally(() =>
+                        setHotkeyBusy(false),
+                      );
+                    }}
+                    className="shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--ov-fg)] hover:bg-[var(--ov-popover-hover)] disabled:opacity-50"
+                  >
+                    {t('snapshot.global_hotkey_enable_cta', {
+                      shortcut: DEFAULT_SNAPSHOT_SHORTCUT,
+                    })}
+                  </button>
+                </>
               ) : snapshotHotkey.conflict ? (
                 <span className="text-[var(--ov-danger)]">
                   {t('snapshot.global_hotkey_status_conflict', {
@@ -254,6 +282,53 @@ export function EntitlementModal({
               <span className="min-w-0">{t('tray.close_to_tray_title')}</span>
             </label>
             <p className="text-xs text-[var(--ov-muted)]">{t('tray.close_to_tray_desc')}</p>
+          </div>
+        )}
+
+        {(onToggleRecordRecentFiles || onToggleRestoreSession || onClearRecentFiles) && (
+          <div
+            data-testid="history-privacy-section"
+            className="flex flex-col gap-2 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3"
+          >
+            <div className="text-xs font-semibold text-[var(--ov-fg)]">
+              {t('settings.history_privacy_title')}
+            </div>
+            {onToggleRecordRecentFiles && (
+              <label className="flex items-start gap-2 text-xs text-[var(--ov-fg)]">
+                <input
+                  type="checkbox"
+                  data-testid="record-recent-toggle"
+                  checked={recordRecentFiles}
+                  onChange={(e) => void onToggleRecordRecentFiles(e.target.checked)}
+                  className="mt-0.5 shrink-0"
+                />
+                <span className="min-w-0">{t('settings.record_recent_toggle')}</span>
+              </label>
+            )}
+            {onToggleRestoreSession && (
+              <label className="flex items-start gap-2 text-xs text-[var(--ov-fg)]">
+                <input
+                  type="checkbox"
+                  data-testid="restore-session-toggle"
+                  checked={restoreSession}
+                  onChange={(e) => void onToggleRestoreSession(e.target.checked)}
+                  className="mt-0.5 shrink-0"
+                />
+                <span className="min-w-0">{t('settings.restore_session_toggle')}</span>
+              </label>
+            )}
+            {onClearRecentFiles && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  data-testid="settings-clear-recent-btn"
+                  onClick={() => void onClearRecentFiles()}
+                  className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2.5 py-1 text-xs text-[var(--ov-fg)] hover:bg-[var(--ov-popover-hover)]"
+                >
+                  {t('home.recent_clear_all')}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

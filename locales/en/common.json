@@ -52,7 +52,9 @@
     "open_cta": "Choose File",
     "recent_heading": "Recent Files",
     "recent_count": "{count, plural, =0 {No recent files} one {# recent file} other {# recent files}}",
-    "empty_recent": "No files opened yet"
+    "empty_recent": "No files opened yet",
+    "recent_clear_all": "Clear All",
+    "recent_remove_item": "Remove from Recent"
   },
   "viewer": {
     "phase0_notice": "Phase 0 microkernel shell is active (format renderers arrive in Slices 1–5)",
@@ -455,7 +457,9 @@
     "csv_col_stats_window_suffix": " (viewport {rows, number} rows)",
     "export_failed": "Export failed. Check the target path and try again.",
     "filter_indexing_partial": " (indexing)",
-    "zoom_presets": "Zoom Presets"
+    "zoom_presets": "Zoom Presets",
+    "load_more_line": "Load more of line",
+    "md_remote_images_blocked_hosts": "{count, plural, one {# remote image from {hosts} was blocked to protect your privacy} other {# remote images from {hosts} were blocked to protect your privacy}}"
   },
   "image_viewer": {
     "prev": "Prev",
@@ -870,7 +874,7 @@
     "cell_empty": "(Empty)",
     "outline_toggle": "Outline",
     "empty_outline": "No heading outline in this document",
-    "complex_notice": "Lightweight preview mode: complex text boxes, charts, or formulas may appear simplified.",
+    "complex_notice": "Fast preview mode: complex elements such as charts, comments, tracked changes, or layouts may be simplified or omitted.",
     "prev_slide": "Prev Slide",
     "next_slide": "Next Slide",
     "slide_counter": "Slide {current} / {total}",
@@ -888,7 +892,17 @@
     "zoom_out": "Zoom Out",
     "zoom_presets": "Zoom Presets",
     "zoom_percent": "{zoom}%",
-    "search_truncated": "{shown} of {total} shown"
+    "search_truncated": "{shown} of {total} shown",
+    "complex_notice_with_reasons": "Fast preview mode: {reasons} detected and may be simplified or omitted.",
+    "reason_charts": "charts",
+    "reason_comments": "comments",
+    "reason_tracked_changes": "tracked changes",
+    "reason_conditional_formatting": "conditional formatting",
+    "reason_pivot_tables": "pivot tables",
+    "reason_text_boxes": "text boxes",
+    "reason_math": "math formulas",
+    "reason_smartart": "SmartArt diagrams",
+    "reason_ole_objects": "embedded objects"
   },
   "palette": {
     "button_label": "Commands (Ctrl+K)",
@@ -967,7 +981,8 @@
     "global_hotkey_status_active": "Active system-wide: {shortcut}",
     "global_hotkey_status_conflict": "{shortcut} is already used by another app — choose another shortcut",
     "global_hotkey_status_off": "Global hotkey disabled (in-app capture only)",
-    "global_hotkey_status_local": "Available inside app window: {shortcut}"
+    "global_hotkey_status_local": "Available inside app window: {shortcut}",
+    "global_hotkey_enable_cta": "Enable Global Hotkey ({shortcut})"
   },
   "tray": {
     "open": "Open OmniView",
@@ -1016,5 +1031,10 @@
     "PLUGIN_VERIFICATION_FAILED": "Plugin verification failed: {plugin_id}",
     "ENTITLEMENT_REQUIRED": "A Pro subscription is required for this feature",
     "INTERNAL_ERROR": "Internal error occurred ({detail})"
+  },
+  "settings": {
+    "history_privacy_title": "History & Privacy",
+    "record_recent_toggle": "Record recently opened files",
+    "restore_session_toggle": "Restore open tabs from previous session"
   }
 }

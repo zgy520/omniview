@@ -1,5 +1,6 @@
 use crate::encoding::{
-    canonical_selected_name, detect_encoding, normalize_encoding_name, SUPPORTED_ENCODINGS,
+    canonical_selected_name, detect_encoding_from_handle, normalize_encoding_name,
+    SUPPORTED_ENCODINGS,
 };
 use crate::index::{LargeTextStorage, SmallTextStorage, TextLineSlice, SMALL_FILE_THRESHOLD};
 use crate::insights_port::{TextInsightsPort, TextSessionBridge};
@@ -84,6 +85,8 @@ enum TextStorage {
 pub const MAX_VIEWPORT_LINES: usize = 500;
 /// Leading lines rendered for Markdown files that exceed the small-file threshold.
 pub const LARGE_MD_PREVIEW_LINES: usize = 2_000;
+/// Maximum total UTF-8 bytes accumulated for a large-file Markdown preview (caps memory/render time).
+pub const LARGE_MD_PREVIEW_MAX_BYTES: usize = 6 * 1024 * 1024;
 const LARGE_MD_PREVIEW_COLS: usize = 4096;
 const LARGE_MD_PREVIEW_LINE_BYTES: usize = 256 * 1024;
 
@@ -232,7 +235,8 @@ impl TextViewerSession {
             .map(|s| s.size_bytes)
             .or_else(|| handle.size_bytes());
         let sample = read_sample(handle.as_ref(), 64 * 1024)?;
-        let detected_encoding = detect_encoding(&sample).to_string();
+        let detected_encoding =
+            detect_encoding_from_handle(handle.as_ref(), &sample, size_hint).to_string();
 
         let is_small = size_hint
             .map(|sz| sz < SMALL_FILE_THRESHOLD)
@@ -545,10 +549,11 @@ impl TextViewerSession {
     fn read_markdown_preview_lines(&self, limit: usize) -> Result<MarkdownPreview, AppError> {
         let mut parts: Vec<String> = Vec::with_capacity(limit.min(4096));
         let mut next: u64 = 0;
+        let mut total_bytes: usize = 0;
         let mut has_more = false;
         loop {
             let remaining = limit - parts.len();
-            if remaining == 0 {
+            if remaining == 0 || total_bytes >= LARGE_MD_PREVIEW_MAX_BYTES {
                 let vp = self.read_viewport(next, 1, 0, 1)?;
                 has_more = has_more || !vp.lines.is_empty();
                 break;
@@ -562,24 +567,39 @@ impl TextViewerSession {
             if vp.lines.is_empty() {
                 break;
             }
-            next += vp.lines.len() as u64;
             for line in vp.lines {
-                if line.truncated {
+                next = line.line_number + 1;
+                let line_text = if line.truncated {
                     let full =
                         self.read_full_line(line.line_number, LARGE_MD_PREVIEW_LINE_BYTES)?;
                     match full {
-                        Some(full) if !full.truncated => parts.push(full.text),
+                        Some(full) if !full.truncated => full.text,
                         _ => {
                             // A single line beyond the byte budget cannot be rendered faithfully.
-                            parts.push(line.text);
                             has_more = true;
+                            line.text
                         }
                     }
                 } else {
-                    parts.push(line.text);
+                    line.text
+                };
+                if !parts.is_empty()
+                    && total_bytes.saturating_add(line_text.len() + 1) > LARGE_MD_PREVIEW_MAX_BYTES
+                {
+                    has_more = true;
+                    break;
+                }
+                total_bytes = total_bytes.saturating_add(line_text.len() + 1);
+                parts.push(line_text);
+                if total_bytes >= LARGE_MD_PREVIEW_MAX_BYTES {
+                    let probe = self.read_viewport(next, 1, 0, 1)?;
+                    if !probe.lines.is_empty() {
+                        has_more = true;
+                    }
+                    break;
                 }
             }
-            if vp.indexing_complete && next >= vp.total_lines {
+            if has_more || (vp.indexing_complete && next >= vp.total_lines) {
                 break;
             }
         }
@@ -2149,6 +2169,22 @@ mod tests {
         assert!(html.contains("TailHeading"));
         assert!(html.contains("END_OF_LONG_LINE"));
         assert!(!html.contains("data-md-truncated"));
+    }
+
+    #[test]
+    fn large_markdown_preview_enforces_total_byte_budget() {
+        // 500 lines x 20 KB = ~10 MB (> SMALL_FILE_THRESHOLD and > LARGE_MD_PREVIEW_MAX_BYTES),
+        // even though line count (500) is well under LARGE_MD_PREVIEW_LINES (2000).
+        let filler = "z".repeat(20 * 1024);
+        let mut lines: Vec<String> = (0..500).map(|i| format!("row{i} {filler}")).collect();
+        lines[0] = "# ByteBudgetTop".to_string();
+        lines[499] = "# ByteBudgetTail".to_string();
+        let session = large_markdown_session(&lines);
+
+        let html = rendered_markdown(&session);
+        assert!(html.contains("ByteBudgetTop"));
+        assert!(!html.contains("ByteBudgetTail"));
+        assert!(html.contains("data-md-truncated=\"true\""));
     }
 
     fn small_markdown_session(text: &str) -> TextViewerSession {

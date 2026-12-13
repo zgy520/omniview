@@ -1,10 +1,14 @@
-use crate::encoding::{decode_bytes, stream_byte_lines, stream_utf16_lines, LineSegment};
+use crate::encoding::{
+    decode_bytes, decode_bytes_cow, resolve_encoding, stream_byte_lines, stream_utf16_lines,
+    LineSegment,
+};
 use crate::index::{is_utf16_encoding, LargeTextStorage, SPARSE_STRIDE};
 use crate::matcher::{FilterCombineMode, SearchMatcher};
+use encoding_rs::Encoding;
 use omniview_core::{
     AnchorCoordinate, AppError, CancelToken, EngineEvent, EventSink, ResourceHandle,
 };
-use std::io::SeekFrom;
+use std::io::{Read, SeekFrom};
 use std::ops::ControlFlow;
 
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
@@ -386,6 +390,36 @@ pub struct SearchParams<'a> {
     pub request_id: u64,
 }
 
+fn leading_bom_bytes(head: &[u8], enc: &'static Encoding) -> usize {
+    if enc == encoding_rs::UTF_8 && head.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        3
+    } else if (enc == encoding_rs::UTF_16LE && head.starts_with(&[0xFF, 0xFE]))
+        || (enc == encoding_rs::UTF_16BE && head.starts_with(&[0xFE, 0xFF]))
+    {
+        2
+    } else {
+        0
+    }
+}
+
+fn raw_byte_offset_in_line(clean: &str, utf8_offset: usize, enc: &'static Encoding) -> usize {
+    let clamped = utf8_offset.min(clean.len());
+    if clamped == 0 {
+        return 0;
+    }
+    if enc == encoding_rs::UTF_8 {
+        return clamped;
+    }
+    let prefix = &clean[..clamped];
+    if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE {
+        return prefix.encode_utf16().count() * 2;
+    }
+    if prefix.is_ascii() {
+        return clamped;
+    }
+    enc.encode(prefix).0.len()
+}
+
 /// Runs streaming substring/regex search across raw bytes/decoded text, emitting batches via `EventSink`.
 pub fn search_small_buffer(
     raw_bytes: &[u8],
@@ -406,35 +440,117 @@ pub fn search_small_buffer(
         params.use_regex,
     )?;
 
-    let text = decode_bytes(raw_bytes, params.encoding, true);
+    let enc = resolve_encoding(params.encoding);
+    let bom = leading_bom_bytes(raw_bytes, enc);
     let mut batch = Vec::with_capacity(BATCH_SIZE);
     let mut total_hits = 0usize;
-    let mut byte_acc = 0u64;
 
-    for (idx, line) in text.split('\n').enumerate() {
-        if cancel.is_cancelled() || total_hits >= MAX_SEARCH_HITS {
-            break;
-        }
-        let clean = line.strip_suffix('\r').unwrap_or(line);
-        for (start, end) in compiled.find_line_hits(clean) {
-            batch.push(AnchorCoordinate::TextByteRange {
-                start_byte: byte_acc + start as u64,
-                end_byte: byte_acc + end as u64,
-                line_hint: Some(idx as u64),
-            });
-            total_hits += 1;
-            if batch.len() >= BATCH_SIZE {
-                sink.emit(EngineEvent::SearchHitBatch {
-                    request_id: params.request_id,
-                    doc_id: params.doc_id,
-                    anchors: std::mem::take(&mut batch),
-                });
-            }
-            if total_hits >= MAX_SEARCH_HITS {
+    if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE {
+        let is_be = enc == encoding_rs::UTF_16BE;
+        let mut line_start = bom;
+        let mut line_idx = 0u64;
+        let mut pos = bom;
+        while pos <= raw_bytes.len() {
+            if cancel.is_cancelled() || total_hits >= MAX_SEARCH_HITS {
                 break;
             }
+            let is_eol = if pos + 1 < raw_bytes.len() {
+                if is_be {
+                    raw_bytes[pos] == 0 && raw_bytes[pos + 1] == b'\n'
+                } else {
+                    raw_bytes[pos] == b'\n' && raw_bytes[pos + 1] == 0
+                }
+            } else {
+                true
+            };
+            if is_eol {
+                let raw_end = if pos + 1 < raw_bytes.len() {
+                    pos
+                } else {
+                    raw_bytes.len()
+                };
+                let mut line_slice = &raw_bytes[line_start..raw_end];
+                if line_slice.len() >= 2 {
+                    let tail = &line_slice[line_slice.len() - 2..];
+                    let has_cr = if is_be {
+                        tail == [0, b'\r']
+                    } else {
+                        tail == [b'\r', 0]
+                    };
+                    if has_cr {
+                        line_slice = &line_slice[..line_slice.len() - 2];
+                    }
+                }
+                let clean = decode_bytes_cow(line_slice, enc, false);
+                for (start, end) in compiled.find_line_hits(clean.as_ref()) {
+                    let raw_start = raw_byte_offset_in_line(clean.as_ref(), start, enc);
+                    let raw_end = raw_byte_offset_in_line(clean.as_ref(), end, enc);
+                    batch.push(AnchorCoordinate::TextByteRange {
+                        start_byte: (line_start + raw_start) as u64,
+                        end_byte: (line_start + raw_end) as u64,
+                        line_hint: Some(line_idx),
+                    });
+                    total_hits += 1;
+                    if batch.len() >= BATCH_SIZE {
+                        sink.emit(EngineEvent::SearchHitBatch {
+                            request_id: params.request_id,
+                            doc_id: params.doc_id,
+                            anchors: std::mem::take(&mut batch),
+                        });
+                    }
+                    if total_hits >= MAX_SEARCH_HITS {
+                        break;
+                    }
+                }
+                if pos + 1 >= raw_bytes.len() {
+                    break;
+                }
+                line_start = pos + 2;
+                pos = line_start;
+                line_idx += 1;
+            } else {
+                pos += 2;
+            }
         }
-        byte_acc += line.len() as u64 + 1;
+    } else {
+        let mut line_start = bom;
+        let mut line_idx = 0u64;
+        loop {
+            if cancel.is_cancelled() || total_hits >= MAX_SEARCH_HITS {
+                break;
+            }
+            let nl_pos =
+                memchr::memchr(b'\n', &raw_bytes[line_start..]).map(|rel| line_start + rel);
+            let line_end = nl_pos.unwrap_or(raw_bytes.len());
+            let raw_line = &raw_bytes[line_start..line_end];
+            let trimmed_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+            let clean = decode_bytes_cow(trimmed_line, enc, false);
+            for (start, end) in compiled.find_line_hits(clean.as_ref()) {
+                let raw_start = raw_byte_offset_in_line(clean.as_ref(), start, enc);
+                let raw_end = raw_byte_offset_in_line(clean.as_ref(), end, enc);
+                batch.push(AnchorCoordinate::TextByteRange {
+                    start_byte: (line_start + raw_start) as u64,
+                    end_byte: (line_start + raw_end) as u64,
+                    line_hint: Some(line_idx),
+                });
+                total_hits += 1;
+                if batch.len() >= BATCH_SIZE {
+                    sink.emit(EngineEvent::SearchHitBatch {
+                        request_id: params.request_id,
+                        doc_id: params.doc_id,
+                        anchors: std::mem::take(&mut batch),
+                    });
+                }
+                if total_hits >= MAX_SEARCH_HITS {
+                    break;
+                }
+            }
+            let Some(nl) = nl_pos else {
+                break;
+            };
+            line_start = nl + 1;
+            line_idx += 1;
+        }
     }
 
     if !batch.is_empty() && !cancel.is_cancelled() {
@@ -468,6 +584,13 @@ pub fn search_large_handle(
         params.use_regex,
     )?;
 
+    let enc = resolve_encoding(params.encoding);
+    let bom_len = {
+        let mut head = [0u8; 3];
+        let mut r = handle.open_reader()?;
+        let n = r.read(&mut head).unwrap_or(0);
+        leading_bom_bytes(&head[..n], enc) as u64
+    };
     let utf16 = is_utf16_encoding(params.encoding);
     let literal_only = compiled.is_literal_only();
     let max_line_bytes = if literal_only {
@@ -520,9 +643,16 @@ pub fn search_large_handle(
                         continue;
                     }
                     last_emitted_line_end = abs_line_end;
+                    let base_offset = if seg.segment_start_offset == 0 {
+                        bom_len
+                    } else {
+                        seg.segment_start_offset
+                    };
+                    let raw_start = raw_byte_offset_in_line(seg.text.as_ref(), start, enc) as u64;
+                    let raw_end = raw_byte_offset_in_line(seg.text.as_ref(), end, enc) as u64;
                     let anchor = AnchorCoordinate::TextByteRange {
-                        start_byte: seg.line_start_offset + abs_line_start as u64,
-                        end_byte: seg.line_start_offset + abs_line_end as u64,
+                        start_byte: base_offset + raw_start,
+                        end_byte: base_offset + raw_end,
                         line_hint: Some(line_counter),
                     };
                     if immediate_emit {
@@ -773,6 +903,137 @@ mod tests {
         assert_eq!(
             find_next_large(&u16_handle, "UTF-16LE", "UTF16_DEEP_NEEDLE", 0, false, true).unwrap(),
             Some(1)
+        );
+        let u16_anchors = u16_sink.0.lock().unwrap();
+        let expected_u16_start = 2 + ("header line\n".encode_utf16().count() * 2) + (80 * 1024 * 2);
+        let expected_u16_end =
+            expected_u16_start + ("UTF16_DEEP_NEEDLE".encode_utf16().count() * 2);
+        assert_eq!(
+            u16_anchors[0],
+            AnchorCoordinate::TextByteRange {
+                start_byte: expected_u16_start as u64,
+                end_byte: expected_u16_end as u64,
+                line_hint: Some(1),
+            }
+        );
+    }
+
+    #[test]
+    fn non_utf8_search_anchors_match_exact_raw_file_byte_offsets() {
+        // GB18030: 2 bytes per Chinese char (vs 3 bytes in UTF-8)
+        let prefix_cn = "中文日志前缀：";
+        let needle_cn = "关键错误";
+        let line0 = "HEADER\n";
+        let line1 = format!("{prefix_cn}{needle_cn} tail\n");
+        let (raw_line0, _, _) = encoding_rs::GB18030.encode(line0);
+        let (raw_line1, _, _) = encoding_rs::GB18030.encode(&line1);
+        let mut raw_gbk = Vec::new();
+        raw_gbk.extend_from_slice(&raw_line0);
+        raw_gbk.extend_from_slice(&raw_line1);
+
+        let expected_start = raw_line0.len() + encoding_rs::GB18030.encode(prefix_cn).0.len();
+        let expected_end = expected_start + encoding_rs::GB18030.encode(needle_cn).0.len();
+        assert_eq!(
+            &raw_gbk[expected_start..expected_end],
+            encoding_rs::GB18030.encode(needle_cn).0.as_ref()
+        );
+
+        let small_sink = CaptureSink(Mutex::new(Vec::new()));
+        let hits = search_small_buffer(
+            &raw_gbk,
+            &SearchParams {
+                encoding: "GB18030",
+                query: needle_cn,
+                include_terms: &[],
+                exclude: "",
+                exclude_terms: &[],
+                include_mode: FilterCombineMode::All,
+                case_sensitive: true,
+                use_regex: false,
+                doc_id: 1,
+                request_id: 1,
+            },
+            &CancelToken::new(),
+            &small_sink,
+        )
+        .expect("gbk small search");
+        assert_eq!(hits, 1);
+        assert_eq!(
+            small_sink.0.lock().unwrap()[0],
+            AnchorCoordinate::TextByteRange {
+                start_byte: expected_start as u64,
+                end_byte: expected_end as u64,
+                line_hint: Some(1),
+            }
+        );
+
+        let gbk_handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/gbk.log").unwrap(),
+            bytes: raw_gbk,
+        };
+        let large_sink = CaptureSink(Mutex::new(Vec::new()));
+        let large_hits = search_large_handle(
+            &gbk_handle,
+            &SearchParams {
+                encoding: "GB18030",
+                query: needle_cn,
+                include_terms: &[],
+                exclude: "",
+                exclude_terms: &[],
+                include_mode: FilterCombineMode::All,
+                case_sensitive: true,
+                use_regex: false,
+                doc_id: 1,
+                request_id: 2,
+            },
+            &CancelToken::new(),
+            &large_sink,
+        )
+        .expect("gbk large search");
+        assert_eq!(large_hits, 1);
+        assert_eq!(
+            large_sink.0.lock().unwrap()[0],
+            AnchorCoordinate::TextByteRange {
+                start_byte: expected_start as u64,
+                end_byte: expected_end as u64,
+                line_hint: Some(1),
+            }
+        );
+
+        // UTF-16LE small buffer with BOM
+        let mut u16 = vec![0xFF, 0xFE];
+        for unit in "alpha\n中文TARGET".encode_utf16() {
+            u16.extend_from_slice(&unit.to_le_bytes());
+        }
+        let u16_sink = CaptureSink(Mutex::new(Vec::new()));
+        let u16_hits = search_small_buffer(
+            &u16,
+            &SearchParams {
+                encoding: "UTF-16LE",
+                query: "TARGET",
+                include_terms: &[],
+                exclude: "",
+                exclude_terms: &[],
+                include_mode: FilterCombineMode::All,
+                case_sensitive: true,
+                use_regex: false,
+                doc_id: 2,
+                request_id: 3,
+            },
+            &CancelToken::new(),
+            &u16_sink,
+        )
+        .expect("utf16 small search");
+        assert_eq!(u16_hits, 1);
+        let u16_start = 2 + ("alpha\n中文".encode_utf16().count() * 2);
+        let u16_end = u16_start + ("TARGET".encode_utf16().count() * 2);
+        assert_eq!(
+            u16_sink.0.lock().unwrap()[0],
+            AnchorCoordinate::TextByteRange {
+                start_byte: u16_start as u64,
+                end_byte: u16_end as u64,
+                line_hint: Some(1),
+            }
         );
     }
 }

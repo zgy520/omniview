@@ -52,7 +52,9 @@
     "open_cta": "选择文件打开",
     "recent_heading": "最近打开",
     "recent_count": "{count, plural, =0 {暂无最近文件} other {共 {count} 个最近文件}}",
-    "empty_recent": "尚未打开过任何文件"
+    "empty_recent": "尚未打开过任何文件",
+    "recent_clear_all": "清空记录",
+    "recent_remove_item": "从最近打开中移除"
   },
   "viewer": {
     "phase0_notice": "Phase 0 微内核骨架已就绪（具体格式渲染器将在 Slice 1~5 接入）",
@@ -455,7 +457,9 @@
     "csv_col_stats_window_suffix": "（当前窗口 {rows, number} 行）",
     "export_failed": "导出失败，请检查目标路径或重试。",
     "filter_indexing_partial": "（索引中）",
-    "zoom_presets": "缩放预设"
+    "zoom_presets": "缩放预设",
+    "load_more_line": "加载此行更多内容",
+    "md_remote_images_blocked_hosts": "{count, plural, other {为保护隐私，已拦截来自 {hosts} 的 # 张远程图片}}"
   },
   "image_viewer": {
     "prev": "上一张",
@@ -870,7 +874,7 @@
     "cell_empty": "(空)",
     "outline_toggle": "大纲",
     "empty_outline": "该文档无标题大纲",
-    "complex_notice": "当前为轻量极速预览模式，部分复杂文本框、图表或公式可能以简化结构呈现。",
+    "complex_notice": "极速预览模式：图表、批注、修订或复杂排版等元素可能被简化或省略。",
     "prev_slide": "上一页",
     "next_slide": "下一页",
     "slide_counter": "第 {current} / {total} 页",
@@ -888,7 +892,17 @@
     "zoom_out": "缩小",
     "zoom_presets": "缩放预设",
     "zoom_percent": "{zoom}%",
-    "search_truncated": "已显示 {shown} / 共 {total} 项"
+    "search_truncated": "已显示 {shown} / 共 {total} 项",
+    "complex_notice_with_reasons": "极速预览模式：检测到 {reasons}，可能被简化或省略。",
+    "reason_charts": "图表",
+    "reason_comments": "批注",
+    "reason_tracked_changes": "修订记录",
+    "reason_conditional_formatting": "条件格式",
+    "reason_pivot_tables": "数据透视表",
+    "reason_text_boxes": "文本框/浮层",
+    "reason_math": "公式",
+    "reason_smartart": "SmartArt 图形",
+    "reason_ole_objects": "嵌入对象"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",
@@ -967,7 +981,8 @@
     "global_hotkey_status_active": "已全局生效：{shortcut}",
     "global_hotkey_status_conflict": "快捷键 {shortcut} 已被其他软件占用，请切换备用组合键",
     "global_hotkey_status_off": "全局快捷键已关闭（仅在软件内可用）",
-    "global_hotkey_status_local": "当前仅在应用窗口内可用：{shortcut}"
+    "global_hotkey_status_local": "当前仅在应用窗口内可用：{shortcut}",
+    "global_hotkey_enable_cta": "启用全局快捷键 ({shortcut})"
   },
   "tray": {
     "open": "打开 OmniView",
@@ -1016,5 +1031,10 @@
     "PLUGIN_VERIFICATION_FAILED": "插件完整性校验失败：{plugin_id}",
     "ENTITLEMENT_REQUIRED": "此功能需要升级订阅权益",
     "INTERNAL_ERROR": "发生内部错误（错误码：{detail}）"
+  },
+  "settings": {
+    "history_privacy_title": "历史记录与隐私",
+    "record_recent_toggle": "记录最近打开的文件历史",
+    "restore_session_toggle": "启动时自动恢复上次未关闭的标签页"
   }
 }

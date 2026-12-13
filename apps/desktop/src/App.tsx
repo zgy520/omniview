@@ -33,6 +33,8 @@ import { ShellSlotsProvider } from './components/ShellSlots';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
 import { shouldShowAdSlot } from './policy/adSlot';
 import { engineClient } from './services/engineClient';
+import { systemClient } from './services/systemClient';
+import { isTauriRuntime } from './services/transport';
 import {
   allocateDormantDocId,
   createDormantTabPlaceholder,
@@ -48,7 +50,10 @@ import type {
 } from './types/engine';
 import { setPendingFragment } from './utils/pendingFragments';
 import { toTopClientPoint, topLevelHost } from './utils/frameGeometry';
-import { transferRemoteImageConsent } from './components/text/utils/remoteImages';
+import {
+  revokeRemoteImageConsent,
+  transferRemoteImageConsent,
+} from './components/text/utils/remoteImages';
 import {
   takeContextMenuContributions,
   type ContextMenuContribution,
@@ -178,7 +183,9 @@ export function App() {
   const [draggingOver, setDraggingOver] = useState<boolean>(false);
   const [adPrivacyConsent, setAdPrivacyConsent] = useState<boolean>(false);
   const [snapshotHotkey, setSnapshotHotkey] = useState<GlobalHotkeyStatus | null>(null);
-  const [closeToTray, setCloseToTray] = useState<boolean>(true);
+  const [closeToTray, setCloseToTray] = useState<boolean>(false);
+  const [recordRecentFiles, setRecordRecentFiles] = useState<boolean>(true);
+  const [restoreSession, setRestoreSession] = useState<boolean>(true);
   const [trayReady, setTrayReady] = useState<boolean>(false);
   const [fitRegistryVersion, setFitRegistryVersion] = useState<number>(0);
   const [viewMenuTick, setViewMenuTick] = useState<number>(0);
@@ -189,8 +196,10 @@ export function App() {
   const viewMenuOpenRef = useRef<boolean>(false);
   viewMenuOpenRef.current = viewMenuOpen;
   const lastSnapshotTriggerSeqRef = useRef<number>(snapshotTriggerSeq);
-  const closeToTrayRef = useRef<boolean>(true);
+  const closeToTrayRef = useRef<boolean>(false);
   closeToTrayRef.current = closeToTray;
+  const restoreSessionRef = useRef<boolean>(true);
+  restoreSessionRef.current = restoreSession;
 
   // The in-app listener and the labels follow the configured hotkey; with the system-wide
   // hotkey switched off, the default combination still works inside the window.
@@ -218,6 +227,7 @@ export function App() {
   const wakingDocIdsRef = useRef<Set<number>>(new Set());
 
   const persistWorkspaceSession = useCallback(async () => {
+    if (!restoreSessionRef.current) return;
     const state = useAppStore.getState();
     const open_uris = state.tabs.map((tb) => tb.uri);
     const active_uri = state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null;
@@ -272,11 +282,20 @@ export function App() {
 
     async function bootstrap() {
       try {
+        const readLaunchUris = () => {
+          const useMulti =
+            isTauriRuntime() ||
+            engineClient.takeLaunchFileUris !== systemClient.takeLaunchFileUris ||
+            engineClient.takeLaunchFileUri === systemClient.takeLaunchFileUri;
+          return useMulti
+            ? settled(engineClient.takeLaunchFileUris(), [])
+            : settled(engineClient.takeLaunchFileUri(), null).then((u) => (u ? [u] : []));
+        };
         const [
           recent,
           ent,
           adCfg,
-          launchUri,
+          launchUris,
           savedTheme,
           savedLocale,
           savedConsent,
@@ -286,6 +305,8 @@ export function App() {
           savedPdfLossless,
           savedTocSide,
           savedCloseToTray,
+          savedRecordRecent,
+          savedRestoreSession,
         ] = await Promise.all([
           settled(engineClient.docListRecent(12), []),
           settled(engineClient.entitlementStatus(), {
@@ -298,7 +319,7 @@ export function App() {
             consent_required: true,
             payload_ready: false,
           }),
-          settled(engineClient.takeLaunchFileUri(), null),
+          readLaunchUris(),
           settled(engineClient.prefsGet('theme'), null),
           settled(engineClient.prefsGet('locale'), null),
           settled(engineClient.prefsGet('ad_privacy_consent'), null),
@@ -308,6 +329,8 @@ export function App() {
           settled(engineClient.prefsGet('pdf.lossless_render'), null),
           settled(engineClient.prefsGet('reader_toc_side'), null),
           settled(engineClient.prefsGet('close_to_tray'), null),
+          settled(engineClient.prefsGet('record_recent_files'), null),
+          settled(engineClient.prefsGet('restore_session'), null),
         ]);
         if (cancelled) return;
         setRecentFiles(recent);
@@ -318,6 +341,10 @@ export function App() {
         if (typeof savedCloseToTray === 'boolean') {
           setCloseToTray(savedCloseToTray);
         }
+        const nextRecordRecent = savedRecordRecent !== false;
+        setRecordRecentFiles(nextRecordRecent);
+        const nextRestoreSession = savedRestoreSession !== false;
+        setRestoreSession(nextRestoreSession);
         if (typeof savedPdfLossless === 'boolean') {
           setPdfLosslessRender(savedPdfLossless);
         }
@@ -400,11 +427,12 @@ export function App() {
 
         let anyRestored = false;
         let launchOpened = false;
-        if (launchUri && !cancelled) {
+        for (const launchUri of launchUris) {
+          if (cancelled) break;
           try {
             await openUriRef.current(launchUri);
-            launchOpened = useAppStore.getState().tabs.some((tb) => tb.uri === launchUri);
-            if (launchOpened) {
+            if (useAppStore.getState().tabs.some((tb) => tb.uri === launchUri)) {
+              launchOpened = true;
               anyRestored = true;
             }
           } catch {
@@ -413,7 +441,10 @@ export function App() {
         }
 
         const sessionObj =
-          savedSession && typeof savedSession === 'object' && !Array.isArray(savedSession)
+          nextRestoreSession &&
+          savedSession &&
+          typeof savedSession === 'object' &&
+          !Array.isArray(savedSession)
             ? (savedSession as Record<string, unknown>)
             : null;
         const rawOpenUris = sessionObj && Array.isArray(sessionObj.open_uris) ? sessionObj.open_uris : [];
@@ -523,10 +554,14 @@ export function App() {
     void persistWorkspaceSession();
   }, [sessionKey, persistWorkspaceSession]);
 
-  // The desktop shell holds no dictionaries, so the tray texts are sent in the active language:
-  // once to create the icon, then again whenever the language changes.
+  // The desktop shell holds no dictionaries, so the tray texts are sent in the active language
+  // when close-to-tray is turned on, and removed as soon as it is turned off.
   useEffect(() => {
     if (!trayReady) return;
+    if (!closeToTray) {
+      void engineClient.trayDestroy().catch(() => {});
+      return;
+    }
     void engineClient
       .traySetLabels({
         tooltip: t('app.name'),
@@ -537,7 +572,7 @@ export function App() {
       .catch(() => {
         // Without a tray icon the close button exits instead of hiding (see handleWindowClose).
       });
-  }, [trayReady, t]);
+  }, [trayReady, closeToTray, t]);
 
   // Click-outside dismissal for compact popovers & file context menu
   useEffect(() => {
@@ -791,6 +826,7 @@ export function App() {
   }
 
   async function handleCloseTab(docId: number) {
+    revokeRemoteImageConsent(docId);
     if (!useAppStore.getState().hibernatedDocIds.includes(docId)) {
       await flushViewerState(docId);
       await engineClient.docClose(docId);
@@ -804,6 +840,7 @@ export function App() {
     const hibernated = useAppStore.getState().hibernatedDocIds;
     for (const tb of [...tabs]) {
       if (tb.doc_id !== keepDocId) {
+        revokeRemoteImageConsent(tb.doc_id);
         if (!hibernated.includes(tb.doc_id)) {
           await flushViewerState(tb.doc_id);
           await engineClient.docClose(tb.doc_id);
@@ -818,6 +855,7 @@ export function App() {
     setFileContextMenu(null);
     const hibernated = useAppStore.getState().hibernatedDocIds;
     for (const tb of [...tabs]) {
+      revokeRemoteImageConsent(tb.doc_id);
       if (!hibernated.includes(tb.doc_id)) {
         await flushViewerState(tb.doc_id);
         await engineClient.docClose(tb.doc_id);
@@ -1906,10 +1944,23 @@ export function App() {
               {/* Completely Borderless & Cardless Recent Files List */}
               {recentFiles.length > 0 && (
                 <div>
-                  <div className="mb-2 flex items-center justify-between px-2">
-                    <h2 className="text-[11px] font-medium text-[var(--ov-muted)]">
+                  <div className="mb-2 flex items-center justify-between gap-2 px-2">
+                    <h2 className="min-w-0 truncate text-[11px] font-medium text-[var(--ov-muted)]">
                       {t('home.recent_heading')}
                     </h2>
+                    <button
+                      type="button"
+                      data-testid="recent-clear-btn"
+                      onClick={() => {
+                        void engineClient
+                          .docClearRecent()
+                          .then(() => setRecentFiles([]))
+                          .catch((err) => setLastError(normalizeAppError(err)));
+                      }}
+                      className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
+                    >
+                      {t('home.recent_clear_all')}
+                    </button>
                   </div>
 
                   <ul className="flex flex-col gap-0.5">
@@ -1947,9 +1998,31 @@ export function App() {
                               e.stopPropagation();
                               void handleRevealInFolder(item.local_uri);
                             }}
-                            className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
+                            className="shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
                           >
                             <IconFolderOpen size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="recent-remove-btn"
+                            title={t('home.recent_remove_item')}
+                            aria-label={t('home.recent_remove_item')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void engineClient
+                                .docRemoveRecent(item.local_uri)
+                                .then(() =>
+                                  setRecentFiles(
+                                    useAppStore
+                                      .getState()
+                                      .recentFiles.filter((f) => f.local_uri !== item.local_uri),
+                                  ),
+                                )
+                                .catch((err) => setLastError(normalizeAppError(err)));
+                            }}
+                            className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
+                          >
+                            <IconClose size={12} />
                           </button>
                         </li>
                       );
@@ -2135,6 +2208,23 @@ export function App() {
         onToggleCloseToTray={async (enabled) => {
           setCloseToTray(enabled);
           await engineClient.prefsSet('close_to_tray', enabled);
+        }}
+        recordRecentFiles={recordRecentFiles}
+        onToggleRecordRecentFiles={async (enabled) => {
+          setRecordRecentFiles(enabled);
+          await engineClient.prefsSet('record_recent_files', enabled);
+        }}
+        restoreSession={restoreSession}
+        onToggleRestoreSession={async (enabled) => {
+          setRestoreSession(enabled);
+          await engineClient.prefsSet('restore_session', enabled);
+          if (!enabled) {
+            await engineClient.prefsSet('workspace_session', { open_uris: [], active_uri: null });
+          }
+        }}
+        onClearRecentFiles={async () => {
+          await engineClient.docClearRecent();
+          setRecentFiles([]);
         }}
         defaultFitMode={defaultFitMode}
         tocSide={tocSide}

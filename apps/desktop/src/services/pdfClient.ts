@@ -4,7 +4,9 @@ import { PDF_EVENT_TOPICS, type PdfSearchProgress } from '../generated/pdf';
 import type {
   PdfContentBox,
   PdfDocumentAnnotationItem,
+  PdfDocumentDetails,
   PdfDocumentInfo,
+  PdfInitialInfo,
   PdfPageAnnotation,
   PdfPageLink,
   PdfPrintResult,
@@ -85,6 +87,14 @@ export function decodePdfSearchProgress(
 export const pdfClient = {
   async pdfGetInfo(docId: number): Promise<PdfDocumentInfo> {
     return invokeDocumentAction(docId, 'pdf.get_info', null);
+  },
+
+  async pdfGetInitialInfo(docId: number): Promise<PdfInitialInfo> {
+    return invokeDocumentAction(docId, 'pdf.get_initial_info', null);
+  },
+
+  async pdfGetDocumentDetails(docId: number, requestId: number): Promise<PdfDocumentDetails> {
+    return invokeDocumentAction(docId, 'pdf.get_document_details', null, requestId);
   },
 
   async pdfUnlock(docId: number, password: string): Promise<PdfDocumentInfo> {

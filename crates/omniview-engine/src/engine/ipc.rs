@@ -44,6 +44,18 @@ impl DocListRecentArgs {
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+pub struct DocRemoveRecentArgs {
+    pub uri: String,
+}
+impl DocRemoveRecentArgs {
+    pub const COMMAND: &'static str = "doc_remove_recent";
+}
+
+pub const DOC_CLEAR_RECENT_COMMAND: &str = "doc_clear_recent";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct DocListBookmarksArgs {
     pub doc_id: u64,
 }
@@ -177,6 +189,10 @@ impl OmniViewEngine {
         args: DocListBookmarksArgs,
     ) -> Result<Vec<DocBookmarkItem>, AppError> {
         self.doc_list_bookmarks(args.doc_id)
+    }
+
+    pub fn doc_remove_recent_args(&self, args: DocRemoveRecentArgs) -> Result<(), AppError> {
+        self.doc_remove_recent(&args.uri)
     }
 
     pub fn doc_upsert_bookmark_args(

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
 import { MarkdownViewerPane } from '../components/text/MarkdownViewerPane';
 import { resolveMarkdownAnchor } from '../components/text/utils/markdownAnchors';
 import {
@@ -56,7 +57,7 @@ describe('Markdown reader remote images', () => {
     await renderPane();
 
     expect(await screen.findByTestId('md-remote-images-banner')).toHaveTextContent(
-      '3 remote images were blocked to protect your privacy',
+      '3 remote images from img.shields.io, cdn.example were blocked to protect your privacy',
     );
     const placeholders = screen.getAllByTestId('md-remote-image');
     expect(placeholders.map((p) => p.textContent)).toEqual(['img.shields.io', 'Screenshot', 'Logo']);
@@ -72,14 +73,24 @@ describe('Markdown reader remote images', () => {
     expect(screen.getByAltText('local').getAttribute('src')).toContain('omniview-asset');
   });
 
-  it('loads https images after opting in and reports loaded, failed and insecure images', async () => {
+  it('loads https images after opting in via /remote-img proxy and reports loaded, failed and insecure images', async () => {
+    const allowSpy = vi.spyOn(engineClient, 'remoteImageAllowHost').mockResolvedValue();
     await renderPane();
     fireEvent.click(await screen.findByRole('button', { name: 'Load remote images' }));
 
+    await waitFor(() => expect(allowSpy).toHaveBeenCalledTimes(2));
+    expect(allowSpy).toHaveBeenCalledWith(960, 'img.shields.io');
+    expect(allowSpy).toHaveBeenCalledWith(960, 'cdn.example');
     expect(screen.queryByTestId('md-remote-images-banner')).not.toBeInTheDocument();
     const [badge, shot, insecure] = remoteImages();
-    expect(badge).toHaveAttribute('src', 'https://img.shields.io/badge/ci-passing-green.svg');
-    expect(shot).toHaveAttribute('src', 'https://cdn.example/shot.png');
+    expect(badge.getAttribute('src')).toContain('/remote-img?doc_id=960&url=');
+    expect(badge.getAttribute('src')).toContain(
+      encodeURIComponent('https://img.shields.io/badge/ci-passing-green.svg'),
+    );
+    expect(shot.getAttribute('src')).toContain('/remote-img?doc_id=960&url=');
+    expect(shot.getAttribute('src')).toContain(
+      encodeURIComponent('https://cdn.example/shot.png'),
+    );
     expect(insecure).not.toHaveAttribute('src');
 
     const placeholders = screen.getAllByTestId('md-remote-image');
@@ -108,8 +119,8 @@ describe('Markdown reader remote images', () => {
 
     // The same document (e.g. after switching tabs) keeps loading remote images ...
     const again = await renderPane(961);
-    expect(screen.queryByTestId('md-remote-images-banner')).not.toBeInTheDocument();
-    expect(remoteImages()[0]).toHaveAttribute('src');
+    await waitFor(() => expect(screen.queryByTestId('md-remote-images-banner')).not.toBeInTheDocument());
+    expect(remoteImages()[0].getAttribute('src')).toContain('/remote-img?doc_id=961');
     again.unmount();
 
     // ... while another document (a new opening gets a new id) asks again.

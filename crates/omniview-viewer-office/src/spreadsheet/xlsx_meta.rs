@@ -7,12 +7,40 @@ use crate::{BoxedReadSeek, SheetCellStyle, SheetMergeRange};
 use omniview_core::AppError;
 use omniview_core::ResourceHandle;
 use roxmltree::{Document, Node};
-use std::collections::HashMap;
-use std::io::BufReader;
+use std::collections::{BTreeSet, HashMap};
+use std::io::{BufReader, Read};
 use zip::ZipArchive;
 
 const FULL_CELL_STYLE_XML_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_STYLED_CELLS: usize = 250_000;
+
+fn is_zip_container(resource: &dyn ResourceHandle) -> Result<bool, AppError> {
+    let mut reader = resource.open_reader()?;
+    let mut magic = [0u8; 4];
+    let mut read = 0usize;
+    while read < magic.len() {
+        let n = reader
+            .read(&mut magic[read..])
+            .map_err(|e| AppError::internal(format!("peek spreadsheet header: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
+    Ok(read >= 2 && &magic[..2] == b"PK")
+}
+
+pub(crate) fn validate_spreadsheet_zip_if_applicable(
+    resource: &dyn ResourceHandle,
+) -> Result<(), AppError> {
+    if !is_zip_container(resource)? {
+        return Ok(());
+    }
+    let reader = resource.open_seekable_reader()?;
+    let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
+        .map_err(|_| AppError::corrupted_document("invalid spreadsheet zip archive"))?;
+    validate_zip_archive(&mut archive)
+}
 
 #[derive(Debug, Clone)]
 pub struct XfNumFmt {
@@ -33,6 +61,7 @@ pub struct WorkbookMeta {
     pub styles: Vec<SheetCellStyle>,
     pub xf_to_style: Vec<usize>,
     pub xf_numfmts: Vec<XfNumFmt>,
+    pub complex_reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -43,18 +72,35 @@ pub struct SheetXmlMeta {
     pub freeze_rows: usize,
     pub freeze_cols: usize,
     pub cell_xf: HashMap<(usize, usize), u16>,
+    pub has_conditional_formatting: bool,
 }
 
 impl WorkbookMeta {
     pub fn load(resource: &dyn ResourceHandle) -> Result<Self, AppError> {
-        let Ok(reader) = resource.open_seekable_reader() else {
+        if !is_zip_container(resource)? {
             return Ok(Self::default());
-        };
-        let Ok(mut archive) = ZipArchive::new(BufReader::new(BoxedReadSeek(reader))) else {
-            return Ok(Self::default());
-        };
-        if validate_zip_archive(&mut archive).is_err() {
-            return Ok(Self::default());
+        }
+        let reader = resource.open_seekable_reader()?;
+        let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
+            .map_err(|_| AppError::corrupted_document("invalid spreadsheet zip archive"))?;
+        validate_zip_archive(&mut archive)?;
+
+        let mut reasons = BTreeSet::new();
+        for i in 0..archive.len() {
+            if let Ok(entry) = archive.by_index(i) {
+                let name = entry.name();
+                if name.starts_with("xl/charts/") {
+                    reasons.insert("charts".to_string());
+                } else if name.starts_with("xl/comments")
+                    || name.starts_with("xl/threadedComments/")
+                {
+                    reasons.insert("comments".to_string());
+                } else if name.starts_with("xl/pivotTables/") {
+                    reasons.insert("pivot_tables".to_string());
+                } else if name.starts_with("xl/revisions/") {
+                    reasons.insert("tracked_changes".to_string());
+                }
+            }
         }
 
         let (sheets, is_date_1904) = parse_workbook_sheets(&mut archive);
@@ -67,6 +113,7 @@ impl WorkbookMeta {
             styles,
             xf_to_style,
             xf_numfmts,
+            complex_reasons: reasons.into_iter().collect(),
         })
     }
 
@@ -398,6 +445,9 @@ fn apply_xl_tint(hex: &str, tint: f64) -> String {
 
 fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
     let mut meta = SheetXmlMeta::default();
+    if xml.contains("<conditionalFormatting") || xml.contains(":conditionalFormatting") {
+        meta.has_conditional_formatting = true;
+    }
     if xml.len() > FULL_CELL_STYLE_XML_LIMIT {
         // Fast path for massive sheets (e.g., 100k rows): extract only header/footer meta tags
         extract_tag_slice_meta(xml, &mut meta);

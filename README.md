@@ -32,26 +32,26 @@ Read PDFs, ebooks, Office documents, images and large logs in one window. OmniVi
 | Text, code and logs | `.txt`, `.md`, `.log`, `.json`, `.xml`, `.csv`, `.tsv`, `.yaml`, `.toml`, source files | Browse 100 MB+ logs with chunked reads and virtual scrolling. Encoding is detected automatically. Read rendered Markdown with an outline, explore JSON/XML trees, filter CSV rows, or inspect a log timeline with keyword highlights, collapsible stack traces and bookmarked excerpts. |
 | Images | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.svg` | Pan, zoom, rotate, fit to width or window, and inspect at 1:1. Change the background, browse neighboring images with prefetching, and view EXIF metadata. |
 | Ebooks | `.epub` | Read in scrolling, single-page or facing-page mode, including vertical CJK text. Jump through the contents and adjust the font, size and line spacing. |
-| Office | `.docx`, `.xlsx`, `.xls`, `.ods`, `.pptx` | Read DOCX with an outline and adjustable text width; browse spreadsheets with virtual scrolling, a frozen header, sheet switching and cell copying; navigate PPTX slides by outline. |
+| Office | `.docx`, `.xlsx`, `.xls`, `.ods`, `.pptx` | Fast read-only preview: read DOCX with an outline and adjustable text width; browse spreadsheets with virtual scrolling, a frozen header, sheet switching and cell copying; navigate PPTX slides by outline and notice when complex layouts are simplified. |
 
 ## Workspace and privacy
 
 - **Reading:** Open documents in tabs, choose from four themes (light, paper, eye comfort and dark), and restore your session and bookmarks from local SQLite storage.
 - **Fit the view:** Use the View menu or `Ctrl+K` to fit a PDF to page or width, fit an image to its window, change the reading width in Markdown/DOCX, or wrap lines in code and logs. Set a default in Settings.
-- **Capture any app:** While OmniView is running, even minimized, press `Alt+Shift+S` to freeze the screen and select a region. Snap or fine-tune its edges, add shapes, arrows, brush strokes, highlights, mosaic or text, then copy to the clipboard or save a PNG. Undo and redo are available.
-- **Offline use:** The interface comes in all seven languages listed above. There is no telemetry and documents are never uploaded. EPUB and Office HTML are sanitized with `ammonia` and rendered under a strict Content Security Policy.
+- **Capture any app:** Press `Alt+Shift+S` inside OmniView anytime—or opt into the system-wide global hotkey and tray residency in Settings—to freeze the screen and select a region. Snap or fine-tune its edges, add shapes, arrows, brush strokes, highlights, mosaic or text, then copy to the clipboard or save a PNG. Undo and redo are available.
+- **Offline use:** The interface comes in all seven languages listed above. There is no telemetry and documents are never uploaded. EPUB, Office and Markdown HTML are sanitized with `ammonia` under a strict Content Security Policy that blocks direct remote images until explicitly approved per host.
 
 ## Keyboard shortcuts
 
 | Keys | Action |
 | :--- | :--- |
-| `Alt+Shift+S` | Capture and annotate the screen. Alternatives in Settings include `Alt+A`, `Ctrl+Alt+A` and `F1`. |
+| `Alt+Shift+S` | Capture and annotate the screen (system-wide hotkey and alternative shortcuts like `Alt+A`, `Ctrl+Alt+A`, `F1` can be enabled in Settings). |
 | `Ctrl+O` | Open local files (multiple selection supported). |
 | `Ctrl+K` | Open the command palette to switch tabs, themes or languages, or fit the view. |
 | `Ctrl+F` | Search or filter the document. |
 | `Ctrl+W` / `Ctrl+Tab` / `Ctrl+1..9` | Close the current tab / switch to the next tab / jump to a numbered tab. |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / zoom out / return to 100%. |
-| `F11` / `F5` | Focus mode / PDF presentation mode. |
+| `F11` / `F5` | Focus mode / PDF & PPTX presentation mode. |
 | `Esc` | Dismiss a dialog, search bar or capture overlay. |
 
 ## Architecture

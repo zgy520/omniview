@@ -189,6 +189,8 @@ pub struct OfficeDocumentInfo {
     pub title: String,
     pub format_ext: String,
     pub has_complex_elements: bool,
+    #[serde(default)]
+    pub complex_element_reasons: Vec<String>,
     pub sheets: Vec<SheetMeta>,
     pub docx_outline: Vec<DocxOutlineItem>,
     pub docx_page_layout: Option<DocxPageLayout>,

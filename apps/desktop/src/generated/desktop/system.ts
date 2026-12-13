@@ -12,10 +12,15 @@ export type OpenWithDefaultAppArgs = { uri: string, };
 
 export type TraySetLabelsArgs = { labels: TrayLabels, };
 
+export type RemoteImageAllowHostArgs = { docId: number, host: string, };
+
+export type RemoteImageRevokeDocArgs = { docId: number, };
+
 export type DesktopSystemCommandMap = {
   "pick_file_uri": { request: undefined; response: string | null };
   "pick_file_uris": { request: undefined; response: Array<string> };
   "take_launch_file_uri": { request: undefined; response: string | null };
+  "take_launch_file_uris": { request: undefined; response: Array<string> };
   "open_external_url": { request: OpenExternalUrlArgs; response: null };
   "reveal_in_file_manager": { request: RevealInFileManagerArgs; response: null };
   "open_with_default_app": { request: OpenWithDefaultAppArgs; response: null };
@@ -24,11 +29,15 @@ export type DesktopSystemCommandMap = {
   "window_close": { request: undefined; response: null };
   "window_hide_to_tray": { request: undefined; response: boolean };
   "tray_set_labels": { request: TraySetLabelsArgs; response: null };
+  "tray_destroy": { request: undefined; response: null };
+  "remote_image_allow_host": { request: RemoteImageAllowHostArgs; response: null };
+  "remote_image_revoke_doc": { request: RemoteImageRevokeDocArgs; response: null };
 };
 export const DESKTOP_SYSTEM_COMMANDS = {
   pickFileUri: "pick_file_uri",
   pickFileUris: "pick_file_uris",
   takeLaunchFileUri: "take_launch_file_uri",
+  takeLaunchFileUris: "take_launch_file_uris",
   openExternalUrl: "open_external_url",
   revealInFileManager: "reveal_in_file_manager",
   openWithDefaultApp: "open_with_default_app",
@@ -37,6 +46,9 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   windowClose: "window_close",
   windowHideToTray: "window_hide_to_tray",
   traySetLabels: "tray_set_labels",
+  trayDestroy: "tray_destroy",
+  remoteImageAllowHost: "remote_image_allow_host",
+  remoteImageRevokeDoc: "remote_image_revoke_doc",
 } as const;
 
 export const DESKTOP_EVENTS = {

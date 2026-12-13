@@ -1096,6 +1096,15 @@ describe('ImageViewer component', () => {
       });
       // Rapid double '.' before decoder resolves must deduplicate fetch(raw) to a single request
       expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // Pausing during active playback preserves the current advanced frame instead of resetting to 0
+      fireEvent.click(screen.getByTestId('image-anim-toggle-btn')); // resume from frame 1 (2 / 4)
+      await waitFor(() => {
+        expect(screen.getByTestId('image-animation-bar')).toHaveTextContent('3 / 4');
+      }, { timeout: 1000 });
+      fireEvent.click(screen.getByTestId('image-anim-toggle-btn')); // pause at frame 2 (3 / 4)
+      expect(screen.getByTestId('image-animation-bar')).toHaveTextContent('3 / 4');
+      expect(screen.getByTestId('image-anim-paused-canvas')).toBeInTheDocument();
     } finally {
       (window as unknown as { ImageDecoder?: unknown }).ImageDecoder = origDecoder;
       globalThis.fetch = origFetch;

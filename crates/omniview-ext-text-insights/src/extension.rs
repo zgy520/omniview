@@ -12,12 +12,16 @@ use crate::filter::{
     BG_STAGE_BATCH_BYTES, FIRST_STAGE_MAX_BYTES, FIRST_STAGE_TARGET_MATCHES, MAX_FILTER_MATCHES,
 };
 use crate::json_tree::{
-    inspect_json_children_large, inspect_json_children_small, read_json_node_large,
-    read_json_node_small, TextJsonChildrenResponse, TextJsonNodeSliceResponse,
+    inspect_json_children_encoded, inspect_json_children_large, inspect_json_children_small,
+    is_utf8_encoding, read_json_node_encoded, read_json_node_large, read_json_node_small,
+    JsonLazyKind, TextJsonChildrenResponse, TextJsonNodeSliceResponse,
+    MAX_NON_UTF8_JSON_DECODE_BYTES,
 };
 use omniview_core::{AppError, CancelToken, InvokeContext, WorkPriority, WorkScheduler};
+use omniview_viewer_text::encoding::decode_bytes;
 use omniview_viewer_text::{TextInsightsFactory, TextInsightsPort, TextSessionBridge};
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -49,11 +53,18 @@ pub struct ProgressiveFilterJob {
     stack_state: StackFollowState,
 }
 
+struct CachedDecodedJson {
+    encoding: String,
+    file_size: u64,
+    utf8_bytes: Arc<Vec<u8>>,
+}
+
 /// Pluggable per-session state for log filtering, histograms, minimap, JSON lazy tree, and excerpts.
 pub struct TextInsightsSession {
     active_filter: Mutex<Option<ActiveFilterState>>,
     filter_generation: AtomicU64,
     scheduler: Option<Arc<WorkScheduler>>,
+    decoded_json_cache: Mutex<Option<CachedDecodedJson>>,
 }
 
 impl Default for TextInsightsSession {
@@ -68,7 +79,58 @@ impl TextInsightsSession {
             active_filter: Mutex::new(None),
             filter_generation: AtomicU64::new(0),
             scheduler,
+            decoded_json_cache: Mutex::new(None),
         }
+    }
+
+    fn clear_decoded_json_cache(&self) {
+        *self
+            .decoded_json_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn load_decoded_large_json(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        encoding: &str,
+        file_size: u64,
+    ) -> Result<Option<Arc<Vec<u8>>>, AppError> {
+        if file_size > MAX_NON_UTF8_JSON_DECODE_BYTES {
+            return Ok(None);
+        }
+        {
+            let guard = self
+                .decoded_json_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(cached) = guard.as_ref() {
+                if cached.encoding == encoding && cached.file_size == file_size {
+                    return Ok(Some(Arc::clone(&cached.utf8_bytes)));
+                }
+            }
+        }
+        let handle = bridge.handle();
+        let reader = handle.open_reader()?;
+        let cap = usize::try_from(file_size).unwrap_or(0);
+        let mut raw = Vec::with_capacity(cap);
+        reader
+            .take(MAX_NON_UTF8_JSON_DECODE_BYTES + 1)
+            .read_to_end(&mut raw)
+            .map_err(|e| AppError::internal(format!("read non-utf8 json: {e}")))?;
+        if (raw.len() as u64) > MAX_NON_UTF8_JSON_DECODE_BYTES {
+            return Ok(None);
+        }
+        let utf8 = Arc::new(decode_bytes(&raw, encoding, true).into_bytes());
+        *self
+            .decoded_json_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(CachedDecodedJson {
+            encoding: encoding.to_string(),
+            file_size,
+            utf8_bytes: Arc::clone(&utf8),
+        });
+        Ok(Some(utf8))
     }
 
     pub fn apply_filter(
@@ -524,9 +586,10 @@ impl TextInsightsSession {
         preview_chars: Option<usize>,
     ) -> Result<TextJsonChildrenResponse, AppError> {
         let mut small_res: Option<Result<TextJsonChildrenResponse, AppError>> = None;
-        let is_small = bridge.with_small_bytes(&mut |bytes, _, _| {
-            small_res = Some(inspect_json_children_small(
+        let is_small = bridge.with_small_bytes(&mut |bytes, enc, _| {
+            small_res = Some(inspect_json_children_encoded(
                 bytes,
+                enc,
                 start_byte,
                 end_byte,
                 offset,
@@ -538,6 +601,30 @@ impl TextInsightsSession {
             return small_res.expect("small json inspect");
         }
         let info = bridge.info();
+        if !is_utf8_encoding(&info.encoding) {
+            if let Some(utf8) =
+                self.load_decoded_large_json(bridge, &info.encoding, info.file_size)?
+            {
+                return inspect_json_children_small(
+                    &utf8,
+                    start_byte,
+                    end_byte,
+                    offset,
+                    limit,
+                    preview_chars,
+                );
+            }
+            return Ok(TextJsonChildrenResponse {
+                container_kind: JsonLazyKind::Object,
+                start_byte: 0,
+                end_byte: 0,
+                offset: 0,
+                children: Vec::new(),
+                has_more: false,
+                is_jsonl: false,
+                error: Some("non_utf8_large_json_unsupported".to_string()),
+            });
+        }
         inspect_json_children_large(
             bridge.handle().as_ref(),
             info.file_size,
@@ -557,13 +644,23 @@ impl TextInsightsSession {
         max_bytes: usize,
     ) -> Result<TextJsonNodeSliceResponse, AppError> {
         let mut small_res: Option<TextJsonNodeSliceResponse> = None;
-        let is_small = bridge.with_small_bytes(&mut |bytes, _, _| {
-            small_res = Some(read_json_node_small(bytes, start_byte, end_byte, max_bytes));
+        let is_small = bridge.with_small_bytes(&mut |bytes, enc, _| {
+            small_res = Some(read_json_node_encoded(
+                bytes, enc, start_byte, end_byte, max_bytes,
+            ));
         });
         if is_small {
             return Ok(small_res.expect("small json node"));
         }
         let info = bridge.info();
+        if !is_utf8_encoding(&info.encoding) {
+            if let Some(utf8) =
+                self.load_decoded_large_json(bridge, &info.encoding, info.file_size)?
+            {
+                return Ok(read_json_node_small(&utf8, start_byte, end_byte, max_bytes));
+            }
+            return Err(AppError::unsupported_format());
+        }
         read_json_node_large(
             bridge.handle().as_ref(),
             info.file_size,
@@ -1244,10 +1341,12 @@ impl BuildExcerptArgs {
 
 impl TextInsightsPort for TextInsightsSession {
     fn on_encoding_changed(&self, bridge: &dyn TextSessionBridge) -> Result<(), AppError> {
+        self.clear_decoded_json_cache();
         self.reapply_active_filter(bridge)
     }
 
     fn on_tail_reset(&self, bridge: &dyn TextSessionBridge) -> Result<(), AppError> {
+        self.clear_decoded_json_cache();
         self.reapply_active_filter(bridge)
     }
 
@@ -1256,6 +1355,7 @@ impl TextInsightsPort for TextInsightsSession {
         bridge: &dyn TextSessionBridge,
         old_total_lines: u64,
     ) -> Result<(), AppError> {
+        self.clear_decoded_json_cache();
         self.refresh_filter_after_append(bridge, old_total_lines)
     }
 

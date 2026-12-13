@@ -1,5 +1,35 @@
+import type { TFunction } from 'i18next';
 import { buildOfficeMediaAssetUrl } from '../../services/engineClient';
-import type { OfficeTabViewState } from '../../types/engine';
+import type { OfficeDocumentInfo, OfficeTabViewState } from '../../types/engine';
+
+const REASON_KEYS: Readonly<Record<string, string>> = {
+  charts: 'office_viewer.reason_charts',
+  comments: 'office_viewer.reason_comments',
+  tracked_changes: 'office_viewer.reason_tracked_changes',
+  conditional_formatting: 'office_viewer.reason_conditional_formatting',
+  pivot_tables: 'office_viewer.reason_pivot_tables',
+  text_boxes: 'office_viewer.reason_text_boxes',
+  math: 'office_viewer.reason_math',
+  smartart: 'office_viewer.reason_smartart',
+  ole_objects: 'office_viewer.reason_ole_objects',
+};
+
+export function formatOfficeComplexNotice(
+  info: Pick<OfficeDocumentInfo, 'complex_element_reasons'>,
+  t: TFunction<'common'>,
+): string {
+  const codes = info.complex_element_reasons ?? [];
+  const labels = codes
+    .map((code) => REASON_KEYS[code])
+    .filter((key): key is string => Boolean(key))
+    .map((key) => t(key));
+  if (labels.length === 0) {
+    return t('office_viewer.complex_notice');
+  }
+  return t('office_viewer.complex_notice_with_reasons', {
+    reasons: labels.join(', '),
+  });
+}
 
 export function colIndexToLetters(col: number): string {
   let n = col + 1;

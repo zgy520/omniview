@@ -743,7 +743,10 @@ impl PdfiumDoc {
         matches!(self._backing, PdfDocBacking::CustomStream { .. })
     }
 
-    pub fn page_metrics(&self) -> Result<Vec<PdfPageMetric>, AppError> {
+    pub fn initial_page_metrics(
+        &self,
+        max_pages: u32,
+    ) -> Result<(u32, Vec<PdfPageMetric>), AppError> {
         guarded_ffi(
             RenderPriority::High,
             None,
@@ -752,8 +755,60 @@ impl PdfiumDoc {
                     return Err(AppError::internal("null PDFium document"));
                 }
                 let count = unsafe { (a.get_page_count)(self.doc) }.max(0) as u32;
+                let limit = count.min(max_pages);
+                let mut metrics = Vec::with_capacity(limit as usize);
+                for i in 0..limit {
+                    let mut sz = FsSizeF::default();
+                    let ok = unsafe {
+                        (a.get_page_size_by_index_f)(self.doc, i as c_int, &mut sz as *mut FsSizeF)
+                    };
+                    let label = read_page_label(a, self.doc, i);
+                    if ok != 0 && sz.width > 0.0 && sz.height > 0.0 {
+                        metrics.push(PdfPageMetric {
+                            page_index: i,
+                            width_pt: sz.width,
+                            height_pt: sz.height,
+                            label,
+                        });
+                    } else {
+                        metrics.push(PdfPageMetric {
+                            page_index: i,
+                            width_pt: 612.0,
+                            height_pt: 792.0,
+                            label,
+                        });
+                    }
+                }
+                Ok((count, metrics))
+            },
+            &self.api,
+        )
+    }
+
+    pub fn page_metrics(&self) -> Result<Vec<PdfPageMetric>, AppError> {
+        self.page_metrics_cancellable(&CancelToken::new())
+    }
+
+    pub fn page_metrics_cancellable(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<Vec<PdfPageMetric>, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("pdf page metrics cancelled"));
+        }
+        guarded_ffi(
+            RenderPriority::Normal,
+            Some(cancel),
+            |a| {
+                if self.doc.is_null() {
+                    return Err(AppError::internal("null PDFium document"));
+                }
+                let count = unsafe { (a.get_page_count)(self.doc) }.max(0) as u32;
                 let mut metrics = Vec::with_capacity(count as usize);
                 for i in 0..count {
+                    if i % 64 == 0 && cancel.is_cancelled() {
+                        return Err(AppError::internal("pdf page metrics cancelled"));
+                    }
                     let mut sz = FsSizeF::default();
                     let ok = unsafe {
                         (a.get_page_size_by_index_f)(self.doc, i as c_int, &mut sz as *mut FsSizeF)
@@ -1275,11 +1330,25 @@ impl PdfiumDoc {
         &self,
         page_metrics: &[PdfPageMetric],
     ) -> Result<Vec<PdfOutlineItem>, AppError> {
+        self.outline_with_metrics_cancellable(page_metrics, &CancelToken::new())
+    }
+
+    pub fn outline_with_metrics_cancellable(
+        &self,
+        page_metrics: &[PdfPageMetric],
+        cancel: &CancelToken,
+    ) -> Result<Vec<PdfOutlineItem>, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("pdf outline cancelled"));
+        }
         let page_heights: Vec<f32> = page_metrics.iter().map(|m| m.height_pt).collect();
         guarded_ffi(
-            RenderPriority::High,
-            None,
+            RenderPriority::Normal,
+            Some(cancel),
             |a| {
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("pdf outline cancelled"));
+                }
                 let mut out = Vec::new();
                 if self.doc.is_null() {
                     return Ok(out);

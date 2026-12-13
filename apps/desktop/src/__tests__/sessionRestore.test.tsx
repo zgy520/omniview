@@ -793,6 +793,7 @@ describe('Full workspace session & per-file view state restoration', () => {
     vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
     vi.spyOn(engineClient, 'onEngineEvent').mockRejectedValue(new Error('event listen failed'));
     const traySpy = vi.spyOn(engineClient, 'traySetLabels').mockResolvedValue();
+    const trayDestroySpy = vi.spyOn(engineClient, 'trayDestroy').mockResolvedValue();
     vi.spyOn(engineClient, 'docOpen').mockResolvedValue(launchTab);
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
@@ -819,9 +820,84 @@ describe('Full workspace session & per-file view state restoration', () => {
     );
 
     await waitFor(() => {
-      expect(traySpy).toHaveBeenCalled();
+      expect(trayDestroySpy).toHaveBeenCalled();
       expect(useAppStore.getState().activeDocId).toBe(960);
     });
+    expect(traySpy).not.toHaveBeenCalled();
     expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+  });
+
+  it('opens all files passed via multi-file cold start and honors restore_session = false', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const makeSimpleDoc = (docId: number, title: string): DocOpenResponse => ({
+      doc_id: docId,
+      file_id: `f-${docId}`,
+      uri: `file:///D:/docs/${title}`,
+      viewer_kind: 'text',
+      capabilities: {
+        read: true,
+        search: true,
+        outline: false,
+        text_extract: true,
+        edit: false,
+        export: false,
+      },
+      metadata: { title, mime_or_ext: 'txt', size_bytes: 12 },
+      fast_fingerprint: `fp-${docId}`,
+      canonical_key: null,
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 1,
+    });
+    const docA = makeSimpleDoc(971, 'alpha.txt');
+    const docB = makeSimpleDoc(972, 'beta.txt');
+
+    vi.spyOn(engineClient, 'takeLaunchFileUris').mockResolvedValue([docA.uri, docB.uri]);
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
+      if (key === 'restore_session') return false;
+      if (key === 'workspace_session') {
+        return {
+          open_uris: ['file:///D:/docs/stale-should-not-restore.txt'],
+          active_uri: 'file:///D:/docs/stale-should-not-restore.txt',
+        };
+      }
+      return null;
+    });
+    vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    const openSpy = vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+      if (uri === docA.uri) return docA;
+      if (uri === docB.uri) return docB;
+      throw new Error(`unexpected restore ${uri}`);
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 1,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 12,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 1,
+      indexing_complete: true,
+      lines: [{ line_number: 0, byte_offset: 0, text: 'ok', truncated: false, total_line_bytes: 2 }],
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => {
+      expect(useAppStore.getState().tabs.map((t) => t.uri)).toEqual([docA.uri, docB.uri]);
+    });
+    expect(openSpy).toHaveBeenCalledTimes(2);
+    expect(openSpy).not.toHaveBeenCalledWith('file:///D:/docs/stale-should-not-restore.txt');
   });
 });

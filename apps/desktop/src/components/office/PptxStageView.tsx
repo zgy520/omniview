@@ -22,7 +22,7 @@ import {
 } from '../Icons';
 import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
 import { ViewerStepper } from '../ViewerStepper';
-import { rewriteOfficeMediaHtml } from './officeHelpers';
+import { formatOfficeComplexNotice, rewriteOfficeMediaHtml } from './officeHelpers';
 
 export interface PptxStageViewProps {
   docId: number;
@@ -496,9 +496,10 @@ export function PptxStageView({
         {info.has_complex_elements && (
           <span
             data-testid="office-complex-notice"
+            title={formatOfficeComplexNotice(info, t)}
             className="hidden min-w-0 truncate text-[11px] md:inline"
           >
-            {t('office_viewer.complex_notice')}
+            {formatOfficeComplexNotice(info, t)}
           </span>
         )}
       </ViewerStatusItems>

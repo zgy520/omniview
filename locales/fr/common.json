@@ -52,7 +52,9 @@
     "open_cta": "Choisir un fichier",
     "recent_heading": "Fichiers récents",
     "recent_count": "{count, plural, =0 {Aucun fichier récent} one {# fichier récent} other {# fichiers récents}}",
-    "empty_recent": "Aucun fichier ouvert pour le moment"
+    "empty_recent": "Aucun fichier ouvert pour le moment",
+    "recent_clear_all": "Tout effacer",
+    "recent_remove_item": "Retirer des récents"
   },
   "viewer": {
     "phase0_notice": "Micro-noyau Phase 0 actif (les moteurs de format arrivent aux tranches 1–5)",
@@ -455,7 +457,9 @@
     "csv_col_stats_window_suffix": " (fenêtre {rows, number} lignes)",
     "export_failed": "Échec de l’exportation. Vérifiez le chemin cible et réessayez.",
     "filter_indexing_partial": " (indexation)",
-    "zoom_presets": "Préréglages de zoom"
+    "zoom_presets": "Préréglages de zoom",
+    "load_more_line": "Charger la suite de la ligne",
+    "md_remote_images_blocked_hosts": "{count, plural, one {# image distante de {hosts} a été bloquée pour protéger votre vie privée} other {# images distantes de {hosts} ont été bloquées pour protéger votre vie privée}}"
   },
   "image_viewer": {
     "prev": "Précédent",
@@ -870,7 +874,7 @@
     "cell_empty": "(Vide)",
     "outline_toggle": "Plan",
     "empty_outline": "Aucun titre dans ce document",
-    "complex_notice": "Mode aperçu léger : certains graphiques, zones de texte ou formules complexes peuvent être simplifiés.",
+    "complex_notice": "Mode aperçu rapide : les éléments complexes (graphiques, commentaires, suivi des modifications ou mises en page) peuvent être simplifiés ou omis.",
     "prev_slide": "Diapo préc.",
     "next_slide": "Diapo suiv.",
     "slide_counter": "Diapo {current} / {total}",
@@ -888,7 +892,17 @@
     "zoom_out": "Zoom arrière",
     "zoom_presets": "Préréglages de zoom",
     "zoom_percent": "{zoom}%",
-    "search_truncated": "{shown} sur {total} affichés"
+    "search_truncated": "{shown} sur {total} affichés",
+    "complex_notice_with_reasons": "Mode aperçu rapide : {reasons} détectés ; certains détails peuvent être simplifiés ou omis.",
+    "reason_charts": "graphiques",
+    "reason_comments": "commentaires",
+    "reason_tracked_changes": "suivi des modifications",
+    "reason_conditional_formatting": "mise en forme conditionnelle",
+    "reason_pivot_tables": "tableaux croisés dynamiques",
+    "reason_text_boxes": "zones de texte",
+    "reason_math": "formules mathématiques",
+    "reason_smartart": "diagrammes SmartArt",
+    "reason_ole_objects": "objets incorporés"
   },
   "palette": {
     "button_label": "Commandes (Ctrl+K)",
@@ -967,7 +981,8 @@
     "global_hotkey_status_active": "Actif sur tout le système : {shortcut}",
     "global_hotkey_status_conflict": "{shortcut} est déjà utilisé par une autre application — choisissez un autre raccourci",
     "global_hotkey_status_off": "Raccourci global désactivé (capture interne uniquement)",
-    "global_hotkey_status_local": "Disponible dans la fenêtre de l'application : {shortcut}"
+    "global_hotkey_status_local": "Disponible dans la fenêtre de l'application : {shortcut}",
+    "global_hotkey_enable_cta": "Activer le raccourci global ({shortcut})"
   },
   "tray": {
     "open": "Ouvrir OmniView",
@@ -1016,5 +1031,10 @@
     "PLUGIN_VERIFICATION_FAILED": "Échec de vérification du module : {plugin_id}",
     "ENTITLEMENT_REQUIRED": "Un abonnement Pro est requis pour cette fonctionnalité",
     "INTERNAL_ERROR": "Une erreur interne est survenue ({detail})"
+  },
+  "settings": {
+    "history_privacy_title": "Historique et confidentialité",
+    "record_recent_toggle": "Enregistrer les fichiers récents",
+    "restore_session_toggle": "Restaurer les onglets de la session précédente"
   }
 }

@@ -37,7 +37,7 @@
 | `doc_open` | 通用 DTO；客户端显式归一化对象阅读状态 |
 | `doc_close` | camelCase docId；wire 返回 null，客户端返回 void；重复关闭幂等 |
 | `doc_save_reading_state` | anchor/viewState 可省略或 null，均保留旧值；zoomScale 必传；保留关闭后迟到保存 |
-| `doc_list_recent` | limit 可省略或 null（默认 12），显式 0 返回空列表；file_size 必返 nullable |
+| `doc_list_recent` / `doc_remove_recent` / `doc_clear_recent` | `limit` 可省略或 null（默认 12），`file_size` 必返 nullable；`doc_remove_recent` / `doc_clear_recent` 仅移除本机 `device_file_bindings` 最近历史 |
 | `doc_list_bookmarks` / `doc_upsert_bookmark` | bookmarkId 可省略或 null；anchor 必传；preview 必返 nullable，含 stale 及时间戳 |
 | `doc_delete_bookmark` / `doc_clear_bookmarks` | 返回删除是否发生／清空数量，继续使用存储软删除 |
 | `request_cancel` | requestId 必传；wire 返回 null，客户端返回 void；沿用活跃任务／预取消注册表 |
@@ -56,7 +56,7 @@
 | `text.jump_timestamp` | 时间戳跳转及 nullable 匹配信息 |
 | `text.get_minimap` / `text.get_time_histogram` | 统计、时间范围、活动过滤器、异常桶索引与请求取消 |
 | `text.build_excerpt` | 摘录源枚举、脱敏、行数限制、可选 Markdown／书签参数 |
-| `pdf.get_info` / `pdf.unlock` | 返回完整 `PdfDocumentInfo`（含 `password_required`、`metadata`、`attachments` 及 nullable 目录目标）；错误密码返回 `PERMISSION_DENIED` |
+| `pdf.get_initial_info` / `pdf.get_document_details` / `pdf.get_info` / `pdf.unlock` | `pdf.get_initial_info` 返回首屏前轻量页数与前 32 页尺寸，`pdf.get_document_details` 异步可取消扫全量尺寸/大纲/元数据/附件；`pdf.get_info` 与 `pdf.unlock` 返回完整 `PdfDocumentInfo`（错误密码返回 `PERMISSION_DENIED`） |
 | `pdf.prefetch_pages` | `rotation_deg` 可省略但不可传 null；空 `page_indices` 客户端短路；响应为 `null` |
 | `pdf.get_page_text` / `pdf.get_page_content_box` | `page_index` 必传；`PdfTextSpan.angle_deg` 必返；裁边与空页行为按实际 PDFium 输出验证 |
 | `pdf.get_page_links` / `pdf.get_page_annotations` / `pdf.list_all_annotations` | `PdfPageLink.label` 使用 `skip_serializing_if` 真正可选；批注 `author`／`modified_date` 必返 nullable；支持非 Tauri fallback 与预取消 |
@@ -65,12 +65,12 @@
 | `pdf_save_attachment` / `pdf_open_attachment` / `pdf_print_document`（桌面壳） | 扁平 camelCase 请求；保存取消返回 `false`；打开附件服务端必返 URI 字符串（客户端 `null` 仅来自非 Tauri fallback）并随 `doc_close` 清理临时目录；打印校验加密权限并返回 `PdfPrintResult` |
 | `image.get_info` / `image.list_siblings`（M4） | 客户端发送 `null`；`has_alpha`、`color_profile`、`bit_depth`、`lens_model`、`gps_coords`、`size_bytes`、`modified_at` 均由 Rust 总是序列化（含 nullable `null`）；列出同目录图片并排除非图片文件 |
 | `provider_invoke` / `image.prefetch`（M4） | `ProviderInvokeArgs` 兼容 `payload`/`requestId` 省略或 `null`；`image.prefetch` 接收 `{ uris }` 并返回 `null`；客户端空数组及非 Tauri 短路；未知 Provider 与未知动作返回 `UNSUPPORTED_FORMAT` |
-| `office.get_info` / `office.sheet_range` / `office.get_slide`（M5） | `office.get_info` 发送 `null` 并必返全部字段（含 nullable `docx_html`）；`office.sheet_range` 与 `office.get_slide` 使用 snake_case 必传整型参数；嵌入图片走 `omniview-asset://`，当前 HTML 字符串按确认的方案 A 保留在 JSON 响应中 |
+| `office.get_info` / `office.sheet_range` / `office.get_slide`（M5） | `office.get_info` 发送 `null` 并必返全部字段（含 nullable `docx_html` 与 `complex_element_reasons`）；`office.sheet_range`（行数/列数服务端硬截断）与 `office.get_slide` 使用 snake_case 必传整型参数；嵌入图片走 `omniview-asset://` |
 | `epub.get_book_info` / `epub.read_chapter` / `epub.resolve_cfi` / `epub.search`（M6） | `EpubBookInfo`、`EpubSpineItem`、`EpubChapterMeta`、`EpubResolvedLocation`、`EpubSearchResponse` 必返字段均由 Rust 总是序列化；`EpubRootElement` 因 `skip_serializing_if` 真正可选（不传 `null`）；`epub.read_chapter` 仅返元数据，正文与 CSS 维持 `omniview-epub://` `?ov=body` / `?ov=css`；`epub.search` 默认布尔选项可省略但不可传 `null`，`max_hits`/`spine_index` 允许省略或 `null` |
 | `prefs_get` / `prefs_set`（M7） | `prefs_get` 返回严格 `JsonValue | null`（不再放宽调用方泛型，消费端显式做运行时校验）；`prefs_set` 按 JSON 传输规则先归一化对象/`undefined`/非有限数再经 `{ key, value }` 写入 SQLite |
 | `entitlement_status` / `entitlement_apply_token` / `entitlement_clear_token` / `ad_slot_config`（M7） | 无参顶层命令在 `CoreCommandMap` 设为 `request: undefined`（单参调用）；`entitlement_apply_token` 使用 camelCase `{ tokenJson }` 校验 Ed25519 签名；`ad_slot_config` 联动 `ad_privacy_consent` 并保留与非 Tauri fallback 的既有 `payload_ready` 差异 |
 | `plugin_status` / `plugin_install`（M8） | camelCase `pluginId` 与可选/nullable `localSourceUri`；返回核心同源 `PluginStatus` 与 `PluginPolicy`（`version`/`abi_version`/`sha256` 必返 nullable）；离线校验 SHA-256 与不可变目录发布，失败保留既有安装；进度与崩溃事件复用 `EngineEvent` |
-| 文件入口 / 窗口 / 托盘 10 命令与 5 壳事件（M9） | `pick_file_uri`、`pick_file_uris`、`take_launch_file_uri`、`window_*` 使用 `request: undefined` 零参调用；`open_external_url` 仅放行 `http`/`https`/`mailto`；`reveal_in_file_manager` 解析 `file://`；`tray_set_labels` 同源 `TrayLabels`；5 类壳事件经 `DESKTOP_EVENTS` 与 `DesktopEventPayloadMap` 约束 |
+| 文件入口 / 窗口 / 托盘 / 远程图代理命令与 5 壳事件（M9+） | `pick_file_uri`、`pick_file_uris`、`take_launch_file_uri`、`take_launch_file_uris`（多选冷启动）、`tray_destroy`、`window_*` 使用零参调用；`remote_image_allow_host` / `remote_image_revoke_doc` 管理 Markdown `/remote-img` WinHTTP 代理逐主机许可；`open_external_url` 仅放行 `http`/`https`/`mailto`；`tray_set_labels` 同源 `TrayLabels`；5 类壳事件经 `DESKTOP_EVENTS` 与 `DesktopEventPayloadMap` 约束 |
 | 截图控制 / 热键 / 滚动状态 10 命令与 2 事件（M10） | `trigger_system_snapshot`（wire `null`，客户端便利包装返回 `boolean`）、`show/close_snapshot_overlay`、`snapshot_hotkey_status` 零参；`controls` / `notice.rect` 支持省略或 `null` 及负数多屏物理坐标；`snapshot_scroll_finish.action` wire 如实导出 `string`，客户端约束联合字面量；`GlobalHotkeyStatus`、`ScrollPhase`、`ScrollProgress` 与 `SNAPSHOT_EVENTS` 同源 |
 | 截图二进制 5 命令与捕获 / 贴图元数据（M11） | 经专用 `invokeDesktopBinaryCommand` 收发原始帧／位图／PNG 字节（无 JSON Base64）；`SnapshotMonitorMeta`、`SnapshotWindowMeta`（叶节点 `c` 真正可选）、`SnapshotCaptureMeta`、`SnapshotPinMenuLabels`、`SnapshotPinPlacement` 与 `SnapshotScrollPreviewArgs` 同源；`SnapshotFramePayload` 保留零拷贝 `Uint8ClampedArray` 视图 UI 模型 |
 | 错误消费、动态出口与资产边界收口（M12） | `AppError` / `ErrorCode` 同源收敛 `AppErrorPayload`；`utils/appError.ts` 统一区分 Rust `AppError` 与 JS/传输异常；仅 `docClient.{docInvoke,providerInvoke}` 保留插件动态 JSON 出口；`ipcMigrationClosure.test.ts` 补齐 Markdown／图片／PDF／Office／EPUB 资产协议边界回归 |

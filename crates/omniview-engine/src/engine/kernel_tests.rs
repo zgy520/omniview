@@ -442,6 +442,16 @@ impl StoragePort for InMemoryStorage {
             .collect())
     }
 
+    fn remove_recent_file(&self, _device_id: &str, uri: &str) -> Result<(), AppError> {
+        self.files.lock().unwrap().retain(|f| f.local_uri != uri);
+        Ok(())
+    }
+
+    fn clear_recent_files(&self, _device_id: &str) -> Result<(), AppError> {
+        self.files.lock().unwrap().clear();
+        Ok(())
+    }
+
     fn list_bookmarks(
         &self,
         file_id: &str,
@@ -639,6 +649,54 @@ fn engine_trim_memory_notifies_open_sessions_and_registered_providers() {
     assert_eq!(provider_trims.load(Ordering::SeqCst), 1);
 
     engine.doc_close(opened.doc_id).unwrap();
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn recent_remove_clear_and_opt_out_work() {
+    let root = std::env::temp_dir().join(format!("omniview_recent_eng_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let f1 = root.join("one.mock");
+    let f2 = root.join("two.mock");
+    let f3 = root.join("three.mock");
+    fs::write(&f1, b"1").unwrap();
+    fs::write(&f2, b"2").unwrap();
+    fs::write(&f3, b"3").unwrap();
+    let u1 = uri_from_local_path(&f1).unwrap();
+    let u2 = uri_from_local_path(&f2).unwrap();
+    let u3 = uri_from_local_path(&f3).unwrap();
+
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .register_provider(Arc::new(MockProvider))
+        .build();
+
+    let d1 = engine.doc_open(u1.as_str()).unwrap();
+    let d2 = engine.doc_open(u2.as_str()).unwrap();
+    assert_eq!(engine.doc_list_recent(10).unwrap().len(), 2);
+
+    engine.doc_remove_recent(u1.as_str()).unwrap();
+    let after_rm = engine.doc_list_recent(10).unwrap();
+    assert_eq!(after_rm.len(), 1);
+    assert_eq!(after_rm[0].local_uri, u2.as_str());
+
+    engine.doc_clear_recent().unwrap();
+    assert!(engine.doc_list_recent(10).unwrap().is_empty());
+
+    engine
+        .prefs_set("record_recent_files", serde_json::json!(false))
+        .unwrap();
+    let d3 = engine.doc_open(u3.as_str()).unwrap();
+    assert!(engine.doc_list_recent(10).unwrap().is_empty());
+
+    engine.doc_close(d1.doc_id).unwrap();
+    engine.doc_close(d2.doc_id).unwrap();
+    engine.doc_close(d3.doc_id).unwrap();
     drop(engine);
     let _ = fs::remove_dir_all(&root);
 }

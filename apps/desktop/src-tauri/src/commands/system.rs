@@ -24,6 +24,8 @@ pub(crate) const PICK_FILE_URIS_COMMAND: &str = "pick_file_uris";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const TAKE_LAUNCH_FILE_URI_COMMAND: &str = "take_launch_file_uri";
 #[cfg(feature = "ipc-contract")]
+pub(crate) const TAKE_LAUNCH_FILE_URIS_COMMAND: &str = "take_launch_file_uris";
+#[cfg(feature = "ipc-contract")]
 pub(crate) const WINDOW_MINIMIZE_COMMAND: &str = "window_minimize";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const WINDOW_TOGGLE_MAXIMIZE_COMMAND: &str = "window_toggle_maximize";
@@ -31,6 +33,33 @@ pub(crate) const WINDOW_TOGGLE_MAXIMIZE_COMMAND: &str = "window_toggle_maximize"
 pub(crate) const WINDOW_CLOSE_COMMAND: &str = "window_close";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const WINDOW_HIDE_TO_TRAY_COMMAND: &str = "window_hide_to_tray";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const TRAY_DESTROY_COMMAND: &str = "tray_destroy";
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteImageAllowHostArgs {
+    pub doc_id: u64,
+    pub host: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl RemoteImageAllowHostArgs {
+    pub const COMMAND: &'static str = "remote_image_allow_host";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteImageRevokeDocArgs {
+    pub doc_id: u64,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl RemoteImageRevokeDocArgs {
+    pub const COMMAND: &'static str = "remote_image_revoke_doc";
+}
 
 #[cfg(feature = "ipc-contract")]
 #[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
@@ -95,8 +124,18 @@ pub(crate) fn picked_paths_to_uris(picked: Option<Vec<PathBuf>>) -> Vec<String> 
     uris
 }
 
-pub(crate) fn take_launch_uri_slot(slot: &Mutex<Option<String>>) -> Option<String> {
-    slot.lock().unwrap_or_else(|p| p.into_inner()).take()
+pub(crate) fn take_launch_uri_slots(slot: &Mutex<Vec<String>>) -> Vec<String> {
+    std::mem::take(&mut *slot.lock().unwrap_or_else(|p| p.into_inner()))
+}
+
+#[cfg_attr(not(feature = "ipc-contract"), allow(dead_code))]
+pub(crate) fn take_launch_uri_slot(slot: &Mutex<Vec<String>>) -> Option<String> {
+    let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.is_empty() {
+        None
+    } else {
+        Some(guard.remove(0))
+    }
 }
 
 #[tauri::command]
@@ -213,7 +252,13 @@ pub(crate) async fn pick_file_uris(app: tauri::AppHandle) -> Result<Vec<String>,
 /// Returns and consumes the initial file URI passed via CLI / OS "Open with", if any.
 #[tauri::command]
 pub(crate) fn take_launch_file_uri(state: State<'_, AppState>) -> Option<String> {
-    take_launch_uri_slot(&state.launch_uri)
+    take_launch_uri_slot(&state.launch_uris)
+}
+
+/// Returns and consumes all initial file URIs passed via CLI / OS multi-selection launch.
+#[tauri::command]
+pub(crate) fn take_launch_file_uris(state: State<'_, AppState>) -> Vec<String> {
+    take_launch_uri_slots(&state.launch_uris)
 }
 
 /// Opens validated external `http`/`https`/`mailto` URLs in the system default browser/handler.
@@ -324,4 +369,25 @@ pub(crate) fn window_hide_to_tray(app: tauri::AppHandle) -> Result<bool, AppErro
 #[tauri::command]
 pub(crate) fn tray_set_labels(app: tauri::AppHandle, labels: TrayLabels) -> Result<(), AppError> {
     tray::apply_labels(&app, &labels)
+}
+
+/// Removes the system tray icon when "close to tray" residency is turned off.
+#[tauri::command]
+pub(crate) fn tray_destroy(app: tauri::AppHandle) -> Result<(), AppError> {
+    tray::destroy(&app)
+}
+
+#[tauri::command]
+pub(crate) fn remote_image_allow_host(
+    state: State<'_, AppState>,
+    doc_id: u64,
+    host: String,
+) -> Result<(), AppError> {
+    let _ = state.remote_image_allowlist.allow(doc_id, &host)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn remote_image_revoke_doc(state: State<'_, AppState>, doc_id: u64) {
+    state.remote_image_allowlist.revoke_doc(doc_id);
 }

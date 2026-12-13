@@ -2,15 +2,45 @@ import type { ImageSiblingItem } from '../../types/image';
 
 const MAX_DIR_CACHE_ENTRIES = 16;
 const MAX_THUMB_CACHE_ENTRIES = 160;
+const MAX_CONCURRENT_THUMB_FETCHES = 4;
 
 interface CachedDirEntry {
   items: ImageSiblingItem[];
   scrollLeft: number;
 }
 
+interface InFlightThumbEntry {
+  promise: Promise<string | null>;
+  controller: AbortController;
+  subscribers: number;
+  started: boolean;
+}
+
+interface QueuedThumbTask {
+  itemUri: string;
+  start: () => void;
+}
+
 const dirCache = new Map<string, CachedDirEntry>();
 const thumbUrlCache = new Map<string, string>();
-const inFlightThumbs = new Map<string, Promise<string | null>>();
+const inFlightThumbs = new Map<string, InFlightThumbEntry>();
+const thumbFetchQueue: QueuedThumbTask[] = [];
+let activeThumbFetches = 0;
+
+function pumpThumbQueue(): void {
+  while (activeThumbFetches < MAX_CONCURRENT_THUMB_FETCHES && thumbFetchQueue.length > 0) {
+    const next = thumbFetchQueue.shift();
+    if (!next) break;
+    const entry = inFlightThumbs.get(next.itemUri);
+    if (!entry || entry.subscribers === 0 || entry.controller.signal.aborted) {
+      inFlightThumbs.delete(next.itemUri);
+      continue;
+    }
+    entry.started = true;
+    activeThumbFetches += 1;
+    next.start();
+  }
+}
 
 export function getParentDirKey(uri: string): string {
   const base = uri.split(/[?#]/)[0] ?? uri;
@@ -95,29 +125,87 @@ function storeThumbObjectUrl(itemUri: string, objectUrl: string): void {
 export function loadCachedThumbObjectUrl(
   itemUri: string,
   fetchUrl: string,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   const existing = getCachedThumbObjectUrl(itemUri);
   if (existing) {
     return Promise.resolve(existing);
   }
-  const pending = inFlightThumbs.get(itemUri);
-  if (pending) {
-    return pending;
+  if (signal?.aborted) {
+    return Promise.resolve(null);
   }
-  const task = fetch(fetchUrl)
-    .then(async (resp) => {
-      if (!resp.ok) return null;
-      const blob = await resp.blob();
-      const objUrl = URL.createObjectURL(blob);
-      storeThumbObjectUrl(itemUri, objUrl);
-      return objUrl;
-    })
-    .catch(() => null)
-    .finally(() => {
-      inFlightThumbs.delete(itemUri);
+
+  let entry = inFlightThumbs.get(itemUri);
+  let shouldPump = false;
+  if (!entry) {
+    const controller = new AbortController();
+    let resolveFn!: (val: string | null) => void;
+    const promise = new Promise<string | null>((resolve) => {
+      resolveFn = resolve;
     });
-  inFlightThumbs.set(itemUri, task);
-  return task;
+    entry = {
+      promise,
+      controller,
+      subscribers: 0,
+      started: false,
+    };
+    const capturedEntry = entry;
+    inFlightThumbs.set(itemUri, capturedEntry);
+
+    thumbFetchQueue.push({
+      itemUri,
+      start: () => {
+        fetch(fetchUrl, { signal: controller.signal })
+          .then(async (resp) => {
+            if (!resp.ok) return null;
+            const blob = await resp.blob();
+            if (controller.signal.aborted) return null;
+            const objUrl = URL.createObjectURL(blob);
+            storeThumbObjectUrl(itemUri, objUrl);
+            return objUrl;
+          })
+          .catch(() => null)
+          .then((result) => {
+            activeThumbFetches = Math.max(0, activeThumbFetches - 1);
+            inFlightThumbs.delete(itemUri);
+            resolveFn(result);
+            pumpThumbQueue();
+          });
+      },
+    });
+    shouldPump = true;
+  }
+
+  entry.subscribers += 1;
+  if (shouldPump) {
+    pumpThumbQueue();
+  }
+  if (!signal) {
+    return entry.promise;
+  }
+
+  return new Promise<string | null>((resolve) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      entry!.subscribers = Math.max(0, entry!.subscribers - 1);
+      if (entry!.subscribers === 0) {
+        entry!.controller.abort();
+        if (!entry!.started) {
+          inFlightThumbs.delete(itemUri);
+        }
+      }
+      resolve(null);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void entry!.promise.then((res) => {
+      signal.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    });
+  });
 }
 
 export function clearImageDirectoryCache(): void {
@@ -128,5 +216,10 @@ export function clearImageDirectoryCache(): void {
     }
   }
   thumbUrlCache.clear();
+  for (const entry of inFlightThumbs.values()) {
+    entry.controller.abort();
+  }
   inFlightThumbs.clear();
+  thumbFetchQueue.length = 0;
+  activeThumbFetches = 0;
 }

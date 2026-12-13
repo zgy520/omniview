@@ -157,6 +157,11 @@ export function TextViewer({
     line: TextLineSlice;
   } | null>(null);
   const [inspectedLine, setInspectedLine] = useState<TextLineSlice | null>(null);
+  const [expandedLines, setExpandedLines] = useState<
+    Record<number, { text: string; truncated: boolean; nextColStart: number }>
+  >({});
+  const expandedLinesRef = useRef(expandedLines);
+  expandedLinesRef.current = expandedLines;
   const [gotoOpen, setGotoOpen] = useState<boolean>(false);
   const [gotoError, setGotoError] = useState<string | null>(null);
   const [foldAllStacks, setFoldAllStacks] = useState<boolean>(false);
@@ -1446,10 +1451,43 @@ export function TextViewer({
     }
   }
 
+  useEffect(() => {
+    setExpandedLines({});
+  }, [tab.doc_id]);
+
+  const handleLoadMoreLine = useCallback(
+    async (line: TextLineSlice) => {
+      const docId = tab.doc_id;
+      const existing = expandedLinesRef.current[line.line_number];
+      const baseText = existing ? existing.text : line.text;
+      const colStart = existing ? existing.nextColStart : Array.from(baseText).length;
+      try {
+        const chunks = await engineClient.textReadLines(docId, [line.line_number], colStart, MAX_COLS);
+        if (activeDocIdRef.current !== docId) return;
+        const nextChunk = chunks.find((c) => c.line_number === line.line_number);
+        if (!nextChunk) return;
+        const combinedText = baseText + nextChunk.text;
+        const nextOffset = colStart + Array.from(nextChunk.text).length;
+        setExpandedLines((prev) => ({
+          ...prev,
+          [line.line_number]: {
+            text: combinedText,
+            truncated: nextChunk.truncated,
+            nextColStart: nextOffset,
+          },
+        }));
+      } catch {
+        // Ignore transient read failures
+      }
+    },
+    [tab.doc_id],
+  );
+
   async function handleEncodingChange(nextEnc: string) {
     const docId = tab.doc_id;
     const updated = await engineClient.textSetEncoding(docId, nextEnc);
     setInfo(updated);
+    setExpandedLines({});
     searchFilter.setDrawerCacheEpoch((e) => e + 1);
     if (bookmarkSuite.bookmarksRef.current.length > 0) {
       void engineClient
@@ -2020,10 +2058,12 @@ export function TextViewer({
                       useRegex={searchFilter.useRegex}
                       highlightRules={searchFilter.highlightRules}
                       expandedContexts={searchFilter.expandedContexts}
+                      expandedLines={expandedLines}
                       bookmarks={bookmarkSuite.bookmarks}
                       wrap={wrap}
                       onFocusLine={setFocusedLine}
                       onInspectLine={setInspectedLine}
+                      onLoadMoreLine={(line) => void handleLoadMoreLine(line)}
                       onOpenContextMenu={setContextMenu}
                       onToggleBookmark={bookmarkSuite.handleToggleBookmark}
                       onToggleStackHead={handleToggleStackHead}

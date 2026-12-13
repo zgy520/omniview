@@ -117,6 +117,18 @@ export function buildMarkdownLocalImageUrl(docId: number, relPath: string): stri
   return `omniview-asset://localhost/md-img/${docId}/${encodedPath}${query}`;
 }
 
+/**
+ * Proxies an explicitly user-approved `https://` Markdown image through the shell's WinHTTP
+ * protocol handler so remote origins stay out of CSP (`img-src`) with zero cookies/referer.
+ */
+export function buildMarkdownRemoteImageProxyUrl(docId: number, remoteUrl: string): string {
+  const query = `doc_id=${encodeURIComponent(String(docId))}&url=${encodeURIComponent(remoteUrl)}`;
+  if (isWindowsWebViewOrigin()) {
+    return `http://omniview-asset.localhost/remote-img?${query}`;
+  }
+  return `omniview-asset://localhost/remote-img?${query}`;
+}
+
 function epubOrigin(docId: number): string {
   return isWindowsWebViewOrigin()
     ? `http://omniview-epub.localhost/${docId}/`

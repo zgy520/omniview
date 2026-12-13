@@ -414,13 +414,17 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     );
 
     const banner = await screen.findByTestId('md-remote-images-banner');
-    expect(banner).toHaveTextContent('3 externe Bilder wurden zum Schutz Ihrer Privatsphäre blockiert');
+    expect(banner).toHaveTextContent(
+      `3 externe Bilder von ${longHost} wurden zum Schutz Ihrer Privatsphäre blockiert`,
+    );
     await waitFor(() => expect(screen.getAllByTestId('md-remote-image')).toHaveLength(3));
     expect(screen.getAllByTestId('md-remote-image')[0]).toHaveTextContent(longHost);
     assertNoLayoutViolations();
 
     fireEvent.click(screen.getByRole('button', { name: 'Externe Bilder laden' }));
-    expect(screen.queryByTestId('md-remote-images-banner')).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByTestId('md-remote-images-banner')).not.toBeInTheDocument(),
+    );
     const [insecure] = screen
       .getAllByTestId('md-remote-image')
       .filter((el) => el.dataset.state === 'insecure');
@@ -614,6 +618,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       title: officeTab.metadata.title,
       format_ext: 'xlsx',
       has_complex_elements: false,
+      complex_element_reasons: [] as string[],
       docx_outline: [],
       docx_page_layout: null,
       slide_count: 0,
@@ -669,6 +674,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       ...officeBase,
       kind: 'docx',
       format_ext: 'docx',
+      has_complex_elements: true,
+      complex_element_reasons: ['charts', 'comments', 'tracked_changes'],
       sheets: [],
       docx_outline: [{ title: `${LONG_KEY} ${LONG_ID}`, level: 1, paragraph_index: 0 }],
     });
@@ -677,6 +684,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     );
     const docx = await renderWithI18n(<OfficeViewer tab={{ ...officeTab, doc_id: 511 }} />);
     expect(await screen.findByTestId('docx-content-article')).toHaveTextContent(LONG_VALUE);
+    expect(await screen.findByTestId('office-complex-notice')).toBeInTheDocument();
     fireEvent.click(await screen.findByTestId('docx-toc-toggle-btn'));
     expect(await screen.findByTestId('docx-outline-sidebar')).toHaveTextContent(LONG_KEY);
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
@@ -1112,6 +1120,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
           onChangeSnapshotHotkey={async () => {}}
           closeToTray
           onToggleCloseToTray={async () => {}}
+          recordRecentFiles
+          onToggleRecordRecentFiles={async () => {}}
+          restoreSession={false}
+          onToggleRestoreSession={async () => {}}
+          onClearRecentFiles={async () => {}}
           defaultFitMode="auto"
           tocSide="left"
           onChangeTocSide={async () => {}}
@@ -1491,5 +1504,55 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
 
     wrapper.unmount();
+  });
+
+  it('Home recent controls and Settings privacy/hotkey controls stay free of overflow', async () => {
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([
+      {
+        file_id: 'f-long-1',
+        display_name: LONG_FILE,
+        local_uri: LONG_URI,
+        mime_or_ext: 'log',
+        file_size: 4096,
+        last_opened_at: 1733300001,
+      },
+    ]);
+    await renderWithI18n(<App />);
+    expect(await screen.findByTestId('recent-clear-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('recent-remove-btn')).toBeInTheDocument();
+    assertNoLayoutViolations();
+
+    const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EntitlementModal
+          open
+          onClose={() => {}}
+          entitlement={{ tier: 'free', offline_grace_active: false }}
+          adPrivacyConsent={false}
+          onToggleAdPrivacy={async () => {}}
+          onApplyToken={async () => {}}
+          onClearToken={async () => {}}
+          snapshotHotkey={{
+            shortcut: '',
+            enabled: false,
+            registered: false,
+            conflict: false,
+            supported: true,
+          }}
+          onChangeSnapshotHotkey={async () => {}}
+          closeToTray={false}
+          onToggleCloseToTray={async () => {}}
+          recordRecentFiles
+          onToggleRecordRecentFiles={async () => {}}
+          restoreSession
+          onToggleRestoreSession={async () => {}}
+          onClearRecentFiles={async () => {}}
+        />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByTestId('history-privacy-section')).toBeInTheDocument();
+    expect(screen.getByTestId('snapshot-hotkey-enable-btn')).toBeInTheDocument();
+    assertNoLayoutViolations();
   });
 });

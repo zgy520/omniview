@@ -456,6 +456,7 @@ impl OmniViewEngine {
             );
         })?;
 
+        let record_recent = self.should_record_recent_files();
         let (fast_fp, sync_full_hash) = compute_initial_fingerprints(handle_arc.as_ref())?;
         let hlc_str = self.clock.now().to_canonical();
         let opened = self.storage.upsert_opened_file(
@@ -468,6 +469,11 @@ impl OmniViewEngine {
             &entry.name,
             &hlc_str,
         )?;
+        if !record_recent {
+            let _ = self
+                .storage
+                .remove_recent_file(self.host.device_id(), uri.as_str());
+        }
 
         let doc_id = self.next_doc_id.fetch_add(1, Ordering::Relaxed);
         let cancel_hash = CancelToken::new();
@@ -550,6 +556,9 @@ impl OmniViewEngine {
                                 &ts,
                             )
                         {
+                            if !record_recent {
+                                let _ = storage.remove_recent_file(&device_id, uri_bg.as_str());
+                            }
                             let merged_from = if effective_file_id != file_id_bg {
                                 let mut guard = sessions_ref
                                     .lock()
@@ -693,6 +702,26 @@ impl OmniViewEngine {
 
     pub fn doc_list_recent(&self, limit: usize) -> Result<Vec<RecentFileSummary>, AppError> {
         self.storage.list_recent_files(self.host.device_id(), limit)
+    }
+
+    pub fn doc_remove_recent(&self, raw_uri: &str) -> Result<(), AppError> {
+        let uri = ResourceUri::parse(raw_uri)?;
+        self.storage
+            .remove_recent_file(self.host.device_id(), uri.as_str())
+    }
+
+    pub fn doc_clear_recent(&self) -> Result<(), AppError> {
+        self.storage.clear_recent_files(self.host.device_id())
+    }
+
+    pub fn should_record_recent_files(&self) -> bool {
+        !matches!(
+            self.prefs_get("record_recent_files"),
+            Ok(Some(serde_json::Value::Bool(false)))
+        ) && !matches!(
+            self.prefs_get("record_recent_files").as_ref(),
+            Ok(Some(serde_json::Value::String(s))) if s == "false"
+        )
     }
 
     pub fn register_cancellable_task(&self, request_id: u64) -> CancelToken {

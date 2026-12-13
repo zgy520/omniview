@@ -237,6 +237,18 @@ html[data-ov-frame="media"] {
 @layer ov-epub-base {
   /* A generic family resolves per content language (`lang`), never the app UI stack. */
   article.ov-epub-content { font-family: serif; }
+  article.ov-epub-content:is(:lang(zh), :lang(zh-CN), :lang(zh-Hans)) {
+    font-family: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  }
+  article.ov-epub-content:is(:lang(zh-TW), :lang(zh-HK), :lang(zh-Hant)) {
+    font-family: "Noto Serif CJK TC", "Source Han Serif TC", "Songti TC", "PMingLiU", serif;
+  }
+  article.ov-epub-content:lang(ja) {
+    font-family: "Noto Serif CJK JP", "Source Han Serif JP", "Yu Mincho", "MS PMincho", serif;
+  }
+  article.ov-epub-content:lang(ko) {
+    font-family: "Noto Serif CJK KR", "Source Han Serif K", "Batang", serif;
+  }
   .ov-epub-content h1 { font-size: 1.5em; font-weight: 700; margin-block: 0.75em; line-height: 1.35; }
   .ov-epub-content h2 { font-size: 1.25em; font-weight: 600; margin-block: 0.65em; line-height: 1.35; }
   .ov-epub-content h3 { font-size: 1.08em; font-weight: 600; margin-block: 0.5em; }

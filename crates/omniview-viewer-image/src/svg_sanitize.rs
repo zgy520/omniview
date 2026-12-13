@@ -1,25 +1,199 @@
+use crate::tile_pyramid::MAX_DECODE_DIMENSION;
 use omniview_core::AppError;
 use roxmltree::{Document, Node};
 
-const DANGEROUS_ELEMENTS: &[&str] = &[
-    "script",
-    "foreignobject",
-    "iframe",
-    "object",
-    "embed",
-    "audio",
-    "video",
-    "canvas",
-    "link",
-    "meta",
-    "base",
-];
-
-const URI_ATTRS: &[&str] = &["href", "src", "action", "formaction", "poster"];
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+const MAX_SVG_NODES: usize = 200_000;
 
-/// Sanitizes SVG markup via structured XML DOM parsing (`roxmltree`), removing active scripts,
-/// dangerous elements, `on*` event handlers, external network URLs, and unsafe CSS `@import`/`url(...)`.
+fn is_allowed_svg_tag(tag_lower: &str) -> bool {
+    matches!(
+        tag_lower,
+        "svg"
+            | "g"
+            | "defs"
+            | "title"
+            | "desc"
+            | "path"
+            | "rect"
+            | "circle"
+            | "ellipse"
+            | "line"
+            | "polyline"
+            | "polygon"
+            | "text"
+            | "tspan"
+            | "textpath"
+            | "lineargradient"
+            | "radialgradient"
+            | "stop"
+            | "clippath"
+            | "mask"
+            | "pattern"
+            | "symbol"
+            | "use"
+            | "image"
+            | "filter"
+            | "fegaussianblur"
+            | "feoffset"
+            | "feblend"
+            | "fecolormatrix"
+            | "fecomposite"
+            | "feflood"
+            | "femerge"
+            | "femergenode"
+            | "fedropshadow"
+            | "marker"
+            | "switch"
+            | "style"
+    )
+}
+
+fn is_allowed_svg_attr(attr_lower: &str) -> bool {
+    matches!(
+        attr_lower,
+        "id" | "class"
+            | "style"
+            | "viewbox"
+            | "preserveaspectratio"
+            | "width"
+            | "height"
+            | "x"
+            | "y"
+            | "dx"
+            | "dy"
+            | "x1"
+            | "y1"
+            | "x2"
+            | "y2"
+            | "cx"
+            | "cy"
+            | "r"
+            | "rx"
+            | "ry"
+            | "fx"
+            | "fy"
+            | "fr"
+            | "d"
+            | "points"
+            | "transform"
+            | "fill"
+            | "fill-opacity"
+            | "fill-rule"
+            | "stroke"
+            | "stroke-width"
+            | "stroke-linecap"
+            | "stroke-linejoin"
+            | "stroke-miterlimit"
+            | "stroke-dasharray"
+            | "stroke-dashoffset"
+            | "stroke-opacity"
+            | "opacity"
+            | "color"
+            | "stop-color"
+            | "stop-opacity"
+            | "offset"
+            | "gradientunits"
+            | "gradienttransform"
+            | "spreadmethod"
+            | "clippathunits"
+            | "maskunits"
+            | "maskcontentunits"
+            | "patternunits"
+            | "patterncontentunits"
+            | "patterntransform"
+            | "clip-path"
+            | "clip-rule"
+            | "mask"
+            | "filter"
+            | "filterunits"
+            | "primitiveunits"
+            | "stddeviation"
+            | "in"
+            | "in2"
+            | "result"
+            | "mode"
+            | "type"
+            | "values"
+            | "operator"
+            | "flood-color"
+            | "flood-opacity"
+            | "font-family"
+            | "font-size"
+            | "font-weight"
+            | "font-style"
+            | "text-anchor"
+            | "dominant-baseline"
+            | "letter-spacing"
+            | "word-spacing"
+            | "display"
+            | "visibility"
+            | "marker-start"
+            | "marker-mid"
+            | "marker-end"
+            | "markerwidth"
+            | "markerheight"
+            | "refx"
+            | "refy"
+            | "orient"
+            | "markerunits"
+            | "startoffset"
+            | "method"
+            | "spacing"
+            | "paint-order"
+            | "vector-effect"
+            | "shape-rendering"
+            | "mix-blend-mode"
+            | "xml:space"
+            | "href"
+    )
+}
+
+fn is_allowed_css_property(prop_lower: &str) -> bool {
+    matches!(
+        prop_lower,
+        "fill"
+            | "fill-opacity"
+            | "fill-rule"
+            | "stroke"
+            | "stroke-width"
+            | "stroke-linecap"
+            | "stroke-linejoin"
+            | "stroke-miterlimit"
+            | "stroke-dasharray"
+            | "stroke-dashoffset"
+            | "stroke-opacity"
+            | "opacity"
+            | "color"
+            | "stop-color"
+            | "stop-opacity"
+            | "font-family"
+            | "font-size"
+            | "font-weight"
+            | "font-style"
+            | "text-anchor"
+            | "text-decoration"
+            | "dominant-baseline"
+            | "letter-spacing"
+            | "word-spacing"
+            | "white-space"
+            | "display"
+            | "visibility"
+            | "transform"
+            | "transform-origin"
+            | "clip-path"
+            | "clip-rule"
+            | "mask"
+            | "filter"
+            | "mix-blend-mode"
+            | "paint-order"
+            | "vector-effect"
+            | "shape-rendering"
+    )
+}
+
+/// Sanitizes SVG markup via strict allowlist XML DOM parsing (`roxmltree`).
+/// Only known safe static SVG elements, attributes, local `#id` references, raster `data:image/*`
+/// URIs (on `<image>` only), and allowlisted CSS presentation properties are retained.
 pub fn sanitize_svg(raw: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
     let text = std::str::from_utf8(raw)
         .map_err(|_| AppError::corrupted_document("invalid UTF-8 in SVG document"))?;
@@ -31,8 +205,21 @@ pub fn sanitize_svg(raw: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
         return Err(AppError::corrupted_document("missing <svg> root element"));
     }
 
+    let node_count = doc.descendants().take(MAX_SVG_NODES + 1).count();
+    if node_count > MAX_SVG_NODES {
+        return Err(AppError::corrupted_document(
+            "SVG exceeds maximum node limit",
+        ));
+    }
+
     let (width, height) = parse_svg_dimensions_from_root(root);
-    let mut out = String::with_capacity(text.len());
+    if width == 0 || height == 0 || width > MAX_DECODE_DIMENSION || height > MAX_DECODE_DIMENSION {
+        return Err(AppError::corrupted_document(format!(
+            "SVG dimensions {width}x{height} exceed safety limits"
+        )));
+    }
+
+    let mut out = String::with_capacity(text.len().min(512 * 1024));
     serialize_safe_node(root, &mut out, true);
     Ok((out.into_bytes(), width, height))
 }
@@ -50,7 +237,7 @@ fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool) {
 
     let tag_name = node.tag_name().name();
     let tag_lower = tag_name.to_ascii_lowercase();
-    if DANGEROUS_ELEMENTS.contains(&tag_lower.as_str()) {
+    if !is_allowed_svg_tag(&tag_lower) {
         return;
     }
 
@@ -63,20 +250,16 @@ fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool) {
         for ns in node.namespaces() {
             match ns.name() {
                 None => {
-                    has_default_ns = true;
-                    out.push_str(" xmlns=\"");
-                    push_escaped_attr(ns.uri(), out);
-                    out.push('"');
+                    if ns.uri() == "http://www.w3.org/2000/svg" {
+                        has_default_ns = true;
+                        out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
+                    }
                 }
                 Some(prefix) => {
-                    if prefix == "xlink" {
+                    if prefix == "xlink" && ns.uri() == XLINK_NS {
                         has_xlink_ns = true;
+                        out.push_str(" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
                     }
-                    out.push_str(" xmlns:");
-                    out.push_str(prefix);
-                    out.push_str("=\"");
-                    push_escaped_attr(ns.uri(), out);
-                    out.push('"');
                 }
             }
         }
@@ -91,28 +274,42 @@ fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool) {
     for attr in node.attributes() {
         let attr_local = attr.name();
         let attr_lower = attr_local.to_ascii_lowercase();
-        if attr_lower.starts_with("on") {
+        let is_xlink_attr = attr.namespace() == Some(XLINK_NS);
+        if is_xlink_attr && attr_lower != "href" {
             continue;
         }
-        let is_xlink_attr = attr.namespace() == Some(XLINK_NS);
+        if !is_allowed_svg_attr(&attr_lower) {
+            continue;
+        }
         let full_attr_name = if is_xlink_attr {
             format!("xlink:{attr_local}")
         } else {
             attr_local.to_string()
         };
 
-        let value = if URI_ATTRS.contains(&attr_lower.as_str()) {
-            sanitize_uri_value(attr.value())
+        let sanitized_value = if attr_lower == "href" {
+            let allow_data_raster = tag_lower == "image";
+            let Some(safe_href) = sanitize_href_value(attr.value(), allow_data_raster) else {
+                continue;
+            };
+            safe_href
         } else if attr_lower == "style" {
-            sanitize_css_text(attr.value())
+            let safe_decls = sanitize_css_declarations(attr.value());
+            if safe_decls.is_empty() {
+                continue;
+            }
+            safe_decls
         } else {
-            sanitize_css_urls_only(attr.value())
+            let Some(safe_val) = sanitize_attr_value(attr.value()) else {
+                continue;
+            };
+            safe_val
         };
 
         out.push(' ');
         out.push_str(&full_attr_name);
         out.push_str("=\"");
-        push_escaped_attr(&value, out);
+        push_escaped_attr(&sanitized_value, out);
         out.push('"');
     }
 
@@ -129,7 +326,7 @@ fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool) {
                 css_buf.push_str(txt);
             }
         }
-        let safe_css = sanitize_css_text(&css_buf);
+        let safe_css = sanitize_css_stylesheet(&css_buf);
         push_escaped_text(&safe_css, out);
     } else {
         for child in node.children() {
@@ -146,100 +343,180 @@ fn doc_uses_xlink(root: Node<'_, '_>) -> bool {
         .any(|n| n.is_element() && n.attributes().any(|a| a.namespace() == Some(XLINK_NS)))
 }
 
-fn sanitize_uri_value(raw: &str) -> String {
-    let norm: String = raw
-        .chars()
-        .filter(|c| !c.is_whitespace() && !c.is_control())
-        .collect::<String>()
-        .to_ascii_lowercase();
-
-    if norm.is_empty() || norm.starts_with('#') {
-        return raw.trim().to_string();
-    }
-    if norm.starts_with("data:image/png;")
-        || norm.starts_with("data:image/jpeg;")
-        || norm.starts_with("data:image/jpg;")
-        || norm.starts_with("data:image/webp;")
-        || norm.starts_with("data:image/gif;")
-    {
-        return raw.trim().to_string();
-    }
-    // Block javascript:, vbscript:, data:text/html, data:image/svg+xml, and external http(s)/ftp/file URIs
-    "#".to_string()
+fn is_safe_fragment_id(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with('#')
+        && trimmed.len() > 1
+        && !trimmed[1..].chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '(' | ')' | ':' | '\'' | '"')
+        })
 }
 
-fn is_dangerous_css_url(inner: &str) -> bool {
-    let trimmed = inner
-        .trim()
-        .trim_matches(|c| c == '"' || c == '\'')
-        .chars()
-        .filter(|c| !c.is_whitespace() && !c.is_control())
-        .collect::<String>()
-        .to_ascii_lowercase();
-
-    if trimmed.is_empty() || trimmed.starts_with('#') {
-        return false;
+fn sanitize_href_value(raw: &str, allow_data_raster: bool) -> Option<String> {
+    let trimmed = raw.trim();
+    if is_safe_fragment_id(trimmed) {
+        return Some(trimmed.to_string());
     }
-    if trimmed.starts_with("data:image/png;")
-        || trimmed.starts_with("data:image/jpeg;")
-        || trimmed.starts_with("data:image/jpg;")
-        || trimmed.starts_with("data:image/webp;")
-        || trimmed.starts_with("data:image/gif;")
-    {
-        return false;
+    if allow_data_raster {
+        let compact: String = trimmed
+            .chars()
+            .filter(|c| !c.is_whitespace() && !c.is_control())
+            .collect();
+        let lower = compact.to_ascii_lowercase();
+        if lower.starts_with("data:image/png;")
+            || lower.starts_with("data:image/jpeg;")
+            || lower.starts_with("data:image/jpg;")
+            || lower.starts_with("data:image/webp;")
+            || lower.starts_with("data:image/gif;")
+        {
+            return Some(compact);
+        }
     }
-    true
+    None
 }
 
-fn sanitize_css_urls_only(input: &str) -> String {
+fn sanitize_attr_value(raw: &str) -> Option<String> {
+    if raw.contains('\\') {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("javascript:") || lower.contains("vbscript:") {
+        return None;
+    }
+    validate_css_urls_only_fragments(raw)
+}
+
+/// Validates that every `url(...)` inside a value refers solely to a local `#id` fragment.
+fn validate_css_urls_only_fragments(input: &str) -> Option<String> {
     let lower = input.to_ascii_lowercase();
-    let mut out = String::with_capacity(input.len());
     let mut i = 0usize;
-    while i < input.len() {
-        if let Some(rel) = lower[i..].find("url(") {
-            let abs = i + rel;
-            out.push_str(&input[i..abs]);
-            if let Some(close_rel) = input[abs + 4..].find(')') {
-                let inner = &input[abs + 4..abs + 4 + close_rel];
-                if is_dangerous_css_url(inner) {
-                    out.push_str("none");
-                } else {
-                    out.push_str(&input[abs..abs + 4 + close_rel + 1]);
-                }
-                i = abs + 4 + close_rel + 1;
-            } else {
-                out.push_str("none");
-                break;
-            }
+    while let Some(rel) = lower[i..].find("url(") {
+        let abs = i + rel;
+        let after = &input[abs + 4..];
+        let close_rel = after.find(')')?;
+        let inner = after[..close_rel].trim().trim_matches(['"', '\'']).trim();
+        if !is_safe_fragment_id(inner) {
+            return None;
+        }
+        i = abs + 4 + close_rel + 1;
+    }
+    Some(input.to_string())
+}
+
+fn strip_css_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        if let Some(end) = rest[start + 2..].find("*/") {
+            rest = &rest[start + 2 + end + 2..];
         } else {
-            out.push_str(&input[i..]);
+            rest = "";
             break;
         }
     }
+    out.push_str(rest);
     out
 }
 
-fn sanitize_css_text(input: &str) -> String {
-    let mut cleaned = sanitize_css_urls_only(input);
-    // Strip @import rules completely
-    while let Some(pos) = cleaned.to_ascii_lowercase().find("@import") {
-        let end = cleaned[pos..]
-            .find(';')
-            .map(|r| pos + r + 1)
-            .unwrap_or(cleaned.len());
-        cleaned.replace_range(pos..end, "");
-    }
-    // Neutralize legacy expression(...) and -moz-binding
-    for needle in ["expression(", "-moz-binding"] {
-        while let Some(pos) = cleaned.to_ascii_lowercase().find(needle) {
-            let end = cleaned[pos..]
-                .find(';')
-                .map(|r| pos + r + 1)
-                .unwrap_or(pos + needle.len());
-            cleaned.replace_range(pos..end, "");
+fn sanitize_css_declarations(input: &str) -> String {
+    let no_comments = strip_css_comments(input);
+    let mut kept = Vec::new();
+    for decl in no_comments.split(';') {
+        let decl = decl.trim();
+        if decl.is_empty() {
+            continue;
         }
+        let Some((raw_prop, raw_val)) = decl.split_once(':') else {
+            continue;
+        };
+        let prop = raw_prop.trim();
+        let val = raw_val.trim();
+        if prop.is_empty()
+            || val.is_empty()
+            || prop.contains('\\')
+            || val.contains('\\')
+            || val.to_ascii_lowercase().contains("expression(")
+            || val.to_ascii_lowercase().contains("javascript:")
+            || val.to_ascii_lowercase().contains("vbscript:")
+        {
+            continue;
+        }
+        let prop_lower = prop.to_ascii_lowercase();
+        if !is_allowed_css_property(&prop_lower) {
+            continue;
+        }
+        let Some(safe_val) = validate_css_urls_only_fragments(val) else {
+            continue;
+        };
+        kept.push(format!("{prop_lower}: {safe_val}"));
     }
-    cleaned
+    kept.join("; ")
+}
+
+fn is_safe_css_selector(sel: &str) -> bool {
+    let trimmed = sel.trim();
+    if trimmed.is_empty() || trimmed.starts_with('@') || trimmed.contains('\\') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("javascript:") || lower.contains("expression(") {
+        return false;
+    }
+    trimmed.chars().all(|c| {
+        c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                ' ' | '\t'
+                    | '\n'
+                    | '\r'
+                    | '.'
+                    | '#'
+                    | ','
+                    | '>'
+                    | '+'
+                    | '~'
+                    | '*'
+                    | '-'
+                    | '_'
+                    | ':'
+            )
+    })
+}
+
+fn sanitize_css_stylesheet(input: &str) -> String {
+    let no_comments = strip_css_comments(input);
+    let mut out = String::new();
+    let mut rest = no_comments.as_str();
+
+    while let Some(brace_open) = rest.find('{') {
+        let header = rest[..brace_open].trim();
+        let after_open = &rest[brace_open + 1..];
+        let Some(brace_close) = after_open.find('}') else {
+            break;
+        };
+        let body = &after_open[..brace_close];
+        rest = &after_open[brace_close + 1..];
+
+        // Drop @-rules (such as @import, @font-face) entirely; validate normal selector lists.
+        let selector_part = header.rsplit(';').next().unwrap_or(header).trim();
+        if !is_safe_css_selector(selector_part) {
+            continue;
+        }
+        let safe_body = sanitize_css_declarations(body);
+        if safe_body.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(selector_part);
+        out.push_str(" { ");
+        out.push_str(&safe_body);
+        out.push_str("; }");
+    }
+
+    out
 }
 
 fn push_escaped_text(s: &str, out: &mut String) {
@@ -326,6 +603,40 @@ mod tests {
         assert!(!lower.contains("@import"));
         assert!(!lower.contains("https://evil.com"));
         assert!(lower.contains("url(#grad1)"));
-        assert!(lower.contains("<rect"));
+        // <a> is not allowlisted, so its subtree is stripped completely.
+        assert!(!lower.contains("<a"));
+    }
+
+    #[test]
+    fn allowlist_blocks_animate_set_external_use_and_css_escapes() {
+        let dirty = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="400" height="300">
+            <defs><linearGradient id="g1"><stop offset="0%" stop-color="#111"/></linearGradient></defs>
+            <animate attributeName="x" from="0" to="100" dur="1s"/>
+            <set attributeName="onload" to="alert(1)"/>
+            <use xlink:href="https://evil.com/sprite.svg#icon" width="20" height="20"/>
+            <use xlink:href="data:image/svg+xml;base64,PHN2Zz4=" width="20" height="20"/>
+            <use xlink:href="#local-sym" width="20" height="20"/>
+            <image xlink:href="data:image/png;base64,AAAA" width="10" height="10"/>
+            <rect style="fill: \75rl(https://evil.com/x.png); stroke: #222" width="10" height="10"/>
+            <rect style="fill: url(#g1)" width="10" height="10"/>
+        </svg>"##;
+        let (clean_bytes, _, _) = sanitize_svg(dirty).expect("sanitize");
+        let clean = String::from_utf8(clean_bytes).expect("utf8");
+        let lower = clean.to_ascii_lowercase();
+        assert!(!lower.contains("<animate"));
+        assert!(!lower.contains("<set"));
+        assert!(!lower.contains("https://evil.com"));
+        assert!(!lower.contains("data:image/svg+xml"));
+        assert!(!lower.contains("\\75rl"));
+        assert!(lower.contains("xlink:href=\"#local-sym\""));
+        assert!(lower.contains("xlink:href=\"data:image/png;base64,aaaa\""));
+        assert!(lower.contains("stroke: #222"));
+        assert!(lower.contains("fill: url(#g1)"));
+    }
+
+    #[test]
+    fn rejects_oversized_svg_dimensions() {
+        let huge = br#"<svg xmlns="http://www.w3.org/2000/svg" width="50000" height="50000"><rect width="10" height="10"/></svg>"#;
+        assert!(sanitize_svg(huge).is_err());
     }
 }

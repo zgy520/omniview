@@ -280,6 +280,7 @@ describe('File tab and recent card right-click context menu', () => {
           canvas_height: 540,
           aspect_ratio: 16 / 9,
           has_complex_elements: false,
+          complex_element_reasons: [],
         };
       }
       return {
@@ -295,6 +296,7 @@ describe('File tab and recent card right-click context menu', () => {
         canvas_height: 0,
         aspect_ratio: 1,
         has_complex_elements: false,
+        complex_element_reasons: [],
       };
     });
     vi.spyOn(engineClient, 'officeGetSlide').mockResolvedValue({

@@ -401,10 +401,19 @@ pub(crate) fn normalize_arg_to_uri(raw: &str) -> Option<String> {
     None
 }
 
+pub(crate) fn resolve_launch_uris() -> Vec<String> {
+    std::env::args_os()
+        .skip(1)
+        .filter_map(|arg| {
+            let arg_str = arg.to_string_lossy();
+            normalize_arg_to_uri(&arg_str)
+        })
+        .collect()
+}
+
+#[allow(dead_code)]
 pub(crate) fn resolve_launch_uri() -> Option<String> {
-    let arg = std::env::args_os().nth(1)?;
-    let arg_str = arg.to_string_lossy();
-    normalize_arg_to_uri(&arg_str)
+    resolve_launch_uris().into_iter().next()
 }
 
 #[cfg(test)]

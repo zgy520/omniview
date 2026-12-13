@@ -158,6 +158,7 @@ function makeOfficeInfo(overrides: Partial<OfficeDocumentInfo>): OfficeDocumentI
     title: 'spec.docx',
     format_ext: 'docx',
     has_complex_elements: false,
+    complex_element_reasons: [],
     sheets: [],
     docx_outline: [],
     docx_page_layout: null,

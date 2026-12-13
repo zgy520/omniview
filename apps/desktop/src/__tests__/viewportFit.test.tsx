@@ -154,6 +154,7 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
       canvas_width: 0,
       canvas_height: 0,
       has_complex_elements: false,
+      complex_element_reasons: [],
     });
     vi.spyOn(engineClient, 'officeFetchDocxHtml').mockResolvedValue('<p id="ov-p-0">Hello DOCX</p>');
 

@@ -1,4 +1,5 @@
 use crate::hotkey::GlobalHotkeyManager;
+use crate::remote_image::RemoteImageAllowlist;
 use crate::snapshot::{DesktopRect, OverlayScroll};
 use omniview_core::AppError;
 use omniview_engine::OmniViewEngine;
@@ -24,9 +25,10 @@ pub(crate) struct PendingScreenSnapshot {
 
 pub(crate) struct AppState {
     pub(crate) engine: Arc<OmniViewEngine>,
-    pub(crate) launch_uri: Mutex<Option<String>>,
+    pub(crate) launch_uris: Mutex<Vec<String>>,
     pub(crate) allow_close: AtomicBool,
     pub(crate) attachment_temp_dirs: Mutex<HashMap<u64, Vec<PathBuf>>>,
+    pub(crate) remote_image_allowlist: Arc<RemoteImageAllowlist>,
     pub(crate) pending_screen_snapshot: Mutex<Option<PendingScreenSnapshot>>,
     /// The desktop area the frozen frame covers; the overlay window is stretched over it.
     pub(crate) snapshot_overlay_bounds: Mutex<Option<DesktopRect>>,
@@ -63,6 +65,7 @@ pub(crate) fn cleanup_attachment_temp_dirs(state: &AppState, doc_id: Option<u64>
 pub(crate) fn release_shell_resources(app: &AppHandle) {
     let state = app.state::<AppState>();
     cleanup_attachment_temp_dirs(&state, None);
+    state.remote_image_allowlist.clear();
     state.allow_close.store(true, Ordering::SeqCst);
     state.hotkey_manager.shutdown();
     crate::commands::snapshot::end_scroll(&state);

@@ -5,9 +5,10 @@ pub mod sniff;
 
 pub use engine::ipc::{
     DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocListBookmarksArgs,
-    DocListRecentArgs, DocSaveReadingStateArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs,
-    PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, RequestCancelArgs,
-    AD_SLOT_CONFIG_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
+    DocListRecentArgs, DocRemoveRecentArgs, DocSaveReadingStateArgs, DocUpsertBookmarkArgs,
+    EntitlementApplyTokenArgs, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
+    RequestCancelArgs, AD_SLOT_CONFIG_COMMAND, DOC_CLEAR_RECENT_COMMAND,
+    ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
 };
 pub use engine::{
     parse_asset_uri_path, parse_epub_resource_route, DocBookmarkItem, DocInvokeArgs, DocOpenArgs,

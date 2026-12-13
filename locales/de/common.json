@@ -52,7 +52,9 @@
     "open_cta": "Datei auswählen",
     "recent_heading": "Zuletzt geöffnet",
     "recent_count": "{count, plural, =0 {Keine aktuellen Dateien} one {# aktuelle Datei} other {# aktuelle Dateien}}",
-    "empty_recent": "Noch keine Dateien geöffnet"
+    "empty_recent": "Noch keine Dateien geöffnet",
+    "recent_clear_all": "Alle löschen",
+    "recent_remove_item": "Aus Verlauf entfernen"
   },
   "viewer": {
     "phase0_notice": "Phase-0-Mikrokernel aktiv (Format-Viewer folgen in Slice 1–5)",
@@ -455,7 +457,9 @@
     "csv_col_stats_window_suffix": " (Ausschnitt {rows, number} Zeilen)",
     "export_failed": "Export fehlgeschlagen. Zielpfad prüfen und erneut versuchen.",
     "filter_indexing_partial": " (Indizierung)",
-    "zoom_presets": "Zoom-Voreinstellungen"
+    "zoom_presets": "Zoom-Voreinstellungen",
+    "load_more_line": "Mehr von dieser Zeile laden",
+    "md_remote_images_blocked_hosts": "{count, plural, one {# externes Bild von {hosts} wurde zum Schutz Ihrer Privatsphäre blockiert} other {# externe Bilder von {hosts} wurden zum Schutz Ihrer Privatsphäre blockiert}}"
   },
   "image_viewer": {
     "prev": "Zurück",
@@ -870,7 +874,7 @@
     "cell_empty": "(Leer)",
     "outline_toggle": "Gliederung",
     "empty_outline": "Keine Überschriften in diesem Dokument",
-    "complex_notice": "Leichtgewichtiger Vorschaumodus: Komplexe Textfelder, Diagramme oder Formeln werden vereinfacht dargestellt.",
+    "complex_notice": "Schnellvorschaumodus: Komplexe Elemente wie Diagramme, Kommentare, Änderungen oder Layouts werden ggf. vereinfacht oder ausgelassen.",
     "prev_slide": "Vorherige Folie",
     "next_slide": "Nächste Folie",
     "slide_counter": "Folie {current} / {total}",
@@ -888,7 +892,17 @@
     "zoom_out": "Verkleinern",
     "zoom_presets": "Zoom-Voreinstellungen",
     "zoom_percent": "{zoom}%",
-    "search_truncated": "{shown} von {total} angezeigt"
+    "search_truncated": "{shown} von {total} angezeigt",
+    "complex_notice_with_reasons": "Schnellvorschaumodus: {reasons} erkannt; Darstellung ggf. vereinfacht oder ausgelassen.",
+    "reason_charts": "Diagramme",
+    "reason_comments": "Kommentare",
+    "reason_tracked_changes": "Änderungsverfolgung",
+    "reason_conditional_formatting": "Bedingte Formatierung",
+    "reason_pivot_tables": "Pivot-Tabellen",
+    "reason_text_boxes": "Textfelder",
+    "reason_math": "Formeln",
+    "reason_smartart": "SmartArt",
+    "reason_ole_objects": "Eingebettete Objekte"
   },
   "palette": {
     "button_label": "Befehle (Ctrl+K)",
@@ -967,7 +981,8 @@
     "global_hotkey_status_active": "Systemweit aktiv: {shortcut}",
     "global_hotkey_status_conflict": "{shortcut} wird bereits von einer anderen App verwendet – wählen Sie eine andere Kombination",
     "global_hotkey_status_off": "Globaler Hotkey deaktiviert (nur innerhalb der App)",
-    "global_hotkey_status_local": "Nur im App-Fenster verfügbar: {shortcut}"
+    "global_hotkey_status_local": "Nur im App-Fenster verfügbar: {shortcut}",
+    "global_hotkey_enable_cta": "Globalen Hotkey aktivieren ({shortcut})"
   },
   "tray": {
     "open": "OmniView öffnen",
@@ -1016,5 +1031,10 @@
     "PLUGIN_VERIFICATION_FAILED": "Plugin-Überprüfung fehlgeschlagen: {plugin_id}",
     "ENTITLEMENT_REQUIRED": "Für diese Funktion ist ein Pro-Abonnement erforderlich",
     "INTERNAL_ERROR": "Interner Fehler aufgetreten ({detail})"
+  },
+  "settings": {
+    "history_privacy_title": "Verlauf & Datenschutz",
+    "record_recent_toggle": "Zuletzt geöffnete Dateien aufzeichnen",
+    "restore_session_toggle": "Offene Tabs der letzten Sitzung wiederherstellen"
   }
 }

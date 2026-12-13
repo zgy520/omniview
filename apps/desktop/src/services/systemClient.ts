@@ -18,6 +18,11 @@ export const systemClient = {
     return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.takeLaunchFileUri);
   },
 
+  async takeLaunchFileUris(): Promise<string[]> {
+    if (!isTauriRuntime()) return [];
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.takeLaunchFileUris);
+  },
+
   async pickFileUri(): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.pickFileUri);
@@ -68,6 +73,21 @@ export const systemClient = {
   async traySetLabels(labels: TrayLabels): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.traySetLabels, { labels });
+  },
+
+  async trayDestroy(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.trayDestroy);
+  },
+
+  async remoteImageAllowHost(docId: number, host: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.remoteImageAllowHost, { docId, host });
+  },
+
+  async remoteImageRevokeDoc(docId: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.remoteImageRevokeDoc, { docId });
   },
 
   async pluginStatus(pluginId: string): Promise<PluginStatus> {

@@ -159,6 +159,10 @@ enum PdfWorkerRequest {
         password: Option<String>,
     },
     GetSummary,
+    GetInitialInfo {
+        max_initial_pages: u32,
+    },
+    GetDocumentDetails,
     PageMetrics,
     OutlineWithMetrics {
         pages: Vec<PdfPageMetric>,
@@ -214,6 +218,13 @@ enum PdfWorkerRequest {
 struct OpenMemoryMeta {
     library_path: PathBuf,
     password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PdfWorkerInitialSummary {
+    pub page_count: u32,
+    pub initial_pages: Vec<PdfPageMetric>,
+    pub metadata: PdfDocumentMetadata,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -673,6 +684,24 @@ impl PdfWorkerClient {
 
     pub(crate) fn get_summary(&self) -> Result<PdfWorkerSummary, AppError> {
         self.call_json(&PdfWorkerRequest::GetSummary, None, None)
+    }
+
+    pub(crate) fn get_initial_info(
+        &self,
+        max_initial_pages: u32,
+    ) -> Result<PdfWorkerInitialSummary, AppError> {
+        self.call_json(
+            &PdfWorkerRequest::GetInitialInfo { max_initial_pages },
+            None,
+            None,
+        )
+    }
+
+    pub(crate) fn get_document_details(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<PdfWorkerSummary, AppError> {
+        self.call_json(&PdfWorkerRequest::GetDocumentDetails, Some(cancel), None)
     }
 
     pub(crate) fn page_metrics(&self) -> Result<Vec<PdfPageMetric>, AppError> {
@@ -1323,6 +1352,49 @@ fn handle_worker_request(
                 Err(error) => send_json_reply(stdout, req_id, &PdfWorkerJsonReply::Err { error }),
             }
         }
+        PdfWorkerRequest::GetInitialInfo { max_initial_pages } => {
+            let reply = (|| -> Result<PdfWorkerInitialSummary, AppError> {
+                let (page_count, initial_pages) = doc.initial_page_metrics(max_initial_pages)?;
+                let metadata = doc.metadata()?;
+                Ok(PdfWorkerInitialSummary {
+                    page_count,
+                    initial_pages,
+                    metadata,
+                })
+            })();
+            match reply {
+                Ok(summary) => {
+                    send_json_reply(stdout, req_id, &serialize_ok(serde_json::to_value(summary)))
+                }
+                Err(error) => send_json_reply(stdout, req_id, &PdfWorkerJsonReply::Err { error }),
+            }
+        }
+        PdfWorkerRequest::GetDocumentDetails => {
+            let reply = (|| -> Result<PdfWorkerSummary, AppError> {
+                let pages = doc.page_metrics_cancellable(cancel)?;
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("pdf details cancelled"));
+                }
+                let outline = doc.outline_with_metrics_cancellable(&pages, cancel)?;
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("pdf details cancelled"));
+                }
+                let attachments = doc.list_attachments().unwrap_or_default();
+                let metadata = doc.metadata()?;
+                Ok(PdfWorkerSummary {
+                    pages,
+                    outline,
+                    attachments,
+                    metadata,
+                })
+            })();
+            match reply {
+                Ok(summary) => {
+                    send_json_reply(stdout, req_id, &serialize_ok(serde_json::to_value(summary)))
+                }
+                Err(error) => send_json_reply(stdout, req_id, &PdfWorkerJsonReply::Err { error }),
+            }
+        }
         PdfWorkerRequest::PageMetrics => match doc.page_metrics() {
             Ok(v) => send_json_reply(stdout, req_id, &serialize_ok(serde_json::to_value(v))),
             Err(error) => send_json_reply(stdout, req_id, &PdfWorkerJsonReply::Err { error }),
@@ -1655,6 +1727,7 @@ pub fn run_pdf_worker_stdio() -> i32 {
                         priority: RenderPriority::High,
                         ..
                     } | PdfWorkerRequest::GetSummary
+                        | PdfWorkerRequest::GetInitialInfo { .. }
                         | PdfWorkerRequest::PageMetrics
                         | PdfWorkerRequest::OutlineWithMetrics { .. }
                 );

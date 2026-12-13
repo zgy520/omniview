@@ -11,6 +11,53 @@ const MIN_PREVIEW_CHARS: usize = 16;
 const MAX_PREVIEW_CHARS: usize = 8 * 1024;
 const MAX_NUMBER_PREVIEW_BYTES: usize = 128;
 const MAX_WORD_PREVIEW_BYTES: usize = 32;
+pub const MAX_NON_UTF8_JSON_DECODE_BYTES: u64 = 16 * 1024 * 1024;
+
+pub fn is_utf8_encoding(encoding: &str) -> bool {
+    let trimmed = encoding.trim();
+    trimmed.eq_ignore_ascii_case("utf-8") || trimmed.eq_ignore_ascii_case("utf8")
+}
+
+/// Converts raw document bytes into a UTF-8 byte slice suitable for the JSON tree scanner,
+/// stripping any leading BOM. Borrows zero-copy for BOM-less UTF-8.
+pub fn decode_json_bytes_for_tree<'a>(
+    bytes: &'a [u8],
+    encoding: &str,
+) -> std::borrow::Cow<'a, [u8]> {
+    if is_utf8_encoding(encoding) && !bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return std::borrow::Cow::Borrowed(bytes);
+    }
+    let enc = omniview_viewer_text::encoding::resolve_encoding(encoding);
+    let cow = omniview_viewer_text::encoding::decode_bytes_cow(bytes, enc, true);
+    match cow {
+        std::borrow::Cow::Borrowed(s) => std::borrow::Cow::Borrowed(s.as_bytes()),
+        std::borrow::Cow::Owned(s) => std::borrow::Cow::Owned(s.into_bytes()),
+    }
+}
+
+pub fn inspect_json_children_encoded(
+    bytes: &[u8],
+    encoding: &str,
+    start_byte: u64,
+    end_byte: u64,
+    offset: u64,
+    limit: usize,
+    preview_chars: Option<usize>,
+) -> Result<TextJsonChildrenResponse, AppError> {
+    let utf8 = decode_json_bytes_for_tree(bytes, encoding);
+    inspect_json_children_small(&utf8, start_byte, end_byte, offset, limit, preview_chars)
+}
+
+pub fn read_json_node_encoded(
+    bytes: &[u8],
+    encoding: &str,
+    start_byte: u64,
+    end_byte: u64,
+    max_bytes: usize,
+) -> TextJsonNodeSliceResponse {
+    let utf8 = decode_json_bytes_for_tree(bytes, encoding);
+    read_json_node_small(&utf8, start_byte, end_byte, max_bytes)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -1539,5 +1586,68 @@ mod tests {
             }
             assert_eq!(seen, 600);
         }
+    }
+
+    #[test]
+    fn inspects_utf16le_utf16be_and_gb18030_json_and_reads_nested_nodes() {
+        let json_src = r#"{"user":{"name":"张三","id":42},"items":[10,20]}"#;
+
+        // UTF-16LE with BOM
+        let mut u16le = vec![0xFF, 0xFE];
+        for unit in json_src.encode_utf16() {
+            u16le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let root_le =
+            inspect_json_children_encoded(&u16le, "UTF-16LE", 0, 0, 0, 50, Some(64)).unwrap();
+        assert_eq!(root_le.error, None);
+        assert_eq!(root_le.children.len(), 2);
+        let user_node = &root_le.children[0];
+        assert_eq!(user_node.key.as_deref(), Some("user"));
+        let user_children = inspect_json_children_encoded(
+            &u16le,
+            "UTF-16LE",
+            user_node.start_byte,
+            user_node.end_byte,
+            0,
+            50,
+            Some(64),
+        )
+        .unwrap();
+        assert_eq!(user_children.children[0].preview, "张三");
+        let slice = read_json_node_encoded(
+            &u16le,
+            "UTF-16LE",
+            user_node.start_byte,
+            user_node.end_byte,
+            4096,
+        );
+        assert_eq!(slice.content, r#"{"name":"张三","id":42}"#);
+
+        // UTF-16BE with BOM
+        let mut u16be = vec![0xFE, 0xFF];
+        for unit in json_src.encode_utf16() {
+            u16be.extend_from_slice(&unit.to_be_bytes());
+        }
+        let root_be =
+            inspect_json_children_encoded(&u16be, "UTF-16BE", 0, 0, 0, 50, Some(64)).unwrap();
+        assert_eq!(root_be.error, None);
+        assert_eq!(root_be.children.len(), 2);
+
+        // GB18030
+        let (gbk_bytes, _, _) = encoding_rs::GB18030.encode(json_src);
+        let root_gbk =
+            inspect_json_children_encoded(&gbk_bytes, "GB18030", 0, 0, 0, 50, Some(64)).unwrap();
+        assert_eq!(root_gbk.error, None);
+        let gbk_user = inspect_json_children_encoded(
+            &gbk_bytes,
+            "GB18030",
+            root_gbk.children[0].start_byte,
+            root_gbk.children[0].end_byte,
+            0,
+            50,
+            Some(64),
+        )
+        .unwrap();
+        assert_eq!(gbk_user.children[0].preview, "张三");
     }
 }

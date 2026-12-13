@@ -39,18 +39,32 @@ function makeDoc(docId: number, uri: string, title: string, viewerKind = 'text')
  * Renders the shell and waits until startup has finished: the tray texts are sent only after
  * the saved preferences are applied and the close / quit listeners are registered.
  */
-async function renderShell() {
+async function renderShell(options: { closeToTrayPref?: boolean | null } = {}) {
+  const { closeToTrayPref = true } = options;
+  if (closeToTrayPref !== null) {
+    const prevPrefsGet = vi.spyOn(engineClient, 'prefsGet');
+    prevPrefsGet.mockImplementation(async (key) =>
+      key === 'close_to_tray' ? (closeToTrayPref as never) : null,
+    );
+  }
   const labelsSpy = vi.spyOn(engineClient, 'traySetLabels').mockResolvedValue();
+  const destroySpy = vi.spyOn(engineClient, 'trayDestroy').mockResolvedValue();
   const i18n = await initI18nWithManifest(undefined, undefined, 'en');
   render(
     <I18nextProvider i18n={i18n}>
       <App />
     </I18nextProvider>,
   );
-  await waitFor(() => {
-    expect(labelsSpy).toHaveBeenCalled();
-  });
-  return { i18n, labelsSpy };
+  if (closeToTrayPref) {
+    await waitFor(() => {
+      expect(labelsSpy).toHaveBeenCalled();
+    });
+  } else {
+    await waitFor(() => {
+      expect(destroySpy).toHaveBeenCalled();
+    });
+  }
+  return { i18n, labelsSpy, destroySpy };
 }
 
 function clickWindowClose() {
@@ -71,6 +85,19 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
       hibernatedDocIds: [],
       protectedDocIds: [],
     });
+  });
+
+  it('exits directly without creating a tray icon by default when close_to_tray preference is unset', async () => {
+    const hideSpy = vi.spyOn(engineClient, 'windowHideToTray').mockResolvedValue(true);
+    const closeSpy = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
+    const { labelsSpy } = await renderShell({ closeToTrayPref: null });
+
+    expect(labelsSpy).not.toHaveBeenCalled();
+    clickWindowClose();
+    await waitFor(() => {
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(hideSpy).not.toHaveBeenCalled();
   });
 
   it('saves state, hides to the tray instead of closing, and can do so again', async () => {
@@ -121,13 +148,10 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
   });
 
   it('closes for real when the saved preference turns close-to-tray off', async () => {
-    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) =>
-      key === 'close_to_tray' ? (false as never) : null,
-    );
     const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
     const hideSpy = vi.spyOn(engineClient, 'windowHideToTray').mockResolvedValue(true);
     const closeSpy = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
-    await renderShell();
+    await renderShell({ closeToTrayPref: false });
 
     clickWindowClose();
     await waitFor(() => {
@@ -141,7 +165,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
     const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
     const hideSpy = vi.spyOn(engineClient, 'windowHideToTray').mockResolvedValue(true);
     const closeSpy = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
-    await renderShell();
+    const { destroySpy } = await renderShell();
 
     fireEvent.click(screen.getByLabelText('Subscription & Ad Privacy'));
     const toggle = await screen.findByTestId('close-to-tray-toggle');
@@ -149,6 +173,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
     fireEvent.click(toggle);
     await waitFor(() => {
       expect(prefsSetSpy).toHaveBeenCalledWith('close_to_tray', false);
+      expect(destroySpy).toHaveBeenCalled();
     });
     expect(screen.getByTestId('close-to-tray-toggle')).not.toBeChecked();
     fireEvent.click(within(screen.getByTestId('entitlement-modal')).getByText('Close'));

@@ -13,11 +13,11 @@ use omniview_core::{
 };
 use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
-    DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocSaveReadingStateArgs,
-    DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, OmniViewEngine, PluginInstallArgs,
-    PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs,
-    AD_SLOT_CONFIG_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
-    PDFIUM_PLUGIN_ID,
+    DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs,
+    DocSaveReadingStateArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, OmniViewEngine,
+    PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs,
+    RequestCancelArgs, AD_SLOT_CONFIG_COMMAND, DOC_CLEAR_RECENT_COMMAND,
+    ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND, PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -38,11 +38,14 @@ use omniview_viewer_office::{
     GET_INFO_ACTION as OFFICE_GET_INFO_ACTION,
 };
 use omniview_viewer_pdf::{
-    PageIndexArgs, PdfAttachmentItem, PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo,
-    PdfDocumentMetadata, PdfLinkTarget, PdfOutlineItem, PdfPageAnnotation, PdfPageLink,
-    PdfPageMetric, PdfSearchArgs, PdfSearchDetailedArgs, PdfSearchMatch, PdfSearchMatchRect,
-    PdfSearchProgress, PdfSearchResponse, PdfTextSpan, PdfViewerSession, PrefetchPagesArgs,
-    UnlockArgs, GET_INFO_ACTION as PDF_GET_INFO_ACTION, LIST_ALL_ANNOTATIONS_ACTION,
+    PageIndexArgs, PdfAttachmentItem, PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentDetails,
+    PdfDocumentInfo, PdfDocumentMetadata, PdfInitialInfo, PdfLinkTarget, PdfOutlineItem,
+    PdfPageAnnotation, PdfPageLink, PdfPageMetric, PdfSearchArgs, PdfSearchDetailedArgs,
+    PdfSearchMatch, PdfSearchMatchRect, PdfSearchProgress, PdfSearchResponse, PdfTextSpan,
+    PdfViewerSession, PrefetchPagesArgs, UnlockArgs,
+    GET_DOCUMENT_DETAILS_ACTION as PDF_GET_DOCUMENT_DETAILS_ACTION,
+    GET_INFO_ACTION as PDF_GET_INFO_ACTION, GET_INITIAL_INFO_ACTION as PDF_GET_INITIAL_INFO_ACTION,
+    LIST_ALL_ANNOTATIONS_ACTION,
 };
 use omniview_viewer_text::{
     FilterCombineMode, FindNextArgs, ReadContextLinesArgs, ReadFullLineArgs, ReadLinesArgs,
@@ -497,6 +500,7 @@ fn samples() -> Value {
             title: "workbook.xlsx".into(),
             format_ext: "xlsx".into(),
             has_complex_elements: false,
+            complex_element_reasons: Vec::new(),
             sheets: vec![SheetMeta {
                 index: 0,
                 name: "Summary".into(),
@@ -517,6 +521,7 @@ fn samples() -> Value {
             title: "report.docx".into(),
             format_ext: "docx".into(),
             has_complex_elements: true,
+            complex_element_reasons: vec!["charts".into(), "comments".into()],
             sheets: Vec::new(),
             docx_outline: vec![DocxOutlineItem {
                 title: "概览".into(),
@@ -543,6 +548,7 @@ fn samples() -> Value {
             title: "deck.pptx".into(),
             format_ext: "pptx".into(),
             has_complex_elements: false,
+            complex_element_reasons: Vec::new(),
             sheets: Vec::new(),
             docx_outline: Vec::new(),
             docx_page_layout: None,
@@ -560,6 +566,7 @@ fn samples() -> Value {
             title: "old.doc".into(),
             format_ext: "doc".into(),
             has_complex_elements: true,
+            complex_element_reasons: Vec::new(),
             sheets: Vec::new(),
             docx_outline: Vec::new(),
             docx_page_layout: None,
@@ -818,6 +825,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<DocCloseArgs>(&cfg),
         declaration::<DocSaveReadingStateArgs>(&cfg),
         declaration::<DocListRecentArgs>(&cfg),
+        declaration::<DocRemoveRecentArgs>(&cfg),
         declaration::<DocListBookmarksArgs>(&cfg),
         declaration::<DocUpsertBookmarkArgs>(&cfg),
         declaration::<DocDeleteBookmarkArgs>(&cfg),
@@ -842,6 +850,16 @@ fn outputs() -> BTreeMap<&'static str, String> {
             &cfg,
             DocListRecentArgs::COMMAND,
             OmniViewEngine::doc_list_recent_args,
+        ),
+        core_command(
+            &cfg,
+            DocRemoveRecentArgs::COMMAND,
+            OmniViewEngine::doc_remove_recent_args,
+        ),
+        core_noarg(
+            &cfg,
+            DOC_CLEAR_RECENT_COMMAND,
+            OmniViewEngine::doc_clear_recent,
         ),
         core_command(
             &cfg,
@@ -905,6 +923,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("docClose", DocCloseArgs::COMMAND),
         ("docSaveReadingState", DocSaveReadingStateArgs::COMMAND),
         ("docListRecent", DocListRecentArgs::COMMAND),
+        ("docRemoveRecent", DocRemoveRecentArgs::COMMAND),
+        ("docClearRecent", DOC_CLEAR_RECENT_COMMAND),
         ("docListBookmarks", DocListBookmarksArgs::COMMAND),
         ("docUpsertBookmark", DocUpsertBookmarkArgs::COMMAND),
         ("docDeleteBookmark", DocDeleteBookmarkArgs::COMMAND),
@@ -1090,6 +1110,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<PdfDocumentMetadata>(&cfg),
         declaration::<PdfAttachmentItem>(&cfg),
         declaration::<PdfDocumentInfo>(&cfg),
+        declaration::<PdfInitialInfo>(&cfg),
+        declaration::<PdfDocumentDetails>(&cfg),
         declaration::<PdfLinkTarget>(&cfg),
         declaration::<PdfPageLink>(&cfg),
         declaration::<PdfPageAnnotation>(&cfg),
@@ -1109,6 +1131,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
     .concat();
     let pdf_actions = [
         action_entry::<(), PdfDocumentInfo>(&cfg, PDF_GET_INFO_ACTION),
+        action_entry::<(), PdfInitialInfo>(&cfg, PDF_GET_INITIAL_INFO_ACTION),
+        action_entry::<(), PdfDocumentDetails>(&cfg, PDF_GET_DOCUMENT_DETAILS_ACTION),
         pdf_action(&cfg, UnlockArgs::ACTION, PdfViewerSession::unlock_args),
         pdf_action_arc(
             &cfg,
@@ -1524,6 +1548,14 @@ fn dispatch(
             engine.doc_list_recent_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
+        DocRemoveRecentArgs::COMMAND => {
+            engine.doc_remove_recent_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        DOC_CLEAR_RECENT_COMMAND => {
+            engine.doc_clear_recent()?;
+            Ok(Value::Null)
+        }
         DocListBookmarksArgs::COMMAND => serde_json::to_value(
             engine.doc_list_bookmarks_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
@@ -2524,6 +2556,7 @@ mod tests {
             title: "old.doc".into(),
             format_ext: "doc".into(),
             has_complex_elements: true,
+            complex_element_reasons: Vec::new(),
             sheets: Vec::new(),
             docx_outline: Vec::new(),
             docx_page_layout: None,

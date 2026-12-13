@@ -32,14 +32,14 @@ Lisez des PDF, des livres numériques, des documents Office, des images et de vo
 | Texte, code et journaux | `.txt`, `.md`, `.log`, `.json`, `.xml`, `.csv`, `.tsv`, `.yaml`, `.toml` et fichiers sources | L’encodage est détecté automatiquement. La lecture par blocs et le défilement virtuel permettent de parcourir des journaux de plus de 100 Mo. Markdown avec sommaire, arborescences JSON/XML, filtres CSV, histogramme temporel des journaux, surlignage des mots-clés, repli des traces de pile et extraits marqués d’un signet. |
 | Images | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.svg` | Déplacez, zoomez, faites pivoter ou affichez l’image à sa taille réelle. Ajustez-la à la largeur ou à la fenêtre, changez le fond, parcourez les images voisines préchargées et consultez les métadonnées EXIF. |
 | Livres numériques | `.epub` | Lecture en continu, page simple ou double page, y compris en écriture verticale chinoise, japonaise ou coréenne. Navigation par le sommaire et réglage de la police, de sa taille et de l’interligne. |
-| Bureautique | `.docx`, `.xlsx`, `.xls`, `.ods`, `.pptx` | DOCX : plan et largeur de texte réglable. Feuilles de calcul : défilement virtuel, première ligne figée, changement de feuille et copie de cellules. PPTX : navigation dans les diapositives depuis le plan. |
+| Bureautique | `.docx`, `.xlsx`, `.xls`, `.ods`, `.pptx` | Aperçu rapide en lecture seule : DOCX avec plan et largeur réglable ; feuilles de calcul à défilement virtuel, première ligne figée, onglets et copie de cellules ; diapositives PPTX par plan, avec avertissement lorsque des éléments complexes sont simplifiés. |
 
 ## Espace de travail et confidentialité
 
 - **Lecture :** ouvrez plusieurs documents dans des onglets et choisissez parmi quatre thèmes (clair, papier, confort visuel et sombre). Les signets et les sessions sont conservés localement dans SQLite pour reprendre la lecture.
 - **Ajustement de la vue :** depuis le menu d’affichage ou avec `Ctrl+K`, affichez un PDF en pleine largeur ou en page entière, ajustez une image à la fenêtre, réglez la largeur de lecture en Markdown/DOCX ou activez le retour à la ligne dans le code et les journaux. Le mode par défaut se règle dans les paramètres.
-- **Capture de toute application :** tant qu’OmniView est lancé, même réduit, `Alt+Shift+S` fige l’écran. Sélectionnez une zone en ajustant ses bords manuellement ou par alignement automatique. Ajoutez formes, flèches, traits, surlignage, mosaïque ou texte, puis copiez le résultat dans le presse-papiers ou enregistrez-le au format PNG. Vous pouvez annuler et rétablir les modifications.
-- **Utilisation hors ligne :** l’interface propose les sept langues indiquées en haut de page. OmniView ne collecte aucune télémétrie et ne transmet pas vos documents. Le HTML des fichiers EPUB et Office est nettoyé par `ammonia` et affiché avec une politique de sécurité du contenu stricte.
+- **Capture et annotation :** appuyez sur `Alt+Shift+S` dans la fenêtre pour figer l’écran (le raccourci global et la réduction dans la zone de notification sont optionnels dans les paramètres ; par défaut, la fermeture quitte directement). Ajustez ou magnétisez la sélection, ajoutez formes, flèches, traits, surlignage, mosaïque ou texte, annulez/rétablissez et copiez dans le presse-papiers ou enregistrez en PNG.
+- **Utilisation hors ligne :** l’interface propose les sept langues indiquées en haut de page. OmniView ne collecte aucune télémétrie et ne transmet pas vos documents. Le HTML des fichiers EPUB, Office et Markdown est nettoyé par `ammonia` et affiché avec une politique de sécurité du contenu stricte qui bloque les images distantes tant que l’hôte n’est pas autorisé.
 
 ## Raccourcis clavier
 
@@ -47,13 +47,13 @@ Ici, `Shift` désigne la touche Maj et `Esc` la touche Échap.
 
 | Touches | Action |
 | :--- | :--- |
-| `Alt+Shift+S` | Capturer et annoter l’écran. Les paramètres proposent notamment `Alt+A`, `Ctrl+Alt+A` et `F1` comme alternatives. |
+| `Alt+Shift+S` | Capturer et annoter l’écran (raccourci global et variantes `Alt+A`, `Ctrl+Alt+A`, `F1` activables dans les paramètres). |
 | `Ctrl+O` | Ouvrir des fichiers locaux (sélection multiple possible). |
 | `Ctrl+K` | Ouvrir la palette de commandes pour changer d’onglet, de thème ou de langue, ou ajuster la vue. |
 | `Ctrl+F` | Rechercher ou filtrer dans le document. |
 | `Ctrl+W` / `Ctrl+Tab` / `Ctrl+1..9` | Fermer l’onglet actif / passer au suivant / atteindre un onglet par son numéro. |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Agrandir / réduire / revenir à 100 %. |
-| `F11` / `F5` | Mode concentration / présentation PDF. |
+| `F11` / `F5` | Mode concentration / présentation PDF & PPTX. |
 | `Esc` | Fermer une boîte de dialogue, la barre de recherche ou la capture en cours. |
 
 ## Architecture

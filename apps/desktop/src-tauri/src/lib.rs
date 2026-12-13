@@ -6,17 +6,19 @@ mod hotkey;
 pub mod ipc_contract;
 mod print;
 mod protocols;
+mod remote_image;
 mod shell;
 mod snapshot;
 mod state;
 mod tray;
 
 use host::{TauriEventSink, WindowsDesktopHost};
-use hotkey::{GlobalHotkeyManager, DEFAULT_SNAPSHOT_HOTKEY};
+use hotkey::GlobalHotkeyManager;
 use omniview_vfs::uri_from_local_path;
 use omniview_wiring::{create_desktop_engine_with_pdf_worker, PdfWorkerConfig};
+use remote_image::RemoteImageAllowlist;
 use shell::{
-    is_allowed_webview_url, launch_external_url, normalize_arg_to_uri, resolve_launch_uri,
+    is_allowed_webview_url, launch_external_url, normalize_arg_to_uri, resolve_launch_uris,
 };
 use state::{
     AppState, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_OPEN_EXTERNAL_URI,
@@ -116,17 +118,18 @@ pub fn run() {
                 .ok()
                 .flatten()
                 .and_then(|v| v.as_str().map(ToString::to_string))
-                .unwrap_or_else(|| DEFAULT_SNAPSHOT_HOTKEY.to_string());
+                .unwrap_or_default();
             let hotkey_app = handle.clone();
             let hotkey_manager = Arc::new(GlobalHotkeyManager::start(&initial_hotkey, move || {
                 let _ = commands::snapshot::launch_system_snapshot_overlay(&hotkey_app);
             }));
-            let launch_uri = resolve_launch_uri();
+            let launch_uris = resolve_launch_uris();
             app.manage(AppState {
                 engine,
-                launch_uri: Mutex::new(launch_uri),
+                launch_uris: Mutex::new(launch_uris),
                 allow_close: AtomicBool::new(false),
                 attachment_temp_dirs: Mutex::new(HashMap::new()),
+                remote_image_allowlist: Arc::new(RemoteImageAllowlist::new()),
                 pending_screen_snapshot: Mutex::new(None),
                 snapshot_overlay_bounds: Mutex::new(None),
                 snapshot_overlay_active: AtomicBool::new(false),
@@ -143,6 +146,8 @@ pub fn run() {
             commands::doc::provider_invoke,
             commands::doc::doc_save_reading_state,
             commands::doc::doc_list_recent,
+            commands::doc::doc_remove_recent,
+            commands::doc::doc_clear_recent,
             commands::doc::doc_list_bookmarks,
             commands::doc::doc_upsert_bookmark,
             commands::doc::doc_delete_bookmark,
@@ -163,6 +168,7 @@ pub fn run() {
             commands::system::pick_file_uri,
             commands::system::pick_file_uris,
             commands::system::take_launch_file_uri,
+            commands::system::take_launch_file_uris,
             commands::system::open_external_url,
             commands::system::reveal_in_file_manager,
             commands::system::open_with_default_app,
@@ -171,6 +177,9 @@ pub fn run() {
             commands::system::window_close,
             commands::system::window_hide_to_tray,
             commands::system::tray_set_labels,
+            commands::system::tray_destroy,
+            commands::system::remote_image_allow_host,
+            commands::system::remote_image_revoke_doc,
             commands::snapshot::trigger_system_snapshot,
             commands::snapshot::take_pending_screen_snapshot,
             commands::snapshot::show_snapshot_overlay,

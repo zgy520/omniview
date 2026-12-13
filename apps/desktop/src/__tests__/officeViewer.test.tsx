@@ -42,6 +42,7 @@ function makeOfficeInfo(overrides: Partial<OfficeDocumentInfo>): OfficeDocumentI
     title: 'workbook_sample.xlsx',
     format_ext: 'xlsx',
     has_complex_elements: false,
+    complex_element_reasons: [],
     sheets: [],
     docx_outline: [],
     docx_page_layout: null,

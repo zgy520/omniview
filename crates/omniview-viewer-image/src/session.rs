@@ -2,18 +2,20 @@ use crate::exif_meta::{
     extract_exif, extract_icc_profile_name, orientation_swaps_axes, parse_icc_desc_tag,
     ImageExifMetadata,
 };
-use crate::provider::{is_avif_header, is_supported_image_name};
+use crate::provider::{is_avif_header, is_supported_image_name, ThumbSemaphore};
 use crate::svg_sanitize::sanitize_svg;
 use crate::tile_pyramid::{
     apply_exif_orientation, build_cache_stamp, build_decode_limits, decode_with_limits,
     decode_with_limits_and_icc, encode_png_arc, encode_png_with_icc_arc, resize_max_edge,
     try_extract_exif_thumbnail, ByteLruCache, DecodedImagePool, SharedPreviewCache, TilePyramid,
-    MAX_THUMB_CACHE_BYTES, PREVIEW_MAX_EDGE, THUMB_MAX_EDGE, TILE_SIZE, TILE_THRESHOLD,
+    MAX_DECODE_ALLOC_BYTES, MAX_DECODE_DIMENSION, MAX_THUMB_CACHE_BYTES, PREVIEW_MAX_EDGE,
+    THUMB_MAX_EDGE, TILE_SIZE, TILE_THRESHOLD,
 };
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use omniview_core::{
-    AppError, AssetPayload, AssetProvider, DocumentCapabilities, DocumentMetadata, DocumentSession,
-    InvokeContext, OutlineNode, ResourceHandle, ResourceUri, TextChunk, VfsAccessor,
+    AppError, AssetPayload, AssetProvider, CancelToken, DocumentCapabilities, DocumentMetadata,
+    DocumentSession, InvokeContext, OutlineNode, ResourceHandle, ResourceUri, TextChunk,
+    VfsAccessor,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
@@ -22,6 +24,7 @@ use std::sync::{Arc, Mutex};
 const SMALL_IMAGE_THRESHOLD: u64 = 4 * 1024 * 1024;
 const HEADER_SAMPLE_BYTES: usize = 256 * 1024;
 const MAX_SVG_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_AVIF_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(crate) type SharedThumbCache = Arc<Mutex<ByteLruCache<String>>>;
 
@@ -86,6 +89,7 @@ pub struct ImageViewerSession {
     payload: ImagePayload,
     vfs: Option<Arc<dyn VfsAccessor>>,
     thumb_cache: SharedThumbCache,
+    thumb_semaphore: Arc<ThumbSemaphore>,
 }
 
 impl ImageViewerSession {
@@ -98,6 +102,10 @@ impl ImageViewerSession {
 
     pub(crate) fn set_thumb_cache(&mut self, cache: SharedThumbCache) {
         self.thumb_cache = cache;
+    }
+
+    pub(crate) fn set_thumb_semaphore(&mut self, sem: Arc<ThumbSemaphore>) {
+        self.thumb_semaphore = sem;
     }
 
     pub(crate) fn set_decoded_pool(&mut self, pool: Arc<DecodedImagePool>) {
@@ -131,6 +139,7 @@ impl ImageViewerSession {
         let file_size_hint = handle.size_bytes();
         let cache_stamp = build_cache_stamp(handle.as_ref());
         let thumb_cache = Arc::new(Mutex::new(ByteLruCache::new(MAX_THUMB_CACHE_BYTES)));
+        let thumb_semaphore = Arc::new(ThumbSemaphore::new(2));
 
         if ext_lower == "svg" {
             if let Some(sz) = file_size_hint {
@@ -170,6 +179,7 @@ impl ImageViewerSession {
                 },
                 vfs: None,
                 thumb_cache,
+                thumb_semaphore: Arc::clone(&thumb_semaphore),
             });
         }
 
@@ -214,6 +224,9 @@ impl ImageViewerSession {
             .unwrap_or(0);
 
         if ext_lower == "avif" || is_avif_header(exif_bytes) {
+            if actual_size > MAX_AVIF_BYTES {
+                return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
+            }
             let avif_meta = parse_avif_metadata(exif_bytes)?;
             let info = ImageDocumentInfo {
                 width: avif_meta.width,
@@ -255,6 +268,7 @@ impl ImageViewerSession {
                 payload,
                 vfs: None,
                 thumb_cache,
+                thumb_semaphore: Arc::clone(&thumb_semaphore),
             });
         }
 
@@ -333,6 +347,7 @@ impl ImageViewerSession {
                 ))),
                 vfs: None,
                 thumb_cache,
+                thumb_semaphore: Arc::clone(&thumb_semaphore),
             });
         }
 
@@ -370,6 +385,7 @@ impl ImageViewerSession {
                 },
                 vfs: None,
                 thumb_cache,
+                thumb_semaphore: Arc::clone(&thumb_semaphore),
             });
         }
 
@@ -385,6 +401,7 @@ impl ImageViewerSession {
             payload,
             vfs: None,
             thumb_cache,
+            thumb_semaphore,
         })
     }
 
@@ -413,6 +430,17 @@ impl ImageViewerSession {
         &self,
         kind: ImageAssetKind,
     ) -> Result<(Arc<[u8]>, &'static str), AppError> {
+        self.read_asset_arc_cancellable(kind, &CancelToken::new())
+    }
+
+    pub(crate) fn read_asset_arc_cancellable(
+        &self,
+        kind: ImageAssetKind,
+        cancel: &CancelToken,
+    ) -> Result<(Arc<[u8]>, &'static str), AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image asset request cancelled"));
+        }
         match (&self.payload, kind) {
             (
                 ImagePayload::InMemory { bytes, mime },
@@ -436,8 +464,15 @@ impl ImageViewerSession {
                         return Ok((hit, "image/png"));
                     }
                 }
+                let _permit = self.thumb_semaphore.acquire(cancel)?;
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("thumbnail decode cancelled"));
+                }
                 let (png_bytes, out_mime) =
                     generate_thumb_from_bytes(bytes, self.info.exif.orientation, None)?;
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("thumbnail decode cancelled"));
+                }
                 let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
                 cache.insert(cache_key, Arc::clone(&png_bytes));
                 Ok((png_bytes, out_mime))
@@ -456,12 +491,23 @@ impl ImageViewerSession {
                     }
                 }
                 if *mime == "image/avif" {
-                    let bytes: Arc<[u8]> = Arc::from(
-                        read_all(handle.as_ref(), handle.size_bytes())?.into_boxed_slice(),
-                    );
+                    let size_hint = handle.size_bytes();
+                    if size_hint.is_some_and(|sz| sz > MAX_AVIF_BYTES) {
+                        return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
+                    }
+                    let raw = read_all(handle.as_ref(), size_hint)?;
+                    if (raw.len() as u64) > MAX_AVIF_BYTES {
+                        return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
+                    }
+                    let _ = parse_avif_metadata(&raw[..raw.len().min(HEADER_SAMPLE_BYTES)])?;
+                    let bytes: Arc<[u8]> = Arc::from(raw.into_boxed_slice());
                     let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
                     cache.insert(cache_key, Arc::clone(&bytes));
                     return Ok((bytes, *mime));
+                }
+                let _permit = self.thumb_semaphore.acquire(cancel)?;
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("thumbnail decode cancelled"));
                 }
                 let fast_thumb = if *mime == "image/jpeg" {
                     let header = read_up_to(handle.as_ref(), HEADER_SAMPLE_BYTES)?;
@@ -478,6 +524,9 @@ impl ImageViewerSession {
                     fast
                 } else {
                     let decoded = decode_with_limits(handle.as_ref(), None)?;
+                    if cancel.is_cancelled() {
+                        return Err(AppError::internal("thumbnail decode cancelled"));
+                    }
                     let oriented = apply_exif_orientation(decoded, self.info.exif.orientation);
                     let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
                     encode_png_arc(&thumb)?
@@ -515,10 +564,14 @@ impl ImageViewerSession {
         &self,
         target_uri_raw: &str,
         doc_uri: &ResourceUri,
+        cancel: &CancelToken,
     ) -> Result<(Arc<[u8]>, &'static str), AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("thumbnail decode cancelled"));
+        }
         let target_uri = ResourceUri::parse(target_uri_raw)?;
         if target_uri.as_str() == doc_uri.as_str() {
-            return self.read_asset_arc(ImageAssetKind::Thumb);
+            return self.read_asset_arc_cancellable(ImageAssetKind::Thumb, cancel);
         }
 
         let cache_key = format!("thumb:{}", target_uri.as_str());
@@ -568,14 +621,34 @@ impl ImageViewerSession {
             let (sanitized, _, _) = sanitize_svg(&raw)?;
             (Arc::from(sanitized.into_boxed_slice()), "image/svg+xml")
         } else if ext_lower == "avif" {
-            let raw = read_all(handle.as_ref(), handle.size_bytes())?;
+            let size_hint = handle.size_bytes();
+            if size_hint.is_some_and(|sz| sz > MAX_AVIF_BYTES) {
+                return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
+            }
+            let raw = read_all(handle.as_ref(), size_hint)?;
+            if (raw.len() as u64) > MAX_AVIF_BYTES {
+                return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
+            }
+            let _ = parse_avif_metadata(&raw[..raw.len().min(HEADER_SAMPLE_BYTES)])?;
             (Arc::from(raw.into_boxed_slice()), "image/avif")
         } else {
             let header = read_up_to(handle.as_ref(), HEADER_SAMPLE_BYTES)?;
             if is_avif_header(&header) {
-                let raw = read_all(handle.as_ref(), handle.size_bytes())?;
+                let size_hint = handle.size_bytes();
+                if size_hint.is_some_and(|sz| sz > MAX_AVIF_BYTES) {
+                    return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
+                }
+                let raw = read_all(handle.as_ref(), size_hint)?;
+                if (raw.len() as u64) > MAX_AVIF_BYTES {
+                    return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
+                }
+                let _ = parse_avif_metadata(&header)?;
                 (Arc::from(raw.into_boxed_slice()), "image/avif")
             } else {
+                let _permit = self.thumb_semaphore.acquire(cancel)?;
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("thumbnail decode cancelled"));
+                }
                 let exif = extract_exif(&header);
                 let format_hint = format_from_ext(&ext_lower);
                 let is_jpeg =
@@ -592,6 +665,9 @@ impl ImageViewerSession {
                     (png_bytes, "image/png")
                 } else {
                     let decoded = decode_with_limits(handle.as_ref(), format_hint)?;
+                    if cancel.is_cancelled() {
+                        return Err(AppError::internal("thumbnail decode cancelled"));
+                    }
                     let oriented = apply_exif_orientation(decoded, exif.orientation);
                     let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
                     (encode_png_arc(&thumb)?, "image/png")
@@ -667,11 +743,13 @@ impl AssetProvider for ImageViewerSession {
             .collect();
         match parts.as_slice() {
             ["raw"] => {
-                let (bytes, mime) = self.read_asset_arc(ImageAssetKind::Raw)?;
+                let (bytes, mime) =
+                    self.read_asset_arc_cancellable(ImageAssetKind::Raw, &ctx.cancel)?;
                 Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["preview"] => {
-                let (bytes, mime) = self.read_asset_arc(ImageAssetKind::Preview)?;
+                let (bytes, mime) =
+                    self.read_asset_arc_cancellable(ImageAssetKind::Preview, &ctx.cancel)?;
                 Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["copy-image"] => {
@@ -679,13 +757,15 @@ impl AssetProvider for ImageViewerSession {
                 Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["thumb"] => {
-                let (bytes, mime) = self.read_asset_arc(ImageAssetKind::Thumb)?;
+                let (bytes, mime) =
+                    self.read_asset_arc_cancellable(ImageAssetKind::Thumb, &ctx.cancel)?;
                 Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["sibling-thumb"] => {
                 let raw_uri = extract_query_param(query, "uri")
                     .ok_or_else(|| AppError::invalid_uri("missing sibling-thumb uri"))?;
-                let (bytes, mime) = self.read_sibling_thumb_arc(&raw_uri, ctx.doc_uri)?;
+                let (bytes, mime) =
+                    self.read_sibling_thumb_arc(&raw_uri, ctx.doc_uri, &ctx.cancel)?;
                 Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["tile", z, x, y] => {
@@ -963,7 +1043,10 @@ fn parse_avif_metadata(header: &[u8]) -> Result<AvifMetadata, AppError> {
     if width == 0 || height == 0 {
         return Err(AppError::corrupted_document("AVIF missing ispe dimensions"));
     }
-    if width > 24_000 || height > 24_000 {
+    if width > MAX_DECODE_DIMENSION
+        || height > MAX_DECODE_DIMENSION
+        || u64::from(width) * u64::from(height) * 4 > MAX_DECODE_ALLOC_BYTES
+    {
         return Err(AppError::corrupted_document(format!(
             "invalid image dimensions {width}x{height}"
         )));
@@ -1593,5 +1676,94 @@ mod tests {
             image::codecs::png::PngDecoder::new(Cursor::new(&converted_png)).expect("png");
         let tiff_out_icc = dec.icc_profile().expect("icc").expect("icc present");
         assert_eq!(tiff_out_icc, icc);
+    }
+
+    #[test]
+    fn rejects_oversized_avif_dimensions_and_allocation_bombs() {
+        // Minimal AVIF ftyp + meta -> iprp -> ipco -> ispe claiming 16000x16000 (16000*16000*4 > 512 MiB)
+        let mut ispe = Vec::new();
+        ispe.extend_from_slice(&20u32.to_be_bytes());
+        ispe.extend_from_slice(b"ispe");
+        ispe.extend_from_slice(&0u32.to_be_bytes());
+        ispe.extend_from_slice(&16_000u32.to_be_bytes());
+        ispe.extend_from_slice(&16_000u32.to_be_bytes());
+
+        let mut ipco = Vec::new();
+        ipco.extend_from_slice(&(8 + ispe.len() as u32).to_be_bytes());
+        ipco.extend_from_slice(b"ipco");
+        ipco.extend_from_slice(&ispe);
+
+        let mut iprp = Vec::new();
+        iprp.extend_from_slice(&(8 + ipco.len() as u32).to_be_bytes());
+        iprp.extend_from_slice(b"iprp");
+        iprp.extend_from_slice(&ipco);
+
+        let mut meta = Vec::new();
+        meta.extend_from_slice(&(12 + iprp.len() as u32).to_be_bytes());
+        meta.extend_from_slice(b"meta");
+        meta.extend_from_slice(&0u32.to_be_bytes());
+        meta.extend_from_slice(&iprp);
+
+        let mut avif = Vec::new();
+        avif.extend_from_slice(&16u32.to_be_bytes());
+        avif.extend_from_slice(b"ftyp");
+        avif.extend_from_slice(b"avif");
+        avif.extend_from_slice(&0u32.to_be_bytes());
+        avif.extend_from_slice(&meta);
+
+        let err = ImageViewerSession::open(handle_for("bomb.avif", avif), "avif")
+            .err()
+            .expect("must reject oversized avif allocation");
+        assert_eq!(err.code, omniview_core::ErrorCode::CorruptedDocument);
+    }
+
+    #[test]
+    fn cancelled_thumbnail_request_aborts_before_decoding() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingStreamHandle {
+            uri: ResourceUri,
+            bytes: Arc<Vec<u8>>,
+            reads: Arc<AtomicUsize>,
+        }
+        impl ResourceHandle for CountingStreamHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+        }
+
+        let img = image::DynamicImage::new_rgb8(320, 240);
+        let mut png = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .expect("encode png");
+        let reads = Arc::new(AtomicUsize::new(0));
+        let uri = ResourceUri::parse("file:///D:/photos/cancel_thumb.png").unwrap();
+        let handle: Arc<dyn ResourceHandle> = Arc::new(CountingStreamHandle {
+            uri,
+            bytes: Arc::new(png),
+            reads: Arc::clone(&reads),
+        });
+        let session = ImageViewerSession::open(handle, "png").expect("open");
+        let reads_before = reads.load(Ordering::SeqCst);
+
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let res = session.read_asset_arc_cancellable(ImageAssetKind::Thumb, &cancel);
+        assert!(res.is_err());
+        assert_eq!(reads.load(Ordering::SeqCst), reads_before);
     }
 }

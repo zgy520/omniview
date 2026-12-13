@@ -90,6 +90,16 @@ export const docClient = {
     return invokeCoreCommand(CORE_COMMANDS.docListRecent, { limit });
   },
 
+  async docRemoveRecent(uri: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invokeCoreCommand(CORE_COMMANDS.docRemoveRecent, { uri });
+  },
+
+  async docClearRecent(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invokeCoreCommand(CORE_COMMANDS.docClearRecent);
+  },
+
   async docListBookmarks(docId: number): Promise<DocBookmarkItem[]> {
     if (!isTauriRuntime()) return [];
     return invokeCoreCommand(CORE_COMMANDS.docListBookmarks, { docId });

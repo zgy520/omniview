@@ -11,7 +11,7 @@ import type {
 } from '../../types/engine';
 import { IconClose, IconCopy, IconSearch } from '../Icons';
 import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
-import { colIndexToLetters, readCssVar } from './officeHelpers';
+import { colIndexToLetters, formatOfficeComplexNotice, readCssVar } from './officeHelpers';
 import {
   CHUNK_COLS,
   CHUNK_ROWS,
@@ -1016,6 +1016,15 @@ export function SpreadsheetCanvasView({
 
       {/* Spreadsheet Bottom Status Items */}
       <ViewerStatusItems>
+        {info.has_complex_elements && (
+          <span
+            data-testid="office-complex-notice"
+            title={formatOfficeComplexNotice(info, t)}
+            className="hidden min-w-0 truncate text-[11px] md:inline"
+          >
+            {formatOfficeComplexNotice(info, t)}
+          </span>
+        )}
         {isMultiSelected && selectionStats.numericCount > 0 && (
           <span data-testid="office-selection-stats" className="ov-num font-mono text-[11px]">
             {t('office_viewer.selection_stats', {

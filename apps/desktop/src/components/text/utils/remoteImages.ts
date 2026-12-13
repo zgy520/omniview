@@ -14,14 +14,46 @@ export const REMOTE_IMAGE_PLACEHOLDER_CLASS = 'ov-md-remote-img';
 
 export type RemoteImageState = 'blocked' | 'loading' | 'loaded' | 'failed' | 'insecure';
 
-const consentedDocs = new Set<number>();
+const consentedHostsByDoc = new Map<number, Set<string>>();
 
-export function hasRemoteImageConsent(docId: number): boolean {
-  return consentedDocs.has(docId);
+function normalizeConsentHost(host: string): string {
+  return host.trim().replace(/\.$/, '').toLowerCase();
 }
 
-export function grantRemoteImageConsent(docId: number): void {
-  consentedDocs.add(docId);
+export function remoteImageHostname(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/\.$/, '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function hasRemoteImageConsent(docId: number, host?: string): boolean {
+  const hosts = consentedHostsByDoc.get(docId);
+  if (!hosts || hosts.size === 0) return false;
+  if (!host) return true;
+  const normalized = normalizeConsentHost(host);
+  return hosts.has('*') || (normalized.length > 0 && hosts.has(normalized));
+}
+
+export function grantRemoteImageConsent(docId: number, host?: string): void {
+  let hosts = consentedHostsByDoc.get(docId);
+  if (!hosts) {
+    hosts = new Set<string>();
+    consentedHostsByDoc.set(docId, hosts);
+  }
+  if (!host) {
+    hosts.add('*');
+    return;
+  }
+  const normalized = normalizeConsentHost(host);
+  if (normalized) {
+    hosts.add(normalized);
+  }
+}
+
+export function revokeRemoteImageConsent(docId: number): void {
+  consentedHostsByDoc.delete(docId);
 }
 
 /**
@@ -29,13 +61,15 @@ export function grantRemoteImageConsent(docId: number): void {
  * so the choice moves along.
  */
 export function transferRemoteImageConsent(fromDocId: number, toDocId: number): void {
-  if (!consentedDocs.delete(fromDocId)) return;
-  consentedDocs.add(toDocId);
+  const existing = consentedHostsByDoc.get(fromDocId);
+  if (!existing || existing.size === 0) return;
+  consentedHostsByDoc.delete(fromDocId);
+  consentedHostsByDoc.set(toDocId, new Set(existing));
 }
 
 /** Test helper: forgets every consent. */
 export function resetRemoteImageConsent(): void {
-  consentedDocs.clear();
+  consentedHostsByDoc.clear();
 }
 
 /** Only `https:` images can be loaded; the content security policy allows no other remote origin. */

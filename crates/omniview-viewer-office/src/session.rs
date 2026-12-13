@@ -105,25 +105,30 @@ impl OfficeViewerSession {
 
     pub fn info(&self) -> OfficeDocumentInfo {
         match &self.backend {
-            OfficeBackend::Spreadsheet(s) => OfficeDocumentInfo {
-                kind: OfficeKind::Spreadsheet,
-                title: self.title.clone(),
-                format_ext: self.format_ext.clone(),
-                has_complex_elements: false,
-                sheets: s.initial_sheets().to_vec(),
-                docx_outline: Vec::new(),
-                docx_page_layout: None,
-                slide_count: 0,
-                slides: Vec::new(),
-                aspect_ratio: 16.0 / 9.0,
-                canvas_width: 960.0,
-                canvas_height: 540.0,
-            },
+            OfficeBackend::Spreadsheet(s) => {
+                let reasons = s.complex_element_reasons();
+                OfficeDocumentInfo {
+                    kind: OfficeKind::Spreadsheet,
+                    title: self.title.clone(),
+                    format_ext: self.format_ext.clone(),
+                    has_complex_elements: !reasons.is_empty(),
+                    complex_element_reasons: reasons,
+                    sheets: s.initial_sheets().to_vec(),
+                    docx_outline: Vec::new(),
+                    docx_page_layout: None,
+                    slide_count: 0,
+                    slides: Vec::new(),
+                    aspect_ratio: 16.0 / 9.0,
+                    canvas_width: 960.0,
+                    canvas_height: 540.0,
+                }
+            }
             OfficeBackend::Docx(d) => OfficeDocumentInfo {
                 kind: OfficeKind::Docx,
                 title: self.title.clone(),
                 format_ext: self.format_ext.clone(),
                 has_complex_elements: d.has_complex_elements,
+                complex_element_reasons: d.complex_element_reasons.clone(),
                 sheets: Vec::new(),
                 docx_outline: d.outline.clone(),
                 docx_page_layout: d.page_layout.clone(),
@@ -138,6 +143,7 @@ impl OfficeViewerSession {
                 title: self.title.clone(),
                 format_ext: self.format_ext.clone(),
                 has_complex_elements: p.has_complex_elements,
+                complex_element_reasons: p.complex_element_reasons.clone(),
                 sheets: Vec::new(),
                 docx_outline: Vec::new(),
                 docx_page_layout: None,
@@ -152,6 +158,7 @@ impl OfficeViewerSession {
                 title: self.title.clone(),
                 format_ext: self.format_ext.clone(),
                 has_complex_elements: true,
+                complex_element_reasons: Vec::new(),
                 sheets: Vec::new(),
                 docx_outline: Vec::new(),
                 docx_page_layout: None,
@@ -760,5 +767,91 @@ mod tests {
             })
             .expect("pptx text stream");
         assert!(pptx_out.contains("Slide Headline"));
+    }
+
+    #[test]
+    fn reports_complex_element_reasons_for_xlsx_and_docx() {
+        let xlsx = build_zip_handle(
+            "file:///D:/offices/complex.xlsx",
+            &[
+                (
+                    "[Content_Types].xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+                ),
+                (
+                    "_rels/.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "xl/workbook.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+                ),
+                (
+                    "xl/_rels/workbook.xml.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>
+  <conditionalFormatting sqref="A1"><cfRule type="cellIs" priority="1"/></conditionalFormatting>
+</worksheet>"#,
+                ),
+                ("xl/charts/chart1.xml", b"<chartSpace/>"),
+                ("xl/comments1.xml", b"<comments/>"),
+            ],
+        );
+        let xlsx_info = OfficeViewerSession::open(xlsx, "xlsx")
+            .expect("open complex xlsx")
+            .info();
+        assert!(xlsx_info.has_complex_elements);
+        assert!(xlsx_info
+            .complex_element_reasons
+            .contains(&"charts".to_string()));
+        assert!(xlsx_info
+            .complex_element_reasons
+            .contains(&"comments".to_string()));
+        assert!(xlsx_info
+            .complex_element_reasons
+            .contains(&"conditional_formatting".to_string()));
+
+        let docx = build_zip_handle(
+            "file:///D:/offices/complex.docx",
+            &[(
+                "word/document.xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:ins w:id="1"><w:r><w:t>Tracked</w:t></w:r></w:ins><w:commentReference w:id="0"/></w:p>
+  </w:body>
+</w:document>"#,
+            )],
+        );
+        let docx_info = OfficeViewerSession::open(docx, "docx")
+            .expect("open complex docx")
+            .info();
+        assert!(docx_info.has_complex_elements);
+        assert!(docx_info
+            .complex_element_reasons
+            .contains(&"tracked_changes".to_string()));
+        assert!(docx_info
+            .complex_element_reasons
+            .contains(&"comments".to_string()));
     }
 }
