@@ -675,6 +675,9 @@ impl PdfiumDoc {
                 "FPDF_LoadCustomDocument unavailable in pdfium library",
             )));
         };
+        // c_ulong is u64 on Linux but u32 on Windows, where this conversion
+        // is the actual size guard.
+        #[allow(clippy::useless_conversion)]
         let len_ulong: c_ulong = total_len.try_into().map_err(|_| {
             OpenPdfError::App(AppError::corrupted_document(
                 "PDF exceeds platform custom-stream size limit",

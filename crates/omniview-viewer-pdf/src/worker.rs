@@ -1,5 +1,5 @@
 use crate::link_repair::RawExtractedLink;
-use crate::pdfium_ffi::{OpenPdfError, PdfiumDoc};
+use crate::pdfium_ffi::{sanitize_attachment_filename, OpenPdfError, PdfiumDoc};
 use crate::scheduler::RenderPriority;
 use crate::session::{
     PdfAttachmentItem, PdfContentBox, PdfDocumentMetadata, PdfOutlineItem, PdfPageAnnotation,
@@ -9,7 +9,7 @@ use omniview_core::{AppError, CancelToken, EngineEvent, EventSink};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -18,13 +18,39 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const PDF_WORKER_MAGIC: [u8; 4] = *b"OVPF";
+/// Wire protocol version exchanged in the mandatory Hello handshake right
+/// after spawn. Bump on any incompatible framing/payload change; a mismatch
+/// is a hard, explicit spawn failure instead of undefined behaviour later.
+const PDF_WORKER_PROTOCOL_VERSION: u32 = 1;
+/// Binary payloads (rendered pages, attachments, memory-opened PDFs).
 const MAX_PDF_WORKER_FRAME_BYTES: usize = 128 * 1024 * 1024;
+/// JSON payloads (requests, replies, progress) never need binary-frame room.
+const MAX_PDF_WORKER_JSON_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const PDF_WORKER_PLUGIN_ID: &str = "omniview.viewer.pdfium";
 const DEFAULT_MAX_ACTIVE_PDF_WORKERS: usize = 6;
 pub(crate) const DEFAULT_PDF_WORKER_IDLE_TTL: Duration = Duration::from_secs(180);
 const DEFAULT_PDF_WORKER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Absolute per-request ceiling: valid progress may extend the idle
+/// deadline, but never past this total budget.
+const DEFAULT_PDF_WORKER_TOTAL_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const PDF_WORKER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const PDF_WORKER_POOL_THREADS: usize = 4;
+/// Bounds on every queue/map a peer can grow: parent in-flight requests,
+/// worker job queue (and therefore its cancel map), and per-request
+/// buffered response frames.
+const MAX_PDF_WORKER_IN_FLIGHT: usize = 64;
+const MAX_PDF_WORKER_QUEUED_JOBS: usize = 64;
+const MAX_BUFFERED_RESPONSE_FRAMES: usize = 64;
+/// Invalid progress frames tolerated per request before the worker is
+/// treated as protocol-violating and shut down.
+const MAX_INVALID_PROGRESS_FRAMES: usize = 16;
+const MAX_ATTACHMENT_NAME_BYTES: usize = 4096;
+const MAX_RENDER_MIME_BYTES: usize = 64;
+/// Prefix for the worker's own stderr diagnostics; only lines carrying it
+/// are ever surfaced in crash details (native library noise is drained and
+/// dropped so document paths cannot leak through it).
+const WORKER_STDERR_PREFIX: &str = "omniview-pdf-worker:";
+#[cfg(debug_assertions)]
 const TEST_HOOKS_ENV: &str = "OMNIVIEW_PDF_WORKER_TEST_HOOKS";
 
 #[derive(Debug, Clone)]
@@ -34,6 +60,7 @@ pub struct PdfWorkerConfig {
     pub env: Vec<(String, String)>,
     pub max_active_workers: usize,
     pub request_timeout: Duration,
+    pub total_request_timeout: Duration,
     pub idle_ttl: Option<Duration>,
 }
 
@@ -45,6 +72,7 @@ impl PdfWorkerConfig {
             env: Vec::new(),
             max_active_workers: DEFAULT_MAX_ACTIVE_PDF_WORKERS,
             request_timeout: DEFAULT_PDF_WORKER_REQUEST_TIMEOUT,
+            total_request_timeout: DEFAULT_PDF_WORKER_TOTAL_REQUEST_TIMEOUT,
             idle_ttl: Some(DEFAULT_PDF_WORKER_IDLE_TTL),
         }
     }
@@ -64,6 +92,11 @@ impl PdfWorkerConfig {
         self
     }
 
+    pub fn with_total_request_timeout(mut self, timeout: Duration) -> Self {
+        self.total_request_timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
     pub fn with_idle_ttl(mut self, idle_ttl: Option<Duration>) -> Self {
         self.idle_ttl = idle_ttl.map(|d| d.max(Duration::from_millis(1)));
         self
@@ -80,6 +113,7 @@ enum PdfFrameKind {
     ProgressEvent = 5,
     Cancel = 6,
     Shutdown = 7,
+    Hello = 8,
 }
 
 impl PdfFrameKind {
@@ -92,11 +126,19 @@ impl PdfFrameKind {
             5 => Ok(Self::ProgressEvent),
             6 => Ok(Self::Cancel),
             7 => Ok(Self::Shutdown),
+            8 => Ok(Self::Hello),
             other => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unknown pdf worker frame kind: {other}"),
             )),
         }
+    }
+}
+
+fn frame_payload_cap(kind: PdfFrameKind) -> usize {
+    match kind {
+        PdfFrameKind::RequestBinary | PdfFrameKind::ResponseBinary => MAX_PDF_WORKER_FRAME_BYTES,
+        _ => MAX_PDF_WORKER_JSON_FRAME_BYTES,
     }
 }
 
@@ -106,7 +148,7 @@ fn write_pdf_frame<W: Write>(
     kind: PdfFrameKind,
     payload: &[u8],
 ) -> io::Result<()> {
-    if payload.len() > MAX_PDF_WORKER_FRAME_BYTES {
+    if payload.len() > frame_payload_cap(kind) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "pdf worker frame exceeds cap",
@@ -136,15 +178,24 @@ fn read_pdf_frame<R: Read>(reader: &mut R) -> io::Result<(u64, PdfFrameKind, Vec
     let req_id = u64::from_le_bytes(header[4..12].try_into().expect("8-byte req_id"));
     let kind = PdfFrameKind::from_byte(header[12])?;
     let payload_len = u32::from_le_bytes(header[13..17].try_into().expect("4-byte len")) as usize;
-    if payload_len > MAX_PDF_WORKER_FRAME_BYTES {
+    // Reject over-cap declarations before allocating anything sized by them,
+    // then grow the buffer only as bytes actually arrive so a peer that
+    // declares a large frame and stalls cannot force a huge allocation.
+    if payload_len > frame_payload_cap(kind) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "pdf worker frame exceeds cap",
         ));
     }
-    let mut payload = vec![0u8; payload_len];
+    let mut payload = Vec::with_capacity(payload_len.min(1024 * 1024));
     if payload_len > 0 {
-        reader.read_exact(&mut payload)?;
+        let read = reader.take(payload_len as u64).read_to_end(&mut payload)?;
+        if read != payload_len {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated pdf worker frame payload",
+            ));
+        }
     }
     Ok((req_id, kind, payload))
 }
@@ -243,6 +294,179 @@ enum PdfWorkerJsonReply {
     PasswordRequired,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct PdfWorkerHello {
+    protocol_version: u32,
+}
+
+/// The only progress events a given request may legitimately emit. Anything
+/// else arriving on the request's channel is dropped without extending the
+/// deadline, so a compromised/buggy worker cannot keep a request (or itself)
+/// alive forever or inject events for other documents/requests.
+#[derive(Debug, Clone, Copy)]
+enum ExpectedProgress {
+    None,
+    SearchDetailed { doc_id: u64, request_id: u64 },
+    SearchLegacy { doc_id: u64, request_id: u64 },
+}
+
+fn progress_is_expected(expected: ExpectedProgress, event: &EngineEvent) -> bool {
+    match (expected, event) {
+        (
+            ExpectedProgress::SearchDetailed { doc_id, request_id },
+            EngineEvent::ViewerEvent {
+                doc_id: ev_doc,
+                viewer_kind,
+                topic,
+                request_id: ev_request,
+                ..
+            },
+        ) => {
+            *ev_doc == doc_id
+                && viewer_kind == "pdf"
+                && topic == crate::session::PdfSearchProgress::TOPIC
+                && *ev_request == Some(request_id)
+        }
+        (
+            ExpectedProgress::SearchLegacy { doc_id, request_id },
+            EngineEvent::SearchHitBatch {
+                doc_id: ev_doc,
+                request_id: ev_request,
+                ..
+            },
+        ) => *ev_doc == doc_id && *ev_request == request_id,
+        _ => false,
+    }
+}
+
+/// Idle deadline after valid progress, clamped to the absolute total cap.
+fn extended_deadline(now: Instant, idle_timeout: Duration, hard_deadline: Instant) -> Instant {
+    (now + idle_timeout).min(hard_deadline)
+}
+
+fn protocol_violation(detail: &str) -> AppError {
+    AppError::plugin_crashed(PDF_WORKER_PLUGIN_ID, detail.to_string())
+}
+
+fn validate_page_metrics(pages: &[PdfPageMetric]) -> Result<(), AppError> {
+    for (idx, page) in pages.iter().enumerate() {
+        if page.page_index != idx as u32
+            || !page.width_pt.is_finite()
+            || !page.height_pt.is_finite()
+            || page.width_pt <= 0.0
+            || page.height_pt <= 0.0
+        {
+            return Err(protocol_violation("invalid page metrics from pdf worker"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_and_sanitize_summary(summary: &mut PdfWorkerSummary) -> Result<(), AppError> {
+    validate_page_metrics(&summary.pages)?;
+    // Never trust worker-supplied attachment names in the parent process:
+    // re-sanitize before they can reach any filesystem path construction.
+    for item in &mut summary.attachments {
+        item.name = sanitize_attachment_filename(&item.name, item.index);
+    }
+    Ok(())
+}
+
+/// Render payload: `[mime_len u32][mime][image bytes]`. The declared mime
+/// must be a known type AND match the image magic bytes.
+fn parse_render_payload(payload: &[u8]) -> Result<(Vec<u8>, &'static str), AppError> {
+    if payload.len() < 4 {
+        return Err(protocol_violation("truncated rendered page payload"));
+    }
+    let mime_len = u32::from_le_bytes(payload[0..4].try_into().expect("4 bytes")) as usize;
+    if mime_len == 0 || mime_len > MAX_RENDER_MIME_BYTES {
+        return Err(protocol_violation("invalid rendered page mime length"));
+    }
+    let body_start = 4usize.saturating_add(mime_len);
+    if body_start >= payload.len() {
+        return Err(protocol_violation("invalid rendered page mime length"));
+    }
+    let mime = std::str::from_utf8(&payload[4..body_start])
+        .map_err(|_| protocol_violation("invalid rendered page mime encoding"))?;
+    let body = &payload[body_start..];
+    let magic_ok = match mime {
+        "image/png" => body.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => body.starts_with(b"\xff\xd8\xff"),
+        _ => false,
+    };
+    if !magic_ok {
+        return Err(protocol_violation(
+            "rendered page mime does not match image magic bytes",
+        ));
+    }
+    let mime: &'static str = if mime == "image/jpeg" {
+        "image/jpeg"
+    } else {
+        "image/png"
+    };
+    Ok((body.to_vec(), mime))
+}
+
+/// Attachment payload: `[name_len u32][name][bytes]`, name re-sanitized here.
+fn parse_attachment_payload(payload: &[u8], index: u32) -> Result<(String, Vec<u8>), AppError> {
+    if payload.len() < 4 {
+        return Err(protocol_violation("truncated attachment worker payload"));
+    }
+    let name_len = u32::from_le_bytes(payload[0..4].try_into().expect("4 bytes")) as usize;
+    if name_len > MAX_ATTACHMENT_NAME_BYTES {
+        return Err(protocol_violation("invalid attachment name length"));
+    }
+    let body_start = 4usize.saturating_add(name_len);
+    if body_start > payload.len() {
+        return Err(protocol_violation("invalid attachment name length"));
+    }
+    let raw_name = String::from_utf8(payload[4..body_start].to_vec())
+        .map_err(|_| AppError::corrupted_document("invalid utf8 attachment name"))?;
+    Ok((
+        sanitize_attachment_filename(&raw_name, index),
+        payload[body_start..].to_vec(),
+    ))
+}
+
+/// Print payload: `[width u32][height u32][width_pt f32][height_pt f32][BGRA]`.
+/// Dimensions must be sane, within the requested cap, and exactly match the
+/// BGRA byte length (checked arithmetic, no overflow wrap).
+fn parse_print_payload(payload: &[u8], max_dim_px: u32) -> Result<PdfRenderedPrintPage, AppError> {
+    if payload.len() < 16 {
+        return Err(protocol_violation("truncated print bgra worker payload"));
+    }
+    let width = u32::from_le_bytes(payload[0..4].try_into().expect("4 bytes"));
+    let height = u32::from_le_bytes(payload[4..8].try_into().expect("4 bytes"));
+    let width_pt = f32::from_le_bytes(payload[8..12].try_into().expect("4 bytes"));
+    let height_pt = f32::from_le_bytes(payload[12..16].try_into().expect("4 bytes"));
+    // The worker clamps the requested cap into [256, 3600]; mirror that bound.
+    let dim_cap = max_dim_px.clamp(256, 3600);
+    let expected_bgra = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4));
+    if width == 0
+        || height == 0
+        || width > dim_cap
+        || height > dim_cap
+        || !width_pt.is_finite()
+        || !height_pt.is_finite()
+        || width_pt <= 0.0
+        || height_pt <= 0.0
+        || expected_bgra != Some(payload.len() - 16)
+    {
+        return Err(protocol_violation(
+            "print bgra dimensions do not match payload length",
+        ));
+    }
+    Ok(PdfRenderedPrintPage {
+        width,
+        height,
+        width_pt,
+        height_pt,
+        bgra: payload[16..].to_vec(),
+    })
+}
+
 pub(crate) enum WorkerOpenOutcome {
     Ready,
     PasswordRequired,
@@ -265,24 +489,63 @@ impl Drop for HighPriorityGuard<'_> {
 
 pub struct PdfWorkerClient {
     request_timeout: Duration,
+    total_request_timeout: Duration,
     alive: Arc<AtomicBool>,
     is_streaming: AtomicBool,
     high_priority_in_flight: AtomicUsize,
     next_req_id: AtomicU64,
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
-    in_flight: Arc<Mutex<HashMap<u64, mpsc::Sender<IncomingFrame>>>>,
+    in_flight: Arc<Mutex<HashMap<u64, mpsc::SyncSender<IncomingFrame>>>>,
     reader_thread: Mutex<Option<JoinHandle<()>>>,
+    /// Last own-prefix stderr lines from the worker, for crash diagnostics.
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl PdfWorkerClient {
     fn spawn(config: &PdfWorkerConfig) -> Result<Arc<Self>, AppError> {
         let mut cmd = Command::new(&config.program);
         cmd.args(&config.args)
-            .envs(config.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
+        // Sandbox-lite: the worker parses untrusted documents, so it gets a
+        // cleared environment (only the system variables the OS loader and
+        // pdfium need) and a neutral working directory instead of inheriting
+        // the user's shell environment and current folder. A full Windows
+        // Job Object / restricted token is intentionally not hand-rolled
+        // here: crates must not depend on the `windows` crate, and unverified
+        // raw Win32 FFI would be worse than this documented residual risk.
+        cmd.env_clear();
+        for key in [
+            "SystemRoot",
+            "SystemDrive",
+            "WINDIR",
+            "ProgramData",
+            "NUMBER_OF_PROCESSORS",
+            "TEMP",
+            "TMP",
+            "LANG",
+            "LC_ALL",
+            "TZ",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        for (key, value) in &config.env {
+            // Test hooks are a debug-build-only facility; never let a
+            // release worker be armed through configuration either.
+            #[cfg(not(debug_assertions))]
+            if key == "OMNIVIEW_PDF_WORKER_TEST_HOOKS" {
+                continue;
+            }
+            cmd.env(key, value);
+        }
+        let temp_dir = std::env::temp_dir();
+        if temp_dir.is_dir() {
+            cmd.current_dir(&temp_dir);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -293,62 +556,162 @@ impl PdfWorkerClient {
         let mut child = cmd.spawn().map_err(|e| {
             AppError::plugin_crashed(PDF_WORKER_PLUGIN_ID, format!("spawn pdf worker: {e}"))
         })?;
-        let stdin = child.stdin.take().ok_or_else(|| {
+        let mut stdin = child.stdin.take().ok_or_else(|| {
             AppError::plugin_crashed(PDF_WORKER_PLUGIN_ID, "missing pdf worker stdin")
         })?;
         let mut stdout = child.stdout.take().ok_or_else(|| {
             AppError::plugin_crashed(PDF_WORKER_PLUGIN_ID, "missing pdf worker stdout")
         })?;
+        let stderr_tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        if let Some(stderr) = child.stderr.take() {
+            let tail = Arc::clone(&stderr_tail);
+            let _ = std::thread::Builder::new()
+                .name("omniview-pdf-worker-stderr".to_string())
+                .spawn(move || {
+                    // Always drain so a chatty native library cannot block
+                    // the worker on a full stderr pipe. Only our own
+                    // prefixed lines are retained/surfaced.
+                    for line in BufReader::new(stderr).lines() {
+                        let Ok(line) = line else { break };
+                        if line.starts_with(WORKER_STDERR_PREFIX) {
+                            #[cfg(debug_assertions)]
+                            eprintln!("[pdf-worker] {line}");
+                            let mut guard = tail.lock().unwrap_or_else(|p| p.into_inner());
+                            guard.push_back(line.chars().take(256).collect());
+                            while guard.len() > 16 {
+                                guard.pop_front();
+                            }
+                        }
+                    }
+                });
+        }
 
         let alive = Arc::new(AtomicBool::new(true));
-        let in_flight: Arc<Mutex<HashMap<u64, mpsc::Sender<IncomingFrame>>>> =
+        let in_flight: Arc<Mutex<HashMap<u64, mpsc::SyncSender<IncomingFrame>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let reader_alive = Arc::clone(&alive);
         let reader_map = Arc::clone(&in_flight);
+        let (hello_tx, hello_rx) = mpsc::sync_channel::<Result<(), String>>(1);
 
-        let reader_handle = std::thread::spawn(move || loop {
-            match read_pdf_frame(&mut stdout) {
-                Ok((req_id, kind, payload)) => {
-                    let frame = match kind {
-                        PdfFrameKind::ResponseJson => match serde_json::from_slice(&payload) {
-                            Ok(reply) => IncomingFrame::Json(reply),
-                            Err(err) => IncomingFrame::Disconnected(format!(
-                                "invalid worker json reply: {err}"
-                            )),
-                        },
-                        PdfFrameKind::ResponseBinary => IncomingFrame::Binary(payload),
-                        PdfFrameKind::ProgressEvent => match serde_json::from_slice(&payload) {
-                            Ok(ev) => IncomingFrame::Progress(ev),
-                            Err(err) => IncomingFrame::Disconnected(format!(
-                                "invalid worker progress event: {err}"
-                            )),
-                        },
-                        _ => IncomingFrame::Disconnected(format!(
-                            "unexpected frame kind from worker: {kind:?}"
-                        )),
-                    };
-                    let sender_opt = {
-                        let map = reader_map.lock().unwrap_or_else(|p| p.into_inner());
-                        map.get(&req_id).cloned()
-                    };
-                    if let Some(tx) = sender_opt {
-                        let _ = tx.send(frame);
-                    }
+        let reader_handle = std::thread::spawn(move || {
+            // Mandatory version handshake before any request is dispatched.
+            let hello_result = (|| -> Result<(), String> {
+                let (req_id, kind, payload) = read_pdf_frame(&mut stdout)
+                    .map_err(|e| format!("pdf worker handshake read failed: {e}"))?;
+                if req_id != 0 || kind != PdfFrameKind::Hello {
+                    return Err(format!(
+                        "pdf worker handshake expected hello frame, got req_id={req_id} kind={kind:?}"
+                    ));
                 }
-                Err(err) => {
-                    reader_alive.store(false, Ordering::Release);
-                    let mut map = reader_map.lock().unwrap_or_else(|p| p.into_inner());
-                    let msg = format!("pdf worker pipe closed: {err}");
-                    for (_, tx) in map.drain() {
-                        let _ = tx.send(IncomingFrame::Disconnected(msg.clone()));
+                let hello: PdfWorkerHello = serde_json::from_slice(&payload)
+                    .map_err(|e| format!("pdf worker handshake malformed: {e}"))?;
+                if hello.protocol_version != PDF_WORKER_PROTOCOL_VERSION {
+                    return Err(format!(
+                        "pdf worker protocol version mismatch: expected {}, worker reported {}",
+                        PDF_WORKER_PROTOCOL_VERSION, hello.protocol_version
+                    ));
+                }
+                Ok(())
+            })();
+            let handshake_ok = hello_result.is_ok();
+            let _ = hello_tx.send(hello_result);
+            if !handshake_ok {
+                reader_alive.store(false, Ordering::Release);
+                return;
+            }
+            loop {
+                match read_pdf_frame(&mut stdout) {
+                    Ok((req_id, kind, payload)) => {
+                        let is_progress = kind == PdfFrameKind::ProgressEvent;
+                        let frame = match kind {
+                            PdfFrameKind::ResponseJson => match serde_json::from_slice(&payload) {
+                                Ok(reply) => IncomingFrame::Json(reply),
+                                Err(err) => IncomingFrame::Disconnected(format!(
+                                    "invalid worker json reply: {err}"
+                                )),
+                            },
+                            PdfFrameKind::ResponseBinary => IncomingFrame::Binary(payload),
+                            PdfFrameKind::ProgressEvent => match serde_json::from_slice(&payload) {
+                                Ok(ev) => IncomingFrame::Progress(ev),
+                                Err(err) => IncomingFrame::Disconnected(format!(
+                                    "invalid worker progress event: {err}"
+                                )),
+                            },
+                            _ => IncomingFrame::Disconnected(format!(
+                                "unexpected frame kind from worker: {kind:?}"
+                            )),
+                        };
+                        let sender_opt = {
+                            let map = reader_map.lock().unwrap_or_else(|p| p.into_inner());
+                            map.get(&req_id).cloned()
+                        };
+                        if let Some(tx) = sender_opt {
+                            if is_progress {
+                                // Bounded buffer: excess progress is dropped,
+                                // never allowed to grow memory or stall the
+                                // reader for other requests.
+                                let _ = tx.try_send(frame);
+                            } else {
+                                let _ = tx.send(frame);
+                            }
+                        }
                     }
-                    break;
+                    Err(err) => {
+                        reader_alive.store(false, Ordering::Release);
+                        let mut map = reader_map.lock().unwrap_or_else(|p| p.into_inner());
+                        let msg = format!("pdf worker pipe closed: {err}");
+                        for (_, tx) in map.drain() {
+                            let _ = tx.try_send(IncomingFrame::Disconnected(msg.clone()));
+                        }
+                        break;
+                    }
                 }
             }
         });
 
+        let hello_payload = serde_json::to_vec(&PdfWorkerHello {
+            protocol_version: PDF_WORKER_PROTOCOL_VERSION,
+        })
+        .expect("serialize hello");
+        let handshake_timeout = config
+            .request_timeout
+            .clamp(Duration::from_secs(1), Duration::from_secs(10));
+        let handshake = write_pdf_frame(&mut stdin, 0, PdfFrameKind::Hello, &hello_payload)
+            .map_err(|e| format!("pdf worker handshake write failed: {e}"))
+            .and_then(|()| {
+                hello_rx
+                    .recv_timeout(handshake_timeout)
+                    .map_err(|_| {
+                        format!(
+                            "pdf worker handshake timed out after {}ms",
+                            handshake_timeout.as_millis()
+                        )
+                    })
+                    .and_then(|r| r)
+            });
+        if let Err(detail) = handshake {
+            alive.store(false, Ordering::Release);
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader_handle.join();
+            let tail = stderr_tail
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .back()
+                .cloned();
+            return Err(AppError::plugin_crashed(
+                PDF_WORKER_PLUGIN_ID,
+                match tail {
+                    Some(line) => format!("{detail}; worker stderr: {line}"),
+                    None => detail,
+                },
+            ));
+        }
+
         Ok(Arc::new(Self {
             request_timeout: config.request_timeout,
+            total_request_timeout: config.total_request_timeout.max(config.request_timeout),
             alive,
             is_streaming: AtomicBool::new(false),
             high_priority_in_flight: AtomicUsize::new(0),
@@ -357,6 +720,7 @@ impl PdfWorkerClient {
             child: Mutex::new(Some(child)),
             in_flight,
             reader_thread: Mutex::new(Some(reader_handle)),
+            stderr_tail,
         }))
     }
 
@@ -421,7 +785,7 @@ impl PdfWorkerClient {
         {
             let mut map = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
             for (_, tx) in map.drain() {
-                let _ = tx.send(IncomingFrame::Disconnected(
+                let _ = tx.try_send(IncomingFrame::Disconnected(
                     "pdf worker shut down".to_string(),
                 ));
             }
@@ -447,12 +811,34 @@ impl PdfWorkerClient {
         if let Err(err) = write_pdf_frame(stdin, req_id, kind, payload) {
             drop(stdin_guard);
             self.shutdown();
-            return Err(AppError::plugin_crashed(
-                PDF_WORKER_PLUGIN_ID,
-                format!("pdf worker write failed: {err}"),
-            ));
+            return Err(self.crash_error(format!("pdf worker write failed: {err}"), true));
         }
         Ok(())
+    }
+
+    /// `worker_died` marks failures where the process is gone (pipe closed,
+    /// write failed) as opposed to timeouts/protocol violations; only the
+    /// former are safe to retry once on a fresh worker.
+    fn crash_error(&self, detail: String, worker_died: bool) -> AppError {
+        let tail = self
+            .stderr_tail
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .back()
+            .cloned();
+        let mut error = AppError::plugin_crashed(
+            PDF_WORKER_PLUGIN_ID,
+            match tail {
+                Some(line) => format!("{detail}; worker stderr: {line}"),
+                None => detail,
+            },
+        );
+        if worker_died {
+            if let Some(obj) = error.params.as_object_mut() {
+                obj.insert("worker_died".to_string(), serde_json::Value::Bool(true));
+            }
+        }
+        error
     }
 
     fn call_raw(
@@ -461,90 +847,98 @@ impl PdfWorkerClient {
         payload: &[u8],
         cancel: Option<&CancelToken>,
         sink: Option<&dyn EventSink>,
+        expected_progress: ExpectedProgress,
     ) -> Result<IncomingFrame, AppError> {
         if cancel.is_some_and(CancelToken::is_cancelled) {
             return Err(AppError::internal("cancelled"));
         }
         if !self.is_alive() {
-            return Err(AppError::plugin_crashed(
-                PDF_WORKER_PLUGIN_ID,
-                "pdf worker not running",
-            ));
+            return Err(self.crash_error("pdf worker not running".to_string(), true));
         }
 
         let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(MAX_BUFFERED_RESPONSE_FRAMES);
         {
             let mut map = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+            if map.len() >= MAX_PDF_WORKER_IN_FLIGHT {
+                return Err(AppError::internal(format!(
+                    "pdf worker request queue full ({MAX_PDF_WORKER_IN_FLIGHT} in flight)"
+                )));
+            }
             map.insert(req_id, tx);
         }
-
-        if let Err(err) = self.send_frame(req_id, kind, payload) {
-            self.in_flight
+        let remove_in_flight = |client: &Self| {
+            client
+                .in_flight
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&req_id);
+        };
+
+        if let Err(err) = self.send_frame(req_id, kind, payload) {
+            remove_in_flight(self);
             return Err(err);
         }
 
-        let mut deadline = Instant::now() + self.request_timeout;
+        let started = Instant::now();
+        let hard_deadline = started + self.total_request_timeout;
+        let mut deadline = extended_deadline(started, self.request_timeout, hard_deadline);
+        let mut invalid_progress = 0usize;
         loop {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 let _ = self.send_frame(req_id, PdfFrameKind::Cancel, &[]);
-                self.in_flight
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(&req_id);
+                remove_in_flight(self);
                 return Err(AppError::internal("cancelled"));
             }
             let now = Instant::now();
             if now >= deadline {
-                self.in_flight
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(&req_id);
+                remove_in_flight(self);
                 self.shutdown();
-                return Err(AppError::plugin_crashed(
-                    PDF_WORKER_PLUGIN_ID,
+                return Err(self.crash_error(
                     format!(
-                        "pdf worker timed out after {}ms",
-                        self.request_timeout.as_millis()
+                        "pdf worker timed out after {}ms (idle {}ms, total cap {}ms)",
+                        now.duration_since(started).as_millis(),
+                        self.request_timeout.as_millis(),
+                        self.total_request_timeout.as_millis()
                     ),
+                    false,
                 ));
             }
             let slice = (deadline - now).min(PDF_WORKER_POLL_INTERVAL);
             match rx.recv_timeout(slice) {
                 Ok(IncomingFrame::Progress(ev)) => {
-                    if let Some(event_sink) = sink {
-                        event_sink.emit(ev);
+                    if progress_is_expected(expected_progress, &ev) {
+                        if let Some(event_sink) = sink {
+                            event_sink.emit(ev);
+                        }
+                        // Valid progress extends the idle deadline, but
+                        // never past the absolute total cap.
+                        deadline =
+                            extended_deadline(Instant::now(), self.request_timeout, hard_deadline);
+                    } else {
+                        invalid_progress += 1;
+                        if invalid_progress > MAX_INVALID_PROGRESS_FRAMES {
+                            remove_in_flight(self);
+                            self.shutdown();
+                            return Err(self.crash_error(
+                                "pdf worker sent unexpected progress events".to_string(),
+                                false,
+                            ));
+                        }
                     }
-                    // Active progress extends deadline for large searches.
-                    deadline = Instant::now() + self.request_timeout;
                 }
                 Ok(IncomingFrame::Disconnected(reason)) => {
-                    self.in_flight
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .remove(&req_id);
-                    return Err(AppError::plugin_crashed(PDF_WORKER_PLUGIN_ID, reason));
+                    remove_in_flight(self);
+                    return Err(self.crash_error(reason, true));
                 }
                 Ok(final_frame) => {
-                    self.in_flight
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .remove(&req_id);
+                    remove_in_flight(self);
                     return Ok(final_frame);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    self.in_flight
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .remove(&req_id);
-                    return Err(AppError::plugin_crashed(
-                        PDF_WORKER_PLUGIN_ID,
-                        "pdf worker channel closed",
-                    ));
+                    remove_in_flight(self);
+                    return Err(self.crash_error("pdf worker channel closed".to_string(), true));
                 }
             }
         }
@@ -558,7 +952,31 @@ impl PdfWorkerClient {
     ) -> Result<PdfWorkerJsonReply, AppError> {
         let encoded = serde_json::to_vec(req)
             .map_err(|e| AppError::internal(format!("serialize pdf worker request: {e}")))?;
-        match self.call_raw(PdfFrameKind::RequestJson, &encoded, cancel, sink)? {
+        let expected_progress = match req {
+            PdfWorkerRequest::SearchDetailed {
+                doc_id,
+                request_id,
+                stream_events: true,
+                ..
+            } => ExpectedProgress::SearchDetailed {
+                doc_id: *doc_id,
+                request_id: *request_id,
+            },
+            PdfWorkerRequest::SearchLegacy {
+                doc_id, request_id, ..
+            } => ExpectedProgress::SearchLegacy {
+                doc_id: *doc_id,
+                request_id: *request_id,
+            },
+            _ => ExpectedProgress::None,
+        };
+        match self.call_raw(
+            PdfFrameKind::RequestJson,
+            &encoded,
+            cancel,
+            sink,
+            expected_progress,
+        )? {
             IncomingFrame::Json(reply) => Ok(reply),
             IncomingFrame::Binary(_) => {
                 self.shutdown();
@@ -596,7 +1014,13 @@ impl PdfWorkerClient {
     ) -> Result<Vec<u8>, AppError> {
         let encoded = serde_json::to_vec(req)
             .map_err(|e| AppError::internal(format!("serialize pdf worker binary request: {e}")))?;
-        match self.call_raw(PdfFrameKind::RequestJson, &encoded, cancel, None)? {
+        match self.call_raw(
+            PdfFrameKind::RequestJson,
+            &encoded,
+            cancel,
+            None,
+            ExpectedProgress::None,
+        )? {
             IncomingFrame::Binary(bytes) => Ok(bytes),
             IncomingFrame::Json(PdfWorkerJsonReply::Err { error }) => Err(error),
             IncomingFrame::Json(PdfWorkerJsonReply::PasswordRequired) => {
@@ -633,7 +1057,9 @@ impl PdfWorkerClient {
                 let streaming = data
                     .get("is_streaming")
                     .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                    .ok_or_else(|| {
+                        protocol_violation("pdf worker open reply missing is_streaming")
+                    })?;
                 self.is_streaming.store(streaming, Ordering::Release);
                 Ok(WorkerOpenOutcome::Ready)
             }
@@ -659,12 +1085,20 @@ impl PdfWorkerClient {
         frame_body.extend_from_slice(&meta_bytes);
         frame_body.extend_from_slice(bytes);
 
-        match self.call_raw(PdfFrameKind::RequestBinary, &frame_body, None, None)? {
+        match self.call_raw(
+            PdfFrameKind::RequestBinary,
+            &frame_body,
+            None,
+            None,
+            ExpectedProgress::None,
+        )? {
             IncomingFrame::Json(PdfWorkerJsonReply::Ok { data }) => {
                 let streaming = data
                     .get("is_streaming")
                     .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                    .ok_or_else(|| {
+                        protocol_violation("pdf worker open reply missing is_streaming")
+                    })?;
                 self.is_streaming.store(streaming, Ordering::Release);
                 Ok(WorkerOpenOutcome::Ready)
             }
@@ -683,29 +1117,47 @@ impl PdfWorkerClient {
     }
 
     pub(crate) fn get_summary(&self) -> Result<PdfWorkerSummary, AppError> {
-        self.call_json(&PdfWorkerRequest::GetSummary, None, None)
+        let mut summary: PdfWorkerSummary =
+            self.call_json(&PdfWorkerRequest::GetSummary, None, None)?;
+        validate_and_sanitize_summary(&mut summary).inspect_err(|_| self.shutdown())?;
+        Ok(summary)
     }
 
     pub(crate) fn get_initial_info(
         &self,
         max_initial_pages: u32,
     ) -> Result<PdfWorkerInitialSummary, AppError> {
-        self.call_json(
+        let summary: PdfWorkerInitialSummary = self.call_json(
             &PdfWorkerRequest::GetInitialInfo { max_initial_pages },
             None,
             None,
-        )
+        )?;
+        validate_page_metrics(&summary.initial_pages).inspect_err(|_| self.shutdown())?;
+        if summary.initial_pages.len() > max_initial_pages as usize
+            || summary.initial_pages.len() > summary.page_count as usize
+        {
+            return Err(protocol_violation(
+                "initial page metrics exceed declared page count",
+            ));
+        }
+        Ok(summary)
     }
 
     pub(crate) fn get_document_details(
         &self,
         cancel: &CancelToken,
     ) -> Result<PdfWorkerSummary, AppError> {
-        self.call_json(&PdfWorkerRequest::GetDocumentDetails, Some(cancel), None)
+        let mut summary: PdfWorkerSummary =
+            self.call_json(&PdfWorkerRequest::GetDocumentDetails, Some(cancel), None)?;
+        validate_and_sanitize_summary(&mut summary).inspect_err(|_| self.shutdown())?;
+        Ok(summary)
     }
 
     pub(crate) fn page_metrics(&self) -> Result<Vec<PdfPageMetric>, AppError> {
-        self.call_json(&PdfWorkerRequest::PageMetrics, None, None)
+        let pages: Vec<PdfPageMetric> =
+            self.call_json(&PdfWorkerRequest::PageMetrics, None, None)?;
+        validate_page_metrics(&pages).inspect_err(|_| self.shutdown())?;
+        Ok(pages)
     }
 
     pub(crate) fn outline_with_metrics(
@@ -749,25 +1201,7 @@ impl PdfWorkerClient {
             },
             Some(cancel),
         )?;
-        if payload.len() < 4 {
-            return Err(AppError::plugin_crashed(
-                PDF_WORKER_PLUGIN_ID,
-                "truncated rendered page payload",
-            ));
-        }
-        let mime_len = u32::from_le_bytes(payload[0..4].try_into().expect("4 bytes")) as usize;
-        let body_start = 4usize.saturating_add(mime_len);
-        if body_start > payload.len() {
-            return Err(AppError::plugin_crashed(
-                PDF_WORKER_PLUGIN_ID,
-                "invalid rendered page mime length",
-            ));
-        }
-        let mime = match std::str::from_utf8(&payload[4..body_start]) {
-            Ok("image/jpeg") => "image/jpeg",
-            _ => "image/png",
-        };
-        Ok((payload[body_start..].to_vec(), mime))
+        parse_render_payload(&payload).inspect_err(|_| self.shutdown())
     }
 
     pub(crate) fn extract_page_text_spans(
@@ -816,23 +1250,7 @@ impl PdfWorkerClient {
 
     pub(crate) fn extract_attachment(&self, index: u32) -> Result<(String, Vec<u8>), AppError> {
         let payload = self.call_binary(&PdfWorkerRequest::ExtractAttachment { index }, None)?;
-        if payload.len() < 4 {
-            return Err(AppError::plugin_crashed(
-                PDF_WORKER_PLUGIN_ID,
-                "truncated attachment worker payload",
-            ));
-        }
-        let name_len = u32::from_le_bytes(payload[0..4].try_into().expect("4 bytes")) as usize;
-        let body_start = 4usize.saturating_add(name_len);
-        if body_start > payload.len() {
-            return Err(AppError::plugin_crashed(
-                PDF_WORKER_PLUGIN_ID,
-                "invalid attachment name length",
-            ));
-        }
-        let name = String::from_utf8(payload[4..body_start].to_vec())
-            .map_err(|_| AppError::corrupted_document("invalid utf8 attachment name"))?;
-        Ok((name, payload[body_start..].to_vec()))
+        parse_attachment_payload(&payload, index).inspect_err(|_| self.shutdown())
     }
 
     pub(crate) fn render_page_bgra_for_print(
@@ -848,23 +1266,7 @@ impl PdfWorkerClient {
             },
             Some(cancel),
         )?;
-        if payload.len() < 16 {
-            return Err(AppError::plugin_crashed(
-                PDF_WORKER_PLUGIN_ID,
-                "truncated print bgra worker payload",
-            ));
-        }
-        let width = u32::from_le_bytes(payload[0..4].try_into().expect("4 bytes"));
-        let height = u32::from_le_bytes(payload[4..8].try_into().expect("4 bytes"));
-        let width_pt = f32::from_le_bytes(payload[8..12].try_into().expect("4 bytes"));
-        let height_pt = f32::from_le_bytes(payload[12..16].try_into().expect("4 bytes"));
-        Ok(PdfRenderedPrintPage {
-            width,
-            height,
-            width_pt,
-            height_pt,
-            bgra: payload[16..].to_vec(),
-        })
+        parse_print_payload(&payload, max_dim_px).inspect_err(|_| self.shutdown())
     }
 
     pub(crate) fn search_document_detailed_streaming(
@@ -879,7 +1281,7 @@ impl PdfWorkerClient {
             Some((d, r, s)) => (d, r, Some(s), true),
             None => (0, 0, None, false),
         };
-        self.call_json(
+        let response: PdfSearchResponse = self.call_json(
             &PdfWorkerRequest::SearchDetailed {
                 query: query.to_string(),
                 case_sensitive,
@@ -890,7 +1292,13 @@ impl PdfWorkerClient {
             },
             Some(cancel),
             sink,
-        )
+        )?;
+        if response.total_matches < response.matches.len() {
+            return Err(protocol_violation(
+                "search response total_matches smaller than matches",
+            ));
+        }
+        Ok(response)
     }
 
     pub(crate) fn search_document(
@@ -932,9 +1340,30 @@ impl Drop for PdfWorkerClient {
     }
 }
 
+/// Why a worker is being asked to hibernate. Idle-TTL expiry is gentle
+/// (password-unlocked workers are kept so reading is not interrupted by a
+/// password prompt); capacity pressure and explicit memory trim may reclaim
+/// any idle worker, including unlocked encrypted ones (they return to the
+/// locked state and ask for the password again on next use).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HibernateReason {
+    IdleTtl,
+    Capacity,
+    Trim,
+}
+
 pub(crate) trait PdfWorkerLifecycle: Send + Sync {
-    fn is_hibernate_eligible(&self) -> bool;
-    fn hibernate_worker(&self);
+    /// Requests currently executing against this worker. A worker with any
+    /// in-flight request must never be hibernated.
+    fn in_flight_requests(&self) -> usize;
+    /// Whether idle-TTL expiry may reclaim this worker at all.
+    fn idle_ttl_eligible(&self) -> bool;
+    /// Atomically re-check (in-flight == 0, not used since `not_used_since`
+    /// when given, reason eligibility) and hibernate. Returns true only if
+    /// the worker was actually hibernated. This re-check after the registry
+    /// lock is released is what closes the collect-then-kill race: a request
+    /// that started (or finished) after victim collection wins.
+    fn try_hibernate(&self, reason: HibernateReason, not_used_since: Option<Instant>) -> bool;
 }
 
 struct RegistryEntry {
@@ -956,6 +1385,16 @@ struct RegistryState {
     cv: Condvar,
 }
 
+/// Tracks live out-of-process PDF workers for idle-TTL hibernation and the
+/// `max_active` capacity cap.
+///
+/// Capacity semantics: the cap is hard for idle workers — whenever more
+/// than `max_active` workers are registered and enough of them are idle,
+/// least-recently-used idle workers are hibernated until the cap holds
+/// (including password-unlocked encrypted workers, which re-lock). Busy
+/// workers are never killed to satisfy the cap, so the count may exceed it
+/// transiently by the number of busy workers; every request start/finish
+/// re-runs the trim, so the cap is restored as soon as workers go idle.
 pub(crate) struct PdfWorkerRegistry {
     state: Arc<RegistryState>,
 }
@@ -976,8 +1415,78 @@ impl PdfWorkerRegistry {
         }
     }
 
+    fn ensure_reaper_locked(&self, guard: &mut RegistryInner) {
+        if self.state.idle_ttl.is_some() && !guard.reaper_spawned && !guard.shutdown {
+            guard.reaper_spawned = true;
+            let weak_state = Arc::downgrade(&self.state);
+            let _ = std::thread::Builder::new()
+                .name("omniview-pdf-reaper".to_string())
+                .spawn(move || run_idle_reaper(weak_state));
+        }
+    }
+
+    /// Remove entries whose hibernation succeeded, but only if the entry is
+    /// still the exact snapshot that was collected (a worker that woke and
+    /// re-registered in the meantime keeps its fresh entry).
+    fn remove_hibernated(&self, done: &[(u64, Instant)]) {
+        if done.is_empty() {
+            return;
+        }
+        let mut guard = self.state.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.lru.retain(|e| {
+            e.hook.strong_count() > 0
+                && !done
+                    .iter()
+                    .any(|(id, seen)| *id == e.session_id && *seen == e.last_used)
+        });
+        self.state.cv.notify_one();
+    }
+
+    /// Snapshot candidate victims in LRU order without removing them; each
+    /// candidate is re-validated by `try_hibernate` after the lock drops.
+    fn collect_candidates(
+        &self,
+        exclude_session: Option<u64>,
+        mut accept: impl FnMut(&RegistryEntry, &Arc<dyn PdfWorkerLifecycle>) -> bool,
+    ) -> Vec<(u64, Instant, Arc<dyn PdfWorkerLifecycle>)> {
+        let mut guard = self.state.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.lru.retain(|e| e.hook.strong_count() > 0);
+        let mut out = Vec::new();
+        for entry in guard.lru.iter() {
+            if Some(entry.session_id) == exclude_session {
+                continue;
+            }
+            if let Some(strong) = entry.hook.upgrade() {
+                if accept(entry, &strong) {
+                    out.push((entry.session_id, entry.last_used, strong));
+                }
+            }
+        }
+        out
+    }
+
+    fn hibernate_candidates(
+        &self,
+        candidates: Vec<(u64, Instant, Arc<dyn PdfWorkerLifecycle>)>,
+        reason: HibernateReason,
+        not_used_since: impl Fn(Instant) -> Option<Instant>,
+        max_successes: usize,
+    ) -> usize {
+        let mut done: Vec<(u64, Instant)> = Vec::new();
+        for (session_id, seen_last_used, hook) in candidates {
+            if done.len() >= max_successes {
+                break;
+            }
+            if hook.try_hibernate(reason, not_used_since(seen_last_used)) {
+                done.push((session_id, seen_last_used));
+            }
+        }
+        let count = done.len();
+        self.remove_hibernated(&done);
+        count
+    }
+
     pub(crate) fn touch(&self, session_id: u64, hook: &Arc<dyn PdfWorkerLifecycle>) {
-        let mut to_hibernate: Vec<Arc<dyn PdfWorkerLifecycle>> = Vec::new();
         {
             let now = Instant::now();
             let mut guard = self.state.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -989,81 +1498,40 @@ impl PdfWorkerRegistry {
                 hook: Arc::downgrade(hook),
                 last_used: now,
             });
-
-            if let Some(ttl) = self.state.idle_ttl {
-                let mut keep = VecDeque::with_capacity(guard.lru.len());
-                while let Some(entry) = guard.lru.pop_front() {
-                    if entry.session_id != session_id && now.duration_since(entry.last_used) >= ttl
-                    {
-                        if let Some(strong) = entry.hook.upgrade() {
-                            if strong.is_hibernate_eligible() {
-                                to_hibernate.push(strong);
-                                continue;
-                            }
-                            keep.push_back(entry);
-                        }
-                    } else {
-                        keep.push_back(entry);
-                    }
-                }
-                guard.lru = keep;
-            }
-
-            let mut pinned = VecDeque::new();
-            while guard.lru.len() + pinned.len() > self.state.max_active {
-                let Some(entry) = guard.lru.pop_front() else {
-                    break;
-                };
-                if entry.session_id == session_id {
-                    pinned.push_back(entry);
-                    break;
-                }
-                if let Some(strong) = entry.hook.upgrade() {
-                    if strong.is_hibernate_eligible() {
-                        to_hibernate.push(strong);
-                    } else {
-                        pinned.push_back(entry);
-                    }
-                }
-            }
-            while let Some(item) = pinned.pop_back() {
-                guard.lru.push_front(item);
-            }
-
-            if self.state.idle_ttl.is_some() && !guard.reaper_spawned && !guard.shutdown {
-                guard.reaper_spawned = true;
-                let weak_state = Arc::downgrade(&self.state);
-                let _ = std::thread::Builder::new()
-                    .name("omniview-pdf-reaper".to_string())
-                    .spawn(move || run_idle_reaper(weak_state));
-            }
+            self.ensure_reaper_locked(&mut guard);
             self.state.cv.notify_one();
         }
-        for victim in to_hibernate {
-            victim.hibernate_worker();
+        self.trim_after_touch(session_id);
+    }
+
+    fn trim_after_touch(&self, session_id: u64) {
+        // 1) Idle-TTL expiry for other workers.
+        if let Some(ttl) = self.state.idle_ttl {
+            let cutoff = Instant::now() - ttl;
+            let candidates = self.collect_candidates(Some(session_id), |entry, hook| {
+                entry.last_used <= cutoff && hook.idle_ttl_eligible()
+            });
+            self.hibernate_candidates(
+                candidates,
+                HibernateReason::IdleTtl,
+                |_| Some(cutoff),
+                usize::MAX,
+            );
+        }
+        // 2) Capacity cap: hibernate LRU idle workers until within budget.
+        //    Busy candidates refuse via try_hibernate and we move on to the
+        //    next idle one; if not enough are idle the cap is exceeded only
+        //    transiently (see type-level semantics).
+        let excess = self.active_count().saturating_sub(self.state.max_active);
+        if excess > 0 {
+            let candidates = self.collect_candidates(Some(session_id), |_, _| true);
+            self.hibernate_candidates(candidates, HibernateReason::Capacity, Some, excess);
         }
     }
 
     pub(crate) fn hibernate_all_idle(&self) {
-        let mut to_hibernate: Vec<Arc<dyn PdfWorkerLifecycle>> = Vec::new();
-        {
-            let mut guard = self.state.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let mut keep = VecDeque::new();
-            while let Some(entry) = guard.lru.pop_front() {
-                if let Some(strong) = entry.hook.upgrade() {
-                    if strong.is_hibernate_eligible() {
-                        to_hibernate.push(strong);
-                    } else {
-                        keep.push_back(entry);
-                    }
-                }
-            }
-            guard.lru = keep;
-            self.state.cv.notify_one();
-        }
-        for victim in to_hibernate {
-            victim.hibernate_worker();
-        }
+        let candidates = self.collect_candidates(None, |_, _| true);
+        self.hibernate_candidates(candidates, HibernateReason::Trim, Some, usize::MAX);
     }
 
     #[allow(dead_code)]
@@ -1071,12 +1539,7 @@ impl PdfWorkerRegistry {
         let Some(ttl) = self.state.idle_ttl else {
             return 0;
         };
-        let to_hibernate = collect_expired_from_state(&self.state, ttl);
-        let count = to_hibernate.len();
-        for victim in to_hibernate {
-            victim.hibernate_worker();
-        }
-        count
+        reap_expired_from_state(&self.state, ttl)
     }
 
     pub(crate) fn remove(&self, session_id: u64) {
@@ -1104,25 +1567,40 @@ impl Drop for PdfWorkerRegistry {
     }
 }
 
-fn collect_expired_from_state(
-    state: &RegistryState,
-    ttl: Duration,
-) -> Vec<Arc<dyn PdfWorkerLifecycle>> {
-    let now = Instant::now();
-    let mut to_hibernate = Vec::new();
-    let mut guard = state.inner.lock().unwrap_or_else(|p| p.into_inner());
-    let mut keep = VecDeque::with_capacity(guard.lru.len());
-    while let Some(entry) = guard.lru.pop_front() {
-        if let Some(strong) = entry.hook.upgrade() {
-            if now.duration_since(entry.last_used) >= ttl && strong.is_hibernate_eligible() {
-                to_hibernate.push(strong);
-            } else {
-                keep.push_back(entry);
-            }
+fn reap_expired_from_state(state: &RegistryState, ttl: Duration) -> usize {
+    let cutoff = Instant::now() - ttl;
+    let candidates: Vec<(u64, Instant, Arc<dyn PdfWorkerLifecycle>)> = {
+        let mut guard = state.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.lru.retain(|e| e.hook.strong_count() > 0);
+        guard
+            .lru
+            .iter()
+            .filter(|e| e.last_used <= cutoff)
+            .filter_map(|e| {
+                e.hook
+                    .upgrade()
+                    .filter(|hook| hook.idle_ttl_eligible())
+                    .map(|hook| (e.session_id, e.last_used, hook))
+            })
+            .collect()
+    };
+    let mut done: Vec<(u64, Instant)> = Vec::new();
+    for (session_id, seen, hook) in candidates {
+        if hook.try_hibernate(HibernateReason::IdleTtl, Some(cutoff)) {
+            done.push((session_id, seen));
         }
     }
-    guard.lru = keep;
-    to_hibernate
+    if !done.is_empty() {
+        let mut guard = state.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.lru.retain(|e| {
+            e.hook.strong_count() > 0
+                && !done
+                    .iter()
+                    .any(|(id, seen)| *id == e.session_id && *seen == e.last_used)
+        });
+        state.cv.notify_one();
+    }
+    done.len()
 }
 
 fn run_idle_reaper(weak_state: Weak<RegistryState>) {
@@ -1134,7 +1612,6 @@ fn run_idle_reaper(weak_state: Weak<RegistryState>) {
             return;
         };
 
-        let mut to_hibernate: Vec<Arc<dyn PdfWorkerLifecycle>> = Vec::new();
         {
             let mut guard = state.inner.lock().unwrap_or_else(|p| p.into_inner());
             loop {
@@ -1144,29 +1621,30 @@ fn run_idle_reaper(weak_state: Weak<RegistryState>) {
                 guard.lru.retain(|e| e.hook.strong_count() > 0);
                 let now = Instant::now();
                 let mut next_wait: Option<Duration> = None;
-                let mut keep = VecDeque::with_capacity(guard.lru.len());
-
-                while let Some(entry) = guard.lru.pop_front() {
-                    if let Some(strong) = entry.hook.upgrade() {
+                let mut any_expired = false;
+                for entry in guard.lru.iter() {
+                    if let Some(hook) = entry.hook.upgrade() {
+                        if !hook.idle_ttl_eligible() {
+                            continue;
+                        }
                         let elapsed = now.duration_since(entry.last_used);
-                        let eligible = strong.is_hibernate_eligible();
-                        if elapsed >= ttl && eligible {
-                            to_hibernate.push(strong);
-                        } else {
-                            if eligible {
-                                let remaining = ttl.saturating_sub(elapsed);
-                                next_wait = Some(match next_wait {
-                                    Some(cur) => cur.min(remaining),
-                                    None => remaining,
-                                });
+                        if elapsed >= ttl {
+                            // Busy workers are re-checked in try_hibernate;
+                            // if still busy then, request completion touches
+                            // the registry and wakes us via the condvar.
+                            if hook.in_flight_requests() == 0 {
+                                any_expired = true;
                             }
-                            keep.push_back(entry);
+                        } else {
+                            let remaining = ttl - elapsed;
+                            next_wait = Some(match next_wait {
+                                Some(cur) => cur.min(remaining),
+                                None => remaining,
+                            });
                         }
                     }
                 }
-                guard.lru = keep;
-
-                if !to_hibernate.is_empty() {
+                if any_expired {
                     break;
                 }
                 match next_wait {
@@ -1184,9 +1662,7 @@ fn run_idle_reaper(weak_state: Weak<RegistryState>) {
             }
         }
 
-        for victim in to_hibernate {
-            victim.hibernate_worker();
-        }
+        reap_expired_from_state(&state, ttl);
     }
 }
 
@@ -1252,9 +1728,14 @@ impl WorkerPool {
         Self { state }
     }
 
-    fn spawn(&self, high_priority: bool, task: impl FnOnce() + Send + 'static) {
+    /// Returns false when the bounded queue is full; the caller must reply
+    /// with an explicit error instead of queueing without limit.
+    fn spawn(&self, high_priority: bool, task: impl FnOnce() + Send + 'static) -> bool {
         let (lock, cv) = &*self.state;
         let mut queue = lock.lock().unwrap_or_else(|p| p.into_inner());
+        if queue.len() >= MAX_PDF_WORKER_QUEUED_JOBS {
+            return false;
+        }
         let job = WorkerJob {
             high_priority,
             task: Box::new(task),
@@ -1269,6 +1750,7 @@ impl WorkerPool {
             queue.push_back(job);
         }
         cv.notify_one();
+        true
     }
 }
 
@@ -1304,6 +1786,19 @@ fn open_doc_from_local(
         let doc = PdfiumDoc::open_memory(library_path, bytes, password)?;
         Ok((doc, false))
     }
+}
+
+/// Test hooks exist only in debug/test builds. In release builds this is a
+/// compile-time `false`, so no environment variable can arm crash/sleep
+/// hooks in a shipped worker.
+#[cfg(debug_assertions)]
+fn test_hooks_enabled() -> bool {
+    std::env::var(TEST_HOOKS_ENV).ok().as_deref() == Some("1")
+}
+
+#[cfg(not(debug_assertions))]
+fn test_hooks_enabled() -> bool {
+    false
 }
 
 fn handle_worker_request(
@@ -1523,7 +2018,7 @@ fn handle_worker_request(
             }
         }
         PdfWorkerRequest::TestCrash => {
-            if std::env::var(TEST_HOOKS_ENV).ok().as_deref() == Some("1") {
+            if test_hooks_enabled() {
                 std::process::exit(139);
             }
             send_json_reply(
@@ -1535,7 +2030,7 @@ fn handle_worker_request(
             );
         }
         PdfWorkerRequest::TestSleep { millis } => {
-            if std::env::var(TEST_HOOKS_ENV).ok().as_deref() == Some("1") {
+            if test_hooks_enabled() {
                 let deadline = Instant::now() + Duration::from_millis(millis);
                 while Instant::now() < deadline {
                     if cancel.is_cancelled() {
@@ -1586,6 +2081,38 @@ pub fn run_pdf_worker_stdio() -> i32 {
     let doc_slot: Arc<RwLock<Option<Arc<PdfiumDoc>>>> = Arc::new(RwLock::new(None));
     let cancels: Arc<Mutex<HashMap<u64, CancelToken>>> = Arc::new(Mutex::new(HashMap::new()));
     let pool = WorkerPool::new(PDF_WORKER_POOL_THREADS);
+
+    // Mandatory version handshake: the first frame must be Hello. Reply with
+    // our version either way so the parent can report an explicit mismatch;
+    // refuse to serve requests on a mismatched/absent handshake.
+    match read_pdf_frame(&mut stdin) {
+        Ok((0, PdfFrameKind::Hello, payload)) => {
+            let peer_version = serde_json::from_slice::<PdfWorkerHello>(&payload)
+                .map(|h| h.protocol_version)
+                .unwrap_or(0);
+            let reply = serde_json::to_vec(&PdfWorkerHello {
+                protocol_version: PDF_WORKER_PROTOCOL_VERSION,
+            })
+            .expect("serialize hello");
+            {
+                let mut guard = stdout.lock().unwrap_or_else(|p| p.into_inner());
+                let _ = write_pdf_frame(&mut *guard, 0, PdfFrameKind::Hello, &reply);
+            }
+            if peer_version != PDF_WORKER_PROTOCOL_VERSION {
+                eprintln!(
+                    "{WORKER_STDERR_PREFIX} protocol version mismatch: parent={peer_version} worker={PDF_WORKER_PROTOCOL_VERSION}"
+                );
+                return 2;
+            }
+        }
+        Ok((req_id, kind, _)) => {
+            eprintln!(
+                "{WORKER_STDERR_PREFIX} expected hello handshake, got req_id={req_id} kind={kind:?}"
+            );
+            return 2;
+        }
+        Err(_) => return 0,
+    }
 
     loop {
         let Ok((req_id, kind, payload)) = read_pdf_frame(&mut stdin) else {
@@ -1732,10 +2259,23 @@ pub fn run_pdf_worker_stdio() -> i32 {
                         | PdfWorkerRequest::OutlineWithMetrics { .. }
                 );
                 let cancel = CancelToken::new();
-                cancels
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(req_id, cancel.clone());
+                {
+                    let mut map = cancels.lock().unwrap_or_else(|p| p.into_inner());
+                    if map.contains_key(&req_id)
+                        || map.len() >= MAX_PDF_WORKER_QUEUED_JOBS + PDF_WORKER_POOL_THREADS
+                    {
+                        drop(map);
+                        send_json_reply(
+                            &stdout,
+                            req_id,
+                            &PdfWorkerJsonReply::Err {
+                                error: AppError::internal("pdf worker request queue full"),
+                            },
+                        );
+                        continue;
+                    }
+                    map.insert(req_id, cancel.clone());
+                }
                 let doc = doc_slot
                     .read()
                     .unwrap_or_else(|p| p.into_inner())
@@ -1743,13 +2283,26 @@ pub fn run_pdf_worker_stdio() -> i32 {
                     .map(Arc::clone);
                 let stdout_clone = Arc::clone(&stdout);
                 let cancels_clone = Arc::clone(&cancels);
-                pool.spawn(high_priority, move || {
+                let accepted = pool.spawn(high_priority, move || {
                     handle_worker_request(req_id, req, doc, &cancel, &stdout_clone);
                     cancels_clone
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .remove(&req_id);
                 });
+                if !accepted {
+                    cancels
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(&req_id);
+                    send_json_reply(
+                        &stdout,
+                        req_id,
+                        &PdfWorkerJsonReply::Err {
+                            error: AppError::internal("pdf worker request queue full"),
+                        },
+                    );
+                }
             }
             _ => {}
         }
@@ -1760,52 +2313,501 @@ pub fn run_pdf_worker_stdio() -> i32 {
 mod tests {
     use super::*;
 
+    /// Mock mirroring SessionWorkerController semantics: busy or freshly
+    /// used workers refuse hibernation; TTL refuses encrypted workers while
+    /// capacity/trim may reclaim them.
     struct MockWorker {
-        eligible: bool,
+        encrypted: bool,
+        in_flight: AtomicUsize,
+        last_used: Mutex<Instant>,
         hibernated: AtomicBool,
     }
 
-    impl PdfWorkerLifecycle for MockWorker {
-        fn is_hibernate_eligible(&self) -> bool {
-            self.eligible && !self.hibernated.load(Ordering::SeqCst)
+    impl MockWorker {
+        fn new(encrypted: bool) -> Arc<Self> {
+            Arc::new(Self {
+                encrypted,
+                in_flight: AtomicUsize::new(0),
+                last_used: Mutex::new(Instant::now()),
+                hibernated: AtomicBool::new(false),
+            })
         }
+        fn hook(self: &Arc<Self>) -> Arc<dyn PdfWorkerLifecycle> {
+            Arc::clone(self) as _
+        }
+        fn is_hibernated(&self) -> bool {
+            self.hibernated.load(Ordering::SeqCst)
+        }
+    }
 
-        fn hibernate_worker(&self) {
-            self.hibernated.store(true, Ordering::SeqCst);
+    impl PdfWorkerLifecycle for MockWorker {
+        fn in_flight_requests(&self) -> usize {
+            self.in_flight.load(Ordering::SeqCst)
+        }
+        fn idle_ttl_eligible(&self) -> bool {
+            !self.encrypted
+        }
+        fn try_hibernate(&self, reason: HibernateReason, not_used_since: Option<Instant>) -> bool {
+            if reason == HibernateReason::IdleTtl && self.encrypted {
+                return false;
+            }
+            if self.in_flight.load(Ordering::SeqCst) > 0 {
+                return false;
+            }
+            if let Some(cutoff) = not_used_since {
+                if *self.last_used.lock().unwrap() > cutoff {
+                    return false;
+                }
+            }
+            !self.hibernated.swap(true, Ordering::SeqCst)
         }
     }
 
     #[test]
     fn registry_idle_ttl_auto_hibernates_eligible_and_skips_encrypted_workers() {
         let registry = PdfWorkerRegistry::new(4, Some(Duration::from_millis(60)));
-        let normal = Arc::new(MockWorker {
-            eligible: true,
-            hibernated: AtomicBool::new(false),
-        });
-        let encrypted = Arc::new(MockWorker {
-            eligible: false,
-            hibernated: AtomicBool::new(false),
-        });
-        let normal_hook: Arc<dyn PdfWorkerLifecycle> = normal.clone();
-        let enc_hook: Arc<dyn PdfWorkerLifecycle> = encrypted.clone();
-
-        registry.touch(1, &normal_hook);
-        registry.touch(2, &enc_hook);
+        let normal = MockWorker::new(false);
+        let encrypted = MockWorker::new(true);
+        registry.touch(1, &normal.hook());
+        registry.touch(2, &encrypted.hook());
         assert_eq!(registry.active_count(), 2);
 
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !normal.hibernated.load(Ordering::SeqCst) && Instant::now() < deadline {
+        while !normal.is_hibernated() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(15));
         }
-
         assert!(
-            normal.hibernated.load(Ordering::SeqCst),
+            normal.is_hibernated(),
             "eligible idle worker must hibernate after TTL"
         );
         assert!(
-            !encrypted.hibernated.load(Ordering::SeqCst),
-            "encrypted non-eligible worker must never be hibernated by TTL"
+            !encrypted.is_hibernated(),
+            "encrypted worker must not be hibernated by gentle idle TTL"
         );
         assert_eq!(registry.active_count(), 1);
+    }
+
+    #[test]
+    fn registry_idle_ttl_never_hibernates_busy_worker() {
+        let registry = PdfWorkerRegistry::new(4, Some(Duration::from_millis(50)));
+        let busy = MockWorker::new(false);
+        busy.in_flight.store(1, Ordering::SeqCst);
+        registry.touch(1, &busy.hook());
+
+        std::thread::sleep(Duration::from_millis(220));
+        assert!(
+            !busy.is_hibernated(),
+            "worker with an in-flight request past the TTL must not be killed"
+        );
+        assert_eq!(registry.active_count(), 1);
+
+        // Request finishes: completion touch refreshes last_used, so the
+        // worker survives another TTL window before being reaped.
+        busy.in_flight.store(0, Ordering::SeqCst);
+        *busy.last_used.lock().unwrap() = Instant::now();
+        registry.touch(1, &busy.hook());
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!busy.is_hibernated());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !busy.is_hibernated() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            busy.is_hibernated(),
+            "idle worker reaped after completion + TTL"
+        );
+    }
+
+    #[test]
+    fn registry_lru_capacity_skips_busy_and_reclaims_encrypted_idle() {
+        // Cap 2: busy LRU + encrypted idle + new tab. The encrypted idle
+        // worker is reclaimed (re-locked) instead of killing the busy one.
+        let registry = PdfWorkerRegistry::new(2, None);
+        let busy = MockWorker::new(false);
+        busy.in_flight.store(1, Ordering::SeqCst);
+        let encrypted = MockWorker::new(true);
+        let newcomer = MockWorker::new(false);
+        registry.touch(1, &busy.hook());
+        registry.touch(2, &encrypted.hook());
+        registry.touch(3, &newcomer.hook());
+        assert!(
+            !busy.is_hibernated(),
+            "busy worker must survive LRU pressure"
+        );
+        assert!(
+            encrypted.is_hibernated(),
+            "idle encrypted worker is reclaimable under capacity pressure"
+        );
+        assert!(!newcomer.is_hibernated());
+        assert_eq!(registry.active_count(), 2);
+    }
+
+    #[test]
+    fn registry_capacity_exceeds_only_transiently_while_all_busy_then_trims() {
+        let registry = PdfWorkerRegistry::new(1, None);
+        let busy = MockWorker::new(false);
+        busy.in_flight.store(1, Ordering::SeqCst);
+        let newcomer = MockWorker::new(false);
+        registry.touch(1, &busy.hook());
+        registry.touch(2, &newcomer.hook());
+        // Busy workers are never killed for the cap: transient exceed.
+        assert!(!busy.is_hibernated());
+        assert_eq!(registry.active_count(), 2);
+        // Busy request completes and touches: trim restores the hard cap by
+        // hibernating the now-idle LRU worker.
+        busy.in_flight.store(0, Ordering::SeqCst);
+        registry.touch(1, &busy.hook());
+        assert_eq!(registry.active_count(), 1);
+        assert!(newcomer.is_hibernated() || busy.is_hibernated());
+    }
+
+    #[test]
+    fn registry_trim_never_hibernates_busy_worker() {
+        let registry = PdfWorkerRegistry::new(4, None);
+        let busy = MockWorker::new(true);
+        busy.in_flight.store(2, Ordering::SeqCst);
+        let idle = MockWorker::new(true);
+        registry.touch(1, &busy.hook());
+        registry.touch(2, &idle.hook());
+        registry.hibernate_all_idle();
+        assert!(!busy.is_hibernated(), "trim must skip busy workers");
+        assert!(idle.is_hibernated(), "trim reclaims idle encrypted workers");
+        assert_eq!(registry.active_count(), 1);
+    }
+
+    #[test]
+    fn progress_validation_only_accepts_expected_topic_doc_request() {
+        let detailed = ExpectedProgress::SearchDetailed {
+            doc_id: 7,
+            request_id: 9,
+        };
+        let good = EngineEvent::viewer_event(
+            7,
+            "pdf",
+            crate::session::PdfSearchProgress::TOPIC,
+            Some(9),
+            serde_json::json!({}),
+        );
+        assert!(progress_is_expected(detailed, &good));
+        for bad in [
+            EngineEvent::viewer_event(
+                8,
+                "pdf",
+                crate::session::PdfSearchProgress::TOPIC,
+                Some(9),
+                serde_json::json!({}),
+            ),
+            EngineEvent::viewer_event(7, "pdf", "other_topic", Some(9), serde_json::json!({})),
+            EngineEvent::viewer_event(
+                7,
+                "pdf",
+                crate::session::PdfSearchProgress::TOPIC,
+                Some(10),
+                serde_json::json!({}),
+            ),
+            EngineEvent::viewer_event(
+                7,
+                "epub",
+                crate::session::PdfSearchProgress::TOPIC,
+                Some(9),
+                serde_json::json!({}),
+            ),
+            EngineEvent::SearchHitBatch {
+                doc_id: 7,
+                request_id: 9,
+                anchors: Vec::new(),
+            },
+        ] {
+            assert!(!progress_is_expected(detailed, &bad));
+        }
+        assert!(!progress_is_expected(ExpectedProgress::None, &good));
+        let legacy = ExpectedProgress::SearchLegacy {
+            doc_id: 7,
+            request_id: 9,
+        };
+        assert!(progress_is_expected(
+            legacy,
+            &EngineEvent::SearchHitBatch {
+                doc_id: 7,
+                request_id: 9,
+                anchors: Vec::new(),
+            }
+        ));
+    }
+
+    #[test]
+    fn progress_extension_is_clamped_to_total_cap() {
+        let start = Instant::now();
+        let hard = start + Duration::from_secs(300);
+        assert_eq!(
+            extended_deadline(start, Duration::from_secs(30), hard),
+            start + Duration::from_secs(30)
+        );
+        let near_end = start + Duration::from_secs(290);
+        assert_eq!(
+            extended_deadline(near_end, Duration::from_secs(30), hard),
+            hard,
+            "progress must not extend past the total cap"
+        );
+    }
+
+    #[test]
+    fn frame_reader_rejects_over_cap_declaration_before_allocating() {
+        // Header declares a JSON frame above the JSON cap with no payload:
+        // must fail with InvalidData (cap), not UnexpectedEof/allocation.
+        let mut header = [0u8; 17];
+        header[0..4].copy_from_slice(&PDF_WORKER_MAGIC);
+        header[12] = PdfFrameKind::ResponseJson as u8;
+        header[13..17]
+            .copy_from_slice(&((MAX_PDF_WORKER_JSON_FRAME_BYTES as u32) + 1).to_le_bytes());
+        let err = read_pdf_frame(&mut &header[..]).expect_err("over-cap frame rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        // Truncated declared payload is an EOF error, not a huge zero-fill.
+        header[13..17].copy_from_slice(&1024u32.to_le_bytes());
+        let err = read_pdf_frame(&mut &header[..]).expect_err("truncated frame rejected");
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn render_payload_requires_mime_magic_match() {
+        let mut png = Vec::new();
+        png.extend_from_slice(&9u32.to_le_bytes());
+        png.extend_from_slice(b"image/png");
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\nrest");
+        let (bytes, mime) = parse_render_payload(&png).expect("valid png");
+        assert_eq!(mime, "image/png");
+        assert!(bytes.starts_with(b"\x89PNG"));
+
+        let mut lying = Vec::new();
+        lying.extend_from_slice(&9u32.to_le_bytes());
+        lying.extend_from_slice(b"image/png");
+        lying.extend_from_slice(b"\xff\xd8\xffjpeg-bytes");
+        assert!(
+            parse_render_payload(&lying).is_err(),
+            "mime/magic mismatch rejected"
+        );
+
+        let mut unknown = Vec::new();
+        unknown.extend_from_slice(&9u32.to_le_bytes());
+        unknown.extend_from_slice(b"image/gif");
+        unknown.extend_from_slice(b"GIF89a....");
+        assert!(
+            parse_render_payload(&unknown).is_err(),
+            "unknown mime rejected"
+        );
+    }
+
+    #[test]
+    fn print_payload_requires_dimensions_matching_bgra_length() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&2u32.to_le_bytes());
+        payload.extend_from_slice(&1u32.to_le_bytes());
+        payload.extend_from_slice(&100.0f32.to_le_bytes());
+        payload.extend_from_slice(&50.0f32.to_le_bytes());
+        payload.extend_from_slice(&[0u8; 8]);
+        let page = parse_print_payload(&payload, 400).expect("valid print page");
+        assert_eq!(page.bgra.len(), 8);
+
+        let mut short = payload.clone();
+        short.truncate(16 + 4);
+        assert!(
+            parse_print_payload(&short, 400).is_err(),
+            "short BGRA rejected"
+        );
+
+        let mut huge = Vec::new();
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        huge.extend_from_slice(&100.0f32.to_le_bytes());
+        huge.extend_from_slice(&50.0f32.to_le_bytes());
+        assert!(
+            parse_print_payload(&huge, 400).is_err(),
+            "overflow dims rejected"
+        );
+    }
+
+    #[test]
+    fn attachment_payload_name_is_resanitized_in_parent() {
+        let name = "../../evil\\CON.txt";
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        payload.extend_from_slice(name.as_bytes());
+        payload.extend_from_slice(b"data");
+        let (safe, bytes) = parse_attachment_payload(&payload, 0).expect("attachment");
+        assert!(!safe.contains('/') && !safe.contains('\\'));
+        assert_eq!(bytes, b"data");
+
+        let mut oversized_name = Vec::new();
+        oversized_name.extend_from_slice(&((MAX_ATTACHMENT_NAME_BYTES as u32) + 1).to_le_bytes());
+        assert!(parse_attachment_payload(&oversized_name, 0).is_err());
+    }
+
+    #[test]
+    fn worker_pool_queue_is_bounded() {
+        let pool = WorkerPool::new(1);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        // Occupy the single thread.
+        let rx = Arc::clone(&release_rx);
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        assert!(pool.spawn(false, move || {
+            let _ = started_tx.send(());
+            let _ = rx.lock().unwrap().recv();
+        }));
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("pool thread started");
+        let mut accepted = 0;
+        for _ in 0..(MAX_PDF_WORKER_QUEUED_JOBS + 8) {
+            if pool.spawn(false, || {}) {
+                accepted += 1;
+            }
+        }
+        assert_eq!(accepted, MAX_PDF_WORKER_QUEUED_JOBS);
+        let _ = release_tx.send(());
+    }
+    #[cfg(unix)]
+    fn fake_worker_config(mode: &str) -> PdfWorkerConfig {
+        let script = r#"
+import json, struct, sys, time
+mode = sys.argv[1]
+inp = sys.stdin.buffer
+out = sys.stdout.buffer
+def read_frame():
+    header = inp.read(17)
+    if len(header) < 17:
+        return None
+    req_id = struct.unpack('<Q', header[4:12])[0]
+    kind = header[12]
+    length = struct.unpack('<I', header[13:17])[0]
+    payload = inp.read(length) if length else b''
+    return req_id, kind, payload
+def write_frame(req_id, kind, payload):
+    out.write(b'OVPF' + struct.pack('<Q', req_id) + bytes([kind]) + struct.pack('<I', len(payload)) + payload)
+    out.flush()
+hello = read_frame()
+version = 999 if mode == 'bad_version' else 1
+write_frame(0, 8, json.dumps({"protocol_version": version}).encode())
+if mode == 'bad_version':
+    time.sleep(2)
+    sys.exit(0)
+while True:
+    frame = read_frame()
+    if frame is None:
+        break
+    req_id, kind, payload = frame
+    if kind == 7:
+        break
+    if mode == 'invalid_progress':
+        ev = {"event": "viewer_event", "doc_id": 999, "viewer_kind": "pdf",
+               "topic": "search_progress", "request_id": 9, "payload": {}}
+        for _ in range(40):
+            write_frame(req_id, 5, json.dumps(ev).encode())
+        time.sleep(5)
+    elif mode == 'valid_progress_forever':
+        ev = {"event": "viewer_event", "doc_id": 7, "viewer_kind": "pdf",
+               "topic": "search_progress", "request_id": 9, "payload": {}}
+        for _ in range(200):
+            write_frame(req_id, 5, json.dumps(ev).encode())
+            time.sleep(0.05)
+    else:
+        time.sleep(5)
+"#
+        .to_string();
+        let path = std::env::temp_dir().join(format!(
+            "omniview-fake-pdf-worker-{}-{mode}.py",
+            std::process::id()
+        ));
+        std::fs::write(&path, script).expect("write fake worker script");
+        let python = std::env::var_os("PATH")
+            .and_then(|paths| {
+                std::env::split_paths(&paths)
+                    .map(|dir| dir.join("python3"))
+                    .find(|candidate| candidate.is_file())
+            })
+            .expect("python3 on PATH for fake worker");
+        let mut config = PdfWorkerConfig::for_executable(python);
+        config.args = vec![path.to_string_lossy().into_owned(), mode.to_string()];
+        config
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handshake_version_mismatch_is_explicit_spawn_error() {
+        let config = fake_worker_config("bad_version");
+        let err = match PdfWorkerClient::spawn(&config) {
+            Ok(_) => panic!("mismatch must fail spawn"),
+            Err(err) => err,
+        };
+        let detail = err.params["detail"].as_str().unwrap_or_default();
+        assert!(
+            detail.contains("protocol version mismatch"),
+            "detail: {detail}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_progress_flood_shuts_worker_down_without_extending_deadline() {
+        let config = fake_worker_config("invalid_progress")
+            .with_request_timeout(Duration::from_secs(5))
+            .with_total_request_timeout(Duration::from_secs(5));
+        let client = PdfWorkerClient::spawn(&config).expect("spawn fake worker");
+        let started = Instant::now();
+        let err = client
+            .get_summary()
+            .expect_err("invalid progress must fail");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let detail = err.params["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains("unexpected progress"), "detail: {detail}");
+        assert!(!client.is_alive());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn valid_progress_cannot_extend_past_total_timeout() {
+        struct NullSink;
+        impl EventSink for NullSink {
+            fn emit(&self, _event: EngineEvent) {}
+        }
+        let config = fake_worker_config("valid_progress_forever")
+            .with_request_timeout(Duration::from_millis(250))
+            .with_total_request_timeout(Duration::from_millis(700));
+        let client = PdfWorkerClient::spawn(&config).expect("spawn fake worker");
+        let started = Instant::now();
+        let err = client
+            .search_document_detailed_streaming(
+                "x",
+                false,
+                false,
+                &CancelToken::new(),
+                Some((7, 9, &NullSink)),
+            )
+            .expect_err("total cap must fire despite valid progress");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(600) && elapsed < Duration::from_secs(3),
+            "elapsed: {elapsed:?}"
+        );
+        let detail = err.params["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains("timed out"), "detail: {detail}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_in_flight_map_is_bounded_with_explicit_error() {
+        let config = fake_worker_config("idle");
+        let client = PdfWorkerClient::spawn(&config).expect("spawn fake worker");
+        {
+            let mut map = client.in_flight.lock().unwrap();
+            for i in 0..MAX_PDF_WORKER_IN_FLIGHT {
+                let (tx, _rx) = mpsc::sync_channel(1);
+                map.insert(10_000 + i as u64, tx);
+            }
+        }
+        let err = client.get_summary().expect_err("queue full must error");
+        let detail = err.params["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains("queue full"), "detail: {detail}");
+        client.shutdown();
     }
 }

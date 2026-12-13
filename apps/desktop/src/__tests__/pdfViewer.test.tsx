@@ -1161,6 +1161,25 @@ describe('PdfViewer component', () => {
     expect(hiSrc).not.toContain('req=');
     fireEvent.error(hiImg);
     expect(screen.queryByTestId('pdf-page-hi-1')).toBeNull();
+    // Bounded retry: the same deterministic URL is re-requested after a
+    // short backoff (transient worker crash), at most twice.
+    const retriedHiImg = await screen.findByTestId(
+      'pdf-page-hi-1',
+      {},
+      { timeout: 2000 },
+    );
+    expect(retriedHiImg.getAttribute('src')).toBe(hiSrc);
+    fireEvent.error(retriedHiImg);
+    const retriedHiImg2 = await screen.findByTestId(
+      'pdf-page-hi-1',
+      {},
+      { timeout: 3000 },
+    );
+    fireEvent.error(retriedHiImg2);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1200));
+    });
+    expect(screen.queryByTestId('pdf-page-hi-1')).toBeNull();
 
     // 4) Reading Guide updates DOM CSS variable directly via pointerMove
     fireEvent.keyDown(window, { key: 'g', code: 'KeyG' });

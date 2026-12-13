@@ -4,7 +4,8 @@ use crate::precheck::{validate_pdf_stream, validate_pdf_structure};
 use crate::provider::{PdfPrefetchSlot, PDFIUM_PLUGIN_ID};
 use crate::scheduler::{PdfiumScheduler, RenderPriority};
 use crate::worker::{
-    PdfWorkerClient, PdfWorkerConfig, PdfWorkerLifecycle, PdfWorkerRegistry, WorkerOpenOutcome,
+    HibernateReason, PdfWorkerClient, PdfWorkerConfig, PdfWorkerLifecycle, PdfWorkerRegistry,
+    WorkerOpenOutcome,
 };
 use omniview_core::{
     AppError, AssetPayload, AssetProvider, CancelToken, DocumentCapabilities, DocumentMetadata,
@@ -17,7 +18,7 @@ use std::io::{Read, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_RENDER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_GLOBAL_RENDER_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -1052,18 +1053,88 @@ enum PdfState {
     },
 }
 
+#[derive(Default)]
+struct WorkerActivity {
+    in_flight: usize,
+    hibernating: bool,
+}
+
 struct SessionWorkerController {
     session_id: u64,
     state: Mutex<PdfState>,
-    was_encrypted: AtomicBool,
+    /// Document property: it needed a password to open. Drives metadata and
+    /// re-locking on hibernate/crash; it is NOT a permanent lifecycle pin.
+    document_encrypted: AtomicBool,
     worker_registry: Option<Arc<PdfWorkerRegistry>>,
+    activity: Mutex<WorkerActivity>,
+    activity_cv: Condvar,
+    last_used: Mutex<Instant>,
+}
+
+/// RAII request-activity marker. While alive, the worker counts as busy and
+/// cannot be hibernated by idle TTL, LRU capacity, or memory trim. Dropping
+/// it touches the registry (fresh `last_used`, trim re-run) before the busy
+/// count drops, so a just-finished long request is never instantly reaped.
+struct WorkerActivityGuard {
+    controller: Arc<SessionWorkerController>,
+}
+
+impl Drop for WorkerActivityGuard {
+    fn drop(&mut self) {
+        self.controller.mark_used();
+        self.controller.touch_if_out_of_process();
+        let mut activity = self
+            .controller
+            .activity
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        activity.in_flight = activity.in_flight.saturating_sub(1);
+        self.controller.activity_cv.notify_all();
+    }
 }
 
 impl SessionWorkerController {
+    fn mark_used(&self) {
+        *self.last_used.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+    }
+
     fn touch_if_out_of_process(self: &Arc<Self>) {
-        if let Some(reg) = &self.worker_registry {
-            let lifecycle: Arc<dyn PdfWorkerLifecycle> = Arc::clone(self) as _;
-            reg.touch(self.session_id, &lifecycle);
+        self.mark_used();
+        let registered = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            matches!(
+                &*guard,
+                PdfState::Ready {
+                    backend: PdfBackend::OutOfProcess(_),
+                    ..
+                }
+            )
+        };
+        if registered {
+            if let Some(reg) = &self.worker_registry {
+                let lifecycle: Arc<dyn PdfWorkerLifecycle> = Arc::clone(self) as _;
+                reg.touch(self.session_id, &lifecycle);
+            }
+        }
+    }
+
+    /// Begin a request: wait out any in-progress hibernation, then count as
+    /// busy and touch the registry (request-start `last_used` refresh).
+    fn begin_activity(self: &Arc<Self>) -> WorkerActivityGuard {
+        {
+            let mut activity = self.activity.lock().unwrap_or_else(|p| p.into_inner());
+            while activity.hibernating {
+                activity = self
+                    .activity_cv
+                    .wait(activity)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
+            activity.in_flight += 1;
+            self.mark_used();
+        }
+        self.touch_if_out_of_process();
+        WorkerActivityGuard {
+            controller: Arc::clone(self),
         }
     }
 
@@ -1078,7 +1149,7 @@ impl SessionWorkerController {
                     let lib = library_path.clone();
                     let streaming = cur.is_streaming();
                     let cur_clone = Arc::clone(cur);
-                    if self.was_encrypted.load(Ordering::Acquire) {
+                    if self.document_encrypted.load(Ordering::Acquire) {
                         *guard = PdfState::Locked {
                             library_path: lib,
                             backing: LockedBacking::Stream { total_len: 0 },
@@ -1104,13 +1175,38 @@ impl SessionWorkerController {
 }
 
 impl PdfWorkerLifecycle for SessionWorkerController {
-    fn is_hibernate_eligible(&self) -> bool {
-        !self.was_encrypted.load(Ordering::Acquire)
+    fn in_flight_requests(&self) -> usize {
+        self.activity
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .in_flight
     }
 
-    fn hibernate_worker(&self) {
-        if self.was_encrypted.load(Ordering::Acquire) {
-            return;
+    fn idle_ttl_eligible(&self) -> bool {
+        // Gentle TTL keeps password-unlocked workers alive so a reader is
+        // not interrupted by a password prompt after 180s on one page.
+        // Capacity pressure and explicit trim can still reclaim them.
+        !self.document_encrypted.load(Ordering::Acquire)
+    }
+
+    fn try_hibernate(&self, reason: HibernateReason, not_used_since: Option<Instant>) -> bool {
+        if reason == HibernateReason::IdleTtl && !self.idle_ttl_eligible() {
+            return false;
+        }
+        {
+            let mut activity = self.activity.lock().unwrap_or_else(|p| p.into_inner());
+            if activity.in_flight > 0 || activity.hibernating {
+                return false;
+            }
+            if let Some(cutoff) = not_used_since {
+                let last_used = *self.last_used.lock().unwrap_or_else(|p| p.into_inner());
+                if last_used > cutoff {
+                    return false;
+                }
+            }
+            // Claim: new requests wait in begin_activity until hibernation
+            // completes, then wake a fresh worker (or see the locked state).
+            activity.hibernating = true;
         }
         let to_shutdown = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1122,21 +1218,39 @@ impl PdfWorkerLifecycle for SessionWorkerController {
                     let lib = library_path.clone();
                     let is_streaming = client.is_streaming();
                     let client_clone = Arc::clone(client);
-                    *guard = PdfState::Dormant {
-                        library_path: lib,
-                        is_streaming,
-                    };
+                    if self.document_encrypted.load(Ordering::Acquire) {
+                        // Reclaiming an unlocked encrypted worker re-locks
+                        // the document; the password is never retained.
+                        *guard = PdfState::Locked {
+                            library_path: lib,
+                            backing: LockedBacking::Stream { total_len: 0 },
+                        };
+                    } else {
+                        *guard = PdfState::Dormant {
+                            library_path: lib,
+                            is_streaming,
+                        };
+                    }
                     Some(client_clone)
                 }
                 _ => None,
             }
         };
-        if let Some(reg) = &self.worker_registry {
-            reg.remove(self.session_id);
+        let hibernated = to_shutdown.is_some();
+        if hibernated {
+            if let Some(reg) = &self.worker_registry {
+                reg.remove(self.session_id);
+            }
+            if let Some(client) = to_shutdown {
+                client.shutdown();
+            }
         }
-        if let Some(client) = to_shutdown {
-            client.shutdown();
+        {
+            let mut activity = self.activity.lock().unwrap_or_else(|p| p.into_inner());
+            activity.hibernating = false;
         }
+        self.activity_cv.notify_all();
+        hibernated
     }
 }
 
@@ -1273,6 +1387,48 @@ impl PdfViewerSession {
         )
     }
 
+    fn open_worker_once(
+        handle: &Arc<dyn ResourceHandle>,
+        entry: &Path,
+        stream_threshold_bytes: u64,
+        cfg: &PdfWorkerConfig,
+        password: Option<&str>,
+        cached_small_bytes: Option<Vec<u8>>,
+    ) -> Result<PdfBackend, OpenPdfError> {
+        if let Some(local_path) = handle.try_local_path() {
+            let (client, outcome) = PdfWorkerClient::spawn_and_open_local(
+                cfg,
+                entry,
+                local_path,
+                stream_threshold_bytes,
+                password,
+            )
+            .map_err(OpenPdfError::App)?;
+            return match outcome {
+                WorkerOpenOutcome::Ready => Ok(PdfBackend::OutOfProcess(client)),
+                WorkerOpenOutcome::PasswordRequired => {
+                    client.shutdown();
+                    Err(OpenPdfError::PasswordRequiredStream)
+                }
+            };
+        }
+        let bytes = match cached_small_bytes {
+            Some(b) => b,
+            None => read_all_bytes(handle.as_ref(), resolve_stream_size(handle.as_ref()))
+                .map_err(OpenPdfError::App)?,
+        };
+        let (client, outcome) =
+            PdfWorkerClient::spawn_and_open_memory(cfg, entry, &bytes, password)
+                .map_err(OpenPdfError::App)?;
+        match outcome {
+            WorkerOpenOutcome::Ready => Ok(PdfBackend::OutOfProcess(client)),
+            WorkerOpenOutcome::PasswordRequired => {
+                client.shutdown();
+                Err(OpenPdfError::PasswordRequiredMemory(bytes))
+            }
+        }
+    }
+
     fn open_backend_with(
         handle: &Arc<dyn ResourceHandle>,
         entry: &Path,
@@ -1282,38 +1438,31 @@ impl PdfViewerSession {
         cached_small_bytes: Option<Vec<u8>>,
     ) -> Result<PdfBackend, OpenPdfError> {
         if let Some(cfg) = worker_config {
-            if let Some(local_path) = handle.try_local_path() {
-                let (client, outcome) = PdfWorkerClient::spawn_and_open_local(
-                    cfg,
+            // Opening is idempotent: if the worker process dies during
+            // spawn/open, retry exactly once on a fresh worker. Deterministic
+            // failures (handshake mismatch, password, corrupt file) are not
+            // retried.
+            let mut attempt = 0;
+            let mut cached_small_bytes = cached_small_bytes;
+            loop {
+                attempt += 1;
+                let result = Self::open_worker_once(
+                    handle,
                     entry,
-                    local_path,
                     stream_threshold_bytes,
+                    cfg,
                     password,
-                )
-                .map_err(OpenPdfError::App)?;
-                return match outcome {
-                    WorkerOpenOutcome::Ready => Ok(PdfBackend::OutOfProcess(client)),
-                    WorkerOpenOutcome::PasswordRequired => {
-                        client.shutdown();
-                        Err(OpenPdfError::PasswordRequiredStream)
+                    cached_small_bytes.take(),
+                );
+                match result {
+                    Err(OpenPdfError::App(ref err))
+                        if attempt == 1 && error_is_worker_death(err) =>
+                    {
+                        continue;
                     }
-                };
-            }
-            let bytes = match cached_small_bytes {
-                Some(b) => b,
-                None => read_all_bytes(handle.as_ref(), resolve_stream_size(handle.as_ref()))
-                    .map_err(OpenPdfError::App)?,
-            };
-            let (client, outcome) =
-                PdfWorkerClient::spawn_and_open_memory(cfg, entry, &bytes, password)
-                    .map_err(OpenPdfError::App)?;
-            return match outcome {
-                WorkerOpenOutcome::Ready => Ok(PdfBackend::OutOfProcess(client)),
-                WorkerOpenOutcome::PasswordRequired => {
-                    client.shutdown();
-                    Err(OpenPdfError::PasswordRequiredMemory(bytes))
+                    other => return other,
                 }
-            };
+            }
         }
 
         let size_hint = resolve_stream_size(handle.as_ref());
@@ -1428,8 +1577,11 @@ impl PdfViewerSession {
         let controller = Arc::new(SessionWorkerController {
             session_id,
             state: Mutex::new(initial_state),
-            was_encrypted: AtomicBool::new(initial_encrypted),
+            document_encrypted: AtomicBool::new(initial_encrypted),
             worker_registry,
+            activity: Mutex::new(WorkerActivity::default()),
+            activity_cv: Condvar::new(),
+            last_used: Mutex::new(Instant::now()),
         });
         if is_out_of_process {
             controller.touch_if_out_of_process();
@@ -1489,6 +1641,7 @@ impl PdfViewerSession {
     }
 
     fn attach_pdfium_state(&self, library_path: &Path) -> Result<(), AppError> {
+        let _activity = self.controller.begin_activity();
         let needs_load = {
             let guard = self
                 .controller
@@ -1543,7 +1696,9 @@ impl PdfViewerSession {
                     .unwrap_or_else(|p| p.into_inner());
                 if matches!(*guard, PdfState::PendingPlugin) {
                     if matches!(next_state, PdfState::Locked { .. }) {
-                        self.controller.was_encrypted.store(true, Ordering::Release);
+                        self.controller
+                            .document_encrypted
+                            .store(true, Ordering::Release);
                     }
                     touched_oop = matches!(
                         &next_state,
@@ -1570,6 +1725,9 @@ impl PdfViewerSession {
 
     /// Unlocks a password-protected PDF in memory without persisting the password anywhere.
     pub fn unlock(&self, password: &str) -> Result<PdfDocumentInfo, AppError> {
+        // Count as busy so a concurrent hibernate cannot kill the worker
+        // being unlocked (or the one just spawned) mid-flight.
+        let _activity = self.controller.begin_activity();
         enum UnlockSource {
             Memory(PathBuf, Vec<u8>),
             Stream(PathBuf),
@@ -1702,8 +1860,8 @@ impl PdfViewerSession {
         }
 
         let (pages, outline, attachments, mut metadata) =
-            self.run_with_backend(|backend| backend.get_summary())?;
-        if self.controller.was_encrypted.load(Ordering::Acquire) {
+            self.run_with_backend_retry(|backend| backend.get_summary())?;
+        if self.controller.document_encrypted.load(Ordering::Acquire) {
             metadata.encrypted = true;
         }
         {
@@ -1779,15 +1937,16 @@ impl PdfViewerSession {
             }
         }
 
-        let (page_count, initial_pages) =
-            self.run_with_backend(|backend| backend.get_initial_info(INITIAL_PAGE_METRICS_LIMIT))?;
+        let (page_count, initial_pages) = self.run_with_backend_retry(|backend| {
+            backend.get_initial_info(INITIAL_PAGE_METRICS_LIMIT)
+        })?;
         Ok(PdfInitialInfo {
             plugin_installed: true,
             password_required: false,
             page_count,
             title: self.title.clone(),
             initial_pages,
-            encrypted: self.controller.was_encrypted.load(Ordering::Acquire),
+            encrypted: self.controller.document_encrypted.load(Ordering::Acquire),
             details_complete: false,
         })
     }
@@ -1851,8 +2010,8 @@ impl PdfViewerSession {
         }
 
         let (pages, outline, attachments, mut metadata) =
-            self.run_with_backend(|backend| backend.get_document_details(cancel))?;
-        if self.controller.was_encrypted.load(Ordering::Acquire) {
+            self.run_with_backend_retry(|backend| backend.get_document_details(cancel))?;
+        if self.controller.document_encrypted.load(Ordering::Acquire) {
             metadata.encrypted = true;
         }
         {
@@ -1912,7 +2071,7 @@ impl PdfViewerSession {
                         return Ok(out);
                     }
                     let lib = library_path.clone();
-                    if self.controller.was_encrypted.load(Ordering::Acquire) {
+                    if self.controller.document_encrypted.load(Ordering::Acquire) {
                         *guard = PdfState::Locked {
                             library_path: lib,
                             backing: LockedBacking::Stream { total_len: 0 },
@@ -1991,23 +2150,62 @@ impl PdfViewerSession {
 
     fn run_with_backend<T>(
         &self,
-        f: impl FnOnce(&PdfBackend) -> Result<T, AppError>,
+        f: impl FnMut(&PdfBackend) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
-        let backend = self.get_ready_backend()?;
-        let res = f(&backend);
-        if let Err(ref err) = res {
-            if let PdfBackend::OutOfProcess(ref client) = backend {
-                let crashed_reason = err
-                    .params
-                    .get("reason")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|r| r == "plugin_worker_crashed");
-                if !client.is_alive() || crashed_reason {
-                    self.controller.handle_dead_client(client);
+        self.run_with_backend_inner(f, &|| false)
+    }
+
+    /// All PDF read operations are idempotent, so a request whose worker
+    /// process died mid-flight is retried exactly once on a fresh worker.
+    /// Timeouts and protocol violations are not retried (they would simply
+    /// repeat), and neither are requests that already streamed progress.
+    fn run_with_backend_retry<T>(
+        &self,
+        f: impl FnMut(&PdfBackend) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        self.run_with_backend_inner(f, &|| true)
+    }
+
+    fn run_with_backend_inner<T>(
+        &self,
+        mut f: impl FnMut(&PdfBackend) -> Result<T, AppError>,
+        retry_allowed: &dyn Fn() -> bool,
+    ) -> Result<T, AppError> {
+        let _activity = self.controller.begin_activity();
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let backend = match self.get_ready_backend() {
+                Ok(backend) => backend,
+                Err(err) => {
+                    if attempt == 1 && retry_allowed() && error_is_worker_death(&err) {
+                        continue;
+                    }
+                    return Err(err);
+                }
+            };
+            let res = f(&backend);
+            if let Err(ref err) = res {
+                if let PdfBackend::OutOfProcess(ref client) = backend {
+                    let crashed_reason = err
+                        .params
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|r| r == "plugin_worker_crashed");
+                    if !client.is_alive() || crashed_reason {
+                        self.controller.handle_dead_client(client);
+                    }
+                    if attempt == 1
+                        && retry_allowed()
+                        && error_is_worker_death(err)
+                        && !self.controller.document_encrypted.load(Ordering::Acquire)
+                    {
+                        continue;
+                    }
                 }
             }
+            return res;
         }
-        res
     }
 
     pub fn test_crash_worker(&self) -> Result<(), AppError> {
@@ -2099,7 +2297,7 @@ impl PdfViewerSession {
         }
 
         self.render_cache.get_or_render_with(key, cancel, || {
-            self.run_with_backend(|backend| {
+            self.run_with_backend_retry(|backend| {
                 backend.render_page_encoded(
                     req.page_index,
                     req.scale,
@@ -2139,6 +2337,7 @@ impl PdfViewerSession {
         rotation_deg: u16,
         cancel: &CancelToken,
     ) {
+        let _activity = self.controller.begin_activity();
         let Ok(backend) = self.get_ready_backend() else {
             return;
         };
@@ -2179,7 +2378,8 @@ impl PdfViewerSession {
                 return Ok(hit);
             }
         }
-        let spans = self.run_with_backend(|backend| backend.extract_page_text_spans(page_index))?;
+        let spans =
+            self.run_with_backend_retry(|backend| backend.extract_page_text_spans(page_index))?;
         let byte_size = estimate_text_spans_bytes(&spans);
         let mut cache = self.text_cache.lock().unwrap_or_else(|p| p.into_inner());
         cache.insert(page_index, spans.clone(), byte_size);
@@ -2196,7 +2396,8 @@ impl PdfViewerSession {
                 return Ok(hit);
             }
         }
-        let bbox = self.run_with_backend(|backend| backend.compute_page_content_box(page_index))?;
+        let bbox =
+            self.run_with_backend_retry(|backend| backend.compute_page_content_box(page_index))?;
         let mut cache = self
             .content_box_cache
             .lock()
@@ -2240,7 +2441,7 @@ impl PdfViewerSession {
                 return Ok(hit);
             }
         }
-        let links = self.run_with_backend(|backend| {
+        let links = self.run_with_backend_retry(|backend| {
             let ctx = self.get_or_build_link_context(backend)?;
             let raw_links = backend.extract_page_links_with_text(page_index)?;
             Ok(ctx.repair_page_links(page_index, raw_links))
@@ -2264,7 +2465,7 @@ impl PdfViewerSession {
             }
         }
         let annots =
-            self.run_with_backend(|backend| backend.extract_page_annotations(page_index))?;
+            self.run_with_backend_retry(|backend| backend.extract_page_annotations(page_index))?;
         let mut cache = self
             .annotations_cache
             .lock()
@@ -2307,7 +2508,7 @@ impl PdfViewerSession {
     }
 
     pub fn extract_attachment(&self, index: u32) -> Result<(String, Vec<u8>), AppError> {
-        self.run_with_backend(|backend| backend.extract_attachment(index))
+        self.run_with_backend_retry(|backend| backend.extract_attachment(index))
     }
 
     pub fn render_page_for_print(
@@ -2316,7 +2517,7 @@ impl PdfViewerSession {
         max_dim_px: u32,
         cancel: &CancelToken,
     ) -> Result<PdfRenderedPrintPage, AppError> {
-        self.run_with_backend(|backend| {
+        self.run_with_backend_retry(|backend| {
             backend.render_page_bgra_for_print(page_index, max_dim_px, cancel)
         })
     }
@@ -2328,7 +2529,7 @@ impl PdfViewerSession {
         whole_word: bool,
         cancel: &CancelToken,
     ) -> Result<PdfSearchResponse, AppError> {
-        self.run_with_backend(|backend| {
+        self.run_with_backend_retry(|backend| {
             backend.search_document_detailed(query, case_sensitive, whole_word, cancel)
         })
     }
@@ -2344,15 +2545,22 @@ impl PdfViewerSession {
         cancel: &CancelToken,
         sink: &dyn EventSink,
     ) -> Result<PdfSearchResponse, AppError> {
-        self.run_with_backend(|backend| {
-            backend.search_document_detailed_streaming(
-                query,
-                case_sensitive,
-                whole_word,
-                cancel,
-                Some((doc_id, request_id, sink)),
-            )
-        })
+        let counting = CountingSink {
+            inner: sink,
+            emitted: std::sync::atomic::AtomicUsize::new(0),
+        };
+        self.run_with_backend_inner(
+            |backend| {
+                backend.search_document_detailed_streaming(
+                    query,
+                    case_sensitive,
+                    whole_word,
+                    cancel,
+                    Some((doc_id, request_id, &counting)),
+                )
+            },
+            &|| counting.emitted.load(std::sync::atomic::Ordering::Relaxed) == 0,
+        )
     }
 
     pub fn get_info_resolved(&self) -> Result<PdfDocumentInfo, AppError> {
@@ -2466,9 +2674,46 @@ impl PdfViewerSession {
         cancel: &CancelToken,
         sink: &dyn EventSink,
     ) -> Result<usize, AppError> {
-        self.run_with_backend(|backend| {
-            backend.search_document(query, case_sensitive, doc_id, request_id, cancel, sink)
-        })
+        let counting = CountingSink {
+            inner: sink,
+            emitted: std::sync::atomic::AtomicUsize::new(0),
+        };
+        self.run_with_backend_inner(
+            |backend| {
+                backend.search_document(
+                    query,
+                    case_sensitive,
+                    doc_id,
+                    request_id,
+                    cancel,
+                    &counting,
+                )
+            },
+            &|| counting.emitted.load(std::sync::atomic::Ordering::Relaxed) == 0,
+        )
+    }
+}
+
+fn error_is_worker_death(err: &AppError) -> bool {
+    err.params
+        .get("worker_died")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// Counts streamed progress so a crashed streaming search is only retried
+/// when nothing was emitted yet (retrying after partial batches would
+/// duplicate hits in the UI).
+struct CountingSink<'a> {
+    inner: &'a dyn EventSink,
+    emitted: std::sync::atomic::AtomicUsize,
+}
+
+impl EventSink for CountingSink<'_> {
+    fn emit(&self, event: omniview_core::EngineEvent) {
+        self.emitted
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.emit(event);
     }
 }
 
@@ -2824,7 +3069,7 @@ impl DocumentSession for PdfViewerSession {
             .unwrap_or_else(|p| p.into_inner())
             .clear();
         self.render_cache.evict_session(self.session_id);
-        self.controller.hibernate_worker();
+        self.controller.try_hibernate(HibernateReason::Trim, None);
     }
 }
 
@@ -4182,5 +4427,134 @@ mod tests {
 
         let init_after = session.initial_info().expect("initial_info after cache");
         assert!(init_after.details_complete);
+    }
+    #[cfg(unix)]
+    fn fake_worker_config(crash_state: Option<&Path>) -> PdfWorkerConfig {
+        let script = r#"
+import json, os, struct, sys
+crash_state = sys.argv[1]
+inp = sys.stdin.buffer
+out = sys.stdout.buffer
+def read_frame():
+    header = inp.read(17)
+    if len(header) < 17:
+        return None
+    req_id = struct.unpack('<Q', header[4:12])[0]
+    kind = header[12]
+    length = struct.unpack('<I', header[13:17])[0]
+    payload = inp.read(length) if length else b''
+    return req_id, kind, payload
+def write_frame(req_id, kind, payload):
+    out.write(b'OVPF' + struct.pack('<Q', req_id) + bytes([kind]) + struct.pack('<I', len(payload)) + payload)
+    out.flush()
+read_frame()
+write_frame(0, 8, json.dumps({"protocol_version": 1}).encode())
+while True:
+    frame = read_frame()
+    if frame is None:
+        break
+    req_id, kind, payload = frame
+    if kind == 7:
+        break
+    if kind == 2:
+        write_frame(req_id, 3, json.dumps({"status": "ok", "data": {"is_streaming": False}}).encode())
+        continue
+    req = json.loads(payload.decode())
+    if req.get("op") == "render_page":
+        if crash_state != "-" and not os.path.exists(crash_state):
+            open(crash_state, "w").write("crashed")
+            sys.exit(139)
+        body = b"\x89PNG\r\n\x1a\nfake"
+        write_frame(req_id, 4, struct.pack('<I', 9) + b"image/png" + body)
+    elif req.get("op") == "open_local":
+        write_frame(req_id, 3, json.dumps({"status": "ok", "data": {"is_streaming": False}}).encode())
+    else:
+        write_frame(req_id, 3, json.dumps({"status": "ok", "data": {}}).encode())
+"#;
+        let path = std::env::temp_dir().join(format!(
+            "omniview-fake-pdf-session-worker-{}.py",
+            std::process::id()
+        ));
+        std::fs::write(&path, script).expect("write fake worker");
+        let python = std::env::var_os("PATH")
+            .and_then(|paths| {
+                std::env::split_paths(&paths)
+                    .map(|dir| dir.join("python3"))
+                    .find(|candidate| candidate.is_file())
+            })
+            .expect("python3 on PATH");
+        let mut config = PdfWorkerConfig::for_executable(python);
+        config.args = vec![
+            path.to_string_lossy().into_owned(),
+            crash_state
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "-".to_string()),
+        ];
+        config
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crashed_worker_request_retries_once_on_fresh_worker() {
+        let crash_state = std::env::temp_dir().join(format!(
+            "omniview-fake-pdf-crash-state-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&crash_state);
+        let handle: Arc<dyn ResourceHandle> = Arc::new(MemPdf {
+            uri: ResourceUri::parse("file:///tmp/fake.pdf").expect("uri"),
+            bytes: b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n10\n%%EOF\n"
+                .to_vec(),
+        });
+        let session = PdfViewerSession::open_isolated(
+            handle,
+            "fake.pdf".into(),
+            Some(Path::new("pdfium.dll")),
+            fake_worker_config(Some(&crash_state)),
+        )
+        .expect("open with fake worker");
+        let (bytes, mime) = session
+            .render_page(0, 1.0, &CancelToken::new())
+            .expect("render must retry once after worker crash");
+        assert_eq!(mime, "image/png");
+        assert!(bytes.starts_with(b"\x89PNG"));
+        assert!(crash_state.exists(), "first worker really crashed");
+        let _ = std::fs::remove_file(&crash_state);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn controller_hibernate_refuses_busy_and_relocks_encrypted_under_pressure() {
+        let (client, _outcome) = PdfWorkerClient::spawn_and_open_memory(
+            &fake_worker_config(None),
+            Path::new("pdfium.dll"),
+            b"%PDF-1.4 fake",
+            None,
+        )
+        .expect("spawn fake worker");
+        let controller = Arc::new(SessionWorkerController {
+            session_id: 4242,
+            state: Mutex::new(PdfState::Ready {
+                backend: PdfBackend::OutOfProcess(client),
+                library_path: PathBuf::from("pdfium.dll"),
+            }),
+            document_encrypted: AtomicBool::new(true),
+            worker_registry: None,
+            activity: Mutex::new(WorkerActivity::default()),
+            activity_cv: Condvar::new(),
+            last_used: Mutex::new(Instant::now()),
+        });
+        // Busy: no reason may hibernate.
+        let guard = controller.begin_activity();
+        assert!(!controller.try_hibernate(HibernateReason::Trim, None));
+        assert!(!controller.try_hibernate(HibernateReason::Capacity, None));
+        drop(guard);
+        // Idle encrypted: gentle TTL refuses, capacity reclaims + re-locks.
+        assert!(!controller.try_hibernate(HibernateReason::IdleTtl, None));
+        assert!(controller.try_hibernate(HibernateReason::Capacity, None));
+        assert!(matches!(
+            *controller.state.lock().unwrap(),
+            PdfState::Locked { .. }
+        ));
     }
 }

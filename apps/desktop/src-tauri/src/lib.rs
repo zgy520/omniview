@@ -106,9 +106,18 @@ pub fn run() {
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
             let sink = Arc::new(TauriEventSink::new(handle.clone()));
-            let pdf_worker = std::env::current_exe()
-                .ok()
-                .map(PdfWorkerConfig::for_executable);
+            // PDF parsing must run out-of-process. If the executable path
+            // cannot be resolved we degrade to in-process parsing, but never
+            // silently: log it so the loss of crash isolation is diagnosable.
+            let pdf_worker = match std::env::current_exe() {
+                Ok(exe) => Some(PdfWorkerConfig::for_executable(exe)),
+                Err(err) => {
+                    eprintln!(
+                        "omniview: current_exe failed ({err}); PDF worker disabled, falling back to in-process PDF parsing without crash isolation"
+                    );
+                    None
+                }
+            };
             let engine = Arc::new(
                 create_desktop_engine_with_pdf_worker(host, sink, pdf_worker)
                     .map_err(|e| std::io::Error::other(e.to_string()))?,

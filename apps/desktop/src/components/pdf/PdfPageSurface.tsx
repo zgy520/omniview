@@ -180,6 +180,30 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   const latestPendingCropRef = useRef<string | null>(null);
   latestPendingHiRef.current = pendingHiSrc;
   latestPendingCropRef.current = pendingCrop?.src ?? null;
+  // Bounded image-load retry: a worker crash/restart can make the first
+  // asset request fail transiently. Retry the same deterministic URL at
+  // most twice with backoff; never loop forever on a genuinely broken page.
+  const MAX_IMAGE_RETRIES = 2;
+  const [lowRetryAttempt, setLowRetryAttempt] = useState(0);
+  const retryTimersRef = useRef<number[]>([]);
+  const hiRetryRef = useRef<{ src: string; count: number }>({ src: '', count: 0 });
+  const cropRetryRef = useRef<{ src: string; count: number }>({ src: '', count: 0 });
+  const desiredHiSrcRef = useRef<string | null>(null);
+  const desiredCropSrcRef = useRef<string | null>(null);
+  const scheduleRetry = (fn: () => void, attempt: number) => {
+    const timer = window.setTimeout(fn, 350 * (attempt + 1));
+    retryTimersRef.current.push(timer);
+  };
+  useEffect(
+    () => () => {
+      retryTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+      retryTimersRef.current = [];
+    },
+    [],
+  );
+  useEffect(() => {
+    setLowRetryAttempt(0);
+  }, [lowSrc]);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -262,6 +286,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
       priority: 'high',
       lossless,
     });
+    desiredHiSrcRef.current = nextUrl;
     const timer = window.setTimeout(() => {
       if (!cancelled) {
         setPendingHiSrc((prev) => (prev === nextUrl ? prev : nextUrl));
@@ -282,6 +307,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   // Scheme A: High-zoom cropped viewport rendering (>250% or >3072px physical) with cacheable URL.
   useEffect(() => {
     if (!needsCrop || !viewportCrop) {
+      desiredCropSrcRef.current = null;
       setCommittedCrop(null);
       setPendingCrop(null);
       return;
@@ -296,6 +322,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
           priority: 'high',
           lossless,
         });
+        desiredCropSrcRef.current = src;
         setPendingCrop({ src, crop: cropSnapshot });
       }
     }, 65);
@@ -474,10 +501,19 @@ export const PdfPageSurface = memo(function PdfPageSurface({
           className="absolute inset-0"
         >
           <img
+            key={`${lowSrc}#${lowRetryAttempt}`}
             src={lowSrc}
             alt={pageLabel}
             draggable={false}
             decoding="async"
+            onError={() => {
+              if (lowRetryAttempt < MAX_IMAGE_RETRIES) {
+                scheduleRetry(
+                  () => setLowRetryAttempt((attempt) => attempt + 1),
+                  lowRetryAttempt,
+                );
+              }
+            }}
             className="block h-full w-full select-none object-fill"
           />
 
@@ -494,7 +530,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
 
           {pendingHiSrc && (
             <img
-              key={pendingHiSrc}
+              key={`${pendingHiSrc}#${hiRetryRef.current.src === pendingHiSrc ? hiRetryRef.current.count : 0}`}
               data-testid={`pdf-page-hi-${metric.page_index}`}
               src={pendingHiSrc}
               alt=""
@@ -516,7 +552,23 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                 }
               }}
               onError={() => {
+                const failedSrc = pendingHiSrc;
                 setPendingHiSrc(null);
+                const retry =
+                  hiRetryRef.current.src === failedSrc
+                    ? hiRetryRef.current
+                    : { src: failedSrc, count: 0 };
+                if (retry.count < MAX_IMAGE_RETRIES) {
+                  hiRetryRef.current = { src: failedSrc, count: retry.count + 1 };
+                  scheduleRetry(() => {
+                    if (
+                      !unmountedRef.current &&
+                      desiredHiSrcRef.current === failedSrc
+                    ) {
+                      setPendingHiSrc(failedSrc);
+                    }
+                  }, retry.count);
+                }
               }}
               className="pointer-events-none absolute inset-0 block h-full w-full select-none object-fill opacity-0"
             />
@@ -541,7 +593,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
 
           {pendingCrop && (
             <img
-              key={pendingCrop.src}
+              key={`${pendingCrop.src}#${cropRetryRef.current.src === pendingCrop.src ? cropRetryRef.current.count : 0}`}
               data-testid={`pdf-page-crop-${metric.page_index}`}
               src={pendingCrop.src}
               alt=""
@@ -563,7 +615,26 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                 }
               }}
               onError={() => {
+                const failedCrop = pendingCrop;
                 setPendingCrop(null);
+                const retry =
+                  cropRetryRef.current.src === failedCrop.src
+                    ? cropRetryRef.current
+                    : { src: failedCrop.src, count: 0 };
+                if (retry.count < MAX_IMAGE_RETRIES) {
+                  cropRetryRef.current = {
+                    src: failedCrop.src,
+                    count: retry.count + 1,
+                  };
+                  scheduleRetry(() => {
+                    if (
+                      !unmountedRef.current &&
+                      desiredCropSrcRef.current === failedCrop.src
+                    ) {
+                      setPendingCrop(failedCrop);
+                    }
+                  }, retry.count);
+                }
               }}
               style={{
                 left: `${pendingCrop.crop.x * 100}%`,
