@@ -812,4 +812,191 @@ describe('shell hardening (review item 9)', () => {
     ]);
     expect(finalState.activeDocId).toBe(322);
   });
+
+  it('S6: 25-file launch batch streams finished tabs immediately with bounded concurrency (<= 4) while last file is slow', async () => {
+    const uris = Array.from({ length: 25 }, (_, i) => `file:///D:/batch/f${String(i + 1).padStart(2, '0')}.txt`);
+    vi.spyOn(engineClient, 'takeLaunchFileUris').mockResolvedValue(uris);
+    const recentSpy = vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let resolveLast!: (doc: DocOpenResponse) => void;
+
+    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        if (uri === uris[24]) {
+          return await new Promise<DocOpenResponse>((resolve) => {
+            resolveLast = resolve;
+          });
+        }
+        await Promise.resolve();
+        const idx = uris.indexOf(uri);
+        return makeDoc(500 + idx, uri, `f${String(idx + 1).padStart(2, '0')}.txt`);
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    await renderApp();
+
+    await waitFor(() => {
+      const st = useAppStore.getState();
+      const liveTabs = st.tabs.filter((tb) => !st.hibernatedDocIds.includes(tb.doc_id));
+      expect(liveTabs).toHaveLength(24);
+    });
+
+    const midState = useAppStore.getState();
+    expect(midState.tabs.map((tb) => tb.uri)).toEqual(uris);
+    expect(midState.activeDocId).toBe(500);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(recentSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveLast(makeDoc(524, uris[24], 'f25.txt'));
+    });
+
+    await waitFor(() => {
+      const st = useAppStore.getState();
+      const liveTabs = st.tabs.filter((tb) => !st.hibernatedDocIds.includes(tb.doc_id));
+      expect(liveTabs).toHaveLength(25);
+    });
+    expect(useAppStore.getState().tabs.map((tb) => tb.uri)).toEqual(uris);
+    expect(useAppStore.getState().activeDocId).toBe(500);
+    // 1 refresh from handleOpenMany for the whole 25-file batch + 1 from bootstrap non-core startup.
+    expect(recentSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('S6: slow first file and failing middle/last files never stall remaining files or steal user focus', async () => {
+    const uris = [
+      'file:///D:/batch/slow1.txt',
+      'file:///D:/batch/ok2.txt',
+      'file:///D:/batch/failMid.txt',
+      'file:///D:/batch/ok4.txt',
+      'file:///D:/batch/ok5.txt',
+      'file:///D:/batch/failLast.txt',
+    ];
+    vi.spyOn(engineClient, 'pickFileUris').mockResolvedValue(uris);
+
+    let resolveSlow1!: (doc: DocOpenResponse) => void;
+    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+      if (uri === uris[0]) {
+        return new Promise<DocOpenResponse>((resolve) => {
+          resolveSlow1 = resolve;
+        });
+      }
+      if (uri === uris[2] || uri === uris[5]) {
+        throw { code: 'FILE_NOT_FOUND', params: { uri }, recoverable: true };
+      }
+      const idx = uris.indexOf(uri);
+      return makeDoc(600 + idx, uri, uri.split('/').pop() ?? uri);
+    });
+
+    await renderApp();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Files (Ctrl+O)' }));
+
+    // ok2, ok4, ok5 become live and activeDocId promotes to ok2 while slow1 is still pending
+    await waitFor(() => {
+      const st = useAppStore.getState();
+      const liveTabs = st.tabs.filter((tb) => !st.hibernatedDocIds.includes(tb.doc_id));
+      expect(liveTabs.map((tb) => tb.uri)).toEqual([uris[1], uris[3], uris[4]]);
+    });
+    expect(useAppStore.getState().activeDocId).toBe(601);
+    expect(useAppStore.getState().tabs.map((tb) => tb.uri)).toEqual([uris[0], uris[1], uris[3], uris[4]]);
+    const banners = await screen.findAllByTestId('shell-error-banner');
+    expect(banners).toHaveLength(2);
+    expect(banners.map((b) => b.textContent).join(' ')).toContain('failMid.txt');
+    expect(banners.map((b) => b.textContent).join(' ')).toContain('failLast.txt');
+
+    // User manually switches focus to ok4; late arrival of slow1 must NOT steal focus back
+    act(() => {
+      useAppStore.getState().selectTab(603);
+    });
+    expect(useAppStore.getState().activeDocId).toBe(603);
+
+    await act(async () => {
+      resolveSlow1(makeDoc(600, uris[0], 'slow1.txt'));
+    });
+
+    await waitFor(() => {
+      const st = useAppStore.getState();
+      expect(st.hibernatedDocIds).toEqual([]);
+      expect(st.tabs.map((tb) => tb.doc_id)).toEqual([600, 601, 603, 604]);
+    });
+    expect(useAppStore.getState().activeDocId).toBe(603);
+  });
+
+  it('S6: failing first file removes placeholder cleanly and activates next ready file', async () => {
+    const uris = [
+      'file:///D:/batch/fail1.txt',
+      'file:///D:/batch/ok2.txt',
+      'file:///D:/batch/ok3.txt',
+    ];
+    vi.spyOn(engineClient, 'pickFileUris').mockResolvedValue(uris);
+    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+      if (uri === uris[0]) {
+        throw { code: 'FILE_NOT_FOUND', params: { uri }, recoverable: true };
+      }
+      const idx = uris.indexOf(uri);
+      return makeDoc(700 + idx, uri, uri.split('/').pop() ?? uri);
+    });
+
+    await renderApp();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Files (Ctrl+O)' }));
+
+    await waitFor(() => {
+      const st = useAppStore.getState();
+      expect(st.tabs.map((tb) => tb.uri)).toEqual([uris[1], uris[2]]);
+      expect(st.activeDocId).toBe(701);
+      expect(st.hibernatedDocIds).toEqual([]);
+    });
+    expect(await screen.findByTestId('shell-error-banner')).toHaveTextContent('fail1.txt');
+  });
+
+  it('S6: drag-and-drop burst via onOpenExternalUri coalesces into bounded batch with one recent refresh', async () => {
+    let externalHandler: ((uri: string) => void) | null = null;
+    vi.spyOn(engineClient, 'onOpenExternalUri').mockImplementation(async (cb) => {
+      externalHandler = cb;
+      return () => {};
+    });
+    const recentSpy = vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await Promise.resolve();
+        const idx = Number(uri.match(/drop-(\d+)\.txt/)?.[1] ?? 0);
+        return makeDoc(800 + idx, uri, `drop-${idx}.txt`);
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    await renderApp();
+    await waitFor(() => expect(externalHandler).not.toBeNull());
+    recentSpy.mockClear();
+
+    const dropUris = Array.from({ length: 10 }, (_, i) => `file:///D:/drop/drop-${i}.txt`);
+    act(() => {
+      for (const uri of dropUris) {
+        externalHandler?.(uri);
+      }
+    });
+
+    await waitFor(() => {
+      const st = useAppStore.getState();
+      const liveTabs = st.tabs.filter((tb) => !st.hibernatedDocIds.includes(tb.doc_id));
+      expect(liveTabs).toHaveLength(10);
+    });
+
+    const st = useAppStore.getState();
+    expect(st.tabs.map((tb) => tb.uri)).toEqual(dropUris);
+    expect(st.activeDocId).toBe(800);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(recentSpy).toHaveBeenCalledTimes(1);
+  });
 });

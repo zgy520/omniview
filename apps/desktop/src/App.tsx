@@ -67,7 +67,12 @@ import {
   sanitizeErrorParamsForDisplay,
 } from './utils/appError';
 import { focusFirstMenuItem, handleMenuKeyDown } from './utils/focusTrap';
-import { attemptSessionCandidates, settled, withDeadline } from './utils/startup';
+import {
+  attemptSessionCandidates,
+  runBoundedConcurrency,
+  settled,
+  withDeadline,
+} from './utils/startup';
 import {
   DEFAULT_SNAPSHOT_SHORTCUT,
   DISMISS_PRIORITY,
@@ -96,6 +101,8 @@ const THEME_SWATCHES: { id: ThemeId; bg: string; fg: string }[] = [
 ];
 
 const THEME_IDS: ThemeId[] = ['light', 'paper', 'sepia', 'dark'];
+const BATCH_OPEN_CONCURRENCY = 4;
+const EXTERNAL_URI_BATCH_MS = 20;
 
 function formatHumanFileSize(bytes: number | null, locale: string): string {
   if (bytes === null) return '';
@@ -262,6 +269,14 @@ export function App() {
   const closingDocIdsRef = useRef<Set<number>>(new Set());
   const closedBeforeHydrationUrisRef = useRef<Set<string>>(new Set());
   const replaceTabSeqRef = useRef<Map<number, number>>(new Map());
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const persistWorkspaceSession = useCallback(async () => {
     if (!restoreSessionRef.current || !sessionHydratedRef.current) return;
@@ -309,7 +324,24 @@ export function App() {
     setLocale(i18n.language);
     let cancelled = false;
     let timerId: number | undefined;
+    let externalUriBatch: string[] = [];
+    let externalUriTimer: number | null = null;
     const unlisteners: Array<() => void> = [];
+
+    const flushExternalUriBatch = () => {
+      if (externalUriTimer !== null) {
+        window.clearTimeout(externalUriTimer);
+        externalUriTimer = null;
+      }
+      const batch = externalUriBatch;
+      externalUriBatch = [];
+      if (cancelled || batch.length === 0) return;
+      if (batch.length === 1) {
+        void openUriRef.current(batch[0]);
+      } else {
+        void openManyRef.current(batch);
+      }
+    };
 
     // Startup order: (1) event listeners, so a second-instance open, drag-drop
     // or close request can never arrive before anyone is listening (the Rust
@@ -340,7 +372,11 @@ export function App() {
         ),
         register(
           engineClient.onOpenExternalUri((uri) => {
-            if (!cancelled) void openUriRef.current(uri);
+            if (cancelled || !uri) return;
+            externalUriBatch.push(uri);
+            if (externalUriTimer === null) {
+              externalUriTimer = window.setTimeout(flushExternalUriBatch, EXTERNAL_URI_BATCH_MS);
+            }
           }),
         ),
         register(
@@ -659,6 +695,11 @@ export function App() {
     return () => {
       cancelled = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
+      if (externalUriTimer !== null) {
+        window.clearTimeout(externalUriTimer);
+        externalUriTimer = null;
+      }
+      externalUriBatch = [];
       for (const unlisten of unlisteners) unlisten();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1008,83 +1049,191 @@ export function App() {
   }
 
   /**
-   * Opens several files: the first immediately (it is what the user is
-   * waiting for), the rest in parallel, tabs in the requested order, one
-   * recent-list refresh at the end. One failure never blocks the others.
+   * Opens several files: inserts ordered placeholders immediately so tabs
+   * appear in requested order, opens up to `BATCH_OPEN_CONCURRENCY` files in
+   * parallel, promotes each tab as soon as it finishes without waiting for
+   * slower files, and refreshes the recent list once at the end.
    */
   async function handleOpenMany(uris: string[]): Promise<boolean> {
     const unique = [...new Set(uris.filter((uri) => uri.length > 0))];
     if (unique.length === 0) return false;
-    const [first, ...rest] = unique;
-    let anyOpened = await openUriInternal(first);
-    if (rest.length > 0) {
-      // Open in parallel but insert in request order: collect first, then add.
-      const results = await Promise.all(
-        rest.map(async (uri) => {
-          const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
-          if (existing) {
-            if (useAppStore.getState().hibernatedDocIds.includes(existing.doc_id)) {
-              await wakeTabIfHibernated(existing.doc_id);
-            }
-            return { uri, opened: null as DocOpenResponse | null, startPerf: 0, existing: true };
-          }
-          try {
-            const startPerf = performance.now();
-            const opened = await engineClient.docOpen(uri);
-            return { uri, opened, startPerf, existing: false };
-          } catch (err) {
-            setLastError({ ...normalizeAppError(err), uri, retryKind: 'open' as const });
-            return { uri, opened: null, startPerf: 0, existing: false };
-          }
-        }),
-      );
-      for (const result of results) {
-        if (result.opened) {
-          clearShellErrorsForUri(result.uri);
-          clearShellErrorsForUri(result.opened.uri);
-          const duplicate = useAppStore
-            .getState()
-            .tabs.find(
-              (tb) => tb.uri === result.opened!.uri && tb.doc_id !== result.opened!.doc_id,
-            );
-          if (duplicate) {
-            if (useAppStore.getState().hibernatedDocIds.includes(duplicate.doc_id)) {
-              const replaced = replaceTab(duplicate.doc_id, result.opened);
-              if (replaced) {
-                useAppStore.getState().setDocStartPerf(result.opened.doc_id, result.startPerf);
-              } else {
-                const live = useAppStore
-                  .getState()
-                  .tabs.find((tb) => tb.uri === result.opened!.uri);
-                if (live) {
-                  void engineClient.docClose(result.opened.doc_id).catch(() => {});
-                } else {
-                  const inserted = openTab(result.opened, { activate: false });
-                  if (inserted) {
-                    useAppStore.getState().setDocStartPerf(result.opened.doc_id, result.startPerf);
-                  } else {
-                    void engineClient.docClose(result.opened.doc_id).catch(() => {});
-                  }
-                }
-              }
-            } else {
-              void engineClient.docClose(result.opened.doc_id).catch(() => {});
-            }
-          } else {
-            const inserted = openTab(result.opened, { activate: false });
-            if (inserted) {
-              useAppStore.getState().setDocStartPerf(result.opened.doc_id, result.startPerf);
-            } else {
-              void engineClient.docClose(result.opened.doc_id).catch(() => {});
-            }
-          }
-          anyOpened = true;
-        } else if (result.existing) {
+    if (unique.length === 1) {
+      const opened = await openUriInternal(unique[0], { activate: true });
+      if (opened && mountedRef.current) await refreshRecentFiles();
+      return opened;
+    }
+
+    if (useAppStore.getState().trayHibernated) {
+      setTrayHibernated(false);
+    }
+
+    const initialState = useAppStore.getState();
+    const newPlaceholders: DocOpenResponse[] = [];
+    const tasks: Array<{ uri: string; placeholderId: number; isNewPlaceholder: boolean }> = [];
+    let firstTargetId: number | null = null;
+    let firstIsAlreadyLive = false;
+    let anyOpened = false;
+
+    for (const uri of unique) {
+      const existing = initialState.tabs.find((tb) => tb.uri === uri);
+      if (existing) {
+        if (firstTargetId === null) firstTargetId = existing.doc_id;
+        if (initialState.hibernatedDocIds.includes(existing.doc_id)) {
+          tasks.push({ uri, placeholderId: existing.doc_id, isNewPlaceholder: false });
+        } else {
+          if (firstTargetId === existing.doc_id) firstIsAlreadyLive = true;
           anyOpened = true;
         }
+      } else {
+        const placeholderId = allocateDormantDocId();
+        newPlaceholders.push(createDormantTabPlaceholder(uri, placeholderId));
+        tasks.push({ uri, placeholderId, isNewPlaceholder: true });
+        if (firstTargetId === null) firstTargetId = placeholderId;
       }
     }
-    if (anyOpened) await refreshRecentFiles();
+
+    let preMarkedFirstId: number | null = null;
+    if (firstTargetId !== null && !firstIsAlreadyLive && !wakingDocIdsRef.current.has(firstTargetId)) {
+      wakingDocIdsRef.current.add(firstTargetId);
+      preMarkedFirstId = firstTargetId;
+    }
+
+    if (newPlaceholders.length > 0) {
+      appendDormantTabs(
+        newPlaceholders,
+        firstTargetId !== null ? { activateDocId: firstTargetId } : undefined,
+      );
+    } else if (firstTargetId !== null) {
+      selectTab(firstTargetId);
+    }
+
+    let batchPendingActiveId: number | null = !firstIsAlreadyLive ? firstTargetId : null;
+
+    try {
+      await runBoundedConcurrency(tasks, BATCH_OPEN_CONCURRENCY, async (task) => {
+        if (!mountedRef.current) return;
+        const stillInTabs = useAppStore
+          .getState()
+          .tabs.some((tb) => tb.doc_id === task.placeholderId);
+        if (!stillInTabs) {
+          if (preMarkedFirstId === task.placeholderId) {
+            wakingDocIdsRef.current.delete(task.placeholderId);
+            preMarkedFirstId = null;
+          }
+          return;
+        }
+        if (
+          wakingDocIdsRef.current.has(task.placeholderId) &&
+          task.placeholderId !== preMarkedFirstId
+        ) {
+          return;
+        }
+
+        if (preMarkedFirstId === task.placeholderId) {
+          preMarkedFirstId = null;
+        }
+        wakingDocIdsRef.current.add(task.placeholderId);
+        setWakingDocIds((ids) =>
+          ids.includes(task.placeholderId) ? ids : [...ids, task.placeholderId],
+        );
+
+        try {
+          const startPerf = performance.now();
+          const opened = await engineClient.docOpen(task.uri);
+          if (!mountedRef.current || useAppStore.getState().trayHibernated) {
+            void engineClient.docClose(opened.doc_id).catch(() => {});
+            return;
+          }
+
+          clearShellErrorsForUri(task.uri);
+          clearShellErrorsForUri(opened.uri);
+
+          const curState = useAppStore.getState();
+          if (!curState.tabs.some((tb) => tb.doc_id === task.placeholderId)) {
+            void engineClient.docClose(opened.doc_id).catch(() => {});
+            return;
+          }
+
+          const duplicate = curState.tabs.find(
+            (tb) => tb.doc_id !== task.placeholderId && tb.uri === opened.uri,
+          );
+          if (duplicate) {
+            void engineClient.docClose(opened.doc_id).catch(() => {});
+            if (task.isNewPlaceholder) {
+              closeTab(task.placeholderId);
+            }
+            if (
+              batchPendingActiveId !== null &&
+              curState.activeDocId === batchPendingActiveId &&
+              batchPendingActiveId === task.placeholderId
+            ) {
+              selectTab(duplicate.doc_id);
+              batchPendingActiveId = null;
+            }
+            anyOpened = true;
+            return;
+          }
+
+          const wasPendingAnchor =
+            batchPendingActiveId !== null && curState.activeDocId === batchPendingActiveId;
+          const replaced = replaceTab(task.placeholderId, opened);
+          if (!replaced) {
+            void engineClient.docClose(opened.doc_id).catch(() => {});
+            return;
+          }
+
+          useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+          anyOpened = true;
+
+          if (task.placeholderId === batchPendingActiveId) {
+            batchPendingActiveId = null;
+          } else if (wasPendingAnchor) {
+            selectTab(opened.doc_id);
+            batchPendingActiveId = null;
+          }
+        } catch (err) {
+          if (!mountedRef.current) return;
+          setLastError({ ...normalizeAppError(err), uri: task.uri, retryKind: 'open' as const });
+          const curState = useAppStore.getState();
+          if (task.isNewPlaceholder && curState.tabs.some((tb) => tb.doc_id === task.placeholderId)) {
+            const wasPendingActive = batchPendingActiveId === task.placeholderId;
+            const wasActive = curState.activeDocId === task.placeholderId;
+            closeTab(task.placeholderId);
+            if (wasPendingActive || wasActive) {
+              const afterState = useAppStore.getState();
+              const liveTab = afterState.tabs.find(
+                (tb) => !afterState.hibernatedDocIds.includes(tb.doc_id),
+              );
+              if (liveTab) {
+                selectTab(liveTab.doc_id);
+                batchPendingActiveId = null;
+              } else {
+                const nextTask = tasks.find((tk) =>
+                  afterState.tabs.some((tb) => tb.doc_id === tk.placeholderId),
+                );
+                if (nextTask) {
+                  selectTab(nextTask.placeholderId);
+                  if (wasPendingActive) batchPendingActiveId = nextTask.placeholderId;
+                } else {
+                  batchPendingActiveId = null;
+                }
+              }
+            }
+          } else if (!task.isNewPlaceholder) {
+            setWakeError(task.placeholderId, normalizeAppError(err));
+          }
+        } finally {
+          wakingDocIdsRef.current.delete(task.placeholderId);
+          setWakingDocIds((ids) => ids.filter((id) => id !== task.placeholderId));
+        }
+      });
+    } finally {
+      if (preMarkedFirstId !== null) {
+        wakingDocIdsRef.current.delete(preMarkedFirstId);
+      }
+    }
+
+    if (anyOpened && mountedRef.current) await refreshRecentFiles();
     return anyOpened;
   }
   openManyRef.current = handleOpenMany;

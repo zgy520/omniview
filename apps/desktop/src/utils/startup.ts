@@ -119,3 +119,27 @@ export async function attemptSessionCandidates<T>(
   }
   return { opened: null, openedUri: null, failedUris, timedOutUris };
 }
+
+/**
+ * Runs `worker` over `items` with at most `concurrency` invocations in flight
+ * at once. Each item settles independently so a slow or failing item never
+ * stalls the remaining worker slots.
+ */
+export async function runBoundedConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const limit = Math.max(1, Math.min(Math.trunc(concurrency), items.length));
+  let nextIndex = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex;
+        nextIndex += 1;
+        await worker(items[idx], idx);
+      }
+    }),
+  );
+}
