@@ -651,6 +651,7 @@
     "code_line_numbers": "Code-Zeilennr.",
     "media_unavailable": "Eingebettetes Medium nicht abspielbar.",
     "missing_anchor_hint": "Zielanker nicht gefunden; Kapitelanfang geöffnet.",
+    "stale_anchor_hint": "Der gespeicherte Leseanker ist ungültig oder liegt außerhalb des Buchs.",
     "fxl_zoom_fit_short": "Einpassen",
     "bookmark_untitled_chapter": "Kapitel {index}",
     "bookmark_title_with_excerpt": "{chapter} – {excerpt}",

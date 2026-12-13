@@ -37,6 +37,7 @@ interface EpubContentInteractionsOptions {
     targetSpine: number,
     targetBlock?: number,
     targetFragment?: string | null,
+    targetCharOffset?: number,
   ) => void;
 }
 

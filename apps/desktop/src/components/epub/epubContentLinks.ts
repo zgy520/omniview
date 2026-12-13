@@ -1,3 +1,5 @@
+import { computeCharOffsetInBlock } from './epubPagination';
+
 /**
  * Recognising and extracting footnote / cross-reference targets in rendered chapter content,
  * and locating a selection by block. Pure DOM helpers, no React.
@@ -85,12 +87,6 @@ export function resolveSelectionBlockAndOffset(
   }
   const parsed = Number(blockEl.getAttribute('data-ov-block'));
   const blockIndex = Number.isNaN(parsed) ? 0 : parsed;
-  try {
-    const preRange = blockEl.ownerDocument.createRange();
-    preRange.selectNodeContents(blockEl);
-    preRange.setEnd(range.startContainer, range.startOffset);
-    return { blockIndex, charOffset: preRange.toString().length };
-  } catch {
-    return { blockIndex, charOffset: 0 };
-  }
+  const charOffset = computeCharOffsetInBlock(blockEl, range.startContainer, range.startOffset);
+  return { blockIndex, charOffset };
 }

@@ -59,6 +59,8 @@ interface EpubChapterDecorationsOptions {
   theme: ThemeId;
   missingAnchorToast: boolean;
   setMissingAnchorToast: Dispatch<SetStateAction<boolean>>;
+  staleAnchorToast: boolean;
+  setStaleAnchorToast: Dispatch<SetStateAction<boolean>>;
   setLayoutTick: Dispatch<SetStateAction<number>>;
   /** Changes when a book frame of the stage becomes ready (see EpubViewer). */
   frameEpoch: number;
@@ -80,6 +82,8 @@ export function useEpubChapterDecorations({
   theme,
   missingAnchorToast,
   setMissingAnchorToast,
+  staleAnchorToast,
+  setStaleAnchorToast,
   setLayoutTick,
   frameEpoch,
 }: EpubChapterDecorationsOptions) {
@@ -145,12 +149,18 @@ export function useEpubChapterDecorations({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [processedHtml, chapter?.spine_index, frameEpoch]);
 
-  // Auto-dismiss missing anchor hint toast
+  // Auto-dismiss missing/stale anchor hint toasts
   useEffect(() => {
     if (!missingAnchorToast) return;
     const id = window.setTimeout(() => setMissingAnchorToast(false), 2400);
     return () => window.clearTimeout(id);
   }, [missingAnchorToast, setMissingAnchorToast]);
+
+  useEffect(() => {
+    if (!staleAnchorToast) return;
+    const id = window.setTimeout(() => setStaleAnchorToast(false), 3000);
+    return () => window.clearTimeout(id);
+  }, [staleAnchorToast, setStaleAnchorToast]);
 
   // Attach graceful offline/unsupported media fallback notice for <audio>/<video>
   useEffect(() => {

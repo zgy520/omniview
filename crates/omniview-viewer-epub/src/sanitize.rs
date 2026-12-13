@@ -1,6 +1,7 @@
 use crate::archive::{decode_text_bytes, resolve_relative_archive_path, EpubArchive};
 pub use crate::cfi::{
-    format_epub_cfi, format_epub_cfi_offset, parse_epub_cfi, parse_epub_cfi_full,
+    extract_raw_block_cfi_infos, format_epub_cfi, format_epub_cfi_offset, parse_epub_cfi,
+    parse_epub_cfi_full, RawBlockCfiInfo,
 };
 use crate::css::{
     has_unsafe_css_value, sanitize_and_scope_css_with_options, sanitize_inline_style_for,
@@ -537,7 +538,6 @@ pub fn sanitize_chapter_html_with(raw_xhtml: &str, chapter_path: &str, opts: Css
         "role",
         "epub:type",
         "data-type",
-        "data-ov-block",
     ]);
 
     for &tag in MATHML_TAGS {
@@ -920,12 +920,13 @@ pub fn sanitize_chapter_html_with(raw_xhtml: &str, chapter_path: &str, opts: Css
         Some(Cow::Borrowed(value))
     });
 
+    let raw_blocks = extract_raw_block_cfi_infos(raw_xhtml);
     let pre_clean_prefixed = normalize_prefixed_mathml(body);
     let pre_clean_math = rewrite_mfenced_in_mathml(&pre_clean_prefixed);
     let sanitized = builder.clean(&pre_clean_math).to_string();
     let with_async_img = inject_img_async_decoding(&sanitized);
     let with_eq_imgs = annotate_equation_images(&with_async_img);
-    let annotated = annotate_blocks_for_cfi(&with_eq_imgs);
+    let annotated = annotate_blocks_for_cfi(&with_eq_imgs, &raw_blocks);
     wrap_tables_for_horizontal_scroll(&annotated)
 }
 
@@ -1594,30 +1595,84 @@ fn extract_body_inner(raw: &str) -> &str {
     raw
 }
 
-fn annotate_blocks_for_cfi(html: &str) -> String {
-    const BLOCK_PREFIXES: &[&str] = &[
-        "<p",
-        "<h1",
-        "<h2",
-        "<h3",
-        "<h4",
-        "<h5",
-        "<h6",
-        "<blockquote",
-        "<pre",
-        "<figure",
-        "<table",
-        "<li",
+fn extract_open_tag_id(html: &str, tag_start: usize) -> Option<&str> {
+    let tag_end = find_tag_end(html, tag_start)?;
+    let tag_slice = &html[tag_start..tag_end];
+    let bytes = tag_slice.as_bytes();
+    let needle = "id=\"";
+    let mut cursor = 0usize;
+    while let Some(rel) = tag_slice[cursor..].find(needle) {
+        let attr_start = cursor + rel;
+        let has_boundary = attr_start > 0 && bytes[attr_start - 1].is_ascii_whitespace();
+        let val_start = attr_start + needle.len();
+        if has_boundary {
+            if let Some(close_rel) = tag_slice[val_start..].find('"') {
+                let val = tag_slice[val_start..val_start + close_rel].trim();
+                return (!val.is_empty()).then_some(val);
+            }
+        }
+        cursor = val_start;
+    }
+    None
+}
+
+fn match_raw_cfi_path<'a>(
+    tag_lower: &str,
+    tag_id: Option<&str>,
+    raw_blocks: &'a [RawBlockCfiInfo],
+    raw_cursor: &mut usize,
+) -> Option<&'a str> {
+    if let Some(id_val) = tag_id {
+        if let Some(pos) = raw_blocks[*raw_cursor..]
+            .iter()
+            .position(|b| b.id.as_deref() == Some(id_val) && b.tag_lower == tag_lower)
+        {
+            let matched = &raw_blocks[*raw_cursor + pos];
+            *raw_cursor = *raw_cursor + pos + 1;
+            return Some(&matched.cfi_path);
+        }
+    }
+    let lookahead_end = (*raw_cursor + 8).min(raw_blocks.len());
+    if let Some(pos) = raw_blocks[*raw_cursor..lookahead_end]
+        .iter()
+        .position(|b| b.tag_lower == tag_lower)
+    {
+        let matched = &raw_blocks[*raw_cursor + pos];
+        *raw_cursor = *raw_cursor + pos + 1;
+        return Some(&matched.cfi_path);
+    }
+    None
+}
+
+fn escape_cfi_path_attr(path: &str) -> String {
+    path.replace('&', "&amp;").replace('"', "&quot;")
+}
+
+fn annotate_blocks_for_cfi(html: &str, raw_blocks: &[RawBlockCfiInfo]) -> String {
+    const BLOCK_PREFIXES: &[(&str, &str)] = &[
+        ("<p", "p"),
+        ("<h1", "h1"),
+        ("<h2", "h2"),
+        ("<h3", "h3"),
+        ("<h4", "h4"),
+        ("<h5", "h5"),
+        ("<h6", "h6"),
+        ("<blockquote", "blockquote"),
+        ("<pre", "pre"),
+        ("<figure", "figure"),
+        ("<table", "table"),
+        ("<li", "li"),
     ];
     let mut out = String::with_capacity(html.len() + 256);
     let mut cursor = 0usize;
     let mut block_idx = 0usize;
+    let mut raw_cursor = 0usize;
 
     while let Some(rel_lt) = html[cursor..].find('<') {
         let abs_lt = cursor + rel_lt;
         out.push_str(&html[cursor..abs_lt]);
         let rest_bytes = html.as_bytes();
-        let matched = BLOCK_PREFIXES.iter().find(|&&prefix| {
+        let matched = BLOCK_PREFIXES.iter().find(|&&(prefix, _)| {
             let p_bytes = prefix.as_bytes();
             rest_bytes.len() > abs_lt + p_bytes.len()
                 && rest_bytes[abs_lt..abs_lt + p_bytes.len()].eq_ignore_ascii_case(p_bytes)
@@ -1626,9 +1681,18 @@ fn annotate_blocks_for_cfi(html: &str) -> String {
                     b'>' | b' ' | b'\t' | b'\n' | b'\r'
                 )
         });
-        if let Some(&prefix) = matched {
+        if let Some(&(prefix, tag_lower)) = matched {
             out.push_str(prefix);
             out.push_str(&format!(" data-ov-block=\"{block_idx}\""));
+            let tag_id = extract_open_tag_id(html, abs_lt);
+            if let Some(cfi_path) =
+                match_raw_cfi_path(tag_lower, tag_id, raw_blocks, &mut raw_cursor)
+            {
+                out.push_str(&format!(
+                    " data-ov-cfi-path=\"{}\"",
+                    escape_cfi_path_attr(cfi_path)
+                ));
+            }
             block_idx += 1;
             cursor = abs_lt + prefix.len();
         } else {
@@ -1638,17 +1702,18 @@ fn annotate_blocks_for_cfi(html: &str) -> String {
     }
     out.push_str(&html[cursor..]);
     if block_idx == 0 {
-        return annotate_leaf_div_blocks(&out);
+        return annotate_leaf_div_blocks(&out, raw_blocks);
     }
     out
 }
 
-fn annotate_leaf_div_blocks(html: &str) -> String {
+fn annotate_leaf_div_blocks(html: &str, raw_blocks: &[RawBlockCfiInfo]) -> String {
     let lower = html.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut out = String::with_capacity(html.len() + 128);
     let mut cursor = 0usize;
     let mut block_idx = 0usize;
+    let mut raw_cursor = 0usize;
 
     while let Some(rel_lt) = lower[cursor..].find("<div") {
         let abs_lt = cursor + rel_lt;
@@ -1673,6 +1738,13 @@ fn annotate_leaf_div_blocks(html: &str) -> String {
         if is_leaf_div {
             out.push_str(&html[cursor..abs_lt + 4]);
             out.push_str(&format!(" data-ov-block=\"{block_idx}\""));
+            let tag_id = extract_open_tag_id(html, abs_lt);
+            if let Some(cfi_path) = match_raw_cfi_path("div", tag_id, raw_blocks, &mut raw_cursor) {
+                out.push_str(&format!(
+                    " data-ov-cfi-path=\"{}\"",
+                    escape_cfi_path_attr(cfi_path)
+                ));
+            }
             block_idx += 1;
             cursor = abs_lt + 4;
         } else {
@@ -2078,10 +2150,31 @@ mod tests {
     fn annotates_leaf_div_blocks_when_chapter_lacks_semantic_block_tags() {
         let html = r#"<body><div class="wrapper"><div class="line">Alpha</div><div class="line">Beta</div></div></body>"#;
         let clean = sanitize_chapter_html(html, "OEBPS/divonly.xhtml");
-        assert!(clean.contains("<div data-ov-block=\"0\" class=\"line\">Alpha</div>"));
-        assert!(clean.contains("<div data-ov-block=\"1\" class=\"line\">Beta</div>"));
+        assert!(clean.contains(
+            "<div data-ov-block=\"0\" data-ov-cfi-path=\"/4/2/2\" class=\"line\">Alpha</div>"
+        ));
+        assert!(clean.contains(
+            "<div data-ov-block=\"1\" data-ov-cfi-path=\"/4/2/4\" class=\"line\">Beta</div>"
+        ));
         assert!(!clean.contains("data-ov-block=\"2\""));
-        assert!(!clean.contains("<div data-ov-block=\"0\" class=\"wrapper\""));
+        assert!(!clean.contains("data-ov-cfi-path=\"/4/2\""));
+    }
+
+    #[test]
+    fn strips_publisher_authored_ov_block_and_cfi_path_attributes() {
+        let html = r#"<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head>
+<body>
+  <script>alert(1)</script>
+  <p data-ov-block="99" data-ov-cfi-path="/4/999" id="real-p">Hello <span data-ov-block="5">spoofed</span> world</p>
+</body></html>"#;
+        let clean = sanitize_chapter_html(html, "OEBPS/spoof.xhtml");
+        assert!(!clean.contains("data-ov-block=\"99\""));
+        assert!(!clean.contains("data-ov-block=\"5\""));
+        assert!(!clean.contains("data-ov-cfi-path=\"/4/999\""));
+        assert!(clean.contains("data-ov-block=\"0\""));
+        assert!(clean.contains("data-ov-cfi-path=\"/4/4[real-p]\""));
+        assert!(clean.contains("<span>spoofed</span>"));
     }
 
     #[test]

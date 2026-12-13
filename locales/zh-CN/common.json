@@ -651,6 +651,7 @@
     "code_line_numbers": "代码行号",
     "media_unavailable": "内嵌音视频缺失或当前格式不支持播放。",
     "missing_anchor_hint": "原书未包含目标锚点，已打开本章开头。",
+    "stale_anchor_hint": "原位置锚点已失效或超出当前书籍范围。",
     "fxl_zoom_fit_short": "适应",
     "bookmark_untitled_chapter": "第 {index} 章",
     "bookmark_title_with_excerpt": "{chapter} — {excerpt}",

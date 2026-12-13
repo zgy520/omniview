@@ -24,7 +24,7 @@ import { formatInteger, formatPercent } from './epub/epubFormat';
 import {
   DEFAULT_EPUB_FONT_SIZE,
   computeBookProgressPercent,
-  formatEpubCfi,
+  formatStandardEpubCfi,
 } from './epub/epubPagination';
 import { wrapEpubChapterHtml } from './epub/epubRoot';
 import { useEpubBookmarks } from './epub/useEpubBookmarks';
@@ -142,6 +142,8 @@ export function EpubViewer({
     theme,
     missingAnchorToast: pos.missingAnchorToast,
     setMissingAnchorToast: pos.setMissingAnchorToast,
+    staleAnchorToast: pos.staleAnchorToast,
+    setStaleAnchorToast: pos.setStaleAnchorToast,
     setLayoutTick: pos.setLayoutTick,
     frameEpoch,
   });
@@ -192,7 +194,14 @@ export function EpubViewer({
   const { navigateWithHistory } = nav;
 
   const { bookmarks, handleAddBookmark, handleSelectBookmark, handleDeleteBookmark } =
-    useEpubBookmarks({ docId: tab.doc_id, chapterTitle: chapter?.title, navigateWithHistory });
+    useEpubBookmarks({
+      docId: tab.doc_id,
+      book,
+      chapterTitle: chapter?.title,
+      contentRef: pos.contentRef,
+      setStaleAnchorToast: pos.setStaleAnchorToast,
+      navigateWithHistory,
+    });
 
   const content = useEpubContentInteractions({
     docId: tab.doc_id,
@@ -539,7 +548,7 @@ export function EpubViewer({
             sidebarTab={sidebarTab}
             onChangeSidebarTab={setSidebarTab}
             bookmarks={bookmarks}
-            onAddCurrentBookmark={() => void handleAddBookmark(spineIndex, blockIndex)}
+            onAddCurrentBookmark={() => void handleAddBookmark(spineIndex, blockIndex, pos.charOffset)}
             onSelectBookmark={(bm) => void handleSelectBookmark(bm)}
             onDeleteBookmark={(id) => void handleDeleteBookmark(id)}
             searchHits={searchHits}
@@ -565,6 +574,15 @@ export function EpubViewer({
               className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-4 py-1 text-[11px] text-[var(--ov-muted)]"
             >
               {t('epub_viewer.missing_anchor_hint')}
+            </div>
+          )}
+          {pos.staleAnchorToast && (
+            <div
+              data-testid="epub-stale-anchor-toast"
+              role="status"
+              className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-4 py-1 text-[11px] text-[var(--ov-warn,var(--ov-muted))]"
+            >
+              {t('epub_viewer.stale_anchor_hint')}
             </div>
           )}
           {chapter && book && (
@@ -746,7 +764,14 @@ export function EpubViewer({
         onCopyCitation={(m) => {
           const title = book?.title || tab.metadata.title;
           const chTitle = chapter?.title || '';
-          const cfi = formatEpubCfi(spineIndex, m.blockIndex, m.charOffset);
+          const spineIdref = book?.spine[spineIndex]?.id ?? null;
+          const cfi = formatStandardEpubCfi(
+            spineIndex,
+            spineIdref,
+            pos.contentRef.current,
+            m.blockIndex,
+            m.charOffset,
+          );
           void navigator.clipboard?.writeText(
             t('epub_viewer.citation_format', { text: m.text, title, chapter: chTitle, cfi }),
           );

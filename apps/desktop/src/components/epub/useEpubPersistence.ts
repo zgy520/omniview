@@ -9,7 +9,7 @@ import {
   type EpubTabViewState,
 } from '../../types/engine';
 import { registerViewerFlusher } from '../../utils/viewerFlush';
-import { formatEpubCfi } from './epubPagination';
+import { formatStandardEpubCfi } from './epubPagination';
 import type { EpubPositionState } from './useEpubPositionState';
 import type { EpubViewState } from './useEpubViewState';
 
@@ -45,11 +45,13 @@ export function useEpubPersistence({ docId, view, pos, book, chapter }: EpubPers
     tocOpen,
     writingModeSourceRef,
   } = view;
-  const { spineIndex, blockIndex, pageIndex } = pos;
+  const { spineIndex, blockIndex, charOffset, pageIndex, contentRef } = pos;
 
   const latest = {
     spineIndex,
     blockIndex,
+    charOffset,
+    spineIdref: book?.spine[spineIndex]?.id ?? null,
     layout,
     writingMode,
     verticalStepMode,
@@ -81,6 +83,7 @@ export function useEpubPersistence({ docId, view, pos, book, chapter }: EpubPers
     const viewSnapshot: EpubTabViewState = {
       spineIndex: s.spineIndex,
       blockIndex: s.blockIndex,
+      charOffset: s.charOffset,
       layout: s.layout,
       writingMode: s.writingMode,
       ...(writingModeSourceRef.current.source
@@ -109,7 +112,13 @@ export function useEpubPersistence({ docId, view, pos, book, chapter }: EpubPers
     const anchor: AnchorCoordinate = {
       kind: 'epub_cfi',
       spine_index: s.spineIndex,
-      cfi: formatEpubCfi(s.spineIndex, s.blockIndex),
+      cfi: formatStandardEpubCfi(
+        s.spineIndex,
+        s.spineIdref,
+        contentRef.current,
+        s.blockIndex,
+        s.charOffset,
+      ),
     };
     store.updateTabAnchor(docId, anchor);
     store.updateTabViewState(
@@ -148,6 +157,7 @@ export function useEpubPersistence({ docId, view, pos, book, chapter }: EpubPers
     chapter,
     spineIndex,
     blockIndex,
+    charOffset,
     layout,
     writingMode,
     verticalStepMode,

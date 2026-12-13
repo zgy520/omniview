@@ -14,6 +14,7 @@ export function useEpubPositionState(
   const contentRef = useRef<HTMLElement | null>(null);
 
   const pendingBlockRef = useRef<number | null>(null);
+  const pendingCharOffsetRef = useRef<number | null>(null);
   const pendingFragmentRef = useRef<string | null>(null);
   const pendingPageEdgeRef = useRef<'start' | 'end' | null>(null);
   // Spine the pending block/fragment/page-edge intents belong to; a re-layout of the
@@ -25,6 +26,7 @@ export function useEpubPositionState(
   );
   const [activeFragment, setActiveFragment] = useState<string | null>(null);
   const [blockIndex, setBlockIndex] = useState<number>(savedView?.blockIndex ?? 0);
+  const [charOffset, setCharOffset] = useState<number>(savedView?.charOffset ?? 0);
   const [pageIndex, setPageIndex] = useState<number>(savedView?.pageIndex ?? 0);
   const [totalPages, setTotalPages] = useState<number>(1);
   const [trackWidth, setTrackWidth] = useState<number | null>(null);
@@ -33,17 +35,22 @@ export function useEpubPositionState(
   const [scrollRatio, setScrollRatio] = useState<number>(0);
   // Set by the layout pass when a fragment target is missing from the chapter.
   const [missingAnchorToast, setMissingAnchorToast] = useState<boolean>(false);
+  // Set when opening a book or selecting a bookmark whose CFI anchor is invalid or out of range.
+  const [staleAnchorToast, setStaleAnchorToast] = useState<boolean>(false);
 
   const scrollAtBottomSinceRef = useRef<number | null>(null);
-  const stableAnchorRef = useRef<{ spineIndex: number; blockIndex: number }>({
+  const stableAnchorRef = useRef<{ spineIndex: number; blockIndex: number; charOffset: number }>({
     spineIndex: initialAnchorSpine,
     blockIndex: savedView?.blockIndex ?? 0,
+    charOffset: savedView?.charOffset ?? 0,
   });
 
   const pageIndexRef = useRef<number>(pageIndex);
   pageIndexRef.current = pageIndex;
   const blockIndexRef = useRef<number>(blockIndex);
   blockIndexRef.current = blockIndex;
+  const charOffsetRef = useRef<number>(charOffset);
+  charOffsetRef.current = charOffset;
 
   const preservedVerticalAnchorRef = useRef<{
     spineIndex: number;
@@ -59,6 +66,7 @@ export function useEpubPositionState(
     stageRef,
     contentRef,
     pendingBlockRef,
+    pendingCharOffsetRef,
     pendingFragmentRef,
     pendingPageEdgeRef,
     pendingTargetSpineRef,
@@ -68,6 +76,8 @@ export function useEpubPositionState(
     setActiveFragment,
     blockIndex,
     setBlockIndex,
+    charOffset,
+    setCharOffset,
     pageIndex,
     setPageIndex,
     totalPages,
@@ -82,10 +92,13 @@ export function useEpubPositionState(
     setScrollRatio,
     missingAnchorToast,
     setMissingAnchorToast,
+    staleAnchorToast,
+    setStaleAnchorToast,
     scrollAtBottomSinceRef,
     stableAnchorRef,
     pageIndexRef,
     blockIndexRef,
+    charOffsetRef,
     preservedVerticalAnchorRef,
     pendingVerticalRestoreRef,
   };

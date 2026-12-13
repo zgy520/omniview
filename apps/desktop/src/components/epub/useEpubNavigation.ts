@@ -15,7 +15,11 @@ import {
 } from '../../utils/shortcut';
 import { emitZoomFeedback } from '../../utils/viewportFitRegistry';
 import { isElementNode, ownerDocumentOf } from './epubDom';
-import { captureVerticalLineAnchor, captureVisibleBlockIndex, DEFAULT_EPUB_FONT_SIZE } from './epubPagination';
+import {
+  captureVerticalLineAnchor,
+  captureVisibleAnchor,
+  DEFAULT_EPUB_FONT_SIZE,
+} from './epubPagination';
 import type { EpubLoadChapter } from './useEpubChapterLoader';
 import type { EpubLayoutApi } from './useEpubLayout';
 import { useEpubNavigationHistory } from './useEpubNavigationHistory';
@@ -81,16 +85,20 @@ export function useEpubNavigation({
     contentRef,
     spineIndex,
     blockIndex,
+    charOffset,
     activeFragment,
     pageIndexRef,
     blockIndexRef,
+    charOffsetRef,
     setBlockIndex,
+    setCharOffset,
     totalPages,
     stageSize,
     setScrollRatio,
     setTrackWidth,
     pendingTargetSpineRef,
     pendingBlockRef,
+    pendingCharOffsetRef,
     pendingFragmentRef,
     pendingPageEdgeRef,
     preservedVerticalAnchorRef,
@@ -108,17 +116,23 @@ export function useEpubNavigation({
     () => ({
       spineIndex,
       blockIndex,
+      charOffset,
       pageIndex: pageIndexRef.current,
       fragment: activeFragment,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [spineIndex, blockIndex, activeFragment],
+    [spineIndex, blockIndex, charOffset, activeFragment],
   );
 
   const navigateWithHistory = useCallback(
-    (targetSpine: number, targetBlock = 0, targetFragment: string | null = null) => {
+    (
+      targetSpine: number,
+      targetBlock = 0,
+      targetFragment: string | null = null,
+      targetCharOffset = 0,
+    ) => {
       history.pushLocation(currentNavLocation());
-      void loadChapter(targetSpine, targetBlock, targetFragment, 'start');
+      void loadChapter(targetSpine, targetBlock, targetFragment, 'start', targetCharOffset);
     },
     [history, currentNavLocation, loadChapter],
   );
@@ -126,13 +140,13 @@ export function useEpubNavigation({
   const handleGoBack = useCallback(() => {
     const dest = history.popBack(currentNavLocation());
     if (!dest) return;
-    void loadChapter(dest.spineIndex, dest.blockIndex, dest.fragment, 'start');
+    void loadChapter(dest.spineIndex, dest.blockIndex, dest.fragment, 'start', dest.charOffset);
   }, [history, currentNavLocation, loadChapter]);
 
   const handleGoForward = useCallback(() => {
     const dest = history.popForward(currentNavLocation());
     if (!dest) return;
-    void loadChapter(dest.spineIndex, dest.blockIndex, dest.fragment, 'start');
+    void loadChapter(dest.spineIndex, dest.blockIndex, dest.fragment, 'start', dest.charOffset);
   }, [history, currentNavLocation, loadChapter]);
 
   const stepPageOrChapter = useCallback(
@@ -320,19 +334,31 @@ export function useEpubNavigation({
   function captureAndLockLiveBlock(): number {
     const stage = stageRef.current;
     const article = contentRef.current;
-    const liveBlock =
+    const live =
       stage && article && chapter
-        ? captureVisibleBlockIndex(stage, article, writingMode, isPaginated, blockIndexRef.current)
-        : blockIndexRef.current;
-    if (liveBlock !== blockIndexRef.current) {
-      blockIndexRef.current = liveBlock;
-      setBlockIndex(liveBlock);
+        ? captureVisibleAnchor(
+            stage,
+            article,
+            writingMode,
+            isPaginated,
+            blockIndexRef.current,
+            charOffsetRef.current,
+          )
+        : { blockIndex: blockIndexRef.current, charOffset: charOffsetRef.current };
+    if (live.blockIndex !== blockIndexRef.current) {
+      blockIndexRef.current = live.blockIndex;
+      setBlockIndex(live.blockIndex);
+    }
+    if (live.charOffset !== charOffsetRef.current) {
+      charOffsetRef.current = live.charOffset;
+      setCharOffset(live.charOffset);
     }
     pendingTargetSpineRef.current = chapter?.spine_index ?? null;
-    pendingBlockRef.current = liveBlock > 0 ? liveBlock : null;
+    pendingBlockRef.current = live.blockIndex > 0 || live.charOffset > 0 ? live.blockIndex : null;
+    pendingCharOffsetRef.current = live.charOffset > 0 ? live.charOffset : null;
     pendingFragmentRef.current = null;
     pendingPageEdgeRef.current = null;
-    return liveBlock;
+    return live.blockIndex;
   }
 
   function handleLayoutChange(nextLayout: EpubLayoutMode) {

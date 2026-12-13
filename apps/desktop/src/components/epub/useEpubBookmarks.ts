@@ -1,22 +1,33 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
-import type { DocBookmarkItem } from '../../types/engine';
+import type { DocBookmarkItem, EpubBookInfo } from '../../types/engine';
 import { formatInteger } from './epubFormat';
-import { formatEpubCfi } from './epubPagination';
+import { formatStandardEpubCfi } from './epubPagination';
 
 interface EpubBookmarksOptions {
   docId: number;
+  book: EpubBookInfo | null;
   chapterTitle: string | undefined;
+  contentRef: RefObject<HTMLElement | null>;
+  setStaleAnchorToast: (stale: boolean) => void;
   navigateWithHistory: (
     targetSpine: number,
     targetBlock?: number,
     targetFragment?: string | null,
+    targetCharOffset?: number,
   ) => void;
 }
 
 /** Saved bookmarks of the book: listing, adding (whole block or selection), jumping, deleting. */
-export function useEpubBookmarks({ docId, chapterTitle, navigateWithHistory }: EpubBookmarksOptions) {
+export function useEpubBookmarks({
+  docId,
+  book,
+  chapterTitle,
+  contentRef,
+  setStaleAnchorToast,
+  navigateWithHistory,
+}: EpubBookmarksOptions) {
   const { t, i18n } = useTranslation('common');
   const [bookmarks, setBookmarks] = useState<DocBookmarkItem[]>([]);
 
@@ -47,26 +58,42 @@ export function useEpubBookmarks({ docId, chapterTitle, navigateWithHistory }: E
             excerpt: customLabel.trim().slice(0, 48),
           })
         : chTitle;
+      const spineIdref = book?.spine[targetSpine]?.id ?? null;
       const saved = await engineClient.docUpsertBookmark(docId, null, title, {
         kind: 'epub_cfi',
         spine_index: targetSpine,
-        cfi: formatEpubCfi(targetSpine, targetBlock, charOffset),
+        cfi: formatStandardEpubCfi(
+          targetSpine,
+          spineIdref,
+          contentRef.current,
+          targetBlock,
+          charOffset,
+        ),
       });
       setBookmarks((prev) => {
         const filtered = prev.filter((b) => b.id !== saved.id);
         return [...filtered, saved];
       });
     },
-    [docId, chapterTitle, t, i18n.language],
+    [docId, book, chapterTitle, contentRef, t, i18n.language],
   );
 
   const handleSelectBookmark = useCallback(
     async (bm: DocBookmarkItem) => {
       if (bm.anchor.kind !== 'epub_cfi') return;
       const resolved = await engineClient.epubResolveCfi(docId, bm.anchor.cfi);
-      navigateWithHistory(resolved.spine_index, resolved.block_index, resolved.fragment ?? null);
+      if (resolved.stale) {
+        setStaleAnchorToast(true);
+        return;
+      }
+      navigateWithHistory(
+        resolved.spine_index,
+        resolved.block_index,
+        resolved.fragment ?? null,
+        resolved.char_offset ?? 0,
+      );
     },
-    [docId, navigateWithHistory],
+    [docId, navigateWithHistory, setStaleAnchorToast],
   );
 
   const handleDeleteBookmark = useCallback(

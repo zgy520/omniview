@@ -1,5 +1,5 @@
 use crate::archive::{decode_text_bytes, EpubArchive};
-use crate::cfi::format_epub_cfi_offset;
+use crate::cfi::{format_epub_cfi_offset, format_standard_cfi_for_block_offset};
 use crate::opf::EpubPackage;
 use crate::sanitize::sanitize_chapter_html;
 use memchr::memmem;
@@ -38,10 +38,8 @@ pub struct EpubSearchResponse {
     pub regex_invalid: bool,
 }
 
-/// Extracts `(block_index, normalized_plain_text)` pairs from sanitized chapter HTML
-/// containing `data-ov-block="{n}"` attributes, omitting ruby reading `<rt>/<rp>` text.
-pub fn extract_block_texts(sanitized_html: &str) -> Vec<(usize, String)> {
-    let mut blocks = Vec::new();
+fn extract_block_slices(sanitized_html: &str) -> Vec<(usize, &str)> {
+    let mut slices = Vec::new();
     let needle = "data-ov-block=\"";
     let mut positions = Vec::new();
 
@@ -66,7 +64,17 @@ pub fn extract_block_texts(sanitized_html: &str) -> Vec<(usize, String)> {
         if content_start >= slice_end {
             continue;
         }
-        let text = strip_html_to_plain_text(&sanitized_html[content_start..slice_end]);
+        slices.push((block_idx, &sanitized_html[content_start..slice_end]));
+    }
+    slices
+}
+
+/// Extracts `(block_index, normalized_plain_text)` pairs from sanitized chapter HTML
+/// containing `data-ov-block="{n}"` attributes, omitting ruby reading `<rt>/<rp>` text.
+pub fn extract_block_texts(sanitized_html: &str) -> Vec<(usize, String)> {
+    let mut blocks = Vec::new();
+    for (block_idx, slice) in extract_block_slices(sanitized_html) {
+        let text = strip_html_to_plain_text(slice);
         if !text.is_empty() {
             blocks.push((block_idx, text));
         }
@@ -74,6 +82,25 @@ pub fn extract_block_texts(sanitized_html: &str) -> Vec<(usize, String)> {
 
     if blocks.is_empty() {
         let fallback = strip_html_to_plain_text(sanitized_html);
+        if !fallback.is_empty() {
+            blocks.push((0, fallback));
+        }
+    }
+    blocks
+}
+
+/// Extracts `(block_index, raw_utf16_text)` pairs without whitespace collapsing,
+/// excluding `<rt>/<rp>/<annotation>/<script>/<style>`.
+pub fn extract_raw_block_texts(sanitized_html: &str) -> Vec<(usize, String)> {
+    let mut blocks = Vec::new();
+    for (block_idx, slice) in extract_block_slices(sanitized_html) {
+        let text = strip_html_to_raw_utf16_text(slice);
+        if !text.is_empty() {
+            blocks.push((block_idx, text));
+        }
+    }
+    if blocks.is_empty() {
+        let fallback = strip_html_to_raw_utf16_text(sanitized_html);
         if !fallback.is_empty() {
             blocks.push((0, fallback));
         }
@@ -347,6 +374,9 @@ pub fn search_epub_book_with_options(
 
         let cached_blocks = block_cache.and_then(|cache| cache.get(spine_index));
 
+        let mut chapter_raw_text: Option<String> = None;
+        let mut chapter_sanitized: Option<String> = None;
+
         let blocks: Arc<Vec<(usize, String)>> = match cached_blocks {
             Some(hit) => hit,
             None => {
@@ -359,6 +389,8 @@ pub fn search_epub_book_with_options(
                 if let Some(cache) = block_cache {
                     cache.insert(spine_index, Arc::clone(&extracted));
                 }
+                chapter_raw_text = Some(raw_text);
+                chapter_sanitized = Some(sanitized);
                 extracted
             }
         };
@@ -380,12 +412,39 @@ pub fn search_epub_book_with_options(
             } else {
                 find_matches_in_text_opts(block_text, trimmed, opts.case_sensitive, opts.whole_word)
             };
+            if matches.is_empty() {
+                continue;
+            }
+            // Lazily load raw XHTML + sanitized slices only for chapters that matched, so
+            // hit offsets are reported in unified UTF-16 code units with standard CFI v2.
+            if chapter_raw_text.is_none() {
+                if let Ok(raw_bytes) = archive.read_entry_arc(&spine_item.href) {
+                    let raw_text = decode_text_bytes(&raw_bytes);
+                    let sanitized = sanitize_chapter_html(&raw_text, &spine_item.href);
+                    chapter_raw_text = Some(raw_text);
+                    chapter_sanitized = Some(sanitized);
+                }
+            }
+            let u16_map_for_block = chapter_sanitized.as_deref().and_then(|san| {
+                let slices = extract_block_slices(san);
+                let slice = slices
+                    .into_iter()
+                    .find(|(idx, _)| idx == block_index)
+                    .map(|(_, s)| s)
+                    .or(if *block_index == 0 { Some(san) } else { None })?;
+                let (norm, u16_map, _) = strip_html_to_plain_and_raw_u16(slice);
+                (norm == *block_text).then_some(u16_map)
+            });
+
             for (occ_idx, (byte_start, byte_end)) in matches.into_iter().enumerate() {
                 if hits.len() >= cap {
                     truncated = true;
                     break;
                 }
-                let char_offset = block_text[..byte_start].chars().count();
+                let char_offset = u16_map_for_block
+                    .as_ref()
+                    .and_then(|m| m.get(byte_start).copied())
+                    .unwrap_or_else(|| block_text[..byte_start].encode_utf16().count());
                 let match_text = block_text[byte_start..byte_end].to_string();
                 let snippet = build_context_snippet(
                     block_text,
@@ -393,6 +452,20 @@ pub fn search_epub_book_with_options(
                     end_byte_clamped(byte_end, block_text.len()),
                     44,
                 );
+                let cfi = chapter_raw_text
+                    .as_deref()
+                    .and_then(|raw| {
+                        format_standard_cfi_for_block_offset(
+                            raw,
+                            spine_index,
+                            &spine_item.id,
+                            *block_index,
+                            char_offset,
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        format_epub_cfi_offset(spine_index, *block_index, Some(char_offset))
+                    });
                 hits.push(EpubSearchHit {
                     spine_index,
                     chapter_title: chapter_title.clone(),
@@ -401,7 +474,7 @@ pub fn search_epub_book_with_options(
                     char_offset,
                     snippet,
                     match_text,
-                    cfi: format_epub_cfi_offset(spine_index, *block_index, Some(char_offset)),
+                    cfi,
                 });
             }
             if truncated || cancelled {
@@ -570,11 +643,48 @@ pub fn build_context_snippet(
     out
 }
 
-pub fn strip_html_to_plain_text(html: &str) -> String {
-    let mut raw = String::with_capacity(html.len() / 2 + 16);
+/// Returns `(normalized_text, norm_byte_to_raw_utf16_offset, raw_utf16_text)` excluding
+/// `<rt>/<rp>/<annotation>/<script>/<style>`.
+pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, String) {
+    let mut raw_text = String::with_capacity(html.len() / 2 + 16);
+    let mut norm_text = String::with_capacity(html.len() / 2 + 16);
+    let mut norm_u16_map: Vec<usize> = Vec::with_capacity(html.len() / 2 + 16);
+    let mut raw_u16_len = 0usize;
+    let mut pending_space = false;
+    let mut pending_space_raw_u16 = 0usize;
+
     let bytes = html.as_bytes();
     let mut i = 0usize;
-    let mut skip_ruby_depth = 0usize;
+    let mut skip_subtree_depth = 0usize;
+
+    let push_char = |ch: char,
+                     raw_text: &mut String,
+                     norm_text: &mut String,
+                     norm_u16_map: &mut Vec<usize>,
+                     raw_u16_len: &mut usize,
+                     pending_space: &mut bool,
+                     pending_space_raw_u16: &mut usize| {
+        if ch.is_whitespace() {
+            if !*pending_space {
+                *pending_space = true;
+                *pending_space_raw_u16 = *raw_u16_len;
+            }
+        } else {
+            if !norm_text.is_empty() && *pending_space {
+                norm_text.push(' ');
+                norm_u16_map.push(*pending_space_raw_u16);
+            }
+            *pending_space = false;
+            let u16_start = *raw_u16_len;
+            let utf8_len = ch.len_utf8();
+            norm_text.push(ch);
+            for _ in 0..utf8_len {
+                norm_u16_map.push(u16_start);
+            }
+        }
+        raw_text.push(ch);
+        *raw_u16_len += ch.len_utf16();
+    };
 
     while i < bytes.len() {
         if bytes[i] == b'<' {
@@ -590,13 +700,14 @@ pub fn strip_html_to_plain_text(html: &str) -> String {
                 .unwrap_or("");
             let is_closing = lower_tag.starts_with('/');
 
-            if matches!(tag_name, "rt" | "rp" | "annotation") {
+            if matches!(tag_name, "rt" | "rp" | "annotation" | "script" | "style") {
                 if is_closing {
-                    skip_ruby_depth = skip_ruby_depth.saturating_sub(1);
+                    skip_subtree_depth = skip_subtree_depth.saturating_sub(1);
                 } else if !lower_tag.ends_with('/') {
-                    skip_ruby_depth += 1;
+                    skip_subtree_depth += 1;
                 }
-            } else if skip_ruby_depth == 0
+            } else if skip_subtree_depth == 0
+                && !pending_space
                 && matches!(
                     tag_name,
                     "p" | "br"
@@ -615,12 +726,13 @@ pub fn strip_html_to_plain_text(html: &str) -> String {
                         | "pre"
                 )
             {
-                raw.push(' ');
+                pending_space = true;
+                pending_space_raw_u16 = raw_u16_len;
             }
             i += gt_rel + 1;
             continue;
         }
-        if skip_ruby_depth == 0 && bytes[i] == b'&' {
+        if skip_subtree_depth == 0 && bytes[i] == b'&' {
             let max_end = bytes.len().min(i + 12);
             let mut semi_idx = None;
             let mut k = i + 1;
@@ -639,7 +751,15 @@ pub fn strip_html_to_plain_text(html: &str) -> String {
             if let Some(end_idx) = semi_idx {
                 let entity = &html[i + 1..end_idx];
                 if let Some(decoded) = decode_html_entity(entity) {
-                    raw.push(decoded);
+                    push_char(
+                        decoded,
+                        &mut raw_text,
+                        &mut norm_text,
+                        &mut norm_u16_map,
+                        &mut raw_u16_len,
+                        &mut pending_space,
+                        &mut pending_space_raw_u16,
+                    );
                     i = end_idx + 1;
                     continue;
                 }
@@ -648,13 +768,30 @@ pub fn strip_html_to_plain_text(html: &str) -> String {
         let Some(ch) = html[i..].chars().next() else {
             break;
         };
-        if skip_ruby_depth == 0 {
-            raw.push(ch);
+        if skip_subtree_depth == 0 {
+            push_char(
+                ch,
+                &mut raw_text,
+                &mut norm_text,
+                &mut norm_u16_map,
+                &mut raw_u16_len,
+                &mut pending_space,
+                &mut pending_space_raw_u16,
+            );
         }
         i += ch.len_utf8();
     }
 
-    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+    norm_u16_map.push(raw_u16_len);
+    (norm_text, norm_u16_map, raw_text)
+}
+
+pub fn strip_html_to_plain_text(html: &str) -> String {
+    strip_html_to_plain_and_raw_u16(html).0
+}
+
+pub fn strip_html_to_raw_utf16_text(html: &str) -> String {
+    strip_html_to_plain_and_raw_u16(html).2
 }
 
 fn decode_html_entity(entity: &str) -> Option<char> {

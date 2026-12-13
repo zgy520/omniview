@@ -1,10 +1,13 @@
 use crate::archive::{decode_text_bytes, mime_for_path, normalize_archive_path, EpubArchive};
-use crate::cfi::{parse_epub_cfi_extended, parse_epub_cfi_full};
+use crate::cfi::{
+    format_standard_cfi_for_block_offset, legacy_block_exists_in_chapter, parse_epub_cfi_v2,
+    resolve_standard_cfi_in_chapter, utf16_offset_to_byte_index, CfiKind,
+};
 use crate::font::deobfuscate_font;
 use crate::opf::{parse_epub_package, EpubPackage, EpubSpineItem, EpubTocItem};
 use crate::sanitize::{process_chapter_xhtml, sanitize_chapter_html, EpubChapterRoot};
 use crate::search::{
-    build_context_snippet, extract_block_texts, extract_chapter_plain_text,
+    build_context_snippet, extract_chapter_plain_text, extract_raw_block_texts,
     search_epub_book_with_options, ChapterBlockCache, EpubSearchOptions, EpubSearchResponse,
 };
 use crate::writing_mode::{detect_layout_hints, EpubLayoutHints};
@@ -202,6 +205,10 @@ pub struct EpubResolvedLocation {
     pub char_offset: Option<usize>,
     #[serde(default)]
     pub fragment: Option<String>,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub migrated_cfi: Option<String>,
 }
 
 struct ChapterLruCache {
@@ -483,23 +490,157 @@ impl EpubViewerSession {
         Ok(content)
     }
 
-    pub fn resolve_cfi(&self, cfi: &str) -> Result<EpubResolvedLocation, AppError> {
-        if let Some(parsed) = parse_epub_cfi_extended(cfi) {
-            if parsed.spine_index < self.package.spine.len() {
-                return Ok(EpubResolvedLocation {
-                    spine_index: parsed.spine_index,
-                    block_index: parsed.block_index,
-                    char_offset: parsed.char_offset,
-                    fragment: parsed.fragment,
-                });
-            }
-        }
-        Ok(EpubResolvedLocation {
+    fn stale_resolved_location() -> EpubResolvedLocation {
+        EpubResolvedLocation {
             spine_index: 0,
             block_index: 0,
             char_offset: None,
             fragment: None,
-        })
+            stale: true,
+            migrated_cfi: None,
+        }
+    }
+
+    pub fn resolve_cfi(&self, cfi: &str) -> Result<EpubResolvedLocation, AppError> {
+        let Some(kind) = parse_epub_cfi_v2(cfi) else {
+            return Ok(Self::stale_resolved_location());
+        };
+        match kind {
+            CfiKind::Standard {
+                spine_index,
+                spine_idref,
+                steps,
+                char_offset,
+                text_assertion,
+                fragment,
+            } => {
+                let resolved_spine = match spine_idref.as_deref() {
+                    Some(idref) => {
+                        if let Some(item) = self.package.spine.get(spine_index) {
+                            if item.id == idref {
+                                spine_index
+                            } else if let Some(found) =
+                                self.package.spine.iter().position(|s| s.id == idref)
+                            {
+                                found
+                            } else {
+                                return Ok(Self::stale_resolved_location());
+                            }
+                        } else if let Some(found) =
+                            self.package.spine.iter().position(|s| s.id == idref)
+                        {
+                            found
+                        } else {
+                            return Ok(Self::stale_resolved_location());
+                        }
+                    }
+                    None => {
+                        if spine_index >= self.package.spine.len() {
+                            return Ok(Self::stale_resolved_location());
+                        }
+                        spine_index
+                    }
+                };
+
+                let Some(item) = self.package.spine.get(resolved_spine) else {
+                    return Ok(Self::stale_resolved_location());
+                };
+                if is_image_spine_media_type(&item.media_type) {
+                    let valid = steps.len() <= 2
+                        && steps.first().is_none_or(|s| s.index % 2 == 0)
+                        && char_offset.is_none();
+                    return Ok(if valid {
+                        EpubResolvedLocation {
+                            spine_index: resolved_spine,
+                            block_index: 0,
+                            char_offset: None,
+                            fragment: None,
+                            stale: false,
+                            migrated_cfi: None,
+                        }
+                    } else {
+                        Self::stale_resolved_location()
+                    });
+                }
+
+                let Ok(raw_bytes) = self.archive.read_entry_arc(&item.href) else {
+                    return Ok(Self::stale_resolved_location());
+                };
+                let raw_text = decode_text_bytes(&raw_bytes);
+                let Ok(chapter) = self.read_chapter(resolved_spine) else {
+                    return Ok(Self::stale_resolved_location());
+                };
+                let Some(resolved) = resolve_standard_cfi_in_chapter(
+                    &raw_text,
+                    &chapter.html,
+                    &steps,
+                    char_offset,
+                    text_assertion.as_ref(),
+                    fragment.as_deref(),
+                ) else {
+                    return Ok(Self::stale_resolved_location());
+                };
+                Ok(EpubResolvedLocation {
+                    spine_index: resolved_spine,
+                    block_index: resolved.block_index,
+                    char_offset: resolved.char_offset,
+                    fragment: resolved.fragment,
+                    stale: false,
+                    migrated_cfi: None,
+                })
+            }
+            CfiKind::Legacy {
+                spine_index,
+                block_index,
+                char_offset,
+            } => {
+                let Some(item) = self.package.spine.get(spine_index) else {
+                    return Ok(Self::stale_resolved_location());
+                };
+                if is_image_spine_media_type(&item.media_type) {
+                    return Ok(if block_index == 0 {
+                        EpubResolvedLocation {
+                            spine_index,
+                            block_index: 0,
+                            char_offset: None,
+                            fragment: None,
+                            stale: false,
+                            migrated_cfi: None,
+                        }
+                    } else {
+                        Self::stale_resolved_location()
+                    });
+                }
+                let Ok(chapter) = self.read_chapter(spine_index) else {
+                    return Ok(Self::stale_resolved_location());
+                };
+                if !legacy_block_exists_in_chapter(&chapter.html, block_index) {
+                    return Ok(Self::stale_resolved_location());
+                }
+                let migrated_cfi = self
+                    .archive
+                    .read_entry_arc(&item.href)
+                    .ok()
+                    .and_then(|bytes| {
+                        let raw_text = decode_text_bytes(&bytes);
+                        format_standard_cfi_for_block_offset(
+                            &raw_text,
+                            spine_index,
+                            &item.id,
+                            block_index,
+                            char_offset.unwrap_or(0),
+                        )
+                    });
+                Ok(EpubResolvedLocation {
+                    spine_index,
+                    block_index,
+                    char_offset,
+                    fragment: None,
+                    stale: false,
+                    migrated_cfi,
+                })
+            }
+        }
     }
 
     pub fn search(
@@ -764,13 +905,19 @@ impl DocumentSession for EpubViewerSession {
     ) -> Result<Vec<BookmarkPreview>, AppError> {
         let mut out = Vec::with_capacity(anchors.len());
         for anchor in anchors {
-            let AnchorCoordinate::EpubCfi { spine_index, cfi } = anchor else {
+            let AnchorCoordinate::EpubCfi { cfi, .. } = anchor else {
                 out.push(BookmarkPreview::default());
                 continue;
             };
-            let (target_spine, target_block, char_offset) =
-                parse_epub_cfi_full(cfi).unwrap_or((*spine_index as usize, 0, None));
-            let Some(item) = self.package.spine.get(target_spine) else {
+            let resolved = self.resolve_cfi(cfi)?;
+            if resolved.stale {
+                out.push(BookmarkPreview {
+                    preview: None,
+                    stale: true,
+                });
+                continue;
+            }
+            let Some(item) = self.package.spine.get(resolved.spine_index) else {
                 out.push(BookmarkPreview {
                     preview: None,
                     stale: true,
@@ -784,26 +931,23 @@ impl DocumentSession for EpubViewerSession {
                 });
                 continue;
             }
-            let Ok(raw_bytes) = self.archive.read_entry_arc(&item.href) else {
+            let Ok(chapter) = self.read_chapter(resolved.spine_index) else {
                 out.push(BookmarkPreview {
                     preview: None,
                     stale: true,
                 });
                 continue;
             };
-            let raw_text = decode_text_bytes(&raw_bytes);
-            let sanitized = sanitize_chapter_html(&raw_text, &item.href);
-            let blocks = extract_block_texts(&sanitized);
+            let blocks = extract_raw_block_texts(&chapter.html);
             let matched_block = blocks
                 .iter()
-                .find(|(idx, _)| *idx == target_block)
+                .find(|(idx, _)| *idx == resolved.block_index)
                 .or_else(|| blocks.first());
 
             let snippet = match matched_block {
                 Some((_, text)) => {
-                    let start_byte = char_offset
-                        .and_then(|c| text.char_indices().nth(c).map(|(b, _)| b))
-                        .unwrap_or(0);
+                    let start_byte =
+                        utf16_offset_to_byte_index(text, resolved.char_offset.unwrap_or(0));
                     let end_byte = text[start_byte..]
                         .char_indices()
                         .nth(100)
@@ -1166,5 +1310,90 @@ mod tests {
             .unwrap();
         assert!(!streamed.contains("IHDR"));
         assert!(streamed.contains("Endnotes matchable"));
+    }
+
+    #[test]
+    fn resolve_cfi_marks_invalid_stale_and_migrates_legacy_and_preserves_utf16_ruby_offsets() {
+        let ch0 = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch0</title></head>
+<body>
+  <p id="intro">Opening line.</p>
+  <p id="sample">Alpha <ruby>日本語<rt>にほんご</rt><rp>(</rp></ruby>🙂beta</p>
+</body></html>"#;
+        let handle = build_mem_epub(&[
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            ),
+            (
+                "OEBPS/content.opf",
+                br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Anchor v2</dc:title></metadata><manifest><item id="ch0" href="ch0.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch0"/></spine></package>"#,
+            ),
+            ("OEBPS/ch0.xhtml", ch0.as_bytes()),
+        ]);
+        let session = EpubViewerSession::open(handle).unwrap();
+
+        // 1. Invalid / out-of-bounds CFIs return stale=true instead of silent (0, 0).
+        for bad in [
+            "broken-cfi",
+            "epubcfi(/6/99!/4/2)",
+            "epubcfi(/6/2[ch0]!/4/99/1:0)",
+            "epubcfi(/6/2[missing-spine]!/4/2)",
+            "epubcfi(/6/2!/4/42)",
+        ] {
+            let loc = session.resolve_cfi(bad).unwrap();
+            assert!(loc.stale, "expected stale for {bad}");
+        }
+
+        // 2. Search returns UTF-16 offset excluding <rt>/<rp> and standard CFI that resolves cleanly.
+        let search = session.search("beta", false, None, &omniview_core::CancelToken::new());
+        assert_eq!(search.hits.len(), 1);
+        let hit = &search.hits[0];
+        // "Alpha " (6) + "日本語" (3) + "🙂" (2) = 11 UTF-16 units
+        assert_eq!(hit.char_offset, 11);
+        assert!(
+            hit.cfi.starts_with("epubcfi(/6/2[ch0]!/4/4[sample]/3:2)"),
+            "{}",
+            hit.cfi
+        );
+
+        let resolved = session.resolve_cfi(&hit.cfi).unwrap();
+        assert!(!resolved.stale);
+        assert_eq!(resolved.spine_index, 0);
+        assert_eq!(resolved.block_index, 1);
+        assert_eq!(resolved.char_offset, Some(11));
+        assert_eq!(resolved.fragment.as_deref(), Some("sample"));
+
+        // 3. Legacy CFI resolves and returns standard migrated_cfi.
+        let legacy = session.resolve_cfi("epubcfi(/6/2!/4/1:11)").unwrap();
+        assert!(!legacy.stale);
+        assert_eq!(legacy.block_index, 1);
+        assert_eq!(legacy.char_offset, Some(11));
+        assert_eq!(
+            legacy.migrated_cfi.as_deref(),
+            Some("epubcfi(/6/2[ch0]!/4/4[sample]/3:2)")
+        );
+
+        // 4. Bookmark preview hydration handles stale anchors and slices UTF-16 offsets cleanly.
+        use omniview_core::{AnchorCoordinate, DocumentSession};
+        let previews = session
+            .hydrate_bookmark_previews(&[
+                AnchorCoordinate::EpubCfi {
+                    spine_index: 0,
+                    cfi: hit.cfi.clone(),
+                },
+                AnchorCoordinate::EpubCfi {
+                    spine_index: 0,
+                    cfi: "epubcfi(/6/99!/4/2)".to_string(),
+                },
+            ])
+            .unwrap();
+        assert_eq!(previews.len(), 2);
+        assert!(!previews[0].stale);
+        assert!(previews[0]
+            .preview
+            .as_deref()
+            .is_some_and(|p| p.contains("beta") && !p.contains("にほんご")));
+        assert!(previews[1].stale);
     }
 }

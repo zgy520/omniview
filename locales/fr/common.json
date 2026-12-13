@@ -651,6 +651,7 @@
     "code_line_numbers": "Numéros code",
     "media_unavailable": "Média intégré illisible.",
     "missing_anchor_hint": "Ancre introuvable ; début du chapitre ouvert.",
+    "stale_anchor_hint": "L'ancre enregistrée est obsolète ou hors des limites du livre.",
     "fxl_zoom_fit_short": "Ajuster",
     "bookmark_untitled_chapter": "Chapitre {index}",
     "bookmark_title_with_excerpt": "{chapter} — {excerpt}",

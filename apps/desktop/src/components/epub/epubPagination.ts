@@ -27,6 +27,10 @@ export interface VerticalLineAnchor {
   intraBlockRatio: number;
 }
 
+export function cfiEscape(raw: string): string {
+  return raw.replace(/[\^[\](),;=]/g, (ch) => `^${ch}`);
+}
+
 export function formatEpubCfi(
   spineIndex: number,
   blockIndex: number,
@@ -37,6 +41,148 @@ export function formatEpubCfi(
     return `epubcfi(/6/${step}!/4/${blockIndex}:${charOffset})`;
   }
   return `epubcfi(/6/${step}!/4/${blockIndex})`;
+}
+
+export function isSkippedEpubTextElement(el: Element): boolean {
+  const tag = el.tagName.toUpperCase();
+  return (
+    tag === 'RT' ||
+    tag === 'RP' ||
+    tag === 'ANNOTATION' ||
+    tag === 'SCRIPT' ||
+    tag === 'STYLE' ||
+    tag === 'BUTTON' ||
+    el.classList.contains('ov-epub-code-toolbar') ||
+    el.classList.contains('ov-epub-code-lines') ||
+    el.classList.contains('ov-epub-code-gutter')
+  );
+}
+
+function hasSkippedAncestorWithin(node: Node, root: Element): boolean {
+  let cur: Element | null = node.nodeType === 1 ? (node as Element) : node.parentElement;
+  while (cur && cur !== root) {
+    if (isSkippedEpubTextElement(cur)) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function isTransientEpubWrapper(el: Element): boolean {
+  return el.tagName.toUpperCase() === 'MARK' && el.classList.contains('ov-epub-hit');
+}
+
+function isInjectedChromeElement(el: Element): boolean {
+  const tag = el.tagName.toUpperCase();
+  return (
+    tag === 'BUTTON' ||
+    el.classList.contains('ov-epub-code-toolbar') ||
+    el.classList.contains('ov-epub-code-lines') ||
+    el.classList.contains('ov-epub-code-gutter')
+  );
+}
+
+function collectBlockCfiSlots(
+  root: Element,
+): Array<{ relPath: string; u16Len: number }> {
+  const slots: Array<{ relPath: string; u16Len: number }> = [];
+
+  const walk = (node: Element, relPrefix: string, startElemIdx: number, startSlot: number, pendingU16: number) => {
+    let elemIdx = startElemIdx;
+    let textSlot = startSlot;
+    let accU16 = pendingU16;
+
+    const stepChildren = (parent: Node) => {
+      for (const child of Array.from(parent.childNodes)) {
+        if (child.nodeType === 3) {
+          accU16 += (child.nodeValue ?? '').length;
+        } else if (child.nodeType === 1) {
+          const el = child as Element;
+          if (isTransientEpubWrapper(el)) {
+            stepChildren(el);
+            continue;
+          }
+          if (isInjectedChromeElement(el)) {
+            continue;
+          }
+          if (accU16 > 0) {
+            slots.push({ relPath: `${relPrefix}/${textSlot}`, u16Len: accU16 });
+            accU16 = 0;
+          }
+          elemIdx += 1;
+          textSlot = elemIdx * 2 + 1;
+          if (isSkippedEpubTextElement(el)) {
+            continue;
+          }
+          const rawId = el.getAttribute('id')?.trim();
+          const stepSeg = `/${elemIdx * 2}${rawId ? `[${cfiEscape(rawId)}]` : ''}`;
+          walk(el, `${relPrefix}${stepSeg}`, 0, 1, 0);
+        }
+      }
+    };
+
+    stepChildren(node);
+    if (accU16 > 0) {
+      slots.push({ relPath: `${relPrefix}/${textSlot}`, u16Len: accU16 });
+    }
+  };
+
+  walk(root, '', 0, 1, 0);
+  return slots;
+}
+
+/**
+ * Formats a standard EPUB CFI 1.1 using raw-XHTML `data-ov-cfi-path` and DOM text slot UTF-16
+ * offsets (excluding `<rt>/<rp>` and reader chrome), falling back to legacy v1 CFI when raw path
+ * metadata is absent.
+ */
+export function formatStandardEpubCfi(
+  spineIndex: number,
+  spineIdref: string | null | undefined,
+  article: HTMLElement | null,
+  blockIndex: number,
+  charOffset?: number | null,
+): string {
+  const blockEl = article?.querySelector<HTMLElement>(`[data-ov-block="${blockIndex}"]`) ?? null;
+  const blockCfiPath = blockEl?.getAttribute('data-ov-cfi-path')?.trim() || null;
+  if (!blockEl || !blockCfiPath) {
+    return formatEpubCfi(spineIndex, blockIndex, charOffset);
+  }
+
+  const spineStep = (spineIndex + 1) * 2;
+  const spineId = spineIdref?.trim();
+  const spineSeg = `/6/${spineStep}${spineId ? `[${cfiEscape(spineId)}]` : ''}`;
+  const slots = collectBlockCfiSlots(blockEl);
+  if (slots.length === 0) {
+    const needsV2Tag =
+      !spineId &&
+      !/[\^]?[\[\]]/.test(blockCfiPath) &&
+      blockCfiPath.startsWith('/4/') &&
+      !blockCfiPath.slice(3).includes('/');
+    return `epubcfi(${spineSeg}!${blockCfiPath}${needsV2Tag ? '[;ov=2]' : ''})`;
+  }
+
+  const targetOffset =
+    typeof charOffset === 'number' && Number.isFinite(charOffset) && charOffset > 0
+      ? Math.floor(charOffset)
+      : 0;
+  let cumU16 = 0;
+  let chosenRel = slots[0].relPath;
+  let inNodeOffset = 0;
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i];
+    const isLast = i + 1 === slots.length;
+    if (targetOffset < cumU16 + slot.u16Len || (isLast && targetOffset <= cumU16 + slot.u16Len)) {
+      chosenRel = slot.relPath;
+      inNodeOffset = Math.min(slot.u16Len, Math.max(0, targetOffset - cumU16));
+      break;
+    }
+    cumU16 += slot.u16Len;
+    if (isLast) {
+      chosenRel = slot.relPath;
+      inNodeOffset = slot.u16Len;
+    }
+  }
+  return `epubcfi(${spineSeg}!${blockCfiPath}${chosenRel}:${inNodeOffset})`;
 }
 
 export function parsePersistedEpubState(
@@ -117,6 +263,10 @@ export function parsePersistedEpubState(
       ? Math.max(0, Math.floor(raw.splitSpineIndex))
       : null;
   const tocOpen = typeof raw.tocOpen === 'boolean' ? raw.tocOpen : false;
+  const charOffset =
+    typeof raw.charOffset === 'number' && Number.isFinite(raw.charOffset)
+      ? Math.max(0, Math.floor(raw.charOffset))
+      : undefined;
   const pageIndex =
     typeof raw.pageIndex === 'number' && Number.isFinite(raw.pageIndex)
       ? Math.max(0, Math.floor(raw.pageIndex))
@@ -128,6 +278,7 @@ export function parsePersistedEpubState(
   return {
     spineIndex,
     blockIndex,
+    ...(charOffset !== undefined ? { charOffset } : {}),
     layout,
     writingMode,
     ...(writingModeSource ? { writingModeSource } : {}),
@@ -373,15 +524,69 @@ function clamp01(val: number): number {
   return Math.min(1, Math.max(0, val));
 }
 
-function computeCharOffsetInBlock(blockEl: Element, container: Node, offset: number): number {
-  try {
-    const preRange = ownerDocumentOf(blockEl).createRange();
-    preRange.selectNodeContents(blockEl);
-    preRange.setEnd(container, offset);
-    return preRange.toString().length;
-  } catch {
+function sumElementVisibleUtf16(el: Element): number {
+  if (isSkippedEpubTextElement(el)) return 0;
+  let total = 0;
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === 3) {
+      total += (child.nodeValue ?? '').length;
+    } else if (child.nodeType === 1) {
+      total += sumElementVisibleUtf16(child as Element);
+    }
+  }
+  return total;
+}
+
+/**
+ * Computes the unified 0-based UTF-16 code-unit offset of `(container, offset)` inside `blockEl`,
+ * excluding `<rt>`, `<rp>`, `<annotation>`, `<script>`, `<style>`, and injected reader controls.
+ */
+export function computeCharOffsetInBlock(blockEl: Element, container: Node, offset: number): number {
+  if (!blockEl.contains(container) && container !== blockEl) {
     return 0;
   }
+  let acc = 0;
+
+  const visit = (node: Node): number | null => {
+    if (node === container) {
+      if (node.nodeType === 3) {
+        const len = (node.nodeValue ?? '').length;
+        return acc + Math.min(len, Math.max(0, offset));
+      }
+      const maxChild = Math.min(node.childNodes.length, Math.max(0, offset));
+      for (let i = 0; i < maxChild; i += 1) {
+        const child = node.childNodes[i];
+        if (child.nodeType === 3) {
+          acc += (child.nodeValue ?? '').length;
+        } else if (child.nodeType === 1) {
+          acc += sumElementVisibleUtf16(child as Element);
+        }
+      }
+      return acc;
+    }
+
+    if (node.nodeType === 3) {
+      acc += (node.nodeValue ?? '').length;
+      return null;
+    }
+
+    if (node.nodeType === 1) {
+      const el = node as Element;
+      if (el !== blockEl && isSkippedEpubTextElement(el)) {
+        if (el.contains(container)) {
+          return acc;
+        }
+        return null;
+      }
+      for (const child of Array.from(el.childNodes)) {
+        const found = visit(child);
+        if (found !== null) return found;
+      }
+    }
+    return null;
+  };
+
+  return visit(blockEl) ?? acc;
 }
 
 /** Caret at a client point of `ownerDoc` (the chapter's own document). */
@@ -479,26 +684,44 @@ export function captureVerticalLineAnchor(
   return { blockIndex: fallbackBlockIndex, charOffset: 0, intraBlockRatio: 0 };
 }
 
-function locateCharRangeInBlock(blockEl: HTMLElement, targetCharOffset: number): Range | null {
+function adjustUtf16UnitOffset(text: string, idx: number): number {
+  if (idx <= 0) return 0;
+  if (idx >= text.length) return text.length;
+  const code = text.charCodeAt(idx);
+  // If landing on a low surrogate (trailing unit of surrogate pair), step back to the high surrogate.
+  if (code >= 0xdc00 && code <= 0xdfff && idx > 0) {
+    const prev = text.charCodeAt(idx - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) {
+      return idx - 1;
+    }
+  }
+  return idx;
+}
+
+export function locateCharRangeInBlock(blockEl: HTMLElement, targetCharOffset: number): Range | null {
   const doc = ownerDocumentOf(blockEl);
   const walker = doc.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT);
-  let remaining = Math.max(0, targetCharOffset);
+  let remaining = Math.max(0, Math.floor(targetCharOffset));
   let lastNode: Text | null = null;
   let cur: Node | null;
   while ((cur = walker.nextNode())) {
-    const parent = cur.parentElement;
-    if (!parent || parent.closest('rt') || parent.closest('rp') || parent.closest('button')) {
+    if (hasSkippedAncestorWithin(cur, blockEl)) {
       continue;
     }
     const textNode = cur as Text;
-    const len = textNode.nodeValue?.length ?? 0;
+    const val = textNode.nodeValue ?? '';
+    const len = val.length;
     if (len === 0) continue;
     lastNode = textNode;
     if (remaining < len) {
       try {
+        const start = adjustUtf16UnitOffset(val, remaining);
+        const startCode = val.charCodeAt(start);
+        const charStep =
+          startCode >= 0xd800 && startCode <= 0xdbff && start + 1 < len ? 2 : 1;
         const r = doc.createRange();
-        r.setStart(textNode, remaining);
-        r.setEnd(textNode, Math.min(len, remaining + 1));
+        r.setStart(textNode, start);
+        r.setEnd(textNode, Math.min(len, start + charStep));
         return r;
       } catch {
         return null;
@@ -508,9 +731,11 @@ function locateCharRangeInBlock(blockEl: HTMLElement, targetCharOffset: number):
   }
   if (lastNode && (lastNode.nodeValue?.length ?? 0) > 0) {
     try {
-      const len = lastNode.nodeValue!.length;
+      const val = lastNode.nodeValue!;
+      const len = val.length;
+      const start = adjustUtf16UnitOffset(val, len - 1);
       const r = doc.createRange();
-      r.setStart(lastNode, Math.max(0, len - 1));
+      r.setStart(lastNode, Math.max(0, start));
       r.setEnd(lastNode, len);
       return r;
     } catch {
@@ -518,6 +743,117 @@ function locateCharRangeInBlock(blockEl: HTMLElement, targetCharOffset: number):
     }
   }
   return null;
+}
+
+/**
+ * Captures the first visible `(blockIndex, charOffset)` near the leading reading edge of `stage`.
+ */
+export function captureVisibleAnchor(
+  stage: HTMLElement,
+  article: HTMLElement,
+  writingMode: EpubWritingMode,
+  isPaginated: boolean,
+  fallbackBlockIndex: number,
+  fallbackCharOffset = 0,
+): { blockIndex: number; charOffset: number } {
+  const stageRect = stage.getBoundingClientRect();
+  const hasStageRect = stageRect.width > 0 && stageRect.height > 0;
+  if (hasStageRect) {
+    const probes: Array<[number, number]> =
+      writingMode === 'vertical'
+        ? [
+            [stageRect.right - 20, stageRect.top + 36],
+            [stageRect.right - 36, stageRect.top + stageRect.height * 0.25],
+            [stageRect.right - 56, stageRect.top + stageRect.height * 0.5],
+          ]
+        : [
+            [stageRect.left + 16, stageRect.top + 16],
+            [stageRect.left + 32, stageRect.top + 28],
+            [stageRect.left + 56, stageRect.top + 48],
+          ];
+    for (const [x, y] of probes) {
+      if (x < stageRect.left || x > stageRect.right || y < stageRect.top || y > stageRect.bottom) {
+        continue;
+      }
+      const range = resolvePointCaretRange(ownerDocumentOf(article), x, y);
+      if (!range) continue;
+      const startEl =
+        range.startContainer.nodeType === 1
+          ? (range.startContainer as Element)
+          : range.startContainer.parentElement;
+      const blockEl = startEl?.closest('[data-ov-block]');
+      if (!blockEl || !article.contains(blockEl)) continue;
+      const parsed = Number(blockEl.getAttribute('data-ov-block'));
+      const blockIndex = Number.isNaN(parsed) ? fallbackBlockIndex : parsed;
+      const charOffset = computeCharOffsetInBlock(blockEl, range.startContainer, range.startOffset);
+      return { blockIndex, charOffset };
+    }
+  }
+
+  const blockIndex = captureVisibleBlockIndex(
+    stage,
+    article,
+    writingMode,
+    isPaginated,
+    fallbackBlockIndex,
+  );
+  if (!hasStageRect) {
+    return {
+      blockIndex,
+      charOffset: blockIndex === fallbackBlockIndex ? fallbackCharOffset : 0,
+    };
+  }
+  const blockEl = article.querySelector<HTMLElement>(`[data-ov-block="${blockIndex}"]`);
+  if (!blockEl) {
+    return { blockIndex, charOffset: 0 };
+  }
+  const rect = blockEl.getBoundingClientRect();
+  const spansLeadingEdge =
+    writingMode === 'vertical'
+      ? rect.right > stageRect.right + 4
+      : isPaginated
+        ? rect.left < stageRect.left - 8
+        : rect.top < stageRect.top - 4;
+  if (!spansLeadingEdge) {
+    return { blockIndex, charOffset: 0 };
+  }
+
+  const totalLen = sumElementVisibleUtf16(blockEl);
+  if (totalLen <= 0) {
+    return { blockIndex, charOffset: 0 };
+  }
+
+  let lo = 0;
+  let hi = totalLen - 1;
+  let best = 0;
+  let probeMeasured = false;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const range = locateCharRangeInBlock(blockEl, mid);
+    if (!range || typeof range.getBoundingClientRect !== 'function') break;
+    const r = range.getBoundingClientRect();
+    if (r.width <= 0 && r.height <= 0) break;
+    probeMeasured = true;
+    const inOrAfterEdge =
+      writingMode === 'vertical'
+        ? r.right <= stageRect.right - 2
+        : isPaginated
+          ? r.right > stageRect.left + 2
+          : r.bottom >= stageRect.top + 4;
+    if (inOrAfterEdge) {
+      best = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (probeMeasured) {
+    return { blockIndex, charOffset: best };
+  }
+  return {
+    blockIndex,
+    charOffset: blockIndex === fallbackBlockIndex ? fallbackCharOffset : 0,
+  };
 }
 
 /**

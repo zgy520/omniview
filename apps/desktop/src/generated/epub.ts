@@ -21,7 +21,7 @@ export type EpubChapterRoot = { html: EpubRootElement, body: EpubRootElement, };
 
 export type EpubChapterMeta = { spine_index: number, title: string, href: string, is_fixed_layout: boolean, linear: boolean, fixed_viewport: [number, number] | null, root: EpubChapterRoot, prev_index: number | null, next_index: number | null, };
 
-export type EpubResolvedLocation = { spine_index: number, block_index: number, char_offset: number | null, fragment: string | null, };
+export type EpubResolvedLocation = { spine_index: number, block_index: number, char_offset: number | null, fragment: string | null, stale: boolean, migrated_cfi: string | null, };
 
 export type EpubSearchHit = { spine_index: number, chapter_title: string, block_index: number, occurrence_in_block: number, char_offset: number, snippet: string, match_text: string, cfi: string, };
 

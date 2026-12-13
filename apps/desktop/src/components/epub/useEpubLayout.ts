@@ -1,8 +1,11 @@
 import { useEffect, useRef } from 'react';
 import type {
   EpubFontFamily,
+  EpubFontWeight,
+  EpubFootnoteDisplay,
   EpubLayoutMode,
   EpubMeasureWidth,
+  EpubParagraphSpacing,
   EpubStyleMode,
   EpubTextAlign,
   EpubVerticalStepMode,
@@ -38,6 +41,10 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     hyphens,
     orphanTighten,
     measureWidth,
+    paragraphSpacing,
+    fontWeight,
+    codeLineNumbers,
+    footnoteDisplay,
     tocOpen,
     splitOpen,
   } = view;
@@ -45,6 +52,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     stageRef,
     contentRef,
     pendingBlockRef,
+    pendingCharOffsetRef,
     pendingFragmentRef,
     pendingPageEdgeRef,
     pendingTargetSpineRef,
@@ -58,6 +66,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     stableAnchorRef,
     pageIndexRef,
     blockIndexRef,
+    charOffsetRef,
     pendingVerticalRestoreRef,
   } = pos;
 
@@ -74,7 +83,12 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     styleMode: EpubStyleMode;
     textAlign: EpubTextAlign;
     hyphens: boolean;
+    orphanTighten: boolean;
     measureWidth: EpubMeasureWidth;
+    paragraphSpacing: EpubParagraphSpacing;
+    fontWeight: EpubFontWeight;
+    codeLineNumbers: boolean;
+    footnoteDisplay: EpubFootnoteDisplay;
     writingMode: EpubWritingMode;
     verticalStepMode: EpubVerticalStepMode;
     stageW: number;
@@ -155,7 +169,12 @@ export function useEpubLayout(options: EpubLayoutOptions) {
         prevSnap.styleMode !== styleMode ||
         prevSnap.textAlign !== textAlign ||
         prevSnap.hyphens !== hyphens ||
+        prevSnap.orphanTighten !== orphanTighten ||
         prevSnap.measureWidth !== measureWidth ||
+        prevSnap.paragraphSpacing !== paragraphSpacing ||
+        prevSnap.fontWeight !== fontWeight ||
+        prevSnap.codeLineNumbers !== codeLineNumbers ||
+        prevSnap.footnoteDisplay !== footnoteDisplay ||
         prevSnap.writingMode !== writingMode ||
         prevSnap.stageW !== stageSize.w ||
         prevSnap.stageH !== stageSize.h);
@@ -170,7 +189,12 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       styleMode,
       textAlign,
       hyphens,
+      orphanTighten,
       measureWidth,
+      paragraphSpacing,
+      fontWeight,
+      codeLineNumbers,
+      footnoteDisplay,
       writingMode,
       verticalStepMode,
       stageW: stageSize.w,
@@ -195,27 +219,44 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       return edge;
     };
 
-    // A pending block/fragment target, or `'start'` for an explicit jump to the top of the
-    // chapter (block 0: TOC entry, history step, first figure; or a fragment that is missing).
-    const findPendingTarget = (): HTMLElement | 'start' | null => {
+    // A pending block/fragment/char-offset target, or `'start'` for an explicit jump to the top
+    // of the chapter (block 0 without char offset, TOC entry, or missing fragment).
+    const findPendingTarget = (): { el: HTMLElement; charOffset: number | null } | 'start' | null => {
       if (!ownsPending) return null;
       pendingTargetSpineRef.current = null;
       if (pendingFragmentRef.current) {
         const frag = pendingFragmentRef.current;
+        const charOff = pendingCharOffsetRef.current;
         pendingFragmentRef.current = null;
         pendingBlockRef.current = null;
+        pendingCharOffsetRef.current = null;
         const found = article.querySelector<HTMLElement>(`[id="${CSS.escape(frag)}"]`);
         if (!found) {
           setMissingAnchorToast(true);
+          return 'start';
         }
-        return found ?? 'start';
+        return { el: found, charOffset: charOff };
       }
       const blk = pendingBlockRef.current;
+      const charOff = pendingCharOffsetRef.current;
       pendingBlockRef.current = null;
-      if (blk !== null && blk > 0) {
-        return article.querySelector<HTMLElement>(`[data-ov-block="${blk}"]`);
+      pendingCharOffsetRef.current = null;
+      if (blk !== null && (blk > 0 || (charOff !== null && charOff > 0))) {
+        const el = article.querySelector<HTMLElement>(`[data-ov-block="${blk}"]`);
+        return el ? { el, charOffset: charOff } : blk === 0 ? 'start' : null;
       }
       return blk === 0 ? 'start' : null;
+    };
+
+    const resolveReflowAnchor = (): { el: HTMLElement; charOffset: number } | null => {
+      const hasStable =
+        stableAnchorRef.current.spineIndex === chapter.spine_index &&
+        (stableAnchorRef.current.blockIndex > 0 || stableAnchorRef.current.charOffset > 0);
+      const stableBlk = hasStable ? stableAnchorRef.current.blockIndex : blockIndexRef.current;
+      const stableOff = hasStable ? stableAnchorRef.current.charOffset : charOffsetRef.current;
+      if (stableBlk <= 0 && stableOff <= 0) return null;
+      const el = article.querySelector<HTMLElement>(`[data-ov-block="${stableBlk}"]`);
+      return el ? { el, charOffset: stableOff } : null;
     };
 
     const liveW = stage.clientWidth || stageSize.w;
@@ -236,23 +277,16 @@ export function useEpubLayout(options: EpubLayoutOptions) {
 
       const pageEdge = takePageEdge();
       const pendingTarget = findPendingTarget();
-      const stableBlk =
-        stableAnchorRef.current.spineIndex === chapter.spine_index &&
-        stableAnchorRef.current.blockIndex > 0
-          ? stableAnchorRef.current.blockIndex
-          : blockIndexRef.current;
       const reflowAnchor =
-        !pendingTarget && !pageEdge && reflowChanged && stableBlk > 0
-          ? article.querySelector<HTMLElement>(`[data-ov-block="${stableBlk}"]`)
-          : null;
+        !pendingTarget && !pageEdge && reflowChanged ? resolveReflowAnchor() : null;
       if (pendingTarget !== null && pendingTarget !== 'start') {
-        focusElementInStage(pendingTarget, count, pageStride, false);
+        focusElementInStage(pendingTarget.el, count, pageStride, false, pendingTarget.charOffset);
       } else if (pageEdge === 'end') {
         scrollToPage(count - 1, pageStride, false);
       } else if (pendingTarget === 'start') {
         scrollToPage(0, pageStride, false);
-      } else if (hasMeasuredElement(reflowAnchor)) {
-        focusElementInStage(reflowAnchor, count, pageStride, true);
+      } else if (reflowAnchor && hasMeasuredElement(reflowAnchor.el)) {
+        focusElementInStage(reflowAnchor.el, count, pageStride, true, reflowAnchor.charOffset);
       } else {
         const clampedPage = Math.max(0, Math.min(pageIndexRef.current, count - 1));
         scrollToPage(clampedPage, pageStride, reflowChanged);
@@ -276,11 +310,9 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       const pageEdge = takePageEdge();
       const pendingTarget = findPendingTarget();
       const reflowAnchor =
-        !pendingTarget && !pageEdge && reflowChanged && blockIndexRef.current > 0
-          ? article.querySelector<HTMLElement>(`[data-ov-block="${blockIndexRef.current}"]`)
-          : null;
+        !pendingTarget && !pageEdge && reflowChanged ? resolveReflowAnchor() : null;
       if (pendingTarget !== null && pendingTarget !== 'start') {
-        focusElementInStage(pendingTarget, count, pageStride);
+        focusElementInStage(pendingTarget.el, count, pageStride, false, pendingTarget.charOffset);
       } else if (pageEdge === 'end') {
         scrollToPage(count - 1, pageStride);
       } else if (pendingTarget === 'start') {
@@ -308,8 +340,8 @@ export function useEpubLayout(options: EpubLayoutOptions) {
             scrollToPage(clampedPage, pageStride);
           }
         }
-      } else if (hasMeasuredElement(reflowAnchor)) {
-        focusElementInStage(reflowAnchor, count, pageStride);
+      } else if (reflowAnchor && hasMeasuredElement(reflowAnchor.el)) {
+        focusElementInStage(reflowAnchor.el, count, pageStride, true, reflowAnchor.charOffset);
       } else if (
         sameChapter &&
         !layoutChanged &&
@@ -336,7 +368,17 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       pendingVerticalRestoreRef.current = null;
       const pendingTarget = findPendingTarget();
       if (pendingTarget !== null && pendingTarget !== 'start') {
-        pendingTarget.scrollIntoView?.({ block: 'start' });
+        if (typeof pendingTarget.charOffset === 'number' && pendingTarget.charOffset > 0) {
+          focusElementInStage(
+            pendingTarget.el,
+            1,
+            Math.max(200, stage.clientWidth || stageSize.w),
+            false,
+            pendingTarget.charOffset,
+          );
+        } else {
+          pendingTarget.el.scrollIntoView?.({ block: 'start' });
+        }
       } else if (pageEdge === 'end' && writingMode === 'horizontal') {
         // Continuing backwards from the next chapter (PageUp at its top).
         stage.scrollLeft = 0;
@@ -351,12 +393,19 @@ export function useEpubLayout(options: EpubLayoutOptions) {
           scrollToVerticalPixel(Math.max(0, Math.round(dist - padPx)), pageStride, 1);
         }
       } else if (reflowChanged && !layoutChanged) {
-        const reflowAnchor =
-          blockIndexRef.current > 0
-            ? article.querySelector<HTMLElement>(`[data-ov-block="${blockIndexRef.current}"]`)
-            : null;
-        if (hasMeasuredElement(reflowAnchor)) {
-          reflowAnchor.scrollIntoView?.({ block: 'start' });
+        const reflowAnchor = resolveReflowAnchor();
+        if (reflowAnchor && hasMeasuredElement(reflowAnchor.el)) {
+          if (reflowAnchor.charOffset > 0) {
+            focusElementInStage(
+              reflowAnchor.el,
+              1,
+              Math.max(200, stage.clientWidth || stageSize.w),
+              true,
+              reflowAnchor.charOffset,
+            );
+          } else {
+            reflowAnchor.el.scrollIntoView?.({ block: 'start' });
+          }
         }
       } else if (!sameChapter || layoutChanged) {
         stage.scrollTop = 0;
@@ -377,6 +426,10 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     hyphens,
     orphanTighten,
     measureWidth,
+    paragraphSpacing,
+    fontWeight,
+    codeLineNumbers,
+    footnoteDisplay,
     writingMode,
     verticalStepMode,
     padPx,

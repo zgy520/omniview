@@ -651,6 +651,7 @@
     "code_line_numbers": "コード行番号",
     "media_unavailable": "埋め込みメディアを再生できません。",
     "missing_anchor_hint": "対象アンカーが見つからないため章の先頭へ移動しました。",
+    "stale_anchor_hint": "保存された位置アンカーが無効か書籍の範囲外です。",
     "fxl_zoom_fit_short": "全体",
     "bookmark_untitled_chapter": "第 {index} 章",
     "bookmark_title_with_excerpt": "{chapter} — {excerpt}",

@@ -930,17 +930,26 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
     assert_eq!(raw.mime, "application/xhtml+xml");
     assert_ne!(&*raw.bytes, ch1.html.as_bytes());
 
+    let legacy_loc = engine
+        .epub_resolve_cfi(std_doc.doc_id, "epubcfi(/6/6!/4/2)")
+        .expect("resolve legacy cfi");
+    assert!(!legacy_loc.stale);
+    assert_eq!((legacy_loc.spine_index, legacy_loc.block_index), (2, 2));
+    assert!(legacy_loc.migrated_cfi.is_some());
+
+    let stale_loc = engine
+        .epub_resolve_cfi(std_doc.doc_id, "epubcfi(/6/999!/4/2)")
+        .expect("resolve stale cfi");
+    assert!(stale_loc.stale);
+
+    let search_hit = &search_res.hits[0];
     let cfi = AnchorCoordinate::EpubCfi {
-        spine_index: 2,
-        cfi: "epubcfi(/6/6!/4/2)".to_string(),
+        spine_index: search_hit.spine_index as u32,
+        cfi: search_hit.cfi.clone(),
     };
     engine
         .doc_save_reading_state(std_doc.doc_id, Some(cfi.clone()), 1.0, None)
         .expect("save cfi");
-    let loc = engine
-        .epub_resolve_cfi(std_doc.doc_id, "epubcfi(/6/6!/4/2)")
-        .expect("resolve cfi");
-    assert_eq!((loc.spine_index, loc.block_index), (2, 2));
     engine.doc_close(std_doc.doc_id).expect("close std");
 
     // 2. Malicious XSS & zip-slip EPUB
@@ -1235,11 +1244,42 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
         engine.doc_close(epub2_doc.doc_id).expect("close epub2");
     }
 
-    // 9. Reopen standard EPUB on fresh engine instance -> CFI anchor restored
+    // 9. Reopen standard EPUB on fresh engine instance -> CFI v2 & exact character offset restored
     drop(engine);
     let engine2 = new_engine(host, sink).expect("reinit");
     let reopened = engine2.doc_open(std_uri.as_str()).expect("reopen std");
-    assert_eq!(reopened.last_anchor, Some(cfi));
+    assert_eq!(reopened.last_anchor, Some(cfi.clone()));
+    let resolved_after_restart = engine2
+        .epub_resolve_cfi(reopened.doc_id, &search_hit.cfi)
+        .expect("resolve restarted cfi");
+    assert!(!resolved_after_restart.stale);
+    assert_eq!(resolved_after_restart.spine_index, search_hit.spine_index);
+    assert_eq!(resolved_after_restart.block_index, search_hit.block_index);
+    assert_eq!(
+        resolved_after_restart.char_offset,
+        Some(search_hit.char_offset)
+    );
+    let reopened_ch = engine2
+        .epub_read_chapter(reopened.doc_id, resolved_after_restart.spine_index)
+        .expect("read reopened chapter");
+    let raw_blocks = omniview_viewer_epub::search::extract_raw_block_texts(&reopened_ch.html);
+    let (_, block_plain) = raw_blocks
+        .iter()
+        .find(|(idx, _)| *idx == resolved_after_restart.block_index)
+        .expect("reopened target block exists");
+    let byte_off = omniview_viewer_epub::cfi::utf16_offset_to_byte_index(
+        block_plain,
+        resolved_after_restart.char_offset.unwrap_or(0),
+    );
+    assert!(
+        block_plain[byte_off..]
+            .to_lowercase()
+            .starts_with(&search_hit.match_text.to_lowercase()),
+        "expected '{}' at utf-16 offset {:?} in '{}'",
+        search_hit.match_text,
+        resolved_after_restart.char_offset,
+        block_plain
+    );
     engine2.doc_close(reopened.doc_id).expect("close reopened");
 
     drop(engine2);

@@ -277,6 +277,15 @@ pub enum AnchorCoordinate {
 }
 ```
 
+#### EPUB CFI v2 锚点字符串契约（不改 SQLite 表结构）
+
+`AnchorCoordinate::EpubCfi { spine_index, cfi }` 保持原有 Rust/SQLite JSON 结构不变，其中 `cfi` 字符串遵循以下 v2 契约：
+
+- **标准 EPUB CFI 1.1 格式**：`epubcfi(/6/{spine_step}[{spine_idref}]!/{body_step}/{elem_steps}[{elem_id}][/{text_step}:{utf16_offset}][{text_assertion}])`，并支持范围 CFI `epubcfi(parent,start,end)`。元素步进基于未清洗前的原始 XHTML DOM 计算，彻底解耦于阅读器 HTML 清洗规则与注入装饰元素。
+- **统一字符偏移口径**：所有跨端字符偏移（阅读位置、选区、书签、全文搜索命中与书签预览切片）统一按 **0-based UTF-16 代码单元**计数，且排除 `<rt>`、`<rp>`、`<annotation>`、`<script>`、`<style>` 及阅读器注入控件（`<button>`、`.ov-epub-code-toolbar`、`.ov-epub-code-lines`）文本，不做空白折叠。
+- **向后兼容旧版 v1 格式**：解析器自动识别历史遗留的 OmniView v1 简化锚点 `epubcfi(/6/{spine_step}!/4/{block_index}[:{offset}])`，在原章节块可验证存在时解析定位并在 `EpubResolvedLocation.migrated_cfi` 中返回升级后的标准 CFI，以便无感迁移而无需 SQLite 迁移。
+- **非静默失效语义**：当 CFI 语法非法、`spine_index`/元素路径越界且 `[id]` 或文本断言均无法找回时，`epub.resolve_cfi` 返回 `EpubResolvedLocation { stale: true, ... }`，前端给出明确提示而不再静默回退到 `(0, 0)`。
+
 ### 2.4 文档能力矩阵、四级探测路由与提供者契约
 
 - **格式探测优先级（防扩展名错配与 OOM）**：

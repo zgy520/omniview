@@ -23,6 +23,7 @@ export const EPUB_TYPOGRAPHY_VERSION = 2;
 export interface EpubTabViewState {
   spineIndex: number;
   blockIndex: number;
+  charOffset?: number;
   layout: EpubLayoutMode;
   writingMode: EpubWritingMode;
   writingModeSource?: EpubWritingModeSource;

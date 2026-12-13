@@ -673,6 +673,8 @@ fn samples() -> Value {
         block_index: 2,
         char_offset: Some(4),
         fragment: None,
+        stale: false,
+        migrated_cfi: None,
     };
     let epub_search = EpubSearchResponse {
         hits: vec![EpubSearchHit {
@@ -2583,10 +2585,14 @@ mod tests {
             block_index: 3,
             char_offset: None,
             fragment: None,
+            stale: false,
+            migrated_cfi: Some("epubcfi(/6/4[ch2]!/4/8/1:0)".to_string()),
         };
         let loc_json = serde_json::to_value(&loc).unwrap();
         assert_eq!(loc_json["char_offset"], Value::Null);
         assert_eq!(loc_json["fragment"], Value::Null);
+        assert_eq!(loc_json["stale"], false);
+        assert_eq!(loc_json["migrated_cfi"], "epubcfi(/6/4[ch2]!/4/8/1:0)");
     }
 
     #[test]

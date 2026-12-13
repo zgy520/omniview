@@ -269,7 +269,9 @@ export const samples = {
     "block_index": 2,
     "char_offset": 4,
     "fragment": null,
-    "spine_index": 0
+    "migrated_cfi": null,
+    "spine_index": 0,
+    "stale": false
   },
   "epubSearch": {
     "cancelled": false,

@@ -202,7 +202,13 @@ describe('Rust-owned EPUB IPC contracts (M6)', () => {
     expect(resolved.spine_index).toBe(hit.spine_index);
     expect(resolved.block_index).toBe(hit.block_index);
     expect(resolved.char_offset).toBe(hit.char_offset);
-    expect(resolved.fragment).toBeNull();
+    expect(hit.cfi).toMatch(/\[[^\]]+\]!/);
+    expect(resolved.fragment).toBe('p1');
+    expect(resolved.stale).toBe(false);
+    expect(resolved.migrated_cfi).toBeNull();
+
+    const staleResolved = await epubClient.epubResolveCfi(doc.doc_id, 'epubcfi(/6/99!/4/2)');
+    expect(staleResolved.stale).toBe(true);
 
     const scoped = await epubClient.epubSearch(doc.doc_id, 'AlphaWord', true, 50, 0, true, 0, false);
     expect(scoped.scanned_chapters).toBe(1);

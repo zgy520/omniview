@@ -50,12 +50,15 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
     spineIndex,
     setSpineIndex,
     setBlockIndex,
+    setCharOffset,
     setPageIndex,
     setScrollRatio,
     setActiveFragment,
+    setStaleAnchorToast,
     setLayoutTick,
     pendingTargetSpineRef,
     pendingBlockRef,
+    pendingCharOffsetRef,
     pendingFragmentRef,
     pendingPageEdgeRef,
     preservedVerticalAnchorRef,
@@ -114,23 +117,38 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       targetBlock = 0,
       targetFragment: string | null = null,
       targetPageEdge: 'start' | 'end' | null = null,
+      targetCharOffset = 0,
     ) => {
       const seq = ++chapterLoadSeqRef.current;
+      const safeCharOffset =
+        typeof targetCharOffset === 'number' && Number.isFinite(targetCharOffset)
+          ? Math.max(0, Math.floor(targetCharOffset))
+          : 0;
       pendingTargetSpineRef.current = targetSpine;
       pendingBlockRef.current = targetBlock;
+      pendingCharOffsetRef.current = safeCharOffset > 0 ? safeCharOffset : null;
       pendingFragmentRef.current = targetFragment;
       pendingPageEdgeRef.current = targetPageEdge;
       preservedVerticalAnchorRef.current = null;
       pendingVerticalRestoreRef.current = null;
       scrollAtBottomSinceRef.current = null;
-      stableAnchorRef.current = { spineIndex: targetSpine, blockIndex: targetBlock };
+      stableAnchorRef.current = {
+        spineIndex: targetSpine,
+        blockIndex: targetBlock,
+        charOffset: safeCharOffset,
+      };
       setLoadError(null);
       setFootnote(null);
       setFxlPartnerChapter(null);
       setActiveFragment(targetFragment);
-      if (targetSpine === spineIndex && chapter && (targetFragment || targetBlock >= 0)) {
+      if (
+        targetSpine === spineIndex &&
+        chapter &&
+        (targetFragment || targetBlock >= 0 || safeCharOffset > 0)
+      ) {
         // Same-chapter target jump
         setBlockIndex(targetBlock);
+        setCharOffset(safeCharOffset);
         setLayoutTick((n) => n + 1);
         return chapter;
       }
@@ -139,6 +157,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
         cacheChapter(cached);
         setSpineIndex(cached.spine_index);
         setBlockIndex(targetBlock);
+        setCharOffset(safeCharOffset);
         setPageIndex(0);
         setScrollRatio(0);
         setChapter(cached);
@@ -150,6 +169,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
         cacheChapter(nextChapter);
         setSpineIndex(nextChapter.spine_index);
         setBlockIndex(targetBlock);
+        setCharOffset(safeCharOffset);
         setPageIndex(0);
         setScrollRatio(0);
         setChapter(nextChapter);
@@ -157,11 +177,18 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       } catch (err) {
         if (seq !== chapterLoadSeqRef.current) return null;
         pendingTargetSpineRef.current = null;
+        pendingCharOffsetRef.current = null;
         pendingPageEdgeRef.current = null;
         setLoadError({
           message: formatEpubLoadError(err),
           retry: () => {
-            void loadChapter(targetSpine, targetBlock, targetFragment, targetPageEdge);
+            void loadChapter(
+              targetSpine,
+              targetBlock,
+              targetFragment,
+              targetPageEdge,
+              safeCharOffset,
+            );
           },
         });
         return null;
@@ -270,16 +297,38 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
 
         let startSpine = curSaved?.spineIndex ?? 0;
         let startBlock = curSaved?.blockIndex ?? 0;
+        let startCharOffset = curSaved?.charOffset ?? 0;
         let startFragment: string | null = null;
         const initialAnchor = initialMetaRef.current.anchor;
         if (!curSaved && initialAnchor?.kind === 'epub_cfi') {
           const resolved = await engineClient.epubResolveCfi(tab.doc_id, initialAnchor.cfi);
           if (cancelled) return;
-          startSpine = resolved.spine_index;
-          startBlock = resolved.block_index;
-          startFragment = resolved.fragment ?? null;
+          if (resolved.stale) {
+            setStaleAnchorToast(true);
+            startSpine = 0;
+            startBlock = 0;
+            startCharOffset = 0;
+            startFragment = null;
+          } else {
+            startSpine = resolved.spine_index;
+            startBlock = resolved.block_index;
+            startCharOffset = resolved.char_offset ?? 0;
+            startFragment = resolved.fragment ?? null;
+          }
+        } else if (curSaved && curSaved.charOffset === undefined && initialAnchor?.kind === 'epub_cfi') {
+          const resolved = await engineClient.epubResolveCfi(tab.doc_id, initialAnchor.cfi);
+          if (cancelled) return;
+          if (
+            !resolved.stale &&
+            resolved.spine_index === startSpine &&
+            resolved.block_index === startBlock &&
+            typeof resolved.char_offset === 'number' &&
+            resolved.char_offset > 0
+          ) {
+            startCharOffset = resolved.char_offset;
+          }
         }
-        await loadChapter(startSpine, startBlock, startFragment);
+        await loadChapter(startSpine, startBlock, startFragment, null, startCharOffset);
       } catch (err) {
         if (cancelled) return;
         setLoadError({

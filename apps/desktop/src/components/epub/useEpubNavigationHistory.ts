@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react';
 export interface EpubNavLocation {
   spineIndex: number;
   blockIndex: number;
+  charOffset: number;
   pageIndex: number;
   fragment: string | null;
 }
@@ -20,6 +21,7 @@ export function useEpubNavigationHistory() {
         top &&
         top.spineIndex === loc.spineIndex &&
         top.blockIndex === loc.blockIndex &&
+        top.charOffset === loc.charOffset &&
         top.pageIndex === loc.pageIndex &&
         top.fragment === loc.fragment
       ) {

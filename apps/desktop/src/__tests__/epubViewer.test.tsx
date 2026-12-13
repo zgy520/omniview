@@ -104,6 +104,8 @@ function epubLoc(
   return {
     char_offset: null,
     fragment: null,
+    stale: false,
+    migrated_cfi: null,
     ...loc,
   };
 }
@@ -2959,5 +2961,199 @@ describe('EpubViewer component', () => {
     expect(reader).toContain('writing-mode: inherit !important;');
     expect(reader).toContain('color: inherit !important;');
     expect(reader).not.toContain('[epub\\:type~="note"]');
+  });
+
+  it('shows stale-anchor toast without mis-navigating on stale initial anchor or stale bookmark', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Stale Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'c0', href: 'OEBPS/c0.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: 'Ch 0', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c0.xhtml' },
+        { title: 'Ch 1', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/c1.xhtml' },
+      ],
+    }));
+    const readSpy = vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
+      spine_index: 0,
+      title: 'Ch 0',
+      href: 'OEBPS/c0.xhtml',
+      html: '<p data-ov-block="0" data-ov-cfi-path="/4/2">Chapter zero opening.</p>',
+      prev_index: null,
+      next_index: 1,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([
+      {
+        id: 'bm-stale',
+        title: 'Deleted Section',
+        anchor: { kind: 'epub_cfi', spine_index: 99, cfi: 'epubcfi(/6/200!/4/2)' },
+        preview: null,
+        stale: true,
+        created_at: 1000,
+      },
+    ]);
+    const resolveSpy = vi.spyOn(engineClient, 'epubResolveCfi').mockResolvedValue(epubLoc({
+      spine_index: 0,
+      block_index: 0,
+      stale: true,
+    }));
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer
+          tab={{
+            ...baseEpubTab,
+            doc_id: 75,
+            last_anchor: { kind: 'epub_cfi', spine_index: 1, cfi: 'epubcfi(/6/4[removed]!/4/99)' },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    await frameScreen.findByText('Chapter zero opening.');
+    expect(frameScreen.getByTestId('epub-stale-anchor-toast')).toBeInTheDocument();
+    expect(resolveSpy).toHaveBeenCalledWith(75, 'epubcfi(/6/4[removed]!/4/99)');
+
+    // Clicking a stale bookmark shows the stale toast without triggering chapter reload.
+    const callsBefore = readSpy.mock.calls.length;
+    fireEvent.click(frameScreen.getByTestId('epub-toc-toggle-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-sidebar-tab-bookmarks'));
+    const bmBtn = await frameScreen.findByText('Deleted Section');
+    fireEvent.click(bmBtn);
+    await waitFor(() => {
+      expect(resolveSpy).toHaveBeenCalledWith(75, 'epubcfi(/6/200!/4/2)');
+    });
+    expect(frameScreen.getByTestId('epub-stale-anchor-toast')).toBeInTheDocument();
+    expect(readSpy.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('restores character-level bookmark offsets in block 0 and re-anchors on spacing, weight, hyphen, orphan and code line changes', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Reflow Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'c0', href: 'OEBPS/c0.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: 'Ch 0', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c0.xhtml' }],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
+      spine_index: 0,
+      title: 'Ch 0',
+      href: 'OEBPS/c0.xhtml',
+      html: '<p id="p0" data-ov-block="0" data-ov-cfi-path="/4/2[p0]">0123456789abcdefghijklmnopqrstuvwxyz</p><pre data-ov-block="1">const a = 1;\nconst b = 2;</pre>',
+      prev_index: null,
+      next_index: null,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([
+      {
+        id: 'bm-char',
+        title: 'Mid-paragraph',
+        anchor: { kind: 'epub_cfi', spine_index: 0, cfi: 'epubcfi(/6/2[c0]!/4/2[p0]/1:14)' },
+        preview: 'efghij',
+        stale: false,
+        created_at: 1000,
+      },
+    ]);
+    vi.spyOn(engineClient, 'epubResolveCfi').mockResolvedValue(epubLoc({
+      spine_index: 0,
+      block_index: 0,
+      char_offset: 14,
+      fragment: 'p0',
+      stale: false,
+    }));
+    const saveSpy = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 76 }} />
+      </I18nextProvider>,
+    );
+
+    const p0 = (await frameScreen.findByText(/0123456789/)).closest('[data-ov-block="0"]') as HTMLElement;
+    const stage = frameScreen.getByTestId('epub-reading-stage');
+    Object.defineProperty(stage, 'clientHeight', { value: 400, configurable: true });
+    Object.defineProperty(stage, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400 }),
+      configurable: true,
+    });
+    Object.defineProperty(p0, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, right: 760, bottom: 900, width: 760, height: 900 }),
+      configurable: true,
+    });
+    const scrollIntoViewSpy = vi.fn();
+    p0.scrollIntoView = scrollIntoViewSpy;
+
+    // Mock Range.getClientRects inside the chapter document so char offset 14 resolves to top=520
+    const origCreateRange = p0.ownerDocument.createRange.bind(p0.ownerDocument);
+    const createRangeSpy = vi.spyOn(p0.ownerDocument, 'createRange').mockImplementation(() => {
+      const r = origCreateRange();
+      r.getClientRects = () =>
+        [{ left: 10, top: 520, right: 20, bottom: 540, width: 10, height: 20 } as DOMRect] as unknown as DOMRectList;
+      return r;
+    });
+
+    fireEvent.click(frameScreen.getByTestId('epub-toc-toggle-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-sidebar-tab-bookmarks'));
+    const bmBtn = await frameScreen.findByText('Mid-paragraph');
+    fireEvent.click(bmBtn);
+
+    await waitFor(() => {
+      // Char offset 14 -> top 520 inside 400px tall stage -> stage.scrollTop moves forward (> 300), not stuck at 0!
+      expect(stage.scrollTop).toBeGreaterThan(300);
+    });
+    // Ensure it did not fall back to block-start scrollIntoView or page 0
+    expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+
+    // Toggling paragraphSpacing, fontWeight, footnoteDisplay, orphanTighten, codeLineNumbers all preserve block 0 + offset 14!
+    stage.scrollTop = 0;
+    fireEvent.click(frameScreen.getByLabelText('Appearance'));
+    fireEvent.click(frameScreen.getByTestId('epub-spacing-relaxed'));
+    await waitFor(() => expect(stage.scrollTop).toBeGreaterThan(300));
+
+    stage.scrollTop = 0;
+    fireEvent.click(frameScreen.getByTestId('epub-weight-medium'));
+    await waitFor(() => expect(stage.scrollTop).toBeGreaterThan(300));
+
+    stage.scrollTop = 0;
+    fireEvent.click(frameScreen.getByTestId('epub-footnotes-inline'));
+    await waitFor(() => expect(stage.scrollTop).toBeGreaterThan(300));
+
+    stage.scrollTop = 0;
+    fireEvent.click(frameScreen.getByTestId('epub-orphan-tighten-toggle'));
+    await waitFor(() => expect(stage.scrollTop).toBeGreaterThan(300));
+
+    stage.scrollTop = 0;
+    fireEvent.click(frameScreen.getByTestId('epub-code-linenums-toggle'));
+    await waitFor(() => expect(stage.scrollTop).toBeGreaterThan(300));
+
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenLastCalledWith(
+        76,
+        expect.objectContaining({
+          kind: 'epub_cfi',
+          cfi: 'epubcfi(/6/2[c0]!/4/2[p0]/1:14)',
+        }),
+        expect.any(Number),
+        expect.objectContaining({
+          blockIndex: 0,
+          charOffset: 14,
+          paragraphSpacing: 'relaxed',
+          fontWeight: 'medium',
+          footnoteDisplay: 'inline',
+          orphanTighten: false,
+          codeLineNumbers: true,
+        }),
+      );
+    });
+    createRangeSpy.mockRestore();
   });
 });

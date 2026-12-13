@@ -651,6 +651,7 @@
     "code_line_numbers": "Code Line Nos.",
     "media_unavailable": "Embedded media cannot be played offline or in this format.",
     "missing_anchor_hint": "Target anchor not found; opened top of chapter.",
+    "stale_anchor_hint": "Saved reading anchor is stale or out of range for this book.",
     "fxl_zoom_fit_short": "Fit",
     "bookmark_untitled_chapter": "Chapter {index}",
     "bookmark_title_with_excerpt": "{chapter} — {excerpt}",

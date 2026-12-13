@@ -410,11 +410,16 @@ export function checkEpubContractTypes(
   const metaHasHtml: EpubChapterMeta = { ...chapter, html: '<p/>' };
   // @ts-expect-error char_offset is nullable but always serialized in EpubResolvedLocation
   const missingCharOffset: EpubResolvedLocation = { ...loc, char_offset: undefined };
+  const resolvedStale: boolean = loc.stale;
+  const resolvedMigrated: string | null = loc.migrated_cfi;
+  // @ts-expect-error stale is always serialized on EpubResolvedLocation
+  const missingStaleFlag: EpubResolvedLocation = { ...loc, stale: undefined };
   // @ts-expect-error regex_invalid is always serialized in EpubSearchResponse
   const missingRegexFlag: EpubSearchResponse = { ...search, regex_invalid: undefined };
   void bookInfo; void chapterMeta; void resolved; void searched; void sparseRootEl;
   void nullRootClass; void missingCover; void missingSpineLinear; void missingRootHtml;
-  void missingViewport; void metaHasHtml; void missingCharOffset; void missingRegexFlag;
+  void missingViewport; void metaHasHtml; void missingCharOffset; void resolvedStale;
+  void resolvedMigrated; void missingStaleFlag; void missingRegexFlag;
 }
 
 export function checkSystemAndEntitlementContractTypes(
