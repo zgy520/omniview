@@ -12,9 +12,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_CONCURRENT_THUMB_DECODES: usize = 2;
+const MAX_PREFETCH_SESSIONS: usize = 6;
+const MAX_PREFETCH_URIS: usize = 4;
+const PREFETCH_TTL: Duration = Duration::from_secs(120);
+pub(crate) const MAX_SIBLINGS: usize = 2000;
 
 pub(crate) struct ThumbSemaphore {
     state: Mutex<usize>,
@@ -65,12 +69,19 @@ impl Drop for ThumbPermit<'_> {
     }
 }
 
-type ImagePrefetchQueue = Arc<Mutex<VecDeque<(String, Arc<ImageViewerSession>)>>>;
+type ImagePrefetchQueue = Arc<Mutex<VecDeque<(String, Arc<ImageViewerSession>, Instant)>>>;
+
+#[derive(Default)]
+struct PrefetchState {
+    running: bool,
+    pending: Option<Vec<String>>,
+    cancel: Option<CancelToken>,
+}
 
 pub struct ImageViewerProvider {
     vfs: Option<Arc<dyn VfsAccessor>>,
     prefetch_cache: ImagePrefetchQueue,
-    prefetch_cancel: Mutex<CancelToken>,
+    prefetch_state: Arc<Mutex<PrefetchState>>,
     thumb_cache: SharedThumbCache,
     preview_cache: SharedPreviewCache,
     decoded_pool: Arc<DecodedImagePool>,
@@ -81,8 +92,8 @@ impl ImageViewerProvider {
     pub fn new(vfs: Option<Arc<dyn VfsAccessor>>) -> Self {
         Self {
             vfs,
-            prefetch_cache: Arc::new(Mutex::new(VecDeque::with_capacity(6))),
-            prefetch_cancel: Mutex::new(CancelToken::new()),
+            prefetch_cache: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_PREFETCH_SESSIONS))),
+            prefetch_state: Arc::new(Mutex::new(PrefetchState::default())),
             thumb_cache: Arc::new(Mutex::new(ByteLruCache::new(MAX_THUMB_CACHE_BYTES))),
             preview_cache: Arc::new(Mutex::new(ByteLruCache::new(MAX_PREVIEW_CACHE_BYTES))),
             decoded_pool: Arc::new(DecodedImagePool::default()),
@@ -94,36 +105,74 @@ impl ImageViewerProvider {
         let Some(vfs) = self.vfs.as_ref().map(Arc::clone) else {
             return;
         };
-        let cancel = {
-            let mut guard = self
-                .prefetch_cancel
+        // Global single-flight: at most one prefetch worker thread exists.
+        // A new request cancels the in-flight batch and replaces any queued
+        // batch (latest navigation wins); it never spawns another thread.
+        let should_spawn = {
+            let mut state = self
+                .prefetch_state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            guard.cancel();
-            let next = CancelToken::new();
-            *guard = next.clone();
-            next
+            if let Some(prev) = state.cancel.take() {
+                prev.cancel();
+            }
+            state.pending = Some(uris);
+            if state.running {
+                false
+            } else {
+                state.running = true;
+                true
+            }
         };
+        if !should_spawn {
+            return;
+        }
+        let state = Arc::clone(&self.prefetch_state);
         let cache = Arc::clone(&self.prefetch_cache);
         let thumb_cache = Arc::clone(&self.thumb_cache);
         let preview_cache = Arc::clone(&self.preview_cache);
         let decoded_pool = Arc::clone(&self.decoded_pool);
         let thumb_semaphore = Arc::clone(&self.thumb_semaphore);
-        std::thread::spawn(move || {
+        std::thread::spawn(move || loop {
+            let (uris, cancel) = {
+                let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
+                match guard.pending.take() {
+                    Some(uris) => {
+                        let cancel = CancelToken::new();
+                        guard.cancel = Some(cancel.clone());
+                        (uris, cancel)
+                    }
+                    None => {
+                        guard.running = false;
+                        guard.cancel = None;
+                        return;
+                    }
+                }
+            };
+            // Expire stale prefetched sessions (TTL) before adding more.
+            {
+                let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+                guard.retain(|(_, _, at)| at.elapsed() < PREFETCH_TTL);
+            }
             let mut warm_targets: Vec<Arc<ImageViewerSession>> = Vec::new();
-            for raw in uris.into_iter().take(4) {
+            let mut seen: Vec<String> = Vec::new();
+            for raw in uris.into_iter().take(MAX_PREFETCH_URIS) {
                 if cancel.is_cancelled() {
-                    return;
+                    break;
                 }
                 let Ok(uri) = ResourceUri::parse(&raw) else {
                     continue;
                 };
+                if seen.iter().any(|u| u == uri.as_str()) {
+                    continue;
+                }
+                seen.push(uri.as_str().to_string());
                 let existing = {
                     let guard = cache.lock().unwrap_or_else(|p| p.into_inner());
                     guard
                         .iter()
-                        .find(|(u, _)| u == uri.as_str())
-                        .map(|(_, s)| Arc::clone(s))
+                        .find(|(u, _, at)| u == uri.as_str() && at.elapsed() < PREFETCH_TTL)
+                        .map(|(_, s, _)| Arc::clone(s))
                 };
                 if let Some(session) = existing {
                     if warm_targets.is_empty() && session.info().is_tiled {
@@ -137,6 +186,9 @@ impl ImageViewerProvider {
                 let Some(mime_or_ext) = sniff_image_handle(handle.as_ref()) else {
                     continue;
                 };
+                if cancel.is_cancelled() {
+                    break;
+                }
                 let handle_arc: Arc<dyn ResourceHandle> = Arc::from(handle);
                 if let Ok(mut session) = ImageViewerSession::open(handle_arc, &mime_or_ext) {
                     session.set_vfs(Arc::clone(&vfs));
@@ -147,12 +199,15 @@ impl ImageViewerProvider {
                     let session_arc = Arc::new(session);
                     {
                         let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
-                        if !guard.iter().any(|(u, _)| u == uri.as_str()) {
-                            if guard.len() >= 6 {
-                                guard.pop_front();
-                            }
-                            guard.push_back((uri.as_str().to_string(), Arc::clone(&session_arc)));
+                        guard.retain(|(u, _, at)| u != uri.as_str() && at.elapsed() < PREFETCH_TTL);
+                        while guard.len() >= MAX_PREFETCH_SESSIONS {
+                            guard.pop_front();
                         }
+                        guard.push_back((
+                            uri.as_str().to_string(),
+                            Arc::clone(&session_arc),
+                            Instant::now(),
+                        ));
                     }
                     if warm_targets.is_empty() && session_arc.info().is_tiled {
                         warm_targets.push(session_arc);
@@ -163,7 +218,7 @@ impl ImageViewerProvider {
                 if cancel.is_cancelled() {
                     break;
                 }
-                let _ = session.warm_preview_ephemeral();
+                let _ = session.warm_preview_ephemeral_cancellable(&cancel);
             }
         });
     }
@@ -207,13 +262,14 @@ impl DocumentProvider for ImageViewerProvider {
                 .prefetch_cache
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            cache.retain(|(_, _, at)| at.elapsed() < PREFETCH_TTL);
             cache
                 .iter()
-                .position(|(u, _)| u == req.uri.as_str())
+                .position(|(u, _, _)| u == req.uri.as_str())
                 .and_then(|pos| {
                     let entry = cache.remove(pos)?;
                     if entry.1.cache_stamp() == current_stamp {
-                        cache.push_back((entry.0, Arc::clone(&entry.1)));
+                        cache.push_back((entry.0, Arc::clone(&entry.1), Instant::now()));
                         Some(entry.1)
                     } else {
                         None
@@ -256,6 +312,16 @@ impl DocumentProvider for ImageViewerProvider {
     }
 
     fn trim_memory(&self) {
+        {
+            let mut state = self
+                .prefetch_state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(cancel) = state.cancel.take() {
+                cancel.cancel();
+            }
+            state.pending = None;
+        }
         self.prefetch_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -377,6 +443,7 @@ pub(crate) fn list_siblings_via_vfs(
             modified_at: e.modified_at,
         })
         .collect();
+    siblings = cap_siblings(siblings, uri.as_str());
     if siblings.is_empty() {
         siblings.push(ImageSiblingItem {
             uri: uri.as_str().to_string(),
@@ -386,6 +453,24 @@ pub(crate) fn list_siblings_via_vfs(
         });
     }
     Ok(siblings)
+}
+
+/// Bound the sibling list returned over IPC: keep a window of at most
+/// MAX_SIBLINGS entries centred on the current image.
+pub(crate) fn cap_siblings(
+    siblings: Vec<ImageSiblingItem>,
+    current_uri: &str,
+) -> Vec<ImageSiblingItem> {
+    if siblings.len() <= MAX_SIBLINGS {
+        return siblings;
+    }
+    let idx = siblings
+        .iter()
+        .position(|s| s.uri == current_uri)
+        .unwrap_or(0);
+    let half = MAX_SIBLINGS / 2;
+    let start = idx.saturating_sub(half).min(siblings.len() - MAX_SIBLINGS);
+    siblings[start..start + MAX_SIBLINGS].to_vec()
 }
 
 #[cfg(test)]
@@ -436,7 +521,11 @@ mod tests {
         let session_arc = Arc::new(session);
         {
             let mut guard = provider.prefetch_cache.lock().unwrap();
-            guard.push_back((uri.as_str().to_string(), Arc::clone(&session_arc)));
+            guard.push_back((
+                uri.as_str().to_string(),
+                Arc::clone(&session_arc),
+                Instant::now(),
+            ));
         }
 
         let req = OpenRequest {
@@ -449,5 +538,19 @@ mod tests {
         let second = provider.open(&req).expect("second open");
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(provider.prefetch_cache.lock().unwrap().len(), 1);
+    }
+    #[test]
+    fn cap_siblings_keeps_window_centred_on_current() {
+        let items: Vec<ImageSiblingItem> = (0..5000)
+            .map(|i| ImageSiblingItem {
+                uri: format!("file:///D:/album/{i:04}.jpg"),
+                display_name: format!("{i:04}.jpg"),
+                size_bytes: Some(1),
+                modified_at: None,
+            })
+            .collect();
+        let capped = cap_siblings(items, "file:///D:/album/4000.jpg");
+        assert_eq!(capped.len(), MAX_SIBLINGS);
+        assert!(capped.iter().any(|s| s.uri == "file:///D:/album/4000.jpg"));
     }
 }

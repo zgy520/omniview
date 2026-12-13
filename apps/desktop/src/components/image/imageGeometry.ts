@@ -9,6 +9,8 @@ import type {
 } from '../../types/image';
 
 export const MIN_IMAGE_SCALE = 0.02;
+/** Absolute floor so ultra-wide/tall images can still fit a small stage. */
+export const ABSOLUTE_MIN_IMAGE_SCALE = 0.0005;
 export const MAX_IMAGE_SCALE = 16;
 export const MAX_VISIBLE_TILES = 36;
 export const ZOOM_PRESETS = [0.25, 0.5, 1, 2, 4, 8] as const;
@@ -40,15 +42,17 @@ export function screenPointToImagePixel(
   info: Pick<ImageDocumentInfo, 'width' | 'height'> | null,
 ): { x: number; y: number } | null {
   if (!info || scale <= 0) return null;
-  const vx = (cx - tx) / Math.max(MIN_IMAGE_SCALE, scale);
-  const vy = (cy - ty) / Math.max(MIN_IMAGE_SCALE, scale);
-  const rx = vx * (flipH ? -1 : 1);
-  const ry = vy * (flipV ? -1 : 1);
+  const vx = (cx - tx) / Math.max(ABSOLUTE_MIN_IMAGE_SCALE, scale);
+  const vy = (cy - ty) / Math.max(ABSOLUTE_MIN_IMAGE_SCALE, scale);
+  // CSS transform scale() scale(flip) rotate() applies rotate to the point
+  // first, then flip; the inverse is flip^-1 then rotate^-1.
+  const fx = vx * (flipH ? -1 : 1);
+  const fy = vy * (flipV ? -1 : 1);
   const rad = (-rotation * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
-  const lx = rx * cos - ry * sin + info.width / 2;
-  const ly = rx * sin + ry * cos + info.height / 2;
+  const lx = fx * cos - fy * sin + info.width / 2;
+  const ly = fx * sin + fy * cos + info.height / 2;
   if (
     !Number.isFinite(lx) ||
     !Number.isFinite(ly) ||
@@ -83,8 +87,26 @@ export function sortImageSiblings(
   });
 }
 
-export function clampImageScale(s: number): number {
-  return Math.max(MIN_IMAGE_SCALE, Math.min(MAX_IMAGE_SCALE, s));
+export function clampImageScale(s: number, floor: number = MIN_IMAGE_SCALE): number {
+  const lo = Math.max(ABSOLUTE_MIN_IMAGE_SCALE, Math.min(MIN_IMAGE_SCALE, floor));
+  return Math.max(lo, Math.min(MAX_IMAGE_SCALE, s));
+}
+
+/**
+ * Zoom-out floor for a given image/stage: the usual 0.02, lowered when the
+ * fit scale itself is smaller (ultra-wide image, small window) so fit and
+ * a little extra zoom-out remain reachable.
+ */
+export function minImageScaleFor(
+  docInfo: Pick<ImageDocumentInfo, 'width' | 'height'> | null,
+  stageW: number,
+  stageH: number,
+  rotDeg = 0,
+): number {
+  if (!docInfo || stageW <= 0 || stageH <= 0) return MIN_IMAGE_SCALE;
+  const { effW, effH } = getEffectiveImageSize(docInfo, rotDeg);
+  const fit = Math.min(stageW / effW, stageH / effH);
+  return Math.max(ABSOLUTE_MIN_IMAGE_SCALE, Math.min(MIN_IMAGE_SCALE, fit / 2));
 }
 
 export function getEffectiveImageSize(
@@ -111,7 +133,8 @@ export function computeImageFitTransform(
   const availW = Math.max(64, stageW - pad);
   const availH = Math.max(64, stageH - pad);
   if (kind === 'width') {
-    const widthScale = clampImageScale(Math.min(availW / effW, 8));
+    const rawWidth = Math.min(availW / effW, 8);
+    const widthScale = clampImageScale(rawWidth, Math.min(MIN_IMAGE_SCALE, rawWidth));
     const scaledH = effH * widthScale;
     return {
       scale: widthScale,
@@ -119,7 +142,8 @@ export function computeImageFitTransform(
       ty: scaledH > stageH ? scaledH / 2 : stageH / 2,
     };
   }
-  const fitScale = clampImageScale(Math.min(availW / effW, availH / effH, 8));
+  const rawFit = Math.min(availW / effW, availH / effH, 8);
+  const fitScale = clampImageScale(rawFit, Math.min(MIN_IMAGE_SCALE, rawFit));
   return {
     scale: fitScale,
     tx: stageW / 2,
@@ -184,6 +208,13 @@ export function computeWheelZoomFactor(deltaY: number, ctrlKey: boolean): number
   return Math.exp(-clamped * sensitivity);
 }
 
+export interface VisibleTilesOptions {
+  /** Device pixel ratio: z-level selection uses physical pixels. */
+  dpr?: number;
+  flipH?: boolean;
+  flipV?: boolean;
+}
+
 export function computeVisibleImageTiles(
   info: ImageDocumentInfo | null,
   scale: number,
@@ -192,10 +223,13 @@ export function computeVisibleImageTiles(
   rotation: number,
   stageW: number,
   stageH: number,
+  options: VisibleTilesOptions = {},
 ): TileCoord[] {
   if (!info || !info.is_tiled) return [];
+  const dpr = Math.max(0.5, Math.min(4, options.dpr || 1));
+  const effectiveScale = scale * dpr;
   const previewRatio = info.preview_width / Math.max(1, info.width);
-  if (scale <= previewRatio * 1.15) {
+  if (effectiveScale <= previewRatio * 1.15) {
     return [];
   }
   const rad = (-rotation * Math.PI) / 180;
@@ -212,10 +246,13 @@ export function computeVisibleImageTiles(
   let minLy = Infinity;
   let maxLy = -Infinity;
   for (const [cx, cy] of corners) {
-    const vx = (cx - tx) / Math.max(MIN_IMAGE_SCALE, scale);
-    const vy = (cy - ty) / Math.max(MIN_IMAGE_SCALE, scale);
-    const lx = vx * cos - vy * sin + info.width / 2;
-    const ly = vx * sin + vy * cos + info.height / 2;
+    const vx = (cx - tx) / Math.max(ABSOLUTE_MIN_IMAGE_SCALE, scale);
+    const vy = (cy - ty) / Math.max(ABSOLUTE_MIN_IMAGE_SCALE, scale);
+    // Inverse of scale() scale(flip) rotate(): flip^-1, then rotate^-1.
+    const fx = vx * (options.flipH ? -1 : 1);
+    const fy = vy * (options.flipV ? -1 : 1);
+    const lx = fx * cos - fy * sin + info.width / 2;
+    const ly = fx * sin + fy * cos + info.height / 2;
     minLx = Math.min(minLx, lx);
     maxLx = Math.max(maxLx, lx);
     minLy = Math.min(minLy, ly);
@@ -229,7 +266,8 @@ export function computeVisibleImageTiles(
   if (clampedMaxX <= clampedMinX || clampedMaxY <= clampedMinY) return [];
 
   const ts = Math.max(1, info.tile_size);
-  const preferredZ = scale <= 0.14 ? 3 : scale <= 0.28 ? 2 : scale <= 0.55 ? 1 : 0;
+  const preferredZ =
+    effectiveScale <= 0.14 ? 3 : effectiveScale <= 0.28 ? 2 : effectiveScale <= 0.55 ? 1 : 0;
 
   for (let z = preferredZ; z <= 3; z += 1) {
     const levelScale = 1 << z;
@@ -342,7 +380,7 @@ export function parsePersistedImageState(
         : 'custom';
 
   return {
-    scale: clampImageScale(num(raw.scale, 1)),
+    scale: clampImageScale(num(raw.scale, 1), ABSOLUTE_MIN_IMAGE_SCALE),
     tx: num(raw.tx, 450),
     ty: num(raw.ty, 310),
     rotation: num(raw.rotation, 0),
@@ -355,5 +393,17 @@ export function parsePersistedImageState(
     showInfo: typeof raw.showInfo === 'boolean' ? raw.showInfo : false,
     fitMode: parsedFitKind !== 'custom',
     fitKind: parsedFitKind,
+  };
+}
+
+/** Two-pointer pinch geometry: distance + midpoint of a pointer pair. */
+export function pinchGeometry(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+): { distance: number; cx: number; cy: number } {
+  return {
+    distance: Math.hypot(b.x - a.x, b.y - a.y),
+    cx: (a.x + b.x) / 2,
+    cy: (a.y + b.y) / 2,
   };
 }

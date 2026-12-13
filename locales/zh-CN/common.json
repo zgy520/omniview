@@ -535,7 +535,8 @@
     "load_error": "无法显示此图像，文件可能已损坏或格式不受当前系统支持。",
     "loading": "图像加载中...",
     "more_tools": "更多图片工具",
-    "zoom_presets": "缩放预设"
+    "zoom_presets": "缩放预设",
+    "retry": "重试"
   },
   "epub_viewer": {
     "toc_toggle": "目录",

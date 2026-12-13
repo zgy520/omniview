@@ -535,7 +535,8 @@
     "load_error": "無法顯示此影像，檔案可能已損毀或格式不受目前系統支援。",
     "loading": "影像載入中...",
     "more_tools": "更多圖片工具",
-    "zoom_presets": "縮放預設"
+    "zoom_presets": "縮放預設",
+    "retry": "重試"
   },
   "epub_viewer": {
     "toc_toggle": "目錄",

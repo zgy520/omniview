@@ -535,7 +535,8 @@
     "load_error": "Unable to display this image. The file may be corrupted or unsupported.",
     "loading": "Loading image...",
     "more_tools": "More image tools",
-    "zoom_presets": "Zoom Presets"
+    "zoom_presets": "Zoom Presets",
+    "retry": "Retry"
   },
   "epub_viewer": {
     "toc_toggle": "Contents",

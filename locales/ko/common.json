@@ -535,7 +535,8 @@
     "load_error": "이 이미지를 표시할 수 없습니다. 파일이 손상되었거나 지원되지 않는 형식일 수 있습니다.",
     "loading": "이미지 불러오는 중...",
     "more_tools": "더 많은 이미지 도구",
-    "zoom_presets": "확대/축소 프리셋"
+    "zoom_presets": "확대/축소 프리셋",
+    "retry": "다시 시도"
   },
   "epub_viewer": {
     "toc_toggle": "목차",

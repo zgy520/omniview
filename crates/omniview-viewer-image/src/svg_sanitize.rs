@@ -4,6 +4,7 @@ use roxmltree::{Document, Node};
 
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const MAX_SVG_NODES: usize = 200_000;
+const MAX_SVG_DEPTH: usize = 128;
 
 fn is_allowed_svg_tag(tag_lower: &str) -> bool {
     matches!(
@@ -194,11 +195,94 @@ fn is_allowed_css_property(prop_lower: &str) -> bool {
 /// Sanitizes SVG markup via strict allowlist XML DOM parsing (`roxmltree`).
 /// Only known safe static SVG elements, attributes, local `#id` references, raster `data:image/*`
 /// URIs (on `<image>` only), and allowlisted CSS presentation properties are retained.
-pub fn sanitize_svg(raw: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
-    let text = std::str::from_utf8(raw)
-        .map_err(|_| AppError::corrupted_document("invalid UTF-8 in SVG document"))?;
+fn decode_svg_text(raw: &[u8]) -> Result<String, AppError> {
+    // UTF-16 with BOM (common from Windows editors).
+    if raw.starts_with(&[0xFF, 0xFE]) || raw.starts_with(&[0xFE, 0xFF]) {
+        let little = raw[0] == 0xFF;
+        let units: Vec<u16> = raw[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| {
+                if little {
+                    u16::from_le_bytes(*c)
+                } else {
+                    u16::from_be_bytes(*c)
+                }
+            })
+            .collect();
+        return String::from_utf16(&units)
+            .map_err(|_| AppError::corrupted_document("invalid UTF-16 in SVG document"));
+    }
+    let body = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
+    if let Ok(text) = std::str::from_utf8(body) {
+        return Ok(text.to_string());
+    }
+    // Declared legacy single-byte encodings: map bytes through Latin-1
+    // (windows-1252 printable range approximated; control range is rare in
+    // SVG text and remains inert).
+    let head = String::from_utf8_lossy(&body[..body.len().min(256)]).to_ascii_lowercase();
+    if head.contains("iso-8859-1")
+        || head.contains("windows-1252")
+        || head.contains("latin1")
+        || head.contains("us-ascii")
+    {
+        return Ok(body.iter().map(|&b| b as char).collect());
+    }
+    Err(AppError::corrupted_document(
+        "unsupported text encoding in SVG document",
+    ))
+}
 
-    let doc = Document::parse(text)
+/// Reject pathologically nested markup before the XML parser / serializer
+/// recursion sees it. Approximate tag scan (comments/CDATA/PI skipped);
+/// roxmltree remains the authority on well-formedness.
+fn check_svg_nesting_depth(text: &str) -> Result<(), AppError> {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if text[i..].starts_with("<!--") {
+            i = text[i..].find("-->").map_or(bytes.len(), |e| i + e + 3);
+            continue;
+        }
+        if text[i..].starts_with("<![CDATA[") {
+            i = text[i..].find("]]>").map_or(bytes.len(), |e| i + e + 3);
+            continue;
+        }
+        if text[i..].starts_with("<?") || text[i..].starts_with("<!") {
+            i = text[i..].find('>').map_or(bytes.len(), |e| i + e + 1);
+            continue;
+        }
+        let Some(end_rel) = text[i..].find('>') else {
+            break;
+        };
+        let tag = &text[i + 1..i + end_rel];
+        if let Some(rest) = tag.strip_prefix('/') {
+            let _ = rest;
+            depth = depth.saturating_sub(1);
+        } else if !tag.trim_end().ends_with('/') {
+            depth += 1;
+            if depth > MAX_SVG_DEPTH {
+                return Err(AppError::corrupted_document(
+                    "SVG exceeds maximum nesting depth",
+                ));
+            }
+        }
+        i += end_rel + 1;
+    }
+    Ok(())
+}
+
+pub fn sanitize_svg(raw: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
+    let text = decode_svg_text(raw)?;
+    check_svg_nesting_depth(&text)?;
+
+    let doc = Document::parse(&text)
         .map_err(|e| AppError::corrupted_document(format!("malformed SVG XML: {e}")))?;
     let root = doc.root_element();
     if !root.tag_name().name().eq_ignore_ascii_case("svg") {
@@ -220,11 +304,14 @@ pub fn sanitize_svg(raw: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
     }
 
     let mut out = String::with_capacity(text.len().min(512 * 1024));
-    serialize_safe_node(root, &mut out, true);
+    serialize_safe_node(root, &mut out, true, 0);
     Ok((out.into_bytes(), width, height))
 }
 
-fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool) {
+fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool, depth: usize) {
+    if depth > MAX_SVG_DEPTH {
+        return;
+    }
     if node.is_text() {
         if let Some(txt) = node.text() {
             push_escaped_text(txt, out);
@@ -330,7 +417,7 @@ fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool) {
         push_escaped_text(&safe_css, out);
     } else {
         for child in node.children() {
-            serialize_safe_node(child, out, false);
+            serialize_safe_node(child, out, false, depth + 1);
         }
     }
     out.push_str("</");
@@ -375,6 +462,65 @@ fn sanitize_href_value(raw: &str, allow_data_raster: bool) -> Option<String> {
     None
 }
 
+const ALLOWED_CSS_FUNCTIONS: &[&str] = &[
+    "url",
+    "rgb",
+    "rgba",
+    "hsl",
+    "hsla",
+    "calc",
+    "min",
+    "max",
+    "clamp",
+    "translate",
+    "translatex",
+    "translatey",
+    "scale",
+    "scalex",
+    "scaley",
+    "rotate",
+    "skewx",
+    "skewy",
+    "matrix",
+    "blur",
+    "brightness",
+    "contrast",
+    "drop-shadow",
+    "grayscale",
+    "hue-rotate",
+    "invert",
+    "opacity",
+    "saturate",
+    "sepia",
+];
+
+/// Only allowlisted CSS functions may appear (blocks image-set(), cross-fade(),
+/// element(), paint(), var(), env(), expression(), ... in any property).
+fn validate_css_functions(input: &str) -> Option<()> {
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'(' {
+            // Walk back over the function name.
+            let mut start = i;
+            while start > 0
+                && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'-')
+            {
+                start -= 1;
+            }
+            if start == i {
+                return None;
+            }
+            let name = input[start..i].to_ascii_lowercase();
+            if !ALLOWED_CSS_FUNCTIONS.contains(&name.as_str()) {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    Some(())
+}
+
 fn sanitize_attr_value(raw: &str) -> Option<String> {
     if raw.contains('\\') {
         return None;
@@ -383,6 +529,7 @@ fn sanitize_attr_value(raw: &str) -> Option<String> {
     if lower.contains("javascript:") || lower.contains("vbscript:") {
         return None;
     }
+    validate_css_functions(raw)?;
     validate_css_urls_only_fragments(raw)
 }
 
@@ -444,6 +591,9 @@ fn sanitize_css_declarations(input: &str) -> String {
         }
         let prop_lower = prop.to_ascii_lowercase();
         if !is_allowed_css_property(&prop_lower) {
+            continue;
+        }
+        if validate_css_functions(val).is_none() {
             continue;
         }
         let Some(safe_val) = validate_css_urls_only_fragments(val) else {
@@ -567,7 +717,7 @@ fn parse_svg_dimensions_from_root(root: Node<'_, '_>) -> (u32, u32) {
 }
 
 fn parse_numeric_dim(raw: &str) -> Option<u32> {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.ends_with('%') {
         return None;
     }
@@ -575,7 +725,25 @@ fn parse_numeric_dim(raw: &str) -> Option<u32> {
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect();
-    digits.parse::<f64>().ok().map(|v| v.round() as u32)
+    let value: f64 = digits.parse().ok()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let unit = trimmed[digits.len()..].trim();
+    // CSS absolute lengths at 96dpi; font-relative units assume 16px root.
+    // Viewport units are unknowable here: fall back to viewBox.
+    let factor = match unit {
+        "" | "px" => 1.0,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "q" => 96.0 / 101.6,
+        "em" | "rem" => 16.0,
+        _ => return None,
+    };
+    Some((value * factor).round() as u32)
 }
 
 #[cfg(test)]
@@ -638,5 +806,45 @@ mod tests {
     fn rejects_oversized_svg_dimensions() {
         let huge = br#"<svg xmlns="http://www.w3.org/2000/svg" width="50000" height="50000"><rect width="10" height="10"/></svg>"#;
         assert!(sanitize_svg(huge).is_err());
+    }
+    #[test]
+    fn rejects_deeply_nested_svg_and_image_set_css() {
+        let mut deep =
+            String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">");
+        for _ in 0..300 {
+            deep.push_str("<g>");
+        }
+        for _ in 0..300 {
+            deep.push_str("</g>");
+        }
+        deep.push_str("</svg>");
+        assert!(
+            sanitize_svg(deep.as_bytes()).is_err(),
+            "deep nesting rejected"
+        );
+
+        let dirty = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+            <rect style="fill: image-set(url(https://evil.com/x.png) 1x); stroke: #111" width="5" height="5"/>
+            <rect style="fill: cross-fade(url(#a), url(#b), 50%)" width="5" height="5"/>
+            <rect fill="paint(worklet)" width="5" height="5"/>
+        </svg>"#;
+        let (clean, _, _) = sanitize_svg(dirty).expect("sanitize");
+        let clean = String::from_utf8(clean).unwrap().to_ascii_lowercase();
+        assert!(!clean.contains("image-set"));
+        assert!(!clean.contains("cross-fade"));
+        assert!(!clean.contains("paint("));
+        assert!(!clean.contains("evil.com"));
+        assert!(clean.contains("stroke: #111"));
+    }
+
+    #[test]
+    fn decodes_utf16_svg_and_converts_absolute_units() {
+        let text = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1in\" height=\"72pt\"><rect width=\"5\" height=\"5\"/></svg>";
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        let (_, w, h) = sanitize_svg(&utf16).expect("utf16 svg");
+        assert_eq!((w, h), (96, 96));
     }
 }

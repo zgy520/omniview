@@ -8,9 +8,16 @@ import {
   getCachedThumbObjectUrl,
   loadCachedThumbObjectUrl,
   setCachedImageSiblings,
+  thumbCacheKey,
+  thumbCacheStats,
+  MAX_THUMB_CACHE_BYTES,
 } from '../components/image/imageDirectoryCache';
+import { computeMinimapMetrics } from '../components/image/ImageMinimap';
 import {
+  computeImageFitTransform,
   computeVisibleImageTiles,
+  minImageScaleFor,
+  pinchGeometry,
   screenPointToImagePixel,
   sortImageSiblings,
 } from '../components/image/imageGeometry';
@@ -1110,4 +1117,162 @@ describe('ImageViewer component', () => {
       globalThis.fetch = origFetch;
     }
   });
+  it('tile z selection accounts for DPR and flip mirrors tile/minimap geometry', () => {
+    const info = {
+      width: 20000,
+      height: 20000,
+      format: 'PNG',
+      color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
+      has_alpha: false,
+      file_size: 16_000_000,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: true,
+      tile_size: 512,
+      tile_cols: 40,
+      tile_rows: 40,
+      preview_width: 1600,
+      preview_height: 1600,
+      exif: {
+        orientation: 1,
+        camera_make: null,
+        camera_model: null,
+        lens_model: null,
+        date_time: null,
+        exposure_time: null,
+        f_number: null,
+        iso: null,
+        focal_length: null,
+        gps_coords: null,
+      },
+    };
+    // scale 0.22 at DPR 1 -> z2; at DPR 2 physical scale 0.44 -> z1 (sharper).
+    expect(computeVisibleImageTiles(info, 0.22, 450, 310, 0, 900, 620)[0].z).toBe(2);
+    expect(
+      computeVisibleImageTiles(info, 0.22, 450, 310, 0, 900, 620, { dpr: 2 })[0].z,
+    ).toBe(1);
+
+    // Panned to one side: flipH must mirror which tiles are requested.
+    const plain = computeVisibleImageTiles(info, 1, 450, 310, 0, 900, 620);
+    const flipped = computeVisibleImageTiles(info, 1, 450, 310, 0, 900, 620, {
+      flipH: true,
+    });
+    expect(plain.length).toBeGreaterThan(0);
+    expect(flipped.length).toBeGreaterThan(0);
+    const plainXs = plain.map((t) => t.x);
+    const flippedXs = flipped.map((t) => t.x);
+    // At centre both cover the middle; shift pan so the sets must differ.
+    const plainShift = computeVisibleImageTiles(info, 1, -8000, 310, 0, 900, 620);
+    const flippedShift = computeVisibleImageTiles(info, 1, -8000, 310, 0, 900, 620, {
+      flipH: true,
+    });
+    expect(plainShift.map((t) => t.x)).not.toEqual(flippedShift.map((t) => t.x));
+    expect(Math.max(...plainXs)).toBeGreaterThanOrEqual(Math.min(...flippedXs));
+
+    const mini = computeMinimapMetrics(info, 1, -8000, 310, 0, 900, 620, false, false);
+    const miniFlip = computeMinimapMetrics(info, 1, -8000, 310, 0, 900, 620, true, false);
+    expect(miniFlip.rectLeft).toBeCloseTo(mini.boxW - mini.rectLeft - mini.rectW, 5);
+    expect(miniFlip.rectLeft).not.toBeCloseTo(mini.rectLeft, 5);
+  });
+
+  it('fit scale goes below 0.02 for ultra-wide images and pinch geometry is exact', () => {
+    const wide = { width: 24000, height: 200 };
+    const fit = computeImageFitTransform(wide, 0, 400, 300, 'window');
+    expect(fit.scale).toBeLessThan(0.02);
+    expect(fit.scale).toBeCloseTo((400 - 36) / 24000, 6);
+    expect(minImageScaleFor(wide, 400, 300)).toBeLessThan(fit.scale);
+    expect(pinchGeometry({ x: 0, y: 0 }, { x: 30, y: 40 })).toEqual({
+      distance: 50,
+      cx: 15,
+      cy: 20,
+    });
+  });
+
+  it('thumb blob cache is byte-bounded and stamp keys bust stale entries', async () => {
+    const origFetch = globalThis.fetch;
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    let n = 0;
+    globalThis.fetch = vi.fn(async () => {
+      n += 1;
+      return new Response(new Uint8Array(6 * 1024 * 1024), { status: 200 });
+    }) as typeof fetch;
+    URL.createObjectURL = vi.fn(() => `blob:big-${n}`);
+    URL.revokeObjectURL = vi.fn();
+    try {
+      for (let i = 0; i < 6; i += 1) {
+        await loadCachedThumbObjectUrl(
+          thumbCacheKey(`file:///D:/album/${i}.avif`, 100, 1),
+          `http://omniview-asset.localhost/image/1/sibling-thumb?uri=${i}`,
+        );
+      }
+      const stats = thumbCacheStats();
+      expect(stats.bytes).toBeLessThanOrEqual(MAX_THUMB_CACHE_BYTES);
+      expect(stats.entries).toBeLessThanOrEqual(4);
+      // Same uri, new mtime -> different key -> refetch.
+      const before = n;
+      await loadCachedThumbObjectUrl(
+        thumbCacheKey('file:///D:/album/5.avif', 100, 2),
+        'http://omniview-asset.localhost/image/1/sibling-thumb?uri=5b',
+      );
+      expect(n).toBe(before + 1);
+    } finally {
+      globalThis.fetch = origFetch;
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it('shows retryable error instead of permanent loading when get_info fails', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const getInfo = vi
+      .spyOn(engineClient, 'imageGetInfo')
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValue({
+        width: 800,
+        height: 600,
+        format: 'PNG',
+        color_space: 'Rgb8',
+        color_profile: null,
+        bit_depth: 8,
+        has_alpha: false,
+        file_size: 1024,
+        is_animated: false,
+        is_svg: false,
+        is_tiled: false,
+        tile_size: 512,
+        tile_cols: 0,
+        tile_rows: 0,
+        preview_width: 800,
+        preview_height: 600,
+        exif: {
+          orientation: 1,
+          camera_make: null,
+          camera_model: null,
+          lens_model: null,
+          date_time: null,
+          exposure_time: null,
+          f_number: null,
+          iso: null,
+          focal_length: null,
+          gps_coords: null,
+        },
+      });
+    vi.spyOn(engineClient, 'imageListSiblings').mockRejectedValue(new Error('no siblings'));
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ImageViewer
+          tab={{ ...baseImageTab, doc_id: 301, uri: 'file:///D:/images/retry.png' }}
+          onNavigateUri={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const retry = await screen.findByTestId('image-info-retry');
+    fireEvent.click(retry);
+    expect(await screen.findByText(/800 × 600 · PNG/)).toBeInTheDocument();
+    expect(getInfo).toHaveBeenCalledTimes(2);
+  });
+
 });

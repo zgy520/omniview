@@ -28,6 +28,8 @@ export function computeMinimapMetrics(
   rotation: number,
   stageW: number,
   stageH: number,
+  flipH = false,
+  flipV = false,
 ) {
   const { effW, effH } = getEffectiveImageSize(info, rotation);
   const scaledW = effW * scale;
@@ -44,16 +46,22 @@ export function computeMinimapMetrics(
   const viewRightFrac = Math.max(0, Math.min(1, (stageW - imgLeft) / scaledW));
   const viewBottomFrac = Math.max(0, Math.min(1, (stageH - imgTop) / scaledH));
 
+  const rectW = Math.max(8, (viewRightFrac - viewLeftFrac) * boxW);
+  const rectH = Math.max(8, (viewBottomFrac - viewTopFrac) * boxH);
+  // The minimap image is mirrored by CSS flip; the viewport rectangle must
+  // mirror with it or it points at the wrong side of the image.
+  const rectLeft = flipH ? boxW - viewLeftFrac * boxW - rectW : viewLeftFrac * boxW;
+  const rectTop = flipV ? boxH - viewTopFrac * boxH - rectH : viewTopFrac * boxH;
   return {
     overflows,
     scaledW,
     scaledH,
     boxW,
     boxH,
-    rectLeft: viewLeftFrac * boxW,
-    rectTop: viewTopFrac * boxH,
-    rectW: Math.max(8, (viewRightFrac - viewLeftFrac) * boxW),
-    rectH: Math.max(8, (viewBottomFrac - viewTopFrac) * boxH),
+    rectLeft,
+    rectTop,
+    rectW,
+    rectH,
   };
 }
 
@@ -75,15 +83,17 @@ export function ImageMinimap({
   const boxRef = useRef<HTMLDivElement | null>(null);
 
   const { overflows, scaledW, scaledH, boxW, boxH, rectLeft, rectTop, rectW, rectH } =
-    computeMinimapMetrics(info, scale, tx, ty, rotation, stageW, stageH);
+    computeMinimapMetrics(info, scale, tx, ty, rotation, stageW, stageH, flipH, flipV);
   if (!overflows) return null;
 
   const centerAtClientPoint = (clientX: number, clientY: number) => {
     const el = boxRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const fracX = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-    const fracY = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+    const rawFracX = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    const rawFracY = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+    const fracX = flipH ? 1 - rawFracX : rawFracX;
+    const fracY = flipV ? 1 - rawFracY : rawFracY;
     const nextTx = stageW / 2 - (fracX - 0.5) * scaledW;
     const nextTy = stageH / 2 - (fracY - 0.5) * scaledH;
     onPanToImagePoint(nextTx, nextTy);

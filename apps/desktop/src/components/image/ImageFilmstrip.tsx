@@ -7,6 +7,7 @@ import {
   getCachedThumbObjectUrl,
   loadCachedThumbObjectUrl,
   setCachedFilmstripScroll,
+  thumbCacheKey,
 } from './imageDirectoryCache';
 import { buildImageAssetUrl } from '../../services/engineClient';
 import type { ImageSiblingItem, ImageSiblingSortMode } from '../../types/image';
@@ -40,26 +41,32 @@ const FilmstripThumb = memo(function FilmstripThumb({
   docId,
   itemUri,
   displayName,
+  sizeBytes,
+  modifiedAt,
 }: {
   docId: number;
   itemUri: string;
   displayName: string;
+  sizeBytes: number | null;
+  modifiedAt: number | null;
 }) {
   const useBlobCache = canUseThumbBlobCache();
+  const cacheKey = thumbCacheKey(itemUri, sizeBytes, modifiedAt);
   const rawUrl = buildImageAssetUrl(docId, `sibling-thumb?uri=${encodeURIComponent(itemUri)}`);
   const [blobSrc, setBlobSrc] = useState<string | null>(() =>
-    useBlobCache ? getCachedThumbObjectUrl(itemUri) : null,
+    useBlobCache ? getCachedThumbObjectUrl(cacheKey) : null,
   );
 
   useEffect(() => {
     if (!useBlobCache) return;
-    const hit = getCachedThumbObjectUrl(itemUri);
+    const hit = getCachedThumbObjectUrl(cacheKey);
     if (hit) {
       setBlobSrc(hit);
       return;
     }
+    setBlobSrc(null);
     const controller = new AbortController();
-    void loadCachedThumbObjectUrl(itemUri, rawUrl, controller.signal).then((resolved) => {
+    void loadCachedThumbObjectUrl(cacheKey, rawUrl, controller.signal).then((resolved) => {
       if (!controller.signal.aborted && resolved) {
         setBlobSrc(resolved);
       }
@@ -67,7 +74,7 @@ const FilmstripThumb = memo(function FilmstripThumb({
     return () => {
       controller.abort();
     };
-  }, [useBlobCache, itemUri, rawUrl]);
+  }, [useBlobCache, cacheKey, rawUrl]);
 
   const effectiveSrc = useBlobCache ? blobSrc : rawUrl;
   if (!effectiveSrc) {
@@ -247,6 +254,8 @@ export function ImageFilmstrip({
                   docId={docId}
                   itemUri={item.uri}
                   displayName={item.display_name}
+                  sizeBytes={item.size_bytes}
+                  modifiedAt={item.modified_at}
                 />
               </button>
             );

@@ -1,15 +1,15 @@
 use crate::exif_meta::{
-    extract_exif, extract_icc_profile_name, orientation_swaps_axes, parse_icc_desc_tag,
-    ImageExifMetadata,
+    extract_exif, extract_exif_from_tiff, extract_icc_profile_bytes, extract_icc_profile_name,
+    orientation_swaps_axes, parse_icc_desc_tag, ImageExifMetadata,
 };
 use crate::provider::{is_avif_header, is_supported_image_name, ThumbSemaphore};
 use crate::svg_sanitize::sanitize_svg;
 use crate::tile_pyramid::{
-    apply_exif_orientation, build_cache_stamp, build_decode_limits, decode_with_limits,
-    decode_with_limits_and_icc, encode_png_arc, encode_png_with_icc_arc, resize_max_edge,
-    try_extract_exif_thumbnail, ByteLruCache, DecodedImagePool, SharedPreviewCache, TilePyramid,
-    MAX_DECODE_ALLOC_BYTES, MAX_DECODE_DIMENSION, MAX_THUMB_CACHE_BYTES, PREVIEW_MAX_EDGE,
-    THUMB_MAX_EDGE, TILE_SIZE, TILE_THRESHOLD,
+    apply_exif_orientation, build_cache_stamp, build_decode_limits, decode_with_limits_and_icc,
+    encode_png_with_icc_arc, resize_thumb_fast, try_extract_exif_thumbnail, ByteLruCache,
+    DecodedImagePool, LimitedReadSeek, SharedPreviewCache, TilePyramid, MAX_DECODE_ALLOC_BYTES,
+    MAX_DECODE_DIMENSION, MAX_DECODE_INPUT_BYTES, MAX_THUMB_CACHE_BYTES, PREVIEW_MAX_EDGE,
+    TILE_SIZE, TILE_THRESHOLD,
 };
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use omniview_core::{
@@ -25,6 +25,17 @@ const SMALL_IMAGE_THRESHOLD: u64 = 4 * 1024 * 1024;
 const HEADER_SAMPLE_BYTES: usize = 256 * 1024;
 const MAX_SVG_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_AVIF_BYTES: u64 = 64 * 1024 * 1024;
+/// Hard cap for serving original raster bytes to the WebView.
+const MAX_RAW_BYTES: u64 = 256 * 1024 * 1024;
+/// AVIF/SVG thumbnails cannot be downsampled server-side (no AVIF decoder;
+/// SVG is vector), so the encoded payload itself is bounded instead of
+/// returning a multi-megabyte full image per filmstrip cell.
+const MAX_THUMB_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
+/// Animated tiled images may serve original bytes so the WebView can play
+/// them, up to this cap; beyond it the static preview is served.
+const MAX_ANIMATED_RAW_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_METADATA_SCAN_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_EXIF_SEGMENT_BYTES: usize = 1024 * 1024;
 
 pub(crate) type SharedThumbCache = Arc<Mutex<ByteLruCache<String>>>;
 
@@ -88,6 +99,7 @@ pub struct ImageViewerSession {
     info: ImageDocumentInfo,
     payload: ImagePayload,
     vfs: Option<Arc<dyn VfsAccessor>>,
+    icc_profile: Option<Arc<[u8]>>,
     thumb_cache: SharedThumbCache,
     thumb_semaphore: Arc<ThumbSemaphore>,
 }
@@ -120,9 +132,12 @@ impl ImageViewerSession {
         }
     }
 
-    pub(crate) fn warm_preview_ephemeral(&self) -> Result<(), AppError> {
+    pub(crate) fn warm_preview_ephemeral_cancellable(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(), AppError> {
         if let ImagePayload::Tiled(pyramid) = &self.payload {
-            pyramid.warm_preview_ephemeral()?;
+            pyramid.warm_preview_ephemeral_cancellable(cancel)?;
         }
         Ok(())
     }
@@ -142,12 +157,7 @@ impl ImageViewerSession {
         let thumb_semaphore = Arc::new(ThumbSemaphore::new(2));
 
         if ext_lower == "svg" {
-            if let Some(sz) = file_size_hint {
-                if sz > MAX_SVG_BYTES {
-                    return Err(AppError::corrupted_document("SVG exceeds 32 MB limit"));
-                }
-            }
-            let raw = read_all(handle.as_ref(), file_size_hint)?;
+            let raw = read_all_limited(handle.as_ref(), MAX_SVG_BYTES)?;
             let actual_size = raw.len() as u64;
             let (sanitized, w, h) = sanitize_svg(&raw)?;
             let info = ImageDocumentInfo {
@@ -178,6 +188,7 @@ impl ImageViewerSession {
                     mime: "image/svg+xml",
                 },
                 vfs: None,
+                icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
             });
@@ -187,10 +198,12 @@ impl ImageViewerSession {
             .map(|sz| sz < SMALL_IMAGE_THRESHOLD)
             .unwrap_or(false);
 
+        // A lying/missing size hint must not pull an unbounded file into
+        // memory: read capped, and fall through to the seekable path when
+        // the real file is larger than the small-image threshold.
         let small_bytes: Option<Arc<[u8]>> = if is_small {
-            Some(Arc::from(
-                read_all(handle.as_ref(), file_size_hint)?.into_boxed_slice(),
-            ))
+            read_all_capped(handle.as_ref(), SMALL_IMAGE_THRESHOLD)?
+                .map(|v| Arc::from(v.into_boxed_slice()))
         } else {
             None
         };
@@ -221,6 +234,7 @@ impl ImageViewerSession {
             .as_ref()
             .map(|b| b.len() as u64)
             .or(file_size_hint)
+            .or_else(|| handle.live_stat().ok().flatten().map(|st| st.size_bytes))
             .unwrap_or(0);
 
         if ext_lower == "avif" || is_avif_header(exif_bytes) {
@@ -237,7 +251,7 @@ impl ImageViewerSession {
                 } else {
                     "Rgb".to_string()
                 },
-                color_profile: None,
+                color_profile: avif_meta.color_profile.clone(),
                 bit_depth: avif_meta.bit_depth,
                 has_alpha: avif_meta.has_alpha,
                 file_size: actual_size,
@@ -249,7 +263,7 @@ impl ImageViewerSession {
                 tile_rows: 0,
                 preview_width: avif_meta.width,
                 preview_height: avif_meta.height,
-                exif: ImageExifMetadata::default(),
+                exif: avif_meta.exif.clone(),
             };
             let payload = match small_bytes {
                 Some(bytes) => ImagePayload::InMemory {
@@ -267,13 +281,39 @@ impl ImageViewerSession {
                 info,
                 payload,
                 vfs: None,
+                icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
             });
         }
 
-        let exif = extract_exif(exif_bytes);
-        let header_color_profile = extract_icc_profile_name(exif_bytes);
+        // EXIF/ICC segments can sit beyond the 256 KiB header sample (large
+        // APP0/APP2 segments, PNG ancillary chunks before eXIf, ...). Walk
+        // container segments with seeks, skipping payloads, up to a scan cap.
+        let scanned = match &small_bytes {
+            Some(bytes) => scan_metadata_segments_in_bytes(bytes),
+            None => match large_reader.as_mut() {
+                Some(reader) => {
+                    let found = scan_metadata_segments_in_reader(reader);
+                    let _ = reader.seek(SeekFrom::Start(0));
+                    found
+                }
+                None => ScannedMetadata::default(),
+            },
+        };
+        let exif = match &scanned.exif_tiff {
+            Some(tiff) => extract_exif_from_tiff(tiff),
+            None => extract_exif(exif_bytes),
+        };
+        let scanned_icc: Option<Arc<[u8]>> = scanned
+            .icc_profile
+            .clone()
+            .or_else(|| extract_icc_profile_bytes(exif_bytes))
+            .map(|v| Arc::from(v.into_boxed_slice()));
+        let header_color_profile = scanned_icc
+            .as_deref()
+            .and_then(parse_icc_desc_tag)
+            .or_else(|| extract_icc_profile_name(exif_bytes));
 
         let format_hint = format_from_ext(&ext_lower);
         let RasterMetadata {
@@ -291,7 +331,15 @@ impl ImageViewerSession {
             }
             None => {
                 let reader = large_reader.take().expect("large seekable reader");
-                inspect_reader(BufReader::new(reader), format_hint, None, exif_bytes)?
+                inspect_reader(
+                    BufReader::new(LimitedReadSeek {
+                        inner: reader,
+                        remaining: MAX_DECODE_INPUT_BYTES,
+                    }),
+                    format_hint,
+                    None,
+                    exif_bytes,
+                )?
             }
         };
         let color_profile = header_color_profile.or(decoder_color_profile);
@@ -346,6 +394,7 @@ impl ImageViewerSession {
                     detected_fmt,
                 ))),
                 vfs: None,
+                icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
             });
@@ -384,6 +433,7 @@ impl ImageViewerSession {
                     mime: "image/png",
                 },
                 vfs: None,
+                icc_profile: icc.or(scanned_icc),
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
             });
@@ -400,6 +450,7 @@ impl ImageViewerSession {
             info,
             payload,
             vfs: None,
+            icc_profile: scanned_icc,
             thumb_cache,
             thumb_semaphore,
         })
@@ -450,11 +501,21 @@ impl ImageViewerSession {
                 ImagePayload::StreamHandle { handle, mime },
                 ImageAssetKind::Raw | ImageAssetKind::Preview,
             ) => {
-                let bytes = read_all(handle.as_ref(), handle.size_bytes())?;
+                let limit = if *mime == "image/avif" {
+                    MAX_AVIF_BYTES
+                } else {
+                    MAX_RAW_BYTES
+                };
+                let bytes = read_all_limited(handle.as_ref(), limit)?;
                 Ok((Arc::from(bytes.into_boxed_slice()), *mime))
             }
             (ImagePayload::InMemory { bytes, mime }, ImageAssetKind::Thumb) => {
                 if self.info.is_svg || *mime == "image/avif" {
+                    if bytes.len() as u64 > MAX_THUMB_SOURCE_BYTES {
+                        return Err(AppError::corrupted_document(
+                            "thumbnail source exceeds bounded size",
+                        ));
+                    }
                     return Ok((Arc::clone(bytes), *mime));
                 }
                 let cache_key = format!("self-thumb:{}", self.cache_stamp);
@@ -468,8 +529,12 @@ impl ImageViewerSession {
                 if cancel.is_cancelled() {
                     return Err(AppError::internal("thumbnail decode cancelled"));
                 }
-                let (png_bytes, out_mime) =
-                    generate_thumb_from_bytes(bytes, self.info.exif.orientation, None)?;
+                let (png_bytes, out_mime) = generate_thumb_from_bytes(
+                    bytes,
+                    self.info.exif.orientation,
+                    None,
+                    self.icc_profile.as_deref(),
+                )?;
                 if cancel.is_cancelled() {
                     return Err(AppError::internal("thumbnail decode cancelled"));
                 }
@@ -491,14 +556,9 @@ impl ImageViewerSession {
                     }
                 }
                 if *mime == "image/avif" {
-                    let size_hint = handle.size_bytes();
-                    if size_hint.is_some_and(|sz| sz > MAX_AVIF_BYTES) {
-                        return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
-                    }
-                    let raw = read_all(handle.as_ref(), size_hint)?;
-                    if (raw.len() as u64) > MAX_AVIF_BYTES {
-                        return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
-                    }
+                    // No AVIF decoder to downsample with: bound the encoded
+                    // payload served as a thumbnail instead of the full file.
+                    let raw = read_all_limited(handle.as_ref(), MAX_THUMB_SOURCE_BYTES)?;
                     let _ = parse_avif_metadata(&raw[..raw.len().min(HEADER_SAMPLE_BYTES)])?;
                     let bytes: Arc<[u8]> = Arc::from(raw.into_boxed_slice());
                     let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -521,31 +581,40 @@ impl ImageViewerSession {
                     None
                 };
                 let encoded = if let Some(fast) = fast_thumb {
-                    fast
+                    embed_icc_in_png(fast, self.icc_profile.as_deref())
                 } else {
-                    let decoded = decode_with_limits(handle.as_ref(), None)?;
+                    let (decoded, icc) = decode_with_limits_and_icc(handle.as_ref(), None)?;
                     if cancel.is_cancelled() {
                         return Err(AppError::internal("thumbnail decode cancelled"));
                     }
                     let oriented = apply_exif_orientation(decoded, self.info.exif.orientation);
-                    let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
-                    encode_png_arc(&thumb)?
+                    let thumb = resize_thumb_fast(&oriented);
+                    let icc = icc.or_else(|| self.icc_profile.clone());
+                    encode_png_with_icc_arc(&thumb, icc.as_deref())?
                 };
                 let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
                 cache.insert(cache_key, Arc::clone(&encoded));
                 Ok((encoded, "image/png"))
             }
             (ImagePayload::Tiled(pyramid), ImageAssetKind::Thumb) => {
-                Ok((pyramid.thumb_png_arc()?, "image/png"))
+                Ok((pyramid.thumb_png_arc_cancellable(cancel)?, "image/png"))
             }
             (ImagePayload::Tiled(pyramid), ImageAssetKind::Preview) => {
-                Ok((pyramid.preview_png_arc()?, "image/png"))
+                Ok((pyramid.preview_png_arc_cancellable(cancel)?, "image/png"))
             }
-            (ImagePayload::Tiled(pyramid), ImageAssetKind::Tile { z, x, y }) => {
-                Ok((pyramid.tile_png_arc(z, x, y)?, "image/png"))
-            }
+            (ImagePayload::Tiled(pyramid), ImageAssetKind::Tile { z, x, y }) => Ok((
+                pyramid.tile_png_arc_cancellable(z, x, y, cancel)?,
+                "image/png",
+            )),
             (ImagePayload::Tiled(pyramid), ImageAssetKind::Raw) => {
-                Ok((pyramid.preview_png_arc()?, "image/png"))
+                // Animated tiled images: serve bounded original bytes so the
+                // WebView can play them instead of a static preview frame.
+                if self.info.is_animated {
+                    if let Some((bytes, mime)) = pyramid.raw_original_arc(MAX_ANIMATED_RAW_BYTES)? {
+                        return Ok((bytes, mime));
+                    }
+                }
+                Ok((pyramid.preview_png_arc_cancellable(cancel)?, "image/png"))
             }
             (_, ImageAssetKind::Tile { .. }) => {
                 Err(AppError::invalid_uri("tiles only valid for tiled images"))
@@ -553,11 +622,22 @@ impl ImageViewerSession {
         }
     }
 
-    fn read_copy_image_arc(&self) -> Result<(Arc<[u8]>, &'static str), AppError> {
+    fn read_copy_image_arc_cancellable(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(Arc<[u8]>, &'static str), AppError> {
         match &self.payload {
-            ImagePayload::Tiled(pyramid) => Ok((pyramid.export_copy_png_arc()?, "image/png")),
-            _ => self.read_asset_arc(ImageAssetKind::Raw),
+            ImagePayload::Tiled(pyramid) => Ok((
+                pyramid.export_copy_png_arc_cancellable(cancel)?,
+                "image/png",
+            )),
+            _ => self.read_asset_arc_cancellable(ImageAssetKind::Raw, cancel),
         }
+    }
+
+    #[cfg(test)]
+    fn read_copy_image_arc(&self) -> Result<(Arc<[u8]>, &'static str), AppError> {
+        self.read_copy_image_arc_cancellable(&CancelToken::new())
     }
 
     fn read_sibling_thumb_arc(
@@ -574,7 +654,28 @@ impl ImageViewerSession {
             return self.read_asset_arc_cancellable(ImageAssetKind::Thumb, cancel);
         }
 
-        let cache_key = format!("thumb:{}", target_uri.as_str());
+        // Validate sibling relationship BEFORE consulting the cache, so a
+        // cached entry can never bypass the same-directory check; the cache
+        // key carries size+mtime so a replaced file is not served stale.
+        let vfs = self
+            .vfs
+            .as_ref()
+            .ok_or_else(|| AppError::invalid_uri("sibling thumbnail requires VFS"))?;
+
+        let current_entry = vfs.stat(doc_uri)?;
+        let target_entry = vfs.stat(&target_uri)?;
+        if current_entry.parent_uri != target_entry.parent_uri
+            || current_entry.parent_uri.is_none()
+            || !is_supported_image_name(&target_entry.name)
+        {
+            return Err(AppError::invalid_uri("target is not a sibling image"));
+        }
+        let cache_key = format!(
+            "thumb:{}|{}|{}",
+            target_uri.as_str(),
+            target_entry.size_bytes.unwrap_or(0),
+            target_entry.modified_at.unwrap_or(0)
+        );
         {
             let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(hit) = cache.get(&cache_key) {
@@ -589,20 +690,6 @@ impl ImageViewerSession {
             }
         }
 
-        let vfs = self
-            .vfs
-            .as_ref()
-            .ok_or_else(|| AppError::invalid_uri("sibling thumbnail requires VFS"))?;
-
-        let current_entry = vfs.stat(doc_uri)?;
-        let target_entry = vfs.stat(&target_uri)?;
-        if current_entry.parent_uri != target_entry.parent_uri
-            || current_entry.parent_uri.is_none()
-            || !is_supported_image_name(&target_entry.name)
-        {
-            return Err(AppError::invalid_uri("target is not a sibling image"));
-        }
-
         let handle = vfs.open_read(&target_uri)?;
         let ext_lower = target_entry
             .name
@@ -611,37 +698,17 @@ impl ImageViewerSession {
             .unwrap_or_default();
 
         let (bytes, mime): (Arc<[u8]>, &'static str) = if ext_lower == "svg" {
-            let size_hint = handle.size_bytes();
-            if let Some(sz) = size_hint {
-                if sz > MAX_SVG_BYTES {
-                    return Err(AppError::corrupted_document("SVG exceeds 32 MB limit"));
-                }
-            }
-            let raw = read_all(handle.as_ref(), size_hint)?;
+            let raw = read_all_limited(handle.as_ref(), MAX_THUMB_SOURCE_BYTES)?;
             let (sanitized, _, _) = sanitize_svg(&raw)?;
             (Arc::from(sanitized.into_boxed_slice()), "image/svg+xml")
         } else if ext_lower == "avif" {
-            let size_hint = handle.size_bytes();
-            if size_hint.is_some_and(|sz| sz > MAX_AVIF_BYTES) {
-                return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
-            }
-            let raw = read_all(handle.as_ref(), size_hint)?;
-            if (raw.len() as u64) > MAX_AVIF_BYTES {
-                return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
-            }
+            let raw = read_all_limited(handle.as_ref(), MAX_THUMB_SOURCE_BYTES)?;
             let _ = parse_avif_metadata(&raw[..raw.len().min(HEADER_SAMPLE_BYTES)])?;
             (Arc::from(raw.into_boxed_slice()), "image/avif")
         } else {
             let header = read_up_to(handle.as_ref(), HEADER_SAMPLE_BYTES)?;
             if is_avif_header(&header) {
-                let size_hint = handle.size_bytes();
-                if size_hint.is_some_and(|sz| sz > MAX_AVIF_BYTES) {
-                    return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
-                }
-                let raw = read_all(handle.as_ref(), size_hint)?;
-                if (raw.len() as u64) > MAX_AVIF_BYTES {
-                    return Err(AppError::corrupted_document("AVIF exceeds 64 MB limit"));
-                }
+                let raw = read_all_limited(handle.as_ref(), MAX_THUMB_SOURCE_BYTES)?;
                 let _ = parse_avif_metadata(&header)?;
                 (Arc::from(raw.into_boxed_slice()), "image/avif")
             } else {
@@ -662,15 +729,22 @@ impl ImageViewerSession {
                     None
                 };
                 if let Some(png_bytes) = fast_thumb {
-                    (png_bytes, "image/png")
+                    let icc = extract_icc_profile_bytes(&header);
+                    (embed_icc_in_png(png_bytes, icc.as_deref()), "image/png")
                 } else {
-                    let decoded = decode_with_limits(handle.as_ref(), format_hint)?;
+                    let (decoded, icc) = decode_with_limits_and_icc(handle.as_ref(), format_hint)?;
                     if cancel.is_cancelled() {
                         return Err(AppError::internal("thumbnail decode cancelled"));
                     }
                     let oriented = apply_exif_orientation(decoded, exif.orientation);
-                    let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
-                    (encode_png_arc(&thumb)?, "image/png")
+                    let thumb = resize_thumb_fast(&oriented);
+                    let icc = icc.or_else(|| {
+                        extract_icc_profile_bytes(&header).map(|v| Arc::from(v.into_boxed_slice()))
+                    });
+                    (
+                        encode_png_with_icc_arc(&thumb, icc.as_deref())?,
+                        "image/png",
+                    )
                 }
             }
         };
@@ -696,10 +770,21 @@ impl BytesSvgHint for [u8] {
     }
 }
 
+fn embed_icc_in_png(png: Arc<[u8]>, icc: Option<&[u8]>) -> Arc<[u8]> {
+    let Some(icc) = icc.filter(|v| !v.is_empty()) else {
+        return png;
+    };
+    match image::load_from_memory_with_format(&png, ImageFormat::Png) {
+        Ok(img) => encode_png_with_icc_arc(&img, Some(icc)).unwrap_or(png),
+        Err(_) => png,
+    }
+}
+
 fn generate_thumb_from_bytes(
     bytes: &[u8],
     orientation: u32,
     format_hint: Option<ImageFormat>,
+    icc_profile: Option<&[u8]>,
 ) -> Result<(Arc<[u8]>, &'static str), AppError> {
     let mut r = ImageReader::new(Cursor::new(bytes));
     if let Some(fmt) = format_hint {
@@ -710,12 +795,20 @@ fn generate_thumb_from_bytes(
             .map_err(|e| AppError::corrupted_document(format!("guess thumb format: {e}")))?;
     }
     r.limits(build_decode_limits());
-    let decoded = r
-        .decode()
+    let mut decoder = r
+        .into_decoder()
+        .map_err(|e| AppError::corrupted_document(format!("decode thumb: {e}")))?;
+    let decoder_icc = decoder
+        .icc_profile()
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_empty());
+    let decoded = DynamicImage::from_decoder(decoder)
         .map_err(|e| AppError::corrupted_document(format!("decode thumb: {e}")))?;
     let oriented = apply_exif_orientation(decoded, orientation);
-    let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
-    Ok((encode_png_arc(&thumb)?, "image/png"))
+    let thumb = resize_thumb_fast(&oriented);
+    let icc = decoder_icc.as_deref().or(icc_profile);
+    Ok((encode_png_with_icc_arc(&thumb, icc)?, "image/png"))
 }
 
 struct RasterMetadata {
@@ -753,7 +846,7 @@ impl AssetProvider for ImageViewerSession {
                 Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["copy-image"] => {
-                let (bytes, mime) = self.read_copy_image_arc()?;
+                let (bytes, mime) = self.read_copy_image_arc_cancellable(&ctx.cancel)?;
                 Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["thumb"] => {
@@ -778,7 +871,8 @@ impl AssetProvider for ImageViewerSession {
                 let y = y
                     .parse::<u32>()
                     .map_err(|_| AppError::invalid_uri(sub_path))?;
-                let (bytes, mime) = self.read_asset_arc(ImageAssetKind::Tile { z, x, y })?;
+                let (bytes, mime) =
+                    self.read_asset_arc_cancellable(ImageAssetKind::Tile { z, x, y }, &ctx.cancel)?;
                 Ok(AssetPayload::from_arc(bytes, mime))
             }
             _ => Err(AppError::invalid_uri(sub_path)),
@@ -1018,6 +1112,8 @@ struct AvifMetadata {
     bit_depth: Option<u8>,
     has_alpha: bool,
     is_animated: bool,
+    color_profile: Option<String>,
+    exif: ImageExifMetadata,
 }
 
 fn parse_avif_metadata(header: &[u8]) -> Result<AvifMetadata, AppError> {
@@ -1029,6 +1125,8 @@ fn parse_avif_metadata(header: &[u8]) -> Result<AvifMetadata, AppError> {
     let mut height = 0u32;
     let mut bit_depth: Option<u8> = None;
     let mut has_alpha = false;
+    let mut color_profile: Option<String> = None;
+    let mut exif = ImageExifMetadata::default();
 
     scan_isobmff_boxes(
         header,
@@ -1038,6 +1136,8 @@ fn parse_avif_metadata(header: &[u8]) -> Result<AvifMetadata, AppError> {
         &mut height,
         &mut bit_depth,
         &mut has_alpha,
+        &mut color_profile,
+        &mut exif,
     );
 
     if width == 0 || height == 0 {
@@ -1051,15 +1151,22 @@ fn parse_avif_metadata(header: &[u8]) -> Result<AvifMetadata, AppError> {
             "invalid image dimensions {width}x{height}"
         )));
     }
+    // irot/EXIF orientation transposes the displayed dimensions.
+    if orientation_swaps_axes(exif.orientation) {
+        std::mem::swap(&mut width, &mut height);
+    }
     Ok(AvifMetadata {
         width,
         height,
         bit_depth,
         has_alpha,
         is_animated,
+        color_profile,
+        exif,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_isobmff_boxes(
     data: &[u8],
     start: usize,
@@ -1068,6 +1175,8 @@ fn scan_isobmff_boxes(
     height: &mut u32,
     bit_depth: &mut Option<u8>,
     has_alpha: &mut bool,
+    color_profile: &mut Option<String>,
+    exif: &mut ImageExifMetadata,
 ) {
     let mut pos = start;
     while pos + 8 <= end {
@@ -1126,6 +1235,31 @@ fn scan_isobmff_boxes(
                 .any(|w| w == b"auxiliary:alpha")
         {
             *has_alpha = true;
+        } else if kind == b"colr" && payload.len() > 4 && color_profile.is_none() {
+            // 'prof' / 'rICC' colour type followed by the ICC profile.
+            if &payload[..4] == b"prof" || &payload[..4] == b"rICC" {
+                *color_profile = parse_icc_desc_tag(&payload[4..]);
+            } else if &payload[..4] == b"nclx" {
+                *color_profile = Some("nclx".to_string());
+            }
+        } else if kind == b"irot" && !payload.is_empty() && exif.orientation == 1 {
+            // angle is in 90-degree counter-clockwise steps to apply.
+            exif.orientation = match payload[0] & 0x03 {
+                1 => 8,
+                2 => 3,
+                3 => 6,
+                _ => 1,
+            };
+        } else if kind == b"Exif" && payload.len() > 4 {
+            // Exif item data: 4-byte offset to the TIFF header, then TIFF.
+            let tiff_offset =
+                u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+            if let Some(tiff) = payload.get(4 + tiff_offset..) {
+                let parsed = extract_exif_from_tiff(tiff);
+                if parsed != ImageExifMetadata::default() {
+                    *exif = parsed;
+                }
+            }
         } else if kind == b"meta" && payload.len() > 4 {
             // `meta` is a FullBox (4 bytes version+flags before child boxes).
             scan_isobmff_boxes(
@@ -1136,6 +1270,8 @@ fn scan_isobmff_boxes(
                 height,
                 bit_depth,
                 has_alpha,
+                color_profile,
+                exif,
             );
         } else if matches!(kind, b"iprp" | b"ipco" | b"moov" | b"trak") {
             scan_isobmff_boxes(
@@ -1146,6 +1282,8 @@ fn scan_isobmff_boxes(
                 height,
                 bit_depth,
                 has_alpha,
+                color_profile,
+                exif,
             );
         }
         pos = box_end;
@@ -1189,13 +1327,43 @@ fn percent_decode(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn read_all(handle: &dyn ResourceHandle, size_hint: Option<u64>) -> Result<Vec<u8>, AppError> {
+/// Read at most `limit + 1` bytes and reject anything larger, regardless of
+/// whether the size hint was missing or lied.
+fn read_all_limited(handle: &dyn ResourceHandle, limit: u64) -> Result<Vec<u8>, AppError> {
+    if handle.size_bytes().is_some_and(|sz| sz > limit) {
+        return Err(AppError::corrupted_document(
+            "image file exceeds size limit for its format",
+        ));
+    }
     let mut reader = handle.open_reader()?;
-    let mut buf = Vec::with_capacity(size_hint.unwrap_or(4096).min(32 * 1024 * 1024) as usize);
+    let mut buf = Vec::with_capacity(limit.min(4 * 1024 * 1024) as usize);
     reader
+        .by_ref()
+        .take(limit.saturating_add(1))
         .read_to_end(&mut buf)
         .map_err(|e| AppError::internal(format!("read image bytes: {e}")))?;
+    if buf.len() as u64 > limit {
+        return Err(AppError::corrupted_document(
+            "image file exceeds size limit for its format",
+        ));
+    }
     Ok(buf)
+}
+
+/// Read up to `limit` bytes; `None` when the source is larger (caller falls
+/// back to the streaming/large-file path instead of failing).
+fn read_all_capped(handle: &dyn ResourceHandle, limit: u64) -> Result<Option<Vec<u8>>, AppError> {
+    let mut reader = handle.open_reader()?;
+    let mut buf = Vec::with_capacity(limit.min(4 * 1024 * 1024) as usize);
+    reader
+        .by_ref()
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| AppError::internal(format!("read image bytes: {e}")))?;
+    if buf.len() as u64 > limit {
+        return Ok(None);
+    }
+    Ok(Some(buf))
 }
 
 fn read_up_to_from_reader(reader: &mut dyn Read, limit: usize) -> Result<Vec<u8>, AppError> {
@@ -1217,6 +1385,171 @@ fn read_up_to_from_reader(reader: &mut dyn Read, limit: usize) -> Result<Vec<u8>
 fn read_up_to(handle: &dyn ResourceHandle, limit: usize) -> Result<Vec<u8>, AppError> {
     let mut reader = handle.open_reader()?;
     read_up_to_from_reader(&mut reader, limit)
+}
+
+#[derive(Default)]
+struct ScannedMetadata {
+    exif_tiff: Option<Vec<u8>>,
+    icc_profile: Option<Vec<u8>>,
+}
+
+fn scan_metadata_segments_in_bytes(bytes: &[u8]) -> ScannedMetadata {
+    let mut cursor = Cursor::new(bytes.to_vec());
+    scan_metadata_segments_in_reader(&mut cursor)
+}
+
+/// Walk JPEG APPn / PNG chunk / WebP chunk headers, capturing only EXIF and
+/// ICC payloads and seeking over everything else, so metadata beyond the
+/// 256 KiB header sample is still found without reading the whole file.
+fn scan_metadata_segments_in_reader<R: Read + Seek>(reader: &mut R) -> ScannedMetadata {
+    let mut out = ScannedMetadata::default();
+    let mut magic = [0u8; 12];
+    if reader.seek(SeekFrom::Start(0)).is_err() || read_exact_or_eof(reader, &mut magic).is_err() {
+        return out;
+    }
+    if magic.starts_with(&[0xFF, 0xD8]) {
+        scan_jpeg_segments(reader, &mut out);
+    } else if magic.starts_with(&[0x89, b'P', b'N', b'G']) {
+        scan_png_chunks(reader, &mut out);
+    } else if &magic[..4] == b"RIFF" && &magic[8..12] == b"WEBP" {
+        scan_webp_chunks(reader, &mut out);
+    }
+    out
+}
+
+fn read_exact_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<()> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = reader.read(&mut buf[filled..])?;
+        if n == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        }
+        filled += n;
+    }
+    Ok(())
+}
+
+fn read_capped<R: Read>(reader: &mut R, len: usize, cap: usize) -> Option<Vec<u8>> {
+    if len > cap {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    read_exact_or_eof(reader, &mut buf).ok()?;
+    Some(buf)
+}
+
+fn scan_jpeg_segments<R: Read + Seek>(reader: &mut R, out: &mut ScannedMetadata) {
+    let mut icc_chunks: Vec<(u8, Vec<u8>)> = Vec::new();
+    let mut pos: u64 = 2;
+    loop {
+        if pos > MAX_METADATA_SCAN_BYTES || reader.seek(SeekFrom::Start(pos)).is_err() {
+            break;
+        }
+        let mut marker = [0u8; 2];
+        if read_exact_or_eof(reader, &mut marker).is_err() || marker[0] != 0xFF {
+            break;
+        }
+        let code = marker[1];
+        if code == 0xD9 || code == 0xDA || code == 0x00 {
+            break;
+        }
+        if (0xD0..=0xD8).contains(&code) {
+            pos += 2;
+            continue;
+        }
+        let mut len_buf = [0u8; 2];
+        if read_exact_or_eof(reader, &mut len_buf).is_err() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes(len_buf) as u64;
+        if seg_len < 2 {
+            break;
+        }
+        let payload_len = (seg_len - 2) as usize;
+        let capture = (code == 0xE1 && out.exif_tiff.is_none()) || code == 0xE2;
+        if capture {
+            if let Some(payload) = read_capped(reader, payload_len, MAX_EXIF_SEGMENT_BYTES) {
+                if code == 0xE1 && payload.starts_with(b"Exif\0\0") {
+                    out.exif_tiff = Some(payload[6..].to_vec());
+                } else if code == 0xE2
+                    && payload.len() > 14
+                    && payload.starts_with(b"ICC_PROFILE\0")
+                {
+                    icc_chunks.push((payload[12], payload[14..].to_vec()));
+                }
+            }
+        }
+        pos += 2 + seg_len;
+        if out.exif_tiff.is_some() && !icc_chunks.is_empty() {
+            // Keep scanning a little for remaining ICC chunks is handled by
+            // the loop; stop only at SOS/EOI or the scan cap.
+        }
+    }
+    if !icc_chunks.is_empty() {
+        icc_chunks.sort_by_key(|(seq, _)| *seq);
+        let mut icc = Vec::new();
+        for (_, chunk) in icc_chunks {
+            if icc.len().saturating_add(chunk.len()) > MAX_EXIF_SEGMENT_BYTES {
+                return;
+            }
+            icc.extend_from_slice(&chunk);
+        }
+        out.icc_profile = Some(icc);
+    }
+}
+
+fn scan_png_chunks<R: Read + Seek>(reader: &mut R, out: &mut ScannedMetadata) {
+    let mut pos: u64 = 8;
+    loop {
+        if pos > MAX_METADATA_SCAN_BYTES || reader.seek(SeekFrom::Start(pos)).is_err() {
+            break;
+        }
+        let mut head = [0u8; 8];
+        if read_exact_or_eof(reader, &mut head).is_err() {
+            break;
+        }
+        let len = u32::from_be_bytes(head[..4].try_into().unwrap()) as u64;
+        let kind = &head[4..8];
+        if kind == b"IDAT" || kind == b"IEND" {
+            break;
+        }
+        if kind == b"eXIf" && out.exif_tiff.is_none() {
+            if let Some(payload) = read_capped(reader, len as usize, MAX_EXIF_SEGMENT_BYTES) {
+                out.exif_tiff = Some(payload);
+            }
+        }
+        pos += 12 + len;
+    }
+}
+
+fn scan_webp_chunks<R: Read + Seek>(reader: &mut R, out: &mut ScannedMetadata) {
+    let mut pos: u64 = 12;
+    loop {
+        if pos > MAX_METADATA_SCAN_BYTES || reader.seek(SeekFrom::Start(pos)).is_err() {
+            break;
+        }
+        let mut head = [0u8; 8];
+        if read_exact_or_eof(reader, &mut head).is_err() {
+            break;
+        }
+        let size = u32::from_le_bytes(head[4..8].try_into().unwrap()) as u64;
+        let kind = &head[..4];
+        if (kind == b"EXIF" && out.exif_tiff.is_none())
+            || (kind == b"ICCP" && out.icc_profile.is_none())
+        {
+            if let Some(payload) = read_capped(reader, size as usize, MAX_EXIF_SEGMENT_BYTES) {
+                if kind == b"EXIF" {
+                    out.exif_tiff = Some(payload);
+                } else {
+                    out.icc_profile = Some(payload);
+                }
+            }
+        }
+        if out.exif_tiff.is_some() && out.icc_profile.is_some() {
+            break;
+        }
+        pos += 8 + size + (size & 1);
+    }
 }
 
 fn probe_dimensions_from_header(
@@ -1291,7 +1624,7 @@ fn mime_for_raster(fmt: Option<ImageFormat>, ext: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omniview_core::{ErrorCode, ReadSeek, ResourceUri};
+    use omniview_core::{ErrorCode, ReadSeek, ResourceKind, ResourceUri, VfsEntry};
     use std::path::Path;
 
     struct MemImageHandle {
@@ -1765,5 +2098,191 @@ mod tests {
         let res = session.read_asset_arc_cancellable(ImageAssetKind::Thumb, &cancel);
         assert!(res.is_err());
         assert_eq!(reads.load(Ordering::SeqCst), reads_before);
+    }
+    struct LyingHandle {
+        uri: ResourceUri,
+        bytes: Arc<Vec<u8>>,
+    }
+    impl ResourceHandle for LyingHandle {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn try_local_path(&self) -> Option<&Path> {
+            None
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            None // missing/lying hint
+        }
+        fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+        }
+        fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+        }
+    }
+
+    #[test]
+    fn limited_read_rejects_oversized_input_without_size_hint() {
+        let handle = LyingHandle {
+            uri: ResourceUri::parse("file:///D:/big.svg").unwrap(),
+            bytes: Arc::new(vec![b'x'; 4096]),
+        };
+        assert!(read_all_limited(&handle, 1024).is_err());
+        assert_eq!(read_all_limited(&handle, 8192).unwrap().len(), 4096);
+        assert!(read_all_capped(&handle, 1024).unwrap().is_none());
+    }
+
+    struct FakeVfs {
+        files: std::collections::HashMap<String, (Vec<u8>, i64)>,
+    }
+    impl VfsAccessor for FakeVfs {
+        fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError> {
+            let (bytes, mtime) = self
+                .files
+                .get(uri.as_str())
+                .ok_or_else(|| AppError::invalid_uri(uri.as_str()))?;
+            let parent = uri
+                .as_str()
+                .rsplit_once('/')
+                .map(|(p, _)| ResourceUri::parse(&format!("{p}/")).unwrap());
+            Ok(VfsEntry {
+                uri: uri.clone(),
+                parent_uri: parent,
+                name: uri.as_str().rsplit('/').next().unwrap().to_string(),
+                kind: ResourceKind::File,
+                size_bytes: Some(bytes.len() as u64),
+                modified_at: Some(*mtime),
+            })
+        }
+        fn list_dir(&self, _uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError> {
+            Ok(Vec::new())
+        }
+        fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
+            let (bytes, _) = self
+                .files
+                .get(uri.as_str())
+                .ok_or_else(|| AppError::invalid_uri(uri.as_str()))?;
+            Ok(Box::new(MemImageHandle {
+                uri: uri.clone(),
+                bytes: Arc::new(bytes.clone()),
+            }))
+        }
+    }
+
+    fn png_bytes(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+        let img =
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w, h, image::Rgba(rgba)));
+        let mut raw = Vec::new();
+        img.write_to(&mut Cursor::new(&mut raw), ImageFormat::Png)
+            .expect("png");
+        raw
+    }
+
+    #[test]
+    fn sibling_thumb_validates_before_cache_and_key_includes_mtime() {
+        let doc_uri = ResourceUri::parse("file:///D:/album/a.png").unwrap();
+        let sibling_uri = "file:///D:/album/b.png";
+        let other_uri = "file:///D:/elsewhere/c.png";
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            doc_uri.as_str().to_string(),
+            (png_bytes(64, 64, [255, 0, 0, 255]), 100),
+        );
+        files.insert(
+            sibling_uri.to_string(),
+            (png_bytes(64, 64, [0, 255, 0, 255]), 100),
+        );
+        files.insert(
+            other_uri.to_string(),
+            (png_bytes(64, 64, [0, 0, 255, 255]), 100),
+        );
+        let vfs = Arc::new(FakeVfs { files });
+        let mut session = ImageViewerSession::open(
+            handle_for("album/a.png", png_bytes(64, 64, [255, 0, 0, 255])),
+            "png",
+        )
+        .expect("open");
+        // handle_for builds file:///D:/album/a.png
+        session.set_vfs(vfs.clone() as Arc<dyn VfsAccessor>);
+        // Poison the cache under both the legacy uri-only key and a
+        // same-size/mtime key for the other-directory target.
+        {
+            let mut cache = session.thumb_cache.lock().unwrap();
+            cache.insert(
+                format!("thumb:{other_uri}"),
+                Arc::from(png_bytes(8, 8, [9, 9, 9, 255]).into_boxed_slice()),
+            );
+        }
+        let err = session.read_sibling_thumb_arc(other_uri, &doc_uri, &CancelToken::new());
+        assert!(err.is_err(), "cache must not bypass sibling validation");
+
+        let (first, _) = session
+            .read_sibling_thumb_arc(sibling_uri, &doc_uri, &CancelToken::new())
+            .expect("sibling thumb");
+        // Replace sibling content + mtime: stale cached thumb must not serve.
+        let mut files2 = std::collections::HashMap::new();
+        files2.insert(
+            doc_uri.as_str().to_string(),
+            (png_bytes(64, 64, [255, 0, 0, 255]), 100),
+        );
+        files2.insert(
+            sibling_uri.to_string(),
+            (png_bytes(64, 64, [0, 0, 255, 255]), 200),
+        );
+        session.set_vfs(Arc::new(FakeVfs { files: files2 }) as Arc<dyn VfsAccessor>);
+        let (second, _) = session
+            .read_sibling_thumb_arc(sibling_uri, &doc_uri, &CancelToken::new())
+            .expect("sibling thumb after replace");
+        assert_ne!(
+            first.as_ref(),
+            second.as_ref(),
+            "mtime change busts thumb cache"
+        );
+    }
+
+    #[test]
+    fn exif_orientation_found_beyond_header_sample() {
+        // JPEG: SOI + huge APP0 (300 KiB, chained segments) + APP1 Exif
+        // orientation=6 + minimal SOS-less tail. inspect_reader needs a real
+        // image, so build from a real JPEG and splice segments after SOI.
+        let base = {
+            let img = image::DynamicImage::new_rgb8(120, 80);
+            let mut raw = Vec::new();
+            img.write_to(&mut Cursor::new(&mut raw), ImageFormat::Jpeg)
+                .expect("jpeg");
+            raw
+        };
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II\x2a\x00");
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&6u16.to_le_bytes());
+        tiff.extend_from_slice(&0u16.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+
+        let mut jpeg = vec![0xFF, 0xD8];
+        // Five 60 KiB APP0 segments push EXIF past the 256 KiB sample.
+        for _ in 0..5 {
+            jpeg.extend_from_slice(&[0xFF, 0xE0]);
+            jpeg.extend_from_slice(&((60_000u32 + 2) as u16).to_be_bytes());
+            jpeg.extend(std::iter::repeat_n(0u8, 60_000));
+        }
+        jpeg.extend_from_slice(&[0xFF, 0xE1]);
+        jpeg.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+        jpeg.extend_from_slice(b"Exif\0\0");
+        jpeg.extend_from_slice(&tiff);
+        jpeg.extend_from_slice(&base[2..]);
+
+        let session =
+            ImageViewerSession::open(handle_for("rotated.jpg", jpeg), "jpg").expect("open jpeg");
+        assert_eq!(session.info().exif.orientation, 6);
+        assert_eq!(
+            (session.info().width, session.info().height),
+            (80, 120),
+            "orientation beyond header sample still swaps axes"
+        );
     }
 }

@@ -535,7 +535,8 @@
     "load_error": "Impossible d'afficher cette image. Le fichier est peut-être corrompu ou non pris en charge.",
     "loading": "Chargement de l'image...",
     "more_tools": "Plus d'outils d'image",
-    "zoom_presets": "Préréglages de zoom"
+    "zoom_presets": "Préréglages de zoom",
+    "retry": "Réessayer"
   },
   "epub_viewer": {
     "toc_toggle": "Sommaire",

@@ -535,7 +535,8 @@
     "load_error": "Dieses Bild kann nicht angezeigt werden. Die Datei ist möglicherweise beschädigt oder nicht unterstützt.",
     "loading": "Bild wird geladen...",
     "more_tools": "Weitere Bildwerkzeuge",
-    "zoom_presets": "Zoom-Voreinstellungen"
+    "zoom_presets": "Zoom-Voreinstellungen",
+    "retry": "Erneut versuchen"
   },
   "epub_viewer": {
     "toc_toggle": "Inhalt",

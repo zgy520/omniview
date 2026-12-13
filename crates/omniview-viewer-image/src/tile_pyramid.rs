@@ -4,10 +4,10 @@ use image::{
     DynamicImage, GrayAlphaImage, GrayImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader,
     Limits, RgbImage, RgbaImage,
 };
-use omniview_core::{AppError, ResourceHandle};
+use omniview_core::{AppError, CancelToken, ResourceHandle};
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::io::{BufReader, Cursor};
+use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -23,6 +23,12 @@ pub const MAX_PREVIEW_CACHE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_DECODED_POOL_BYTES: usize = 160 * 1024 * 1024;
 pub const MAX_DECODE_DIMENSION: u32 = 24_000;
 pub const MAX_DECODE_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
+/// Hard resident budget for one pyramid's retained decoded layers. A single
+/// layer larger than this is decoded transiently per request and never kept.
+pub const MAX_RESIDENT_DECODED_BYTES: usize = MAX_DECODED_POOL_BYTES;
+/// Compressed-input ceiling for a single decode (guards lying size hints /
+/// endless streams feeding the decoder).
+pub const MAX_DECODE_INPUT_BYTES: u64 = 256 * 1024 * 1024;
 
 pub type SharedPreviewCache = Arc<Mutex<ByteLruCache<String>>>;
 
@@ -149,11 +155,48 @@ pub type CachedPyramidLayers = (
     Option<Arc<[u8]>>,
 );
 
+pub(crate) struct LimitedReadSeek<R> {
+    pub(crate) inner: R,
+    pub(crate) remaining: u64,
+}
+impl<R: Read> Read for LimitedReadSeek<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "image input exceeds decode input limit",
+            ));
+        }
+        let cap = (self.remaining.min(buf.len() as u64)) as usize;
+        let n = self.inner.read(&mut buf[..cap])?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
+impl<R: Seek> Seek for LimitedReadSeek<R> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        // Seeking does not refund the read budget: total bytes pulled from the
+        // source stay capped even for seek-heavy decoders.
+        self.inner.seek(pos)
+    }
+}
+
 pub fn decode_with_limits_and_icc(
     handle: &dyn ResourceHandle,
     format_hint: Option<ImageFormat>,
 ) -> Result<DecodedImageWithIcc, AppError> {
-    let reader = BufReader::new(handle.open_seekable_reader()?);
+    if handle
+        .size_bytes()
+        .is_some_and(|sz| sz > MAX_DECODE_INPUT_BYTES)
+    {
+        return Err(AppError::corrupted_document(
+            "image file exceeds decode input limit",
+        ));
+    }
+    let reader = BufReader::new(LimitedReadSeek {
+        inner: handle.open_seekable_reader()?,
+        remaining: MAX_DECODE_INPUT_BYTES,
+    });
     let mut img_reader = ImageReader::new(reader);
     if let Some(fmt) = format_hint {
         img_reader.set_format(fmt);
@@ -253,6 +296,23 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         self.order.clear();
         self.total_bytes = 0;
     }
+
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub fn remove(&mut self, key: &K) {
+        if let Some(old) = self.map.remove(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.len());
+            if let Some(pos) = self.order.iter().position(|k| k == key) {
+                self.order.remove(pos);
+            }
+        }
+    }
 }
 
 fn downsample_2x2_raw(src: &[u8], w: u32, h: u32, channels: usize) -> Vec<u8> {
@@ -345,6 +405,19 @@ pub fn resize_max_edge(img: &DynamicImage, max_edge: u32) -> DynamicImage {
     img.resize(tw, th, FilterType::Triangle)
 }
 
+/// Downscale to thumbnail size by repeated 2x2 halving (cheap box filter)
+/// instead of running a separable convolution over the full-resolution image.
+pub fn resize_thumb_fast(img: &DynamicImage) -> DynamicImage {
+    let mut cur: Option<DynamicImage> = None;
+    loop {
+        let src = cur.as_ref().unwrap_or(img);
+        if src.width().max(src.height()) <= THUMB_MAX_EDGE.saturating_mul(2) {
+            return resize_max_edge(src, THUMB_MAX_EDGE);
+        }
+        cur = Some(downsample_half_fast(src));
+    }
+}
+
 type DecodedSlot = Arc<Mutex<Option<Arc<DynamicImage>>>>;
 
 struct DecodedPoolEntry {
@@ -381,12 +454,20 @@ impl DecodedImagePool {
         let pos = entries
             .iter()
             .position(|e| e.cache_key.as_deref() == Some(cache_key) && e.cached_full.is_some())?;
+        if entries[pos].bytes > self.max_bytes {
+            entries.remove(pos);
+            return None;
+        }
         let entry = entries.remove(pos)?;
         let full = entry.cached_full.as_ref().map(Arc::clone)?;
         let half = entry.cached_half.as_ref().map(Arc::clone);
         let icc = entry.cached_icc.as_ref().map(Arc::clone);
         entries.push_back(entry);
         Some((full, half, icc))
+    }
+
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
     }
 
     pub fn total_bytes(&self) -> usize {
@@ -459,12 +540,18 @@ impl DecodedImagePool {
                     }
                 }
             }
-            let cached_full = full_img.map(Arc::clone).or(prev_full);
-            let cached_half = half_img.map(Arc::clone).or(prev_half);
+            // Do not resurrect previously cached layers the pyramid has
+            // deliberately released to meet its resident budget; the slots
+            // passed in are the current truth. ICC is tiny and preserved.
+            let _ = (prev_full, prev_half);
+            let cached_full = full_img.map(Arc::clone);
+            let cached_half = half_img.map(Arc::clone);
+            let cached_icc = icc_profile.map(Arc::clone).or(prev_icc);
             let accounted_bytes = cached_full
                 .as_deref()
                 .map_or(0, estimate_image_bytes)
                 .saturating_add(cached_half.as_deref().map_or(0, estimate_image_bytes))
+                .saturating_add(cached_icc.as_deref().map_or(0, |v| v.len()))
                 .saturating_add(extra_bytes);
             entries.push_back(DecodedPoolEntry {
                 id,
@@ -472,18 +559,18 @@ impl DecodedImagePool {
                 bytes: accounted_bytes,
                 cached_full,
                 cached_half,
-                cached_icc: icc_profile.map(Arc::clone).or(prev_icc),
+                cached_icc,
                 slots: slots.map(Arc::downgrade),
             });
+            // Hard ceiling: accounted bytes never stay above max_bytes, even
+            // when the only entry is the current pyramid and its full layer
+            // alone exceeds the pool (callers keep a transient Arc for the
+            // in-flight request; nothing remains resident afterwards).
             let mut total: usize = entries.iter().map(|e| e.bytes).sum();
-            while total > self.max_bytes && entries.len() > 1 {
+            while total > self.max_bytes {
                 let Some(evict) = entries.pop_front() else {
                     break;
                 };
-                if evict.id == id {
-                    entries.push_back(evict);
-                    break;
-                }
                 total = total.saturating_sub(evict.bytes);
                 to_clear.extend(evict.slots);
                 if let Some(f) = evict.cached_full {
@@ -587,6 +674,77 @@ impl TilePyramid {
             .map(Arc::clone)
     }
 
+    fn resident_budget(&self) -> usize {
+        self.decoded_pool
+            .as_ref()
+            .map_or(MAX_RESIDENT_DECODED_BYTES, |pool| pool.max_bytes())
+    }
+
+    fn slot_bytes(slot: &DecodedSlot) -> usize {
+        slot.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_deref()
+            .map_or(0, estimate_image_bytes)
+    }
+
+    fn clear_slot(slot: &DecodedSlot) {
+        *slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// Enforce the hard resident budget after a layer/cache insert: release
+    /// ancestor layers first (full -> half -> quarter), then encoded tile /
+    /// preview caches, and finally the kept layer itself if it alone (with
+    /// the ICC profile) exceeds the budget. The caller still holds a
+    /// transient Arc, so the in-flight request completes; nothing oversized
+    /// stays resident.
+    fn enforce_resident_budget(&self, keep_level: usize) {
+        let budget = self.resident_budget();
+        let slots = [
+            &self.decoded,
+            &self.half_decoded,
+            &self.quarter_decoded,
+            &self.eighth_decoded,
+        ];
+        let total = |this: &Self| -> usize {
+            slots
+                .iter()
+                .map(|slot| Self::slot_bytes(slot))
+                .sum::<usize>()
+                + this.current_icc().map_or(0, |v| v.len())
+                + this
+                    .tile_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .total_bytes()
+                + this
+                    .preview_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .as_ref()
+                    .map_or(0, |v| v.len())
+        };
+        if total(self) <= budget {
+            return;
+        }
+        for (level, slot) in slots.iter().enumerate() {
+            if level != keep_level && total(self) > budget {
+                Self::clear_slot(slot);
+            }
+        }
+        if total(self) > budget {
+            self.tile_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
+        }
+        if total(self) > budget {
+            *self.preview_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        if total(self) > budget {
+            Self::clear_slot(slots[keep_level]);
+        }
+    }
+
     fn touch_pool(&self) {
         let Some(pool) = &self.decoded_pool else {
             return;
@@ -615,11 +773,33 @@ impl TilePyramid {
             .unwrap_or_else(|p| p.into_inner())
             .as_deref()
             .map_or(0, estimate_image_bytes);
+        // Preview-only state is accounted by the (separately bounded) shared
+        // preview cache; the local preview Arc is the same allocation, so do
+        // not create a decoded-pool entry until a decoded layer or tile exists.
+        let any_decoded =
+            full_opt.is_some() || half_opt.is_some() || quarter_bytes > 0 || eighth_bytes > 0;
+        let tile_bytes = self
+            .tile_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .total_bytes();
+        let preview_bytes = self
+            .preview_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map_or(0, |v| v.len());
+        if !any_decoded && tile_bytes == 0 {
+            return;
+        }
         let icc = self.current_icc();
         pool.touch_and_evict(
             self.pyramid_id,
             self.persist_key(),
-            quarter_bytes.saturating_add(eighth_bytes),
+            quarter_bytes
+                .saturating_add(eighth_bytes)
+                .saturating_add(tile_bytes)
+                .saturating_add(preview_bytes),
             full_opt.as_ref(),
             half_opt.as_ref(),
             icc.as_ref(),
@@ -679,10 +859,16 @@ impl TilePyramid {
             *ig = Some(icc_bytes);
         }
         let oriented = Arc::new(apply_exif_orientation(raw, self.orientation));
+        if estimate_image_bytes(&oriented) > self.resident_budget() {
+            // Oversized single image: serve transiently, retain nothing.
+            self.touch_pool();
+            return Ok(oriented);
+        }
         let arc = {
             let mut guard = self.decoded.lock().unwrap_or_else(|p| p.into_inner());
             Arc::clone(guard.get_or_insert_with(|| Arc::clone(&oriented)))
         };
+        self.enforce_resident_budget(0);
         self.touch_pool();
         Ok(arc)
     }
@@ -733,6 +919,7 @@ impl TilePyramid {
         let half = self.ensure_downsampled_level(&self.half_decoded, &self.half_gate, || {
             self.ensure_decoded()
         })?;
+        self.enforce_resident_budget(1);
         self.touch_pool();
         Ok(half)
     }
@@ -742,6 +929,7 @@ impl TilePyramid {
             self.ensure_downsampled_level(&self.quarter_decoded, &self.quarter_gate, || {
                 self.ensure_half_decoded()
             })?;
+        self.enforce_resident_budget(2);
         self.touch_pool();
         Ok(quarter)
     }
@@ -751,6 +939,7 @@ impl TilePyramid {
             self.ensure_downsampled_level(&self.eighth_decoded, &self.eighth_gate, || {
                 self.ensure_quarter_decoded()
             })?;
+        self.enforce_resident_budget(3);
         self.touch_pool();
         Ok(eighth)
     }
@@ -774,6 +963,13 @@ impl TilePyramid {
     }
 
     pub fn preview_png_arc(&self) -> Result<Arc<[u8]>, AppError> {
+        self.preview_png_arc_cancellable(&CancelToken::new())
+    }
+
+    pub fn preview_png_arc_cancellable(&self, cancel: &CancelToken) -> Result<Arc<[u8]>, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image preview request cancelled"));
+        }
         if let Some(hit) = self.lookup_preview_cache() {
             return Ok(hit);
         }
@@ -805,6 +1001,9 @@ impl TilePyramid {
             }
             encode_png_with_icc_arc(&preview, icc.as_deref())?
         };
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image preview request cancelled"));
+        }
         {
             let mut guard = self.preview_cache.lock().unwrap_or_else(|p| p.into_inner());
             *guard = Some(Arc::clone(&encoded));
@@ -813,6 +1012,8 @@ impl TilePyramid {
             let mut cache = shared.lock().unwrap_or_else(|p| p.into_inner());
             cache.insert(self.cache_key.clone(), Arc::clone(&encoded));
         }
+        self.enforce_resident_budget(0);
+        self.touch_pool();
         Ok(encoded)
     }
 
@@ -823,6 +1024,40 @@ impl TilePyramid {
     /// Generates and caches the preview PNG without pinning the full decoded bitmap in `DecodedImagePool`.
     pub fn warm_preview_ephemeral(&self) -> Result<(), AppError> {
         self.preview_png_arc().map(|_| ())
+    }
+
+    pub fn warm_preview_ephemeral_cancellable(&self, cancel: &CancelToken) -> Result<(), AppError> {
+        self.preview_png_arc_cancellable(cancel).map(|_| ())
+    }
+
+    /// Original encoded bytes (for animated tiled images, so the WebView can
+    /// play the animation), bounded by `limit`; `None` when over the limit.
+    #[allow(clippy::type_complexity)]
+    pub fn raw_original_arc(
+        &self,
+        limit: u64,
+    ) -> Result<Option<(Arc<[u8]>, &'static str)>, AppError> {
+        if self.handle.size_bytes().is_some_and(|sz| sz > limit) {
+            return Ok(None);
+        }
+        let mut reader = self.handle.open_reader()?;
+        let mut buf = Vec::new();
+        reader
+            .by_ref()
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|e| AppError::internal(format!("read image bytes: {e}")))?;
+        if buf.len() as u64 > limit {
+            return Ok(None);
+        }
+        let mime = match self.format_hint {
+            Some(ImageFormat::Gif) => "image/gif",
+            Some(ImageFormat::WebP) => "image/webp",
+            Some(ImageFormat::Png) => "image/png",
+            Some(ImageFormat::Jpeg) => "image/jpeg",
+            _ => "image/png",
+        };
+        Ok(Some((Arc::from(buf.into_boxed_slice()), mime)))
     }
 
     pub fn trim_caches(&self) {
@@ -844,6 +1079,13 @@ impl TilePyramid {
     }
 
     pub fn thumb_png_arc(&self) -> Result<Arc<[u8]>, AppError> {
+        self.thumb_png_arc_cancellable(&CancelToken::new())
+    }
+
+    pub fn thumb_png_arc_cancellable(&self, cancel: &CancelToken) -> Result<Arc<[u8]>, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("thumbnail decode cancelled"));
+        }
         let already_decoded = {
             self.decoded
                 .lock()
@@ -852,14 +1094,17 @@ impl TilePyramid {
                 .map(Arc::clone)
         };
         if let Some(img) = already_decoded {
-            let thumb = resize_max_edge(&img, THUMB_MAX_EDGE);
+            let thumb = resize_thumb_fast(&img);
             let icc = self.current_icc();
             return encode_png_with_icc_arc(&thumb, icc.as_deref());
         }
-        let preview_bytes = self.preview_png_arc()?;
+        let preview_bytes = self.preview_png_arc_cancellable(cancel)?;
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("thumbnail decode cancelled"));
+        }
         let preview_img = image::load_from_memory_with_format(&preview_bytes, ImageFormat::Png)
             .map_err(|e| AppError::internal(format!("decode preview thumb: {e}")))?;
-        let thumb = resize_max_edge(&preview_img, THUMB_MAX_EDGE);
+        let thumb = resize_thumb_fast(&preview_img);
         let icc = self.current_icc();
         encode_png_with_icc_arc(&thumb, icc.as_deref())
     }
@@ -869,13 +1114,39 @@ impl TilePyramid {
     }
 
     pub fn export_copy_png_arc(&self) -> Result<Arc<[u8]>, AppError> {
+        self.export_copy_png_arc_cancellable(&CancelToken::new())
+    }
+
+    pub fn export_copy_png_arc_cancellable(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<Arc<[u8]>, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image copy request cancelled"));
+        }
         let img = self.ensure_decoded()?;
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image copy request cancelled"));
+        }
         let resized = resize_max_edge(&img, MAX_COPY_EDGE);
         let icc = self.current_icc();
         encode_png_with_icc_arc(&resized, icc.as_deref())
     }
 
     pub fn tile_png_arc(&self, z: u32, x: u32, y: u32) -> Result<Arc<[u8]>, AppError> {
+        self.tile_png_arc_cancellable(z, x, y, &CancelToken::new())
+    }
+
+    pub fn tile_png_arc_cancellable(
+        &self,
+        z: u32,
+        x: u32,
+        y: u32,
+        cancel: &CancelToken,
+    ) -> Result<Arc<[u8]>, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image tile request cancelled"));
+        }
         if z > MAX_TILE_LEVEL {
             return Err(AppError::invalid_uri(&format!("tile z={z}")));
         }
@@ -902,12 +1173,21 @@ impl TilePyramid {
         }
         let tw = (img.width() - px_x).min(TILE_SIZE);
         let th = (img.height() - px_y).min(TILE_SIZE);
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image tile request cancelled"));
+        }
         let cropped = img.crop_imm(px_x, px_y, tw, th);
         let icc = self.current_icc();
         let encoded = encode_png_with_icc_arc(&cropped, icc.as_deref())?;
-
-        let mut cache = self.tile_cache.lock().unwrap_or_else(|p| p.into_inner());
-        cache.insert((z, x, y), Arc::clone(&encoded));
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image tile request cancelled"));
+        }
+        {
+            let mut cache = self.tile_cache.lock().unwrap_or_else(|p| p.into_inner());
+            cache.insert((z, x, y), Arc::clone(&encoded));
+        }
+        self.enforce_resident_budget(z as usize);
+        self.touch_pool();
         Ok(encoded)
     }
 
@@ -1171,5 +1451,50 @@ mod tests {
         assert!(pyramid.tile_png(0, 0, 0).is_ok());
         assert_eq!(pool.entry_count(), 1);
         assert!(pool.total_bytes() > 0);
+    }
+    #[test]
+    fn oversized_single_layer_is_not_retained_and_pool_stays_under_hard_cap() {
+        // 800x800 RGBA full layer = 2.56 MB > 1 MB pool budget.
+        let pool = Arc::new(DecodedImagePool::new(1_000_000));
+        let mut pyramid = TilePyramid::new(
+            make_png_handle("oversized.png", 800, 800),
+            1,
+            Some(ImageFormat::Png),
+        );
+        pyramid.set_decoded_pool(Arc::clone(&pool));
+        assert!(
+            pyramid.tile_png(0, 0, 0).is_ok(),
+            "tile still served transiently"
+        );
+        assert!(
+            pyramid.decoded.lock().unwrap().is_none(),
+            "oversized full layer must not stay resident"
+        );
+        assert!(
+            pool.total_bytes() <= pool.max_bytes(),
+            "pool accounted {} exceeds hard cap {}",
+            pool.total_bytes(),
+            pool.max_bytes()
+        );
+    }
+
+    #[test]
+    fn downsampled_level_releases_ancestor_layers_over_budget() {
+        // Full 2.56 MB + half 0.64 MB = 3.2 MB > 3 MB budget: half is kept,
+        // the full ancestor layer is released.
+        let pool = Arc::new(DecodedImagePool::new(3_000_000));
+        let mut pyramid = TilePyramid::new(
+            make_png_handle("layers.png", 800, 800),
+            1,
+            Some(ImageFormat::Png),
+        );
+        pyramid.set_decoded_pool(Arc::clone(&pool));
+        assert!(pyramid.tile_png(1, 0, 0).is_ok());
+        assert!(pyramid.half_decoded.lock().unwrap().is_some());
+        assert!(
+            pyramid.decoded.lock().unwrap().is_none(),
+            "ancestor full layer released when cumulative layers exceed budget"
+        );
+        assert!(pool.total_bytes() <= pool.max_bytes());
     }
 }

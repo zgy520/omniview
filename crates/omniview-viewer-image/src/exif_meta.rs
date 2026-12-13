@@ -97,27 +97,39 @@ pub fn extract_exif(bytes: &[u8]) -> ImageExifMetadata {
     let Ok(parsed) = exif::Reader::new().read_from_container(&mut cursor) else {
         return ImageExifMetadata::default();
     };
+    exif_from_parsed(&parsed)
+}
 
+/// EXIF from a bare TIFF payload (JPEG APP1 / PNG eXIf / WebP EXIF / AVIF
+/// Exif item), used when the segment sits beyond the header sample window.
+pub fn extract_exif_from_tiff(tiff: &[u8]) -> ImageExifMetadata {
+    let Ok(parsed) = exif::Reader::new().read_raw(tiff.to_vec()) else {
+        return ImageExifMetadata::default();
+    };
+    exif_from_parsed(&parsed)
+}
+
+fn exif_from_parsed(parsed: &exif::Exif) -> ImageExifMetadata {
     let orientation = parsed
         .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
         .and_then(|f| f.value.get_uint(0))
         .filter(|&v| (1..=8).contains(&v))
         .unwrap_or(1);
 
-    let date_time = read_tag_text(&parsed, exif::Tag::DateTimeOriginal)
-        .or_else(|| read_tag_text(&parsed, exif::Tag::DateTime));
+    let date_time = read_tag_text(parsed, exif::Tag::DateTimeOriginal)
+        .or_else(|| read_tag_text(parsed, exif::Tag::DateTime));
 
     ImageExifMetadata {
         orientation,
-        camera_make: read_tag_text(&parsed, exif::Tag::Make),
-        camera_model: read_tag_text(&parsed, exif::Tag::Model),
-        lens_model: read_tag_text(&parsed, exif::Tag::LensModel),
+        camera_make: read_tag_text(parsed, exif::Tag::Make),
+        camera_model: read_tag_text(parsed, exif::Tag::Model),
+        lens_model: read_tag_text(parsed, exif::Tag::LensModel),
         date_time,
-        exposure_time: read_tag_text(&parsed, exif::Tag::ExposureTime),
-        f_number: read_tag_text(&parsed, exif::Tag::FNumber),
-        iso: read_tag_text(&parsed, exif::Tag::PhotographicSensitivity),
-        focal_length: read_tag_text(&parsed, exif::Tag::FocalLength),
-        gps_coords: extract_gps_coords(&parsed),
+        exposure_time: read_tag_text(parsed, exif::Tag::ExposureTime),
+        f_number: read_tag_text(parsed, exif::Tag::FNumber),
+        iso: read_tag_text(parsed, exif::Tag::PhotographicSensitivity),
+        focal_length: read_tag_text(parsed, exif::Tag::FocalLength),
+        gps_coords: extract_gps_coords(parsed),
     }
 }
 
@@ -138,6 +150,82 @@ pub fn extract_icc_profile_name(header_bytes: &[u8]) -> Option<String> {
     if header_bytes.len() >= 12 && &header_bytes[..4] == b"RIFF" && &header_bytes[8..12] == b"WEBP"
     {
         return extract_webp_icc_name(header_bytes);
+    }
+    None
+}
+
+/// Raw ICC profile bytes from JPEG APP2 / WebP ICCP header bytes, capped at
+/// 1 MiB, for embedding into generated PNG thumbnails/previews. PNG iCCP is
+/// zlib-compressed and not inflated here (decoder path supplies it instead).
+pub fn extract_icc_profile_bytes(header_bytes: &[u8]) -> Option<Vec<u8>> {
+    const MAX_ICC_BYTES: usize = 1024 * 1024;
+    if header_bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut pos = 2usize;
+        let mut chunks: Vec<(u8, Vec<u8>)> = Vec::new();
+        while pos + 4 <= header_bytes.len() {
+            if header_bytes[pos] != 0xFF {
+                pos += 1;
+                continue;
+            }
+            while pos < header_bytes.len() && header_bytes[pos] == 0xFF {
+                pos += 1;
+            }
+            if pos >= header_bytes.len() {
+                break;
+            }
+            let marker = header_bytes[pos];
+            pos += 1;
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            if marker == 0x00 || (0xD0..=0xD8).contains(&marker) {
+                continue;
+            }
+            if pos + 2 > header_bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([header_bytes[pos], header_bytes[pos + 1]]) as usize;
+            if seg_len < 2 || pos + seg_len > header_bytes.len() {
+                break;
+            }
+            let payload = &header_bytes[pos + 2..pos + seg_len];
+            if marker == 0xE2 && payload.len() > 14 && payload.starts_with(b"ICC_PROFILE\0") {
+                chunks.push((payload[12], payload[14..].to_vec()));
+            }
+            pos += seg_len;
+        }
+        if chunks.is_empty() {
+            return None;
+        }
+        chunks.sort_by_key(|(seq, _)| *seq);
+        let mut icc = Vec::new();
+        for (_, chunk) in chunks {
+            if icc.len().saturating_add(chunk.len()) > MAX_ICC_BYTES {
+                return None;
+            }
+            icc.extend_from_slice(&chunk);
+        }
+        return Some(icc);
+    }
+    if header_bytes.len() >= 12 && &header_bytes[..4] == b"RIFF" && &header_bytes[8..12] == b"WEBP"
+    {
+        let mut pos = 12usize;
+        while pos + 8 <= header_bytes.len() {
+            let fourcc = &header_bytes[pos..pos + 4];
+            let size = u32::from_le_bytes(header_bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+            let data_start = pos + 8;
+            let data_end = data_start.checked_add(size)?;
+            if data_end > header_bytes.len() {
+                break;
+            }
+            if fourcc == b"ICCP" {
+                if size > MAX_ICC_BYTES {
+                    return None;
+                }
+                return Some(header_bytes[data_start..data_end].to_vec());
+            }
+            pos = data_end.saturating_add(size & 1);
+        }
     }
     None
 }

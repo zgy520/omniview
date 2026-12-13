@@ -2,11 +2,22 @@ import type { ImageSiblingItem } from '../../types/image';
 
 const MAX_DIR_CACHE_ENTRIES = 16;
 const MAX_THUMB_CACHE_ENTRIES = 160;
+/** Hard byte budget for cached thumbnail blobs (entry count alone allowed
+ * 160 full-size AVIF/SVG payloads to reach GB scale). */
+export const MAX_THUMB_CACHE_BYTES = 24 * 1024 * 1024;
+export const MAX_SINGLE_THUMB_BYTES = 8 * 1024 * 1024;
+const DIR_CACHE_TTL_MS = 60_000;
 const MAX_CONCURRENT_THUMB_FETCHES = 4;
 
 interface CachedDirEntry {
   items: ImageSiblingItem[];
   scrollLeft: number;
+  storedAt: number;
+}
+
+interface CachedThumbEntry {
+  url: string;
+  bytes: number;
 }
 
 interface InFlightThumbEntry {
@@ -22,7 +33,21 @@ interface QueuedThumbTask {
 }
 
 const dirCache = new Map<string, CachedDirEntry>();
-const thumbUrlCache = new Map<string, string>();
+const thumbUrlCache = new Map<string, CachedThumbEntry>();
+let thumbCacheBytes = 0;
+
+export function thumbCacheStats(): { entries: number; bytes: number } {
+  return { entries: thumbUrlCache.size, bytes: thumbCacheBytes };
+}
+
+/** Cache key carrying file identity so a replaced file is not served stale. */
+export function thumbCacheKey(
+  itemUri: string,
+  sizeBytes: number | null | undefined,
+  modifiedAt: number | null | undefined,
+): string {
+  return `${itemUri}|${sizeBytes ?? 0}|${modifiedAt ?? 0}`;
+}
 const inFlightThumbs = new Map<string, InFlightThumbEntry>();
 const thumbFetchQueue: QueuedThumbTask[] = [];
 let activeThumbFetches = 0;
@@ -54,7 +79,11 @@ export function getCachedImageSiblings(docUri: string): {
 } | null {
   const dirKey = getParentDirKey(docUri);
   const hit = dirCache.get(dirKey);
-  if (!hit || !hit.items.some((item) => item.uri === docUri)) {
+  if (!hit || Date.now() - hit.storedAt > DIR_CACHE_TTL_MS) {
+    if (hit) dirCache.delete(dirKey);
+    return null;
+  }
+  if (!hit.items.some((item) => item.uri === docUri)) {
     return null;
   }
   dirCache.delete(dirKey);
@@ -76,6 +105,7 @@ export function setCachedImageSiblings(docUri: string, items: ImageSiblingItem[]
   dirCache.set(dirKey, {
     items,
     scrollLeft: prev?.scrollLeft ?? 0,
+    storedAt: Date.now(),
   });
 }
 
@@ -92,7 +122,7 @@ export function getCachedThumbObjectUrl(itemUri: string): string | null {
   if (!hit) return null;
   thumbUrlCache.delete(itemUri);
   thumbUrlCache.set(itemUri, hit);
-  return hit;
+  return hit.url;
 }
 
 export function canUseThumbBlobCache(): boolean {
@@ -102,24 +132,37 @@ export function canUseThumbBlobCache(): boolean {
   return true;
 }
 
-function storeThumbObjectUrl(itemUri: string, objectUrl: string): void {
-  const prev = thumbUrlCache.get(itemUri);
-  if (prev) {
-    thumbUrlCache.delete(itemUri);
-    if (prev !== objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-      URL.revokeObjectURL(prev);
-    }
-  } else if (thumbUrlCache.size >= MAX_THUMB_CACHE_ENTRIES) {
-    const oldestKey = thumbUrlCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      const oldestUrl = thumbUrlCache.get(oldestKey);
-      thumbUrlCache.delete(oldestKey);
-      if (oldestUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-        URL.revokeObjectURL(oldestUrl);
-      }
-    }
+function evictThumbEntry(key: string): void {
+  const entry = thumbUrlCache.get(key);
+  if (!entry) return;
+  thumbUrlCache.delete(key);
+  thumbCacheBytes = Math.max(0, thumbCacheBytes - entry.bytes);
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(entry.url);
   }
-  thumbUrlCache.set(itemUri, objectUrl);
+}
+
+function storeThumbObjectUrl(itemUri: string, objectUrl: string, bytes: number): boolean {
+  if (bytes > MAX_SINGLE_THUMB_BYTES) {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(objectUrl);
+    }
+    return false;
+  }
+  if (thumbUrlCache.has(itemUri)) {
+    evictThumbEntry(itemUri);
+  }
+  while (
+    thumbUrlCache.size >= MAX_THUMB_CACHE_ENTRIES ||
+    thumbCacheBytes + bytes > MAX_THUMB_CACHE_BYTES
+  ) {
+    const oldestKey = thumbUrlCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    evictThumbEntry(oldestKey);
+  }
+  thumbUrlCache.set(itemUri, { url: objectUrl, bytes });
+  thumbCacheBytes += bytes;
+  return true;
 }
 
 export function loadCachedThumbObjectUrl(
@@ -160,9 +203,9 @@ export function loadCachedThumbObjectUrl(
             if (!resp.ok) return null;
             const blob = await resp.blob();
             if (controller.signal.aborted) return null;
+            if (blob.size > MAX_SINGLE_THUMB_BYTES) return null;
             const objUrl = URL.createObjectURL(blob);
-            storeThumbObjectUrl(itemUri, objUrl);
-            return objUrl;
+            return storeThumbObjectUrl(itemUri, objUrl, blob.size) ? objUrl : null;
           })
           .catch(() => null)
           .then((result) => {
@@ -211,11 +254,12 @@ export function loadCachedThumbObjectUrl(
 export function clearImageDirectoryCache(): void {
   dirCache.clear();
   if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-    for (const url of thumbUrlCache.values()) {
-      URL.revokeObjectURL(url);
+    for (const entry of thumbUrlCache.values()) {
+      URL.revokeObjectURL(entry.url);
     }
   }
   thumbUrlCache.clear();
+  thumbCacheBytes = 0;
   for (const entry of inFlightThumbs.values()) {
     entry.controller.abort();
   }

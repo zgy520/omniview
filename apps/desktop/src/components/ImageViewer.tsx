@@ -41,7 +41,9 @@ import {
   computeImageFitTransform,
   computeVisibleImageTiles,
   computeWheelZoomFactor,
+  minImageScaleFor,
   normalizeRotation,
+  pinchGeometry,
   parsePersistedImageState,
   resolveStageBackdropStyle,
   screenPointToImagePixel,
@@ -162,12 +164,22 @@ export function ImageViewer({
     vx: number;
     vy: number;
   }>({ active: false, lastX: 0, lastY: 0, vx: 0, vy: 0 });
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    distance: number;
+    cx: number;
+    cy: number;
+    scale: number;
+  } | null>(null);
 
   const savedView =
     getViewerState<ImageTabViewState>(tab.doc_id) ??
     parsePersistedImageState(tab.view_state);
 
   const [info, setInfo] = useState<ImageDocumentInfo | null>(null);
+  const [infoError, setInfoError] = useState<boolean>(false);
+  const [loadNonce, setLoadNonce] = useState<number>(0);
+  const [animFailed, setAnimFailed] = useState<boolean>(false);
   const [rawSiblings, setRawSiblings] = useState<ImageSiblingItem[]>(
     () => getCachedImageSiblings(tab.uri)?.items ?? [],
   );
@@ -320,6 +332,8 @@ export function ImageViewer({
     setShowLoadingHint(false);
     setContextMenuPos(null);
     setAnimPaused(false);
+    setAnimFailed(false);
+    setInfoError(false);
     setAnimFrameIndex(0);
     setAnimFrameCount(null);
     setAnimCanvasReady(false);
@@ -444,60 +458,70 @@ export function ImageViewer({
   useEffect(() => {
     let cancelled = false;
 
-    void engineClient.imageGetInfo(tab.doc_id).then((docInfo) => {
-      if (cancelled) return;
-      setInfo(docInfo);
-
-      const curSaved =
-        getViewerState<ImageTabViewState>(tab.doc_id) ??
-        parsePersistedImageState(tab.view_state);
-      if (!curSaved) {
-        const w = stageRef.current?.clientWidth || 900;
-        const h = stageRef.current?.clientHeight || 620;
-        const pref = useAppStore.getState().defaultFitMode;
-        if (pref === 'actual_size') {
-          setScale(1);
-          setTx(w / 2);
-          setTy(h / 2);
-          setFitKind('custom');
-        } else {
-          const targetKind: 'window' | 'width' = pref === 'fit_width' ? 'width' : 'window';
-          const fit = computeImageFitTransform(docInfo, 0, w, h, targetKind);
-          setScale(fit.scale);
-          setTx(fit.tx);
-          setTy(fit.ty);
-          setFitKind(targetKind);
+    void engineClient
+      .imageGetInfo(tab.doc_id)
+      .then((docInfo) => {
+        if (cancelled) return;
+        setInfoError(false);
+        setInfo(docInfo);
+        const curSaved =
+          getViewerState<ImageTabViewState>(tab.doc_id) ??
+          parsePersistedImageState(tab.view_state);
+        if (!curSaved) {
+          const w = stageRef.current?.clientWidth || 900;
+          const h = stageRef.current?.clientHeight || 620;
+          const pref = useAppStore.getState().defaultFitMode;
+          if (pref === 'actual_size') {
+            setScale(1);
+            setTx(w / 2);
+            setTy(h / 2);
+            setFitKind('custom');
+          } else {
+            const targetKind: 'window' | 'width' =
+              pref === 'fit_width' ? 'width' : 'window';
+            const fit = computeImageFitTransform(docInfo, 0, w, h, targetKind);
+            setScale(fit.scale);
+            setTx(fit.tx);
+            setTy(fit.ty);
+            setFitKind(targetKind);
+          }
         }
-      }
-    });
+      })
+      .catch(() => {
+        if (!cancelled) setInfoError(true);
+      });
 
     const cachedSiblings = getCachedImageSiblings(tab.uri)?.items ?? [];
     setRawSiblings(cachedSiblings);
 
-    void engineClient.imageListSiblings(tab.doc_id).then((fetchedSiblings) => {
-      if (cancelled) return;
-      setCachedImageSiblings(tab.uri, fetchedSiblings);
-      const sorted = sortImageSiblings(
-        fetchedSiblings,
-        useImageSessionPrefs.getState().sortMode,
-        i18n.language,
-      );
-      setRawSiblings(fetchedSiblings);
-
-      const idx = sorted.findIndex((s) => s.uri === tab.uri);
-      if (idx >= 0) {
-        const neighborIndices = [idx - 1, idx + 1, idx - 2, idx + 2].filter(
-          (i) => i >= 0 && i < sorted.length && i !== idx,
+    void engineClient
+      .imageListSiblings(tab.doc_id)
+      .then((fetchedSiblings) => {
+        if (cancelled) return;
+        setCachedImageSiblings(tab.uri, fetchedSiblings);
+        const sorted = sortImageSiblings(
+          fetchedSiblings,
+          useImageSessionPrefs.getState().sortMode,
+          i18n.language,
         );
-        const neighborUris = neighborIndices.map((i) => sorted[i].uri);
-        void engineClient.imagePrefetch(neighborUris);
-      }
-    });
+        setRawSiblings(fetchedSiblings);
+        const idx = sorted.findIndex((s) => s.uri === tab.uri);
+        if (idx >= 0) {
+          const neighborIndices = [idx - 1, idx + 1, idx - 2, idx + 2].filter(
+            (i) => i >= 0 && i < sorted.length && i !== idx,
+          );
+          const neighborUris = neighborIndices.map((i) => sorted[i].uri);
+          void engineClient.imagePrefetch(neighborUris).catch(() => {});
+        }
+      })
+      .catch(() => {
+        // Keep cached siblings; filmstrip/navigation degrade gracefully.
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [tab.doc_id, tab.uri, i18n.language]);
+  }, [tab.doc_id, tab.uri, i18n.language, loadNonce]);
 
   useEffect(() => {
     if (!info || fitKind === 'custom') return;
@@ -544,8 +568,11 @@ export function ImageViewer({
       const curScale = latestRef.current.scale;
       const curTx = latestRef.current.tx;
       const curTy = latestRef.current.ty;
-      const nextScale = clampImageScale(nextScaleRaw);
-      const ratio = nextScale / Math.max(MIN_IMAGE_SCALE, curScale);
+      const nextScale = clampImageScale(
+        nextScaleRaw,
+        minImageScaleFor(info, stageSize.w, stageSize.h, rotation),
+      );
+      const ratio = nextScale / Math.max(0.0005, curScale);
       const rawTx = cx - (cx - curTx) * ratio;
       const rawTy = cy - (cy - curTy) * ratio;
       const clamped = clampImagePan(rawTx, rawTy, nextScale, info, rotation, stageSize.w, stageSize.h);
@@ -681,6 +708,7 @@ export function ImageViewer({
   const animSupported = Boolean(
     info?.is_animated &&
       !info?.is_tiled &&
+      !animFailed &&
       typeof window !== 'undefined' &&
       'ImageDecoder' in window,
   );
@@ -696,8 +724,8 @@ export function ImageViewer({
     const epoch = ++animDecoderEpochRef.current;
     const task = (async () => {
       const src = buildImageAssetUrl(docIdAtStart, 'raw');
-      const resp = await fetch(src, { cache: 'force-cache' });
-      if (!resp.ok) return null;
+      const resp = await fetch(src, { cache: 'force-cache' }).catch(() => null);
+      if (!resp || !resp.ok) return null;
       const buf = await resp.arrayBuffer();
       const decoder = new Ctor({
         data: buf,
@@ -727,7 +755,15 @@ export function ImageViewer({
       const seq = ++animSeqRef.current;
       try {
         const decoder = await ensureAnimDecoder();
-        if (!decoder || seq !== animSeqRef.current) return null;
+        if (!decoder) {
+          // Fall back to the native <img> animation instead of a blank canvas.
+          if (seq === animSeqRef.current) {
+            setAnimFailed(true);
+            setAnimCanvasReady(false);
+          }
+          return null;
+        }
+        if (seq !== animSeqRef.current) return null;
         const total = decoder.tracks.selectedTrack?.frameCount ?? animFrameCountRef.current ?? 1;
         const wrapped = ((targetIdx % total) + total) % total;
         const decoded = await decoder.decode({ frameIndex: wrapped });
@@ -758,6 +794,7 @@ export function ImageViewer({
         return delayMs;
       } catch {
         setAnimCanvasReady(false);
+        setAnimFailed(true);
         return null;
       }
     },
@@ -1262,6 +1299,24 @@ export function ImageViewer({
   );
 
   function handlePointerDown(e: PointerEvent<HTMLDivElement>) {
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      if (pointersRef.current.size === 2) {
+        const [a, b] = [...pointersRef.current.values()];
+        const geo = pinchGeometry(a, b);
+        pinchRef.current = {
+          distance: Math.max(1, geo.distance),
+          cx: geo.cx,
+          cy: geo.cy,
+          scale: latestRef.current.scale,
+        };
+        dragRef.current.active = false;
+        stopInertia();
+        return;
+      }
+      if (pointersRef.current.size > 2) return;
+    }
     if (e.button !== 0) return;
     if (eyedropperActive) {
       const sample = samplePixelAtClient(e.clientX, e.clientY);
@@ -1307,6 +1362,8 @@ export function ImageViewer({
         cur.rotation,
         stageSize.w,
         stageSize.h,
+        cur.flipH,
+        cur.flipV,
       );
       const vpStyle = minimapViewportRef.current.style;
       vpStyle.left = `${m.rectLeft}px`;
@@ -1323,6 +1380,11 @@ export function ImageViewer({
         cur.rotation,
         stageSize.w,
         stageSize.h,
+        {
+          dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+          flipH: cur.flipH,
+          flipV: cur.flipV,
+        },
       );
       const sig = tiles.map((tile) => `${tile.z}:${tile.x}:${tile.y}`).join(',');
       if (sig !== lastTileSignatureRef.current) {
@@ -1334,6 +1396,40 @@ export function ImageViewer({
   }
 
   function handlePointerMove(e: PointerEvent<HTMLDivElement>) {
+    if (pointersRef.current.has(e.pointerId)) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinchRef.current && pointersRef.current.size >= 2) {
+        const [a, b] = [...pointersRef.current.values()];
+        const geo = pinchGeometry(a, b);
+        const rect = stageRef.current?.getBoundingClientRect();
+        const cx = rect ? geo.cx - rect.left : geo.cx;
+        const cy = rect ? geo.cy - rect.top : geo.cy;
+        const nextScale =
+          pinchRef.current.scale * (geo.distance / Math.max(1, pinchRef.current.distance));
+        // Pan by midpoint movement, then zoom around the midpoint.
+        const panDx = geo.cx - pinchRef.current.cx;
+        const panDy = geo.cy - pinchRef.current.cy;
+        pinchRef.current.cx = geo.cx;
+        pinchRef.current.cy = geo.cy;
+        if (panDx !== 0 || panDy !== 0) {
+          const clamped = clampImagePan(
+            latestRef.current.tx + panDx,
+            latestRef.current.ty + panDy,
+            latestRef.current.scale,
+            info,
+            latestRef.current.rotation,
+            stageSize.w,
+            stageSize.h,
+          );
+          latestRef.current.tx = clamped.tx;
+          latestRef.current.ty = clamped.ty;
+          setTx(clamped.tx);
+          setTy(clamped.ty);
+        }
+        zoomAtPoint(nextScale, cx, cy, false);
+        return;
+      }
+    }
     if (eyedropperActive && !dragRef.current.active) {
       samplePixelAtClient(e.clientX, e.clientY);
       return;
@@ -1362,7 +1458,13 @@ export function ImageViewer({
     applyDomPan(clamped.tx, clamped.ty);
   }
 
-  function handlePointerUp() {
+  function handlePointerUp(e?: PointerEvent<HTMLDivElement>) {
+    if (e) {
+      pointersRef.current.delete(e.pointerId);
+      if (pointersRef.current.size < 2) {
+        pinchRef.current = null;
+      }
+    }
     if (!dragRef.current.active) return;
     dragRef.current.active = false;
     if (!panCaps.any) return;
@@ -1413,8 +1515,13 @@ export function ImageViewer({
   const panCaps = canImagePan(info, scale, rotation, stageSize.w, stageSize.h);
 
   const visibleTiles = useMemo(
-    () => computeVisibleImageTiles(info, scale, tx, ty, rotation, stageSize.w, stageSize.h),
-    [info, scale, tx, ty, rotation, stageSize.w, stageSize.h],
+    () =>
+      computeVisibleImageTiles(info, scale, tx, ty, rotation, stageSize.w, stageSize.h, {
+        dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+        flipH,
+        flipV,
+      }),
+    [info, scale, tx, ty, rotation, stageSize.w, stageSize.h, flipH, flipV],
   );
   lastTileSignatureRef.current = visibleTiles
     .map((tile) => `${tile.z}:${tile.x}:${tile.y}`)
@@ -1475,7 +1582,10 @@ export function ImageViewer({
     : '';
 
   const baseSrc = info
-    ? buildImageAssetUrl(tab.doc_id, info.is_tiled ? 'preview' : 'raw')
+    ? buildImageAssetUrl(
+        tab.doc_id,
+        info.is_tiled && !info.is_animated ? 'preview' : 'raw',
+      )
     : '';
 
   const imgStyle: CSSProperties = {
@@ -1545,7 +1655,7 @@ export function ImageViewer({
           onPointerCancel={handlePointerUp}
           onDoubleClick={handleDoubleClick}
           onContextMenu={handleStageContextMenu}
-          style={{ backgroundColor: backdropStyle.backgroundColor }}
+          style={{ backgroundColor: backdropStyle.backgroundColor, touchAction: 'none' }}
           className={`group relative min-h-0 flex-1 overflow-hidden select-none transition-colors duration-150 ${
             eyedropperActive
               ? 'cursor-crosshair'
@@ -1560,7 +1670,29 @@ export function ImageViewer({
             </div>
           )}
 
-          {!info ? null : imageLoadError ? (
+          {!info ? (
+            infoError ? (
+              <div
+                data-testid="image-info-error"
+                className="flex h-full items-center justify-center p-6 text-center"
+              >
+                <div className="max-w-sm rounded-lg border border-[var(--ov-border)] bg-[var(--ov-surface)] px-4 py-3 text-xs text-[var(--ov-muted)]">
+                  <div>{t('image_viewer.load_error')}</div>
+                  <button
+                    type="button"
+                    data-testid="image-info-retry"
+                    className="ov-btn-ghost mt-2 px-2"
+                    onClick={() => {
+                      setInfoError(false);
+                      setLoadNonce((n) => n + 1);
+                    }}
+                  >
+                    {t('image_viewer.retry')}
+                  </button>
+                </div>
+              </div>
+            ) : null
+          ) : imageLoadError ? (
             <div
               data-testid="image-load-error"
               className="flex h-full items-center justify-center p-6 text-center"
