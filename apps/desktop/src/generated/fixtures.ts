@@ -510,6 +510,8 @@ export const samples = {
     "formulas": [],
     "freeze_cols": 0,
     "freeze_rows": 0,
+    "hidden_cols": [],
+    "hidden_rows": [],
     "merges": [],
     "row_heights": [
       0,

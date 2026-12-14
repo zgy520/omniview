@@ -598,6 +598,8 @@ fn samples() -> Value {
         merges: Vec::new(),
         col_widths: vec![0, 0],
         row_heights: vec![0, 0],
+        hidden_cols: Vec::new(),
+        hidden_rows: Vec::new(),
         freeze_rows: 0,
         freeze_cols: 0,
     };

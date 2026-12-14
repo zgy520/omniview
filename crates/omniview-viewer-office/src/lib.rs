@@ -106,6 +106,12 @@ pub struct SheetRangeResponse {
     #[serde(default)]
     pub row_heights: Vec<u16>,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub hidden_cols: Vec<usize>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub hidden_rows: Vec<usize>,
+    #[serde(default)]
     pub freeze_rows: usize,
     #[serde(default)]
     pub freeze_cols: usize,

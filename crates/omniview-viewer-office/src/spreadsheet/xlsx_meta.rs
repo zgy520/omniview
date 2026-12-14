@@ -7,7 +7,7 @@ use crate::{BoxedReadSeek, SheetCellStyle, SheetMergeRange};
 use omniview_core::AppError;
 use omniview_core::ResourceHandle;
 use roxmltree::{Document, Node};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufReader, Read};
 use zip::ZipArchive;
 
@@ -162,6 +162,8 @@ pub struct SheetXmlMeta {
     pub merges: Vec<SheetMergeRange>,
     pub col_widths: HashMap<usize, u16>,
     pub row_heights: HashMap<usize, u16>,
+    pub hidden_cols: HashSet<usize>,
+    pub hidden_rows: HashSet<usize>,
     pub freeze_rows: usize,
     pub freeze_cols: usize,
     pub cell_xf: HashMap<(usize, usize), u16>,
@@ -639,9 +641,15 @@ fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
             .unwrap_or(min_c + 1)
             .saturating_sub(1);
         let hidden = attr_local(col, "hidden").is_some_and(|v| v == "1" || v == "true");
-        let px = if hidden {
-            16
-        } else if let Some(w) = attr_local(col, "width").and_then(|s| s.parse::<f64>().ok()) {
+        if hidden {
+            for idx in min_c..=max_c.min(min_c + 256) {
+                if meta.hidden_cols.len() < MAX_STYLED_CELLS {
+                    meta.hidden_cols.insert(idx);
+                }
+            }
+            continue;
+        }
+        let px = if let Some(w) = attr_local(col, "width").and_then(|s| s.parse::<f64>().ok()) {
             ((w * 7.5) + 12.0).round().clamp(48.0, 480.0) as u16
         } else {
             0
@@ -687,6 +695,10 @@ fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
             .and_then(|s| s.parse::<usize>().ok())
             .map(|r| r.saturating_sub(1));
         if let Some(r) = row_idx {
+            let row_hidden = attr_local(row, "hidden").is_some_and(|v| v == "1" || v == "true");
+            if row_hidden && meta.hidden_rows.len() < MAX_STYLED_CELLS {
+                meta.hidden_rows.insert(r);
+            }
             if let Some(ht) = attr_local(row, "ht").and_then(|s| s.parse::<f64>().ok()) {
                 if meta.row_heights.len() < MAX_STYLED_CELLS {
                     let px = (ht * 96.0 / 72.0).round().clamp(18.0, 240.0) as u16;

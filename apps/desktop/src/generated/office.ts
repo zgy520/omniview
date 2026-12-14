@@ -10,7 +10,7 @@ export type SheetMergeRange = { start_row: number, start_col: number, end_row: n
 
 export type SheetFormulaCell = { row: number, col: number, formula: string, };
 
-export type SheetRangeResponse = { sheet_index: number, sheet_name: string, total_rows: number, total_cols: number, row_start: number, col_start: number, rows: Array<Array<string>>, cell_types: Array<Array<number>>, cell_styles: Array<Array<number>>, styles: Array<SheetCellStyle>, formulas: Array<SheetFormulaCell>, merges: Array<SheetMergeRange>, col_widths: Array<number>, row_heights: Array<number>, freeze_rows: number, freeze_cols: number, };
+export type SheetRangeResponse = { sheet_index: number, sheet_name: string, total_rows: number, total_cols: number, row_start: number, col_start: number, rows: Array<Array<string>>, cell_types: Array<Array<number>>, cell_styles: Array<Array<number>>, styles: Array<SheetCellStyle>, formulas: Array<SheetFormulaCell>, merges: Array<SheetMergeRange>, col_widths: Array<number>, row_heights: Array<number>, hidden_cols?: Array<number>, hidden_rows?: Array<number>, freeze_rows: number, freeze_cols: number, };
 
 export type SheetSearchHit = { row: number, col: number, value: string, };
 

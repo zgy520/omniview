@@ -44,6 +44,183 @@ export function colIndexToLetters(col: number): string {
   return out;
 }
 
+export function lettersToColIndex(letters: string): number | null {
+  const clean = letters.trim().toUpperCase();
+  if (!/^[A-Z]{1,3}$/.test(clean)) return null;
+  let col = 0;
+  for (let i = 0; i < clean.length; i += 1) {
+    col = col * 26 + (clean.charCodeAt(i) - 64);
+  }
+  return col - 1;
+}
+
+export interface ParsedA1Selection {
+  startRow: number;
+  startCol: number;
+  endRow: number;
+  endCol: number;
+}
+
+function parseSingleA1Token(token: string): { row: number; col: number } | null {
+  const match = /^\$?([A-Za-z]{1,3})\$?(\d+)$/.exec(token.trim());
+  if (!match) return null;
+  const col = lettersToColIndex(match[1]);
+  const rowNum = Number(match[2]);
+  if (col === null || !Number.isInteger(rowNum) || rowNum < 1) return null;
+  return { row: rowNum - 1, col };
+}
+
+export function parseA1Reference(
+  raw: string,
+  totalRows: number,
+  totalCols: number,
+): ParsedA1Selection | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(':');
+  if (parts.length > 2) return null;
+  const a = parseSingleA1Token(parts[0]);
+  if (!a) return null;
+  const b = parts.length === 2 ? parseSingleA1Token(parts[1]) : a;
+  if (!b) return null;
+
+  const maxRow = Math.max(0, totalRows - 1);
+  const maxCol = Math.max(0, totalCols - 1);
+  const clampRow = (r: number) => (totalRows > 0 ? Math.min(maxRow, Math.max(0, r)) : Math.max(0, r));
+  const clampCol = (c: number) => (totalCols > 0 ? Math.min(maxCol, Math.max(0, c)) : Math.max(0, c));
+  return {
+    startRow: clampRow(a.row),
+    startCol: clampCol(a.col),
+    endRow: clampRow(b.row),
+    endCol: clampCol(b.col),
+  };
+}
+
+export function findNextVisibleIndex(
+  start: number,
+  delta: -1 | 1,
+  limit: number,
+  hidden: ReadonlySet<number>,
+): number {
+  if (limit <= 0) return 0;
+  let cur = start + delta;
+  while (cur >= 0 && cur < limit) {
+    if (!hidden.has(cur)) return cur;
+    cur += delta;
+  }
+  return Math.max(0, Math.min(limit - 1, start));
+}
+
+export function findDataEdgeCell(
+  isNonEmpty: (r: number, c: number) => boolean | null,
+  row: number,
+  col: number,
+  dr: -1 | 0 | 1,
+  dc: -1 | 0 | 1,
+  totalRows: number,
+  totalCols: number,
+  hiddenRows: ReadonlySet<number>,
+  hiddenCols: ReadonlySet<number>,
+): { row: number; col: number } {
+  const maxR = Math.max(0, totalRows - 1);
+  const maxC = Math.max(0, totalCols - 1);
+  const stepOne = (r: number, c: number): { row: number; col: number } | null => {
+    let nr = r + dr;
+    let nc = c + dc;
+    while (nr >= 0 && nr <= maxR && nc >= 0 && nc <= maxC) {
+      if (!hiddenRows.has(nr) && !hiddenCols.has(nc)) {
+        return { row: nr, col: nc };
+      }
+      nr += dr;
+      nc += dc;
+    }
+    return null;
+  };
+
+  const firstStep = stepOne(row, col);
+  if (!firstStep) return { row, col };
+
+  const curFilled = isNonEmpty(row, col) === true;
+  const nextState = isNonEmpty(firstStep.row, firstStep.col);
+  const MAX_SCAN_STEPS = 20_000;
+
+  // Excel Ctrl+Arrow rule:
+  // 1) If current and adjacent visible cell are both filled, stop at the last contiguous filled cell.
+  if (curFilled && nextState === true) {
+    let last = firstStep;
+    for (let i = 0; i < MAX_SCAN_STEPS; i += 1) {
+      const probe = stepOne(last.row, last.col);
+      if (!probe) break;
+      const filled = isNonEmpty(probe.row, probe.col);
+      if (filled !== true) break;
+      last = probe;
+    }
+    return last;
+  }
+
+  // 2) Otherwise scan forward until the next filled cell (or sheet edge).
+  let cursor = firstStep;
+  for (let i = 0; i < MAX_SCAN_STEPS; i += 1) {
+    const filled = isNonEmpty(cursor.row, cursor.col);
+    if (filled === true) return cursor;
+    const probe = stepOne(cursor.row, cursor.col);
+    if (!probe) return cursor;
+    cursor = probe;
+  }
+  return cursor;
+}
+
+export function wrapCanvasTextLines(
+  text: string,
+  maxWidth: number,
+  measureWidth: (segment: string) => number,
+  maxLines = 12,
+): string[] {
+  if (!text) return [];
+  const cap = Math.max(1, maxLines);
+  const paragraphs = text.split(/\r?\n/);
+  if (maxWidth <= 8) return paragraphs.slice(0, cap);
+
+  const lines: string[] = [];
+  for (const para of paragraphs) {
+    if (lines.length >= cap) break;
+    if (!para) {
+      lines.push('');
+      continue;
+    }
+    if (measureWidth(para) <= maxWidth) {
+      lines.push(para);
+      continue;
+    }
+
+    let current = '';
+    const chars = Array.from(para);
+    let idx = 0;
+    while (idx < chars.length && lines.length < cap) {
+      const ch = chars[idx];
+      const candidate = current + ch;
+      if (current.length > 0 && measureWidth(candidate) > maxWidth) {
+        // Prefer breaking at the last space within the current line for Latin text.
+        const lastSpace = current.lastIndexOf(' ');
+        if (lastSpace > 0 && lastSpace >= Math.floor(current.length * 0.4)) {
+          lines.push(current.slice(0, lastSpace));
+          current = current.slice(lastSpace + 1).trimStart() + ch;
+        } else {
+          lines.push(current);
+          current = ch === ' ' ? '' : ch;
+        }
+      } else {
+        current = candidate;
+      }
+      idx += 1;
+    }
+    if (current && lines.length < cap) {
+      lines.push(current);
+    }
+  }
+  return lines;
+}
+
 export function rewriteOfficeMediaHtml(rawHtml: string, docId: number): string {
   return rawHtml.replace(/data-ov-media="([A-Za-z0-9_.-]+)"/g, (_match, mediaId: string) => {
     const url = buildOfficeMediaAssetUrl(docId, mediaId);

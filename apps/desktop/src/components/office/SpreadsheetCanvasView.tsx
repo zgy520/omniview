@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
-import { DISMISS_PRIORITY, registerDismissible, registerViewerKeyHandler } from '../../utils/shortcut';
-import { registerViewportFitController } from '../../utils/viewportFitRegistry';
+import {
+  DISMISS_PRIORITY,
+  isZoomInShortcut,
+  isZoomOutShortcut,
+  isZoomResetShortcut,
+  registerDismissible,
+  registerViewerKeyHandler,
+} from '../../utils/shortcut';
+import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
 import type {
   OfficeDocumentInfo,
   SheetMergeRange,
@@ -12,7 +19,15 @@ import type {
 import { IconClose, IconCopy, IconSearch } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
-import { colIndexToLetters, formatOfficeComplexNotice, readCssVar } from './officeHelpers';
+import {
+  colIndexToLetters,
+  findDataEdgeCell,
+  findNextVisibleIndex,
+  formatOfficeComplexNotice,
+  parseA1Reference,
+  readCssVar,
+  wrapCanvasTextLines,
+} from './officeHelpers';
 import {
   CHUNK_COLS,
   CHUNK_ROWS,
@@ -35,6 +50,13 @@ const DEFAULT_COL_W = 140;
 const MIN_COL_W = 48;
 const MAX_COL_W = 480;
 const MAX_VIRTUAL_PX = 1_400_000;
+const MIN_SHEET_ZOOM = 0.5;
+const MAX_SHEET_ZOOM = 2.0;
+const SHEET_ZOOM_STEP = 0.1;
+
+function clampSheetZoom(z: number): number {
+  return Math.max(MIN_SHEET_ZOOM, Math.min(MAX_SHEET_ZOOM, Math.round(z * 100) / 100));
+}
 
 export interface SpreadsheetCanvasViewProps {
   docId: number;
@@ -91,6 +113,14 @@ export function SpreadsheetCanvasView({
   const [colWidths, setColWidths] = useState<Record<number, number>>({});
   const [nativeColWidths, setNativeColWidths] = useState<Record<number, number>>({});
   const [nativeRowHeights, setNativeRowHeights] = useState<Record<number, number>>({});
+  const [hiddenCols, setHiddenCols] = useState<Set<number>>(() => new Set());
+  const [hiddenRows, setHiddenRows] = useState<Set<number>>(() => new Set());
+  const [zoom, setZoom] = useState<number>(1);
+  const zoomRef = useRef<number>(1);
+  zoomRef.current = zoom;
+  const [nameBoxEditing, setNameBoxEditing] = useState<boolean>(false);
+  const [nameBoxInput, setNameBoxInput] = useState<string>('');
+  const nameBoxInputRef = useRef<HTMLInputElement | null>(null);
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 860, h: 520 });
   const [rowStart, setRowStart] = useState<number>(
     Math.max(0, initialScrollRowStart ?? initialRow),
@@ -152,14 +182,27 @@ export function SpreadsheetCanvasView({
     };
   }, []);
 
+  const headerH = Math.max(16, Math.round(HEADER_H * zoom));
+  const rowGutter = Math.max(36, Math.round(ROW_GUTTER * zoom));
+  const defaultRowH = Math.max(14, Math.round(DEFAULT_ROW_H * zoom));
+  const defaultColW = Math.max(48, Math.round(DEFAULT_COL_W * zoom));
+
   const getColWidth = useCallback(
-    (colIdx: number) => colWidths[colIdx] ?? nativeColWidths[colIdx] ?? DEFAULT_COL_W,
-    [colWidths, nativeColWidths],
+    (colIdx: number) => {
+      if (hiddenCols.has(colIdx)) return 0;
+      const base = colWidths[colIdx] ?? nativeColWidths[colIdx] ?? DEFAULT_COL_W;
+      return Math.max(16, Math.round(base * zoom));
+    },
+    [colWidths, nativeColWidths, hiddenCols, zoom],
   );
 
   const getRowHeight = useCallback(
-    (rowIdx: number) => nativeRowHeights[rowIdx] ?? DEFAULT_ROW_H,
-    [nativeRowHeights],
+    (rowIdx: number) => {
+      if (hiddenRows.has(rowIdx)) return 0;
+      const base = nativeRowHeights[rowIdx] ?? DEFAULT_ROW_H;
+      return Math.max(12, Math.round(base * zoom));
+    },
+    [nativeRowHeights, hiddenRows, zoom],
   );
 
   const freezeRows =
@@ -199,42 +242,46 @@ export function SpreadsheetCanvasView({
     return undefined;
   }, []);
 
-  const visibleRowCapacity = Math.max(12, Math.ceil((viewportSize.h - HEADER_H) / DEFAULT_ROW_H) + 6);
+  const visibleRowCapacity = Math.max(12, Math.ceil((viewportSize.h - headerH) / defaultRowH) + 6);
 
-  // Visible columns & rows descriptors (supports frozen cols + frozen rows)
+  // Visible columns & rows descriptors (supports frozen cols + frozen rows, skips 0px hidden tracks)
   const visCols = useMemo(() => {
     const out: { col: number; x: number; w: number; frozen: boolean }[] = [];
-    let curX = ROW_GUTTER;
+    let curX = rowGutter;
     const maxCols = Math.max(totalCols, colStart + 16);
     for (let c = 0; c < Math.min(freezeCols, maxCols) && curX < viewportSize.w; c += 1) {
       const cw = getColWidth(c);
+      if (cw <= 0) continue;
       out.push({ col: c, x: curX, w: cw, frozen: true });
       curX += cw;
     }
     for (let c = Math.max(colStart, freezeCols); c < maxCols && curX < viewportSize.w; c += 1) {
       const cw = getColWidth(c);
+      if (cw <= 0) continue;
       out.push({ col: c, x: curX, w: cw, frozen: false });
       curX += cw;
     }
     return out;
-  }, [colStart, freezeCols, totalCols, viewportSize.w, getColWidth]);
+  }, [colStart, freezeCols, totalCols, viewportSize.w, rowGutter, getColWidth]);
 
   const visRows = useMemo(() => {
     const out: { row: number; y: number; h: number; frozen: boolean }[] = [];
-    let curY = HEADER_H;
+    let curY = headerH;
     for (let r = 0; r < Math.min(freezeRows, totalRows || freezeRows) && curY < viewportSize.h; r += 1) {
       const rh = getRowHeight(r);
+      if (rh <= 0) continue;
       out.push({ row: r, y: curY, h: rh, frozen: true });
       curY += rh;
     }
     const bodyStart = Math.max(rowStart, freezeRows);
     for (let r = bodyStart; (totalRows === 0 || r < totalRows) && curY < viewportSize.h; r += 1) {
       const rh = getRowHeight(r);
+      if (rh <= 0) continue;
       out.push({ row: r, y: curY, h: rh, frozen: false });
       curY += rh;
     }
     return out;
-  }, [rowStart, freezeRows, totalRows, viewportSize.h, getRowHeight]);
+  }, [rowStart, freezeRows, totalRows, viewportSize.h, headerH, getRowHeight]);
 
   const visibleRowsForFetch = Math.max(
     visibleRowCapacity,
@@ -323,6 +370,32 @@ export function SpreadsheetCanvasView({
             const h = res.row_heights[i];
             if (h > 0 && next[res.row_start + i] !== h) {
               next[res.row_start + i] = h;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+      if (res.hidden_cols && res.hidden_cols.length > 0) {
+        setHiddenCols((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const c of res.hidden_cols!) {
+            if (!next.has(c)) {
+              next.add(c);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+      if (res.hidden_rows && res.hidden_rows.length > 0) {
+        setHiddenRows((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const r of res.hidden_rows!) {
+            if (!next.has(r)) {
+              next.add(r);
               changed = true;
             }
           }
@@ -592,7 +665,16 @@ export function SpreadsheetCanvasView({
     });
   }, [searchOpen]);
 
-  // Register Find action for the shell common menu bar
+  const applySheetZoom = useCallback((nextZoomRaw: number, notify = true) => {
+    const next = clampSheetZoom(nextZoomRaw);
+    zoomRef.current = next;
+    setZoom(next);
+    if (notify) {
+      emitZoomFeedback(`${Math.round(next * 100)}%`);
+    }
+  }, []);
+
+  // Register Find & Zoom actions for the shell common menu bar
   const shellCtrlRef = useRef({
     toggleFind: () => {},
   });
@@ -608,11 +690,25 @@ export function SpreadsheetCanvasView({
 
   useEffect(() => {
     return registerViewportFitController(docId, {
+      zoomIn: () => applySheetZoom(zoomRef.current + SHEET_ZOOM_STEP, false),
+      zoomOut: () => applySheetZoom(zoomRef.current - SHEET_ZOOM_STEP, false),
+      resetZoom: () => applySheetZoom(1, false),
+      getZoomLabel: () => `${Math.round(zoomRef.current * 100)}%`,
       toggleFind: () => shellCtrlRef.current.toggleFind(),
     });
-  }, [docId]);
+  }, [docId, applySheetZoom]);
 
-  // Keyboard navigation + Ctrl+C + Ctrl+F + F3/Shift+F3
+  const isCellNonEmpty = useCallback((r: number, c: number): boolean | null => {
+    const chunk = chunkCacheRef.current.getChunk(
+      Math.floor(r / CHUNK_ROWS),
+      Math.floor(c / CHUNK_COLS),
+    );
+    if (!chunk) return null;
+    const cell = readCellFromRange(chunk, r, c);
+    return cell.text.trim().length > 0;
+  }, []);
+
+  // Keyboard navigation + Ctrl+C + Ctrl+F + F3/Shift+F3 + Ctrl++/-/0 zoom + Ctrl+Arrow data edge
   useEffect(() => {
     return registerViewerKeyHandler((e, ctx) => {
       if (ctx.mod && !e.altKey && e.key.toLowerCase() === 'f') {
@@ -628,6 +724,22 @@ export function SpreadsheetCanvasView({
       }
       if (ctx.isEditable) return false;
 
+      if (isZoomInShortcut(e)) {
+        e.preventDefault();
+        applySheetZoom(zoomRef.current + SHEET_ZOOM_STEP);
+        return true;
+      }
+      if (isZoomOutShortcut(e)) {
+        e.preventDefault();
+        applySheetZoom(zoomRef.current - SHEET_ZOOM_STEP);
+        return true;
+      }
+      if (isZoomResetShortcut(e)) {
+        e.preventDefault();
+        applySheetZoom(1);
+        return true;
+      }
+
       if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'c') {
         copySelection();
         return true;
@@ -636,27 +748,91 @@ export function SpreadsheetCanvasView({
       const curC = selection.endCol;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        moveSelection(ctx.mod ? totalRows - 1 : curR + 1, curC, e.shiftKey);
+        if (ctx.mod) {
+          const edge = findDataEdgeCell(
+            isCellNonEmpty,
+            curR,
+            curC,
+            1,
+            0,
+            totalRows,
+            totalCols,
+            hiddenRows,
+            hiddenCols,
+          );
+          moveSelection(edge.row, edge.col, e.shiftKey);
+        } else {
+          moveSelection(findNextVisibleIndex(curR, 1, totalRows, hiddenRows), curC, e.shiftKey);
+        }
         return true;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        moveSelection(ctx.mod ? 0 : curR - 1, curC, e.shiftKey);
+        if (ctx.mod) {
+          const edge = findDataEdgeCell(
+            isCellNonEmpty,
+            curR,
+            curC,
+            -1,
+            0,
+            totalRows,
+            totalCols,
+            hiddenRows,
+            hiddenCols,
+          );
+          moveSelection(edge.row, edge.col, e.shiftKey);
+        } else {
+          moveSelection(findNextVisibleIndex(curR, -1, totalRows, hiddenRows), curC, e.shiftKey);
+        }
         return true;
       }
       if (e.key === 'ArrowRight') {
         e.preventDefault();
-        moveSelection(curR, ctx.mod ? totalCols - 1 : curC + 1, e.shiftKey);
+        if (ctx.mod) {
+          const edge = findDataEdgeCell(
+            isCellNonEmpty,
+            curR,
+            curC,
+            0,
+            1,
+            totalRows,
+            totalCols,
+            hiddenRows,
+            hiddenCols,
+          );
+          moveSelection(edge.row, edge.col, e.shiftKey);
+        } else {
+          moveSelection(curR, findNextVisibleIndex(curC, 1, totalCols, hiddenCols), e.shiftKey);
+        }
         return true;
       }
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        moveSelection(curR, ctx.mod ? 0 : curC - 1, e.shiftKey);
+        if (ctx.mod) {
+          const edge = findDataEdgeCell(
+            isCellNonEmpty,
+            curR,
+            curC,
+            0,
+            -1,
+            totalRows,
+            totalCols,
+            hiddenRows,
+            hiddenCols,
+          );
+          moveSelection(edge.row, edge.col, e.shiftKey);
+        } else {
+          moveSelection(curR, findNextVisibleIndex(curC, -1, totalCols, hiddenCols), e.shiftKey);
+        }
         return true;
       }
       if (e.key === 'Tab') {
         e.preventDefault();
-        moveSelection(curR, e.shiftKey ? curC - 1 : curC + 1, false);
+        moveSelection(
+          curR,
+          findNextVisibleIndex(curC, e.shiftKey ? -1 : 1, totalCols, hiddenCols),
+          false,
+        );
         return true;
       }
       if (e.key === 'PageDown') {
@@ -681,7 +857,19 @@ export function SpreadsheetCanvasView({
       }
       return false;
     });
-  }, [copySelection, moveSelection, selection.endRow, selection.endCol, totalRows, totalCols, visibleRowCapacity]);
+  }, [
+    applySheetZoom,
+    copySelection,
+    isCellNonEmpty,
+    moveSelection,
+    selection.endRow,
+    selection.endCol,
+    totalRows,
+    totalCols,
+    visibleRowCapacity,
+    hiddenRows,
+    hiddenCols,
+  ]);
 
   // Execute search via Rust engine. Sequence-guarded so a slow earlier
   // query can never overwrite a newer one; failures surface in the bar.
@@ -769,7 +957,8 @@ export function SpreadsheetCanvasView({
     const onMove = (e: MouseEvent) => {
       const drag = dragResizeRef.current;
       if (drag) {
-        const nextW = Math.max(MIN_COL_W, Math.min(MAX_COL_W, drag.startW + (e.clientX - drag.startX)));
+        const deltaUnscaled = (e.clientX - drag.startX) / Math.max(MIN_SHEET_ZOOM, zoomRef.current);
+        const nextW = Math.max(MIN_COL_W, Math.min(MAX_COL_W, Math.round(drag.startW + deltaUnscaled)));
         setColWidths((prev) => ({ ...prev, [drag.col]: nextW }));
         return;
       }
@@ -777,7 +966,7 @@ export function SpreadsheetCanvasView({
         const rect = scrollerRef.current.getBoundingClientRect();
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
-        if (x > ROW_GUTTER && y > HEADER_H) {
+        if (x > rowGutter && y > headerH) {
           const hit = hitTestGrid(x, y);
           if (hit) {
             setSelection((prev) => ({ ...prev, endRow: hit.row, endCol: hit.col }));
@@ -842,32 +1031,33 @@ export function SpreadsheetCanvasView({
 
       // Column header strip
       ctx.fillStyle = surface;
-      ctx.fillRect(0, 0, w, HEADER_H);
-      ctx.font = '600 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillRect(0, 0, w, headerH);
+      const headerFontPx = Math.max(8, Math.round(12 * zoom));
+      ctx.font = `600 ${headerFontPx}px system-ui, -apple-system, "Segoe UI", sans-serif`;
       ctx.textBaseline = 'middle';
       ctx.fillStyle = muted;
       ctx.textAlign = 'center';
       for (const vc of visCols) {
-        ctx.fillText(colIndexToLetters(vc.col), vc.x + vc.w / 2, HEADER_H / 2);
+        ctx.fillText(colIndexToLetters(vc.col), vc.x + vc.w / 2, headerH / 2);
       }
 
       // Row number gutter
       for (const vr of visRows) {
         ctx.fillStyle = surface;
-        ctx.fillRect(0, vr.y, ROW_GUTTER, vr.h);
+        ctx.fillRect(0, vr.y, rowGutter, vr.h);
         ctx.fillStyle = muted;
         ctx.textAlign = 'center';
-        ctx.fillText(String(vr.row + 1), ROW_GUTTER / 2, vr.y + vr.h / 2);
+        ctx.fillText(String(vr.row + 1), rowGutter / 2, vr.y + vr.h / 2);
       }
 
       // Batched gridlines
       ctx.strokeStyle = border;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(0, HEADER_H);
-      ctx.lineTo(w, HEADER_H);
-      ctx.moveTo(ROW_GUTTER, 0);
-      ctx.lineTo(ROW_GUTTER, h);
+      ctx.moveTo(0, headerH);
+      ctx.lineTo(w, headerH);
+      ctx.moveTo(rowGutter, 0);
+      ctx.lineTo(rowGutter, h);
       for (const vc of visCols) {
         ctx.moveTo(vc.x + vc.w, 0);
         ctx.lineTo(vc.x + vc.w, h);
@@ -996,31 +1186,59 @@ export function SpreadsheetCanvasView({
           }
 
           if (text) {
-            const fontPx = style?.font_size ? Math.min(18, Math.max(10, style.font_size)) : 12;
+            const baseFontPx = style?.font_size ? Math.min(18, Math.max(10, style.font_size)) : 12;
+            const fontPx = Math.max(8, Math.round(baseFontPx * zoom));
             const fontSpec = `${style?.italic ? 'italic ' : ''}${style?.bold ? '600 ' : ''}${fontPx}px system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif`;
             ctx.font = fontSpec;
             ctx.fillStyle = style?.color ?? fg;
 
             const align =
               style?.align ?? (cellType === 2 ? 'right' : cellType === 3 ? 'center' : 'left');
-            const availW = Math.max(0, cellW - 12);
-            const fits = measureText(fontSpec, text) <= availW;
-            if (!fits) {
-              ctx.save();
-              ctx.beginPath();
-              ctx.rect(vc.x + 4, vr.y, Math.max(0, cellW - 8), cellH);
-              ctx.clip();
-            }
+            const padX = Math.max(4, Math.round(8 * zoom));
+            const availW = Math.max(0, cellW - padX * 2);
             ctx.textAlign = align === 'right' ? 'right' : align === 'center' ? 'center' : 'left';
             const textX =
               align === 'right'
-                ? vc.x + cellW - 8
+                ? vc.x + cellW - padX
                 : align === 'center'
                   ? vc.x + cellW / 2
-                  : vc.x + 8;
-            ctx.fillText(text, textX, vr.y + cellH / 2);
-            if (!fits) {
+                  : vc.x + padX;
+
+            const shouldWrap = Boolean(style?.wrap) || text.includes('\n');
+            if (shouldWrap && availW > 8) {
+              const lineH = Math.max(10, Math.round(fontPx * 1.3));
+              const maxLines = Math.max(1, Math.floor(Math.max(lineH, cellH - 4) / lineH));
+              const wrappedLines = wrapCanvasTextLines(
+                text,
+                availW,
+                (seg) => measureText(fontSpec, seg),
+                maxLines,
+              );
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(vc.x + 3, vr.y + 1, Math.max(0, cellW - 6), Math.max(0, cellH - 2));
+              ctx.clip();
+              const blockH = wrappedLines.length * lineH;
+              const startY =
+                blockH < cellH - 4
+                  ? vr.y + (cellH - blockH) / 2 + lineH / 2
+                  : vr.y + 2 + lineH / 2;
+              for (let li = 0; li < wrappedLines.length; li += 1) {
+                ctx.fillText(wrappedLines[li], textX, startY + li * lineH);
+              }
               ctx.restore();
+            } else {
+              const fits = measureText(fontSpec, text) <= availW;
+              if (!fits) {
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(vc.x + 4, vr.y, Math.max(0, cellW - 8), cellH);
+                ctx.clip();
+              }
+              ctx.fillText(text, textX, vr.y + cellH / 2);
+              if (!fits) {
+                ctx.restore();
+              }
             }
           }
         }
@@ -1028,7 +1246,7 @@ export function SpreadsheetCanvasView({
 
       // Frozen pane divider accent lines
       if (freezeRows > 0) {
-        const divY = visRows.filter((r) => r.frozen).reduce((acc, r) => acc + r.h, HEADER_H);
+        const divY = visRows.filter((r) => r.frozen).reduce((acc, r) => acc + r.h, headerH);
         ctx.strokeStyle = accent;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -1037,7 +1255,7 @@ export function SpreadsheetCanvasView({
         ctx.stroke();
       }
       if (freezeCols > 0) {
-        const divX = visCols.filter((c) => c.frozen).reduce((acc, c) => acc + c.w, ROW_GUTTER);
+        const divX = visCols.filter((c) => c.frozen).reduce((acc, c) => acc + c.w, rowGutter);
         ctx.strokeStyle = accent;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -1069,29 +1287,35 @@ export function SpreadsheetCanvasView({
     freezeCols,
     getColWidth,
     getRowHeight,
+    headerH,
+    rowGutter,
+    zoom,
     searchHits,
     activeHitIdx,
     paintTick,
   ]);
 
   const virtualHeight = Math.min(
-    Math.max(HEADER_H + DEFAULT_ROW_H, totalRows * DEFAULT_ROW_H + HEADER_H),
+    Math.max(headerH + defaultRowH, totalRows * defaultRowH + headerH),
     MAX_VIRTUAL_PX,
   );
 
   // Column geometry without scanning every column: default width for all
-  // columns plus deltas for the (sparse) customized/native-width columns.
+  // columns plus deltas for the (sparse) customized/native-width/hidden columns.
   // A far-column sheet (XFD = 16384 cols) stays O(custom widths), and
   // scroll-to-column is a binary search over prefix sums.
   const colGeometry = useMemo(() => {
     const deltas = new Map<number, number>();
     for (const [k, w] of Object.entries(nativeColWidths)) {
       const col = Number(k);
-      if (col < totalCols) deltas.set(col, w - DEFAULT_COL_W);
+      if (col < totalCols) deltas.set(col, Math.max(16, Math.round(w * zoom)) - defaultColW);
     }
     for (const [k, w] of Object.entries(colWidths)) {
       const col = Number(k);
-      if (col < totalCols) deltas.set(col, w - DEFAULT_COL_W);
+      if (col < totalCols) deltas.set(col, Math.max(16, Math.round(w * zoom)) - defaultColW);
+    }
+    for (const col of hiddenCols) {
+      if (col < totalCols) deltas.set(col, -defaultColW);
     }
     const cols = [...deltas.keys()].sort((a, b) => a - b);
     const prefix: number[] = [];
@@ -1109,7 +1333,7 @@ export function SpreadsheetCanvasView({
         if (cols[mid] < col) lo = mid + 1;
         else hi = mid;
       }
-      return col * DEFAULT_COL_W + (lo > 0 ? prefix[lo - 1] : 0);
+      return col * defaultColW + (lo > 0 ? prefix[lo - 1] : 0);
     };
     const colAtOffset = (offset: number): number => {
       let lo = 0;
@@ -1122,9 +1346,9 @@ export function SpreadsheetCanvasView({
       return lo;
     };
     return { widthUpTo, colAtOffset };
-  }, [colWidths, nativeColWidths, totalCols]);
+  }, [colWidths, nativeColWidths, hiddenCols, totalCols, defaultColW, zoom]);
 
-  const virtualWidth = ROW_GUTTER + colGeometry.widthUpTo(totalCols);
+  const virtualWidth = rowGutter + colGeometry.widthUpTo(totalCols);
 
   // Sync DOM scrollbar position to the restored `rowStart`/`colStart` once dimensions are known.
   useEffect(() => {
@@ -1168,21 +1392,22 @@ export function SpreadsheetCanvasView({
     }
 
     // Column width drag handle near header border
-    if (clickY <= HEADER_H && clickX > ROW_GUTTER) {
+    if (clickY <= headerH && clickX > rowGutter) {
       for (const vc of visCols) {
         if (Math.abs(clickX - (vc.x + vc.w)) <= 6) {
           if (e.detail >= 2) {
             autoFitColumn(vc.col);
             return;
           }
-          dragResizeRef.current = { col: vc.col, startX: e.clientX, startW: vc.w };
+          const unscaledW = colWidths[vc.col] ?? nativeColWidths[vc.col] ?? DEFAULT_COL_W;
+          dragResizeRef.current = { col: vc.col, startX: e.clientX, startW: unscaledW };
           return;
         }
       }
       return;
     }
 
-    if (clickY <= HEADER_H || clickX <= ROW_GUTTER) return;
+    if (clickY <= headerH || clickX <= rowGutter) return;
 
     const hit = hitTestGrid(clickX, clickY);
     if (hit && hit.row < totalRows && hit.col < totalCols) {
@@ -1216,6 +1441,40 @@ export function SpreadsheetCanvasView({
     onStateChange({ scrollRowStart: nextRow, scrollColStart: nextCol });
   }
 
+  function handleGridWheel(e: React.WheelEvent<HTMLDivElement>) {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? SHEET_ZOOM_STEP : -SHEET_ZOOM_STEP;
+      applySheetZoom(zoomRef.current + delta);
+    }
+  }
+
+  function openNameBox() {
+    setNameBoxInput(cellRefLabel);
+    setNameBoxEditing(true);
+    window.setTimeout(() => {
+      nameBoxInputRef.current?.focus();
+      nameBoxInputRef.current?.select();
+    }, 0);
+  }
+
+  function commitNameBox() {
+    const parsed = parseA1Reference(nameBoxInput, totalRows, totalCols);
+    setNameBoxEditing(false);
+    if (!parsed) return;
+    setSelection(parsed);
+    const nextRowStart = Math.max(0, parsed.startRow - Math.max(freezeRows, 2));
+    const nextColStart = Math.max(0, parsed.startCol - Math.max(freezeCols, 1));
+    setRowStart(nextRowStart);
+    setColStart(nextColStart);
+    onStateChange({
+      selectedRow: parsed.startRow,
+      selectedCol: parsed.startCol,
+      scrollRowStart: nextRowStart,
+      scrollColStart: nextColStart,
+    });
+  }
+
   const fmtRows = new Intl.NumberFormat(i18n.language).format(totalRows);
   const fmtCols = new Intl.NumberFormat(i18n.language).format(totalCols);
   const cellRefLabel = `${colIndexToLetters(selectedCol)}${selectedRow + 1}`;
@@ -1223,17 +1482,41 @@ export function SpreadsheetCanvasView({
 
   return (
     <div ref={containerRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Unified Single-Row Spreadsheet Document Bar (Find + Formula Preview + Freeze/Copy) */}
+      {/* Unified Single-Row Spreadsheet Document Bar (Find + Name Box + Formula Preview + Freeze/Copy) */}
       <ViewerDocumentBar
         docId={docId}
         leading={
           <>
-            <span
-              data-testid="office-cell-ref"
-              className="ov-num shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-0.5 font-mono text-[11px] font-medium"
-            >
-              {cellRefLabel}
-            </span>
+            {nameBoxEditing ? (
+              <input
+                ref={nameBoxInputRef}
+                type="text"
+                data-testid="office-name-box-input"
+                aria-label={cellRefLabel}
+                value={nameBoxInput}
+                onChange={(e) => setNameBoxInput(e.target.value)}
+                onBlur={() => setNameBoxEditing(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitNameBox();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setNameBoxEditing(false);
+                  }
+                }}
+                className="ov-input ov-num w-20 shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] font-medium"
+              />
+            ) : (
+              <button
+                type="button"
+                data-testid="office-cell-ref"
+                onClick={openNameBox}
+                className="ov-num shrink-0 cursor-text rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-0.5 font-mono text-[11px] font-medium hover:border-[var(--ov-accent)]"
+              >
+                {cellRefLabel}
+              </button>
+            )}
             {selectedCellInfo.formula && (
               <span
                 data-testid="office-cell-formula"
@@ -1424,6 +1707,7 @@ export function SpreadsheetCanvasView({
         <div
           ref={scrollerRef}
           onScroll={handleScroll}
+          onWheel={handleGridWheel}
           onMouseDown={handleGridMouseDown}
           data-testid="office-sheet-scroller"
           className="absolute inset-0 cursor-cell overflow-auto bg-transparent"
@@ -1453,6 +1737,8 @@ export function SpreadsheetCanvasView({
               setColStart(0);
               setNativeColWidths({});
               setNativeRowHeights({});
+              setHiddenCols(new Set());
+              setHiddenRows(new Set());
               setSelection({ startRow: 0, startCol: 0, endRow: 0, endCol: 0 });
               if (scrollerRef.current) {
                 scrollerRef.current.scrollTop = 0;

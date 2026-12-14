@@ -4,6 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OfficeViewer } from '../components/OfficeViewer';
 import { ShellSlotsProvider } from '../components/ShellSlots';
 import {
+  findDataEdgeCell,
+  parseA1Reference,
+  wrapCanvasTextLines,
+} from '../components/office/officeHelpers';
+import {
   CHUNK_COLS,
   CHUNK_ROWS,
   SpreadsheetChunkCache,
@@ -1569,6 +1574,160 @@ describe('OfficeViewer component', () => {
       (globalThis as Record<string, unknown>).CSS = origCss;
       (globalThis as Record<string, unknown>).Highlight = origHighlight;
     }
+  });
+
+  it('R1-C: parseA1Reference, wrapCanvasTextLines, and findDataEdgeCell handle boundaries and hidden tracks', () => {
+    expect(parseA1Reference('C15', 100, 26)).toEqual({
+      startRow: 14,
+      startCol: 2,
+      endRow: 14,
+      endCol: 2,
+    });
+    expect(parseA1Reference('$B$2:$D$5', 100, 26)).toEqual({
+      startRow: 1,
+      startCol: 1,
+      endRow: 4,
+      endCol: 3,
+    });
+    expect(parseA1Reference('ZZ999', 20, 10)).toEqual({
+      startRow: 19,
+      startCol: 9,
+      endRow: 19,
+      endCol: 9,
+    });
+    expect(parseA1Reference('invalid-ref', 20, 10)).toBeNull();
+
+    const monoWidth = (s: string) => s.length * 8;
+    expect(wrapCanvasTextLines('hello world test', 80, monoWidth, 4)).toEqual([
+      'hello',
+      'world test',
+    ]);
+    expect(wrapCanvasTextLines('Line1\nLine2', 200, monoWidth, 4)).toEqual(['Line1', 'Line2']);
+    expect(wrapCanvasTextLines('中文字段测试超长文本', 32, monoWidth, 3)).toEqual([
+      '中文字段',
+      '测试超长',
+      '文本',
+    ]);
+
+    // Data edge: rows 0,1,2 filled, row 3,4 empty, row 5 filled; row 1 hidden
+    const filled = new Set(['0:0', '1:0', '2:0', '5:0']);
+    const isNonEmpty = (r: number, c: number) => filled.has(`${r}:${c}`);
+    const hiddenRows = new Set([1]);
+    const hiddenCols = new Set<number>();
+    expect(findDataEdgeCell(isNonEmpty, 0, 0, 1, 0, 10, 4, hiddenRows, hiddenCols)).toEqual({
+      row: 2,
+      col: 0,
+    });
+    expect(findDataEdgeCell(isNonEmpty, 2, 0, 1, 0, 10, 4, hiddenRows, hiddenCols)).toEqual({
+      row: 5,
+      col: 0,
+    });
+    expect(findDataEdgeCell(isNonEmpty, 5, 0, 1, 0, 10, 4, hiddenRows, hiddenCols)).toEqual({
+      row: 9,
+      col: 0,
+    });
+  });
+
+  it('R1-C: Spreadsheet supports 50-200% zoom, Name Box jump, Ctrl+Arrow data edge, and skips hidden rows/cols', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'spreadsheet',
+        title: 'r1c.xlsx',
+        format_ext: 'xlsx',
+        sheets: [{ index: 0, name: 'Main', row_count: 10, col_count: 6, hidden: false }],
+      }),
+    );
+
+    const gridRows: string[][] = Array.from({ length: 10 }, (_, r) => {
+      if (r === 0) return ['H1', 'HiddenB', 'H3', 'H4', '', ''];
+      if (r === 1) return ['HiddenRow', '', '', '', '', ''];
+      if (r === 2) return ['BlockEnd', '', 'Target', '', '', ''];
+      if (r === 5) return ['NextBlock', '', '', '', '', ''];
+      return ['', '', '', '', '', ''];
+    });
+    vi.spyOn(engineClient, 'officeSheetRange').mockResolvedValue({
+      sheet_index: 0,
+      sheet_name: 'Main',
+      total_rows: 10,
+      total_cols: 6,
+      row_start: 0,
+      col_start: 0,
+      rows: gridRows,
+      cell_types: gridRows.map((row) => row.map((v) => (v ? 1 : 0))),
+      cell_styles: gridRows.map((row) => row.map(() => 0)),
+      styles: [
+        {
+          wrap: true,
+          bold: false,
+          italic: false,
+          color: null,
+          bg_color: null,
+          align: null,
+          valign: null,
+          border_mask: 0,
+          font_size: null,
+        },
+      ],
+      formulas: [],
+      merges: [],
+      col_widths: [140, 0, 140, 140, 140, 140],
+      row_heights: [26, 0, 48, 26, 26, 26, 26, 26, 26, 26],
+      hidden_cols: [1],
+      hidden_rows: [1],
+      freeze_rows: 0,
+      freeze_cols: 0,
+    });
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 87, uri: 'file:///D:/offices/r1c.xlsx' }} />
+      </I18nextProvider>,
+    );
+
+    await screen.findByTestId('office-sheet-canvas');
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent('H1');
+    });
+
+    // Zoom via Ctrl+=, Ctrl+wheel, and Ctrl+0 reset (50% - 200%)
+    const ctrl = getViewportFitController(87);
+    expect(ctrl?.getZoomLabel?.()).toBe('100%');
+    fireEvent.keyDown(window, { key: '=', ctrlKey: true });
+    expect(ctrl?.getZoomLabel?.()).toBe('110%');
+    fireEvent.wheel(screen.getByTestId('office-sheet-scroller'), { deltaY: -120, ctrlKey: true });
+    expect(ctrl?.getZoomLabel?.()).toBe('120%');
+    fireEvent.keyDown(window, { key: '0', ctrlKey: true });
+    expect(ctrl?.getZoomLabel?.()).toBe('100%');
+
+    // ArrowRight from A1 skips hidden column B (index 1) directly to C1
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('C1');
+    // ArrowLeft returns to A1, skipping hidden column B
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A1');
+
+    // ArrowDown from A1 skips hidden row 2 (index 1) directly to A3
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A3');
+
+    // Ctrl+ArrowDown from A3 jumps across empty rows 4-5 to A6 (next data block), not A10
+    fireEvent.keyDown(window, { key: 'ArrowDown', ctrlKey: true });
+    expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A6');
+
+    // Name Box jump: click A6 -> type C3 -> Enter jumps to C3 ("Target")
+    fireEvent.click(screen.getByTestId('office-cell-ref'));
+    const nameInput = await screen.findByTestId('office-name-box-input');
+    fireEvent.change(nameInput, { target: { value: 'C3' } });
+    fireEvent.keyDown(nameInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('C3');
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent('Target');
+    });
+
+    unmount();
   });
 
 });

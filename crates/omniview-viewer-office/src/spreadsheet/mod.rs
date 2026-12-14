@@ -192,6 +192,8 @@ fn estimate_meta_bytes(meta: &SheetXmlMeta) -> usize {
         .saturating_mul(32)
         .saturating_add(meta.col_widths.len().saturating_mul(24))
         .saturating_add(meta.row_heights.len().saturating_mul(24))
+        .saturating_add(meta.hidden_cols.len().saturating_mul(16))
+        .saturating_add(meta.hidden_rows.len().saturating_mul(16))
         .saturating_add(meta.merges.len().saturating_mul(48))
 }
 
@@ -727,6 +729,12 @@ impl SpreadsheetDoc {
         let row_heights: Vec<u16> = (row_start..row_end)
             .map(|r| cached.meta.row_heights.get(&r).copied().unwrap_or(0))
             .collect();
+        let hidden_cols: Vec<usize> = (col_start..col_end)
+            .filter(|c| cached.meta.hidden_cols.contains(c))
+            .collect();
+        let hidden_rows: Vec<usize> = (row_start..row_end)
+            .filter(|r| cached.meta.hidden_rows.contains(r))
+            .collect();
 
         let merges = cached
             .meta
@@ -757,6 +765,8 @@ impl SpreadsheetDoc {
             merges,
             col_widths,
             row_heights,
+            hidden_cols,
+            hidden_rows,
             freeze_rows: cached.meta.freeze_rows,
             freeze_cols: cached.meta.freeze_cols,
         })
@@ -1716,5 +1726,31 @@ mod tests {
         assert!(formula_doc.has_open_workbook());
         assert_eq!(formula_resp.formulas.len(), 1);
         assert_eq!(formula_resp.formulas[0].formula, "=10+20");
+    }
+
+    #[test]
+    fn reports_hidden_rows_and_cols_without_fake_col_width() {
+        let sheet = r#"<?xml version="1.0"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <cols>
+    <col min="1" max="1" width="18" customWidth="1"/>
+    <col min="2" max="2" width="12" hidden="1"/>
+  </cols>
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Visible</t></is></c><c r="B1" t="inlineStr"><is><t>HiddenCol</t></is></c><c r="C1" t="inlineStr"><is><t>Third</t></is></c></row>
+    <row r="2" hidden="1"><c r="A2" t="inlineStr"><is><t>HiddenRow</t></is></c></row>
+    <row r="3"><c r="A3" t="inlineStr"><is><t>AfterHidden</t></is></c></row>
+  </sheetData>
+</worksheet>"#;
+        let doc = SpreadsheetDoc::open(build_xlsx_with_sheets(&[sheet], &[]))
+            .expect("open hidden-track xlsx");
+        let resp = doc.read_range(0, 0, 5, 0, 5).expect("read range");
+        assert_eq!(resp.hidden_cols, vec![1]);
+        assert_eq!(resp.hidden_rows, vec![1]);
+        assert_eq!(
+            resp.col_widths[1], 0,
+            "hidden col must not fabricate a 16px width"
+        );
+        assert!(resp.col_widths[0] > 100);
     }
 }

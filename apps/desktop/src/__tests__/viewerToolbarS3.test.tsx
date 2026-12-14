@@ -426,7 +426,9 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
         expect(ctrl?.zoomIn).toBeTypeOf('function');
       }
       if (kind === 'spreadsheet') {
-        expect(ctrl?.zoomIn).toBeUndefined();
+        expect(ctrl?.zoomIn).toBeTypeOf('function');
+        expect(ctrl?.zoomOut).toBeTypeOf('function');
+        expect(ctrl?.resetZoom).toBeTypeOf('function');
       }
       assertSingleSourceTooltips(officeSpecific);
       officeRender.unmount();
