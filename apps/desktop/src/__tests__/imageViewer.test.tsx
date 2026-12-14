@@ -6,11 +6,16 @@ import {
   clearImageDirectoryCache,
   getCachedImageSiblings,
   getCachedThumbObjectUrl,
+  getPredecodedViewUrl,
   loadCachedThumbObjectUrl,
+  MAX_PREDECODED_VIEW_BYTES,
+  MAX_PREDECODED_VIEW_ENTRIES,
+  MAX_THUMB_CACHE_BYTES,
+  predecodedViewStats,
   setCachedImageSiblings,
+  storePredecodedViewEntry,
   thumbCacheKey,
   thumbCacheStats,
-  MAX_THUMB_CACHE_BYTES,
 } from '../components/image/imageDirectoryCache';
 import { computeMinimapMetrics } from '../components/image/ImageMinimap';
 import {
@@ -65,6 +70,10 @@ describe('ImageViewer component', () => {
       stageBg: 'auto',
       checkerMode: 'auto',
       sortMode: 'name',
+      wheelAction: 'zoom',
+      wheelActionHydrated: true,
+      slideshowIntervalSec: 3,
+      lastNavDirection: 1,
     });
   });
 
@@ -1356,6 +1365,207 @@ describe('ImageViewer component', () => {
       expect(screen.queryAllByTestId(/^image-tile-\d+-\d+$/).length).toBeGreaterThan(0);
     });
     expect(screen.queryAllByTestId(/^image-tile-z[123]-/)).toHaveLength(0);
+  });
+
+  it('R1-A: fit-if-larger keeps small icons at 100% while shrinking oversized images', () => {
+    const icon = { width: 32, height: 32 };
+    const iconFit = computeImageFitTransform(icon, 0, 900, 620, 'window');
+    expect(iconFit.scale).toBe(1);
+
+    const photo = { width: 3000, height: 2000 };
+    const photoFit = computeImageFitTransform(photo, 0, 900, 620, 'window');
+    expect(photoFit.scale).toBeLessThan(1);
+    expect(photoFit.scale).toBeCloseTo((900 - 36) / 3000, 5);
+  });
+
+  it('R1-A: predecoded neighbor LRU enforces entry & byte caps, revokes URLs, and ImageViewer serves cached blob URL directly', async () => {
+    const origRevoke = URL.revokeObjectURL;
+    const revokeSpy = vi.fn();
+    URL.revokeObjectURL = revokeSpy;
+    try {
+      const k1 = thumbCacheKey('file:///D:/images/a.png', 100, 1);
+      const k2 = thumbCacheKey('file:///D:/images/b.png', 100, 1);
+      const k3 = thumbCacheKey('file:///D:/images/c.png', 100, 1);
+      const k4 = thumbCacheKey('file:///D:/images/d.png', 100, 1);
+
+      expect(storePredecodedViewEntry(k1, 'blob:pre-1', 10 * 1024 * 1024)).toBe(true);
+      expect(storePredecodedViewEntry(k2, 'blob:pre-2', 10 * 1024 * 1024)).toBe(true);
+      expect(storePredecodedViewEntry(k3, 'blob:pre-3', 10 * 1024 * 1024)).toBe(true);
+      expect(predecodedViewStats().entries).toBe(MAX_PREDECODED_VIEW_ENTRIES);
+      expect(predecodedViewStats().bytes).toBeLessThanOrEqual(MAX_PREDECODED_VIEW_BYTES);
+
+      // Adding 4th entry evicts oldest (k1) and revokes its blob URL
+      expect(storePredecodedViewEntry(k4, 'blob:pre-4', 10 * 1024 * 1024)).toBe(true);
+      expect(getPredecodedViewUrl(k1)).toBeNull();
+      expect(getPredecodedViewUrl(k2)).toBe('blob:pre-2');
+      expect(revokeSpy).toHaveBeenCalledWith('blob:pre-1');
+
+      // ImageViewer renders predecoded blob URL for b.png instead of raw asset URL
+      const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+      vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+        width: 800,
+        height: 600,
+        format: 'PNG',
+        color_space: 'Rgba8',
+        color_profile: null,
+        bit_depth: 8,
+        has_alpha: true,
+        file_size: 100,
+        is_animated: false,
+        is_svg: false,
+        is_tiled: false,
+        tile_size: 512,
+        tile_cols: 0,
+        tile_rows: 0,
+        preview_width: 800,
+        preview_height: 600,
+        exif: {
+          orientation: 1,
+          camera_make: null,
+          camera_model: null,
+          lens_model: null,
+          date_time: null,
+          exposure_time: null,
+          f_number: null,
+          iso: null,
+          focal_length: null,
+          gps_coords: null,
+        },
+      });
+      vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
+        { uri: 'file:///D:/images/a.png', display_name: 'a.png', size_bytes: 100, modified_at: 1 },
+        { uri: 'file:///D:/images/b.png', display_name: 'b.png', size_bytes: 100, modified_at: 1 },
+      ]);
+      vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
+
+      render(
+        <I18nextProvider i18n={i18n}>
+          <ImageViewer
+            tab={{ ...baseImageTab, doc_id: 305, uri: 'file:///D:/images/b.png' }}
+            onNavigateUri={vi.fn()}
+          />
+        </I18nextProvider>,
+      );
+
+      await waitFor(() => {
+        const img = screen.getByTestId('image-transform-layer').querySelector('img');
+        expect(img?.getAttribute('src')).toBe('blob:pre-2');
+      });
+    } finally {
+      clearImageDirectoryCache();
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it('R1-A: supports 1-click toolbar stepper/rotate/copy, wheel navigate mode, fullscreen, and slideshow with Esc exit', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const onNavigate = vi.fn();
+    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+      width: 1200,
+      height: 800,
+      format: 'JPEG',
+      color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
+      has_alpha: false,
+      file_size: 4096,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: false,
+      tile_size: 512,
+      tile_cols: 0,
+      tile_rows: 0,
+      preview_width: 1200,
+      preview_height: 800,
+      exif: {
+        orientation: 1,
+        camera_make: null,
+        camera_model: null,
+        lens_model: null,
+        date_time: null,
+        exposure_time: null,
+        f_number: null,
+        iso: null,
+        focal_length: null,
+        gps_coords: null,
+      },
+    });
+    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
+      { uri: 'file:///D:/images/1.jpg', display_name: '1.jpg', size_bytes: 4096, modified_at: 10 },
+      { uri: 'file:///D:/images/2.jpg', display_name: '2.jpg', size_bytes: 4096, modified_at: 20 },
+      { uri: 'file:///D:/images/3.jpg', display_name: '3.jpg', size_bytes: 4096, modified_at: 30 },
+    ]);
+    vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ImageViewer
+          tab={{ ...baseImageTab, doc_id: 306, uri: 'file:///D:/images/1.jpg' }}
+          onNavigateUri={onNavigate}
+        />
+      </I18nextProvider>,
+    );
+
+    // Layer-1 toolbar stepper, counter, rotate and copy buttons are immediately accessible without opening More menu
+    expect(await screen.findByTestId('image-sibling-counter')).toHaveTextContent('1 / 3');
+    expect(screen.getByTestId('image-rotate-ccw')).toBeInTheDocument();
+    expect(screen.getByTestId('image-rotate-cw')).toBeInTheDocument();
+    expect(screen.getByTestId('image-copy-btn')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('image-next-btn'));
+    expect(onNavigate).toHaveBeenCalledWith('file:///D:/images/2.jpg', ['file:///D:/images/3.jpg']);
+    onNavigate.mockClear();
+
+    // Switch wheel behavior to Navigate in View menu -> persists pref, plain wheel steps, Ctrl+wheel zooms
+    fireEvent.click(screen.getByTestId('image-view-menu-btn'));
+    fireEvent.click(screen.getByTestId('image-wheel-navigate'));
+    expect(prefsSetSpy).toHaveBeenCalledWith('image.wheel_action', 'navigate');
+
+    const stage = screen.getByTestId('image-stage');
+    const layer = screen.getByTestId('image-transform-layer');
+    const perfSpy = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    fireEvent.wheel(stage, { deltaY: 100 });
+    expect(onNavigate).toHaveBeenCalledWith('file:///D:/images/2.jpg', ['file:///D:/images/3.jpg']);
+    onNavigate.mockClear();
+
+    const beforeZoom = layer.style.transform;
+    fireEvent.wheel(stage, { deltaY: -120, ctrlKey: true });
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(layer.style.transform).not.toBe(beforeZoom);
+    perfSpy.mockRestore();
+
+    // Fullscreen button triggers Web Fullscreen API on the image stage
+    const reqFs = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(stage, 'requestFullscreen', { configurable: true, value: reqFs });
+    fireEvent.click(screen.getByTestId('image-more-tools-btn'));
+    fireEvent.click(screen.getByTestId('image-fullscreen-btn'));
+    expect(reqFs).toHaveBeenCalledTimes(1);
+
+    // Slideshow starts, advances via timer, pauses, and exits cleanly on Stop button
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByTestId('image-more-tools-btn'));
+      fireEvent.click(screen.getByTestId('image-slideshow-btn'));
+      expect(screen.getByTestId('image-slideshow-bar')).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+      onNavigate.mockClear();
+
+      fireEvent.click(screen.getByTestId('image-slideshow-pause-btn'));
+      act(() => {
+        vi.advanceTimersByTime(6000);
+      });
+      expect(onNavigate).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByTestId('image-slideshow-stop-btn'));
+      expect(screen.queryByTestId('image-slideshow-bar')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
 });

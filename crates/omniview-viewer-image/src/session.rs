@@ -27,6 +27,8 @@ const MAX_SVG_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_AVIF_BYTES: u64 = 64 * 1024 * 1024;
 /// Hard cap for serving original raster bytes to the WebView.
 const MAX_RAW_BYTES: u64 = 256 * 1024 * 1024;
+/// Upper bound for background neighbor predecoding (`sibling-view`) so huge files never spike memory.
+const MAX_SIBLING_VIEW_BYTES: u64 = 24 * 1024 * 1024;
 /// AVIF/SVG thumbnails cannot be downsampled server-side (no AVIF decoder;
 /// SVG is vector), so the encoded payload itself is bounded instead of
 /// returning a multi-megabyte full image per filmstrip cell.
@@ -102,6 +104,7 @@ pub struct ImageViewerSession {
     icc_profile: Option<Arc<[u8]>>,
     thumb_cache: SharedThumbCache,
     thumb_semaphore: Arc<ThumbSemaphore>,
+    preview_cache: Option<SharedPreviewCache>,
 }
 
 impl ImageViewerSession {
@@ -128,8 +131,9 @@ impl ImageViewerSession {
 
     pub(crate) fn set_preview_cache(&mut self, cache: SharedPreviewCache) {
         if let ImagePayload::Tiled(pyramid) = &mut self.payload {
-            pyramid.set_shared_preview_cache(cache);
+            pyramid.set_shared_preview_cache(Arc::clone(&cache));
         }
+        self.preview_cache = Some(cache);
     }
 
     pub(crate) fn warm_preview_ephemeral_cancellable(
@@ -191,6 +195,7 @@ impl ImageViewerSession {
                 icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
+                preview_cache: None,
             });
         }
 
@@ -284,6 +289,7 @@ impl ImageViewerSession {
                 icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
+                preview_cache: None,
             });
         }
 
@@ -397,6 +403,7 @@ impl ImageViewerSession {
                 icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
+                preview_cache: None,
             });
         }
 
@@ -436,6 +443,7 @@ impl ImageViewerSession {
                 icc_profile: icc.or(scanned_icc),
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
+                preview_cache: None,
             });
         }
 
@@ -453,6 +461,7 @@ impl ImageViewerSession {
             icc_profile: scanned_icc,
             thumb_cache,
             thumb_semaphore,
+            preview_cache: None,
         })
     }
 
@@ -755,6 +764,64 @@ impl ImageViewerSession {
         }
         Ok((bytes, mime))
     }
+
+    /// Reads display bytes (`raw` for standard images, `preview` for tiled images) for a
+    /// verified same-directory sibling so the desktop frontend can predecode adjacent images
+    /// off-thread before the user steps to them.
+    fn read_sibling_view_arc(
+        &self,
+        target_uri_raw: &str,
+        doc_uri: &ResourceUri,
+        cancel: &CancelToken,
+    ) -> Result<(Arc<[u8]>, &'static str), AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("sibling view predecode cancelled"));
+        }
+        let target_uri = ResourceUri::parse(target_uri_raw)?;
+        if target_uri.as_str() == doc_uri.as_str() {
+            let kind = if self.info.is_tiled && !self.info.is_animated {
+                ImageAssetKind::Preview
+            } else {
+                ImageAssetKind::Raw
+            };
+            return self.read_asset_arc_cancellable(kind, cancel);
+        }
+
+        let vfs = self
+            .vfs
+            .as_ref()
+            .ok_or_else(|| AppError::invalid_uri("sibling view requires VFS"))?;
+
+        let current_entry = vfs.stat(doc_uri)?;
+        let target_entry = vfs.stat(&target_uri)?;
+        if current_entry.parent_uri != target_entry.parent_uri
+            || current_entry.parent_uri.is_none()
+            || !is_supported_image_name(&target_entry.name)
+        {
+            return Err(AppError::invalid_uri("target is not a sibling image"));
+        }
+        if target_entry.size_bytes.unwrap_or(0) > MAX_SIBLING_VIEW_BYTES {
+            return Err(AppError::unsupported_format());
+        }
+
+        let handle = vfs.open_read(&target_uri)?;
+        let ext_lower = target_entry
+            .name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        let mut sibling_session = ImageViewerSession::open(Arc::from(handle), &ext_lower)?;
+        if let Some(cache) = &self.preview_cache {
+            sibling_session.set_preview_cache(Arc::clone(cache));
+        }
+        let kind = if sibling_session.info().is_tiled && !sibling_session.info().is_animated {
+            ImageAssetKind::Preview
+        } else {
+            ImageAssetKind::Raw
+        };
+        sibling_session.read_asset_arc_cancellable(kind, cancel)
+    }
 }
 
 trait BytesSvgHint {
@@ -859,6 +926,13 @@ impl AssetProvider for ImageViewerSession {
                     .ok_or_else(|| AppError::invalid_uri("missing sibling-thumb uri"))?;
                 let (bytes, mime) =
                     self.read_sibling_thumb_arc(&raw_uri, ctx.doc_uri, &ctx.cancel)?;
+                Ok(AssetPayload::from_arc(bytes, mime))
+            }
+            ["sibling-view"] => {
+                let raw_uri = extract_query_param(query, "uri")
+                    .ok_or_else(|| AppError::invalid_uri("missing sibling-view uri"))?;
+                let (bytes, mime) =
+                    self.read_sibling_view_arc(&raw_uri, ctx.doc_uri, &ctx.cancel)?;
                 Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["tile", z, x, y] => {
@@ -2283,6 +2357,56 @@ mod tests {
             (session.info().width, session.info().height),
             (80, 120),
             "orientation beyond header sample still swaps axes"
+        );
+    }
+
+    #[test]
+    fn sibling_view_serves_same_directory_image_and_rejects_other_directories() {
+        let doc_uri = ResourceUri::parse("file:///D:/photos/a.png").expect("doc uri");
+        let sibling_uri = "file:///D:/photos/b.png";
+        let outside_uri = "file:///D:/other/secret.png";
+        let non_image_uri = "file:///D:/photos/notes.txt";
+        let expected_b = png_bytes(48, 32, [10, 200, 40, 255]);
+
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            doc_uri.as_str().to_string(),
+            (png_bytes(32, 32, [255, 0, 0, 255]), 100),
+        );
+        files.insert(sibling_uri.to_string(), (expected_b.clone(), 100));
+        files.insert(
+            outside_uri.to_string(),
+            (png_bytes(32, 32, [0, 0, 255, 255]), 100),
+        );
+        files.insert(non_image_uri.to_string(), (b"secret".to_vec(), 100));
+
+        let mut session = ImageViewerSession::open(
+            handle_for("a.png", png_bytes(32, 32, [255, 0, 0, 255])),
+            "png",
+        )
+        .expect("open a");
+        session.set_vfs(Arc::new(FakeVfs { files }) as Arc<dyn VfsAccessor>);
+
+        let (bytes, mime) = session
+            .read_sibling_view_arc(sibling_uri, &doc_uri, &CancelToken::new())
+            .expect("sibling view");
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes.as_ref(), expected_b.as_slice());
+
+        let err_outside = session
+            .read_sibling_view_arc(outside_uri, &doc_uri, &CancelToken::new())
+            .expect_err("cross-directory sibling view must be rejected");
+        assert_eq!(
+            err_outside.code,
+            omniview_core::ErrorCode::InvalidResourceUri
+        );
+
+        let err_non_img = session
+            .read_sibling_view_arc(non_image_uri, &doc_uri, &CancelToken::new())
+            .expect_err("non-image sibling view must be rejected");
+        assert_eq!(
+            err_non_img.code,
+            omniview_core::ErrorCode::InvalidResourceUri
         );
     }
 }

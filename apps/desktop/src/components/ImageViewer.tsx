@@ -13,8 +13,12 @@ import { useTranslation } from 'react-i18next';
 import {
   IconChevronLeft,
   IconChevronRight,
+  IconClose,
   IconCopy,
   IconFilmstrip,
+  IconPause,
+  IconPlay,
+  IconPresentation,
   IconReset,
   IconRotateCcw,
   IconRotateCw,
@@ -31,8 +35,12 @@ import { computeMinimapMetrics, ImageMinimap } from './image/ImageMinimap';
 import { ImageViewMenu } from './image/ImageViewMenu';
 import { renderImageElementToRgba } from './image/imageClipboard';
 import {
+  canUseThumbBlobCache,
   getCachedImageSiblings,
+  getPredecodedViewUrl,
+  predecodeSiblingView,
   setCachedImageSiblings,
+  thumbCacheKey,
 } from './image/imageDirectoryCache';
 import {
   MIN_IMAGE_SCALE,
@@ -74,8 +82,11 @@ import type {
   ImageSiblingItem,
   ImageTabViewState,
 } from '../types/engine';
+import type { ImageSlideshowIntervalSec, ImageWheelAction } from '../types/image';
 
 const TILE_GESTURE_SETTLE_MS = 90;
+const WHEEL_NAV_COOLDOWN_MS = 120;
+const SLIDESHOW_INTERVALS: readonly ImageSlideshowIntervalSec[] = [2, 3, 5, 10];
 
 interface ImageViewerProps {
   tab: DocOpenResponse;
@@ -218,6 +229,18 @@ export function ImageViewer({
   const setShowFilmstrip = useImageSessionPrefs((s) => s.setFilmstripOpen);
   const showInfo = useImageSessionPrefs((s) => s.infoOpen);
   const setShowInfo = useImageSessionPrefs((s) => s.setInfoOpen);
+  const wheelAction = useImageSessionPrefs((s) => s.wheelAction);
+  const wheelActionHydrated = useImageSessionPrefs((s) => s.wheelActionHydrated);
+  const setWheelAction = useImageSessionPrefs((s) => s.setWheelAction);
+  const slideshowIntervalSec = useImageSessionPrefs((s) => s.slideshowIntervalSec);
+  const setSlideshowIntervalSec = useImageSessionPrefs((s) => s.setSlideshowIntervalSec);
+  const lastNavDirection = useImageSessionPrefs((s) => s.lastNavDirection);
+  const setLastNavDirection = useImageSessionPrefs((s) => s.setLastNavDirection);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [slideshowActive, setSlideshowActive] = useState<boolean>(false);
+  const [slideshowPaused, setSlideshowPaused] = useState<boolean>(false);
+  const [predecodedFallbackFailed, setPredecodedFallbackFailed] = useState<boolean>(false);
+  const wheelNavLastAtRef = useRef<number>(0);
   const [openToolbarMenu, setOpenToolbarMenu] = useState<'none' | 'more'>('none');
   const [baseImgLoaded, setBaseImgLoaded] = useState<boolean>(false);
   const [imageLoadError, setImageLoadError] = useState<boolean>(false);
@@ -598,6 +621,7 @@ export function ImageViewer({
   const stepSibling = useCallback(
     (delta: number) => {
       if (siblings.length <= 1 || currentSiblingIndex < 0) return;
+      setLastNavDirection(delta < 0 ? -1 : 1);
       const ordered: string[] = [];
       for (let step = 1; step < siblings.length; step += 1) {
         const nextIdx =
@@ -611,8 +635,138 @@ export function ImageViewer({
         onNavigateUri(ordered[0]);
       }
     },
-    [siblings, currentSiblingIndex, onNavigateUri],
+    [siblings, currentSiblingIndex, onNavigateUri, setLastNavDirection],
   );
+
+  // Hydrate persisted mouse-wheel action preference once per session.
+  useEffect(() => {
+    if (wheelActionHydrated) return;
+    let cancelled = false;
+    void engineClient
+      .prefsGet('image.wheel_action')
+      .then((saved) => {
+        if (cancelled) return;
+        if (saved === 'zoom' || saved === 'navigate') {
+          setWheelAction(saved, true);
+        } else {
+          setWheelAction('zoom', true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setWheelAction('zoom', true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [wheelActionHydrated, setWheelAction]);
+
+  const handleChangeWheelAction = useCallback(
+    (next: ImageWheelAction) => {
+      setWheelAction(next, true);
+      void engineClient.prefsSet('image.wheel_action', next).catch(() => {});
+    },
+    [setWheelAction],
+  );
+
+  // Reset predecode error override whenever document changes.
+  useEffect(() => {
+    setPredecodedFallbackFailed(false);
+  }, [tab.doc_id, tab.uri]);
+
+  // Predecode immediate neighbors off-thread only AFTER the current image has painted so
+  // background work never competes with first-frame display.
+  useEffect(() => {
+    if (!baseImgLoaded || !info || siblings.length <= 1 || currentSiblingIndex < 0) return;
+    if (!canUseThumbBlobCache()) return;
+
+    const controller = new AbortController();
+    const offsets = lastNavDirection >= 0 ? [1, -1] : [-1, 1];
+    const targets: ImageSiblingItem[] = [];
+    for (const off of offsets) {
+      const idx =
+        (((currentSiblingIndex + off) % siblings.length) + siblings.length) % siblings.length;
+      const item = siblings[idx];
+      if (item && item.uri !== tab.uri && !targets.some((t) => t.uri === item.uri)) {
+        targets.push(item);
+      }
+    }
+
+    void (async () => {
+      for (const item of targets) {
+        if (controller.signal.aborted) break;
+        const key = thumbCacheKey(item.uri, item.size_bytes, item.modified_at);
+        const url = buildImageAssetUrl(
+          tab.doc_id,
+          `sibling-view?uri=${encodeURIComponent(item.uri)}`,
+        );
+        await predecodeSiblingView(key, url, controller.signal);
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  }, [baseImgLoaded, info, siblings, currentSiblingIndex, lastNavDirection, tab.doc_id, tab.uri]);
+
+  // Track native Web Fullscreen state on the image stage.
+  useEffect(() => {
+    const syncFullscreen = () => {
+      setIsFullscreen(document.fullscreenElement === stageRef.current);
+    };
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+    };
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    if (document.fullscreenElement === stageEl) {
+      void document.exitFullscreen?.().catch(() => {});
+      return;
+    }
+    if (typeof stageEl.requestFullscreen === 'function') {
+      void stageEl.requestFullscreen().catch(() => {});
+    }
+  }, []);
+
+  // Slideshow timer + Escape dismissal integration.
+  useEffect(() => {
+    if (!slideshowActive) return;
+    if (siblings.length <= 1) {
+      setSlideshowActive(false);
+      return;
+    }
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.MODE, () => {
+      setSlideshowActive(false);
+      setSlideshowPaused(false);
+      return true;
+    });
+    return unregisterDismiss;
+  }, [slideshowActive, siblings.length]);
+
+  useEffect(() => {
+    if (!slideshowActive || slideshowPaused || siblings.length <= 1) return;
+    const timer = window.setInterval(() => {
+      stepSibling(1);
+    }, slideshowIntervalSec * 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [slideshowActive, slideshowPaused, slideshowIntervalSec, siblings.length, stepSibling]);
+
+  const toggleSlideshow = useCallback(() => {
+    if (siblings.length <= 1) return;
+    setSlideshowActive((active) => {
+      if (active) {
+        setSlideshowPaused(false);
+        return false;
+      }
+      setSlideshowPaused(false);
+      return true;
+    });
+  }, [siblings.length]);
 
   const selectSiblingUri = useCallback(
     (targetUri: string) => {
@@ -1266,6 +1420,14 @@ export function ImageViewer({
 
   function handleWheel(e: WheelEvent<HTMLDivElement>) {
     e.preventDefault();
+    if (wheelAction === 'navigate' && !e.ctrlKey && !e.metaKey && siblings.length > 1) {
+      const now = performance.now();
+      if (now - wheelNavLastAtRef.current >= WHEEL_NAV_COOLDOWN_MS && Math.abs(e.deltaY) >= 4) {
+        wheelNavLastAtRef.current = now;
+        stepSibling(e.deltaY > 0 ? 1 : -1);
+      }
+      return;
+    }
     if (fitKind === 'width' && panCaps.y && !e.ctrlKey && !e.metaKey) {
       stopInertia();
       const delta = e.deltaY * (e.deltaMode === 1 ? 36 : 1);
@@ -1705,12 +1867,26 @@ export function ImageViewer({
         .join(' · ')
     : '';
 
-  const baseSrc = info
+  const currentSiblingMeta =
+    currentSiblingIndex >= 0 ? siblings[currentSiblingIndex] ?? null : null;
+  const predecodedBaseSrc = useMemo(() => {
+    if (predecodedFallbackFailed || !currentSiblingMeta) return null;
+    return getPredecodedViewUrl(
+      thumbCacheKey(
+        currentSiblingMeta.uri,
+        currentSiblingMeta.size_bytes,
+        currentSiblingMeta.modified_at,
+      ),
+    );
+  }, [currentSiblingMeta, predecodedFallbackFailed]);
+
+  const directBaseSrc = info
     ? buildImageAssetUrl(
         tab.doc_id,
         info.is_tiled && !info.is_animated ? 'preview' : 'raw',
       )
     : '';
+  const baseSrc = info ? predecodedBaseSrc ?? directBaseSrc : '';
 
   const imgStyle: CSSProperties = {
     imageOrientation: 'from-image',
@@ -1751,6 +1927,10 @@ export function ImageViewer({
   };
 
   const handleBaseImageError = () => {
+    if (predecodedBaseSrc && !predecodedFallbackFailed) {
+      setPredecodedFallbackFailed(true);
+      return;
+    }
     setBaseImgLoaded(true);
     setImageLoadError(true);
   };
@@ -1786,10 +1966,40 @@ export function ImageViewer({
           </>
         )}
 
+        {/* High-frequency 1-click actions: Rotate CCW/CW & Copy Image (single-source .ov-md-tool tooltips via aria-label) */}
+        <button
+          type="button"
+          data-testid="image-rotate-ccw"
+          aria-label={`${t('image_viewer.rotate_ccw')} (Shift+R)`}
+          onClick={() => rotateBy(-90)}
+          className="ov-btn-ghost ov-md-tool shrink-0 px-1.5"
+        >
+          <IconRotateCcw size={13} />
+        </button>
+        <button
+          type="button"
+          data-testid="image-rotate-cw"
+          aria-label={`${t('image_viewer.rotate_cw')} (R)`}
+          onClick={() => rotateBy(90)}
+          className="ov-btn-ghost ov-md-tool shrink-0 px-1.5"
+        >
+          <IconRotateCw size={13} />
+        </button>
+        <button
+          type="button"
+          data-testid="image-copy-btn"
+          aria-label={`${t('image_viewer.copy_image')} (Ctrl+C)`}
+          onClick={() => void handleCopyImage()}
+          className="ov-btn-ghost ov-md-tool shrink-0 px-1.5"
+        >
+          <IconCopy size={13} />
+        </button>
+
         {/* Display Adjustments Menu + Shared More Tools Menu */}
         <ImageViewMenu
           stageBg={stageBg}
           checkerMode={checkerMode}
+          wheelAction={wheelAction}
           hasAlpha={Boolean(info?.has_alpha || info?.is_svg)}
           flipH={flipH}
           flipV={flipV}
@@ -1797,6 +2007,7 @@ export function ImageViewer({
           eyedropperActive={eyedropperActive}
           onChangeStageBg={setStageBg}
           onChangeCheckerMode={setCheckerMode}
+          onChangeWheelAction={handleChangeWheelAction}
           onToggleFlipH={() => setFlipH((v) => !v)}
           onToggleFlipV={() => setFlipV((v) => !v)}
           onTogglePixelated={() => setPixelated((v) => !v)}
@@ -1806,7 +2017,7 @@ export function ImageViewer({
         <ViewerMoreMenu
           wrapRef={moreMenuWrapRef}
           open={openToolbarMenu === 'more'}
-          active={rotation !== 0}
+          active={isFullscreen || slideshowActive}
           label={t('image_viewer.more_tools')}
           onToggle={() =>
             setOpenToolbarMenu((cur) => (cur === 'more' ? 'none' : 'more'))
@@ -1815,46 +2026,44 @@ export function ImageViewer({
           menuTestId="image-more-tools-menu"
           menuClassName="w-56"
         >
-          <div className="flex items-center gap-1 px-0.5 pb-1">
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="image-rotate-ccw"
-              aria-label={t('image_viewer.rotate_ccw')}
-              title={`${t('image_viewer.rotate_ccw')} (Shift+R)`}
-              onClick={() => rotateBy(-90)}
-              className="ov-btn-ghost flex-1 justify-center"
-            >
-              <IconRotateCcw size={13} />
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="image-rotate-cw"
-              aria-label={t('image_viewer.rotate_cw')}
-              title={`${t('image_viewer.rotate_cw')} (R)`}
-              onClick={() => rotateBy(90)}
-              className="ov-btn-ghost flex-1 justify-center"
-            >
-              <IconRotateCw size={13} />
-            </button>
-          </div>
-          <div className="ov-menu-separator" />
           <button
             type="button"
             role="menuitem"
-            data-testid="image-copy-btn"
+            data-testid="image-fullscreen-btn"
             onClick={() => {
               setOpenToolbarMenu('none');
-              void handleCopyImage();
+              toggleFullscreen();
             }}
-            className="ov-menu-item justify-between"
+            className={`ov-menu-item justify-between ${isFullscreen ? 'ov-menu-item-active' : ''}`}
           >
             <span className="flex items-center gap-2">
-              <IconCopy size={13} />
-              <span>{t('image_viewer.copy_image')}</span>
+              <IconPresentation size={13} />
+              <span>
+                {isFullscreen
+                  ? t('image_viewer.exit_fullscreen')
+                  : t('image_viewer.fullscreen')}
+              </span>
             </span>
-            <kbd className="ov-kbd">Ctrl+C</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="image-slideshow-btn"
+            disabled={siblings.length <= 1}
+            onClick={() => {
+              setOpenToolbarMenu('none');
+              toggleSlideshow();
+            }}
+            className={`ov-menu-item justify-between disabled:opacity-40 ${slideshowActive ? 'ov-menu-item-active' : ''}`}
+          >
+            <span className="flex items-center gap-2">
+              {slideshowActive ? <IconPause size={13} /> : <IconPlay size={13} />}
+              <span>
+                {slideshowActive
+                  ? t('image_viewer.slideshow_stop')
+                  : t('image_viewer.slideshow_start')}
+              </span>
+            </span>
           </button>
           <div className="ov-menu-separator" />
           <button
@@ -2083,6 +2292,69 @@ export function ImageViewer({
               onTogglePause={toggleAnimPause}
               onStepFrame={stepAnimFrame}
             />
+          )}
+
+          {slideshowActive && siblings.length > 1 && (
+            <div
+              data-testid="image-slideshow-bar"
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center"
+            >
+              <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/75 px-3 py-1 text-xs text-white shadow-lg backdrop-blur-md">
+                <button
+                  type="button"
+                  data-testid="image-slideshow-pause-btn"
+                  aria-label={
+                    slideshowPaused
+                      ? t('image_viewer.slideshow_resume')
+                      : t('image_viewer.slideshow_pause')
+                  }
+                  onClick={() => setSlideshowPaused((p) => !p)}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-white/15"
+                >
+                  {slideshowPaused ? <IconPlay size={12} /> : <IconPause size={12} />}
+                </button>
+                <span className="ov-num px-1 font-mono text-[11px] text-white/90">
+                  {currentSiblingIndex >= 0
+                    ? t('image_viewer.sibling_counter', {
+                        current: currentSiblingIndex + 1,
+                        total: siblings.length,
+                      })
+                    : `1 / ${siblings.length}`}
+                </span>
+                <div className="flex items-center gap-0.5 border-s border-white/15 ps-1.5">
+                  {SLIDESHOW_INTERVALS.map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      data-testid={`image-slideshow-interval-${sec}`}
+                      aria-pressed={slideshowIntervalSec === sec}
+                      onClick={() => setSlideshowIntervalSec(sec)}
+                      className={`ov-num rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
+                        slideshowIntervalSec === sec
+                          ? 'bg-white/25 font-semibold text-white'
+                          : 'text-white/70 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {t('image_viewer.slideshow_interval_sec', { sec })}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  data-testid="image-slideshow-stop-btn"
+                  aria-label={t('image_viewer.slideshow_stop')}
+                  onClick={() => {
+                    setSlideshowActive(false);
+                    setSlideshowPaused(false);
+                  }}
+                  className="ms-1 inline-flex h-6 w-6 items-center justify-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+                >
+                  <IconClose size={11} />
+                </button>
+              </div>
+            </div>
           )}
 
           {info && siblings.length > 1 && (

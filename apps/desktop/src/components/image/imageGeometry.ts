@@ -142,7 +142,8 @@ export function computeImageFitTransform(
       ty: scaledH > stageH ? scaledH / 2 : stageH / 2,
     };
   }
-  const rawFit = Math.min(availW / effW, availH / effH, 8);
+  // Fit-if-larger: shrink oversized images to fit the stage while keeping small images/icons crisp at 100%.
+  const rawFit = Math.min(availW / effW, availH / effH, 1);
   const fitScale = clampImageScale(rawFit, Math.min(MIN_IMAGE_SCALE, rawFit));
   return {
     scale: fitScale,

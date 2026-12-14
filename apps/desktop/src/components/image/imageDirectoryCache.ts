@@ -6,6 +6,10 @@ const MAX_THUMB_CACHE_ENTRIES = 160;
  * 160 full-size AVIF/SVG payloads to reach GB scale). */
 export const MAX_THUMB_CACHE_BYTES = 24 * 1024 * 1024;
 export const MAX_SINGLE_THUMB_BYTES = 8 * 1024 * 1024;
+/** Bounded LRU for full/preview neighbor images predecoded off-thread for instant stepping. */
+export const MAX_PREDECODED_VIEW_ENTRIES = 3;
+export const MAX_PREDECODED_VIEW_BYTES = 48 * 1024 * 1024;
+export const MAX_SINGLE_PREDECODED_VIEW_BYTES = 24 * 1024 * 1024;
 const DIR_CACHE_TTL_MS = 60_000;
 const MAX_CONCURRENT_THUMB_FETCHES = 4;
 
@@ -18,6 +22,13 @@ interface CachedDirEntry {
 interface CachedThumbEntry {
   url: string;
   bytes: number;
+}
+
+interface CachedPredecodedViewEntry {
+  url: string;
+  bytes: number;
+  /** Retain decoded Image object so WebView2 keeps the raster warm in memory until evicted. */
+  decodedImage: HTMLImageElement | null;
 }
 
 interface InFlightThumbEntry {
@@ -35,6 +46,13 @@ interface QueuedThumbTask {
 const dirCache = new Map<string, CachedDirEntry>();
 const thumbUrlCache = new Map<string, CachedThumbEntry>();
 let thumbCacheBytes = 0;
+const predecodedViewCache = new Map<string, CachedPredecodedViewEntry>();
+let predecodedViewBytes = 0;
+const inFlightPredecodes = new Map<string, AbortController>();
+
+export function predecodedViewStats(): { entries: number; bytes: number } {
+  return { entries: predecodedViewCache.size, bytes: predecodedViewBytes };
+}
 
 export function thumbCacheStats(): { entries: number; bytes: number } {
   return { entries: thumbUrlCache.size, bytes: thumbCacheBytes };
@@ -251,15 +269,120 @@ export function loadCachedThumbObjectUrl(
   });
 }
 
+export function getPredecodedViewUrl(cacheKey: string): string | null {
+  const hit = predecodedViewCache.get(cacheKey);
+  if (!hit) return null;
+  predecodedViewCache.delete(cacheKey);
+  predecodedViewCache.set(cacheKey, hit);
+  return hit.url;
+}
+
+function evictPredecodedViewEntry(key: string): void {
+  const entry = predecodedViewCache.get(key);
+  if (!entry) return;
+  predecodedViewCache.delete(key);
+  predecodedViewBytes = Math.max(0, predecodedViewBytes - entry.bytes);
+  if (entry.decodedImage) {
+    entry.decodedImage.src = '';
+    entry.decodedImage = null;
+  }
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(entry.url);
+  }
+}
+
+export function storePredecodedViewEntry(
+  cacheKey: string,
+  objectUrl: string,
+  bytes: number,
+  decodedImage: HTMLImageElement | null = null,
+): boolean {
+  if (bytes <= 0 || bytes > MAX_SINGLE_PREDECODED_VIEW_BYTES) {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(objectUrl);
+    }
+    return false;
+  }
+  if (predecodedViewCache.has(cacheKey)) {
+    evictPredecodedViewEntry(cacheKey);
+  }
+  while (
+    predecodedViewCache.size >= MAX_PREDECODED_VIEW_ENTRIES ||
+    predecodedViewBytes + bytes > MAX_PREDECODED_VIEW_BYTES
+  ) {
+    const oldestKey = predecodedViewCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    evictPredecodedViewEntry(oldestKey);
+  }
+  predecodedViewCache.set(cacheKey, { url: objectUrl, bytes, decodedImage });
+  predecodedViewBytes += bytes;
+  return true;
+}
+
+export async function predecodeSiblingView(
+  cacheKey: string,
+  fetchUrl: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const existing = getPredecodedViewUrl(cacheKey);
+  if (existing) return existing;
+  if (signal?.aborted || inFlightPredecodes.has(cacheKey)) return null;
+
+  const controller = new AbortController();
+  inFlightPredecodes.set(cacheKey, controller);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const resp = await fetch(fetchUrl, { signal: controller.signal });
+    if (!resp.ok || controller.signal.aborted) return null;
+    const blob = await resp.blob();
+    if (controller.signal.aborted || blob.size <= 0 || blob.size > MAX_SINGLE_PREDECODED_VIEW_BYTES) {
+      return null;
+    }
+    const objUrl = URL.createObjectURL(blob);
+    let img: HTMLImageElement | null = null;
+    if (typeof Image !== 'undefined') {
+      img = new Image();
+      img.decoding = 'async';
+      img.src = objUrl;
+      if (typeof img.decode === 'function') {
+        await img.decode().catch(() => {});
+      }
+    }
+    if (controller.signal.aborted) {
+      if (img) img.src = '';
+      URL.revokeObjectURL(objUrl);
+      return null;
+    }
+    return storePredecodedViewEntry(cacheKey, objUrl, blob.size, img) ? objUrl : null;
+  } catch {
+    return null;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    inFlightPredecodes.delete(cacheKey);
+  }
+}
+
 export function clearImageDirectoryCache(): void {
   dirCache.clear();
   if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
     for (const entry of thumbUrlCache.values()) {
       URL.revokeObjectURL(entry.url);
     }
+    for (const entry of predecodedViewCache.values()) {
+      if (entry.decodedImage) entry.decodedImage.src = '';
+      URL.revokeObjectURL(entry.url);
+    }
   }
   thumbUrlCache.clear();
   thumbCacheBytes = 0;
+  predecodedViewCache.clear();
+  predecodedViewBytes = 0;
+  for (const controller of inFlightPredecodes.values()) {
+    controller.abort();
+  }
+  inFlightPredecodes.clear();
   for (const entry of inFlightThumbs.values()) {
     entry.controller.abort();
   }

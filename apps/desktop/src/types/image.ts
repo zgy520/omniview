@@ -3,6 +3,8 @@ export type ImageStageBackdrop = 'auto' | 'neutral' | 'light' | 'dark' | 'black'
 export type ImageCheckerMode = 'auto' | 'on' | 'off';
 export type ImageFitKind = 'window' | 'width' | 'custom';
 export type ImageSiblingSortMode = 'name' | 'mtime_desc' | 'size_desc';
+export type ImageWheelAction = 'zoom' | 'navigate';
+export type ImageSlideshowIntervalSec = 2 | 3 | 5 | 10;
 
 export interface ImageTabViewState {
   scale: number;

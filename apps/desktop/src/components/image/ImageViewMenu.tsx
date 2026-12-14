@@ -9,11 +9,16 @@ import {
   IconImageTune,
   IconPixelGrid,
 } from '../Icons';
-import type { ImageCheckerMode, ImageStageBackdrop } from '../../types/image';
+import type {
+  ImageCheckerMode,
+  ImageStageBackdrop,
+  ImageWheelAction,
+} from '../../types/image';
 
 interface ImageViewMenuProps {
   stageBg: ImageStageBackdrop;
   checkerMode: ImageCheckerMode;
+  wheelAction: ImageWheelAction;
   hasAlpha: boolean;
   flipH: boolean;
   flipV: boolean;
@@ -21,6 +26,7 @@ interface ImageViewMenuProps {
   eyedropperActive: boolean;
   onChangeStageBg: (bg: ImageStageBackdrop) => void;
   onChangeCheckerMode: (mode: ImageCheckerMode) => void;
+  onChangeWheelAction: (action: ImageWheelAction) => void;
   onToggleFlipH: () => void;
   onToggleFlipV: () => void;
   onTogglePixelated: () => void;
@@ -45,9 +51,15 @@ const CHECKER_OPTIONS: { id: ImageCheckerMode; labelKey: string }[] = [
   { id: 'off', labelKey: 'image_viewer.checker_off' },
 ];
 
+const WHEEL_OPTIONS: { id: ImageWheelAction; labelKey: string }[] = [
+  { id: 'zoom', labelKey: 'image_viewer.wheel_zoom' },
+  { id: 'navigate', labelKey: 'image_viewer.wheel_navigate' },
+];
+
 export function ImageViewMenu({
   stageBg,
   checkerMode,
+  wheelAction,
   hasAlpha,
   flipH,
   flipV,
@@ -55,6 +67,7 @@ export function ImageViewMenu({
   eyedropperActive,
   onChangeStageBg,
   onChangeCheckerMode,
+  onChangeWheelAction,
   onToggleFlipH,
   onToggleFlipV,
   onTogglePixelated,
@@ -253,6 +266,35 @@ export function ImageViewMenu({
                 <kbd className="ov-kbd">E</kbd>
               </span>
             </button>
+          </div>
+
+          <div className="ov-menu-separator my-2.5" />
+
+          {/* Mouse Wheel Behavior: Zoom vs Step Siblings */}
+          <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--ov-muted)]">
+            <span>{t('image_viewer.wheel_heading')}</span>
+          </div>
+          <div className="grid grid-cols-2 gap-1">
+            {WHEEL_OPTIONS.map((opt) => {
+              const selected = wheelAction === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  data-testid={`image-wheel-${opt.id}`}
+                  onClick={() => onChangeWheelAction(opt.id)}
+                  className={`rounded-md border px-1.5 py-1 text-center text-[11px] transition-colors ${
+                    selected
+                      ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium'
+                      : 'border-[var(--ov-border-subtle)] hover:bg-[var(--ov-popover-hover)]'
+                  }`}
+                >
+                  {t(opt.labelKey)}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
