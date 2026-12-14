@@ -119,6 +119,8 @@ export function TextViewer({
   const lastScrollTopRef = useRef<number>(0);
   const programScrollTargetTopRef = useRef<number | null>(null);
   const pendingRevealRef = useRef<{ lineNumber: number; slot?: HighlightSlot } | null>(null);
+  // Restored target line still beyond the scanned prefix of a large file being indexed.
+  const pendingRestoreLineRef = useRef<number | null>(null);
   const activeDocIdRef = useRef<number>(tab.doc_id);
   activeDocIdRef.current = tab.doc_id;
 
@@ -526,6 +528,7 @@ export function TextViewer({
         info && !info.indexing_complete
           ? Math.max(0, lineNum)
           : Math.max(0, Math.min(lineNum, Math.max(0, totalLines - 1)));
+      pendingRestoreLineRef.current = null;
       setStartLine(clamped);
       const el = scrollRef.current;
       if (el && targetMax > 0) {
@@ -755,6 +758,7 @@ export function TextViewer({
         useAppStore.getState().consumeDocStartPerf(tab.doc_id);
       }
 
+      pendingRestoreLineRef.current = null;
       const initMetrics = computeVirtualScrollMetrics({
         activeRowCount: docInfo.total_lines,
         viewportHeight,
@@ -763,17 +767,58 @@ export function TextViewer({
         overscanRows: OVERSCAN_ROWS,
         maxVirtualPx: MAX_VIRTUAL_PX,
       });
-      const targetStart = Math.min(restoredLine, initMetrics.maxStartLine);
+      // For a large file whose sparse index is still scanning, do not clamp `restoredLine`
+      // against the initial 2000-line prefix: ask `textReadViewport` directly (which advances
+      // a bounded index segment) and re-clamp against the updated `resp.total_lines`.
+      const requestedStart = docInfo.indexing_complete
+        ? Math.min(restoredLine, initMetrics.maxStartLine)
+        : Math.max(0, restoredLine);
       const seq = ++viewportSeqRef.current;
       const initialCount = Math.max(initMetrics.fetchRows, DEFAULT_VISIBLE_ROWS + OVERSCAN_ROWS);
-      const resp = await engineClient.textReadViewport(
+      let resp = await engineClient.textReadViewport(
         tab.doc_id,
-        targetStart,
+        requestedStart,
         initialCount,
         0,
         MAX_COLS,
       );
       if (cancelled || seq !== viewportSeqRef.current) return;
+
+      const postMetrics = computeVirtualScrollMetrics({
+        activeRowCount: resp.total_lines,
+        viewportHeight,
+        lineHeight: Math.round(restoredFontSize * 1.6),
+        wrap: restoredWrap,
+        overscanRows: OVERSCAN_ROWS,
+        maxVirtualPx: MAX_VIRTUAL_PX,
+      });
+      let targetStart = Math.min(requestedStart, postMetrics.maxStartLine);
+      if (!resp.indexing_complete && requestedStart > postMetrics.maxStartLine) {
+        // Still beyond the bounded advance segment: show the end of the indexed prefix
+        // for now and finish restoring once background indexing catches up.
+        pendingRestoreLineRef.current = requestedStart;
+        if (resp.lines.length === 0) {
+          resp = await engineClient.textReadViewport(
+            tab.doc_id,
+            targetStart,
+            initialCount,
+            0,
+            MAX_COLS,
+          );
+          if (cancelled || seq !== viewportSeqRef.current) return;
+        }
+      } else if (resp.indexing_complete && resp.lines.length === 0 && targetStart < requestedStart) {
+        resp = await engineClient.textReadViewport(
+          tab.doc_id,
+          targetStart,
+          initialCount,
+          0,
+          MAX_COLS,
+        );
+        if (cancelled || seq !== viewportSeqRef.current) return;
+      } else {
+        targetStart = Math.min(requestedStart, postMetrics.maxStartLine);
+      }
 
       await richViews.hydrateRichViewsOnInit({
         docId: tab.doc_id,
@@ -865,11 +910,15 @@ export function TextViewer({
     const docId = tab.doc_id;
     const snapshot = latestStateRef.current;
     const store = useAppStore.getState();
-    // The rendered reader keeps its latest position in a ref, which stays current while the
-    // viewer is torn down (tab switch) after the last state update was already rendered.
-    const readerAnchor = richViews.mdReaderAnchorRef.current;
+    // Probe the rendered reader for its live scroll position before falling back to the
+    // debounced ref, so reloading within the 150 ms scroll debounce never drops the spot.
+    const readerAnchor =
+      (snapshot.viewMode === 'markdown' ? richViews.readerProbeRef.current?.() : null) ??
+      richViews.mdReaderAnchorRef.current;
     const sharedStartLine =
-      snapshot.viewMode === 'markdown' && readerAnchor ? readerAnchor.topLine : snapshot.startLine;
+      snapshot.viewMode === 'markdown' && readerAnchor
+        ? readerAnchor.topLine
+        : (pendingRestoreLineRef.current ?? snapshot.startLine);
     const fullViewState: TabViewState = {
       startLine: sharedStartLine,
       colStart: 0,
@@ -1091,6 +1140,7 @@ export function TextViewer({
         tail.setTailPaused(true);
       }
       if (nextRow === ws.activeStartRow) return;
+      pendingRestoreLineRef.current = null;
       ws.activeStartRow = nextRow;
       if (ws.isFilterActive) {
         searchFilter.setFilterStartIndex(nextRow);
@@ -1180,6 +1230,22 @@ export function TextViewer({
       setViewportHeight(el.clientHeight);
     }
   }, [lines, wrap, fontSize, viewMode, viewportHeight]);
+
+  // When background indexing advances far enough to cover a restored line of a large file,
+  // complete the jump automatically unless the user has already scrolled elsewhere.
+  useEffect(() => {
+    const pending = pendingRestoreLineRef.current;
+    if (pending === null || !initializedRef.current || !info || searchFilter.isFilterActive) {
+      return;
+    }
+    if (!info.indexing_complete && pending > maxStartLine) {
+      return;
+    }
+    pendingRestoreLineRef.current = null;
+    const clamped = Math.max(0, Math.min(pending, maxStartLine));
+    needsScrollSyncRef.current = true;
+    setStartLine(clamped);
+  }, [info, maxStartLine, searchFilter.isFilterActive]);
 
   // Reload viewport when startLine, filterStartIndex, or viewMode changes after initial load
   useEffect(() => {
@@ -1495,6 +1561,7 @@ export function TextViewer({
     if (searchFilter.isFilterActive) {
       if (nextRow !== searchFilter.filterStartIndex) searchFilter.setFilterStartIndex(nextRow);
     } else if (nextRow !== startLine) {
+      pendingRestoreLineRef.current = null;
       setStartLine(nextRow);
     }
   }

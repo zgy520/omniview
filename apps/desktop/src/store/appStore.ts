@@ -155,7 +155,11 @@ export interface AppState {
   openTab: (doc: DocOpenResponse, options?: { activate?: boolean }) => boolean;
   appendDormantTabs: (dormantTabs: DocOpenResponse[], options?: { activateDocId?: number | null }) => void;
   restoreSessionTabs: (orderedTabs: DocOpenResponse[], activeDocId: number | null, dormantIds: number[]) => number[];
-  replaceTab: (oldDocId: number, newDoc: DocOpenResponse) => boolean;
+  replaceTab: (
+    oldDocId: number,
+    newDoc: DocOpenResponse,
+    options?: { viewerState?: Record<string, unknown> },
+  ) => boolean;
   selectTab: (docId: number | null) => void;
   closeTab: (docId: number) => void;
   reorderTab: (fromDocId: number, toIndex: number) => void;
@@ -402,7 +406,7 @@ export const useAppStore = create<AppState>((set) => ({
       return state.activeDocId === activeDocId ? state : { activeDocId };
     }),
 
-  replaceTab: (oldDocId, newDoc) => {
+  replaceTab: (oldDocId, newDoc, options) => {
     let replaced = false;
     set((state) => {
       const idx = state.tabs.findIndex((t) => t.doc_id === oldDocId);
@@ -413,13 +417,16 @@ export const useAppStore = create<AppState>((set) => ({
       replaced = true;
       const nextTabs = state.tabs.map((t, i) => (i === idx ? newDoc : t));
       const { [oldDocId]: _removed, ...restViewerStates } = state.viewerStates;
+      const nextViewerStates = options?.viewerState
+        ? { ...restViewerStates, [newDoc.doc_id]: options.viewerState }
+        : restViewerStates;
       const { [oldDocId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
       const { [oldDocId]: _removedIdRev, ...restIdentityRevisions } = state.identityRevisions;
       const nextActive = state.activeDocId === oldDocId ? newDoc.doc_id : state.activeDocId;
       return {
         tabs: nextTabs,
         activeDocId: nextActive,
-        viewerStates: restViewerStates,
+        viewerStates: nextViewerStates,
         docStartPerf: restDocStartPerf,
         identityRevisions: restIdentityRevisions,
         hibernatedDocIds: state.hibernatedDocIds.filter((id) => id !== oldDocId),

@@ -63,19 +63,28 @@ export function parsePersistedOfficeState(
   if (!raw || typeof raw !== 'object') return null;
   const nonNegInt = (v: unknown, def: number) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : def;
+  const optNonNegInt = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
   return {
     sheetIndex: nonNegInt(raw.sheetIndex, 0),
     selectedRow: nonNegInt(raw.selectedRow, 0),
     selectedCol: nonNegInt(raw.selectedCol, 0),
+    scrollRowStart: optNonNegInt(raw.scrollRowStart),
+    scrollColStart: optNonNegInt(raw.scrollColStart),
     freezeHeader: typeof raw.freezeHeader === 'boolean' ? raw.freezeHeader : true,
     slideIndex: nonNegInt(raw.slideIndex, 0),
     outlineOpen: typeof raw.outlineOpen === 'boolean' ? raw.outlineOpen : true,
     paragraphIndex: nonNegInt(raw.paragraphIndex, 0),
+    docxScrollTop: optNonNegInt(raw.docxScrollTop),
     docxWidthMode:
       raw.docxWidthMode === 'standard' ||
       raw.docxWidthMode === 'wide' ||
       raw.docxWidthMode === 'full'
         ? raw.docxWidthMode
+        : undefined,
+    docxZoom:
+      typeof raw.docxZoom === 'number' && Number.isFinite(raw.docxZoom) && raw.docxZoom >= 0.7 && raw.docxZoom <= 2.0
+        ? raw.docxZoom
         : undefined,
   };
 }

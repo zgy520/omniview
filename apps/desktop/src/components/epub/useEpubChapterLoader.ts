@@ -369,6 +369,12 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
             startCharOffset = resolved.char_offset;
           }
         }
+        if (info.spine.length > 0 && startSpine >= info.spine.length) {
+          startSpine = info.spine.length - 1;
+          startBlock = 0;
+          startCharOffset = 0;
+          startFragment = null;
+        }
         await loadChapter(startSpine, startBlock, startFragment, null, startCharOffset);
       } catch (err) {
         if (cancelled) return;

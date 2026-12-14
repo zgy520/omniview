@@ -7,6 +7,7 @@ import { MarkdownRenderUnavailableError, textClient } from '../services/textClie
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, TabViewState } from '../types/engine';
 import { TextViewer } from '../components/TextViewer';
+import { flushViewerState } from '../utils/viewerFlush';
 import { MarkdownViewerPane } from '../components/text/MarkdownViewerPane';
 import {
   captureReaderAnchor,
@@ -481,5 +482,81 @@ describe('MarkdownViewerPane restore pinning', () => {
       article.querySelector('img')!.dispatchEvent(new Event('load'));
     });
     expect(scroller.scrollTop).toBe(900);
+  });
+
+  it('captures live Markdown scroll position immediately on flushViewerState before debounce fires', async () => {
+    const docId = 908;
+    mockMarkdownDocument();
+    vi.spyOn(engineClient, 'textReadLines').mockResolvedValue([
+      { line_number: 60, byte_offset: 720, text: 'Block 6', truncated: false, total_line_bytes: 7 },
+    ]);
+    useAppStore.setState({ tabs: [makeTab(docId)], activeDocId: docId });
+
+    await renderViewer(docId);
+    await screen.findByTestId('md-article');
+    // Scroll to line 60 (60 * 20 px = 1200 px) and flush immediately before the 150 ms debounce expires.
+    userScrollTo(1200);
+    await flushViewerState(docId);
+
+    const saved = useAppStore.getState().viewerStates[docId] as unknown as TabViewState | undefined;
+    expect(saved?.startLine).toBe(60);
+    expect(saved?.mdReaderAnchor?.topLine).toBe(60);
+  });
+
+  it('keeps restored line beyond initial sparse-index prefix on large text files', async () => {
+    const docId = 909;
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      total_lines: 2000,
+      file_size: 20 * 1024 * 1024,
+      indexing_complete: false,
+      is_markdown: false,
+      is_csv: false,
+      supported_encodings: ['UTF-8'],
+    });
+    const viewportSpy = vi
+      .spyOn(engineClient, 'textReadViewport')
+      .mockImplementation(async (_id, start) => ({
+        start_line: start,
+        total_lines: 8000,
+        indexing_complete: true,
+        lines: [
+          {
+            line_number: start,
+            byte_offset: start * 64,
+            text: `huge line ${start + 1}`,
+            truncated: false,
+            total_line_bytes: 20,
+          },
+        ],
+      }));
+    const bigTab: DocOpenResponse = {
+      ...makeTab(docId),
+      uri: 'file:///D:/logs/huge.log',
+      metadata: { title: 'huge.log', mime_or_ext: 'log', size_bytes: 20 * 1024 * 1024 },
+      view_state: { startLine: 5500, viewMode: 'source' },
+    };
+    useAppStore.setState({ tabs: [bigTab], activeDocId: docId });
+
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={bigTab} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('huge line 5501')).toBeInTheDocument();
+    expect(viewportSpy).toHaveBeenCalledWith(
+      docId,
+      5500,
+      expect.any(Number),
+      0,
+      expect.any(Number),
+    );
   });
 });

@@ -47,11 +47,16 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   const [paragraphIndex, setParagraphIndex] = useState<number>(
     saved?.paragraphIndex ?? initialAnchorPara,
   );
+  const [docxScrollTop, setDocxScrollTop] = useState<number>(saved?.docxScrollTop ?? 0);
   const [slideIndex, setSlideIndex] = useState<number>(saved?.slideIndex ?? initialAnchorPara);
   const [activeSlide, setActiveSlide] = useState<PptxSlideContent | null>(null);
   const [sheetIndex, setSheetIndex] = useState<number>(saved?.sheetIndex ?? 0);
   const [selectedRow, setSelectedRow] = useState<number>(saved?.selectedRow ?? initialAnchorRow);
   const [selectedCol, setSelectedCol] = useState<number>(saved?.selectedCol ?? initialAnchorCol);
+  const [scrollRowStart, setScrollRowStart] = useState<number>(
+    saved?.scrollRowStart ?? saved?.selectedRow ?? initialAnchorRow,
+  );
+  const [scrollColStart, setScrollColStart] = useState<number>(saved?.scrollColStart ?? 0);
   const [freezeHeader, setFreezeHeader] = useState<boolean>(saved?.freezeHeader ?? true);
   const [docxWidthMode, setDocxWidthMode] = useState<ContentWidthMode>(() => {
     if (saved?.docxWidthMode) return saved.docxWidthMode;
@@ -63,10 +68,13 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     sheetIndex,
     selectedRow,
     selectedCol,
+    scrollRowStart,
+    scrollColStart,
     freezeHeader,
     slideIndex,
     outlineOpen,
     paragraphIndex,
+    docxScrollTop,
     docxWidthMode,
     docxZoom,
     info: null as OfficeDocumentInfo | null,
@@ -75,10 +83,13 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     sheetIndex,
     selectedRow,
     selectedCol,
+    scrollRowStart,
+    scrollColStart,
     freezeHeader,
     slideIndex,
     outlineOpen,
     paragraphIndex,
+    docxScrollTop,
     docxWidthMode,
     docxZoom,
     info,
@@ -127,10 +138,13 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       sheetIndex: s.sheetIndex,
       selectedRow: s.selectedRow,
       selectedCol: s.selectedCol,
+      scrollRowStart: s.scrollRowStart,
+      scrollColStart: s.scrollColStart,
       freezeHeader: s.freezeHeader,
       slideIndex: s.slideIndex,
       outlineOpen: s.outlineOpen,
       paragraphIndex: s.paragraphIndex,
+      docxScrollTop: s.docxScrollTop,
       docxWidthMode: s.docxWidthMode,
       docxZoom: s.docxZoom,
     };
@@ -193,10 +207,13 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     sheetIndex,
     selectedRow,
     selectedCol,
+    scrollRowStart,
+    scrollColStart,
     freezeHeader,
     slideIndex,
     outlineOpen,
     paragraphIndex,
+    docxScrollTop,
     docxWidthMode,
     docxZoom,
     persistOfficeState,
@@ -294,12 +311,16 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         initialSheetIndex={sheetIndex}
         initialRow={selectedRow}
         initialCol={selectedCol}
+        initialScrollRowStart={scrollRowStart}
+        initialScrollColStart={scrollColStart}
         initialFreezeHeader={freezeHeader}
         onInfoChange={handleSpreadsheetInfoChange}
         onStateChange={(patch) => {
           if (patch.sheetIndex !== undefined) setSheetIndex(patch.sheetIndex);
           if (patch.selectedRow !== undefined) setSelectedRow(patch.selectedRow);
           if (patch.selectedCol !== undefined) setSelectedCol(patch.selectedCol);
+          if (patch.scrollRowStart !== undefined) setScrollRowStart(patch.scrollRowStart);
+          if (patch.scrollColStart !== undefined) setScrollColStart(patch.scrollColStart);
           if (patch.freezeHeader !== undefined) setFreezeHeader(patch.freezeHeader);
         }}
       />
@@ -315,6 +336,11 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         onToggleOutline={(open) => setOutlineOpen((o) => (open !== undefined ? open : !o))}
         paragraphIndex={paragraphIndex}
         onSelectParagraph={setParagraphIndex}
+        initialScrollTop={docxScrollTop}
+        onScrollPositionChange={({ paragraphIndex: nextPara, scrollTop }) => {
+          setParagraphIndex(nextPara);
+          setDocxScrollTop(scrollTop);
+        }}
         docxWidthMode={docxWidthMode}
         onSetWidthMode={setDocxWidthMode}
         onCycleWidthMode={() =>

@@ -608,4 +608,200 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
       'corrupted.png: The document appears corrupted or unreadable',
     );
   });
+
+  it('preserves reading position when reloading a modified file (new file_id with empty backend reading state)', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    const saveStateSpy = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+
+    const totalLines = 300;
+    const makeLines = (start: number, count: number) =>
+      Array.from({ length: Math.min(count, Math.max(0, totalLines - start)) }, (_, i) => ({
+        line_number: start + i,
+        byte_offset: (start + i) * 32,
+        text: `line ${start + i + 1}`,
+        truncated: false,
+        total_line_bytes: 16,
+      }));
+
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: totalLines,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 9600,
+    });
+    const viewportSpy = vi
+      .spyOn(engineClient, 'textReadViewport')
+      .mockImplementation(async (_docId, start, count) => ({
+        start_line: start,
+        total_lines: totalLines,
+        indexing_complete: true,
+        lines: makeLines(start, count),
+      }));
+
+    const initialLogTab: DocOpenResponse = {
+      ...textTab,
+      doc_id: 501,
+      file_id: 'f-log-v1',
+      uri: 'file:///D:/logs/service.log',
+      metadata: { title: 'service.log', mime_or_ext: 'log', size_bytes: 9600 },
+      last_anchor: { kind: 'text_byte_range', start_byte: 120 * 32, end_byte: 120 * 32, line_hint: 120 },
+      view_state: { startLine: 120, viewMode: 'source', wrap: true, fontSize: 16 },
+    };
+
+    // Simulate the file being edited on disk: storage detaches the old binding and allocates
+    // a new file_id with null last_anchor / view_state.
+    const modifiedReloadTab: DocOpenResponse = {
+      ...initialLogTab,
+      doc_id: 502,
+      file_id: 'f-log-v2',
+      fast_fingerprint: 'fp-modified',
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 4,
+    };
+    vi.spyOn(engineClient, 'docOpen').mockResolvedValueOnce(modifiedReloadTab);
+    vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+
+    useAppStore.setState({
+      tabs: [initialLogTab],
+      activeDocId: initialLogTab.doc_id,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('line 121')).toBeInTheDocument();
+
+    // Trigger Ctrl+R reload
+    fireEvent.keyDown(window, { key: 'r', ctrlKey: true });
+
+    await waitFor(() => {
+      expect(useAppStore.getState().activeDocId).toBe(modifiedReloadTab.doc_id);
+      expect(viewportSpy).toHaveBeenCalledWith(
+        modifiedReloadTab.doc_id,
+        120,
+        expect.any(Number),
+        0,
+        expect.any(Number),
+      );
+    });
+
+    expect(await screen.findByText('line 121')).toBeInTheDocument();
+    // Carried state is also persisted onto the new file_id so future reopens keep the spot.
+    expect(saveStateSpy).toHaveBeenCalledWith(
+      modifiedReloadTab.doc_id,
+      expect.objectContaining({ kind: 'text_byte_range', line_hint: 120 }),
+      expect.any(Number),
+      expect.objectContaining({ startLine: 120, wrap: true, fontSize: 16 }),
+    );
+  });
+
+  it('does not carry over viewer state when reload changes viewer_kind', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 100,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 2048,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 40,
+      total_lines: 100,
+      indexing_complete: true,
+      lines: [{ line_number: 40, byte_offset: 800, text: 'line 41', truncated: false, total_line_bytes: 7 }],
+    });
+    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+      width: 32,
+      height: 32,
+      format: 'PNG',
+      color_space: 'Rgba8',
+      color_profile: null,
+      bit_depth: 8,
+      has_alpha: true,
+      file_size: 512,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: false,
+      tile_size: 512,
+      tile_cols: 0,
+      tile_rows: 0,
+      preview_width: 32,
+      preview_height: 32,
+      exif: {
+        orientation: 1,
+        camera_make: null,
+        camera_model: null,
+        lens_model: null,
+        date_time: null,
+        exposure_time: null,
+        f_number: null,
+        iso: null,
+        focal_length: null,
+        gps_coords: null,
+      },
+    });
+
+    const oldTextTab: DocOpenResponse = {
+      ...textTab,
+      doc_id: 601,
+      file_id: 'f-kind-old',
+      uri: 'file:///D:/samples/artifact.dat',
+      metadata: { title: 'artifact.dat', mime_or_ext: 'txt', size_bytes: 2048 },
+      view_state: { startLine: 40, viewMode: 'source' },
+    };
+    const replacedAsImageTab: DocOpenResponse = {
+      ...imageTab,
+      doc_id: 602,
+      file_id: 'f-kind-new',
+      uri: oldTextTab.uri,
+      metadata: { title: 'artifact.dat', mime_or_ext: 'png', size_bytes: 512 },
+      last_anchor: null,
+      view_state: null,
+    };
+    vi.spyOn(engineClient, 'docOpen').mockResolvedValueOnce(replacedAsImageTab);
+    vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+
+    useAppStore.setState({
+      tabs: [oldTextTab],
+      activeDocId: oldTextTab.doc_id,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('line 41')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'r', ctrlKey: true });
+
+    await waitFor(() => {
+      expect(useAppStore.getState().activeDocId).toBe(replacedAsImageTab.doc_id);
+    });
+    const newTab = useAppStore.getState().tabs.find((tb) => tb.doc_id === replacedAsImageTab.doc_id);
+    expect(newTab?.viewer_kind).toBe('image');
+    expect(useAppStore.getState().viewerStates[replacedAsImageTab.doc_id]).toBeUndefined();
+    expect(newTab?.view_state).toBeNull();
+  });
 });

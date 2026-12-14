@@ -15,6 +15,7 @@ import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import type { OfficeDocumentInfo, SheetRangeResponse } from '../types/office';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { flushViewerState } from '../utils/viewerFlush';
 
 const baseOfficeTab: DocOpenResponse = {
   doc_id: 40,
@@ -1148,6 +1149,156 @@ describe('OfficeViewer component', () => {
 
     unmount();
     document.body.removeChild(slotMenu);
+  });
+
+  it('persists and restores DOCX scroll position across reload', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'docx',
+        title: 'report.docx',
+        format_ext: 'docx',
+        docx_outline: [
+          { title: 'Intro', level: 1, paragraph_index: 0 },
+          { title: 'Details', level: 1, paragraph_index: 12 },
+        ],
+      }),
+    );
+    vi.spyOn(engineClient, 'officeFetchDocxHtml').mockResolvedValue(
+      '<h1 id="ov-p-0">Intro</h1><p id="ov-p-12">Details paragraph</p>',
+    );
+
+    const docxTab: DocOpenResponse = {
+      ...baseOfficeTab,
+      doc_id: 81,
+      uri: 'file:///D:/offices/report.docx',
+      metadata: { title: 'report.docx', mime_or_ext: 'docx', size_bytes: 4096 },
+    };
+    useAppStore.setState({ tabs: [docxTab], activeDocId: docxTab.doc_id });
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={docxTab} />
+      </I18nextProvider>,
+    );
+
+    const article = await screen.findByTestId('docx-content-article');
+    const scroller = article.parentElement as HTMLDivElement;
+    scroller.scrollTop = 420;
+    fireEvent.scroll(scroller);
+
+    await flushViewerState(docxTab.doc_id);
+    const persisted = useAppStore.getState().viewerStates[docxTab.doc_id] as
+      | Record<string, unknown>
+      | undefined;
+    expect(persisted?.docxScrollTop).toBe(420);
+    unmount();
+
+    const reloadedDocxTab: DocOpenResponse = {
+      ...docxTab,
+      doc_id: 82,
+      file_id: 'off-docx-v2',
+      view_state: persisted ?? null,
+    };
+    useAppStore.setState({
+      tabs: [reloadedDocxTab],
+      activeDocId: reloadedDocxTab.doc_id,
+      viewerStates: persisted ? { [reloadedDocxTab.doc_id]: persisted } : {},
+    });
+
+    const { unmount: unmount2 } = render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={reloadedDocxTab} />
+      </I18nextProvider>,
+    );
+
+    const reloadedArticle = await screen.findByTestId('docx-content-article');
+    const reloadedScroller = reloadedArticle.parentElement as HTMLDivElement;
+    expect(reloadedScroller.scrollTop).toBe(420);
+    unmount2();
+  });
+
+  it('persists and restores spreadsheet scroll row across reload', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'spreadsheet',
+        sheets: [{ index: 0, name: 'Big', row_count: 500, col_count: 10, hidden: false }],
+      }),
+    );
+    const rangeSpy = vi
+      .spyOn(engineClient, 'officeSheetRange')
+      .mockImplementation(async (_docId, _sheetIdx, rowStart, rowCount, colStart, colCount) =>
+        makeSheetRange({
+          sheet_index: 0,
+          sheet_name: 'Big',
+          total_rows: 500,
+          total_cols: 10,
+          row_start: rowStart,
+          col_start: colStart,
+          rows: Array.from({ length: Math.min(rowCount, 500 - rowStart) }, (_, r) =>
+            Array.from({ length: Math.min(colCount, 10 - colStart) }, (__, c) => `R${rowStart + r}C${colStart + c}`),
+          ),
+        }),
+      );
+
+    const sheetTab: DocOpenResponse = {
+      ...baseOfficeTab,
+      doc_id: 83,
+      uri: 'file:///D:/offices/big.xlsx',
+      metadata: { title: 'big.xlsx', mime_or_ext: 'xlsx', size_bytes: 8192 },
+    };
+    useAppStore.setState({ tabs: [sheetTab], activeDocId: sheetTab.doc_id });
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={sheetTab} />
+      </I18nextProvider>,
+    );
+
+    const scroller = await screen.findByTestId('office-sheet-scroller');
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 400 });
+    scroller.scrollTop = 5000;
+    fireEvent.scroll(scroller);
+
+    await flushViewerState(sheetTab.doc_id);
+    const persisted = useAppStore.getState().viewerStates[sheetTab.doc_id] as
+      | Record<string, unknown>
+      | undefined;
+    expect(typeof persisted?.scrollRowStart).toBe('number');
+    expect((persisted?.scrollRowStart as number) > 100).toBe(true);
+    unmount();
+
+    rangeSpy.mockClear();
+    const reloadedSheetTab: DocOpenResponse = {
+      ...sheetTab,
+      doc_id: 84,
+      file_id: 'off-sheet-v2',
+      view_state: persisted ?? null,
+    };
+    useAppStore.setState({
+      tabs: [reloadedSheetTab],
+      activeDocId: reloadedSheetTab.doc_id,
+      viewerStates: persisted ? { [reloadedSheetTab.doc_id]: persisted } : {},
+    });
+
+    const { unmount: unmount2 } = render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={reloadedSheetTab} />
+      </I18nextProvider>,
+    );
+
+    await screen.findByTestId('office-sheet-scroller');
+    await waitFor(() => {
+      expect(
+        rangeSpy.mock.calls.some(
+          (call) => call[0] === reloadedSheetTab.doc_id && call[2] >= CHUNK_ROWS,
+        ),
+      ).toBe(true);
+    });
+    unmount2();
   });
 
 });

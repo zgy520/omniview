@@ -33,6 +33,8 @@ export interface DocxReaderViewProps {
   onToggleOutline: (open?: boolean) => void;
   paragraphIndex: number;
   onSelectParagraph: (paragraphIndex: number) => void;
+  initialScrollTop?: number;
+  onScrollPositionChange?: (pos: { paragraphIndex: number; scrollTop: number }) => void;
   docxWidthMode: ContentWidthMode;
   onSetWidthMode: (mode: ContentWidthMode) => void;
   onCycleWidthMode: () => void;
@@ -47,6 +49,8 @@ export function DocxReaderView({
   onToggleOutline,
   paragraphIndex,
   onSelectParagraph,
+  initialScrollTop,
+  onScrollPositionChange,
   docxWidthMode,
   onSetWidthMode,
   onCycleWidthMode,
@@ -112,14 +116,59 @@ export function DocxReaderView({
 
   const isLongDoc = (rawHtml?.length ?? 0) >= LONG_DOCX_HTML_CHARS;
 
-  // Scroll to restored DOCX paragraph once formatted HTML is mounted
+  const restoredHtmlRef = useRef<string | null>(null);
+  const initialParagraphRef = useRef<number>(paragraphIndex);
+  const initialScrollTopRef = useRef<number | undefined>(initialScrollTop);
+  const onScrollPositionChangeRef = useRef(onScrollPositionChange);
+  onScrollPositionChangeRef.current = onScrollPositionChange;
+
+  // Restore saved DOCX scroll offset / paragraph once formatted HTML is mounted.
   useEffect(() => {
-    if (!rawHtml || paragraphIndex <= 0) return;
-    const el = stageRef.current?.querySelector(`#ov-p-${paragraphIndex}`);
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView();
+    if (!rawHtml || restoredHtmlRef.current === rawHtml) return;
+    restoredHtmlRef.current = rawHtml;
+    const scroller = scrollRef.current;
+    const targetScrollTop = initialScrollTopRef.current;
+    const targetPara = initialParagraphRef.current;
+    if (scroller && typeof targetScrollTop === 'number' && targetScrollTop > 0) {
+      scroller.scrollTop = targetScrollTop;
+      return;
     }
-  }, [rawHtml, paragraphIndex]);
+    if (targetPara > 0) {
+      const el = stageRef.current?.querySelector(`#ov-p-${targetPara}`);
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView();
+      }
+    }
+  }, [rawHtml]);
+
+  const handleArticleScroll = useCallback(() => {
+    const scroller = scrollRef.current;
+    const article = articleRef.current;
+    if (!scroller || !article) return;
+    const scrollTop = Math.max(0, Math.round(scroller.scrollTop));
+    const containerTop = scroller.getBoundingClientRect().top;
+    const nodes = article.querySelectorAll<HTMLElement>('[id^="ov-p-"]');
+    let topPara = activePara;
+    let found = false;
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      const rect = node.getBoundingClientRect();
+      if (rect.height === 0 && rect.top === 0) continue;
+      if (rect.top - containerTop <= 16) {
+        const parsed = Number(node.id.slice('ov-p-'.length));
+        if (Number.isInteger(parsed) && parsed >= 0) {
+          topPara = parsed;
+          found = true;
+        }
+      } else {
+        break;
+      }
+    }
+    if (found && topPara !== activePara) {
+      setActivePara(topPara);
+    }
+    onScrollPositionChangeRef.current?.({ paragraphIndex: topPara, scrollTop });
+  }, [activePara]);
 
   // Clear CSS highlights on unmount
   useEffect(() => {
@@ -489,7 +538,11 @@ export function DocxReaderView({
           </aside>
         )}
 
-        <div ref={scrollRef} className="min-h-0 min-w-0 flex-1 overflow-auto bg-[var(--ov-surface)] p-6">
+        <div
+          ref={scrollRef}
+          onScroll={handleArticleScroll}
+          className="min-h-0 min-w-0 flex-1 overflow-auto bg-[var(--ov-surface)] p-6"
+        >
           {loadFailed ? (
             <div
               data-testid="office-docx-error"

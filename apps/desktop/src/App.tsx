@@ -1270,12 +1270,43 @@ export function App() {
     reloadingDocIdRef.current = docId;
     try {
       await flushViewerState(docId);
-      if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === docId)) {
+      const stateAfterFlush = useAppStore.getState();
+      const flushedTab = stateAfterFlush.tabs.find((tb) => tb.doc_id === docId);
+      if (!flushedTab) {
         return;
       }
+      const flushedViewerState =
+        stateAfterFlush.viewerStates[docId] ??
+        (flushedTab.view_state && typeof flushedTab.view_state === 'object'
+          ? flushedTab.view_state
+          : null);
+      const flushedAnchor = flushedTab.last_anchor ?? null;
+      const flushedZoom = flushedTab.zoom_scale;
+
       const startPerf = performance.now();
-      const reopened = await engineClient.docOpen(target.uri);
-      const replaced = replaceTab(docId, reopened);
+      const reopened = await engineClient.docOpen(flushedTab.uri);
+      // When the file was edited on disk (new file_id) or recent history is disabled,
+      // `docOpen` returns an empty reading state. Carry over the flushed position and
+      // view settings for an explicit in-tab reload whenever the viewer kind matches.
+      const sameViewerKind = reopened.viewer_kind === flushedTab.viewer_kind;
+      const shouldCarryOver =
+        sameViewerKind && (flushedViewerState !== null || flushedAnchor !== null);
+      const carriedTab: DocOpenResponse = shouldCarryOver
+        ? {
+            ...reopened,
+            last_anchor: flushedAnchor ?? reopened.last_anchor,
+            zoom_scale:
+              typeof flushedZoom === 'number' && Number.isFinite(flushedZoom) && flushedZoom > 0
+                ? flushedZoom
+                : reopened.zoom_scale,
+            view_state: flushedViewerState ?? reopened.view_state,
+          }
+        : reopened;
+      const replaced = replaceTab(
+        docId,
+        carriedTab,
+        sameViewerKind && flushedViewerState ? { viewerState: flushedViewerState } : undefined,
+      );
       if (!replaced) {
         void engineClient.docClose(reopened.doc_id).catch(() => {});
         return;
@@ -1284,8 +1315,20 @@ export function App() {
       useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
       // Still the same opening of the file: choices made for it carry over.
       transferRemoteImageConsent(docId, reopened.doc_id);
-      clearShellErrorsForUri(target.uri);
+      clearShellErrorsForUri(flushedTab.uri);
       clearShellErrorsForUri(reopened.uri);
+      if (shouldCarryOver && reopened.file_id !== flushedTab.file_id) {
+        // Persist carried position onto the new content identity so closing or
+        // hibernating shortly after reload also restores here.
+        void engineClient
+          .docSaveReadingState(
+            reopened.doc_id,
+            carriedTab.last_anchor,
+            carriedTab.zoom_scale,
+            carriedTab.view_state,
+          )
+          .catch(() => {});
+      }
       // Closing the superseded session is best-effort: the tab already shows
       // the fresh document either way.
       await engineClient.docClose(docId).catch(() => {});

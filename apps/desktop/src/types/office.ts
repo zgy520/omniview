@@ -4,10 +4,13 @@ export interface OfficeTabViewState {
   sheetIndex: number;
   selectedRow: number;
   selectedCol: number;
+  scrollRowStart?: number;
+  scrollColStart?: number;
   freezeHeader: boolean;
   slideIndex: number;
   outlineOpen: boolean;
   paragraphIndex: number;
+  docxScrollTop?: number;
   docxWidthMode?: ContentWidthMode;
   docxZoom?: number;
 }

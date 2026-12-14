@@ -41,12 +41,16 @@ export interface SpreadsheetCanvasViewProps {
   initialSheetIndex: number;
   initialRow: number;
   initialCol: number;
+  initialScrollRowStart?: number;
+  initialScrollColStart?: number;
   initialFreezeHeader: boolean;
   onInfoChange?: (info: OfficeDocumentInfo) => void;
   onStateChange: (patch: {
     sheetIndex?: number;
     selectedRow?: number;
     selectedCol?: number;
+    scrollRowStart?: number;
+    scrollColStart?: number;
     freezeHeader?: boolean;
   }) => void;
 }
@@ -57,6 +61,8 @@ export function SpreadsheetCanvasView({
   initialSheetIndex,
   initialRow,
   initialCol,
+  initialScrollRowStart,
+  initialScrollColStart,
   initialFreezeHeader,
   onInfoChange,
   onStateChange,
@@ -85,8 +91,11 @@ export function SpreadsheetCanvasView({
   const [nativeColWidths, setNativeColWidths] = useState<Record<number, number>>({});
   const [nativeRowHeights, setNativeRowHeights] = useState<Record<number, number>>({});
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 860, h: 520 });
-  const [rowStart, setRowStart] = useState<number>(Math.max(0, initialRow));
-  const [colStart, setColStart] = useState<number>(0);
+  const [rowStart, setRowStart] = useState<number>(
+    Math.max(0, initialScrollRowStart ?? initialRow),
+  );
+  const [colStart, setColStart] = useState<number>(Math.max(0, initialScrollColStart ?? 0));
+  const initialScrollSyncedRef = useRef<boolean>(false);
   const [sheetMeta, setSheetMeta] = useState<{
     totalRows: number;
     totalCols: number;
@@ -1116,6 +1125,26 @@ export function SpreadsheetCanvasView({
 
   const virtualWidth = ROW_GUTTER + colGeometry.widthUpTo(totalCols);
 
+  // Sync DOM scrollbar position to the restored `rowStart`/`colStart` once dimensions are known.
+  useEffect(() => {
+    if (initialScrollSyncedRef.current) return;
+    const el = scrollerRef.current;
+    if (!el || totalRows <= 0) return;
+    initialScrollSyncedRef.current = true;
+    const clampedRow = Math.max(0, Math.min(rowStart, Math.max(0, totalRows - 1)));
+    const clampedCol = Math.max(0, Math.min(colStart, Math.max(0, totalCols - 1)));
+    if (clampedRow !== rowStart) setRowStart(clampedRow);
+    if (clampedCol !== colStart) setColStart(clampedCol);
+    if (clampedRow > 0 && virtualHeight > el.clientHeight) {
+      const maxScrollTop = Math.max(1, virtualHeight - el.clientHeight);
+      const maxRowStart = Math.max(1, totalRows - Math.max(1, visibleRowCapacity - 4));
+      el.scrollTop = Math.min(maxScrollTop, Math.round((clampedRow / maxRowStart) * maxScrollTop));
+    }
+    if (clampedCol > 0) {
+      el.scrollLeft = colGeometry.widthUpTo(clampedCol);
+    }
+  }, [totalRows, totalCols, virtualHeight, visibleRowCapacity, rowStart, colStart, colGeometry]);
+
   function autoFitColumn(colIdx: number) {
     let maxLen = 6;
     for (const vr of visRows) {
@@ -1170,18 +1199,20 @@ export function SpreadsheetCanvasView({
 
   function handleScroll(e: React.UIEvent<HTMLDivElement>) {
     const el = e.currentTarget;
+    let nextRow = 0;
     if (virtualHeight <= el.clientHeight) {
       setRowStart((prev) => (prev === 0 ? prev : 0));
     } else {
       const maxScrollTop = Math.max(1, virtualHeight - el.clientHeight);
       const maxRowStart = Math.max(0, totalRows - Math.max(1, visibleRowCapacity - 4));
       const ratio = el.scrollTop / maxScrollTop;
-      const nextRow = Math.min(maxRowStart, Math.max(0, Math.round(ratio * maxRowStart)));
+      nextRow = Math.min(maxRowStart, Math.max(0, Math.round(ratio * maxRowStart)));
       setRowStart((prev) => (prev === nextRow ? prev : nextRow));
     }
 
     const nextCol = totalCols > 0 ? colGeometry.colAtOffset(el.scrollLeft) : 0;
     setColStart((prev) => (prev === nextCol ? prev : nextCol));
+    onStateChange({ scrollRowStart: nextRow, scrollColStart: nextCol });
   }
 
   const fmtRows = new Intl.NumberFormat(i18n.language).format(totalRows);
@@ -1426,7 +1457,13 @@ export function SpreadsheetCanvasView({
                 scrollerRef.current.scrollTop = 0;
                 scrollerRef.current.scrollLeft = 0;
               }
-              onStateChange({ sheetIndex: sh.index, selectedRow: 0, selectedCol: 0 });
+              onStateChange({
+                sheetIndex: sh.index,
+                selectedRow: 0,
+                selectedCol: 0,
+                scrollRowStart: 0,
+                scrollColStart: 0,
+              });
             }}
             className={`shrink-0 rounded-md px-2.5 py-0.5 transition-colors ${
               sheetIndex === sh.index
