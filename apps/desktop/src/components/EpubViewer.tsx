@@ -160,6 +160,7 @@ export function EpubViewer({
     onFindStep?: (delta: -1 | 1) => void;
     onPrint?: () => void;
     onToggleProperties?: () => void;
+    onAddBookmark?: () => void;
   }>({});
 
   const nav = useEpubNavigation({
@@ -178,6 +179,7 @@ export function EpubViewer({
     onFindStep: (delta) => navActionsRef.current.onFindStep?.(delta),
     onPrint: () => navActionsRef.current.onPrint?.(),
     onToggleProperties: () => navActionsRef.current.onToggleProperties?.(),
+    onAddBookmark: () => navActionsRef.current.onAddBookmark?.(),
   });
   const { navigateWithHistory } = nav;
 
@@ -294,6 +296,9 @@ export function EpubViewer({
     },
     onPrint: handlePrintEpub,
     onToggleProperties: () => setPropertiesOpen((v) => !v),
+    onAddBookmark: () => {
+      void handleAddBookmark(spineIndex, blockIndex, pos.charOffset);
+    },
   };
 
   useEffect(() => {

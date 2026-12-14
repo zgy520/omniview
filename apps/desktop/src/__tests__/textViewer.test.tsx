@@ -1152,4 +1152,109 @@ describe('TextViewer component', () => {
     }
     expect(activeListeners).toBe(0);
   });
+
+  it('R1-D: handles Alt+Z (wrap), Alt+T (tail at 250ms), and Alt+H (time histogram) shortcuts in log view', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 3,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 256,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 3,
+      indexing_complete: true,
+      lines: [
+        { line_number: 0, byte_offset: 0, text: '2026-12-14 10:00:00 INFO boot', truncated: false, total_line_bytes: 29 },
+        { line_number: 1, byte_offset: 30, text: '2026-12-14 10:00:01 WARN retry', truncated: false, total_line_bytes: 30 },
+        { line_number: 2, byte_offset: 61, text: '2026-12-14 10:00:02 ERROR failed', truncated: false, total_line_bytes: 32 },
+      ],
+    });
+    const tailPollSpy = vi.spyOn(engineClient, 'textPollTail').mockResolvedValue({
+      kind: 'unchanged',
+      added_lines: 0,
+      total_lines: 3,
+      file_size: 256,
+      indexing_complete: true,
+      filtered_total_lines: null,
+    });
+    const histSpy = vi.spyOn(engineClient, 'textGetTimeHistogram').mockResolvedValue({
+      has_timestamps: true,
+      min_ms: 1700000000000,
+      max_ms: 1700000002000,
+      sampled: false,
+      total_matched: 3,
+      total_errors: 1,
+      total_warns: 1,
+      filtered: false,
+      peak_error_bucket_idx: 1,
+      peak_total_bucket_idx: 0,
+      largest_gap_start_idx: null,
+      largest_gap_end_idx: null,
+      buckets: [
+        {
+          start_ms: 1700000000000,
+          end_ms: 1700000001000,
+          label: '10:00:00',
+          start_line: 0,
+          total_count: 2,
+          error_count: 0,
+          warn_count: 1,
+        },
+        {
+          start_ms: 1700000001000,
+          end_ms: 1700000002000,
+          label: '10:00:01',
+          start_line: 2,
+          total_count: 1,
+          error_count: 1,
+          warn_count: 0,
+        },
+      ],
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer
+          tab={{
+            ...baseTab,
+            doc_id: 99,
+            uri: 'file:///D:/logs/service.log',
+            metadata: { title: 'service.log', mime_or_ext: 'log', size_bytes: 256 },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    await screen.findByText(/2026-12-14 10:00:00 INFO boot/);
+
+    // Alt+Z toggles word wrap
+    const wrapBtn = screen.getByTestId('text-wrap-toggle-btn');
+    expect(wrapBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.keyDown(window, { key: 'z', altKey: true });
+    expect(wrapBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Alt+H opens time histogram
+    fireEvent.keyDown(window, { key: 'h', altKey: true });
+    await waitFor(() => {
+      expect(histSpy).toHaveBeenCalled();
+    });
+
+    // Alt+T enables tail follow and polls within ~250ms
+    fireEvent.keyDown(window, { key: 't', altKey: true });
+    expect(screen.getByTestId('tail-toggle-btn')).toHaveClass('ov-btn-ghost-active');
+    await waitFor(
+      () => {
+        expect(tailPollSpy).toHaveBeenCalledWith(99);
+      },
+      { timeout: 600 },
+    );
+  });
 });

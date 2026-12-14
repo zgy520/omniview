@@ -1374,7 +1374,9 @@ export function TextViewer({
     });
   }, [searchFilter.resultsDrawerOpen, searchFilter.searchOpen, searchFilter.setResultsDrawerOpen]);
 
-  // Keyboard shortcuts: Ctrl+F, Ctrl+G, F2 / Shift+F2 bookmarks, font zoom, source scrolling
+  const adaptiveCapsRef = useRef({ showTail: false, showTimeline: false });
+
+  // Keyboard shortcuts: Ctrl+F, Ctrl+G, F2 / Shift+F2 bookmarks, Alt+Z/T/H, font zoom, source scrolling
   useEffect(() => {
     return registerViewerKeyHandler((e, ctx) => {
       if (ctx.mod && e.key.toLowerCase() === 'f') {
@@ -1422,6 +1424,36 @@ export function TextViewer({
         !bookmarkSuite.exportOpen &&
         !ctx.isEditable
       ) {
+        const lower = e.key.toLowerCase();
+        if (e.altKey && !ctx.mod && !e.shiftKey && lower === 'z' && viewMode === 'source') {
+          e.preventDefault();
+          setWrap((w) => !w);
+          return true;
+        }
+        if (
+          e.altKey &&
+          !ctx.mod &&
+          !e.shiftKey &&
+          lower === 't' &&
+          viewMode === 'source' &&
+          adaptiveCapsRef.current.showTail
+        ) {
+          e.preventDefault();
+          tail.handleToggleTail();
+          return true;
+        }
+        if (
+          e.altKey &&
+          !ctx.mod &&
+          !e.shiftKey &&
+          lower === 'h' &&
+          viewMode !== 'markdown' &&
+          adaptiveCapsRef.current.showTimeline
+        ) {
+          e.preventDefault();
+          timeline.setHistogramOpen((open) => !open);
+          return true;
+        }
         if (isZoomInShortcut(e)) {
           e.preventDefault();
           const next = adjustFontSize(1);
@@ -1488,6 +1520,8 @@ export function TextViewer({
     focusedLine,
     lines,
     viewMode,
+    tail.handleToggleTail,
+    timeline.setHistogramOpen,
     scrollByLines,
     adjustFontSize,
     resetFontSize,
@@ -1855,6 +1889,10 @@ export function TextViewer({
       searchFilter.searchHits.length,
     ],
   );
+  adaptiveCapsRef.current = {
+    showTail: adaptiveCaps.showTail,
+    showTimeline: adaptiveCaps.showTimeline,
+  };
 
   const syntaxLang = useMemo<SyntaxLanguage | null>(
     () =>

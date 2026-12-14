@@ -973,6 +973,56 @@ export function PdfViewer({
     persistPdfState,
   ]);
 
+  // Bucketed scrollbar hit markers (at most 160 ticks) for active search matches
+  const searchTrackMarkers = useMemo(() => {
+    if (
+      !info ||
+      info.page_count === 0 ||
+      search.highlightsMuted ||
+      search.searchMatches.length === 0
+    ) {
+      return [];
+    }
+    const MAX_BUCKETS = 160;
+    const buckets = new Map<
+      number,
+      { ratio: number; matchIndex: number; pageIndex: number; active: boolean }
+    >();
+    const totalHeight = continuousRowLayout.totalHeight;
+    for (let i = 0; i < search.searchMatches.length; i += 1) {
+      const m = search.searchMatches[i];
+      let ratio = 0.5;
+      if (isContinuousLayout && totalHeight > 0) {
+        const rIdx = continuousRowLayout.pageToRow[m.page_index] ?? 0;
+        const rowOff = continuousRowLayout.rowOffsets[rIdx] ?? 0;
+        const rowH = continuousRowLayout.rowHeights[rIdx] ?? 0;
+        const yFrac = m.rects.length > 0 ? Math.max(0, Math.min(1, m.rects[0].y)) : 0.5;
+        ratio = Math.max(0, Math.min(1, (rowOff + rowH * yFrac) / totalHeight));
+      } else if (info.page_count > 1) {
+        ratio = Math.max(0, Math.min(1, m.page_index / (info.page_count - 1)));
+      }
+      const bucket = Math.round(ratio * (MAX_BUCKETS - 1));
+      const isActive = i === search.activeMatchIdx;
+      const existing = buckets.get(bucket);
+      if (!existing || isActive) {
+        buckets.set(bucket, {
+          ratio,
+          matchIndex: i,
+          pageIndex: m.page_index,
+          active: isActive,
+        });
+      }
+    }
+    return Array.from(buckets.values());
+  }, [
+    info,
+    search.highlightsMuted,
+    search.searchMatches,
+    search.activeMatchIdx,
+    isContinuousLayout,
+    continuousRowLayout,
+  ]);
+
   // Keep active Fit Width / Fit Page in sync with stage resize, rotation, layout, or trim change
   const fitPageDep = isContinuousLayout ? 0 : currentPage;
   useEffect(() => {
@@ -2294,6 +2344,31 @@ export function PdfViewer({
               </div>
             )}
           </div>
+          {searchTrackMarkers.length > 0 && !presentationOpen && (
+            <div
+              data-testid="pdf-search-scrollbar-markers"
+              role="group"
+              aria-label={t('pdf_viewer.search_markers_label')}
+              className="pointer-events-none absolute inset-y-2 end-0.5 z-20 w-2.5"
+            >
+              {searchTrackMarkers.map((marker) => (
+                <button
+                  key={`${marker.matchIndex}-${marker.active ? 'a' : 'n'}`}
+                  type="button"
+                  data-testid={marker.active ? 'pdf-search-marker-active' : 'pdf-search-marker'}
+                  aria-label={t('pdf_viewer.page_number', { page: marker.pageIndex + 1 })}
+                  title={t('pdf_viewer.page_number', { page: marker.pageIndex + 1 })}
+                  onClick={() => search.focusSearchMatch(search.searchMatches, marker.matchIndex)}
+                  style={{ top: `${(marker.ratio * 100).toFixed(2)}%` }}
+                  className={`pointer-events-auto absolute inset-x-0 -translate-y-1/2 rounded-full transition-transform hover:scale-y-150 ${
+                    marker.active
+                      ? 'z-10 h-1.5 bg-[var(--ov-accent)]'
+                      : 'h-1 bg-amber-400/85 dark:bg-amber-300/80'
+                  }`}
+                />
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Side-by-Side Comparison Split View */}

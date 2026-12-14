@@ -2,7 +2,11 @@ import { act, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EpubViewer } from '../components/EpubViewer';
-import { parsePersistedEpubState } from '../components/epub/epubPagination';
+import {
+  computeFontStack,
+  parseEpubFontFamily,
+  parsePersistedEpubState,
+} from '../components/epub/epubPagination';
 import {
   clearEpubOrphanTightening,
   scheduleEpubOrphanTightening,
@@ -2659,9 +2663,11 @@ describe('EpubViewer component', () => {
     expect(article.style.getPropertyValue('--ov-epub-fs')).toBe('17px');
     expect(article.style.getPropertyValue('--ov-epub-lh')).toBe('1.75');
 
-    // Picking a family overrides the book's fonts; the cycle starts from the book's own.
+    // Picking a family overrides the book's fonts; the dropdown starts on the book's own.
     fireEvent.click(frameScreen.getByLabelText('Appearance'));
-    fireEvent.click(frameScreen.getByText('Publisher Font'));
+    const fontSelect = frameScreen.getByTestId('epub-font-select') as HTMLSelectElement;
+    expect(fontSelect.value).toBe('publisher');
+    fireEvent.change(fontSelect, { target: { value: 'serif' } });
     expect(article).toHaveAttribute('data-ov-font', 'override');
     expect(article.style.getPropertyValue('--ov-epub-font')).toBe('Georgia, serif');
 
@@ -2683,6 +2689,12 @@ describe('EpubViewer component', () => {
       'serif',
     );
     expect(parsePersistedEpubState({})?.fontFamily).toBe('publisher');
+    expect(parseEpubFontFamily('system:Georgia')).toBe('system:Georgia');
+    expect(parseEpubFontFamily('system:Georgia; color: red')).toBeNull();
+    expect(computeFontStack('system:Microsoft YaHei')).toBe('"Microsoft YaHei", sans-serif');
+    expect(parsePersistedEpubState({ fontFamily: 'system:Cambria', typographyVersion: 2 })?.fontFamily).toBe(
+      'system:Cambria',
+    );
     expect(parsePersistedEpubState({})?.footnoteDisplay).toBe('popup');
     expect(parsePersistedEpubState({ footnoteDisplay: 'inline' })?.footnoteDisplay).toBe('inline');
   });
@@ -4023,5 +4035,94 @@ describe('EpubViewer component', () => {
     expect(errBanner).toHaveTextContent(
       'This e-book is protected by DRM. OmniView currently supports DRM-free EPUB files only.',
     );
+  });
+
+  it('R1-D: supports Ctrl+D quick bookmark and promotes prev/next chapter buttons on layer 1 in paginated mode', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'R1-D Book',
+      author: 'Ada',
+      publisher: '',
+      language: 'en',
+      description: '',
+      unique_identifier: 'id-r1d',
+      cover_href: null,
+      pub_date: '',
+      rights: '',
+      subjects: [],
+      epub_version: '3.0',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      rendition_spread: 'auto',
+      total_spine_bytes: 200,
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'c0', href: 'c0.xhtml', media_type: 'application/xhtml+xml', linear: true, properties: '', byte_len: 100 },
+        { index: 1, id: 'c1', href: 'c1.xhtml', media_type: 'application/xhtml+xml', linear: true, properties: '', byte_len: 100 },
+      ],
+      toc: [],
+      landmarks: [],
+      page_list: [],
+      writing_mode_hint: 'horizontal-tb',
+      direction_hint: 'ltr',
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, spineIndex) => ({
+      spine_index: spineIndex,
+      title: spineIndex === 0 ? 'Chapter One' : 'Chapter Two',
+      href: `c${spineIndex}.xhtml`,
+      linear: true,
+      html: `<p data-ov-block="0">${spineIndex === 0 ? 'First chapter body.' : 'Second chapter body.'}</p>`,
+      css: '',
+      is_fixed_layout: false,
+      fixed_viewport: null,
+      root: { html: {}, body: {} },
+      prev_index: spineIndex > 0 ? spineIndex - 1 : null,
+      next_index: spineIndex < 1 ? spineIndex + 1 : null,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const upsertSpy = vi.spyOn(engineClient, 'docUpsertBookmark').mockResolvedValue({
+      id: 'bm-r1d',
+      title: 'Chapter One',
+      anchor: { kind: 'epub_cfi', spine_index: 0, cfi: '/6/2!/4/2:0' },
+      created_at: 1,
+      preview: '',
+      stale: false,
+    });
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer
+          tab={{
+            ...baseEpubTab,
+            doc_id: 90,
+            view_state: { layout: 'single', spineIndex: 0, blockIndex: 0 },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(await frameScreen.findByText('First chapter body.')).toBeInTheDocument();
+
+    // In paginated mode, prev/next chapter buttons are directly on layer 1 (outside More menu)
+    const bar = frameScreen.getByTestId('viewer-document-bar');
+    expect(within(bar).getByTestId('epub-prev-chapter-btn')).toBeDisabled();
+    const nextChBtn = within(bar).getByTestId('epub-next-chapter-btn');
+    expect(nextChBtn).not.toBeDisabled();
+
+    // Ctrl+D saves a bookmark at the current EPUB position
+    fireEvent.keyDown(window, { key: 'd', ctrlKey: true });
+    await waitFor(() => {
+      expect(upsertSpy).toHaveBeenCalledWith(
+        90,
+        null,
+        expect.stringContaining('Chapter One'),
+        expect.objectContaining({ kind: 'epub_cfi', spine_index: 0 }),
+      );
+    });
+
+    // Clicking promoted next-chapter loads Chapter Two directly
+    fireEvent.click(nextChBtn);
+    expect(await frameScreen.findByText('Second chapter body.')).toBeInTheDocument();
   });
 });

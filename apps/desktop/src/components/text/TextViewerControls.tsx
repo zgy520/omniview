@@ -290,7 +290,7 @@ export function TextViewerControls({
               <button
                 type="button"
                 data-testid="tail-toggle-btn"
-                title={tailEnabled ? t('text_viewer.tail_following') : t('text_viewer.tail_toggle')}
+                title={`${tailEnabled ? t('text_viewer.tail_following') : t('text_viewer.tail_toggle')} (Alt+T)`}
                 onClick={onToggleTail}
                 className={`ov-btn-ghost ${tailEnabled ? 'ov-btn-ghost-active' : ''}`}
               >
@@ -393,9 +393,12 @@ export function TextViewerControls({
                 }`}
               >
                 <span>{t('text_viewer.histogram_toggle')}</span>
-                {(histogramOpen || hasSelectedTimeRange) && (
-                  <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>
-                )}
+                <span className="flex items-center gap-1.5">
+                  {(histogramOpen || hasSelectedTimeRange) && (
+                    <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>
+                  )}
+                  <kbd className="ov-kbd">Alt+H</kbd>
+                </span>
               </button>
             )}
             {showExportItem && (

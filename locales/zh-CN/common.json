@@ -755,7 +755,10 @@
     "section_layout": "页面布局",
     "save_as_default": "设为默认",
     "saved_as_default": "已设为默认",
-    "reset_typography": "重置排版"
+    "reset_typography": "重置排版",
+    "font_select_label": "阅读字体",
+    "font_group_presets": "预设字体",
+    "font_group_system": "系统字体"
   },
   "plugin": {
     "pdf_title": "恢复内置 PDF 渲染引擎",
@@ -932,7 +935,8 @@
     "nav_back_short": "返回",
     "nav_forward_short": "前进",
     "reset_rotation_tooltip": "点击重置旋转角度为 0°",
-    "section_tool": "指针工具"
+    "section_tool": "指针工具",
+    "search_markers_label": "搜索命中位置标记"
   },
   "office_viewer": {
     "loading": "正在打开 Office 文档...",

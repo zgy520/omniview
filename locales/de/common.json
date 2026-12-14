@@ -755,7 +755,10 @@
     "section_layout": "Seitenlayout",
     "save_as_default": "Als Standard",
     "saved_as_default": "Gespeichert",
-    "reset_typography": "Zurücksetzen"
+    "reset_typography": "Zurücksetzen",
+    "font_select_label": "Leseschriftart",
+    "font_group_presets": "Voreinstellungen",
+    "font_group_system": "Systemschriften"
   },
   "plugin": {
     "pdf_title": "Integrierte PDF-Engine wiederherstellen",
@@ -932,7 +935,8 @@
     "nav_back_short": "Zurück",
     "nav_forward_short": "Vorwärts",
     "reset_rotation_tooltip": "Klicken, um Drehung auf 0° zurückzusetzen",
-    "section_tool": "Zeigerwerkzeug"
+    "section_tool": "Zeigerwerkzeug",
+    "search_markers_label": "Suchtreffer-Markierungen"
   },
   "office_viewer": {
     "loading": "Office-Dokument wird geöffnet...",

@@ -88,7 +88,10 @@ export function useTextTail({
   useEffect(() => {
     if (!tailEnabled) return;
     let active = true;
+    let inFlight = false;
     const timer = window.setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
       void engineClient
         .textPollTail(docId)
         .then((resp) => {
@@ -173,8 +176,11 @@ export function useTextTail({
             void actionsRef.current.loadViewport(nextStart, 0);
           }
         })
-        .catch(() => {});
-    }, 600);
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    }, 250);
     return () => {
       active = false;
       window.clearInterval(timer);

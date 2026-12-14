@@ -300,11 +300,41 @@ export function PdfViewerControls({
           )}
         </div>
 
-        {/* 2. Shared More Tools Popover (Rotate, History, Tool, Split, Reading Guide, Presentation) */}
+        {/* 2. Split View & Presentation Mode promoted to layer 1 */}
+        <button
+          type="button"
+          data-testid="pdf-split-toggle"
+          aria-pressed={splitOpen}
+          aria-label={t('pdf_viewer.split_pane_title')}
+          onClick={() => {
+            setOpenToolbarMenu('none');
+            onToggleSplit();
+          }}
+          className={`ov-btn-ghost ov-md-tool shrink-0 ${
+            splitOpen ? 'ov-btn-ghost-active' : ''
+          }`}
+        >
+          <IconSplitPane size={14} />
+        </button>
+
+        <button
+          type="button"
+          data-testid="pdf-presentation-btn"
+          aria-label={`${t('pdf_viewer.presentation_mode')} (F5)`}
+          onClick={() => {
+            setOpenToolbarMenu('none');
+            onOpenPresentation();
+          }}
+          className="ov-btn-ghost ov-md-tool shrink-0"
+        >
+          <IconPresentation size={14} />
+        </button>
+
+        {/* 3. Shared More Tools Popover (Rotate, Tool, Reading Guide) */}
         <ViewerMoreMenu
           wrapRef={moreToolsWrapRef}
           open={openToolbarMenu === 'more'}
-          active={splitOpen || readingGuideOpen}
+          active={readingGuideOpen}
           label={t('pdf_viewer.more_tools')}
           onToggle={() =>
             setOpenToolbarMenu((cur) => (cur === 'more' ? 'none' : 'more'))
@@ -383,24 +413,6 @@ export function PdfViewerControls({
 
               <div className="ov-menu-separator" />
 
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={splitOpen}
-                data-testid="pdf-split-toggle"
-                onClick={() => {
-                  onToggleSplit();
-                  setOpenToolbarMenu('none');
-                }}
-                className={`ov-menu-item justify-between ${splitOpen ? 'ov-menu-item-active' : ''}`}
-              >
-                <span className="flex items-center gap-2">
-                  <IconSplitPane size={13} />
-                  <span>{t('pdf_viewer.split_pane_title')}</span>
-                </span>
-                {splitOpen && <span aria-hidden="true">✓</span>}
-              </button>
-
               <div className="flex items-center gap-1">
                 <button
                   type="button"
@@ -434,23 +446,6 @@ export function PdfViewerControls({
                   </button>
                 )}
               </div>
-
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="pdf-presentation-btn"
-                onClick={() => {
-                  onOpenPresentation();
-                  setOpenToolbarMenu('none');
-                }}
-                className="ov-menu-item justify-between"
-              >
-                <span className="flex items-center gap-2">
-                  <IconPresentation size={13} />
-                  <span>{t('pdf_viewer.presentation_mode')}</span>
-                </span>
-                <kbd className="ov-kbd">F5</kbd>
-              </button>
         </ViewerMoreMenu>
       </ViewerDocumentBar>
 

@@ -744,8 +744,7 @@ describe('PdfViewer component', () => {
       expect(screen.getByTestId('pdf-landing-flash-3')).toBeInTheDocument();
     });
 
-    // 2) Toggle Split View via More Tools menu -> independent page stepping, outline send-to-split, and close
-    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+    // 2) Toggle Split View directly on layer 1 -> independent page stepping, outline send-to-split, and close
     fireEvent.click(await screen.findByTestId('pdf-split-toggle'));
     const splitPane = await screen.findByTestId('pdf-split-pane');
     expect(within(splitPane).getByTestId('pdf-split-page-indicator')).toHaveTextContent('4 / 6');
@@ -1078,7 +1077,6 @@ describe('PdfViewer component', () => {
     // 4) Split pane + Trim Margins fetches contentBox for off-screen splitPage (page 3)
     fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
     fireEvent.click(await screen.findByTestId('pdf-trim-margins-btn'));
-    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
     fireEvent.click(await screen.findByTestId('pdf-split-toggle'));
     await screen.findByTestId('pdf-split-pane');
     fireEvent.click(screen.getByTestId('pdf-split-next'));
@@ -1429,6 +1427,10 @@ describe('PdfViewer component', () => {
       expect(sidebar.style.width).toBe('256px');
 
       // 4) Compact toolbar dropdowns are mutually exclusive and dismiss on Escape
+      // Split & Presentation are promoted to layer 1 of the document bar (R1-D)
+      expect(screen.getByTestId('pdf-split-toggle')).toBeInTheDocument();
+      expect(screen.getByTestId('pdf-presentation-btn')).toBeInTheDocument();
+
       fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
       const viewMenu = await screen.findByTestId('pdf-view-menu');
       expect(within(viewMenu).getByTestId('pdf-trim-margins-btn')).toBeInTheDocument();
@@ -1436,7 +1438,7 @@ describe('PdfViewer component', () => {
       fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
       expect(screen.queryByTestId('pdf-view-menu')).toBeNull();
       const moreMenu = await screen.findByTestId('pdf-more-tools-menu');
-      expect(within(moreMenu).getByTestId('pdf-presentation-btn')).toBeInTheDocument();
+      expect(within(moreMenu).getByTestId('pdf-reading-guide-toggle')).toBeInTheDocument();
 
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(screen.queryByTestId('pdf-more-tools-menu')).toBeNull();
@@ -2684,6 +2686,100 @@ describe('PdfViewer component', () => {
       expect(screen.queryByTestId('pdf-page-low-0')).not.toBeInTheDocument();
     });
     expect(screen.getByTestId('pdf-page-hi-0').getAttribute('alt')).toBeTruthy();
+
+    unmount();
+  });
+
+  it('R1-D: renders clickable scrollbar search hit markers and promotes split/presentation buttons to layer 1', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'pdfGetInitialInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 4,
+      title: 'Search Markers PDF',
+      initial_pages: makePdfPages(4),
+      encrypted: false,
+      details_complete: true,
+    });
+    vi.spyOn(engineClient, 'pdfGetDocumentDetails').mockResolvedValue({
+      page_count: 4,
+      pages: makePdfPages(4),
+      outline: [],
+      metadata: {
+        title: 'Search Markers PDF',
+        author: null,
+        subject: null,
+        keywords: null,
+        creator: null,
+        producer: null,
+        creation_date: null,
+        mod_date: null,
+        pdf_version: '1.7',
+        permissions: 0,
+        encrypted: false,
+      },
+      attachments: [],
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfSearchDetailed').mockResolvedValue({
+      total_matches: 2,
+      truncated: false,
+      scanned_no_text: false,
+      matches: [
+        {
+          page_index: 0,
+          snippet_before: 'First ',
+          snippet_match: 'hit',
+          snippet_after: ' on page 1',
+          rects: [{ x: 0.1, y: 0.2, w: 0.2, h: 0.05 }],
+        },
+        {
+          page_index: 3,
+          snippet_before: 'Second ',
+          snippet_match: 'hit',
+          snippet_after: ' on page 4',
+          rects: [{ x: 0.1, y: 0.8, w: 0.2, h: 0.05 }],
+        },
+      ],
+    });
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 112 }} />
+      </I18nextProvider>,
+    );
+
+    await screen.findByTestId('pdf-page-visual-0');
+
+    // Promoted Split & Presentation buttons live on layer 1 without opening More Tools
+    expect(screen.getByTestId('pdf-split-toggle')).toBeInTheDocument();
+    expect(screen.getByTestId('pdf-presentation-btn')).toBeInTheDocument();
+
+    // Open search and submit query -> scrollbar markers appear
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchInput = await screen.findByTestId('pdf-search-input');
+    fireEvent.change(searchInput, { target: { value: 'hit' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+
+    const markerTrack = await screen.findByTestId('pdf-search-scrollbar-markers');
+    const activeMarker = within(markerTrack).getByTestId('pdf-search-marker-active');
+    const inactiveMarker = within(markerTrack).getByTestId('pdf-search-marker');
+    expect(activeMarker).toBeInTheDocument();
+    expect(inactiveMarker).toBeInTheDocument();
+
+    // Clicking the page-4 marker jumps focus to that hit
+    fireEvent.click(inactiveMarker);
+    await waitFor(() => {
+      expect(within(markerTrack).getByTestId('pdf-search-marker-active')).toHaveAttribute(
+        'title',
+        expect.stringContaining('4'),
+      );
+    });
 
     unmount();
   });

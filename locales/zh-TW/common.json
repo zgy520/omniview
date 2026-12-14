@@ -755,7 +755,10 @@
     "section_layout": "頁面布局",
     "save_as_default": "設為預設",
     "saved_as_default": "已設為預設",
-    "reset_typography": "重設排版"
+    "reset_typography": "重設排版",
+    "font_select_label": "閱讀字體",
+    "font_group_presets": "預設字體",
+    "font_group_system": "系統字體"
   },
   "plugin": {
     "pdf_title": "修復內建 PDF 算繪引擎",
@@ -932,7 +935,8 @@
     "nav_back_short": "返回",
     "nav_forward_short": "前進",
     "reset_rotation_tooltip": "點擊重設旋轉角度為 0°",
-    "section_tool": "指標工具"
+    "section_tool": "指標工具",
+    "search_markers_label": "搜尋命中位置標記"
   },
   "office_viewer": {
     "loading": "正在開啟 Office 文件...",

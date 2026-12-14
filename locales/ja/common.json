@@ -755,7 +755,10 @@
     "section_layout": "ページレイアウト",
     "save_as_default": "既定に設定",
     "saved_as_default": "既定に保存済",
-    "reset_typography": "設定を戻す"
+    "reset_typography": "設定を戻す",
+    "font_select_label": "閲覧フォント",
+    "font_group_presets": "プリセット",
+    "font_group_system": "システムフォント"
   },
   "plugin": {
     "pdf_title": "組み込み PDF エンジンを修復",
@@ -932,7 +935,8 @@
     "nav_back_short": "戻る",
     "nav_forward_short": "進む",
     "reset_rotation_tooltip": "クリックして回転を 0° にリセット",
-    "section_tool": "ポインターツール"
+    "section_tool": "ポインターツール",
+    "search_markers_label": "検索一致位置マーカー"
   },
   "office_viewer": {
     "loading": "Office ドキュメントを開いています...",

@@ -755,7 +755,10 @@
     "section_layout": "페이지 레이아웃",
     "save_as_default": "기본값 설정",
     "saved_as_default": "기본값 저장됨",
-    "reset_typography": "모두 초기화"
+    "reset_typography": "모두 초기화",
+    "font_select_label": "읽기 글꼴",
+    "font_group_presets": "프리셋",
+    "font_group_system": "시스템 글꼴"
   },
   "plugin": {
     "pdf_title": "내장 PDF 엔진 복구",
@@ -932,7 +935,8 @@
     "nav_back_short": "뒤로",
     "nav_forward_short": "앞으로",
     "reset_rotation_tooltip": "클릭하여 회전을 0°로 초기화",
-    "section_tool": "포인터 도구"
+    "section_tool": "포인터 도구",
+    "search_markers_label": "검색 일치 위치 표시"
   },
   "office_viewer": {
     "loading": "Office 문서 여는 중...",

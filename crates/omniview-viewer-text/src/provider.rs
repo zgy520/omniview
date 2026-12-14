@@ -42,13 +42,14 @@ impl DocumentProvider for TextViewerProvider {
 
     fn match_extension(&self, ext: &str) -> Option<String> {
         match ext {
-            "txt" | "log" | "md" | "markdown" | "json" | "csv" | "tsv" | "rs" | "ts" | "tsx"
-            | "js" | "py" | "toml" | "yaml" | "yml" | "xml" | "html" | "css" | "gitignore"
-            | "dockerignore" | "npmignore" | "eslintignore" | "prettierignore" | "cursorignore"
-            | "hgignore" | "ignore" | "gitattributes" | "diff" | "patch" | "ini" | "cfg"
-            | "conf" | "env" | "properties" | "plist" | "csproj" | "xaml" | "pom" => {
-                Some(ext.to_string())
-            }
+            "txt" | "log" | "md" | "markdown" | "json" | "jsonl" | "ndjson" | "jsonc" | "json5"
+            | "csv" | "tsv" | "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "c"
+            | "cpp" | "cc" | "cxx" | "h" | "hpp" | "hh" | "go" | "java" | "kt" | "kts" | "cs"
+            | "sh" | "bash" | "zsh" | "ps1" | "bat" | "cmd" | "sql" | "toml" | "yaml" | "yml"
+            | "xml" | "html" | "htm" | "css" | "scss" | "less" | "gitignore" | "dockerignore"
+            | "npmignore" | "eslintignore" | "prettierignore" | "cursorignore" | "hgignore"
+            | "ignore" | "gitattributes" | "diff" | "patch" | "ini" | "cfg" | "conf" | "env"
+            | "properties" | "plist" | "csproj" | "xaml" | "pom" => Some(ext.to_string()),
             _ => None,
         }
     }
@@ -91,4 +92,26 @@ pub(crate) fn looks_like_text(sample: &[u8]) -> bool {
         .filter(|&&b| b < 0x20 && b != b'\n' && b != b'\r' && b != b'\t')
         .count();
     ctrl_count * 20 <= sample.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_common_source_and_log_extensions_in_stage_one() {
+        let provider = TextViewerProvider::new(None);
+        for ext in [
+            "c", "cpp", "cc", "cxx", "h", "hpp", "go", "java", "kt", "cs", "jsx", "mjs", "cjs",
+            "sh", "bash", "ps1", "bat", "sql", "jsonl", "ndjson", "jsonc", "json5", "scss", "less",
+            "htm",
+        ] {
+            assert_eq!(
+                provider.match_extension(ext),
+                Some(ext.to_string()),
+                "expected extension .{ext} to match TextViewerProvider"
+            );
+        }
+        assert_eq!(provider.match_extension("pdf"), None);
+    }
 }

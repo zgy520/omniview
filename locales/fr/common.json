@@ -755,7 +755,10 @@
     "section_layout": "Mise en page",
     "save_as_default": "Par défaut",
     "saved_as_default": "Enregistré",
-    "reset_typography": "Réinitialiser"
+    "reset_typography": "Réinitialiser",
+    "font_select_label": "Police de lecture",
+    "font_group_presets": "Préréglages",
+    "font_group_system": "Polices système"
   },
   "plugin": {
     "pdf_title": "Restaurer le moteur PDF intégré",
@@ -932,7 +935,8 @@
     "nav_back_short": "Précédent",
     "nav_forward_short": "Suivant",
     "reset_rotation_tooltip": "Cliquer pour réinitialiser la rotation à 0°",
-    "section_tool": "Outil pointeur"
+    "section_tool": "Outil pointeur",
+    "search_markers_label": "Marqueurs de résultats de recherche"
   },
   "office_viewer": {
     "loading": "Ouverture du document Office...",

@@ -755,7 +755,10 @@
     "section_layout": "Page Layout",
     "save_as_default": "Set as Default",
     "saved_as_default": "Saved as Default",
-    "reset_typography": "Reset All"
+    "reset_typography": "Reset All",
+    "font_select_label": "Reading font",
+    "font_group_presets": "Presets",
+    "font_group_system": "System fonts"
   },
   "plugin": {
     "pdf_title": "Restore Bundled PDF Engine",
@@ -932,7 +935,8 @@
     "nav_back_short": "Back",
     "nav_forward_short": "Forward",
     "reset_rotation_tooltip": "Click to reset rotation to 0°",
-    "section_tool": "Pointer Tool"
+    "section_tool": "Pointer Tool",
+    "search_markers_label": "Search match markers"
   },
   "office_viewer": {
     "loading": "Opening Office document...",

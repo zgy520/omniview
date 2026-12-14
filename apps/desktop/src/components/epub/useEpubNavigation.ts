@@ -52,6 +52,7 @@ interface EpubNavigationOptions {
   onFindStep?: (delta: -1 | 1) => void;
   onPrint?: () => void;
   onToggleProperties?: () => void;
+  onAddBookmark?: () => void;
 }
 
 /**
@@ -75,6 +76,7 @@ export function useEpubNavigation({
   onFindStep,
   onPrint,
   onToggleProperties,
+  onAddBookmark,
 }: EpubNavigationOptions) {
   const {
     layout,
@@ -133,8 +135,8 @@ export function useEpubNavigation({
     startTime: number;
   } | null>(null);
   const suppressClickUntilRef = useRef<number>(0);
-  const actionsRef = useRef({ onFindStep, onPrint, onToggleProperties });
-  actionsRef.current = { onFindStep, onPrint, onToggleProperties };
+  const actionsRef = useRef({ onFindStep, onPrint, onToggleProperties, onAddBookmark });
+  actionsRef.current = { onFindStep, onPrint, onToggleProperties, onAddBookmark };
   const isRtlProgression =
     writingMode === 'vertical'
       ? verticalDirection === 'rl'
@@ -480,6 +482,11 @@ export function useEpubNavigation({
       }
       if (ctx.isEditable) {
         return false;
+      }
+      if (ctx.mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        actionsRef.current.onAddBookmark?.();
+        return true;
       }
       if (isZoomInShortcut(e)) {
         e.preventDefault();

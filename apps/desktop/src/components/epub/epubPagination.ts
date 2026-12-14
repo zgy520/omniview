@@ -250,14 +250,7 @@ export function parsePersistedEpubState(
     typeof raw.typographyVersion === 'number' && Number.isFinite(raw.typographyVersion)
       ? raw.typographyVersion
       : 1;
-  const storedFamily: EpubFontFamily | null =
-    raw.fontFamily === 'publisher' ||
-    raw.fontFamily === 'serif' ||
-    raw.fontFamily === 'sans' ||
-    raw.fontFamily === 'system_sans' ||
-    raw.fontFamily === 'mono'
-      ? raw.fontFamily
-      : null;
+  const storedFamily: EpubFontFamily | null = parseEpubFontFamily(raw.fontFamily);
   // Before version 2 `serif` was the default every book started with, not a reader's choice.
   const fontFamily: EpubFontFamily =
     storedFamily === null ||
@@ -525,15 +518,116 @@ export function buildEpubTocTree(items: ReadonlyArray<EpubTocItem>): EpubTocTree
   return roots;
 }
 
+export interface EpubSystemFontOption {
+  name: string;
+  fallback: 'serif' | 'sans-serif' | 'monospace';
+}
+
+export const EPUB_SYSTEM_READING_FONT_CANDIDATES: readonly EpubSystemFontOption[] = [
+  { name: 'Georgia', fallback: 'serif' },
+  { name: 'Cambria', fallback: 'serif' },
+  { name: 'Palatino Linotype', fallback: 'serif' },
+  { name: 'Times New Roman', fallback: 'serif' },
+  { name: 'Segoe UI', fallback: 'sans-serif' },
+  { name: 'Calibri', fallback: 'sans-serif' },
+  { name: 'Inter', fallback: 'sans-serif' },
+  { name: 'Microsoft YaHei', fallback: 'sans-serif' },
+  { name: 'SimSun', fallback: 'serif' },
+  { name: 'FangSong', fallback: 'serif' },
+  { name: 'KaiTi', fallback: 'serif' },
+  { name: 'Noto Serif CJK SC', fallback: 'serif' },
+  { name: 'Noto Sans CJK SC', fallback: 'sans-serif' },
+  { name: 'PingFang SC', fallback: 'sans-serif' },
+  { name: 'Hiragino Sans', fallback: 'sans-serif' },
+  { name: 'Yu Mincho', fallback: 'serif' },
+  { name: 'Malgun Gothic', fallback: 'sans-serif' },
+  { name: 'Cascadia Code', fallback: 'monospace' },
+  { name: 'Consolas', fallback: 'monospace' },
+];
+
+const SAFE_FONT_NAME_RE = /^[\p{L}\p{N} ._-]{1,64}$/u;
+
+export function sanitizeSystemFontName(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !SAFE_FONT_NAME_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function parseEpubFontFamily(raw: unknown): EpubFontFamily | null {
+  if (typeof raw !== 'string') return null;
+  if (
+    raw === 'publisher' ||
+    raw === 'serif' ||
+    raw === 'sans' ||
+    raw === 'system_sans' ||
+    raw === 'mono'
+  ) {
+    return raw;
+  }
+  if (raw.startsWith('system:')) {
+    const safe = sanitizeSystemFontName(raw.slice('system:'.length));
+    return safe ? (`system:${safe}` as EpubFontFamily) : null;
+  }
+  return null;
+}
+
+let cachedSystemReadingFonts: EpubSystemFontOption[] | null = null;
+
+/**
+ * Probes which curated reading fonts are actually installed on the local OS using Canvas 2D
+ * text-width comparison (zero permission prompts, zero external dependencies). Returns an empty
+ * list when Canvas 2D is unavailable (e.g. jsdom unit tests).
+ */
+export function detectAvailableSystemReadingFonts(): EpubSystemFontOption[] {
+  if (cachedSystemReadingFonts !== null) return cachedSystemReadingFonts;
+  if (typeof document === 'undefined') return [];
+  try {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      cachedSystemReadingFonts = [];
+      return cachedSystemReadingFonts;
+    }
+    const sample = 'mmmmmmmmmmlliWW中文字体0123456789';
+    const baseFamilies = ['monospace', 'serif', 'sans-serif'] as const;
+    const baseWidths = baseFamilies.map((base) => {
+      ctx.font = `48px ${base}`;
+      return ctx.measureText(sample).width;
+    });
+    const detected: EpubSystemFontOption[] = [];
+    for (const candidate of EPUB_SYSTEM_READING_FONT_CANDIDATES) {
+      const differs = baseFamilies.some((base, i) => {
+        ctx.font = `48px "${candidate.name}", ${base}`;
+        return Math.abs(ctx.measureText(sample).width - baseWidths[i]) > 0.5;
+      });
+      if (differs) {
+        detected.push(candidate);
+      }
+    }
+    cachedSystemReadingFonts = detected;
+    return detected;
+  } catch {
+    cachedSystemReadingFonts = [];
+    return cachedSystemReadingFonts;
+  }
+}
+
 /**
  * Reader font stack for the chosen family, or `undefined` to leave the article unstyled so the
  * publisher's own `body` font (or the reader's layered default) applies.
  *
- * Only Latin families are named; CJK and other scripts fall through to the generic family, which
- * the WebView resolves per content language (`lang` on the article). Naming a specific CJK font
- * would force, e.g., Simplified Chinese glyph shapes onto Japanese or Traditional Chinese text.
+ * Only Latin families are named for built-in presets; CJK and other scripts fall through to the
+ * generic family, which the WebView resolves per content language (`lang` on the article).
+ * Explicit `system:<FontName>` selections are validated against a strict character allowlist.
  */
 export function computeFontStack(fontFamily: EpubFontFamily): string | undefined {
+  if (fontFamily.startsWith('system:')) {
+    const safe = sanitizeSystemFontName(fontFamily.slice('system:'.length));
+    if (!safe) return undefined;
+    const match = EPUB_SYSTEM_READING_FONT_CANDIDATES.find((c) => c.name === safe);
+    const fallback = match?.fallback ?? 'serif';
+    return `"${safe}", ${fallback}`;
+  }
   switch (fontFamily) {
     case 'publisher':
       return undefined;

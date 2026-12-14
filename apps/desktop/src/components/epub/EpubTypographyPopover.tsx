@@ -1,5 +1,7 @@
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
+  EpubBuiltInFontFamily,
   EpubFontFamily,
   EpubFontWeight,
   EpubFootnoteDisplay,
@@ -11,7 +13,12 @@ import type {
   EpubVerticalStepMode,
   EpubWritingMode,
 } from '../../types/epub';
-import { LINE_HEIGHTS, MARGIN_VALUES } from './epubPagination';
+import {
+  detectAvailableSystemReadingFonts,
+  LINE_HEIGHTS,
+  MARGIN_VALUES,
+  sanitizeSystemFontName,
+} from './epubPagination';
 import { formatDecimal, formatInteger } from './epubFormat';
 
 const LAYOUT_OPTIONS: { id: EpubLayoutMode; key: string }[] = [
@@ -61,7 +68,13 @@ interface EpubTypographyPopoverProps {
   onResetTypography?: () => void;
 }
 
-const FONT_CYCLE: EpubFontFamily[] = ['publisher', 'serif', 'sans', 'system_sans', 'mono'];
+const FONT_PRESET_OPTIONS: { id: EpubBuiltInFontFamily; key: string }[] = [
+  { id: 'publisher', key: 'epub_viewer.font_publisher' },
+  { id: 'serif', key: 'epub_viewer.font_serif' },
+  { id: 'sans', key: 'epub_viewer.font_sans' },
+  { id: 'system_sans', key: 'epub_viewer.font_system_sans' },
+  { id: 'mono', key: 'epub_viewer.font_mono' },
+];
 
 export function EpubTypographyPopover({
   isFixedLayout,
@@ -108,21 +121,17 @@ export function EpubTypographyPopover({
   const lineHeight = LINE_HEIGHTS[lineHeightIdx] ?? 1.75;
   const padPx = MARGIN_VALUES[marginLevel] ?? 40;
 
-  const fontLabelKey =
-    fontFamily === 'publisher'
-      ? 'epub_viewer.font_publisher'
-      : fontFamily === 'mono'
-        ? 'epub_viewer.font_mono'
-        : fontFamily === 'system_sans'
-          ? 'epub_viewer.font_system_sans'
-          : fontFamily === 'sans'
-            ? 'epub_viewer.font_sans'
-            : 'epub_viewer.font_serif';
-
-  const cycleFont = () => {
-    const idx = FONT_CYCLE.indexOf(fontFamily);
-    onChangeFontFamily(FONT_CYCLE[(idx + 1) % FONT_CYCLE.length]);
-  };
+  const systemFonts = useMemo(() => {
+    const detected = detectAvailableSystemReadingFonts();
+    const names = detected.map((f) => f.name);
+    if (fontFamily.startsWith('system:')) {
+      const current = sanitizeSystemFontName(fontFamily.slice('system:'.length));
+      if (current && !names.includes(current)) {
+        return [current, ...names];
+      }
+    }
+    return names;
+  }, [fontFamily]);
 
   return (
     <div
@@ -210,13 +219,30 @@ export function EpubTypographyPopover({
       </div>
 
       <div className="grid grid-cols-2 gap-1.5">
-        <button
-          type="button"
-          onClick={cycleFont}
-          className="rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 py-1.5 text-center transition-colors hover:bg-[var(--ov-popover-hover)]"
+        <select
+          data-testid="epub-font-select"
+          aria-label={t('epub_viewer.font_select_label')}
+          value={fontFamily}
+          onChange={(e) => onChangeFontFamily(e.target.value as EpubFontFamily)}
+          className="min-w-0 w-full truncate rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 py-1.5 text-xs text-[var(--ov-popover-fg)] transition-colors hover:bg-[var(--ov-popover-hover)] focus:border-[var(--ov-accent)] focus:outline-none"
         >
-          {t(fontLabelKey)}
-        </button>
+          <optgroup label={t('epub_viewer.font_group_presets')}>
+            {FONT_PRESET_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {t(opt.key)}
+              </option>
+            ))}
+          </optgroup>
+          {systemFonts.length > 0 && (
+            <optgroup label={t('epub_viewer.font_group_system')}>
+              {systemFonts.map((name) => (
+                <option key={name} value={`system:${name}`}>
+                  {name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
         <div className="ov-segmented">
           <button
             type="button"

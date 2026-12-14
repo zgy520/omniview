@@ -119,7 +119,7 @@ export function EpubViewerMenu({
 
   const showPageStepper = isPaginated || writingMode === 'vertical';
   const showSplitOption = !isFixedLayout && Boolean(book && book.spine_count > 0);
-  const showMoreMenu = showPageStepper || showSplitOption;
+  const showMoreMenu = showSplitOption;
 
   return (
     <ViewerDocumentBar docId={docId}>
@@ -148,6 +148,69 @@ export function EpubViewerMenu({
           <IconChevronRight size={13} />
         </button>
       </div>
+
+      {/* 0b. Promoted Prev/Next Chapter buttons when bottom stepper is occupied by page turns */}
+      {showPageStepper && (
+        <>
+          <div className="ov-divider shrink-0" />
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              data-testid="epub-prev-chapter-btn"
+              disabled={!chapter || chapter.prev_index === null}
+              onClick={() => {
+                if (chapter?.prev_index !== null && chapter) {
+                  void loadChapter(chapter.prev_index, 0, null, 'start');
+                }
+              }}
+              aria-label={t('epub_viewer.prev_chapter')}
+              className="ov-btn-ghost ov-md-tool disabled:opacity-35"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M18 17l-5-5 5-5" />
+                <path d="M11 17l-5-5 5-5" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              data-testid="epub-next-chapter-btn"
+              disabled={!chapter || chapter.next_index === null}
+              onClick={() => {
+                if (chapter?.next_index !== null && chapter) {
+                  void loadChapter(chapter.next_index, 0, null, 'start');
+                }
+              }}
+              aria-label={t('epub_viewer.next_chapter')}
+              className="ov-btn-ghost ov-md-tool disabled:opacity-35"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M6 17l5-5-5-5" />
+                <path d="M13 17l5-5-5-5" />
+              </svg>
+            </button>
+          </div>
+        </>
+      )}
 
       <div className="ov-divider shrink-0" />
 
@@ -232,72 +295,30 @@ export function EpubViewerMenu({
             menuTestId="epub-more-tools-menu"
             menuClassName="w-60"
           >
-            {showPageStepper && (
-              <div className="grid grid-cols-2 gap-1 px-0.5 pb-1">
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="epub-prev-chapter-btn"
-                  disabled={!chapter || chapter.prev_index === null}
-                  onClick={() => {
-                    if (chapter?.prev_index !== null && chapter) {
-                      void loadChapter(chapter.prev_index, 0, null, 'start');
-                    }
-                    setOpenToolbarMenu('none');
-                  }}
-                  aria-label={t('epub_viewer.prev_chapter')}
-                  title={t('epub_viewer.prev_chapter')}
-                  className="ov-btn-ghost min-w-0 justify-center text-[11px] disabled:opacity-35"
-                >
-                  <span className="truncate">{t('epub_viewer.prev_chapter')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="epub-next-chapter-btn"
-                  disabled={!chapter || chapter.next_index === null}
-                  onClick={() => {
-                    if (chapter?.next_index !== null && chapter) {
-                      void loadChapter(chapter.next_index, 0, null, 'start');
-                    }
-                    setOpenToolbarMenu('none');
-                  }}
-                  aria-label={t('epub_viewer.next_chapter')}
-                  title={t('epub_viewer.next_chapter')}
-                  className="ov-btn-ghost min-w-0 justify-center text-[11px] disabled:opacity-35"
-                >
-                  <span className="truncate">{t('epub_viewer.next_chapter')}</span>
-                </button>
-              </div>
-            )}
-
             {showSplitOption && (
-              <>
-                {showPageStepper && <div className="ov-menu-separator" />}
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={splitOpen}
-                  data-testid="epub-split-toggle-btn"
-                  onClick={() => {
-                    setSplitOpen((prev) => {
-                      if (!prev) {
-                        setSplitSpineIndex(spineIndex);
-                        setSplitFragment(null);
-                      }
-                      return !prev;
-                    });
-                    setOpenToolbarMenu('none');
-                  }}
-                  className={`ov-menu-item justify-between ${splitOpen ? 'ov-menu-item-active' : ''}`}
-                >
-                  <span className="flex items-center gap-2">
-                    <IconSplitPane size={13} />
-                    <span>{t('epub_viewer.split_toggle')}</span>
-                  </span>
-                  {splitOpen && <span aria-hidden="true">✓</span>}
-                </button>
-              </>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={splitOpen}
+                data-testid="epub-split-toggle-btn"
+                onClick={() => {
+                  setSplitOpen((prev) => {
+                    if (!prev) {
+                      setSplitSpineIndex(spineIndex);
+                      setSplitFragment(null);
+                    }
+                    return !prev;
+                  });
+                  setOpenToolbarMenu('none');
+                }}
+                className={`ov-menu-item justify-between ${splitOpen ? 'ov-menu-item-active' : ''}`}
+              >
+                <span className="flex items-center gap-2">
+                  <IconSplitPane size={13} />
+                  <span>{t('epub_viewer.split_toggle')}</span>
+                </span>
+                {splitOpen && <span aria-hidden="true">✓</span>}
+              </button>
             )}
           </ViewerMoreMenu>
         )}
