@@ -57,11 +57,12 @@ impl OmniViewEngine {
         query: Option<&str>,
         request_id: u64,
     ) -> Result<AssetPayload, AppError> {
-        let (session, doc_uri) = self.get_session_with_uri(doc_id)?;
-        let provider = session
+        let call = self.begin_doc_call(doc_id, request_id, None)?;
+        let provider = call
+            .session
             .as_asset_provider()
             .ok_or_else(AppError::unsupported_format)?;
-        let ctx = self.make_invoke_context(doc_id, &doc_uri, request_id);
+        let ctx = self.invoke_context(doc_id, &call.uri, request_id, call.cancel);
         provider.read_asset(sub_path, query, &ctx)
     }
 
@@ -73,14 +74,12 @@ impl OmniViewEngine {
         let (expected_kind, doc_id, sub_path) = parse_asset_uri_path(path)?;
         let request_id = extract_request_id(query);
         let res = (|| {
-            let (session, doc_uri) = self.get_session_with_uri(doc_id)?;
-            if session.viewer_kind() != expected_kind {
-                return Err(AppError::unsupported_format());
-            }
-            let provider = session
+            let call = self.begin_doc_call(doc_id, request_id, Some(&expected_kind))?;
+            let provider = call
+                .session
                 .as_asset_provider()
                 .ok_or_else(AppError::unsupported_format)?;
-            let ctx = self.make_invoke_context(doc_id, &doc_uri, request_id);
+            let ctx = self.invoke_context(doc_id, &call.uri, request_id, call.cancel);
             provider.read_asset(&sub_path, query, &ctx)
         })();
         Some(res)
@@ -95,14 +94,12 @@ impl OmniViewEngine {
     ) -> Option<Result<AssetPayload, AppError>> {
         let (doc_id, internal_path) = parse_epub_resource_route(path)?;
         let res = (|| {
-            let (session, doc_uri) = self.get_session_with_uri(doc_id)?;
-            if session.viewer_kind() != "epub" {
-                return Err(AppError::unsupported_format());
-            }
-            let provider = session
+            let call = self.begin_doc_call(doc_id, 0, Some("epub"))?;
+            let provider = call
+                .session
                 .as_asset_provider()
                 .ok_or_else(AppError::unsupported_format)?;
-            let ctx = self.make_invoke_context(doc_id, &doc_uri, 0);
+            let ctx = self.invoke_context(doc_id, &call.uri, 0, call.cancel);
             provider.read_asset(&internal_path, query, &ctx)
         })();
         Some(res)

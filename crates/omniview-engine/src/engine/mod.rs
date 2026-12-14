@@ -121,56 +121,93 @@ pub(super) struct OpenDocSession {
     pub(super) session: Arc<dyn DocumentSession>,
 }
 
+/// An open document looked up for one engine call, with the cancel token of that call.
+pub(super) struct DocCall {
+    pub(super) session: Arc<dyn DocumentSession>,
+    pub(super) uri: ResourceUri,
+    pub(super) cancel: CancelToken,
+}
+
 const MAX_PRE_CANCELLED_IDS: usize = 256;
 /// How long a pre-cancel (cancel arriving before its task registers) is
 /// remembered. After this, the ID is forgotten so a later, unrelated task
 /// reusing the ID is not cancelled by a stale request.
 const PRE_CANCEL_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Cancellation bookkeeping for engine calls.
+///
+/// A call with a non-zero `request_id` can be cancelled through `request_cancel`. A call bound
+/// to an open document is also tracked under its `doc_id`, whatever its `request_id` (including
+/// 0), so `doc_close` cancels every task that document still has running.
 #[derive(Default)]
 pub(super) struct TaskCancelRegistry {
     /// request_id -> (generation, handle). A duplicate registration gets a
     /// fresh generation and cancels the previous owner instead of silently
     /// orphaning it; cleanup only removes its own generation.
     active: HashMap<u64, (u64, CancelHandle)>,
+    /// doc_id -> generation -> (request_id, handle) for calls bound to an open document.
+    doc_tasks: HashMap<u64, HashMap<u64, (u64, CancelHandle)>>,
     next_generation: u64,
     pre_cancelled: VecDeque<(u64, std::time::Instant)>,
 }
 
 impl TaskCancelRegistry {
     pub(super) fn register(registry: &Arc<Mutex<Self>>, request_id: u64) -> CancelToken {
+        Self::register_scoped(registry, request_id, None)
+    }
+
+    /// Registers the cancel token of one call. A non-zero `request_id` makes it cancellable
+    /// through [`Self::cancel`]; `doc_id` ties it to an open document for [`Self::cancel_doc`].
+    pub(super) fn register_scoped(
+        registry: &Arc<Mutex<Self>>,
+        request_id: u64,
+        doc_id: Option<u64>,
+    ) -> CancelToken {
+        if request_id == 0 && doc_id.is_none() {
+            return CancelToken::new();
+        }
         let (token, superseded) = {
             let mut guard = registry
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let now = std::time::Instant::now();
-            guard
-                .pre_cancelled
-                .retain(|(_, at)| now.duration_since(*at) < PRE_CANCEL_TTL);
-            if let Some(pos) = guard
-                .pre_cancelled
-                .iter()
-                .position(|(id, _)| *id == request_id)
-            {
-                guard.pre_cancelled.remove(pos);
-                let token = CancelToken::new();
-                token.cancel();
-                return token;
+            if request_id > 0 {
+                let now = std::time::Instant::now();
+                guard
+                    .pre_cancelled
+                    .retain(|(_, at)| now.duration_since(*at) < PRE_CANCEL_TTL);
+                if let Some(pos) = guard
+                    .pre_cancelled
+                    .iter()
+                    .position(|(id, _)| *id == request_id)
+                {
+                    guard.pre_cancelled.remove(pos);
+                    let token = CancelToken::new();
+                    token.cancel();
+                    return token;
+                }
             }
             guard.next_generation += 1;
             let generation = guard.next_generation;
             let weak_reg = Arc::downgrade(registry);
             let (token, handle) = CancelToken::with_cleanup(move || {
                 if let Some(reg) = weak_reg.upgrade() {
-                    let mut g = reg.lock().unwrap_or_else(|p| p.into_inner());
-                    // Only remove our own generation; a newer registration
-                    // for the same ID must survive our completion.
-                    if matches!(g.active.get(&request_id), Some((gen, _)) if *gen == generation) {
-                        g.active.remove(&request_id);
-                    }
+                    reg.lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .forget(request_id, doc_id, generation);
                 }
             });
-            let superseded = guard.active.insert(request_id, (generation, handle));
+            if let Some(doc_id) = doc_id {
+                guard
+                    .doc_tasks
+                    .entry(doc_id)
+                    .or_default()
+                    .insert(generation, (request_id, handle.clone()));
+            }
+            let superseded = if request_id > 0 {
+                guard.active.insert(request_id, (generation, handle))
+            } else {
+                None
+            };
             (token, superseded)
         };
         // A duplicate request_id supersedes the previous task: cancel it
@@ -179,6 +216,60 @@ impl TaskCancelRegistry {
             old_handle.cancel();
         }
         token
+    }
+
+    /// Drops the bookkeeping of a finished call. Only its own generation is removed; a newer
+    /// registration for the same request ID must survive this call's completion.
+    fn forget(&mut self, request_id: u64, doc_id: Option<u64>, generation: u64) {
+        if request_id > 0
+            && matches!(self.active.get(&request_id), Some((gen, _)) if *gen == generation)
+        {
+            self.active.remove(&request_id);
+        }
+        if let Some(doc_id) = doc_id {
+            if let Some(tasks) = self.doc_tasks.get_mut(&doc_id) {
+                tasks.remove(&generation);
+                if tasks.is_empty() {
+                    self.doc_tasks.remove(&doc_id);
+                }
+            }
+        }
+    }
+
+    /// Cancels every call still tracked for `doc_id` and unregisters their request IDs.
+    pub(super) fn cancel_doc(registry: &Arc<Mutex<Self>>, doc_id: u64) {
+        let handles = {
+            let mut guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(tasks) = guard.doc_tasks.remove(&doc_id) else {
+                return;
+            };
+            let mut handles = Vec::with_capacity(tasks.len());
+            for (generation, (request_id, handle)) in tasks {
+                if request_id > 0
+                    && matches!(guard.active.get(&request_id), Some((gen, _)) if *gen == generation)
+                {
+                    guard.active.remove(&request_id);
+                }
+                handles.push(handle);
+            }
+            handles
+        };
+        // Signal outside the mutex: a token's cleanup hook locks the registry again.
+        for handle in handles {
+            handle.cancel();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn doc_task_count(registry: &Arc<Mutex<Self>>, doc_id: u64) -> usize {
+        registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .doc_tasks
+            .get(&doc_id)
+            .map_or(0, HashMap::len)
     }
 
     pub(super) fn cancel(registry: &Arc<Mutex<Self>>, request_id: u64) {
@@ -377,9 +468,10 @@ impl Drop for OmniViewEngine {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut *guard)
         };
-        for (_, session) in sessions {
+        for (doc_id, session) in sessions {
             session.cancel_hash.cancel();
             session.cancel_index.cancel();
+            TaskCancelRegistry::cancel_doc(&self.tasks, doc_id);
         }
         self.scheduler.shutdown(true);
     }
@@ -421,17 +513,41 @@ impl OmniViewEngine {
         Ok((Arc::clone(&open.session), open.uri.clone()))
     }
 
-    pub(super) fn make_invoke_context<'a>(
+    /// Looks up an open document for one engine call and registers that call's cancel token
+    /// under it. Registration happens while the session map is locked, so a concurrent
+    /// `doc_close` either rejects the call (document gone) or cancels its token.
+    /// `expected_kind` rejects a document of another viewer kind before anything is registered.
+    pub(super) fn begin_doc_call(
+        &self,
+        doc_id: u64,
+        request_id: u64,
+        expected_kind: Option<&str>,
+    ) -> Result<DocCall, AppError> {
+        let guard = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let open = guard
+            .get(&doc_id)
+            .ok_or_else(|| AppError::internal(format!("unknown doc_id {doc_id}")))?;
+        if expected_kind.is_some_and(|kind| open.session.viewer_kind() != kind) {
+            return Err(AppError::unsupported_format());
+        }
+        let cancel = TaskCancelRegistry::register_scoped(&self.tasks, request_id, Some(doc_id));
+        Ok(DocCall {
+            session: Arc::clone(&open.session),
+            uri: open.uri.clone(),
+            cancel,
+        })
+    }
+
+    pub(super) fn invoke_context<'a>(
         &self,
         doc_id: u64,
         doc_uri: &'a ResourceUri,
         request_id: u64,
+        cancel: CancelToken,
     ) -> InvokeContext<'a> {
-        let cancel = if request_id > 0 {
-            self.register_cancellable_task(request_id)
-        } else {
-            CancelToken::new()
-        };
         InvokeContext {
             doc_id,
             doc_uri,
@@ -703,6 +819,9 @@ impl OmniViewEngine {
         let closed = if let Some(session) = removed {
             session.cancel_hash.cancel();
             session.cancel_index.cancel();
+            // Background work the closed document started (searches, filters, renders) must
+            // not keep running or keep the session alive after the tab is gone.
+            TaskCancelRegistry::cancel_doc(&self.tasks, doc_id);
             let closed_file_id = session.file_id.clone();
             let mut closed_guard = self
                 .recent_closed_files
@@ -745,9 +864,9 @@ impl OmniViewEngine {
         payload: serde_json::Value,
         request_id: u64,
     ) -> Result<serde_json::Value, AppError> {
-        let (session, doc_uri) = self.get_session_with_uri(doc_id)?;
-        let ctx = self.make_invoke_context(doc_id, &doc_uri, request_id);
-        session.invoke(action, payload, &ctx)
+        let call = self.begin_doc_call(doc_id, request_id, None)?;
+        let ctx = self.invoke_context(doc_id, &call.uri, request_id, call.cancel);
+        call.session.invoke(action, payload, &ctx)
     }
 
     /// Provider-level command dispatch for format actions not bound to an open `doc_id` (e.g. `image.prefetch`).
@@ -968,6 +1087,80 @@ mod registry_tests {
         // A later task reusing the ID is not cancelled by the consumed request.
         let token2 = TaskCancelRegistry::register(&registry, 9);
         assert!(!token2.is_cancelled());
+    }
+
+    #[test]
+    fn cancel_doc_cancels_only_that_documents_calls_and_unregisters_their_requests() {
+        let registry = Arc::new(Mutex::new(TaskCancelRegistry::default()));
+        let a_request = TaskCancelRegistry::register_scoped(&registry, 11, Some(1));
+        let a_untracked = TaskCancelRegistry::register_scoped(&registry, 0, Some(1));
+        let b_request = TaskCancelRegistry::register_scoped(&registry, 12, Some(2));
+        let unbound = TaskCancelRegistry::register(&registry, 13);
+        assert_eq!(TaskCancelRegistry::active_count(&registry), 3);
+        assert_eq!(TaskCancelRegistry::doc_task_count(&registry, 1), 2);
+
+        TaskCancelRegistry::cancel_doc(&registry, 1);
+        assert!(a_request.is_cancelled());
+        assert!(
+            a_untracked.is_cancelled(),
+            "calls without a request id are cancelled with their document"
+        );
+        assert!(!b_request.is_cancelled());
+        assert!(!unbound.is_cancelled());
+        assert_eq!(TaskCancelRegistry::doc_task_count(&registry, 1), 0);
+        assert_eq!(
+            TaskCancelRegistry::active_count(&registry),
+            2,
+            "the closed document's request id is unregistered at once"
+        );
+
+        // The closed document's tasks finishing later leave other bookkeeping intact.
+        drop(a_request);
+        drop(a_untracked);
+        assert_eq!(TaskCancelRegistry::active_count(&registry), 2);
+        assert_eq!(TaskCancelRegistry::doc_task_count(&registry, 2), 1);
+
+        drop(b_request);
+        drop(unbound);
+        assert_eq!(TaskCancelRegistry::active_count(&registry), 0);
+        assert_eq!(TaskCancelRegistry::doc_task_count(&registry, 2), 0);
+    }
+
+    #[test]
+    fn finished_document_calls_leave_no_bookkeeping() {
+        let registry = Arc::new(Mutex::new(TaskCancelRegistry::default()));
+        let token = TaskCancelRegistry::register_scoped(&registry, 0, Some(5));
+        assert_eq!(TaskCancelRegistry::doc_task_count(&registry, 5), 1);
+        drop(token);
+        assert!(registry.lock().unwrap().doc_tasks.is_empty());
+        // Closing a document with nothing running is a no-op.
+        TaskCancelRegistry::cancel_doc(&registry, 5);
+        assert_eq!(TaskCancelRegistry::active_count(&registry), 0);
+    }
+
+    #[test]
+    fn request_superseded_by_another_document_stays_with_its_new_owner() {
+        let registry = Arc::new(Mutex::new(TaskCancelRegistry::default()));
+        let first = TaskCancelRegistry::register_scoped(&registry, 7, Some(1));
+        let second = TaskCancelRegistry::register_scoped(&registry, 7, Some(2));
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
+        // Closing the first document must not unregister request 7, now owned by document 2.
+        TaskCancelRegistry::cancel_doc(&registry, 1);
+        assert!(!second.is_cancelled());
+        assert_eq!(TaskCancelRegistry::active_count(&registry), 1);
+        TaskCancelRegistry::cancel(&registry, 7);
+        assert!(second.is_cancelled());
+    }
+
+    #[test]
+    fn pre_cancelled_document_call_is_born_cancelled_without_bookkeeping() {
+        let registry = Arc::new(Mutex::new(TaskCancelRegistry::default()));
+        TaskCancelRegistry::cancel(&registry, 21);
+        let token = TaskCancelRegistry::register_scoped(&registry, 21, Some(3));
+        assert!(token.is_cancelled());
+        assert_eq!(TaskCancelRegistry::doc_task_count(&registry, 3), 0);
+        assert_eq!(TaskCancelRegistry::active_count(&registry), 0);
     }
 
     #[test]

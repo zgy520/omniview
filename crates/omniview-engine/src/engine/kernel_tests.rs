@@ -139,6 +139,37 @@ impl DocumentSession for MockSession {
                 });
                 Ok(serde_json::Value::Null)
             }
+            "mock.wait_for_cancel" => {
+                // Runs until cancelled; bounded so a failing test cannot leak the thread forever.
+                let cancel = ctx.cancel.clone();
+                let sink = Arc::clone(&ctx.sink);
+                let doc_id = ctx.doc_id;
+                let req_id = ctx.request_id;
+                std::thread::spawn(move || {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                    while std::time::Instant::now() < deadline {
+                        if cancel.is_cancelled() {
+                            sink.emit(EngineEvent::viewer_event(
+                                doc_id,
+                                "mock",
+                                "cancelled",
+                                Some(req_id),
+                                serde_json::json!({}),
+                            ));
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    sink.emit(EngineEvent::viewer_event(
+                        doc_id,
+                        "mock",
+                        "timed_out",
+                        Some(req_id),
+                        serde_json::json!({}),
+                    ));
+                });
+                Ok(serde_json::Value::Null)
+            }
             _ => Err(AppError::unsupported_action("mock", action)),
         }
     }
@@ -767,5 +798,159 @@ fn doc_close_last_session_trims_providers_while_non_empty_close_does_not() {
     assert_eq!(provider_trims.load(Ordering::SeqCst), 1);
 
     drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Mock engine over a temp root holding one `.mock` file per name; returns the opened doc IDs.
+fn open_mock_docs(
+    label: &str,
+    names: &[&str],
+) -> (OmniViewEngine, Arc<CaptureSink>, Vec<u64>, PathBuf) {
+    let root = std::env::temp_dir().join(format!("omniview_{label}_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = OmniViewEngine::builder(host, Arc::clone(&sink) as Arc<dyn EventSink>)
+        .unwrap()
+        .register_provider(Arc::new(MockProvider))
+        .build();
+    let doc_ids = names
+        .iter()
+        .map(|name| {
+            let path = root.join(format!("{name}.mock"));
+            fs::write(&path, name.as_bytes()).unwrap();
+            let uri = uri_from_local_path(&path).unwrap();
+            engine.doc_open(uri.as_str()).unwrap().doc_id
+        })
+        .collect();
+    (engine, sink, doc_ids, root)
+}
+
+fn saw_viewer_topic(sink: &CaptureSink, doc: u64, request: u64, wanted: &str) -> bool {
+    sink.events.lock().unwrap().iter().any(|e| {
+        matches!(
+            e,
+            EngineEvent::ViewerEvent { doc_id, request_id: Some(r), topic, .. }
+                if *doc_id == doc && *r == request && topic == wanted
+        )
+    })
+}
+
+fn wait_for_viewer_topic(sink: &CaptureSink, doc: u64, request: u64, wanted: &str) -> bool {
+    // Bounded by a deadline: background threads are slower on a busy machine.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if saw_viewer_topic(sink, doc, request, wanted) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+#[test]
+fn doc_close_cancels_tasks_still_running_for_that_document_only() {
+    let (engine, sink, docs, root) = open_mock_docs("close_cancels", &["a", "b"]);
+    let (a, b) = (docs[0], docs[1]);
+
+    engine
+        .doc_invoke(a, "mock.wait_for_cancel", serde_json::Value::Null, 701)
+        .unwrap();
+    engine
+        .doc_invoke(a, "mock.wait_for_cancel", serde_json::Value::Null, 0)
+        .unwrap();
+    engine
+        .doc_invoke(b, "mock.wait_for_cancel", serde_json::Value::Null, 702)
+        .unwrap();
+    assert_eq!(engine.active_cancellable_task_count(), 2);
+    assert_eq!(TaskCancelRegistry::doc_task_count(&engine.tasks, a), 2);
+
+    engine.doc_close(a).unwrap();
+    assert_eq!(
+        engine.active_cancellable_task_count(),
+        1,
+        "only the open document's request stays registered"
+    );
+    assert!(
+        wait_for_viewer_topic(&sink, a, 701, "cancelled"),
+        "a request-scoped task of the closed document is cancelled"
+    );
+    assert!(
+        wait_for_viewer_topic(&sink, a, 0, "cancelled"),
+        "a task started without a request id is cancelled too"
+    );
+    assert!(
+        !saw_viewer_topic(&sink, b, 702, "cancelled"),
+        "another document's task keeps running"
+    );
+
+    engine.request_cancel(702);
+    assert!(wait_for_viewer_topic(&sink, b, 702, "cancelled"));
+    engine.doc_close(b).unwrap();
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn call_admitted_before_doc_close_is_cancelled_and_later_calls_are_rejected() {
+    let (engine, _sink, docs, root) = open_mock_docs("close_race", &["race"]);
+    let doc = docs[0];
+
+    // A call looked up just before the close (its invoke has not started yet).
+    let call = engine.begin_doc_call(doc, 0, None).unwrap();
+    assert!(!call.cancel.is_cancelled());
+    engine.doc_close(doc).unwrap();
+    assert!(call.cancel.is_cancelled());
+    assert!(
+        engine.begin_doc_call(doc, 0, None).is_err(),
+        "a call arriving after the close is rejected"
+    );
+    drop(call);
+    assert_eq!(TaskCancelRegistry::doc_task_count(&engine.tasks, doc), 0);
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn finished_calls_and_asset_reads_leave_no_document_bookkeeping() {
+    let (engine, _sink, docs, root) = open_mock_docs("close_bookkeeping", &["doc"]);
+    let doc = docs[0];
+
+    engine
+        .doc_invoke(doc, "mock.echo", serde_json::json!({}), 0)
+        .unwrap();
+    engine
+        .doc_invoke(doc, "mock.echo", serde_json::json!({}), 801)
+        .unwrap();
+    engine.read_doc_asset(doc, "x", None, 0).unwrap();
+    engine
+        .read_asset_uri(&format!("/mock/{doc}/y"), Some("req=802"))
+        .expect("route matched")
+        .unwrap();
+    engine
+        .read_asset_uri(&format!("/pdf/{doc}/page/0"), Some("req=803"))
+        .expect("route matched")
+        .expect_err("a document of another viewer kind is rejected");
+    assert_eq!(TaskCancelRegistry::doc_task_count(&engine.tasks, doc), 0);
+    assert_eq!(engine.active_cancellable_task_count(), 0);
+
+    engine.doc_close(doc).unwrap();
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dropping_the_engine_cancels_tasks_of_open_documents() {
+    let (engine, sink, docs, root) = open_mock_docs("drop_cancels", &["open"]);
+    let doc = docs[0];
+
+    engine
+        .doc_invoke(doc, "mock.wait_for_cancel", serde_json::Value::Null, 0)
+        .unwrap();
+    drop(engine);
+    assert!(wait_for_viewer_topic(&sink, doc, 0, "cancelled"));
     let _ = fs::remove_dir_all(&root);
 }
