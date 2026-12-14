@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { DefaultViewportFitMode, TocSide } from '../store/appStore';
+import { defaultManifest } from '../i18n';
+import type { DefaultViewportFitMode, ThemePreference, TocSide } from '../store/appStore';
 import type { EntitlementStatus, GlobalHotkeyStatus } from '../types/engine';
 import { appErrorI18nKey, normalizeAppError, sanitizeErrorParamsForDisplay } from '../utils/appError';
 import { useModalFocusTrap } from '../utils/focusTrap';
@@ -9,6 +10,7 @@ import {
   DISMISS_PRIORITY,
   registerDismissible,
 } from '../utils/shortcut';
+import { THEME_SWATCHES } from '../utils/themeSwatches';
 
 // F1 and Alt+A are deliberately not offered: they collide with help and
 // menu mnemonics in other apps. A previously saved one still appears as the
@@ -48,6 +50,10 @@ interface SettingsModalProps {
   tocSide?: TocSide;
   onChangeTocSide?: (side: TocSide) => Promise<void>;
   onChangeDefaultFitMode?: (mode: DefaultViewportFitMode) => Promise<void>;
+  themePreference?: ThemePreference;
+  onChangeTheme?: (pref: ThemePreference) => void;
+  locale?: string;
+  onChangeLocale?: (code: string) => Promise<void>;
   allowOfflineToken?: boolean;
 }
 
@@ -72,6 +78,10 @@ export function SettingsModal({
   tocSide = 'left',
   onChangeTocSide,
   onChangeDefaultFitMode,
+  themePreference = 'system',
+  onChangeTheme,
+  locale,
+  onChangeLocale,
   allowOfflineToken = false,
 }: SettingsModalProps) {
   const { t } = useTranslation('common');
@@ -182,6 +192,83 @@ export function SettingsModal({
           </div>
         )}
         {statusMessage && <div className="text-xs text-green-600">{statusMessage}</div>}
+
+        {(onChangeTheme || onChangeLocale) && (
+          <div
+            data-testid="settings-appearance-section"
+            className="flex flex-col gap-3 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3 text-xs"
+          >
+            <div className="font-semibold text-[var(--ov-fg)]">
+              {t('settings.appearance_title')}
+            </div>
+            {onChangeTheme && (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--ov-muted)]">
+                    {t('app_shell.settings_theme')}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="settings-theme-system"
+                    aria-pressed={themePreference === 'system'}
+                    onClick={() => onChangeTheme('system')}
+                    className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                      themePreference === 'system'
+                        ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-fg)]'
+                        : 'border-[var(--ov-border)] text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)] hover:text-[var(--ov-fg)]'
+                    }`}
+                  >
+                    {t('themes.system')}
+                  </button>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {THEME_SWATCHES.map((sw) => (
+                    <button
+                      key={sw.id}
+                      type="button"
+                      data-testid={`settings-theme-${sw.id}`}
+                      aria-pressed={themePreference === sw.id}
+                      onClick={() => onChangeTheme(sw.id)}
+                      className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 transition-colors ${
+                        themePreference === sw.id
+                          ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-fg)]'
+                          : 'border-[var(--ov-border)] text-[var(--ov-fg)] hover:bg-[var(--ov-popover-hover)]'
+                      }`}
+                    >
+                      <span
+                        style={{ backgroundColor: sw.bg, color: sw.fg }}
+                        className="flex h-5 w-7 items-center justify-center rounded border border-[var(--ov-border)] text-[10px] font-semibold"
+                      >
+                        A
+                      </span>
+                      <span className="truncate text-[11px]">{t(`themes.${sw.id}`)}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {onChangeLocale && (
+              <label className="flex items-center justify-between gap-2 pt-0.5">
+                <span className="font-medium text-[var(--ov-muted)]">
+                  {t('app_shell.settings_language')}
+                </span>
+                <select
+                  data-testid="settings-language-select"
+                  aria-label={t('app_shell.settings_language')}
+                  value={locale ?? defaultManifest.default_locale}
+                  onChange={(e) => void runSetting(() => onChangeLocale(e.target.value))}
+                  className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+                >
+                  {defaultManifest.locales.map((loc) => (
+                    <option key={loc.code} value={loc.code}>
+                      {loc.native_name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
 
         {onChangeDefaultFitMode && (
           <div

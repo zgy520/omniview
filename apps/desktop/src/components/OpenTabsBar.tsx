@@ -687,10 +687,10 @@ export function OpenTabsBar({
           <button
             type="button"
             data-testid="tab-list-menu-btn"
-            aria-label={t('app_shell.close_other_tabs')}
+            aria-label={t('app_shell.tabs_all_open', { count: tabs.length })}
             title={t('app_shell.tabs_all_open', { count: tabs.length })}
             aria-expanded={tabMenuOpen}
-            aria-haspopup="menu"
+            aria-haspopup="dialog"
             onClick={onToggleTabMenu}
             className={`ov-btn-ghost h-6 gap-1 px-1.5 font-mono text-[11px] ${
               tabMenuOpen || hasOverflow ? 'text-[var(--ov-fg)]' : ''

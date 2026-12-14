@@ -82,7 +82,8 @@
     "action_book_edges": "Début / fin du livre",
     "action_text_bookmarks": "Basculer / parcourir les signets de ligne",
     "action_text_results_drawer": "Basculer le panneau des résultats",
-    "action_office_nav": "Naviguer entre diapositives / cellules"
+    "action_office_nav": "Naviguer entre diapositives / cellules",
+    "action_menubar": "Activer la barre de menus"
   },
   "home": {
     "title": "Prêt à afficher",
@@ -129,7 +130,16 @@
     "zoom": "Zoom",
     "zoom_in": "Zoom avant",
     "zoom_out": "Zoom arrière",
-    "zoom_reset": "Réinitialiser"
+    "zoom_reset": "Réinitialiser",
+    "context_menu": "Menu contextuel",
+    "quick_tools": "Outils rapides",
+    "recent_files": "Fichiers récents",
+    "recent_empty": "Aucun fichier récent",
+    "clear_recent": "Effacer les fichiers récents",
+    "settings": "Paramètres…",
+    "quit": "Quitter",
+    "help": "Aide",
+    "about": "À propos d’OmniView"
   },
   "ad": {
     "sponsored_badge": "Sponsorisé",
@@ -1090,6 +1100,11 @@
     "title": "Paramètres",
     "history_privacy_title": "Historique et confidentialité",
     "record_recent_toggle": "Enregistrer les fichiers récents",
-    "restore_session_toggle": "Restaurer les onglets de la session précédente"
+    "restore_session_toggle": "Restaurer les onglets de la session précédente",
+    "appearance_title": "Apparence et langue"
+  },
+  "about": {
+    "version": "Version {version}",
+    "edition_label": "Licence"
   }
 }

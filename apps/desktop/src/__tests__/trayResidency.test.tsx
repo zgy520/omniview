@@ -230,8 +230,9 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
       quit: 'Quit',
     });
 
-    fireEvent.click(screen.getByText('View'));
-    fireEvent.click(await screen.findByText('简体中文'));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const langSelect = await screen.findByTestId('settings-language-select');
+    fireEvent.change(langSelect, { target: { value: 'zh-CN' } });
     await waitFor(() => {
       expect(labelsSpy).toHaveBeenLastCalledWith({
         tooltip: 'OmniView',

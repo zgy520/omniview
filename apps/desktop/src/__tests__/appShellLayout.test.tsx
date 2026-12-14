@@ -355,15 +355,18 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
       expect(within(statusbar).queryByTestId('status-encoding-reset')).not.toBeInTheDocument();
     });
 
-    // 2. Switch to Image tab -> top menu stays stable, document bar and status swap cleanly
-    const topButtonCountBefore = within(commonMenu).getAllByRole('button').length;
+    // 2. Switch to Image tab -> top menu & quick toolbar stay stable, document bar and status swap cleanly
+    const quickToolbar = screen.getByTestId('shell-quick-toolbar');
+    const topButtonCountBefore = within(quickToolbar).getAllByRole('button').length;
+    const topMenuCountBefore = within(commonMenu).getAllByRole('menuitem').length;
     const imageTabBtn = screen.getByText('hero shot.png').closest('button');
     expect(imageTabBtn).toHaveClass('cursor-pointer');
     fireEvent.click(screen.getByText('hero shot.png'));
 
     expect(await screen.findByTestId('titlebar-filename')).toHaveTextContent('hero shot.png');
     expect(screen.getByTestId('titlebar-filepath')).toHaveTextContent('E:\\photos\\2026');
-    expect(within(commonMenu).getAllByRole('button')).toHaveLength(topButtonCountBefore);
+    expect(within(quickToolbar).getAllByRole('button')).toHaveLength(topButtonCountBefore);
+    expect(within(commonMenu).getAllByRole('menuitem')).toHaveLength(topMenuCountBefore);
 
     const imgDocBar = await screen.findByTestId('viewer-document-bar');
     await waitFor(() => {

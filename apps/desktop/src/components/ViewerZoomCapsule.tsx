@@ -1,4 +1,5 @@
-import type { Ref, RefObject } from 'react';
+import { useRef, type Ref, type RefObject } from 'react';
+import { handleMenuKeyDown, useMenuFocus } from '../utils/focusTrap';
 
 export interface ZoomFitOption {
   id: string;
@@ -68,6 +69,10 @@ export function ViewerZoomCapsule({
   menuWidthClass = 'w-48',
   menuAlign = 'end',
 }: ViewerZoomCapsuleProps) {
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  useMenuFocus(open, menuRef, triggerRef);
+
   return (
     <div ref={wrapRef} className="relative shrink-0">
       <div className="ov-segmented">
@@ -82,6 +87,7 @@ export function ViewerZoomCapsule({
           -
         </button>
         <button
+          ref={triggerRef}
           type="button"
           data-testid={triggerTestId}
           aria-label={zoomPresetsLabel}
@@ -108,33 +114,38 @@ export function ViewerZoomCapsule({
       </div>
       {open && (
         <div
+          ref={menuRef}
           data-testid={menuTestId}
           role="menu"
+          aria-label={zoomPresetsLabel}
+          onKeyDown={(e) => handleMenuKeyDown(menuRef.current, e)}
           className={`ov-popover absolute ${menuAlign === 'start' ? 'start-0' : 'end-0'} top-full z-40 mt-1 flex ${menuWidthClass} flex-col gap-0.5 rounded-lg p-1 text-xs`}
         >
-          {fitOptions.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              role="menuitem"
-              data-testid={opt.testId}
-              onClick={() => {
-                opt.onSelect();
-                onClose();
-              }}
-              className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
-                opt.active ? 'font-medium text-[var(--ov-fg)]' : 'text-[var(--ov-muted)]'
-              }`}
-            >
-              <span className="flex items-center gap-1.5">
-                <span>{opt.label}</span>
-                {opt.active && <span aria-hidden="true">✓</span>}
-              </span>
-              {opt.shortcut && <kbd className="ov-kbd">{opt.shortcut}</kbd>}
-            </button>
-          ))}
+          {fitOptions.map((opt) => {
+            const isRadio = opt.active !== undefined;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role={isRadio ? 'menuitemradio' : 'menuitem'}
+                aria-checked={isRadio ? Boolean(opt.active) : undefined}
+                data-testid={opt.testId}
+                onClick={() => {
+                  opt.onSelect();
+                  onClose();
+                }}
+                className={`ov-menu-item justify-between ${opt.active ? 'ov-menu-item-active' : ''}`}
+              >
+                <span className="flex items-center gap-1.5">
+                  <span>{opt.label}</span>
+                  {opt.active && <span aria-hidden="true">✓</span>}
+                </span>
+                {opt.shortcut && <kbd className="ov-kbd">{opt.shortcut}</kbd>}
+              </button>
+            );
+          })}
           {fitOptions.length > 0 && presets.length > 0 && (
-            <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
+            <div className="ov-menu-separator" />
           )}
           {presets.length > 0 && (
             <div className="grid grid-cols-3 gap-0.5 p-0.5">
@@ -142,7 +153,8 @@ export function ViewerZoomCapsule({
                 <button
                   key={preset.key}
                   type="button"
-                  role="menuitem"
+                  role="menuitemradio"
+                  aria-checked={Boolean(preset.active)}
                   data-testid={preset.testId}
                   onClick={() => {
                     preset.onSelect();

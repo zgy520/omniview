@@ -82,7 +82,8 @@
     "action_book_edges": "Buchanfang / -ende",
     "action_text_bookmarks": "Zeilen-Lesezeichen umschalten / springen",
     "action_text_results_drawer": "Suchergebnisleiste umschalten",
-    "action_office_nav": "Folien / Zellen navigieren"
+    "action_office_nav": "Folien / Zellen navigieren",
+    "action_menubar": "Menüleiste fokussieren"
   },
   "home": {
     "title": "Bereit zur Ansicht",
@@ -129,7 +130,16 @@
     "zoom": "Zoom",
     "zoom_in": "Vergrößern",
     "zoom_out": "Verkleinern",
-    "zoom_reset": "Zurücksetzen"
+    "zoom_reset": "Zurücksetzen",
+    "context_menu": "Kontextmenü",
+    "quick_tools": "Schnellwerkzeuge",
+    "recent_files": "Zuletzt geöffnet",
+    "recent_empty": "Keine letzten Dateien",
+    "clear_recent": "Verlauf leeren",
+    "settings": "Einstellungen…",
+    "quit": "Beenden",
+    "help": "Hilfe",
+    "about": "Über OmniView"
   },
   "ad": {
     "sponsored_badge": "Gesponsert",
@@ -1090,6 +1100,11 @@
     "title": "Einstellungen",
     "history_privacy_title": "Verlauf & Datenschutz",
     "record_recent_toggle": "Zuletzt geöffnete Dateien aufzeichnen",
-    "restore_session_toggle": "Offene Tabs der letzten Sitzung wiederherstellen"
+    "restore_session_toggle": "Offene Tabs der letzten Sitzung wiederherstellen",
+    "appearance_title": "Darstellung & Sprache"
+  },
+  "about": {
+    "version": "Version {version}",
+    "edition_label": "Lizenz"
   }
 }

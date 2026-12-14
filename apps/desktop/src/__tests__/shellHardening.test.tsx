@@ -575,7 +575,7 @@ describe('shell hardening (review item 9)', () => {
     vi.spyOn(engineClient, 'docOpen').mockResolvedValue(makeDoc(62, canonicalUri, 'Target.txt'));
 
     await renderApp();
-    fireEvent.click(screen.getByRole('button', { name: 'Open Files (Ctrl+O)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
 
     await waitFor(() => {
       expect(docCloseSpy).toHaveBeenCalledWith(62);
@@ -708,7 +708,7 @@ describe('shell hardening (review item 9)', () => {
     await waitFor(() => expect(docOpenSpy).toHaveBeenCalledTimes(1));
 
     // User manually opens the same URI while restore is still pending
-    fireEvent.click(screen.getByRole('button', { name: 'Open Files (Ctrl+O)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
     await waitFor(() => expect(docOpenSpy).toHaveBeenCalledTimes(2));
 
     // Manual open returns first (321), then session restore returns second (320)
@@ -760,7 +760,7 @@ describe('shell hardening (review item 9)', () => {
     await renderApp();
     await waitFor(() => expect(docOpenSpy).toHaveBeenCalledTimes(1));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open Files (Ctrl+O)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
     await waitFor(() => expect(docOpenSpy).toHaveBeenCalledTimes(2));
 
     // Session restore returns first (320), then manual open returns second (321)
@@ -906,7 +906,7 @@ describe('shell hardening (review item 9)', () => {
     });
 
     await renderApp();
-    fireEvent.click(screen.getByRole('button', { name: 'Open Files (Ctrl+O)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
 
     // ok2, ok4, ok5 become live and activeDocId promotes to ok2 while slow1 is still pending
     await waitFor(() => {
@@ -955,7 +955,7 @@ describe('shell hardening (review item 9)', () => {
     });
 
     await renderApp();
-    fireEvent.click(screen.getByRole('button', { name: 'Open Files (Ctrl+O)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
 
     await waitFor(() => {
       const st = useAppStore.getState();

@@ -205,82 +205,86 @@ export function TextViewerControls({
           </>
         ) : (
           <>
-            {info?.is_csv && (
-              <button
-                type="button"
-                onClick={onToggleCsvTable}
-                className={`ov-btn-ghost ${viewMode === 'csv_table' ? 'ov-btn-ghost-active' : ''}`}
-              >
-                {viewMode === 'csv_table'
-                  ? t('text_viewer.mode_source')
-                  : t('text_viewer.mode_csv_table')}
-              </button>
-            )}
+            {(() => {
+              const structuredMode: {
+                mode: TextViewMode;
+                labelKey: string;
+                toggleTestId?: string;
+                onToggle: () => void;
+              } | null = info?.is_csv
+                ? {
+                    mode: 'csv_table',
+                    labelKey: 'text_viewer.mode_csv_table',
+                    onToggle: onToggleCsvTable,
+                  }
+                : isJsonFile
+                  ? {
+                      mode: 'json_tree',
+                      labelKey: 'text_viewer.mode_json_tree',
+                      toggleTestId: 'json-tree-toggle-btn',
+                      onToggle: onToggleJsonTree,
+                    }
+                  : isIgnoreFile
+                    ? {
+                        mode: 'ignore_rules',
+                        labelKey: 'text_viewer.mode_ignore_rules',
+                        toggleTestId: 'ignore-rules-toggle-btn',
+                        onToggle: onToggleIgnoreRules,
+                      }
+                    : isConfigFile
+                      ? {
+                          mode: 'config_view',
+                          labelKey: 'text_viewer.mode_config_view',
+                          toggleTestId: 'config-view-toggle-btn',
+                          onToggle: onToggleConfigView,
+                        }
+                      : isXmlFile
+                        ? {
+                            mode: 'xml_tree',
+                            labelKey: 'text_viewer.mode_xml_tree',
+                            toggleTestId: 'xml-tree-toggle-btn',
+                            onToggle: onToggleXmlTree,
+                          }
+                        : isProseEligible
+                          ? {
+                              mode: 'prose_reader',
+                              labelKey: 'text_viewer.mode_prose_reader',
+                              toggleTestId: 'prose-reader-toggle-btn',
+                              onToggle: onToggleProseReader,
+                            }
+                          : null;
 
-            {isJsonFile && (
-              <button
-                type="button"
-                data-testid="json-tree-toggle-btn"
-                onClick={onToggleJsonTree}
-                className={`ov-btn-ghost ${viewMode === 'json_tree' ? 'ov-btn-ghost-active' : ''}`}
-              >
-                {viewMode === 'json_tree'
-                  ? t('text_viewer.mode_source')
-                  : t('text_viewer.mode_json_tree')}
-              </button>
-            )}
-
-            {isIgnoreFile && (
-              <button
-                type="button"
-                data-testid="ignore-rules-toggle-btn"
-                onClick={onToggleIgnoreRules}
-                className={`ov-btn-ghost ${viewMode === 'ignore_rules' ? 'ov-btn-ghost-active' : ''}`}
-              >
-                {viewMode === 'ignore_rules'
-                  ? t('text_viewer.mode_source')
-                  : t('text_viewer.mode_ignore_rules')}
-              </button>
-            )}
-
-            {isConfigFile && (
-              <button
-                type="button"
-                data-testid="config-view-toggle-btn"
-                onClick={onToggleConfigView}
-                className={`ov-btn-ghost ${viewMode === 'config_view' ? 'ov-btn-ghost-active' : ''}`}
-              >
-                {viewMode === 'config_view'
-                  ? t('text_viewer.mode_source')
-                  : t('text_viewer.mode_config_view')}
-              </button>
-            )}
-
-            {isXmlFile && (
-              <button
-                type="button"
-                data-testid="xml-tree-toggle-btn"
-                onClick={onToggleXmlTree}
-                className={`ov-btn-ghost ${viewMode === 'xml_tree' ? 'ov-btn-ghost-active' : ''}`}
-              >
-                {viewMode === 'xml_tree'
-                  ? t('text_viewer.mode_source')
-                  : t('text_viewer.mode_xml_tree')}
-              </button>
-            )}
-
-            {isProseEligible && (
-              <button
-                type="button"
-                data-testid="prose-reader-toggle-btn"
-                onClick={onToggleProseReader}
-                className={`ov-btn-ghost ${viewMode === 'prose_reader' ? 'ov-btn-ghost-active' : ''}`}
-              >
-                {viewMode === 'prose_reader'
-                  ? t('text_viewer.mode_source')
-                  : t('text_viewer.mode_prose_reader')}
-              </button>
-            )}
+              if (!structuredMode) return null;
+              const isStructured = viewMode === structuredMode.mode;
+              return (
+                <div
+                  role="group"
+                  aria-label={t(structuredMode.labelKey)}
+                  className="ov-segmented shrink-0"
+                >
+                  <button
+                    type="button"
+                    data-testid="text-mode-source-btn"
+                    aria-pressed={!isStructured}
+                    onClick={() => {
+                      if (isStructured) structuredMode.onToggle();
+                    }}
+                    className={`ov-seg-item ${!isStructured ? 'ov-seg-item-active' : ''}`}
+                  >
+                    {t('text_viewer.mode_source')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={structuredMode.toggleTestId}
+                    aria-pressed={isStructured}
+                    onClick={structuredMode.onToggle}
+                    className={`ov-seg-item ${isStructured ? 'ov-seg-item-active' : ''}`}
+                  >
+                    {t(structuredMode.labelKey)}
+                  </button>
+                </div>
+              );
+            })()}
 
             {adaptiveCaps.showTail && isSourceView && (
               <button
@@ -332,30 +336,34 @@ export function TextViewerControls({
               role="menuitemcheckbox"
               data-testid="bookmarks-toggle-btn"
               aria-checked={bookmarksOpen}
-              className="ov-menu-item"
+              className={`ov-menu-item justify-between ${bookmarksOpen ? 'ov-menu-item-active' : ''}`}
               onClick={() => runMenuAction(onToggleBookmarks)}
             >
-              {t('text_viewer.bookmarks_toggle')}
-              {bookmarkCount > 0 && ` (${bookmarkCount})`}
+              <span>
+                {t('text_viewer.bookmarks_toggle')}
+                {bookmarkCount > 0 && ` (${bookmarkCount})`}
+              </span>
+              {bookmarksOpen && <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>}
             </button>
             {markdown && adaptiveCaps.showTail && (
               <button
                 type="button"
                 role="menuitemcheckbox"
                 aria-checked={tailEnabled}
-                className="ov-menu-item"
+                className={`ov-menu-item justify-between ${tailEnabled ? 'ov-menu-item-active' : ''}`}
                 onClick={() => runMenuAction(onToggleTail)}
               >
-                {t('text_viewer.tail_toggle')}
+                <span>{t('text_viewer.tail_toggle')}</span>
+                {tailEnabled && <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>}
               </button>
             )}
-            <div className="my-0.5 border-t border-[var(--ov-border-subtle)]" />
+            <div className="ov-menu-separator" />
             <button
               type="button"
               role="menuitem"
               data-testid="goto-toggle-btn"
               onClick={onOpenGoTo}
-              className="ov-menu-item flex items-center justify-between gap-3 text-start"
+              className="ov-menu-item justify-between gap-3"
             >
               <span>{t('text_viewer.goto_toggle')}</span>
               <kbd className="ov-kbd">Ctrl+G</kbd>
@@ -363,26 +371,30 @@ export function TextViewerControls({
             {adaptiveCaps.showFoldStacks && (
               <button
                 type="button"
-                role="menuitem"
+                role="menuitemcheckbox"
+                aria-checked={foldAllStacks}
                 data-testid="fold-stacks-toggle-btn"
                 onClick={onToggleFoldAllStacks}
-                className="ov-menu-item flex items-center justify-between gap-3 text-start"
+                className={`ov-menu-item justify-between gap-3 ${foldAllStacks ? 'ov-menu-item-active' : ''}`}
               >
                 <span>{t('text_viewer.fold_stacks')}</span>
-                {foldAllStacks && <span className="text-[11px] font-semibold">✓</span>}
+                {foldAllStacks && <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>}
               </button>
             )}
             {adaptiveCaps.showTimeline && (
               <button
                 type="button"
-                role="menuitem"
+                role="menuitemcheckbox"
+                aria-checked={histogramOpen || hasSelectedTimeRange}
                 data-testid="histogram-toggle-btn"
                 onClick={onToggleHistogram}
-                className="ov-menu-item flex items-center justify-between gap-3 text-start"
+                className={`ov-menu-item justify-between gap-3 ${
+                  histogramOpen || hasSelectedTimeRange ? 'ov-menu-item-active' : ''
+                }`}
               >
                 <span>{t('text_viewer.histogram_toggle')}</span>
                 {(histogramOpen || hasSelectedTimeRange) && (
-                  <span className="text-[11px] font-semibold">✓</span>
+                  <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>
                 )}
               </button>
             )}
@@ -392,23 +404,24 @@ export function TextViewerControls({
                 role="menuitem"
                 data-testid="export-toggle-btn"
                 onClick={onOpenExport}
-                className="ov-menu-item flex items-center justify-between gap-3 text-start"
+                className="ov-menu-item justify-between gap-3"
               >
                 <span>{t('text_viewer.export_toggle')}</span>
               </button>
             )}
             {adaptiveCaps.showLogModeToggleInTools && (
               <>
-                <div className="my-0.5 border-t border-[var(--ov-border-subtle)]" />
+                <div className="ov-menu-separator" />
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitemcheckbox"
+                  aria-checked={forceLogMode}
                   data-testid="log-mode-toggle-btn"
                   onClick={onToggleForceLogMode}
-                  className="ov-menu-item flex items-center justify-between gap-3 text-start"
+                  className={`ov-menu-item justify-between gap-3 ${forceLogMode ? 'ov-menu-item-active' : ''}`}
                 >
                   <span>{t('text_viewer.log_mode_toggle')}</span>
-                  {forceLogMode && <span className="text-[11px] font-semibold">✓</span>}
+                  {forceLogMode && <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>}
                 </button>
               </>
             )}

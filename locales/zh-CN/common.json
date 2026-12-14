@@ -82,7 +82,8 @@
     "action_book_edges": "全书首章 / 末章",
     "action_text_bookmarks": "开关 / 跳转行书签",
     "action_text_results_drawer": "开关搜索结果抽屉",
-    "action_office_nav": "切换幻灯片 / 移动单元格"
+    "action_office_nav": "切换幻灯片 / 移动单元格",
+    "action_menubar": "聚焦顶部菜单栏"
   },
   "home": {
     "title": "准备就绪",
@@ -129,7 +130,16 @@
     "zoom": "缩放",
     "zoom_in": "放大",
     "zoom_out": "缩小",
-    "zoom_reset": "重置"
+    "zoom_reset": "重置",
+    "context_menu": "上下文菜单",
+    "quick_tools": "快捷工具",
+    "recent_files": "最近打开",
+    "recent_empty": "暂无最近文件",
+    "clear_recent": "清空最近记录",
+    "settings": "设置…",
+    "quit": "退出",
+    "help": "帮助",
+    "about": "关于 OmniView"
   },
   "ad": {
     "sponsored_badge": "推广赞助",
@@ -1090,6 +1100,11 @@
     "title": "设置",
     "history_privacy_title": "历史记录与隐私",
     "record_recent_toggle": "记录最近打开的文件历史",
-    "restore_session_toggle": "启动时自动恢复上次未关闭的标签页"
+    "restore_session_toggle": "启动时自动恢复上次未关闭的标签页",
+    "appearance_title": "外观与语言"
+  },
+  "about": {
+    "version": "版本 {version}",
+    "edition_label": "当前授权"
   }
 }

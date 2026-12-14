@@ -82,7 +82,8 @@
     "action_book_edges": "書籍の先頭 / 末尾",
     "action_text_bookmarks": "行ブックマークの切替 / 移動",
     "action_text_results_drawer": "検索結果ドロワーの切替",
-    "action_office_nav": "スライド / セルの移動"
+    "action_office_nav": "スライド / セルの移動",
+    "action_menubar": "メニューバーにフォーカス"
   },
   "home": {
     "title": "表示の準備完了",
@@ -129,7 +130,16 @@
     "zoom": "ズーム",
     "zoom_in": "拡大",
     "zoom_out": "縮小",
-    "zoom_reset": "リセット"
+    "zoom_reset": "リセット",
+    "context_menu": "コンテキストメニュー",
+    "quick_tools": "クイックツール",
+    "recent_files": "最近開いたファイル",
+    "recent_empty": "最近のファイルはありません",
+    "clear_recent": "履歴をクリア",
+    "settings": "設定…",
+    "quit": "終了",
+    "help": "ヘルプ",
+    "about": "OmniView について"
   },
   "ad": {
     "sponsored_badge": "スポンサー",
@@ -1090,6 +1100,11 @@
     "title": "設定",
     "history_privacy_title": "履歴とプライバシー",
     "record_recent_toggle": "最近使ったファイルを記録する",
-    "restore_session_toggle": "起動時に前回のタブを復元する"
+    "restore_session_toggle": "起動時に前回のタブを復元する",
+    "appearance_title": "外観と言語"
+  },
+  "about": {
+    "version": "バージョン {version}",
+    "edition_label": "ライセンス"
   }
 }

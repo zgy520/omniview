@@ -60,7 +60,9 @@ export function ShortcutCheatsheetModal({
         { keys: 'Ctrl+O', labelKey: 'toolbar.open_file' },
         { keys: 'Ctrl+R', labelKey: 'app_shell.reload_file' },
         { keys: 'Ctrl+K', labelKey: 'palette.button_label' },
+        { keys: 'Ctrl+,', labelKey: 'settings.title' },
         { keys: 'Ctrl+/ · ?', labelKey: 'shortcuts.title' },
+        { keys: 'F10', labelKey: 'shortcuts.action_menubar' },
         { keys: 'F11', labelKey: 'app_shell.zen_mode' },
         { keys: 'Esc', labelKey: 'shortcuts.action_dismiss' },
         ...(snapshotShortcut

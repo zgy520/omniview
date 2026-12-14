@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { handleMenuKeyDown, useMenuFocus } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import {
   IconChevronLeft,
@@ -115,7 +116,11 @@ export function PdfViewerControls({
   const { t, i18n } = useTranslation('common');
   const [openToolbarMenu, setOpenToolbarMenu] = useState<'none' | 'view' | 'more'>('none');
   const viewMenuWrapRef = useRef<HTMLDivElement | null>(null);
+  const viewMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const viewMenuRef = useRef<HTMLDivElement | null>(null);
   const moreToolsWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useMenuFocus(openToolbarMenu === 'view', viewMenuRef, viewMenuTriggerRef);
 
   useEffect(() => {
     if (openToolbarMenu === 'none') return;
@@ -142,9 +147,38 @@ export function PdfViewerControls({
     <>
       {/* Document-Specific Toolbar */}
       <ViewerDocumentBar docId={docId}>
+        {/* 0. Jump-History Back / Forward (Alt+← / Alt+→) */}
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            data-testid="pdf-nav-back"
+            title={`${t('pdf_viewer.nav_back')} (Alt+←)`}
+            aria-label={t('pdf_viewer.nav_back')}
+            disabled={!canGoBack}
+            onClick={onGoBack}
+            className="ov-btn-ghost disabled:opacity-35"
+          >
+            <IconChevronLeft size={13} />
+          </button>
+          <button
+            type="button"
+            data-testid="pdf-nav-forward"
+            title={`${t('pdf_viewer.nav_forward')} (Alt+→)`}
+            aria-label={t('pdf_viewer.nav_forward')}
+            disabled={!canGoForward}
+            onClick={onGoForward}
+            className="ov-btn-ghost disabled:opacity-35"
+          >
+            <IconChevronRight size={13} />
+          </button>
+        </div>
+
+        <div className="ov-divider shrink-0" />
+
         {/* 1. View & Layout Popover (Icon-only trigger matching EPUB & Image) */}
         <div ref={viewMenuWrapRef} className="relative shrink-0">
           <button
+            ref={viewMenuTriggerRef}
             type="button"
             data-testid="pdf-view-menu-btn"
             aria-label={t('pdf_viewer.view_menu')}
@@ -161,29 +195,28 @@ export function PdfViewerControls({
           </button>
           {openToolbarMenu === 'view' && (
             <div
+              ref={viewMenuRef}
               data-testid="pdf-view-menu"
               role="menu"
+              aria-label={t('pdf_viewer.view_menu')}
+              onKeyDown={(e) => handleMenuKeyDown(viewMenuRef.current, e)}
               className="ov-popover absolute end-0 top-full z-40 mt-1 flex w-56 flex-col gap-0.5 rounded-lg p-1.5 text-xs"
             >
-              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ov-muted)]">
-                {t('pdf_viewer.section_layout')}
-              </div>
+              <div className="ov-menu-section">{t('pdf_viewer.section_layout')}</div>
               {LAYOUT_BUTTONS.map((btn) => {
                 const active = layout === btn.id;
                 return (
                   <button
                     key={btn.id}
                     type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
                     data-testid={`pdf-layout-${btn.id}`}
                     onClick={() => {
                       onSetLayout(btn.id);
                       setOpenToolbarMenu('none');
                     }}
-                    className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
-                      active
-                        ? 'bg-[var(--ov-surface)] font-medium text-[var(--ov-fg)]'
-                        : 'text-[var(--ov-muted)]'
-                    }`}
+                    className={`ov-menu-item justify-between ${active ? 'ov-menu-item-active' : ''}`}
                   >
                     <span>{t(btn.key)}</span>
                     {active && <span aria-hidden="true">✓</span>}
@@ -193,21 +226,19 @@ export function PdfViewerControls({
               {isSpreadLayout && (
                 <button
                   type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={coverPage}
                   data-testid="pdf-cover-page-toggle"
                   onClick={onToggleCoverPage}
-                  className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
-                    coverPage ? 'font-medium text-[var(--ov-fg)]' : 'text-[var(--ov-muted)]'
-                  }`}
+                  className={`ov-menu-item justify-between ${coverPage ? 'ov-menu-item-active' : ''}`}
                 >
                   <span>{t('pdf_viewer.cover_page')}</span>
                   {coverPage && <span aria-hidden="true">✓</span>}
                 </button>
               )}
 
-              <div className="my-1 h-px bg-[var(--ov-border-subtle)]" />
-              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ov-muted)]">
-                {t('pdf_viewer.section_appearance')}
-              </div>
+              <div className="ov-menu-separator" />
+              <div className="ov-menu-section">{t('pdf_viewer.section_appearance')}</div>
               <div
                 role="group"
                 aria-label={t('pdf_viewer.tone_tooltip')}
@@ -225,6 +256,8 @@ export function PdfViewerControls({
                     <button
                       key={tone}
                       type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
                       data-testid={`pdf-paper-tone-${tone}`}
                       title={t(key)}
                       onClick={() => onSetPaperTone(() => tone)}
@@ -241,24 +274,24 @@ export function PdfViewerControls({
               </div>
               <button
                 type="button"
+                role="menuitemcheckbox"
+                aria-checked={trimMargins}
                 data-testid="pdf-trim-margins-btn"
                 title={t('pdf_viewer.trim_margins_tooltip')}
                 onClick={onToggleTrimMargins}
-                className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
-                  trimMargins ? 'font-medium text-[var(--ov-fg)]' : 'text-[var(--ov-muted)]'
-                }`}
+                className={`ov-menu-item justify-between ${trimMargins ? 'ov-menu-item-active' : ''}`}
               >
                 <span>{t('pdf_viewer.trim_margins')}</span>
                 {trimMargins && <span aria-hidden="true">✓</span>}
               </button>
               <button
                 type="button"
+                role="menuitemcheckbox"
+                aria-checked={losslessRender}
                 data-testid="pdf-lossless-render-btn"
                 title={t('pdf_viewer.lossless_render_tooltip')}
                 onClick={onToggleLosslessRender}
-                className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
-                  losslessRender ? 'font-medium text-[var(--ov-fg)]' : 'text-[var(--ov-muted)]'
-                }`}
+                className={`ov-menu-item justify-between ${losslessRender ? 'ov-menu-item-active' : ''}`}
               >
                 <span>{t('pdf_viewer.lossless_render')}</span>
                 {losslessRender && <span aria-hidden="true">✓</span>}
@@ -280,39 +313,11 @@ export function PdfViewerControls({
           menuTestId="pdf-more-tools-menu"
           menuClassName="w-60"
         >
-              {/* Quick icon row: Back / Forward / Rotate CCW / Rotate CW */}
+              {/* Quick icon row: Rotate CCW / Rotate CW */}
               <div className="flex items-center gap-1 px-0.5 pb-1">
                 <button
                   type="button"
-                  data-testid="pdf-nav-back"
-                  title={t('pdf_viewer.nav_back')}
-                  aria-label={t('pdf_viewer.nav_back')}
-                  disabled={!canGoBack}
-                  onClick={() => {
-                    onGoBack();
-                    setOpenToolbarMenu('none');
-                  }}
-                  className="ov-btn-ghost flex-1 justify-center disabled:opacity-35"
-                >
-                  <IconChevronLeft size={13} />
-                </button>
-                <button
-                  type="button"
-                  data-testid="pdf-nav-forward"
-                  title={t('pdf_viewer.nav_forward')}
-                  aria-label={t('pdf_viewer.nav_forward')}
-                  disabled={!canGoForward}
-                  onClick={() => {
-                    onGoForward();
-                    setOpenToolbarMenu('none');
-                  }}
-                  className="ov-btn-ghost flex-1 justify-center disabled:opacity-35"
-                >
-                  <IconChevronRight size={13} />
-                </button>
-                <div className="ov-divider" />
-                <button
-                  type="button"
+                  role="menuitem"
                   data-testid="pdf-rotate-ccw"
                   title={`${t('pdf_viewer.rotate_ccw')} ([)`}
                   aria-label={t('pdf_viewer.rotate_ccw')}
@@ -323,6 +328,7 @@ export function PdfViewerControls({
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
                   data-testid="pdf-rotate-cw"
                   title={`${t('pdf_viewer.rotate_cw')} (])`}
                   aria-label={t('pdf_viewer.rotate_cw')}
@@ -333,22 +339,20 @@ export function PdfViewerControls({
                 </button>
               </div>
 
-              <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
+              <div className="ov-menu-separator" />
 
-              <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--ov-muted)]">
-                {t('pdf_viewer.section_tool')}
-              </div>
+              <div className="ov-menu-section">{t('pdf_viewer.section_tool')}</div>
               <button
                 type="button"
+                role="menuitemradio"
+                aria-checked={interactionMode === 'select'}
                 data-testid="pdf-tool-select"
                 onClick={() => {
                   onSetInteractionMode('select');
                   setOpenToolbarMenu('none');
                 }}
-                className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
-                  interactionMode === 'select'
-                    ? 'font-medium text-[var(--ov-fg)]'
-                    : 'text-[var(--ov-muted)]'
+                className={`ov-menu-item justify-between ${
+                  interactionMode === 'select' ? 'ov-menu-item-active' : ''
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-2">
@@ -359,15 +363,15 @@ export function PdfViewerControls({
               </button>
               <button
                 type="button"
+                role="menuitemradio"
+                aria-checked={interactionMode === 'hand'}
                 data-testid="pdf-tool-hand"
                 onClick={() => {
                   onSetInteractionMode('hand');
                   setOpenToolbarMenu('none');
                 }}
-                className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
-                  interactionMode === 'hand'
-                    ? 'font-medium text-[var(--ov-fg)]'
-                    : 'text-[var(--ov-muted)]'
+                className={`ov-menu-item justify-between ${
+                  interactionMode === 'hand' ? 'ov-menu-item-active' : ''
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-2">
@@ -377,18 +381,18 @@ export function PdfViewerControls({
                 {interactionMode === 'hand' && <span aria-hidden="true">✓</span>}
               </button>
 
-              <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
+              <div className="ov-menu-separator" />
 
               <button
                 type="button"
+                role="menuitemcheckbox"
+                aria-checked={splitOpen}
                 data-testid="pdf-split-toggle"
                 onClick={() => {
                   onToggleSplit();
                   setOpenToolbarMenu('none');
                 }}
-                className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
-                  splitOpen ? 'font-medium text-[var(--ov-fg)]' : 'text-[var(--ov-muted)]'
-                }`}
+                className={`ov-menu-item justify-between ${splitOpen ? 'ov-menu-item-active' : ''}`}
               >
                 <span className="flex items-center gap-2">
                   <IconSplitPane size={13} />
@@ -400,23 +404,27 @@ export function PdfViewerControls({
               <div className="flex items-center gap-1">
                 <button
                   type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={readingGuideOpen}
                   data-testid="pdf-reading-guide-toggle"
                   onClick={onToggleReadingGuide}
-                  className={`flex flex-1 items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
-                    readingGuideOpen
-                      ? 'font-medium text-[var(--ov-fg)]'
-                      : 'text-[var(--ov-muted)]'
+                  className={`ov-menu-item flex-1 justify-between ${
+                    readingGuideOpen ? 'ov-menu-item-active' : ''
                   }`}
                 >
                   <span className="flex items-center gap-2">
                     <IconReadingGuide size={13} />
                     <span className="truncate">{t('pdf_viewer.reading_guide_tooltip')}</span>
                   </span>
-                  <kbd className="ov-kbd">G</kbd>
+                  <span className="flex items-center gap-1.5">
+                    {readingGuideOpen && <span aria-hidden="true">✓</span>}
+                    <kbd className="ov-kbd">G</kbd>
+                  </span>
                 </button>
                 {readingGuideOpen && (
                   <button
                     type="button"
+                    role="menuitem"
                     data-testid="pdf-reading-guide-size"
                     title={t('pdf_viewer.reading_guide_size_tooltip')}
                     onClick={onCycleReadingGuideBand}
@@ -429,12 +437,13 @@ export function PdfViewerControls({
 
               <button
                 type="button"
+                role="menuitem"
                 data-testid="pdf-presentation-btn"
                 onClick={() => {
                   onOpenPresentation();
                   setOpenToolbarMenu('none');
                 }}
-                className="flex items-center justify-between rounded px-2 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+                className="ov-menu-item justify-between"
               >
                 <span className="flex items-center gap-2">
                   <IconPresentation size={13} />

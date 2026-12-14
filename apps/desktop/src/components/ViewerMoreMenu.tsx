@@ -1,4 +1,5 @@
-import type { ReactNode, RefObject } from 'react';
+import { useRef, type ReactNode, type RefObject } from 'react';
+import { handleMenuKeyDown, useMenuFocus } from '../utils/focusTrap';
 import { IconMore } from './Icons';
 
 export interface ViewerMoreMenuProps {
@@ -18,6 +19,7 @@ export interface ViewerMoreMenuProps {
 /**
  * Pure-props `⋯` more-tools trigger + popover container aligned with the Markdown `.ov-md-tool`
  * pattern. Intentionally omits native `title` so CSS hover/focus tooltips stay single-sourced.
+ * Built-in focus entry/return and ArrowUp/Down/Home/End keyboard navigation for `role="menu"`.
  */
 export function ViewerMoreMenu({
   wrapRef,
@@ -32,9 +34,14 @@ export function ViewerMoreMenu({
   menuClassName = 'w-60',
   children,
 }: ViewerMoreMenuProps) {
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  useMenuFocus(open, menuRef, triggerRef);
+
   return (
     <div ref={wrapRef} className="relative shrink-0">
       <button
+        ref={triggerRef}
         type="button"
         data-testid={buttonTestId}
         aria-label={label}
@@ -53,8 +60,11 @@ export function ViewerMoreMenu({
       </button>
       {open && (
         <div
+          ref={menuRef}
           data-testid={menuTestId}
           role="menu"
+          aria-label={label}
+          onKeyDown={(e) => handleMenuKeyDown(menuRef.current, e)}
           className={`ov-popover absolute end-0 top-full z-40 mt-1 flex flex-col gap-0.5 rounded-lg p-1.5 text-xs ${menuClassName}`}
         >
           {children}

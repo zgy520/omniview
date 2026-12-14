@@ -75,12 +75,41 @@ body,
   transition: background-color 100ms ease, color 100ms ease;
 }
 
-.ov-menu-item:hover {
+.ov-menu-item:hover:not(:disabled),
+.ov-menu-item:focus-visible {
   background-color: var(--ov-popover-hover);
+  outline: none;
+}
+
+.ov-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ov-menu-item-active {
+  background-color: var(--ov-accent-soft);
+  font-weight: 500;
+  color: var(--ov-popover-fg);
 }
 
 .ov-menu-item-danger {
   color: var(--ov-danger);
+}
+
+.ov-menu-section {
+  padding-inline: 0.5rem;
+  padding-block: 0.25rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ov-muted);
+}
+
+.ov-menu-separator {
+  margin-block: 0.25rem;
+  height: 1px;
+  background-color: var(--ov-border-subtle);
 }
 
 /* Recessed track + elevated folder-tab strip (Chrome / VS Code hybrid) */

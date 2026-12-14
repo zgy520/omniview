@@ -1818,6 +1818,7 @@ export function ImageViewer({
           <div className="flex items-center gap-1 px-0.5 pb-1">
             <button
               type="button"
+              role="menuitem"
               data-testid="image-rotate-ccw"
               aria-label={t('image_viewer.rotate_ccw')}
               title={`${t('image_viewer.rotate_ccw')} (Shift+R)`}
@@ -1828,6 +1829,7 @@ export function ImageViewer({
             </button>
             <button
               type="button"
+              role="menuitem"
               data-testid="image-rotate-cw"
               aria-label={t('image_viewer.rotate_cw')}
               title={`${t('image_viewer.rotate_cw')} (R)`}
@@ -1837,7 +1839,7 @@ export function ImageViewer({
               <IconRotateCw size={13} />
             </button>
           </div>
-          <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
+          <div className="ov-menu-separator" />
           <button
             type="button"
             role="menuitem"
@@ -1846,7 +1848,7 @@ export function ImageViewer({
               setOpenToolbarMenu('none');
               void handleCopyImage();
             }}
-            className="flex items-center justify-between rounded px-2 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+            className="ov-menu-item justify-between"
           >
             <span className="flex items-center gap-2">
               <IconCopy size={13} />
@@ -1854,7 +1856,7 @@ export function ImageViewer({
             </span>
             <kbd className="ov-kbd">Ctrl+C</kbd>
           </button>
-          <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
+          <div className="ov-menu-separator" />
           <button
             type="button"
             role="menuitem"
@@ -1864,7 +1866,7 @@ export function ImageViewer({
               handleResetView();
               setOpenToolbarMenu('none');
             }}
-            className="flex items-center gap-2 rounded px-2 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="ov-menu-item"
           >
             <IconReset />
             <span>{t('image_viewer.reset_view')}</span>

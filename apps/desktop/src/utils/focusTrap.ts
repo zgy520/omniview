@@ -75,7 +75,8 @@ export function useModalFocusTrap(
   }, [open]);
 }
 
-const MENU_ITEM_SELECTOR = '[role="menuitem"]:not([disabled]), [role="menuitemcheckbox"]:not([disabled])';
+const MENU_ITEM_SELECTOR =
+  '[role="menuitem"]:not([disabled]), [role="menuitemcheckbox"]:not([disabled]), [role="menuitemradio"]:not([disabled])';
 
 export function getMenuItems(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR));
@@ -88,13 +89,22 @@ export function focusFirstMenuItem(container: HTMLElement | null): void {
 
 /**
  * Arrow-key navigation for `role="menu"` popovers: Up/Down cycle through the
- * menu items, Home/End jump to the ends. Returns true when the key was handled.
+ * menu items, Home/End jump to the ends. Optional `onHorizontalArrow` lets
+ * top-level menubar menus switch to adjacent menus on Left/Right.
  */
 export function handleMenuKeyDown(
   container: HTMLElement | null,
   e: KeyboardEvent | ReactKeyboardEvent,
+  onHorizontalArrow?: (dir: -1 | 1) => void,
 ): boolean {
   if (!container) return false;
+  if (onHorizontalArrow && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    const rtl = container.ownerDocument.documentElement.dir === 'rtl';
+    const dir: -1 | 1 = (e.key === 'ArrowRight') !== rtl ? 1 : -1;
+    e.preventDefault();
+    onHorizontalArrow(dir);
+    return true;
+  }
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return false;
   const items = getMenuItems(container);
   if (items.length === 0) return false;
@@ -108,4 +118,35 @@ export function handleMenuKeyDown(
   e.preventDefault();
   next.focus({ preventScroll: true });
   return true;
+}
+
+/**
+ * Standard menu focus lifecycle for `role="menu"` popovers:
+ * - On open: moves focus to the first enabled menuitem (unless focus is already inside).
+ * - On close: if focus was inside the menu (or fell back to body), returns focus to triggerRef.
+ */
+export function useMenuFocus(
+  open: boolean,
+  menuRef: RefObject<HTMLElement | null>,
+  triggerRef?: RefObject<HTMLElement | null>,
+): void {
+  useEffect(() => {
+    if (!open) return;
+    const menu = menuRef.current;
+    if (!menu) return;
+    const doc = menu.ownerDocument;
+    if (!menu.contains(doc.activeElement)) {
+      focusFirstMenuItem(menu);
+    }
+    return () => {
+      const trigger = triggerRef?.current;
+      if (!trigger || !doc.contains(trigger)) return;
+      const active = doc.activeElement as HTMLElement | null;
+      if (!active || active === doc.body || menu.contains(active)) {
+        trigger.focus({ preventScroll: true });
+      }
+    };
+    // Refs are stable; re-run only when open toggles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 }

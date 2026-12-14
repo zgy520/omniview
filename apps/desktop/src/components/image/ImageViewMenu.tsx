@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { handleMenuKeyDown, useMenuFocus } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import {
   IconEyedropper,
@@ -62,6 +63,9 @@ export function ImageViewMenu({
   const { t } = useTranslation('common');
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  useMenuFocus(open, menuRef, triggerRef);
 
   useEffect(() => {
     if (!open) return;
@@ -88,6 +92,7 @@ export function ImageViewMenu({
   return (
     <div ref={rootRef} className="relative inline-flex shrink-0 items-center">
       <button
+        ref={triggerRef}
         type="button"
         data-testid="image-view-menu-btn"
         aria-expanded={open}
@@ -106,7 +111,10 @@ export function ImageViewMenu({
 
       {open && (
         <div
+          ref={menuRef}
           role="menu"
+          aria-label={t('image_viewer.view_menu')}
+          onKeyDown={(e) => handleMenuKeyDown(menuRef.current, e)}
           data-testid="image-view-menu"
           className="ov-popover absolute end-0 top-full z-40 mt-1.5 w-56 rounded-lg p-2.5 text-xs text-[var(--ov-popover-fg)]"
         >
@@ -139,7 +147,7 @@ export function ImageViewMenu({
             })}
           </div>
 
-          <div className="my-2.5 h-px bg-[var(--ov-border-subtle)]" />
+          <div className="ov-menu-separator my-2.5" />
 
           {/* Transparency Grid */}
           <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--ov-muted)]">
@@ -157,6 +165,8 @@ export function ImageViewMenu({
                 <button
                   key={opt.id}
                   type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
                   data-testid={`image-checker-${opt.id}`}
                   onClick={() => onChangeCheckerMode(opt.id)}
                   className={`rounded-md border px-1.5 py-1 text-center text-[11px] transition-colors ${
@@ -171,69 +181,77 @@ export function ImageViewMenu({
             })}
           </div>
 
-          <div className="my-2.5 h-px bg-[var(--ov-border-subtle)]" />
+          <div className="ov-menu-separator my-2.5" />
 
           {/* View Adjustments: Flip H / Flip V / Crisp Pixels */}
           <div className="flex flex-col gap-0.5">
             <button
               type="button"
+              role="menuitemcheckbox"
+              aria-checked={flipH}
               data-testid="image-flip-h-btn"
-              aria-pressed={flipH}
               onClick={onToggleFlipH}
-              className={`flex items-center justify-between rounded-md px-2 py-1.5 text-start transition-colors hover:bg-[var(--ov-popover-hover)] ${
-                flipH ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
-              }`}
+              className={`ov-menu-item justify-between ${flipH ? 'ov-menu-item-active' : ''}`}
             >
               <span className="flex items-center gap-2">
                 <IconFlipH />
                 <span>{t('image_viewer.flip_h')}</span>
               </span>
-              <kbd className="ov-kbd">H</kbd>
+              <span className="flex items-center gap-1.5">
+                {flipH && <span aria-hidden="true">✓</span>}
+                <kbd className="ov-kbd">H</kbd>
+              </span>
             </button>
             <button
               type="button"
+              role="menuitemcheckbox"
+              aria-checked={flipV}
               data-testid="image-flip-v-btn"
-              aria-pressed={flipV}
               onClick={onToggleFlipV}
-              className={`flex items-center justify-between rounded-md px-2 py-1.5 text-start transition-colors hover:bg-[var(--ov-popover-hover)] ${
-                flipV ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
-              }`}
+              className={`ov-menu-item justify-between ${flipV ? 'ov-menu-item-active' : ''}`}
             >
               <span className="flex items-center gap-2">
                 <IconFlipV />
                 <span>{t('image_viewer.flip_v')}</span>
               </span>
-              <kbd className="ov-kbd">V</kbd>
+              <span className="flex items-center gap-1.5">
+                {flipV && <span aria-hidden="true">✓</span>}
+                <kbd className="ov-kbd">V</kbd>
+              </span>
             </button>
             <button
               type="button"
+              role="menuitemcheckbox"
+              aria-checked={pixelated}
               data-testid="image-pixelated-btn"
-              aria-pressed={pixelated}
               onClick={onTogglePixelated}
-              className={`flex items-center justify-between rounded-md px-2 py-1.5 text-start transition-colors hover:bg-[var(--ov-popover-hover)] ${
-                pixelated ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
-              }`}
+              className={`ov-menu-item justify-between ${pixelated ? 'ov-menu-item-active' : ''}`}
             >
               <span className="flex items-center gap-2">
                 <IconPixelGrid />
                 <span>{t('image_viewer.pixelated')}</span>
               </span>
-              <kbd className="ov-kbd">P</kbd>
+              <span className="flex items-center gap-1.5">
+                {pixelated && <span aria-hidden="true">✓</span>}
+                <kbd className="ov-kbd">P</kbd>
+              </span>
             </button>
             <button
               type="button"
+              role="menuitemcheckbox"
+              aria-checked={eyedropperActive}
               data-testid="image-eyedropper-btn"
-              aria-pressed={eyedropperActive}
               onClick={onToggleEyedropper}
-              className={`flex items-center justify-between rounded-md px-2 py-1.5 text-start transition-colors hover:bg-[var(--ov-popover-hover)] ${
-                eyedropperActive ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
-              }`}
+              className={`ov-menu-item justify-between ${eyedropperActive ? 'ov-menu-item-active' : ''}`}
             >
               <span className="flex items-center gap-2">
                 <IconEyedropper />
                 <span>{t('image_viewer.eyedropper')}</span>
               </span>
-              <kbd className="ov-kbd">E</kbd>
+              <span className="flex items-center gap-1.5">
+                {eyedropperActive && <span aria-hidden="true">✓</span>}
+                <kbd className="ov-kbd">E</kbd>
+              </span>
             </button>
           </div>
         </div>

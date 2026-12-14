@@ -7,6 +7,44 @@ import {
   IconRotateCw,
 } from './Icons';
 
+export interface TabCloseAvailability {
+  isPinned: boolean;
+  hasClosableRight: boolean;
+  hasClosableOther: boolean;
+  hasClosableAny: boolean;
+}
+
+/**
+ * Single source of truth for tab-closing availability across the File menu and
+ * the shell context menu. Respects pinned tabs so actions that would be no-ops
+ * are never shown.
+ */
+export function computeTabCloseAvailability(
+  tabs: readonly { doc_id: number; uri: string }[],
+  targetDocId: number | null,
+  pinnedUris: readonly string[],
+): TabCloseAvailability {
+  if (targetDocId === null) {
+    return {
+      isPinned: false,
+      hasClosableRight: false,
+      hasClosableOther: false,
+      hasClosableAny: false,
+    };
+  }
+  const targetIdx = tabs.findIndex((tb) => tb.doc_id === targetDocId);
+  const targetTab = targetIdx >= 0 ? tabs[targetIdx] : null;
+  const isPinned = targetTab !== null && pinnedUris.includes(targetTab.uri);
+  const hasClosableRight =
+    targetIdx >= 0 && tabs.slice(targetIdx + 1).some((tb) => !pinnedUris.includes(tb.uri));
+  const hasClosableOther = tabs.some(
+    (tb) => tb.doc_id !== targetDocId && !pinnedUris.includes(tb.uri),
+  );
+  const hasClosableAny =
+    tabs.length > 1 && tabs.some((tb) => !pinnedUris.includes(tb.uri));
+  return { isPinned, hasClosableRight, hasClosableOther, hasClosableAny };
+}
+
 export interface ViewerFileContextActions {
   onReload?: () => void;
   onRevealInFolder: () => void;
@@ -17,6 +55,8 @@ export interface ViewerFileContextActions {
 
 export interface FileContextMenuActionsProps extends ViewerFileContextActions {
   isPinned?: boolean;
+  pathCopied?: boolean;
+  showCloseShortcut?: boolean;
   onTogglePin?: () => void;
   onCloseTabsToRight?: () => void;
   onCloseOtherTabs?: () => void;
@@ -36,7 +76,8 @@ export interface FileContextMenuActionsProps extends ViewerFileContextActions {
 }
 
 /**
- * Pure-props file-level context menu actions shared across the shell and viewer context menus.
+ * Pure-props file-level context menu actions shared across the shell File menu,
+ * shell context menu, and viewer context menus.
  * Keeps no store subscriptions so Portal/ActiveViewerHost isolation stays intact.
  */
 export function FileContextMenuActions({
@@ -45,6 +86,8 @@ export function FileContextMenuActions({
   onOpenWithDefaultApp,
   onCopyPath,
   isPinned = false,
+  pathCopied = false,
+  showCloseShortcut = false,
   onTogglePin,
   onCloseTab,
   onCloseTabsToRight,
@@ -61,7 +104,11 @@ export function FileContextMenuActions({
   };
 
   const hasTabSection = Boolean(
-    onTogglePin || onCloseTab || onCloseTabsToRight || onCloseOtherTabs || onCloseAllTabs,
+    onTogglePin ||
+      (onCloseTab && !isPinned) ||
+      onCloseTabsToRight ||
+      onCloseOtherTabs ||
+      onCloseAllTabs,
   );
 
   return (
@@ -74,11 +121,11 @@ export function FileContextMenuActions({
           onClick={() => invoke(onReload)}
           className="ov-menu-item justify-between gap-3"
         >
-          <span className="flex items-center gap-2">
+          <span className="flex min-w-0 items-center gap-2">
             <IconRotateCw size={13} className="shrink-0 text-[var(--ov-accent)]" />
-            <span>{t('app_shell.reload_file')}</span>
+            <span className="truncate">{t('app_shell.reload_file')}</span>
           </span>
-          <kbd className="ov-kbd">Ctrl+R</kbd>
+          <kbd className="ov-kbd shrink-0">Ctrl+R</kbd>
         </button>
       )}
       <button
@@ -89,7 +136,7 @@ export function FileContextMenuActions({
         className="ov-menu-item"
       >
         <IconFolderOpen size={14} className="shrink-0 text-[var(--ov-accent)]" />
-        <span>{t('app_shell.reveal_in_folder')}</span>
+        <span className="truncate">{t('app_shell.reveal_in_folder')}</span>
       </button>
       {onOpenWithDefaultApp && (
         <button
@@ -100,7 +147,7 @@ export function FileContextMenuActions({
           className="ov-menu-item"
         >
           <IconExternalLink size={14} className="shrink-0 text-[var(--ov-accent)]" />
-          <span>{t('app_shell.open_with_default_app')}</span>
+          <span className="truncate">{t('app_shell.open_with_default_app')}</span>
         </button>
       )}
       {onCopyPath && (
@@ -112,13 +159,15 @@ export function FileContextMenuActions({
           className="ov-menu-item"
         >
           <IconCopy size={13} className="shrink-0 text-[var(--ov-muted)]" />
-          <span>{t('menu.copy_path')}</span>
+          <span className="truncate">
+            {pathCopied ? t('menu.path_copied') : t('menu.copy_path')}
+          </span>
         </button>
       )}
 
       {hasTabSection && (
         <>
-          <div className="my-1 border-t border-[var(--ov-border)]" />
+          <div className="ov-menu-separator" />
           {onTogglePin && (
             <button
               type="button"
@@ -128,7 +177,9 @@ export function FileContextMenuActions({
               className="ov-menu-item"
             >
               <IconPin size={13} className="shrink-0 text-[var(--ov-accent)]" />
-              <span>{t(isPinned ? 'app_shell.unpin_tab' : 'app_shell.pin_tab')}</span>
+              <span className="truncate">
+                {t(isPinned ? 'app_shell.unpin_tab' : 'app_shell.pin_tab')}
+              </span>
             </button>
           )}
           {onCloseTab && !isPinned && (
@@ -137,9 +188,10 @@ export function FileContextMenuActions({
               role="menuitem"
               data-testid={testIds?.closeTab}
               onClick={() => invoke(onCloseTab)}
-              className="ov-menu-item"
+              className={`ov-menu-item ${showCloseShortcut ? 'justify-between gap-3' : ''}`}
             >
-              {t('toolbar.close_tab')}
+              <span className="truncate">{t('toolbar.close_tab')}</span>
+              {showCloseShortcut && <kbd className="ov-kbd shrink-0">Ctrl+W</kbd>}
             </button>
           )}
           {onCloseTabsToRight && (

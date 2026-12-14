@@ -82,7 +82,8 @@
     "action_book_edges": "Start / end of book",
     "action_text_bookmarks": "Toggle / step line bookmarks",
     "action_text_results_drawer": "Toggle search results drawer",
-    "action_office_nav": "Navigate slides / cells"
+    "action_office_nav": "Navigate slides / cells",
+    "action_menubar": "Focus menu bar"
   },
   "home": {
     "title": "Ready to View",
@@ -129,7 +130,16 @@
     "zoom": "Zoom",
     "zoom_in": "Zoom In",
     "zoom_out": "Zoom Out",
-    "zoom_reset": "Reset"
+    "zoom_reset": "Reset",
+    "context_menu": "Context Menu",
+    "quick_tools": "Quick Tools",
+    "recent_files": "Open Recent",
+    "recent_empty": "No recent files",
+    "clear_recent": "Clear Recent History",
+    "settings": "Settings…",
+    "quit": "Exit",
+    "help": "Help",
+    "about": "About OmniView"
   },
   "ad": {
     "sponsored_badge": "Sponsored",
@@ -1090,6 +1100,11 @@
     "title": "Settings",
     "history_privacy_title": "History & Privacy",
     "record_recent_toggle": "Record recently opened files",
-    "restore_session_toggle": "Restore open tabs from previous session"
+    "restore_session_toggle": "Restore open tabs from previous session",
+    "appearance_title": "Appearance & Language"
+  },
+  "about": {
+    "version": "Version {version}",
+    "edition_label": "Edition"
   }
 }

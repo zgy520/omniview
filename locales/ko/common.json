@@ -82,7 +82,8 @@
     "action_book_edges": "책 처음 / 끝으로 이동",
     "action_text_bookmarks": "행 북마크 전환 / 이동",
     "action_text_results_drawer": "검색 결과 패널 전환",
-    "action_office_nav": "슬라이드 / 셀 이동"
+    "action_office_nav": "슬라이드 / 셀 이동",
+    "action_menubar": "메뉴 표시줄로 포커스 이동"
   },
   "home": {
     "title": "열람 준비 완료",
@@ -129,7 +130,16 @@
     "zoom": "확대/축소",
     "zoom_in": "확대",
     "zoom_out": "축소",
-    "zoom_reset": "초기화"
+    "zoom_reset": "초기화",
+    "context_menu": "컨텍스트 메뉴",
+    "quick_tools": "빠른 도구",
+    "recent_files": "최근 연 파일",
+    "recent_empty": "최근 파일 없음",
+    "clear_recent": "최근 기록 지우기",
+    "settings": "설정…",
+    "quit": "종료",
+    "help": "도움말",
+    "about": "OmniView 정보"
   },
   "ad": {
     "sponsored_badge": "스폰서",
@@ -1090,6 +1100,11 @@
     "title": "설정",
     "history_privacy_title": "기록 및 개인 정보",
     "record_recent_toggle": "최근 열어본 파일 기록",
-    "restore_session_toggle": "시작 시 이전 세션 탭 복원"
+    "restore_session_toggle": "시작 시 이전 세션 탭 복원",
+    "appearance_title": "모양 및 언어"
+  },
+  "about": {
+    "version": "버전 {version}",
+    "edition_label": "에디션"
   }
 }

@@ -287,7 +287,7 @@ describe('Theme contrast, surface separation, and dropdown menu adaptation', () 
     }
 
     // 4. Open Tab Overflow menu -> View menu closes automatically
-    fireEvent.click(screen.getByLabelText('Close Other Tabs'));
+    fireEvent.click(screen.getByTestId('tab-list-menu-btn'));
     const overflowPopover = await screen.findByTestId('tab-overflow-popover');
     expect(overflowPopover.className).toContain('ov-popover');
     expect(screen.queryByTestId('view-menu-popover')).not.toBeInTheDocument();

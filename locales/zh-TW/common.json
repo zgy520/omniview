@@ -82,7 +82,8 @@
     "action_book_edges": "全書開頭 / 結尾",
     "action_text_bookmarks": "切換 / 跳轉行書籤",
     "action_text_results_drawer": "切換搜尋結果抽屜",
-    "action_office_nav": "切換投影片 / 移動儲存格"
+    "action_office_nav": "切換投影片 / 移動儲存格",
+    "action_menubar": "聚焦頂部功能表列"
   },
   "home": {
     "title": "準備就緒",
@@ -129,7 +130,16 @@
     "zoom": "縮放",
     "zoom_in": "放大",
     "zoom_out": "縮小",
-    "zoom_reset": "重設"
+    "zoom_reset": "重設",
+    "context_menu": "內容功能表",
+    "quick_tools": "快捷工具",
+    "recent_files": "最近開啟",
+    "recent_empty": "尚無最近檔案",
+    "clear_recent": "清除最近紀錄",
+    "settings": "設定…",
+    "quit": "結束",
+    "help": "說明",
+    "about": "關於 OmniView"
   },
   "ad": {
     "sponsored_badge": "贊助推廣",
@@ -1090,6 +1100,11 @@
     "title": "設定",
     "history_privacy_title": "歷史記錄與隱私",
     "record_recent_toggle": "記錄最近開啟的檔案歷史",
-    "restore_session_toggle": "啟動時還原上次未關閉的分頁"
+    "restore_session_toggle": "啟動時還原上次未關閉的分頁",
+    "appearance_title": "外觀與語言"
+  },
+  "about": {
+    "version": "版本 {version}",
+    "edition_label": "目前授權"
   }
 }
