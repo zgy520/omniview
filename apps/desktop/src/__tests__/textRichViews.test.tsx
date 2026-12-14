@@ -737,4 +737,66 @@ describe('Markdown reader defect fixes', () => {
     );
     // A heavy page for jsdom: give a busy machine room.
   }, HEAVY_TEST_TIMEOUT_MS);
+
+  it('discloses viewport-only scope when sorting a partial-window CSV and omits it for small CSVs', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      total_lines: 5000,
+      file_size: 250_000,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: true,
+      supported_encodings: ['UTF-8'],
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 5000,
+      indexing_complete: true,
+      lines: [
+        { line_number: 0, byte_offset: 0, text: 'Name,Score', truncated: false, total_line_bytes: 10 },
+        { line_number: 1, byte_offset: 11, text: 'Bob,20', truncated: false, total_line_bytes: 6 },
+        { line_number: 2, byte_offset: 18, text: 'Alice,95', truncated: false, total_line_bytes: 8 },
+      ],
+    });
+    vi.spyOn(engineClient, 'textGetMinimap').mockResolvedValue({
+      total_lines: 5000,
+      buckets: [{ start_line: 0, error_count: 0, warn_count: 0, match_count: 0 }],
+      sampled: true,
+      level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: 5000 },
+      has_timestamps: false,
+      has_stack_traces: false,
+    });
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={makeTab(823, 'huge.csv', 'csv')} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText(/Bob/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Table View' }));
+    expect(await screen.findByTestId('csv-sticky-thead')).toBeInTheDocument();
+    expect(screen.queryByTestId('csv-sort-window-badge')).not.toBeInTheDocument();
+
+    // Sort by Score ascending -> badge discloses viewport-only scope (2 / 4,999 rows)
+    fireEvent.click(screen.getByTestId('csv-th-1'));
+    const badge = screen.getByTestId('csv-sort-window-badge');
+    expect(badge).toHaveTextContent('Sorted viewport only (2/4,999 rows)');
+    expect(screen.getByTestId('csv-th-1').getAttribute('title')).toContain('current viewport');
+
+    // Click twice more (desc -> clear) -> badge disappears
+    fireEvent.click(screen.getByTestId('csv-th-1'));
+    expect(screen.getByTestId('csv-sort-window-badge')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('csv-th-1'));
+    expect(screen.queryByTestId('csv-sort-window-badge')).not.toBeInTheDocument();
+
+    assertNoLayoutViolations();
+    unmount();
+  });
 });

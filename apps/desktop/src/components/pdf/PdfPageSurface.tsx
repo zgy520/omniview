@@ -69,6 +69,8 @@ export interface PdfPageSurfaceProps {
   onExternalLinkClick?: (uri: string) => void;
 }
 
+const LOW_RES_FALLBACK_DELAY_MS = 140;
+
 interface CropLayerFrame {
   src: string;
   crop: PdfRenderCrop;
@@ -150,12 +152,14 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   const needsCrop = shouldUseCropRendering(metric, zoom, rotation, dpr);
   const cropScale = needsCrop ? computeCropRenderScale(zoom, dpr) : 0;
 
-  // Deterministic low-res placeholder (req=0 -> browser HTTP cache hit across scroll/zoom).
+  // Deferred low-res fallback (req=0, low priority): only requested during rapid scroll
+  // or when the first HiDPI frame takes longer than LOW_RES_FALLBACK_DELAY_MS, avoiding
+  // dual PDFium renders and FFI lock contention on normal page opens.
   const lowSrc = useMemo(
     () =>
       buildPdfPageAssetUrl(docId, metric.page_index, 0.5, 0, {
         rotation,
-        priority: 'normal',
+        priority: 'low',
         lossless,
       }),
     [docId, metric.page_index, rotation, lossless],
@@ -164,6 +168,9 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   // Double-buffered full-page crisp image: keeps previous loaded frame visible during zoom/resize (zero flicker).
   const [committedHiSrc, setCommittedHiSrc] = useState<string | null>(null);
   const [pendingHiSrc, setPendingHiSrc] = useState<string | null>(null);
+  const [showLowFallback, setShowLowFallback] = useState<boolean>(false);
+  const committedHiSrcRef = useRef<string | null>(null);
+  committedHiSrcRef.current = committedHiSrc;
 
   // Double-buffered Scheme A high-zoom cropped viewport overlay.
   const [committedCrop, setCommittedCrop] = useState<CropLayerFrame | null>(null);
@@ -217,8 +224,10 @@ export const PdfPageSurface = memo(function PdfPageSurface({
 
   // Reset committed frames only when document, page index, or rotation changes (NOT on zoom!).
   useEffect(() => {
+    committedHiSrcRef.current = null;
     setCommittedHiSrc(null);
     setPendingHiSrc(null);
+    setShowLowFallback(false);
     setCommittedCrop(null);
     setPendingCrop(null);
   }, [docId, metric.page_index, rotation]);
@@ -277,8 +286,12 @@ export const PdfPageSurface = memo(function PdfPageSurface({
     });
   }, [activeAnnotIdx]);
 
-  // Full-page HiDPI layer update: debounced 50ms and uses deterministic URL (req=0)
-  // so WebView2's HTTP cache hits instantaneously when scrolling or zooming back.
+  // Full-page HiDPI layer update using deterministic URL (req=0) so WebView2's HTTP cache
+  // hits instantaneously when scrolling or zooming back.
+  // - Settled initial paint: fire HiDPI immediately (0ms) and only fall back to low-res after
+  //   LOW_RES_FALLBACK_DELAY_MS if HiDPI has not landed yet (eliminates 2x initial render).
+  // - Rapid scroll initial paint: show low-priority 0.5x preview and keep 50ms HiDPI debounce.
+  // - Subsequent zoom/lossless updates: keep previous committedHiSrc visible and debounce 50ms.
   useEffect(() => {
     let cancelled = false;
     const nextUrl = buildPdfPageAssetUrl(docId, metric.page_index, fullScale, 0, {
@@ -287,16 +300,43 @@ export const PdfPageSurface = memo(function PdfPageSurface({
       lossless,
     });
     desiredHiSrcRef.current = nextUrl;
-    const timer = window.setTimeout(() => {
-      if (!cancelled) {
-        setPendingHiSrc((prev) => (prev === nextUrl ? prev : nextUrl));
+
+    const isInitialPaint = committedHiSrcRef.current === null;
+    const isRapidScroll = isInitialPaint && (getMetadataDelayMs?.() ?? 0) > 0;
+
+    if (committedHiSrcRef.current === nextUrl) {
+      setPendingHiSrc(null);
+      return;
+    }
+
+    let hiTimer: number | null = null;
+    let lowTimer: number | null = null;
+
+    if (isInitialPaint && !isRapidScroll) {
+      setPendingHiSrc((prev) => (prev === nextUrl ? prev : nextUrl));
+      lowTimer = window.setTimeout(() => {
+        if (!cancelled && committedHiSrcRef.current === null) {
+          setShowLowFallback(true);
+        }
+      }, LOW_RES_FALLBACK_DELAY_MS);
+    } else {
+      if (isRapidScroll) {
+        setShowLowFallback(true);
       }
-    }, 50);
+      hiTimer = window.setTimeout(() => {
+        if (!cancelled) {
+          setPendingHiSrc((prev) => (prev === nextUrl ? prev : nextUrl));
+        }
+      }, 50);
+    }
 
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      if (hiTimer !== null) window.clearTimeout(hiTimer);
+      if (lowTimer !== null) window.clearTimeout(lowTimer);
     };
+    // `getMetadataDelayMs` is sampled at mount/scale-change time to detect rapid scrolling.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, metric.page_index, fullScale, rotation, lossless]);
 
   const cropKey =
@@ -500,28 +540,31 @@ export const PdfPageSurface = memo(function PdfPageSurface({
           }}
           className="absolute inset-0"
         >
-          <img
-            key={`${lowSrc}#${lowRetryAttempt}`}
-            src={lowSrc}
-            alt={pageLabel}
-            draggable={false}
-            decoding="async"
-            onError={() => {
-              if (lowRetryAttempt < MAX_IMAGE_RETRIES) {
-                scheduleRetry(
-                  () => setLowRetryAttempt((attempt) => attempt + 1),
-                  lowRetryAttempt,
-                );
-              }
-            }}
-            className="block h-full w-full select-none object-fill"
-          />
+          {showLowFallback && !committedHiSrc && (
+            <img
+              key={`${lowSrc}#${lowRetryAttempt}`}
+              data-testid={`pdf-page-low-${metric.page_index}`}
+              src={lowSrc}
+              alt={pageLabel}
+              draggable={false}
+              decoding="async"
+              onError={() => {
+                if (lowRetryAttempt < MAX_IMAGE_RETRIES) {
+                  scheduleRetry(
+                    () => setLowRetryAttempt((attempt) => attempt + 1),
+                    lowRetryAttempt,
+                  );
+                }
+              }}
+              className="block h-full w-full select-none object-fill"
+            />
+          )}
 
           {committedHiSrc && (
             <img
               data-testid={pendingHiSrc ? undefined : `pdf-page-hi-${metric.page_index}`}
               src={committedHiSrc}
-              alt=""
+              alt={pageLabel}
               draggable={false}
               decoding="async"
               className="pointer-events-none absolute inset-0 block h-full w-full select-none object-fill"
@@ -533,7 +576,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
               key={`${pendingHiSrc}#${hiRetryRef.current.src === pendingHiSrc ? hiRetryRef.current.count : 0}`}
               data-testid={`pdf-page-hi-${metric.page_index}`}
               src={pendingHiSrc}
-              alt=""
+              alt={!committedHiSrc && !showLowFallback ? pageLabel : ''}
               draggable={false}
               decoding="async"
               onLoad={(e) => {
@@ -541,7 +584,9 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                 const targetSrc = pendingHiSrc;
                 const commit = () => {
                   if (!unmountedRef.current && latestPendingHiRef.current === targetSrc) {
+                    committedHiSrcRef.current = targetSrc;
                     setCommittedHiSrc(targetSrc);
+                    setShowLowFallback(false);
                     setPendingHiSrc(null);
                   }
                 };

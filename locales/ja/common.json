@@ -510,6 +510,8 @@
     "filter_no_matches": "現在の絞り込み条件に一致する行はありません",
     "histogram_bar_aria": "{label}：合計 {total, number} 行（ERROR {errors, number}、WARN {warns, number}）",
     "csv_col_stats_window_suffix": "（表示範囲 {rows, number} 行）",
+    "csv_sort_window_badge": "表示範囲のみ並び替え（{rows, number}/{total, number} 行）",
+    "csv_sort_window_tooltip": "現在表示中の {rows, number} 行のみを並び替えます（全 {total, number} 行）。",
     "export_failed": "エクスポートに失敗しました。保存先を確認して再試行してください。",
     "filter_indexing_partial": "（インデックス作成中）",
     "filter_long_line_partial": "（長行を分割スキャン。結果が不完全な場合があります）",

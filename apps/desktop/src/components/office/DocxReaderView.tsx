@@ -26,6 +26,75 @@ import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { formatOfficeComplexNotice, rewriteOfficeMediaHtml } from './officeHelpers';
 
 const LONG_DOCX_HTML_CHARS = 256_000;
+const DOCX_SEARCH_DEBOUNCE_MS = 150;
+
+interface CachedParaNode {
+  index: number;
+  el: HTMLElement;
+}
+
+function collectParagraphNodes(article: HTMLElement | null): CachedParaNode[] {
+  if (!article) return [];
+  const raw = article.querySelectorAll<HTMLElement>('[id^="ov-p-"]');
+  const out: CachedParaNode[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const el = raw[i];
+    const parsed = Number(el.id.slice('ov-p-'.length));
+    if (Number.isInteger(parsed) && parsed >= 0) {
+      out.push({ index: parsed, el });
+    }
+  }
+  return out;
+}
+
+function findTopVisibleParagraph(
+  nodes: CachedParaNode[],
+  containerTop: number,
+  thresholdPx = 16,
+): number | null {
+  let lo = 0;
+  let hi = nodes.length - 1;
+  let best: number | null = null;
+
+  while (lo <= hi) {
+    let mid = (lo + hi) >> 1;
+    let rect = nodes[mid].el.getBoundingClientRect();
+
+    // Skip collapsed/unmeasured nodes by probing nearest visible sibling within [lo, hi].
+    if (rect.height === 0 && rect.top === 0) {
+      let probe = -1;
+      for (let offset = 1; mid - offset >= lo || mid + offset <= hi; offset += 1) {
+        if (mid - offset >= lo) {
+          const r = nodes[mid - offset].el.getBoundingClientRect();
+          if (!(r.height === 0 && r.top === 0)) {
+            probe = mid - offset;
+            rect = r;
+            break;
+          }
+        }
+        if (mid + offset <= hi) {
+          const r = nodes[mid + offset].el.getBoundingClientRect();
+          if (!(r.height === 0 && r.top === 0)) {
+            probe = mid + offset;
+            rect = r;
+            break;
+          }
+        }
+      }
+      if (probe < 0) break;
+      mid = probe;
+    }
+
+    if (rect.top - containerTop <= thresholdPx) {
+      best = nodes[mid].index;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  return best;
+}
 
 export interface DocxReaderViewProps {
   docId: number;
@@ -71,11 +140,18 @@ export function DocxReaderView({
   const [loadFailed, setLoadFailed] = useState<boolean>(false);
   const [loadRetryNonce, setLoadRetryNonce] = useState<number>(0);
   const [activePara, setActivePara] = useState<number>(paragraphIndex);
+  const activeParaRef = useRef<number>(paragraphIndex);
+  activeParaRef.current = activePara;
+  const paraNodesRef = useRef<CachedParaNode[]>([]);
+  const scrollRafRef = useRef<number | null>(null);
+  const pendingTrailingScrollRef = useRef<boolean>(false);
   const zoomRef = useRef<number>(docxZoom);
   zoomRef.current = docxZoom;
 
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>('');
+  const searchDebounceTimerRef = useRef<number | null>(null);
   const [matchRanges, setMatchRanges] = useState<Range[]>([]);
   const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
   const pendingF3DeltaRef = useRef<number | null>(null);
@@ -88,6 +164,35 @@ export function DocxReaderView({
   if (searchOpen) {
     lastActiveHitIdxRef.current = activeHitIdx;
   }
+
+  const flushSearchQueryNow = useCallback((query: string) => {
+    if (searchDebounceTimerRef.current !== null) {
+      window.clearTimeout(searchDebounceTimerRef.current);
+      searchDebounceTimerRef.current = null;
+    }
+    setDebouncedSearchQuery(query);
+  }, []);
+
+  useEffect(() => {
+    if (searchDebounceTimerRef.current !== null) {
+      window.clearTimeout(searchDebounceTimerRef.current);
+      searchDebounceTimerRef.current = null;
+    }
+    if (!searchOpen || !searchQuery.trim() || pendingF3DeltaRef.current !== null) {
+      setDebouncedSearchQuery(searchOpen ? searchQuery : '');
+      return;
+    }
+    searchDebounceTimerRef.current = window.setTimeout(() => {
+      searchDebounceTimerRef.current = null;
+      setDebouncedSearchQuery(searchQuery);
+    }, DOCX_SEARCH_DEBOUNCE_MS);
+    return () => {
+      if (searchDebounceTimerRef.current !== null) {
+        window.clearTimeout(searchDebounceTimerRef.current);
+        searchDebounceTimerRef.current = null;
+      }
+    };
+  }, [searchOpen, searchQuery]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -142,34 +247,55 @@ export function DocxReaderView({
     }
   }, [rawHtml]);
 
-  const handleArticleScroll = useCallback(() => {
+  // Cache paragraph anchor nodes once per HTML update so scrolling avoids per-event querySelectorAll.
+  useEffect(() => {
+    paraNodesRef.current = collectParagraphNodes(articleRef.current);
+  }, [docxHtmlWithMedia]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const syncScrollPosition = useCallback(() => {
     const scroller = scrollRef.current;
     const article = articleRef.current;
     if (!scroller || !article) return;
     const scrollTop = Math.max(0, Math.round(scroller.scrollTop));
     const containerTop = scroller.getBoundingClientRect().top;
-    const nodes = article.querySelectorAll<HTMLElement>('[id^="ov-p-"]');
-    let topPara = activePara;
-    let found = false;
-    for (let i = 0; i < nodes.length; i += 1) {
-      const node = nodes[i];
-      const rect = node.getBoundingClientRect();
-      if (rect.height === 0 && rect.top === 0) continue;
-      if (rect.top - containerTop <= 16) {
-        const parsed = Number(node.id.slice('ov-p-'.length));
-        if (Number.isInteger(parsed) && parsed >= 0) {
-          topPara = parsed;
-          found = true;
-        }
-      } else {
-        break;
-      }
+    if (paraNodesRef.current.length === 0) {
+      paraNodesRef.current = collectParagraphNodes(article);
     }
-    if (found && topPara !== activePara) {
-      setActivePara(topPara);
+    const detected = findTopVisibleParagraph(paraNodesRef.current, containerTop);
+    const topPara = detected ?? activeParaRef.current;
+    if (detected !== null && detected !== activeParaRef.current) {
+      activeParaRef.current = detected;
+      setActivePara(detected);
     }
     onScrollPositionChangeRef.current?.({ paragraphIndex: topPara, scrollTop });
-  }, [activePara]);
+  }, []);
+
+  // Leading + trailing rAF throttle: updates immediately on the first scroll event (so instant
+  // Ctrl+R / tab flush never loses the latest scrollTop) and coalesces any burst within a frame
+  // to at most one binary-search measurement per animation frame.
+  const handleArticleScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) {
+      pendingTrailingScrollRef.current = true;
+      return;
+    }
+    syncScrollPosition();
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      if (pendingTrailingScrollRef.current) {
+        pendingTrailingScrollRef.current = false;
+        syncScrollPosition();
+      }
+    });
+  }, [syncScrollPosition]);
 
   // Clear CSS highlights on unmount
   useEffect(() => {
@@ -181,10 +307,10 @@ export function DocxReaderView({
     };
   }, []);
 
-  // Recompute CSS Custom Highlights when query or article HTML changes
+  // Recompute CSS Custom Highlights when debounced query or article HTML changes
   useEffect(() => {
     const article = articleRef.current;
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearchQuery.trim().toLowerCase();
     const clearHighlights = () => {
       if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
         CSS.highlights.delete('ov-office-hit');
@@ -244,7 +370,7 @@ export function DocxReaderView({
           : (targetRange.startContainer as HTMLElement);
       el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
     }
-  }, [searchOpen, searchQuery, docxHtmlWithMedia]);
+  }, [searchOpen, debouncedSearchQuery, docxHtmlWithMedia]);
 
   const jumpToMatch = useCallback(
     (nextIdx: number) => {
@@ -270,6 +396,9 @@ export function DocxReaderView({
       if (!searchOpen) {
         pendingF3DeltaRef.current = delta;
         setSearchOpen(true);
+      } else if (debouncedSearchQuery !== searchQuery) {
+        pendingF3DeltaRef.current = delta;
+        flushSearchQueryNow(searchQuery);
       } else if (matchRanges.length > 0) {
         jumpToMatch(activeHitIdx + delta);
       }
@@ -450,7 +579,12 @@ export function DocxReaderView({
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
-                jumpToMatch(e.shiftKey ? activeHitIdx - 1 : activeHitIdx + 1);
+                if (debouncedSearchQuery !== searchQuery) {
+                  pendingF3DeltaRef.current = e.shiftKey ? -1 : 0;
+                  flushSearchQueryNow(searchQuery);
+                } else {
+                  jumpToMatch(e.shiftKey ? activeHitIdx - 1 : activeHitIdx + 1);
+                }
               } else if (e.key === 'Escape') {
                 e.preventDefault();
                 setSearchOpen(false);

@@ -30,9 +30,11 @@ Read PDFs, ebooks, Office documents, images and large logs in one window. OmniVi
 | :--- | :--- | :--- |
 | PDF | `.pdf` | Navigate outlines, thumbnails, bookmarks and annotations; export attachments and search while results stream in. Hover over a reference to preview its target, compare pages side by side, trim margins, change paper tint, present or print. |
 | Text, code and logs | `.txt`, `.md`, `.log`, `.json`, `.xml`, `.csv`, `.tsv`, `.yaml`, `.toml`, source files | Browse 100 MB+ logs with chunked reads and virtual scrolling. Encoding is detected automatically. Read rendered Markdown with an outline, explore JSON/XML trees, filter CSV rows, or inspect a log timeline with keyword highlights, collapsible stack traces and bookmarked excerpts. |
-| Images | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.svg` | Pan, zoom, rotate, fit to width or window, and inspect at 1:1. Change the background, browse neighboring images with prefetching, and view EXIF metadata. |
+| Images | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.tif`, `.avif`, `.svg` | Pan, zoom, rotate, fit to width or window, and inspect at 1:1. Change the background, browse neighboring images with prefetching, and view EXIF metadata. |
 | Ebooks | `.epub` | Read in scrolling, single-page or facing-page mode, including vertical CJK text. Jump through the contents and adjust the font, size and line spacing. |
-| Office | `.docx`, `.xlsx`, `.xls`, `.ods`, `.pptx` | Fast read-only preview: read DOCX with an outline and adjustable text width; browse spreadsheets with virtual scrolling, a frozen header, sheet switching and cell copying; navigate PPTX slides by outline and notice when complex layouts are simplified. |
+| Office | `.docx`, `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.pptx` | Fast read-only preview: read DOCX with an outline and adjustable text width; browse spreadsheets with virtual scrolling, a frozen header, sheet switching and cell copying; navigate PPTX slides by outline and notice when complex layouts are simplified. |
+
+> **Support levels:** PDF, ebooks, images and text/logs use dedicated read-only viewers. Modern Office formats (`.docx`, `.pptx`) and spreadsheets (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) provide lightweight read-only preview without Microsoft Office or LibreOffice. Legacy binary `.doc` and `.ppt` files are recognized and display a fallback card to open in your default app rather than a full-fidelity preview.
 
 ## Workspace and privacy
 

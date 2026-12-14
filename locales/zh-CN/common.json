@@ -510,6 +510,8 @@
     "filter_no_matches": "当前过滤条件下无匹配日志行",
     "histogram_bar_aria": "{label}：共 {total, number} 条（{errors, number} ERROR，{warns, number} WARN）",
     "csv_col_stats_window_suffix": "（当前窗口 {rows, number} 行）",
+    "csv_sort_window_badge": "排序仅当前窗口（{rows, number}/{total, number} 行）",
+    "csv_sort_window_tooltip": "仅对当前可见窗口的 {rows, number} 行排序（共 {total, number} 行）",
     "export_failed": "导出失败，请检查目标路径或重试。",
     "filter_indexing_partial": "（索引中）",
     "filter_long_line_partial": "（超长行分窗，结果可能不完整）",

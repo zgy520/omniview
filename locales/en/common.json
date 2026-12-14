@@ -510,6 +510,8 @@
     "filter_no_matches": "No log lines match the current filter",
     "histogram_bar_aria": "{label}: {total, number} lines ({errors, number} ERROR, {warns, number} WARN)",
     "csv_col_stats_window_suffix": " (viewport {rows, number} rows)",
+    "csv_sort_window_badge": "Sorted viewport only ({rows, number}/{total, number} rows)",
+    "csv_sort_window_tooltip": "Sorting applies only to the {rows, number} rows in the current viewport ({total, number} total).",
     "export_failed": "Export failed. Check the target path and try again.",
     "filter_indexing_partial": " (indexing)",
     "filter_long_line_partial": "(windowed long lines; results may be incomplete)",

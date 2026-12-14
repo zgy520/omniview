@@ -30,9 +30,11 @@ PDFs, E-Books, Office-Dokumente, Bilder und große Protokolldateien in einem Fen
 | :--- | :--- | :--- |
 | PDF | `.pdf` | Über Gliederung, Miniaturen, Lesezeichen und Anmerkungen navigieren, Anhänge exportieren und Treffer schon während der Volltextsuche lesen. Querverweise beim Überfahren mit der Maus einsehen, Seiten nebeneinander vergleichen, Ränder beschneiden, den Papierton ändern, präsentieren und drucken. |
 | Text, Code und Protokolle | `.txt`, `.md`, `.log`, `.json`, `.xml`, `.csv`, `.tsv`, `.yaml`, `.toml` und Quellcode | Automatische Zeichensatzerkennung, blockweises Lesen und virtuelles Scrollen auch bei Protokollen über 100 MB. Markdown mit Inhaltsverzeichnis, Baumansichten für JSON/XML und Filter für CSV. In Protokollen lassen sich die zeitliche Verteilung ansehen, Suchwörter farbig hervorheben, Stacktraces einklappen und Auszüge als Lesezeichen speichern. |
-| Bilder | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.svg` | Verschieben, zoomen, drehen, an Breite oder Fenster anpassen und in Originalgröße ansehen. Hintergrund wechseln, benachbarte Bilder im Ordner vorladen und EXIF-Daten einsehen. |
+| Bilder | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.tif`, `.avif`, `.svg` | Verschieben, zoomen, drehen, an Breite oder Fenster anpassen und in Originalgröße ansehen. Hintergrund wechseln, benachbarte Bilder im Ordner vorladen und EXIF-Daten einsehen. |
 | E-Books | `.epub` | Fortlaufend, seitenweise oder auf Doppelseiten lesen, auch mit vertikalem ostasiatischem Textsatz. Über das Inhaltsverzeichnis springen und Schriftart, Schriftgröße sowie Zeilenabstand einstellen. |
-| Office | `.docx`, `.xlsx`, `.xls`, `.ods`, `.pptx` | Schnelle Lesevorschau: DOCX mit Gliederung und einstellbarer Textbreite; Tabellen mit virtuellem Scrollen, fixierter Kopfzeile, Blattwechsel und Zellkopie; PPTX-Folien per Gliederung mit Hinweis bei vereinfachten komplexen Elementen. |
+| Office | `.docx`, `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.pptx` | Schnelle Lesevorschau: DOCX mit Gliederung und einstellbarer Textbreite; Tabellen mit virtuellem Scrollen, fixierter Kopfzeile, Blattwechsel und Zellkopie; PPTX-Folien per Gliederung mit Hinweis bei vereinfachten komplexen Elementen. |
+
+> **Unterstützungsstufen:** PDF, E-Books, Bilder und Text/Protokolle nutzen dedizierte Leseansichten. Moderne Office-Formate (`.docx`, `.pptx`) und Tabellen (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) bieten eine schlanke Lesevorschau ohne Microsoft Office oder LibreOffice. Ältere Binärformate (`.doc`, `.ppt`) werden erkannt und zeigen eine Hinweiskarte zum Öffnen in der Standard-App statt einer vollständigen Vorschau.
 
 ## Arbeitsbereich und Datenschutz
 

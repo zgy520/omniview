@@ -510,6 +510,8 @@
     "filter_no_matches": "Keine Protokollzeilen entsprechen dem aktuellen Filter",
     "histogram_bar_aria": "{label}: {total, number} Zeilen ({errors, number} ERROR, {warns, number} WARN)",
     "csv_col_stats_window_suffix": " (Ausschnitt {rows, number} Zeilen)",
+    "csv_sort_window_badge": "Sortierung nur Ausschnitt ({rows, number}/{total, number} Zeilen)",
+    "csv_sort_window_tooltip": "Die Sortierung gilt nur für die {rows, number} Zeilen im aktuellen Ausschnitt (gesamt {total, number}).",
     "export_failed": "Export fehlgeschlagen. Zielpfad prüfen und erneut versuchen.",
     "filter_indexing_partial": " (Indizierung)",
     "filter_long_line_partial": "(lange Zeilen gefenstert; Ergebnis kann unvollständig sein)",

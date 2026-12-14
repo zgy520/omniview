@@ -1,0 +1,115 @@
+# OmniView 只读阅读体验优化与演进路线图 (`reader-optimization-roadmap.md`)
+
+> 制定日期：2026-12-14；初始基线：`d1c7ae4`（`feat(desktop): optimize menubar layout, ARIA semantics, and viewer menus (M1-M5)`）。
+>
+> 本文综合 [`docs/deepseek/deep-research-report.md`](deepseek/deep-research-report.md) 与 [`docs/deepseek/omniview-reader-comparison-c007947.md`](deepseek/omniview-reader-comparison-c007947.md)（两份报告均基于 `c007947`）并结合当前仓库最新源码核实整理而成，作为后续切片迭代的**统一进度跟踪清单**。
+>
+> **边界与协同约束**：
+> - 严格遵守 [`AGENTS.md`](../AGENTS.md) **Phase 1（纯只读）硬性门禁**与依赖审批规则（安装包 `< 15 MB`、空载 RSS `< 70 MB`、冷启动 `< 300 ms`、`crates/*` 零壳/平台框架依赖）。
+> - 每个切片严格执行 **Gate 1（方案确认单）→ Gate 2（单切片施工）→ Gate 3（代码组织审阅 + QA 验收）**；切片完成后**必须同步更新本文件的状态看板与进度日志**。
+> - 相关文档：[`AGENTS.md`](../AGENTS.md) · [`architecture.md`](architecture.md) · [`phase1-design.md`](phase1-design.md) · [`viewer-consistency-plan.md`](viewer-consistency-plan.md) · [`epub-reader-roadmap.md`](epub-reader-roadmap.md)
+
+---
+
+## 1. 总体进度看板
+
+状态标记：`待确认 (Gate 1)` / `进行中 (Gate 2)` / `待验收 (Gate 3)` / `已完成` / `挂起`
+
+| 站次 | 切片 ID | 名称 | 优先级 | 预计规模 | 当前状态 | 关联提交 | 核心验收摘要 |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| **第一站（度量 + 止血）** | **R0-A** | P0 确定性止血包（PDF 去双渲染、DOCX 滚动/搜索、CSV 窗口排序明示、README 格式分级） | P0 | 小（天级） | `已完成` | 待写入提交后补录 / 见日志 | PDF 首屏渲染 `2→1`；DOCX 滚动 rAF 节流 + 搜索 150ms 防抖；CSV 窗口排序/统计范围诚实标注；7 语种 README 对齐支持层级 |
+| **第一站（度量 + 止血）** | **R0-B** | 跨格式性能回归基线与生命周期埋点 | P0 | 中（天级） | `待确认 (Gate 1)` | — | `tests/bench/` 覆盖五大格式热/冷/切换/取消/RSS，支持 JSON 输出与 `--compare` 回归检测 |
+| **第二站（丝滑切换 + 快捷直达）** | **R1-A** | 图片翻图真预解码与目录浏览体验补齐 | P1 | 中（天级） | `待排期` | — | 邻图真预解码、`fit-if-larger` 默认不放大、上一张/下一张 + `n/m`、旋转/复制提层、真全屏 + 幻灯片、滚轮可配 |
+| **第二站（丝滑切换 + 快捷直达）** | **R1-B** | PPTX 切页双缓冲、下一页预取、真全屏与搜索高亮 | P1 | 小（天级） | `待排期` | — | 切页零白闪、下一页后台预取、真全屏与 PDF 对齐、搜索跳页内高亮 |
+| **第二站（丝滑切换 + 快捷直达）** | **R1-C** | 电子表格基础只读交互补齐（缩放 / 导航 / 换行 / 隐藏行列） | P1 | 中（天级） | `待排期` | — | 50–200% `Ctrl+滚轮` 缩放、名称框跳转、`Ctrl+方向键` 跳数据边缘、`wrapText` 渲染、隐藏行列 0 宽高 |
+| **第二站（丝滑切换 + 快捷直达）** | **R1-D** | 文本/PDF/EPUB 高频提层与快捷键收口 | P1 | 小（天级） | `待排期` | — | 文本补常见源码扩展名与 tail/wrap/直方图快捷键、tail 250ms；PDF 搜索滚动条标记与演示/分屏提层；EPUB `Ctrl+D`/上下章提层/系统字体列表 |
+| **第二站（丝滑切换 + 快捷直达）** | **R1-E** | 全命令面板注册表 (`Ctrl+K`) 与 `App.tsx` 结构瘦身 | P1 | 中（天级） | `待排期` | — | 保持关闭时零构建，打开瞬间拉取当前查看器动作 + 设置项 + 更多最近文件；拆分 `App.tsx` 降低耦合 |
+| **第三站（结构性深化）** | **R2-A** | 统一跨格式工作调度预算 (`ViewerWorkBudget`) | P0/P2 | 大（周级） | `待排期` | — | 首屏 > 视口 > 预取 > 后台元数据四级优先级；切走立即取消；内存压力分级回收与全局 tile 预算封顶 |
+| **第三站（结构性深化）** | **R2-B** | Office 渐进打开与只读能力深化 | P2 | 大（周级） | `待排期` | — | DOCX 合并两次解析 + HTML 分块 + 批注/修订只读展示；XLSX 首视口不等全表公式 + 视图层只读筛选/排序 + 跨表 Find All；PPTX 标题扫描移出首屏 + 缩略图/演讲者视图 |
+| **第三站（结构性深化）** | **R2-C** | PDF 管线深化（锁分片/自适应预取/高倍缩放/编解码评估） | P2 | 大（周级） | `待排期` | — | 基于 R0-B 实测数据推进：FFI 锁拆分或多 worker 评估、方向速度自适应预取、DPI 缓存自适应、工程图缩放 >500% |
+| **第三站（结构性深化）** | **R2-D** | 文本/日志/Markdown/CSV/JSON 结构性深化 | P2 | 大（周级） | `待排期` | — | `std::thread::scope` 并行搜索过滤（零新依赖）、复用 `flate2` 只读 `.gz` 日志、大 MD 分段懒渲染、CSV 分隔符探测与全文件排序、大 JSON 懒树搜索 |
+| **第三站（结构性深化）** | **R2-E** | 图片超大图首帧提速与零包体积格式扩展 | P2 | 大（周级） | `待排期` | — | EXIF 内嵌缩略图/缩尺解码先行、TIFF 异步转码与多页导航、Windows WIC 经 `PlatformHost` 支持 HEIC、RAW 提取内嵌 JPEG 预览 |
+
+---
+
+## 2. 基线核实与报告偏差修正（相对 `c007947`）
+
+两份深度报告基于 `c007947` 静态分析。在当前 `HEAD`（`d1c7ae4`）源码复核后，确认以下事实以避免重复施工：
+
+1. **已在 `d1c7ae4` 落地（不再重复立项）**：
+   - 合并单行 36px 标题栏/菜单栏、菜单 hover 切换与 `F10`/单按 `Alt` 激活；
+   - 菜单焦点与方向键原语、menubar/toolbar ARIA 角色分离、`menuitemradio`/`menuitemcheckbox`；
+   - File 菜单去重、打开最近子菜单、Settings（`Ctrl+,`）、Help/AboutModal、精简 View 菜单；
+   - 文本查看器模式切为分段控件、PDF/EPUB 前进后退按钮暴露。
+2. **已在更早切片落地**：
+   - S0–S4 跨查看器快捷键/右键/状态栏收敛（见 [`viewer-consistency-plan.md`](viewer-consistency-plan.md)）；
+   - EPUB A–K 切片（标准 CFI v2、竖排 CJK、书内搜索、无障碍 H1、大书性能、DRM 识别，见 [`epub-reader-roadmap.md`](epub-reader-roadmap.md)）；
+   - 关闭/进托盘释放空闲缓存（`94bb62a`）、关文档取消在途任务（`a7ab03e`）、共享请求序列 ID（`06015f4`）。
+3. **源码复核发现的 3 处报告细微偏差**：
+   - **`LegacyUnsupportedCard` 文案已清晰**：[`LegacyUnsupportedCard.tsx`](../apps/desktop/src/components/office/LegacyUnsupportedCard.tsx) 与 7 语种词典已明确提示“轻量预览模式暂不直接解析旧版二进制格式 (.doc/.ppt)”，并非模糊的“打开失败”；真正需要补齐的是 7 语种 README 中的格式清单（补 `.tif`/`.avif`）与支持层级声明（S3/S2/S1/S0）。
+   - **CSV 列统计已有局部窗口提示，缺口在排序与过滤后窗口**：[`CsvTableView.tsx`](../apps/desktop/src/components/text/CsvTableView.tsx#L261-L262) 已对未过滤时的局部列统计显示 `csv_col_stats_window_suffix`，但**点击表头排序**时完全没有“仅当前窗口”提示，且全文件过滤命中行数大于当前视口窗口时列统计未触发局部提示。
+   - **压缩日志与并行搜索无需新增三方依赖**：工作区根 [`Cargo.toml`](../Cargo.toml#L63) 已包含 `flate2`，`.gz` 日志只读与 `std::thread::scope` 并行搜索均可零新依赖实现；另 `image` crate 未开启 `avif` feature（`.avif` 走 WebView2 原字节透传，超大图瓦片回退需注意边界）。
+
+---
+
+## 3. 分站详细规划
+
+### 第一站（R0）：可验证的快 + 确定性止血
+
+#### R0-A：P0 确定性止血包
+- **PDF 首屏去双渲染**（[`PdfPageSurface.tsx`](../apps/desktop/src/components/pdf/PdfPageSurface.tsx)）：
+  - 现状：页面首次挂载时无条件立即挂载 `lowSrc`（`scale=0.5`, `priority='normal'`），同时 `pendingHiSrc`（`fullScale`, `priority='high'`）延迟 50ms 才触发，导致每页首屏必然触发两次 PDFium 渲染且低清抢占全局 FFI 锁。
+  - 方案：初始挂载（`committedHiSrc === null`）且非快滑态时直接 0ms 触发 `pendingHiSrc`；仅当 `pendingHiSrc` 超过阈值（如 140ms）仍未完成、或处于快滑延迟态时才回退发 `lowSrc`（且降为 `priority='low'`）；已有 `committedHiSrc` 的缩放切换沿用现有双缓冲零闪烁策略，不再触发 `lowSrc`。
+- **DOCX 滚动卡顿修复与搜索防抖**（[`DocxReaderView.tsx`](../apps/desktop/src/components/office/DocxReaderView.tsx)）：
+  - 现状：`handleArticleScroll` 在每次原始 `scroll` 事件上同步执行 `querySelectorAll('[id^="ov-p-"]')` 并遍历调用 `getBoundingClientRect()`；搜索 `useEffect` 每次键入同步全量 `TreeWalker`。
+  - 方案：文章 HTML 变更时缓存段落节点列表；滚动监听改为 `requestAnimationFrame` 合并，并使用二分查找定位当前视口顶部段落；搜索词增加 150ms 防抖（清空搜索或按下 Enter/F3 时立即生效）。
+- **CSV 窗口排序与列统计范围诚实标注**（[`CsvTableView.tsx`](../apps/desktop/src/components/text/CsvTableView.tsx) + 7 语种词典）：
+  - 现状：排序仅排当前虚拟窗口、未告知用户；全文件过滤后若命中数超过视口窗口，列统计未提示局部范围。
+  - 方案：修正局部窗口判定（同时覆盖未过滤与全文件过滤后超出窗口的场景）；排序生效且处于局部窗口时在工具栏显示明确徽章与表头 `title` 提示，同步补齐 7 语种 i18n Key。
+- **格式支持矩阵与 7 语种 README 对齐**（`README*.md`）：
+  - 补齐已注册的 `.tif` / `.avif`（图片）与 `.xlsm` / `.xlsb`（电子表格）说明；在支持表中明示支持层级（完整只读阅读 / 结构化预览 / 有限预览与旧版 `.doc`/`.ppt` 识别降级），并保持 7 语种一致。
+
+#### R0-B：跨格式性能回归基线与阶段埋点
+- **复用并扩展现有基准模式**：沿用 [`tests/bench/office_bench.py`](../tests/bench/office_bench.py) 的「纯 Python 标准库 + `omniview-wiring` `#[ignore]` release 基准测试 + JSON 落盘」架构，新增统一入口 `tests/bench/reader_bench.py` 与 `omniview-wiring` 跨格式基准用例。
+- **覆盖场景与指标**：
+  - 覆盖五大查看器：Text（大文本/日志首屏打开、跳转、搜索）、Image（读头打开、邻图预取、大图瓦片）、PDF（首屏 `initial_info`、单页渲染、搜索）、EPUB（打开、章节读取、搜索）、Office（DOCX/XLSX/PPTX 首屏与视口读取）；
+  - 统计每项 P50/P95、单次及关闭后进程 RSS、取消响应耗时；
+  - 输出结构化报告到 `tests/.generated/bench/reader_bench.json`，支持 `--save-baseline` 与 `--compare <baseline.json> --threshold 10`（P95 恶化 >10% 返回非零退出码）。
+- **前端开发期轻量阶段标记**：利用浏览器原生 `performance.mark` / `performance.measure` 记录各查看器 `open → first_paint → interactive`（零依赖、零运行时负担、无遥测上报）。
+
+### 第二站（R1）：翻图/翻页丝滑 + 命令面板与高频提层
+- **R1-A**：图片邻图真预解码（解决翻图重解码延迟）、`fit-if-larger` 默认模式、工具栏上一张/下一张 + `n/m`、旋转/复制提层、真全屏 + 幻灯片、滚轮行为可配置。
+- **R1-B**：PPTX 切页双缓冲（保留旧页直至新页就绪）、下一页后台预取、演示真全屏（与 PDF 一致）、搜索页内高亮。
+- **R1-C**：XLSX/XLS/ODS 缩放（50–200% `Ctrl+滚轮`）、名称框可输入跳转、`Ctrl+方向键` 到数据边缘、`wrapText` 多行渲染、隐藏行列 0 宽高。
+- **R1-D**：文本补 `c/cpp/h/go/java/sh/sql/jsonl/ndjson` 扩展名、tail/wrap/直方图快捷键、tail 轮询 `600→250ms`；PDF 搜索滚动条命中标记、演示/分屏提至文档栏一层；EPUB 加书签 `Ctrl+D`、上下章移出“更多”、字体改系统字体列表。
+- **R1-E**：`Ctrl+K` 命令面板升级为全命令注册表（按需拉取当前查看器动作 + 设置项 + 更多最近文件，保留关闭时零构建）；按职责拆分 `App.tsx`。
+
+### 第三站（R2）：统一工作预算与结构性深化
+- **R2-A**：跨格式 `ViewerWorkBudget`（首屏 > 当前视口 > 邻页预取 > 后台元数据/索引；切走即取消；内存压力分级回收与全局 tile 上限）。
+- **R2-B**：Office 渐进打开与只读增强（DOCX 单次解析 + 分块挂载 + 批注/修订只读展示 + 局部降级徽标；XLSX 首视口不等公式全量 + 视图层筛选/排序 + 跨表 Find All；PPTX 标题扫描移出首屏 + 缩略图导航/演示者视图）。
+- **R2-C**：PDF 管线深化（依 R0-B 实测推进：FFI 锁分片/多 worker 评估、方向速度自适应预取、DPI 缓存自适应、工程图缩放 >500%、编解码税评估）。
+- **R2-D**：文本/结构化深化（`std::thread::scope` 并行搜索过滤、复用 `flate2` 只读 `.gz` 日志、大 Markdown 分段懒渲染、CSV 分隔符探测/引号换行容错/全文件排序、大 JSON 懒树搜索）。
+- **R2-E**：图片大图与零包体积扩展（EXIF 内嵌缩略图/缩尺解码先行、TIFF 异步转码与多页导航、Windows WIC 经 `PlatformHost` 支持 HEIC、RAW 提取内嵌 JPEG 预览）。
+
+---
+
+## 4. 门禁分流清单（不混入当前路线）
+
+| 类别 | 项目 | 原因与去向 |
+| :--- | :--- | :--- |
+| **独立 ADR 立项** | 多窗口（`Ctrl+Shift+N`）、跨文档双栏分屏、同文件双开 | 需改造单 `activeDocId` 与引擎会话去重模型（见 [`viewer-consistency-plan.md`](viewer-consistency-plan.md) §3） |
+| **独立 ADR 立项** | 快捷键自定义 / 重绑定 | 涉及键位持久化、跨平台映射与冲突校验体系 |
+| **独立 ADR 立项** | Explorer 空格预览模式（opt-in） | 涉及常驻进程与全局输入钩子，需单独权衡与极小定位的取舍 |
+| **Phase 2 / 3（当前冻结）** | EPUB 持久划线 + 笔记与 Markdown 导出 | 属 Phase 2/3「统一锚点笔记」（见 [`epub-reader-roadmap.md`](epub-reader-roadmap.md) §2），须批准进入对应阶段 |
+| **Phase 2 / 长期扩展（当前冻结）** | 图片另存 / 删除 / 重命名 / 设壁纸 | 涉及本地文件写操作，违反 Phase 1 纯只读红线 |
+| **Phase 3（当前冻结）** | 跨文件全文检索（SQLite FTS5） | 属 Phase 3 能力 |
+| **明确不做** | PDF 批注编辑/表单/OCR、Office 编辑/公式重算、Markdown WYSIWYG、图片修图、云书库/DRM 解密、内置 `libheif`/`LibRaw`/LibreOffice | 与极小（`< 15 MB`）、极快、本地优先只读定位冲突 |
+
+---
+
+## 5. 进度更新日志
+
+| 日期 | 切片 | 变更摘要 | 提交 |
+| :--- | :--- | :--- | :--- |
+| 2026-12-14 | 建档 | 综合两份 DeepSeek 报告与 `d1c7ae4` 源码核实，建立 R0–R2 路线图与进度看板；准备启动第一站（R0-A / R0-B）Gate 1 确认 | — |
+| 2026-12-14 | R0-A | 完成 Gate 2/3 施工、自动化验证（`tsc --noEmit`、IPC 契约、`73/73` 测试文件 `666/666` 用例、`check_architecture.py` 0 违规、`test_*.py` 14/14）与 QA 确认，提交归档 | 本次提交 |

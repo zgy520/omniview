@@ -258,8 +258,11 @@ export function CsvTableView({
     [i18n.language],
   );
 
-  const isPartialWindowStats =
-    !trimmedFilter && totalDataRows > displayedRows.length && displayedRows.length > 0;
+  const partialWindowTotalRows =
+    trimmedFilter && isWholeFileFilter ? matchedDataRows : totalDataRows;
+  const isPartialWindow =
+    displayedRows.length > 0 &&
+    (partialWindowTotalRows > displayedRows.length || isViewportOnlyFilter);
 
   return (
     <div data-testid="csv-table-view" className="flex min-w-full flex-col">
@@ -330,6 +333,22 @@ export function CsvTableView({
           </span>
         )}
 
+        {sortState && isPartialWindow && (
+          <span
+            data-testid="csv-sort-window-badge"
+            title={t('text_viewer.csv_sort_window_tooltip', {
+              rows: displayedRows.length,
+              total: partialWindowTotalRows,
+            })}
+            className="ov-num shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ov-muted)]"
+          >
+            {t('text_viewer.csv_sort_window_badge', {
+              rows: displayedRows.length,
+              total: partialWindowTotalRows,
+            })}
+          </span>
+        )}
+
         <span className="ov-divider" />
 
         <InlineLimitControl />
@@ -387,7 +406,7 @@ export function CsvTableView({
                   nonEmpty: activeColStats.nonEmpty,
                   unique: activeColStats.unique,
                 })}
-            {isPartialWindowStats && (
+            {isPartialWindow && (
               <span data-testid="csv-col-stats-scope" className="ms-1 opacity-80">
                 {t('text_viewer.csv_col_stats_window_suffix', { rows: displayedRows.length })}
               </span>
@@ -414,7 +433,14 @@ export function CsvTableView({
                 <th
                   key={cIdx}
                   data-testid={`csv-th-${cIdx}`}
-                  title={label}
+                  title={
+                    isSorted && isPartialWindow
+                      ? `${label} — ${t('text_viewer.csv_sort_window_tooltip', {
+                          rows: displayedRows.length,
+                          total: partialWindowTotalRows,
+                        })}`
+                      : label
+                  }
                   onClick={() => handleHeaderClick(cIdx)}
                   className={`cursor-pointer select-none whitespace-nowrap border-e border-[var(--ov-border)] px-2.5 py-1.5 font-sans text-[11px] font-semibold text-[var(--ov-fg)] hover:bg-[var(--ov-surface-hover)] ${
                     isNum ? 'text-end' : 'text-start'

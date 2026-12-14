@@ -1301,4 +1301,111 @@ describe('OfficeViewer component', () => {
     unmount2();
   });
 
+  it('DOCX coalesces scroll events via rAF with binary search and debounces DOM search by 150ms', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'docx',
+        title: 'long.docx',
+        format_ext: 'docx',
+        docx_outline: [
+          { title: 'Intro', level: 1, paragraph_index: 0 },
+          { title: 'Middle', level: 1, paragraph_index: 2 },
+          { title: 'End', level: 1, paragraph_index: 4 },
+        ],
+      }),
+    );
+    vi.spyOn(engineClient, 'officeFetchDocxHtml').mockResolvedValue(
+      [0, 1, 2, 3, 4]
+        .map((i) => `<p id="ov-p-${i}">Paragraph ${i} contains needle_${i} text.</p>`)
+        .join(''),
+    );
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 85, uri: 'file:///D:/offices/long.docx' }} />
+      </I18nextProvider>,
+    );
+
+    const article = await screen.findByTestId('docx-content-article');
+    const scroller = article.parentElement as HTMLDivElement;
+
+    // Mock layout geometry: scroller top=0, paragraphs spaced 100px apart, scrolled to paragraph 2
+    const scrollerRectSpy = vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 400,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 400,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    for (let i = 0; i < 5; i += 1) {
+      const p = article.querySelector(`#ov-p-${i}`) as HTMLElement;
+      vi.spyOn(p, 'getBoundingClientRect').mockReturnValue({
+        top: (i - 2) * 100,
+        bottom: (i - 2) * 100 + 80,
+        left: 0,
+        right: 600,
+        width: 600,
+        height: 80,
+        x: 0,
+        y: (i - 2) * 100,
+        toJSON: () => ({}),
+      });
+    }
+
+    const qsaSpy = vi.spyOn(article, 'querySelectorAll');
+    rafCallbacks.length = 0;
+    scrollerRectSpy.mockClear();
+
+    // Burst of 5 scroll events in one frame: 1 leading measurement + 1 trailing rAF coalescing the rest,
+    // and zero per-scroll querySelectorAll calls.
+    for (let k = 0; k < 5; k += 1) {
+      scroller.scrollTop = 200 + k;
+      fireEvent.scroll(scroller);
+    }
+    expect(scrollerRectSpy).toHaveBeenCalledTimes(1);
+    expect(rafCallbacks).toHaveLength(1);
+    act(() => {
+      rafCallbacks[0](16);
+    });
+    expect(scrollerRectSpy).toHaveBeenCalledTimes(2);
+    expect(qsaSpy).not.toHaveBeenCalled();
+
+    // Open outline to confirm active paragraph moved to paragraph 2 ("Middle")
+    fireEvent.click(screen.getByTestId('docx-toc-toggle-btn'));
+    const outline = await screen.findByTestId('docx-outline-sidebar');
+    const activeBtn = outline.querySelector('button[aria-current="location"]');
+    expect(activeBtn).toHaveTextContent('Middle');
+
+    // Search debounce: typing does not immediately compute matches before 150ms, Enter flushes immediately
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchBar = await screen.findByTestId('office-search-bar');
+    const input = searchBar.querySelector('input')!;
+    fireEvent.change(input, { target: { value: 'needle_3' } });
+    expect(searchBar).toHaveTextContent('0');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(searchBar).toHaveTextContent('1 / 1');
+    });
+
+    rafSpy.mockRestore();
+    cancelRafSpy.mockRestore();
+    unmount();
+  });
+
 });

@@ -510,6 +510,8 @@
     "filter_no_matches": "현재 필터 조건과 일치하는 로그 줄이 없습니다",
     "histogram_bar_aria": "{label}: 총 {total, number}줄 (ERROR {errors, number}, WARN {warns, number})",
     "csv_col_stats_window_suffix": " (현재 창 {rows, number}행)",
+    "csv_sort_window_badge": "현재 창만 정렬됨 ({rows, number}/{total, number}행)",
+    "csv_sort_window_tooltip": "현재 표시된 창의 {rows, number}행에만 정렬이 적용됩니다 (전체 {total, number}행).",
     "export_failed": "내보내기에 실패했습니다. 대상 경로를 확인하고 다시 시도하세요.",
     "filter_indexing_partial": " (인덱싱 중)",
     "filter_long_line_partial": "(긴 줄 분할 스캔, 결과가 불완전할 수 있음)",

@@ -510,6 +510,8 @@
     "filter_no_matches": "Aucune ligne ne correspond au filtre actuel",
     "histogram_bar_aria": "{label} : {total, number} lignes ({errors, number} ERROR, {warns, number} WARN)",
     "csv_col_stats_window_suffix": " (fenêtre {rows, number} lignes)",
+    "csv_sort_window_badge": "Tri limité à la fenêtre ({rows, number}/{total, number} lignes)",
+    "csv_sort_window_tooltip": "Le tri ne s’applique qu’aux {rows, number} lignes de la fenêtre actuelle ({total, number} au total).",
     "export_failed": "Échec de l’exportation. Vérifiez le chemin cible et réessayez.",
     "filter_indexing_partial": " (indexation)",
     "filter_long_line_partial": "(lignes longues fenêtrées ; résultat possiblement incomplet)",

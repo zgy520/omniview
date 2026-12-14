@@ -2618,4 +2618,73 @@ describe('PdfViewer component', () => {
     expect(cancelSpy).toHaveBeenCalledWith(detailsReqId);
     rejectDetails(new Error('cancelled'));
   });
+
+  it('skips eager 0.5x low-res render on settled initial paint and falls back to low-priority preview only when slow', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'pdfGetInitialInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 1,
+      title: 'single-render.pdf',
+      initial_pages: makePdfPages(1),
+      encrypted: false,
+      details_complete: true,
+    });
+    vi.spyOn(engineClient, 'pdfGetDocumentDetails').mockResolvedValue({
+      page_count: 1,
+      pages: makePdfPages(1),
+      outline: [],
+      metadata: {
+        title: 'single-render.pdf',
+        author: null,
+        subject: null,
+        keywords: null,
+        creator: null,
+        producer: null,
+        creation_date: null,
+        mod_date: null,
+        pdf_version: '1.7',
+        permissions: 0,
+        encrypted: false,
+      },
+      attachments: [],
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 111 }} />
+      </I18nextProvider>,
+    );
+
+    const visual = await screen.findByTestId('pdf-page-visual-0');
+    // On settled initial paint, only the HiDPI image is issued immediately (no competing 0.5x render).
+    const initialImgs = Array.from(visual.querySelectorAll('img'));
+    expect(initialImgs).toHaveLength(1);
+    expect(initialImgs[0].getAttribute('data-testid')).toBe('pdf-page-hi-0');
+    expect(initialImgs[0].getAttribute('src')).not.toContain('scale=0.50');
+    expect(initialImgs[0].getAttribute('src')).not.toContain('pri=low');
+    expect(initialImgs[0].getAttribute('src')).not.toContain('pri=normal');
+    expect(screen.queryByTestId('pdf-page-low-0')).not.toBeInTheDocument();
+
+    // If the HiDPI frame hasn't landed within the fallback delay (140ms), a low-priority 0.5x placeholder mounts.
+    const lowImg = await screen.findByTestId('pdf-page-low-0', undefined, { timeout: 500 });
+    expect(lowImg.getAttribute('src')).toContain('scale=0.50');
+    expect(lowImg.getAttribute('src')).toContain('pri=low');
+
+    // Once HiDPI finishes loading, the low-res fallback unmounts cleanly.
+    const hiImg = screen.getByTestId('pdf-page-hi-0');
+    fireEvent.load(hiImg);
+    await waitFor(() => {
+      expect(screen.queryByTestId('pdf-page-low-0')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('pdf-page-hi-0').getAttribute('alt')).toBeTruthy();
+
+    unmount();
+  });
 });
