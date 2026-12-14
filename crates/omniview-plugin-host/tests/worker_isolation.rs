@@ -275,18 +275,17 @@ fn main() {
     assert_eq!(after_timeout["echo_action"], json!("ping_after_timeout"));
     assert_eq!(timed_sup.restart_count(), 1);
 
-    // 5b) CancelToken aborts slow worker call promptly and kills worker before respawn
+    // 5b) CancelToken aborts an in-flight worker call promptly and kills the worker before respawn.
+    // Spawning and opening the worker can take hundreds of milliseconds on Windows, so the cancel
+    // timer starts only after the document is open, right before the stalled call; otherwise the
+    // token is already cancelled when the call begins and the early-return path runs instead.
+    const CANCEL_AFTER: Duration = Duration::from_millis(150);
     let slow_cancel = CancelToken::new();
-    let trigger_cancel = slow_cancel.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(40));
-        trigger_cancel.cancel();
-    });
     let cancel_ctx = InvokeContext {
         doc_id: 2,
         doc_uri: &uri,
         request_id: 43,
-        cancel: slow_cancel,
+        cancel: slow_cancel.clone(),
         sink: Arc::clone(&sink),
     };
     let cancel_sup = Arc::new(
@@ -313,18 +312,57 @@ fn main() {
             }),
         })
         .expect("open cancel doc");
+    assert_eq!(cancel_sup.restart_count(), 0);
     let cancel_start = Instant::now();
+    let trigger_cancel = slow_cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(CANCEL_AFTER);
+        trigger_cancel.cancel();
+    });
     let cancelled_err = Arc::clone(&s_cancel)
         .invoke("simulate_stall", json!({ "sleep_ms": 3000 }), &cancel_ctx)
         .expect_err("cancelled call must abort promptly");
+    let cancel_elapsed = cancel_start.elapsed();
     assert_eq!(cancelled_err.code, ErrorCode::InternalError);
     assert_eq!(cancelled_err.params["detail"], json!("cancelled"));
-    assert!(cancel_start.elapsed() < Duration::from_secs(1));
+    assert!(
+        cancel_elapsed >= CANCEL_AFTER,
+        "the call must have been in flight when cancelled, returned after {cancel_elapsed:?}"
+    );
+    assert!(cancel_elapsed < Duration::from_secs(1));
     let after_cancel = Arc::clone(&s_cancel)
         .invoke("ping_after_cancel", json!({}), &ctx)
         .expect("fresh worker respawns cleanly after cancel");
     assert_eq!(after_cancel["echo_action"], json!("ping_after_cancel"));
     assert_eq!(cancel_sup.restart_count(), 1);
+
+    // A call whose token is already cancelled returns at once and leaves the live worker alone.
+    let pre_cancelled = CancelToken::new();
+    pre_cancelled.cancel();
+    let pre_ctx = InvokeContext {
+        doc_id: 2,
+        doc_uri: &uri,
+        request_id: 44,
+        cancel: pre_cancelled,
+        sink: Arc::clone(&sink),
+    };
+    let pre_start = Instant::now();
+    let pre_err = Arc::clone(&s_cancel)
+        .invoke("simulate_stall", json!({ "sleep_ms": 3000 }), &pre_ctx)
+        .expect_err("pre-cancelled call must not run");
+    assert_eq!(pre_err.params["detail"], json!("cancelled"));
+    assert!(pre_start.elapsed() < Duration::from_secs(1));
+    assert_eq!(
+        Arc::clone(&s_cancel)
+            .invoke("ping_after_pre_cancel", json!({}), &ctx)
+            .expect("worker still serves after a pre-cancelled call")["echo_action"],
+        json!("ping_after_pre_cancel")
+    );
+    assert_eq!(
+        cancel_sup.restart_count(),
+        1,
+        "a pre-cancelled call must not kill the worker"
+    );
     cancel_sup.shutdown();
 
     // 5c) Protocol mismatches (wrong id & corrupt json) kill worker and cleanly respawn
