@@ -2664,3 +2664,508 @@ fn bench_office_rich_and_100k_latency() {
     println!("OV_OFFICE_BENCH_JSON={report}");
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+#[ignore]
+fn bench_reader_cross_format_suite() {
+    fn round2(ms: f64) -> f64 {
+        (ms * 100.0).round() / 100.0
+    }
+
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf();
+    let gen_dir = workspace_root.join("tests").join(".generated");
+    assert!(
+        gen_dir.is_dir(),
+        "generate fixtures first with `python tests/generators/generate_all.py`"
+    );
+
+    let res_dir = workspace_root
+        .join("apps")
+        .join("desktop")
+        .join("src-tauri")
+        .join("resources");
+    let root = std::env::temp_dir().join(format!("omniview_reader_bench_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create bench root");
+
+    let host = Arc::new(BundledTestHost {
+        root: root.clone(),
+        bundled_dir: res_dir,
+    });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink.clone()).expect("engine");
+
+    let mut metrics = serde_json::Map::new();
+    let mut fixtures = serde_json::Map::new();
+    let mut skipped: Vec<String> = Vec::new();
+
+    // 1. Text / Log: open, initial viewport, search first batch, and cancel latency
+    let text_path = if gen_dir.join("large_100mb.txt").is_file() {
+        gen_dir.join("large_100mb.txt")
+    } else {
+        gen_dir.join("utf8_sample.txt")
+    };
+    if text_path.is_file() {
+        fixtures.insert(
+            "text".into(),
+            serde_json::json!(text_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("text")),
+        );
+        let text_uri = uri_from_local_path(&text_path).expect("text uri");
+        let t0 = Instant::now();
+        let text_doc = engine.doc_open(text_uri.as_str()).expect("open text");
+        metrics.insert(
+            "text_open_ms".into(),
+            serde_json::json!(round2(t0.elapsed().as_secs_f64() * 1000.0)),
+        );
+
+        let t1 = Instant::now();
+        let _ = engine
+            .text_read_viewport(text_doc.doc_id, 0, 60, 0, 200)
+            .expect("text viewport");
+        metrics.insert(
+            "text_viewport_ms".into(),
+            serde_json::json!(round2(t1.elapsed().as_secs_f64() * 1000.0)),
+        );
+
+        let search_req_id = 70_001u64;
+        let t2 = Instant::now();
+        engine
+            .doc_invoke(
+                text_doc.doc_id,
+                "text.search",
+                serde_json::json!({ "query": "omniview", "case_sensitive": false }),
+                search_req_id,
+            )
+            .expect("start text search");
+        let got_batch = wait_until(|| {
+            sink.events
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|e| match e {
+                    EngineEvent::SearchHitBatch { request_id, .. } => *request_id == search_req_id,
+                    EngineEvent::ViewerEvent {
+                        request_id: Some(req),
+                        topic,
+                        ..
+                    } => *req == search_req_id && topic == "search_completed",
+                    _ => false,
+                })
+        });
+        let search_first_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        engine.request_cancel(search_req_id);
+        if got_batch {
+            metrics.insert(
+                "text_search_first_batch_ms".into(),
+                serde_json::json!(round2(search_first_ms)),
+            );
+        } else {
+            skipped.push("text_search_first_batch_ms (timeout)".into());
+        }
+
+        let cancel_req_id = 70_002u64;
+        engine
+            .doc_invoke(
+                text_doc.doc_id,
+                "text.search",
+                serde_json::json!({ "query": "__ov_never_match_cancel_probe__", "case_sensitive": false }),
+                cancel_req_id,
+            )
+            .expect("start cancel probe search");
+        let t3 = Instant::now();
+        engine.request_cancel(cancel_req_id);
+        let cancel_ack = wait_until(|| {
+            sink.events
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|e| {
+                    matches!(
+                        e,
+                        EngineEvent::ViewerEvent {
+                            request_id: Some(req),
+                            topic,
+                            ..
+                        } if *req == cancel_req_id && topic == "search_completed"
+                    )
+                })
+        });
+        let cancel_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        if cancel_ack {
+            metrics.insert(
+                "text_cancel_latency_ms".into(),
+                serde_json::json!(round2(cancel_ms)),
+            );
+        } else {
+            skipped.push("text_cancel_latency_ms (timeout)".into());
+        }
+
+        engine.doc_close(text_doc.doc_id).expect("close text");
+    } else {
+        skipped.push("text (missing fixture)".into());
+    }
+
+    // 2. Image: small header open, sibling prefetch, and 8000x8000 tiled preview/tile
+    let img_dir = gen_dir.join("images");
+    let small_img = img_dir.join("sample.png");
+    if small_img.is_file() {
+        let img_uri = uri_from_local_path(&small_img).expect("img uri");
+        let t0 = Instant::now();
+        let img_doc = engine.doc_open(img_uri.as_str()).expect("open sample.png");
+        let _ = engine.image_get_info(img_doc.doc_id).expect("image info");
+        metrics.insert(
+            "image_small_open_ms".into(),
+            serde_json::json!(round2(t0.elapsed().as_secs_f64() * 1000.0)),
+        );
+
+        let t1 = Instant::now();
+        let siblings = engine
+            .image_list_siblings(img_doc.doc_id)
+            .expect("siblings");
+        let prefetch_uris: Vec<String> = siblings
+            .iter()
+            .filter(|s| s.uri != img_doc.uri)
+            .take(4)
+            .map(|s| s.uri.clone())
+            .collect();
+        if !prefetch_uris.is_empty() {
+            let _ = engine
+                .provider_invoke(
+                    "image",
+                    "image.prefetch",
+                    serde_json::json!({ "uris": prefetch_uris }),
+                    70_003,
+                )
+                .expect("image prefetch");
+        }
+        metrics.insert(
+            "image_siblings_prefetch_ms".into(),
+            serde_json::json!(round2(t1.elapsed().as_secs_f64() * 1000.0)),
+        );
+        engine.doc_close(img_doc.doc_id).expect("close small img");
+    } else {
+        skipped.push("image_small (missing sample.png)".into());
+    }
+
+    let huge_img = img_dir.join("huge_8000x8000.png");
+    if huge_img.is_file() {
+        fixtures.insert(
+            "image_large".into(),
+            serde_json::json!("huge_8000x8000.png"),
+        );
+        let huge_uri = uri_from_local_path(&huge_img).expect("huge img uri");
+        let t0 = Instant::now();
+        let huge_doc = engine.doc_open(huge_uri.as_str()).expect("open 8k png");
+        let _ = engine.image_get_info(huge_doc.doc_id).expect("8k info");
+        metrics.insert(
+            "image_8k_open_ms".into(),
+            serde_json::json!(round2(t0.elapsed().as_secs_f64() * 1000.0)),
+        );
+
+        let t1 = Instant::now();
+        let _ = engine
+            .image_read_asset(huge_doc.doc_id, ImageAssetKind::Preview)
+            .expect("8k preview");
+        metrics.insert(
+            "image_8k_preview_ms".into(),
+            serde_json::json!(round2(t1.elapsed().as_secs_f64() * 1000.0)),
+        );
+
+        let t2 = Instant::now();
+        let _ = engine
+            .image_read_asset(huge_doc.doc_id, ImageAssetKind::Tile { z: 0, x: 0, y: 0 })
+            .expect("8k tile 0");
+        metrics.insert(
+            "image_8k_tile0_ms".into(),
+            serde_json::json!(round2(t2.elapsed().as_secs_f64() * 1000.0)),
+        );
+        engine.doc_close(huge_doc.doc_id).expect("close 8k img");
+    } else {
+        skipped.push("image_8k (bench profile only)".into());
+    }
+
+    // 3. PDF: progressive initial_info, page 0 HiDPI render, and background document details
+    let pdf_dir = gen_dir.join("pdfs");
+    let pdf_ready = engine.plugin_status(PDFIUM_PLUGIN_ID).entry_ready;
+    let pdf_path = if pdf_dir.join("large_500p.pdf").is_file() {
+        pdf_dir.join("large_500p.pdf")
+    } else {
+        pdf_dir.join("standard_5p.pdf")
+    };
+    if pdf_ready && pdf_path.is_file() {
+        fixtures.insert(
+            "pdf".into(),
+            serde_json::json!(pdf_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("pdf")),
+        );
+        let pdf_uri = uri_from_local_path(&pdf_path).expect("pdf uri");
+        let t0 = Instant::now();
+        let pdf_doc = engine.doc_open(pdf_uri.as_str()).expect("open pdf");
+        metrics.insert(
+            "pdf_open_ms".into(),
+            serde_json::json!(round2(t0.elapsed().as_secs_f64() * 1000.0)),
+        );
+
+        let t1 = Instant::now();
+        let _ = engine
+            .doc_invoke(
+                pdf_doc.doc_id,
+                "pdf.get_initial_info",
+                serde_json::Value::Null,
+                0,
+            )
+            .expect("pdf initial info");
+        metrics.insert(
+            "pdf_initial_info_ms".into(),
+            serde_json::json!(round2(t1.elapsed().as_secs_f64() * 1000.0)),
+        );
+
+        let t2 = Instant::now();
+        let _ = engine
+            .pdf_render_page(pdf_doc.doc_id, 0, 1.5, 0)
+            .expect("pdf render page 0");
+        metrics.insert(
+            "pdf_page0_render_ms".into(),
+            serde_json::json!(round2(t2.elapsed().as_secs_f64() * 1000.0)),
+        );
+
+        let t3 = Instant::now();
+        let _ = engine
+            .doc_invoke(
+                pdf_doc.doc_id,
+                "pdf.get_document_details",
+                serde_json::Value::Null,
+                0,
+            )
+            .expect("pdf details");
+        metrics.insert(
+            "pdf_details_ms".into(),
+            serde_json::json!(round2(t3.elapsed().as_secs_f64() * 1000.0)),
+        );
+        engine.doc_close(pdf_doc.doc_id).expect("close pdf");
+    } else {
+        skipped.push(if !pdf_ready {
+            "pdf (pdfium missing)".into()
+        } else {
+            "pdf (missing fixture)".into()
+        });
+    }
+
+    // 4. EPUB: open, book info, chapter 0 read, and full-book search
+    let epub_dir = gen_dir.join("epubs");
+    let epub_path = if epub_dir.join("oreilly_style_rich.epub").is_file() {
+        epub_dir.join("oreilly_style_rich.epub")
+    } else {
+        epub_dir.join("standard_multichapter.epub")
+    };
+    if epub_path.is_file() {
+        fixtures.insert(
+            "epub".into(),
+            serde_json::json!(epub_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("epub")),
+        );
+        let epub_uri = uri_from_local_path(&epub_path).expect("epub uri");
+        let t0 = Instant::now();
+        let epub_doc = engine.doc_open(epub_uri.as_str()).expect("open epub");
+        let _ = engine
+            .epub_get_book_info(epub_doc.doc_id)
+            .expect("epub info");
+        metrics.insert(
+            "epub_open_ms".into(),
+            serde_json::json!(round2(t0.elapsed().as_secs_f64() * 1000.0)),
+        );
+
+        let t1 = Instant::now();
+        let _ = engine
+            .epub_read_chapter(epub_doc.doc_id, 0)
+            .expect("epub chapter 0");
+        metrics.insert(
+            "epub_chapter0_ms".into(),
+            serde_json::json!(round2(t1.elapsed().as_secs_f64() * 1000.0)),
+        );
+
+        let t2 = Instant::now();
+        let _ = engine
+            .doc_invoke(
+                epub_doc.doc_id,
+                "epub.search",
+                serde_json::json!({ "query": "Chapter", "case_sensitive": false }),
+                0,
+            )
+            .expect("epub search");
+        metrics.insert(
+            "epub_search_ms".into(),
+            serde_json::json!(round2(t2.elapsed().as_secs_f64() * 1000.0)),
+        );
+        engine.doc_close(epub_doc.doc_id).expect("close epub");
+    } else {
+        skipped.push("epub (missing fixture)".into());
+    }
+
+    // 5. Office: DOCX, PPTX, and XLSX (100k bench or rich smoke)
+    let office_dir = gen_dir.join("offices");
+    let docx_path = office_dir.join("document_rich.docx");
+    if docx_path.is_file() {
+        let docx_uri = uri_from_local_path(&docx_path).expect("docx uri");
+        let t0 = Instant::now();
+        let docx_doc = engine.doc_open(docx_uri.as_str()).expect("open docx");
+        metrics.insert(
+            "docx_open_ms".into(),
+            serde_json::json!(round2(t0.elapsed().as_secs_f64() * 1000.0)),
+        );
+        let t1 = Instant::now();
+        let _ = engine.office_get_info(docx_doc.doc_id).expect("docx info");
+        let _ = engine
+            .read_asset_uri(&format!("/office/{}/docx-html", docx_doc.doc_id), None)
+            .expect("docx html route")
+            .expect("docx html bytes");
+        metrics.insert(
+            "docx_html_ms".into(),
+            serde_json::json!(round2(t1.elapsed().as_secs_f64() * 1000.0)),
+        );
+        engine.doc_close(docx_doc.doc_id).expect("close docx");
+    } else {
+        skipped.push("docx (missing fixture)".into());
+    }
+
+    let pptx_path = office_dir.join("slides_rich.pptx");
+    if pptx_path.is_file() {
+        let pptx_uri = uri_from_local_path(&pptx_path).expect("pptx uri");
+        let t0 = Instant::now();
+        let pptx_doc = engine.doc_open(pptx_uri.as_str()).expect("open pptx");
+        metrics.insert(
+            "pptx_open_ms".into(),
+            serde_json::json!(round2(t0.elapsed().as_secs_f64() * 1000.0)),
+        );
+        let t1 = Instant::now();
+        let _ = engine.office_get_info(pptx_doc.doc_id).expect("pptx info");
+        let _ = engine
+            .office_get_slide(pptx_doc.doc_id, 0)
+            .expect("slide 0");
+        metrics.insert(
+            "pptx_slide0_ms".into(),
+            serde_json::json!(round2(t1.elapsed().as_secs_f64() * 1000.0)),
+        );
+        engine.doc_close(pptx_doc.doc_id).expect("close pptx");
+    } else {
+        skipped.push("pptx (missing fixture)".into());
+    }
+
+    let xlsx_path = if office_dir.join("large_100k.xlsx").is_file() {
+        office_dir.join("large_100k.xlsx")
+    } else {
+        office_dir.join("workbook_rich.xlsx")
+    };
+    if xlsx_path.is_file() {
+        let is_100k = xlsx_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "large_100k.xlsx");
+        fixtures.insert(
+            "xlsx".into(),
+            serde_json::json!(if is_100k {
+                "large_100k.xlsx"
+            } else {
+                "workbook_rich.xlsx"
+            }),
+        );
+        let xl_uri = uri_from_local_path(&xlsx_path).expect("xlsx uri");
+        let t0 = Instant::now();
+        let xl_doc = engine.doc_open(xl_uri.as_str()).expect("open xlsx");
+        let _ = engine.office_get_info(xl_doc.doc_id).expect("xlsx info");
+        metrics.insert(
+            "xlsx_open_ms".into(),
+            serde_json::json!(round2(t0.elapsed().as_secs_f64() * 1000.0)),
+        );
+        let t1 = Instant::now();
+        let row_start = if is_100k { 99_936 } else { 0 };
+        let _ = engine
+            .office_sheet_range(xl_doc.doc_id, 0, row_start, 64, 0, 6)
+            .expect("xlsx viewport");
+        metrics.insert(
+            "xlsx_viewport_ms".into(),
+            serde_json::json!(round2(t1.elapsed().as_secs_f64() * 1000.0)),
+        );
+        engine.doc_close(xl_doc.doc_id).expect("close xlsx");
+    } else {
+        skipped.push("xlsx (missing fixture)".into());
+    }
+
+    // 6. Cross-format switch cycle: open -> read first viewport -> close across formats
+    let t_cycle = Instant::now();
+    let mut switched = 0usize;
+    let switch_text = gen_dir.join("utf8_sample.txt");
+    if switch_text.is_file() {
+        let u = uri_from_local_path(&switch_text).expect("switch text uri");
+        let d = engine.doc_open(u.as_str()).expect("switch open text");
+        let _ = engine
+            .text_read_viewport(d.doc_id, 0, 45, 0, 120)
+            .expect("switch text vp");
+        engine.doc_close(d.doc_id).expect("switch close text");
+        switched += 1;
+    }
+    if small_img.is_file() {
+        let u = uri_from_local_path(&small_img).expect("switch img uri");
+        let d = engine.doc_open(u.as_str()).expect("switch open img");
+        let _ = engine.image_get_info(d.doc_id).expect("switch img info");
+        engine.doc_close(d.doc_id).expect("switch close img");
+        switched += 1;
+    }
+    let switch_pdf = pdf_dir.join("standard_5p.pdf");
+    if pdf_ready && switch_pdf.is_file() {
+        let u = uri_from_local_path(&switch_pdf).expect("switch pdf uri");
+        let d = engine.doc_open(u.as_str()).expect("switch open pdf");
+        let _ = engine
+            .doc_invoke(d.doc_id, "pdf.get_initial_info", serde_json::Value::Null, 0)
+            .expect("switch pdf info");
+        let _ = engine
+            .pdf_render_page(d.doc_id, 0, 1.0, 0)
+            .expect("switch pdf render");
+        engine.doc_close(d.doc_id).expect("switch close pdf");
+        switched += 1;
+    }
+    let switch_epub = epub_dir.join("standard_multichapter.epub");
+    if switch_epub.is_file() {
+        let u = uri_from_local_path(&switch_epub).expect("switch epub uri");
+        let d = engine.doc_open(u.as_str()).expect("switch open epub");
+        let _ = engine
+            .epub_read_chapter(d.doc_id, 0)
+            .expect("switch epub ch0");
+        engine.doc_close(d.doc_id).expect("switch close epub");
+        switched += 1;
+    }
+    if docx_path.is_file() {
+        let u = uri_from_local_path(&docx_path).expect("switch docx uri");
+        let d = engine.doc_open(u.as_str()).expect("switch open docx");
+        let _ = engine.office_get_info(d.doc_id).expect("switch docx info");
+        engine.doc_close(d.doc_id).expect("switch close docx");
+        switched += 1;
+    }
+    if switched > 0 {
+        metrics.insert(
+            "cross_format_switch_cycle_ms".into(),
+            serde_json::json!(round2(t_cycle.elapsed().as_secs_f64() * 1000.0)),
+        );
+    }
+
+    let report = serde_json::json!({
+        "metrics": metrics,
+        "fixtures": fixtures,
+        "skipped": skipped,
+        "pdfium_ready": pdf_ready,
+    });
+    println!("OV_READER_BENCH_JSON={report}");
+    let _ = fs::remove_dir_all(&root);
+}

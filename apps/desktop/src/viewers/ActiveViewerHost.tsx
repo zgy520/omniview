@@ -1,6 +1,7 @@
-import { memo, useMemo } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/core';
+import { recordViewerFirstFrame, recordViewerMount } from '../utils/perfTrace';
 import type { RegisteredViewerComponent, ViewerHostProps } from './registry';
 
 interface ActiveViewerHostProps {
@@ -38,6 +39,16 @@ export const ActiveViewerHost = memo(function ActiveViewerHost({
   onOpenWithDefaultApp,
 }: ActiveViewerHostProps) {
   const { doc_id: docId, uri, viewer_kind: viewerKind, metadata } = tab;
+  useEffect(() => {
+    recordViewerMount(docId, viewerKind);
+    const rafId = window.requestAnimationFrame(() => {
+      recordViewerFirstFrame(docId);
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [docId, viewerKind]);
+
   const viewerTab = useMemo(
     () => useAppStore.getState().tabs.find((t) => t.doc_id === docId) ?? tab,
     // Only a different document to show; `tab` itself changes with the open time.

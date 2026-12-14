@@ -93,6 +93,12 @@ import {
   type ParsedShortcut,
 } from './utils/shortcut';
 import { flushAllViewerStates, flushViewerState } from './utils/viewerFlush';
+import { recordDocOpenReady } from './utils/perfTrace';
+
+function markDocOpenReady(doc: DocOpenResponse, startPerf: number): void {
+  useAppStore.getState().setDocStartPerf(doc.doc_id, startPerf);
+  recordDocOpenReady(doc.doc_id, doc.viewer_kind, startPerf, doc.open_ms);
+}
 import {
   getViewportFitController,
   invokeViewportFitAction,
@@ -577,7 +583,7 @@ export function App() {
               async (uri) => {
                 const startPerf = performance.now();
                 const opened = await engineClient.docOpen(uri);
-                useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+                markDocOpenReady(opened, startPerf);
                 return opened;
               },
               {
@@ -983,7 +989,7 @@ export function App() {
           return;
         }
         clearEpubSpineCache(docId);
-        useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
+        markDocOpenReady(reopened, startPerf);
         transferRemoteImageConsent(docId, reopened.doc_id);
         setWakeError(docId, null);
         clearShellErrorsForUri(target.uri);
@@ -1076,7 +1082,7 @@ export function App() {
           const replaced = replaceTab(duplicate.doc_id, opened);
           if (replaced) {
             clearEpubSpineCache(duplicate.doc_id);
-            useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+            markDocOpenReady(opened, startPerf);
             if (options.activate ?? true) selectTab(opened.doc_id);
           } else {
             const live = useAppStore.getState().tabs.find((tb) => tb.uri === opened.uri);
@@ -1086,7 +1092,7 @@ export function App() {
             } else {
               const inserted = openTab(opened, { activate: options.activate ?? true });
               if (inserted) {
-                useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+                markDocOpenReady(opened, startPerf);
               } else {
                 void engineClient.docClose(opened.doc_id).catch(() => {});
               }
@@ -1101,7 +1107,7 @@ export function App() {
       if (options.fragment) setPendingFragment(opened.uri, options.fragment);
       const inserted = openTab(opened, { activate: options.activate ?? true });
       if (inserted) {
-        useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+        markDocOpenReady(opened, startPerf);
       } else {
         void engineClient.docClose(opened.doc_id).catch(() => {});
       }
@@ -1251,7 +1257,7 @@ export function App() {
             return;
           }
 
-          useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+          markDocOpenReady(opened, startPerf);
           anyOpened = true;
 
           if (task.placeholderId === batchPendingActiveId) {
@@ -1371,7 +1377,7 @@ export function App() {
         return;
       }
       clearEpubSpineCache(docId);
-      useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
+      markDocOpenReady(reopened, startPerf);
       // Still the same opening of the file: choices made for it carry over.
       transferRemoteImageConsent(docId, reopened.doc_id);
       clearShellErrorsForUri(flushedTab.uri);
@@ -2042,7 +2048,7 @@ export function App() {
               const replacedCollision = replaceTab(collision.doc_id, opened);
               if (replacedCollision) {
                 clearEpubSpineCache(collision.doc_id);
-                useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+                markDocOpenReady(opened, startPerf);
                 if (curState.activeDocId === oldDocId) selectTab(opened.doc_id);
               } else {
                 void engineClient.docClose(opened.doc_id).catch(() => {});
@@ -2059,7 +2065,7 @@ export function App() {
             return;
           }
           clearEpubSpineCache(oldDocId);
-          useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+          markDocOpenReady(opened, startPerf);
           clearShellErrorsForUri(nextUri);
           clearShellErrorsForUri(opened.uri);
           if (skippedUri) clearShellErrorsForUri(skippedUri);
