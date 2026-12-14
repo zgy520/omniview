@@ -201,7 +201,14 @@ impl TextViewerSession {
             }
         };
         if let Some(s) = sched {
-            if s.submit(WorkPriority::Normal, job).is_err() {
+            if s.submit_for_doc(
+                Some(doc_id),
+                WorkPriority::Viewport,
+                Some(fail_cancel.clone()),
+                job,
+            )
+            .is_err()
+            {
                 emit_search_outcome(
                     fail_sink.as_ref(),
                     doc_id,
@@ -294,6 +301,7 @@ impl TextViewerSession {
             }
         };
         let sched = self.scheduler.clone();
+        let cancel_for_sched = token.clone();
         let job = move || {
             if let Ok((total_lines, true)) = self.complete_background_index(&token) {
                 sink.emit(EngineEvent::viewer_event(
@@ -307,7 +315,12 @@ impl TextViewerSession {
             }
         };
         if let Some(s) = sched {
-            let _ = s.submit(WorkPriority::Low, job);
+            let _ = s.submit_for_doc(
+                Some(doc_id),
+                WorkPriority::Background,
+                Some(cancel_for_sched),
+                job,
+            );
         } else {
             std::thread::spawn(job);
         }

@@ -759,6 +759,12 @@ export function App() {
     void persistWorkspaceSession();
   }, [sessionKey, persistWorkspaceSession]);
 
+  // Keep the Rust work budget aligned with the foreground tab (purges switched-away prefetch/background jobs).
+  useEffect(() => {
+    const liveDocId = activeDocId !== null && activeDocId > 0 ? activeDocId : null;
+    void engineClient.docSetActive?.(liveDocId)?.catch(() => {});
+  }, [activeDocId]);
+
   // Follow OS light/dark changes live when `themePreference === 'system'`.
   useEffect(() => {
     if (themePreference !== 'system') return;

@@ -1,21 +1,42 @@
+use crate::event::CancelToken;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// 3-tier priority levels for the microkernel's bounded background worker pool.
+/// 4-tier priority levels for the microkernel's unified cross-format `ViewerWorkBudget`.
+///
+/// Ordering guarantees: `FirstPaint > Viewport > Prefetch > Background`.
+/// Anti-starvation aging may promote `Background -> Prefetch -> Viewport`, but never
+/// overtakes `FirstPaint`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WorkPriority {
-    High = 0,
-    Normal = 1,
-    Low = 2,
+    /// Initial first-paint or open-critical work.
+    FirstPaint = 0,
+    /// Active foreground viewport interaction (visible render, search, progressive filter).
+    Viewport = 1,
+    /// Speculative adjacent page, slide, chapter, or sibling-image prefetch.
+    Prefetch = 2,
+    /// Background metadata hydration, sparse indexing, and content fingerprinting.
+    Background = 3,
+}
+
+impl WorkPriority {
+    pub const COUNT: usize = 4;
+}
+
+/// Snapshot of scheduler queue occupancy and cancelled-job reclamation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkBudgetStats {
+    pub queued_by_tier: [usize; WorkPriority::COUNT],
+    pub purged_cancelled: u64,
 }
 
 /// Hard cap on queued (not yet running) jobs across all priorities. Submissions
 /// past the cap are rejected explicitly instead of growing memory without bound.
 pub const MAX_QUEUED_JOBS: usize = 256;
 /// A queued job is promoted one priority tier after waiting this long, so a
-/// steady stream of high-priority work cannot starve lower tiers forever.
+/// steady stream of viewport work cannot starve lower tiers forever.
 const AGING_PROMOTION_AFTER: Duration = Duration::from_millis(250);
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
@@ -23,11 +44,14 @@ type Job = Box<dyn FnOnce() + Send + 'static>;
 struct QueuedJob {
     job: Job,
     enqueued_at: Instant,
+    doc_id: Option<u64>,
+    cancel: Option<CancelToken>,
 }
 
 #[derive(Default)]
 struct QueueState {
-    queues: [VecDeque<QueuedJob>; 3],
+    queues: [VecDeque<QueuedJob>; WorkPriority::COUNT],
+    purged_cancelled: u64,
     shutdown: bool,
 }
 
@@ -41,19 +65,16 @@ impl QueueState {
     }
 
     /// Promotes the head of each lower tier when it has waited past the aging
-    /// threshold. Only heads are considered, preserving FIFO within a tier.
+    /// threshold, up to `Viewport` (tier 1) so `FirstPaint` (tier 0) is never pre-empted.
     fn age_queues(&mut self, now: Instant) {
-        for tier in (1..self.queues.len()).rev() {
+        for tier in (2..self.queues.len()).rev() {
             let aged = self.queues[tier]
                 .front()
                 .is_some_and(|q| now.duration_since(q.enqueued_at) >= AGING_PROMOTION_AFTER);
             if aged {
-                if let Some(job) = self.queues[tier].pop_front() {
-                    // Reset the wait clock so promotion is one tier per interval.
-                    self.queues[tier - 1].push_back(QueuedJob {
-                        job: job.job,
-                        enqueued_at: now,
-                    });
+                if let Some(mut job) = self.queues[tier].pop_front() {
+                    job.enqueued_at = now;
+                    self.queues[tier - 1].push_back(job);
                 }
             }
         }
@@ -62,11 +83,43 @@ impl QueueState {
     fn pop_next(&mut self) -> Option<Job> {
         self.age_queues(Instant::now());
         for q in &mut self.queues {
-            if let Some(queued) = q.pop_front() {
+            while let Some(queued) = q.pop_front() {
+                if queued
+                    .cancel
+                    .as_ref()
+                    .is_some_and(CancelToken::is_cancelled)
+                {
+                    self.purged_cancelled += 1;
+                    continue;
+                }
                 return Some(queued.job);
             }
         }
         None
+    }
+
+    fn purge_doc(&mut self, doc_id: u64, min_priority: WorkPriority) -> usize {
+        let mut removed = 0usize;
+        for tier in (min_priority as usize)..self.queues.len() {
+            let q = &mut self.queues[tier];
+            let before = q.len();
+            q.retain(|item| item.doc_id != Some(doc_id));
+            removed += before - q.len();
+        }
+        self.purged_cancelled += removed as u64;
+        removed
+    }
+
+    fn stats(&self) -> WorkBudgetStats {
+        WorkBudgetStats {
+            queued_by_tier: [
+                self.queues[0].len(),
+                self.queues[1].len(),
+                self.queues[2].len(),
+                self.queues[3].len(),
+            ],
+            purged_cancelled: self.purged_cancelled,
+        }
     }
 }
 
@@ -84,7 +137,7 @@ pub enum SubmitError {
     ShuttingDown,
 }
 
-/// Zero-dependency bounded priority thread pool replacing unbounded `std::thread::spawn` calls.
+/// Zero-dependency bounded 4-tier priority thread pool with per-document cancellation.
 pub struct WorkScheduler {
     shared: Arc<SharedPool>,
     workers: Mutex<Vec<JoinHandle<()>>>,
@@ -132,15 +185,32 @@ impl WorkScheduler {
         }
     }
 
-    /// Enqueues a task at the requested priority.
-    ///
-    /// Returns `Err(SubmitError::QueueFull)` when the bounded queue is full and
-    /// `Err(SubmitError::ShuttingDown)` after shutdown began; the job is dropped
-    /// in both cases and the caller decides how to surface it.
+    /// Enqueues a task at the requested priority without document affinity.
     pub fn submit<F>(&self, priority: WorkPriority, job: F) -> Result<(), SubmitError>
     where
         F: FnOnce() + Send + 'static,
     {
+        self.submit_for_doc(None, priority, None, job)
+    }
+
+    /// Enqueues a task tied to `doc_id` and an optional `CancelToken`.
+    ///
+    /// Already-cancelled tokens are discarded immediately without consuming queue capacity.
+    pub fn submit_for_doc<F>(
+        &self,
+        doc_id: Option<u64>,
+        priority: WorkPriority,
+        cancel: Option<CancelToken>,
+        job: F,
+    ) -> Result<(), SubmitError>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        if cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+            let mut guard = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.purged_cancelled += 1;
+            return Ok(());
+        }
         let mut guard = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
         if guard.shutdown {
             return Err(SubmitError::ShuttingDown);
@@ -151,9 +221,18 @@ impl WorkScheduler {
         guard.queues[priority as usize].push_back(QueuedJob {
             job: Box::new(job),
             enqueued_at: Instant::now(),
+            doc_id,
+            cancel,
         });
         self.shared.cvar.notify_one();
         Ok(())
+    }
+
+    /// Immediately drops queued jobs for `doc_id` at or below `min_priority` (numerically `>=`).
+    /// Returns the number of dropped queued jobs.
+    pub fn cancel_queued_for_doc(&self, doc_id: u64, min_priority: WorkPriority) -> usize {
+        let mut guard = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.purge_doc(doc_id, min_priority)
     }
 
     pub fn queued_len(&self) -> usize {
@@ -162,6 +241,14 @@ impl WorkScheduler {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .queued_len()
+    }
+
+    pub fn stats(&self) -> WorkBudgetStats {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .stats()
     }
 
     /// Signals workers to drain pending queues (or drop them when
@@ -223,22 +310,23 @@ mod tests {
     use std::sync::Barrier;
 
     #[test]
-    fn executes_higher_priority_jobs_before_lower_priority_jobs() {
+    fn executes_four_priority_tiers_in_strict_order() {
         let scheduler = WorkScheduler::new(1);
         let gate = Arc::new(Barrier::new(2));
         let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
 
         let g_block = Arc::clone(&gate);
         scheduler
-            .submit(WorkPriority::High, move || {
+            .submit(WorkPriority::FirstPaint, move || {
                 g_block.wait();
             })
             .expect("submit blocker");
 
         for (priority, label) in [
-            (WorkPriority::Low, "low"),
-            (WorkPriority::Normal, "normal"),
-            (WorkPriority::High, "high"),
+            (WorkPriority::Background, "background"),
+            (WorkPriority::Prefetch, "prefetch"),
+            (WorkPriority::Viewport, "viewport"),
+            (WorkPriority::FirstPaint, "first_paint"),
         ] {
             let o = Arc::clone(&order);
             scheduler
@@ -250,7 +338,10 @@ mod tests {
 
         gate.wait();
         scheduler.shutdown(false);
-        assert_eq!(*order.lock().unwrap(), vec!["high", "normal", "low"]);
+        assert_eq!(
+            *order.lock().unwrap(),
+            vec!["first_paint", "viewport", "prefetch", "background"]
+        );
     }
 
     #[test]
@@ -259,7 +350,7 @@ mod tests {
         let gate = Arc::new(Barrier::new(2));
         let g_block = Arc::clone(&gate);
         scheduler
-            .submit(WorkPriority::High, move || {
+            .submit(WorkPriority::FirstPaint, move || {
                 g_block.wait();
             })
             .expect("submit blocker");
@@ -270,49 +361,119 @@ mod tests {
         }
         for _ in 0..MAX_QUEUED_JOBS {
             scheduler
-                .submit(WorkPriority::Low, || {})
+                .submit(WorkPriority::Background, || {})
                 .expect("within cap");
         }
         assert_eq!(
-            scheduler.submit(WorkPriority::Low, || {}),
+            scheduler.submit(WorkPriority::Background, || {}),
             Err(SubmitError::QueueFull)
         );
         gate.wait();
         scheduler.shutdown(true);
         assert_eq!(
-            scheduler.submit(WorkPriority::Low, || {}),
+            scheduler.submit(WorkPriority::Background, || {}),
             Err(SubmitError::ShuttingDown)
         );
     }
 
     #[test]
-    fn aged_low_priority_job_is_promoted_ahead_of_fresh_high_jobs() {
+    fn aged_background_job_promotes_up_to_viewport_without_overtaking_first_paint() {
         let mut state = QueueState::default();
         let old = Instant::now() - AGING_PROMOTION_AFTER - Duration::from_millis(10);
-        state.queues[WorkPriority::Low as usize].push_back(QueuedJob {
+        state.queues[WorkPriority::Background as usize].push_back(QueuedJob {
             job: Box::new(|| {}),
             enqueued_at: old,
+            doc_id: None,
+            cancel: None,
         });
-        // Two aging passes promote Low -> Normal -> High (head of high queue
-        // is still behind an existing high job, but ahead of later arrivals).
+        // Two aging passes promote Background -> Prefetch -> Viewport.
         state.age_queues(Instant::now());
-        assert_eq!(state.queues[WorkPriority::Normal as usize].len(), 1);
+        assert_eq!(state.queues[WorkPriority::Prefetch as usize].len(), 1);
         let later = Instant::now() + AGING_PROMOTION_AFTER + Duration::from_millis(10);
         state.age_queues(later);
-        assert_eq!(state.queues[WorkPriority::High as usize].len(), 1);
-        assert!(state.queues[WorkPriority::Low as usize].is_empty());
+        assert_eq!(state.queues[WorkPriority::Viewport as usize].len(), 1);
+        // A third pass must NOT promote into FirstPaint (tier 0).
+        let much_later = later + AGING_PROMOTION_AFTER + Duration::from_millis(10);
+        state.age_queues(much_later);
+        assert_eq!(state.queues[WorkPriority::Viewport as usize].len(), 1);
+        assert!(state.queues[WorkPriority::FirstPaint as usize].is_empty());
+        assert!(state.queues[WorkPriority::Background as usize].is_empty());
+    }
+
+    #[test]
+    fn cancels_queued_jobs_for_switched_doc_and_skips_cancelled_tokens() {
+        let scheduler = WorkScheduler::new(1);
+        let gate = Arc::new(Barrier::new(2));
+        let executed = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+
+        let g_block = Arc::clone(&gate);
+        scheduler
+            .submit(WorkPriority::FirstPaint, move || {
+                g_block.wait();
+            })
+            .expect("blocker");
+        while scheduler.queued_len() > 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        // Doc 1 has Viewport, Prefetch, and Background jobs queued.
+        for (prio, tag) in [
+            (WorkPriority::Viewport, "doc1-viewport"),
+            (WorkPriority::Prefetch, "doc1-prefetch"),
+            (WorkPriority::Background, "doc1-background"),
+        ] {
+            let ex = Arc::clone(&executed);
+            scheduler
+                .submit_for_doc(Some(1), prio, None, move || {
+                    ex.lock().unwrap().push(tag);
+                })
+                .expect("submit doc1");
+        }
+        // Doc 2 has a cancelled token job and a live prefetch job.
+        let cancelled = CancelToken::new();
+        let ex_cancel = Arc::clone(&executed);
+        scheduler
+            .submit_for_doc(
+                Some(2),
+                WorkPriority::Prefetch,
+                Some(cancelled.clone()),
+                move || {
+                    ex_cancel.lock().unwrap().push("doc2-cancelled");
+                },
+            )
+            .expect("submit doc2 cancelled");
+        cancelled.cancel();
+
+        let ex_live = Arc::clone(&executed);
+        scheduler
+            .submit_for_doc(Some(2), WorkPriority::Prefetch, None, move || {
+                ex_live.lock().unwrap().push("doc2-live");
+            })
+            .expect("submit doc2 live");
+
+        // Switching away from doc 1 purges its Prefetch & Background work while keeping Viewport.
+        let purged = scheduler.cancel_queued_for_doc(1, WorkPriority::Prefetch);
+        assert_eq!(purged, 2);
+
+        gate.wait();
+        scheduler.shutdown(false);
+        assert_eq!(
+            *executed.lock().unwrap(),
+            vec!["doc1-viewport", "doc2-live"]
+        );
+        assert!(scheduler.stats().purged_cancelled >= 3);
     }
 
     #[test]
     fn panicking_job_does_not_kill_worker_and_shutdown_is_bounded() {
         let scheduler = WorkScheduler::new(1);
         scheduler
-            .submit(WorkPriority::Normal, || panic!("boom"))
+            .submit(WorkPriority::Viewport, || panic!("boom"))
             .expect("submit panic job");
         let done = Arc::new(Mutex::new(false));
         let d = Arc::clone(&done);
         scheduler
-            .submit(WorkPriority::Normal, move || {
+            .submit(WorkPriority::Viewport, move || {
                 *d.lock().unwrap() = true;
             })
             .expect("submit follow-up");
@@ -322,7 +483,7 @@ mod tests {
         // A stuck job must not block shutdown past the deadline.
         let scheduler = WorkScheduler::new(1);
         scheduler
-            .submit(WorkPriority::Normal, || {
+            .submit(WorkPriority::Viewport, || {
                 thread::sleep(Duration::from_secs(30));
             })
             .expect("submit stuck job");

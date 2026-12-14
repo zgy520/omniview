@@ -183,6 +183,18 @@ pub struct ProviderInvokeContext {
     pub sink: Arc<dyn EventSink>,
 }
 
+/// Tiered memory pressure signals dispatched by the engine to sessions and providers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemoryPressure {
+    /// A single document moved out of the hot foreground window; drop heavy render/tile buffers
+    /// while keeping lightweight metadata/indexes intact for fast tab return.
+    BackgroundDoc,
+    /// Global multi-tab pressure; reclaim non-active document caches.
+    Moderate,
+    /// App hidden to tray, last tab closed, or OS low-memory; clear all session and provider caches.
+    Critical,
+}
+
 pub trait DocumentProvider: Send + Sync {
     fn id(&self) -> &'static str;
     fn viewer_kind(&self) -> &'static str;
@@ -206,6 +218,12 @@ pub trait DocumentProvider: Send + Sync {
     }
     /// Best-effort cache/memory trim hook invoked under memory pressure or backgrounding.
     fn trim_memory(&self) {}
+    /// Tiered memory pressure hook; defaults to clearing global provider caches only on `Critical`.
+    fn trim_memory_level(&self, level: MemoryPressure) {
+        if level == MemoryPressure::Critical {
+            self.trim_memory();
+        }
+    }
 }
 
 /// Capability facet for serving binary assets (images, rendered PDF pages, Office media, EPUB resources).
@@ -256,6 +274,10 @@ pub trait DocumentSession: Send + Sync {
     }
     /// Best-effort session cache trim hook invoked under memory pressure or backgrounding.
     fn trim_memory(&self) {}
+    /// Tiered memory pressure hook; defaults to delegating to `trim_memory`.
+    fn trim_memory_level(&self, _level: MemoryPressure) {
+        self.trim_memory();
+    }
 }
 
 /// Phase 2+ editing capability using `&self` + interior mutability so sessions work safely inside `Arc<dyn DocumentSession>`.

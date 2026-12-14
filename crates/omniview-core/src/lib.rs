@@ -14,9 +14,9 @@ pub use anchor::AnchorCoordinate;
 pub use document::{
     AdSlotConfig, AssetPayload, AssetProvider, BookmarkPreview, DocumentCapabilities,
     DocumentMetadata, DocumentProvider, DocumentSession, EditableDocument, EntitlementStatus,
-    EntitlementTier, ExportableDocument, InvokeContext, LiveResourceStat, OpenRequest, OutlineNode,
-    PluginResolver, ProviderInvokeContext, ReadSeek, ResourceHandle, ResourceKind, TextChunk,
-    VfsAccessor, VfsEntry, VfsProvider, VfsWriter,
+    EntitlementTier, ExportableDocument, InvokeContext, LiveResourceStat, MemoryPressure,
+    OpenRequest, OutlineNode, PluginResolver, ProviderInvokeContext, ReadSeek, ResourceHandle,
+    ResourceKind, TextChunk, VfsAccessor, VfsEntry, VfsProvider, VfsWriter,
 };
 pub use domain_event::{DomainEvent, DomainEventSubscriber};
 pub use error::{AppError, ErrorCode};
@@ -26,7 +26,7 @@ pub use host::{
     new_device_id, FormFactor, PlatformHost, PlatformKind, PluginPolicy, RenderPixelBuffer,
 };
 pub use plugin_port::{IsolationMode, PluginHostPort, PluginStatus};
-pub use scheduler::{SubmitError, WorkPriority, WorkScheduler, MAX_QUEUED_JOBS};
+pub use scheduler::{SubmitError, WorkBudgetStats, WorkPriority, WorkScheduler, MAX_QUEUED_JOBS};
 pub use storage_port::{
     BookmarkRecord, OpenedFileRecord, PreferenceScope, RecentFileSummary, StoragePort,
 };

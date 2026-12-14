@@ -176,6 +176,10 @@ describe('document commands through the real client, engine and SQLite', () => {
 
   it('keeps close idempotent and preserves unknown-document errors for state and bookmark operations', async () => {
     const doc = await docClient.docOpen(bridge.fixtures.unicode);
+    expect(await docClient.docSetActive(doc.doc_id)).toBeUndefined();
+    expect(requests.at(-1)).toEqual({ command: 'doc_set_active', args: { docId: doc.doc_id } });
+    expect(await docClient.docSetActive(null)).toBeUndefined();
+    expect(requests.at(-1)).toEqual({ command: 'doc_set_active', args: { docId: null } });
     expect(await invokeCoreCommand('doc_close', { docId: doc.doc_id })).toBeNull();
     expect(await docClient.docClose(doc.doc_id)).toBeUndefined();
     expect(await docClient.docClose(999999)).toBeUndefined();

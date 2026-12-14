@@ -19,6 +19,8 @@ pub const THUMB_MAX_EDGE: u32 = 180;
 pub const TILE_SIZE: u32 = 512;
 pub const MAX_TILE_LEVEL: u32 = 3;
 pub const MAX_TILE_CACHE_BYTES: usize = 32 * 1024 * 1024;
+/// Global hard ceiling shared across all open tiled image sessions in one provider.
+pub const MAX_GLOBAL_TILE_CACHE_BYTES: usize = 48 * 1024 * 1024;
 pub const MAX_THUMB_CACHE_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_PREVIEW_CACHE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_DECODED_POOL_BYTES: usize = 160 * 1024 * 1024;
@@ -33,6 +35,7 @@ pub const MAX_RESIDENT_DECODED_BYTES: usize = MAX_DECODED_POOL_BYTES;
 pub const MAX_DECODE_INPUT_BYTES: u64 = 256 * 1024 * 1024;
 
 pub type SharedPreviewCache = Arc<Mutex<ByteLruCache<String>>>;
+pub type SharedTileCache = Arc<Mutex<ByteLruCache<(String, u32, u32, u32)>>>;
 
 pub fn build_cache_stamp(handle: &dyn ResourceHandle) -> String {
     let stat = handle.live_stat().ok().flatten();
@@ -315,6 +318,20 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
             }
         }
     }
+
+    pub fn retain_keys<F>(&mut self, mut keep: F)
+    where
+        F: FnMut(&K) -> bool,
+    {
+        self.map.retain(|k, v| {
+            let kept = keep(k);
+            if !kept {
+                self.total_bytes = self.total_bytes.saturating_sub(v.len());
+            }
+            kept
+        });
+        self.order.retain(|k| self.map.contains_key(k));
+    }
 }
 
 fn downsample_2x2_raw(src: &[u8], w: u32, h: u32, channels: usize) -> Vec<u8> {
@@ -596,6 +613,9 @@ pub struct DecodedImagePool {
     max_bytes: usize,
     entries: Mutex<VecDeque<DecodedPoolEntry>>,
     transient: Arc<TransientOversizedSlot>,
+    /// Serializes heavy tiled-image decodes (`> TILE_THRESHOLD`) across sessions so
+    /// speculative prefetch and foreground open can never overlap 2x peak decode RSS.
+    heavy_decode_gate: Mutex<()>,
 }
 
 impl Default for DecodedImagePool {
@@ -620,7 +640,14 @@ impl DecodedImagePool {
             max_bytes,
             entries: Mutex::new(VecDeque::new()),
             transient: Arc::new(TransientOversizedSlot::new(ttl)),
+            heavy_decode_gate: Mutex::new(()),
         }
+    }
+
+    pub(crate) fn lock_heavy_decode(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.heavy_decode_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn transient_bytes(&self) -> usize {
@@ -807,6 +834,7 @@ pub struct TilePyramid {
     preview_gate: Mutex<()>,
     decoded_pool: Option<Arc<DecodedImagePool>>,
     shared_preview_cache: Option<SharedPreviewCache>,
+    shared_tile_cache: Option<SharedTileCache>,
     preview_cache: Mutex<Option<Arc<[u8]>>>,
     tile_cache: Mutex<ByteLruCache<(u32, u32, u32)>>,
     transient_decoded: Mutex<Weak<DynamicImage>>,
@@ -845,6 +873,7 @@ impl TilePyramid {
             preview_gate: Mutex::new(()),
             decoded_pool: None,
             shared_preview_cache: None,
+            shared_tile_cache: None,
             preview_cache: Mutex::new(None),
             tile_cache: Mutex::new(ByteLruCache::new(MAX_TILE_CACHE_BYTES)),
             transient_decoded: Mutex::new(Weak::new()),
@@ -857,6 +886,10 @@ impl TilePyramid {
 
     pub fn set_shared_preview_cache(&mut self, cache: SharedPreviewCache) {
         self.shared_preview_cache = Some(cache);
+    }
+
+    pub fn set_shared_tile_cache(&mut self, cache: SharedTileCache) {
+        self.shared_tile_cache = Some(cache);
     }
 
     fn persist_key(&self) -> Option<&str> {
@@ -1072,12 +1105,35 @@ impl TilePyramid {
             }
         }
 
+        let _pool_decode_gate = self.decoded_pool.as_ref().map(|p| p.lock_heavy_decode());
+        if let (Some(key), Some(pool)) = (self.persist_key(), &self.decoded_pool) {
+            if let Some((cached_full, cached_half, cached_icc)) = pool.get_cached(key) {
+                {
+                    let mut guard = self.decoded.lock().unwrap_or_else(|p| p.into_inner());
+                    *guard = Some(Arc::clone(&cached_full));
+                }
+                if let Some(half) = cached_half {
+                    let mut hg = self.half_decoded.lock().unwrap_or_else(|p| p.into_inner());
+                    *hg = Some(half);
+                }
+                if let Some(icc) = cached_icc {
+                    let mut ig = self.icc_profile.lock().unwrap_or_else(|p| p.into_inner());
+                    *ig = Some(icc);
+                }
+                drop(_pool_decode_gate);
+                drop(gate);
+                self.touch_pool();
+                return Ok(cached_full);
+            }
+        }
+
         let (raw, icc) = decode_with_limits_and_icc(self.handle.as_ref(), self.format_hint)?;
         if let Some(icc_bytes) = icc {
             let mut ig = self.icc_profile.lock().unwrap_or_else(|p| p.into_inner());
             *ig = Some(icc_bytes);
         }
         let oriented = Arc::new(apply_exif_orientation(raw, self.orientation));
+        drop(_pool_decode_gate);
         if estimate_image_bytes(&oriented) > self.resident_budget() {
             // Oversized single image: share across the active tile burst via the
             // bounded single-slot transient cache, never retaining permanently.
@@ -1191,6 +1247,13 @@ impl TilePyramid {
             let icc = self.current_icc();
             encode_png_with_icc_arc(&preview, icc.as_deref())?
         } else {
+            let _pool_decode_gate = self.decoded_pool.as_ref().map(|p| p.lock_heavy_decode());
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("image preview request cancelled"));
+            }
+            if let Some(hit) = self.lookup_preview_cache() {
+                return Ok(hit);
+            }
             let (raw, icc) = decode_with_limits_and_icc(self.handle.as_ref(), self.format_hint)?;
             let oriented = apply_exif_orientation(raw, self.orientation);
             let preview = resize_max_edge(&oriented, PREVIEW_MAX_EDGE);
@@ -1201,7 +1264,22 @@ impl TilePyramid {
                     *ig = Some(Arc::clone(icc_bytes));
                 }
             }
-            encode_png_with_icc_arc(&preview, icc.as_deref())?
+            let encoded = encode_png_with_icc_arc(&preview, icc.as_deref())?;
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("image preview request cancelled"));
+            }
+            {
+                let mut guard = self.preview_cache.lock().unwrap_or_else(|p| p.into_inner());
+                *guard = Some(Arc::clone(&encoded));
+            }
+            if let Some(shared) = &self.shared_preview_cache {
+                let mut cache = shared.lock().unwrap_or_else(|p| p.into_inner());
+                cache.insert(self.cache_key.clone(), Arc::clone(&encoded));
+            }
+            drop(_pool_decode_gate);
+            self.enforce_resident_budget(0);
+            self.touch_pool();
+            return Ok(encoded);
         };
         if cancel.is_cancelled() {
             return Err(AppError::internal("image preview request cancelled"));
@@ -1281,6 +1359,12 @@ impl TilePyramid {
         if let Some(pool) = &self.decoded_pool {
             pool.clear_transient_for(self.pyramid_id);
         }
+        if let Some(shared_tiles) = &self.shared_tile_cache {
+            shared_tiles
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain_keys(|(k, _, _, _)| k != &self.cache_key);
+        }
         self.tile_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1352,7 +1436,12 @@ impl TilePyramid {
         if z > MAX_TILE_LEVEL {
             return Err(AppError::invalid_uri(&format!("tile z={z}")));
         }
-        {
+        if let Some(shared_tiles) = &self.shared_tile_cache {
+            let mut cache = shared_tiles.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(&(self.cache_key.clone(), z, x, y)) {
+                return Ok(hit);
+            }
+        } else {
             let mut cache = self.tile_cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(hit) = cache.get(&(z, x, y)) {
                 return Ok(hit);
@@ -1384,7 +1473,10 @@ impl TilePyramid {
         if cancel.is_cancelled() {
             return Err(AppError::internal("image tile request cancelled"));
         }
-        {
+        if let Some(shared_tiles) = &self.shared_tile_cache {
+            let mut cache = shared_tiles.lock().unwrap_or_else(|p| p.into_inner());
+            cache.insert((self.cache_key.clone(), z, x, y), Arc::clone(&encoded));
+        } else {
             let mut cache = self.tile_cache.lock().unwrap_or_else(|p| p.into_inner());
             cache.insert((z, x, y), Arc::clone(&encoded));
         }
@@ -1922,5 +2014,53 @@ mod tests {
         // Immediate synchronous release when document closes (Drop).
         drop(p2);
         assert_eq!(pool.transient_bytes(), 0);
+    }
+
+    #[test]
+    fn shared_tile_cache_enforces_global_budget_and_per_pyramid_trim() {
+        let mut img = RgbImage::new(600, 600);
+        for y in 0..600 {
+            for x in 0..600 {
+                img.put_pixel(
+                    x,
+                    y,
+                    image::Rgb([(x % 251) as u8, (y % 251) as u8, ((x + y) % 251) as u8]),
+                );
+            }
+        }
+        let raw = Arc::new(encode_png(&DynamicImage::ImageRgb8(img)).expect("encode test png"));
+
+        let h1: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/shared_tile_a.png").unwrap(),
+            bytes: Arc::clone(&raw),
+        });
+        let h2: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/shared_tile_b.png").unwrap(),
+            bytes: raw,
+        });
+
+        let mut p1 = TilePyramid::new(h1, 1, Some(ImageFormat::Png));
+        let mut p2 = TilePyramid::new(h2, 1, Some(ImageFormat::Png));
+        let first_tile = p1.tile_png_arc(0, 0, 0).expect("measure single tile");
+        let cap = first_tile.len() + 64;
+        let shared_tiles: SharedTileCache = Arc::new(Mutex::new(ByteLruCache::new(cap)));
+        p1.set_shared_tile_cache(Arc::clone(&shared_tiles));
+        p2.set_shared_tile_cache(Arc::clone(&shared_tiles));
+
+        let t1 = p1.tile_png_arc(0, 0, 0).expect("p1 tile");
+        assert!(t1.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let bytes_after_p1 = shared_tiles.lock().unwrap().total_bytes();
+        assert!(bytes_after_p1 > 0 && bytes_after_p1 <= cap);
+
+        // Second pyramid's tile must evict the first rather than exceeding the global cap.
+        let t2 = p2.tile_png_arc(0, 0, 0).expect("p2 tile");
+        assert!(t2.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(shared_tiles.lock().unwrap().total_bytes() <= cap);
+
+        // Trimming p1 must NOT clear p2's cached tile; trimming p2 clears its own.
+        p1.trim_caches();
+        assert!(shared_tiles.lock().unwrap().total_bytes() > 0);
+        p2.trim_caches();
+        assert_eq!(shared_tiles.lock().unwrap().total_bytes(), 0);
     }
 }

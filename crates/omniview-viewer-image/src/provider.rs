@@ -1,12 +1,12 @@
 use crate::session::SharedThumbCache;
 use crate::tile_pyramid::{
-    build_cache_stamp, ByteLruCache, DecodedImagePool, SharedPreviewCache, MAX_PREVIEW_CACHE_BYTES,
-    MAX_THUMB_CACHE_BYTES,
+    build_cache_stamp, ByteLruCache, DecodedImagePool, SharedPreviewCache, SharedTileCache,
+    MAX_GLOBAL_TILE_CACHE_BYTES, MAX_PREVIEW_CACHE_BYTES, MAX_THUMB_CACHE_BYTES,
 };
 use crate::{ImageSiblingItem, ImageViewerSession};
 use omniview_core::{
     AppError, CancelToken, DocumentProvider, DocumentSession, OpenRequest, ProviderInvokeContext,
-    ResourceHandle, ResourceUri, VfsAccessor,
+    ResourceHandle, ResourceUri, VfsAccessor, WorkPriority, WorkScheduler,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -80,10 +80,12 @@ struct PrefetchState {
 
 pub struct ImageViewerProvider {
     vfs: Option<Arc<dyn VfsAccessor>>,
+    scheduler: Option<Arc<WorkScheduler>>,
     prefetch_cache: ImagePrefetchQueue,
     prefetch_state: Arc<Mutex<PrefetchState>>,
     thumb_cache: SharedThumbCache,
     preview_cache: SharedPreviewCache,
+    tile_cache: SharedTileCache,
     decoded_pool: Arc<DecodedImagePool>,
     thumb_semaphore: Arc<ThumbSemaphore>,
 }
@@ -92,13 +94,20 @@ impl ImageViewerProvider {
     pub fn new(vfs: Option<Arc<dyn VfsAccessor>>) -> Self {
         Self {
             vfs,
+            scheduler: None,
             prefetch_cache: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_PREFETCH_SESSIONS))),
             prefetch_state: Arc::new(Mutex::new(PrefetchState::default())),
             thumb_cache: Arc::new(Mutex::new(ByteLruCache::new(MAX_THUMB_CACHE_BYTES))),
             preview_cache: Arc::new(Mutex::new(ByteLruCache::new(MAX_PREVIEW_CACHE_BYTES))),
+            tile_cache: Arc::new(Mutex::new(ByteLruCache::new(MAX_GLOBAL_TILE_CACHE_BYTES))),
             decoded_pool: Arc::new(DecodedImagePool::default()),
             thumb_semaphore: Arc::new(ThumbSemaphore::new(MAX_CONCURRENT_THUMB_DECODES)),
         }
+    }
+
+    pub fn with_scheduler(mut self, scheduler: Arc<WorkScheduler>) -> Self {
+        self.scheduler = Some(scheduler);
+        self
     }
 
     pub fn prefetch(&self, uris: Vec<String>) {
@@ -128,12 +137,14 @@ impl ImageViewerProvider {
             return;
         }
         let state = Arc::clone(&self.prefetch_state);
+        let state_on_err = Arc::clone(&self.prefetch_state);
         let cache = Arc::clone(&self.prefetch_cache);
         let thumb_cache = Arc::clone(&self.thumb_cache);
         let preview_cache = Arc::clone(&self.preview_cache);
+        let tile_cache = Arc::clone(&self.tile_cache);
         let decoded_pool = Arc::clone(&self.decoded_pool);
         let thumb_semaphore = Arc::clone(&self.thumb_semaphore);
-        std::thread::spawn(move || loop {
+        let worker_job = move || loop {
             let (uris, cancel) = {
                 let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
                 match guard.pending.take() {
@@ -194,6 +205,7 @@ impl ImageViewerProvider {
                     session.set_vfs(Arc::clone(&vfs));
                     session.set_thumb_cache(Arc::clone(&thumb_cache));
                     session.set_preview_cache(Arc::clone(&preview_cache));
+                    session.set_tile_cache(Arc::clone(&tile_cache));
                     session.set_decoded_pool(Arc::clone(&decoded_pool));
                     session.set_thumb_semaphore(Arc::clone(&thumb_semaphore));
                     let session_arc = Arc::new(session);
@@ -220,7 +232,20 @@ impl ImageViewerProvider {
                 }
                 let _ = session.warm_preview_ephemeral_cancellable(&cancel);
             }
-        });
+        };
+        if let Some(scheduler) = &self.scheduler {
+            if scheduler
+                .submit(WorkPriority::Prefetch, worker_job)
+                .is_err()
+            {
+                let mut guard = state_on_err.lock().unwrap_or_else(|p| p.into_inner());
+                guard.running = false;
+                guard.pending = None;
+                guard.cancel = None;
+            }
+        } else {
+            std::thread::spawn(worker_job);
+        }
     }
     pub fn prefetch_args(&self, args: ImagePrefetchArgs) -> Result<(), AppError> {
         self.prefetch(args.uris);
@@ -286,6 +311,7 @@ impl DocumentProvider for ImageViewerProvider {
                 }
                 opened.set_thumb_cache(Arc::clone(&self.thumb_cache));
                 opened.set_preview_cache(Arc::clone(&self.preview_cache));
+                opened.set_tile_cache(Arc::clone(&self.tile_cache));
                 opened.set_decoded_pool(Arc::clone(&self.decoded_pool));
                 opened.set_thumb_semaphore(Arc::clone(&self.thumb_semaphore));
                 Arc::new(opened)
@@ -331,6 +357,10 @@ impl DocumentProvider for ImageViewerProvider {
             .unwrap_or_else(|p| p.into_inner())
             .clear();
         self.preview_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.tile_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();

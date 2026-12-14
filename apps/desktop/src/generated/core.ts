@@ -41,6 +41,8 @@ export type PluginPolicy = "dynamic_download" | "static_bundled" | "host_native_
 
 export type PluginStatus = { plugin_id: string, installed: boolean, version: string | null, abi_version: number | null, policy: PluginPolicy, entry_ready: boolean, sha256: string | null, };
 
+export type DocSetActiveArgs = { docId?: number | null, };
+
 export type DocCloseArgs = { docId: number, };
 
 export type DocSaveReadingStateArgs = { docId: number, anchor?: AnchorCoordinate | null, zoomScale: number, viewState?: JsonValue | null, };
@@ -71,6 +73,7 @@ export type PluginInstallArgs = { pluginId: string, localSourceUri?: string | nu
 
 export type CoreCommandMap = {
   "doc_open": { request: DocOpenArgs; response: DocOpenResponse };
+  "doc_set_active": { request: DocSetActiveArgs; response: null };
   "doc_close": { request: DocCloseArgs; response: null };
   "doc_save_reading_state": { request: DocSaveReadingStateArgs; response: null };
   "doc_list_recent": { request: DocListRecentArgs; response: Array<RecentFileSummary> };
@@ -94,6 +97,7 @@ export const CORE_COMMANDS = {
   docOpen: "doc_open",
   docInvoke: "doc_invoke",
   providerInvoke: "provider_invoke",
+  docSetActive: "doc_set_active",
   docClose: "doc_close",
   docSaveReadingState: "doc_save_reading_state",
   docListRecent: "doc_list_recent",

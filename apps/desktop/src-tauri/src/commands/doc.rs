@@ -3,7 +3,8 @@ use omniview_core::{AnchorCoordinate, AppError, RecentFileSummary};
 use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
     DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs,
-    DocSaveReadingStateArgs, DocUpsertBookmarkArgs, ProviderInvokeArgs, RequestCancelArgs,
+    DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs, ProviderInvokeArgs,
+    RequestCancelArgs,
 };
 use tauri::State;
 
@@ -14,6 +15,18 @@ pub(crate) async fn doc_open(
 ) -> Result<DocOpenResponse, AppError> {
     spawn_engine(&state, move |engine| {
         engine.doc_open_args(DocOpenArgs { uri })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn doc_set_active(
+    state: State<'_, AppState>,
+    doc_id: Option<u64>,
+) -> Result<(), AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.doc_set_active_args(DocSetActiveArgs { doc_id });
+        Ok(())
     })
     .await
 }

@@ -14,9 +14,9 @@ use omniview_core::{
 use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
     DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs,
-    DocSaveReadingStateArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, OmniViewEngine,
-    PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs,
-    RequestCancelArgs, AD_SLOT_CONFIG_COMMAND, DOC_CLEAR_RECENT_COMMAND,
+    DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs,
+    OmniViewEngine, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
+    ProviderInvokeArgs, RequestCancelArgs, AD_SLOT_CONFIG_COMMAND, DOC_CLEAR_RECENT_COMMAND,
     ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND, PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
@@ -829,6 +829,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<AdSlotConfig>(&cfg),
         declaration::<PluginPolicy>(&cfg),
         declaration::<PluginStatus>(&cfg),
+        declaration::<DocSetActiveArgs>(&cfg),
         declaration::<DocCloseArgs>(&cfg),
         declaration::<DocSaveReadingStateArgs>(&cfg),
         declaration::<DocListRecentArgs>(&cfg),
@@ -847,6 +848,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
     .concat();
     let core_commands = [
         core_command(&cfg, DocOpenArgs::COMMAND, OmniViewEngine::doc_open_args),
+        core_notification(
+            &cfg,
+            DocSetActiveArgs::COMMAND,
+            OmniViewEngine::doc_set_active_args,
+        ),
         core_command(&cfg, DocCloseArgs::COMMAND, OmniViewEngine::doc_close_args),
         core_command(
             &cfg,
@@ -927,6 +933,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("docOpen", DocOpenArgs::COMMAND),
         ("docInvoke", DocInvokeArgs::COMMAND),
         ("providerInvoke", ProviderInvokeArgs::COMMAND),
+        ("docSetActive", DocSetActiveArgs::COMMAND),
         ("docClose", DocCloseArgs::COMMAND),
         ("docSaveReadingState", DocSaveReadingStateArgs::COMMAND),
         ("docListRecent", DocListRecentArgs::COMMAND),
@@ -1543,6 +1550,10 @@ fn dispatch(
         }
         ProviderInvokeArgs::COMMAND => {
             engine.provider_invoke_args(serde_json::from_value(args).map_err(invalid)?)
+        }
+        DocSetActiveArgs::COMMAND => {
+            engine.doc_set_active_args(serde_json::from_value(args).map_err(invalid)?);
+            Ok(Value::Null)
         }
         DocCloseArgs::COMMAND => {
             engine.doc_close_args(serde_json::from_value(args).map_err(invalid)?)?;

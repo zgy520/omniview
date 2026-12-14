@@ -43,7 +43,9 @@ pub fn create_desktop_engine_builder_with_pdf_worker(
 
     Ok(builder
         .register_provider(Arc::new(pdf_provider))
-        .register_provider(Arc::new(ImageViewerProvider::new(Some(Arc::clone(&vfs)))))
+        .register_provider(Arc::new(
+            ImageViewerProvider::new(Some(Arc::clone(&vfs))).with_scheduler(Arc::clone(&scheduler)),
+        ))
         .register_provider(Arc::new(EpubViewerProvider))
         .register_provider(Arc::new(OfficeViewerProvider))
         .register_provider(Arc::new(

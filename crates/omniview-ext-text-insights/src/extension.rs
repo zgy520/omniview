@@ -1537,14 +1537,20 @@ impl TextInsightsPort for TextInsightsSession {
                     let ext_bg = Arc::clone(&self);
                     let bridge_bg = Arc::clone(&bridge);
                     if let Some(sched) = &self.scheduler {
+                        let cancel_for_sched = cancel.clone();
                         if sched
-                            .submit(WorkPriority::Normal, move || {
-                                let _ = ext_bg.run_progressive_filter_job(
-                                    bridge_bg.as_ref(),
-                                    job,
-                                    &cancel,
-                                );
-                            })
+                            .submit_for_doc(
+                                Some(ctx.doc_id),
+                                WorkPriority::Viewport,
+                                Some(cancel_for_sched),
+                                move || {
+                                    let _ = ext_bg.run_progressive_filter_job(
+                                        bridge_bg.as_ref(),
+                                        job,
+                                        &cancel,
+                                    );
+                                },
+                            )
                             .is_err()
                         {
                             self.finish_filter_scanning(job_gen);

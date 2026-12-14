@@ -158,6 +158,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::doc::doc_open,
+            commands::doc::doc_set_active,
             commands::doc::doc_close,
             commands::doc::doc_invoke,
             commands::doc::provider_invoke,

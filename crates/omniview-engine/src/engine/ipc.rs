@@ -8,6 +8,17 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+pub struct DocSetActiveArgs {
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub doc_id: Option<u64>,
+}
+impl DocSetActiveArgs {
+    pub const COMMAND: &'static str = "doc_set_active";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct DocCloseArgs {
     pub doc_id: u64,
 }
@@ -166,6 +177,10 @@ impl PluginInstallArgs {
 }
 
 impl OmniViewEngine {
+    pub fn doc_set_active_args(&self, args: DocSetActiveArgs) {
+        self.doc_set_active(args.doc_id);
+    }
+
     pub fn doc_close_args(&self, args: DocCloseArgs) -> Result<(), AppError> {
         self.doc_close(args.doc_id)
     }

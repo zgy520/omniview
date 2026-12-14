@@ -7,9 +7,9 @@ use crate::svg_sanitize::sanitize_svg;
 use crate::tile_pyramid::{
     apply_exif_orientation, build_cache_stamp, build_decode_limits, decode_with_limits_and_icc,
     encode_png_with_icc_arc, resize_thumb_fast, try_extract_exif_thumbnail, ByteLruCache,
-    DecodedImagePool, LimitedReadSeek, SharedPreviewCache, TilePyramid, MAX_DECODE_ALLOC_BYTES,
-    MAX_DECODE_DIMENSION, MAX_DECODE_INPUT_BYTES, MAX_THUMB_CACHE_BYTES, PREVIEW_MAX_EDGE,
-    TILE_SIZE, TILE_THRESHOLD,
+    DecodedImagePool, LimitedReadSeek, SharedPreviewCache, SharedTileCache, TilePyramid,
+    MAX_DECODE_ALLOC_BYTES, MAX_DECODE_DIMENSION, MAX_DECODE_INPUT_BYTES, MAX_THUMB_CACHE_BYTES,
+    PREVIEW_MAX_EDGE, TILE_SIZE, TILE_THRESHOLD,
 };
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use omniview_core::{
@@ -134,6 +134,12 @@ impl ImageViewerSession {
             pyramid.set_shared_preview_cache(Arc::clone(&cache));
         }
         self.preview_cache = Some(cache);
+    }
+
+    pub(crate) fn set_tile_cache(&mut self, cache: SharedTileCache) {
+        if let ImagePayload::Tiled(pyramid) = &mut self.payload {
+            pyramid.set_shared_tile_cache(cache);
+        }
     }
 
     pub(crate) fn warm_preview_ephemeral_cancellable(

@@ -954,3 +954,135 @@ fn dropping_the_engine_cancels_tasks_of_open_documents() {
     assert!(wait_for_viewer_topic(&sink, doc, 0, "cancelled"));
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn doc_set_active_trims_cold_sessions_beyond_warm_budget_and_preserves_provider_pools() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct LevelTrackingSession {
+        title: String,
+        trims: Arc<Mutex<Vec<(String, MemoryPressure)>>>,
+    }
+
+    impl DocumentSession for LevelTrackingSession {
+        fn viewer_kind(&self) -> &'static str {
+            "mock"
+        }
+        fn capabilities(&self) -> DocumentCapabilities {
+            DocumentCapabilities {
+                read: true,
+                ..Default::default()
+            }
+        }
+        fn metadata(&self) -> Result<DocumentMetadata, AppError> {
+            Ok(DocumentMetadata {
+                title: self.title.clone(),
+                mime_or_ext: "mock".into(),
+                size_bytes: Some(1),
+            })
+        }
+        fn outline(&self) -> Result<Vec<omniview_core::OutlineNode>, AppError> {
+            Ok(vec![])
+        }
+        fn extract_text_stream(
+            &self,
+            _sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn trim_memory_level(&self, level: MemoryPressure) {
+            self.trims.lock().unwrap().push((self.title.clone(), level));
+        }
+    }
+
+    struct LevelTrackingProvider {
+        session_trims: Arc<Mutex<Vec<(String, MemoryPressure)>>>,
+        provider_critical_trims: Arc<AtomicUsize>,
+    }
+
+    impl DocumentProvider for LevelTrackingProvider {
+        fn id(&self) -> &'static str {
+            "omniview.viewer.level-track"
+        }
+        fn viewer_kind(&self) -> &'static str {
+            "mock"
+        }
+        fn match_extension(&self, ext: &str) -> Option<String> {
+            (ext == "mock").then(|| "mock".into())
+        }
+        fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError> {
+            Ok(Arc::new(LevelTrackingSession {
+                title: req.display_name.to_string(),
+                trims: Arc::clone(&self.session_trims),
+            }))
+        }
+        fn trim_memory(&self) {
+            self.provider_critical_trims.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_warm_budget_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let files: Vec<_> = ["a.mock", "b.mock", "c.mock"]
+        .iter()
+        .map(|name| {
+            let p = root.join(name);
+            fs::write(&p, b"x").unwrap();
+            uri_from_local_path(&p).unwrap()
+        })
+        .collect();
+
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let session_trims = Arc::new(Mutex::new(Vec::new()));
+    let provider_critical_trims = Arc::new(AtomicUsize::new(0));
+    let engine = OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .register_provider(Arc::new(LevelTrackingProvider {
+            session_trims: Arc::clone(&session_trims),
+            provider_critical_trims: Arc::clone(&provider_critical_trims),
+        }))
+        .build();
+
+    let da = engine.doc_open(files[0].as_str()).unwrap();
+    let db = engine.doc_open(files[1].as_str()).unwrap();
+    let dc = engine.doc_open(files[2].as_str()).unwrap();
+
+    // Opening A, B, C leaves MRU [C, B, A]. Activating A shifts MRU to [A, C, B] -> trims B.
+    engine.doc_set_active(Some(da.doc_id));
+    assert_eq!(
+        *session_trims.lock().unwrap(),
+        vec![("b.mock".to_string(), MemoryPressure::BackgroundDoc)]
+    );
+
+    // Activating B shifts MRU to [B, A, C] -> trims only C while A and B stay hot.
+    session_trims.lock().unwrap().clear();
+    engine.doc_set_active(Some(db.doc_id));
+    assert_eq!(engine.active_doc_id(), Some(db.doc_id));
+    assert_eq!(provider_critical_trims.load(Ordering::SeqCst), 0);
+
+    let recorded = session_trims.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec![("c.mock".to_string(), MemoryPressure::BackgroundDoc)],
+        "only cold session c.mock should receive BackgroundDoc trim: {recorded:?}"
+    );
+
+    // Moderate trims non-active sessions (A and C) while keeping active B and global provider pools.
+    session_trims.lock().unwrap().clear();
+    engine.trim_memory_level(MemoryPressure::Moderate);
+    let mod_trims = session_trims.lock().unwrap().clone();
+    assert_eq!(provider_critical_trims.load(Ordering::SeqCst), 0);
+    assert!(!mod_trims.iter().any(|(name, _)| name == "b.mock"));
+    assert_eq!(mod_trims.len(), 2);
+
+    // Critical trims all sessions and global provider pools.
+    engine.trim_memory_level(MemoryPressure::Critical);
+    assert_eq!(provider_critical_trims.load(Ordering::SeqCst), 1);
+
+    let _ = engine.doc_close(dc.doc_id);
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}

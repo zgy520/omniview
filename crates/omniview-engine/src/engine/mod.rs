@@ -19,9 +19,9 @@ use omniview_core::{
     AdSlotConfig, AnchorCoordinate, AppError, CancelHandle, CancelToken, DocumentCapabilities,
     DocumentMetadata, DocumentProvider, DocumentSession, DomainEvent, DomainEventSubscriber,
     EngineEvent, EntitlementStatus, EntitlementTier, EventSink, HlcClock, InvokeContext,
-    OpenRequest, PlatformHost, PluginHostPort, PluginResolver, PreferenceScope,
+    MemoryPressure, OpenRequest, PlatformHost, PluginHostPort, PluginResolver, PreferenceScope,
     ProviderInvokeContext, RecentFileSummary, ResourceHandle, ResourceUri, StoragePort,
-    VfsAccessor, WorkPriority, WorkScheduler,
+    VfsAccessor, WorkBudgetStats, WorkPriority, WorkScheduler,
 };
 use omniview_entitlement::EntitlementService;
 use omniview_plugin_host::PluginManager;
@@ -126,6 +126,18 @@ pub(super) struct DocCall {
     pub(super) session: Arc<dyn DocumentSession>,
     pub(super) uri: ResourceUri,
     pub(super) cancel: CancelToken,
+}
+
+/// Maximum number of recently active open sessions allowed to retain warm caches
+/// when switching between tabs. Older background sessions beyond this budget receive
+/// `MemoryPressure::BackgroundDoc` on tab switches.
+pub const WARM_SESSION_BUDGET: usize = 2;
+
+#[derive(Default)]
+struct ActiveDocBudgetState {
+    active_doc_id: Option<u64>,
+    /// Most-recently-active open doc IDs (front = newest).
+    mru: VecDeque<u64>,
 }
 
 const MAX_PRE_CANCELLED_IDS: usize = 256;
@@ -437,6 +449,7 @@ impl EngineBuilder {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             recent_closed_files: Arc::new(Mutex::new(VecDeque::with_capacity(32))),
             tasks: Arc::new(Mutex::new(TaskCancelRegistry::default())),
+            active_budget: Mutex::new(ActiveDocBudgetState::default()),
         }
     }
 }
@@ -457,6 +470,7 @@ pub struct OmniViewEngine {
     sessions: Arc<Mutex<HashMap<u64, OpenDocSession>>>,
     recent_closed_files: Arc<Mutex<VecDeque<(u64, String)>>>,
     tasks: Arc<Mutex<TaskCancelRegistry>>,
+    active_budget: Mutex<ActiveDocBudgetState>,
 }
 
 impl Drop for OmniViewEngine {
@@ -655,6 +669,17 @@ impl OmniViewEngine {
         }
 
         // Delegate viewer-specific post-open background work polymorphically.
+        {
+            let mut budget = self
+                .active_budget
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            budget.mru.retain(|&id| id != doc_id);
+            budget.mru.push_front(doc_id);
+            if budget.active_doc_id.is_none() {
+                budget.active_doc_id = Some(doc_id);
+            }
+        }
         session.on_opened(doc_id, cancel_index, Arc::clone(&self.sink));
 
         self.event_bus.publish(&DomainEvent::DocumentOpened {
@@ -700,72 +725,80 @@ impl OmniViewEngine {
             // re-verification instead of being hashed as this document.
             let handle_bg = Arc::clone(&handle_arc);
 
-            let submit_result = self.scheduler.submit(WorkPriority::Low, move || {
-                let verified = compute_full_blake3_verified(
-                    handle_bg.as_ref(),
-                    &cancel_bg,
-                    &fast_fp_bg,
-                    identity_stat,
-                );
-                if let Ok(Some(hex)) = verified {
-                    let ts = clock.now().to_canonical();
-                    if let Ok((effective_file_id, canonical)) = storage.reconcile_opened_file_hash(
-                        &device_id,
-                        &uri_bg,
-                        &file_id_bg,
+            let cancel_for_sched = cancel_bg.clone();
+            let submit_result = self.scheduler.submit_for_doc(
+                Some(doc_id),
+                WorkPriority::Background,
+                Some(cancel_for_sched),
+                move || {
+                    let verified = compute_full_blake3_verified(
+                        handle_bg.as_ref(),
+                        &cancel_bg,
                         &fast_fp_bg,
-                        size_bg,
-                        &mime_bg,
-                        &name_bg,
-                        &hex,
-                        &ts,
-                    ) {
-                        if !record_recent {
-                            let _ = storage.remove_recent_file(&device_id, uri_bg.as_str());
-                        }
-                        let merged_from = if effective_file_id != file_id_bg {
-                            {
-                                let mut guard = sessions_ref
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                if let Some(open) = guard.get_mut(&doc_id) {
-                                    open.file_id = effective_file_id.clone();
-                                }
+                        identity_stat,
+                    );
+                    if let Ok(Some(hex)) = verified {
+                        let ts = clock.now().to_canonical();
+                        if let Ok((effective_file_id, canonical)) = storage
+                            .reconcile_opened_file_hash(
+                                &device_id,
+                                &uri_bg,
+                                &file_id_bg,
+                                &fast_fp_bg,
+                                size_bg,
+                                &mime_bg,
+                                &name_bg,
+                                &hex,
+                                &ts,
+                            )
+                        {
+                            if !record_recent {
+                                let _ = storage.remove_recent_file(&device_id, uri_bg.as_str());
                             }
-                            // If the document already closed, point the
-                            // save-after-close fallback at the effective
-                            // identity, never the tombstone.
-                            {
-                                let mut closed = recent_closed_ref
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                for (closed_doc, closed_file) in closed.iter_mut() {
-                                    if *closed_doc == doc_id {
-                                        *closed_file = effective_file_id.clone();
+                            let merged_from = if effective_file_id != file_id_bg {
+                                {
+                                    let mut guard = sessions_ref
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    if let Some(open) = guard.get_mut(&doc_id) {
+                                        open.file_id = effective_file_id.clone();
                                     }
                                 }
-                            }
-                            Some(file_id_bg.clone())
-                        } else {
-                            None
-                        };
-                        // Always notify: the shell refreshes bookmarks and
-                        // the reading anchor for this doc_id, which matters
-                        // most when the identity merged/split.
-                        event_bus.publish(&DomainEvent::DocumentHashComputed {
-                            file_id: effective_file_id.clone(),
-                            canonical_key: canonical.clone(),
-                            merged_from: merged_from.clone(),
-                        });
-                        sink.emit(EngineEvent::HashComputed {
-                            doc_id,
-                            file_id: effective_file_id,
-                            canonical_key: canonical,
-                            previous_file_id: merged_from,
-                        });
+                                // If the document already closed, point the
+                                // save-after-close fallback at the effective
+                                // identity, never the tombstone.
+                                {
+                                    let mut closed = recent_closed_ref
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    for (closed_doc, closed_file) in closed.iter_mut() {
+                                        if *closed_doc == doc_id {
+                                            *closed_file = effective_file_id.clone();
+                                        }
+                                    }
+                                }
+                                Some(file_id_bg.clone())
+                            } else {
+                                None
+                            };
+                            // Always notify: the shell refreshes bookmarks and
+                            // the reading anchor for this doc_id, which matters
+                            // most when the identity merged/split.
+                            event_bus.publish(&DomainEvent::DocumentHashComputed {
+                                file_id: effective_file_id.clone(),
+                                canonical_key: canonical.clone(),
+                                merged_from: merged_from.clone(),
+                            });
+                            sink.emit(EngineEvent::HashComputed {
+                                doc_id,
+                                file_id: effective_file_id,
+                                canonical_key: canonical,
+                                previous_file_id: merged_from,
+                            });
+                        }
                     }
-                }
-            });
+                },
+            );
             if submit_result.is_err() {
                 self.logger.log(
                     LogLevel::Warn,
@@ -822,6 +855,18 @@ impl OmniViewEngine {
             // Background work the closed document started (searches, filters, renders) must
             // not keep running or keep the session alive after the tab is gone.
             TaskCancelRegistry::cancel_doc(&self.tasks, doc_id);
+            self.scheduler
+                .cancel_queued_for_doc(doc_id, WorkPriority::FirstPaint);
+            {
+                let mut budget = self
+                    .active_budget
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                budget.mru.retain(|&id| id != doc_id);
+                if budget.active_doc_id == Some(doc_id) {
+                    budget.active_doc_id = budget.mru.front().copied();
+                }
+            }
             let closed_file_id = session.file_id.clone();
             let mut closed_guard = self
                 .recent_closed_files
@@ -849,7 +894,7 @@ impl OmniViewEngine {
                 .is_empty();
             if is_empty {
                 for provider in self.providers.iter() {
-                    provider.trim_memory();
+                    provider.trim_memory_level(MemoryPressure::Critical);
                 }
             }
         }
@@ -1001,21 +1046,107 @@ impl OmniViewEngine {
         }
     }
 
-    /// Best-effort cache trim across all active sessions and registered providers (e.g., on hide-to-tray).
-    pub fn trim_memory(&self) {
+    /// Notifies the engine which document is currently foreground (`None` when on Home).
+    ///
+    /// Immediately purges queued `Prefetch`/`Background` scheduler work for the previously active
+    /// document and trims cold background sessions outside `WARM_SESSION_BUDGET`.
+    pub fn doc_set_active(&self, doc_id: Option<u64>) {
+        let (prev_active, cold_sessions) = {
+            let sessions_guard = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut budget = self
+                .active_budget
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            // Prune closed IDs and promote the newly active doc to MRU front.
+            budget.mru.retain(|id| sessions_guard.contains_key(id));
+            let prev = budget.active_doc_id;
+            let next = doc_id.filter(|id| sessions_guard.contains_key(id));
+            budget.active_doc_id = next;
+            if let Some(active_id) = next {
+                budget.mru.retain(|&id| id != active_id);
+                budget.mru.push_front(active_id);
+            }
+
+            let mut cold = Vec::new();
+            for (idx, id) in budget.mru.iter().enumerate() {
+                if idx >= WARM_SESSION_BUDGET && Some(*id) != next {
+                    if let Some(open) = sessions_guard.get(id) {
+                        cold.push(Arc::clone(&open.session));
+                    }
+                }
+            }
+            (prev, cold)
+        };
+
+        if let Some(prev) = prev_active {
+            if Some(prev) != doc_id {
+                self.scheduler
+                    .cancel_queued_for_doc(prev, WorkPriority::Prefetch);
+            }
+        }
+        for session in cold_sessions {
+            session.trim_memory_level(MemoryPressure::BackgroundDoc);
+        }
+    }
+
+    pub fn active_doc_id(&self) -> Option<u64> {
+        self.active_budget
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .active_doc_id
+    }
+
+    pub fn scheduler_stats(&self) -> WorkBudgetStats {
+        self.scheduler.stats()
+    }
+
+    /// Best-effort cache trim across open sessions and providers at the requested pressure level.
+    pub fn trim_memory_level(&self, level: MemoryPressure) {
+        let active_id = self.active_doc_id();
         let sessions: Vec<Arc<dyn DocumentSession>> = {
             let guard = self
                 .sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.values().map(|s| Arc::clone(&s.session)).collect()
+            match level {
+                MemoryPressure::Critical => {
+                    guard.values().map(|s| Arc::clone(&s.session)).collect()
+                }
+                MemoryPressure::Moderate => guard
+                    .iter()
+                    .filter(|(&id, _)| Some(id) != active_id)
+                    .map(|(_, s)| Arc::clone(&s.session))
+                    .collect(),
+                MemoryPressure::BackgroundDoc => {
+                    let budget = self
+                        .active_budget
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    budget
+                        .mru
+                        .iter()
+                        .enumerate()
+                        .filter(|&(idx, id)| idx >= WARM_SESSION_BUDGET && Some(*id) != active_id)
+                        .filter_map(|(_, id)| guard.get(id).map(|s| Arc::clone(&s.session)))
+                        .collect()
+                }
+            }
         };
         for session in sessions {
-            session.trim_memory();
+            session.trim_memory_level(level);
         }
         for provider in self.providers.iter() {
-            provider.trim_memory();
+            provider.trim_memory_level(level);
         }
+    }
+
+    /// Best-effort cache trim across all active sessions and registered providers (e.g., on hide-to-tray).
+    pub fn trim_memory(&self) {
+        self.trim_memory_level(MemoryPressure::Critical);
     }
 }
 
