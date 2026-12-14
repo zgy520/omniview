@@ -302,7 +302,7 @@ describe('shell hardening (review item 9)', () => {
     expect(screen.getByTestId('close-to-tray-toggle')).toBeChecked();
   });
 
-  it('does not hijack Ctrl+W inside an editable control, but still closes from the shell', async () => {
+  it('keeps common shell shortcuts (Ctrl+W, Ctrl+K, F11) active even when focus is in an input', async () => {
     const tab = makeDoc(5, 'file:///D:/docs/a.txt', 'a.txt');
     useAppStore.setState({ tabs: [tab], activeDocId: 5 });
     const closeSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue();
@@ -313,16 +313,25 @@ describe('shell hardening (review item 9)', () => {
     const input = document.createElement('input');
     document.body.appendChild(input);
     input.focus();
-    fireEvent.keyDown(input, { key: 'w', ctrlKey: true, bubbles: true });
-    expect(closeSpy).not.toHaveBeenCalled();
-    expect(useAppStore.getState().tabs).toHaveLength(1);
 
+    fireEvent.keyDown(input, { key: 'F11', bubbles: true });
+    expect(useAppStore.getState().zenMode).toBe(true);
+    fireEvent.keyDown(input, { key: 'F11', bubbles: true });
+    expect(useAppStore.getState().zenMode).toBe(false);
+
+    fireEvent.keyDown(input, { key: 'k', ctrlKey: true, bubbles: true });
+    expect(await screen.findByTestId('command-palette')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument());
+
+    input.focus();
+    fireEvent.keyDown(input, { key: 'w', ctrlKey: true, bubbles: true });
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledWith(5));
+    expect(useAppStore.getState().tabs).toEqual([]);
     input.remove();
-    fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
-    await waitFor(() => expect(useAppStore.getState().tabs).toEqual([]));
   });
 
-  it('global hotkey off means no in-app shortcut either, and presets drop F1/Alt+A', async () => {
+  it('keeps the in-app default snapshot shortcut when global hotkey is off, and presets drop F1/Alt+A', async () => {
     vi.spyOn(engineClient, 'getSnapshotHotkeyStatus').mockResolvedValue({
       shortcut: '',
       enabled: false,
@@ -333,23 +342,21 @@ describe('shell hardening (review item 9)', () => {
     const captureSpy = vi.spyOn(engineClient, 'triggerSystemSnapshot').mockResolvedValue(true);
 
     await renderApp();
-    // Wait for the deferred hotkey status to land.
     await waitFor(() =>
       expect(screen.getByTestId('shell-snapshot-btn')).toHaveAttribute(
         'aria-label',
-        'Capture Snapshot',
+        'Capture & Annotate Snapshot (Alt+Shift+S)',
       ),
     );
     fireEvent.keyDown(window, { key: 'S', code: 'KeyS', altKey: true, shiftKey: true });
-    await act(async () => {});
-    expect(captureSpy).not.toHaveBeenCalled();
+    await waitFor(() => expect(captureSpy).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByLabelText('Settings'));
     const select = await screen.findByTestId('snapshot-hotkey-select');
     const values = Array.from(select.querySelectorAll('option')).map((o) => o.value);
     expect(values).not.toContain('F1');
     expect(values).not.toContain('Alt+A');
-    expect(screen.getByTestId('snapshot-hotkey-status')).toHaveTextContent(/no shortcut/);
+    expect(screen.getByTestId('snapshot-hotkey-status')).toHaveTextContent(/in-app capture only/);
   });
 
   it('closing before bootstrap finishes waits for the close-to-tray preference', async () => {
@@ -374,10 +381,10 @@ describe('shell hardening (review item 9)', () => {
     expect(hideSpy).not.toHaveBeenCalled();
 
     await act(async () => {
-      resolvePref?.(true);
+      resolvePref?.(false);
     });
-    await waitFor(() => expect(hideSpy).toHaveBeenCalledTimes(1));
-    expect(closeSpy).not.toHaveBeenCalled();
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(1));
+    expect(hideSpy).not.toHaveBeenCalled();
   });
 
   it('tablist and menubar expose semantics and arrow-key navigation', async () => {

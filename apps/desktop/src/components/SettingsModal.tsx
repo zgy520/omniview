@@ -61,7 +61,7 @@ export function SettingsModal({
   onClearToken,
   snapshotHotkey,
   onChangeSnapshotHotkey,
-  closeToTray = false,
+  closeToTray = true,
   onToggleCloseToTray,
   recordRecentFiles = true,
   onToggleRecordRecentFiles,

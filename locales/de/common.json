@@ -996,7 +996,7 @@
     "global_hotkey_disabled": "Deaktiviert",
     "global_hotkey_status_active": "Systemweit aktiv: {shortcut}",
     "global_hotkey_status_conflict": "{shortcut} wird bereits von einer anderen App verwendet – wählen Sie eine andere Kombination",
-    "global_hotkey_status_off": "Globaler Hotkey deaktiviert — kein Kürzel; Schaltfläche in der Symbolleiste verwenden",
+    "global_hotkey_status_off": "Globaler Hotkey deaktiviert (nur innerhalb der App)",
     "global_hotkey_status_local": "Nur im App-Fenster verfügbar: {shortcut}",
     "global_hotkey_enable_cta": "Globalen Hotkey aktivieren ({shortcut})"
   },

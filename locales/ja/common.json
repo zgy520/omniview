@@ -996,7 +996,7 @@
     "global_hotkey_disabled": "無効",
     "global_hotkey_status_active": "システム全体で有効：{shortcut}",
     "global_hotkey_status_conflict": "{shortcut} は他のアプリで使用中です。別のキーを選択してください",
-    "global_hotkey_status_off": "グローバルホットキーは無効です（ショートカットなし。ツールバーのボタンを使用）",
+    "global_hotkey_status_off": "グローバルホットキーは無効です（アプリ内のみ利用可能）",
     "global_hotkey_status_local": "アプリウィンドウ内のみ有効：{shortcut}",
     "global_hotkey_enable_cta": "グローバルホットキーを有効化 ({shortcut})"
   },

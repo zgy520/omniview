@@ -202,7 +202,7 @@ export function App() {
   const [draggingOver, setDraggingOver] = useState<boolean>(false);
   const [adPrivacyConsent, setAdPrivacyConsent] = useState<boolean>(false);
   const [snapshotHotkey, setSnapshotHotkey] = useState<GlobalHotkeyStatus | null>(null);
-  const [closeToTray, setCloseToTray] = useState<boolean>(false);
+  const [closeToTray, setCloseToTray] = useState<boolean>(true);
   const [recordRecentFiles, setRecordRecentFiles] = useState<boolean>(true);
   const [restoreSession, setRestoreSession] = useState<boolean>(true);
   const [trayReady, setTrayReady] = useState<boolean>(false);
@@ -215,21 +215,18 @@ export function App() {
   const viewMenuOpenRef = useRef<boolean>(false);
   viewMenuOpenRef.current = viewMenuOpen;
   const lastSnapshotTriggerSeqRef = useRef<number>(snapshotTriggerSeq);
-  const closeToTrayRef = useRef<boolean>(false);
+  const closeToTrayRef = useRef<boolean>(true);
   closeToTrayRef.current = closeToTray;
   const restoreSessionRef = useRef<boolean>(true);
   restoreSessionRef.current = restoreSession;
 
-  // The in-app listener and the labels follow the configured hotkey. "Off"
-  // means off everywhere: no system-wide and no in-app shortcut (the toolbar
-  // button and command palette still capture). Before the status loads, the
-  // default combination applies inside the window.
+  // The in-app listener and the labels follow the configured hotkey; when the
+  // system-wide hotkey is switched off, the default combination still works
+  // inside the app window.
   const snapshotShortcut =
-    snapshotHotkey === null
-      ? DEFAULT_SNAPSHOT_SHORTCUT
-      : snapshotHotkey.enabled
-        ? snapshotHotkey.shortcut || DEFAULT_SNAPSHOT_SHORTCUT
-        : '';
+    snapshotHotkey?.enabled && snapshotHotkey.shortcut
+      ? snapshotHotkey.shortcut
+      : DEFAULT_SNAPSHOT_SHORTCUT;
   const snapshotKeysRef = useRef<ParsedShortcut | null>(null);
   snapshotKeysRef.current = useMemo(
     () => (snapshotShortcut ? parseShortcut(snapshotShortcut) : null),
@@ -1626,9 +1623,6 @@ export function App() {
           void triggerSnapshotRef.current();
           return true;
         }
-        // Inside a text field / editor, Ctrl+W/O/K/R, tab switching and F11
-        // belong to the editor, not the shell.
-        if (ctx.isEditable) return false;
         const lower = e.key.toLowerCase();
         if (ctx.mod && lower === 'k') {
           e.preventDefault();
@@ -1694,7 +1688,6 @@ export function App() {
         return false;
       },
       fallback: (e, ctx) => {
-        if (ctx.isEditable) return false;
         if (e.key === 'F5' && !ctx.mod && !e.altKey) {
           e.preventDefault();
           const state = useAppStore.getState();

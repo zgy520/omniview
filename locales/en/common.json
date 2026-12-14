@@ -996,7 +996,7 @@
     "global_hotkey_disabled": "Disabled",
     "global_hotkey_status_active": "Active system-wide: {shortcut}",
     "global_hotkey_status_conflict": "{shortcut} is already used by another app — choose another shortcut",
-    "global_hotkey_status_off": "Global hotkey disabled — no shortcut; use the capture button",
+    "global_hotkey_status_off": "Global hotkey disabled (in-app capture only)",
     "global_hotkey_status_local": "Available inside app window: {shortcut}",
     "global_hotkey_enable_cta": "Enable Global Hotkey ({shortcut})"
   },

@@ -13,7 +13,7 @@ mod state;
 mod tray;
 
 use host::{TauriEventSink, WindowsDesktopHost};
-use hotkey::GlobalHotkeyManager;
+use hotkey::{GlobalHotkeyManager, DEFAULT_SNAPSHOT_HOTKEY};
 use omniview_vfs::uri_from_local_path;
 use omniview_wiring::{create_desktop_engine_with_pdf_worker, PdfWorkerConfig};
 use remote_image::RemoteImageAllowlist;
@@ -135,7 +135,7 @@ pub fn run() {
                 .ok()
                 .flatten()
                 .and_then(|v| v.as_str().map(ToString::to_string))
-                .unwrap_or_default();
+                .unwrap_or_else(|| DEFAULT_SNAPSHOT_HOTKEY.to_string());
             let hotkey_app = handle.clone();
             let hotkey_manager = Arc::new(GlobalHotkeyManager::start(&initial_hotkey, move || {
                 let _ = commands::snapshot::launch_system_snapshot_overlay(&hotkey_app);

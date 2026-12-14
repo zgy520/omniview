@@ -1,8 +1,7 @@
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 
-/// Standard default preset offered when opting into the system-wide snapshot hotkey.
-#[cfg_attr(not(any(test, feature = "ipc-contract")), allow(dead_code))]
+/// Default system-wide snapshot shortcut used when the user has not saved one.
 pub const DEFAULT_SNAPSHOT_HOTKEY: &str = "Alt+Shift+S";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

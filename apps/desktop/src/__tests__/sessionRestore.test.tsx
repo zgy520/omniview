@@ -826,10 +826,10 @@ describe('Full workspace session & per-file view state restoration', () => {
     );
 
     await waitFor(() => {
-      expect(trayDestroySpy).toHaveBeenCalled();
+      expect(traySpy).toHaveBeenCalled();
       expect(useAppStore.getState().activeDocId).toBe(960);
     });
-    expect(traySpy).not.toHaveBeenCalled();
+    expect(trayDestroySpy).not.toHaveBeenCalled();
     expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
   });
 

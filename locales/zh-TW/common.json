@@ -996,7 +996,7 @@
     "global_hotkey_disabled": "關閉全域快速鍵",
     "global_hotkey_status_active": "已全域生效：{shortcut}",
     "global_hotkey_status_conflict": "快速鍵 {shortcut} 已被其他軟體佔用，請切換備用組合鍵",
-    "global_hotkey_status_off": "全域快速鍵已關閉——無快速鍵，請使用工具列截圖按鈕",
+    "global_hotkey_status_off": "全域快速鍵已關閉（僅在軟體內可用）",
     "global_hotkey_status_local": "目前僅在應用程式視窗內可用：{shortcut}",
     "global_hotkey_enable_cta": "啟用全域快捷鍵 ({shortcut})"
   },

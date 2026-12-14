@@ -996,7 +996,7 @@
     "global_hotkey_disabled": "关闭全局快捷键",
     "global_hotkey_status_active": "已全局生效：{shortcut}",
     "global_hotkey_status_conflict": "快捷键 {shortcut} 已被其他软件占用，请切换备用组合键",
-    "global_hotkey_status_off": "全局快捷键已关闭——无快捷键，请使用工具栏截图按钮",
+    "global_hotkey_status_off": "全局快捷键已关闭（仅在软件内可用）",
     "global_hotkey_status_local": "当前仅在应用窗口内可用：{shortcut}",
     "global_hotkey_enable_cta": "启用全局快捷键 ({shortcut})"
   },

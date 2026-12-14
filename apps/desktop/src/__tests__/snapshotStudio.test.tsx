@@ -1565,7 +1565,7 @@ describe('Snapshot capture UI', () => {
     });
   });
 
-  it('disables the in-app shortcut too while the system-wide hotkey is switched off', async () => {
+  it('keeps the default in-app shortcut while the system-wide hotkey is switched off', async () => {
     const i18n = await initI18nWithManifest(defaultManifest, undefined, 'en');
     const triggerSpy = vi.spyOn(engineClient, 'triggerSystemSnapshot').mockResolvedValue(true);
     const statusSpy = vi.spyOn(engineClient, 'getSnapshotHotkeyStatus').mockResolvedValue({
@@ -1585,18 +1585,11 @@ describe('Snapshot capture UI', () => {
     await waitFor(() => {
       expect(statusSpy).toHaveBeenCalled();
     });
-    // Off means off everywhere: no shortcut in the label, none in-app.
-    await waitFor(() => {
-      expect(screen.getByTestId('shell-snapshot-btn')).toHaveAttribute(
-        'title',
-        'Capture Snapshot',
-      );
-    });
+    expect(await screen.findByTestId('shell-snapshot-btn')).toHaveAttribute(
+      'title',
+      'Capture & Annotate Snapshot (Alt+Shift+S)',
+    );
     fireEvent.keyDown(window, { key: 'S', altKey: true, shiftKey: true });
-    await act(async () => {});
-    expect(triggerSpy).not.toHaveBeenCalled();
-    // The toolbar button still captures.
-    fireEvent.click(screen.getByTestId('shell-snapshot-btn'));
     await waitFor(() => {
       expect(triggerSpy).toHaveBeenCalledTimes(1);
     });
