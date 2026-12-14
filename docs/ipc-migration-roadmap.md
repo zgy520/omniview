@@ -1,6 +1,6 @@
 # IPC 同源契约：剩余迁移路线
 
-> 盘点日期：2026-12-11；已提交基线：`00110aa`。本文是后续切片的规划清单，状态均为**待确认／待实施**；每个切片实施前仍需用户确认范围、关键方案和依赖预算。
+> 盘点日期：2026-12-11；已提交基线：`00110aa`。2026-12-14 按实际生成产物校正了「已完成」表中的计数（含 M5、M9 之后新增的动作与命令）。本文是后续切片的规划清单，状态均为**待确认／待实施**；每个切片实施前仍需用户确认范围、关键方案和依赖预算。
 >
 > 已完成范围、生成方法及验证命令见 [ipc-contracts.md](ipc-contracts.md)；权威分层与协议见 [architecture.md](architecture.md) §3.1；同源类型决策见 [ADR-005](adr/005-rust-owned-ipc-contracts.md)。
 
@@ -10,13 +10,13 @@
 
 | 层级 | 已完成内容 |
 | --- | --- |
-| 通用文档、Provider 与领域命令 | `doc_open`、`doc_close`、`doc_save_reading_state`、`doc_list_recent`、书签列表／增改／删除／清空、`request_cancel`、`provider_invoke`（M4）、偏好/权益/赞助（M7 `381fd6c`）及 `plugin_status`、`plugin_install`（M8 `9912cf2`），共 18 个无头引擎/领域命令，使用 `CoreCommandMap` / `CORE_COMMANDS` |
+| 通用文档、Provider 与领域命令 | `doc_open`、`doc_close`、`doc_save_reading_state`、`doc_list_recent`／`doc_remove_recent`／`doc_clear_recent`、书签列表／增改／删除／清空、`request_cancel`、`provider_invoke`（M4）、偏好/权益/赞助（M7 `381fd6c`）及 `plugin_status`、`plugin_install`（M8 `9912cf2`），共 20 个无头引擎/领域命令，使用 `CoreCommandMap` / `CORE_COMMANDS` |
 | 文本会话动作 | 基础读取 8 个、搜索 1 个、洞察扩展 9 个，共 18 个 `text.*` 动作 |
-| PDF 基础只读与搜索（M1–M2） | `pdf.get_info`、`pdf.unlock`、`pdf.prefetch_pages`、`pdf.get_page_text`、`pdf.get_page_content_box`、`pdf.get_page_links`、`pdf.get_page_annotations`、`pdf.list_all_annotations`、`pdf.search`、`pdf.search_detailed` 及 `PdfSearchProgress`，共 10 个 `pdf.*` 动作（M1 已提交 `e4d31f6`，M2 已提交 `aefc2cc`） |
+| PDF 基础只读与搜索（M1–M2 及后续） | `pdf.get_info`、`pdf.unlock`、`pdf.prefetch_pages`、`pdf.get_page_text`、`pdf.get_page_content_box`、`pdf.get_page_links`、`pdf.get_page_annotations`、`pdf.list_all_annotations`、`pdf.search`、`pdf.search_detailed` 及 `PdfSearchProgress`（M1 已提交 `e4d31f6`，M2 已提交 `aefc2cc`），以及其后新增的 `pdf.get_initial_info`、`pdf.get_document_details`，共 12 个 `pdf.*` 动作 |
 | 图片会话与 Provider（M4） | `image.get_info`、`image.list_siblings` 及 `image.prefetch`（经 `ProviderInvokeArgs` / `ImageProviderActionMap`），共 3 个图片动作（M4 已提交 `f9ee629`） |
-| Office 基础只读（M5） | `office.get_info`、`office.sheet_range`、`office.get_slide`，共 3 个 `office.*` 动作（M5 已提交 `a1e5e29`） |
+| Office 基础只读（M5 及后续） | `office.get_info`、`office.sheet_range`、`office.get_slide`（M5 已提交 `a1e5e29`），以及其后新增的 `office.search_sheet`、`office.search_pptx`，共 5 个 `office.*` 动作 |
 | EPUB 阅读器（M6） | `epub.get_book_info`、`epub.read_chapter`、`epub.resolve_cfi`、`epub.search`，共 4 个 `epub.*` 动作（M6 已提交 `8df7de6`） |
-| 桌面命令 | `text_save_excerpt_file`、PDF 壳命令 `pdf_save_attachment`/`pdf_open_attachment`/`pdf_print_document`（M3 `03b74a6`）、系统文件入口/窗口/托盘 10 个命令与 5 类壳事件（M9 `e7756e2`）、截图控制/热键/滚动状态 10 个命令与 2 类事件（M10 `0981804`）及截图二进制 5 个命令与捕获/贴图元数据（M11 `8325dbb`），使用桌面生成器及 `DesktopTextCommandMap`／`DesktopPdfCommandMap`／`DesktopSystemCommandMap`／`DesktopSnapshotCommandMap`／`DesktopSnapshotBinaryCommandMap` |
+| 桌面命令 | `text_save_excerpt_file`、PDF 壳命令 `pdf_save_attachment`/`pdf_open_attachment`/`pdf_print_document`（M3 `03b74a6`）、系统文件入口/窗口/托盘 10 个命令与 5 类壳事件（M9 `e7756e2`）及其后新增的 5 个系统命令（`take_launch_file_uris`、`open_with_default_app`、`tray_destroy`、`remote_image_allow_host`、`remote_image_revoke_doc`，系统命令共 15 个）、截图控制/热键/滚动状态 10 个命令与 2 类事件（M10 `0981804`）及截图二进制 5 个命令与捕获/贴图元数据（M11 `8325dbb`），使用桌面生成器及 `DesktopTextCommandMap`／`DesktopPdfCommandMap`／`DesktopSystemCommandMap`／`DesktopSnapshotCommandMap`／`DesktopSnapshotBinaryCommandMap` |
 | 基础 DTO／事件 | 锚点、能力、元数据、错误（`AppError`/`ErrorCode` + `utils/appError.ts` 归一化）、打开响应、最近文件、书签、`EntitlementTier`/`EntitlementStatus`、`AdSlotConfig`、`PluginPolicy`/`PluginStatus`、`TrayLabels`、`GlobalHotkeyStatus`、`ScrollPhase`/`ScrollProgress`、`SnapshotCaptureMeta`/`SnapshotPinPlacement`、`EngineEvent` 信封、`DESKTOP_EVENTS`、`SNAPSHOT_EVENTS`，以及文本索引完成／PDF 搜索进度 payload |
 | 生成与回归 | 无头生成器 8 份产物＋桌面生成器 4 份产物；只读一致性检查；真实客户端至 Rust／SQLite／PDFium／桌面沙箱与资产路由协议（M12）的测试桥 |
 

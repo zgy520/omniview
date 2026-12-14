@@ -20,10 +20,10 @@ flowchart TD
     end
 
     Wiring["crates/omniview-wiring (极薄组装根 · 按平台注册 Providers / Extensions / Adapters)"]
-    FFI["crates/omniview-ffi (预留 · C ABI / UniFFI 跨端桥接)"]
+    FFI["crates/omniview-ffi (C ABI 桥接 · 11 个导出函数 · 尚无原生壳接入)"]
     Engine["crates/omniview-engine (纯微内核 · 零具体 Viewer 依赖 · 会话/路由/事件总线/有界调度)"]
     Core["crates/omniview-core (PlatformHost · EventSink · CancelToken · ResourceUri · VfsPorts · DocumentProvider · Capability Facets · AnchorCoordinate · AppError)"]
-    Vfs["crates/omniview-vfs (URI 路由: file:// · disk:// · content:// · https:// · archive://)"]
+    Vfs["crates/omniview-vfs (URI 路由: 现有 file:// · 预留 disk:// · content:// · https:// · archive://)"]
     Storage["crates/omniview-storage (SQLite WAL 读写分离 · 迁移器 · FTS5 · 未来 sqlite-vec)"]
     Sync["crates/omniview-sync (预留 · HLC/OpLog · E2EE · LAN P2P / WAN BYOS-Relay)"]
     PluginHost["crates/omniview-plugin-host (通用 Descriptor · SHA-256 · in_process / worker_process)"]
@@ -31,7 +31,7 @@ flowchart TD
     Snapshot["crates/omniview-snapshot (截图位图载荷 · 剪贴板位图编码 · 无平台依赖)"]
 
     subgraph Viewers["独立格式垂直切片与可插拔扩展 (纯无头 Rust · 仅依赖 core · 彼此零依赖)"]
-        V1["viewer-text (分层读取/编码/搜索/编辑)"]
+        V1["viewer-text (分层读取/编码/搜索 · Phase 2 起含编辑)"]
         V1E["ext-text-insights (可插拔日志过滤/直方图/JSON 树/摘录扩展)"]
         V2["viewer-image (Tile + Rgba8 Buffer)"]
         V3["viewer-epub (zip + ammonia + CSS)"]
@@ -109,6 +109,8 @@ pub trait ResourceHandle: Send + Sync {
     fn open_reader(&self) -> Result<Box<dyn std::io::Read + Send>, AppError>;
     /// 跨端大文件随机读取降级通道（当 try_local_path() 为 None 或需规避 Windows 占锁时使用）
     fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError>;
+    /// 实时大小/时间戳，用于外部修改检测；默认只返回大小
+    fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> { /* 默认实现 */ }
 }
 
 pub trait VfsProvider: Send + Sync {
@@ -116,8 +118,22 @@ pub trait VfsProvider: Send + Sync {
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
     fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
+    /// 仅当 uri 的规范位置仍在 base_dir_uri 之内时打开（防符号链接/联接点逃逸，供文档相对资源使用）；
+    /// 无文件系统边界的 Provider 默认退化为 open_read
+    fn open_read_within(&self, _base_dir_uri: &ResourceUri, uri: &ResourceUri)
+        -> Result<Box<dyn ResourceHandle>, AppError> { self.open_read(uri) }
     /// Phase 2+ 可选写能力端口（ISP 接口隔离，只读 VFS 返回 None）
     fn as_writer(&self) -> Option<&dyn VfsWriter> { None }
+}
+
+/// 注入查看器的只读 VFS 端口（Markdown 本地图片、同目录图片等辅助读取），由组装根在构造 Provider 时传入；
+/// 查看器不直接依赖 omniview-vfs，也不经 InvokeContext 取得 VFS
+pub trait VfsAccessor: Send + Sync {
+    fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
+    fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
+    fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
+    fn open_read_within(&self, _base_dir_uri: &ResourceUri, uri: &ResourceUri)
+        -> Result<Box<dyn ResourceHandle>, AppError> { self.open_read(uri) }
 }
 
 /// Phase 2+ 原子写回端口：要求临时文件 + fsync + 原子替换，支持基于 LiveResourceStat 的外部冲突校验
@@ -133,7 +149,7 @@ pub trait VfsWriter: Send + Sync {
 
 > **分层安全读取策略（防 Windows 占锁与外部截断崩溃）**：
 > - `< 4 MB` 文件一次性读入内存并**立即关闭文件句柄**（Windows 下不阻塞外部编辑器保存或删除）。
-> - `>= 4 MB` 大文件优先采用带共享读写权限的分块 `open_seekable_reader()` + LRU 页缓存；仅在明确只读大映射场景受控使用 `mmap`，且定期校验 `mtime/size` 变更并通知外壳提示重载。
+> - `>= 4 MB` 大文件采用带共享读写权限的分块 `open_seekable_reader()` + 64 KB 分块 LRU 页缓存，并通过 `live_stat` 轮询 `mtime/size` 变更、通知外壳提示重载。现行实现不使用 `mmap`。
 
 ### 2.2 平台宿主注入 (`PlatformHost`)、事件流 (`EventSink`) 与任务取消 (`CancelToken`)
 
@@ -174,6 +190,8 @@ pub trait PlatformHost: Send + Sync {
     fn platform_kind(&self) -> PlatformKind;
     fn form_factor(&self) -> FormFactor;
     fn plugin_policy(&self) -> PluginPolicy;
+    /// 本机设备 ID（UUID v4，首次运行生成并由外壳持久化），写入 device_id / HLC
+    fn device_id(&self) -> &str;
     fn app_data_dir_uri(&self) -> Result<ResourceUri, AppError>;
     fn cache_dir_uri(&self) -> Result<ResourceUri, AppError>;
     fn plugin_dir_uri(&self) -> Result<ResourceUri, AppError>;
@@ -183,14 +201,23 @@ pub trait PlatformHost: Send + Sync {
     fn secure_store_set(&self, key: &str, value: &str) -> Result<(), AppError>;
     /// 允许各端外壳向内核注入平台专属 VFS（如 Android SAF content://、iPadOS FileProvider）
     fn register_platform_vfs_providers(&self) -> Vec<Box<dyn VfsProvider>>;
+    /// 可选：随包只读资源目录（如桌面内置 pdfium.dll），默认 None
+    fn bundled_resource_dir_uri(&self) -> Result<Option<ResourceUri>, AppError> { Ok(None) }
+    /// 可选：按需插件的系统下载钩子，默认返回 UnsupportedUriScheme
+    fn download_file(&self, url: &str, dest_path: &std::path::Path,
+        on_progress: &dyn Fn(u64, Option<u64>)) -> Result<(), AppError> { /* 默认不支持 */ }
 }
 
-/// 零依赖轻量任务取消令牌（用于快滑取消旧 PDF 页渲染、中止长搜索或关标签页清理）
-#[derive(Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+/// 零依赖轻量任务取消令牌（用于快滑取消旧 PDF 页渲染、中止长搜索或关标签页清理）。
+/// 克隆共享同一取消标志；`with_cleanup` 创建的令牌在最后一个克隆释放时运行清理钩子，
+/// 引擎的取消登记表以此自动注销已结束的任务，并只通过弱引用 `CancelHandle` 发出取消。
+#[derive(Clone)]
+pub struct CancelToken(Arc<CancelInner>); // CancelInner { cancelled: AtomicBool, on_drop: Option<Box<dyn Fn()>> }
 impl CancelToken {
-    pub fn cancel(&self) { self.0.store(true, Ordering::Relaxed); }
-    pub fn is_cancelled(&self) -> bool { self.0.load(Ordering::Relaxed) }
+    pub fn new() -> Self;
+    pub fn with_cleanup<F: Fn() + Send + Sync + 'static>(on_drop: F) -> (Self, CancelHandle);
+    pub fn cancel(&self);
+    pub fn is_cancelled(&self) -> bool;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,7 +225,8 @@ impl CancelToken {
 pub enum EngineEvent {
     SearchHitBatch { request_id: u64, doc_id: u64, anchors: Vec<AnchorCoordinate> },
     PluginDownloadProgress { plugin_id: String, received_bytes: u64, total_bytes: Option<u64> },
-    HashComputed { file_id: String, canonical_key: String },
+    /// previous_file_id：后台哈希把文档合并/拆分到另一个 file_id 时给出旧身份，外壳须刷新书签与锚点
+    HashComputed { doc_id: u64, file_id: String, canonical_key: String, previous_file_id: Option<String> },
     SyncHandoffReceived { file_id: String, source_device: String },
     PluginCrashed { plugin_id: String, doc_id: u64 },
     DocumentExternalModified { doc_id: u64, uri: ResourceUri },
@@ -325,10 +353,17 @@ pub struct AssetPayload {
     pub mime: &'static str,
 }
 
-/// 双轨命令分发上下文（为内置/动态/独立进程插件提供取消令牌、事件推送与受控 VFS 读取能力）
+/// 双轨命令分发上下文（为内置/动态/独立进程插件提供取消令牌与事件推送；辅助文件读取经构造时注入的 VfsAccessor，不经此上下文）
 pub struct InvokeContext<'a> {
     pub doc_id: u64,
     pub doc_uri: &'a ResourceUri,
+    pub request_id: u64,
+    pub cancel: CancelToken,
+    pub sink: Arc<dyn EventSink>,
+}
+
+/// Provider 级动作上下文（不绑定已打开文档，如 `image.prefetch`）
+pub struct ProviderInvokeContext {
     pub request_id: u64,
     pub cancel: CancelToken,
     pub sink: Arc<dyn EventSink>,
@@ -342,6 +377,11 @@ pub trait DocumentProvider: Send + Sync {
     fn match_extension(&self, _ext: &str) -> Option<String> { None }
     fn sniff_heuristic(&self, _header: &[u8], _ext: Option<&str>) -> Option<String> { None }
     fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError>;
+    /// Provider 级动作（经 `provider_invoke` 分发），默认返回 unsupported_action
+    fn invoke_provider(&self, action: &str, _payload: serde_json::Value, _ctx: &ProviderInvokeContext)
+        -> Result<serde_json::Value, AppError> { Err(AppError::unsupported_action(self.viewer_kind(), action)) }
+    /// 内存压力或转入后台时尽力回收共享缓存
+    fn trim_memory(&self) {}
 }
 
 /// 统一二进制资产能力（替代封闭枚举 AssetRoute，消除内核对格式子路径的硬编码）
@@ -373,9 +413,10 @@ pub trait DocumentSession: Send + Sync {
     ) -> Result<Vec<BookmarkPreview>, AppError> {
         Ok(vec![BookmarkPreview::default(); anchors.len()])
     }
-    /// 双轨命令分发入口（轨道 B）：处理高易变格式专属动作，无需内核 downcast，原生兼容 worker_process 插件
+    /// 双轨命令分发入口（轨道 B）：处理高易变格式专属动作，无需内核 downcast，原生兼容 worker_process 插件。
+    /// 以 `Arc<Self>` 接收，便于把会话移入后台任务
     fn invoke(
-        &self,
+        self: Arc<Self>,
         action: &str,
         _payload: serde_json::Value,
         _ctx: &InvokeContext<'_>,
@@ -386,9 +427,11 @@ pub trait DocumentSession: Send + Sync {
     fn as_asset_provider(&self) -> Option<&dyn AssetProvider> { None }
     fn as_editable(&self) -> Option<&dyn EditableDocument> { None }
     fn as_exportable(&self) -> Option<&dyn ExportableDocument> { None }
+    /// 内存压力或转入后台时尽力回收本会话缓存
+    fn trim_memory(&self) {}
 }
 
-// Phase 2/3 扩展预留 Trait（全部采用 `&self` + 内部并发控制，与 `Arc<dyn DocumentSession>` 兼容）
+// Phase 2/3 扩展预留 Trait（全部采用 `&self` + 内部并发控制，与 `Arc<dyn DocumentSession>` 兼容；目前仅有声明，尚无实现与调用方）
 pub trait EditableDocument: DocumentSession {
     fn is_dirty(&self) -> bool;
     fn apply_patch(&self, patch_json: serde_json::Value) -> Result<serde_json::Value, AppError>;
@@ -443,7 +486,7 @@ pub struct AppError {
 
 **文本基础接口存量迁移**：同一机制现覆盖 `text.get_info`、`text.set_encoding`、`text.read_context_lines`、`text.read_lines`、`text.read_full_line`、`text.poll_tail`、`text.find_next`。请求与响应 DTO、action 名及处理方法继续属于文本查看器；保留既有默认参数、行数／字节预算、nullable 返回值、Tail 状态和客户端非 Tauri 短路行为。`detected_encoding` 是必返字段；编码名仍是数据字符串。迁移进度与测试说明见 [ipc-contracts.md](ipc-contracts.md)。
 
-**搜索与洞察扩展迁移**：`text.search` 的参数和索引完成 payload 属于文本查看器，通用 `SearchHitBatch` 属于 core 事件信封；过滤、直方图、Minimap、时间跳转、JSON 惰性读取和摘录的 DTO 留在 `omniview-ext-text-insights`，生成独立 `insights.ts`。请求默认字段按 serde 输入语义导出为可省略，响应默认字段仍必返，`preview_truncated` 保留原有条件省略。搜索继续推送命中批次（无新增完成事件），过滤继续轮询 `filter_status`；取消沿用 `request_cancel` 与原有请求 ID 关联。
+**搜索与洞察扩展迁移**：`text.search` 的参数和索引完成 payload 属于文本查看器，通用 `SearchHitBatch` 属于 core 事件信封；过滤、直方图、Minimap、时间跳转、JSON 惰性读取和摘录的 DTO 留在 `omniview-ext-text-insights`，生成独立 `insights.ts`。请求默认字段按 serde 输入语义导出为可省略，响应默认字段仍必返，`preview_truncated` 保留原有条件省略。搜索推送命中批次 `SearchHitBatch`，进度与结束经 `search_completed` 查看器事件（`TextSearchCompleted`）推送，过滤继续轮询 `filter_status`；取消沿用 `request_cancel` 与原有请求 ID 关联。
 
 **桌面保存摘录契约**：`text_save_excerpt_file` 的请求与响应归属 `apps/desktop/src-tauri`，由默认关闭的桌面 `ipc-contract` feature 导出到 `src/generated/desktop/`，与无头生成器通过 `ipc:generate` / `ipc:check` 顺序组合；wiring 不依赖桌面壳。命令继续接收扁平 camelCase 参数；`source` 与 `options` 在壳边界保持 JSON，由原有 `text.build_excerpt` 校验具体语义，`options` 可省略或 null，其余参数必传（客户端 `maxLines` 默认 10000）。保存对话框取消返回完整零值响应，保存成功返回实际统计，写入失败及拒绝覆盖源文件保留原错误行为。文件选择与写入仅在桌面壳处理，回归通过固定沙箱替换选择器，执行真实引擎与同一保存适配器。
 
@@ -452,20 +495,23 @@ pub struct AppError {
 - 所有跨格式稳定业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
   - **轨道 A（跨格式稳定核心命令）**：
     - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_remove_recent(uri)` / `doc_clear_recent()` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`（`doc_remove_recent` / `doc_clear_recent` 仅清理本地 `device_file_bindings`；偏好 `record_recent_files = false` 时开篇跳过记录）
+    - 通用任务取消：`request_cancel(request_id)`。任务的 `CancelToken` 在最后一个克隆释放时由清理钩子自动注销。**`request_id` 在整个引擎实例内必须唯一**：登记表全局共享，重复编号会取消已持有该编号的任务；取消一个当前未运行的编号，会在 30 秒内取消随后以该编号登记的任务；`0` 表示不按编号登记。桌面前端一律经 `services/transport.ts` 的 `nextEngineRequestId()` 取号，原生壳同样须保证全局唯一。
+    - 文档关闭即取消：绑定到已打开文档的调用（`doc_invoke` 与资源读取，带不带 `request_id` 都算）另按 `doc_id` 登记；`doc_close` 与引擎销毁时取消该文档全部在途任务并注销其请求编号。查找会话与登记令牌在同一把会话表锁内完成，因此与关闭并发的调用要么被拒绝，要么被取消。
+    - 系统级能力：`plugin_status(plugin_id)` / `plugin_install(plugin_id, local_source_uri?)` / `entitlement_status()` / `entitlement_apply_token(token_json)` / `entitlement_clear_token()` / `ad_slot_config()` / `prefs_get(key)` / `prefs_set(key, value)`
+  - **轨道 A 规划命令（尚未实现；进入对应阶段前须按 AGENTS.md 第 8 节确认）**：
     - 统一编辑与导出（Phase 2/3）：`doc_apply_patch(doc_id, patch)` / `doc_undo(doc_id)` / `doc_redo(doc_id)` / `doc_save(doc_id, target_uri)` / `doc_export(doc_id, target_ext, out_uri)`
-    - 通用任务取消：`request_cancel(request_id)`（RAII `TaskGuard` 自动回收）
-    - VFS 与网页：`vfs_list_dir(uri)` / `vfs_stat(uri)` / `vfs_list_volumes()` / `web_fetch_preview(uri)`
-    - 跨设备同步与 AI（Phase 3/4）：`sync_status()` / `sync_pair_device(...)` / `sync_trigger()` / `sync_pull_blob(file_id)`
-    - 系统级能力：`plugin_status(plugin_id)` / `plugin_install(plugin_id)` / `entitlement_status()` / `ad_slot_config()` / `prefs_get` / `prefs_set`
+    - VFS 与网页（Phase 3 / 长期插件）：`vfs_list_dir(uri)` / `vfs_stat(uri)` / `vfs_list_volumes()` / `web_fetch_preview(uri)`
+    - 跨设备同步（Phase 3/4）：`sync_status()` / `sync_pair_device(...)` / `sync_trigger()` / `sync_pull_blob(file_id)`
   - **轨道 B（高易变格式与扩展动作统一分发）**：
-    - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`），覆盖 `text.*`、`insights.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作，**外壳层与 `omniview-ffi` 零样板扩张**。
+    - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`，其动作沿用 `text.*` 前缀），覆盖 `text.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作，**外壳层与 `omniview-ffi` 零样板扩张**。
+    - `provider_invoke(viewer_kind, action, payload, request_id)`：透传至 `DocumentProvider::invoke_provider`，承载不绑定已打开文档的动作（如 `image.prefetch`）。
     - `read_doc_asset(doc_id, sub_path, query, request_id)`：透传至 `AssetProvider::read_asset`，返回零拷贝 `AssetPayload { bytes: Arc<[u8]>, mime }`。
       - **Markdown 资产路由**：`text/<doc_id>/md-html` 返回已清洗的 `text/html; charset=utf-8` 原始字节（已移除 JSON 动作 `text.render_markdown`），带 `?req=<id>` 时渲染可被 `request_cancel` 中止；本地图片经 `omniview-asset://localhost/md-img/<doc_id>/<path>?up=N` 读取，`up` 为上溯的目录层数（[ADR-004](adr/004-markdown-parent-directory-images.md)）；远程 `https://` 图片由桌面 CSP 禁止直连，仅经显式逐 `(doc_id, host)` 授权后通过桌面壳 `/remote-img?doc_id=...&url=...`（WinHTTP 无 Cookie/无 Referer、阻断私网 IP、限 16 MiB 栅格 MIME）代理加载并在关标签时撤销。渲染缓存、源码行号、安全清洗（[ADR-003](adr/003-markdown-raw-html-and-remote-images.md)）、数学公式与阅读器性能约定见 [`markdown-reader.md`](markdown-reader.md)。
       - **EPUB 章节路由**（[ADR-006](adr/006-epub-chapter-transport-and-iframe-isolation.md)）：`epub.read_chapter` 只返回章节元数据；正文与出版社 CSS 经 `omniview-epub://<doc_id>/<spine_href>?ov=body`（`text/html; charset=utf-8`）与 `?ov=css`（`text/css; charset=utf-8`）读取，路径必须是本书 spine 条目，带 `Cache-Control: no-store`；书内资源仍为 `omniview-epub://<doc_id>/<archive_path>`。桌面阅读器把每个显示中的章节文档放进独立的 `sandbox="allow-same-origin allow-modals"` iframe（无脚本，书专用 CSP），父页面同源操作其 DOM。
 - **各端零复制映射方式**：
   - **桌面端 Tauri 壳 (`apps/desktop`)**：将核心命令 + `doc_invoke` 透传为 Tauri Commands；大位图、瓦片与内嵌资源严禁走 JSON Base64，强制通过 Tauri Custom Protocol（`omniview-asset://<viewer_kind>/<doc_id>/<sub_path>?...`、`omniview-epub://<doc_id>/<archive_path>[?ov=body|css]`）或原始字节流传输。
     - **前端状态订阅约定**（`store/appStore.ts`，Zustand）：组件只订阅自己显示的字段，禁止无选择器的 `useAppStore()`；外壳的标签列表用 `useAppStoreEq(s => s.tabs, sameShellTabs)`，只在 `doc_id` / `uri` / `viewer_kind` / `metadata` / `open_ms` 变化时更新，查看器保存阅读状态（`view_state`、`last_anchor`、`zoom_scale`）与后台哈希（`canonical_key`）不重绘外壳。写入值不变时 store 返回原状态（不通知订阅者）。工作区会话只在"打开的 URI 列表 + 当前 URI"变化时保存（关闭窗口/退出时照常保存）。当前查看器由 memo 的 `ActiveViewerHost`（`key=doc_id`）承载：回调稳定，`tab` 取挂载时 store 中的最新对象，之后的保存不再传入——查看器只在挂载或切换文档时读取 `tab` 的保存状态。外壳插槽 Context 值记忆化；视口适配注册表的变化合并到微任务，仅当当前文档的适配能力或当前模式变化时外壳才重绘；命令面板关闭时不构建条目。回归测试 `__tests__/shellRenders.test.tsx` 用 React Profiler 统计外壳与查看器的渲染次数。
-  - **未来原生壳（Apple SwiftUI / Android Compose / 其他系统）**：通过 `crates/omniview-ffi`（零三方依赖标准 C ABI，头文件 [`crates/omniview-ffi/include/omniview_ffi.h`](../crates/omniview-ffi/include/omniview_ffi.h)）直接调用同一套精简稳定核心接口（`omniview_engine_create` / `omniview_doc_open` / `omniview_doc_invoke` / `omniview_provider_invoke` / `omniview_read_doc_asset` / `omniview_request_cancel`），所有入口强制空指针校验与 `catch_unwind`，直接接收 `OvBytes` 原始资产字节上屏，不经过 WebView，且不被桌面端 `apps/desktop` 链接。
+  - **未来原生壳（Apple SwiftUI / Android Compose / 其他系统）**：通过 `crates/omniview-ffi`（零三方依赖标准 C ABI，头文件 [`crates/omniview-ffi/include/omniview_ffi.h`](../crates/omniview-ffi/include/omniview_ffi.h)）直接调用同一套精简稳定核心接口（`omniview_engine_create` / `omniview_doc_open` / `omniview_doc_close` / `omniview_doc_invoke` / `omniview_provider_invoke` / `omniview_read_doc_asset` / `omniview_request_cancel`），所有入口强制空指针校验与 `catch_unwind`，直接接收 `OvBytes` 原始资产字节上屏，不经过 WebView，且不被桌面端 `apps/desktop` 链接。现状：共 11 个导出函数（另含 ABI 版本、内存释放与引擎销毁），尚未导出阅读状态、最近文件、书签、偏好、权益与插件命令，引擎创建复用桌面组装根 `create_desktop_engine`；接入原生壳前须补齐并经审批。
 
 ### 3.2 桌面壳平台命令：窗口、托盘与截图（ADR-002）
 
@@ -477,6 +523,7 @@ pub struct AppError {
 | 窗口 | `window_hide_to_tray() -> bool` | 把主窗口隐藏到托盘。没有托盘时返回 `false`，调用方须改为真正关闭 |
 | 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭全部贴图、关闭主窗口 |
 | 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` / `tray_destroy()` | 开启托盘驻留后按需创建/更新托盘图标文案；关闭驻留时调用 `tray_destroy` 销毁图标 |
+| 文件入口 | `pick_file_uri()` / `pick_file_uris()` / `take_launch_file_uri()` / `open_external_url(url)` / `reveal_in_file_manager(uri)` / `open_with_default_app(uri)` | 原生选择器与启动参数一律转成 `ResourceUri` 返回；外部链接仅放行 `http`/`https`/`mailto`；“用默认程序打开”拒绝可执行文件 |
 | 启动/代理 | `take_launch_file_uris()` / `remote_image_allow_host` / `remote_image_revoke_doc` | 冷启动消费全部多选参数 URI；Markdown 远程图按 `(doc_id, host)` 登记/撤销白名单（走 `/remote-img` WinHTTP 代理） |
 | 截图 | `trigger_system_snapshot()` | 冻结桌面并打开遮罩窗口 `snapshot-overlay`，遮罩铺满被冻结的区域 |
 | 截图 | `take_pending_screen_snapshot() -> bytes` | 取走待处理的冻结帧（格式见下），取后即释放 |
@@ -583,9 +630,11 @@ pub struct AppError {
   PRAGMA synchronous = NORMAL;
   PRAGMA busy_timeout = 5000;
   ```
-- 迁移文件存放于 `crates/omniview-storage/migrations/V001__*.sql`，**只增不改**，由 `schema_migrations` 表跟踪版本号。
+- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），并在 `db.rs` 的 `MIGRATIONS` 数组与 `LATEST_SCHEMA_VERSION` 中登记；现有 `V001__init`、`V002__reading_view_state`、`V003__identity_hardening`。
+- 迁移器以 `schema_migrations` 中的 `MAX(version)` 判断进度，所有待执行迁移在同一个 `IMMEDIATE` 事务内执行；升级已有数据库前先做完整性检查并 `VACUUM INTO` 备份；遇到比当前构建更新的库版本拒绝打开。
+- **只增不改**：已发布的迁移文件**严禁修改或复用编号**。迁移器只执行编号大于库内 `MAX(version)` 的文件，也不校验已执行文件的内容，改写旧文件不会作用于已升级的用户库，只会让新装与升级用户的表结构分叉。新表或新列一律新增下一个编号的迁移。
 
-### 4.2 Phase 1 核心表结构 (`V001__init.sql`，已面向跨端同步解耦)
+### 4.2 Phase 1 核心表结构（V001～V003 合并后的当前结构，已面向跨端同步解耦）
 
 ```sql
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -605,10 +654,12 @@ CREATE TABLE IF NOT EXISTS files (
     hlc_ts           TEXT NOT NULL,             -- 混合逻辑时钟 '<wall_ms>-<counter>-<device_id>'
     deleted_at_hlc   TEXT,                      -- 软删除墓碑，禁止物理 DELETE
     created_at       INTEGER NOT NULL,
-    updated_at       INTEGER NOT NULL
+    updated_at       INTEGER NOT NULL,
+    merged_into_file_id TEXT                    -- V003 新增：身份合并后墓碑指向存活的 file_id
 );
 CREATE INDEX IF NOT EXISTS idx_files_fast_fp ON files(fast_fingerprint);
 CREATE INDEX IF NOT EXISTS idx_files_hash ON files(blake3_hash);
+CREATE INDEX IF NOT EXISTS idx_files_orphan_cleanup ON files(deleted_at_hlc, canonical_key, updated_at); -- V003
 
 -- 设备本地 URI 绑定表（仅留存本机，不同步至其他设备）
 CREATE TABLE IF NOT EXISTS device_file_bindings (
@@ -644,25 +695,31 @@ CREATE TABLE IF NOT EXISTS bookmarks (
     deleted_at_hlc  TEXT,
     created_at      INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_bookmarks_file_live ON bookmarks(file_id, deleted_at_hlc, created_at, id); -- V003
 
-CREATE TABLE IF NOT EXISTS preferences (
-    key             TEXT PRIMARY KEY,
+-- V003 重建：主键改为 (scope, device_id, key)，同一键的本机值与全局同步值可并存；
+-- 旧表按非破坏性迁移规则保留为 preferences_legacy_v002（不 DROP）
+CREATE TABLE preferences (
+    key             TEXT NOT NULL,
     scope           TEXT NOT NULL CHECK (scope IN ('device_local', 'global_sync')),
     device_id       TEXT NOT NULL,
     value_json      TEXT NOT NULL,
     hlc_ts          TEXT NOT NULL,
-    updated_at      INTEGER NOT NULL
+    updated_at      INTEGER NOT NULL,
+    PRIMARY KEY (scope, device_id, key)
 );
 ```
 
 ### 4.3 Phase 3 & Phase 4 演进预留表（不提前建表，仅锁定关联语义）
 
-- **Phase 3 (`V003__tags_notes_fts_sync.sql`)**：
+`V003` 已被 `identity_hardening` 占用，以下演进迁移从 `V004` 起顺延；实际编号以实施时的下一个空号为准。
+
+- **Phase 3 (`V004__tags_notes_fts_sync.sql`)**：
   - `tags(id, name, color, hlc_ts, deleted_at_hlc)`、`file_tags(file_id, tag_id, hlc_ts, deleted_at_hlc)`
   - `annotations(id, file_id, device_id, anchor_json, quote_text, note_markdown, hlc_ts, deleted_at_hlc, created_at, updated_at)`
   - `sync_peers(device_id, device_name, public_key_ed25519, last_sync_hlc, transport_kind)` 与 `sync_oplog(op_id, entity_kind, entity_id, payload_json, hlc_ts)`
   - `fts_documents`（`CREATE VIRTUAL TABLE fts_documents USING fts5(file_id UNINDEXED, title, content, tokenize='unicode61')` + CJK 分词预处理）
-- **Phase 4 (`V004__ai_knowledge_vec.sql`)**：
+- **Phase 4 (`V005__ai_knowledge_vec.sql`)**：
   - `document_chunks(id, file_id, anchor_json, chunk_text, token_count, model_id)`
   - `vec_chunks`（基于 `sqlite-vec` 虚拟表存储向量），查询采用 **70% 向量相似度 + 30% FTS5 BM25 混合检索（Hybrid Search）**，命中切片直接携带 `anchor_json` 回跳文档精确位置。
 
@@ -700,6 +757,7 @@ CREATE TABLE IF NOT EXISTS preferences (
    - `omniview-core::PluginHostPort` 与 `omniview-plugin-host::PluginDescriptor` 采用数据驱动插件注册表（PDFium 仅为默认注册描述符之一，内核零插件 ID 硬编码），支持通用 `status / list / install / uninstall`。
    - `in_process_ffi`（如桌面端 PDFium）：所有 FFI 调用包裹在 `catch_unwind` + 空指针检查中，严禁跨 FFI panic。
    - `worker_process`（桌面端复杂 Office 高保真、OFD、音视频 mpv/FFmpeg 等）：运行于独立受限子进程，通过 `WorkerProcessSupervisor` 定长二进制帧协议（`OVWK + u32_le len + u8 kind [JsonRpc=1 | BinaryAsset=2] + payload`，上限 64 MiB，MIME 白名单归一化）通信，并经 `WorkerDocumentProvider` / `WorkerDocumentSession` 无缝接入微内核；子进程崩溃仅返回可恢复 `AppError` 并自动回收重启，**绝不拖垮主进程**。
+   - **现状**：通用 worker 适配器（`WorkerProcessSupervisor` / `WorkerDocumentProvider`）已实现并有隔离测试，但生产组装根尚未注册任何 worker 插件。桌面端 PDFium 的描述符仍登记为 `in_process_ffi`，实际由 PDF 查看器放进自有的 worker 子进程加载（`OVPF` 帧协议，带版本握手；worker 无法启动时退回主进程内加载），与通用 `OVWK` 协议相互独立。
 
 ---
 
