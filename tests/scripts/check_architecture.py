@@ -68,6 +68,91 @@ def check_pdfium_pins() -> list[str]:
     )
 
 
+MIGRATION_FILE_RE = re.compile(r"V(\d{3})__([a-z0-9_]+)\.sql")
+MIGRATION_INCLUDE_RE = re.compile(
+    r'\bconst\s+([A-Z0-9_]+)\s*:\s*&str\s*=\s*include_str!\(\s*"\.\./migrations/([^"]+)"\s*\)\s*;'
+)
+MIGRATION_LIST_RE = re.compile(
+    r"\bconst\s+MIGRATIONS\s*:\s*&\[\s*\(\s*i64\s*,\s*&str\s*\)\s*\]\s*=\s*&\[(.*?)\]\s*;", re.DOTALL
+)
+MIGRATION_ENTRY_RE = re.compile(r"\(\s*(\d+)\s*,\s*([A-Z0-9_]+)\s*\)")
+LATEST_VERSION_RE = re.compile(r"\bconst\s+LATEST_SCHEMA_VERSION\s*:\s*i64\s*=\s*(\d+)\s*;")
+
+
+def check_migration_registry_values(file_names: list[str], db_source: str) -> list[str]:
+    """Migration files, the `MIGRATIONS` table and `LATEST_SCHEMA_VERSION` in db.rs must agree.
+
+    The runner applies only versions above the database's `MAX(version)`, so an unregistered
+    file never runs, a wrong number skips or repeats a migration, and a stale latest version makes
+    the next start refuse a database this build just upgraded.
+    """
+    errors: list[str] = []
+    file_versions: dict[str, int] = {}
+    for name in sorted(file_names):
+        match = MIGRATION_FILE_RE.fullmatch(name)
+        if match is None:
+            errors.append(f"Migration file name must be VNNN__snake_case.sql: {name}")
+            continue
+        file_versions[name] = int(match.group(1))
+
+    versions = sorted(file_versions.values())
+    if len(set(versions)) != len(versions):
+        errors.append(f"Migration version numbers must be unique: {versions}")
+    if versions and versions != list(range(1, len(versions) + 1)):
+        errors.append(f"Migration versions must run 1..N without gaps: {versions}")
+
+    includes: dict[str, str] = {}
+    included_files: list[str] = []
+    for const_name, file_name in MIGRATION_INCLUDE_RE.findall(db_source):
+        includes[const_name] = file_name
+        included_files.append(file_name)
+    for file_name in sorted(set(included_files)):
+        if included_files.count(file_name) > 1:
+            errors.append(f"Migration file included more than once in db.rs: {file_name}")
+        if file_name not in file_names:
+            errors.append(f"db.rs includes a missing migration file: {file_name}")
+
+    list_match = MIGRATION_LIST_RE.search(db_source)
+    if list_match is None:
+        errors.append("db.rs must declare `const MIGRATIONS: &[(i64, &str)]`")
+        return errors
+    entries = [(int(v), c) for v, c in MIGRATION_ENTRY_RE.findall(list_match.group(1))]
+    registered_versions = [version for version, _ in entries]
+    if registered_versions != sorted(set(registered_versions)):
+        errors.append(f"MIGRATIONS must be strictly ascending: {registered_versions}")
+
+    registered_files: set[str] = set()
+    for version, const_name in entries:
+        file_name = includes.get(const_name)
+        if file_name is None:
+            errors.append(f"MIGRATIONS entry {version} uses {const_name}, which is not an include_str! constant")
+            continue
+        registered_files.add(file_name)
+        expected = file_versions.get(file_name)
+        if expected is not None and expected != version:
+            errors.append(f"MIGRATIONS registers {file_name} as version {version}, file name says {expected}")
+    for name in sorted(file_versions):
+        if name not in registered_files:
+            errors.append(f"Migration file is not registered in db.rs MIGRATIONS: {name}")
+
+    latest_match = LATEST_VERSION_RE.search(db_source)
+    if latest_match is None:
+        errors.append("db.rs must declare `const LATEST_SCHEMA_VERSION: i64`")
+    elif versions and int(latest_match.group(1)) != versions[-1]:
+        errors.append(
+            f"LATEST_SCHEMA_VERSION is {latest_match.group(1)} but the newest migration is V{versions[-1]:03}"
+        )
+    return errors
+
+
+def check_migration_registry() -> list[str]:
+    storage = ROOT / "crates" / "omniview-storage"
+    return check_migration_registry_values(
+        [p.name for p in (storage / "migrations").iterdir() if p.is_file()],
+        (storage / "src" / "db.rs").read_text(encoding="utf-8"),
+    )
+
+
 def check_crates() -> list[str]:
     errors: list[str] = []
     crates_dir = ROOT / "crates"
@@ -298,6 +383,7 @@ def main() -> int:
     failures.extend(check_locales())
     failures.extend(check_frontend_antipatterns())
     failures.extend(check_pdfium_pins())
+    failures.extend(check_migration_registry())
     if failures:
         for f in failures:
             print(f"[FAIL] {f}", file=sys.stderr)

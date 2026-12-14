@@ -97,7 +97,7 @@ OmniView/
 │   └── fetch_pdfium.py              # 下载并按固定 SHA-256 校验 pdfium.dll，放入 src-tauri/resources/（不入库）
 ├── tests/
 │   ├── generators/                  # Python 测试数据构造脚本（按需生成大文本与各格式样本）
-│   ├── scripts/                     # check_architecture.py（依赖/i18n/PDFium 固定值一致性，CI 执行）、test_artifact_pins.py（固定值守卫测试）、check_fitness.py（发布构建后检查安装包体积）
+│   ├── scripts/                     # check_architecture.py（依赖/i18n/PDFium 固定值/SQLite 迁移登记一致性，CI 执行）、test_artifact_pins.py 与 test_migration_registry.py（守卫自身的回归测试）、check_fitness.py（发布构建后检查安装包体积）
 │   ├── bench/                       # 开发用基准脚本（不进 CI）
 │   ├── fixtures/                    # [预留，尚未创建] 少量轻量脱敏静态样本（纳入版本管理）
 │   └── .generated/                  # 脚本产出的大文件/基准样本（强制 .gitignore，严禁入库或打包）

@@ -632,7 +632,7 @@ pub struct AppError {
   ```
 - 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），并在 `db.rs` 的 `MIGRATIONS` 数组与 `LATEST_SCHEMA_VERSION` 中登记；现有 `V001__init`、`V002__reading_view_state`、`V003__identity_hardening`。
 - 迁移器以 `schema_migrations` 中的 `MAX(version)` 判断进度，所有待执行迁移在同一个 `IMMEDIATE` 事务内执行；升级已有数据库前先做完整性检查并 `VACUUM INTO` 备份；遇到比当前构建更新的库版本拒绝打开。
-- **只增不改**：已发布的迁移文件**严禁修改或复用编号**。迁移器只执行编号大于库内 `MAX(version)` 的文件，也不校验已执行文件的内容，改写旧文件不会作用于已升级的用户库，只会让新装与升级用户的表结构分叉。新表或新列一律新增下一个编号的迁移。
+- **只增不改**：已发布的迁移文件**严禁修改或复用编号**。迁移器只执行编号大于库内 `MAX(version)` 的文件，也不校验已执行文件的内容，改写旧文件不会作用于已升级的用户库，只会让新装与升级用户的表结构分叉。新表或新列一律新增下一个编号的迁移。CI 中 `tests/scripts/check_architecture.py` 校验迁移文件命名与连续编号、`MIGRATIONS` 逐一登记且版本号与文件名一致、`LATEST_SCHEMA_VERSION` 等于最新编号；已执行文件的内容是否被改动目前不做校验。
 
 ### 4.2 Phase 1 核心表结构（V001～V003 合并后的当前结构，已面向跨端同步解耦）
 
