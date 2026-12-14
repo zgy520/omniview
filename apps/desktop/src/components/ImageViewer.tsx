@@ -19,7 +19,8 @@ import {
   IconRotateCcw,
   IconRotateCw,
 } from './Icons';
-import { ViewerMenuControls, ViewerStatusItems } from './ShellSlots';
+import { ViewerStatusItems } from './ShellSlots';
+import { ViewerDocumentBar } from './ViewerDocumentBar';
 import { ViewerMoreMenu } from './ViewerMoreMenu';
 import { ViewerStepper } from './ViewerStepper';
 import { ImageAnimationBar } from './image/ImageAnimationBar';
@@ -1766,6 +1767,111 @@ export function ImageViewer({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* Document-Specific Toolbar */}
+      <ViewerDocumentBar docId={tab.doc_id}>
+        {siblings.length > 1 && (
+          <>
+            <button
+              type="button"
+              data-testid="image-filmstrip-toggle"
+              aria-label={t('image_viewer.filmstrip_toggle')}
+              aria-pressed={showFilmstrip}
+              onClick={() => setShowFilmstrip(!showFilmstrip)}
+              className={`ov-btn-ghost ov-md-tool shrink-0 px-2 ${showFilmstrip ? 'ov-btn-ghost-active' : ''}`}
+            >
+              <IconFilmstrip size={14} />
+            </button>
+
+            <div className="ov-divider shrink-0" />
+          </>
+        )}
+
+        {/* Display Adjustments Menu + Shared More Tools Menu */}
+        <ImageViewMenu
+          stageBg={stageBg}
+          checkerMode={checkerMode}
+          hasAlpha={Boolean(info?.has_alpha || info?.is_svg)}
+          flipH={flipH}
+          flipV={flipV}
+          pixelated={pixelated}
+          eyedropperActive={eyedropperActive}
+          onChangeStageBg={setStageBg}
+          onChangeCheckerMode={setCheckerMode}
+          onToggleFlipH={() => setFlipH((v) => !v)}
+          onToggleFlipV={() => setFlipV((v) => !v)}
+          onTogglePixelated={() => setPixelated((v) => !v)}
+          onToggleEyedropper={() => setEyedropperLocked((v) => !v)}
+        />
+
+        <ViewerMoreMenu
+          wrapRef={moreMenuWrapRef}
+          open={openToolbarMenu === 'more'}
+          active={rotation !== 0}
+          label={t('image_viewer.more_tools')}
+          onToggle={() =>
+            setOpenToolbarMenu((cur) => (cur === 'more' ? 'none' : 'more'))
+          }
+          buttonTestId="image-more-tools-btn"
+          menuTestId="image-more-tools-menu"
+          menuClassName="w-56"
+        >
+          <div className="flex items-center gap-1 px-0.5 pb-1">
+            <button
+              type="button"
+              data-testid="image-rotate-ccw"
+              aria-label={t('image_viewer.rotate_ccw')}
+              title={`${t('image_viewer.rotate_ccw')} (Shift+R)`}
+              onClick={() => rotateBy(-90)}
+              className="ov-btn-ghost flex-1 justify-center"
+            >
+              <IconRotateCcw size={13} />
+            </button>
+            <button
+              type="button"
+              data-testid="image-rotate-cw"
+              aria-label={t('image_viewer.rotate_cw')}
+              title={`${t('image_viewer.rotate_cw')} (R)`}
+              onClick={() => rotateBy(90)}
+              className="ov-btn-ghost flex-1 justify-center"
+            >
+              <IconRotateCw size={13} />
+            </button>
+          </div>
+          <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="image-copy-btn"
+            onClick={() => {
+              setOpenToolbarMenu('none');
+              void handleCopyImage();
+            }}
+            className="flex items-center justify-between rounded px-2 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+          >
+            <span className="flex items-center gap-2">
+              <IconCopy size={13} />
+              <span>{t('image_viewer.copy_image')}</span>
+            </span>
+            <kbd className="ov-kbd">Ctrl+C</kbd>
+          </button>
+          <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="image-reset-view-btn"
+            disabled={!hasResettableState}
+            onClick={() => {
+              handleResetView();
+              setOpenToolbarMenu('none');
+            }}
+            className="flex items-center gap-2 rounded px-2 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <IconReset />
+            <span>{t('image_viewer.reset_view')}</span>
+          </button>
+        </ViewerMoreMenu>
+      </ViewerDocumentBar>
+
       {/* Main Viewport + Collapsible EXIF Drawer */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
@@ -2073,111 +2179,6 @@ export function ImageViewer({
           onSelectUri={selectSiblingUri}
         />
       )}
-
-      {/* Document-Specific Menu Bar Controls (Unified 4-Slot Top Bar) */}
-      <ViewerMenuControls>
-        {siblings.length > 1 && (
-          <>
-            <button
-              type="button"
-              data-testid="image-filmstrip-toggle"
-              aria-label={t('image_viewer.filmstrip_toggle')}
-              aria-pressed={showFilmstrip}
-              onClick={() => setShowFilmstrip(!showFilmstrip)}
-              className={`ov-btn-ghost ov-md-tool shrink-0 px-2 ${showFilmstrip ? 'ov-btn-ghost-active' : ''}`}
-            >
-              <IconFilmstrip size={14} />
-            </button>
-
-            <div className="ov-divider shrink-0" />
-          </>
-        )}
-
-        {/* Display Adjustments Menu + Shared More Tools Menu */}
-        <ImageViewMenu
-          stageBg={stageBg}
-          checkerMode={checkerMode}
-          hasAlpha={Boolean(info?.has_alpha || info?.is_svg)}
-          flipH={flipH}
-          flipV={flipV}
-          pixelated={pixelated}
-          eyedropperActive={eyedropperActive}
-          onChangeStageBg={setStageBg}
-          onChangeCheckerMode={setCheckerMode}
-          onToggleFlipH={() => setFlipH((v) => !v)}
-          onToggleFlipV={() => setFlipV((v) => !v)}
-          onTogglePixelated={() => setPixelated((v) => !v)}
-          onToggleEyedropper={() => setEyedropperLocked((v) => !v)}
-        />
-
-        <ViewerMoreMenu
-          wrapRef={moreMenuWrapRef}
-          open={openToolbarMenu === 'more'}
-          active={rotation !== 0}
-          label={t('image_viewer.more_tools')}
-          onToggle={() =>
-            setOpenToolbarMenu((cur) => (cur === 'more' ? 'none' : 'more'))
-          }
-          buttonTestId="image-more-tools-btn"
-          menuTestId="image-more-tools-menu"
-          menuClassName="w-56"
-        >
-          <div className="flex items-center gap-1 px-0.5 pb-1">
-            <button
-              type="button"
-              data-testid="image-rotate-ccw"
-              aria-label={t('image_viewer.rotate_ccw')}
-              title={`${t('image_viewer.rotate_ccw')} (Shift+R)`}
-              onClick={() => rotateBy(-90)}
-              className="ov-btn-ghost flex-1 justify-center"
-            >
-              <IconRotateCcw size={13} />
-            </button>
-            <button
-              type="button"
-              data-testid="image-rotate-cw"
-              aria-label={t('image_viewer.rotate_cw')}
-              title={`${t('image_viewer.rotate_cw')} (R)`}
-              onClick={() => rotateBy(90)}
-              className="ov-btn-ghost flex-1 justify-center"
-            >
-              <IconRotateCw size={13} />
-            </button>
-          </div>
-          <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="image-copy-btn"
-            onClick={() => {
-              setOpenToolbarMenu('none');
-              void handleCopyImage();
-            }}
-            className="flex items-center justify-between rounded px-2 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
-          >
-            <span className="flex items-center gap-2">
-              <IconCopy size={13} />
-              <span>{t('image_viewer.copy_image')}</span>
-            </span>
-            <kbd className="ov-kbd">Ctrl+C</kbd>
-          </button>
-          <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="image-reset-view-btn"
-            disabled={!hasResettableState}
-            onClick={() => {
-              handleResetView();
-              setOpenToolbarMenu('none');
-            }}
-            className="flex items-center gap-2 rounded px-2 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <IconReset />
-            <span>{t('image_viewer.reset_view')}</span>
-          </button>
-        </ViewerMoreMenu>
-      </ViewerMenuControls>
 
       {contextMenuPos && info && (
         <ImageContextMenu

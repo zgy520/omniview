@@ -20,7 +20,8 @@ import {
   IconPresentation,
   IconSearch,
 } from '../Icons';
-import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
+import { ViewerStatusItems } from '../ShellSlots';
+import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { ViewerStepper } from '../ViewerStepper';
 import { formatOfficeComplexNotice, rewriteOfficeMediaHtml } from './officeHelpers';
 
@@ -308,6 +309,31 @@ export function PptxStageView({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <ViewerDocumentBar docId={docId}>
+        {hasNotes && (
+          <button
+            type="button"
+            data-testid="pptx-notes-btn"
+            aria-label={t('office_viewer.speaker_notes')}
+            aria-pressed={notesOpen}
+            onClick={() => setNotesOpen((v) => !v)}
+            className={`ov-btn-ghost ov-md-tool ${notesOpen ? 'ov-btn-ghost-active' : ''}`}
+          >
+            <IconNotes size={14} />
+          </button>
+        )}
+
+        <button
+          type="button"
+          data-testid="pptx-present-btn"
+          aria-label={t('office_viewer.present_mode')}
+          onClick={() => setPresenting(true)}
+          className="ov-btn-ghost ov-md-tool"
+        >
+          <IconPresentation size={14} />
+        </button>
+      </ViewerDocumentBar>
+
       {searchOpen && (
         <div
           data-testid="office-search-bar"
@@ -511,31 +537,6 @@ export function PptxStageView({
           )}
         </div>
       </div>
-
-      <ViewerMenuControls>
-        {hasNotes && (
-          <button
-            type="button"
-            data-testid="pptx-notes-btn"
-            aria-label={t('office_viewer.speaker_notes')}
-            aria-pressed={notesOpen}
-            onClick={() => setNotesOpen((v) => !v)}
-            className={`ov-btn-ghost ov-md-tool ${notesOpen ? 'ov-btn-ghost-active' : ''}`}
-          >
-            <IconNotes size={14} />
-          </button>
-        )}
-
-        <button
-          type="button"
-          data-testid="pptx-present-btn"
-          aria-label={t('office_viewer.present_mode')}
-          onClick={() => setPresenting(true)}
-          className="ov-btn-ghost ov-md-tool"
-        >
-          <IconPresentation size={14} />
-        </button>
-      </ViewerMenuControls>
 
       <ViewerStatusItems>
         <ViewerStepper

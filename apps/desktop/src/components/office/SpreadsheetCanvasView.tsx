@@ -10,7 +10,8 @@ import type {
   SheetSearchHit,
 } from '../../types/engine';
 import { IconClose, IconCopy, IconSearch } from '../Icons';
-import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
+import { ViewerStatusItems } from '../ShellSlots';
+import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { colIndexToLetters, formatOfficeComplexNotice, readCssVar } from './officeHelpers';
 import {
   CHUNK_COLS,
@@ -1222,41 +1223,65 @@ export function SpreadsheetCanvasView({
 
   return (
     <div ref={containerRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Compact Single-Row Formula Preview Strip */}
-      <div className="flex min-h-7 flex-wrap items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-2.5 py-1 text-xs">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span
-            data-testid="office-cell-ref"
-            className="ov-num shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 py-0.5 font-mono text-[11px] font-medium"
-          >
-            {cellRefLabel}
-          </span>
-          {selectedCellInfo.formula && (
+      {/* Unified Single-Row Spreadsheet Document Bar (Find + Formula Preview + Freeze/Copy) */}
+      <ViewerDocumentBar
+        docId={docId}
+        leading={
+          <>
             <span
-              data-testid="office-cell-formula"
-              className="max-w-xs shrink-0 truncate rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-accent-soft)] px-2 py-0.5 font-mono text-[11px] text-[var(--ov-fg)]"
+              data-testid="office-cell-ref"
+              className="ov-num shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-0.5 font-mono text-[11px] font-medium"
             >
-              {selectedCellInfo.formula}
+              {cellRefLabel}
             </span>
-          )}
-          {copyNotice && (
-            <span data-testid="office-copy-notice" className="shrink-0 text-[11px] text-[var(--ov-muted)]">
-              {copyNotice === 'copied'
-                ? t('office_viewer.copied')
-                : copyNotice === 'truncated'
-                  ? t('office_viewer.copy_truncated')
-                  : t('office_viewer.copy_failed')}
-            </span>
-          )}
-          <div
-            data-testid="office-cell-value"
-            data-loaded={selectedCellInfo.loaded ? 'true' : 'false'}
-            className="min-w-0 flex-1 truncate rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-2 py-0.5 font-mono text-[11px]"
-          >
-            {selectedCellInfo.loaded ? selectedCellInfo.text || t('office_viewer.cell_empty') : '\u00A0'}
-          </div>
-        </div>
-      </div>
+            {selectedCellInfo.formula && (
+              <span
+                data-testid="office-cell-formula"
+                className="max-w-xs shrink-0 truncate rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-accent-soft)] px-2 py-0.5 font-mono text-[11px] text-[var(--ov-fg)]"
+              >
+                {selectedCellInfo.formula}
+              </span>
+            )}
+            {copyNotice && (
+              <span data-testid="office-copy-notice" className="shrink-0 text-[11px] text-[var(--ov-muted)]">
+                {copyNotice === 'copied'
+                  ? t('office_viewer.copied')
+                  : copyNotice === 'truncated'
+                    ? t('office_viewer.copy_truncated')
+                    : t('office_viewer.copy_failed')}
+              </span>
+            )}
+            <div
+              data-testid="office-cell-value"
+              data-loaded={selectedCellInfo.loaded ? 'true' : 'false'}
+              className="min-w-0 flex-1 truncate rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-2 py-0.5 font-mono text-[11px]"
+            >
+              {selectedCellInfo.loaded ? selectedCellInfo.text || t('office_viewer.cell_empty') : '\u00A0'}
+            </div>
+          </>
+        }
+      >
+        <button
+          type="button"
+          onClick={() => {
+            const next = !freezeActive;
+            setFreezeOverride(next);
+            onStateChange({ freezeHeader: next });
+          }}
+          className={`ov-btn-ghost ${freezeActive ? 'ov-btn-ghost-active' : ''}`}
+        >
+          {t('office_viewer.freeze_header')}
+        </button>
+        <button
+          type="button"
+          data-testid="xlsx-copy-cell-btn"
+          aria-label={copyNotice === 'copied' ? t('office_viewer.copied') : t('office_viewer.copy_cell')}
+          onClick={copySelection}
+          className="ov-btn-ghost ov-md-tool"
+        >
+          <IconCopy size={13} />
+        </button>
+      </ViewerDocumentBar>
 
       {searchOpen && (
         <div
@@ -1341,30 +1366,6 @@ export function SpreadsheetCanvasView({
           </button>
         </div>
       )}
-
-      {/* Spreadsheet Minimalist Menu Bar Controls */}
-      <ViewerMenuControls>
-        <button
-          type="button"
-          onClick={() => {
-            const next = !freezeActive;
-            setFreezeOverride(next);
-            onStateChange({ freezeHeader: next });
-          }}
-          className={`ov-btn-ghost ${freezeActive ? 'ov-btn-ghost-active' : ''}`}
-        >
-          {t('office_viewer.freeze_header')}
-        </button>
-        <button
-          type="button"
-          data-testid="xlsx-copy-cell-btn"
-          aria-label={copyNotice === 'copied' ? t('office_viewer.copied') : t('office_viewer.copy_cell')}
-          onClick={copySelection}
-          className="ov-btn-ghost ov-md-tool"
-        >
-          <IconCopy size={13} />
-        </button>
-      </ViewerMenuControls>
 
       {/* Spreadsheet Bottom Status Items */}
       <ViewerStatusItems>

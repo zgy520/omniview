@@ -223,7 +223,7 @@ describe('layout invariant guard', () => {
   it('understands the real project stylesheet (registered globally by testSetup)', () => {
     // Fails loudly if the `?raw` stylesheet import ever silently resolves to an empty string.
     const derived = deriveProjectClassTokens(projectCss);
-    for (const bar of ['ov-menubar', 'ov-statusbar', 'ov-toolbar', 'ov-searchbar', 'ov-tabbar']) {
+    for (const bar of ['ov-menubar', 'ov-docbar', 'ov-statusbar', 'ov-toolbar', 'ov-searchbar', 'ov-tabbar']) {
       expect(derived.get(bar)).toContain('flex');
       // `@media print { ... display: none }` must not hide the bars from the guard
       expect(derived.get(bar)).not.toContain('hidden');

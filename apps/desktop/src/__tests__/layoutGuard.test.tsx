@@ -1436,9 +1436,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
   it('PDF pilot toolbar: long filename, 5-group menu controls, chapter breadcrumb, and open popovers stay free of overflow', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    const menuSlot = document.createElement('div');
     const statusSlot = document.createElement('div');
-    menuSlot.className = 'flex shrink-0 items-center gap-1';
     statusSlot.className = 'flex min-w-0 items-center gap-1.5';
 
     const wrapper = render(
@@ -1446,14 +1444,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         <div className="flex h-screen w-[520px] flex-col overflow-hidden">
           <header className="flex min-w-0 shrink-0 items-center gap-2 px-2 py-1">
             <div className="min-w-0 flex-1 truncate">{LONG_FILE}</div>
-            <div ref={(el) => { if (el && !el.contains(menuSlot)) el.appendChild(menuSlot); }} className="shrink-0" />
           </header>
-          <main className="min-h-0 flex-1" />
-          <footer className="flex min-w-0 shrink-0 items-center justify-between gap-2 px-2 py-1">
-            <div className="shrink-0 font-mono text-[11px]">PDF · 4.2 MB · 12 ms</div>
-            <div ref={(el) => { if (el && !el.contains(statusSlot)) el.appendChild(statusSlot); }} className="min-w-0 flex-1" />
-          </footer>
-          <ShellSlotsProvider menuSlot={menuSlot} statusSlot={statusSlot}>
+          <ShellSlotsProvider statusSlot={statusSlot}>
             <PdfViewerControls
               interactionMode="select"
               onSetInteractionMode={() => {}}
@@ -1494,6 +1486,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
               rotation={90}
             />
           </ShellSlotsProvider>
+          <main className="min-h-0 flex-1" />
+          <footer className="flex min-w-0 shrink-0 items-center justify-between gap-2 px-2 py-1">
+            <div className="shrink-0 font-mono text-[11px]">PDF · 4.2 MB · 12 ms</div>
+            <div ref={(el) => { if (el && !el.contains(statusSlot)) el.appendChild(statusSlot); }} className="min-w-0 flex-1" />
+          </footer>
         </div>
       </I18nextProvider>,
     );

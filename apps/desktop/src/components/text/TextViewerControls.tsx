@@ -9,7 +9,8 @@ import {
   IconWidthCentered,
   IconWrap,
 } from '../Icons';
-import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
+import { ViewerStatusItems } from '../ShellSlots';
+import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
 import type { MarkdownWidthMode, TextViewMode } from '../../types/text';
 import type { TextDocumentInfo } from '../../types/engine';
@@ -17,6 +18,7 @@ import type { TextAdaptiveCapabilities } from './utils/textDocumentProfile';
 import type { EncodingGroup } from './utils/textViewerHelpers';
 
 export interface TextViewerControlsProps {
+  docId?: number;
   info: TextDocumentInfo | null;
   wrap: boolean;
   viewMode: TextViewMode;
@@ -66,6 +68,7 @@ export interface TextViewerControlsProps {
 }
 
 export function TextViewerControls({
+  docId,
   info,
   wrap,
   viewMode,
@@ -143,7 +146,7 @@ export function TextViewerControls({
 
   return (
     <>
-      <ViewerMenuControls>
+      <ViewerDocumentBar docId={docId}>
         {markdown ? (
           <>
             <button
@@ -411,7 +414,7 @@ export function TextViewerControls({
             )}
           </ViewerMoreMenu>
         )}
-      </ViewerMenuControls>
+      </ViewerDocumentBar>
 
       <ViewerStatusItems>
         <span className="ov-num font-mono text-[11px]">

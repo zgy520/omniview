@@ -38,6 +38,7 @@ export interface ViewerZoomCapsuleProps {
   zoomOutTestId?: string;
   menuTestId?: string;
   menuWidthClass?: string;
+  menuAlign?: 'start' | 'end';
 }
 
 /**
@@ -65,6 +66,7 @@ export function ViewerZoomCapsule({
   zoomOutTestId,
   menuTestId,
   menuWidthClass = 'w-48',
+  menuAlign = 'end',
 }: ViewerZoomCapsuleProps) {
   return (
     <div ref={wrapRef} className="relative shrink-0">
@@ -108,7 +110,7 @@ export function ViewerZoomCapsule({
         <div
           data-testid={menuTestId}
           role="menu"
-          className={`ov-popover absolute end-0 top-full z-40 mt-1 flex ${menuWidthClass} flex-col gap-0.5 rounded-lg p-1 text-xs`}
+          className={`ov-popover absolute ${menuAlign === 'start' ? 'start-0' : 'end-0'} top-full z-40 mt-1 flex ${menuWidthClass} flex-col gap-0.5 rounded-lg p-1 text-xs`}
         >
           {fitOptions.map((opt) => (
             <button

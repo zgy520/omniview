@@ -466,6 +466,18 @@ export function EpubViewer({
       data-testid="epub-viewer-root"
       className="relative flex min-h-0 flex-1 flex-col"
     >
+      <EpubViewerMenu
+        docId={tab.doc_id}
+        view={view}
+        nav={nav}
+        book={book}
+        chapter={chapter}
+        spineIndex={spineIndex}
+        isFixedLayout={isFixedLayout}
+        isPaginated={isPaginated}
+        loadChapter={loadChapter}
+      />
+
       {chapter && book && (
         <div data-testid="epub-live-status" className="sr-only" aria-live="polite">
           {isPaginated
@@ -863,17 +875,6 @@ export function EpubViewer({
         }}
         fileActions={epubFileContextActions}
         onClose={() => content.setSelectionMenu(null)}
-      />
-
-      <EpubViewerMenu
-        view={view}
-        nav={nav}
-        book={book}
-        chapter={chapter}
-        spineIndex={spineIndex}
-        isFixedLayout={isFixedLayout}
-        isPaginated={isPaginated}
-        loadChapter={loadChapter}
       />
 
       {/* Document-Specific Bottom Status Items (Shared Stepper + Progress) */}

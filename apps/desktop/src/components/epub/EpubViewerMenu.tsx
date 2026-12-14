@@ -8,7 +8,7 @@ import {
   IconSplitPane,
   IconTypography,
 } from '../Icons';
-import { ViewerMenuControls } from '../ShellSlots';
+import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
 import { LINE_HEIGHTS, MARGIN_VALUES } from './epubPagination';
 import { EpubTypographyPopover } from './EpubTypographyPopover';
@@ -17,6 +17,7 @@ import type { EpubNavigationApi } from './useEpubNavigation';
 import type { EpubViewState } from './useEpubViewState';
 
 interface EpubViewerMenuProps {
+  docId?: number;
   view: EpubViewState;
   nav: EpubNavigationApi;
   book: EpubBookInfo | null;
@@ -29,6 +30,7 @@ interface EpubViewerMenuProps {
 
 /** The reader's format-specific controls in the shell menu bar: typography/layout and More menu. */
 export function EpubViewerMenu({
+  docId,
   view,
   nav,
   book,
@@ -119,7 +121,7 @@ export function EpubViewerMenu({
   const showSplitOption = !isFixedLayout && Boolean(book && book.spine_count > 0);
 
   return (
-    <ViewerMenuControls>
+    <ViewerDocumentBar docId={docId}>
       {/* 1. Typography & Layout Popover (Aa) */}
       <div ref={typographyWrapRef} className="relative shrink-0">
         <button
@@ -298,6 +300,6 @@ export function EpubViewerMenu({
           </>
         )}
       </ViewerMoreMenu>
-    </ViewerMenuControls>
+    </ViewerDocumentBar>
   );
 }

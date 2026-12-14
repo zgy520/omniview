@@ -290,7 +290,7 @@ describe('S4 unified F3/Shift+F3, Ctrl+P print, Alt+Enter properties/EXIF, and s
 
     const docx = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <OfficeViewer tab={officeDocxTab} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -367,7 +367,7 @@ describe('S4 unified F3/Shift+F3, Ctrl+P print, Alt+Enter properties/EXIF, and s
 
     const pptx = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <OfficeViewer tab={officePptxTab} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -497,7 +497,7 @@ describe('S4 unified F3/Shift+F3, Ctrl+P print, Alt+Enter properties/EXIF, and s
 
     const pdf = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <PdfViewer tab={pdfTab} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -569,7 +569,7 @@ describe('S4 unified F3/Shift+F3, Ctrl+P print, Alt+Enter properties/EXIF, and s
 
     const epub = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <EpubViewer tab={epubTab} />
         </ShellSlotsProvider>
       </I18nextProvider>,

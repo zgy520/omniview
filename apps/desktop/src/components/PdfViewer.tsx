@@ -1927,6 +1927,55 @@ export function PdfViewer({
 
   return (
     <div onCopy={handleStageCopy} className="relative flex min-h-0 flex-1 flex-col">
+      {/* Document-Specific Toolbar + Bottom Status Items */}
+      <PdfViewerControls
+        docId={tab.doc_id}
+        interactionMode={interactionMode}
+        onSetInteractionMode={setInteractionMode}
+        layout={layout}
+        isSpreadLayout={isSpreadLayout}
+        onSetLayout={setLayout}
+        coverPage={coverPage}
+        onToggleCoverPage={() => setCoverPage((v) => !v)}
+        paperTone={paperTone}
+        onSetPaperTone={setPaperTone}
+        trimMargins={trimMargins}
+        onToggleTrimMargins={() => setTrimMargins((v) => !v)}
+        losslessRender={pdfLosslessRender}
+        onToggleLosslessRender={handleToggleLosslessRender}
+        canGoBack={nav.canGoBack}
+        canGoForward={nav.canGoForward}
+        onGoBack={nav.goBack}
+        onGoForward={nav.goForward}
+        onRotateBy={rotateBy}
+        splitOpen={splitOpen}
+        onToggleSplit={() =>
+          setSplitOpen((prev) => {
+            if (!prev) setSplitPage(currentPage);
+            return !prev;
+          })
+        }
+        readingGuideOpen={readingGuideOpen}
+        onToggleReadingGuide={() => setReadingGuideOpen((v) => !v)}
+        readingGuideBandPx={readingGuideBandPx}
+        onCycleReadingGuideBand={() =>
+          setReadingGuideBandPx((cur) => (cur === 44 ? 64 : cur === 64 ? 96 : 44))
+        }
+        onOpenPresentation={() => setPresentationOpen(true)}
+        currentPage={currentPage}
+        pageCount={info.page_count}
+        currentPageLabel={currentPageLabel}
+        hasDistinctLabel={hasDistinctLabel}
+        canStepPrev={canStepPrev}
+        canStepNext={canStepNext}
+        onStepPage={nav.stepPage}
+        onToggleGoto={() => setGotoOpen((open) => !open)}
+        onOpenOutline={() => setSidebarTracked('outline')}
+        onResetRotation={() => setRotation(0)}
+        activeChapterTitle={activeChapterTitle}
+        rotation={rotation}
+      />
+
       {/* Main On-Demand Edge-Arrow Sidebar + Floating-Overlay Reading Viewport */}
       <div
         className="ov-md-stage ov-pdf-stage relative flex min-h-0 flex-1 overflow-hidden"
@@ -2390,54 +2439,6 @@ export function PdfViewer({
         currentPageMetric={currentMetric}
         fileSizeBytes={tab.metadata.size_bytes}
         onClose={() => setPropertiesOpen(false)}
-      />
-
-      {/* Menu Bar Controls + Bottom Status Items */}
-      <PdfViewerControls
-        interactionMode={interactionMode}
-        onSetInteractionMode={setInteractionMode}
-        layout={layout}
-        isSpreadLayout={isSpreadLayout}
-        onSetLayout={setLayout}
-        coverPage={coverPage}
-        onToggleCoverPage={() => setCoverPage((v) => !v)}
-        paperTone={paperTone}
-        onSetPaperTone={setPaperTone}
-        trimMargins={trimMargins}
-        onToggleTrimMargins={() => setTrimMargins((v) => !v)}
-        losslessRender={pdfLosslessRender}
-        onToggleLosslessRender={handleToggleLosslessRender}
-        canGoBack={nav.canGoBack}
-        canGoForward={nav.canGoForward}
-        onGoBack={nav.goBack}
-        onGoForward={nav.goForward}
-        onRotateBy={rotateBy}
-        splitOpen={splitOpen}
-        onToggleSplit={() =>
-          setSplitOpen((prev) => {
-            if (!prev) setSplitPage(currentPage);
-            return !prev;
-          })
-        }
-        readingGuideOpen={readingGuideOpen}
-        onToggleReadingGuide={() => setReadingGuideOpen((v) => !v)}
-        readingGuideBandPx={readingGuideBandPx}
-        onCycleReadingGuideBand={() =>
-          setReadingGuideBandPx((cur) => (cur === 44 ? 64 : cur === 64 ? 96 : 44))
-        }
-        onOpenPresentation={() => setPresentationOpen(true)}
-        currentPage={currentPage}
-        pageCount={info.page_count}
-        currentPageLabel={currentPageLabel}
-        hasDistinctLabel={hasDistinctLabel}
-        canStepPrev={canStepPrev}
-        canStepNext={canStepNext}
-        onStepPage={nav.stepPage}
-        onToggleGoto={() => setGotoOpen((open) => !open)}
-        onOpenOutline={() => setSidebarTracked('outline')}
-        onResetRotation={() => setRotation(0)}
-        activeChapterTitle={activeChapterTitle}
-        rotation={rotation}
       />
     </div>
   );

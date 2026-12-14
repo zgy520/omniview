@@ -1897,6 +1897,86 @@ export function TextViewer({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* Document-Specific Toolbar & Status Bar Controls */}
+      <TextViewerControls
+        docId={tab.doc_id}
+        info={info}
+        wrap={wrap}
+        viewMode={viewMode}
+        mdWidthMode={richViews.mdWidthMode}
+        isJsonFile={richViews.isJsonFile}
+        isIgnoreFile={richViews.isIgnoreDoc}
+        isConfigFile={Boolean(richViews.configFormat)}
+        isXmlFile={richViews.isXmlDoc}
+        isProseEligible={isProseEligible}
+        bookmarksOpen={bookmarkSuite.bookmarksOpen}
+        bookmarkCount={bookmarkSuite.bookmarks.length}
+        tailEnabled={tail.tailEnabled}
+        toolsMenuOpen={toolsMenuOpen}
+        toolsMenuWrapRef={toolsMenuWrapRef}
+        foldAllStacks={foldAllStacks}
+        histogramOpen={timeline.histogramOpen}
+        hasSelectedTimeRange={Boolean(timeline.selectedTimeRange)}
+        forceLogMode={forceLogMode}
+        gotoOpen={gotoOpen}
+        exportOpen={bookmarkSuite.exportOpen}
+        adaptiveCaps={adaptiveCaps}
+        totalLines={totalLines}
+        formattedLineCount={formattedLineCount}
+        startLine={startLine}
+        displayLineNumber={
+          searchFilter.isFilterActive
+            ? (searchFilter.filteredLines[0]?.line_number ?? searchFilter.filterStartIndex) + 1
+            : startLine + 1
+        }
+        encodingGroups={encodingGroups}
+        encodingModified={encodingModified}
+        detectedEncoding={detectedEncoding}
+        onToggleWrap={() => setWrap((w) => !w)}
+        onToggleMarkdown={() => void richViews.handleToggleMarkdown()}
+        onMdWidthChange={richViews.setMdWidthMode}
+        onToggleCsvTable={() => {
+          if (viewMode === 'csv_table') {
+            searchFilter.handleResetCsvFilterOnExit();
+            needsScrollSyncRef.current = true;
+            setViewMode('source');
+          } else {
+            setViewMode('csv_table');
+          }
+        }}
+        onToggleJsonTree={() => void richViews.handleToggleJsonTree()}
+        onToggleIgnoreRules={() => void richViews.handleToggleIgnoreRules()}
+        onToggleConfigView={() => void richViews.handleToggleRichMode('config_view')}
+        onToggleXmlTree={() => void richViews.handleToggleRichMode('xml_tree')}
+        onToggleProseReader={() => void richViews.handleToggleRichMode('prose_reader')}
+        onToggleBookmarks={() => bookmarkSuite.setBookmarksOpen((open) => !open)}
+        onToggleTail={tail.handleToggleTail}
+        onToggleToolsMenu={() => setToolsMenuOpen((open) => !open)}
+        onOpenGoTo={() => {
+          setToolsMenuOpen(false);
+          setGotoError(null);
+          setGotoOpen((open) => !open);
+        }}
+        onToggleFoldAllStacks={() => {
+          setToolsMenuOpen(false);
+          handleToggleFoldAllStacks();
+        }}
+        onToggleHistogram={() => {
+          setToolsMenuOpen(false);
+          timeline.setHistogramOpen((open) => !open);
+        }}
+        onOpenExport={() => {
+          setToolsMenuOpen(false);
+          bookmarkSuite.setExportStatusMsg(null);
+          bookmarkSuite.setExportOpen((open) => !open);
+        }}
+        onToggleForceLogMode={() => {
+          setToolsMenuOpen(false);
+          setForceLogMode((prev) => !prev);
+        }}
+        onEncodingChange={(enc) => void handleEncodingChange(enc)}
+      />
+
       {/* Streaming Search & Filter Bar + Multi-Term Chips */}
       <TextSearchFilterBar
         searchOpen={searchFilter.searchOpen}
@@ -2371,85 +2451,6 @@ export function TextViewer({
         onCopy={(req) => void bookmarkSuite.handleCopyExcerpt(req)}
         onSave={(req) => void bookmarkSuite.handleSaveExcerpt(req)}
         onClose={() => bookmarkSuite.setExportOpen(false)}
-      />
-
-      {/* Document-Specific Menu Bar & Status Bar Controls */}
-      <TextViewerControls
-        info={info}
-        wrap={wrap}
-        viewMode={viewMode}
-        mdWidthMode={richViews.mdWidthMode}
-        isJsonFile={richViews.isJsonFile}
-        isIgnoreFile={richViews.isIgnoreDoc}
-        isConfigFile={Boolean(richViews.configFormat)}
-        isXmlFile={richViews.isXmlDoc}
-        isProseEligible={isProseEligible}
-        bookmarksOpen={bookmarkSuite.bookmarksOpen}
-        bookmarkCount={bookmarkSuite.bookmarks.length}
-        tailEnabled={tail.tailEnabled}
-        toolsMenuOpen={toolsMenuOpen}
-        toolsMenuWrapRef={toolsMenuWrapRef}
-        foldAllStacks={foldAllStacks}
-        histogramOpen={timeline.histogramOpen}
-        hasSelectedTimeRange={Boolean(timeline.selectedTimeRange)}
-        forceLogMode={forceLogMode}
-        gotoOpen={gotoOpen}
-        exportOpen={bookmarkSuite.exportOpen}
-        adaptiveCaps={adaptiveCaps}
-        totalLines={totalLines}
-        formattedLineCount={formattedLineCount}
-        startLine={startLine}
-        displayLineNumber={
-          searchFilter.isFilterActive
-            ? (searchFilter.filteredLines[0]?.line_number ?? searchFilter.filterStartIndex) + 1
-            : startLine + 1
-        }
-        encodingGroups={encodingGroups}
-        encodingModified={encodingModified}
-        detectedEncoding={detectedEncoding}
-        onToggleWrap={() => setWrap((w) => !w)}
-        onToggleMarkdown={() => void richViews.handleToggleMarkdown()}
-        onMdWidthChange={richViews.setMdWidthMode}
-        onToggleCsvTable={() => {
-          if (viewMode === 'csv_table') {
-            searchFilter.handleResetCsvFilterOnExit();
-            needsScrollSyncRef.current = true;
-            setViewMode('source');
-          } else {
-            setViewMode('csv_table');
-          }
-        }}
-        onToggleJsonTree={() => void richViews.handleToggleJsonTree()}
-        onToggleIgnoreRules={() => void richViews.handleToggleIgnoreRules()}
-        onToggleConfigView={() => void richViews.handleToggleRichMode('config_view')}
-        onToggleXmlTree={() => void richViews.handleToggleRichMode('xml_tree')}
-        onToggleProseReader={() => void richViews.handleToggleRichMode('prose_reader')}
-        onToggleBookmarks={() => bookmarkSuite.setBookmarksOpen((open) => !open)}
-        onToggleTail={tail.handleToggleTail}
-        onToggleToolsMenu={() => setToolsMenuOpen((open) => !open)}
-        onOpenGoTo={() => {
-          setToolsMenuOpen(false);
-          setGotoError(null);
-          setGotoOpen((open) => !open);
-        }}
-        onToggleFoldAllStacks={() => {
-          setToolsMenuOpen(false);
-          handleToggleFoldAllStacks();
-        }}
-        onToggleHistogram={() => {
-          setToolsMenuOpen(false);
-          timeline.setHistogramOpen((open) => !open);
-        }}
-        onOpenExport={() => {
-          setToolsMenuOpen(false);
-          bookmarkSuite.setExportStatusMsg(null);
-          bookmarkSuite.setExportOpen((open) => !open);
-        }}
-        onToggleForceLogMode={() => {
-          setToolsMenuOpen(false);
-          setForceLogMode((prev) => !prev);
-        }}
-        onEncodingChange={(enc) => void handleEncodingChange(enc)}
       />
     </div>
   );

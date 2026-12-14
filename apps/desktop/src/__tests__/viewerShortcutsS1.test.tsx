@@ -311,12 +311,9 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
 
-    const slotMenu = document.createElement('div');
-    document.body.appendChild(slotMenu);
-
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <div>
             <input data-testid="dummy-input" type="text" />
             <ImageViewer tab={imageTab} onNavigateUri={vi.fn()} />
@@ -351,7 +348,6 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     expect(parseZoomPct()).toBe(100);
 
     unmount();
-    document.body.removeChild(slotMenu);
   });
 
   it('follows defaultFitMode for Ctrl+0 and unwinds layered Escape strictly one layer at a time in PdfViewer', async () => {
@@ -359,14 +355,12 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(makePdfInfo());
 
-    const slotMenu = document.createElement('div');
-    document.body.appendChild(slotMenu);
-    useAppStore.getState().setZenMode(true);
+    useAppStore.getState().setZenMode(false);
     useAppStore.getState().setDefaultFitMode('actual_size');
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <PdfViewer tab={pdfTab} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -388,19 +382,24 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
     expect(await screen.findByTestId('pdf-view-menu')).toBeInTheDocument();
 
-    // First Escape closes popover only (search bar and zenMode remain active)
+    // First Escape closes popover only (search bar remains active)
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('pdf-view-menu')).not.toBeInTheDocument();
     expect(screen.getByTestId('pdf-search-bar')).toBeInTheDocument();
-    expect(useAppStore.getState().zenMode).toBe(true);
 
     // Second Escape closes search bar only
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('pdf-search-bar')).not.toBeInTheDocument();
+
+    // Entering zenMode hides document bar; Escape exits zenMode cleanly
+    fireEvent.keyDown(window, { key: 'F11' });
     expect(useAppStore.getState().zenMode).toBe(true);
+    expect(screen.queryByTestId('viewer-document-bar')).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useAppStore.getState().zenMode).toBe(false);
+    expect(screen.getByTestId('viewer-document-bar')).toBeInTheDocument();
 
     unmount();
-    document.body.removeChild(slotMenu);
   });
 
   it('adds Ctrl++/-/0 (and Numpad) in PPTX and DOCX while blocking plain keys inside search inputs', async () => {
@@ -429,12 +428,9 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
       notes: null,
     }));
 
-    const slotMenu = document.createElement('div');
-    document.body.appendChild(slotMenu);
-
     const pptxRender = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <OfficeViewer tab={officePptxTab} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -470,7 +466,7 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
 
     const docxRender = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <OfficeViewer tab={officeDocxTab} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -486,7 +482,6 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     expect(parseFloat(article.style.fontSize)).toBeCloseTo(14, 1);
 
     docxRender.unmount();
-    document.body.removeChild(slotMenu);
   });
 
   it('adds Ctrl++/-/0 for EPUB reflowable (including iframe origin forwarding) and fixed-layout', async () => {
@@ -495,12 +490,9 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(makeEpubBook('reflowable'));
     vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(makeEpubChapter());
 
-    const slotMenu = document.createElement('div');
-    document.body.appendChild(slotMenu);
-
     const reflowRender = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <EpubViewer tab={epubTab} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -530,7 +522,7 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
 
     const fxlRender = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <EpubViewer tab={{ ...epubTab, doc_id: 107 }} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -547,7 +539,6 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     expect(fxlCtrl?.getZoomLabel?.()).toBe('100%');
 
     fxlRender.unmount();
-    document.body.removeChild(slotMenu);
   });
 
   it('toggles global F11 Zen Mode in non-PDF viewers via App shell and exits on Escape', async () => {

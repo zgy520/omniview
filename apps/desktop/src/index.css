@@ -211,6 +211,24 @@ body,
   font-size: 0.72rem;
 }
 
+/* Document-scoped toolbar rendered below the tab strip inside each opened viewer */
+.ov-docbar {
+  position: relative;
+  z-index: 25;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 0.5rem;
+  min-height: 2rem;
+  padding-block: 0.18rem;
+  padding-inline: 0.5rem;
+  border-bottom: 1px solid var(--ov-border-subtle);
+  background-color: var(--ov-surface);
+  font-size: 0.72rem;
+  flex-shrink: 0;
+}
+
 .ov-searchbar {
   display: flex;
   flex-wrap: wrap;
@@ -1023,6 +1041,7 @@ body,
 @media print {
   .ov-titlebar,
   .ov-menubar,
+  .ov-docbar,
   .ov-statusbar,
   .ov-searchbar,
   [data-testid="markdown-toc-panel"],

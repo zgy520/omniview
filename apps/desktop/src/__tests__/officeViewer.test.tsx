@@ -157,7 +157,7 @@ describe('OfficeViewer component', () => {
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={slotStatus}>
+        <ShellSlotsProvider statusSlot={slotStatus}>
           <OfficeViewer
             tab={{
               ...baseOfficeTab,
@@ -243,7 +243,7 @@ describe('OfficeViewer component', () => {
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <OfficeViewer
             tab={{ ...baseOfficeTab, doc_id: 41, uri: 'file:///D:/offices/document.docx' }}
           />
@@ -335,7 +335,7 @@ describe('OfficeViewer component', () => {
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <OfficeViewer
             tab={{ ...baseOfficeTab, doc_id: 42, uri: 'file:///D:/offices/slides.pptx' }}
           />
@@ -643,7 +643,7 @@ describe('OfficeViewer component', () => {
     document.body.appendChild(slotMenu);
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 64 }} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -855,7 +855,7 @@ describe('OfficeViewer component', () => {
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={slotStatus}>
+        <ShellSlotsProvider statusSlot={slotStatus}>
           <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 70 }} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -1091,7 +1091,7 @@ describe('OfficeViewer component', () => {
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 72 }} />
         </ShellSlotsProvider>
       </I18nextProvider>,

@@ -119,7 +119,7 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
 
     render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slot} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <ImageViewer tab={makeDoc(301, 'image', 'long_capture.png', 'png')} onNavigateUri={vi.fn()} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -163,7 +163,7 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slot} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <OfficeViewer tab={makeDoc(302, 'office', 'spec.docx', 'docx')} />
         </ShellSlotsProvider>
       </I18nextProvider>,

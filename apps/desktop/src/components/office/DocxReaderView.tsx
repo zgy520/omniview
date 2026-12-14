@@ -21,7 +21,8 @@ import {
   IconSearch,
   IconWidthCentered,
 } from '../Icons';
-import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
+import { ViewerStatusItems } from '../ShellSlots';
+import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { formatOfficeComplexNotice, rewriteOfficeMediaHtml } from './officeHelpers';
 
 const LONG_DOCX_HTML_CHARS = 256_000;
@@ -423,6 +424,18 @@ export function DocxReaderView({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <ViewerDocumentBar docId={docId}>
+        <button
+          type="button"
+          data-testid="docx-width-btn"
+          onClick={onCycleWidthMode}
+          aria-label={t(`text_viewer.md_width_${docxWidthMode}`)}
+          className={`ov-btn-ghost ov-md-tool ${docxWidthMode !== 'standard' ? 'ov-btn-ghost-active' : ''}`}
+        >
+          {docxWidthMode === 'full' ? <IconFitWidth size={14} /> : <IconWidthCentered size={14} />}
+        </button>
+      </ViewerDocumentBar>
+
       {searchOpen && (
         <div
           data-testid="office-search-bar"
@@ -574,18 +587,6 @@ export function DocxReaderView({
           )}
         </div>
       </div>
-
-      <ViewerMenuControls>
-        <button
-          type="button"
-          data-testid="docx-width-btn"
-          onClick={onCycleWidthMode}
-          aria-label={t(`text_viewer.md_width_${docxWidthMode}`)}
-          className={`ov-btn-ghost ov-md-tool ${docxWidthMode !== 'standard' ? 'ov-btn-ghost-active' : ''}`}
-        >
-          {docxWidthMode === 'full' ? <IconFitWidth size={14} /> : <IconWidthCentered size={14} />}
-        </button>
-      </ViewerMenuControls>
 
       <ViewerStatusItems>
         {info.has_complex_elements && (

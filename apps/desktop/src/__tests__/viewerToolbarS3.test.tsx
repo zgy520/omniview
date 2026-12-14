@@ -156,14 +156,12 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     expect(within(popover).getByText('Item')).toBeInTheDocument();
   });
 
-  it('PdfViewerControls renders strictly PDF-specific right-toolbar controls with .ov-md-tool tooltips and .ov-popover', async () => {
+  it('PdfViewerControls renders strictly PDF-specific document-toolbar controls with .ov-md-tool tooltips and .ov-popover', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    const slotMenu = document.createElement('div');
-    document.body.appendChild(slotMenu);
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+        <ShellSlotsProvider statusSlot={null}>
           <PdfViewerControls
             interactionMode="select"
             onSetInteractionMode={vi.fn()}
@@ -207,14 +205,15 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
       </I18nextProvider>,
     );
 
+    const docSpecific = screen.getByTestId('docbar-specific-group');
     for (const tid of ['pdf-view-menu-btn', 'pdf-more-tools-btn']) {
-      const el = screen.getByTestId(tid);
+      const el = within(docSpecific).getByTestId(tid);
       expect(el.className).toContain('ov-md-tool');
       expect(el).not.toHaveAttribute('title');
       expect(el.querySelector('svg')).not.toBeNull();
     }
-    expect(within(slotMenu).queryByTestId('pdf-zoom-trigger')).not.toBeInTheDocument();
-    expect(within(slotMenu).queryByTestId('pdf-search-toggle')).not.toBeInTheDocument();
+    expect(within(docSpecific).queryByTestId('pdf-zoom-trigger')).not.toBeInTheDocument();
+    expect(within(docSpecific).queryByTestId('pdf-search-toggle')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
     expect(screen.getByTestId('pdf-view-menu').className).toContain('ov-popover');
@@ -227,7 +226,6 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     expect(within(moreMenu).queryByTestId('pdf-properties-btn')).not.toBeInTheDocument();
 
     unmount();
-    document.body.removeChild(slotMenu);
   });
 
   it('enforces strict left-common vs right-format-specific separation across all viewers', async () => {
@@ -312,36 +310,38 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
-    const imgSlot = document.createElement('div');
     const imgStatus = document.createElement('div');
-    document.body.appendChild(imgSlot);
     document.body.appendChild(imgStatus);
     const imgRender = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={imgSlot} statusSlot={imgStatus}>
+        <ShellSlotsProvider statusSlot={imgStatus}>
           <ImageViewer tab={makeDoc(901, 'image', 'photo.png', 'png')} onNavigateUri={vi.fn()} />
         </ShellSlotsProvider>
       </I18nextProvider>,
     );
     expect(await screen.findByTestId('image-more-tools-btn')).toBeInTheDocument();
-    expect(within(imgSlot).queryByTestId('image-zoom-preset-btn')).not.toBeInTheDocument();
-    expect(within(imgSlot).queryByTestId('image-fit-width-btn')).not.toBeInTheDocument();
-    expect(within(imgSlot).queryByTestId('image-prev-btn')).not.toBeInTheDocument();
+    const imgDocBar = screen.getByTestId('viewer-document-bar');
+    const imgSpecific = within(imgDocBar).getByTestId('docbar-specific-group');
+    expect(within(imgDocBar).getByTestId('docbar-zoom-trigger')).toBeInTheDocument();
+    expect(within(imgDocBar).getByTestId('docbar-print-btn')).toBeInTheDocument();
+    expect(within(imgDocBar).getByTestId('docbar-properties-btn')).toBeInTheDocument();
+    expect(within(imgSpecific).queryByTestId('image-zoom-preset-btn')).not.toBeInTheDocument();
+    expect(within(imgSpecific).queryByTestId('image-fit-width-btn')).not.toBeInTheDocument();
+    expect(within(imgSpecific).queryByTestId('image-prev-btn')).not.toBeInTheDocument();
     expect(within(imgStatus).getByTestId('image-prev-btn')).toBeInTheDocument();
     expect(within(imgStatus).getByTestId('image-next-btn')).toBeInTheDocument();
-    fireEvent.click(within(imgSlot).getByTestId('image-more-tools-btn'));
-    expect(within(imgSlot).getByTestId('image-rotate-ccw')).toBeInTheDocument();
-    expect(within(imgSlot).getByTestId('image-rotate-cw')).toBeInTheDocument();
-    expect(within(imgSlot).queryByTestId('image-info-btn')).not.toBeInTheDocument();
-    expect(within(imgSlot).queryByTestId('image-print-btn')).not.toBeInTheDocument();
-    expect(within(imgSlot).queryByTestId('image-zen-btn')).not.toBeInTheDocument();
+    fireEvent.click(within(imgSpecific).getByTestId('image-more-tools-btn'));
+    expect(within(imgSpecific).getByTestId('image-rotate-ccw')).toBeInTheDocument();
+    expect(within(imgSpecific).getByTestId('image-rotate-cw')).toBeInTheDocument();
+    expect(within(imgSpecific).queryByTestId('image-info-btn')).not.toBeInTheDocument();
+    expect(within(imgSpecific).queryByTestId('image-print-btn')).not.toBeInTheDocument();
+    expect(within(imgSpecific).queryByTestId('image-zen-btn')).not.toBeInTheDocument();
     const imgCtrl = getViewportFitController(901);
     expect(imgCtrl?.zoomIn).toBeTypeOf('function');
     expect(imgCtrl?.print).toBeTypeOf('function');
     expect(imgCtrl?.openProperties).toBeTypeOf('function');
-    assertSingleSourceTooltips(imgSlot);
+    assertSingleSourceTooltips(imgSpecific);
     imgRender.unmount();
-    document.body.removeChild(imgSlot);
     document.body.removeChild(imgStatus);
 
     // 2. Office (DOCX, PPTX, XLSX): no office-open-default-btn in toolbar, single-source tooltips
@@ -394,32 +394,33 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
         has_complex_elements: false,
         complex_element_reasons: [],
       });
-      const officeSlot = document.createElement('div');
       const officeStatus = document.createElement('div');
-      document.body.appendChild(officeSlot);
       document.body.appendChild(officeStatus);
       const officeRender = render(
         <I18nextProvider i18n={i18n}>
-          <ShellSlotsProvider menuSlot={officeSlot} statusSlot={officeStatus}>
+          <ShellSlotsProvider statusSlot={officeStatus}>
             <OfficeViewer tab={makeDoc(902, 'office', title, ext)} />
           </ShellSlotsProvider>
         </I18nextProvider>,
       );
-      expect(await within(officeSlot).findByTestId(expectedBtnId)).toBeInTheDocument();
-      expect(within(officeSlot).queryByTestId(forbiddenMoreBtnId)).not.toBeInTheDocument();
-      expect(within(officeSlot).queryByTestId('office-search-toggle-btn')).not.toBeInTheDocument();
-      expect(within(officeSlot).queryByTestId('office-open-default-btn')).not.toBeInTheDocument();
+      const officeBar = await screen.findByTestId('viewer-document-bar');
+      const officeSpecific = within(officeBar).getByTestId('docbar-specific-group');
+      expect(await within(officeSpecific).findByTestId(expectedBtnId)).toBeInTheDocument();
+      expect(within(officeSpecific).queryByTestId(forbiddenMoreBtnId)).not.toBeInTheDocument();
+      expect(within(officeSpecific).queryByTestId('office-search-toggle-btn')).not.toBeInTheDocument();
+      expect(within(officeSpecific).queryByTestId('office-open-default-btn')).not.toBeInTheDocument();
+      expect(within(officeBar).getByTestId('docbar-find-btn')).toBeInTheDocument();
       const ctrl = getViewportFitController(902);
       expect(ctrl?.toggleFind).toBeTypeOf('function');
       if (kind === 'docx') {
-        expect(within(officeSlot).queryByTestId('docx-zoom-trigger')).not.toBeInTheDocument();
+        expect(within(officeSpecific).queryByTestId('docx-zoom-trigger')).not.toBeInTheDocument();
         expect(officeStatus.textContent).not.toContain('%');
         expect(ctrl?.zoomIn).toBeTypeOf('function');
         expect(ctrl?.print).toBeTypeOf('function');
       }
       if (kind === 'pptx') {
-        expect(within(officeSlot).queryByTestId('pptx-zoom-trigger')).not.toBeInTheDocument();
-        expect(within(officeSlot).queryByTestId('pptx-prev-slide-btn')).not.toBeInTheDocument();
+        expect(within(officeSpecific).queryByTestId('pptx-zoom-trigger')).not.toBeInTheDocument();
+        expect(within(officeSpecific).queryByTestId('pptx-prev-slide-btn')).not.toBeInTheDocument();
         expect(within(officeStatus).getByTestId('pptx-prev-slide-btn')).toBeInTheDocument();
         expect(within(officeStatus).getByTestId('pptx-next-slide-btn')).toBeInTheDocument();
         expect(ctrl?.zoomIn).toBeTypeOf('function');
@@ -427,9 +428,8 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
       if (kind === 'spreadsheet') {
         expect(ctrl?.zoomIn).toBeUndefined();
       }
-      assertSingleSourceTooltips(officeSlot);
+      assertSingleSourceTooltips(officeSpecific);
       officeRender.unmount();
-      document.body.removeChild(officeSlot);
       document.body.removeChild(officeStatus);
     }
 
@@ -472,13 +472,11 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
       next_index: null,
     });
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
-    const epubSlot = document.createElement('div');
     const epubStatus = document.createElement('div');
-    document.body.appendChild(epubSlot);
     document.body.appendChild(epubStatus);
     const epubRender = render(
       <I18nextProvider i18n={i18n}>
-        <ShellSlotsProvider menuSlot={epubSlot} statusSlot={epubStatus}>
+        <ShellSlotsProvider statusSlot={epubStatus}>
           <EpubViewer tab={makeDoc(903, 'epub', 'book.epub', 'epub')} />
         </ShellSlotsProvider>
       </I18nextProvider>,
@@ -486,15 +484,19 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     await waitFor(() => {
       expect(frameScreen.getByTestId('epub-more-tools-btn')).toBeInTheDocument();
     });
-    expect(within(epubSlot).queryByTestId('epub-font-zoom-trigger')).not.toBeInTheDocument();
-    expect(within(epubSlot).queryByTestId('epub-search-btn')).not.toBeInTheDocument();
-    expect(within(epubSlot).queryByTestId('epub-zen-btn')).not.toBeInTheDocument();
-    expect(within(epubSlot).queryByTestId('epub-print-btn')).not.toBeInTheDocument();
-    expect(within(epubSlot).queryByTestId('epub-properties-btn')).not.toBeInTheDocument();
-    expect(within(epubSlot).queryByTestId('epub-vertical-step-page')).not.toBeInTheDocument();
-    expect(within(epubSlot).queryByTestId('epub-vertical-step-line')).not.toBeInTheDocument();
-    expect(within(epubSlot).queryByTestId('epub-prev-page-btn')).not.toBeInTheDocument();
-    expect(within(epubSlot).queryByText('Scroll')).not.toBeInTheDocument();
+    const epubBar = screen.getByTestId('viewer-document-bar');
+    const epubSpecific = within(epubBar).getByTestId('docbar-specific-group');
+    expect(within(epubBar).getByTestId('docbar-find-btn')).toBeInTheDocument();
+    expect(within(epubBar).getByTestId('docbar-zoom-trigger')).toBeInTheDocument();
+    expect(within(epubSpecific).queryByTestId('epub-font-zoom-trigger')).not.toBeInTheDocument();
+    expect(within(epubSpecific).queryByTestId('epub-search-btn')).not.toBeInTheDocument();
+    expect(within(epubSpecific).queryByTestId('epub-zen-btn')).not.toBeInTheDocument();
+    expect(within(epubSpecific).queryByTestId('epub-print-btn')).not.toBeInTheDocument();
+    expect(within(epubSpecific).queryByTestId('epub-properties-btn')).not.toBeInTheDocument();
+    expect(within(epubSpecific).queryByTestId('epub-vertical-step-page')).not.toBeInTheDocument();
+    expect(within(epubSpecific).queryByTestId('epub-vertical-step-line')).not.toBeInTheDocument();
+    expect(within(epubSpecific).queryByTestId('epub-prev-page-btn')).not.toBeInTheDocument();
+    expect(within(epubSpecific).queryByText('Scroll')).not.toBeInTheDocument();
     expect(within(epubStatus).getByTestId('epub-prev-page-btn')).toBeInTheDocument();
     expect(within(epubStatus).getByTestId('epub-next-page-btn')).toBeInTheDocument();
     const epubCtrl = getViewportFitController(903);
@@ -502,9 +504,8 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     expect(epubCtrl?.toggleFind).toBeTypeOf('function');
     expect(epubCtrl?.print).toBeTypeOf('function');
     expect(epubCtrl?.openProperties).toBeTypeOf('function');
-    assertSingleSourceTooltips(epubSlot);
+    assertSingleSourceTooltips(epubSpecific);
     epubRender.unmount();
-    document.body.removeChild(epubSlot);
     document.body.removeChild(epubStatus);
 
     // 4. TextViewerControls across Markdown Reader, Code Source, Log Source, and JSON Tree
@@ -596,12 +597,10 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
         hasSelectedTimeRange: false,
         hasSearchHits: false,
       });
-      const textSlot = document.createElement('div');
-      document.body.appendChild(textSlot);
       const wrapRef = createRef<HTMLDivElement>();
       const textRender = render(
         <I18nextProvider i18n={i18n}>
-          <ShellSlotsProvider menuSlot={textSlot} statusSlot={null}>
+          <ShellSlotsProvider statusSlot={null}>
             <TextViewerControls
               info={info}
               wrap={false}
@@ -653,19 +652,20 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
         </I18nextProvider>,
       );
 
-      if (textSlot.querySelectorAll('.ov-md-tool').length > 0) {
-        assertSingleSourceTooltips(textSlot);
+      const textSpecific = screen.getByTestId('docbar-specific-group');
+      if (textSpecific.querySelectorAll('.ov-md-tool').length > 0) {
+        assertSingleSourceTooltips(textSpecific);
       }
-      expect(within(textSlot).queryByTestId('text-zoom-trigger')).not.toBeInTheDocument();
-      expect(within(textSlot).queryByTestId('text-search-toggle-btn')).not.toBeInTheDocument();
-      expect(within(textSlot).queryByTestId('code-outline-toggle-btn')).not.toBeInTheDocument();
+      expect(within(textSpecific).queryByTestId('text-zoom-trigger')).not.toBeInTheDocument();
+      expect(within(textSpecific).queryByTestId('text-search-toggle-btn')).not.toBeInTheDocument();
+      expect(within(textSpecific).queryByTestId('code-outline-toggle-btn')).not.toBeInTheDocument();
       if (cfg.expectWrapBtn) {
-        expect(within(textSlot).getByTestId('text-wrap-toggle-btn')).toBeInTheDocument();
+        expect(within(textSpecific).getByTestId('text-wrap-toggle-btn')).toBeInTheDocument();
       } else {
-        expect(within(textSlot).queryByTestId('text-wrap-toggle-btn')).not.toBeInTheDocument();
+        expect(within(textSpecific).queryByTestId('text-wrap-toggle-btn')).not.toBeInTheDocument();
       }
       if (cfg.expectToolsPopover) {
-        const popover = within(textSlot).getByTestId('log-tools-popover');
+        const popover = within(textSpecific).getByTestId('log-tools-popover');
         expect(within(popover).queryByTestId('md-font-stepper-row')).not.toBeInTheDocument();
         expect(within(popover).queryByTestId('text-zen-btn')).not.toBeInTheDocument();
         expect(within(popover).queryByTestId('md-print-btn')).not.toBeInTheDocument();
@@ -685,12 +685,11 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
           expect(within(popover).queryByTestId('log-mode-toggle-btn')).not.toBeInTheDocument();
         }
       } else {
-        expect(within(textSlot).queryByTestId('log-tools-menu-btn')).not.toBeInTheDocument();
-        expect(within(textSlot).queryByTestId('log-tools-popover')).not.toBeInTheDocument();
+        expect(within(textSpecific).queryByTestId('log-tools-menu-btn')).not.toBeInTheDocument();
+        expect(within(textSpecific).queryByTestId('log-tools-popover')).not.toBeInTheDocument();
       }
 
       textRender.unmount();
-      document.body.removeChild(textSlot);
     }
   });
 });

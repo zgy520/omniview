@@ -144,8 +144,8 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(within(commonMenu).getByText('File')).toBeInTheDocument();
     expect(within(commonMenu).getByText('View')).toBeInTheDocument();
 
-    const contextualMenu = screen.getByTestId('contextual-menu-slot');
-    expect(contextualMenu).toBeEmptyDOMElement();
+    expect(screen.queryByTestId('contextual-menu-slot')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('viewer-document-bar')).not.toBeInTheDocument();
 
     const statusbar = screen.getByTestId('app-statusbar');
     expect(within(statusbar).getByText('Ready')).toBeInTheDocument();
@@ -253,41 +253,54 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(pathEl).toHaveTextContent('D:\\docs\\技术文档');
     expect(pathEl).toHaveAttribute('title', 'D:\\docs\\技术文档\\notes.md');
 
-    // Row 2 contextual menu shows format-specific text controls only (source toggle, width, bookmark);
-    // Find, Zoom, Print, Zen Mode live in the left common main menu bar.
+    // Row 2 application menu stays strictly global (File, View, Home, Open, Snapshot, Command, Settings)
+    // without format-specific controls or jumping Find buttons.
     const commonMenu = screen.getByTestId('common-menu-group');
-    const menuSlot = screen.getByTestId('contextual-menu-slot');
-    const source = await within(menuSlot).findByRole('button', { name: 'Switch to source view' });
-    const iconTools = menuSlot.querySelectorAll('.ov-md-tool');
+    expect(screen.queryByTestId('contextual-menu-slot')).not.toBeInTheDocument();
+    expect(within(commonMenu).queryByTestId('shell-find-btn')).not.toBeInTheDocument();
+
+    // Document-scoped toolbar renders below the tab bar inside the active viewer:
+    // leading side has common document actions (Find, Zoom/Fit capsule, Print);
+    // trailing side has format-specific controls (source toggle, width, bookmark).
+    const docBar = await screen.findByTestId('viewer-document-bar');
+    const docCommon = within(docBar).getByTestId('docbar-common-group');
+    const docSpecific = within(docBar).getByTestId('docbar-specific-group');
+    const source = await within(docSpecific).findByRole('button', { name: 'Switch to source view' });
+    const iconTools = docSpecific.querySelectorAll('.ov-md-tool');
     expect(iconTools).toHaveLength(3);
     for (const button of iconTools) {
       expect(button.querySelector('svg')).not.toBeNull();
       expect(button.textContent).toBe('');
       expect(button).toHaveAccessibleName();
     }
-    expect(within(menuSlot).queryByTestId('text-zoom-trigger')).not.toBeInTheDocument();
-    expect(within(menuSlot).queryByLabelText('Encoding')).not.toBeInTheDocument();
-    expect(within(menuSlot).queryByRole('button', { name: 'Find' })).not.toBeInTheDocument();
-    expect(await within(commonMenu).findByTestId('shell-find-btn')).toBeInTheDocument();
+    expect(within(docBar).queryByLabelText('Encoding')).not.toBeInTheDocument();
+    expect(await within(docCommon).findByTestId('docbar-find-btn')).toBeInTheDocument();
+    expect(within(docCommon).getByTestId('docbar-print-btn')).toBeInTheDocument();
 
-    // Left View menu exposes Chrome-style zoom controls & Zen Mode; Ctrl++ triggers transient zoom toast
+    // Document bar zoom capsule adjusts zoom & resets cleanly; Ctrl++ triggers transient zoom toast
+    expect(within(docCommon).getByTestId('docbar-zoom-trigger')).toHaveTextContent('100%');
+    fireEvent.click(within(docCommon).getByTestId('docbar-zoom-in'));
+    expect(within(docCommon).getByTestId('docbar-zoom-trigger')).toHaveTextContent('107%');
+    fireEvent.click(within(docCommon).getByTestId('docbar-zoom-trigger'));
+    fireEvent.click(within(docCommon).getByTestId('docbar-zoom-reset'));
+    expect(within(docCommon).getByTestId('docbar-zoom-trigger')).toHaveTextContent('100%');
+
+    // Top View menu is strictly global (Zen Mode, Theme, Language) — no document zoom controls
     fireEvent.click(within(commonMenu).getByRole('menuitem', { name: 'View' }));
     const viewPopover = await screen.findByTestId('view-menu-popover');
-    expect(within(viewPopover).getByTestId('view-menu-zoom-label')).toHaveTextContent('100%');
-    fireEvent.click(within(viewPopover).getByTestId('view-menu-zoom-in'));
-    expect(within(viewPopover).getByTestId('view-menu-zoom-label')).toHaveTextContent('107%');
-    fireEvent.click(within(viewPopover).getByTestId('view-menu-zoom-reset'));
-    expect(within(viewPopover).getByTestId('view-menu-zoom-label')).toHaveTextContent('100%');
+    expect(within(viewPopover).queryByTestId('view-menu-zoom-label')).not.toBeInTheDocument();
     expect(within(viewPopover).getByTestId('view-menu-zen-btn')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
 
     fireEvent.keyDown(window, { key: '=', ctrlKey: true });
     expect(await screen.findByTestId('shell-zoom-toast')).toHaveTextContent('107%');
 
-    // Left File menu exposes Print for Markdown Reader
+    // Top File menu holds cross-format file actions (including Reload) and excludes document Print/Properties
     fireEvent.click(within(commonMenu).getByRole('menuitem', { name: 'File' }));
     const filePopover = await screen.findByTestId('file-menu-popover');
-    expect(within(filePopover).getByTestId('file-menu-print-btn')).toBeInTheDocument();
+    expect(within(filePopover).getByTestId('file-menu-reload-btn')).toBeInTheDocument();
+    expect(within(filePopover).queryByTestId('file-menu-print-btn')).not.toBeInTheDocument();
+    expect(within(filePopover).queryByTestId('file-menu-properties-btn')).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
 
     // Restore the global side preference, then change it with this outline open.
@@ -310,9 +323,9 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     // Markdown files open in Reader View by default; switching to Source reveals line indicator
     fireEvent.click(source);
     expect(within(statusbar).getByText('Ln 1')).toBeInTheDocument();
-    expect(within(menuSlot).getByTestId('text-wrap-toggle-btn')).toBeInTheDocument();
-    fireEvent.click(within(menuSlot).getByRole('button', { name: 'More' }));
-    expect(within(menuSlot).getByRole('menuitem', { name: /Go To/ })).toBeInTheDocument();
+    expect(within(docSpecific).getByTestId('text-wrap-toggle-btn')).toBeInTheDocument();
+    fireEvent.click(within(docSpecific).getByRole('button', { name: 'More' }));
+    expect(within(docSpecific).getByRole('menuitem', { name: /Go To/ })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
 
     const encodingSelect = within(statusbar).getByLabelText('Encoding') as HTMLSelectElement;
@@ -342,31 +355,30 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
       expect(within(statusbar).queryByTestId('status-encoding-reset')).not.toBeInTheDocument();
     });
 
-    // 2. Switch to Image tab -> title/path, Row 2 menu, and bottom status swap cleanly
+    // 2. Switch to Image tab -> top menu stays stable, document bar and status swap cleanly
+    const topButtonCountBefore = within(commonMenu).getAllByRole('button').length;
     const imageTabBtn = screen.getByText('hero shot.png').closest('button');
     expect(imageTabBtn).toHaveClass('cursor-pointer');
     fireEvent.click(screen.getByText('hero shot.png'));
 
     expect(await screen.findByTestId('titlebar-filename')).toHaveTextContent('hero shot.png');
     expect(screen.getByTestId('titlebar-filepath')).toHaveTextContent('E:\\photos\\2026');
+    expect(within(commonMenu).getAllByRole('button')).toHaveLength(topButtonCountBefore);
 
+    const imgDocBar = await screen.findByTestId('viewer-document-bar');
     await waitFor(() => {
-      expect(within(menuSlot).queryByTestId('image-zoom-preset-btn')).not.toBeInTheDocument();
-      expect(within(menuSlot).getByTestId('image-more-tools-btn')).toBeInTheDocument();
+      expect(within(imgDocBar).getByTestId('image-more-tools-btn')).toBeInTheDocument();
     });
-    expect(within(commonMenu).queryByTestId('shell-find-btn')).not.toBeInTheDocument();
-    fireEvent.click(within(commonMenu).getByRole('menuitem', { name: 'File' }));
-    const imgFilePopover = await screen.findByTestId('file-menu-popover');
-    expect(within(imgFilePopover).getByTestId('file-menu-print-btn')).toBeInTheDocument();
-    expect(within(imgFilePopover).getByTestId('file-menu-properties-btn')).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(within(menuSlot).queryByLabelText('Encoding')).not.toBeInTheDocument();
+    expect(within(imgDocBar).queryByTestId('docbar-find-btn')).not.toBeInTheDocument();
+    expect(within(imgDocBar).getByTestId('docbar-print-btn')).toBeInTheDocument();
+    expect(within(imgDocBar).getByTestId('docbar-properties-btn')).toBeInTheDocument();
+    expect(within(imgDocBar).queryByLabelText('Encoding')).not.toBeInTheDocument();
     expect(await within(statusbar).findByText('1600 × 1200 · PNG')).toBeInTheDocument();
 
-    // 3. Return to Home -> contextual menu clears, status bar returns to Ready
+    // 3. Return to Home -> document bar disappears, status bar returns to Ready
     fireEvent.click(screen.getByLabelText('Home'));
     expect(screen.queryByTestId('titlebar-filepath')).not.toBeInTheDocument();
-    expect(screen.getByTestId('contextual-menu-slot')).toBeEmptyDOMElement();
+    expect(screen.queryByTestId('viewer-document-bar')).not.toBeInTheDocument();
     expect(within(statusbar).getByText('Ready')).toBeInTheDocument();
   });
 

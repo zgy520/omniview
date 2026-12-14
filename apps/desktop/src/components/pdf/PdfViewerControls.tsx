@@ -13,7 +13,8 @@ import {
   IconRotateCw,
   IconSplitPane,
 } from '../Icons';
-import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
+import { ViewerStatusItems } from '../ShellSlots';
+import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
 import { ViewerStepper } from '../ViewerStepper';
 import type { PdfRotation } from './pdfGeometry';
@@ -31,6 +32,7 @@ const LAYOUT_BUTTONS: { id: PdfLayoutMode; key: string }[] = [
 ];
 
 export interface PdfViewerControlsProps {
+  docId?: number;
   interactionMode: PdfInteractionMode;
   onSetInteractionMode: (mode: PdfInteractionMode) => void;
   layout: PdfLayoutMode;
@@ -71,6 +73,7 @@ export interface PdfViewerControlsProps {
 }
 
 export function PdfViewerControls({
+  docId,
   interactionMode,
   onSetInteractionMode,
   layout,
@@ -137,8 +140,8 @@ export function PdfViewerControls({
 
   return (
     <>
-      {/* Document-Specific Menu Bar Controls */}
-      <ViewerMenuControls>
+      {/* Document-Specific Toolbar */}
+      <ViewerDocumentBar docId={docId}>
         {/* 1. View & Layout Popover (Icon-only trigger matching EPUB & Image) */}
         <div ref={viewMenuWrapRef} className="relative shrink-0">
           <button
@@ -440,7 +443,7 @@ export function PdfViewerControls({
                 <kbd className="ov-kbd">F5</kbd>
               </button>
         </ViewerMoreMenu>
-      </ViewerMenuControls>
+      </ViewerDocumentBar>
 
       {/* Document-Specific Bottom Status Items (Shared Stepper ‹ Page X / Y › + Active Badges) */}
       <ViewerStatusItems>
