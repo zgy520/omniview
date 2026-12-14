@@ -51,6 +51,9 @@ export function PptxStageView({
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
   const stageViewportRef = useRef<HTMLDivElement | null>(null);
+  const slideStageRef = useRef<HTMLDivElement | null>(null);
+  const presentSlideStageRef = useRef<HTMLDivElement | null>(null);
+  const presentationOverlayRef = useRef<HTMLDivElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -58,6 +61,10 @@ export function PptxStageView({
   const [navOpen, setNavOpen] = useState<boolean>(info.slide_count > 1);
   const [notesOpen, setNotesOpen] = useState<boolean>(false);
   const [presenting, setPresenting] = useState<boolean>(false);
+  const [presentViewport, setPresentViewport] = useState<{ w: number; h: number }>({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    h: typeof window !== 'undefined' ? window.innerHeight : 720,
+  });
   const [zoomFactor, setZoomFactor] = useState<number>(1);
   const zoomFactorRef = useRef<number>(zoomFactor);
   zoomFactorRef.current = zoomFactor;
@@ -66,6 +73,7 @@ export function PptxStageView({
   // Search state
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [activeSearchQuery, setActiveSearchQuery] = useState<string>('');
   const [searchHits, setSearchHits] = useState<PptxSearchHit[]>([]);
   const [searchTotalHits, setSearchTotalHits] = useState<number>(0);
   const [searchTruncated, setSearchTruncated] = useState<boolean>(false);
@@ -106,10 +114,39 @@ export function PptxStageView({
 
   useEffect(() => {
     if (!presenting) return;
-    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+    let active = true;
+    const el = presentationOverlayRef.current;
+    const syncViewport = () => {
+      setPresentViewport({
+        w: el?.clientWidth || window.innerWidth || 1280,
+        h: el?.clientHeight || window.innerHeight || 720,
+      });
+    };
+    syncViewport();
+    if (el && typeof el.requestFullscreen === 'function') {
+      void el.requestFullscreen().catch(() => {});
+    }
+    const onFsChange = () => {
+      syncViewport();
+      if (active && !document.fullscreenElement) {
+        setPresenting(false);
+      }
+    };
+    window.addEventListener('resize', syncViewport);
+    document.addEventListener('fullscreenchange', onFsChange);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.MODE, () => {
       setPresenting(false);
       return true;
     });
+    return () => {
+      active = false;
+      unregisterDismiss();
+      window.removeEventListener('resize', syncViewport);
+      document.removeEventListener('fullscreenchange', onFsChange);
+      if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        void document.exitFullscreen().catch(() => {});
+      }
+    };
   }, [presenting]);
 
   const isDefaultZoom = Math.abs(zoomFactor - 1) < 0.01;
@@ -227,6 +264,7 @@ export function PptxStageView({
       const seq = ++searchSeqRef.current;
       if (!q) {
         searchedQueryRef.current = '';
+        setActiveSearchQuery('');
         setSearchHits([]);
         setSearchTotalHits(0);
         setSearchTruncated(false);
@@ -238,6 +276,7 @@ export function PptxStageView({
         const res = await engineClient.officeSearchPptx(docId, q, false, 200);
         if (searchSeqRef.current !== seq) return;
         searchedQueryRef.current = q;
+        setActiveSearchQuery(q);
         setSearchError(false);
         setSearchHits(res.hits);
         setSearchTotalHits(res.total_hits);
@@ -249,6 +288,7 @@ export function PptxStageView({
       } catch {
         if (searchSeqRef.current !== seq) return;
         searchedQueryRef.current = '';
+        setActiveSearchQuery('');
         setSearchHits([]);
         setSearchTotalHits(0);
         setSearchTruncated(false);
@@ -289,6 +329,62 @@ export function PptxStageView({
     return rewriteOfficeMediaHtml(activeSlide.html, docId);
   }, [activeSlide?.html, docId]);
 
+  // Clear CSS Custom Highlights on unmount.
+  useEffect(() => {
+    return () => {
+      if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
+        CSS.highlights.delete('ov-office-hit');
+        CSS.highlights.delete('ov-office-hit-active');
+      }
+    };
+  }, []);
+
+  // Highlight in-slide search matches via CSS Custom Highlight API without mutating slide DOM layout.
+  useEffect(() => {
+    const clearHighlights = () => {
+      if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
+        CSS.highlights.delete('ov-office-hit');
+        CSS.highlights.delete('ov-office-hit-active');
+      }
+    };
+    const q = activeSearchQuery.trim().toLowerCase();
+    const stageEl = presenting ? presentSlideStageRef.current : slideStageRef.current;
+    if (!searchOpen || !q || !stageEl || !slideHtmlWithMedia) {
+      clearHighlights();
+      return;
+    }
+
+    const ranges: Range[] = [];
+    const walker = document.createTreeWalker(stageEl, NodeFilter.SHOW_TEXT);
+    let node: Node | null = walker.nextNode();
+    while (node && ranges.length < 500) {
+      const txt = node.nodeValue ?? '';
+      if (txt) {
+        const lower = txt.toLowerCase();
+        let pos = 0;
+        while (pos <= lower.length - q.length && ranges.length < 500) {
+          const found = lower.indexOf(q, pos);
+          if (found < 0) break;
+          const r = document.createRange();
+          r.setStart(node, found);
+          r.setEnd(node, found + q.length);
+          ranges.push(r);
+          pos = found + Math.max(1, q.length);
+        }
+      }
+      node = walker.nextNode();
+    }
+
+    if (typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined') {
+      if (ranges.length > 0) {
+        CSS.highlights.set('ov-office-hit', new Highlight(...ranges));
+        CSS.highlights.set('ov-office-hit-active', new Highlight(ranges[0]));
+      } else {
+        clearHighlights();
+      }
+    }
+  }, [searchOpen, activeSearchQuery, slideHtmlWithMedia, presenting]);
+
   const fitScale = useMemo(() => {
     const availW = Math.max(240, viewportSize.w - 48);
     const availH = Math.max(180, viewportSize.h - 48);
@@ -297,10 +393,11 @@ export function PptxStageView({
   }, [viewportSize.w, viewportSize.h, canvasW, canvasH, zoomFactor]);
 
   const presentScale = useMemo(() => {
-    const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const winH = typeof window !== 'undefined' ? window.innerHeight : 720;
-    return Math.max(0.3, Math.min((winW - 32) / canvasW, (winH - 32) / canvasH));
-  }, [canvasW, canvasH]);
+    return Math.max(
+      0.3,
+      Math.min((presentViewport.w - 32) / canvasW, (presentViewport.h - 32) / canvasH),
+    );
+  }, [presentViewport.w, presentViewport.h, canvasW, canvasH]);
 
   const totalSlidesFmt = new Intl.NumberFormat(i18n.language).format(info.slide_count);
   const currentSlideFmt = new Intl.NumberFormat(i18n.language).format(slideIndex + 1);
@@ -491,6 +588,7 @@ export function PptxStageView({
               className="relative shrink-0 overflow-hidden rounded-sm border border-[var(--ov-border-subtle)] bg-white shadow-md"
             >
               <div
+                ref={slideStageRef}
                 data-testid="pptx-slide-stage"
                 style={{
                   width: `${canvasW}px`,
@@ -501,7 +599,7 @@ export function PptxStageView({
                 className="ov-office-slide ov-office-slide-canvas relative overflow-hidden bg-white text-neutral-900"
                 dangerouslySetInnerHTML={{ __html: slideHtmlWithMedia }}
               />
-              {!activeSlide && (
+              {(!activeSlide || slideLoadError) && (
                 <div
                   data-testid={slideLoadError ? 'office-slide-error' : 'office-slide-loading'}
                   className="absolute inset-0 flex flex-col items-center-safe justify-center-safe gap-3 bg-white text-sm text-neutral-600"
@@ -566,6 +664,7 @@ export function PptxStageView({
 
       {presenting && (
         <div
+          ref={presentationOverlayRef}
           data-testid="pptx-presentation-overlay"
           onClick={onNextSlide}
           className="fixed inset-0 z-50 flex items-center-safe justify-center-safe overflow-auto bg-black p-4"
@@ -578,6 +677,7 @@ export function PptxStageView({
             className="relative shrink-0 overflow-hidden bg-white shadow-2xl"
           >
             <div
+              ref={presentSlideStageRef}
               style={{
                 width: `${canvasW}px`,
                 height: `${canvasH}px`,

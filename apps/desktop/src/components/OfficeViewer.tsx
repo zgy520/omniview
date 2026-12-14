@@ -23,6 +23,9 @@ interface OfficeViewerProps {
   tab: DocOpenResponse;
 }
 
+const MAX_PPTX_SLIDE_CACHE = 12;
+const PPTX_PREFETCH_DELAY_MS = 60;
+
 export function OfficeViewer({ tab }: OfficeViewerProps) {
   const { t } = useTranslation('common');
   const saved =
@@ -43,6 +46,8 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   const [slideRetryNonce, setSlideRetryNonce] = useState<number>(0);
   const infoSeqRef = useRef<number>(0);
   const slideSeqRef = useRef<number>(0);
+  const slideCacheRef = useRef<Map<number, PptxSlideContent>>(new Map());
+  const slidePrefetchInFlightRef = useRef<Set<number>>(new Set());
   const [outlineOpen, setOutlineOpen] = useState<boolean>(saved?.outlineOpen ?? false);
   const [paragraphIndex, setParagraphIndex] = useState<number>(
     saved?.paragraphIndex ?? initialAnchorPara,
@@ -219,25 +224,96 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     persistOfficeState,
   ]);
 
-  // Load active PPTX slide. Clear the previous slide first so a slow or
-  // failed load never shows the wrong page; sequence-guarded against races.
+  const cachePptxSlide = useCallback((slide: PptxSlideContent) => {
+    const cache = slideCacheRef.current;
+    cache.delete(slide.slide_index);
+    cache.set(slide.slide_index, slide);
+    while (cache.size > MAX_PPTX_SLIDE_CACHE) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }, []);
+
+  // Reset per-document PPTX slide cache when switching documents.
+  useEffect(() => {
+    slideCacheRef.current.clear();
+    slidePrefetchInFlightRef.current.clear();
+  }, [tab.doc_id]);
+
+  // Load active PPTX slide with double-buffering: keep the previous slide visible while
+  // the next slide loads (zero white flash), serve cached slides synchronously, and clear
+  // stale content only on load failure so errors never masquerade as the wrong slide.
   useEffect(() => {
     if (!info || info.kind !== 'pptx') return;
     const seq = ++slideSeqRef.current;
-    setActiveSlide((prev) => (prev?.slide_index === slideIndex ? prev : null));
+    const cached = slideCacheRef.current.get(slideIndex);
+    if (cached && slideRetryNonce === 0) {
+      slideCacheRef.current.delete(slideIndex);
+      slideCacheRef.current.set(slideIndex, cached);
+      setSlideError(false);
+      setActiveSlide(cached);
+      return;
+    }
     setSlideError(false);
     void engineClient
       .officeGetSlide(tab.doc_id, slideIndex)
       .then((res) => {
-        if (slideSeqRef.current === seq) setActiveSlide(res);
+        cachePptxSlide(res);
+        if (slideSeqRef.current === seq) {
+          setActiveSlide(res);
+        }
       })
       .catch(() => {
-        if (slideSeqRef.current === seq) setSlideError(true);
+        if (slideSeqRef.current === seq) {
+          setActiveSlide(null);
+          setSlideError(true);
+        }
       });
     return () => {
       slideSeqRef.current += 1;
     };
-  }, [tab.doc_id, info, slideIndex, slideRetryNonce]);
+  }, [tab.doc_id, info, slideIndex, slideRetryNonce, cachePptxSlide]);
+
+  // Background prefetch of the next slide after a short settle delay so rapid stepping skips
+  // intermediate pages while normal forward reading hits the cache instantaneously.
+  useEffect(() => {
+    if (!info || info.kind !== 'pptx' || slideError) return;
+    if (!activeSlide || activeSlide.slide_index !== slideIndex) return;
+    const nextIdx = slideIndex + 1;
+    if (nextIdx >= info.slide_count) return;
+    if (slideCacheRef.current.has(nextIdx) || slidePrefetchInFlightRef.current.has(nextIdx)) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (
+        cancelled ||
+        slideCacheRef.current.has(nextIdx) ||
+        slidePrefetchInFlightRef.current.has(nextIdx)
+      ) {
+        return;
+      }
+      slidePrefetchInFlightRef.current.add(nextIdx);
+      void engineClient
+        .officeGetSlide(tab.doc_id, nextIdx)
+        .then((res) => {
+          if (!cancelled) {
+            cachePptxSlide(res);
+          }
+        })
+        .catch(() => {
+          // Best-effort prefetch; explicit navigation handles retries/errors.
+        })
+        .finally(() => {
+          slidePrefetchInFlightRef.current.delete(nextIdx);
+        });
+    }, PPTX_PREFETCH_DELAY_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab.doc_id, info, slideIndex, activeSlide, slideError, cachePptxSlide]);
 
   // PPTX keyboard navigation
   useEffect(() => {
@@ -359,7 +435,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       docId={tab.doc_id}
       info={info}
       slideIndex={slideIndex}
-      activeSlide={activeSlide?.slide_index === slideIndex ? activeSlide : null}
+      activeSlide={slideError ? null : activeSlide}
       slideLoadError={slideError}
       onRetrySlide={() => setSlideRetryNonce((n) => n + 1)}
       onSelectSlide={setSlideIndex}

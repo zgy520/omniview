@@ -1408,4 +1408,167 @@ describe('OfficeViewer component', () => {
     unmount();
   });
 
+  it('R1-B: PPTX double-buffers slide switches, prefetches next slide, uses true fullscreen, and highlights in-slide search hits', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'pptx',
+        title: 'deck-r1b.pptx',
+        format_ext: 'pptx',
+        slide_count: 3,
+        canvas_width: 960,
+        canvas_height: 540,
+        slides: [
+          { slide_index: 0, title: 'Slide One' },
+          { slide_index: 1, title: 'Slide Two' },
+          { slide_index: 2, title: 'Slide Three' },
+        ],
+        aspect_ratio: 16 / 9,
+      }),
+    );
+
+    let resolveSlide2!: (val: {
+      slide_index: number;
+      title: string;
+      html: string;
+      aspect_ratio: number;
+      canvas_width: number;
+      canvas_height: number;
+      notes: string | null;
+    }) => void;
+    const getSlideSpy = vi
+      .spyOn(engineClient, 'officeGetSlide')
+      .mockImplementation((_docId, idx) => {
+        if (idx === 2) {
+          return new Promise((resolve) => {
+            resolveSlide2 = resolve;
+          });
+        }
+        return Promise.resolve({
+          slide_index: idx,
+          title: idx === 0 ? 'Slide One' : 'Slide Two',
+          html:
+            idx === 0
+              ? '<h2>Slide One Body</h2>'
+              : '<h2>Slide Two Body</h2><p>Target OmniKeyword match here</p>',
+          aspect_ratio: 16 / 9,
+          canvas_width: 960,
+          canvas_height: 540,
+          notes: null,
+        });
+      });
+
+    vi.spyOn(engineClient, 'officeSearchPptx').mockResolvedValue({
+      hits: [{ slide_index: 1, title: 'Slide Two', snippet: 'Target OmniKeyword match here' }],
+      total_hits: 1,
+      truncated: false,
+    });
+
+    // Stub CSS Custom Highlight API for jsdom
+    const highlightMap = new Map<string, { ranges: Range[] }>();
+    const origCss = (globalThis as Record<string, unknown>).CSS;
+    const origHighlight = (globalThis as Record<string, unknown>).Highlight;
+    class FakeHighlight {
+      ranges: Range[];
+      constructor(...ranges: Range[]) {
+        this.ranges = ranges;
+      }
+    }
+    (globalThis as Record<string, unknown>).CSS = {
+      highlights: {
+        set: (name: string, val: { ranges: Range[] }) => highlightMap.set(name, val),
+        delete: (name: string) => highlightMap.delete(name),
+      },
+    };
+    (globalThis as Record<string, unknown>).Highlight = FakeHighlight;
+
+    const origReqFs = HTMLElement.prototype.requestFullscreen;
+    const reqFsSpy = vi.fn().mockResolvedValue(undefined);
+    HTMLElement.prototype.requestFullscreen = reqFsSpy;
+
+    try {
+      const { unmount } = render(
+        <I18nextProvider i18n={i18n}>
+          <OfficeViewer
+            tab={{ ...baseOfficeTab, doc_id: 86, uri: 'file:///D:/offices/deck-r1b.pptx' }}
+          />
+        </I18nextProvider>,
+      );
+
+      expect(await screen.findByText('Slide One Body')).toBeInTheDocument();
+
+      // Next slide (index 1) prefetches automatically after 60ms settle delay
+      await waitFor(() => {
+        expect(getSlideSpy).toHaveBeenCalledWith(86, 1);
+      });
+      const callsBeforeClickSlide1 = getSlideSpy.mock.calls.filter((c) => c[1] === 1).length;
+      expect(callsBeforeClickSlide1).toBe(1);
+
+      // Stepping to prefetched Slide 1 hits cache immediately without extra IPC or loading overlay
+      fireEvent.click(screen.getByText('Slide Two'));
+      expect(screen.getByText('Slide Two Body')).toBeInTheDocument();
+      expect(screen.queryByTestId('office-slide-loading')).not.toBeInTheDocument();
+      expect(getSlideSpy.mock.calls.filter((c) => c[1] === 1).length).toBe(1);
+
+      // Wait briefly for Slide 2 prefetch request to register, then click Slide 2 while still pending
+      fireEvent.click(screen.getByText('Slide Three'));
+      // Double-buffering keeps Slide Two visible while Slide Three is loading (zero white flash)
+      expect(screen.getByText('Slide Two Body')).toBeInTheDocument();
+      expect(screen.queryByTestId('office-slide-loading')).not.toBeInTheDocument();
+
+      await act(async () => {
+        resolveSlide2({
+          slide_index: 2,
+          title: 'Slide Three',
+          html: '<h2>Slide Three Body</h2>',
+          aspect_ratio: 16 / 9,
+          canvas_width: 960,
+          canvas_height: 540,
+          notes: null,
+        });
+      });
+      expect(await screen.findByText('Slide Three Body')).toBeInTheDocument();
+
+      // Search jumps back to Slide Two and highlights matched text via CSS.highlights
+      fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+      const searchBar = await screen.findByTestId('office-search-bar');
+      const input = searchBar.querySelector('input')!;
+      fireEvent.change(input, { target: { value: 'OmniKeyword' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      await waitFor(() => {
+        expect(screen.getByText('Slide Two Body')).toBeInTheDocument();
+        expect(highlightMap.has('ov-office-hit')).toBe(true);
+        expect(highlightMap.has('ov-office-hit-active')).toBe(true);
+      });
+      const hitRange = highlightMap.get('ov-office-hit')?.ranges[0];
+      expect(hitRange?.toString()).toBe('OmniKeyword');
+
+      // Closing search clears CSS highlights
+      fireEvent.keyDown(input, { key: 'Escape' });
+      await waitFor(() => {
+        expect(highlightMap.has('ov-office-hit')).toBe(false);
+        expect(highlightMap.has('ov-office-hit-active')).toBe(false);
+      });
+
+      // Presentation mode requests native Web Fullscreen and exits on fullscreenchange(null)
+      fireEvent.click(screen.getByTestId('pptx-present-btn'));
+      expect(await screen.findByTestId('pptx-presentation-overlay')).toBeInTheDocument();
+      expect(reqFsSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        document.dispatchEvent(new Event('fullscreenchange'));
+      });
+      expect(screen.queryByTestId('pptx-presentation-overlay')).not.toBeInTheDocument();
+
+      unmount();
+    } finally {
+      HTMLElement.prototype.requestFullscreen = origReqFs;
+      (globalThis as Record<string, unknown>).CSS = origCss;
+      (globalThis as Record<string, unknown>).Highlight = origHighlight;
+    }
+  });
+
 });
