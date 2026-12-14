@@ -1,6 +1,11 @@
 let globalRequestSeq = 100;
 
-/** Monotonic cross-tab request ID generator preventing cancellation ID collisions between tabs. */
+/**
+ * The only source of engine request IDs. The engine keeps one registry for the whole app: a
+ * duplicate ID cancels the task already holding it, and a cancel for an ID that is not running
+ * cancels a task registered with that ID in the next 30 seconds. Every cancellable request must
+ * therefore take its ID from here, never from a separate counter.
+ */
 export function nextEngineRequestId(): number {
   globalRequestSeq += 1;
   return globalRequestSeq;

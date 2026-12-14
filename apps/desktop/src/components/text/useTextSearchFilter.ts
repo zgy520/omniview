@@ -9,7 +9,7 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from 'react';
-import { engineClient } from '../../services/engineClient';
+import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import type { AnchorCoordinate } from '../../types/core';
 import type {
   FilterCombineMode,
@@ -34,14 +34,6 @@ import {
 import type { FilterChipItem } from './utils/textViewerHelpers';
 import type { LatestTaskCoalescer } from './utils/viewportCoalescer';
 import type { GroupedSearchHitRow } from './SearchResultsDrawer';
-
-// Shared across all TextViewer tabs and request types (search, filter, findNext)
-// so concurrent or sequential calls never collide in the engine's global TaskCancelRegistry.
-let nextTextRequestId = 0;
-function allocateTextRequestId(): number {
-  nextTextRequestId += 1;
-  return nextTextRequestId;
-}
 import type { TextSearchCompleted } from '../../generated/text';
 import type { TextTimeRange } from './useTextTimeline';
 
@@ -397,7 +389,7 @@ export function useTextSearchFilter({
       if (activeFilterIdRef.current > 0) {
         void engineClient.requestCancel(activeFilterIdRef.current);
       }
-      const nextFilterId = allocateTextRequestId();
+      const nextFilterId = nextEngineRequestId();
       activeFilterIdRef.current = nextFilterId;
       if (wasActive) {
         void engineClient
@@ -430,7 +422,7 @@ export function useTextSearchFilter({
     cancelPendingSearchTimers();
     if (activeSearchIdRef.current > 0) {
       void engineClient.requestCancel(activeSearchIdRef.current);
-      activeSearchIdRef.current = allocateTextRequestId();
+      activeSearchIdRef.current = nextEngineRequestId();
     }
     pendingHitBatchRef.current = [];
     if (hitFlushTimerRef.current !== null) {
@@ -484,7 +476,7 @@ export function useTextSearchFilter({
         if (activeSearchIdRef.current > 0) {
           await engineClient.requestCancel(activeSearchIdRef.current);
         }
-        const nextId = allocateTextRequestId();
+        const nextId = nextEngineRequestId();
         activeSearchIdRef.current = nextId;
         pendingHitBatchRef.current = [];
         if (hitFlushTimerRef.current !== null) {
@@ -583,13 +575,13 @@ export function useTextSearchFilter({
       if (activeSearchIdRef.current > 0) {
         await engineClient.requestCancel(activeSearchIdRef.current);
       }
-      activeSearchIdRef.current = allocateTextRequestId();
+      activeSearchIdRef.current = nextEngineRequestId();
       setSearchScanning(false);
       setSearchOutcome(null);
       if (activeFilterIdRef.current > 0) {
         await engineClient.requestCancel(activeFilterIdRef.current);
       }
-      const nextFilterId = allocateTextRequestId();
+      const nextFilterId = nextEngineRequestId();
       activeFilterIdRef.current = nextFilterId;
       setExpandedContexts({});
       const effectiveRange =
@@ -729,7 +721,7 @@ export function useTextSearchFilter({
           if (activeFilterIdRef.current > 0) {
             await engineClient.requestCancel(activeFilterIdRef.current);
           }
-          const nextFilterId = allocateTextRequestId();
+          const nextFilterId = nextEngineRequestId();
           activeFilterIdRef.current = nextFilterId;
           try {
             const summary = await engineClient.textFilterApply(
@@ -1175,7 +1167,7 @@ export function useTextSearchFilter({
       if (findNextIdRef.current > 0) {
         void engineClient.requestCancel(findNextIdRef.current);
       }
-      const findNextId = allocateTextRequestId();
+      const findNextId = nextEngineRequestId();
       findNextIdRef.current = findNextId;
       const targetLine = await engineClient
         .textFindNext(docId, rule.pattern, fromLine, backward, rule.caseSensitive, findNextId)

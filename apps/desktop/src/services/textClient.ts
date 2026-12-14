@@ -277,7 +277,7 @@ export const textClient = {
   async textGetMinimap(
     docId: number,
     bucketCount = 96,
-    requestId = 1,
+    requestId = 0,
   ): Promise<TextMinimapResponse> {
     if (!isTauriRuntime()) {
       return { total_lines: 0, buckets: [], sampled: false,
@@ -294,7 +294,7 @@ export const textClient = {
   async textGetTimeHistogram(
     docId: number,
     bucketCount = 48,
-    requestId = 1,
+    requestId = 0,
     opts?: {
       startTsMs?: number | null;
       endTsMs?: number | null;

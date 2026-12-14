@@ -1,13 +1,12 @@
 import {
   useCallback,
   useEffect,
-  useRef,
   useState,
   type Dispatch,
   type MutableRefObject,
   type SetStateAction,
 } from 'react';
-import { engineClient } from '../../services/engineClient';
+import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import type {
   FilterCombineMode,
   TextDocumentInfo,
@@ -76,20 +75,18 @@ export function useTextTimeline({
   actionsRef,
 }: UseTextTimelineParams) {
   const [minimap, setMinimap] = useState<TextMinimapResponse | null>(null);
-  const minimapSeqRef = useRef<number>(900_000);
 
   const [histogramOpen, setHistogramOpen] = useState<boolean>(false);
   const [histogram, setHistogram] = useState<TextTimeHistogramResponse | null>(null);
   const [histogramLoading, setHistogramLoading] = useState<boolean>(false);
   const [histogramZoomStack, setHistogramZoomStack] = useState<TextTimeRange[]>([]);
   const [selectedTimeRange, setSelectedTimeRange] = useState<TextTimeRange | null>(null);
-  const histogramSeqRef = useRef<number>(950_000);
 
   // Fetch minimap density ticks on document index/mode updates (skip during active filter to avoid redundant disk scan)
   useEffect(() => {
     if (!info || info.total_lines === 0 || isFilterActive) return;
     let cancelled = false;
-    const reqId = ++minimapSeqRef.current;
+    const reqId = nextEngineRequestId();
     void engineClient
       .textGetMinimap(docId, 96, reqId)
       .then((res) => {
@@ -134,7 +131,7 @@ export function useTextTimeline({
     if (!histogramOpen || !info || info.total_lines === 0) return;
     if (filterHistogramKey === 'pending') return;
     let cancelled = false;
-    const reqId = ++histogramSeqRef.current;
+    const reqId = nextEngineRequestId();
     setHistogramLoading(true);
     const hasCustomOpts = Boolean(activeHistogramZoom) || hasNonTimeFilterCriteria;
     const fetchPromise = hasCustomOpts
