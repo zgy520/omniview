@@ -71,6 +71,10 @@ import {
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
+import {
+  registerViewerCommandProvider,
+  type ViewerPaletteCommand,
+} from '../utils/commandRegistry';
 import type { AnchorCoordinate, DocOpenResponse } from '../types/core';
 import type {
   PdfContentBox,
@@ -1841,6 +1845,58 @@ export function PdfViewer({
       propertiesLabelKey: 'pdf_viewer.properties_title',
     });
   }, [tab.doc_id, fitMode]);
+
+  const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
+  paletteCommandsRef.current = () => {
+    if (!isDocReady) return [];
+    return [
+      {
+        id: 'pdf-split',
+        label: t('pdf_viewer.split_pane_title'),
+        keywords: 'split compare',
+        run: () => setSplitOpen((v) => !v),
+      },
+      {
+        id: 'pdf-presentation',
+        label: t('pdf_viewer.presentation_mode'),
+        shortcut: 'F5',
+        keywords: 'presentation fullscreen slide',
+        run: () => setPresentationOpen(true),
+      },
+      {
+        id: 'pdf-rotate-cw',
+        label: t('pdf_viewer.rotate_cw'),
+        shortcut: ']',
+        keywords: 'rotate clockwise',
+        run: () => rotateBy(90),
+      },
+      {
+        id: 'pdf-rotate-ccw',
+        label: t('pdf_viewer.rotate_ccw'),
+        shortcut: '[',
+        keywords: 'rotate counterclockwise',
+        run: () => rotateBy(-90),
+      },
+      {
+        id: 'pdf-reading-guide',
+        label: t('pdf_viewer.reading_guide_tooltip'),
+        shortcut: 'G',
+        keywords: 'guide ruler focus',
+        run: () => setReadingGuideOpen((v) => !v),
+      },
+      {
+        id: 'pdf-bookmark',
+        label: t('pdf_viewer.bookmark_add'),
+        shortcut: 'Ctrl+D',
+        keywords: 'bookmark',
+        run: () => void docActions.addBookmarkForPage(latestRef.current.currentPage),
+      },
+    ];
+  };
+
+  useEffect(() => {
+    return registerViewerCommandProvider(tab.doc_id, () => paletteCommandsRef.current());
+  }, [tab.doc_id]);
 
   function handleStageDoubleClick(e: ReactMouseEvent<HTMLDivElement>) {
     if (!isDocReady) return;

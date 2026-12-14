@@ -997,7 +997,9 @@
     "action_open_default_app": "用默认软件打开当前文件",
     "action_close_tab": "关闭当前标签页 (Ctrl+W)",
     "action_entitlement": "订阅权益与广告隐私设置",
-    "action_snapshot": "区域截图与标注 ({shortcut})"
+    "action_snapshot": "区域截图与标注 ({shortcut})",
+    "group_viewer": "当前文档",
+    "group_settings": "设置"
   },
   "snapshot": {
     "trigger_tooltip": "区域截图与标注 ({shortcut})",

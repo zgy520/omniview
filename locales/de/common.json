@@ -997,7 +997,9 @@
     "action_open_default_app": "Aktive Datei mit Standard-App öffnen",
     "action_close_tab": "Aktiven Tab schließen (Ctrl+W)",
     "action_entitlement": "Abo- & Werbedatenschutz-Einstellungen",
-    "action_snapshot": "Screenshot & Markierungen ({shortcut})"
+    "action_snapshot": "Screenshot & Markierungen ({shortcut})",
+    "group_viewer": "Aktuelles Dokument",
+    "group_settings": "Einstellungen"
   },
   "snapshot": {
     "trigger_tooltip": "Screenshot & Markierungen ({shortcut})",

@@ -997,7 +997,9 @@
     "action_open_default_app": "以預設應用程式開啟目前檔案",
     "action_close_tab": "關閉目前分頁 (Ctrl+W)",
     "action_entitlement": "訂閱權益與廣告隱私設定",
-    "action_snapshot": "區域截圖與標註 ({shortcut})"
+    "action_snapshot": "區域截圖與標註 ({shortcut})",
+    "group_viewer": "目前文件",
+    "group_settings": "設定"
   },
   "snapshot": {
     "trigger_tooltip": "區域截圖與標註 ({shortcut})",

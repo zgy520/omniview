@@ -997,7 +997,9 @@
     "action_open_default_app": "現在のファイルを既定のアプリで開く",
     "action_close_tab": "現在のタブを閉じる (Ctrl+W)",
     "action_entitlement": "プランと広告プライバシー設定",
-    "action_snapshot": "範囲キャプチャと注釈 ({shortcut})"
+    "action_snapshot": "範囲キャプチャと注釈 ({shortcut})",
+    "group_viewer": "現在のドキュメント",
+    "group_settings": "設定"
   },
   "snapshot": {
     "trigger_tooltip": "範囲キャプチャと注釈 ({shortcut})",

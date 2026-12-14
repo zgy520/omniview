@@ -13,6 +13,10 @@ import {
 } from '../../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
 import {
+  registerViewerCommandProvider,
+  type ViewerPaletteCommand,
+} from '../../utils/commandRegistry';
+import {
   IconChevronLeft,
   IconChevronRight,
   IconClose,
@@ -192,6 +196,21 @@ export function PptxStageView({
       toggleFind: () => shellCtrlRef.current.toggleFind(),
     });
   }, [docId, isDefaultZoom]);
+
+  const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
+  paletteCommandsRef.current = () => [
+    {
+      id: 'pptx-presentation',
+      label: t('office_viewer.pptx_present'),
+      shortcut: 'F5',
+      keywords: 'presentation fullscreen slideshow',
+      run: () => setPresenting((v) => !v),
+    },
+  ];
+
+  useEffect(() => {
+    return registerViewerCommandProvider(docId, () => paletteCommandsRef.current());
+  }, [docId]);
 
   // Keyboard shortcuts: F5 presentation mode, Ctrl+F search, F3/Shift+F3 find step, Ctrl++/-/0 zoom, presentation navigation
   useEffect(() => {

@@ -5,6 +5,10 @@ import { useAppStore } from '../store/appStore';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import {
+  registerViewerCommandProvider,
+  type ViewerPaletteCommand,
+} from '../utils/commandRegistry';
 import type { DocOpenResponse, EpubSidebarTab, EpubTocItem } from '../types/engine';
 import { printReaderArticle } from '../utils/readerPrint';
 import { IconChevronLeft, IconChevronRight } from './Icons';
@@ -401,6 +405,41 @@ export function EpubViewer({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.doc_id, isFixedLayout, hasBook, hasChapter, isFxlFit, isFxlActual, i18n.language, t]);
+
+  const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
+  paletteCommandsRef.current = () => {
+    if (!book) return [];
+    const cmds: ViewerPaletteCommand[] = [
+      {
+        id: 'epub-bookmark',
+        label: t('epub_viewer.bookmark_add'),
+        shortcut: 'Ctrl+D',
+        keywords: 'bookmark',
+        run: () => void handleAddBookmark(spineIndex, blockIndex, pos.charOffset),
+      },
+    ];
+    if (!isFixedLayout && book.spine_count > 0) {
+      cmds.push({
+        id: 'epub-split',
+        label: t('epub_viewer.split_toggle'),
+        keywords: 'split compare',
+        run: () => {
+          view.setSplitOpen((prev) => {
+            if (!prev) {
+              view.setSplitSpineIndex(spineIndex);
+              view.setSplitFragment(null);
+            }
+            return !prev;
+          });
+        },
+      });
+    }
+    return cmds;
+  };
+
+  useEffect(() => {
+    return registerViewerCommandProvider(tab.doc_id, () => paletteCommandsRef.current());
+  }, [tab.doc_id]);
 
   const hasSidebar = Boolean(
     book && (book.toc.length > 0 || bookmarks.length > 0 || searchHits.length > 0),

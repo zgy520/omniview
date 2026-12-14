@@ -997,7 +997,9 @@
     "action_open_default_app": "Open Active File in Default App",
     "action_close_tab": "Close Active Tab (Ctrl+W)",
     "action_entitlement": "Subscription & Ad Privacy Settings",
-    "action_snapshot": "Capture & Annotate Snapshot ({shortcut})"
+    "action_snapshot": "Capture & Annotate Snapshot ({shortcut})",
+    "group_viewer": "Current Document",
+    "group_settings": "Settings"
   },
   "snapshot": {
     "trigger_tooltip": "Capture & Annotate Snapshot ({shortcut})",

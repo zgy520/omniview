@@ -10,12 +10,18 @@ import {
   DISMISS_PRIORITY,
   registerDismissible,
 } from '../utils/shortcut';
-import type { ViewportFitAction } from '../utils/viewportFitRegistry';
+import { collectViewerCommands } from '../utils/commandRegistry';
+import {
+  getViewportFitController,
+  type ViewportFitAction,
+} from '../utils/viewportFitRegistry';
 
 export interface PaletteItem {
   id: string;
   group: string;
   label: string;
+  shortcut?: string;
+  keywords?: string;
   run: () => void;
 }
 
@@ -29,10 +35,17 @@ interface CommandPaletteProps {
   onPickFile: () => void;
   onSelectTab: (docId: number) => void;
   onCloseActiveTab?: () => void;
+  isActiveTabPinned?: boolean;
+  onTogglePinActiveTab?: () => void;
   canReopenClosedTab?: boolean;
   onReopenClosedTab?: () => void;
   alwaysOnTop?: boolean;
   onToggleAlwaysOnTop?: () => void;
+  zenMode?: boolean;
+  onToggleZenMode?: () => void;
+  closeToTray?: boolean;
+  onToggleCloseToTray?: () => void;
+  onOpenAbout?: () => void;
   onOpenShortcuts?: () => void;
   onOpenWithDefaultApp?: () => void;
   onOpenRecent: (uri: string) => void;
@@ -68,10 +81,17 @@ function CommandPaletteDialog({
   onPickFile,
   onSelectTab,
   onCloseActiveTab,
+  isActiveTabPinned,
+  onTogglePinActiveTab,
   canReopenClosedTab,
   onReopenClosedTab,
   alwaysOnTop,
   onToggleAlwaysOnTop,
+  zenMode,
+  onToggleZenMode,
+  closeToTray,
+  onToggleCloseToTray,
+  onOpenAbout,
   onOpenShortcuts,
   onOpenWithDefaultApp,
   onOpenRecent,
@@ -152,10 +172,52 @@ function CommandPaletteDialog({
       },
     ];
     if (activeDocId !== null) {
+      const viewerGroup = t('palette.group_viewer');
+      const ctrl = getViewportFitController(activeDocId);
+      if (ctrl?.toggleFind) {
+        out.push({
+          id: 'viewer-find',
+          group: viewerGroup,
+          label: t('menu.find'),
+          shortcut: 'Ctrl+F',
+          keywords: 'search find',
+          run: ctrl.toggleFind,
+        });
+      }
+      if (ctrl?.zoomIn) {
+        out.push({
+          id: 'viewer-zoom-in',
+          group: viewerGroup,
+          label: t('menu.zoom_in'),
+          shortcut: 'Ctrl++',
+          keywords: 'zoom in enlarge',
+          run: ctrl.zoomIn,
+        });
+      }
+      if (ctrl?.zoomOut) {
+        out.push({
+          id: 'viewer-zoom-out',
+          group: viewerGroup,
+          label: t('menu.zoom_out'),
+          shortcut: 'Ctrl+-',
+          keywords: 'zoom out shrink',
+          run: ctrl.zoomOut,
+        });
+      }
+      if (ctrl?.resetZoom) {
+        out.push({
+          id: 'viewer-zoom-reset',
+          group: viewerGroup,
+          label: t('menu.zoom_reset'),
+          shortcut: 'Ctrl+0',
+          keywords: 'zoom reset 100%',
+          run: ctrl.resetZoom,
+        });
+      }
       if (onViewportFit && fitCapabilities?.fitWidth) {
         out.push({
           id: 'action-fit-width',
-          group: t('palette.group_actions'),
+          group: viewerGroup,
           label: t('viewport_fit.fit_width'),
           run: () => onViewportFit('fit_width'),
         });
@@ -163,7 +225,7 @@ function CommandPaletteDialog({
       if (onViewportFit && fitCapabilities?.fitPage) {
         out.push({
           id: 'action-fit-page',
-          group: t('palette.group_actions'),
+          group: viewerGroup,
           label: t('viewport_fit.fit_page'),
           run: () => onViewportFit('fit_page'),
         });
@@ -171,9 +233,48 @@ function CommandPaletteDialog({
       if (onViewportFit && fitCapabilities?.actualSize) {
         out.push({
           id: 'action-actual-size',
-          group: t('palette.group_actions'),
+          group: viewerGroup,
           label: t('viewport_fit.actual_size'),
           run: () => onViewportFit('actual_size'),
+        });
+      }
+      if (ctrl?.print) {
+        out.push({
+          id: 'viewer-print',
+          group: viewerGroup,
+          label: t('menu.print'),
+          shortcut: 'Ctrl+P',
+          keywords: 'print',
+          run: ctrl.print,
+        });
+      }
+      if (ctrl?.openProperties) {
+        out.push({
+          id: 'viewer-properties',
+          group: viewerGroup,
+          label: t(ctrl.propertiesLabelKey ?? 'menu.document_properties'),
+          shortcut: 'Alt+Enter',
+          keywords: 'properties info metadata',
+          run: ctrl.openProperties,
+        });
+      }
+      for (const cmd of collectViewerCommands(activeDocId)) {
+        out.push({
+          id: `viewer-cmd-${cmd.id}`,
+          group: viewerGroup,
+          label: cmd.label,
+          shortcut: cmd.shortcut,
+          keywords: cmd.keywords,
+          run: cmd.run,
+        });
+      }
+      if (onTogglePinActiveTab) {
+        out.push({
+          id: 'action-pin-tab',
+          group: t('palette.group_actions'),
+          label: t(isActiveTabPinned ? 'app_shell.unpin_tab' : 'app_shell.pin_tab'),
+          keywords: 'pin tab',
+          run: onTogglePinActiveTab,
         });
       }
       if (onOpenWithDefaultApp) {
@@ -184,11 +285,42 @@ function CommandPaletteDialog({
           run: onOpenWithDefaultApp,
         });
       }
-      if (onCloseActiveTab) out.push({
-        id: 'action-close-tab',
-        group: t('palette.group_actions'),
-        label: t('palette.action_close_tab'),
-        run: onCloseActiveTab,
+      if (onCloseActiveTab) {
+        out.push({
+          id: 'action-close-tab',
+          group: t('palette.group_actions'),
+          label: t('palette.action_close_tab'),
+          shortcut: 'Ctrl+W',
+          run: onCloseActiveTab,
+        });
+      }
+    }
+    if (onToggleZenMode) {
+      out.push({
+        id: 'setting-zen-mode',
+        group: t('palette.group_settings'),
+        label: t(zenMode ? 'app_shell.zen_exit' : 'app_shell.zen_mode'),
+        shortcut: 'F11',
+        keywords: 'zen fullscreen distraction free',
+        run: onToggleZenMode,
+      });
+    }
+    if (onToggleCloseToTray) {
+      out.push({
+        id: 'setting-close-to-tray',
+        group: t('palette.group_settings'),
+        label: `${t('tray.close_to_tray_title')}${closeToTray ? ' ✓' : ''}`,
+        keywords: 'tray background close',
+        run: onToggleCloseToTray,
+      });
+    }
+    if (onOpenAbout) {
+      out.push({
+        id: 'setting-about',
+        group: t('palette.group_settings'),
+        label: t('menu.about'),
+        keywords: 'about version',
+        run: onOpenAbout,
       });
     }
     for (const tab of tabs) {
@@ -199,7 +331,7 @@ function CommandPaletteDialog({
         run: () => onSelectTab(tab.doc_id),
       });
     }
-    for (const r of recentFiles.slice(0, 8)) {
+    for (const r of recentFiles) {
       out.push({
         id: `recent-${r.file_id}`,
         group: t('palette.group_recent'),
@@ -235,10 +367,17 @@ function CommandPaletteDialog({
     snapshotShortcut,
     onOpenEntitlement,
     onCloseActiveTab,
+    isActiveTabPinned,
+    onTogglePinActiveTab,
     canReopenClosedTab,
     onReopenClosedTab,
     alwaysOnTop,
     onToggleAlwaysOnTop,
+    zenMode,
+    onToggleZenMode,
+    closeToTray,
+    onToggleCloseToTray,
+    onOpenAbout,
     onOpenShortcuts,
     onOpenWithDefaultApp,
     onSelectTab,
@@ -251,9 +390,22 @@ function CommandPaletteDialog({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items;
+    if (!q) {
+      let recentShown = 0;
+      return items.filter((it) => {
+        if (it.id.startsWith('recent-')) {
+          recentShown += 1;
+          return recentShown <= 12;
+        }
+        return true;
+      });
+    }
     return items.filter(
-      (it) => it.label.toLowerCase().includes(q) || it.group.toLowerCase().includes(q),
+      (it) =>
+        it.label.toLowerCase().includes(q) ||
+        it.group.toLowerCase().includes(q) ||
+        (it.shortcut?.toLowerCase().includes(q) ?? false) ||
+        (it.keywords?.toLowerCase().includes(q) ?? false),
     );
   }, [items, query]);
 
@@ -348,8 +500,11 @@ function CommandPaletteDialog({
                       : 'text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
                   }`}
                 >
-                  <span className="truncate">{item.label}</span>
-                  <span className="shrink-0 text-[11px] text-[var(--ov-muted)]">{item.group}</span>
+                  <span className="min-w-0 truncate">{item.label}</span>
+                  <span className="flex shrink-0 items-center gap-2">
+                    {item.shortcut && <kbd className="ov-kbd">{item.shortcut}</kbd>}
+                    <span className="text-[11px] text-[var(--ov-muted)]">{item.group}</span>
+                  </span>
                 </button>
               </li>
             ))

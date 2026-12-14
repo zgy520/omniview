@@ -14,20 +14,16 @@ import { CommandPalette } from './components/CommandPalette';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutCheatsheetModal } from './components/ShortcutCheatsheetModal';
 import { ShellErrorBanner, WakeErrorPlaceholder } from './components/ShellErrorBanner';
-import {
-  computeTabCloseAvailability,
-  FileContextMenuActions,
-} from './components/FileContextMenuActions';
+import { ShellTopMenubar } from './components/shell/ShellTopMenubar';
+import { ShellStatusBar } from './components/shell/ShellStatusBar';
+import { ShellFileContextMenu } from './components/shell/ShellFileContextMenu';
 import {
   FileTypeBadgeIcon,
   IconBrand,
-  IconChevronRight,
   IconClose,
   IconCommand,
   IconFolderOpen,
   IconHome,
-  IconInfo,
-  IconKeyboard,
   IconPin,
   IconPlus,
   IconSettings,
@@ -75,8 +71,7 @@ import {
   normalizeAppError,
   sanitizeErrorParamsForDisplay,
 } from './utils/appError';
-import { focusFirstMenuItem, handleMenuKeyDown, useMenuFocus } from './utils/focusTrap';
-import { THEME_SWATCHES } from './utils/themeSwatches';
+import { focusFirstMenuItem, useMenuFocus } from './utils/focusTrap';
 import {
   attemptSessionCandidates,
   runBoundedConcurrency,
@@ -2268,507 +2263,61 @@ export function App() {
             </span>
 
             {/* Top-Level Application Menubar (File / View / Help) */}
-            <div
-              data-testid="app-menubar"
-              role="menubar"
-              aria-label={t('menu.common_group')}
-              className="flex shrink-0 items-center gap-0.5"
-            >
-              {/* File Menu */}
-              <div ref={fileMenuWrapRef} className="relative">
-                <button
-                  ref={(el) => {
-                    menubarButtonsRef.current[0] = el;
-                  }}
-                  type="button"
-                  role="menuitem"
-                  aria-haspopup="menu"
-                  aria-expanded={fileMenuOpen}
-                  onKeyDown={(e) => handleMenubarKeyDown(e, 0)}
-                  onPointerEnter={() => {
-                    if (openTopMenuName !== null && openTopMenuName !== 'file') {
-                      setTopMenu('file');
-                    }
-                  }}
-                  onClick={() => setTopMenu(fileMenuOpen ? null : 'file')}
-                  className={`ov-btn-ghost ${fileMenuOpen ? 'ov-btn-ghost-active' : ''}`}
-                >
-                  <span>{t('menu.file')}</span>
-                </button>
-
-                {fileMenuOpen && (
-                  <div
-                    ref={fileMenuRef}
-                    role="menu"
-                    aria-label={t('menu.file')}
-                    onKeyDown={(e) => {
-                      if (recentSubmenuOpen) return;
-                      handleMenuKeyDown(e.currentTarget, e, (dir) => stepOpenTopMenu('file', dir));
-                    }}
-                    data-testid="file-menu-popover"
-                    className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 flex-col rounded-lg p-1 text-xs"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setTopMenu(null);
-                        void handlePickFiles();
-                      }}
-                      className="ov-menu-item justify-between"
-                    >
-                      <span>{t('toolbar.open_file')}</span>
-                      <kbd className="ov-kbd">Ctrl+O</kbd>
-                    </button>
-
-                    {recordRecentFiles && (
-                      <div
-                        className="relative"
-                        onPointerEnter={() => setRecentSubmenuOpen(true)}
-                        onPointerLeave={() => setRecentSubmenuOpen(false)}
-                      >
-                        <button
-                          ref={recentTriggerRef}
-                          type="button"
-                          role="menuitem"
-                          aria-haspopup="menu"
-                          aria-expanded={recentSubmenuOpen}
-                          data-testid="file-menu-recent-btn"
-                          onClick={() => setRecentSubmenuOpen((o) => !o)}
-                          onKeyDown={(e) => {
-                            const rtl = document.documentElement.dir === 'rtl';
-                            const openKey = rtl ? 'ArrowLeft' : 'ArrowRight';
-                            if (e.key === openKey) {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setRecentSubmenuOpen(true);
-                            }
-                          }}
-                          className={`ov-menu-item justify-between gap-2 ${
-                            recentSubmenuOpen ? 'ov-menu-item-active' : ''
-                          }`}
-                        >
-                          <span className="min-w-0 truncate">{t('menu.recent_files')}</span>
-                          <IconChevronRight size={12} className="shrink-0 opacity-70" />
-                        </button>
-
-                        {recentSubmenuOpen && (
-                          <div
-                            ref={recentSubmenuRef}
-                            role="menu"
-                            aria-label={t('menu.recent_files')}
-                            data-testid="file-menu-recent-submenu"
-                            onKeyDown={(e) => {
-                              const rtl = document.documentElement.dir === 'rtl';
-                              const closeKey = rtl ? 'ArrowRight' : 'ArrowLeft';
-                              if (e.key === closeKey) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setRecentSubmenuOpen(false);
-                                recentTriggerRef.current?.focus({ preventScroll: true });
-                                return;
-                              }
-                              e.stopPropagation();
-                              handleMenuKeyDown(e.currentTarget, e);
-                            }}
-                            className="ov-popover absolute start-full top-0 z-50 ms-1 flex max-h-80 w-64 flex-col overflow-y-auto rounded-lg p-1 text-xs"
-                          >
-                            {recentFiles.length === 0 ? (
-                              <button
-                                type="button"
-                                role="menuitem"
-                                disabled
-                                data-testid="file-menu-recent-empty"
-                                className="ov-menu-item"
-                              >
-                                {t('menu.recent_empty')}
-                              </button>
-                            ) : (
-                              <>
-                                {recentFiles.slice(0, 10).map((item) => {
-                                  const loc = formatResourceUriLocation(
-                                    item.local_uri,
-                                    item.display_name,
-                                  );
-                                  return (
-                                    <button
-                                      key={item.file_id}
-                                      type="button"
-                                      role="menuitem"
-                                      title={loc.fullPath}
-                                      onClick={() => {
-                                        setTopMenu(null);
-                                        void handleOpenUri(item.local_uri);
-                                      }}
-                                      className="ov-menu-item flex-col items-start gap-0.5"
-                                    >
-                                      <span className="w-full truncate font-medium">
-                                        {loc.fileName}
-                                      </span>
-                                      {loc.directory && (
-                                        <span className="w-full truncate font-mono text-[10px] text-[var(--ov-muted)]">
-                                          {loc.directory}
-                                        </span>
-                                      )}
-                                    </button>
-                                  );
-                                })}
-                                <div className="ov-menu-separator" />
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  data-testid="file-menu-clear-recent-btn"
-                                  onClick={() => {
-                                    setTopMenu(null);
-                                    void handleClearRecentFiles().catch((err) =>
-                                      setLastError(normalizeAppError(err)),
-                                    );
-                                  }}
-                                  className="ov-menu-item ov-menu-item-danger"
-                                >
-                                  {t('menu.clear_recent')}
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {closedTabUris.length > 0 && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        data-testid="file-menu-reopen-closed-btn"
-                        onClick={() => void handleReopenClosedTab()}
-                        className="ov-menu-item justify-between gap-3"
-                      >
-                        <span className="min-w-0 truncate">{t('app_shell.reopen_closed_tab')}</span>
-                        <kbd className="ov-kbd shrink-0">Ctrl+Shift+T</kbd>
-                      </button>
-                    )}
-
-                    {tabs.length > 0 && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setTopMenu(null);
-                          selectTab(null);
-                        }}
-                        className="ov-menu-item"
-                      >
-                        {t('app_shell.home_tooltip')}
-                      </button>
-                    )}
-
-                    {activeTab && activeLocation && (
-                      <>
-                        <div className="ov-menu-separator" />
-                        {(() => {
-                          const avail = computeTabCloseAvailability(
-                            tabs,
-                            activeTab.doc_id,
-                            pinnedUris,
-                          );
-                          return (
-                            <FileContextMenuActions
-                              onReload={() => {
-                                setTopMenu(null);
-                                void handleReloadTab(activeTab.doc_id);
-                              }}
-                              onRevealInFolder={() => {
-                                setTopMenu(null);
-                                void handleRevealInFolder(activeTab.uri);
-                              }}
-                              onOpenWithDefaultApp={() => {
-                                setTopMenu(null);
-                                void handleOpenWithDefaultApp(activeTab.uri);
-                              }}
-                              onCopyPath={() => void handleCopyFilePath(activeLocation.fullPath)}
-                              pathCopied={pathCopied}
-                              showCloseShortcut
-                              isPinned={avail.isPinned}
-                              onTogglePin={() => {
-                                setTopMenu(null);
-                                togglePinTab(activeTab.uri);
-                              }}
-                              onCloseTab={() => {
-                                setTopMenu(null);
-                                void handleCloseTab(activeTab.doc_id);
-                              }}
-                              onCloseTabsToRight={
-                                avail.hasClosableRight
-                                  ? () => {
-                                      setTopMenu(null);
-                                      void handleCloseTabsToRight(activeTab.doc_id);
-                                    }
-                                  : undefined
-                              }
-                              onCloseOtherTabs={
-                                avail.hasClosableOther
-                                  ? () => {
-                                      setTopMenu(null);
-                                      void handleCloseOtherTabs(activeTab.doc_id);
-                                    }
-                                  : undefined
-                              }
-                              onCloseAllTabs={
-                                avail.hasClosableAny
-                                  ? () => {
-                                      setTopMenu(null);
-                                      void handleCloseAllTabs();
-                                    }
-                                  : undefined
-                              }
-                              testIds={{
-                                reload: 'file-menu-reload-btn',
-                                openDefault: 'file-menu-open-default-btn',
-                                togglePin: 'file-menu-pin-tab-btn',
-                                closeTabsToRight: 'file-menu-close-right-btn',
-                              }}
-                            />
-                          );
-                        })()}
-                      </>
-                    )}
-
-                    <div className="ov-menu-separator" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="file-menu-settings-btn"
-                      onClick={() => {
-                        setTopMenu(null);
-                        setEntitlementOpen(true);
-                      }}
-                      className="ov-menu-item justify-between gap-3"
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <IconSettings size={13} className="shrink-0 text-[var(--ov-muted)]" />
-                        <span className="truncate">{t('menu.settings')}</span>
-                      </span>
-                      <kbd className="ov-kbd shrink-0">Ctrl+,</kbd>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="file-menu-quit-btn"
-                      onClick={() => {
-                        setTopMenu(null);
-                        void handleAppQuit();
-                      }}
-                      className="ov-menu-item ov-menu-item-danger"
-                    >
-                      {t('menu.quit')}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* View Menu (Zen Mode, Always on Top, Quick Theme Switch) */}
-              <div ref={viewMenuWrapRef} className="relative">
-                <button
-                  ref={(el) => {
-                    menubarButtonsRef.current[1] = el;
-                  }}
-                  type="button"
-                  role="menuitem"
-                  aria-haspopup="menu"
-                  aria-expanded={viewMenuOpen}
-                  onKeyDown={(e) => handleMenubarKeyDown(e, 1)}
-                  onPointerEnter={() => {
-                    if (openTopMenuName !== null && openTopMenuName !== 'view') {
-                      setTopMenu('view');
-                    }
-                  }}
-                  onClick={() => setTopMenu(viewMenuOpen ? null : 'view')}
-                  className={`ov-btn-ghost ${viewMenuOpen ? 'ov-btn-ghost-active' : ''}`}
-                >
-                  <span>{t('menu.view')}</span>
-                </button>
-
-                {viewMenuOpen && (
-                  <div
-                    ref={viewMenuRef}
-                    role="menu"
-                    aria-label={t('menu.view')}
-                    onKeyDown={(e) =>
-                      handleMenuKeyDown(e.currentTarget, e, (dir) => stepOpenTopMenu('view', dir))
-                    }
-                    data-testid="view-menu-popover"
-                    className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-56 flex-col gap-0.5 rounded-lg p-1 text-xs"
-                  >
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={zenMode}
-                      disabled={!activeTab}
-                      data-testid="view-menu-zen-btn"
-                      onClick={() => {
-                        setTopMenu(null);
-                        setZenMode(!zenMode);
-                      }}
-                      className={`ov-menu-item justify-between gap-3 ${zenMode ? 'ov-menu-item-active' : ''}`}
-                    >
-                      <span className="min-w-0 truncate">{t('app_shell.zen_mode')}</span>
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        {zenMode && <span aria-hidden="true">✓</span>}
-                        <kbd className="ov-kbd">F11</kbd>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={alwaysOnTop}
-                      data-testid="view-menu-always-on-top-btn"
-                      onClick={() => {
-                        setTopMenu(null);
-                        void handleToggleAlwaysOnTop();
-                      }}
-                      className={`ov-menu-item justify-between gap-3 ${alwaysOnTop ? 'ov-menu-item-active' : ''}`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <IconPin size={13} className="shrink-0 text-[var(--ov-muted)]" />
-                        <span className="truncate">{t('app_shell.always_on_top')}</span>
-                      </span>
-                      {alwaysOnTop && (
-                        <span aria-hidden="true" className="shrink-0 text-[11px] font-semibold">
-                          ✓
-                        </span>
-                      )}
-                    </button>
-
-                    <div className="ov-menu-separator" />
-                    <div className="ov-menu-section">{t('app_shell.settings_theme')}</div>
-
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={themePreference === 'system'}
-                      data-testid="view-menu-theme-system"
-                      onClick={() => handleThemeChange('system')}
-                      className={`ov-menu-item justify-between ${
-                        themePreference === 'system' ? 'ov-menu-item-active' : ''
-                      }`}
-                    >
-                      <span>{t('themes.system')}</span>
-                      {themePreference === 'system' && <span aria-hidden="true">✓</span>}
-                    </button>
-                    {THEME_SWATCHES.map((sw) => {
-                      const active = themePreference === sw.id;
-                      return (
-                        <button
-                          key={sw.id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={active}
-                          data-testid={`view-menu-theme-${sw.id}`}
-                          onClick={() => handleThemeChange(sw.id)}
-                          className={`ov-menu-item justify-between ${active ? 'ov-menu-item-active' : ''}`}
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span
-                              style={{ backgroundColor: sw.bg, color: sw.fg }}
-                              aria-hidden="true"
-                              className="inline-flex h-3.5 w-4 shrink-0 items-center justify-center rounded border border-[var(--ov-border)] text-[9px] font-semibold"
-                            >
-                              A
-                            </span>
-                            <span className="truncate">{t(`themes.${sw.id}`)}</span>
-                          </span>
-                          {active && <span aria-hidden="true">✓</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Help Menu (Shortcuts, Command Palette, About) */}
-              <div ref={helpMenuWrapRef} className="relative">
-                <button
-                  ref={(el) => {
-                    menubarButtonsRef.current[2] = el;
-                  }}
-                  type="button"
-                  role="menuitem"
-                  data-testid="help-menu-btn"
-                  aria-haspopup="menu"
-                  aria-expanded={helpMenuOpen}
-                  onKeyDown={(e) => handleMenubarKeyDown(e, 2)}
-                  onPointerEnter={() => {
-                    if (openTopMenuName !== null && openTopMenuName !== 'help') {
-                      setTopMenu('help');
-                    }
-                  }}
-                  onClick={() => setTopMenu(helpMenuOpen ? null : 'help')}
-                  className={`ov-btn-ghost ${helpMenuOpen ? 'ov-btn-ghost-active' : ''}`}
-                >
-                  <span>{t('menu.help')}</span>
-                </button>
-
-                {helpMenuOpen && (
-                  <div
-                    ref={helpMenuRef}
-                    role="menu"
-                    aria-label={t('menu.help')}
-                    onKeyDown={(e) =>
-                      handleMenuKeyDown(e.currentTarget, e, (dir) => stepOpenTopMenu('help', dir))
-                    }
-                    data-testid="help-menu-popover"
-                    className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-56 flex-col gap-0.5 rounded-lg p-1 text-xs"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="help-menu-shortcuts-btn"
-                      onClick={() => {
-                        setTopMenu(null);
-                        setShortcutsOpen(true);
-                      }}
-                      className="ov-menu-item justify-between gap-3"
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <IconKeyboard size={13} className="shrink-0 text-[var(--ov-muted)]" />
-                        <span className="truncate">{t('shortcuts.title')}</span>
-                      </span>
-                      <kbd className="ov-kbd shrink-0">Ctrl+/</kbd>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="help-menu-palette-btn"
-                      onClick={() => {
-                        setTopMenu(null);
-                        setPaletteOpen(true);
-                      }}
-                      className="ov-menu-item justify-between gap-3"
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <IconCommand size={13} className="shrink-0 text-[var(--ov-muted)]" />
-                        <span className="truncate">{t('palette.button_label')}</span>
-                      </span>
-                      <kbd className="ov-kbd shrink-0">Ctrl+K</kbd>
-                    </button>
-                    <div className="ov-menu-separator" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="help-menu-about-btn"
-                      onClick={() => {
-                        setTopMenu(null);
-                        setAboutOpen(true);
-                      }}
-                      className="ov-menu-item"
-                    >
-                      <IconInfo size={13} className="shrink-0 text-[var(--ov-muted)]" />
-                      <span className="truncate">{t('menu.about')}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
+            <ShellTopMenubar
+              fileMenuOpen={fileMenuOpen}
+              viewMenuOpen={viewMenuOpen}
+              helpMenuOpen={helpMenuOpen}
+              openTopMenuName={openTopMenuName}
+              recentSubmenuOpen={recentSubmenuOpen}
+              setRecentSubmenuOpen={setRecentSubmenuOpen}
+              setTopMenu={setTopMenu}
+              stepOpenTopMenu={stepOpenTopMenu}
+              handleMenubarKeyDown={handleMenubarKeyDown}
+              menubarButtonsRef={menubarButtonsRef}
+              fileMenuWrapRef={fileMenuWrapRef}
+              viewMenuWrapRef={viewMenuWrapRef}
+              helpMenuWrapRef={helpMenuWrapRef}
+              fileMenuRef={fileMenuRef}
+              viewMenuRef={viewMenuRef}
+              helpMenuRef={helpMenuRef}
+              recentTriggerRef={recentTriggerRef}
+              recentSubmenuRef={recentSubmenuRef}
+              recordRecentFiles={recordRecentFiles}
+              recentFiles={recentFiles}
+              closedTabUrisCount={closedTabUris.length}
+              tabs={tabs}
+              activeTab={activeTab}
+              activeLocationFullPath={activeLocation?.fullPath ?? null}
+              pinnedUris={pinnedUris}
+              pathCopied={pathCopied}
+              zenMode={zenMode}
+              alwaysOnTop={alwaysOnTop}
+              themePreference={themePreference}
+              onPickFiles={() => void handlePickFiles()}
+              onOpenUri={(uri) => void handleOpenUri(uri)}
+              onClearRecentFiles={() =>
+                void handleClearRecentFiles().catch((err) => setLastError(normalizeAppError(err)))
+              }
+              onReopenClosedTab={() => void handleReopenClosedTab()}
+              onGoHome={() => selectTab(null)}
+              onReloadTab={(docId) => void handleReloadTab(docId)}
+              onRevealInFolder={(uri) => void handleRevealInFolder(uri)}
+              onOpenWithDefaultApp={(uri) => void handleOpenWithDefaultApp(uri)}
+              onCopyFilePath={(fullPath) => void handleCopyFilePath(fullPath)}
+              onTogglePinTab={togglePinTab}
+              onCloseTab={(docId) => void handleCloseTab(docId)}
+              onCloseTabsToRight={(docId) => void handleCloseTabsToRight(docId)}
+              onCloseOtherTabs={(docId) => void handleCloseOtherTabs(docId)}
+              onCloseAllTabs={() => void handleCloseAllTabs()}
+              onOpenSettings={() => setEntitlementOpen(true)}
+              onQuit={() => void handleAppQuit()}
+              onToggleZenMode={() => setZenMode(!zenMode)}
+              onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
+              onThemeChange={handleThemeChange}
+              onOpenShortcuts={() => setShortcutsOpen(true)}
+              onOpenPalette={() => setPaletteOpen(true)}
+              onOpenAbout={() => setAboutOpen(true)}
+            />
           </div>
 
           {/* Center: Active File Path (shrinks gracefully) + Window Drag Region */}
@@ -3164,77 +2713,20 @@ export function App() {
         )}
       </main>
 
-      {/* Part 3: Persistent Bottom Status Bar */}
-      <footer
-        data-testid="app-statusbar"
-        aria-label={t('status.bar_label')}
-        className={`ov-statusbar ${zenMode ? 'hidden' : ''}`}
-      >
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {activeTab ? (
-            <>
-              <span className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ov-fg)]">
-                {(activeTab.metadata.mime_or_ext || activeTab.viewer_kind).toUpperCase()}
-              </span>
-              {activeTab.metadata.size_bytes !== null && (
-                <span className="ov-num shrink-0">
-                  {formatHumanFileSize(activeTab.metadata.size_bytes, locale)}
-                </span>
-              )}
-              <span data-testid="status-open-ms" className="ov-num hidden shrink-0 sm:inline">
-                {t('status.ms_unit', { ms: activeTab.open_ms })}
-              </span>
-              <div className="ov-divider ov-slot-divider shrink-0" />
-              <div
-                ref={setStatusSlotEl}
-                data-testid="contextual-status-slot"
-                className="flex min-w-0 flex-wrap items-center gap-2"
-              />
-            </>
-          ) : (
-            <>
-              <span>{t('status.ready')}</span>
-              <span className="ov-divider" />
-              <span>{t('home.recent_count', { count: recentFiles.length })}</span>
-              <div
-                ref={setStatusSlotEl}
-                data-testid="contextual-status-slot"
-                className="hidden"
-              />
-            </>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="hidden md:inline">
-            {themePreference === 'system'
-              ? `${t('themes.system')} (${t(`themes.${theme}`)})`
-              : t(`themes.${theme}`)}
-          </span>
-          <span className="ov-divider hidden md:inline" />
-          <span className="hidden md:inline">{activeLocaleEntry.native_name}</span>
-          <span className="ov-divider hidden md:inline" />
-          <button
-            type="button"
-            onClick={() => setEntitlementOpen(true)}
-            className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-accent-soft)]"
-          >
-            {t('status.tier_label', { tier: entitlement.tier })}
-          </button>
-        </div>
-      </footer>
-
-      {/* Subtle Floating Exit Pill in Distraction-Free Zen Mode */}
-      {zenMode && (
-        <button
-          type="button"
-          data-testid="zen-exit-btn"
-          onClick={() => setZenMode(false)}
-          className="fixed end-3 top-3 z-50 rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)]/90 px-3 py-1 text-[11px] font-medium text-[var(--ov-fg)] opacity-90 shadow-md backdrop-blur-xs transition-opacity hover:opacity-100 focus-visible:opacity-100"
-        >
-          {t('app_shell.zen_exit')}
-        </button>
-      )}
+      {/* Part 3: Persistent Bottom Status Bar & Zen Exit Pill */}
+      <ShellStatusBar
+        zenMode={zenMode}
+        activeTab={activeTab}
+        recentCount={recentFiles.length}
+        locale={locale}
+        activeLocaleNativeName={activeLocaleEntry.native_name}
+        themePreference={themePreference}
+        theme={theme}
+        entitlementTier={entitlement.tier}
+        setStatusSlotEl={setStatusSlotEl}
+        onOpenEntitlement={() => setEntitlementOpen(true)}
+        onExitZenMode={() => setZenMode(false)}
+      />
 
       {/* Drag-and-Drop Overlay */}
       {draggingOver && (
@@ -3265,10 +2757,26 @@ export function App() {
         onSelectTab={selectTab}
         onCloseActiveTab={activeTab && !pinnedUris.includes(activeTab.uri)
           ? () => void handleCloseTab(activeTab.doc_id) : undefined}
+        isActiveTabPinned={activeTab ? pinnedUris.includes(activeTab.uri) : false}
+        onTogglePinActiveTab={activeTab ? () => togglePinTab(activeTab.uri) : undefined}
         canReopenClosedTab={closedTabUris.length > 0}
         onReopenClosedTab={() => void handleReopenClosedTab()}
         alwaysOnTop={alwaysOnTop}
         onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
+        zenMode={zenMode}
+        onToggleZenMode={activeTab ? () => setZenMode(!zenMode) : undefined}
+        closeToTray={closeToTray}
+        onToggleCloseToTray={() => {
+          const next = !closeToTray;
+          const prev = closeToTray;
+          setCloseToTray(next);
+          closeToTrayRef.current = next;
+          void engineClient.prefsSet('close_to_tray', next).catch(() => {
+            setCloseToTray(prev);
+            closeToTrayRef.current = prev;
+          });
+        }}
+        onOpenAbout={() => setAboutOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenWithDefaultApp={
           activeTab ? () => void handleOpenWithDefaultApp(activeTab.uri) : undefined
@@ -3430,101 +2938,22 @@ export function App() {
         snapshotShortcut={snapshotShortcut}
       />
 
-      {fileContextMenu && (
-        <div
-          ref={contextMenuRef}
-          role="menu"
-          aria-label={t('menu.context_menu')}
-          onKeyDown={(e) => handleMenuKeyDown(contextMenuRef.current, e)}
-          data-testid="file-context-menu"
-          style={{
-            insetInlineStart: `${fileContextMenu.x}px`,
-            top: `${fileContextMenu.y}px`,
-          }}
-          className="ov-popover fixed z-50 flex max-h-[calc(100%-1rem)] min-w-52 flex-col overflow-y-auto rounded-lg p-1 text-xs"
-        >
-          {fileContextMenu.viewerItems.length > 0 && (
-            <>
-              {fileContextMenu.viewerItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="menuitem"
-                  data-testid={`ctx-viewer-${item.id}`}
-                  onClick={() => {
-                    setFileContextMenu(null);
-                    item.run();
-                  }}
-                  className="ov-menu-item min-w-0 wrap-anywhere"
-                >
-                  {item.label}
-                </button>
-              ))}
-              <div className="ov-menu-separator" />
-            </>
-          )}
-          {(() => {
-            const targetDocId = fileContextMenu.docId;
-            const avail = computeTabCloseAvailability(tabs, targetDocId, pinnedUris);
-            return (
-              <FileContextMenuActions
-                onReload={
-                  targetDocId !== null
-                    ? () => {
-                        void handleReloadTab(targetDocId);
-                      }
-                    : undefined
-                }
-                onRevealInFolder={() => void handleRevealInFolder(fileContextMenu.uri)}
-                onOpenWithDefaultApp={() => void handleOpenWithDefaultApp(fileContextMenu.uri)}
-                onCopyPath={() => {
-                  const targetTab = tabs.find((tb) => tb.doc_id === targetDocId);
-                  const fullPath = formatResourceUriLocation(
-                    fileContextMenu.uri,
-                    targetTab?.metadata.title,
-                  ).fullPath;
-                  void handleCopyFilePath(fullPath);
-                }}
-                isPinned={avail.isPinned}
-                onTogglePin={
-                  targetDocId !== null
-                    ? () => {
-                        setFileContextMenu(null);
-                        togglePinTab(fileContextMenu.uri);
-                      }
-                    : undefined
-                }
-                onCloseTab={
-                  targetDocId !== null
-                    ? () => {
-                        setFileContextMenu(null);
-                        void handleCloseTab(targetDocId);
-                      }
-                    : undefined
-                }
-                onCloseTabsToRight={
-                  avail.hasClosableRight && targetDocId !== null
-                    ? () => void handleCloseTabsToRight(targetDocId)
-                    : undefined
-                }
-                onCloseOtherTabs={
-                  avail.hasClosableOther && targetDocId !== null
-                    ? () => void handleCloseOtherTabs(targetDocId)
-                    : undefined
-                }
-                onCloseAllTabs={avail.hasClosableAny ? () => void handleCloseAllTabs() : undefined}
-                testIds={{
-                  reload: 'ctx-reload-file-btn',
-                  openDefault: 'ctx-open-default-app-btn',
-                  copyPath: 'ctx-copy-path-btn',
-                  togglePin: 'ctx-toggle-pin-tab-btn',
-                  closeTabsToRight: 'ctx-close-right-tabs-btn',
-                }}
-              />
-            );
-          })()}
-        </div>
-      )}
+      <ShellFileContextMenu
+        menu={fileContextMenu}
+        menuRef={contextMenuRef}
+        tabs={tabs}
+        pinnedUris={pinnedUris}
+        onCloseMenu={() => setFileContextMenu(null)}
+        onReloadTab={(docId) => void handleReloadTab(docId)}
+        onRevealInFolder={(uri) => void handleRevealInFolder(uri)}
+        onOpenWithDefaultApp={(uri) => void handleOpenWithDefaultApp(uri)}
+        onCopyFilePath={(fullPath) => void handleCopyFilePath(fullPath)}
+        onTogglePinTab={togglePinTab}
+        onCloseTab={(docId) => void handleCloseTab(docId)}
+        onCloseTabsToRight={(docId) => void handleCloseTabsToRight(docId)}
+        onCloseOtherTabs={(docId) => void handleCloseOtherTabs(docId)}
+        onCloseAllTabs={() => void handleCloseAllTabs()}
+      />
       </div>
     </ShellSlotsProvider>
   );

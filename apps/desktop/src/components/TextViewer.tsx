@@ -38,6 +38,10 @@ import {
   registerViewerKeyHandler,
 } from '../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
+import {
+  registerViewerCommandProvider,
+  type ViewerPaletteCommand,
+} from '../utils/commandRegistry';
 import { IconChevronLeft, IconChevronRight } from './Icons';
 import { CodeOutlinePanel } from './text/CodeOutlinePanel';
 import type { ViewerFileContextActions } from './FileContextMenuActions';
@@ -1893,6 +1897,53 @@ export function TextViewer({
     showTail: adaptiveCaps.showTail,
     showTimeline: adaptiveCaps.showTimeline,
   };
+
+  const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
+  paletteCommandsRef.current = () => {
+    const cmds: ViewerPaletteCommand[] = [];
+    if (viewMode === 'source') {
+      cmds.push({
+        id: 'text-wrap',
+        label: wrap ? t('text_viewer.wrap_on') : t('text_viewer.wrap_off'),
+        shortcut: 'Alt+Z',
+        keywords: 'wrap line word',
+        run: () => setWrap((w) => !w),
+      });
+      if (adaptiveCaps.showTail) {
+        cmds.push({
+          id: 'text-tail',
+          label: tail.tailEnabled ? t('text_viewer.tail_following') : t('text_viewer.tail_toggle'),
+          shortcut: 'Alt+T',
+          keywords: 'tail follow log live',
+          run: () => tail.handleToggleTail(),
+        });
+      }
+      cmds.push({
+        id: 'text-goto',
+        label: t('text_viewer.goto_toggle'),
+        shortcut: 'Ctrl+G',
+        keywords: 'goto line jump',
+        run: () => {
+          setGotoError(null);
+          setGotoOpen((open) => !open);
+        },
+      });
+    }
+    if (viewMode !== 'markdown' && adaptiveCaps.showTimeline) {
+      cmds.push({
+        id: 'text-histogram',
+        label: t('text_viewer.histogram_toggle'),
+        shortcut: 'Alt+H',
+        keywords: 'histogram timeline chart',
+        run: () => timeline.setHistogramOpen((open) => !open),
+      });
+    }
+    return cmds;
+  };
+
+  useEffect(() => {
+    return registerViewerCommandProvider(tab.doc_id, () => paletteCommandsRef.current());
+  }, [tab.doc_id]);
 
   const syntaxLang = useMemo<SyntaxLanguage | null>(
     () =>

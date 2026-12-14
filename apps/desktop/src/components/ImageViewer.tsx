@@ -74,6 +74,10 @@ import {
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import {
+  registerViewerCommandProvider,
+  type ViewerPaletteCommand,
+} from '../utils/commandRegistry';
 import type {
   DocOpenResponse,
   ImageCheckerMode,
@@ -1119,6 +1123,57 @@ export function ImageViewer({
       // Ignore clipboard write errors in restricted environments
     }
   }, [info, tab.doc_id, animPaused, rotation, flipH, flipV, flashHud, t]);
+
+  const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
+  paletteCommandsRef.current = () => {
+    if (!info) return [];
+    const cmds: ViewerPaletteCommand[] = [
+      {
+        id: 'image-rotate-cw',
+        label: t('image_viewer.rotate_cw'),
+        shortcut: ']',
+        keywords: 'rotate clockwise',
+        run: () => rotateBy(90),
+      },
+      {
+        id: 'image-rotate-ccw',
+        label: t('image_viewer.rotate_ccw'),
+        shortcut: '[',
+        keywords: 'rotate counterclockwise',
+        run: () => rotateBy(-90),
+      },
+      {
+        id: 'image-fullscreen',
+        label: t('image_viewer.fullscreen_toggle'),
+        shortcut: 'F',
+        keywords: 'fullscreen',
+        run: () => toggleFullscreen(),
+      },
+      {
+        id: 'image-copy',
+        label: t('image_viewer.copy_image'),
+        shortcut: 'Ctrl+C',
+        keywords: 'copy clipboard',
+        run: () => void handleCopyImage(),
+      },
+    ];
+    if (siblings.length > 1) {
+      cmds.push({
+        id: 'image-slideshow',
+        label: slideshowActive ? t('image_viewer.slideshow_stop') : t('image_viewer.slideshow_start'),
+        keywords: 'slideshow play gallery',
+        run: () => {
+          setSlideshowPaused(false);
+          setSlideshowActive((v) => !v);
+        },
+      });
+    }
+    return cmds;
+  };
+
+  useEffect(() => {
+    return registerViewerCommandProvider(tab.doc_id, () => paletteCommandsRef.current());
+  }, [tab.doc_id]);
 
   const handleCopyPath = useCallback(async () => {
     const loc = formatResourceUriLocation(tab.uri, tab.metadata.title);

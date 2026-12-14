@@ -997,7 +997,9 @@
     "action_open_default_app": "Ouvrir le fichier actif avec l'application par défaut",
     "action_close_tab": "Fermer l'onglet actif (Ctrl+W)",
     "action_entitlement": "Abonnement et confidentialité",
-    "action_snapshot": "Capture et annotations ({shortcut})"
+    "action_snapshot": "Capture et annotations ({shortcut})",
+    "group_viewer": "Document actif",
+    "group_settings": "Paramètres"
   },
   "snapshot": {
     "trigger_tooltip": "Capture et annotations ({shortcut})",
