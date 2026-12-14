@@ -11,6 +11,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { CommandPalette } from './components/CommandPalette';
 import { SettingsModal } from './components/SettingsModal';
+import { ShortcutCheatsheetModal } from './components/ShortcutCheatsheetModal';
 import { ShellErrorBanner, WakeErrorPlaceholder } from './components/ShellErrorBanner';
 import { FileContextMenuActions } from './components/FileContextMenuActions';
 import {
@@ -20,6 +21,8 @@ import {
   IconCommand,
   IconFolderOpen,
   IconHome,
+  IconKeyboard,
+  IconPin,
   IconPlus,
   IconSettings,
   IconSnapshot,
@@ -43,6 +46,7 @@ import {
   useAppStore,
   type DefaultViewportFitMode,
   type ThemeId,
+  type ThemePreference,
 } from './store/appStore';
 import { sameShellTabs, useAppStoreEq } from './store/useAppStoreEq';
 import type {
@@ -100,7 +104,7 @@ const THEME_SWATCHES: { id: ThemeId; bg: string; fg: string }[] = [
   { id: 'dark', bg: '#111215', fg: '#f1f3f7' },
 ];
 
-const THEME_IDS: ThemeId[] = ['light', 'paper', 'sepia', 'dark'];
+const THEME_PREFS: ThemePreference[] = ['system', 'light', 'paper', 'sepia', 'dark'];
 const BATCH_OPEN_CONCURRENCY = 4;
 const EXTERNAL_URI_BATCH_MS = 20;
 
@@ -136,6 +140,7 @@ export function App() {
   const activeDocId = useAppStore((s) => s.activeDocId);
   const recentFiles = useAppStore((s) => s.recentFiles);
   const theme = useAppStore((s) => s.theme);
+  const themePreference = useAppStore((s) => s.themePreference);
   const locale = useAppStore((s) => s.locale);
   const defaultFitMode = useAppStore((s) => s.defaultFitMode);
   const tocSide = useAppStore((s) => s.tocSide);
@@ -145,16 +150,26 @@ export function App() {
   const shellErrors = useAppStore((s) => s.shellErrors);
   const wakeErrors = useAppStore((s) => s.wakeErrors);
   const zenMode = useAppStore((s) => s.zenMode);
+  const alwaysOnTop = useAppStore((s) => s.alwaysOnTop);
+  const pinnedUris = useAppStore((s) => s.pinnedUris);
+  const closedTabUris = useAppStore((s) => s.closedTabUris);
   const trayHibernated = useAppStore((s) => s.trayHibernated);
   const hibernatedDocIds = useAppStore((s) => s.hibernatedDocIds);
   const snapshotTriggerSeq = useAppStore((s) => s.snapshotTriggerSeq);
   const {
     setTocSide,
     setLocale,
-    setTheme,
+    setThemePreference,
+    syncSystemTheme,
     setDefaultFitMode,
     setPdfLosslessRender,
     setZenMode,
+    setAlwaysOnTop,
+    setPinnedUris,
+    togglePinTab,
+    pushClosedTabUri,
+    popClosedTabUri,
+    clearClosedTabUris,
     setTrayHibernated,
     markDocHibernated,
     setRecentFiles,
@@ -183,6 +198,7 @@ export function App() {
 
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [entitlementOpen, setEntitlementOpen] = useState<boolean>(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [fileMenuOpen, setFileMenuOpen] = useState<boolean>(false);
   const [viewMenuOpen, setViewMenuOpen] = useState<boolean>(false);
   const [tabMenuOpen, setTabMenuOpen] = useState<boolean>(false);
@@ -236,6 +252,7 @@ export function App() {
   const openManyRef = useRef<(uris: string[]) => Promise<boolean>>(async () => false);
   const pickFilesRef = useRef<() => Promise<void>>(async () => {});
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
+  const reopenClosedTabRef = useRef<() => Promise<void>>(async () => {});
   const reloadTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
   const reloadingDocIdRef = useRef<number | null>(null);
   const handleWindowCloseRef = useRef<() => Promise<void>>(async () => {});
@@ -253,11 +270,13 @@ export function App() {
   }
   const trayReadyRef = useRef<boolean>(false);
   const recordRecentRef = useRef<boolean>(true);
+  const historyGeneration = useRef(0);
   /** Session key at the moment history was cleared; persisting that exact
    *  session again would resurrect what the user just cleared. */
   const clearedSessionKeyRef = useRef<string | null>(null);
   const [wakingDocIds, setWakingDocIds] = useState<number[]>([]);
   const closingWindowRef = useRef<boolean>(false);
+  const pinWindowRequest = useRef<Promise<void> | null>(null);
   const wakingDocIdsRef = useRef<Set<number>>(new Set());
   const closingDocIdsRef = useRef<Set<number>>(new Set());
   const closedBeforeHydrationUrisRef = useRef<Set<string>>(new Set());
@@ -276,8 +295,11 @@ export function App() {
     const state = useAppStore.getState();
     const open_uris = state.tabs.map((tb) => tb.uri);
     const active_uri = state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null;
-    if (clearedSessionKeyRef.current === JSON.stringify([open_uris, active_uri])) return;
-    await engineClient.prefsSet('workspace_session', { open_uris, active_uri });
+    const pinned_uris = state.pinnedUris;
+    const payload =
+      pinned_uris.length > 0 ? { open_uris, active_uri, pinned_uris } : { open_uris, active_uri };
+    if (clearedSessionKeyRef.current === JSON.stringify([open_uris, active_uri, pinned_uris])) return;
+    await engineClient.prefsSet('workspace_session', payload);
   }, []);
 
   // Callbacks of the active viewer: stable, so the memoized host skips the viewer when only the
@@ -407,8 +429,12 @@ export function App() {
       // gates opening the launch files.
       const pref = (key: string) => settled(engineClient.prefsGet(key), null);
       const themeDone = pref('theme').then((savedTheme) => {
-        if (!cancelled && typeof savedTheme === 'string' && THEME_IDS.includes(savedTheme as ThemeId)) {
-          setTheme(savedTheme as ThemeId);
+        if (
+          !cancelled &&
+          typeof savedTheme === 'string' &&
+          THEME_PREFS.includes(savedTheme as ThemePreference)
+        ) {
+          setThemePreference(savedTheme as ThemePreference);
         }
       });
       const localeDone = pref('locale').then(async (savedLocale) => {
@@ -444,6 +470,7 @@ export function App() {
             // Privacy mode: history recorded before it was switched on (or by
             // an older build) must not resurface in the UI or the palette.
             setRecentFiles([]);
+            clearClosedTabUris();
             void engineClient.docClearRecent().catch(() => {});
           }
         }
@@ -502,6 +529,10 @@ export function App() {
             : null;
         const rawOpenUris =
           sessionObj && Array.isArray(sessionObj.open_uris) ? sessionObj.open_uris : [];
+        const rawPinnedUris =
+          sessionObj && Array.isArray(sessionObj.pinned_uris)
+            ? sessionObj.pinned_uris.filter((u): u is string => typeof u === 'string' && u.length > 0)
+            : [];
         const activeSessionUri =
           sessionObj && typeof sessionObj.active_uri === 'string' ? sessionObj.active_uri : null;
         const uniqueUris: string[] = [];
@@ -638,6 +669,11 @@ export function App() {
             }
           }
         }
+        // Apply the saved pins after both launch and restored tabs exist. Never pin a missing file.
+        if (!cancelled && rawPinnedUris.length > 0) {
+          const state = useAppStore.getState();
+          setPinnedUris([...state.pinnedUris, ...rawPinnedUris.filter((uri) => uniqueUris.includes(uri))]);
+        }
       }
 
       if (!cancelled) {
@@ -698,16 +734,35 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // What the next start restores: the open files and the active one. Reloading a file (a new
-  // doc id for the same URI) or a viewer saving its position changes neither.
+  // What the next start restores: the open files, pinned URIs, and the active one. Reloading a file
+  // (a new doc id for the same URI) or a viewer saving its position changes none of them.
   const sessionKey = JSON.stringify([
     tabs.map((tb) => tb.uri),
     tabs.find((tb) => tb.doc_id === activeDocId)?.uri ?? null,
+    pinnedUris,
   ]);
   useEffect(() => {
     if (!sessionHydratedRef.current || closingWindowRef.current) return;
     void persistWorkspaceSession();
   }, [sessionKey, persistWorkspaceSession]);
+
+  // Follow OS light/dark changes live when `themePreference === 'system'`.
+  useEffect(() => {
+    if (themePreference !== 'system') return;
+    syncSystemTheme();
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => syncSystemTheme();
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    if (typeof mq.addListener === 'function') {
+      mq.addListener(onChange);
+      return () => mq.removeListener(onChange);
+    }
+    return undefined;
+  }, [themePreference, syncSystemTheme]);
 
   useEffect(() => {
     if (!sessionHydratedRef.current || tabs.length > 0) return;
@@ -870,16 +925,24 @@ export function App() {
   );
 
   const handleThemeChange = useCallback(
-    (nextTheme: ThemeId) => {
-      const prev = useAppStore.getState().theme;
-      setTheme(nextTheme);
-      void engineClient.prefsSet('theme', nextTheme).catch((err) => {
-        setTheme(prev);
+    (nextPref: ThemePreference) => {
+      const prev = useAppStore.getState().themePreference;
+      setThemePreference(nextPref);
+      void engineClient.prefsSet('theme', nextPref).catch((err) => {
+        setThemePreference(prev);
         setLastError(normalizeAppError(err));
       });
     },
-    [setTheme, setLastError],
+    [setThemePreference, setLastError],
   );
+
+  const handleToggleAlwaysOnTop = useCallback(() => {
+    if (pinWindowRequest.current || closingWindowRef.current) return;
+    pinWindowRequest.current = engineClient.windowSetAlwaysOnTop(!useAppStore.getState().alwaysOnTop)
+      .then(setAlwaysOnTop)
+      .catch((err) => setLastError(normalizeAppError(err)))
+      .finally(() => { pinWindowRequest.current = null; });
+  }, [setAlwaysOnTop, setLastError]);
 
   const wakeTabIfHibernated = useCallback(
     async (docId: number) => {
@@ -1334,6 +1397,7 @@ export function App() {
     if (closingDocIdsRef.current.has(docId)) return false;
     const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
     if (!target) return true;
+    const closeGeneration = historyGeneration.current;
     closingDocIdsRef.current.add(docId);
     try {
       if (!useAppStore.getState().hibernatedDocIds.includes(docId)) {
@@ -1351,6 +1415,9 @@ export function App() {
       revokeRemoteImageConsent(docId);
       clearEpubSpineCache(docId);
       setWakeError(docId, null);
+      if (recordRecentRef.current && historyGeneration.current === closeGeneration) {
+        pushClosedTabUri(target.uri);
+      }
       closeTab(docId);
       if (useAppStore.getState().tabs.length === 0) {
         clearImageDirectoryCache();
@@ -1363,31 +1430,62 @@ export function App() {
   }
 
   async function handleCloseTab(docId: number) {
+    const state = useAppStore.getState();
+    const target = state.tabs.find((tb) => tb.doc_id === docId);
+    if (target && state.pinnedUris.includes(target.uri)) return;
     await closeOneTab(docId);
+  }
+
+  async function handleReopenClosedTab() {
+    setFileMenuOpen(false);
+    if (!recordRecentRef.current) return;
+    const nextUri = popClosedTabUri();
+    if (!nextUri) return;
+    await handleOpenUri(nextUri);
   }
 
   /** Batch close: every tab is attempted; failures stay open and visible. */
   async function closeTabsBatch(docIds: number[]) {
     for (const docId of docIds) {
-      await closeOneTab(docId);
+      await handleCloseTab(docId);
     }
+  }
+
+  async function handleCloseTabsToRight(anchorDocId: number | null = activeDocId) {
+    setTabMenuOpen(false);
+    setFileContextMenu(null);
+    if (anchorDocId === null) return;
+    const state = useAppStore.getState();
+    const idx = state.tabs.findIndex((tb) => tb.doc_id === anchorDocId);
+    if (idx < 0) return;
+    const pinnedSet = new Set(state.pinnedUris);
+    const toClose = state.tabs
+      .slice(idx + 1)
+      .filter((tb) => !pinnedSet.has(tb.uri))
+      .map((tb) => tb.doc_id);
+    await closeTabsBatch(toClose);
   }
 
   async function handleCloseOtherTabs(keepDocId: number | null = activeDocId) {
     setTabMenuOpen(false);
     setFileContextMenu(null);
+    const state = useAppStore.getState();
+    const pinnedSet = new Set(state.pinnedUris);
     await closeTabsBatch(
-      useAppStore
-        .getState()
-        .tabs.map((tb) => tb.doc_id)
-        .filter((docId) => docId !== keepDocId),
+      state.tabs
+        .filter((tb) => tb.doc_id !== keepDocId && !pinnedSet.has(tb.uri))
+        .map((tb) => tb.doc_id),
     );
   }
 
   async function handleCloseAllTabs() {
     setTabMenuOpen(false);
     setFileContextMenu(null);
-    await closeTabsBatch(useAppStore.getState().tabs.map((tb) => tb.doc_id));
+    const state = useAppStore.getState();
+    const pinnedSet = new Set(state.pinnedUris);
+    await closeTabsBatch(
+      state.tabs.filter((tb) => !pinnedSet.has(tb.uri)).map((tb) => tb.doc_id),
+    );
   }
 
   // Saves what the next start restores (viewer positions, open tabs). Bounded and tolerant of
@@ -1451,8 +1549,11 @@ export function App() {
         toCloseDocIds.map((docId) => engineClient.docClose(docId).catch(() => {})),
       );
     }
+    // The native hide command clears topmost; a prior toggle must finish before that reset.
+    await pinWindowRequest.current;
     const hidden = await engineClient.windowHideToTray().catch(() => false);
     if (hidden) {
+      setAlwaysOnTop(false);
       closingWindowRef.current = false;
       return;
     }
@@ -1461,7 +1562,7 @@ export function App() {
     await engineClient.windowClose().catch(() => {
       closingWindowRef.current = false;
     });
-  }, [handleAppQuit, markDocHibernated, saveStateBeforeLeaving, setTrayHibernated]);
+  }, [handleAppQuit, markDocHibernated, saveStateBeforeLeaving, setAlwaysOnTop, setTrayHibernated]);
   handleWindowCloseRef.current = handleWindowClose;
 
   function openFileContextMenu(
@@ -1473,7 +1574,7 @@ export function App() {
     e.preventDefault();
     e.stopPropagation();
     const menuWidth = 224;
-    const menuHeight = (docId !== null ? 216 : 84) + viewerItems.length * 30;
+    const menuHeight = (docId !== null ? 288 : 96) + viewerItems.length * 30;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
     // A right click inside a document frame (EPUB books) reports frame coordinates.
@@ -1553,6 +1654,7 @@ export function App() {
   openUriRef.current = handleOpenUri;
   pickFilesRef.current = handlePickFiles;
   closeTabRef.current = handleCloseTab;
+  reopenClosedTabRef.current = handleReopenClosedTab;
   reloadTabRef.current = handleReloadTab;
 
   const showShellToast = useCallback((message: string) => {
@@ -1629,6 +1731,19 @@ export function App() {
           }
           return false;
         }
+        if (ctx.mod && e.shiftKey && !e.altKey && lower === 't') {
+          e.preventDefault();
+          void reopenClosedTabRef.current();
+          return true;
+        }
+        if (ctx.mod && !e.altKey && !e.shiftKey && (e.key === '/' || e.code === 'Slash')) {
+          e.preventDefault();
+          setFileMenuOpen(false);
+          setViewMenuOpen(false);
+          setTabMenuOpen(false);
+          setShortcutsOpen((prev) => !prev);
+          return true;
+        }
         if (e.ctrlKey && e.key === 'Tab') {
           const state = useAppStore.getState();
           if (state.tabs.length > 1) {
@@ -1677,6 +1792,14 @@ export function App() {
           if (state.activeDocId !== null) {
             state.setZenMode(!state.zenMode);
           }
+          return true;
+        }
+        if (!ctx.isEditable && !ctx.mod && !e.altKey && e.key === '?') {
+          e.preventDefault();
+          setFileMenuOpen(false);
+          setViewMenuOpen(false);
+          setTabMenuOpen(false);
+          setShortcutsOpen((prev) => !prev);
           return true;
         }
         return false;
@@ -1853,19 +1976,24 @@ export function App() {
    * re-persisted until it changes. Rolls the UI back on failure.
    */
   async function handleClearRecentFiles() {
+    historyGeneration.current++;
     const prevRecent = useAppStore.getState().recentFiles;
+    const prevClosed = useAppStore.getState().closedTabUris;
     const state = useAppStore.getState();
     const sessionKeyNow = JSON.stringify([
       state.tabs.map((tb) => tb.uri),
       state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null,
+      state.pinnedUris,
     ]);
     setRecentFiles([]);
+    clearClosedTabUris();
     clearedSessionKeyRef.current = sessionKeyNow;
     try {
       await engineClient.docClearRecent();
       await engineClient.prefsSet('workspace_session', { open_uris: [], active_uri: null });
     } catch (err) {
       setRecentFiles(prevRecent);
+      for (const uri of prevClosed) pushClosedTabUri(uri);
       clearedSessionKeyRef.current = null;
       throw err;
     }
@@ -2000,6 +2128,21 @@ export function App() {
           <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
+              data-testid="titlebar-pin-window-btn"
+              title={t(alwaysOnTop ? 'app_shell.always_on_top_disable' : 'app_shell.always_on_top')}
+              aria-label={t(alwaysOnTop ? 'app_shell.always_on_top_disable' : 'app_shell.always_on_top')}
+              aria-pressed={alwaysOnTop}
+              onClick={() => void handleToggleAlwaysOnTop()}
+              className={`inline-flex h-7 w-7 items-center justify-center rounded transition-colors ${
+                alwaysOnTop
+                  ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]'
+                  : 'text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]'
+              }`}
+            >
+              <IconPin size={12} />
+            </button>
+            <button
+              type="button"
               title={t('app_shell.window_minimize')}
               aria-label={t('app_shell.window_minimize')}
               onClick={() => void engineClient.windowMinimize()}
@@ -2081,6 +2224,19 @@ export function App() {
                     <kbd className="ov-kbd">Ctrl+O</kbd>
                   </button>
 
+                  {closedTabUris.length > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="file-menu-reopen-closed-btn"
+                      onClick={() => void handleReopenClosedTab()}
+                      className="ov-menu-item justify-between gap-3"
+                    >
+                      <span className="min-w-0 truncate">{t('app_shell.reopen_closed_tab')}</span>
+                      <kbd className="ov-kbd shrink-0">Ctrl+Shift+T</kbd>
+                    </button>
+                  )}
+
                   {tabs.length > 0 && (
                     <button
                       type="button"
@@ -2145,17 +2301,51 @@ export function App() {
                       <button
                         type="button"
                         role="menuitem"
+                        data-testid="file-menu-pin-tab-btn"
                         onClick={() => {
                           setFileMenuOpen(false);
-                          void handleCloseTab(activeTab.doc_id);
+                          togglePinTab(activeTab.uri);
                         }}
-                        className="ov-menu-item justify-between"
+                        className="ov-menu-item"
                       >
-                        <span>{t('toolbar.close_tab')}</span>
-                        <kbd className="ov-kbd">Ctrl+W</kbd>
+                        {t(pinnedUris.includes(activeTab.uri) ? 'app_shell.unpin_tab' : 'app_shell.pin_tab')}
                       </button>
+                      {!pinnedUris.includes(activeTab.uri) && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setFileMenuOpen(false);
+                            void handleCloseTab(activeTab.doc_id);
+                          }}
+                          className="ov-menu-item justify-between"
+                        >
+                          <span>{t('toolbar.close_tab')}</span>
+                          <kbd className="ov-kbd">Ctrl+W</kbd>
+                        </button>
+                      )}
                       {tabs.length > 1 && (
                         <>
+                          {(() => {
+                            const activeIdx = tabs.findIndex((tb) => tb.doc_id === activeTab.doc_id);
+                            const hasClosableRight =
+                              activeIdx >= 0 &&
+                              tabs.slice(activeIdx + 1).some((tb) => !pinnedUris.includes(tb.uri));
+                            return hasClosableRight ? (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                data-testid="file-menu-close-right-btn"
+                                onClick={() => {
+                                  setFileMenuOpen(false);
+                                  void handleCloseTabsToRight(activeTab.doc_id);
+                                }}
+                                className="ov-menu-item"
+                              >
+                                {t('app_shell.close_tabs_to_right')}
+                              </button>
+                            ) : null;
+                          })()}
                           <button
                             type="button"
                             role="menuitem"
@@ -2214,8 +2404,8 @@ export function App() {
                   data-testid="view-menu-popover"
                   className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 flex-col gap-3 rounded-xl p-3.5 text-xs"
                 >
-                  {activeTab && (
-                    <div className="border-b border-[var(--ov-border-subtle)] pb-2.5">
+                  <div className="flex flex-col gap-0.5 border-b border-[var(--ov-border-subtle)] pb-2.5">
+                    {activeTab && (
                       <button
                         type="button"
                         data-testid="view-menu-zen-btn"
@@ -2228,12 +2418,58 @@ export function App() {
                         <span className="min-w-0 truncate">{t('app_shell.zen_mode')}</span>
                         <kbd className="ov-kbd shrink-0">F11</kbd>
                       </button>
-                    </div>
-                  )}
+                    )}
+                    <button
+                      type="button"
+                        data-testid="view-menu-always-on-top-btn"
+                        aria-pressed={alwaysOnTop}
+                      onClick={() => {
+                        setViewMenuOpen(false);
+                        void handleToggleAlwaysOnTop();
+                      }}
+                      className="ov-menu-item w-full justify-between gap-3"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <IconPin size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                        <span className="truncate">{t('app_shell.always_on_top')}</span>
+                      </span>
+                      {alwaysOnTop && <span className="shrink-0 text-[11px] font-semibold">✓</span>}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="view-menu-shortcuts-btn"
+                      onClick={() => {
+                        setViewMenuOpen(false);
+                        setShortcutsOpen(true);
+                      }}
+                      className="ov-menu-item w-full justify-between gap-3"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <IconKeyboard size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                        <span className="truncate">{t('shortcuts.title')}</span>
+                      </span>
+                      <kbd className="ov-kbd shrink-0">Ctrl+/</kbd>
+                    </button>
+                  </div>
 
                   <div>
-                    <div className="mb-1.5 font-medium text-[var(--ov-muted)]">
-                      {t('app_shell.settings_theme')}
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="font-medium text-[var(--ov-muted)]">
+                        {t('app_shell.settings_theme')}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="view-menu-theme-system"
+                        aria-pressed={themePreference === 'system'}
+                        onClick={() => handleThemeChange('system')}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                          themePreference === 'system'
+                            ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
+                            : 'border-[var(--ov-border)] text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)] hover:text-[var(--ov-popover-fg)]'
+                        }`}
+                      >
+                        {t('themes.system')}
+                      </button>
                     </div>
                     <div className="grid grid-cols-4 gap-1.5">
                       {THEME_SWATCHES.map((sw) => (
@@ -2242,7 +2478,7 @@ export function App() {
                           type="button"
                           onClick={() => handleThemeChange(sw.id)}
                           className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 transition-colors ${
-                            theme === sw.id
+                            themePreference === sw.id
                               ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
                               : 'border-[var(--ov-border)] text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
                           }`}
@@ -2379,6 +2615,7 @@ export function App() {
             onOpenContextMenu={openFileContextMenu}
             showFilePaths={recordRecentFiles}
             wakeErrorDocIds={Object.keys(wakeErrors).map(Number)}
+            pinnedUris={pinnedUris}
           />
         )}
 
@@ -2625,7 +2862,11 @@ export function App() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <span className="hidden md:inline">{t(`themes.${theme}`)}</span>
+          <span className="hidden md:inline">
+            {themePreference === 'system'
+              ? `${t('themes.system')} (${t(`themes.${theme}`)})`
+              : t(`themes.${theme}`)}
+          </span>
           <span className="ov-divider hidden md:inline" />
           <span className="hidden md:inline">{activeLocaleEntry.native_name}</span>
           <span className="ov-divider hidden md:inline" />
@@ -2675,12 +2916,16 @@ export function App() {
         tabs={tabs}
         activeDocId={activeDocId}
         recentFiles={recordRecentFiles ? recentFiles : []}
-        themeIds={THEME_IDS}
+        themeIds={THEME_PREFS}
         onPickFile={() => void handlePickFiles()}
         onSelectTab={selectTab}
-        onCloseActiveTab={() => {
-          if (activeDocId !== null) void handleCloseTab(activeDocId);
-        }}
+        onCloseActiveTab={activeTab && !pinnedUris.includes(activeTab.uri)
+          ? () => void handleCloseTab(activeTab.doc_id) : undefined}
+        canReopenClosedTab={closedTabUris.length > 0}
+        onReopenClosedTab={() => void handleReopenClosedTab()}
+        alwaysOnTop={alwaysOnTop}
+        onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenWithDefaultApp={
           activeTab ? () => void handleOpenWithDefaultApp(activeTab.uri) : undefined
         }
@@ -2768,7 +3013,11 @@ export function App() {
           const prevRecent = useAppStore.getState().recentFiles;
           setRecordRecentFiles(enabled);
           recordRecentRef.current = enabled;
-          if (!enabled) setRecentFiles([]);
+          if (!enabled) {
+            historyGeneration.current++;
+            setRecentFiles([]);
+            clearClosedTabUris();
+          }
           try {
             await engineClient.prefsSet('record_recent_files', enabled);
             if (!enabled) await engineClient.docClearRecent();
@@ -2818,6 +3067,15 @@ export function App() {
         onChangeDefaultFitMode={handleDefaultFitChange}
       />
 
+      <ShortcutCheatsheetModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        activeViewerKind={activeTab?.viewer_kind ?? null}
+        format={activeTab?.metadata.mime_or_ext.toLowerCase()}
+        controller={shortcutsOpen ? getViewportFitController(activeDocId) : null}
+        snapshotShortcut={snapshotShortcut}
+      />
+
       {fileContextMenu && (
         <div
           ref={contextMenuRef}
@@ -2829,7 +3087,7 @@ export function App() {
             insetInlineStart: `${fileContextMenu.x}px`,
             top: `${fileContextMenu.y}px`,
           }}
-          className="ov-popover fixed z-50 flex min-w-52 flex-col rounded-lg p-1 text-xs"
+          className="ov-popover fixed z-50 flex max-h-[calc(100%-1rem)] min-w-52 flex-col overflow-y-auto rounded-lg p-1 text-xs"
         >
           {fileContextMenu.viewerItems.length > 0 && (
             <>
@@ -2851,54 +3109,74 @@ export function App() {
               <div className="my-1 border-t border-[var(--ov-border)]" />
             </>
           )}
-          <FileContextMenuActions
-            onReload={
-              fileContextMenu.docId !== null
-                ? () => {
-                    const targetDocId = fileContextMenu.docId;
-                    if (targetDocId !== null) {
-                      void handleReloadTab(targetDocId);
-                    }
-                  }
-                : undefined
-            }
-            onRevealInFolder={() => void handleRevealInFolder(fileContextMenu.uri)}
-            onOpenWithDefaultApp={() => void handleOpenWithDefaultApp(fileContextMenu.uri)}
-            onCopyPath={() => {
-              const targetTab = tabs.find((tb) => tb.doc_id === fileContextMenu.docId);
-              const fullPath = formatResourceUriLocation(
-                fileContextMenu.uri,
-                targetTab?.metadata.title,
-              ).fullPath;
-              void handleCopyFilePath(fullPath);
-            }}
-            onCloseTab={
-              fileContextMenu.docId !== null
-                ? () => {
-                    const targetDocId = fileContextMenu.docId;
-                    setFileContextMenu(null);
-                    if (targetDocId !== null) {
-                      void handleCloseTab(targetDocId);
-                    }
-                  }
-                : undefined
-            }
-            onCloseOtherTabs={
-              fileContextMenu.docId !== null && tabs.length > 1
-                ? () => void handleCloseOtherTabs(fileContextMenu.docId)
-                : undefined
-            }
-            onCloseAllTabs={
-              fileContextMenu.docId !== null && tabs.length > 1
-                ? () => void handleCloseAllTabs()
-                : undefined
-            }
-            testIds={{
-              reload: 'ctx-reload-file-btn',
-              openDefault: 'ctx-open-default-app-btn',
-              copyPath: 'ctx-copy-path-btn',
-            }}
-          />
+          {(() => {
+            const targetDocId = fileContextMenu.docId;
+            const targetIdx =
+              targetDocId !== null ? tabs.findIndex((tb) => tb.doc_id === targetDocId) : -1;
+            const isPinned = targetDocId !== null && pinnedUris.includes(fileContextMenu.uri);
+            const hasClosableRight =
+              targetIdx >= 0 &&
+              tabs.slice(targetIdx + 1).some((tb) => !pinnedUris.includes(tb.uri));
+            const hasClosableOther =
+              targetDocId !== null &&
+              tabs.some((tb) => tb.doc_id !== targetDocId && !pinnedUris.includes(tb.uri));
+            const hasClosableAny =
+              targetDocId !== null &&
+              tabs.length > 1 &&
+              tabs.some((tb) => !pinnedUris.includes(tb.uri));
+            return (
+              <FileContextMenuActions
+                onReload={
+                  targetDocId !== null
+                    ? () => {
+                        void handleReloadTab(targetDocId);
+                      }
+                    : undefined
+                }
+                onRevealInFolder={() => void handleRevealInFolder(fileContextMenu.uri)}
+                onOpenWithDefaultApp={() => void handleOpenWithDefaultApp(fileContextMenu.uri)}
+                onCopyPath={() => {
+                  const targetTab = tabs.find((tb) => tb.doc_id === targetDocId);
+                  const fullPath = formatResourceUriLocation(
+                    fileContextMenu.uri,
+                    targetTab?.metadata.title,
+                  ).fullPath;
+                  void handleCopyFilePath(fullPath);
+                }}
+                isPinned={isPinned}
+                onTogglePin={
+                  targetDocId !== null
+                    ? () => {
+                        setFileContextMenu(null);
+                        togglePinTab(fileContextMenu.uri);
+                      }
+                    : undefined
+                }
+                onCloseTab={
+                  targetDocId !== null
+                    ? () => {
+                        setFileContextMenu(null);
+                        void handleCloseTab(targetDocId);
+                      }
+                    : undefined
+                }
+                onCloseTabsToRight={
+                  hasClosableRight ? () => void handleCloseTabsToRight(targetDocId) : undefined
+                }
+                onCloseOtherTabs={
+                  hasClosableOther ? () => void handleCloseOtherTabs(targetDocId) : undefined
+                }
+                onCloseAllTabs={hasClosableAny ? () => void handleCloseAllTabs() : undefined}
+                testIds={{
+                  reload: 'ctx-reload-file-btn',
+                  openDefault: 'ctx-open-default-app-btn',
+                  copyPath: 'ctx-copy-path-btn',
+                  togglePin: 'ctx-toggle-pin-tab-btn',
+                  closeTabsToRight: 'ctx-close-right-tabs-btn',
+                }}
+              />
+            );
+          })()}
         </div>
       )}
       </div>

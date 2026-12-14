@@ -1332,6 +1332,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     };
     const siblings = [531, 532, 533, 534, 535].map((id) => ({
       ...tab,
+      uri: `${LONG_URI}.${id}`,
       doc_id: id,
       file_id: `layout-${id}`,
       metadata: { ...tab.metadata, title: `${id}-${LONG_FILE}` },
@@ -1404,6 +1405,14 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     // All-tabs switcher lists every long title + directory
     fireEvent.click(screen.getByTestId('tab-list-menu-btn'));
     expect(await screen.findByTestId('tab-overflow-popover')).toHaveTextContent(LONG_FILE);
+    assertNoLayoutViolations();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.contextMenu(tab531);
+    fireEvent.click(screen.getByTestId('ctx-toggle-pin-tab-btn'));
+    expect(screen.getByTestId('open-tab-pin-531')).toBeInTheDocument();
+    expect(tabBar.firstElementChild).toBe(tab531);
+    fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    expect(screen.getByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeInTheDocument();
     assertNoLayoutViolations();
   });
 

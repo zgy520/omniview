@@ -13,6 +13,7 @@ interface ShellInspection {
   default_app_opened: string[];
   window_minimized: boolean;
   window_maximized: boolean;
+  window_always_on_top: boolean;
   window_closed: boolean;
   tray_active: boolean;
   window_hidden: boolean;
@@ -140,7 +141,13 @@ describe('desktop system platform commands & shell events through Rust sandbox b
       hasMainWindow: true,
       maximized: false,
     });
+    expect(await systemClient.windowSetAlwaysOnTop(true)).toBe(true);
+    expect(requests.at(-1)).toEqual({ command: 'window_set_always_on_top', args: { enabled: true } });
+    await expect(invoke('window_set_always_on_top', { enabled: 'yes' })).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
     expect(await systemClient.windowHideToTray()).toBe(false);
+    expect((await inspectShell()).window_always_on_top).toBe(true);
+    expect(await systemClient.windowSetAlwaysOnTop(false)).toBe(false);
+    expect(await systemClient.windowSetAlwaysOnTop(true)).toBe(true);
 
     const labels: TrayLabels = {
       tooltip: 'OmniView Reader',
@@ -164,6 +171,7 @@ describe('desktop system platform commands & shell events through Rust sandbox b
     expect(inspected).toMatchObject({
       tray_active: true,
       window_hidden: true,
+      window_always_on_top: false,
       window_minimized: true,
       window_maximized: false,
       window_closed: true,

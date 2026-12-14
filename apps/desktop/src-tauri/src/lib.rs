@@ -191,6 +191,7 @@ pub fn run() {
             commands::system::open_with_default_app,
             commands::system::window_minimize,
             commands::system::window_toggle_maximize,
+            commands::system::window_set_always_on_top,
             commands::system::window_close,
             commands::system::window_hide_to_tray,
             commands::system::tray_set_labels,

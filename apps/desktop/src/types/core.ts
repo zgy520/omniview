@@ -18,6 +18,7 @@ export type DocOpenResponse = Omit<DocOpenWireResponse, 'view_state'> & {
 export interface WorkspaceSessionState {
   open_uris: string[];
   active_uri: string | null;
+  pinned_uris?: string[];
 }
 
 export type {

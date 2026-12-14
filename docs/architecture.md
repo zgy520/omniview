@@ -520,6 +520,7 @@ pub struct AppError {
 | 类别 | 命令 | 约定 |
 | :--- | :--- | :--- |
 | 窗口 | `window_minimize()` / `window_toggle_maximize()` | 无边框主窗口的标题栏按钮 |
+| 主窗口置顶 | `window_set_always_on_top({ enabled: boolean }) → boolean` | 成功返回已应用的状态；仅当前主窗口会话有效，隐藏到托盘前解除置顶 |
 | 窗口 | `window_hide_to_tray() -> bool` | 把主窗口隐藏到托盘。没有托盘时返回 `false`，调用方须改为真正关闭 |
 | 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭全部贴图、关闭主窗口 |
 | 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` / `tray_destroy()` | 开启托盘驻留后按需创建/更新托盘图标文案；关闭驻留时调用 `tray_destroy` 销毁图标 |

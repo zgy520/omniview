@@ -10,7 +10,7 @@ import {
   type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FileTypeBadgeIcon, IconClose } from './Icons';
+import { FileTypeBadgeIcon, IconClose, IconPin } from './Icons';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
@@ -39,6 +39,8 @@ interface OpenTabsBarProps {
   showFilePaths?: boolean;
   /** Dormant tabs that failed to wake; marked so the failure is visible in the strip. */
   wakeErrorDocIds?: number[];
+  /** URIs of pinned tabs (kept at the start of the strip and protected from accidental close). */
+  pinnedUris?: string[];
 }
 
 interface OverflowMetrics {
@@ -78,6 +80,7 @@ export function OpenTabsBar({
   onOpenContextMenu,
   showFilePaths = true,
   wakeErrorDocIds = [],
+  pinnedUris = [],
 }: OpenTabsBarProps) {
   const { t } = useTranslation('common');
   const stripRef = useRef<HTMLDivElement | null>(null);
@@ -217,7 +220,9 @@ export function OpenTabsBar({
     if (idx < 0) return;
     e.preventDefault();
     if (e.key === 'Delete') {
-      onCloseTab(tabs[idx].doc_id);
+      if (!pinnedUris.includes(tabs[idx].uri)) {
+        onCloseTab(tabs[idx].doc_id);
+      }
       return;
     }
     const rtl = document.documentElement.dir === 'rtl';
@@ -308,8 +313,13 @@ export function OpenTabsBar({
   const computeDropTargetAt = useCallback((fromIndex: number, clientX: number): TabDropTarget | null => {
     const strip = stripRef.current;
     if (!strip) return null;
+    const tabs = tabsRef.current;
+    if (!tabs[fromIndex]) return null;
+    const pinnedCount = pinnedUris.length;
+    const start = fromIndex < pinnedCount ? 0 : pinnedCount;
+    const end = fromIndex < pinnedCount ? pinnedCount : tabs.length;
     const rects: TabRect[] = [];
-    for (const tab of tabsRef.current) {
+    for (const tab of tabs.slice(start, end)) {
       const el = tabElsRef.current.get(tab.doc_id);
       if (!el) return null;
       const r = el.getBoundingClientRect();
@@ -319,15 +329,16 @@ export function OpenTabsBar({
     const isRtl =
       typeof window.getComputedStyle === 'function' &&
       window.getComputedStyle(strip).direction === 'rtl';
-    return computeTabDropTarget({
+    const target = computeTabDropTarget({
       rects,
-      fromIndex,
+      fromIndex: fromIndex - start,
       clientX,
       stripLeft: stripRect.left,
       stripRight: stripRect.right,
       isRtl,
     });
-  }, []);
+    return target && { ...target, insertSlot: target.insertSlot + start, targetIndex: target.targetIndex + start };
+  }, [pinnedUris.length]);
 
   const cleanupDrag = useCallback(() => {
     dragListenersCleanupRef.current?.();
@@ -531,6 +542,7 @@ export function OpenTabsBar({
           {tabMetaList.map(({ tab, loc }, index) => {
             const isActive = tab.doc_id === activeDocId;
             const isDragging = dragUi?.draggingDocId === tab.doc_id;
+            const isPinned = pinnedUris.includes(tab.uri);
             const tooltip =
               showFilePaths && loc.directory
                 ? `${tab.metadata.title}\n${loc.directory}`
@@ -545,6 +557,7 @@ export function OpenTabsBar({
                 }}
                 data-testid={`open-tab-${tab.doc_id}`}
                 data-active={isActive ? 'true' : 'false'}
+                data-pinned={isPinned ? 'true' : undefined}
                 data-wake-error={hasWakeError ? 'true' : undefined}
                 data-dragging={isDragging ? 'true' : undefined}
                 onPointerDown={(e) => handleTabPointerDown(e, tab.doc_id, index)}
@@ -555,7 +568,7 @@ export function OpenTabsBar({
                 }}
                 onContextMenu={(e) => onOpenContextMenu(e, tab.uri, tab.doc_id)}
                 onMouseDown={(e) => {
-                  if (e.button === 1) {
+                  if (e.button === 1 && !isPinned) {
                     e.preventDefault();
                     onCloseTab(tab.doc_id);
                   }
@@ -591,20 +604,31 @@ export function OpenTabsBar({
                     </span>
                   )}
                 </button>
-                <button
-                  type="button"
-                  data-tab-no-drag="true"
-                  aria-label={t('toolbar.close_tab')}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCloseTab(tab.doc_id);
-                  }}
-                  className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 ${
-                    isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
-                  }`}
-                >
-                  <IconClose size={10} />
-                </button>
+                {isPinned ? (
+                  <span
+                    data-testid={`open-tab-pin-${tab.doc_id}`}
+                    aria-label={t('app_shell.pinned_tab_badge')}
+                    title={t('app_shell.pinned_tab_badge')}
+                    className="me-1.5 inline-flex shrink-0 items-center justify-center p-1 text-[var(--ov-accent)]"
+                  >
+                    <IconPin size={10} />
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    data-tab-no-drag="true"
+                    aria-label={t('toolbar.close_tab')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseTab(tab.doc_id);
+                    }}
+                    className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 ${
+                      isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
+                    }`}
+                  >
+                    <IconClose size={10} />
+                  </button>
+                )}
               </div>
             );
           })}
@@ -718,6 +742,7 @@ export function OpenTabsBar({
                 ) : (
                   filteredTabs.map(({ tab, loc }) => {
                     const isActive = tab.doc_id === activeDocId;
+                    const isPinned = pinnedUris.includes(tab.uri);
                     return (
                       <div
                         key={tab.doc_id}
@@ -753,22 +778,27 @@ export function OpenTabsBar({
                               </span>
                             )}
                           </span>
+                          {isPinned && (
+                            <IconPin size={10} className="shrink-0 text-[var(--ov-accent)]" />
+                          )}
                           {isActive && (
                             <span className="shrink-0 text-[11px] font-semibold opacity-80">✓</span>
                           )}
                         </button>
-                        <button
-                          type="button"
-                          data-testid={`tab-list-close-${tab.doc_id}`}
-                          aria-label={t('toolbar.close_tab')}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onCloseTab(tab.doc_id);
-                          }}
-                          className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
-                        >
-                          <IconClose size={10} />
-                        </button>
+                        {!isPinned && (
+                          <button
+                            type="button"
+                            data-testid={`tab-list-close-${tab.doc_id}`}
+                            aria-label={t('toolbar.close_tab')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCloseTab(tab.doc_id);
+                            }}
+                            className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
+                          >
+                            <IconClose size={10} />
+                          </button>
+                        )}
                       </div>
                     );
                   })

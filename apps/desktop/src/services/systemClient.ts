@@ -58,6 +58,11 @@ export const systemClient = {
     return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowToggleMaximize);
   },
 
+  async windowSetAlwaysOnTop(enabled: boolean): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowSetAlwaysOnTop, { enabled });
+  },
+
   async windowClose(): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowClose);

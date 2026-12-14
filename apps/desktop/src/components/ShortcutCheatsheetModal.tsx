@@ -1,0 +1,235 @@
+import { useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useModalFocusTrap } from '../utils/focusTrap';
+import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
+import type { ViewportFitController } from '../utils/viewportFitRegistry';
+
+interface ShortcutEntry {
+  keys: string;
+  labelKey: string;
+}
+
+interface ShortcutGroup {
+  id: string;
+  titleKey: string;
+  entries: ShortcutEntry[];
+  highlight?: boolean;
+}
+
+interface ShortcutCheatsheetModalProps {
+  open: boolean;
+  onClose: () => void;
+  activeViewerKind?: string | null;
+  format?: string;
+  controller?: ViewportFitController | null;
+  snapshotShortcut: string;
+}
+
+/**
+ * Read-only keyboard shortcut cheatsheet modal (`Ctrl+/` or `?`).
+ * Highlights the section matching the currently active document viewer.
+ */
+export function ShortcutCheatsheetModal({
+  open,
+  onClose,
+  activeViewerKind,
+  format,
+  controller,
+  snapshotShortcut,
+}: ShortcutCheatsheetModalProps) {
+  const { t } = useTranslation('common');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusTrap(open, dialogRef, closeBtnRef);
+
+  useEffect(() => {
+    if (!open) return;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      onClose();
+      return true;
+    });
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const groups: ShortcutGroup[] = [
+    {
+      id: 'global',
+      titleKey: 'shortcuts.group_global',
+      entries: [
+        { keys: 'Ctrl+O', labelKey: 'toolbar.open_file' },
+        { keys: 'Ctrl+R', labelKey: 'app_shell.reload_file' },
+        { keys: 'Ctrl+K', labelKey: 'palette.button_label' },
+        { keys: 'Ctrl+/ · ?', labelKey: 'shortcuts.title' },
+        { keys: 'F11', labelKey: 'app_shell.zen_mode' },
+        { keys: 'Esc', labelKey: 'shortcuts.action_dismiss' },
+        ...(snapshotShortcut
+          ? [{ keys: snapshotShortcut, labelKey: 'tray.snapshot' }]
+          : []),
+      ],
+    },
+    {
+      id: 'tabs',
+      titleKey: 'shortcuts.group_tabs',
+      entries: [
+        { keys: 'Ctrl+W', labelKey: 'toolbar.close_tab' },
+        { keys: 'Ctrl+Shift+T', labelKey: 'app_shell.reopen_closed_tab' },
+        { keys: 'Ctrl+Tab / Ctrl+Shift+Tab', labelKey: 'shortcuts.action_cycle_tabs' },
+        { keys: 'Ctrl+1..9', labelKey: 'shortcuts.action_jump_tab' },
+      ],
+    },
+  ];
+  if (controller) {
+    const entries: ShortcutEntry[] = [];
+    if (controller.toggleFind) entries.push(
+      { keys: 'Ctrl+F', labelKey: 'menu.find' },
+      { keys: 'F3 / Shift+F3', labelKey: 'shortcuts.action_find_step' },
+    );
+    if (controller.zoomIn && controller.zoomOut) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
+    if (controller.resetZoom) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
+    if (controller.print && format !== 'docx') entries.push({ keys: 'Ctrl+P', labelKey: 'menu.print' });
+    if (controller.openProperties) entries.push({ keys: 'Alt+Enter', labelKey: controller.propertiesLabelKey ?? 'menu.document_properties' });
+    if (entries.length) groups.push({
+      id: 'document',
+      titleKey: 'shortcuts.group_document',
+      entries,
+    });
+  }
+
+  if (activeViewerKind === 'pdf') {
+    groups.push({
+      id: 'viewer-pdf',
+      titleKey: 'shortcuts.group_pdf',
+      highlight: true,
+      entries: [
+        { keys: 'Ctrl+B', labelKey: 'pdf_viewer.toc_open' },
+        { keys: 'Ctrl+G', labelKey: 'pdf_viewer.goto_page_title' },
+        { keys: 'Ctrl+D', labelKey: 'pdf_viewer.bookmarks_add_current' },
+        { keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' },
+        { keys: '[ / ]', labelKey: 'shortcuts.action_rotate' },
+        { keys: 'V / H', labelKey: 'shortcuts.action_pdf_tools' },
+        { keys: 'G', labelKey: 'pdf_viewer.reading_guide_tooltip' },
+        { keys: 'F5', labelKey: 'pdf_viewer.presentation_mode' },
+      ],
+    });
+  } else if (activeViewerKind === 'image') {
+    groups.push({
+      id: 'viewer-image',
+      titleKey: 'shortcuts.group_image',
+      highlight: true,
+      entries: [
+        { keys: '← / → / Space', labelKey: 'shortcuts.action_image_siblings' },
+        { keys: 'F / W / 1', labelKey: 'shortcuts.action_image_fit' },
+        { keys: 'Shift+R / R', labelKey: 'shortcuts.action_rotate' },
+        { keys: 'H / V', labelKey: 'shortcuts.action_image_flip' },
+        { keys: 'G', labelKey: 'image_viewer.filmstrip_toggle' },
+        { keys: 'I', labelKey: 'image_viewer.info_toggle' },
+        { keys: 'E / Alt', labelKey: 'shortcuts.action_eyedropper' },
+        { keys: 'K / , / .', labelKey: 'shortcuts.action_image_anim' },
+      ],
+    });
+  } else if (activeViewerKind === 'epub') {
+    groups.push({
+      id: 'viewer-epub',
+      titleKey: 'shortcuts.group_epub',
+      highlight: true,
+      entries: [
+        { keys: 'Space / Shift+Space', labelKey: 'shortcuts.action_page_turn' },
+        { keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' },
+        { keys: 'Home / End', labelKey: 'shortcuts.action_chapter_edges' },
+        { keys: 'Ctrl+Home / Ctrl+End', labelKey: 'shortcuts.action_book_edges' },
+      ],
+    });
+  } else if (activeViewerKind === 'text') {
+    groups.push({
+      id: 'viewer-text',
+      titleKey: 'shortcuts.group_text',
+      highlight: true,
+      entries: [
+        { keys: 'Ctrl+G', labelKey: 'text_viewer.goto_toggle' },
+        { keys: 'F2 / Shift+F2', labelKey: 'shortcuts.action_text_bookmarks' },
+        { keys: 'Alt+L', labelKey: 'shortcuts.action_text_results_drawer' },
+        ...(controller?.print ? [{ keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' }] : []),
+      ],
+    });
+  } else if (activeViewerKind === 'office' && controller?.toggleFind) {
+    groups.push({
+      id: 'viewer-office',
+      titleKey: 'shortcuts.group_office',
+      highlight: true,
+      entries: format === 'docx' ? [{ keys: 'Ctrl+P', labelKey: 'menu.print' }] : [
+        { keys: '← / → / PageUp / PageDown', labelKey: 'shortcuts.action_office_nav' },
+        format === 'pptx'
+          ? { keys: 'F5', labelKey: 'office_viewer.present_mode' }
+          : { keys: 'Ctrl+C', labelKey: 'office_viewer.copy_cell' },
+      ],
+    });
+  }
+
+  return (
+    <div
+      data-testid="shortcuts-modal-backdrop"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="shortcuts-modal-title"
+        tabIndex={-1}
+        data-testid="shortcuts-modal"
+        onClick={(e) => e.stopPropagation()}
+        className="ov-popover flex max-h-full w-full max-w-2xl flex-col gap-4 overflow-y-auto rounded-xl p-5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h2
+            id="shortcuts-modal-title"
+            className="min-w-0 truncate text-base font-semibold text-[var(--ov-fg)]"
+          >
+            {t('shortcuts.title')}
+          </h2>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            onClick={onClose}
+            className="shrink-0 rounded border border-[var(--ov-border)] px-2.5 py-1 text-xs hover:bg-[var(--ov-popover-hover)]"
+          >
+            {t('entitlement.close')}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {groups.map((group) => (
+            <section
+              key={group.id}
+              data-testid={`shortcuts-group-${group.id}`}
+              className={`min-w-0 rounded-lg border p-3 ${
+                group.highlight
+                  ? 'border-[var(--ov-fg)]/35 bg-[var(--ov-accent-soft)]/50'
+                  : 'border-[var(--ov-border)] bg-[var(--ov-surface)]'
+              }`}
+            >
+              <h3 className="mb-2 text-xs font-semibold text-[var(--ov-fg)]">
+                {t(group.titleKey)}
+              </h3>
+              <dl className="flex flex-col gap-1.5 text-xs">
+                {group.entries.map((entry) => (
+                  <div
+                    key={`${group.id}-${entry.keys}`}
+                    className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1"
+                  >
+                    <dt className="min-w-0 wrap-anywhere text-[var(--ov-muted)]">{t(entry.labelKey)}</dt>
+                    <dd className="min-w-0 max-w-full wrap-anywhere">
+                      <kbd className="ov-kbd">{entry.keys}</kbd>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

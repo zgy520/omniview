@@ -526,6 +526,23 @@ export function IconWinClose({ size = 11, className = '' }: IconProps) {
   );
 }
 
+export function IconPin({ size = 13, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M9.8 2.2l4 4-1.8 1.2-1.8 1.8.4 2.4-1.2 1.2-3.2-3.2L3 12.8l-.8-.8 3.2-3.2-3.2-3.2 1.2-1.2 2.4.4 1.8-1.8 1.2-1.8Z" />
+    </svg>
+  );
+}
+
+export function IconKeyboard({ size = 13, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="1.5" y="3.5" width="13" height="9" rx="1.6" />
+      <path d="M4 6.5h1M7 6.5h1M10 6.5h2M4 9.5h8" />
+    </svg>
+  );
+}
+
 function resolveFileBadgeColor(ext?: string, viewerKind?: string): string {
   const normalizedExt = (ext ?? '').trim().toLowerCase().replace(/^\./, '');
   const normalizedKind = (viewerKind ?? '').trim().toLowerCase();

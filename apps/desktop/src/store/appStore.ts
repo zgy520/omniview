@@ -10,8 +10,34 @@ import type {
 import { formatResourceUriLocation } from '../utils/resourceUri';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
+export type ThemePreference = 'system' | ThemeId;
 export type DefaultViewportFitMode = 'auto' | 'fit_width' | 'fit_page' | 'actual_size';
 export type TocSide = 'left' | 'right';
+
+const MAX_CLOSED_TAB_HISTORY = 20;
+
+export function resolveSystemTheme(): ThemeId {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  return 'light';
+}
+
+export function resolveThemePreference(pref: ThemePreference): ThemeId {
+  return pref === 'system' ? resolveSystemTheme() : pref;
+}
+
+function partitionPinnedTabs(tabs: DocOpenResponse[], pinnedUris: string[]): DocOpenResponse[] {
+  if (pinnedUris.length === 0) return tabs;
+  const pinnedSet = new Set(pinnedUris);
+  const pinned: DocOpenResponse[] = [];
+  const regular: DocOpenResponse[] = [];
+  for (const tab of tabs) {
+    if (pinnedSet.has(tab.uri)) pinned.push(tab);
+    else regular.push(tab);
+  }
+  return [...pinned, ...regular];
+}
 
 let nextDormantDocId = -1;
 
@@ -113,7 +139,10 @@ export interface AppState {
   identityRevisions: Record<number, number>;
   docStartPerf: Record<number, number>;
   recentFiles: RecentFileSummary[];
+  /** Effective rendered theme (`light | paper | sepia | dark`). */
   theme: ThemeId;
+  /** User preference (`system` follows OS light/dark automatically). */
+  themePreference: ThemePreference;
   locale: string;
   defaultFitMode: DefaultViewportFitMode;
   pdfLosslessRender: boolean;
@@ -130,15 +159,26 @@ export interface AppState {
    *  placeholder the user can retry, reveal, or remove. */
   wakeErrors: Record<number, AppErrorPayload>;
   zenMode: boolean;
+  alwaysOnTop: boolean;
+  pinnedUris: string[];
+  closedTabUris: string[];
   trayHibernated: boolean;
   hibernatedDocIds: number[];
   protectedDocIds: number[];
   snapshotTriggerSeq: number;
   setLocale: (locale: string) => void;
   setTheme: (theme: ThemeId) => void;
+  setThemePreference: (pref: ThemePreference) => void;
+  syncSystemTheme: () => void;
   setDefaultFitMode: (mode: DefaultViewportFitMode) => void;
   setPdfLosslessRender: (lossless: boolean) => void;
   setZenMode: (enabled: boolean) => void;
+  setAlwaysOnTop: (enabled: boolean) => void;
+  setPinnedUris: (uris: string[]) => void;
+  togglePinTab: (uri: string) => void;
+  pushClosedTabUri: (uri: string) => void;
+  popClosedTabUri: (openUris?: Set<string>) => string | null;
+  clearClosedTabUris: () => void;
   setTrayHibernated: (hibernated: boolean) => void;
   markDocHibernated: (docId: number) => void;
   clearDocHibernated: (docId: number) => void;
@@ -190,6 +230,7 @@ export const useAppStore = create<AppState>((set) => ({
   docStartPerf: {},
   recentFiles: [],
   theme: 'light',
+  themePreference: 'light',
   locale: 'en',
   defaultFitMode: 'auto',
   pdfLosslessRender: false,
@@ -203,6 +244,9 @@ export const useAppStore = create<AppState>((set) => ({
   shellErrors: [],
   wakeErrors: {},
   zenMode: false,
+  alwaysOnTop: false,
+  pinnedUris: [],
+  closedTabUris: [],
   trayHibernated: false,
   hibernatedDocIds: [],
   protectedDocIds: [],
@@ -213,13 +257,81 @@ export const useAppStore = create<AppState>((set) => ({
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', theme);
     }
-    set((s) => (s.theme === theme ? s : { theme }));
+    set((s) =>
+      s.theme === theme && s.themePreference === theme
+        ? s
+        : { theme, themePreference: theme },
+    );
   },
+  setThemePreference: (themePreference) => {
+    const resolved = resolveThemePreference(themePreference);
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', resolved);
+    }
+    set((s) =>
+      s.theme === resolved && s.themePreference === themePreference
+        ? s
+        : { theme: resolved, themePreference },
+    );
+  },
+  syncSystemTheme: () =>
+    set((s) => {
+      if (s.themePreference !== 'system') return s;
+      const resolved = resolveSystemTheme();
+      if (typeof document !== 'undefined') {
+        document.documentElement.setAttribute('data-theme', resolved);
+      }
+      return s.theme === resolved ? s : { theme: resolved };
+    }),
   setDefaultFitMode: (defaultFitMode) =>
     set((s) => (s.defaultFitMode === defaultFitMode ? s : { defaultFitMode })),
   setPdfLosslessRender: (pdfLosslessRender) =>
     set((s) => (s.pdfLosslessRender === pdfLosslessRender ? s : { pdfLosslessRender })),
   setZenMode: (zenMode) => set((s) => (s.zenMode === zenMode ? s : { zenMode })),
+  setAlwaysOnTop: (alwaysOnTop) =>
+    set((s) => (s.alwaysOnTop === alwaysOnTop ? s : { alwaysOnTop })),
+  setPinnedUris: (uris) =>
+    set((s) => {
+      const open = new Set(s.tabs.map((t) => t.uri));
+      const unique = Array.from(new Set(uris.filter((u) => open.has(u))));
+      const nextTabs = partitionPinnedTabs(s.tabs, unique);
+      return { pinnedUris: unique, tabs: nextTabs };
+    }),
+  togglePinTab: (uri) =>
+    set((s) => {
+      if (!s.tabs.some((tab) => tab.uri === uri)) return s;
+      const isPinned = s.pinnedUris.includes(uri);
+      const nextPinned = isPinned
+        ? s.pinnedUris.filter((u) => u !== uri)
+        : [...s.pinnedUris, uri];
+      const nextTabs = partitionPinnedTabs(s.tabs, nextPinned);
+      return { pinnedUris: nextPinned, tabs: nextTabs };
+    }),
+  pushClosedTabUri: (uri) =>
+    set((s) => {
+      if (!uri) return s;
+      const deduped = s.closedTabUris.filter((u) => u !== uri);
+      return { closedTabUris: [...deduped, uri].slice(-MAX_CLOSED_TAB_HISTORY) };
+    }),
+  popClosedTabUri: (openUris) => {
+    let popped: string | null = null;
+    set((s) => {
+      if (s.closedTabUris.length === 0) return s;
+      const openSet = openUris ?? new Set(s.tabs.map((t) => t.uri));
+      const next = [...s.closedTabUris];
+      while (next.length > 0) {
+        const candidate = next.pop()!;
+        if (!openSet.has(candidate)) {
+          popped = candidate;
+          break;
+        }
+      }
+      return { closedTabUris: next };
+    });
+    return popped;
+  },
+  clearClosedTabUris: () =>
+    set((s) => (s.closedTabUris.length === 0 ? s : { closedTabUris: [] })),
   setTrayHibernated: (trayHibernated) =>
     set((s) => (s.trayHibernated === trayHibernated ? s : { trayHibernated })),
   markDocHibernated: (docId) =>
@@ -299,8 +411,9 @@ export const useAppStore = create<AppState>((set) => ({
       }
       inserted = true;
       return {
-        tabs: [...state.tabs, doc],
+        tabs: partitionPinnedTabs([...state.tabs, doc], state.pinnedUris),
         activeDocId: activate ? doc.doc_id : (state.activeDocId ?? doc.doc_id),
+        closedTabUris: state.closedTabUris.filter((u) => u !== doc.uri),
       };
     });
     return inserted;
@@ -416,6 +529,10 @@ export const useAppStore = create<AppState>((set) => ({
       }
       replaced = true;
       const nextTabs = state.tabs.map((t, i) => (i === idx ? newDoc : t));
+      const oldUri = state.tabs[idx].uri;
+      const pinnedUris = oldUri !== newDoc.uri && state.pinnedUris.includes(oldUri)
+        ? state.pinnedUris.map((uri) => uri === oldUri ? newDoc.uri : uri)
+        : state.pinnedUris;
       const { [oldDocId]: _removed, ...restViewerStates } = state.viewerStates;
       const nextViewerStates = options?.viewerState
         ? { ...restViewerStates, [newDoc.doc_id]: options.viewerState }
@@ -426,6 +543,7 @@ export const useAppStore = create<AppState>((set) => ({
       return {
         tabs: nextTabs,
         activeDocId: nextActive,
+        pinnedUris,
         viewerStates: nextViewerStates,
         docStartPerf: restDocStartPerf,
         identityRevisions: restIdentityRevisions,
@@ -441,6 +559,7 @@ export const useAppStore = create<AppState>((set) => ({
 
   closeTab: (docId) =>
     set((state) => {
+      const closing = state.tabs.find((t) => t.doc_id === docId);
       const next = state.tabs.filter((t) => t.doc_id !== docId);
       const nextActive =
         state.activeDocId === docId
@@ -451,9 +570,13 @@ export const useAppStore = create<AppState>((set) => ({
       const { [docId]: _removed, ...restViewerStates } = state.viewerStates;
       const { [docId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
       const { [docId]: _removedIdRev, ...restIdentityRevisions } = state.identityRevisions;
+      const nextPinned = closing
+        ? state.pinnedUris.filter((u) => u !== closing.uri)
+        : state.pinnedUris;
       return {
         tabs: next,
         activeDocId: nextActive,
+        pinnedUris: nextPinned,
         viewerStates: restViewerStates,
         docStartPerf: restDocStartPerf,
         identityRevisions: restIdentityRevisions,
@@ -469,7 +592,14 @@ export const useAppStore = create<AppState>((set) => ({
     set((state) => {
       const fromIndex = state.tabs.findIndex((t) => t.doc_id === fromDocId);
       if (fromIndex < 0 || state.tabs.length <= 1) return state;
-      const clampedTo = Math.max(0, Math.min(state.tabs.length - 1, Math.trunc(toIndex)));
+      const pinnedSet = new Set(state.pinnedUris);
+      const pinnedCount = state.tabs.filter((t) => pinnedSet.has(t.uri)).length;
+      const movingIsPinned = pinnedSet.has(state.tabs[fromIndex].uri);
+      const minIdx = movingIsPinned ? 0 : pinnedCount;
+      const maxIdx = movingIsPinned
+        ? Math.max(0, pinnedCount - 1)
+        : Math.max(minIdx, state.tabs.length - 1);
+      const clampedTo = Math.max(minIdx, Math.min(maxIdx, Math.trunc(toIndex)));
       if (fromIndex === clampedTo) return state;
       const nextTabs = [...state.tabs];
       const [moved] = nextTabs.splice(fromIndex, 1);

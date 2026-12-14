@@ -3,6 +3,7 @@ import {
   IconCopy,
   IconExternalLink,
   IconFolderOpen,
+  IconPin,
   IconRotateCw,
 } from './Icons';
 
@@ -15,6 +16,9 @@ export interface ViewerFileContextActions {
 }
 
 export interface FileContextMenuActionsProps extends ViewerFileContextActions {
+  isPinned?: boolean;
+  onTogglePin?: () => void;
+  onCloseTabsToRight?: () => void;
   onCloseOtherTabs?: () => void;
   onCloseAllTabs?: () => void;
   onAfterAction?: () => void;
@@ -23,7 +27,9 @@ export interface FileContextMenuActionsProps extends ViewerFileContextActions {
     reveal?: string;
     openDefault?: string;
     copyPath?: string;
+    togglePin?: string;
     closeTab?: string;
+    closeTabsToRight?: string;
     closeOtherTabs?: string;
     closeAllTabs?: string;
   };
@@ -38,7 +44,10 @@ export function FileContextMenuActions({
   onRevealInFolder,
   onOpenWithDefaultApp,
   onCopyPath,
+  isPinned = false,
+  onTogglePin,
   onCloseTab,
+  onCloseTabsToRight,
   onCloseOtherTabs,
   onCloseAllTabs,
   onAfterAction,
@@ -51,7 +60,9 @@ export function FileContextMenuActions({
     fn();
   };
 
-  const hasTabSection = Boolean(onCloseTab || onCloseOtherTabs || onCloseAllTabs);
+  const hasTabSection = Boolean(
+    onTogglePin || onCloseTab || onCloseTabsToRight || onCloseOtherTabs || onCloseAllTabs,
+  );
 
   return (
     <>
@@ -108,7 +119,19 @@ export function FileContextMenuActions({
       {hasTabSection && (
         <>
           <div className="my-1 border-t border-[var(--ov-border)]" />
-          {onCloseTab && (
+          {onTogglePin && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={testIds?.togglePin}
+              onClick={() => invoke(onTogglePin)}
+              className="ov-menu-item"
+            >
+              <IconPin size={13} className="shrink-0 text-[var(--ov-accent)]" />
+              <span>{t(isPinned ? 'app_shell.unpin_tab' : 'app_shell.pin_tab')}</span>
+            </button>
+          )}
+          {onCloseTab && !isPinned && (
             <button
               type="button"
               role="menuitem"
@@ -117,6 +140,17 @@ export function FileContextMenuActions({
               className="ov-menu-item"
             >
               {t('toolbar.close_tab')}
+            </button>
+          )}
+          {onCloseTabsToRight && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={testIds?.closeTabsToRight}
+              onClick={() => invoke(onCloseTabsToRight)}
+              className="ov-menu-item"
+            >
+              {t('app_shell.close_tabs_to_right')}
             </button>
           )}
           {onCloseOtherTabs && (

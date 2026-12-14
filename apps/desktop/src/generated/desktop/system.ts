@@ -10,6 +10,8 @@ export type RevealInFileManagerArgs = { uri: string, };
 
 export type OpenWithDefaultAppArgs = { uri: string, };
 
+export type WindowSetAlwaysOnTopArgs = { enabled: boolean, };
+
 export type TraySetLabelsArgs = { labels: TrayLabels, };
 
 export type RemoteImageAllowHostArgs = { docId: number, host: string, };
@@ -26,6 +28,7 @@ export type DesktopSystemCommandMap = {
   "open_with_default_app": { request: OpenWithDefaultAppArgs; response: null };
   "window_minimize": { request: undefined; response: null };
   "window_toggle_maximize": { request: undefined; response: boolean };
+  "window_set_always_on_top": { request: WindowSetAlwaysOnTopArgs; response: boolean };
   "window_close": { request: undefined; response: null };
   "window_hide_to_tray": { request: undefined; response: boolean };
   "tray_set_labels": { request: TraySetLabelsArgs; response: null };
@@ -43,6 +46,7 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   openWithDefaultApp: "open_with_default_app",
   windowMinimize: "window_minimize",
   windowToggleMaximize: "window_toggle_maximize",
+  windowSetAlwaysOnTop: "window_set_always_on_top",
   windowClose: "window_close",
   windowHideToTray: "window_hide_to_tray",
   traySetLabels: "tray_set_labels",

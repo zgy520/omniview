@@ -39,6 +39,18 @@ pub(crate) const TRAY_DESTROY_COMMAND: &str = "tray_destroy";
 #[cfg(feature = "ipc-contract")]
 #[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct WindowSetAlwaysOnTopArgs {
+    pub enabled: bool,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl WindowSetAlwaysOnTopArgs {
+    pub const COMMAND: &'static str = "window_set_always_on_top";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteImageAllowHostArgs {
     pub doc_id: u64,
     pub host: String,
@@ -324,6 +336,18 @@ pub(crate) fn window_toggle_maximize(window: tauri::Window) -> Result<bool, AppE
     }
 }
 
+#[tauri::command]
+pub(crate) fn window_set_always_on_top(
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> Result<bool, AppError> {
+    app.get_webview_window(MAIN_WINDOW_LABEL)
+        .ok_or_else(|| AppError::internal("main_window_unavailable"))?
+        .set_always_on_top(enabled)
+        .map_err(|e| AppError::internal(format!("window always on top: {e}")))?;
+    Ok(enabled)
+}
+
 /// Ends the app for real: releases shell resources, then closes the main window.
 #[tauri::command]
 pub(crate) fn window_close(window: tauri::Window) -> Result<(), AppError> {
@@ -361,6 +385,8 @@ pub(crate) fn window_hide_to_tray(app: tauri::AppHandle) -> Result<bool, AppErro
     let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return Ok(false);
     };
+    main.set_always_on_top(false)
+        .map_err(|e| AppError::internal(format!("window always on top: {e}")))?;
     main.hide()
         .map_err(|e| AppError::internal(format!("window hide: {e}")))?;
     if let Some(state) = app.try_state::<AppState>() {

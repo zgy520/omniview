@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { IconSearch } from './Icons';
 import { useModalFocusTrap } from '../utils/focusTrap';
 import { defaultManifest } from '../i18n';
-import type { ThemeId } from '../store/appStore';
+import type { ThemePreference } from '../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../types/engine';
 import {
   DEFAULT_SNAPSHOT_SHORTCUT,
@@ -25,13 +25,18 @@ interface CommandPaletteProps {
   tabs: DocOpenResponse[];
   activeDocId: number | null;
   recentFiles: RecentFileSummary[];
-  themeIds: readonly ThemeId[];
+  themeIds: readonly ThemePreference[];
   onPickFile: () => void;
   onSelectTab: (docId: number) => void;
-  onCloseActiveTab: () => void;
+  onCloseActiveTab?: () => void;
+  canReopenClosedTab?: boolean;
+  onReopenClosedTab?: () => void;
+  alwaysOnTop?: boolean;
+  onToggleAlwaysOnTop?: () => void;
+  onOpenShortcuts?: () => void;
   onOpenWithDefaultApp?: () => void;
   onOpenRecent: (uri: string) => void;
-  onSetTheme: (theme: ThemeId) => void;
+  onSetTheme: (theme: ThemePreference) => void;
   onChangeLocale: (locale: string) => void;
   onOpenEntitlement: () => void;
   onCaptureSnapshot?: () => void;
@@ -63,6 +68,11 @@ function CommandPaletteDialog({
   onPickFile,
   onSelectTab,
   onCloseActiveTab,
+  canReopenClosedTab,
+  onReopenClosedTab,
+  alwaysOnTop,
+  onToggleAlwaysOnTop,
+  onOpenShortcuts,
   onOpenWithDefaultApp,
   onOpenRecent,
   onSetTheme,
@@ -99,6 +109,38 @@ function CommandPaletteDialog({
                 ? t('palette.action_snapshot', { shortcut: snapshotShortcut })
                 : t('tray.snapshot'),
               run: onCaptureSnapshot,
+            },
+          ]
+        : []),
+      ...(canReopenClosedTab && onReopenClosedTab
+        ? [
+            {
+              id: 'action-reopen-closed-tab',
+              group: t('palette.group_actions'),
+              label: t('app_shell.reopen_closed_tab'),
+              run: onReopenClosedTab,
+            },
+          ]
+        : []),
+      ...(onToggleAlwaysOnTop
+        ? [
+            {
+              id: 'action-always-on-top',
+              group: t('palette.group_actions'),
+              label: t(
+                alwaysOnTop ? 'app_shell.always_on_top_disable' : 'app_shell.always_on_top',
+              ),
+              run: onToggleAlwaysOnTop,
+            },
+          ]
+        : []),
+      ...(onOpenShortcuts
+        ? [
+            {
+              id: 'action-shortcuts',
+              group: t('palette.group_actions'),
+              label: t('shortcuts.title'),
+              run: onOpenShortcuts,
             },
           ]
         : []),
@@ -142,7 +184,7 @@ function CommandPaletteDialog({
           run: onOpenWithDefaultApp,
         });
       }
-      out.push({
+      if (onCloseActiveTab) out.push({
         id: 'action-close-tab',
         group: t('palette.group_actions'),
         label: t('palette.action_close_tab'),
@@ -193,6 +235,11 @@ function CommandPaletteDialog({
     snapshotShortcut,
     onOpenEntitlement,
     onCloseActiveTab,
+    canReopenClosedTab,
+    onReopenClosedTab,
+    alwaysOnTop,
+    onToggleAlwaysOnTop,
+    onOpenShortcuts,
     onOpenWithDefaultApp,
     onSelectTab,
     onOpenRecent,
