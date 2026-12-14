@@ -635,15 +635,10 @@ impl PptxDoc {
                 continue;
             };
             let plain = extract_all_slide_text(&xml);
-            let hay = if case_sensitive {
-                plain.clone()
-            } else {
-                plain.to_lowercase()
-            };
-            if let Some(byte_pos) = hay.find(&needle) {
+            if let Some((start, end)) = find_on_slide(&plain, &needle, case_sensitive) {
                 total_hits = total_hits.saturating_add(1);
                 if hits.len() < cap {
-                    let snippet = build_snippet(&plain, byte_pos, needle.len());
+                    let snippet = build_snippet(&plain, start, end - start);
                     let title = self
                         .summaries
                         .get(idx)
@@ -885,6 +880,44 @@ fn extract_notes_text(xml: &str) -> Option<String> {
     } else {
         Some(lines.join("\n"))
     }
+}
+
+/// Byte range in `plain` of the first match of `needle`. Without case sensitivity `needle` must
+/// already be lowercased; the match is found in `plain.to_lowercase()` and mapped back to `plain`.
+fn find_on_slide(plain: &str, needle: &str, case_sensitive: bool) -> Option<(usize, usize)> {
+    if case_sensitive {
+        let pos = plain.find(needle)?;
+        return Some((pos, pos + needle.len()));
+    }
+    let pos = plain.to_lowercase().find(needle)?;
+    Some(lowercase_range_to_original(plain, pos, pos + needle.len()))
+}
+
+/// Maps a byte range in `plain.to_lowercase()` back to the matching byte range in `plain`.
+///
+/// Lowercasing can change a character's UTF-8 length (`ẞ` 3 → `ß` 2 bytes, the Kelvin sign
+/// 3 → `k` 1 byte, `İ` 2 → `i̇` 3 bytes), so an offset found in the lowercased text cannot slice
+/// the original. `str::to_lowercase` lowercases character by character except for the contextual
+/// final sigma, whose two forms are both two bytes, so per-character lengths give its exact
+/// layout. A range that starts or ends inside one character's expansion widens to that character.
+fn lowercase_range_to_original(
+    plain: &str,
+    folded_start: usize,
+    folded_end: usize,
+) -> (usize, usize) {
+    let mut folded = 0usize;
+    let mut start = None;
+    for (idx, ch) in plain.char_indices() {
+        let next = folded + ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if start.is_none() && folded_start < next {
+            start = Some(idx);
+        }
+        if folded_end <= next {
+            return (start.unwrap_or(idx), idx + ch.len_utf8());
+        }
+        folded = next;
+    }
+    (start.unwrap_or(plain.len()), plain.len())
 }
 
 fn build_snippet(hay: &str, byte_pos: usize, match_len: usize) -> String {
@@ -1302,5 +1335,57 @@ mod tests {
         cache.clear();
         assert_eq!(cache.total_bytes, 0);
         assert!(cache.slides.is_empty());
+    }
+
+    #[test]
+    fn case_insensitive_match_maps_back_when_lowercasing_changes_byte_length() {
+        // Each of these lowercases to a different number of UTF-8 bytes (sharp S, Kelvin sign,
+        // dotted capital I, Ohm sign); the text in front of the match shifts every offset found
+        // in the lowercased copy.
+        for prefix_char in ['ẞ', '\u{212A}', 'İ', '\u{2126}'] {
+            let plain = format!(
+                "{} Quarterly REVENUE grew",
+                prefix_char.to_string().repeat(40)
+            );
+            assert_ne!(
+                plain.len(),
+                plain.to_lowercase().len(),
+                "{prefix_char} must shift"
+            );
+            let (start, end) = find_on_slide(&plain, "revenue", false).expect("match");
+            assert_eq!(&plain[start..end], "REVENUE", "prefix {prefix_char}");
+            let snippet = build_snippet(&plain, start, end - start);
+            assert!(
+                snippet.contains("REVENUE"),
+                "prefix {prefix_char}: {snippet}"
+            );
+        }
+    }
+
+    #[test]
+    fn lowercase_ranges_cover_whole_characters_and_unchanged_text() {
+        // Same byte length after lowercasing: offsets map one to one.
+        let plain = "Ünïcödé 中文 Straße";
+        let (start, end) = find_on_slide(plain, "中文", false).expect("cjk");
+        assert_eq!(&plain[start..end], "中文");
+        let (start, end) = find_on_slide(plain, "straße", false).expect("latin");
+        assert_eq!(&plain[start..end], "Straße");
+
+        // Final sigma: `str::to_lowercase` picks ς at a word end; both forms are two bytes.
+        let plain = "ΟΔΟΣ ΚΑΙ ΑΛΛΑ";
+        let (start, end) = find_on_slide(plain, "και", false).expect("greek");
+        assert_eq!(&plain[start..end], "ΚΑΙ");
+
+        // A needle matching only part of a character's expansion widens to that character.
+        let plain = "xİy";
+        let (start, end) = find_on_slide(plain, "i", false).expect("dotted capital I");
+        assert_eq!(&plain[start..end], "İ");
+
+        // Case-sensitive search uses the original offsets directly.
+        let plain = "ẞẞ Revenue revenue";
+        let (start, end) = find_on_slide(plain, "revenue", true).expect("exact");
+        assert_eq!(&plain[start..end], "revenue");
+        assert_eq!(start, plain.rfind("revenue").unwrap());
+        assert!(find_on_slide(plain, "absent", false).is_none());
     }
 }
