@@ -6,10 +6,21 @@ const MAX_THUMB_CACHE_ENTRIES = 160;
  * 160 full-size AVIF/SVG payloads to reach GB scale). */
 export const MAX_THUMB_CACHE_BYTES = 24 * 1024 * 1024;
 export const MAX_SINGLE_THUMB_BYTES = 8 * 1024 * 1024;
-/** Bounded LRU for full/preview neighbor images predecoded off-thread for instant stepping. */
+/** Bounded LRU for full/preview neighbor images predecoded off-thread for instant stepping.
+ *  Budgets track decoded RGBA raster bytes (`naturalWidth * naturalHeight * 4`), not compressed blob size. */
 export const MAX_PREDECODED_VIEW_ENTRIES = 3;
 export const MAX_PREDECODED_VIEW_BYTES = 48 * 1024 * 1024;
 export const MAX_SINGLE_PREDECODED_VIEW_BYTES = 24 * 1024 * 1024;
+
+export function estimatePredecodedRasterBytes(
+  blobBytes: number,
+  img: Pick<HTMLImageElement, 'naturalWidth' | 'naturalHeight'> | null,
+): number {
+  if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+    return Math.max(blobBytes, img.naturalWidth * img.naturalHeight * 4);
+  }
+  return blobBytes;
+}
 const DIR_CACHE_TTL_MS = 60_000;
 const MAX_CONCURRENT_THUMB_FETCHES = 4;
 
@@ -297,7 +308,9 @@ export function storePredecodedViewEntry(
   bytes: number,
   decodedImage: HTMLImageElement | null = null,
 ): boolean {
-  if (bytes <= 0 || bytes > MAX_SINGLE_PREDECODED_VIEW_BYTES) {
+  const effectiveBytes = estimatePredecodedRasterBytes(bytes, decodedImage);
+  if (effectiveBytes <= 0 || effectiveBytes > MAX_SINGLE_PREDECODED_VIEW_BYTES) {
+    if (decodedImage) decodedImage.src = '';
     if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       URL.revokeObjectURL(objectUrl);
     }
@@ -308,14 +321,14 @@ export function storePredecodedViewEntry(
   }
   while (
     predecodedViewCache.size >= MAX_PREDECODED_VIEW_ENTRIES ||
-    predecodedViewBytes + bytes > MAX_PREDECODED_VIEW_BYTES
+    predecodedViewBytes + effectiveBytes > MAX_PREDECODED_VIEW_BYTES
   ) {
     const oldestKey = predecodedViewCache.keys().next().value;
     if (oldestKey === undefined) break;
     evictPredecodedViewEntry(oldestKey);
   }
-  predecodedViewCache.set(cacheKey, { url: objectUrl, bytes, decodedImage });
-  predecodedViewBytes += bytes;
+  predecodedViewCache.set(cacheKey, { url: objectUrl, bytes: effectiveBytes, decodedImage });
+  predecodedViewBytes += effectiveBytes;
   return true;
 }
 
@@ -355,7 +368,8 @@ export async function predecodeSiblingView(
       URL.revokeObjectURL(objUrl);
       return null;
     }
-    return storePredecodedViewEntry(cacheKey, objUrl, blob.size, img) ? objUrl : null;
+    const effectiveBytes = estimatePredecodedRasterBytes(blob.size, img);
+    return storePredecodedViewEntry(cacheKey, objUrl, effectiveBytes, img) ? objUrl : null;
   } catch {
     return null;
   } finally {

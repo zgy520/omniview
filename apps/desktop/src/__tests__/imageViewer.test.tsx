@@ -4,12 +4,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageViewer } from '../components/ImageViewer';
 import {
   clearImageDirectoryCache,
+  estimatePredecodedRasterBytes,
   getCachedImageSiblings,
   getCachedThumbObjectUrl,
   getPredecodedViewUrl,
   loadCachedThumbObjectUrl,
   MAX_PREDECODED_VIEW_BYTES,
   MAX_PREDECODED_VIEW_ENTRIES,
+  MAX_SINGLE_PREDECODED_VIEW_BYTES,
   MAX_THUMB_CACHE_BYTES,
   predecodedViewStats,
   setCachedImageSiblings,
@@ -1566,6 +1568,128 @@ describe('ImageViewer component', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('W2: accounts predecoded cache by decoded RGBA raster bytes, binds F5 to fullscreen, and wraps bottom prev/next', async () => {
+    const origRevoke = URL.revokeObjectURL;
+    const revokeSpy = vi.fn();
+    URL.revokeObjectURL = revokeSpy;
+    try {
+      // 2000x2000 decoded raster = 16 MiB even when compressed JPEG blob is only 500 KiB.
+      const fakeMediumImg = {
+        naturalWidth: 2000,
+        naturalHeight: 2000,
+        src: 'blob:med-1',
+      } as unknown as HTMLImageElement;
+      expect(estimatePredecodedRasterBytes(500 * 1024, fakeMediumImg)).toBe(16 * 1000 * 1000);
+
+      const k1 = thumbCacheKey('file:///D:/images/m1.jpg', 500 * 1024, 1);
+      const k2 = thumbCacheKey('file:///D:/images/m2.jpg', 500 * 1024, 1);
+      const k3 = thumbCacheKey('file:///D:/images/m3.jpg', 500 * 1024, 1);
+      const k4 = thumbCacheKey('file:///D:/images/m4.jpg', 500 * 1024, 1);
+      expect(storePredecodedViewEntry(k1, 'blob:med-1', 500 * 1024, fakeMediumImg)).toBe(true);
+      expect(predecodedViewStats().bytes).toBe(16 * 1000 * 1000);
+      expect(
+        storePredecodedViewEntry(k2, 'blob:med-2', 500 * 1024, {
+          naturalWidth: 2000,
+          naturalHeight: 2000,
+          src: 'blob:med-2',
+        } as unknown as HTMLImageElement),
+      ).toBe(true);
+      expect(
+        storePredecodedViewEntry(k3, 'blob:med-3', 500 * 1024, {
+          naturalWidth: 2000,
+          naturalHeight: 2000,
+          src: 'blob:med-3',
+        } as unknown as HTMLImageElement),
+      ).toBe(true);
+      expect(
+        storePredecodedViewEntry(k4, 'blob:med-4', 500 * 1024, {
+          naturalWidth: 2000,
+          naturalHeight: 2000,
+          src: 'blob:med-4',
+        } as unknown as HTMLImageElement),
+      ).toBe(true);
+      expect(predecodedViewStats().bytes).toBeLessThanOrEqual(MAX_PREDECODED_VIEW_BYTES);
+
+      // A 6000x4000 24MP photo (96 MB raster) exceeds single-entry decoded budget even if blob is 5 MB.
+      const fake24Mp = {
+        naturalWidth: 6000,
+        naturalHeight: 4000,
+        src: 'blob:huge-24mp',
+      } as unknown as HTMLImageElement;
+      expect(estimatePredecodedRasterBytes(5 * 1024 * 1024, fake24Mp)).toBeGreaterThan(
+        MAX_SINGLE_PREDECODED_VIEW_BYTES,
+      );
+      const kHuge = thumbCacheKey('file:///D:/images/24mp.jpg', 5 * 1024 * 1024, 1);
+      expect(storePredecodedViewEntry(kHuge, 'blob:huge-24mp', 5 * 1024 * 1024, fake24Mp)).toBe(
+        false,
+      );
+      expect(fake24Mp.src).toBe('');
+      expect(revokeSpy).toHaveBeenCalledWith('blob:huge-24mp');
+    } finally {
+      URL.revokeObjectURL = origRevoke;
+    }
+
+    // F5 enters Web Fullscreen on image stage; prev button on first sibling wraps to last sibling.
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+      width: 1200,
+      height: 800,
+      format: 'JPEG',
+      color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
+      has_alpha: false,
+      file_size: 4096,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: false,
+      tile_size: 512,
+      tile_cols: 0,
+      tile_rows: 0,
+      preview_width: 1200,
+      preview_height: 800,
+      exif: {
+        orientation: 1,
+        camera_make: null,
+        camera_model: null,
+        lens_model: null,
+        date_time: null,
+        exposure_time: null,
+        f_number: null,
+        iso: null,
+        focal_length: null,
+        gps_coords: null,
+      },
+    });
+    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
+      { uri: 'file:///D:/images/1.jpg', display_name: '1.jpg', size_bytes: 100, modified_at: 1 },
+      { uri: 'file:///D:/images/2.jpg', display_name: '2.jpg', size_bytes: 100, modified_at: 2 },
+      { uri: 'file:///D:/images/3.jpg', display_name: '3.jpg', size_bytes: 100, modified_at: 3 },
+    ]);
+    vi.spyOn(engineClient, 'prefsGet').mockResolvedValue(null);
+    const onNavigate = vi.fn();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ImageViewer
+          tab={{ ...baseImageTab, doc_id: 94, uri: 'file:///D:/images/1.jpg' }}
+          onNavigateUri={onNavigate}
+        />
+      </I18nextProvider>,
+    );
+
+    const prevBtn = await screen.findByTestId('image-prev-btn');
+    expect(prevBtn).not.toBeDisabled();
+    fireEvent.click(prevBtn);
+    expect(onNavigate).toHaveBeenCalledWith('file:///D:/images/3.jpg', ['file:///D:/images/2.jpg']);
+
+    const stage = screen.getByTestId('image-stage');
+    const reqFs = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(stage, 'requestFullscreen', { configurable: true, value: reqFs });
+    fireEvent.keyDown(window, { key: 'F5' });
+    expect(reqFs).toHaveBeenCalledTimes(1);
   });
 
 });

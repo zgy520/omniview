@@ -1304,6 +1304,11 @@ export function ImageViewer({
         else applyFit();
         return true;
       }
+      if (e.key === 'F5' && !ctx.mod && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        toggleFullscreen();
+        return true;
+      }
       if (e.key === 'F11' && !ctx.mod && !e.altKey) {
         e.preventDefault();
         const st = useAppStore.getState();
@@ -1468,6 +1473,7 @@ export function ImageViewer({
     checkerMode,
     showFilmstrip,
     showInfo,
+    toggleFullscreen,
     setCheckerMode,
     setShowFilmstrip,
     setShowInfo,
@@ -2542,8 +2548,8 @@ export function ImageViewer({
                   })
                 : '—'
             }
-            canPrev={currentSiblingIndex > 0}
-            canNext={currentSiblingIndex >= 0 && currentSiblingIndex < siblings.length - 1}
+            canPrev={siblings.length > 1}
+            canNext={siblings.length > 1}
             onPrev={() => stepSibling(-1)}
             onNext={() => stepSibling(1)}
             prevTestId="image-prev-btn"

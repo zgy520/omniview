@@ -78,6 +78,9 @@ enum ImagePayload {
     InMemory {
         bytes: Arc<[u8]>,
         mime: &'static str,
+        /// True when `bytes` have already had EXIF orientation baked into pixel order
+        /// (e.g. transcoded <= 4096px TIFF -> PNG), so thumbnails must not orient again.
+        oriented: bool,
     },
     StreamHandle {
         handle: Arc<dyn ResourceHandle>,
@@ -104,6 +107,7 @@ pub struct ImageViewerSession {
     icc_profile: Option<Arc<[u8]>>,
     thumb_cache: SharedThumbCache,
     thumb_semaphore: Arc<ThumbSemaphore>,
+    decoded_pool: Option<Arc<DecodedImagePool>>,
     preview_cache: Option<SharedPreviewCache>,
 }
 
@@ -125,8 +129,9 @@ impl ImageViewerSession {
 
     pub(crate) fn set_decoded_pool(&mut self, pool: Arc<DecodedImagePool>) {
         if let ImagePayload::Tiled(pyramid) = &mut self.payload {
-            pyramid.set_decoded_pool(pool);
+            pyramid.set_decoded_pool(Arc::clone(&pool));
         }
+        self.decoded_pool = Some(pool);
     }
 
     pub(crate) fn set_preview_cache(&mut self, cache: SharedPreviewCache) {
@@ -196,11 +201,13 @@ impl ImageViewerSession {
                 payload: ImagePayload::InMemory {
                     bytes: Arc::from(sanitized.into_boxed_slice()),
                     mime: "image/svg+xml",
+                    oriented: true,
                 },
                 vfs: None,
                 icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
+                decoded_pool: None,
                 preview_cache: None,
             });
         }
@@ -280,6 +287,7 @@ impl ImageViewerSession {
                 Some(bytes) => ImagePayload::InMemory {
                     bytes,
                     mime: "image/avif",
+                    oriented: false,
                 },
                 None => ImagePayload::StreamHandle {
                     handle,
@@ -295,6 +303,7 @@ impl ImageViewerSession {
                 icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
+                decoded_pool: None,
                 preview_cache: None,
             });
         }
@@ -410,6 +419,7 @@ impl ImageViewerSession {
                 icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
+                decoded_pool: None,
                 preview_cache: None,
             });
         }
@@ -445,18 +455,24 @@ impl ImageViewerSession {
                 payload: ImagePayload::InMemory {
                     bytes: png_bytes,
                     mime: "image/png",
+                    oriented: true,
                 },
                 vfs: None,
                 icc_profile: icc.or(scanned_icc),
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
+                decoded_pool: None,
                 preview_cache: None,
             });
         }
 
         let mime = mime_for_raster(detected_fmt, &ext_lower);
         let payload = match small_bytes {
-            Some(bytes) => ImagePayload::InMemory { bytes, mime },
+            Some(bytes) => ImagePayload::InMemory {
+                bytes,
+                mime,
+                oriented: false,
+            },
             None => ImagePayload::StreamHandle { handle, mime },
         };
         Ok(Self {
@@ -468,6 +484,7 @@ impl ImageViewerSession {
             icc_profile: scanned_icc,
             thumb_cache,
             thumb_semaphore,
+            decoded_pool: None,
             preview_cache: None,
         })
     }
@@ -510,7 +527,7 @@ impl ImageViewerSession {
         }
         match (&self.payload, kind) {
             (
-                ImagePayload::InMemory { bytes, mime },
+                ImagePayload::InMemory { bytes, mime, .. },
                 ImageAssetKind::Raw | ImageAssetKind::Preview,
             ) => Ok((Arc::clone(bytes), *mime)),
             (
@@ -525,7 +542,14 @@ impl ImageViewerSession {
                 let bytes = read_all_limited(handle.as_ref(), limit)?;
                 Ok((Arc::from(bytes.into_boxed_slice()), *mime))
             }
-            (ImagePayload::InMemory { bytes, mime }, ImageAssetKind::Thumb) => {
+            (
+                ImagePayload::InMemory {
+                    bytes,
+                    mime,
+                    oriented,
+                },
+                ImageAssetKind::Thumb,
+            ) => {
                 if self.info.is_svg || *mime == "image/avif" {
                     if bytes.len() as u64 > MAX_THUMB_SOURCE_BYTES {
                         return Err(AppError::corrupted_document(
@@ -545,9 +569,14 @@ impl ImageViewerSession {
                 if cancel.is_cancelled() {
                     return Err(AppError::internal("thumbnail decode cancelled"));
                 }
+                let thumb_orientation = if *oriented {
+                    1
+                } else {
+                    self.info.exif.orientation
+                };
                 let (png_bytes, out_mime) = generate_thumb_from_bytes(
                     bytes,
-                    self.info.exif.orientation,
+                    thumb_orientation,
                     None,
                     self.icc_profile.as_deref(),
                 )?;
@@ -819,15 +848,18 @@ impl ImageViewerSession {
             .unwrap_or_default();
 
         let mut sibling_session = ImageViewerSession::open(Arc::from(handle), &ext_lower)?;
+        if let Some(pool) = &self.decoded_pool {
+            sibling_session.set_decoded_pool(Arc::clone(pool));
+        }
         if let Some(cache) = &self.preview_cache {
             sibling_session.set_preview_cache(Arc::clone(cache));
         }
-        let kind = if sibling_session.info().is_tiled && !sibling_session.info().is_animated {
-            ImageAssetKind::Preview
-        } else {
-            ImageAssetKind::Raw
-        };
-        sibling_session.read_asset_arc_cancellable(kind, cancel)
+        if let ImagePayload::Tiled(pyramid) = &sibling_session.payload {
+            if !sibling_session.info().is_animated {
+                return Ok((pyramid.preview_png_arc_for_prefetch(cancel)?, "image/png"));
+            }
+        }
+        sibling_session.read_asset_arc_cancellable(ImageAssetKind::Raw, cancel)
     }
 }
 
@@ -2415,5 +2447,223 @@ mod tests {
             err_non_img.code,
             omniview_core::ErrorCode::InvalidResourceUri
         );
+    }
+
+    fn build_corner_tiff(width: u32, height: u32, orientation: u16) -> (Vec<u8>, image::RgbaImage) {
+        // Non-square image with 4 distinct corner quadrants so rotations, 180 deg, and mirrors
+        // are all distinguishable: TL=Red, TR=Green, BL=Blue, BR=Yellow.
+        let mut img = image::RgbaImage::new(width, height);
+        let half_w = width / 2;
+        let half_h = height / 2;
+        for y in 0..height {
+            for x in 0..width {
+                let px = match (x < half_w, y < half_h) {
+                    (true, true) => image::Rgba([240, 20, 20, 255]),
+                    (false, true) => image::Rgba([20, 220, 40, 255]),
+                    (true, false) => image::Rgba([30, 60, 240, 255]),
+                    (false, false) => image::Rgba([240, 220, 20, 255]),
+                };
+                img.put_pixel(x, y, px);
+            }
+        }
+        let pixel_bytes = img.as_raw();
+        let mut tiff = Vec::new();
+        // Little-endian TIFF header: II, 42, IFD offset = 8
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+
+        // 11 tags in ascending order.
+        let num_entries: u16 = 11;
+        let ifd_size = 2 + usize::from(num_entries) * 12 + 4;
+        let bps_offset = (8 + ifd_size) as u32; // 4 * u16 = 8 bytes
+        let pixel_offset = bps_offset + 8;
+
+        tiff.extend_from_slice(&num_entries.to_le_bytes());
+        let push_entry = |buf: &mut Vec<u8>, tag: u16, ty: u16, count: u32, val: u32| {
+            buf.extend_from_slice(&tag.to_le_bytes());
+            buf.extend_from_slice(&ty.to_le_bytes());
+            buf.extend_from_slice(&count.to_le_bytes());
+            buf.extend_from_slice(&val.to_le_bytes());
+        };
+        push_entry(&mut tiff, 256, 4, 1, width); // ImageWidth
+        push_entry(&mut tiff, 257, 4, 1, height); // ImageLength
+        push_entry(&mut tiff, 258, 3, 4, bps_offset); // BitsPerSample = [8,8,8,8]
+        push_entry(&mut tiff, 259, 3, 1, 1); // Compression = None
+        push_entry(&mut tiff, 262, 3, 1, 2); // PhotometricInterpretation = RGB
+        push_entry(&mut tiff, 273, 4, 1, pixel_offset); // StripOffsets
+        push_entry(&mut tiff, 274, 3, 1, u32::from(orientation)); // Orientation
+        push_entry(&mut tiff, 277, 3, 1, 4); // SamplesPerPixel = 4
+        push_entry(&mut tiff, 278, 4, 1, height); // RowsPerStrip
+        push_entry(&mut tiff, 279, 4, 1, pixel_bytes.len() as u32); // StripByteCounts
+        push_entry(&mut tiff, 338, 3, 1, 2); // ExtraSamples = Unassociated Alpha
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+
+        for _ in 0..4 {
+            tiff.extend_from_slice(&8u16.to_le_bytes());
+        }
+        tiff.extend_from_slice(pixel_bytes);
+        (tiff, img)
+    }
+
+    fn corner_colors(img: &image::RgbaImage) -> [[u8; 4]; 4] {
+        let (w, h) = img.dimensions();
+        // Sample well inside each quadrant to tolerate downscaling filters.
+        let pts = [
+            (w / 4, h / 4),
+            (w * 3 / 4, h / 4),
+            (w / 4, h * 3 / 4),
+            (w * 3 / 4, h * 3 / 4),
+        ];
+        pts.map(|(x, y)| img.get_pixel(x, y).0)
+    }
+
+    #[test]
+    fn non_tiled_tiff_orientations_1_to_8_align_main_self_thumb_and_sibling_thumb_corners() {
+        for (w, h, orientations) in [
+            (80u32, 48u32, vec![1u16, 2, 3, 4, 5, 6, 7, 8]),
+            (240u32, 144u32, vec![6u16, 8]),
+        ] {
+            for ori in orientations {
+                let (tiff_bytes, raw_img) = build_corner_tiff(w, h, ori);
+                let expected =
+                    apply_exif_orientation(DynamicImage::ImageRgba8(raw_img), u32::from(ori))
+                        .to_rgba8();
+                let expected_corners = corner_colors(&expected);
+
+                let tiff_uri =
+                    ResourceUri::parse(&format!("file:///D:/tiffs/ori_{ori}_{w}.tif")).unwrap();
+                let anchor_uri = ResourceUri::parse("file:///D:/tiffs/other.png").unwrap();
+
+                let mut files = std::collections::HashMap::new();
+                files.insert(tiff_uri.as_str().to_string(), (tiff_bytes.clone(), 100));
+                files.insert(
+                    anchor_uri.as_str().to_string(),
+                    (png_bytes(32, 32, [10, 10, 10, 255]), 100),
+                );
+                let vfs = Arc::new(FakeVfs { files }) as Arc<dyn VfsAccessor>;
+
+                let session = ImageViewerSession::open(
+                    handle_for(&format!("ori_{ori}_{w}.tif"), tiff_bytes),
+                    "tif",
+                )
+                .expect("open tiff");
+                assert_eq!(
+                    session.info().exif.orientation,
+                    u32::from(ori),
+                    "info must keep original EXIF orientation {ori}"
+                );
+                assert_eq!(
+                    (session.info().width, session.info().height),
+                    expected.dimensions(),
+                    "info dimensions mismatch for orientation {ori}"
+                );
+
+                // Main image
+                let (raw_png, raw_mime) = session.read_asset(ImageAssetKind::Raw).expect("raw");
+                assert_eq!(raw_mime, "image/png");
+                let main_decoded = image::load_from_memory(&raw_png).unwrap().to_rgba8();
+                assert_eq!(main_decoded.dimensions(), expected.dimensions());
+                assert_eq!(
+                    corner_colors(&main_decoded),
+                    expected_corners,
+                    "main image corners wrong for ori={ori}"
+                );
+
+                // Current document thumbnail (first read + cached second read)
+                for attempt in 0..2 {
+                    let (thumb_png, thumb_mime) = session
+                        .read_asset(ImageAssetKind::Thumb)
+                        .expect("self thumb");
+                    assert_eq!(thumb_mime, "image/png");
+                    let thumb_decoded = image::load_from_memory(&thumb_png).unwrap().to_rgba8();
+                    assert_eq!(
+                        thumb_decoded.width() > thumb_decoded.height(),
+                        expected.width() > expected.height(),
+                        "self thumb aspect wrong for ori={ori} attempt={attempt}"
+                    );
+                    assert_eq!(
+                        corner_colors(&thumb_decoded),
+                        expected_corners,
+                        "self thumb corners wrong for ori={ori} attempt={attempt}"
+                    );
+                }
+
+                // Sibling thumbnail requested from another image in the same folder
+                let mut other = ImageViewerSession::open(
+                    handle_for("other.png", png_bytes(32, 32, [10, 10, 10, 255])),
+                    "png",
+                )
+                .expect("open other");
+                other.set_vfs(Arc::clone(&vfs));
+                let (sib_thumb_png, sib_mime) = other
+                    .read_sibling_thumb_arc(tiff_uri.as_str(), &anchor_uri, &CancelToken::new())
+                    .expect("sibling thumb");
+                assert_eq!(sib_mime, "image/png");
+                let sib_decoded = image::load_from_memory(&sib_thumb_png).unwrap().to_rgba8();
+                assert_eq!(
+                    corner_colors(&sib_decoded),
+                    expected_corners,
+                    "sibling thumb corners wrong for ori={ori}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sibling_view_tiled_image_uses_shared_decoded_pool_gate_and_honors_cancel() {
+        use crate::tile_pyramid::DecodeGatePriority;
+        let doc_uri = ResourceUri::parse("file:///D:/tiled/current.png").unwrap();
+        let big_uri = "file:///D:/tiled/big_neighbor.png";
+        // 4200x16 exceeds TILE_THRESHOLD (4096) so sibling_session takes the Tiled preview path.
+        let big_png = png_bytes(4200, 16, [80, 120, 200, 255]);
+        let cur_png = png_bytes(32, 32, [200, 80, 80, 255]);
+
+        let mut files = std::collections::HashMap::new();
+        files.insert(doc_uri.as_str().to_string(), (cur_png.clone(), 100));
+        files.insert(big_uri.to_string(), (big_png, 100));
+
+        let pool = Arc::new(DecodedImagePool::default());
+        let mut session =
+            ImageViewerSession::open(handle_for("current.png", cur_png), "png").expect("open cur");
+        session.set_vfs(Arc::new(FakeVfs { files }) as Arc<dyn VfsAccessor>);
+        session.set_decoded_pool(Arc::clone(&pool));
+
+        // Hold foreground decode gate; tiled sibling-view prefetch must block on it and abort on cancel.
+        let hold = pool
+            .acquire_heavy_decode(DecodeGatePriority::Foreground, &CancelToken::new())
+            .expect("hold gate");
+
+        let cancel = CancelToken::new();
+        let cancel_worker = cancel.clone();
+        let doc_uri_worker = doc_uri.clone();
+        let session = Arc::new(session);
+        let session_worker = Arc::clone(&session);
+        let worker = std::thread::spawn(move || {
+            session_worker.read_sibling_view_arc(big_uri, &doc_uri_worker, &cancel_worker)
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(
+            !worker.is_finished(),
+            "tiled sibling-view must wait on the shared heavy_decode_gate"
+        );
+
+        cancel.cancel();
+        let err = worker
+            .join()
+            .unwrap()
+            .expect_err("cancelled tiled sibling-view must return cancelled error");
+        assert_eq!(err.code, omniview_core::ErrorCode::InternalError);
+
+        drop(hold);
+        // Once the gate is free, sibling-view succeeds and returns the resized preview PNG.
+        let (preview, mime) = session
+            .read_sibling_view_arc(big_uri, &doc_uri, &CancelToken::new())
+            .expect("tiled sibling-view after gate release");
+        assert_eq!(mime, "image/png");
+        let decoded = image::load_from_memory(&preview).unwrap();
+        assert!(decoded.width() > 0 && decoded.width() <= 1600);
+        assert!(decoded.height() > 0 && decoded.height() <= 1600);
     }
 }

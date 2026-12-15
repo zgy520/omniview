@@ -474,7 +474,7 @@ fn check_preview_cancel(cancel: &CancelToken) -> Result<(), AppError> {
     }
 }
 
-fn resize_static_png_preview(
+fn resize_fast_preview(
     img: &DynamicImage,
     max_edge: u32,
     cancel: &CancelToken,
@@ -689,13 +689,90 @@ impl TransientOversizedSlot {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DecodeGatePriority {
+    Foreground,
+    Prefetch,
+}
+
+#[derive(Default)]
+struct HeavyDecodeGateState {
+    locked: bool,
+    waiting_foreground: usize,
+}
+
+struct HeavyDecodeGate {
+    state: Mutex<HeavyDecodeGateState>,
+    cv: Condvar,
+}
+
+pub(crate) struct HeavyDecodePermit<'a> {
+    gate: &'a HeavyDecodeGate,
+}
+
+impl Drop for HeavyDecodePermit<'_> {
+    fn drop(&mut self) {
+        let mut st = self.gate.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.locked = false;
+        self.gate.cv.notify_all();
+    }
+}
+
+impl HeavyDecodeGate {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(HeavyDecodeGateState::default()),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn acquire(
+        &self,
+        priority: DecodeGatePriority,
+        cancel: &CancelToken,
+    ) -> Result<HeavyDecodePermit<'_>, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image decode request cancelled"));
+        }
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let is_fg = priority == DecodeGatePriority::Foreground;
+        if is_fg {
+            st.waiting_foreground += 1;
+        }
+        while st.locked || (!is_fg && st.waiting_foreground > 0) {
+            if cancel.is_cancelled() {
+                if is_fg {
+                    st.waiting_foreground = st.waiting_foreground.saturating_sub(1);
+                    self.cv.notify_all();
+                }
+                return Err(AppError::internal("image decode request cancelled"));
+            }
+            let (next_st, _) = self
+                .cv
+                .wait_timeout(st, Duration::from_millis(10))
+                .unwrap_or_else(|p| p.into_inner());
+            st = next_st;
+        }
+        if is_fg {
+            st.waiting_foreground = st.waiting_foreground.saturating_sub(1);
+        }
+        if cancel.is_cancelled() {
+            self.cv.notify_all();
+            return Err(AppError::internal("image decode request cancelled"));
+        }
+        st.locked = true;
+        Ok(HeavyDecodePermit { gate: self })
+    }
+}
+
 pub struct DecodedImagePool {
     max_bytes: usize,
     entries: Mutex<VecDeque<DecodedPoolEntry>>,
     transient: Arc<TransientOversizedSlot>,
-    /// Serializes heavy tiled-image decodes (`> TILE_THRESHOLD`) across sessions so
-    /// speculative prefetch and foreground open can never overlap 2x peak decode RSS.
-    heavy_decode_gate: Mutex<()>,
+    /// Serializes heavy tiled-image decodes (`> TILE_THRESHOLD`) across sessions with
+    /// foreground priority and cancellation so speculative prefetch neither overlaps 2x
+    /// peak decode RSS nor stalls foreground opens/tiles.
+    heavy_decode_gate: HeavyDecodeGate,
 }
 
 impl Default for DecodedImagePool {
@@ -720,14 +797,16 @@ impl DecodedImagePool {
             max_bytes,
             entries: Mutex::new(VecDeque::new()),
             transient: Arc::new(TransientOversizedSlot::new(ttl)),
-            heavy_decode_gate: Mutex::new(()),
+            heavy_decode_gate: HeavyDecodeGate::new(),
         }
     }
 
-    pub(crate) fn lock_heavy_decode(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.heavy_decode_gate
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+    pub(crate) fn acquire_heavy_decode(
+        &self,
+        priority: DecodeGatePriority,
+        cancel: &CancelToken,
+    ) -> Result<HeavyDecodePermit<'_>, AppError> {
+        self.heavy_decode_gate.acquire(priority, cancel)
     }
 
     pub fn transient_bytes(&self) -> usize {
@@ -902,7 +981,7 @@ pub struct TilePyramid {
     handle: Arc<dyn ResourceHandle>,
     orientation: u32,
     format_hint: Option<ImageFormat>,
-    static_png: bool,
+    static_image: bool,
     decoded: DecodedSlot,
     half_decoded: DecodedSlot,
     quarter_decoded: DecodedSlot,
@@ -942,7 +1021,7 @@ impl TilePyramid {
             handle,
             orientation,
             format_hint,
-            static_png: false,
+            static_image: true,
             decoded: Arc::new(Mutex::new(None)),
             half_decoded: Arc::new(Mutex::new(None)),
             quarter_decoded: Arc::new(Mutex::new(None)),
@@ -969,7 +1048,7 @@ impl TilePyramid {
         is_animated: bool,
     ) -> Self {
         let mut pyramid = Self::new(handle, orientation, format);
-        pyramid.static_png = format == Some(ImageFormat::Png) && !is_animated;
+        pyramid.static_image = !is_animated;
         pyramid
     }
 
@@ -1198,7 +1277,12 @@ impl TilePyramid {
             }
         }
 
-        let _pool_decode_gate = self.decoded_pool.as_ref().map(|p| p.lock_heavy_decode());
+        let _pool_decode_gate = match &self.decoded_pool {
+            Some(p) => {
+                Some(p.acquire_heavy_decode(DecodeGatePriority::Foreground, &CancelToken::new())?)
+            }
+            None => None,
+        };
         if let (Some(key), Some(pool)) = (self.persist_key(), &self.decoded_pool) {
             if let Some((cached_full, cached_half, cached_icc)) = pool.get_cached(key) {
                 {
@@ -1329,14 +1413,29 @@ impl TilePyramid {
         cancel: &CancelToken,
     ) -> Result<DynamicImage, AppError> {
         check_preview_cancel(cancel)?;
-        if self.static_png {
-            resize_static_png_preview(image, PREVIEW_MAX_EDGE, cancel)
+        if self.static_image {
+            resize_fast_preview(image, PREVIEW_MAX_EDGE, cancel)
         } else {
             Ok(resize_max_edge(image, PREVIEW_MAX_EDGE))
         }
     }
 
     pub fn preview_png_arc_cancellable(&self, cancel: &CancelToken) -> Result<Arc<[u8]>, AppError> {
+        self.preview_png_arc_with_priority(DecodeGatePriority::Foreground, cancel)
+    }
+
+    pub(crate) fn preview_png_arc_for_prefetch(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<Arc<[u8]>, AppError> {
+        self.preview_png_arc_with_priority(DecodeGatePriority::Prefetch, cancel)
+    }
+
+    fn preview_png_arc_with_priority(
+        &self,
+        priority: DecodeGatePriority,
+        cancel: &CancelToken,
+    ) -> Result<Arc<[u8]>, AppError> {
         if cancel.is_cancelled() {
             return Err(AppError::internal("image preview request cancelled"));
         }
@@ -1354,7 +1453,10 @@ impl TilePyramid {
             let icc = self.current_icc();
             encode_png_with_icc_arc(&preview, icc.as_deref())?
         } else {
-            let _pool_decode_gate = self.decoded_pool.as_ref().map(|p| p.lock_heavy_decode());
+            let _pool_decode_gate = match &self.decoded_pool {
+                Some(p) => Some(p.acquire_heavy_decode(priority, cancel)?),
+                None => None,
+            };
             if cancel.is_cancelled() {
                 return Err(AppError::internal("image preview request cancelled"));
             }
@@ -1412,11 +1514,12 @@ impl TilePyramid {
 
     /// Generates and caches the preview PNG without pinning the full decoded bitmap in `DecodedImagePool`.
     pub fn warm_preview_ephemeral(&self) -> Result<(), AppError> {
-        self.preview_png_arc().map(|_| ())
+        self.preview_png_arc_for_prefetch(&CancelToken::new())
+            .map(|_| ())
     }
 
     pub fn warm_preview_ephemeral_cancellable(&self, cancel: &CancelToken) -> Result<(), AppError> {
-        self.preview_png_arc_cancellable(cancel).map(|_| ())
+        self.preview_png_arc_for_prefetch(cancel).map(|_| ())
     }
 
     /// Original encoded bytes (for animated tiled images, so the WebView can
@@ -1789,8 +1892,7 @@ mod tests {
         let start = Instant::now();
         let (img, icc) = decode_with_limits_and_icc(&handle, Some(ImageFormat::Png)).unwrap();
         let decoded = Instant::now();
-        let preview =
-            resize_static_png_preview(&img, PREVIEW_MAX_EDGE, &CancelToken::new()).unwrap();
+        let preview = resize_fast_preview(&img, PREVIEW_MAX_EDGE, &CancelToken::new()).unwrap();
         let resized = Instant::now();
         drop(img);
         let bytes = encode_png_with_icc_arc(&preview, icc.as_deref()).unwrap();
@@ -1825,7 +1927,7 @@ mod tests {
             ] {
                 img.set_transfer_function(image::metadata::CicpTransferCharacteristics::Linear);
                 let reference = resize_max_edge(&img, 32);
-                let result = resize_static_png_preview(&img, 32, &CancelToken::new()).unwrap();
+                let result = resize_fast_preview(&img, 32, &CancelToken::new()).unwrap();
                 assert_eq!(
                     (
                         result.width(),
@@ -2269,5 +2371,125 @@ mod tests {
         assert!(shared_tiles.lock().unwrap().total_bytes() > 0);
         p2.trim_caches();
         assert_eq!(shared_tiles.lock().unwrap().total_bytes(), 0);
+    }
+
+    #[test]
+    fn fast_preview_enabled_for_static_jpeg_bmp_and_tiff_while_matching_reference() {
+        let mut rgb = RgbImage::new(96, 64);
+        for y in 0..64 {
+            for x in 0..96 {
+                rgb.put_pixel(
+                    x,
+                    y,
+                    image::Rgb([(x * 2) as u8, (y * 3) as u8, ((x + y) % 255) as u8]),
+                );
+            }
+        }
+        let dyn_rgb = DynamicImage::ImageRgb8(rgb);
+
+        for (ext, fmt) in [
+            ("jpg", ImageFormat::Jpeg),
+            ("bmp", ImageFormat::Bmp),
+            ("tif", ImageFormat::Tiff),
+        ] {
+            let mut buf = Vec::new();
+            dyn_rgb
+                .write_to(&mut std::io::Cursor::new(&mut buf), fmt)
+                .expect("encode format");
+            let handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+                uri: ResourceUri::parse(&format!("file:///D:/fast_prev.{ext}")).unwrap(),
+                bytes: Arc::new(buf),
+            });
+            let pyramid = TilePyramid::for_document(handle, 1, Some(fmt), false);
+            assert!(
+                pyramid.static_image,
+                "static {ext} must enable fast preview path"
+            );
+            let fast = resize_fast_preview(&dyn_rgb, 32, &CancelToken::new()).unwrap();
+            let reference = resize_max_edge(&dyn_rgb, 32);
+            assert_eq!(
+                (fast.width(), fast.height()),
+                (reference.width(), reference.height())
+            );
+            assert_eq!(fast.to_rgb8().as_raw(), reference.to_rgb8().as_raw());
+        }
+
+        let anim_handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/anim.webp").unwrap(),
+            bytes: Arc::new(Vec::new()),
+        });
+        let anim_pyramid = TilePyramid::for_document(anim_handle, 1, Some(ImageFormat::WebP), true);
+        assert!(
+            !anim_pyramid.static_image,
+            "animated images must not claim static_image"
+        );
+    }
+
+    #[test]
+    fn heavy_decode_gate_prioritizes_foreground_over_prefetch_and_honors_cancel() {
+        let pool = Arc::new(DecodedImagePool::new(MAX_DECODED_POOL_BYTES));
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+
+        let hold = pool
+            .acquire_heavy_decode(DecodeGatePriority::Foreground, &CancelToken::new())
+            .expect("initial hold");
+
+        let cancelled_prefetch_token = CancelToken::new();
+        let pool_cancel = Arc::clone(&pool);
+        let tok_clone = cancelled_prefetch_token.clone();
+        let cancel_handle = std::thread::spawn(move || {
+            pool_cancel
+                .acquire_heavy_decode(DecodeGatePriority::Prefetch, &tok_clone)
+                .map(|_| ())
+        });
+
+        let pool_pf = Arc::clone(&pool);
+        let order_pf = Arc::clone(&order);
+        let pf_handle = std::thread::spawn(move || {
+            let _permit = pool_pf
+                .acquire_heavy_decode(DecodeGatePriority::Prefetch, &CancelToken::new())
+                .expect("prefetch permit");
+            order_pf.lock().unwrap().push("prefetch");
+        });
+
+        // Give prefetch waiters time to block on the gate before queuing foreground.
+        std::thread::sleep(Duration::from_millis(25));
+
+        let pool_fg = Arc::clone(&pool);
+        let order_fg = Arc::clone(&order);
+        let fg_handle = std::thread::spawn(move || {
+            let _permit = pool_fg
+                .acquire_heavy_decode(DecodeGatePriority::Foreground, &CancelToken::new())
+                .expect("foreground permit");
+            order_fg.lock().unwrap().push("foreground");
+        });
+
+        // Wait until foreground waiter is registered, then cancel the cancelled prefetch waiter
+        // while the gate is still held.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while pool
+            .heavy_decode_gate
+            .state
+            .lock()
+            .unwrap()
+            .waiting_foreground
+            == 0
+        {
+            assert!(Instant::now() < deadline, "foreground waiter did not queue");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        cancelled_prefetch_token.cancel();
+        let cancel_res = cancel_handle.join().unwrap();
+        assert!(
+            cancel_res.is_err(),
+            "cancelled prefetch waiter must exit immediately without acquiring the gate"
+        );
+
+        // Release initial hold -> foreground must beat waiting prefetch.
+        drop(hold);
+        fg_handle.join().unwrap();
+        pf_handle.join().unwrap();
+        assert_eq!(*order.lock().unwrap(), vec!["foreground", "prefetch"]);
     }
 }
