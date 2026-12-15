@@ -400,10 +400,11 @@ impl ImageViewerSession {
                 title,
                 cache_stamp,
                 info,
-                payload: ImagePayload::Tiled(Box::new(TilePyramid::new(
+                payload: ImagePayload::Tiled(Box::new(TilePyramid::for_document(
                     handle,
                     exif.orientation,
                     detected_fmt,
+                    is_animated,
                 ))),
                 vfs: None,
                 icc_profile: None,
@@ -2038,8 +2039,8 @@ mod tests {
         tag[24..28].copy_from_slice(&28u32.to_be_bytes());
         tag[28..28 + utf16.len()].copy_from_slice(&utf16);
 
-        // 1. Tiled 4200x4100 PNG preserves ICC in preview, tile, and copy-image
-        let huge = image::DynamicImage::new_rgb8(4200, 4100);
+        // Cross the 3x preview reduction threshold; also exercise the tile and copy paths.
+        let huge = image::DynamicImage::new_rgb8(4900, 4100);
         let huge_png = crate::tile_pyramid::encode_png_with_icc(&huge, Some(&icc))
             .expect("encode wide-gamut png");
         let tiled_session =

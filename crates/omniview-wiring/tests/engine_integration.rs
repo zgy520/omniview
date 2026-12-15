@@ -2777,6 +2777,59 @@ fn bench_xlsx_formula_windows() {
 
 #[test]
 #[ignore]
+fn bench_image_png_cold_preview() {
+    let file = require_generated_dir(Some("images")).join("huge_8000x8000.png");
+    let uri = uri_from_local_path(&file).unwrap();
+    let root = std::env::temp_dir().join(format!("omniview_png_bench_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let engine = new_engine(
+        Arc::new(TestHost { root: root.clone() }),
+        Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        }),
+    )
+    .unwrap();
+    let start = Instant::now();
+    let doc = engine.doc_open(uri.as_str()).unwrap();
+    let info = engine.image_get_info(doc.doc_id).unwrap();
+    let opened = Instant::now();
+    let preview = engine
+        .read_doc_asset(doc.doc_id, "preview", None, 0)
+        .unwrap();
+    let preview_ready = Instant::now();
+    let tile = engine
+        .read_doc_asset(doc.doc_id, "tile/0/0/0", None, 0)
+        .unwrap();
+    let tile_ready = Instant::now();
+    let cached = engine
+        .read_doc_asset(doc.doc_id, "preview", None, 0)
+        .unwrap();
+    let cached_ready = Instant::now();
+    assert!(info.is_tiled && !info.is_animated);
+    assert_eq!((info.width, info.height), (8000, 8000));
+    for (asset, edge) in [(&preview, 1600u32), (&tile, 512)] {
+        assert_eq!(asset.mime, "image/png");
+        assert_eq!(&asset.bytes[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&asset.bytes[16..20], edge.to_be_bytes());
+        assert_eq!(&asset.bytes[20..24], edge.to_be_bytes());
+    }
+    assert!(Arc::ptr_eq(&preview.bytes, &cached.bytes));
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    println!(
+        "OV_PNG_BENCH_JSON={}",
+        serde_json::json!({
+            "open_ms": ms(opened-start), "preview_ms": ms(preview_ready-opened),
+            "open_to_preview_ms": ms(preview_ready-start), "next_tile_ms": ms(tile_ready-preview_ready),
+            "open_through_tile_ms": ms(tile_ready-start), "cached_preview_ms": ms(cached_ready-tile_ready),
+        })
+    );
+    engine.doc_close(doc.doc_id).unwrap();
+    drop(engine);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+#[ignore]
 fn bench_reader_cross_format_suite() {
     fn round2(ms: f64) -> f64 {
         (ms * 100.0).round() / 100.0

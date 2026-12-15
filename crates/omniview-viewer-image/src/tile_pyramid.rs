@@ -403,25 +403,105 @@ pub fn downsample_half_fast(img: &DynamicImage) -> DynamicImage {
     img.resize_exact(hw, hh, FilterType::Triangle)
 }
 
+fn fit_dimensions(w: u32, h: u32, max_edge: u32) -> (u32, u32) {
+    let scale = f64::from(max_edge) / f64::from(w.max(h));
+    (
+        (f64::from(w) * scale).round().max(1.0) as u32,
+        (f64::from(h) * scale).round().max(1.0) as u32,
+    )
+}
+
+fn intermediate_dimensions(w: u32, h: u32, tw: u32, th: u32, max_edge: u32) -> Option<(u32, u32)> {
+    let (mw, mh) = (tw.saturating_mul(2).min(w), th.saturating_mul(2).min(h));
+    (w.max(h) >= max_edge.saturating_mul(3) && mw > tw && mh > th).then_some((mw, mh))
+}
+
 pub fn resize_max_edge(img: &DynamicImage, max_edge: u32) -> DynamicImage {
     let (w, h) = (img.width(), img.height());
-    let cur_max = w.max(h);
-    if cur_max <= max_edge {
+    if w.max(h) <= max_edge {
         return img.clone();
     }
-    let scale = f64::from(max_edge) / f64::from(cur_max);
-    let tw = (f64::from(w) * scale).round().max(1.0) as u32;
-    let th = (f64::from(h) * scale).round().max(1.0) as u32;
-    // Two-stage downscale for >=3x reductions avoids running separable Triangle convolution over 64MP+ pixels.
-    if cur_max >= max_edge.saturating_mul(3) {
-        let mid_w = tw.saturating_mul(2).min(w);
-        let mid_h = th.saturating_mul(2).min(h);
-        if mid_w > tw && mid_h > th {
-            let decimated = img.resize_exact(mid_w, mid_h, FilterType::Nearest);
-            return decimated.resize_exact(tw, th, FilterType::Triangle);
-        }
+    let (tw, th) = fit_dimensions(w, h, max_edge);
+    if let Some((mw, mh)) = intermediate_dimensions(w, h, tw, th, max_edge) {
+        return img.resize_exact(mw, mh, FilterType::Nearest).resize_exact(
+            tw,
+            th,
+            FilterType::Triangle,
+        );
     }
     img.resize(tw, th, FilterType::Triangle)
+}
+
+// image 0.25 implements Nearest as two separable float passes. At 8000 -> 3200
+// the first pass alone allocates 8000 × 3200 RGBA32F pixels. A nearest sample
+// needs just one source pixel. Use the same f32 pixel centres as imageops so
+// that even an odd dimension near a rounding boundary samples the same column.
+fn nearest_preview_stage<P, const N: usize>(
+    src: &image::ImageBuffer<P, Vec<u8>>,
+    w: u32,
+    h: u32,
+    cancel: &CancelToken,
+) -> Result<image::ImageBuffer<P, Vec<u8>>, AppError>
+where
+    P: image::Pixel<Subpixel = u8>,
+{
+    let (sw, sh) = src.dimensions();
+    let x_ratio = sw as f32 / w as f32;
+    let y_ratio = sh as f32 / h as f32;
+    let xs: Vec<usize> = (0..w)
+        .map(|x| (((x as f32 + 0.5) * x_ratio) as u32).min(sw - 1) as usize)
+        .collect();
+    let mut dst = image::ImageBuffer::new(w, h);
+    dst.set_color_space(src.color_space())
+        .map_err(|e| AppError::internal(format!("preview color space: {e}")))?;
+    let src_pixels = src.as_raw().as_chunks::<N>().0;
+    for (y, row) in dst.as_mut().chunks_exact_mut(w as usize * N).enumerate() {
+        check_preview_cancel(cancel)?;
+        let sy = (((y as f32 + 0.5) * y_ratio) as u32).min(sh - 1) as usize;
+        let source = &src_pixels[sy * sw as usize..(sy + 1) * sw as usize];
+        for (pixel, &x) in row.as_chunks_mut::<N>().0.iter_mut().zip(&xs) {
+            *pixel = source[x];
+        }
+    }
+    Ok(dst)
+}
+
+fn check_preview_cancel(cancel: &CancelToken) -> Result<(), AppError> {
+    if cancel.is_cancelled() {
+        Err(AppError::internal("image preview request cancelled"))
+    } else {
+        Ok(())
+    }
+}
+
+fn resize_static_png_preview(
+    img: &DynamicImage,
+    max_edge: u32,
+    cancel: &CancelToken,
+) -> Result<DynamicImage, AppError> {
+    check_preview_cancel(cancel)?;
+    let (w, h) = (img.width(), img.height());
+    let (tw, th) = fit_dimensions(w, h, max_edge);
+    let Some((mw, mh)) = intermediate_dimensions(w, h, tw, th, max_edge) else {
+        return Ok(resize_max_edge(img, max_edge));
+    };
+    let mid = match img {
+        DynamicImage::ImageRgb8(src) => {
+            DynamicImage::ImageRgb8(nearest_preview_stage::<_, 3>(src, mw, mh, cancel)?)
+        }
+        DynamicImage::ImageRgba8(src) => {
+            DynamicImage::ImageRgba8(nearest_preview_stage::<_, 4>(src, mw, mh, cancel)?)
+        }
+        DynamicImage::ImageLuma8(src) => {
+            DynamicImage::ImageLuma8(nearest_preview_stage::<_, 1>(src, mw, mh, cancel)?)
+        }
+        DynamicImage::ImageLumaA8(src) => {
+            DynamicImage::ImageLumaA8(nearest_preview_stage::<_, 2>(src, mw, mh, cancel)?)
+        }
+        _ => return Ok(resize_max_edge(img, max_edge)),
+    };
+    check_preview_cancel(cancel)?;
+    Ok(mid.resize_exact(tw, th, FilterType::Triangle))
 }
 
 /// Downscale to thumbnail size by repeated 2x2 halving (cheap box filter)
@@ -822,6 +902,7 @@ pub struct TilePyramid {
     handle: Arc<dyn ResourceHandle>,
     orientation: u32,
     format_hint: Option<ImageFormat>,
+    static_png: bool,
     decoded: DecodedSlot,
     half_decoded: DecodedSlot,
     quarter_decoded: DecodedSlot,
@@ -861,6 +942,7 @@ impl TilePyramid {
             handle,
             orientation,
             format_hint,
+            static_png: false,
             decoded: Arc::new(Mutex::new(None)),
             half_decoded: Arc::new(Mutex::new(None)),
             quarter_decoded: Arc::new(Mutex::new(None)),
@@ -878,6 +960,17 @@ impl TilePyramid {
             tile_cache: Mutex::new(ByteLruCache::new(MAX_TILE_CACHE_BYTES)),
             transient_decoded: Mutex::new(Weak::new()),
         }
+    }
+
+    pub(crate) fn for_document(
+        handle: Arc<dyn ResourceHandle>,
+        orientation: u32,
+        format: Option<ImageFormat>,
+        is_animated: bool,
+    ) -> Self {
+        let mut pyramid = Self::new(handle, orientation, format);
+        pyramid.static_png = format == Some(ImageFormat::Png) && !is_animated;
+        pyramid
     }
 
     pub fn set_decoded_pool(&mut self, pool: Arc<DecodedImagePool>) {
@@ -1230,6 +1323,19 @@ impl TilePyramid {
         self.preview_png_arc_cancellable(&CancelToken::new())
     }
 
+    fn resize_preview(
+        &self,
+        image: &DynamicImage,
+        cancel: &CancelToken,
+    ) -> Result<DynamicImage, AppError> {
+        check_preview_cancel(cancel)?;
+        if self.static_png {
+            resize_static_png_preview(image, PREVIEW_MAX_EDGE, cancel)
+        } else {
+            Ok(resize_max_edge(image, PREVIEW_MAX_EDGE))
+        }
+    }
+
     pub fn preview_png_arc_cancellable(&self, cancel: &CancelToken) -> Result<Arc<[u8]>, AppError> {
         if cancel.is_cancelled() {
             return Err(AppError::internal("image preview request cancelled"));
@@ -1243,7 +1349,8 @@ impl TilePyramid {
         }
         let already_decoded = Self::read_slot(&self.decoded);
         let encoded = if let Some(img) = already_decoded {
-            let preview = resize_max_edge(&img, PREVIEW_MAX_EDGE);
+            let preview = self.resize_preview(&img, cancel)?;
+            check_preview_cancel(cancel)?;
             let icc = self.current_icc();
             encode_png_with_icc_arc(&preview, icc.as_deref())?
         } else {
@@ -1255,9 +1362,11 @@ impl TilePyramid {
                 return Ok(hit);
             }
             let (raw, icc) = decode_with_limits_and_icc(self.handle.as_ref(), self.format_hint)?;
+            check_preview_cancel(cancel)?;
             let oriented = apply_exif_orientation(raw, self.orientation);
-            let preview = resize_max_edge(&oriented, PREVIEW_MAX_EDGE);
+            let preview = self.resize_preview(&oriented, cancel)?;
             drop(oriented);
+            check_preview_cancel(cancel)?;
             if let Some(icc_bytes) = &icc {
                 let mut ig = self.icc_profile.lock().unwrap_or_else(|p| p.into_inner());
                 if ig.is_none() {
@@ -1663,6 +1772,104 @@ mod tests {
         let out = half.to_rgb8();
         assert_eq!(out.get_pixel(0, 0).0, [100, 40, 80]);
         assert_eq!(out.get_pixel(2, 1).0, [200, 40, 80]);
+    }
+
+    #[test]
+    #[ignore = "requires bench-profile 8K PNG; run in release mode with --nocapture"]
+    fn bench_static_png_preview_stages() {
+        let bytes = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/.generated/images/huge_8000x8000.png"),
+        )
+        .unwrap();
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///bench.png").unwrap(),
+            bytes: Arc::new(bytes),
+        };
+        let start = Instant::now();
+        let (img, icc) = decode_with_limits_and_icc(&handle, Some(ImageFormat::Png)).unwrap();
+        let decoded = Instant::now();
+        let preview =
+            resize_static_png_preview(&img, PREVIEW_MAX_EDGE, &CancelToken::new()).unwrap();
+        let resized = Instant::now();
+        drop(img);
+        let bytes = encode_png_with_icc_arc(&preview, icc.as_deref()).unwrap();
+        let encoded = Instant::now();
+        assert!(!bytes.is_empty());
+        println!(
+            "decode={:?} resize={:?} release_and_encode={:?}",
+            decoded - start,
+            resized - decoded,
+            encoded - resized
+        );
+    }
+
+    #[test]
+    fn static_png_preview_matches_reference_pixels_and_color_space() {
+        for (w, h) in [(157, 93), (33, 128), (160, 160), (1, 157), (7, 9)] {
+            let pattern = RgbaImage::from_fn(w, h, |x, y| {
+                image::Rgba([
+                    ((x ^ y) * 41) as u8,
+                    (x * 23) as u8,
+                    (y * 19) as u8,
+                    ((x + y) * 127) as u8,
+                ])
+            });
+            let rgba = DynamicImage::ImageRgba8(pattern);
+            for mut img in [
+                DynamicImage::ImageRgb8(rgba.to_rgb8()),
+                DynamicImage::ImageLuma8(rgba.to_luma8()),
+                DynamicImage::ImageLumaA8(rgba.to_luma_alpha8()),
+                DynamicImage::ImageRgba16(rgba.to_rgba16()),
+                rgba,
+            ] {
+                img.set_transfer_function(image::metadata::CicpTransferCharacteristics::Linear);
+                let reference = resize_max_edge(&img, 32);
+                let result = resize_static_png_preview(&img, 32, &CancelToken::new()).unwrap();
+                assert_eq!(
+                    (
+                        result.width(),
+                        result.height(),
+                        result.color(),
+                        result.color_space()
+                    ),
+                    (
+                        reference.width(),
+                        reference.height(),
+                        reference.color(),
+                        reference.color_space()
+                    )
+                );
+                assert_eq!(result.as_bytes(), reference.as_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn rotated_static_png_preview_preserves_pixels_and_does_not_cache_cancelled_requests() {
+        let img = DynamicImage::ImageRgba8(RgbaImage::from_fn(4811, 91, |x, y| {
+            image::Rgba([
+                (x * 29) as u8,
+                (y * 11) as u8,
+                (x ^ y) as u8,
+                ((x + y) % 3 * 127) as u8,
+            ])
+        }));
+        let handle = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///rotated.png").unwrap(),
+            bytes: Arc::new(encode_png(&img).unwrap()),
+        });
+        let p = TilePyramid::for_document(handle, 6, Some(ImageFormat::Png), false);
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(p.preview_png_arc_cancellable(&cancel).is_err());
+        assert!(p.lookup_preview_cache().is_none());
+        let expected = resize_max_edge(&apply_exif_orientation(img, 6), PREVIEW_MAX_EDGE);
+        let bytes = p.preview_png_arc().unwrap();
+        let got = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(got.height(), PREVIEW_MAX_EDGE);
+        assert_eq!(got.as_bytes(), expected.as_bytes());
+        assert!(Arc::ptr_eq(&bytes, &p.preview_png_arc().unwrap()));
     }
 
     #[test]
