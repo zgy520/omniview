@@ -2777,6 +2777,103 @@ fn bench_xlsx_formula_windows() {
 
 #[test]
 #[ignore]
+fn bench_multiline_csv_100mib() {
+    use std::io::{BufWriter, Write};
+    let root = std::env::temp_dir().join(format!("omniview_csv_bench_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("multiline.csv");
+    // Exactly 100 MiB, one 256-byte record per row, including a quoted CRLF.
+    let mut row = b"1,\"first\r\n".to_vec();
+    row.resize(254, b'x');
+    row.extend_from_slice(b"\"\n");
+    {
+        let mut out = BufWriter::new(fs::File::create(&file).unwrap());
+        for _ in 0..409600 {
+            out.write_all(&row).unwrap();
+        }
+        out.flush().unwrap();
+    }
+    let engine = new_engine(
+        Arc::new(TestHost { root: root.clone() }),
+        Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        }),
+    )
+    .unwrap();
+    let uri = uri_from_local_path(&file).unwrap();
+    let begin = Instant::now();
+    let doc = engine.doc_open(uri.as_str()).unwrap();
+    let opened = Instant::now();
+    let window = |start, req| {
+        engine.doc_invoke(doc.doc_id,"text.csv_window",serde_json::json!({"start":start,"source_line":null,"count":64,"delimiter":",","filter":""}),req)
+    };
+    let body = |m: &serde_json::Value| {
+        let asset = engine
+            .read_doc_asset(
+                doc.doc_id,
+                &format!("csv-window/{}", m["asset_id"].as_str().unwrap()),
+                None,
+                0,
+            )
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&asset.bytes).unwrap()
+    };
+    let first = window(0, 1).unwrap();
+    assert_eq!(body(&first)["rows"][0]["line"], 0);
+    assert!(!first["complete"].as_bool().unwrap());
+    let ready = Instant::now();
+    let far = 409590;
+    loop {
+        let m = window(far, 2).unwrap();
+        if m["complete"] == true {
+            assert_eq!(body(&m)["rows"][0]["line"], far * 2);
+            break;
+        }
+    }
+    let indexed = Instant::now();
+    let m = window(far - 10000, 3).unwrap();
+    assert_eq!(body(&m)["rows"][0]["record"], far - 10000);
+    let warm = Instant::now();
+    engine
+        .doc_invoke(
+            doc.doc_id,
+            "text.csv_window",
+            serde_json::json!({"start":0,"count":5,"delimiter":",","filter":"unmatched"}),
+            907,
+        )
+        .unwrap();
+    let id = 908;
+    let cancel_ms = std::thread::scope(|s| {
+        let job = s.spawn(|| {
+            engine.doc_invoke(
+                doc.doc_id,
+                "text.csv_window",
+                serde_json::json!({"start":0,"count":5,"delimiter":",","filter":"unmatched"}),
+                id,
+            )
+        });
+        std::thread::sleep(Duration::from_millis(1));
+        let t = Instant::now();
+        engine.request_cancel(id);
+        let result = job.join().unwrap();
+        if result.is_err() {
+            Some(t.elapsed().as_secs_f64() * 1000.)
+        } else {
+            None
+        }
+    });
+    let ms = |d: Duration| d.as_secs_f64() * 1000.;
+    println!(
+        "CSV_BENCH {}",
+        serde_json::json!({"open_ms":ms(opened-begin),"first_ms":ms(ready-opened),"cold_far_ms":ms(indexed-ready),"indexed_far_ms":ms(warm-indexed),"cancel_to_return_ms":cancel_ms})
+    );
+    engine.doc_close(doc.doc_id).unwrap();
+    drop(engine);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore]
 fn bench_image_png_cold_preview() {
     let file = require_generated_dir(Some("images")).join("huge_8000x8000.png");
     let uri = uri_from_local_path(&file).unwrap();

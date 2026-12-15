@@ -93,6 +93,11 @@ export function buildMarkdownHtmlUrl(docId: number, requestId = 0): string {
   return `omniview-asset://localhost/text/${docId}/md-html${query}`;
 }
 
+export function buildCsvWindowUrl(docId: number, assetId: string): string {
+  const origin = isWindowsWebViewOrigin() ? 'http://omniview-asset.localhost' : 'omniview-asset://localhost';
+  return `${origin}/text/${docId}/csv-window/${encodeURIComponent(assetId)}`;
+}
+
 /**
  * Asset URL of a local Markdown image, given as the renderer wrote it (`omniview-md-rel://…`).
  * The renderer puts parent folders first (`../../img/a.png`); URL parsers would drop `..` from

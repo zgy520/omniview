@@ -451,6 +451,7 @@
     "prose_chapters_title": "Chapitres",
     "csv_filter_placeholder": "Filtrer les lignes...",
     "csv_filter_searching": "Filtrage du fichier...",
+    "csv_incomplete": "Enregistrement ou résultats incomplets. Consultez le texte original dans la vue source.",
     "csv_filter_matches": "{count, number} / {total, number} lignes",
     "csv_filter_matches_truncated": "{count, number}+ lignes (limite atteinte)",
     "csv_filter_matches_viewport": "{count, number} sur {visible, number} lignes visibles ({total, number} au total)",

@@ -451,6 +451,7 @@
     "prose_chapters_title": "Kapitel",
     "csv_filter_placeholder": "Zeilen filtern...",
     "csv_filter_searching": "Gesamte Datei wird gefiltert...",
+    "csv_incomplete": "Datensatz oder Ergebnisse unvollständig. Originaltext in der Quellansicht prüfen.",
     "csv_filter_matches": "{count, number} / {total, number} Zeilen",
     "csv_filter_matches_truncated": "{count, number}+ Zeilen (Limit erreicht)",
     "csv_filter_matches_viewport": "{count, number} in {visible, number} sichtbaren Zeilen ({total, number} gesamt)",

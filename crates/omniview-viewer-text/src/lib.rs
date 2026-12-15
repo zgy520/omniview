@@ -1,3 +1,4 @@
+pub mod csv;
 pub mod encoding;
 pub mod index;
 pub mod insights_port;

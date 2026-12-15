@@ -14,6 +14,7 @@ import {
 } from '../components/text/utils/fullTextLoader';
 import { MAX_OUTLINE_ITEMS } from '../components/text/utils/codeOutline';
 import { HEAVY_TEST_TIMEOUT_MS } from './support/budgets';
+import { mockCsvWindow } from './support/csvWindow';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -313,6 +314,7 @@ describe('Full-text views past the 500-line viewport cap (no silent truncation)'
     expect(csvLines.length).toBe(801);
 
     const { fileSize } = mockCappedEngine(csvLines, { isCsv: true });
+    mockCsvWindow(csvLines.map(line=>line.split(delimiter)));
     const prefixRead = vi.spyOn(engineClient, 'textReadLines');
     const i18n = await initI18nWithManifest(undefined, undefined, 'zh-CN');
 

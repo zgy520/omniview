@@ -28,7 +28,10 @@ fn has_session_nonce(query: Option<&str>) -> bool {
 
 fn asset_cache_control(path: &str, query: Option<&str>) -> &'static str {
     let trimmed = path.trim_end_matches('/');
-    if trimmed.ends_with("/docx-html") || trimmed.ends_with("/md-html") || !has_session_nonce(query)
+    if trimmed.ends_with("/docx-html")
+        || trimmed.ends_with("/md-html")
+        || trimmed.contains("/csv-window/")
+        || !has_session_nonce(query)
     {
         "no-store"
     } else {

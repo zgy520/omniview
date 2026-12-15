@@ -451,6 +451,7 @@
     "prose_chapters_title": "章目次",
     "csv_filter_placeholder": "行を絞り込み...",
     "csv_filter_searching": "全文を絞り込み中...",
+    "csv_incomplete": "レコードまたは結果が不完全です。ソース表示で原文を確認してください。",
     "csv_filter_matches": "{count, number} / {total, number} 行",
     "csv_filter_matches_truncated": "{count, number}+ 行（上限）",
     "csv_filter_matches_viewport": "表示中の {visible, number} 行中 {count, number} 件（全 {total, number} 行）",

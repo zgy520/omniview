@@ -270,7 +270,8 @@ describe('Text Reading Experience Suite (T1–T4)', () => {
     ];
     render(
       <I18nextProvider i18n={i18n}>
-        <CsvTableView lines={csvLines} headerRawLine="Name,Score" delimiter="," />
+        <CsvTableView records={{rows:csvLines.map((l, i) => ({record:i,line:i,byte_offset:l.byte_offset,cells:l.text.split(','),incomplete:false})),
+          header:{record:0,line:0,byte_offset:0,cells:['Name','Score'],incomplete:false}}} />
       </I18nextProvider>,
     );
 

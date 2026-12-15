@@ -47,6 +47,7 @@ import { IconChevronLeft, IconChevronRight } from './Icons';
 import { CodeOutlinePanel } from './text/CodeOutlinePanel';
 import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { CsvTableView } from './text/CsvTableView';
+import { useCsvWindow } from './text/useCsvWindow';
 import { ExportExcerptDialog } from './text/ExportExcerptDialog';
 import { GoToDialog } from './text/GoToDialog';
 import { LogBookmarksPanel } from './text/LogBookmarksPanel';
@@ -140,7 +141,7 @@ export function TextViewer({
 
   const [info, setInfo] = useState<TextDocumentInfo | null>(null);
   const [csvPrefix, setCsvPrefix] = useState<{
-    docId: number; encoding: string; header: string | null; delimiter: CsvDelimiter;
+    docId: number; encoding: string; delimiter: CsvDelimiter;
   } | null>(null);
   const encodingRevision = useRef(0);
   const isTsv = tab.metadata.mime_or_ext.toLowerCase() === 'tsv';
@@ -239,7 +240,6 @@ export function TextViewer({
     startLine,
     focusedLine,
     setFocusedLine,
-    activeDocIdRef,
     viewportSeqRef,
     viewportCoalescer: viewportCoalescerRef.current,
     needsScrollSyncRef,
@@ -252,10 +252,15 @@ export function TextViewer({
 
   const lineHeight = Math.round(fontSize * 1.6);
   const totalLines = info?.total_lines ?? 0;
-  const activeRowCount = searchFilter.isFilterActive
+  const recordView = viewMode === 'csv_table';
+  const csv = useCsvWindow(tab.doc_id, recordView && !!currentPrefix, info?.encoding, csvDelimiter,
+    startLine, Math.min(128, Math.max(20, Math.ceil(viewportHeight / lineHeight)) + OVERSCAN_ROWS),
+    `${info?.file_size}:${searchFilter.drawerCacheEpoch}`);
+  const csvTop = csv.page?.rows[0];
+  const activeRowCount = recordView ? csv.page?.matched_records ?? 0 : searchFilter.isFilterActive
     ? (searchFilter.filterSummary?.matched_lines ?? 0)
     : totalLines;
-  const activeStartRow = searchFilter.isFilterActive
+  const activeStartRow = recordView ? csv.page?.start ?? csv.start ?? 0 : searchFilter.isFilterActive
     ? searchFilter.filterStartIndex
     : startLine;
   const scrollMetrics = computeVirtualScrollMetrics({
@@ -390,11 +395,12 @@ export function TextViewer({
     mdWidthMode: 'standard' as MarkdownWidthMode,
   });
   latestStateRef.current = {
-    startLine,
+    startLine: recordView ? csvTop?.line ?? startLine : startLine,
     wrap,
     fontSize,
     viewMode,
-    firstLine: lines[0] ?? null,
+    firstLine: recordView && csvTop ? { line_number: csvTop.line, byte_offset: csvTop.byte_offset,
+      text: '', truncated: false, total_line_bytes: 0 } : lines[0] ?? null,
     encodingOverride: currentEncodingOverride,
     foldAllStacks,
     collapsedStackHeads: Array.from(collapsedStackHeads).slice(0, 200),
@@ -556,6 +562,13 @@ export function TextViewer({
 
   const scrollToTailEnd = useCallback(
     (rowCount: number) => {
+      if (recordView) {
+        // A physical line count is not a CSV record number. Resolve the final
+        // record through the new content revision when the tail poll completes.
+        csv.setStart(Number.MAX_SAFE_INTEGER);
+        needsScrollSyncRef.current = true;
+        return;
+      }
       const targetMetrics = computeVirtualScrollMetrics({
         activeRowCount: rowCount,
         viewportHeight,
@@ -580,7 +593,7 @@ export function TextViewer({
         programScrollTargetTopRef.current = appliedTop;
       }
     },
-    [searchFilter.isFilterActive, searchFilter.setFilterStartIndex, lineHeight, viewportHeight, wrap],
+    [recordView, csv.setStart, searchFilter.isFilterActive, searchFilter.setFilterStartIndex, lineHeight, viewportHeight, wrap],
   );
 
   searchActionsRef.current = {
@@ -638,8 +651,8 @@ export function TextViewer({
 
   tailActionsRef.current = {
     scrollToTailEnd,
-    loadViewport,
-    loadFilteredViewport: searchFilter.loadFilteredViewport,
+    loadViewport: recordView ? async () => {} : loadViewport,
+    loadFilteredViewport: recordView ? async () => {} : searchFilter.loadFilteredViewport,
   };
   bookmarkActionsRef.current = {
     clearFilterViewState: searchFilter.clearFilterViewState,
@@ -648,7 +661,7 @@ export function TextViewer({
 
   // Only the decoded prefix determines the dialect, never a filtered or scrolled window.
   async function loadCsvPrefix(docInfo: TextDocumentInfo, revision: number, viewport: TextLineSlice[] = []) {
-    if (!docInfo.is_csv || docInfo.total_lines === 0 || revision !== encodingRevision.current) return;
+    if (!docInfo.is_csv || revision !== encodingRevision.current) return;
     const docId = tab.doc_id;
     const count = Math.min(docInfo.total_lines, isTsv ? 1 : CSV_SAMPLE_LINES);
     const head = viewport.slice(0, count).filter((line) => line.line_number < count);
@@ -668,7 +681,7 @@ export function TextViewer({
     }
     if (activeDocIdRef.current !== docId || revision !== encodingRevision.current) return;
     setCsvPrefix({
-      docId, encoding: docInfo.encoding, header: prefix.find((line) => line.line_number === 0)?.text ?? null,
+      docId, encoding: docInfo.encoding,
       delimiter: isTsv ? '\t' : detectCsvDelimiter(prefix),
     });
   }
@@ -1171,7 +1184,9 @@ export function TextViewer({
       if (nextRow === ws.activeStartRow) return;
       pendingRestoreLineRef.current = null;
       ws.activeStartRow = nextRow;
-      if (ws.isFilterActive) {
+      if (recordView) {
+        csv.setStart(nextRow);
+      } else if (ws.isFilterActive) {
         searchFilter.setFilterStartIndex(nextRow);
       } else {
         setStartLine(nextRow);
@@ -1185,7 +1200,7 @@ export function TextViewer({
         programScrollTargetTopRef.current = appliedTop;
       }
     },
-    [searchFilter.setFilterStartIndex, tail.setTailPaused],
+    [recordView, csv.setStart, searchFilter.setFilterStartIndex, tail.setTailPaused],
   );
 
   // Intercept vertical mouse wheel to scroll a predictable fixed number of lines regardless of file compression ratio.
@@ -1278,7 +1293,7 @@ export function TextViewer({
 
   // Reload viewport when startLine, filterStartIndex, or viewMode changes after initial load
   useEffect(() => {
-    if (!initializedRef.current || !info || viewMode === 'markdown') return;
+    if (!initializedRef.current || !info || viewMode === 'markdown' || viewMode === 'csv_table') return;
     if (searchFilter.isFilterActive) {
       if (searchFilter.skipNextFilterReloadRef.current) {
         searchFilter.skipNextFilterReloadRef.current = false;
@@ -1308,6 +1323,7 @@ export function TextViewer({
   }, [
     tab.doc_id,
     persistCurrentState,
+    csvTop?.line,
     lines,
     startLine,
     wrap,
@@ -1610,6 +1626,7 @@ export function TextViewer({
     }
     programScrollTargetTopRef.current = null;
     if (!el || activeRowCount <= visibleRows) {
+      if (recordView) return;
       if (searchFilter.isFilterActive) searchFilter.setFilterStartIndex(0);
       else setStartLine(0);
       return;
@@ -1621,7 +1638,9 @@ export function TextViewer({
     if (tail.tailEnabled && (el.scrollTop < prevTop || nextRow + 1 < maxStartLine)) {
       tail.setTailPaused(true);
     }
-    if (searchFilter.isFilterActive) {
+    if (recordView) {
+      if (nextRow !== activeStartRow) csv.setStart(nextRow);
+    } else if (searchFilter.isFilterActive) {
       if (nextRow !== searchFilter.filterStartIndex) searchFilter.setFilterStartIndex(nextRow);
     } else if (nextRow !== startLine) {
       pendingRestoreLineRef.current = null;
@@ -1829,7 +1848,7 @@ export function TextViewer({
 
   // Synchronize container scrollTop with restored or mode-switched virtual offset before paint.
   useLayoutEffect(() => {
-    if ((viewMode !== 'source' && viewMode !== 'csv_table') || !info || !needsScrollSyncRef.current)
+    if ((viewMode !== 'source' && !recordView) || !info || (recordView && !csv.page?.rows.length) || !needsScrollSyncRef.current)
       return;
     const el = scrollRef.current;
     if (!el) return;
@@ -1838,7 +1857,7 @@ export function TextViewer({
     const appliedTop = el.scrollTop;
     lastScrollTopRef.current = appliedTop;
     programScrollTargetTopRef.current = appliedTop;
-  }, [info, viewMode, currentTopPx]);
+  }, [info, viewMode, currentTopPx, recordView, csv.page]);
 
   // Horizontally scroll jumped highlight match into view once the target line renders.
   useLayoutEffect(() => {
@@ -2032,7 +2051,7 @@ export function TextViewer({
         formattedLineCount={formattedLineCount}
         startLine={startLine}
         displayLineNumber={
-          searchFilter.isFilterActive
+          recordView ? (csvTop?.line ?? startLine) + 1 : searchFilter.isFilterActive
             ? (searchFilter.filteredLines[0]?.line_number ?? searchFilter.filterStartIndex) + 1
             : startLine + 1
         }
@@ -2044,10 +2063,11 @@ export function TextViewer({
         onMdWidthChange={richViews.setMdWidthMode}
         onToggleCsvTable={() => {
           if (viewMode === 'csv_table') {
-            searchFilter.handleResetCsvFilterOnExit();
+            if (csvTop) setStartLine(csvTop.line);
             needsScrollSyncRef.current = true;
             setViewMode('source');
           } else {
+            needsScrollSyncRef.current = true;
             setViewMode('csv_table');
           }
         }}
@@ -2320,29 +2340,15 @@ export function TextViewer({
                   }}
                 >
                   {viewMode === 'csv_table' ? (
-                    <CsvTableView
-                      lines={searchFilter.isFilterActive ? searchFilter.filteredLines : lines}
-                      headerRawLine={
-                        currentPrefix?.header ??
-                        (lines[0]?.line_number === 0 ? lines[0].text : null)
-                      }
-                      delimiter={csvDelimiter}
-                      totalLines={totalLines}
-                      filterQuery={searchFilter.csvFilterQuery}
-                      onFilterQueryChange={searchFilter.handleCsvFilterChange}
-                      filterPending={
-                        searchFilter.csvFilterPending ||
-                        (searchFilter.isCsvFilterActive &&
-                          Boolean(searchFilter.filterSummary?.scanning))
-                      }
-                      externalMatchedLines={
-                        searchFilter.isCsvFilterActive
-                          ? (searchFilter.filterSummary?.matched_lines ?? 0)
-                          : null
-                      }
-                      externalFilterTruncated={Boolean(
-                        searchFilter.isCsvFilterActive && searchFilter.filterSummary?.truncated,
-                      )}
+                    <CsvTableView key={`${tab.doc_id}:${info?.encoding}:${csvDelimiter}`}
+                      records={csv.page ?? {header:null,rows:[]}}
+                      headerMatches={csv.page?.header_matches}
+                      partial={csv.failed || csv.page?.partial}
+                      totalLines={csv.page?.total_records ?? 0}
+                      filterQuery={csv.filter}
+                      onFilterQueryChange={(value) => {needsScrollSyncRef.current=true;csv.changeFilter(value);}}
+                      filterPending={!csv.page?.complete}
+                      externalMatchedLines={csv.page?.matched_records ?? 0}
                       viewportWidth={viewportWidth}
                     />
                   ) : (

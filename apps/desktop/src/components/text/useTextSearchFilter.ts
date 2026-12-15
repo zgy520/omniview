@@ -90,7 +90,6 @@ export interface UseTextSearchFilterParams {
   startLine: number;
   focusedLine: TextLineSlice | null;
   setFocusedLine: Dispatch<SetStateAction<TextLineSlice | null>>;
-  activeDocIdRef: MutableRefObject<number>;
   viewportSeqRef: MutableRefObject<number>;
   viewportCoalescer: LatestTaskCoalescer;
   needsScrollSyncRef: MutableRefObject<boolean>;
@@ -111,7 +110,6 @@ export function useTextSearchFilter({
   startLine,
   focusedLine,
   setFocusedLine,
-  activeDocIdRef,
   viewportSeqRef,
   viewportCoalescer,
   needsScrollSyncRef,
@@ -129,7 +127,6 @@ export function useTextSearchFilter({
   const historyCommitTimerRef = useRef<number | null>(null);
   const pendingHitBatchRef = useRef<AnchorCoordinate[]>([]);
   const hitFlushTimerRef = useRef<number | null>(null);
-  const csvFilterTimerRef = useRef<number | null>(null);
   const filterChipSeqRef = useRef<number>(1);
   const skipNextFilterReloadRef = useRef<boolean>(false);
 
@@ -167,18 +164,11 @@ export function useTextSearchFilter({
     Record<number, { radius: number; lines: TextLineSlice[] }>
   >({});
 
-  const [csvFilterQuery, setCsvFilterQuery] = useState<string>('');
-  const [csvFilterPending, setCsvFilterPending] = useState<boolean>(false);
 
   const [highlightRules, setHighlightRules] = useState<HighlightRule[]>([]);
   const [newHighlightInput, setNewHighlightInput] = useState<string>('');
 
-  const isCsvFilterActive =
-    viewMode === 'csv_table' &&
-    csvFilterQuery.trim().length > 0 &&
-    Boolean(filterSummary?.active);
-  const isFilterActive =
-    (searchMode === 'filter' || isCsvFilterActive) && Boolean(filterSummary?.active);
+  const isFilterActive = searchMode === 'filter' && Boolean(filterSummary?.active);
   const isFilterScanning = isFilterActive && Boolean(filterSummary?.scanning);
 
   const latestFilteredStateRef = useRef({
@@ -268,9 +258,6 @@ export function useTextSearchFilter({
       }
       if (historyCommitTimerRef.current !== null) {
         window.clearTimeout(historyCommitTimerRef.current);
-      }
-      if (csvFilterTimerRef.current !== null) {
-        window.clearTimeout(csvFilterTimerRef.current);
       }
     };
   }, []);
@@ -428,12 +415,6 @@ export function useTextSearchFilter({
       window.clearTimeout(hitFlushTimerRef.current);
       hitFlushTimerRef.current = null;
     }
-    if (csvFilterTimerRef.current !== null) {
-      window.clearTimeout(csvFilterTimerRef.current);
-      csvFilterTimerRef.current = null;
-    }
-    setCsvFilterQuery('');
-    setCsvFilterPending(false);
     resetBackendFilterIfActive(Boolean(filterSummary?.active));
     setSearchScanning(false);
     setSearchOutcome(null);
@@ -565,12 +546,6 @@ export function useTextSearchFilter({
       }
 
       // Filter mode: bump activeSearchIdRef so stale in-flight find errors cannot overwrite filter state.
-      if (csvFilterTimerRef.current !== null) {
-        window.clearTimeout(csvFilterTimerRef.current);
-        csvFilterTimerRef.current = null;
-      }
-      setCsvFilterQuery('');
-      setCsvFilterPending(false);
       if (activeSearchIdRef.current > 0) {
         await engineClient.requestCancel(activeSearchIdRef.current);
       }
@@ -685,129 +660,6 @@ export function useTextSearchFilter({
     // Changes of the query search on their own; only the view and the drawer matter here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewMode, resultsDrawerOpen, searchMode]);
-
-  const handleCsvFilterChange = useCallback(
-    (rawQuery: string) => {
-      if (csvFilterTimerRef.current !== null) {
-        window.clearTimeout(csvFilterTimerRef.current);
-        csvFilterTimerRef.current = null;
-      }
-      setCsvFilterQuery(rawQuery);
-      const trimmed = rawQuery.trim();
-      if (!trimmed) {
-        setCsvFilterPending(false);
-        if (searchMode === 'filter') {
-          void runSearchOrFilterRef.current({
-            mode: 'filter',
-            query: searchQuery,
-            exclude: excludeQuery,
-            caseSens: caseSensitive,
-            regex: useRegex,
-            levels: selectedLevels,
-            commitHistoryMode: 'none',
-          });
-        } else {
-          clearFilterViewState();
-        }
-        return;
-      }
-      setCsvFilterPending(true);
-      const targetDocId = docId;
-      csvFilterTimerRef.current = window.setTimeout(() => {
-        csvFilterTimerRef.current = null;
-        void (async () => {
-          if (activeDocIdRef.current !== targetDocId) return;
-          if (activeFilterIdRef.current > 0) {
-            await engineClient.requestCancel(activeFilterIdRef.current);
-          }
-          const nextFilterId = nextEngineRequestId();
-          activeFilterIdRef.current = nextFilterId;
-          try {
-            const summary = await engineClient.textFilterApply(
-              targetDocId,
-              {
-                include: trimmed,
-                exclude: '',
-                case_sensitive: false,
-                use_regex: false,
-                levels: [],
-                include_stack_traces: false,
-              },
-              nextFilterId,
-            );
-            if (
-              nextFilterId !== activeFilterIdRef.current ||
-              activeDocIdRef.current !== targetDocId
-            ) {
-              return;
-            }
-            const wheelState = actionsRef.current.getWheelFilterState();
-            skipNextFilterReloadRef.current =
-              summary.active &&
-              (!wheelState.isFilterActive || wheelState.activeStartRow !== 0);
-            setFilterSummary(summary);
-            setFilterStartIndex(0);
-            needsScrollSyncRef.current = true;
-            if (summary.active) {
-              const vp = await engineClient.textReadFilteredViewport(
-                targetDocId,
-                0,
-                visibleRowsRef.current + overscanRows,
-                0,
-                maxCols,
-              );
-              if (
-                nextFilterId !== activeFilterIdRef.current ||
-                activeDocIdRef.current !== targetDocId
-              ) {
-                return;
-              }
-              setFilteredLines(vp.lines);
-            } else {
-              setFilteredLines([]);
-            }
-          } finally {
-            if (
-              nextFilterId === activeFilterIdRef.current &&
-              activeDocIdRef.current === targetDocId
-            ) {
-              setCsvFilterPending(false);
-            }
-          }
-        })();
-      }, 100);
-    },
-    [
-      actionsRef,
-      activeDocIdRef,
-      caseSensitive,
-      clearFilterViewState,
-      docId,
-      excludeQuery,
-      maxCols,
-      needsScrollSyncRef,
-      overscanRows,
-      searchMode,
-      searchQuery,
-      selectedLevels,
-      useRegex,
-      visibleRowsRef,
-    ],
-  );
-
-  const handleResetCsvFilterOnExit = useCallback(() => {
-    if (csvFilterQuery.trim().length > 0) {
-      if (csvFilterTimerRef.current !== null) {
-        window.clearTimeout(csvFilterTimerRef.current);
-        csvFilterTimerRef.current = null;
-      }
-      setCsvFilterQuery('');
-      setCsvFilterPending(false);
-      if (searchMode !== 'filter') {
-        clearFilterViewState();
-      }
-    }
-  }, [clearFilterViewState, csvFilterQuery, searchMode]);
 
   const scheduleDebouncedSearch = useCallback(
     (opts: {
@@ -1914,12 +1766,6 @@ export function useTextSearchFilter({
       filterChipSeqRef.current,
       params.includeChips.length + params.excludeChips.length + 1,
     );
-    setCsvFilterQuery('');
-    setCsvFilterPending(false);
-    if (csvFilterTimerRef.current !== null) {
-      window.clearTimeout(csvFilterTimerRef.current);
-      csvFilterTimerRef.current = null;
-    }
     setSearchOpen(params.searchOpen);
     setSearchMode(params.searchMode);
     setSearchQuery(params.searchQuery);
@@ -2066,9 +1912,6 @@ export function useTextSearchFilter({
     filterSummary,
     setFilterSummary,
     expandedContexts,
-    csvFilterQuery,
-    csvFilterPending,
-    isCsvFilterActive,
     isFilterActive,
     highlightRules,
     setHighlightRules,
@@ -2084,8 +1927,6 @@ export function useTextSearchFilter({
     handleClearAllFilters,
     closeSearchBarAndReset,
     runSearchOrFilter,
-    handleCsvFilterChange,
-    handleResetCsvFilterOnExit,
     jumpAndRevealSearchLine,
     stepSearchHit,
     handleApplyPreset,

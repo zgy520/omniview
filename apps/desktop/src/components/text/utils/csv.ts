@@ -10,13 +10,19 @@ export function detectCsvDelimiter(prefix: readonly TextLineSlice[]): ',' | ';' 
   let firstCommas = 0;
   let firstSemicolons = 0;
   let consistentCommas = true;
-  for (const line of prefix.slice(0, CSV_SAMPLE_LINES)) {
+  let quoted = false;
+  let commas = 0;
+  let semicolons = 0;
+  let previous = -1;
+  for (const line of prefix.slice(0, CSV_SAMPLE_LINES).sort((a,b) => a.line_number-b.line_number)) {
     const { text } = line;
     // Engine column limits count Unicode scalar values, not UTF-16 code units.
-    if (line.line_number >= CSV_SAMPLE_LINES || line.truncated || text.length > 2 * CSV_SAMPLE_COLS) continue;
-    let quoted = false;
-    let commas = 0;
-    let semicolons = 0;
+    if (line.line_number >= CSV_SAMPLE_LINES) break;
+    if (previous+1 !== line.line_number || line.truncated || text.length > 2*CSV_SAMPLE_COLS) {
+      quoted=false; commas=0; semicolons=0; previous=line.line_number;
+      continue;
+    }
+    previous = line.line_number;
     let chars = 0;
     for (const ch of text) {
       if (++chars > CSV_SAMPLE_COLS) break;
@@ -25,7 +31,8 @@ export function detectCsvDelimiter(prefix: readonly TextLineSlice[]): ',' | ';' 
       else if (!quoted && ch === ',') commas++;
       else if (!quoted && ch === ';') semicolons++;
     }
-    if (chars > CSV_SAMPLE_COLS || quoted || !text.trim()) continue;
+    if (chars > CSV_SAMPLE_COLS) { quoted=false; commas=0; semicolons=0; continue; }
+    if (quoted || !text.trim()) continue;
     if (semicolons === 0 || (records > 0 && semicolons !== firstSemicolons)) return ',';
     if (records === 0) {
       firstSemicolons = semicolons;
@@ -34,40 +41,9 @@ export function detectCsvDelimiter(prefix: readonly TextLineSlice[]): ',' | ';' 
       consistentCommas = false;
     }
     records++;
+    commas=0; semicolons=0;
   }
   return records >= 2 && !(firstCommas > 0 && consistentCommas) ? ';' : ',';
-}
-
-/** Parses one physical CSV/TSV line for lightweight read-only preview. */
-export function parseDelimitedLine(line: string, delimiter: string): string[] {
-  const cells: string[] = [];
-  let cur = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (i + 1 < line.length && line[i + 1] === '"') {
-          cur += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        cur += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === delimiter) {
-      cells.push(cur);
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  cells.push(cur);
-  return cells;
 }
 
 export function resolveCsvColumnCount(header: string[] | null, rows: string[][]): number {

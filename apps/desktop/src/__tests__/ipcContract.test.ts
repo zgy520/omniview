@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { docClient } from '../services/docClient';
@@ -57,6 +57,26 @@ describe('Rust-owned IPC contracts through the real clients and headless engine'
     // The engine clamps max_cols to at least 16; col_start still selects the suffix.
     expect(viewport.lines[0]).toMatchObject({ text: 'lpha', truncated: false });
     await docClient.docClose(doc.doc_id);
+  });
+
+  it('reads one CSV record across physical line 500 via the versioned raw asset', async () => {
+    const doc = await docClient.docOpen(fixtures.csv);
+    const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      const result = await bridge.request('contract.read_asset_uri', {path, query:null}) as {ok:boolean; mime:string; text:string};
+      expect(result).toMatchObject({ok:true,mime:'application/json'});
+      return new Response(result.text);
+    });
+    try {
+      const args = {start:0,source_line:500,count:2,delimiter:',',filter:''};
+      const w = await textClient.textCsvWindow(doc.doc_id,args,9091,new AbortController().signal);
+      expect(w).toMatchObject({start:499,total_records:501,rows:[{line:499,cells:['42','first\r\nsecond "quoted" second']},{line:501,cells:['43','last']}]});
+      const filtered = await textClient.textCsvWindow(doc.doc_id,{...args,source_line:null,filter:'SECOND'},9092,new AbortController().signal);
+      expect(filtered.matched_records).toBe(1);
+      expect(filtered.rows).toEqual(w.rows.slice(0,1));
+      expect(await bridge.request('contract.read_asset_uri',{path:`/text/${doc.doc_id}/csv-window/${w.asset_id}`,query:null})).toMatchObject({ok:false});
+      expect((await textClient.textReadViewport(doc.doc_id,499,2)).lines.map(l=>l.text)).toEqual(['42,"first','second ""quoted"" second"']);
+    } finally {transport.mockRestore(); await docClient.docClose(doc.doc_id);}
   });
 
   it('covers serde request defaults independently of frontend defaults and keeps paging bounded', async () => {

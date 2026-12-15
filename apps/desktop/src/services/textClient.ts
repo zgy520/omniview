@@ -17,7 +17,8 @@ import type {
   TextTimestampJumpResponse,
   TextViewportResponse,
 } from '../types/text';
-import { buildMarkdownHtmlUrl } from './assets';
+import { buildCsvWindowUrl, buildMarkdownHtmlUrl } from './assets';
+import type { CsvWindowArgs, CsvWindowBody } from '../generated/text';
 import { invokeDesktopCommand, invokeDocumentAction } from './contractClient';
 import { DESKTOP_COMMANDS } from '../generated/desktop/text';
 import { isTauriRuntime } from './transport';
@@ -69,6 +70,13 @@ export class MarkdownRenderUnavailableError extends Error {
 }
 
 export const textClient = {
+  async textCsvWindow(docId: number, args: CsvWindowArgs, requestId: number, signal: AbortSignal) {
+    const meta = await invokeDocumentAction(docId, 'text.csv_window', args, requestId);
+    const response = await fetch(buildCsvWindowUrl(docId, meta.asset_id), { cache: 'no-store', signal });
+    if (!response.ok) throw new Error(`csv-window ${response.status}`);
+    const body: CsvWindowBody = await response.json();
+    return { ...meta, ...body };
+  },
   async textGetInfo(docId: number): Promise<TextDocumentInfo> {
     return invokeDocumentAction(docId, 'text.get_info', null);
   },

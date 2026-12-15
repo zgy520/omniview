@@ -451,6 +451,7 @@
     "prose_chapters_title": "챕터 목록",
     "csv_filter_placeholder": "행 필터...",
     "csv_filter_searching": "전체 파일 필터링 중...",
+    "csv_incomplete": "레코드 또는 결과가 불완전합니다. 소스 보기에서 원문을 확인하세요.",
     "csv_filter_matches": "{count, number} / {total, number}행",
     "csv_filter_matches_truncated": "{count, number}+행 (한도 도달)",
     "csv_filter_matches_viewport": "표시된 {visible, number}행 중 {count, number}건 (전체 {total, number}행)",

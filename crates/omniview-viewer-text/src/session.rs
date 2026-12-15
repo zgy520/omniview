@@ -1,3 +1,4 @@
+use crate::csv::{CsvIndex, CsvWindowArgs, CsvWindowMeta};
 use crate::encoding::{
     canonical_selected_name, detect_encoding_from_handle, normalize_encoding_name,
     SUPPORTED_ENCODINGS,
@@ -134,6 +135,7 @@ pub struct TextViewerSession {
     /// Bumped (under the storage write lock) on every change of the decoded content.
     content_rev: AtomicU64,
     markdown_html: Mutex<Option<CachedMarkdownHtml>>,
+    csv: Mutex<Option<Box<CsvIndex>>>,
     detected_encoding: String,
     is_markdown: bool,
     is_csv: bool,
@@ -394,6 +396,7 @@ impl TextViewerSession {
                 storage: RwLock::new(TextStorage::Small(small)),
                 content_rev: AtomicU64::new(0),
                 markdown_html: Mutex::new(None),
+                csv: Mutex::new(None),
                 detected_encoding,
                 is_markdown,
                 is_csv,
@@ -419,6 +422,7 @@ impl TextViewerSession {
             storage: RwLock::new(TextStorage::Large(Arc::new(large))),
             content_rev: AtomicU64::new(0),
             markdown_html: Mutex::new(None),
+            csv: Mutex::new(None),
             detected_encoding,
             is_markdown,
             is_csv,
@@ -428,6 +432,36 @@ impl TextViewerSession {
             scheduler: None,
             index_cancel: Mutex::new(None),
         })
+    }
+
+    pub fn csv_window(
+        &self,
+        args: CsvWindowArgs,
+        cancel: &CancelToken,
+    ) -> Result<CsvWindowMeta, AppError> {
+        if !self.is_csv || !matches!(args.delimiter, ',' | ';' | '\t') || args.filter.len() > 8192 {
+            return Err(AppError::unsupported_format());
+        }
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        let mut csv = self.csv.lock().unwrap_or_else(|p| p.into_inner());
+        let rev = self.content_rev.load(Ordering::Acquire);
+        let (enc, size) = match &*storage {
+            TextStorage::Small(s) => (s.encoding().to_owned(), s.byte_len()),
+            TextStorage::Large(s) => (s.snapshot_stats().2, s.file_size()),
+        };
+        let needle = args.filter.trim().to_lowercase();
+        if !csv
+            .as_ref()
+            .is_some_and(|c| c.same(rev, args.delimiter, &needle))
+        {
+            *csv = Some(Box::new(CsvIndex::new(rev, &enc, args.delimiter, needle)));
+        }
+        csv.as_mut()
+            .unwrap()
+            .window(size, &args, cancel, |off, n| match &*storage {
+                TextStorage::Small(s) => Ok(s.raw_bytes()[off as usize..off as usize + n].to_vec()),
+                TextStorage::Large(s) => s.read_range(off, n),
+            })
     }
 
     pub fn info(&self) -> TextDocumentInfo {
@@ -630,6 +664,15 @@ impl TextViewerSession {
     /// render that read the old content can never be cached under the new revision.
     fn content_changed(&self) {
         self.content_rev.fetch_add(1, Ordering::AcqRel);
+        *self.csv.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.markdown_html.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn content_appended(&self, old_size: u64) {
+        let rev = self.content_rev.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some(index) = self.csv.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            index.appended(rev, old_size);
+        }
         *self.markdown_html.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
@@ -1088,14 +1131,14 @@ impl TextViewerSession {
                 )?;
                 let (known_total, _) = large.advance_index_bounded(TAIL_ADVANCE_BYTES, None)?;
                 let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
-                self.content_changed();
+                self.content_appended(prev_size);
                 *storage = TextStorage::Large(Arc::new(large));
                 known_total.saturating_sub(old_total_lines)
             } else if let Some(large) = self.large_storage() {
                 let (added, _) =
                     large.sync_appended_bounded(new_stat.size_bytes, TAIL_ADVANCE_BYTES)?;
                 let _storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
-                self.content_changed();
+                self.content_appended(prev_size);
                 added
             } else {
                 let extra = read_range_from_handle(
@@ -1104,7 +1147,7 @@ impl TextViewerSession {
                     new_stat.size_bytes - prev_size,
                 )?;
                 let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
-                self.content_changed();
+                self.content_appended(prev_size);
                 match &mut *storage {
                     TextStorage::Small(small) => small.append_bytes(&extra),
                     TextStorage::Large(_) => 0,
@@ -1497,6 +1540,14 @@ impl AssetProvider for TextViewerSession {
         ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError> {
         let trimmed = sub_path.trim_start_matches('/');
+        if let Some(id) = trimmed.strip_prefix("csv-window/") {
+            let csv = self.csv.lock().unwrap_or_else(|p| p.into_inner());
+            return csv
+                .as_ref()
+                .and_then(|c| c.asset(self.content_rev.load(Ordering::Acquire), id))
+                .map(|v| AssetPayload::from_arc(v, "application/json"))
+                .ok_or_else(|| AppError::internal("csv_window_expired"));
+        }
         if trimmed == MARKDOWN_HTML_ASSET {
             if !self.is_markdown {
                 return Err(AppError::unsupported_format());
@@ -1663,6 +1714,11 @@ impl DocumentSession for TextViewerSession {
         };
         match action {
             GET_INFO_ACTION => to_json(serde_json::to_value(self.info())),
+            CsvWindowArgs::ACTION => {
+                let args = serde_json::from_value(payload)
+                    .map_err(|_| AppError::internal("csv_window_args"))?;
+                to_json(serde_json::to_value(self.csv_window(args, &ctx.cancel)?))
+            }
             ReadViewportArgs::ACTION => {
                 let args: ReadViewportArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.read_viewport: {e}")))?;
@@ -1772,6 +1828,7 @@ impl DocumentSession for TextViewerSession {
     }
 
     fn trim_memory(&self) {
+        *self.csv.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.markdown_html.lock().unwrap_or_else(|p| p.into_inner()) = None;
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
         if let TextStorage::Large(large) = &*storage {

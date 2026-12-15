@@ -11,6 +11,7 @@ import { BLOCKED_MARKDOWN_HREF, resolveMarkdownAnchor } from '../components/text
 import { detectCsvDelimiter } from '../components/text/utils/csv';
 import { resolveSyntaxLanguage, tokenizeSyntaxLine } from '../components/text/utils/syntaxHighlight';
 import { assertNoLayoutViolations } from './support/layoutInvariants';
+import { mockCsvWindow } from './support/csvWindow';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { HEAVY_TEST_TIMEOUT_MS } from './support/budgets';
 import { activeReaderHitIndex, readerHitTexts } from './support/highlightApi';
@@ -64,7 +65,8 @@ function csvLine(text: string, line_number: number, truncated = false) {
 it('only infers semicolons from consistent complete rows in the bounded file prefix', () => {
   const detect = (...rows: string[]) => detectCsvDelimiter(rows.map((s, i) => csvLine(s, i)));
   expect(detect('Name;City;Note', 'Alice;"Tokyo, JP";"a;""b"""')).toBe(';');
-  expect(detect(' ', 'a;b', '"unfinished,c', '1;2')).toBe(';');
+  expect(detect(' ', 'a;b', '"unfinished,c', '1;2')).toBe(','); // no second complete record
+  expect(detect('a;b', '1;"x,', 'y"')).toBe(';');
   expect(detect('a;b')).toBe(',');
   expect(detect('a;b;c', '1;2')).toBe(',');
   expect(detect('a,b;c', '1,2;3')).toBe(',');
@@ -277,6 +279,7 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
       has_stack_traces: false,
     });
 
+    const windows = mockCsvWindow([['Name','City','Note'], ['Alice','Tokyo, JP','VIP customer'], ['Bob','Berlin','Standard']]);
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
         <TextViewer tab={makeTab(803, `users.${ext}`, ext)} />
@@ -288,7 +291,8 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     fireEvent.click(screen.getByRole('button', { name: 'Table View' }));
 
     expect(await screen.findByTestId('csv-sticky-thead')).toBeInTheDocument();
-    expect(screen.getByTestId('csv-th-0')).toHaveTextContent('Name');
+    expect(await screen.findByTestId('csv-th-0')).toHaveTextContent('Name');
+    expect(windows.mock.lastCall?.[1].delimiter).toBe(delimiter);
     expect(screen.getByTestId('csv-th-1')).toHaveTextContent('City');
     expect(screen.queryByTestId('csv-cell-0-0')).not.toBeInTheDocument();
 
@@ -330,11 +334,12 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
     vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue(info);
     vi.spyOn(engineClient, 'textSetEncoding').mockImplementation(async (_, encoding) => ({ ...info, encoding }));
-    const rows = vi.spyOn(engineClient, 'textReadViewport').mockImplementation(async (_, start) => ({
+    vi.spyOn(engineClient, 'textReadViewport').mockImplementation(async (_, start) => ({
       start_line: start, total_lines: 200, indexing_complete: true, lines: [csvLine('record;Tokyo, JP;VIP', start)],
     }));
 
     const longHeader = 'A'.repeat(1400);
+    const windows = mockCsvWindow([[longHeader, 'City','Note'], ...Array.from({length:199},()=>['record','Tokyo, JP','VIP'])]);
     let releaseStale!: (lines: ReturnType<typeof csvLine>[]) => void;
     const stale = new Promise<ReturnType<typeof csvLine>[]>((resolve) => { releaseStale = resolve; });
     const prefixRead = vi.spyOn(engineClient, 'textReadLines')
@@ -344,20 +349,22 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
       .mockResolvedValueOnce([csvLine('Alice;Tokyo;VIP', 1), csvLine('Bob;Berlin;Standard', 2)]);
 
     render(<I18nextProvider i18n={i18n}><TextViewer tab={tab} /></I18nextProvider>);
-    await screen.findByTestId('csv-cell-100-0');
+    await screen.findByTestId('status-encoding-select');
     expect(prefixRead).toHaveBeenNthCalledWith(1, tab.doc_id, [0], 0, 8192);
     expect(prefixRead).toHaveBeenNthCalledWith(2, tab.doc_id, [1, 2, 3, 4, 5, 6, 7], 0, 1024);
     fireEvent.change(screen.getByTestId('status-encoding-select'), { target: { value: 'UTF-16LE' } });
     await waitFor(() => expect(screen.getByTestId('csv-th-1')).toHaveTextContent('City'));
     expect(screen.getByTestId('csv-th-0')).toHaveTextContent(longHeader);
     expect(screen.getByTestId('csv-cell-100-1')).toHaveTextContent('Tokyo, JP');
+    expect(windows.mock.lastCall?.[1]).toMatchObject({source_line:100,delimiter:';'});
     await act(async () => { releaseStale([csvLine('Alice,Paris,foo', 1), csvLine('Bob,Berlin,bar', 2)]); });
     expect(screen.getByTestId('csv-th-0')).toHaveTextContent(longHeader);
 
     const scroller = screen.getByTestId('text-virtual-scroller');
     scroller.scrollTop = 300;
     fireEvent.scroll(scroller);
-    await waitFor(() => expect(rows.mock.lastCall?.[1]).not.toBe(100));
+    await waitFor(() => expect(windows.mock.lastCall?.[1].source_line).toBeNull());
+    expect(windows.mock.lastCall?.[1].start).not.toBe(100);
     expect(prefixRead).toHaveBeenCalledTimes(4);
     expect(screen.getByTestId('csv-th-1')).toHaveTextContent('City');
   });
@@ -803,6 +810,7 @@ describe('Markdown reader defect fixes', () => {
   }, HEAVY_TEST_TIMEOUT_MS);
 
   it('discloses viewport-only scope when sorting a partial-window CSV and omits it for small CSVs', async () => {
+    mockCsvWindow([['Name','Score'],['Bob','20'],['Alice','95']], [0,1,2],5000);
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
@@ -849,7 +857,7 @@ describe('Markdown reader defect fixes', () => {
     expect(screen.queryByTestId('csv-sort-window-badge')).not.toBeInTheDocument();
 
     // Sort by Score ascending -> badge discloses viewport-only scope (2 / 4,999 rows)
-    fireEvent.click(screen.getByTestId('csv-th-1'));
+    fireEvent.click(await screen.findByTestId('csv-th-1'));
     const badge = screen.getByTestId('csv-sort-window-badge');
     expect(badge).toHaveTextContent('Sorted viewport only (2/4,999 rows)');
     expect(screen.getByTestId('csv-th-1').getAttribute('title')).toContain('current viewport');

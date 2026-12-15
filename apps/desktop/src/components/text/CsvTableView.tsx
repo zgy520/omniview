@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { TextLineSlice } from '../../types/engine';
+import type { CsvWindowBody } from '../../generated/text';
 import { InlineLimitControl, ValueSizeBadge } from './json/InlineLimitControl';
 import { useInlineLimit } from './structuredViewPrefs';
-import { parseDelimitedLine, resolveCsvColumnCount, type CsvDelimiter } from './utils/csv';
+import { resolveCsvColumnCount } from './utils/csv';
 import { cutInline, utf8ByteLength } from './utils/jsonValueFormat';
 
 interface CsvTableViewProps {
-  lines: TextLineSlice[];
-  headerRawLine: string | null;
-  delimiter: CsvDelimiter;
+  records: CsvWindowBody;
+  headerMatches?: boolean;
+  partial?: boolean;
   /** Total lines in the backing document (used for match totals or viewport-only caveats). */
   totalLines?: number;
   /** Controlled filter text when whole-file filtering is driven by the parent/engine. */
@@ -33,7 +33,6 @@ interface SelectedCell {
   rowLineNumber: number;
   colIndex: number;
   colLabel: string;
-  value: string;
 }
 
 type SortDirection = 'asc' | 'desc';
@@ -51,9 +50,6 @@ function parseNumericCell(val: string): number | null {
 }
 
 export function CsvTableView({
-  lines,
-  headerRawLine,
-  delimiter,
   totalLines,
   filterQuery,
   onFilterQueryChange,
@@ -61,13 +57,16 @@ export function CsvTableView({
   externalMatchedLines = null,
   externalFilterTruncated = false,
   viewportWidth,
+  records,
+  headerMatches,
+  partial,
 }: CsvTableViewProps) {
   const { t, i18n } = useTranslation('common');
   // Rows come from the hosting virtual scroller (only the visible window is rendered), so
   // cells may use the full chosen inline limit.
   const inlineLimit = useInlineLimit();
   const [hasHeader, setHasHeader] = useState(true);
-  const [selectedCell, setSelectedCell] = useState<SelectedCell | null>(null);
+  const [selection, setSelectedCell] = useState<SelectedCell | null>(null);
   const [selectedColStatsIdx, setSelectedColStatsIdx] = useState<number | null>(null);
   const [sortState, setSortState] = useState<SortState | null>(null);
   const [localFilterText, setLocalFilterText] = useState('');
@@ -108,22 +107,12 @@ export function CsvTableView({
     }
   };
 
-  const headerCells = useMemo(() => {
-    if (!hasHeader || headerRawLine === null) return null;
-    return parseDelimitedLine(headerRawLine, delimiter);
-  }, [hasHeader, headerRawLine, delimiter]);
-
-  const parsedRows = useMemo(() => {
-    const out: Array<{ lineNumber: number; cells: string[] }> = [];
-    for (const line of lines) {
-      if (hasHeader && line.line_number === 0) continue;
-      out.push({
-        lineNumber: line.line_number,
-        cells: parseDelimitedLine(line.text, delimiter),
-      });
-    }
-    return out;
-  }, [lines, hasHeader, delimiter]);
+  const headerCells = hasHeader ? records.header?.cells ?? null : null;
+  const parsedRows = useMemo(() => records.rows.filter((r) => !hasHeader || r.record !== 0)
+    .map((r) => ({ lineNumber: r.line, recordNumber: r.record, cells: r.cells, incomplete: r.incomplete })),
+  [hasHeader, records.rows]);
+  const selectedRow = selection && parsedRows.find((r) => r.lineNumber === selection.rowLineNumber && !r.incomplete);
+  const selectedCell = selection && selectedRow ? {...selection, value: selectedRow.cells[selection.colIndex] ?? ''} : null;
 
   const colCount = useMemo(
     () =>
@@ -189,16 +178,14 @@ export function CsvTableView({
     return rows;
   }, [parsedRows, trimmedFilter, isWholeFileFilter, sortState, i18n.language]);
 
-  const totalDocLines = totalLines ?? lines.length;
-  const totalDataRows =
-    hasHeader && headerRawLine !== null ? Math.max(0, totalDocLines - 1) : totalDocLines;
+  const totalDocLines = totalLines ?? records.rows.length;
+  const totalDataRows = headerCells ? Math.max(0, totalDocLines - 1) : totalDocLines;
   const isViewportOnlyFilter =
-    !isWholeFileFilter && totalLines !== undefined && totalLines > lines.length;
+    !isWholeFileFilter && totalLines !== undefined && totalLines > records.rows.length;
   const headerMatchesFilter =
     trimmedFilter.length > 0 &&
     hasHeader &&
-    headerRawLine !== null &&
-    headerRawLine.toLowerCase().includes(trimmedFilter.toLowerCase());
+    (headerMatches ?? headerCells?.some((v) => v.toLowerCase().includes(trimmedFilter.toLowerCase())));
   const matchedDataRows = isWholeFileFilter
     ? Math.max(0, (externalMatchedLines ?? parsedRows.length) - (headerMatchesFilter ? 1 : 0))
     : displayedRows.length;
@@ -350,6 +337,7 @@ export function CsvTableView({
         <span className="ov-divider" />
 
         <InlineLimitControl />
+        {!trimmedFilter && filterPending && !partial && <span role="status">{t('text_viewer.indexing_badge')}</span>}
 
         <span className="ov-divider" />
 
@@ -388,6 +376,7 @@ export function CsvTableView({
           </span>
         )}
 
+        {partial && <span data-testid="csv-partial">{t('text_viewer.csv_incomplete')}</span>}
         {activeColStats && (
           <span
             data-testid="csv-col-stats"
@@ -482,9 +471,9 @@ export function CsvTableView({
                 className="border-b border-[var(--ov-border-subtle)] hover:bg-[var(--ov-surface)]"
               >
                 <td className="ov-num border-e border-[var(--ov-border)] bg-[var(--ov-surface)]/70 px-2 py-1 text-end font-mono text-[11px] text-[var(--ov-muted)]">
-                  {row.lineNumber + 1}
+                  {row.recordNumber + 1}
                 </td>
-                {Array.from({ length: colCount }, (_, cIdx) => {
+                {row.incomplete ? <td colSpan={Math.max(1,colCount)}>{t('text_viewer.csv_incomplete')}</td> : Array.from({ length: colCount }, (_, cIdx) => {
                   const cell = row.cells[cIdx] ?? '';
                   const isSelected =
                     selectedCell?.rowLineNumber === row.lineNumber &&
@@ -503,7 +492,6 @@ export function CsvTableView({
                           rowLineNumber: row.lineNumber,
                           colIndex: cIdx,
                           colLabel: colLabels[cIdx] ?? `Col ${cIdx + 1}`,
-                          value: cell,
                         })
                       }
                       className={`cursor-pointer whitespace-nowrap border-e border-[var(--ov-border-subtle)] px-2.5 py-1 ${

@@ -451,6 +451,7 @@
     "prose_chapters_title": "Chapters",
     "csv_filter_placeholder": "Filter rows...",
     "csv_filter_searching": "Filtering file...",
+    "csv_incomplete": "Incomplete record or results. Switch to Source to inspect the original text.",
     "csv_filter_matches": "{count, number} / {total, number} rows",
     "csv_filter_matches_truncated": "{count, number}+ rows (limit reached)",
     "csv_filter_matches_viewport": "{count, number} in {visible, number} visible rows ({total, number} total)",

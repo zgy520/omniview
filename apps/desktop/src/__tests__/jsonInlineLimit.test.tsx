@@ -604,7 +604,8 @@ describe('inline limit: small-file JSON tree, JSON array table and CSV table', (
       total_line_bytes: text.length,
     }));
 
-    await renderWithI18n(<CsvTableView lines={lines} headerRawLine={lines[0].text} delimiter="," />);
+    const rows = lines.map((l, i) => ({record:i,line:i,byte_offset:l.byte_offset,cells:l.text.split(','),incomplete:false}));
+    await renderWithI18n(<CsvTableView records={{rows,header:rows[0]}} />);
     const table = screen.getByTestId('csv-table-view');
     expect(table.querySelector('td .max-w-72, th .max-w-72')).toBeNull();
     expect(table.querySelector('td.truncate, th.truncate, td .truncate, th .truncate')).toBeNull();

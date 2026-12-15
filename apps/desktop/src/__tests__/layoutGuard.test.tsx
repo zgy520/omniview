@@ -22,6 +22,7 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload, TabViewState } from '../types/engine';
 import { assertNoLayoutViolations } from './support/layoutInvariants';
+import { mockCsvWindow } from './support/csvWindow';
 import { frameScreen } from './support/frames';
 
 /**
@@ -547,6 +548,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     try {
       mockTextDocument([['id', LONG_KEY, 'note'], ['1', LONG_VALUE, 'short'], ['2', LONG_ID, 'tail']]
         .map((row) => row.join(delimiter)), { isCsv: true });
+      const multiline = `${LONG_VALUE}\r\n${LONG_ID}`;
+      mockCsvWindow([['id', LONG_KEY, 'note'], ['1', LONG_VALUE, multiline], ['2',LONG_ID,'tail']], [0,1,3]);
       vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
 
       await renderWithI18n(<TextViewer tab={textTab(505, 'export.csv', 'csv')} />);
@@ -554,11 +557,23 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       expect(await screen.findByText(/short/)).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Table View' }));
       expect(await screen.findByTestId('csv-table-view')).toBeInTheDocument();
-      fireEvent.click(screen.getByTestId('csv-cell-1-1'));
+      fireEvent.click(await screen.findByTestId('csv-cell-1-1'));
       expect(screen.getByTestId('csv-cell-full-value')).toHaveTextContent(LONG_VALUE);
       // A long selected value must truncate inside the visible toolbar instead of widening the table.
       expect(screen.getByTestId('csv-toolbar').style.width).toBe('900px');
       assertNoLayoutViolations();
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      const copy = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:copy}});
+      try {
+        fireEvent.click(screen.getByTestId('csv-cell-1-2'));
+        fireEvent.click(screen.getByTestId('csv-cell-copy-btn'));
+        expect(copy).toHaveBeenCalledWith(multiline);
+        assertNoLayoutViolations();
+      } finally {
+        if (clipboard) Object.defineProperty(navigator,'clipboard',clipboard);
+        else Reflect.deleteProperty(navigator,'clipboard');
+      }
     } finally {
       if (clientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', clientWidth);
     }

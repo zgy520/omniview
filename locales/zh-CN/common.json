@@ -451,6 +451,7 @@
     "prose_chapters_title": "章节目录",
     "csv_filter_placeholder": "过滤行...",
     "csv_filter_searching": "正在筛选全文...",
+    "csv_incomplete": "记录或结果不完整。请切到源码查看原文。",
     "csv_filter_matches": "{count, number} / {total, number} 行",
     "csv_filter_matches_truncated": "{count, number}+ 行（已达上限）",
     "csv_filter_matches_viewport": "当前可见 {visible, number} 行中 {count, number} 条（共 {total, number} 行）",

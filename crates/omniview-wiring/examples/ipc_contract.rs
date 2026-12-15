@@ -956,7 +956,12 @@ fn outputs() -> BTreeMap<&'static str, String> {
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
     let core = format!("{HEADER}{core_types}export type CoreCommandMap = {{\n{core_commands}}};\nexport const CORE_COMMANDS = {{\n{command_names}}} as const;\n");
+    use omniview_viewer_text::csv::{CsvRow, CsvWindowArgs, CsvWindowBody, CsvWindowMeta};
     let text_types = [
+        declaration::<CsvRow>(&cfg),
+        declaration::<CsvWindowBody>(&cfg),
+        declaration::<CsvWindowArgs>(&cfg),
+        declaration::<CsvWindowMeta>(&cfg),
         declaration::<ReadViewportArgs>(&cfg),
         declaration::<TextLineSlice>(&cfg),
         declaration::<TextViewportResponse>(&cfg),
@@ -975,6 +980,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let text_actions = [
+        action_entry::<CsvWindowArgs, CsvWindowMeta>(&cfg, CsvWindowArgs::ACTION),
         action_entry::<TextSearchArgs, ()>(&cfg, TextSearchArgs::ACTION),
         action_entry::<(), TextDocumentInfo>(&cfg, GET_INFO_ACTION),
         request_action(
@@ -2167,6 +2173,7 @@ fn serve() -> Result<(), Box<dyn Error>> {
     for (name, contents) in [
         ("unicode", "alpha\n中文🙂\nend".into()),
         ("empty", String::new()),
+        ("csv", format!("id,note\r\n{}42,\"first\r\nsecond \"\"quoted\"\" second\"\r\n43,last", "0,ordinary\n".repeat(498))),
         ("tail", "before\nline".into()),
         (
             "matches",
@@ -2182,7 +2189,7 @@ fn serve() -> Result<(), Box<dyn Error>> {
             format!("{}\n{}", "x".repeat(5000), "line\n".repeat(510)),
         ),
     ] {
-        let ext = match name { "json" => "json", "jsonl" => "jsonl", "logs" | "progressive" => "log", _ => "txt" };
+        let ext = match name { "csv" => "csv", "json" => "json", "jsonl" => "jsonl", "logs" | "progressive" => "log", _ => "txt" };
         let path = sandbox.0.join(format!("{name}.{ext}"));
         fs::write(&path, contents)?;
         fixtures.insert(
