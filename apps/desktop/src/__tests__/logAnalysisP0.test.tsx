@@ -179,7 +179,7 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
     });
   });
 
-  it('supports Smart Tail -F auto-follow, auto-pause on upward scroll, resume, and rotation notice', async () => {
+  async function renderTailLog() {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
@@ -194,77 +194,116 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
       is_csv: false,
       file_size: 6400,
     });
-    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
-      start_line: 0,
-      total_lines: 120,
+    let totalLines = 120;
+    vi.spyOn(engineClient, 'textReadViewport').mockImplementation(async (_doc, start, count) => ({
+      start_line: start,
+      total_lines: totalLines,
       indexing_complete: true,
-      lines: [
-        {
-          line_number: 0,
-          byte_offset: 0,
-          text: '2026-12-04T10:00:00Z INFO line-1',
-          truncated: false,
-          total_line_bytes: 32,
-        },
-      ],
-    });
+      lines: Array.from({ length: Math.min(count, Math.max(0, totalLines - start)) }, (_, i) => ({
+        line_number: start + i,
+        byte_offset: (start + i) * 32,
+        text: `2026-12-04T10:00:00Z INFO line-${start + i + 1}`,
+        truncated: false,
+        total_line_bytes: 32,
+      })),
+    }));
 
-    let pollCount = 0;
-    const pollSpy = vi
-      .spyOn(engineClient, 'textPollTail')
-      .mockImplementation(async (): Promise<TextTailPollResponse> => {
-        pollCount += 1;
-        if (pollCount === 1) {
-          return {
-            kind: 'appended',
-            total_lines: 125,
-            added_lines: 5,
-            file_size: 6700,
-            filtered_total_lines: null,
-          };
-        }
-        return {
-          kind: 'rotated',
-          total_lines: 2,
-          added_lines: 2,
-          file_size: 120,
-          filtered_total_lines: null,
-        };
-      });
-
-    render(
+    const viewer = (tab: DocOpenResponse) => (
       <I18nextProvider i18n={i18n}>
-        <TextViewer tab={logTab} />
-      </I18nextProvider>,
+        <TextViewer tab={tab} />
+      </I18nextProvider>
     );
-
+    const { rerender } = render(viewer(logTab));
     expect(await screen.findByText('2026-12-04T10:00:00Z INFO line-1')).toBeInTheDocument();
-
     vi.useFakeTimers();
-    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    return {
+      setTotalLines: (n: number) => { totalLines = n; },
+      switchDoc: (tab: DocOpenResponse) => rerender(viewer(tab)),
+    };
+  }
 
-    // User scrolls up to read history -> Smart Tail auto-pauses
+  function pendingPoll() {
+    let resolve!: (response: TextTailPollResponse) => void;
+    const promise = new Promise<TextTailPollResponse>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  const appended: TextTailPollResponse = {
+    kind: 'appended', total_lines: 125, added_lines: 5, file_size: 6700, filtered_total_lines: null,
+  };
+  const rotated: TextTailPollResponse = {
+    kind: 'rotated', total_lines: 2, added_lines: 2, file_size: 120, filtered_total_lines: null,
+  };
+  const tick = (ms = 250) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  it('supports Smart Tail -F auto-follow, auto-pause on upward scroll, resume, and rotation notice', async () => {
+    const { setTotalLines } = await renderTailLog();
+    const first = pendingPoll();
+    const nextAppend = pendingPoll();
+    const pollSpy = vi.spyOn(engineClient, 'textPollTail')
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ ...appended, kind: 'unchanged', added_lines: 0 })
+      .mockReturnValueOnce(nextAppend.promise)
+      .mockResolvedValueOnce(rotated);
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    await tick(249);
+    expect(pollSpy).not.toHaveBeenCalled();
+    await tick(1);
+    expect(pollSpy).toHaveBeenCalledTimes(1);
+
+    // Scroll into history while the first poll is still reading the file.
     const scroller = screen.getByTestId('text-virtual-scroller');
     scroller.scrollTop = 10;
     fireEvent.scroll(scroller);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(650);
-    });
+    await tick(500);
     expect(pollSpy).toHaveBeenCalledTimes(1);
-
+    setTotalLines(125);
+    await act(async () => { first.resolve(appended); });
     const pausedBanner = screen.getByTestId('tail-paused-banner');
     expect(pausedBanner).toHaveTextContent('Paused');
     expect(pausedBanner).toHaveTextContent('+5 lines');
+    expect(scroller.scrollTop).toBe(10);
+    await tick();
+    expect(pollSpy).toHaveBeenCalledTimes(2);
+    expect(pausedBanner).toHaveTextContent('+5 lines');
 
-    // Click Resume -> hides paused banner
+    // Resume while the next append is in flight: apply it as following, not paused.
+    await tick();
+    expect(pollSpy).toHaveBeenCalledTimes(3);
     fireEvent.click(screen.getByTestId('tail-resume-btn'));
     expect(screen.queryByTestId('tail-paused-banner')).not.toBeInTheDocument();
+    const resumedTop = scroller.scrollTop;
+    expect(resumedTop).toBeGreaterThan(10);
+    setTotalLines(126);
+    await act(async () => { nextAppend.resolve({ ...appended, total_lines: 126, added_lines: 1 }); });
+    expect(scroller.scrollTop).toBeGreaterThan(resumedTop);
+    expect(screen.getByText('2026-12-04T10:00:00Z INFO line-126')).toBeInTheDocument();
 
-    // Next tick detects file rotation -> displays rotation notice
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(650);
-    });
+    setTotalLines(2);
+    await tick();
+    expect(pollSpy).toHaveBeenCalledTimes(4);
+    expect(screen.getByTestId('tail-event-notice')).toHaveTextContent('Log file rotated');
+  });
+
+  it.each(['disable', 'switch document'])('ignores a late poll after %s, even with following enabled again', async (endSession) => {
+    const { switchDoc } = await renderTailLog();
+    const stale = pendingPoll();
+    const pollSpy = vi.spyOn(engineClient, 'textPollTail')
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce(rotated);
+    const toggle = () => fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    toggle();
+    await tick();
+    expect(pollSpy).toHaveBeenNthCalledWith(1, logTab.doc_id);
+    const nextDocId = endSession === 'disable' ? logTab.doc_id : logTab.doc_id + 1;
+    if (endSession === 'disable') toggle();
+    else await act(async () => { switchDoc({ ...logTab, doc_id: nextDocId, file_id: 'log-2', uri: 'file:///D:/logs/other.log' }); });
+    toggle();
+    await act(async () => { stale.resolve(rotated); });
+    expect(screen.queryByTestId('tail-event-notice')).not.toBeInTheDocument();
+    await tick();
+    expect(pollSpy).toHaveBeenCalledTimes(2);
+    expect(pollSpy).toHaveBeenNthCalledWith(2, nextDocId);
     expect(screen.getByTestId('tail-event-notice')).toHaveTextContent('Log file rotated');
   });
 });

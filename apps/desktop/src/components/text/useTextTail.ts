@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { engineClient } from '../../services/engineClient';
 import type { TextViewMode } from '../../types/text';
-import type { TextDocumentInfo, TextFilterSummary } from '../../types/engine';
+import type { TextDocumentInfo, TextFilterSummary, TextTailPollResponse } from '../../types/engine';
 
 export interface TextTailActions {
   scrollToTailEnd: (rowCount: number) => void;
@@ -85,6 +85,54 @@ export function useTextTail({
     }
   }
 
+  // The engine consumes each append once. Pause changes how we display the reply,
+  // not the lifetime of the poll that is reading it.
+  const applyPoll = useEffectEvent((polledDocId: number, resp: TextTailPollResponse) => {
+    if (!tailEnabled || polledDocId !== docId) return;
+    // Even an unchanged file can have a catching-up index.
+    const indexingComplete = resp.indexing_complete ?? true;
+    setInfo((prev) => {
+      if (!prev) return prev;
+      if (resp.kind === 'unchanged' && prev.total_lines === resp.total_lines &&
+          prev.indexing_complete === indexingComplete) return prev;
+      return {
+        ...prev,
+        total_lines: resp.total_lines,
+        file_size: resp.file_size,
+        indexing_complete: indexingComplete,
+      };
+    });
+    if (resp.kind === 'unchanged') return;
+    const filteredTotal = resp.filtered_total_lines;
+    if (filteredTotal !== null) {
+      setFilterSummary((prev) => prev && { ...prev, matched_lines: filteredTotal });
+    }
+    const rowCount = isFilterActive ? filteredTotal ?? resp.total_lines : resp.total_lines;
+    if (resp.kind === 'truncated' || resp.kind === 'rotated') {
+      setDrawerCacheEpoch((e) => e + 1);
+      setTailNotice(resp.kind === 'truncated'
+        ? t('text_viewer.tail_truncated_notice')
+        : t('text_viewer.tail_rotated_notice'));
+      setPendingTailLines(0);
+      actionsRef.current.scrollToTailEnd(rowCount);
+      return;
+    }
+
+    if (tailPaused || window.getSelection()?.toString().trim()) {
+      setTailPaused(true);
+      setPendingTailLines((n) => n + resp.added_lines);
+      return;
+    }
+
+    actionsRef.current.scrollToTailEnd(rowCount);
+    const nextStart = Math.max(0, rowCount - visibleRowsRef.current);
+    if (isFilterActive) {
+      void actionsRef.current.loadFilteredViewport(nextStart, 0);
+    } else {
+      void actionsRef.current.loadViewport(nextStart, 0);
+    }
+  });
+
   useEffect(() => {
     if (!tailEnabled) return;
     let active = true;
@@ -95,86 +143,7 @@ export function useTextTail({
       void engineClient
         .textPollTail(docId)
         .then((resp) => {
-          if (!active) return;
-          if (resp.kind === 'unchanged') {
-            // Polling also advances a catching-up index; reflect its progress.
-            setInfo((prev) =>
-              prev &&
-              (prev.total_lines !== resp.total_lines ||
-                prev.indexing_complete !== (resp.indexing_complete ?? true))
-                ? {
-                    ...prev,
-                    total_lines: resp.total_lines,
-                    file_size: resp.file_size,
-                    indexing_complete: resp.indexing_complete ?? true,
-                  }
-                : prev,
-            );
-            return;
-          }
-
-          setInfo((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  total_lines: resp.total_lines,
-                  file_size: resp.file_size,
-                  indexing_complete: resp.indexing_complete ?? true,
-                }
-              : prev,
-          );
-
-          if (resp.filtered_total_lines !== null) {
-            setFilterSummary((prev) =>
-              prev ? { ...prev, matched_lines: resp.filtered_total_lines! } : prev,
-            );
-          }
-
-          if (resp.kind === 'truncated') {
-            setDrawerCacheEpoch((e) => e + 1);
-            setTailNotice(t('text_viewer.tail_truncated_notice'));
-            setPendingTailLines(0);
-            const rowCount =
-              isFilterActive && resp.filtered_total_lines !== null
-                ? resp.filtered_total_lines
-                : resp.total_lines;
-            actionsRef.current.scrollToTailEnd(rowCount);
-            return;
-          }
-
-          if (resp.kind === 'rotated') {
-            setDrawerCacheEpoch((e) => e + 1);
-            setTailNotice(t('text_viewer.tail_rotated_notice'));
-            setPendingTailLines(0);
-            const rowCount =
-              isFilterActive && resp.filtered_total_lines !== null
-                ? resp.filtered_total_lines
-                : resp.total_lines;
-            actionsRef.current.scrollToTailEnd(rowCount);
-            return;
-          }
-
-          const hasSelection =
-            typeof window !== 'undefined' &&
-            Boolean(window.getSelection()?.toString().trim());
-
-          if (tailPaused || hasSelection) {
-            setTailPaused(true);
-            setPendingTailLines((n) => n + resp.added_lines);
-            return;
-          }
-
-          const rowCount =
-            isFilterActive && resp.filtered_total_lines !== null
-              ? resp.filtered_total_lines
-              : resp.total_lines;
-          actionsRef.current.scrollToTailEnd(rowCount);
-          const nextStart = Math.max(0, rowCount - visibleRowsRef.current);
-          if (isFilterActive) {
-            void actionsRef.current.loadFilteredViewport(nextStart, 0);
-          } else {
-            void actionsRef.current.loadViewport(nextStart, 0);
-          }
+          if (active) applyPoll(docId, resp);
         })
         .catch(() => {})
         .finally(() => {
@@ -185,18 +154,7 @@ export function useTextTail({
       active = false;
       window.clearInterval(timer);
     };
-  }, [
-    tailEnabled,
-    tailPaused,
-    docId,
-    isFilterActive,
-    t,
-    actionsRef,
-    setInfo,
-    setFilterSummary,
-    setDrawerCacheEpoch,
-    visibleRowsRef,
-  ]);
+  }, [docId, tailEnabled]);
 
   return {
     tailEnabled,
