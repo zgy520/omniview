@@ -581,12 +581,15 @@ fn apply_xl_tint(hex: &str, tint: f64) -> String {
 }
 
 fn contains_formula_element(xml: &str) -> bool {
-    xml.contains("<f>")
-        || xml.contains("<f ")
-        || xml.contains("<f/>")
-        || xml.contains(":f>")
-        || xml.contains(":f ")
-        || xml.contains(":f/>")
+    // Search for the local name, not each possible delimiter (or every 'f' in cell text).
+    let bytes = xml.as_bytes();
+    ["<f", ":f"].iter().any(|name| {
+        xml.match_indices(name).any(|(i, _)| {
+            bytes
+                .get(i + 2)
+                .is_some_and(|&b| matches!(b, b'>' | b'/') || b.is_ascii_whitespace())
+        })
+    })
 }
 
 fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
@@ -849,6 +852,9 @@ mod tests {
 
     #[test]
     fn parse_sheet_xml_meta_tracks_formula_presence_across_normal_and_fast_paths() {
+        assert!(contains_formula_element("<x:f\n t=\"shared\"/>"));
+        assert!(contains_formula_element("<f\tt=\"shared\"/>"));
+        assert!(!contains_formula_element("<filter/><x:fill/>"));
         let plain_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetData><row r="1"><c r="A1"><v>42</v></c></row></sheetData>

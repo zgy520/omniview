@@ -853,6 +853,13 @@ def generate_office_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
     (office_dir / "corrupted.xlsx").write_bytes(b"PK\x03\x04CORRUPT-XLSX-TRUNCATED")
     record("corrupted.xlsx")
 
+    # Valid workbook container and first viewport, but an invalid numeric cell farther down.
+    bad_sheet = _sheet_xml_from_rows([[i] for i in range(64)]).replace(
+        b"</sheetData>", b'<row r="65"><c r="A65" t="n"><v>invalid</v></c></row></sheetData>'
+    )
+    _build_xlsx(office_dir / "corrupted_first_sheet.xlsx", [("Sheet1", bad_sheet)])
+    record("corrupted_first_sheet.xlsx")
+
     (office_dir / "corrupted.docx").write_bytes(b"NOT-A-VALID-DOCX-ARCHIVE")
     record("corrupted.docx")
 

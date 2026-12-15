@@ -10,7 +10,7 @@ use crate::{
     SheetSearchResponse,
 };
 use calamine::{
-    open_workbook_auto_from_rs, Data, ExcelDateTime, ExcelDateTimeType, Reader, Sheets,
+    open_workbook_auto_from_rs, Data, DataRef, ExcelDateTime, ExcelDateTimeType, Reader, Sheets,
 };
 use omniview_core::{AppError, CancelToken, ReadSeek, ResourceHandle, TextChunk};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -30,6 +30,8 @@ const MAX_READ_RANGE_COLS: usize = 200;
 const MAX_USED_CELLS: usize = 2_000_000;
 const MAX_SHEET_ESTIMATED_BYTES: usize = 128 * 1024 * 1024;
 const MAX_SHEET_XML_BYTES: u64 = 64 * 1024 * 1024;
+const CELL_BUDGET_BYTES: usize = 48;
+const INLINE_TEXT_BYTES: usize = 22;
 
 pub struct ResourceReadSeek {
     handle: Arc<dyn ResourceHandle>,
@@ -89,19 +91,80 @@ impl Seek for ResourceReadSeek {
     }
 }
 
+// Calamine lends the value of its current cell. Keep short labels directly in the sparse
+// entry instead of allocating a second String for each ID, region, status, etc.
+enum StoredCell {
+    ShortText {
+        len: u8,
+        bytes: [u8; INLINE_TEXT_BYTES],
+    },
+    Other(Data),
+}
+
+impl StoredCell {
+    fn from_ref(value: &DataRef<'_>) -> Option<Self> {
+        let text = match value {
+            DataRef::Empty => return None,
+            DataRef::String(s) => s.as_str(),
+            DataRef::SharedString(s) => s,
+            _ => return Some(Self::Other(value.clone().into())),
+        };
+        let mut bytes = [0; INLINE_TEXT_BYTES];
+        if text.len() <= bytes.len() {
+            bytes[..text.len()].copy_from_slice(text.as_bytes());
+            Some(Self::ShortText {
+                len: text.len() as u8,
+                bytes,
+            })
+        } else {
+            Some(Self::Other(Data::String(text.to_owned())))
+        }
+    }
+
+    fn budget_bytes(&self) -> usize {
+        // Preserve the same conservative per-cell + logical text byte budget as before.
+        CELL_BUDGET_BYTES
+            + match self {
+                Self::ShortText { len, .. } => usize::from(*len),
+                Self::Other(Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s)) => {
+                    s.len()
+                }
+                _ => 0,
+            }
+    }
+
+    fn format(&self, fmt: Option<&xlsx_meta::XfNumFmt>, epoch: bool) -> (String, u8) {
+        match self {
+            Self::ShortText { len, bytes } => (
+                std::str::from_utf8(&bytes[..usize::from(*len)])
+                    .expect("copied UTF-8")
+                    .to_owned(),
+                1,
+            ),
+            Self::Other(data) => format_cell_with_meta(
+                data,
+                fmt.map_or(0, |f| f.num_fmt_id),
+                fmt.map_or("", |f| f.format_code.as_str()),
+                epoch,
+            ),
+        }
+    }
+}
+
+type SparseEntry = ((u32, u32), StoredCell);
+const _: () = assert!(std::mem::size_of::<SparseEntry>() <= CELL_BUDGET_BYTES);
+
 /// Sparse used-cell storage: sorted by (row, col), binary-searched.
 struct SparseCells {
-    cells: Vec<((u32, u32), Data)>,
+    cells: Box<[SparseEntry]>,
     end: Option<(u32, u32)>,
     estimated_bytes: usize,
 }
 
 impl SparseCells {
-    fn get(&self, row: u32, col: u32) -> Option<&Data> {
-        self.cells
-            .binary_search_by_key(&(row, col), |e| e.0)
-            .ok()
-            .map(|i| &self.cells[i].1)
+    fn entries_from(&self, row: u32, col: u32) -> &[SparseEntry] {
+        let start = self.cells.partition_point(|entry| entry.0 < (row, col));
+        &self.cells[start..]
     }
     fn total_bounds(&self) -> (usize, usize) {
         match self.end {
@@ -125,40 +188,30 @@ impl SparseFormulas {
     }
 }
 
-fn data_string_bytes(cell: &Data) -> usize {
-    match cell {
-        Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => s.len(),
-        _ => 0,
-    }
-}
-
-fn build_sparse_cells(mut cells: Vec<((u32, u32), Data)>) -> SparseCells {
-    cells.sort_by_key(|e| e.0);
-    // Last occurrence wins for duplicate positions.
-    let mut deduped: Vec<((u32, u32), Data)> = Vec::with_capacity(cells.len());
-    for entry in cells {
-        if let Some(last) = deduped.last_mut() {
-            if last.0 == entry.0 {
-                *last = entry;
-                continue;
+fn build_sparse_cells(mut cells: Vec<SparseEntry>, mut estimated_bytes: usize) -> SparseCells {
+    if !cells.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+        cells.sort_by_key(|e| e.0);
+        // Stable sort + keep the last value at a repeated coordinate. Don't charge removed
+        // entries to the cache, but they still counted towards the load budget.
+        cells.dedup_by(|later, earlier| {
+            if earlier.0 != later.0 {
+                return false;
             }
-        }
-        deduped.push(entry);
+            estimated_bytes -= earlier.1.budget_bytes();
+            std::mem::swap(earlier, later);
+            true
+        });
     }
-    let end = deduped.iter().fold(None::<(u32, u32)>, |acc, e| {
-        Some(match acc {
-            None => e.0,
-            Some((r, c)) => (r.max(e.0 .0), c.max(e.0 .1)),
-        })
-    });
-    let estimated_bytes = deduped.iter().fold(128usize, |acc, e| {
-        acc.saturating_add(48)
-            .saturating_add(data_string_bytes(&e.1))
+    let end = cells.last().map(|((last_row, _), _)| {
+        (
+            *last_row,
+            cells.iter().map(|((_, col), _)| *col).max().unwrap_or(0),
+        )
     });
     SparseCells {
-        cells: deduped,
+        cells: cells.into_boxed_slice(),
         end,
-        estimated_bytes,
+        estimated_bytes: estimated_bytes + 128,
     }
 }
 
@@ -276,12 +329,10 @@ fn load_sheet_cells(
     wb: &mut Sheets<ResourceReadSeek>,
     name: &str,
 ) -> Result<SparseCells, AppError> {
-    let mut cells: Vec<((u32, u32), Data)> = Vec::new();
+    let mut cells: Vec<SparseEntry> = Vec::new();
     let mut est_bytes = 0usize;
-    let mut push = |pos: (u32, u32), val: Data, cells: &mut Vec<((u32, u32), Data)>| {
-        est_bytes = est_bytes
-            .saturating_add(48)
-            .saturating_add(data_string_bytes(&val));
+    let mut push = |pos, val: StoredCell| {
+        est_bytes = est_bytes.saturating_add(val.budget_bytes());
         cells.push((pos, val));
         cells.len() <= MAX_USED_CELLS && est_bytes <= MAX_SHEET_ESTIMATED_BYTES
     };
@@ -293,11 +344,10 @@ fn load_sheet_cells(
             loop {
                 match reader.next_cell() {
                     Ok(Some(cell)) => {
-                        let val: Data = cell.get_value().clone().into();
-                        if matches!(val, Data::Empty) {
+                        let Some(val) = StoredCell::from_ref(cell.get_value()) else {
                             continue;
-                        }
-                        if !push(cell.get_position(), val, &mut cells) {
+                        };
+                        if !push(cell.get_position(), val) {
                             return Err(sheet_too_large());
                         }
                     }
@@ -315,11 +365,10 @@ fn load_sheet_cells(
             loop {
                 match reader.next_cell() {
                     Ok(Some(cell)) => {
-                        let val: Data = cell.get_value().clone().into();
-                        if matches!(val, Data::Empty) {
+                        let Some(val) = StoredCell::from_ref(cell.get_value()) else {
                             continue;
-                        }
-                        if !push(cell.get_position(), val, &mut cells) {
+                        };
+                        if !push(cell.get_position(), val) {
                             return Err(sheet_too_large());
                         }
                     }
@@ -343,13 +392,13 @@ fn load_sheet_cells(
                     start_r.saturating_add(rel_r as u32),
                     start_c.saturating_add(rel_c as u32),
                 );
-                if !push(pos, cell.clone(), &mut cells) {
+                if !push(pos, StoredCell::Other(cell.clone())) {
                     return Err(sheet_too_large());
                 }
             }
         }
     }
-    Ok(build_sparse_cells(cells))
+    Ok(build_sparse_cells(cells, est_bytes))
 }
 
 fn load_sheet_formulas(wb: &mut Sheets<ResourceReadSeek>, name: &str) -> Option<SparseFormulas> {
@@ -667,6 +716,11 @@ impl SpreadsheetDoc {
             vec![self.wb_meta.styles.first().cloned().unwrap_or_default()];
 
         for r in row_start..row_end {
+            let mut used = cached
+                .cells
+                .entries_from(r as u32, col_start as u32)
+                .iter()
+                .peekable();
             let mut row_cells = Vec::with_capacity(col_end.saturating_sub(col_start));
             let mut row_types = Vec::with_capacity(col_end.saturating_sub(col_start));
             let mut row_styles = Vec::with_capacity(col_end.saturating_sub(col_start));
@@ -690,13 +744,8 @@ impl SpreadsheetDoc {
                 row_styles.push(local_style_idx);
 
                 let num_fmt = self.wb_meta.xf_numfmts.get(xf_idx);
-                let (text, kind) = match cached.cells.get(r as u32, c as u32) {
-                    Some(cell) => format_cell_with_meta(
-                        cell,
-                        num_fmt.map(|nf| nf.num_fmt_id).unwrap_or(0),
-                        num_fmt.map(|nf| nf.format_code.as_str()).unwrap_or(""),
-                        self.wb_meta.is_date_1904,
-                    ),
+                let (text, kind) = match used.next_if(|(pos, _)| *pos == (r as u32, c as u32)) {
+                    Some((_, cell)) => cell.format(num_fmt, self.wb_meta.is_date_1904),
                     None => (String::new(), 0u8),
                 };
                 row_cells.push(text);
@@ -814,12 +863,7 @@ impl SpreadsheetDoc {
             let c = *abs_c as usize;
             let xf_idx = cached.meta.cell_xf.get(&(r, c)).copied().unwrap_or(0) as usize;
             let num_fmt = self.wb_meta.xf_numfmts.get(xf_idx);
-            let (text, _) = format_cell_with_meta(
-                cell,
-                num_fmt.map(|nf| nf.num_fmt_id).unwrap_or(0),
-                num_fmt.map(|nf| nf.format_code.as_str()).unwrap_or(""),
-                self.wb_meta.is_date_1904,
-            );
+            let (text, _) = cell.format(num_fmt, self.wb_meta.is_date_1904);
             let hay = if case_sensitive {
                 text.clone()
             } else {
@@ -879,12 +923,7 @@ impl SpreadsheetDoc {
                 let c = *abs_c as usize;
                 let xf_idx = cached.meta.cell_xf.get(&(r, c)).copied().unwrap_or(0) as usize;
                 let num_fmt = self.wb_meta.xf_numfmts.get(xf_idx);
-                let (text, _) = format_cell_with_meta(
-                    cell,
-                    num_fmt.map(|nf| nf.num_fmt_id).unwrap_or(0),
-                    num_fmt.map(|nf| nf.format_code.as_str()).unwrap_or(""),
-                    self.wb_meta.is_date_1904,
-                );
+                let (text, _) = cell.format(num_fmt, self.wb_meta.is_date_1904);
                 if text.is_empty() {
                     continue;
                 }
@@ -1610,6 +1649,38 @@ mod tests {
             uri: ResourceUri::parse("file:///D:/offices/sparse2.xlsx").expect("uri"),
             bytes: cursor.into_inner(),
         })
+    }
+
+    #[test]
+    fn unordered_cells_keep_last_value_and_read_sparse_unicode_windows() {
+        // Both sides of the inline byte limit; neither choice may truncate a UTF-8 codepoint.
+        let short = "界".repeat(7) + "x";
+        let long = short.clone() + "y";
+        let sheet = format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+            <row r="1"><c r="E1"><v>9</v></c><c r="B1"><v>1</v></c><c r="B1"><v>2</v></c>
+            <c r="B1" t="inlineStr"><is><t>{short}</t></is></c></row>
+            <row r="3"><c r="C3" t="inlineStr"><is><t>{long}</t></is></c></row>
+            </sheetData></worksheet>"#
+        );
+        let doc = SpreadsheetDoc::open(build_xlsx_with_sheets(&[&sheet], &[])).unwrap();
+        let view = doc.read_range(0, 0, 3, 1, 3).unwrap();
+        assert_eq!((view.total_rows, view.total_cols), (3, 5));
+        assert_eq!(
+            view.rows,
+            [
+                [short.as_str(), "", ""],
+                ["", "", ""],
+                ["", long.as_str(), ""]
+            ]
+        );
+        assert_eq!(view.cell_types, [[1, 0, 0], [0, 0, 0], [0, 1, 0]]);
+        let hits = doc
+            .search_sheet(0, &short, true, 10, &CancelToken::new())
+            .unwrap();
+        assert_eq!(hits.total_hits, 2);
+        assert_eq!((hits.hits[0].row, hits.hits[0].col), (0, 1));
+        assert_eq!((hits.hits[1].row, hits.hits[1].col), (2, 2));
     }
 
     #[test]

@@ -1696,7 +1696,11 @@ fn opens_python_generated_office_files_rejects_corrupted_and_persists_anchors() 
     let engine = new_engine(host.clone(), sink.clone()).expect("engine");
 
     // 1. Corrupted Office files fail cleanly and never enter Recent Files
-    for bad in ["corrupted.xlsx", "corrupted.docx"] {
+    for bad in [
+        "corrupted.xlsx",
+        "corrupted_first_sheet.xlsx",
+        "corrupted.docx",
+    ] {
         let bad_uri = uri_from_local_path(&office_dir.join(bad)).expect("bad uri");
         let err = engine
             .doc_open(bad_uri.as_str())
@@ -2635,31 +2639,59 @@ fn bench_office_rich_and_100k_latency() {
     let pptx_slides_ms = t3.elapsed().as_secs_f64() * 1000.0;
     engine.doc_close(pptx_doc.doc_id).expect("close pptx");
 
-    let large_xlsx = office_dir.join("large_100k.xlsx");
-    let (xlsx_100k_open_ms, xlsx_100k_tail_ms) = if large_xlsx.is_file() {
-        let t4 = Instant::now();
-        let xl_uri = uri_from_local_path(&large_xlsx).expect("100k uri");
-        let xl_doc = engine.doc_open(xl_uri.as_str()).expect("open 100k xlsx");
-        let _ = engine.office_get_info(xl_doc.doc_id).expect("100k info");
-        let open_ms = t4.elapsed().as_secs_f64() * 1000.0;
-        let t5 = Instant::now();
-        let _ = engine
-            .office_sheet_range(xl_doc.doc_id, 0, 99_936, 64, 0, 6)
-            .expect("100k tail");
-        let tail_ms = t5.elapsed().as_secs_f64() * 1000.0;
-        engine.doc_close(xl_doc.doc_id).expect("close 100k");
-        (open_ms, tail_ms)
-    } else {
-        (0.0, 0.0)
-    };
+    let xl_uri = uri_from_local_path(&office_dir.join("large_100k.xlsx")).expect("100k uri");
+    let t4 = Instant::now();
+    let xl_doc = engine.doc_open(xl_uri.as_str()).expect("open 100k xlsx");
+    let info = engine.office_get_info(xl_doc.doc_id).expect("100k info");
+    let t5 = Instant::now();
+    let first = engine
+        .office_sheet_range(xl_doc.doc_id, 0, 0, 64, 0, 6)
+        .expect("100k first");
+    let t6 = Instant::now();
+    let tail = engine
+        .office_sheet_range(xl_doc.doc_id, 0, 99_936, 64, 0, 6)
+        .expect("100k tail");
+    let t7 = Instant::now();
+    assert_eq!(
+        (info.sheets[0].row_count, info.sheets[0].col_count),
+        (100_000, 6)
+    );
+    assert_eq!(first.rows[0][0], "RowID");
+    assert_eq!(first.rows[63][1], "ITEM-000064");
+    assert_eq!(tail.rows[63][1], "ITEM-100000");
+    engine.doc_close(xl_doc.doc_id).expect("close 100k");
+
+    let rich_uri = uri_from_local_path(&office_dir.join("workbook_rich.xlsx")).expect("rich uri");
+    let rich = engine
+        .doc_open(rich_uri.as_str())
+        .expect("open formula workbook");
+    let _ = engine
+        .office_get_info(rich.doc_id)
+        .expect("formula workbook info");
+    let t8 = Instant::now();
+    let rich_first = engine
+        .office_sheet_range(rich.doc_id, 0, 0, 64, 0, 6)
+        .expect("formula window");
+    let formula_window = t8.elapsed();
+    assert!(rich_first
+        .formulas
+        .iter()
+        .any(|f| f.formula == "=SUM(C3:C4)"));
+    engine
+        .doc_close(rich.doc_id)
+        .expect("close formula workbook");
+    let ms = |d: std::time::Duration| (d.as_secs_f64() * 100_000.0).round() / 100.0;
 
     let report = serde_json::json!({
         "docx_open_ms": (docx_open_ms * 100.0).round() / 100.0,
         "docx_render_ms": (docx_render_ms * 100.0).round() / 100.0,
         "pptx_open_ms": (pptx_open_ms * 100.0).round() / 100.0,
         "pptx_slides_ms": (pptx_slides_ms * 100.0).round() / 100.0,
-        "xlsx_100k_open_ms": (xlsx_100k_open_ms * 100.0).round() / 100.0,
-        "xlsx_100k_tail_ms": (xlsx_100k_tail_ms * 100.0).round() / 100.0,
+        "xlsx_100k_open_ms": ms(t5 - t4),
+        "xlsx_100k_first_window_ms": ms(t6 - t5),
+        "xlsx_100k_open_to_first_window_ms": ms(t6 - t4),
+        "xlsx_100k_tail_ms": ms(t7 - t6),
+        "xlsx_rich_formula_first_window_ms": ms(formula_window),
     });
     println!("OV_OFFICE_BENCH_JSON={report}");
     let _ = fs::remove_dir_all(&root);
