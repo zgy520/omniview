@@ -304,24 +304,26 @@ describe('Full-text views past the 500-line viewport cap (no silent truncation)'
     expect(reportedChars).toBeGreaterThan(22_000);
   });
 
-  it('filters an 801-line CSV across the entire file and shows an explicit empty state on 0 matches', async () => {
-    const csvLines: string[] = ['id,name,note'];
+  it.each([[906, ','], [907, ';']] as const)('filters 801-line CSV document %i (%j) across the entire file and shows an explicit empty state on 0 matches', async (docId, delimiter) => {
+    const csvLines: string[] = [['id', 'name', 'note'].join(delimiter)];
     for (let i = 1; i <= 799; i += 1) {
-      csvLines.push(`${i},row-${i},normal`);
+      csvLines.push([i, `row-${i}`, 'normal'].join(delimiter));
     }
-    csvLines.push('800,tail-row,CSV_TAIL_MARKER');
+    csvLines.push(['800', 'tail-row', 'CSV_TAIL_MARKER'].join(delimiter));
     expect(csvLines.length).toBe(801);
 
     const { fileSize } = mockCappedEngine(csvLines, { isCsv: true });
+    const prefixRead = vi.spyOn(engineClient, 'textReadLines');
     const i18n = await initI18nWithManifest(undefined, undefined, 'zh-CN');
 
     render(
       <I18nextProvider i18n={i18n}>
-        <TextViewer tab={makeTab(906, 'records.csv', 'csv', fileSize)} />
+        <TextViewer tab={makeTab(docId, `records-${docId}.csv`, 'csv', fileSize)} />
       </I18nextProvider>,
     );
 
     // Switch to CSV table view
+    expect(await screen.findByText('row-1')).toHaveAttribute('data-csv-col', '1');
     const csvBtn = await screen.findByRole('button', { name: i18n.t('text_viewer.mode_csv_table') });
     fireEvent.click(csvBtn);
     await screen.findByTestId('csv-table-view');
@@ -343,6 +345,7 @@ describe('Full-text views past the 500-line viewport cap (no silent truncation)'
       expect(screen.getByTestId('csv-filter-empty')).toBeInTheDocument();
     });
     expect(screen.getByTestId('csv-filter-status')).toHaveTextContent('0 / 800');
+    expect(prefixRead).not.toHaveBeenCalled();
   });
 
   it('shows the real preview line count from data-md-preview-lines on Markdown truncation banner', async () => {

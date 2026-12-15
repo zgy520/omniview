@@ -15,6 +15,7 @@ import type {
   TextViewMode,
 } from '../types/engine';
 import { extractCodeOutlineWithMeta } from './text/utils/codeOutline';
+import { CSV_SAMPLE_COLS, CSV_SAMPLE_LINES, detectCsvDelimiter, type CsvDelimiter } from './text/utils/csv';
 import { isIgnoreFile as detectIgnoreFile } from './text/utils/ignoreRules';
 import type { HighlightRule, HighlightSlot } from './text/utils/logHighlight';
 import { printMarkdownArticle } from './text/utils/markdownPrint';
@@ -138,6 +139,13 @@ export function TextViewer({
       : 0);
 
   const [info, setInfo] = useState<TextDocumentInfo | null>(null);
+  const [csvPrefix, setCsvPrefix] = useState<{
+    docId: number; encoding: string; header: string | null; delimiter: CsvDelimiter;
+  } | null>(null);
+  const encodingRevision = useRef(0);
+  const isTsv = tab.metadata.mime_or_ext.toLowerCase() === 'tsv';
+  const currentPrefix = csvPrefix?.docId === tab.doc_id && csvPrefix.encoding === info?.encoding ? csvPrefix : null;
+  const csvDelimiter = isTsv ? '\t' : currentPrefix?.delimiter ?? ',';
   const [lines, setLines] = useState<TextLineSlice[]>([]);
   const [startLine, setStartLine] = useState<number>(initialLine);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
@@ -638,9 +646,38 @@ export function TextViewer({
     jumpToLine,
   };
 
+  // Only the decoded prefix determines the dialect, never a filtered or scrolled window.
+  async function loadCsvPrefix(docInfo: TextDocumentInfo, revision: number, viewport: TextLineSlice[] = []) {
+    if (!docInfo.is_csv || docInfo.total_lines === 0 || revision !== encodingRevision.current) return;
+    const docId = tab.doc_id;
+    const count = Math.min(docInfo.total_lines, isTsv ? 1 : CSV_SAMPLE_LINES);
+    const head = viewport.slice(0, count).filter((line) => line.line_number < count);
+    const missing = Array.from({ length: count }, (_, i) => i)
+      .filter((i) => !head.some((line) => line.line_number === i));
+    let prefix = head;
+    if (missing.length > 0) {
+      // Keep the existing full-width header read. Additional sample rows use the smaller limit.
+      const otherNumbers = missing.filter((i) => i !== 0);
+      const [header, others] = await Promise.all([
+        missing[0] === 0 ? engineClient.textReadLines(docId, [0], 0, MAX_COLS).catch(() => []) : [],
+        otherNumbers.length
+          ? engineClient.textReadLines(docId, otherNumbers, 0, CSV_SAMPLE_COLS).catch(() => [])
+          : [],
+      ]);
+      prefix = [...header, ...head, ...others];
+    }
+    if (activeDocIdRef.current !== docId || revision !== encodingRevision.current) return;
+    setCsvPrefix({
+      docId, encoding: docInfo.encoding, header: prefix.find((line) => line.line_number === 0)?.text ?? null,
+      delimiter: isTsv ? '\t' : detectCsvDelimiter(prefix),
+    });
+  }
+
   // Initial load on document change
   useEffect(() => {
     let cancelled = false;
+    const revision = ++encodingRevision.current;
+    setCsvPrefix(null);
     viewportCoalescerRef.current?.cancel();
     initializedRef.current = false;
     needsScrollSyncRef.current = true;
@@ -842,20 +879,7 @@ export function TextViewer({
       if (cancelled) return;
       if (pendingFragment) clearPendingFragment(tab.uri);
 
-      if (docInfo.is_csv) {
-        if (resp.lines[0]?.line_number === 0) {
-          searchFilter.setCsvHeaderLine(resp.lines[0].text);
-        } else if (docInfo.total_lines > 0) {
-          void engineClient
-            .textReadLines(tab.doc_id, [0], 0, MAX_COLS)
-            .then((head) => {
-              if (!cancelled && head[0]?.line_number === 0) {
-                searchFilter.setCsvHeaderLine(head[0].text);
-              }
-            })
-            .catch(() => {});
-        }
-      }
+      void loadCsvPrefix(docInfo, revision, resp.lines);
       bookmarkSuite.hydrateBookmarks(persistedBookmarks, restoredBookmarksOpenPref);
       if (restoredFocusedLineNum !== null) {
         const matched = resp.lines.find((l) => l.line_number === restoredFocusedLineNum);
@@ -884,6 +908,7 @@ export function TextViewer({
     void initDoc();
     return () => {
       cancelled = true;
+      encodingRevision.current++;
       viewportCoalescerRef.current?.cancel();
     };
   }, [tab.doc_id]);
@@ -1640,7 +1665,9 @@ export function TextViewer({
 
   async function handleEncodingChange(nextEnc: string) {
     const docId = tab.doc_id;
+    const revision = ++encodingRevision.current;
     const updated = await engineClient.textSetEncoding(docId, nextEnc);
+    if (activeDocIdRef.current !== docId || encodingRevision.current !== revision) return;
     setInfo(updated);
     setExpandedLines({});
     searchFilter.setDrawerCacheEpoch((e) => e + 1);
@@ -1654,17 +1681,8 @@ export function TextViewer({
         .catch(() => {});
     }
     const handledByRichView = await richViews.reloadRichViewsOnEncodingChange(docId, updated);
-    if (handledByRichView) return;
-    if (updated.is_csv && updated.total_lines > 0) {
-      void engineClient
-        .textReadLines(docId, [0], 0, MAX_COLS)
-        .then((head) => {
-          if (activeDocIdRef.current === docId && head[0]?.line_number === 0) {
-            searchFilter.setCsvHeaderLine(head[0].text);
-          }
-        })
-        .catch(() => {});
-    }
+    if (handledByRichView || activeDocIdRef.current !== docId || encodingRevision.current !== revision) return;
+    void loadCsvPrefix(updated, revision);
     if (searchFilter.isFilterActive) {
       await searchFilter.loadFilteredViewport(searchFilter.filterStartIndex, 0);
     } else {
@@ -2305,10 +2323,10 @@ export function TextViewer({
                     <CsvTableView
                       lines={searchFilter.isFilterActive ? searchFilter.filteredLines : lines}
                       headerRawLine={
-                        searchFilter.csvHeaderLine ??
+                        currentPrefix?.header ??
                         (lines[0]?.line_number === 0 ? lines[0].text : null)
                       }
-                      isTsv={tab.metadata.mime_or_ext.toLowerCase() === 'tsv'}
+                      delimiter={csvDelimiter}
                       totalLines={totalLines}
                       filterQuery={searchFilter.csvFilterQuery}
                       onFilterQueryChange={searchFilter.handleCsvFilterChange}
@@ -2337,8 +2355,7 @@ export function TextViewer({
                       adaptiveCaps={adaptiveCaps}
                       syntaxLang={syntaxLang}
                       selectedWord={selectedWord}
-                      isCsvSource={Boolean(info?.is_csv)}
-                      isTsvSource={tab.metadata.mime_or_ext.toLowerCase() === 'tsv'}
+                      csvDelimiter={info?.is_csv ? csvDelimiter : undefined}
                       searchOpen={searchFilter.searchOpen}
                       searchQuery={searchFilter.searchQuery}
                       includeChips={searchFilter.includeChips}

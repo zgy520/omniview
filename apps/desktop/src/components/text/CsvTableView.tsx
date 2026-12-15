@@ -3,13 +3,13 @@ import { useTranslation } from 'react-i18next';
 import type { TextLineSlice } from '../../types/engine';
 import { InlineLimitControl, ValueSizeBadge } from './json/InlineLimitControl';
 import { useInlineLimit } from './structuredViewPrefs';
-import { parseDelimitedLine, resolveCsvColumnCount } from './utils/csv';
+import { parseDelimitedLine, resolveCsvColumnCount, type CsvDelimiter } from './utils/csv';
 import { cutInline, utf8ByteLength } from './utils/jsonValueFormat';
 
 interface CsvTableViewProps {
   lines: TextLineSlice[];
   headerRawLine: string | null;
-  isTsv: boolean;
+  delimiter: CsvDelimiter;
   /** Total lines in the backing document (used for match totals or viewport-only caveats). */
   totalLines?: number;
   /** Controlled filter text when whole-file filtering is driven by the parent/engine. */
@@ -53,7 +53,7 @@ function parseNumericCell(val: string): number | null {
 export function CsvTableView({
   lines,
   headerRawLine,
-  isTsv,
+  delimiter,
   totalLines,
   filterQuery,
   onFilterQueryChange,
@@ -107,8 +107,6 @@ export function CsvTableView({
       setLocalFilterText(next);
     }
   };
-
-  const delimiter = isTsv ? '\t' : ',';
 
   const headerCells = useMemo(() => {
     if (!hasHeader || headerRawLine === null) return null;

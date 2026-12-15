@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LogBookmarkItem } from './LogBookmarksPanel';
+import type { CsvDelimiter } from './utils/csv';
 import type { TextFilterSummary, TextLineSlice } from '../../types/engine';
 import {
   findMatchingBracketInLines,
@@ -37,8 +38,7 @@ export interface TextLineViewportProps {
   adaptiveCaps: TextAdaptiveCapabilities;
   syntaxLang: SyntaxLanguage | null;
   selectedWord?: string;
-  isCsvSource?: boolean;
-  isTsvSource?: boolean;
+  csvDelimiter?: CsvDelimiter;
   searchOpen: boolean;
   searchQuery: string;
   includeChips: FilterChipItem[];
@@ -291,8 +291,7 @@ export function TextLineViewport({
   adaptiveCaps,
   syntaxLang,
   selectedWord,
-  isCsvSource,
-  isTsvSource,
+  csvDelimiter,
   searchOpen,
   searchQuery,
   includeChips,
@@ -597,8 +596,8 @@ export function TextLineViewport({
                         </span>
                       ),
                     )
-                  : isCsvSource
-                    ? renderRainbowCsvLine(effectiveText, isTsvSource ? '\t' : ',', `csv-${line.line_number}`)
+                  : csvDelimiter
+                    ? renderRainbowCsvLine(effectiveText, csvDelimiter, `csv-${line.line_number}`)
                     : (() => {
                         const showGuides =
                           syntaxLang !== null &&

@@ -270,7 +270,7 @@ describe('Text Reading Experience Suite (T1–T4)', () => {
     ];
     render(
       <I18nextProvider i18n={i18n}>
-        <CsvTableView lines={csvLines} headerRawLine="Name,Score" isTsv={false} />
+        <CsvTableView lines={csvLines} headerRawLine="Name,Score" delimiter="," />
       </I18nextProvider>,
     );
 

@@ -536,7 +536,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(reopened.style.fontSize).toBe('12px');
   });
 
-  it('CSV table view caps cells and pins the toolbar to the scroller width', async () => {
+  it.each([',', ';'])('CSV table view (%j) caps cells and pins the toolbar to the scroller width', async (delimiter) => {
     const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
       configurable: true,
@@ -545,7 +545,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       },
     });
     try {
-      mockTextDocument([`id,${LONG_KEY},note`, `1,${LONG_VALUE},short`, `2,${LONG_ID},tail`], { isCsv: true });
+      mockTextDocument([['id', LONG_KEY, 'note'], ['1', LONG_VALUE, 'short'], ['2', LONG_ID, 'tail']]
+        .map((row) => row.join(delimiter)), { isCsv: true });
       vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
 
       await renderWithI18n(<TextViewer tab={textTab(505, 'export.csv', 'csv')} />);

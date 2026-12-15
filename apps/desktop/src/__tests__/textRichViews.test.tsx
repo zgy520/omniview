@@ -8,6 +8,7 @@ import type { DocOpenResponse } from '../types/engine';
 import { TextViewer } from '../components/TextViewer';
 import { MarkdownViewerPane, MD_READER_MAX_HITS } from '../components/text/MarkdownViewerPane';
 import { BLOCKED_MARKDOWN_HREF, resolveMarkdownAnchor } from '../components/text/utils/markdownAnchors';
+import { detectCsvDelimiter } from '../components/text/utils/csv';
 import { resolveSyntaxLanguage, tokenizeSyntaxLine } from '../components/text/utils/syntaxHighlight';
 import { assertNoLayoutViolations } from './support/layoutInvariants';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
@@ -55,6 +56,24 @@ function mockClipboard() {
   });
   return writeText;
 }
+
+function csvLine(text: string, line_number: number, truncated = false) {
+  return { line_number, text, truncated, total_line_bytes: text.length, byte_offset: 0 };
+}
+
+it('only infers semicolons from consistent complete rows in the bounded file prefix', () => {
+  const detect = (...rows: string[]) => detectCsvDelimiter(rows.map((s, i) => csvLine(s, i)));
+  expect(detect('Name;City;Note', 'Alice;"Tokyo, JP";"a;""b"""')).toBe(';');
+  expect(detect(' ', 'a;b', '"unfinished,c', '1;2')).toBe(';');
+  expect(detect('a;b')).toBe(',');
+  expect(detect('a;b;c', '1;2')).toBe(',');
+  expect(detect('a,b;c', '1,2;3')).toBe(',');
+  expect(detect('"a;b",c', '"1;2",3')).toBe(',');
+  expect(detect('a;b', 'x'.repeat(1023) + ';b')).toBe(',');
+  expect(detect('a;b', '🌍'.repeat(1022) + ';b')).toBe(';');
+  expect(detectCsvDelimiter([csvLine('a;b', 0), csvLine('1;2', 1, true)])).toBe(',');
+  expect(detect('a;b', ...Array<string>(7).fill(''), '1;2')).toBe(',');
+});
 
 describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header, Markdown TOC', () => {
   it('does not show an empty outline for Markdown without headings, even with saved open state', async () => {
@@ -222,7 +241,7 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     expect(screen.queryByText('"billing"')).not.toBeInTheDocument();
   });
 
-  it('renders sticky CSV header without duplicating row 0 and inspects & copies clicked cells', async () => {
+  it.each([['csv', ','], ['csv', ';'], ['tsv', '\t']])('renders sticky %s columns with delimiter %j and copies the selected field', async (ext, delimiter) => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const writeText = mockClipboard();
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
@@ -244,9 +263,9 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
       total_lines: 3,
       indexing_complete: true,
       lines: [
-        { line_number: 0, byte_offset: 0, text: 'Name,City,Note', truncated: false, total_line_bytes: 14 },
-        { line_number: 1, byte_offset: 15, text: 'Alice,"Tokyo, JP",VIP customer', truncated: false, total_line_bytes: 30 },
-        { line_number: 2, byte_offset: 46, text: 'Bob,Berlin,Standard', truncated: false, total_line_bytes: 19 },
+        csvLine(['Name','City','Note'].join(delimiter), 0),
+        csvLine(['Alice','"Tokyo, JP"','VIP customer'].join(delimiter), 1),
+        csvLine(['Bob','Berlin','Standard'].join(delimiter), 2),
       ],
     });
     vi.spyOn(engineClient, 'textGetMinimap').mockResolvedValue({
@@ -260,11 +279,12 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <TextViewer tab={makeTab(803, 'users.csv', 'csv')} />
+        <TextViewer tab={makeTab(803, `users.${ext}`, ext)} />
       </I18nextProvider>,
     );
 
     expect(await screen.findByText(/Alice/)).toBeInTheDocument();
+    expect(screen.getByText('"Tokyo, JP"')).toHaveAttribute('data-csv-col', '1');
     fireEvent.click(screen.getByRole('button', { name: 'Table View' }));
 
     expect(await screen.findByTestId('csv-sticky-thead')).toBeInTheDocument();
@@ -296,6 +316,50 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
     unmount();
     expect(clearTimeoutSpy).toHaveBeenCalledWith(feedbackTimer);
+  });
+
+  it('samples the CSV prefix on middle restore and rejects a late prefix after re-decoding', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const tab = { ...makeTab(811, 'restored.csv', 'csv'), view_state: { startLine: 100, viewMode: 'csv_table' } };
+    const info = {
+      encoding: 'UTF-8', detected_encoding: 'UTF-8', supported_encodings: ['UTF-8', 'UTF-16LE'],
+      total_lines: 200, file_size: 10000, indexing_complete: true, is_csv: true, is_markdown: false,
+    };
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue(info);
+    vi.spyOn(engineClient, 'textSetEncoding').mockImplementation(async (_, encoding) => ({ ...info, encoding }));
+    const rows = vi.spyOn(engineClient, 'textReadViewport').mockImplementation(async (_, start) => ({
+      start_line: start, total_lines: 200, indexing_complete: true, lines: [csvLine('record;Tokyo, JP;VIP', start)],
+    }));
+
+    const longHeader = 'A'.repeat(1400);
+    let releaseStale!: (lines: ReturnType<typeof csvLine>[]) => void;
+    const stale = new Promise<ReturnType<typeof csvLine>[]>((resolve) => { releaseStale = resolve; });
+    const prefixRead = vi.spyOn(engineClient, 'textReadLines')
+      .mockResolvedValueOnce([csvLine('Old,City,Note', 0)])
+      .mockReturnValueOnce(stale)
+      .mockResolvedValueOnce([csvLine(`${longHeader};City;Note`, 0)])
+      .mockResolvedValueOnce([csvLine('Alice;Tokyo;VIP', 1), csvLine('Bob;Berlin;Standard', 2)]);
+
+    render(<I18nextProvider i18n={i18n}><TextViewer tab={tab} /></I18nextProvider>);
+    await screen.findByTestId('csv-cell-100-0');
+    expect(prefixRead).toHaveBeenNthCalledWith(1, tab.doc_id, [0], 0, 8192);
+    expect(prefixRead).toHaveBeenNthCalledWith(2, tab.doc_id, [1, 2, 3, 4, 5, 6, 7], 0, 1024);
+    fireEvent.change(screen.getByTestId('status-encoding-select'), { target: { value: 'UTF-16LE' } });
+    await waitFor(() => expect(screen.getByTestId('csv-th-1')).toHaveTextContent('City'));
+    expect(screen.getByTestId('csv-th-0')).toHaveTextContent(longHeader);
+    expect(screen.getByTestId('csv-cell-100-1')).toHaveTextContent('Tokyo, JP');
+    await act(async () => { releaseStale([csvLine('Alice,Paris,foo', 1), csvLine('Bob,Berlin,bar', 2)]); });
+    expect(screen.getByTestId('csv-th-0')).toHaveTextContent(longHeader);
+
+    const scroller = screen.getByTestId('text-virtual-scroller');
+    scroller.scrollTop = 300;
+    fireEvent.scroll(scroller);
+    await waitFor(() => expect(rows.mock.lastCall?.[1]).not.toBe(100));
+    expect(prefixRead).toHaveBeenCalledTimes(4);
+    expect(screen.getByTestId('csv-th-1')).toHaveTextContent('City');
   });
 
   it('renders Markdown TOC sidebar, jumps to headings, and copies fenced code blocks', async () => {

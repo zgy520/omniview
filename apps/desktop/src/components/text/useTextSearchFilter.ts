@@ -167,7 +167,6 @@ export function useTextSearchFilter({
     Record<number, { radius: number; lines: TextLineSlice[] }>
   >({});
 
-  const [csvHeaderLine, setCsvHeaderLine] = useState<string | null>(null);
   const [csvFilterQuery, setCsvFilterQuery] = useState<string>('');
   const [csvFilterPending, setCsvFilterPending] = useState<boolean>(false);
 
@@ -1915,7 +1914,6 @@ export function useTextSearchFilter({
       filterChipSeqRef.current,
       params.includeChips.length + params.excludeChips.length + 1,
     );
-    setCsvHeaderLine(null);
     setCsvFilterQuery('');
     setCsvFilterPending(false);
     if (csvFilterTimerRef.current !== null) {
@@ -2068,8 +2066,6 @@ export function useTextSearchFilter({
     filterSummary,
     setFilterSummary,
     expandedContexts,
-    csvHeaderLine,
-    setCsvHeaderLine,
     csvFilterQuery,
     csvFilterPending,
     isCsvFilterActive,
