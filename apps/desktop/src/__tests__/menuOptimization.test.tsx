@@ -269,4 +269,29 @@ describe('Menu optimization (M1–M5)', () => {
       expect(jsonBtn).toHaveAttribute('aria-pressed', 'false');
     });
   });
+
+  it('W5: menubar maintains WAI-ARIA roving tabIndex across File / View / Help', async () => {
+    await renderApp();
+    const menubar = screen.getByTestId('app-menubar');
+    const fileBtn = within(menubar).getByRole('menuitem', { name: 'File' });
+    const viewBtn = within(menubar).getByRole('menuitem', { name: 'View' });
+    const helpBtn = within(menubar).getByRole('menuitem', { name: 'Help' });
+
+    expect(fileBtn).toHaveAttribute('tabindex', '0');
+    expect(viewBtn).toHaveAttribute('tabindex', '-1');
+    expect(helpBtn).toHaveAttribute('tabindex', '-1');
+
+    fireEvent.keyDown(fileBtn, { key: 'ArrowRight' });
+    expect(fileBtn).toHaveAttribute('tabindex', '-1');
+    expect(viewBtn).toHaveAttribute('tabindex', '0');
+    expect(helpBtn).toHaveAttribute('tabindex', '-1');
+
+    fireEvent.keyDown(viewBtn, { key: 'ArrowRight' });
+    expect(helpBtn).toHaveAttribute('tabindex', '0');
+    expect(viewBtn).toHaveAttribute('tabindex', '-1');
+
+    fireEvent.keyDown(helpBtn, { key: 'ArrowLeft' });
+    expect(viewBtn).toHaveAttribute('tabindex', '0');
+    expect(helpBtn).toHaveAttribute('tabindex', '-1');
+  });
 });

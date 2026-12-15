@@ -1,0 +1,337 @@
+{
+  "schema_version": 1,
+  "timestamp_utc": "2026-12-15T14:09:21Z",
+  "profile": "bench",
+  "build": "release",
+  "platform": {
+    "system": "Windows",
+    "release": "11",
+    "machine": "AMD64",
+    "cpu_count": 20
+  },
+  "meta": {
+    "fixtures": {
+      "epub": "oreilly_style_rich.epub",
+      "image_large": "huge_8000x8000.png",
+      "pdf": "large_500p.pdf",
+      "text": "large_100mb.txt",
+      "xlsx": "large_100k.xlsx"
+    },
+    "skipped": [],
+    "pdfium_ready": true
+  },
+  "runs": [
+    {
+      "cross_format_switch_cycle_ms": 10.36,
+      "docx_html_ms": 0.67,
+      "docx_open_ms": 1.52,
+      "epub_chapter0_ms": 0.44,
+      "epub_open_ms": 1.1,
+      "epub_search_ms": 0.14,
+      "image_8k_open_ms": 0.94,
+      "image_8k_preview_ms": 343.21,
+      "image_8k_tile0_ms": 89.65,
+      "image_siblings_prefetch_ms": 0.79,
+      "image_small_open_ms": 1.72,
+      "pdf_details_ms": 2.78,
+      "pdf_initial_info_ms": 0.27,
+      "pdf_open_ms": 9.65,
+      "pdf_page0_render_ms": 13.16,
+      "pptx_open_ms": 0.79,
+      "pptx_slide0_ms": 0.57,
+      "text_cancel_latency_ms": 20.11,
+      "text_open_ms": 1.5,
+      "text_search_first_batch_ms": 20.61,
+      "text_search_full_scan_ms": 20.14,
+      "text_viewport_ms": 0.38,
+      "xlsx_open_ms": 364.85,
+      "xlsx_viewport_ms": 0.18,
+      "peak_rss_mb": 306.43
+    },
+    {
+      "cross_format_switch_cycle_ms": 10.56,
+      "docx_html_ms": 0.6,
+      "docx_open_ms": 1.63,
+      "epub_chapter0_ms": 0.33,
+      "epub_open_ms": 1.06,
+      "epub_search_ms": 0.16,
+      "image_8k_open_ms": 0.91,
+      "image_8k_preview_ms": 338.02,
+      "image_8k_tile0_ms": 90.84,
+      "image_siblings_prefetch_ms": 0.74,
+      "image_small_open_ms": 1.82,
+      "pdf_details_ms": 3.22,
+      "pdf_initial_info_ms": 0.3,
+      "pdf_open_ms": 5.81,
+      "pdf_page0_render_ms": 11.4,
+      "pptx_open_ms": 0.82,
+      "pptx_slide0_ms": 0.57,
+      "text_cancel_latency_ms": 20.3,
+      "text_open_ms": 1.42,
+      "text_search_first_batch_ms": 20.57,
+      "text_search_full_scan_ms": 20.09,
+      "text_viewport_ms": 0.3,
+      "xlsx_open_ms": 367.76,
+      "xlsx_viewport_ms": 0.16,
+      "peak_rss_mb": 306.46
+    },
+    {
+      "cross_format_switch_cycle_ms": 10.18,
+      "docx_html_ms": 0.65,
+      "docx_open_ms": 1.46,
+      "epub_chapter0_ms": 0.31,
+      "epub_open_ms": 1.04,
+      "epub_search_ms": 0.15,
+      "image_8k_open_ms": 0.91,
+      "image_8k_preview_ms": 379.76,
+      "image_8k_tile0_ms": 88.2,
+      "image_siblings_prefetch_ms": 0.73,
+      "image_small_open_ms": 1.83,
+      "pdf_details_ms": 2.91,
+      "pdf_initial_info_ms": 0.25,
+      "pdf_open_ms": 4.34,
+      "pdf_page0_render_ms": 11.81,
+      "pptx_open_ms": 0.81,
+      "pptx_slide0_ms": 0.53,
+      "text_cancel_latency_ms": 20.39,
+      "text_open_ms": 1.43,
+      "text_search_first_batch_ms": 20.27,
+      "text_search_full_scan_ms": 20.54,
+      "text_viewport_ms": 0.21,
+      "xlsx_open_ms": 370.2,
+      "xlsx_viewport_ms": 0.17,
+      "peak_rss_mb": 306.31
+    },
+    {
+      "cross_format_switch_cycle_ms": 10.13,
+      "docx_html_ms": 0.59,
+      "docx_open_ms": 1.19,
+      "epub_chapter0_ms": 0.33,
+      "epub_open_ms": 1.04,
+      "epub_search_ms": 0.15,
+      "image_8k_open_ms": 1.11,
+      "image_8k_preview_ms": 361.25,
+      "image_8k_tile0_ms": 88.75,
+      "image_siblings_prefetch_ms": 0.67,
+      "image_small_open_ms": 1.62,
+      "pdf_details_ms": 2.94,
+      "pdf_initial_info_ms": 0.29,
+      "pdf_open_ms": 4.81,
+      "pdf_page0_render_ms": 11.33,
+      "pptx_open_ms": 0.72,
+      "pptx_slide0_ms": 0.56,
+      "text_cancel_latency_ms": 20.3,
+      "text_open_ms": 1.38,
+      "text_search_first_batch_ms": 20.18,
+      "text_search_full_scan_ms": 20.34,
+      "text_viewport_ms": 0.21,
+      "xlsx_open_ms": 367.06,
+      "xlsx_viewport_ms": 0.16,
+      "peak_rss_mb": 306.21
+    },
+    {
+      "cross_format_switch_cycle_ms": 11.19,
+      "docx_html_ms": 0.77,
+      "docx_open_ms": 1.63,
+      "epub_chapter0_ms": 0.3,
+      "epub_open_ms": 1.02,
+      "epub_search_ms": 0.13,
+      "image_8k_open_ms": 0.87,
+      "image_8k_preview_ms": 368.02,
+      "image_8k_tile0_ms": 89.02,
+      "image_siblings_prefetch_ms": 0.67,
+      "image_small_open_ms": 1.57,
+      "pdf_details_ms": 2.82,
+      "pdf_initial_info_ms": 0.25,
+      "pdf_open_ms": 5.05,
+      "pdf_page0_render_ms": 11.3,
+      "pptx_open_ms": 0.86,
+      "pptx_slide0_ms": 0.54,
+      "text_cancel_latency_ms": 20.48,
+      "text_open_ms": 1.42,
+      "text_search_first_batch_ms": 20.21,
+      "text_search_full_scan_ms": 20.25,
+      "text_viewport_ms": 0.2,
+      "xlsx_open_ms": 371.25,
+      "xlsx_viewport_ms": 0.16,
+      "peak_rss_mb": 306.22
+    }
+  ],
+  "summary": {
+    "cross_format_switch_cycle_ms": {
+      "p50": 10.36,
+      "p95": 11.06,
+      "min": 10.13,
+      "max": 11.19,
+      "samples": 5.0
+    },
+    "docx_html_ms": {
+      "p50": 0.65,
+      "p95": 0.75,
+      "min": 0.59,
+      "max": 0.77,
+      "samples": 5.0
+    },
+    "docx_open_ms": {
+      "p50": 1.52,
+      "p95": 1.63,
+      "min": 1.19,
+      "max": 1.63,
+      "samples": 5.0
+    },
+    "epub_chapter0_ms": {
+      "p50": 0.33,
+      "p95": 0.42,
+      "min": 0.3,
+      "max": 0.44,
+      "samples": 5.0
+    },
+    "epub_open_ms": {
+      "p50": 1.04,
+      "p95": 1.09,
+      "min": 1.02,
+      "max": 1.1,
+      "samples": 5.0
+    },
+    "epub_search_ms": {
+      "p50": 0.15,
+      "p95": 0.16,
+      "min": 0.13,
+      "max": 0.16,
+      "samples": 5.0
+    },
+    "image_8k_open_ms": {
+      "p50": 0.91,
+      "p95": 1.08,
+      "min": 0.87,
+      "max": 1.11,
+      "samples": 5.0
+    },
+    "image_8k_preview_ms": {
+      "p50": 361.25,
+      "p95": 377.41,
+      "min": 338.02,
+      "max": 379.76,
+      "samples": 5.0
+    },
+    "image_8k_tile0_ms": {
+      "p50": 89.02,
+      "p95": 90.6,
+      "min": 88.2,
+      "max": 90.84,
+      "samples": 5.0
+    },
+    "image_siblings_prefetch_ms": {
+      "p50": 0.73,
+      "p95": 0.78,
+      "min": 0.67,
+      "max": 0.79,
+      "samples": 5.0
+    },
+    "image_small_open_ms": {
+      "p50": 1.72,
+      "p95": 1.83,
+      "min": 1.57,
+      "max": 1.83,
+      "samples": 5.0
+    },
+    "pdf_details_ms": {
+      "p50": 2.91,
+      "p95": 3.16,
+      "min": 2.78,
+      "max": 3.22,
+      "samples": 5.0
+    },
+    "pdf_initial_info_ms": {
+      "p50": 0.27,
+      "p95": 0.3,
+      "min": 0.25,
+      "max": 0.3,
+      "samples": 5.0
+    },
+    "pdf_open_ms": {
+      "p50": 5.05,
+      "p95": 8.88,
+      "min": 4.34,
+      "max": 9.65,
+      "samples": 5.0
+    },
+    "pdf_page0_render_ms": {
+      "p50": 11.4,
+      "p95": 12.89,
+      "min": 11.3,
+      "max": 13.16,
+      "samples": 5.0
+    },
+    "pptx_open_ms": {
+      "p50": 0.81,
+      "p95": 0.85,
+      "min": 0.72,
+      "max": 0.86,
+      "samples": 5.0
+    },
+    "pptx_slide0_ms": {
+      "p50": 0.56,
+      "p95": 0.57,
+      "min": 0.53,
+      "max": 0.57,
+      "samples": 5.0
+    },
+    "text_cancel_latency_ms": {
+      "p50": 20.3,
+      "p95": 20.46,
+      "min": 20.11,
+      "max": 20.48,
+      "samples": 5.0
+    },
+    "text_open_ms": {
+      "p50": 1.42,
+      "p95": 1.49,
+      "min": 1.38,
+      "max": 1.5,
+      "samples": 5.0
+    },
+    "text_search_first_batch_ms": {
+      "p50": 20.27,
+      "p95": 20.6,
+      "min": 20.18,
+      "max": 20.61,
+      "samples": 5.0
+    },
+    "text_search_full_scan_ms": {
+      "p50": 20.25,
+      "p95": 20.5,
+      "min": 20.09,
+      "max": 20.54,
+      "samples": 5.0
+    },
+    "text_viewport_ms": {
+      "p50": 0.21,
+      "p95": 0.36,
+      "min": 0.2,
+      "max": 0.38,
+      "samples": 5.0
+    },
+    "xlsx_open_ms": {
+      "p50": 367.76,
+      "p95": 371.04,
+      "min": 364.85,
+      "max": 371.25,
+      "samples": 5.0
+    },
+    "xlsx_viewport_ms": {
+      "p50": 0.16,
+      "p95": 0.18,
+      "min": 0.16,
+      "max": 0.18,
+      "samples": 5.0
+    },
+    "peak_rss_mb": {
+      "p50": 306.31,
+      "p95": 306.45,
+      "min": 306.21,
+      "max": 306.46,
+      "samples": 5.0
+    }
+  }
+}

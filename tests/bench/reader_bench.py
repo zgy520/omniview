@@ -110,6 +110,55 @@ def compare_summaries(
     return regressions
 
 
+def find_missing_metrics(
+    current: dict[str, dict[str, float]],
+    baseline: dict[str, dict[str, float]],
+) -> list[str]:
+    """Return baseline metric keys missing or lacking valid P95 in `current`."""
+    missing: list[str] = []
+    for key, base_stats in baseline.items():
+        if not isinstance(base_stats, dict) or "p95" not in base_stats:
+            continue
+        cur_stats = current.get(key)
+        if not isinstance(cur_stats, dict) or "p95" not in cur_stats:
+            missing.append(key)
+    return sorted(missing)
+
+
+def evaluate_comparison(
+    current: dict[str, dict[str, float]],
+    baseline: dict[str, dict[str, float]],
+    skipped: list[str] | None = None,
+    threshold_pct: float = 10.0,
+    min_delta_ms: float = 3.0,
+    min_delta_mb: float = 5.0,
+    allow_missing: bool = False,
+) -> dict[str, Any]:
+    """Compare current benchmark summary against baseline; fails on missing/skipped metrics."""
+    regressions = compare_summaries(
+        current,
+        baseline,
+        threshold_pct=threshold_pct,
+        min_delta_ms=min_delta_ms,
+        min_delta_mb=min_delta_mb,
+    )
+    missing_metrics = find_missing_metrics(current, baseline)
+    skipped_list = list(skipped or [])
+    empty_baseline = len(baseline) == 0
+    ok = (
+        not empty_baseline
+        and len(regressions) == 0
+        and (allow_missing or (len(missing_metrics) == 0 and len(skipped_list) == 0))
+    )
+    return {
+        "ok": ok,
+        "empty_baseline": empty_baseline,
+        "regressions": regressions,
+        "missing_metrics": missing_metrics,
+        "skipped": skipped_list,
+    }
+
+
 def _windows_peak_rss_mb(proc_handle: int) -> float | None:
     if sys.platform != "win32":
         return None
@@ -262,6 +311,11 @@ def main() -> int:
     parser.add_argument("--compare", type=Path, default=None, help="Compare current P95 against baseline JSON")
     parser.add_argument("--threshold", type=float, default=10.0, help="Max allowed P95 regression %% (default: 10)")
     parser.add_argument("--min-delta-ms", type=float, default=3.0, help="Minimum absolute ms regression floor")
+    parser.add_argument(
+        "--allow-missing",
+        action="store_true",
+        help="Do not fail --compare when baseline metrics are absent or skipped in current run",
+    )
     args = parser.parse_args()
 
     if not args.skip_generate:
@@ -309,21 +363,34 @@ def main() -> int:
     if args.compare is not None:
         baseline_doc = json.loads(args.compare.read_text(encoding="utf-8"))
         base_summary = baseline_doc.get("summary", {})
-        regressions = compare_summaries(
+        result = evaluate_comparison(
             summary,
             base_summary,
+            skipped=meta.get("skipped", []),
             threshold_pct=args.threshold,
             min_delta_ms=args.min_delta_ms,
+            allow_missing=args.allow_missing,
         )
-        if regressions:
-            print(f"\nREGRESSION DETECTED (> {args.threshold:.1f}% P95 degradation):")
-            for reg in regressions:
-                print(
-                    f"  - {reg['metric']}: {reg['baseline_p95']:.2f} -> {reg['current_p95']:.2f} "
-                    f"(+{reg['delta']:.2f}, +{reg['pct_change']:.1f}%)"
-                )
+        if not result["ok"]:
+            if result["empty_baseline"]:
+                print(f"\nCOMPARISON FAILED: baseline {args.compare} has no summary metrics.")
+            if result["missing_metrics"]:
+                print("\nMISSING BASELINE METRICS IN CURRENT RUN:")
+                for m in result["missing_metrics"]:
+                    print(f"  - {m}")
+            if result["skipped"]:
+                print("\nSKIPPED METRICS IN CURRENT RUN:")
+                for s in result["skipped"]:
+                    print(f"  - {s}")
+            if result["regressions"]:
+                print(f"\nREGRESSION DETECTED (> {args.threshold:.1f}% P95 degradation):")
+                for reg in result["regressions"]:
+                    print(
+                        f"  - {reg['metric']}: {reg['baseline_p95']:.2f} -> {reg['current_p95']:.2f} "
+                        f"(+{reg['delta']:.2f}, +{reg['pct_change']:.1f}%)"
+                    )
             return 1
-        print(f"\nComparison vs {args.compare}: OK (no P95 regression > {args.threshold:.1f}%).")
+        print(f"\nComparison vs {args.compare}: OK (all baseline metrics present, no P95 regression > {args.threshold:.1f}%).")
 
     return 0
 

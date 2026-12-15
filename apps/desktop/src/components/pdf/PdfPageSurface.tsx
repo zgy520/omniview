@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildPdfPageAssetUrl, engineClient } from '../../services/engineClient';
+import { recordViewerFirstContentPaint } from '../../utils/perfTrace';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import type { ThemeId } from '../../store/appStore';
 import type { PdfPaperToneMode } from '../../types/pdf';
@@ -630,6 +631,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                     setCommittedHiSrc(targetSrc);
                     setShowLowFallback(false);
                     setPendingHiSrc(null);
+                    recordViewerFirstContentPaint(docId);
                   }
                 };
                 if (typeof img.decode === 'function') {

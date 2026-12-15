@@ -15,8 +15,10 @@ export interface ViewerPerfTrace {
   engineOpenMs: number | null;
   /** Wall-clock ms from open start until `ActiveViewerHost` mounted the viewer. */
   mountMs: number | null;
-  /** Wall-clock ms from open start until the first `requestAnimationFrame` after mount. */
+  /** Wall-clock ms from open start until the first `requestAnimationFrame` after mount (may be a skeleton). */
   firstFrameMs: number | null;
+  /** Wall-clock ms from open start until the viewer painted real document content. */
+  firstContentPaintMs: number | null;
 }
 
 const MAX_PERF_TRACES = 50;
@@ -61,6 +63,7 @@ function upsertTrace(docId: number, viewerKind: string, startPerfMs: number): Vi
     engineOpenMs: null,
     mountMs: null,
     firstFrameMs: null,
+    firstContentPaintMs: null,
   };
   traces.push(entry);
   byDocId.set(docId, entry);
@@ -104,6 +107,24 @@ export function recordViewerFirstFrame(docId: number): void {
     `ov:mount_to_first_frame:${docId}`,
     `ov:viewer_mount:${docId}`,
     `ov:first_frame:${docId}`,
+  );
+}
+
+/**
+ * Records when the viewer has painted real document content (text lines, decoded image,
+ * PDF page bitmap, EPUB chapter HTML, or Office document/sheet/slide), distinguishing real
+ * content readiness from the initial skeleton rAF captured by `recordViewerFirstFrame`.
+ */
+export function recordViewerFirstContentPaint(docId: number): void {
+  const entry = byDocId.get(docId);
+  if (!entry || entry.firstContentPaintMs !== null) return;
+  const now = typeof performance !== 'undefined' ? performance.now() : entry.startPerfMs;
+  entry.firstContentPaintMs = roundMs(now - entry.startPerfMs);
+  safeMark(`ov:first_content_paint:${docId}`);
+  safeMeasure(
+    `ov:open_to_content:${docId}`,
+    `ov:open_ready:${docId}`,
+    `ov:first_content_paint:${docId}`,
   );
 }
 

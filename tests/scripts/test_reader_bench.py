@@ -59,6 +59,35 @@ class ReaderBenchLogicTest(unittest.TestCase):
         self.assertEqual(len(regs), 1)
         self.assertEqual(regs[0]["metric"], "peak_rss_mb")
 
+    def test_evaluate_comparison_fails_on_missing_baseline_metric(self) -> None:
+        baseline = {
+            "text_open_ms": {"p50": 1.2, "p95": 1.5},
+            "text_search_full_scan_ms": {"p50": 40.0, "p95": 45.0},
+        }
+        current = {
+            "text_open_ms": {"p50": 1.1, "p95": 1.4},
+        }
+        res = reader_bench.evaluate_comparison(current, baseline)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["missing_metrics"], ["text_search_full_scan_ms"])
+        self.assertEqual(res["regressions"], [])
+
+        relaxed = reader_bench.evaluate_comparison(current, baseline, allow_missing=True)
+        self.assertTrue(relaxed["ok"])
+
+    def test_evaluate_comparison_fails_on_skipped_metrics_and_empty_baseline(self) -> None:
+        baseline = {"text_open_ms": {"p50": 1.2, "p95": 1.5}}
+        current = {"text_open_ms": {"p50": 1.2, "p95": 1.5}}
+        res = reader_bench.evaluate_comparison(
+            current, baseline, skipped=["text_cancel_latency_ms (timeout)"]
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["skipped"], ["text_cancel_latency_ms (timeout)"])
+
+        empty = reader_bench.evaluate_comparison(current, {})
+        self.assertFalse(empty["ok"])
+        self.assertTrue(empty["empty_baseline"])
+
 
 if __name__ == "__main__":
     unittest.main()

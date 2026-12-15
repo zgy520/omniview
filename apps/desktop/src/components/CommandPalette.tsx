@@ -45,6 +45,8 @@ interface CommandPaletteProps {
   onToggleZenMode?: () => void;
   closeToTray?: boolean;
   onToggleCloseToTray?: () => void;
+  recordRecentFiles?: boolean;
+  onToggleRecordRecentFiles?: () => void;
   onOpenAbout?: () => void;
   onOpenShortcuts?: () => void;
   onOpenWithDefaultApp?: () => void;
@@ -91,6 +93,8 @@ function CommandPaletteDialog({
   onToggleZenMode,
   closeToTray,
   onToggleCloseToTray,
+  recordRecentFiles,
+  onToggleRecordRecentFiles,
   onOpenAbout,
   onOpenShortcuts,
   onOpenWithDefaultApp,
@@ -314,6 +318,15 @@ function CommandPaletteDialog({
         run: onToggleCloseToTray,
       });
     }
+    if (onToggleRecordRecentFiles) {
+      out.push({
+        id: 'setting-record-recent',
+        group: t('palette.group_settings'),
+        label: `${t('settings.record_recent_toggle')}${recordRecentFiles ? ' ✓' : ''}`,
+        keywords: 'recent history privacy record files',
+        run: onToggleRecordRecentFiles,
+      });
+    }
     if (onOpenAbout) {
       out.push({
         id: 'setting-about',
@@ -377,6 +390,8 @@ function CommandPaletteDialog({
     onToggleZenMode,
     closeToTray,
     onToggleCloseToTray,
+    recordRecentFiles,
+    onToggleRecordRecentFiles,
     onOpenAbout,
     onOpenShortcuts,
     onOpenWithDefaultApp,

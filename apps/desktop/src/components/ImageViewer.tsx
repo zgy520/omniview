@@ -34,6 +34,7 @@ import { ImageFilmstrip } from './image/ImageFilmstrip';
 import { computeMinimapMetrics, ImageMinimap } from './image/ImageMinimap';
 import { ImageViewMenu } from './image/ImageViewMenu';
 import { renderImageElementToRgba } from './image/imageClipboard';
+import { recordViewerFirstContentPaint } from '../utils/perfTrace';
 import {
   canUseThumbBlobCache,
   getCachedImageSiblings,
@@ -1971,6 +1972,7 @@ export function ImageViewer({
   const handleBaseImageReady = () => {
     setBaseImgLoaded(true);
     setImageLoadError(false);
+    recordViewerFirstContentPaint(tab.doc_id);
     if (!firstFrameRecordedRef.current) {
       firstFrameRecordedRef.current = true;
       const store = useAppStore.getState();

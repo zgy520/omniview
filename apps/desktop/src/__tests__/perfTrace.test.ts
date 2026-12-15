@@ -3,6 +3,7 @@ import {
   clearPerfTraces,
   getPerfTraces,
   recordDocOpenReady,
+  recordViewerFirstContentPaint,
   recordViewerFirstFrame,
   recordViewerMount,
 } from '../utils/perfTrace';
@@ -31,6 +32,12 @@ describe('perfTrace local lifecycle markers', () => {
     now = 250;
     recordViewerFirstFrame(42);
 
+    now = 188.75;
+    recordViewerFirstContentPaint(42);
+    // Repeated content-paint calls for the same doc are ignored
+    now = 320;
+    recordViewerFirstContentPaint(42);
+
     const snap = getPerfTraces();
     expect(snap).toHaveLength(1);
     expect(snap[0]).toEqual({
@@ -41,16 +48,23 @@ describe('perfTrace local lifecycle markers', () => {
       engineOpenMs: 12.25,
       mountMs: 25,
       firstFrameMs: 41.2,
+      firstContentPaintMs: 88.75,
     });
     expect(Object.keys(snap[0])).not.toContain('uri');
     expect(Object.keys(snap[0])).not.toContain('path');
     expect(markSpy).toHaveBeenCalledWith('ov:open_ready:42');
     expect(markSpy).toHaveBeenCalledWith('ov:viewer_mount:42');
     expect(markSpy).toHaveBeenCalledWith('ov:first_frame:42');
+    expect(markSpy).toHaveBeenCalledWith('ov:first_content_paint:42');
     expect(measureSpy).toHaveBeenCalledWith(
       'ov:mount_to_first_frame:42',
       'ov:viewer_mount:42',
       'ov:first_frame:42',
+    );
+    expect(measureSpy).toHaveBeenCalledWith(
+      'ov:open_to_content:42',
+      'ov:open_ready:42',
+      'ov:first_content_paint:42',
     );
   });
 

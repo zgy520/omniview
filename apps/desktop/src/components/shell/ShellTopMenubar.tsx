@@ -34,6 +34,8 @@ export interface ShellTopMenubarProps {
   setTopMenu: (next: ShellTopMenuId | null) => void;
   stepOpenTopMenu: (current: ShellTopMenuId, dir: -1 | 1) => void;
   handleMenubarKeyDown: (e: ReactKeyboardEvent, index: number) => void;
+  activeMenubarIndex?: number;
+  onMenubarFocusIndex?: (index: number) => void;
   menubarButtonsRef: MutableRefObject<Array<HTMLButtonElement | null>>;
   fileMenuWrapRef: RefObject<HTMLDivElement | null>;
   viewMenuWrapRef: RefObject<HTMLDivElement | null>;
@@ -88,6 +90,8 @@ export function ShellTopMenubar({
   setTopMenu,
   stepOpenTopMenu,
   handleMenubarKeyDown,
+  activeMenubarIndex = 0,
+  onMenubarFocusIndex,
   menubarButtonsRef,
   fileMenuWrapRef,
   viewMenuWrapRef,
@@ -148,8 +152,10 @@ export function ShellTopMenubar({
           }}
           type="button"
           role="menuitem"
+          tabIndex={activeMenubarIndex === 0 ? 0 : -1}
           aria-haspopup="menu"
           aria-expanded={fileMenuOpen}
+          onFocus={() => onMenubarFocusIndex?.(0)}
           onKeyDown={(e) => handleMenubarKeyDown(e, 0)}
           onPointerEnter={() => {
             if (openTopMenuName !== null && openTopMenuName !== 'file') {
@@ -438,8 +444,10 @@ export function ShellTopMenubar({
           }}
           type="button"
           role="menuitem"
+          tabIndex={activeMenubarIndex === 1 ? 0 : -1}
           aria-haspopup="menu"
           aria-expanded={viewMenuOpen}
+          onFocus={() => onMenubarFocusIndex?.(1)}
           onKeyDown={(e) => handleMenubarKeyDown(e, 1)}
           onPointerEnter={() => {
             if (openTopMenuName !== null && openTopMenuName !== 'view') {
@@ -557,9 +565,11 @@ export function ShellTopMenubar({
           }}
           type="button"
           role="menuitem"
+          tabIndex={activeMenubarIndex === 2 ? 0 : -1}
           data-testid="help-menu-btn"
           aria-haspopup="menu"
           aria-expanded={helpMenuOpen}
+          onFocus={() => onMenubarFocusIndex?.(2)}
           onKeyDown={(e) => handleMenubarKeyDown(e, 2)}
           onPointerEnter={() => {
             if (openTopMenuName !== null && openTopMenuName !== 'help') {

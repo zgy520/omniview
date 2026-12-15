@@ -4,7 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '../components/CommandPalette';
 import { SettingsModal } from '../components/SettingsModal';
 import { initI18nWithManifest } from '../i18n';
-import { registerViewerCommandProvider } from '../utils/commandRegistry';
+import { collectViewerCommands, registerViewerCommandProvider } from '../utils/commandRegistry';
+import { DocxReaderView } from '../components/office/DocxReaderView';
+import { SpreadsheetCanvasView } from '../components/office/SpreadsheetCanvasView';
+import { engineClient } from '../services/engineClient';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 
 describe('CommandPalette and SettingsModal components', () => {
@@ -199,5 +202,137 @@ describe('CommandPalette and SettingsModal components', () => {
       unregisterCmds();
       unregisterCtrl();
     }
+  });
+
+  it('W5: exposes DOCX and Spreadsheet command providers and recordRecentFiles setting toggle', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const onToggleOutline = vi.fn();
+    const onCycleWidth = vi.fn();
+    vi.spyOn(engineClient, 'officeFetchDocxHtml').mockResolvedValue('<p id="ov-p-0">Hello</p>');
+    vi.spyOn(engineClient, 'officeSheetRange').mockResolvedValue({
+      sheet_index: 0,
+      sheet_name: 'Summary',
+      total_rows: 10,
+      total_cols: 5,
+      row_start: 0,
+      col_start: 0,
+      rows: [['A1']],
+      cell_types: [[0]],
+      cell_styles: [[0]],
+      styles: [],
+      formulas: [],
+      merges: [],
+      col_widths: [],
+      row_heights: [],
+      freeze_rows: 1,
+      freeze_cols: 0,
+    });
+
+    const docxUnmount = render(
+      <I18nextProvider i18n={i18n}>
+        <DocxReaderView
+          docId={701}
+          info={{
+            kind: 'docx',
+            title: 'Spec.docx',
+            format_ext: 'docx',
+            sheets: [],
+            slides: [],
+            slide_count: 0,
+            docx_outline: [{ level: 1, title: 'Intro', paragraph_index: 0 }],
+            docx_page_layout: null,
+            has_complex_elements: false,
+            complex_element_reasons: [],
+            aspect_ratio: 0,
+            canvas_width: 0,
+            canvas_height: 0,
+          }}
+          outlineOpen={false}
+          onToggleOutline={onToggleOutline}
+          paragraphIndex={0}
+          onSelectParagraph={vi.fn()}
+          docxWidthMode="standard"
+          onSetWidthMode={vi.fn()}
+          onCycleWidthMode={onCycleWidth}
+          docxZoom={1}
+          onZoomChange={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const docxCmds = collectViewerCommands(701);
+    expect(docxCmds.map((c) => c.id)).toEqual(['docx-outline', 'docx-width-cycle']);
+    docxCmds[0].run();
+    docxCmds[1].run();
+    expect(onToggleOutline).toHaveBeenCalledTimes(1);
+    expect(onCycleWidth).toHaveBeenCalledTimes(1);
+    docxUnmount.unmount();
+
+    const onSheetState = vi.fn();
+    const sheetUnmount = render(
+      <I18nextProvider i18n={i18n}>
+        <SpreadsheetCanvasView
+          docId={702}
+          info={{
+            kind: 'spreadsheet',
+            title: 'Book.xlsx',
+            format_ext: 'xlsx',
+            sheets: [
+              { index: 0, name: 'Summary', row_count: 10, col_count: 5, hidden: false },
+              { index: 1, name: 'Metrics', row_count: 10, col_count: 5, hidden: false },
+            ],
+            slides: [],
+            slide_count: 0,
+            docx_outline: [],
+            docx_page_layout: null,
+            has_complex_elements: false,
+            complex_element_reasons: [],
+            aspect_ratio: 0,
+            canvas_width: 0,
+            canvas_height: 0,
+          }}
+          initialSheetIndex={0}
+          initialRow={0}
+          initialCol={0}
+          initialFreezeHeader={false}
+          onStateChange={onSheetState}
+        />
+      </I18nextProvider>,
+    );
+    const sheetCmds = collectViewerCommands(702);
+    expect(sheetCmds.map((c) => c.id)).toContain('sheet-freeze-header');
+    expect(sheetCmds.map((c) => c.id)).toContain('sheet-copy-cell');
+    expect(sheetCmds.map((c) => c.id)).toContain('sheet-goto-cell');
+    expect(sheetCmds.map((c) => c.id)).toContain('sheet-tab-1');
+    sheetCmds.find((c) => c.id === 'sheet-tab-1')?.run();
+    expect(onSheetState).toHaveBeenCalledWith(expect.objectContaining({ sheetIndex: 1 }));
+    sheetUnmount.unmount();
+
+    const onToggleRecent = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <CommandPalette
+          open
+          onClose={vi.fn()}
+          tabs={[]}
+          activeDocId={null}
+          recentFiles={[]}
+          themeIds={['system', 'light', 'dark']}
+          onPickFile={vi.fn()}
+          onSelectTab={vi.fn()}
+          onOpenRecent={vi.fn()}
+          onSetTheme={vi.fn()}
+          onChangeLocale={vi.fn()}
+          onOpenEntitlement={vi.fn()}
+          recordRecentFiles={true}
+          onToggleRecordRecentFiles={onToggleRecent}
+        />
+      </I18nextProvider>,
+    );
+    const input = await screen.findByPlaceholderText(
+      'Type a command, switch tab, theme, or language...',
+    );
+    fireEvent.change(input, { target: { value: 'privacy' } });
+    fireEvent.click(screen.getByText(/Record recently opened files/));
+    expect(onToggleRecent).toHaveBeenCalledTimes(1);
   });
 });

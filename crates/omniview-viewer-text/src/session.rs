@@ -167,11 +167,67 @@ impl TextViewerSession {
         let doc_id = ctx.doc_id;
         let request_id = ctx.request_id;
         let cancel = ctx.cancel.clone();
+        struct SearchCompletionGuard {
+            sink: Arc<dyn EventSink>,
+            doc_id: u64,
+            request_id: u64,
+            cancel: CancelToken,
+            emitted: bool,
+        }
+        impl SearchCompletionGuard {
+            fn finish(&mut self, outcome: &SearchOutcome, failed: bool) {
+                if !self.emitted {
+                    self.emitted = true;
+                    emit_search_outcome(
+                        self.sink.as_ref(),
+                        self.doc_id,
+                        self.request_id,
+                        outcome,
+                        failed,
+                    );
+                }
+            }
+        }
+        impl Drop for SearchCompletionGuard {
+            fn drop(&mut self) {
+                if !self.emitted {
+                    let cancelled = self.cancel.is_cancelled();
+                    emit_search_outcome(
+                        self.sink.as_ref(),
+                        self.doc_id,
+                        self.request_id,
+                        &SearchOutcome {
+                            partial: !cancelled,
+                            cancelled,
+                            ..SearchOutcome::default()
+                        },
+                        !cancelled,
+                    );
+                }
+            }
+        }
+
         let sink = Arc::clone(&ctx.sink);
-        let fail_sink = Arc::clone(&ctx.sink);
-        let fail_cancel = cancel.clone();
+        let cancel_for_sched = cancel.clone();
         let sched = self.scheduler.clone();
+        let mut guard = SearchCompletionGuard {
+            sink: Arc::clone(&sink),
+            doc_id,
+            request_id,
+            cancel: cancel.clone(),
+            emitted: false,
+        };
         let job = move || {
+            if cancel.is_cancelled() {
+                guard.finish(
+                    &SearchOutcome {
+                        cancelled: true,
+                        ..SearchOutcome::default()
+                    },
+                    false,
+                );
+                return;
+            }
             let result = self.search_multi(
                 &args.query,
                 &args.include_terms,
@@ -186,13 +242,8 @@ impl TextViewerSession {
                 sink.as_ref(),
             );
             match result {
-                Ok(outcome) => {
-                    emit_search_outcome(sink.as_ref(), doc_id, request_id, &outcome, false)
-                }
-                Err(_) => emit_search_outcome(
-                    sink.as_ref(),
-                    doc_id,
-                    request_id,
+                Ok(outcome) => guard.finish(&outcome, false),
+                Err(_) => guard.finish(
                     &SearchOutcome {
                         partial: true,
                         cancelled: cancel.is_cancelled(),
@@ -203,26 +254,12 @@ impl TextViewerSession {
             }
         };
         if let Some(s) = sched {
-            if s.submit_for_doc(
+            let _ = s.submit_for_doc(
                 Some(doc_id),
                 WorkPriority::Viewport,
-                Some(fail_cancel.clone()),
+                Some(cancel_for_sched),
                 job,
-            )
-            .is_err()
-            {
-                emit_search_outcome(
-                    fail_sink.as_ref(),
-                    doc_id,
-                    request_id,
-                    &SearchOutcome {
-                        partial: true,
-                        cancelled: fail_cancel.is_cancelled(),
-                        ..SearchOutcome::default()
-                    },
-                    true,
-                );
-            }
+            );
         } else {
             std::thread::spawn(job);
         }
@@ -2571,5 +2608,73 @@ mod tests {
                 "input: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn queued_search_cancelled_in_scheduler_still_emits_terminal_search_completed() {
+        let sched = Arc::new(WorkScheduler::new(1));
+        let uri = ResourceUri::parse("file:///D:/cancel_sched.log").unwrap();
+        let mut session = TextViewerSession::open(
+            Arc::new(MemHandle {
+                uri: uri.clone(),
+                data: Arc::new(b"alpha\nbeta\ngamma\n".to_vec()),
+            }),
+            "log",
+        )
+        .expect("open session");
+        session.set_scheduler(Arc::clone(&sched));
+        let session = Arc::new(session);
+
+        let sink = Arc::new(SinkCollector(Mutex::new(Vec::new())));
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let ctx = InvokeContext {
+            doc_id: 77,
+            doc_uri: &uri,
+            request_id: 901,
+            cancel,
+            sink: Arc::clone(&sink) as Arc<dyn EventSink>,
+        };
+        session
+            .search_args(
+                TextSearchArgs {
+                    query: "alpha".into(),
+                    include_terms: Vec::new(),
+                    exclude: String::new(),
+                    exclude_terms: Vec::new(),
+                    include_mode: FilterCombineMode::All,
+                    case_sensitive: false,
+                    use_regex: false,
+                },
+                &ctx,
+            )
+            .expect("submit search");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut saw_completed = false;
+        while std::time::Instant::now() < deadline {
+            if sink.0.lock().unwrap().iter().any(|ev| {
+                matches!(
+                    ev,
+                    EngineEvent::ViewerEvent {
+                        doc_id: 77,
+                        request_id: Some(901),
+                        topic,
+                        payload,
+                        ..
+                    } if topic == "search_completed"
+                        && payload.get("completed").and_then(|v| v.as_bool()) == Some(true)
+                        && payload.get("cancelled").and_then(|v| v.as_bool()) == Some(true)
+                )
+            }) {
+                saw_completed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            saw_completed,
+            "pre-cancelled search skipped by WorkScheduler must still emit search_completed"
+        );
     }
 }

@@ -78,6 +78,7 @@ import {
   createLatestTaskCoalescer,
   type LatestTaskCoalescer,
 } from './text/utils/viewportCoalescer';
+import { recordViewerFirstContentPaint } from '../utils/perfTrace';
 
 const MAX_VIRTUAL_PX = 4_000_000;
 const DEFAULT_VISIBLE_ROWS = 45;
@@ -252,6 +253,15 @@ export function TextViewer({
 
   const lineHeight = Math.round(fontSize * 1.6);
   const totalLines = info?.total_lines ?? 0;
+
+  useEffect(() => {
+    if (!info) return;
+    if (lines.length === 0 && info.total_lines > 0) return;
+    const rafId = window.requestAnimationFrame(() => {
+      recordViewerFirstContentPaint(tab.doc_id);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [tab.doc_id, info, lines.length]);
   const recordView = viewMode === 'csv_table';
   const csv = useCsvWindow(tab.doc_id, recordView && !!currentPrefix, info?.encoding, csvDelimiter,
     startLine, Math.min(128, Math.max(20, Math.ceil(viewportHeight / lineHeight)) + OVERSCAN_ROWS),

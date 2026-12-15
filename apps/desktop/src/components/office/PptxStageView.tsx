@@ -16,6 +16,7 @@ import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
 } from '../../utils/commandRegistry';
+import { recordViewerFirstContentPaint } from '../../utils/perfTrace';
 import {
   IconChevronLeft,
   IconChevronRight,
@@ -347,6 +348,14 @@ export function PptxStageView({
     if (!activeSlide?.html) return '';
     return rewriteOfficeMediaHtml(activeSlide.html, docId);
   }, [activeSlide?.html, docId]);
+
+  useEffect(() => {
+    if (!activeSlide) return;
+    const rafId = window.requestAnimationFrame(() => {
+      recordViewerFirstContentPaint(docId);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [docId, activeSlide]);
 
   // Clear CSS Custom Highlights on unmount.
   useEffect(() => {

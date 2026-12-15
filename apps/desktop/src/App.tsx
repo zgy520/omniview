@@ -139,6 +139,8 @@ export function App() {
   const tabs = useAppStoreEq((s) => s.tabs, sameShellTabs);
   const activeDocId = useAppStore((s) => s.activeDocId);
   const recentFiles = useAppStore((s) => s.recentFiles);
+  const recentFilesMenu = useMemo(() => recentFiles.slice(0, 12), [recentFiles]);
+  const [menubarActiveIndex, setMenubarActiveIndex] = useState<number>(0);
   const theme = useAppStore((s) => s.theme);
   const themePreference = useAppStore((s) => s.themePreference);
   const locale = useAppStore((s) => s.locale);
@@ -699,7 +701,7 @@ export function App() {
       // Non-core state, deferred until the shell is already usable.
       void recordRecentDone.then(async (recordRecent) => {
         if (!recordRecent || cancelled) return;
-        const recent = await settled(engineClient.docListRecent(12), null);
+        const recent = await settled(engineClient.docListRecent(100), null);
         if (!cancelled && recent && recordRecentRef.current) setRecentFiles(recent);
       });
       void settled(engineClient.entitlementStatus(), {
@@ -1042,7 +1044,7 @@ export function App() {
   /** Refreshes the recent list once; a failure here never fails the open. */
   const refreshRecentFiles = useCallback(async () => {
     if (!recordRecentRef.current) return;
-    const recent = await engineClient.docListRecent(12).catch(() => null);
+    const recent = await engineClient.docListRecent(100).catch(() => null);
     if (recent && recordRecentRef.current) setRecentFiles(recent);
   }, [setRecentFiles]);
 
@@ -2222,6 +2224,7 @@ export function App() {
       const rtl = document.documentElement.dir === 'rtl';
       const step = (e.key === 'ArrowRight') !== rtl ? 1 : -1;
       const nextIdx = (index + step + buttons.length) % buttons.length;
+      setMenubarActiveIndex(nextIdx);
       if (openTopMenuName !== null) {
         setTopMenu(topMenuOrder[nextIdx]);
       } else {
@@ -2229,6 +2232,7 @@ export function App() {
       }
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
+      setMenubarActiveIndex(index);
       setTopMenu(topMenuOrder[index]);
     } else if (e.key === 'Escape' && openTopMenuName === null) {
       const prev = menubarReturnFocusRef.current;
@@ -2279,6 +2283,8 @@ export function App() {
               setTopMenu={setTopMenu}
               stepOpenTopMenu={stepOpenTopMenu}
               handleMenubarKeyDown={handleMenubarKeyDown}
+              activeMenubarIndex={menubarActiveIndex}
+              onMenubarFocusIndex={setMenubarActiveIndex}
               menubarButtonsRef={menubarButtonsRef}
               fileMenuWrapRef={fileMenuWrapRef}
               viewMenuWrapRef={viewMenuWrapRef}
@@ -2289,7 +2295,7 @@ export function App() {
               recentTriggerRef={recentTriggerRef}
               recentSubmenuRef={recentSubmenuRef}
               recordRecentFiles={recordRecentFiles}
-              recentFiles={recentFiles}
+              recentFiles={recentFilesMenu}
               closedTabUrisCount={closedTabUris.length}
               tabs={tabs}
               activeTab={activeTab}
@@ -2638,7 +2644,7 @@ export function App() {
                   </div>
 
                   <ul className="flex flex-col gap-0.5">
-                    {recentFiles.map((item) => {
+                    {recentFilesMenu.map((item) => {
                       const ext = item.mime_or_ext || extFromName(item.display_name);
                       const humanSize = formatHumanFileSize(item.file_size, locale);
                       return (
@@ -2781,6 +2787,30 @@ export function App() {
             setCloseToTray(prev);
             closeToTrayRef.current = prev;
           });
+        }}
+        recordRecentFiles={recordRecentFiles}
+        onToggleRecordRecentFiles={() => {
+          const next = !recordRecentFiles;
+          const prev = recordRecentFiles;
+          const prevRecent = useAppStore.getState().recentFiles;
+          setRecordRecentFiles(next);
+          recordRecentRef.current = next;
+          if (!next) {
+            historyGeneration.current++;
+            setRecentFiles([]);
+            clearClosedTabUris();
+          }
+          void (async () => {
+            try {
+              await engineClient.prefsSet('record_recent_files', next);
+              if (!next) await engineClient.docClearRecent();
+              if (next) await refreshRecentFiles();
+            } catch {
+              setRecordRecentFiles(prev);
+              recordRecentRef.current = prev;
+              setRecentFiles(prevRecent);
+            }
+          })();
         }}
         onOpenAbout={() => setAboutOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}

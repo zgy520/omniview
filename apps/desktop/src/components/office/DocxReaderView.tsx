@@ -14,6 +14,11 @@ import {
 } from '../../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
 import {
+  registerViewerCommandProvider,
+  type ViewerPaletteCommand,
+} from '../../utils/commandRegistry';
+import { recordViewerFirstContentPaint } from '../../utils/perfTrace';
+import {
   IconChevronLeft,
   IconChevronRight,
   IconClose,
@@ -137,6 +142,14 @@ export function DocxReaderView({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [rawHtml, setRawHtml] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (rawHtml === null) return;
+    const rafId = window.requestAnimationFrame(() => {
+      recordViewerFirstContentPaint(docId);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [docId, rawHtml]);
   const [loadFailed, setLoadFailed] = useState<boolean>(false);
   const [loadRetryNonce, setLoadRetryNonce] = useState<number>(0);
   const [activePara, setActivePara] = useState<number>(paragraphIndex);
@@ -465,6 +478,45 @@ export function DocxReaderView({
       print: () => printReaderArticle('office'),
     });
   }, [docId, docxWidthMode]);
+
+  const docxCmdRef = useRef({
+    outlineOpen,
+    hasOutline: info.docx_outline.length > 0,
+    docxWidthMode,
+    onToggleOutline,
+    onCycleWidthMode,
+    t,
+  });
+  docxCmdRef.current = {
+    outlineOpen,
+    hasOutline: info.docx_outline.length > 0,
+    docxWidthMode,
+    onToggleOutline,
+    onCycleWidthMode,
+    t,
+  };
+
+  useEffect(() => {
+    return registerViewerCommandProvider(docId, () => {
+      const cur = docxCmdRef.current;
+      const cmds: ViewerPaletteCommand[] = [];
+      if (cur.hasOutline) {
+        cmds.push({
+          id: 'docx-outline',
+          label: `${cur.t('office_viewer.outline_toggle')}${cur.outlineOpen ? ' ✓' : ''}`,
+          keywords: 'docx outline toc headings sidebar',
+          run: () => cur.onToggleOutline(),
+        });
+      }
+      cmds.push({
+        id: 'docx-width-cycle',
+        label: cur.t(`text_viewer.md_width_${cur.docxWidthMode}`),
+        keywords: 'docx width layout standard wide full page',
+        run: () => cur.onCycleWidthMode(),
+      });
+      return cmds;
+    });
+  }, [docId]);
 
   // Keyboard shortcuts: Ctrl+F search, F3/Shift+F3 find step, Ctrl+P print, Ctrl++/-/0 zoom
   useEffect(() => {

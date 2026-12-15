@@ -48,6 +48,7 @@ import { useEpubPersistence } from './epub/useEpubPersistence';
 import { useEpubPositionState } from './epub/useEpubPositionState';
 import { useEpubSearchState, useEpubSearchSync } from './epub/useEpubSearch';
 import { useEpubViewState } from './epub/useEpubViewState';
+import { recordViewerFirstContentPaint } from '../utils/perfTrace';
 
 interface EpubViewerProps {
   tab: DocOpenResponse;
@@ -85,6 +86,14 @@ export function EpubViewer({
   const search = useEpubSearchState();
   const loader = useEpubChapterLoader({ tab, view, pos, setFootnote: footnotes.setFootnote });
   const { book, chapter, loadError, isFixedLayout, loadChapter } = loader;
+
+  useEffect(() => {
+    if (!chapter) return;
+    const rafId = window.requestAnimationFrame(() => {
+      recordViewerFirstContentPaint(tab.doc_id);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [tab.doc_id, chapter]);
   const { layout, writingMode, verticalStepMode, styleMode, tocOpen, setTocOpen } = view;
   const { spineIndex, blockIndex, pageIndex, totalPages } = pos;
 

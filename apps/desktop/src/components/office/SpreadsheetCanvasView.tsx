@@ -10,6 +10,11 @@ import {
   registerViewerKeyHandler,
 } from '../../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
+import {
+  registerViewerCommandProvider,
+  type ViewerPaletteCommand,
+} from '../../utils/commandRegistry';
+import { recordViewerFirstContentPaint } from '../../utils/perfTrace';
 import type {
   OfficeDocumentInfo,
   SheetMergeRange,
@@ -1317,6 +1322,9 @@ export function SpreadsheetCanvasView({
         ctx.lineTo(divX, h);
         ctx.stroke();
       }
+      if (sheetMeta !== null) {
+        recordViewerFirstContentPaint(docId);
+      }
     };
 
     if (typeof requestAnimationFrame !== 'undefined') {
@@ -1528,6 +1536,103 @@ export function SpreadsheetCanvasView({
       scrollColStart: nextColStart,
     });
   }
+
+  const switchSheet = useCallback(
+    (nextSheetIndex: number) => {
+      searchSeqRef.current += 1;
+      searchedQueryRef.current = '';
+      setSearchHits([]);
+      setSearchTotalHits(0);
+      setSearchTruncated(false);
+      setSearchError(false);
+      setSheetMeta(null);
+      setRangeError(false);
+      setSheetIndex(nextSheetIndex);
+      setFreezeOverride(null);
+      setRowStart(0);
+      setColStart(0);
+      setNativeColWidths({});
+      setNativeRowHeights({});
+      setHiddenCols(new Set());
+      setHiddenRows(new Set());
+      setSelection({ startRow: 0, startCol: 0, endRow: 0, endCol: 0 });
+      if (scrollerRef.current) {
+        scrollerRef.current.scrollTop = 0;
+        scrollerRef.current.scrollLeft = 0;
+      }
+      onStateChange({
+        sheetIndex: nextSheetIndex,
+        selectedRow: 0,
+        selectedCol: 0,
+        scrollRowStart: 0,
+        scrollColStart: 0,
+      });
+    },
+    [onStateChange],
+  );
+
+  const sheetCmdRef = useRef({
+    freezeActive,
+    sheetIndex,
+    sheets: info.sheets,
+    openNameBox,
+    copySelection,
+    switchSheet,
+    onStateChange,
+    t,
+  });
+  sheetCmdRef.current = {
+    freezeActive,
+    sheetIndex,
+    sheets: info.sheets,
+    openNameBox,
+    copySelection,
+    switchSheet,
+    onStateChange,
+    t,
+  };
+
+  useEffect(() => {
+    return registerViewerCommandProvider(docId, () => {
+      const cur = sheetCmdRef.current;
+      const cmds: ViewerPaletteCommand[] = [
+        {
+          id: 'sheet-freeze-header',
+          label: `${cur.t('office_viewer.freeze_header')}${cur.freezeActive ? ' ✓' : ''}`,
+          keywords: 'freeze header row spreadsheet',
+          run: () => {
+            const next = !cur.freezeActive;
+            setFreezeOverride(next);
+            cur.onStateChange({ freezeHeader: next });
+          },
+        },
+        {
+          id: 'sheet-copy-cell',
+          label: cur.t('office_viewer.copy_cell'),
+          shortcut: 'Ctrl+C',
+          keywords: 'copy cell selection tsv spreadsheet',
+          run: () => void cur.copySelection(),
+        },
+        {
+          id: 'sheet-goto-cell',
+          label: cur.t('text_viewer.goto_title'),
+          keywords: 'goto cell name box jump a1',
+          run: () => cur.openNameBox(),
+        },
+      ];
+      if (cur.sheets.length > 1) {
+        for (const sh of cur.sheets) {
+          cmds.push({
+            id: `sheet-tab-${sh.index}`,
+            label: `${sh.name}${sh.index === cur.sheetIndex ? ' ✓' : ''}`,
+            keywords: `sheet tab switch ${sh.name}`,
+            run: () => cur.switchSheet(sh.index),
+          });
+        }
+      }
+      return cmds;
+    });
+  }, [docId]);
 
   const fmtRows = new Intl.NumberFormat(i18n.language).format(totalRows);
   const fmtCols = new Intl.NumberFormat(i18n.language).format(totalCols);
@@ -1783,36 +1888,7 @@ export function SpreadsheetCanvasView({
           <button
             key={sh.index}
             type="button"
-            onClick={() => {
-              searchSeqRef.current += 1;
-              searchedQueryRef.current = '';
-              setSearchHits([]);
-              setSearchTotalHits(0);
-              setSearchTruncated(false);
-              setSearchError(false);
-              setSheetMeta(null);
-              setRangeError(false);
-              setSheetIndex(sh.index);
-              setFreezeOverride(null);
-              setRowStart(0);
-              setColStart(0);
-              setNativeColWidths({});
-              setNativeRowHeights({});
-              setHiddenCols(new Set());
-              setHiddenRows(new Set());
-              setSelection({ startRow: 0, startCol: 0, endRow: 0, endCol: 0 });
-              if (scrollerRef.current) {
-                scrollerRef.current.scrollTop = 0;
-                scrollerRef.current.scrollLeft = 0;
-              }
-              onStateChange({
-                sheetIndex: sh.index,
-                selectedRow: 0,
-                selectedCol: 0,
-                scrollRowStart: 0,
-                scrollColStart: 0,
-              });
-            }}
+            onClick={() => switchSheet(sh.index)}
             className={`shrink-0 rounded-md px-2.5 py-0.5 transition-colors ${
               sheetIndex === sh.index
                 ? 'border border-[var(--ov-border)] bg-[var(--ov-bg)] font-medium text-[var(--ov-fg)] shadow-2xs'
