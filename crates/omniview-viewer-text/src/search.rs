@@ -10,6 +10,7 @@ use omniview_core::{
 };
 use std::io::SeekFrom;
 use std::ops::ControlFlow;
+use std::time::{Duration, Instant};
 
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
 const MAX_REGEX_LINE_BYTES: usize = 4 * 1024 * 1024;
@@ -18,11 +19,67 @@ const MAX_REGEX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// windowed lines are reported as `partial` instead of silently complete.
 const REGEX_WINDOW_OVERLAP_BYTES: usize = 64 * 1024;
 const BATCH_SIZE: usize = 50;
+const BATCH_FLUSH_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_SEARCH_HITS: usize = 10_000;
 const PROGRESS_EVERY_LINES: u64 = 262_144;
 const PARALLEL_SEARCH_MIN_BYTES: u64 = 16 * 1024 * 1024;
+const PARALLEL_INITIAL_SHARD_BYTES: u64 = 256 * 1024;
 const PARALLEL_SHARD_BYTES: u64 = 4 * 1024 * 1024;
 const PARALLEL_MAX_WORKERS: usize = 8;
+
+/// Streams confirmed search anchors to `EventSink`:
+/// - The very first confirmed hit flushes immediately (0-batch latency for sparse queries).
+/// - Subsequent hits flush at `BATCH_SIZE` or after `BATCH_FLUSH_INTERVAL` (16 ms).
+struct HitBatchEmitter<'a> {
+    sink: &'a dyn EventSink,
+    doc_id: u64,
+    request_id: u64,
+    batch: Vec<AnchorCoordinate>,
+    emitted_first: bool,
+    last_flush: Instant,
+}
+
+impl<'a> HitBatchEmitter<'a> {
+    fn new(sink: &'a dyn EventSink, doc_id: u64, request_id: u64) -> Self {
+        Self {
+            sink,
+            doc_id,
+            request_id,
+            batch: Vec::with_capacity(BATCH_SIZE),
+            emitted_first: false,
+            last_flush: Instant::now(),
+        }
+    }
+
+    fn push(&mut self, anchor: AnchorCoordinate) {
+        self.batch.push(anchor);
+        if !self.emitted_first
+            || self.batch.len() >= BATCH_SIZE
+            || self.last_flush.elapsed() >= BATCH_FLUSH_INTERVAL
+        {
+            self.flush();
+        }
+    }
+
+    fn flush_if_due(&mut self) {
+        if !self.batch.is_empty() && self.last_flush.elapsed() >= BATCH_FLUSH_INTERVAL {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.batch.is_empty() {
+            return;
+        }
+        self.emitted_first = true;
+        self.last_flush = Instant::now();
+        self.sink.emit(EngineEvent::SearchHitBatch {
+            request_id: self.request_id,
+            doc_id: self.doc_id,
+            anchors: std::mem::take(&mut self.batch),
+        });
+    }
+}
 
 /// Outcome of one streaming search, reported to the UI as a completion event so a
 /// capped / windowed / cancelled scan is never presented as a complete result.
@@ -643,7 +700,7 @@ pub fn search_small_buffer(
 
     let enc = resolve_encoding(params.encoding);
     let bom = leading_bom_bytes(raw_bytes, enc);
-    let mut batch = Vec::with_capacity(BATCH_SIZE);
+    let mut emitter = HitBatchEmitter::new(sink, params.doc_id, params.request_id);
 
     // One decoded line: collect its anchors (capped), update the outcome.
     macro_rules! scan_line {
@@ -667,15 +724,8 @@ pub fn search_small_buffer(
                     outcome.truncated = true;
                     break;
                 }
-                batch.push(anchor);
                 outcome.total_hits += 1;
-                if batch.len() >= BATCH_SIZE {
-                    sink.emit(EngineEvent::SearchHitBatch {
-                        request_id: params.request_id,
-                        doc_id: params.doc_id,
-                        anchors: std::mem::take(&mut batch),
-                    });
-                }
+                emitter.push(anchor);
             }
             if outcome.total_hits >= MAX_SEARCH_HITS {
                 outcome.truncated = true;
@@ -756,12 +806,8 @@ pub fn search_small_buffer(
     }
 
     outcome.cancelled = cancel.is_cancelled();
-    if !batch.is_empty() && !outcome.cancelled {
-        sink.emit(EngineEvent::SearchHitBatch {
-            request_id: params.request_id,
-            doc_id: params.doc_id,
-            anchors: batch,
-        });
+    if !outcome.cancelled {
+        emitter.flush();
     }
     Ok(outcome)
 }
@@ -1333,11 +1379,22 @@ fn search_large_parallel_with_config(
 
     let workers = workers.max(1);
     let shard_bytes = shard_bytes.max(1);
-    let mut batch = Vec::with_capacity(BATCH_SIZE);
+    let mut emitter = HitBatchEmitter::new(sink, params.doc_id, params.request_id);
     let mut wave_start = 0u64;
+    let mut wave_index = 0usize;
     let mut next_progress_at = PROGRESS_EVERY_LINES;
 
     while wave_start < file_size && !cancel.is_cancelled() && !outcome.truncated {
+        // Wave 0 uses a compact probe shard (256 KiB per worker) so sparse matches near
+        // the start of a huge file flush in milliseconds; subsequent waves ramp to full
+        // `shard_bytes` (4 MiB) for multi-GB/s throughput.
+        let cur_shard_bytes = if wave_index == 0 {
+            shard_bytes.min(PARALLEL_INITIAL_SHARD_BYTES)
+        } else {
+            shard_bytes
+        };
+        wave_index += 1;
+
         // Compute up to `workers` newline-aligned shards for this wave.
         let mut bounds = Vec::with_capacity(workers + 1);
         bounds.push(wave_start);
@@ -1347,7 +1404,7 @@ fn search_large_parallel_with_config(
                 break;
             }
             let raw_target = wave_start
-                .saturating_add(shard_bytes.saturating_mul(k as u64))
+                .saturating_add(cur_shard_bytes.saturating_mul(k as u64))
                 .min(file_size);
             if raw_target <= prev {
                 continue;
@@ -1441,15 +1498,8 @@ fn search_large_parallel_with_config(
                 if let AnchorCoordinate::TextByteRange { line_hint, .. } = &mut anchor {
                     *line_hint = Some(base_line + local_line);
                 }
-                batch.push(anchor);
                 outcome.total_hits += 1;
-                if batch.len() >= BATCH_SIZE {
-                    sink.emit(EngineEvent::SearchHitBatch {
-                        request_id: params.request_id,
-                        doc_id: params.doc_id,
-                        anchors: std::mem::take(&mut batch),
-                    });
-                }
+                emitter.push(anchor);
                 if outcome.total_hits >= MAX_SEARCH_HITS {
                     // Only mark truncated if this shard had more hits beyond the cap
                     // or a subsequent hit triggers it; check after loop.
@@ -1466,6 +1516,7 @@ fn search_large_parallel_with_config(
                 break;
             }
             outcome.scanned_lines = base_line + shard.scanned_lines;
+            emitter.flush_if_due();
             while outcome.scanned_lines >= next_progress_at {
                 emit_search_progress(sink, params, &outcome, false);
                 next_progress_at += PROGRESS_EVERY_LINES;
@@ -1476,12 +1527,8 @@ fn search_large_parallel_with_config(
     }
 
     outcome.cancelled = cancel.is_cancelled();
-    if !batch.is_empty() && !outcome.cancelled {
-        sink.emit(EngineEvent::SearchHitBatch {
-            request_id: params.request_id,
-            doc_id: params.doc_id,
-            anchors: batch,
-        });
+    if !outcome.cancelled {
+        emitter.flush();
     }
 
     Ok(outcome)
@@ -1522,7 +1569,7 @@ fn search_large_sequential_compiled(
     };
 
     let mut reader = handle.open_reader()?;
-    let mut batch = Vec::with_capacity(BATCH_SIZE);
+    let mut emitter = HitBatchEmitter::new(sink, params.doc_id, params.request_id);
     let mut line_counter = 0u64;
 
     let immediate_emit =
@@ -1577,15 +1624,8 @@ fn search_large_sequential_compiled(
                             outcome.truncated = true;
                             break;
                         }
-                        batch.push(anchor);
                         outcome.total_hits += 1;
-                        if batch.len() >= BATCH_SIZE {
-                            sink.emit(EngineEvent::SearchHitBatch {
-                                request_id: params.request_id,
-                                doc_id: params.doc_id,
-                                anchors: std::mem::take(&mut batch),
-                            });
-                        }
+                        emitter.push(anchor);
                     } else if outcome.total_hits + pending_line_hits.len() < MAX_SEARCH_HITS {
                         pending_line_hits.push(anchor);
                     } else {
@@ -1615,15 +1655,8 @@ fn search_large_sequential_compiled(
                             outcome.truncated = true;
                             break;
                         }
-                        batch.push(anchor);
                         outcome.total_hits += 1;
-                        if batch.len() >= BATCH_SIZE {
-                            sink.emit(EngineEvent::SearchHitBatch {
-                                request_id: params.request_id,
-                                doc_id: params.doc_id,
-                                anchors: std::mem::take(&mut batch),
-                            });
-                        }
+                        emitter.push(anchor);
                     }
                     if pending_overflowed {
                         outcome.truncated = true;
@@ -1634,6 +1667,9 @@ fn search_large_sequential_compiled(
             }
             line_counter += 1;
             outcome.scanned_lines = line_counter;
+            if line_counter.is_multiple_of(4096) {
+                emitter.flush_if_due();
+            }
             if line_counter.is_multiple_of(PROGRESS_EVERY_LINES) {
                 emit_search_progress(sink, params, &outcome, false);
             }
@@ -1671,12 +1707,8 @@ fn search_large_sequential_compiled(
     }
 
     outcome.cancelled = cancel.is_cancelled();
-    if !batch.is_empty() && !outcome.cancelled {
-        sink.emit(EngineEvent::SearchHitBatch {
-            request_id: params.request_id,
-            doc_id: params.doc_id,
-            anchors: batch,
-        });
+    if !outcome.cancelled {
+        emitter.flush();
     }
 
     Ok(outcome)
@@ -2327,5 +2359,70 @@ mod tests {
         assert!(out.cancelled);
         assert_eq!(out.total_hits, 0);
         assert!(sink.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sparse_first_hit_flushes_immediately_without_waiting_for_batch_of_50() {
+        struct BatchSizeSink(Mutex<Vec<usize>>);
+        impl EventSink for BatchSizeSink {
+            fn emit(&self, event: EngineEvent) {
+                if let EngineEvent::SearchHitBatch { anchors, .. } = event {
+                    self.0.lock().unwrap().push(anchors.len());
+                }
+            }
+        }
+
+        // Only 3 hits at the very start of a 20,000-line file: hit #1 must arrive as its
+        // own immediate batch of size 1, NOT bundled with hits #2..#3 at EOF.
+        let mut raw = b"first SPARSE_NEEDLE\nsecond SPARSE_NEEDLE\nthird SPARSE_NEEDLE\n".to_vec();
+        for i in 0..20_000 {
+            raw.extend_from_slice(format!("ordinary non-matching line {i}\n").as_bytes());
+        }
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/sparse_first.log").unwrap(),
+            bytes: raw.clone(),
+        };
+        let p = params("SPARSE_NEEDLE", false);
+
+        // 1. Small buffer path
+        let small_batches = BatchSizeSink(Mutex::new(Vec::new()));
+        let out_small = search_small_buffer(&raw, &p, &CancelToken::new(), &small_batches).unwrap();
+        assert_eq!(out_small.total_hits, 3);
+        assert_eq!(small_batches.0.lock().unwrap()[0], 1);
+
+        // 2. Large sequential path
+        let seq_batches = BatchSizeSink(Mutex::new(Vec::new()));
+        let out_seq =
+            search_large_sequential(&handle, &p, &CancelToken::new(), &seq_batches).unwrap();
+        assert_eq!(out_seq.total_hits, 3);
+        assert_eq!(seq_batches.0.lock().unwrap()[0], 1);
+
+        // 3. Large parallel path
+        let compiled = SearchMatcher::compile_search_multi(
+            p.query,
+            p.include_terms,
+            p.exclude,
+            p.exclude_terms,
+            p.include_mode,
+            p.case_sensitive,
+            p.use_regex,
+        )
+        .unwrap();
+        let par_batches = BatchSizeSink(Mutex::new(Vec::new()));
+        let mut align_reader = handle.open_seekable_reader().unwrap();
+        let out_par = search_large_parallel_with_config(
+            &handle,
+            align_reader.as_mut(),
+            handle.bytes.len() as u64,
+            &p,
+            &compiled,
+            &CancelToken::new(),
+            &par_batches,
+            64 * 1024,
+            4,
+        )
+        .unwrap();
+        assert_eq!(out_par.total_hits, 3);
+        assert_eq!(par_batches.0.lock().unwrap()[0], 1);
     }
 }

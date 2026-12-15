@@ -3610,6 +3610,144 @@ fn bench_w4_text_full_scan_par() {
 }
 
 #[test]
+#[ignore = "Manual T1 sparse first-hit latency benchmark (100 MiB, 1 hit on line 0)"]
+fn bench_t1_sparse_first_hit() {
+    use omniview_core::CancelToken;
+    use omniview_vfs::LocalFsProvider;
+    use omniview_viewer_text::search::{
+        search_large_handle, search_large_sequential, SearchParams,
+    };
+    use omniview_viewer_text::FilterCombineMode;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct FirstHitSink {
+        start: Instant,
+        first_hit_us: AtomicU64,
+        first_batch_len: AtomicU64,
+        total_hits: AtomicU64,
+    }
+
+    impl EventSink for FirstHitSink {
+        fn emit(&self, event: EngineEvent) {
+            if let EngineEvent::SearchHitBatch { anchors, .. } = event {
+                if !anchors.is_empty() {
+                    let elapsed = self.start.elapsed().as_micros() as u64;
+                    if self
+                        .first_hit_us
+                        .compare_exchange(u64::MAX, elapsed, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        self.first_batch_len
+                            .store(anchors.len() as u64, Ordering::Release);
+                    }
+                    self.total_hits
+                        .fetch_add(anchors.len() as u64, Ordering::AcqRel);
+                }
+            }
+        }
+    }
+
+    let ws_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf();
+    let fixture_path = ws_root.join("tests/.generated/bench/t1_sparse_100mb.log");
+    let target_bytes: usize = 100 * 1024 * 1024;
+    if !fixture_path.is_file()
+        || fs::metadata(&fixture_path)
+            .map(|m| m.len() as usize)
+            .unwrap_or(0)
+            < target_bytes
+    {
+        if let Some(parent) = fixture_path.parent() {
+            fs::create_dir_all(parent).expect("create bench dir");
+        }
+        let mut buf = Vec::with_capacity(1024 * 1024);
+        while buf.len() < 1024 * 1024 {
+            buf.extend_from_slice(
+                b"2026-12-15T12:00:00.000Z INFO worker=01 req=0x00001234 latency_ms=12 status=200 ok\n",
+            );
+        }
+        let mut f = fs::File::create(&fixture_path).expect("create t1 sparse fixture");
+        use std::io::Write;
+        let first_line =
+            b"2026-12-15T12:00:00.000Z ERROR order_id=OV_T1_UNIQUE_NEEDLE_0001 status=500\n";
+        f.write_all(first_line).expect("write first hit line");
+        let mut written = first_line.len();
+        while written < target_bytes {
+            f.write_all(&buf).expect("write block");
+            written += buf.len();
+        }
+        f.flush().expect("flush");
+    }
+
+    let uri = uri_from_local_path(&fixture_path).expect("fixture uri");
+    let vfs = LocalFsProvider;
+    let handle = vfs.open_read(&uri).expect("open sparse bench text");
+    let run_mode = |parallel: bool, use_regex: bool, label: &str| -> serde_json::Value {
+        let mut first_ms_samples = Vec::new();
+        let mut done_ms_samples = Vec::new();
+        let params = SearchParams {
+            encoding: "UTF-8",
+            query: "OV_T1_UNIQUE_NEEDLE_0001",
+            include_terms: &[],
+            exclude: "",
+            exclude_terms: &[],
+            include_mode: FilterCombineMode::Any,
+            case_sensitive: false,
+            use_regex,
+            doc_id: 1,
+            request_id: 1,
+        };
+        for _ in 0..7 {
+            let sink = FirstHitSink {
+                start: Instant::now(),
+                first_hit_us: AtomicU64::new(u64::MAX),
+                first_batch_len: AtomicU64::new(0),
+                total_hits: AtomicU64::new(0),
+            };
+            let outcome = if parallel {
+                search_large_handle(handle.as_ref(), &params, &CancelToken::new(), &sink)
+            } else {
+                search_large_sequential(handle.as_ref(), &params, &CancelToken::new(), &sink)
+            }
+            .expect("sparse search");
+            let done_ms = sink.start.elapsed().as_secs_f64() * 1000.0;
+            let first_raw = sink.first_hit_us.load(Ordering::Acquire);
+            assert_ne!(first_raw, u64::MAX, "first hit never arrived");
+            assert_eq!(sink.first_batch_len.load(Ordering::Acquire), 1);
+            assert_eq!(outcome.total_hits, 1);
+            assert_eq!(sink.total_hits.load(Ordering::Acquire), 1);
+            first_ms_samples.push(first_raw as f64 / 1000.0);
+            done_ms_samples.push(done_ms);
+        }
+        first_ms_samples.sort_by(|a, b| a.total_cmp(b));
+        done_ms_samples.sort_by(|a, b| a.total_cmp(b));
+        let round3 = |v: f64| (v * 1000.0).round() / 1000.0;
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        serde_json::json!({
+            "mode": label,
+            "runs": first_ms_samples.len(),
+            "first_hit_p50_ms": round3(first_ms_samples[first_ms_samples.len() / 2]),
+            "first_hit_p95_ms": round3(first_ms_samples[first_ms_samples.len() - 1]),
+            "done_p50_ms": round2(done_ms_samples[done_ms_samples.len() / 2]),
+        })
+    };
+
+    let par = run_mode(true, false, "parallel_literal");
+    let seq_lit = run_mode(false, false, "sequential_literal");
+    let seq_re = run_mode(false, true, "sequential_regex");
+    let report = serde_json::json!({
+        "fixture_mb": 100,
+        "parallel_literal": par,
+        "sequential_literal": seq_lit,
+        "sequential_regex": seq_re,
+    });
+    println!("OV_T1_SPARSE_BENCH_JSON={report}");
+}
+
+#[test]
 #[ignore = "Manual W4 CSV 1M benchmark: run via `python tests/bench/text_search_csv_bench.py`"]
 fn bench_w4_csv_1m_sort_and_stats() {
     let ws_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

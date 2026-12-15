@@ -80,6 +80,21 @@ export interface RestoreSearchStateParams {
   timeRange: TextTimeRange | null;
 }
 
+export interface ActiveSearchHitTarget {
+  lineNumber: number;
+  startByte: number;
+  endByte: number;
+  occurrenceIndex: number;
+}
+
+export interface PendingRevealTarget {
+  lineNumber: number;
+  slot?: HighlightSlot;
+  occurrenceIndex?: number;
+  startByte?: number;
+  endByte?: number;
+}
+
 export interface UseTextSearchFilterParams {
   docId: number;
   maxCols: number;
@@ -95,7 +110,7 @@ export interface UseTextSearchFilterParams {
   needsScrollSyncRef: MutableRefObject<boolean>;
   visibleRowsRef: MutableRefObject<number>;
   fetchRowsRef: MutableRefObject<number>;
-  pendingRevealRef: MutableRefObject<{ lineNumber: number; slot?: HighlightSlot } | null>;
+  pendingRevealRef: MutableRefObject<PendingRevealTarget | null>;
   actionsRef: MutableRefObject<TextSearchFilterActions>;
   t: (key: string, params?: Record<string, unknown>) => string;
 }
@@ -126,6 +141,7 @@ export function useTextSearchFilter({
   const searchDebounceRef = useRef<number | null>(null);
   const historyCommitTimerRef = useRef<number | null>(null);
   const pendingHitBatchRef = useRef<AnchorCoordinate[]>([]);
+  const flushedFirstBatchRef = useRef<boolean>(false);
   const hitFlushTimerRef = useRef<number | null>(null);
   const filterChipSeqRef = useRef<number>(1);
   const skipNextFilterReloadRef = useRef<boolean>(false);
@@ -225,6 +241,11 @@ export function useTextSearchFilter({
     (requestId: number, anchors: AnchorCoordinate[]) => {
       if (requestId !== activeSearchIdRef.current) return;
       pendingHitBatchRef.current.push(...anchors);
+      if (!flushedFirstBatchRef.current) {
+        flushedFirstBatchRef.current = true;
+        flushPendingHitBatch();
+        return;
+      }
       if (hitFlushTimerRef.current === null) {
         hitFlushTimerRef.current = window.setTimeout(() => {
           flushPendingHitBatch();
@@ -411,6 +432,7 @@ export function useTextSearchFilter({
       activeSearchIdRef.current = nextEngineRequestId();
     }
     pendingHitBatchRef.current = [];
+    flushedFirstBatchRef.current = false;
     if (hitFlushTimerRef.current !== null) {
       window.clearTimeout(hitFlushTimerRef.current);
       hitFlushTimerRef.current = null;
@@ -459,6 +481,7 @@ export function useTextSearchFilter({
         const nextId = nextEngineRequestId();
         activeSearchIdRef.current = nextId;
         pendingHitBatchRef.current = [];
+        flushedFirstBatchRef.current = false;
         if (hitFlushTimerRef.current !== null) {
           window.clearTimeout(hitFlushTimerRef.current);
           hitFlushTimerRef.current = null;
@@ -550,6 +573,7 @@ export function useTextSearchFilter({
         await engineClient.requestCancel(activeSearchIdRef.current);
       }
       activeSearchIdRef.current = nextEngineRequestId();
+      flushedFirstBatchRef.current = false;
       setSearchScanning(false);
       setSearchOutcome(null);
       if (activeFilterIdRef.current > 0) {
@@ -705,15 +729,23 @@ export function useTextSearchFilter({
   );
 
   const jumpAndRevealSearchLine = useCallback(
-    (lineNum: number) => {
+    (
+      lineNum: number,
+      target?: { occurrenceIndex?: number; startByte?: number; endByte?: number },
+    ) => {
       if (viewMode !== 'source') {
         needsScrollSyncRef.current = true;
       }
       setViewMode('source');
-      pendingRevealRef.current = { lineNumber: lineNum };
+      pendingRevealRef.current = {
+        lineNumber: lineNum,
+        ...(target?.occurrenceIndex !== undefined ? { occurrenceIndex: target.occurrenceIndex } : {}),
+        ...(target?.startByte !== undefined ? { startByte: target.startByte } : {}),
+        ...(target?.endByte !== undefined ? { endByte: target.endByte } : {}),
+      };
       setFocusedLine({
         line_number: lineNum,
-        byte_offset: 0,
+        byte_offset: target?.startByte ?? 0,
         text: '',
         truncated: false,
         total_line_bytes: 0,
@@ -735,7 +767,18 @@ export function useTextSearchFilter({
       setActiveHitIdx(nextIdx);
       const hit = searchHits[nextIdx];
       if (hit.kind === 'text_byte_range' && hit.line_hint != null) {
-        jumpAndRevealSearchLine(hit.line_hint);
+        let occ = 0;
+        for (let i = 0; i < nextIdx; i += 1) {
+          const prev = searchHits[i];
+          if (prev.kind === 'text_byte_range' && prev.line_hint === hit.line_hint) {
+            occ += 1;
+          }
+        }
+        jumpAndRevealSearchLine(hit.line_hint, {
+          occurrenceIndex: occ,
+          startByte: hit.start_byte,
+          endByte: hit.end_byte,
+        });
       }
     },
     [actionsRef, activeHitIdx, jumpAndRevealSearchLine, searchHits, searchMode, viewMode],
@@ -1852,10 +1895,25 @@ export function useTextSearchFilter({
     }
   }, []);
 
-  const activeHitLine =
-    searchHits[activeHitIdx]?.kind === 'text_byte_range'
-      ? searchHits[activeHitIdx].line_hint
-      : undefined;
+  const activeHit = useMemo<ActiveSearchHitTarget | null>(() => {
+    const hit = searchHits[activeHitIdx];
+    if (!hit || hit.kind !== 'text_byte_range' || hit.line_hint == null) return null;
+    let occurrenceIndex = 0;
+    for (let i = 0; i < activeHitIdx; i += 1) {
+      const prev = searchHits[i];
+      if (prev.kind === 'text_byte_range' && prev.line_hint === hit.line_hint) {
+        occurrenceIndex += 1;
+      }
+    }
+    return {
+      lineNumber: hit.line_hint,
+      startByte: hit.start_byte,
+      endByte: hit.end_byte,
+      occurrenceIndex,
+    };
+  }, [searchHits, activeHitIdx]);
+
+  const activeHitLine = activeHit?.lineNumber;
 
   const groupedSearchHits = useMemo<GroupedSearchHitRow[]>(() => {
     if (searchHits.length === 0) return [];
@@ -1917,6 +1975,7 @@ export function useTextSearchFilter({
     setHighlightRules,
     newHighlightInput,
     setNewHighlightInput,
+    activeHit,
     activeHitLine,
     groupedSearchHits,
     loadFilteredViewport,

@@ -811,6 +811,7 @@ export const samples = {
     "indexing_complete": true,
     "is_csv": false,
     "is_markdown": false,
+    "line_ending": "lf",
     "supported_encodings": [
       "UTF-8"
     ],

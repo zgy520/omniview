@@ -1238,13 +1238,21 @@ fn multi_term_include_and_or_and_multi_exclude_filters_accurately() {
     // Line 0 matches both include terms (2 hit anchors on line 0) and neither exclude term
     assert_eq!(hits_and.total_hits, 2);
     let collected_and = sink_and.0.lock().unwrap();
-    assert_eq!(collected_and.len(), 1);
+    // T1: the first confirmed hit is flushed on its own, later hits follow in another batch.
+    let and_anchors: Vec<_> = collected_and
+        .iter()
+        .flat_map(|e| match e {
+            EngineEvent::SearchHitBatch { anchors, .. } => anchors.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(and_anchors.len(), 2);
     if let EngineEvent::SearchHitBatch { anchors, .. } = &collected_and[0] {
-        assert_eq!(anchors.len(), 2);
-        for a in anchors {
-            if let omniview_core::AnchorCoordinate::TextByteRange { line_hint, .. } = a {
-                assert_eq!(*line_hint, Some(0));
-            }
+        assert_eq!(anchors.len(), 1, "first hit must flush immediately");
+    }
+    for a in &and_anchors {
+        if let omniview_core::AnchorCoordinate::TextByteRange { line_hint, .. } = a {
+            assert_eq!(*line_hint, Some(0));
         }
     }
 

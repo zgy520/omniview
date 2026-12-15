@@ -309,6 +309,8 @@ fn samples() -> Value {
             truncated: false,
             total_line_bytes: 10,
             line_bytes_exact: true,
+            clipped_start: false,
+            highlight_range: None,
         }],
     };
     let info = TextDocumentInfo {
@@ -321,6 +323,7 @@ fn samples() -> Value {
         is_csv: false,
         file_size: 10,
         indexed_bytes: 10,
+        line_ending: omniview_viewer_text::TextLineEnding::Lf,
     };
     let tail_states: Vec<_> = [
         TailPollKind::Unchanged,
@@ -969,6 +972,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<CsvWindowArgs>(&cfg),
         declaration::<CsvWindowMeta>(&cfg),
         declaration::<ReadViewportArgs>(&cfg),
+        declaration::<omniview_viewer_text::TextLineEnding>(&cfg),
         declaration::<TextLineSlice>(&cfg),
         declaration::<TextViewportResponse>(&cfg),
         declaration::<TextDocumentInfo>(&cfg),

@@ -3,7 +3,9 @@ use crate::encoding::{
     canonical_selected_name, detect_encoding_from_handle, normalize_encoding_name,
     SUPPORTED_ENCODINGS,
 };
-use crate::index::{LargeTextStorage, SmallTextStorage, TextLineSlice, SMALL_FILE_THRESHOLD};
+use crate::index::{
+    LargeTextStorage, SmallTextStorage, TextLineEnding, TextLineSlice, SMALL_FILE_THRESHOLD,
+};
 use crate::insights_port::{TextInsightsPort, TextSessionBridge};
 use crate::markdown::{render_markdown_cancellable, MAX_IMAGE_PARENT_LEVELS};
 use crate::matcher::{FilterCombineMode, SearchMatcher};
@@ -37,6 +39,10 @@ pub struct TextDocumentInfo {
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub indexed_bytes: u64,
+    /// Detected line ending style sampled from the head of the document.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub line_ending: TextLineEnding,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,7 +297,16 @@ impl TextViewerSession {
         &self,
         args: ReadFullLineArgs,
     ) -> Result<Option<TextLineSlice>, AppError> {
-        self.read_full_line(args.line_number, args.max_bytes)
+        if let Some(around_byte) = args.around_byte {
+            self.read_line_around_byte(
+                args.line_number,
+                args.max_bytes,
+                around_byte,
+                args.around_end_byte,
+            )
+        } else {
+            self.read_full_line(args.line_number, args.max_bytes)
+        }
     }
 
     pub fn find_next_args(&self, args: FindNextArgs) -> Result<Option<u64>, AppError> {
@@ -503,20 +518,29 @@ impl TextViewerSession {
 
     pub fn info(&self) -> TextDocumentInfo {
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        let (total_lines, indexing_complete, encoding, file_size, indexed_bytes) = match &*storage {
-            TextStorage::Small(small) => (
-                small.total_lines(),
-                true,
-                small.encoding().to_string(),
-                small.byte_len(),
-                small.byte_len(),
-            ),
-            TextStorage::Large(large) => {
-                let (lines, complete, enc) = large.snapshot_stats();
-                let (_, _, scanned) = large.snapshot_progress();
-                (lines, complete, enc, large.file_size(), scanned)
-            }
-        };
+        let (total_lines, indexing_complete, encoding, file_size, indexed_bytes, line_ending) =
+            match &*storage {
+                TextStorage::Small(small) => (
+                    small.total_lines(),
+                    true,
+                    small.encoding().to_string(),
+                    small.byte_len(),
+                    small.byte_len(),
+                    small.line_ending(),
+                ),
+                TextStorage::Large(large) => {
+                    let (lines, complete, enc) = large.snapshot_stats();
+                    let (_, _, scanned) = large.snapshot_progress();
+                    (
+                        lines,
+                        complete,
+                        enc,
+                        large.file_size(),
+                        scanned,
+                        large.line_ending(),
+                    )
+                }
+            };
 
         let mut supported_encodings: Vec<String> = SUPPORTED_ENCODINGS
             .iter()
@@ -539,6 +563,7 @@ impl TextViewerSession {
             is_csv: self.is_csv,
             file_size,
             indexed_bytes,
+            line_ending,
         }
     }
 
@@ -1022,6 +1047,34 @@ impl TextViewerSession {
         }
     }
 
+    pub fn read_line_around_byte(
+        &self,
+        line_number: u64,
+        max_bytes: usize,
+        around_byte: u64,
+        around_end_byte: Option<u64>,
+    ) -> Result<Option<TextLineSlice>, AppError> {
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        match &*storage {
+            TextStorage::Small(small) => Ok(small.read_line_around_byte(
+                line_number,
+                max_bytes,
+                around_byte,
+                around_end_byte,
+            )),
+            TextStorage::Large(large) => {
+                let large = Arc::clone(large);
+                drop(storage);
+                let (total, complete, _) = large.snapshot_stats();
+                if !complete && line_number >= total {
+                    let _ = large
+                        .advance_index_bounded(VIEWPORT_ADVANCE_BYTES, Some(line_number + 1))?;
+                }
+                large.read_line_around_byte(line_number, max_bytes, around_byte, around_end_byte)
+            }
+        }
+    }
+
     pub fn poll_tail(&self) -> Result<TextTailPollResponse, AppError> {
         let stat_res = self.handle.live_stat();
         let new_stat = match stat_res {
@@ -1428,6 +1481,16 @@ pub struct ReadFullLineArgs {
     pub line_number: u64,
     #[serde(default = "default_max_bytes")]
     pub max_bytes: usize,
+    /// Optional raw file byte offset inside the line: when set, reads a bounded
+    /// window centered around this byte so hits deep in multi-MB single lines
+    /// can be revealed without loading the preceding megabytes.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub around_byte: Option<u64>,
+    /// Optional exclusive raw file end byte of the target match for computing `highlight_range`.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub around_end_byte: Option<u64>,
 }
 
 impl ReadFullLineArgs {

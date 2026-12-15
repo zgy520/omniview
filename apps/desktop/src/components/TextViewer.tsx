@@ -17,7 +17,7 @@ import type {
 import { extractCodeOutlineWithMeta } from './text/utils/codeOutline';
 import { CSV_SAMPLE_COLS, CSV_SAMPLE_LINES, detectCsvDelimiter, type CsvDelimiter } from './text/utils/csv';
 import { isIgnoreFile as detectIgnoreFile } from './text/utils/ignoreRules';
-import type { HighlightRule, HighlightSlot } from './text/utils/logHighlight';
+import type { HighlightRule } from './text/utils/logHighlight';
 import { printMarkdownArticle } from './text/utils/markdownPrint';
 import { groupStackTraces } from './text/utils/stackTraceFold';
 import { resolveSyntaxLanguage, type SyntaxLanguage } from './text/utils/syntaxHighlight';
@@ -69,6 +69,7 @@ import {
 import { useTextRichViews } from './text/useTextRichViews';
 import {
   useTextSearchFilter,
+  type PendingRevealTarget,
   type RestoreSearchStateParams,
   type TextSearchFilterActions,
 } from './text/useTextSearchFilter';
@@ -125,7 +126,7 @@ export function TextViewer({
   const initialDetectedEncodingRef = useRef<string | null>(null);
   const lastScrollTopRef = useRef<number>(0);
   const programScrollTargetTopRef = useRef<number | null>(null);
-  const pendingRevealRef = useRef<{ lineNumber: number; slot?: HighlightSlot } | null>(null);
+  const pendingRevealRef = useRef<PendingRevealTarget | null>(null);
   // Restored target line still beyond the scanned prefix of a large file being indexed.
   const pendingRestoreLineRef = useRef<number | null>(null);
   const activeDocIdRef = useRef<number>(tab.doc_id);
@@ -183,10 +184,23 @@ export function TextViewer({
   } | null>(null);
   const [inspectedLine, setInspectedLine] = useState<TextLineSlice | null>(null);
   const [expandedLines, setExpandedLines] = useState<
-    Record<number, { text: string; truncated: boolean; nextColStart: number; capped?: boolean }>
+    Record<
+      number,
+      {
+        text: string;
+        truncated: boolean;
+        nextColStart: number;
+        capped?: boolean;
+        clippedStart?: boolean;
+        highlightRange?: [number, number] | null;
+        fromSearchReveal?: boolean;
+      }
+    >
   >({});
   const expandedLinesRef = useRef(expandedLines);
   expandedLinesRef.current = expandedLines;
+  const searchRevealSeqRef = useRef(0);
+  const lastSearchRevealKeyRef = useRef<string | null>(null);
   const [gotoOpen, setGotoOpen] = useState<boolean>(false);
   const [gotoError, setGotoError] = useState<string | null>(null);
   const [foldAllStacks, setFoldAllStacks] = useState<boolean>(false);
@@ -1660,7 +1674,98 @@ export function TextViewer({
 
   useEffect(() => {
     setExpandedLines({});
+    lastSearchRevealKeyRef.current = null;
+    searchRevealSeqRef.current += 1;
   }, [tab.doc_id]);
+
+  // Automatically reveal a byte-centered window when the active search hit falls deep inside
+  // a truncated long line (e.g., past the initial 8192-char preview of a 10 MiB single-line JSON).
+  useEffect(() => {
+    const clearSearchReveals = () => {
+      lastSearchRevealKeyRef.current = null;
+      setExpandedLines((prev) => {
+        let changed = false;
+        const next: typeof prev = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (v.fromSearchReveal) {
+            changed = true;
+          } else {
+            next[Number(k)] = v;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+
+    const hit = searchFilter.activeHit;
+    if (!hit || viewMode !== 'source') {
+      clearSearchReveals();
+      return;
+    }
+
+    const activePool = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
+    const renderedLine = activePool.find((l) => l.line_number === hit.lineNumber);
+    if (!renderedLine) return;
+
+    const previewSafeBytes = Math.min(renderedLine.text.length, 4096);
+    const needsAroundReveal =
+      renderedLine.truncated && hit.endByte > renderedLine.byte_offset + previewSafeBytes;
+
+    if (!needsAroundReveal) {
+      clearSearchReveals();
+      return;
+    }
+
+    const revealKey = `${tab.doc_id}:${hit.lineNumber}:${hit.startByte}:${hit.endByte}`;
+    if (lastSearchRevealKeyRef.current === revealKey) return;
+    lastSearchRevealKeyRef.current = revealKey;
+
+    const seq = ++searchRevealSeqRef.current;
+    const docId = tab.doc_id;
+    void engineClient
+      .textReadFullLine(docId, hit.lineNumber, 16 * 1024, {
+        aroundByte: hit.startByte,
+        aroundEndByte: hit.endByte,
+      })
+      .then((slice) => {
+        if (!slice || seq !== searchRevealSeqRef.current || activeDocIdRef.current !== docId) return;
+        setExpandedLines((prev) => {
+          const next: typeof prev = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (!v.fromSearchReveal) {
+              next[Number(k)] = v;
+            }
+          }
+          next[hit.lineNumber] = {
+            text: slice.text,
+            truncated: slice.truncated,
+            nextColStart: Array.from(slice.text).length,
+            clippedStart: Boolean(slice.clipped_start),
+            highlightRange: slice.highlight_range ?? null,
+            fromSearchReveal: true,
+          };
+          return next;
+        });
+        pendingRevealRef.current = {
+          lineNumber: hit.lineNumber,
+          occurrenceIndex: hit.occurrenceIndex,
+          startByte: hit.startByte,
+          endByte: hit.endByte,
+        };
+      })
+      .catch(() => {
+        if (seq === searchRevealSeqRef.current) {
+          lastSearchRevealKeyRef.current = null;
+        }
+      });
+  }, [
+    tab.doc_id,
+    viewMode,
+    searchFilter.activeHit,
+    searchFilter.isFilterActive,
+    searchFilter.filteredLines,
+    lines,
+  ]);
 
   const handleLoadMoreLine = useCallback(
     async (line: TextLineSlice) => {
@@ -1884,7 +1989,12 @@ export function TextViewer({
     const markEl =
       (target.slot !== undefined
         ? (rowEl.querySelector(`[data-highlight-slot="${target.slot}"]`) as HTMLElement | null)
-        : null) ?? (rowEl.querySelector('mark') as HTMLElement | null);
+        : null) ??
+      (rowEl.querySelector('[data-active-hit="true"]') as HTMLElement | null) ??
+      (target.occurrenceIndex !== undefined
+        ? (rowEl.querySelector(`[data-search-hit-idx="${target.occurrenceIndex}"]`) as HTMLElement | null)
+        : null) ??
+      (rowEl.querySelector('mark') as HTMLElement | null);
     if (!markEl) return;
     const scrollerRect = scroller.getBoundingClientRect();
     const markRect = markEl.getBoundingClientRect();
@@ -1894,7 +2004,23 @@ export function TextViewer({
         scroller.scrollLeft = Math.max(0, scroller.scrollLeft + deltaX);
       }
     }
-  }, [lines, searchFilter.filteredLines, searchFilter.isFilterActive, viewMode, wrap]);
+  }, [
+    lines,
+    searchFilter.filteredLines,
+    searchFilter.isFilterActive,
+    searchFilter.activeHit,
+    expandedLines,
+    viewMode,
+    wrap,
+  ]);
+
+  const searchHitLines = useMemo(
+    () =>
+      searchFilter.searchOpen && searchFilter.groupedSearchHits.length > 0
+        ? searchFilter.groupedSearchHits.map((g) => g.lineNumber)
+        : [],
+    [searchFilter.searchOpen, searchFilter.groupedSearchHits],
+  );
 
   const encodingGroups = useMemo(
     () => (info ? groupSupportedEncodings(info.supported_encodings, info.encoding) : []),
@@ -2375,6 +2501,7 @@ export function TextViewer({
                       isFilterActive={searchFilter.isFilterActive}
                       filterSummary={searchFilter.filterSummary}
                       activeHitLine={searchFilter.activeHitLine}
+                      activeHit={searchFilter.activeHit}
                       focusedLineNumber={focusedLine?.line_number ?? null}
                       adaptiveCaps={adaptiveCaps}
                       syntaxLang={syntaxLang}
@@ -2430,15 +2557,19 @@ export function TextViewer({
               )}
             </div>
 
-            {viewMode === 'source' && !searchFilter.isFilterActive && adaptiveCaps.showLogMinimap && (
-              <LogMinimapRuler
-                minimap={timeline.minimap}
-                currentStartLine={startLine}
-                visibleRows={visibleRows}
-                totalLines={totalLines}
-                onJumpRatio={timeline.handleMinimapJumpRatio}
-              />
-            )}
+            {viewMode === 'source' &&
+              !searchFilter.isFilterActive &&
+              (adaptiveCaps.showLogMinimap || searchHitLines.length > 0) && (
+                <LogMinimapRuler
+                  minimap={timeline.minimap}
+                  currentStartLine={startLine}
+                  visibleRows={visibleRows}
+                  totalLines={totalLines}
+                  searchHitLines={searchHitLines}
+                  activeHitLine={searchFilter.activeHitLine}
+                  onJumpRatio={timeline.handleMinimapJumpRatio}
+                />
+              )}
 
             {viewMode === 'source' && richViews.codeOutlineOpen && (
               <CodeOutlinePanel
@@ -2529,7 +2660,13 @@ export function TextViewer({
         useRegex={searchFilter.useRegex}
         onJumpLine={(lineNumber, firstHitIndex) => {
           searchFilter.setActiveHitIdx(firstHitIndex);
-          searchFilter.jumpAndRevealSearchLine(lineNumber);
+          const hit = searchFilter.searchHits[firstHitIndex];
+          searchFilter.jumpAndRevealSearchLine(
+            lineNumber,
+            hit && hit.kind === 'text_byte_range'
+              ? { occurrenceIndex: 0, startByte: hit.start_byte, endByte: hit.end_byte }
+              : { occurrenceIndex: 0 },
+          );
         }}
         onFocusEditor={() => scrollRef.current?.focus()}
         onStopScan={searchFilter.handleStopSearchScan}

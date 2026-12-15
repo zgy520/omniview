@@ -1,4 +1,4 @@
-use crate::encoding::decode_bytes;
+use crate::encoding::{decode_bytes, decode_bytes_cow_with_errors, resolve_encoding};
 use omniview_core::{AppError, CancelToken, ResourceHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -28,6 +28,17 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TextLineEnding {
+    #[default]
+    None,
+    Lf,
+    Crlf,
+    Mixed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextLineSlice {
@@ -41,6 +52,19 @@ pub struct TextLineSlice {
     #[serde(default = "default_true")]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub line_bytes_exact: bool,
+    /// True when `text` starts mid-line (centered around an `around_byte` hit).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub clipped_start: bool,
+    /// Optional `[start_u16, end_u16]` UTF-16 code-unit range inside `text`
+    /// locating the requested `around_byte..around_end_byte` match precisely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub highlight_range: Option<[usize; 2]>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 struct ChunkLruCache {
@@ -103,8 +127,8 @@ pub struct SmallTextStorage {
 
 impl SmallTextStorage {
     pub fn from_bytes(raw_bytes: Vec<u8>, encoding: String) -> Self {
-        let is_utf16 = is_utf16_encoding(&encoding);
-        let line_offsets = scan_all_line_offsets(&raw_bytes, is_utf16);
+        let mode = NewlineMode::from_encoding(&encoding);
+        let line_offsets = scan_all_line_offsets(&raw_bytes, mode);
         Self {
             raw_bytes,
             encoding,
@@ -113,12 +137,17 @@ impl SmallTextStorage {
     }
 
     pub fn set_encoding(&mut self, encoding: String) {
-        let was_utf16 = is_utf16_encoding(&self.encoding);
-        let now_utf16 = is_utf16_encoding(&encoding);
+        let prev_mode = NewlineMode::from_encoding(&self.encoding);
+        let next_mode = NewlineMode::from_encoding(&encoding);
         self.encoding = encoding;
-        if was_utf16 != now_utf16 {
-            self.line_offsets = scan_all_line_offsets(&self.raw_bytes, now_utf16);
+        if prev_mode != next_mode {
+            self.line_offsets = scan_all_line_offsets(&self.raw_bytes, next_mode);
         }
+    }
+
+    pub fn line_ending(&self) -> TextLineEnding {
+        let sample_len = self.raw_bytes.len().min(CHUNK_SIZE);
+        detect_line_ending(&self.raw_bytes[..sample_len], &self.encoding)
     }
 
     pub fn total_lines(&self) -> u64 {
@@ -143,8 +172,8 @@ impl SmallTextStorage {
         }
         let old_len = self.raw_bytes.len();
         let old_lines = self.total_lines();
-        let utf16 = is_utf16_encoding(&self.encoding);
-        let old_ends_with_nl = ends_with_newline(&self.raw_bytes, utf16);
+        let mode = NewlineMode::from_encoding(&self.encoding);
+        let old_ends_with_nl = ends_with_newline(&self.raw_bytes, mode);
 
         self.raw_bytes.extend_from_slice(extra);
         let new_len = self.raw_bytes.len();
@@ -152,7 +181,7 @@ impl SmallTextStorage {
         if old_len > 0 && old_ends_with_nl {
             self.line_offsets.push(old_len as u64);
         }
-        for_each_newline_in_block(extra, old_len as u64, utf16, |next| {
+        for_each_newline_in_block(extra, old_len as u64, mode, |next| {
             if (next as usize) < new_len {
                 self.line_offsets.push(next);
             }
@@ -161,8 +190,8 @@ impl SmallTextStorage {
     }
 
     pub fn replace_bytes(&mut self, raw_bytes: Vec<u8>) {
-        let utf16 = is_utf16_encoding(&self.encoding);
-        self.line_offsets = scan_all_line_offsets(&raw_bytes, utf16);
+        let mode = NewlineMode::from_encoding(&self.encoding);
+        self.line_offsets = scan_all_line_offsets(&raw_bytes, mode);
         self.raw_bytes = raw_bytes;
     }
 
@@ -254,7 +283,69 @@ impl SmallTextStorage {
             truncated: capped_end < trimmed_end,
             total_line_bytes: raw_len,
             line_bytes_exact: true,
+            clipped_start: false,
+            highlight_range: None,
         })
+    }
+
+    pub fn read_line_around_byte(
+        &self,
+        line_number: u64,
+        max_bytes: usize,
+        around_byte: u64,
+        around_end_byte: Option<u64>,
+    ) -> Option<TextLineSlice> {
+        let idx = line_number as usize;
+        let total = self.line_offsets.len();
+        if idx >= total {
+            return None;
+        }
+        let line_start = self.line_offsets[idx];
+        let raw_end = if idx + 1 < total {
+            self.line_offsets[idx + 1] as usize
+        } else {
+            self.raw_bytes.len()
+        };
+        let trimmed_end = trim_line_end(
+            &self.raw_bytes,
+            line_start as usize,
+            raw_end,
+            &self.encoding,
+        ) as u64;
+        let total_line_bytes = trimmed_end.saturating_sub(line_start);
+        let budget = max_bytes.clamp(4 * 1024, 64 * 1024) as u64;
+        let mode = NewlineMode::from_encoding(&self.encoding);
+        let hit_start = around_byte.clamp(line_start, trimmed_end);
+        let hit_end = around_end_byte
+            .unwrap_or(hit_start)
+            .clamp(hit_start, trimmed_end);
+        let raw_win_start = align_window_start(
+            hit_start.saturating_sub(budget / 2).max(line_start),
+            line_start,
+            mode,
+        );
+        let raw_win_end = align_window_end(
+            raw_win_start
+                .saturating_add(budget)
+                .max(hit_end)
+                .min(trimmed_end),
+            raw_win_start,
+            mode,
+        );
+        let raw_slice = &self.raw_bytes[raw_win_start as usize..raw_win_end as usize];
+        Some(build_around_byte_slice(
+            line_number,
+            line_start,
+            raw_win_start,
+            raw_slice,
+            &self.encoding,
+            raw_win_start == 0 && idx == 0,
+            raw_win_end < trimmed_end,
+            total_line_bytes,
+            true,
+            hit_start,
+            hit_end,
+        ))
     }
 }
 
@@ -462,10 +553,10 @@ impl LargeTextStorage {
                 }
                 return Ok((guard.total_lines, guard.complete));
             }
-            let utf16 = is_utf16_encoding(&encoding);
+            let mode = NewlineMode::from_encoding(&encoding);
             let known_size = file_size.max(read_pos + n as u64);
             let mut trailing_nl_at_end = false;
-            for_each_newline_in_block(&buf[..n], read_pos, utf16, |next_line_start| {
+            for_each_newline_in_block(&buf[..n], read_pos, mode, |next_line_start| {
                 if next_line_start < known_size {
                     line_count += 1;
                     let line_index = line_count - 1;
@@ -559,11 +650,11 @@ impl LargeTextStorage {
             return Ok((total.saturating_sub(old_total), complete));
         }
 
-        let utf16 = is_utf16_encoding(&encoding);
-        let old_ends_with_nl = if utf16 && old_size >= 2 {
-            ends_with_newline(&self.read_range(old_size - 2, 2)?, true)
-        } else if !utf16 && old_size >= 1 {
-            ends_with_newline(&self.read_range(old_size - 1, 1)?, false)
+        let mode = NewlineMode::from_encoding(&encoding);
+        let old_ends_with_nl = if mode.is_utf16() && old_size >= 2 {
+            ends_with_newline(&self.read_range(old_size - 2, 2)?, mode)
+        } else if !mode.is_utf16() && old_size >= 1 {
+            ends_with_newline(&self.read_range(old_size - 1, 1)?, mode)
         } else {
             false
         };
@@ -637,10 +728,10 @@ impl LargeTextStorage {
         }
         let clamped = target_line.min(total_lines.saturating_sub(1));
         let (mut cur_line, mut cur_offset) = Self::checkpoint_for_line(&checkpoints, clamped);
-        let utf16 = is_utf16_encoding(&encoding);
+        let mode = NewlineMode::from_encoding(&encoding);
         let mut budget = CALL_SCAN_BUDGET;
         while cur_line < clamped {
-            match self.find_line_end(cur_offset, utf16, &mut budget)? {
+            match self.find_line_end(cur_offset, mode, &mut budget)? {
                 Some(next) => {
                     cur_offset = next;
                     cur_line += 1;
@@ -677,6 +768,14 @@ impl LargeTextStorage {
         (guard.total_lines, guard.complete, guard.encoding.clone())
     }
 
+    pub fn line_ending(&self) -> TextLineEnding {
+        let (_, _, encoding) = self.snapshot_stats();
+        match self.read_chunk(0) {
+            Ok(chunk) => detect_line_ending(&chunk, &encoding),
+            Err(_) => TextLineEnding::None,
+        }
+    }
+
     /// `(total_lines_known, complete, scanned_bytes)` for progress reporting.
     pub fn snapshot_progress(&self) -> (u64, bool, u64) {
         let guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
@@ -698,7 +797,7 @@ impl LargeTextStorage {
     fn find_line_end(
         &self,
         from: u64,
-        utf16: bool,
+        mode: NewlineMode,
         budget: &mut u64,
     ) -> Result<Option<u64>, AppError> {
         let current_size = self.file_size();
@@ -716,15 +815,14 @@ impl LargeTextStorage {
             let avail = chunk.len() - in_chunk;
             let scan_len = avail.min(*budget as usize);
             let slice = &chunk[in_chunk..in_chunk + scan_len];
-            let found = if !utf16 {
+            let found = if !mode.is_utf16() {
                 memchr::memchr(b'\n', slice).map(|rel| rel + 1)
             } else {
+                let lf = mode.lf_pair();
                 let mut i = if pos % 2 == 1 { 1 } else { 0 };
                 let mut hit = None;
                 while i + 1 < slice.len() {
-                    if (slice[i] == b'\n' && slice[i + 1] == 0)
-                        || (slice[i] == 0 && slice[i + 1] == b'\n')
-                    {
+                    if slice[i] == lf[0] && slice[i + 1] == lf[1] {
                         hit = Some(i + 2);
                         break;
                     }
@@ -761,14 +859,14 @@ impl LargeTextStorage {
         checkpoints: &[(u64, u64)],
         scan_budget: &mut u64,
     ) -> Result<(TextLineSlice, Option<u64>), AppError> {
-        let utf16 = is_utf16_encoding(encoding);
+        let mode = NewlineMode::from_encoding(encoding);
         let file_size = self.file_size();
         let window_len = col_window_bytes(col_start, max_cols);
         let bytes = self.read_range(offset, window_len)?;
         let window_end = offset + bytes.len() as u64;
 
         // Locate the line end inside the window first.
-        let nl_in_window = find_newline_in(&bytes, utf16);
+        let nl_in_window = find_newline_in(&bytes, mode);
         let (next_offset, exact_total, content_len) = if let Some((nl_pos, nl_len)) = nl_in_window {
             let next = offset + (nl_pos + nl_len) as u64;
             (Some(next), Some(next - offset), nl_pos)
@@ -779,7 +877,7 @@ impl LargeTextStorage {
         } else {
             let mut line_budget = (*scan_budget).min(LINE_END_SCAN_BUDGET);
             let before = line_budget;
-            let found = self.find_line_end(window_end, utf16, &mut line_budget)?;
+            let found = self.find_line_end(window_end, mode, &mut line_budget)?;
             *scan_budget -= before - line_budget;
             match found {
                 Some(next) => (Some(next), Some(next - offset), bytes.len()),
@@ -824,10 +922,10 @@ impl LargeTextStorage {
         if cur_offset >= current_size {
             return Ok(None);
         }
-        let utf16 = is_utf16_encoding(&encoding);
+        let mode = NewlineMode::from_encoding(&encoding);
         let bytes = self.read_range(cur_offset, budget)?;
         let window_end = cur_offset + bytes.len() as u64;
-        let (next_offset, exact) = if let Some((nl_pos, nl_len)) = find_newline_in(&bytes, utf16) {
+        let (next_offset, exact) = if let Some((nl_pos, nl_len)) = find_newline_in(&bytes, mode) {
             (Some(cur_offset + (nl_pos + nl_len) as u64), true)
         } else if window_end >= current_size {
             (Some(current_size), true)
@@ -835,7 +933,7 @@ impl LargeTextStorage {
             (Some(cp_next), true)
         } else {
             let mut scan_budget = LINE_END_SCAN_BUDGET;
-            match self.find_line_end(window_end, utf16, &mut scan_budget)? {
+            match self.find_line_end(window_end, mode, &mut scan_budget)? {
                 Some(next) => (Some(next), true),
                 None => (None, false),
             }
@@ -858,7 +956,74 @@ impl LargeTextStorage {
             truncated: next_offset.is_none_or(|next| next > window_end),
             total_line_bytes,
             line_bytes_exact: exact,
+            clipped_start: false,
+            highlight_range: None,
         }))
+    }
+
+    pub fn read_line_around_byte(
+        &self,
+        line_number: u64,
+        max_bytes: usize,
+        around_byte: u64,
+        around_end_byte: Option<u64>,
+    ) -> Result<Option<TextLineSlice>, AppError> {
+        let (_, total_lines, _, encoding) = self.snapshot_checkpoints();
+        if line_number >= total_lines {
+            return Ok(None);
+        }
+        let current_size = self.file_size();
+        let line_start = self.line_start_offset(line_number)?;
+        if line_start >= current_size {
+            return Ok(None);
+        }
+        let mode = NewlineMode::from_encoding(&encoding);
+        let budget = max_bytes.clamp(4 * 1024, 64 * 1024) as u64;
+        let hit_start = around_byte.clamp(line_start, current_size);
+        let hit_end = around_end_byte
+            .unwrap_or(hit_start)
+            .clamp(hit_start, current_size);
+        let raw_win_start = align_window_start(
+            hit_start.saturating_sub(budget / 2).max(line_start),
+            line_start,
+            mode,
+        );
+        let read_len = (budget.max(hit_end.saturating_sub(raw_win_start)))
+            .min(current_size.saturating_sub(raw_win_start)) as usize;
+        let bytes = self.read_range(raw_win_start, read_len)?;
+        let hit_rel = hit_start.saturating_sub(raw_win_start) as usize;
+        // Clamp left boundary after any newline preceding hit_start (defensive against stale offsets).
+        let left_trim = find_last_newline_before(&bytes, hit_rel.min(bytes.len()), mode);
+        let adj_win_start = raw_win_start + left_trim as u64;
+        let after_left = &bytes[left_trim..];
+        let (content_len, clipped_end) = match find_newline_in(after_left, mode) {
+            Some((nl_pos, _)) => (trim_line_end(after_left, 0, nl_pos, &encoding), false),
+            None => {
+                let reached_eof = adj_win_start + after_left.len() as u64 >= current_size;
+                let trimmed = if reached_eof {
+                    trim_line_end(after_left, 0, after_left.len(), &encoding)
+                } else {
+                    after_left.len()
+                };
+                (trimmed, !reached_eof)
+            }
+        };
+        let total_line_bytes = adj_win_start
+            .saturating_add(content_len as u64)
+            .saturating_sub(line_start);
+        Ok(Some(build_around_byte_slice(
+            line_number,
+            line_start,
+            adj_win_start,
+            &after_left[..content_len],
+            &encoding,
+            adj_win_start == 0 && line_number == 0,
+            clipped_end,
+            total_line_bytes,
+            !clipped_end,
+            hit_start,
+            hit_end,
+        )))
     }
 
     pub fn read_viewport(
@@ -883,11 +1048,11 @@ impl LargeTextStorage {
             start_line
         };
         let (mut cur_line, mut cur_offset) = Self::checkpoint_for_line(&checkpoints, target_start);
-        let utf16 = is_utf16_encoding(&encoding);
+        let mode = NewlineMode::from_encoding(&encoding);
         let current_size = self.file_size();
         let mut scan_budget = CALL_SCAN_BUDGET;
         while cur_line < target_start && cur_offset < current_size {
-            match self.find_line_end(cur_offset, utf16, &mut scan_budget)? {
+            match self.find_line_end(cur_offset, mode, &mut scan_budget)? {
                 Some(next) => {
                     cur_offset = next;
                     cur_line += 1;
@@ -933,7 +1098,7 @@ impl LargeTextStorage {
             return Ok(Vec::new());
         }
         let current_size = self.file_size();
-        let utf16 = is_utf16_encoding(&encoding);
+        let mode = NewlineMode::from_encoding(&encoding);
         let mut scan_budget = CALL_SCAN_BUDGET;
         let mut out = Vec::with_capacity(line_numbers.len());
         let mut cur_line = 0u64;
@@ -950,7 +1115,7 @@ impl LargeTextStorage {
             }
             let mut reachable = true;
             while cur_line < target_line && cur_offset < current_size {
-                match self.find_line_end(cur_offset, utf16, &mut scan_budget)? {
+                match self.find_line_end(cur_offset, mode, &mut scan_budget)? {
                     Some(next) => {
                         cur_offset = next;
                         cur_line += 1;
@@ -1034,25 +1199,99 @@ impl LargeTextStorage {
     }
 }
 
-pub fn is_utf16_encoding(encoding: &str) -> bool {
-    encoding.eq_ignore_ascii_case("UTF-16LE") || encoding.eq_ignore_ascii_case("UTF-16BE")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NewlineMode {
+    Byte,
+    Utf16Le,
+    Utf16Be,
 }
 
-fn ends_with_newline(bytes: &[u8], utf16: bool) -> bool {
-    if !utf16 {
+impl NewlineMode {
+    pub fn from_encoding(encoding: &str) -> Self {
+        if encoding.eq_ignore_ascii_case("UTF-16LE") {
+            Self::Utf16Le
+        } else if encoding.eq_ignore_ascii_case("UTF-16BE") {
+            Self::Utf16Be
+        } else {
+            Self::Byte
+        }
+    }
+
+    #[inline]
+    pub fn is_utf16(self) -> bool {
+        !matches!(self, Self::Byte)
+    }
+
+    #[inline]
+    pub fn lf_pair(self) -> [u8; 2] {
+        match self {
+            Self::Utf16Be => [0, b'\n'],
+            Self::Utf16Le | Self::Byte => [b'\n', 0],
+        }
+    }
+
+    #[inline]
+    pub fn cr_pair(self) -> [u8; 2] {
+        match self {
+            Self::Utf16Be => [0, b'\r'],
+            Self::Utf16Le | Self::Byte => [b'\r', 0],
+        }
+    }
+}
+
+pub fn is_utf16_encoding(encoding: &str) -> bool {
+    NewlineMode::from_encoding(encoding).is_utf16()
+}
+
+pub fn detect_line_ending(sample: &[u8], encoding: &str) -> TextLineEnding {
+    let mode = NewlineMode::from_encoding(encoding);
+    let mut lf_only = 0u64;
+    let mut crlf = 0u64;
+    if !mode.is_utf16() {
+        for pos in memchr::memchr_iter(b'\n', sample) {
+            if pos > 0 && sample[pos - 1] == b'\r' {
+                crlf += 1;
+            } else {
+                lf_only += 1;
+            }
+        }
+    } else {
+        let lf = mode.lf_pair();
+        let cr = mode.cr_pair();
+        let mut i = 0usize;
+        while i + 1 < sample.len() {
+            if sample[i] == lf[0] && sample[i + 1] == lf[1] {
+                if i >= 2 && sample[i - 2] == cr[0] && sample[i - 1] == cr[1] {
+                    crlf += 1;
+                } else {
+                    lf_only += 1;
+                }
+            }
+            i += 2;
+        }
+    }
+    match (lf_only > 0, crlf > 0) {
+        (true, true) => TextLineEnding::Mixed,
+        (false, true) => TextLineEnding::Crlf,
+        (true, false) => TextLineEnding::Lf,
+        (false, false) => TextLineEnding::None,
+    }
+}
+
+fn ends_with_newline(bytes: &[u8], mode: NewlineMode) -> bool {
+    if !mode.is_utf16() {
         bytes.last() == Some(&b'\n')
     } else if bytes.len() >= 2 {
-        let a = bytes[bytes.len() - 2];
-        let b = bytes[bytes.len() - 1];
-        (a == b'\n' && b == 0) || (a == 0 && b == b'\n')
+        let lf = mode.lf_pair();
+        bytes[bytes.len() - 2] == lf[0] && bytes[bytes.len() - 1] == lf[1]
     } else {
         false
     }
 }
 
-fn scan_all_line_offsets(bytes: &[u8], utf16: bool) -> Vec<u64> {
+fn scan_all_line_offsets(bytes: &[u8], mode: NewlineMode) -> Vec<u64> {
     let mut offsets = vec![0u64];
-    for_each_newline_in_block(bytes, 0, utf16, |next| {
+    for_each_newline_in_block(bytes, 0, mode, |next| {
         if (next as usize) < bytes.len() {
             offsets.push(next);
         }
@@ -1063,18 +1302,18 @@ fn scan_all_line_offsets(bytes: &[u8], utf16: bool) -> Vec<u64> {
 fn for_each_newline_in_block(
     block: &[u8],
     base_offset: u64,
-    utf16: bool,
+    mode: NewlineMode,
     mut on_next_line: impl FnMut(u64),
 ) {
-    if !utf16 {
+    if !mode.is_utf16() {
         for i in memchr::memchr_iter(b'\n', block) {
             on_next_line(base_offset + i as u64 + 1);
         }
     } else {
+        let lf = mode.lf_pair();
         let mut i = 0;
         while i + 1 < block.len() {
-            if (block[i] == b'\n' && block[i + 1] == 0) || (block[i] == 0 && block[i + 1] == b'\n')
-            {
+            if block[i] == lf[0] && block[i + 1] == lf[1] {
                 on_next_line(base_offset + i as u64 + 2);
             }
             i += 2;
@@ -1084,14 +1323,14 @@ fn for_each_newline_in_block(
 
 /// `(newline_pos, newline_len)` of the first newline in `bytes`, if any. For
 /// UTF-16 the slice is assumed unit-aligned (line starts always are).
-fn find_newline_in(bytes: &[u8], utf16: bool) -> Option<(usize, usize)> {
-    if !utf16 {
+fn find_newline_in(bytes: &[u8], mode: NewlineMode) -> Option<(usize, usize)> {
+    if !mode.is_utf16() {
         memchr::memchr(b'\n', bytes).map(|pos| (pos, 1))
     } else {
+        let lf = mode.lf_pair();
         let mut i = 0;
         while i + 1 < bytes.len() {
-            if (bytes[i] == b'\n' && bytes[i + 1] == 0) || (bytes[i] == 0 && bytes[i + 1] == b'\n')
-            {
+            if bytes[i] == lf[0] && bytes[i + 1] == lf[1] {
                 return Some((i, 2));
             }
             i += 2;
@@ -1100,18 +1339,186 @@ fn find_newline_in(bytes: &[u8], utf16: bool) -> Option<(usize, usize)> {
     }
 }
 
-fn trim_line_end(bytes: &[u8], start: usize, mut end: usize, encoding: &str) -> usize {
-    if is_utf16_encoding(encoding) {
-        if end >= start + 2
-            && ((bytes[end - 2] == b'\n' && bytes[end - 1] == 0)
-                || (bytes[end - 2] == 0 && bytes[end - 1] == b'\n'))
+fn find_last_newline_before(bytes: &[u8], limit: usize, mode: NewlineMode) -> usize {
+    let slice = &bytes[..limit.min(bytes.len())];
+    if !mode.is_utf16() {
+        memchr::memrchr(b'\n', slice).map(|p| p + 1).unwrap_or(0)
+    } else {
+        let lf = mode.lf_pair();
+        let mut last = 0usize;
+        let mut i = 0usize;
+        while i + 1 < slice.len() {
+            if slice[i] == lf[0] && slice[i + 1] == lf[1] {
+                last = i + 2;
+            }
+            i += 2;
+        }
+        last
+    }
+}
+
+fn align_window_start(pos: u64, line_start: u64, mode: NewlineMode) -> u64 {
+    let clamped = pos.max(line_start);
+    if mode.is_utf16() {
+        line_start + ((clamped - line_start) & !1)
+    } else {
+        clamped
+    }
+}
+
+fn align_window_end(end: u64, start: u64, mode: NewlineMode) -> u64 {
+    let clamped = end.max(start);
+    if mode.is_utf16() {
+        start + ((clamped - start) & !1)
+    } else {
+        clamped
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_around_byte_slice(
+    line_number: u64,
+    line_start: u64,
+    raw_win_start: u64,
+    raw_slice: &[u8],
+    encoding: &str,
+    at_file_start: bool,
+    clipped_end: bool,
+    total_line_bytes: u64,
+    line_bytes_exact: bool,
+    hit_start: u64,
+    hit_end: u64,
+) -> TextLineSlice {
+    let enc = resolve_encoding(encoding);
+    let mode = NewlineMode::from_encoding(encoding);
+    let mut trim_lead = 0usize;
+    if raw_win_start > line_start {
+        if enc == encoding_rs::UTF_8 {
+            while trim_lead < raw_slice.len().min(3) && (raw_slice[trim_lead] & 0xC0) == 0x80 {
+                trim_lead += 1;
+            }
+        } else if mode.is_utf16() && raw_slice.len() >= 2 {
+            let unit = match mode {
+                NewlineMode::Utf16Be => u16::from_be_bytes([raw_slice[0], raw_slice[1]]),
+                NewlineMode::Utf16Le | NewlineMode::Byte => {
+                    u16::from_le_bytes([raw_slice[0], raw_slice[1]])
+                }
+            };
+            if (0xDC00..=0xDFFF).contains(&unit) {
+                trim_lead = 2;
+            }
+        }
+    }
+    let effective_start = raw_win_start + trim_lead as u64;
+    let mut trimmed = &raw_slice[trim_lead..];
+    if clipped_end && enc == encoding_rs::UTF_8 {
+        // Avoid trailing incomplete multi-byte UTF-8 sequence when clipped mid-line.
+        let mut keep = trimmed.len();
+        while keep > 0 && trimmed.len() - keep < 4 {
+            if std::str::from_utf8(&trimmed[..keep]).is_ok() {
+                break;
+            }
+            keep -= 1;
+        }
+        if keep > 0 && std::str::from_utf8(&trimmed[..keep]).is_ok() {
+            trimmed = &trimmed[..keep];
+        }
+    }
+    let (decoded, had_errors) = decode_bytes_cow_with_errors(trimmed, enc, at_file_start);
+    let text = decoded.into_owned();
+    let rel_start = hit_start
+        .saturating_sub(effective_start)
+        .min(trimmed.len() as u64) as usize;
+    let rel_end = hit_end
+        .saturating_sub(effective_start)
+        .min(trimmed.len() as u64) as usize;
+    let highlight_range = if rel_end > rel_start {
+        raw_bytes_to_utf16_range(trimmed, enc, had_errors, at_file_start, rel_start, rel_end)
+    } else {
+        None
+    };
+    let clipped_start = effective_start > line_start;
+    TextLineSlice {
+        line_number,
+        byte_offset: effective_start,
+        text,
+        truncated: clipped_start || clipped_end,
+        total_line_bytes,
+        line_bytes_exact,
+        clipped_start,
+        highlight_range,
+    }
+}
+
+fn raw_bytes_to_utf16_range(
+    raw: &[u8],
+    enc: &'static encoding_rs::Encoding,
+    had_errors: bool,
+    at_file_start: bool,
+    target_start: usize,
+    target_end: usize,
+) -> Option<[usize; 2]> {
+    let bom = if at_file_start {
+        if enc == encoding_rs::UTF_8 && raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            3
+        } else if (enc == encoding_rs::UTF_16LE && raw.starts_with(&[0xFF, 0xFE]))
+            || (enc == encoding_rs::UTF_16BE && raw.starts_with(&[0xFE, 0xFF]))
         {
+            2
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    if enc == encoding_rs::UTF_8 && !had_errors {
+        let s = std::str::from_utf8(&raw[bom.min(raw.len())..]).ok()?;
+        let adj_start = target_start.saturating_sub(bom).min(s.len());
+        let adj_end = target_end.saturating_sub(bom).min(s.len());
+        if s.is_char_boundary(adj_start) && s.is_char_boundary(adj_end) {
+            let u16_start = s[..adj_start].encode_utf16().count();
+            let u16_end = u16_start + s[adj_start..adj_end].encode_utf16().count();
+            return Some([u16_start, u16_end]);
+        }
+    }
+    let slice = &raw[bom.min(raw.len())..];
+    let adj_start = target_start.saturating_sub(bom).min(slice.len());
+    let adj_end = target_end.saturating_sub(bom).min(slice.len());
+    let mut decoder = enc.new_decoder_without_bom_handling();
+    let mut buf = String::new();
+    let mut u16_total = 0usize;
+    let mut start_u16 = None;
+    let mut end_u16 = None;
+    for i in 0..=slice.len() {
+        if i == adj_start {
+            start_u16 = Some(u16_total);
+        }
+        if i == adj_end {
+            end_u16 = Some(u16_total);
+            break;
+        }
+        if i < slice.len() {
+            buf.clear();
+            buf.reserve(8);
+            let _ = decoder.decode_to_string(&slice[i..i + 1], &mut buf, i + 1 == slice.len());
+            u16_total += buf.encode_utf16().count();
+        }
+    }
+    match (start_u16, end_u16) {
+        (Some(a), Some(b)) if b > a => Some([a, b]),
+        _ => None,
+    }
+}
+
+fn trim_line_end(bytes: &[u8], start: usize, mut end: usize, encoding: &str) -> usize {
+    let mode = NewlineMode::from_encoding(encoding);
+    if mode.is_utf16() {
+        let lf = mode.lf_pair();
+        let cr = mode.cr_pair();
+        if end >= start + 2 && bytes[end - 2] == lf[0] && bytes[end - 1] == lf[1] {
             end -= 2;
         }
-        if end >= start + 2
-            && ((bytes[end - 2] == b'\r' && bytes[end - 1] == 0)
-                || (bytes[end - 2] == 0 && bytes[end - 1] == b'\r'))
-        {
+        if end >= start + 2 && bytes[end - 2] == cr[0] && bytes[end - 1] == cr[1] {
             end -= 2;
         }
         return end;
@@ -1152,6 +1559,8 @@ fn slice_line_columns(
             truncated: true,
             total_line_bytes,
             line_bytes_exact: true,
+            clipped_start: false,
+            highlight_range: None,
         };
     }
     // Decode only the window covering the requested columns, even when the
@@ -1189,6 +1598,8 @@ fn slice_line_columns(
         truncated,
         total_line_bytes,
         line_bytes_exact: true,
+        clipped_start: false,
+        highlight_range: None,
     }
 }
 
@@ -1306,5 +1717,133 @@ mod tests {
             .expect("capped");
         assert!(capped[0].text.is_empty());
         assert!(capped[0].truncated);
+    }
+
+    #[test]
+    fn utf16_newline_strictly_respects_endianness_and_rebuilds_on_le_be_switch() {
+        let text = "A\u{0A00}B\nC";
+        let le_bytes: Vec<u8> = [0xFFu8, 0xFE]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let be_bytes: Vec<u8> = [0xFEu8, 0xFF]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_be_bytes))
+            .collect();
+
+        let mut small_le = SmallTextStorage::from_bytes(le_bytes.clone(), "UTF-16LE".into());
+        assert_eq!(small_le.total_lines(), 2);
+        assert_eq!(small_le.line_ending(), TextLineEnding::Lf);
+        let vp_le = small_le.read_viewport(0, 10, 0, 128);
+        assert_eq!(vp_le.len(), 2);
+        assert_eq!(vp_le[0].text, "A\u{0A00}B");
+        assert_eq!(vp_le[1].text, "C");
+
+        let small_be = SmallTextStorage::from_bytes(be_bytes.clone(), "UTF-16BE".into());
+        assert_eq!(small_be.total_lines(), 2);
+        let vp_be = small_be.read_viewport(0, 10, 0, 128);
+        assert_eq!(vp_be[0].text, "A\u{0A00}B");
+        assert_eq!(vp_be[1].text, "C");
+
+        small_le.set_encoding("UTF-16BE".into());
+        let vp_swapped = small_le.read_viewport(0, 10, 0, 128);
+        assert_ne!(vp_swapped[0].text, "A\u{0A00}B");
+
+        for (enc, raw) in [("UTF-16LE", le_bytes), ("UTF-16BE", be_bytes)] {
+            let large = LargeTextStorage::open(
+                Arc::new(MemHandle {
+                    uri: ResourceUri::parse("file:///D:/u16_strict.txt").unwrap(),
+                    bytes: Arc::new(raw.clone()),
+                }),
+                raw.len() as u64,
+                enc.into(),
+            )
+            .expect("open large utf16");
+            large
+                .complete_background_index(&CancelToken::new())
+                .expect("index utf16");
+            let (total, complete, _) = large.snapshot_stats();
+            assert!(complete);
+            assert_eq!(total, 2, "{enc} must report exactly 2 lines");
+            let rows = large.read_viewport(0, 10, 0, 128).expect("vp");
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].text, "A\u{0A00}B");
+            assert_eq!(rows[1].text, "C");
+        }
+    }
+
+    #[test]
+    fn detects_lf_crlf_mixed_and_none_line_endings() {
+        assert_eq!(detect_line_ending(b"hello", "UTF-8"), TextLineEnding::None);
+        assert_eq!(
+            detect_line_ending(b"a\nb\nc\n", "UTF-8"),
+            TextLineEnding::Lf
+        );
+        assert_eq!(
+            detect_line_ending(b"a\r\nb\r\n", "UTF-8"),
+            TextLineEnding::Crlf
+        );
+        assert_eq!(
+            detect_line_ending(b"a\r\nb\n", "UTF-8"),
+            TextLineEnding::Mixed
+        );
+    }
+
+    #[test]
+    fn around_byte_window_reveals_deep_hit_in_10mib_single_line_and_non_utf8() {
+        let mut huge = vec![b'x'; 10 * 1024 * 1024];
+        let needle = b"\"target\":\"DEEP_TAIL_OK\"";
+        let hit_pos = huge.len() - 500;
+        huge[hit_pos..hit_pos + needle.len()].copy_from_slice(needle);
+        let large = LargeTextStorage::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///D:/huge_one_line.json").unwrap(),
+                bytes: Arc::new(huge.clone()),
+            }),
+            huge.len() as u64,
+            "UTF-8".into(),
+        )
+        .expect("open huge");
+        let slice = large
+            .read_line_around_byte(
+                0,
+                8192,
+                hit_pos as u64,
+                Some((hit_pos + needle.len()) as u64),
+            )
+            .expect("read around")
+            .expect("slice");
+        assert!(slice.clipped_start);
+        assert!(slice.truncated);
+        let [s, e] = slice.highlight_range.expect("highlight range");
+        let u16s: Vec<u16> = slice.text.encode_utf16().collect();
+        assert_eq!(
+            String::from_utf16(&u16s[s..e]).unwrap(),
+            "\"target\":\"DEEP_TAIL_OK\""
+        );
+
+        let mut gbk_line = "普通中文前缀".repeat(2000);
+        let marker = "深层目标XYZ";
+        gbk_line.push_str(marker);
+        gbk_line.push_str(&"后缀内容".repeat(200));
+        let (encoded, _, _) = encoding_rs::GB18030.encode(&gbk_line);
+        let (marker_bytes, _, _) = encoding_rs::GB18030.encode(marker);
+        let gbk_hit = encoded
+            .windows(marker_bytes.len())
+            .position(|w| w == marker_bytes.as_ref())
+            .expect("marker bytes");
+        let small = SmallTextStorage::from_bytes(encoded.into_owned(), "GB18030".into());
+        let gbk_slice = small
+            .read_line_around_byte(
+                0,
+                4096,
+                gbk_hit as u64,
+                Some((gbk_hit + marker_bytes.len()) as u64),
+            )
+            .expect("gbk around");
+        assert!(gbk_slice.clipped_start);
+        let [gs, ge] = gbk_slice.highlight_range.expect("gbk highlight range");
+        let gu16: Vec<u16> = gbk_slice.text.encode_utf16().collect();
+        assert_eq!(String::from_utf16(&gu16[gs..ge]).unwrap(), marker);
     }
 }

@@ -9,7 +9,7 @@ pub mod search;
 pub mod session;
 
 pub use encoding::SUPPORTED_ENCODINGS;
-pub use index::TextLineSlice;
+pub use index::{TextLineEnding, TextLineSlice};
 pub use insights_port::{TextInsightsFactory, TextInsightsPort, TextSessionBridge};
 pub use matcher::{FilterCombineMode, SearchMatcher};
 pub use provider::TextViewerProvider;

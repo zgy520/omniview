@@ -34,6 +34,12 @@ export interface TextLineViewportProps {
   isFilterActive: boolean;
   filterSummary: TextFilterSummary | null;
   activeHitLine: number | null | undefined;
+  activeHit?: {
+    lineNumber: number;
+    startByte: number;
+    endByte: number;
+    occurrenceIndex: number;
+  } | null;
   focusedLineNumber: number | null;
   adaptiveCaps: TextAdaptiveCapabilities;
   syntaxLang: SyntaxLanguage | null;
@@ -48,7 +54,15 @@ export interface TextLineViewportProps {
   expandedContexts: Record<number, { radius: number; lines: TextLineSlice[] }>;
   expandedLines?: Record<
     number,
-    { text: string; truncated: boolean; nextColStart: number; capped?: boolean }
+    {
+      text: string;
+      truncated: boolean;
+      nextColStart: number;
+      capped?: boolean;
+      clippedStart?: boolean;
+      highlightRange?: [number, number] | null;
+      fromSearchReveal?: boolean;
+    }
   >;
   bookmarks: LogBookmarkItem[];
   wrap: boolean;
@@ -287,6 +301,7 @@ export function TextLineViewport({
   isFilterActive,
   filterSummary,
   activeHitLine,
+  activeHit = null,
   focusedLineNumber,
   adaptiveCaps,
   syntaxLang,
@@ -420,12 +435,19 @@ export function TextLineViewport({
         const expandedLine = expandedLines?.[line.line_number];
         const effectiveText = expandedLine ? expandedLine.text : line.text;
         const effectiveTruncated = expandedLine ? expandedLine.truncated : line.truncated;
+        const activeTarget =
+          activeHit && activeHit.lineNumber === line.line_number
+            ? expandedLine?.highlightRange
+              ? { range: expandedLine.highlightRange }
+              : { occurrenceIndex: activeHit.occurrenceIndex }
+            : null;
         const segments = highlightTextSegmentsMulti(
           effectiveText,
           activeHighlightTerms,
           caseSensitive,
           useRegex,
           highlightRules,
+          activeTarget,
         );
         const expandedCtx = isFilterActive ? expandedContexts[line.line_number] : undefined;
         const isBookmarked = bookmarks.some((b) => b.lineNumber === line.line_number);
@@ -568,12 +590,30 @@ export function TextLineViewport({
                   wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-all' : 'whitespace-pre'
                 }`}
               >
+                {expandedLine?.clippedStart && (
+                  <span
+                    data-testid={`line-clipped-start-${line.line_number}`}
+                    className="me-1 select-none font-mono text-[11px] text-[var(--ov-muted)]"
+                  >
+                    …
+                  </span>
+                )}
                 {segments
                   ? segments.map((seg, idx) =>
                       seg.kind === 'search' ? (
                         <mark
                           key={idx}
-                          style={{ backgroundColor: 'var(--ov-hit-bg)' }}
+                          data-search-hit-idx={seg.searchIndex}
+                          data-active-hit={seg.active ? 'true' : undefined}
+                          style={
+                            seg.active
+                              ? {
+                                  backgroundColor: 'var(--ov-hl-0-bg)',
+                                  color: 'var(--ov-hl-0-fg)',
+                                  outline: '1.5px solid var(--ov-log-info)',
+                                }
+                              : { backgroundColor: 'var(--ov-hit-bg)' }
+                          }
                           className="rounded-xs text-inherit"
                         >
                           {seg.text}
@@ -665,16 +705,17 @@ export function TextLineViewport({
                         {t('text_viewer.line_col_cap_hint')}
                       </span>
                     ) : (
-                      onLoadMoreLine && (
+                      onLoadMoreLine &&
+                      !expandedLine?.clippedStart && (
                         <button
                           type="button"
                           data-testid={`line-load-more-${line.line_number}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onLoadMoreLine(line);
-                        }}
-                        className="ms-1 inline-block cursor-pointer rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 font-mono text-[10px] text-[var(--ov-muted)] hover:border-[var(--ov-border)] hover:text-[var(--ov-fg)]"
-                      >
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onLoadMoreLine(line);
+                          }}
+                          className="ms-1 inline-block cursor-pointer rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 font-mono text-[10px] text-[var(--ov-muted)] hover:border-[var(--ov-border)] hover:text-[var(--ov-fg)]"
+                        >
                           {t('text_viewer.load_more_line')}
                         </button>
                       )

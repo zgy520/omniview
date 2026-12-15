@@ -16,12 +16,23 @@ export type CsvWindowMeta = { start: number, total_records: number, matched_reco
 
 export type ReadViewportArgs = { start_line: number, line_count: number, col_start: number, max_cols: number, };
 
+export type TextLineEnding = "none" | "lf" | "crlf" | "mixed";
+
 export type TextLineSlice = { line_number: number, byte_offset: number, text: string, truncated: boolean, total_line_bytes: number,
 /**
  * False when `total_line_bytes` is only a lower bound (the line end was
  * beyond the bounded scan budget and was not scanned to).
  */
-line_bytes_exact?: boolean, };
+line_bytes_exact?: boolean,
+/**
+ * True when `text` starts mid-line (centered around an `around_byte` hit).
+ */
+clipped_start?: boolean,
+/**
+ * Optional `[start_u16, end_u16]` UTF-16 code-unit range inside `text`
+ * locating the requested `around_byte..around_end_byte` match precisely.
+ */
+highlight_range?: [number, number], };
 
 export type TextViewportResponse = { start_line: number, total_lines: number, indexing_complete: boolean, lines: Array<TextLineSlice>, };
 
@@ -29,7 +40,11 @@ export type TextDocumentInfo = { encoding: string, detected_encoding: string, su
 /**
  * Bytes covered by the sparse line index so far (== file_size when complete).
  */
-indexed_bytes?: number, };
+indexed_bytes?: number,
+/**
+ * Detected line ending style sampled from the head of the document.
+ */
+line_ending?: TextLineEnding, };
 
 export type TailPollKind = "unchanged" | "appended" | "truncated" | "rotated";
 
@@ -46,7 +61,17 @@ export type ReadContextLinesArgs = { center_line: number, before: number, after:
 
 export type ReadLinesArgs = { line_numbers: Array<number>, col_start: number, max_cols: number, };
 
-export type ReadFullLineArgs = { line_number: number, max_bytes: number, };
+export type ReadFullLineArgs = { line_number: number, max_bytes: number,
+/**
+ * Optional raw file byte offset inside the line: when set, reads a bounded
+ * window centered around this byte so hits deep in multi-MB single lines
+ * can be revealed without loading the preceding megabytes.
+ */
+around_byte?: number,
+/**
+ * Optional exclusive raw file end byte of the target match for computing `highlight_range`.
+ */
+around_end_byte?: number, };
 
 export type FindNextArgs = { query: string, from_line: number, backward: boolean, case_sensitive: boolean, };
 

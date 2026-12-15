@@ -484,6 +484,22 @@ export function TextViewerControls({
                 <IconReset size={12} />
               </button>
             )}
+            {info.line_ending && info.line_ending !== 'none' && (
+              <>
+                <span className="ov-divider" />
+                <span
+                  data-testid="status-line-ending"
+                  data-line-ending={info.line_ending}
+                  className="ov-num font-mono text-[11px] text-[var(--ov-muted)]"
+                >
+                  {info.line_ending === 'crlf'
+                    ? 'CRLF'
+                    : info.line_ending === 'mixed'
+                      ? 'CRLF/LF'
+                      : 'LF'}
+                </span>
+              </>
+            )}
           </>
         )}
       </ViewerStatusItems>
