@@ -24,6 +24,7 @@ import {
   buildSpreadRows,
   extractPdfSelectionText,
   findSpreadRowIndex,
+  neighborPrefetchPages,
   resolvePdfPaperVisual,
   smartJoinPdfSelection,
   unifySpreadPairContentBoxes,
@@ -195,6 +196,66 @@ describe('PdfViewer component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
+  });
+
+  it('keeps adjacent prefetch within the document and outside the current page or spread', () => {
+    for (const pages of [1, 2, 7, 8]) {
+      for (const spreads of [undefined, buildSpreadRows(pages, true), buildSpreadRows(pages, false)]) {
+        for (let unit = 0; unit < (spreads?.length ?? pages); unit++) {
+          for (const direction of [-1, 1] as const) {
+            const result = neighborPrefetchPages(unit, direction, pages, spreads);
+            expect(result.length).toBeLessThanOrEqual(spreads ? 4 : 3);
+            expect(new Set(result).size).toBe(result.length);
+            expect(result.every(i => i >= 0 && i < pages && !(spreads?.[unit] ?? [unit]).includes(i))).toBe(true);
+          }
+        }
+      }
+    }
+    expect(neighborPrefetchPages(0, -1, 8)).toEqual([1]);
+    expect(neighborPrefetchPages(7, -1, 8)).toEqual([6, 5]);
+    expect(neighborPrefetchPages(2, -1, 8, buildSpreadRows(8, true))).toEqual([1, 2, 5, 6]);
+  });
+
+  it('prefetches in the reading direction after 180 ms and resets on jumps, layout and document changes', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(makePdfInfo({
+      plugin_installed: true, page_count: 8, title: 'book.pdf', pages: makePdfPages(8),
+    }));
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    const prefetch = vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    const viewer = (docId: number) => <I18nextProvider i18n={i18n}><PdfViewer tab={{
+      ...basePdfTab, doc_id: docId, view_state: { currentPage: 5, layout: 'single' },
+    }} /></I18nextProvider>;
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(viewer(998));
+      const tick = (ms = 180) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      const click = (id: string) => fireEvent.click(screen.getByTestId(id));
+      const batch = (pages: number[], doc = 998) => {
+        expect(prefetch).toHaveBeenCalledTimes(1);
+        expect(prefetch.mock.lastCall?.slice(0, 2)).toEqual([doc, pages]);
+        prefetch.mockClear();
+      };
+      await tick(0); await tick(); batch([6, 4, 7]); // restored page, zero-based indices
+      click('pdf-prev-page-btn'); await tick(80); click('pdf-prev-page-btn');
+      await tick(179); expect(prefetch).not.toHaveBeenCalled(); await tick(1); batch([2, 4, 1]);
+      click('pdf-next-page-btn'); await tick(); batch([5, 3, 6]);
+      click('pdf-prev-page-btn'); await tick(); batch([2, 4, 1]);
+      click('pdf-page-jump-trigger');
+      fireEvent.change(screen.getByTestId('pdf-goto-input'), { target: { value: '7' } });
+      click('pdf-goto-submit'); await tick(); batch([7, 5]); // non-adjacent jump defaults forward
+      click('pdf-prev-page-btn'); await tick(); batch([4, 6, 3]);
+      click('pdf-view-menu-btn'); click('pdf-layout-spread'); await tick(); batch([7, 3, 4]);
+      click('pdf-prev-page-btn'); await tick(); batch([1, 2, 5, 6]);
+      click('pdf-prev-page-btn'); // switch away with a batch pending
+      rerender(viewer(999)); await tick(0); await tick();
+      expect(prefetch).toHaveBeenCalledTimes(1);
+      expect(prefetch.mock.lastCall?.[0]).toBe(999);
+      expect(prefetch.mock.lastCall?.[1][0]).toBe(3); // first page of next spread, not prior cover
+    } finally { vi.useRealTimers(); }
   });
 
   it('shows on-demand PDFium install card when missing and transitions cleanly after install', async () => {

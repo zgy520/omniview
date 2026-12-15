@@ -92,6 +92,26 @@ export function findSpreadRowIndex(
   return Math.max(0, Math.min(rows.length - 1, pageIndex));
 }
 
+/** Units are page indices in single-page layouts, spread-row indices in paired layouts. */
+export function neighborPrefetchPages(
+  unit: number, direction: 1 | -1, pageCount: number, spreads?: number[][],
+): number[] {
+  const pages: number[] = [];
+  for (const offset of [direction, -direction, 2 * direction]) {
+    const neighbor = unit + offset;
+    if (neighbor < 0 || neighbor >= (spreads?.length ?? pageCount)) continue;
+    if (!spreads) {
+      pages.push(neighbor);
+      continue;
+    }
+    for (const page of spreads[neighbor]) {
+      pages.push(page);
+      if (pages.length === 4) return pages;
+    }
+  }
+  return pages;
+}
+
 /**
  * Unifies two facing pages' trimmed content boxes in two-page spread modes so left and right
  * pages share identical top/bottom vertical alignment and matching width (no jagged step).

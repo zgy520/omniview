@@ -48,6 +48,7 @@ import {
   buildSpreadRows,
   extractPdfSelectionText,
   findSpreadRowIndex,
+  neighborPrefetchPages,
   resolvePdfPaperVisual,
   smartJoinPdfSelection,
   unifySpreadPairContentBoxes,
@@ -1266,31 +1267,26 @@ export function PdfViewer({
     };
   }, [tab.doc_id, isDocReady, trimMargins, visibleIndices, splitOpen, splitPage]);
 
-  // Background adjacent page prefetch
+  // Track the last navigated unit, not the last dispatched batch: several real turns
+  // may be coalesced during the settle delay. Re-renders of the same unit keep its direction.
+  const prefetchHistory = useRef<{
+    docId: number; layout: PdfLayoutMode; coverPage: boolean; unit: number; direction: 1 | -1;
+  } | null>(null);
+  const pageCount = info?.page_count ?? 0;
   useEffect(() => {
-    if (!info || !isDocReady || info.page_count <= 1) return;
-    const candidates: number[] = [];
-    if (isSpreadLayout && spreadRows.length > 0) {
-      const curRow = findSpreadRowIndex(spreadRows, currentPage);
-      const neighborRows = [spreadRows[curRow + 1], spreadRows[curRow - 1], spreadRows[curRow + 2]];
-      for (const row of neighborRows) {
-        if (!row) continue;
-        for (const idx of row) {
-          if (idx !== currentPage && idx >= 0 && idx < info.page_count && !candidates.includes(idx)) {
-            candidates.push(idx);
-            if (candidates.length >= 4) break;
-          }
-        }
-        if (candidates.length >= 4) break;
-      }
-    } else {
-      for (const delta of [1, -1, 2]) {
-        const idx = currentPage + delta;
-        if (idx >= 0 && idx < info.page_count && !candidates.includes(idx)) {
-          candidates.push(idx);
-        }
-      }
+    if (!isDocReady || pageCount <= 1 || currentPage >= pageCount) {
+      prefetchHistory.current = null;
+      return;
     }
+    const unit = isSpreadLayout ? findSpreadRowIndex(spreadRows, currentPage) : currentPage;
+    const previous = prefetchHistory.current;
+    let direction: 1 | -1 = 1;
+    if (previous?.docId === tab.doc_id && previous.layout === layout && previous.coverPage === coverPage) {
+      if (unit === previous.unit) direction = previous.direction;
+      else if (unit === previous.unit - 1) direction = -1;
+    }
+    prefetchHistory.current = { docId: tab.doc_id, layout, coverPage, unit, direction };
+    const candidates = neighborPrefetchPages(unit, direction, pageCount, isSpreadLayout ? spreadRows : undefined);
     if (candidates.length === 0) return;
     const dpr = getDevicePixelRatioSafe();
     const scale = computeFullPageRenderScale(zoom, dpr);
@@ -1298,7 +1294,7 @@ export function PdfViewer({
       void engineClient.pdfPrefetchPages(tab.doc_id, candidates, scale, rotation);
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [tab.doc_id, info, isDocReady, currentPage, zoom, rotation, isSpreadLayout, spreadRows]);
+  }, [tab.doc_id, pageCount, isDocReady, currentPage, zoom, rotation, layout, coverPage, isSpreadLayout, spreadRows]);
 
   const rotateBy = useCallback((deltaDeg: number) => {
     setRotation((prev) => normalizeRotation(prev + deltaDeg));
