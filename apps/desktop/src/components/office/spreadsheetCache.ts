@@ -247,6 +247,9 @@ export function computeRequiredSpreadsheetChunks(input: RequiredChunksInput): Ch
 
 export class SpreadsheetChunkCache {
   private chunks = new Map<string, SheetRangeResponse>();
+  // A missing entry is unknown; null is a confirmed non-formula cell. Keep recent
+  // selections only, independently of value chunks (a 1×1 reply isn't a whole chunk).
+  private selectedFormulas = new Map<string, string | null>();
   private keyPrefix = '';
   private readonly maxChunks: number;
 
@@ -257,7 +260,7 @@ export class SpreadsheetChunkCache {
   reset(docId: number, sheetIndex: number): boolean {
     const nextPrefix = `${docId}:${sheetIndex}:`;
     if (nextPrefix !== this.keyPrefix) {
-      this.chunks.clear();
+      this.clear();
       this.keyPrefix = nextPrefix;
       return true;
     }
@@ -266,6 +269,22 @@ export class SpreadsheetChunkCache {
 
   clear(): void {
     this.chunks.clear();
+    this.selectedFormulas.clear();
+  }
+
+  formulaAt(row: number, col: number): string | null | undefined {
+    return this.selectedFormulas.get(`${row}:${col}`);
+  }
+
+  rememberFormula(row: number, col: number, text: string | null): void {
+    if (text && text.length > 4096) return; // Still display long formulas, without retaining them.
+    const key = `${row}:${col}`;
+    this.selectedFormulas.delete(key);
+    this.selectedFormulas.set(key, text);
+    if (this.selectedFormulas.size > 32) {
+      const oldest = this.selectedFormulas.keys().next().value;
+      if (oldest !== undefined) this.selectedFormulas.delete(oldest);
+    }
   }
 
   private chunkKey(chunkR: number, chunkC: number): string {

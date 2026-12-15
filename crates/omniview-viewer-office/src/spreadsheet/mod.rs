@@ -6,8 +6,8 @@ use self::numfmt::{
 };
 use self::xlsx_meta::{validate_spreadsheet_zip_if_applicable, SheetXmlMeta, WorkbookMeta};
 use crate::{
-    SheetCellStyle, SheetFormulaCell, SheetMeta, SheetRangeResponse, SheetSearchHit,
-    SheetSearchResponse,
+    SheetCellStyle, SheetFormulaCell, SheetMeta, SheetRangeArgs, SheetRangeResponse,
+    SheetSearchHit, SheetSearchResponse,
 };
 use calamine::{
     open_workbook_auto_from_rs, Data, DataRef, ExcelDateTime, ExcelDateTimeType, Reader, Sheets,
@@ -16,7 +16,8 @@ use omniview_core::{AppError, CancelToken, ReadSeek, ResourceHandle, TextChunk};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 const MAX_CACHED_SHEETS: usize = 4;
 pub const MAX_CACHED_SHEET_BYTES: usize = 32 * 1024 * 1024;
@@ -217,25 +218,77 @@ fn build_sparse_cells(mut cells: Vec<SparseEntry>, mut estimated_bytes: usize) -
 
 struct CachedSheetData {
     cells: SparseCells,
-    /// `None` = not loaded yet; `Some(None)` = load attempted, unavailable.
-    formulas: Mutex<Option<Option<Arc<SparseFormulas>>>>,
+    /// Uninitialized until requested. A cancelled scan never initializes this cell.
+    formulas: OnceLock<Option<Arc<SparseFormulas>>>,
     meta: SheetXmlMeta,
     estimated_bytes: AtomicUsize,
 }
 
-impl CachedSheetData {
-    fn formulas_loaded(&self) -> bool {
-        self.formulas
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_some()
+type FormulaIndex = Option<Arc<SparseFormulas>>;
+
+#[derive(Clone)]
+enum ScanState {
+    Running,
+    Finished(FormulaIndex),
+    Retry,
+}
+
+struct FormulaFlight {
+    sheet: usize,
+    epoch: u64,
+    outcome: Mutex<ScanState>,
+    done: Condvar,
+}
+
+impl FormulaFlight {
+    fn wait(&self, cancel: &CancelToken) -> Result<ScanState, AppError> {
+        let mut outcome = self.outcome.lock().unwrap_or_else(|p| p.into_inner());
+        while matches!(*outcome, ScanState::Running) {
+            check_range_cancel(cancel)?;
+            outcome = self
+                .done
+                .wait_timeout(outcome, Duration::from_millis(10))
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        check_range_cancel(cancel)?;
+        Ok(outcome.clone())
     }
-    fn formulas(&self) -> Option<Arc<SparseFormulas>> {
-        self.formulas
+}
+
+// Loan the workbook reader to a single formula scanner. Cached viewport reads never need
+// this reader; a concurrent miss can reopen via ResourceHandle. Return it even on errors,
+// unless the session was trimmed or a different reader has already been installed.
+struct FormulaLoan<'a> {
+    state: &'a Mutex<WorkbookState>,
+    flight: Arc<FormulaFlight>,
+    reader: Option<Sheets<ResourceReadSeek>>,
+}
+
+impl Drop for FormulaLoan<'_> {
+    fn drop(&mut self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.epoch == self.flight.epoch && state.workbook.is_none() {
+            state.workbook = self.reader.take();
+        }
+        state.flight = None;
+        let mut outcome = self
+            .flight
+            .outcome
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .flatten()
+            .unwrap_or_else(|p| p.into_inner());
+        if matches!(*outcome, ScanState::Running) {
+            *outcome = ScanState::Retry;
+        }
+        self.flight.done.notify_all();
+    }
+}
+
+fn check_range_cancel(cancel: &CancelToken) -> Result<(), AppError> {
+    if cancel.is_cancelled() {
+        Err(AppError::internal("sheet range cancelled"))
+    } else {
+        Ok(())
     }
 }
 
@@ -251,6 +304,8 @@ fn estimate_meta_bytes(meta: &SheetXmlMeta) -> usize {
 }
 
 struct WorkbookState {
+    flight: Option<Arc<FormulaFlight>>,
+    epoch: u64,
     workbook: Option<Sheets<ResourceReadSeek>>,
     sheet_names: Vec<String>,
     cached_sheets: HashMap<usize, Arc<CachedSheetData>>,
@@ -265,12 +320,7 @@ impl WorkbookState {
         resource: &Arc<dyn ResourceHandle>,
     ) -> Result<&mut Sheets<ResourceReadSeek>, AppError> {
         if self.workbook.is_none() {
-            validate_spreadsheet_zip_if_applicable(resource.as_ref())?;
-            let wb = open_workbook_auto_from_rs(ResourceReadSeek::new(Arc::clone(resource)))
-                .map_err(|_| {
-                    AppError::corrupted_document("failed to reopen spreadsheet workbook")
-                })?;
-            self.workbook = Some(wb);
+            self.workbook = Some(Self::reopen(resource)?);
         }
         self.workbook
             .as_mut()
@@ -282,6 +332,12 @@ impl WorkbookState {
             self.lru_order.remove(pos);
         }
         self.lru_order.push_back(idx);
+    }
+
+    fn reopen(resource: &Arc<dyn ResourceHandle>) -> Result<Sheets<ResourceReadSeek>, AppError> {
+        validate_spreadsheet_zip_if_applicable(resource.as_ref())?;
+        open_workbook_auto_from_rs(ResourceReadSeek::new(Arc::clone(resource)))
+            .map_err(|_| AppError::corrupted_document("failed to reopen spreadsheet workbook"))
     }
 
     /// Insert under a hard byte budget: a single sheet larger than the whole
@@ -401,7 +457,11 @@ fn load_sheet_cells(
     Ok(build_sparse_cells(cells, est_bytes))
 }
 
-fn load_sheet_formulas(wb: &mut Sheets<ResourceReadSeek>, name: &str) -> Option<SparseFormulas> {
+fn load_sheet_formulas(
+    wb: &mut Sheets<ResourceReadSeek>,
+    name: &str,
+    cancel: &CancelToken,
+) -> Option<SparseFormulas> {
     let mut cells: Vec<((u32, u32), String)> = Vec::new();
     let mut est_bytes = 0usize;
     let mut push = |pos: (u32, u32), val: String, cells: &mut Vec<((u32, u32), String)>| {
@@ -413,6 +473,9 @@ fn load_sheet_formulas(wb: &mut Sheets<ResourceReadSeek>, name: &str) -> Option<
         Sheets::Xlsx(xlsx) => {
             let mut reader = xlsx.worksheet_cells_reader(name).ok()?;
             loop {
+                if cancel.is_cancelled() {
+                    return None;
+                }
                 match reader.next_formula() {
                     Ok(Some(cell)) => {
                         if cell.get_value().is_empty() {
@@ -430,6 +493,9 @@ fn load_sheet_formulas(wb: &mut Sheets<ResourceReadSeek>, name: &str) -> Option<
         Sheets::Xlsb(xlsb) => {
             let mut reader = xlsb.worksheet_cells_reader(name).ok()?;
             loop {
+                if cancel.is_cancelled() {
+                    return None;
+                }
                 match reader.next_formula() {
                     Ok(Some(cell)) => {
                         if cell.get_value().is_empty() {
@@ -452,6 +518,9 @@ fn load_sheet_formulas(wb: &mut Sheets<ResourceReadSeek>, name: &str) -> Option<
             }
             let (start_r, start_c) = range.start().unwrap_or((0, 0));
             for (rel_r, rel_c, f) in range.used_cells() {
+                if cancel.is_cancelled() {
+                    return None;
+                }
                 if f.is_empty() {
                     continue;
                 }
@@ -525,7 +594,7 @@ impl SpreadsheetDoc {
                 0,
                 Arc::new(CachedSheetData {
                     cells: first_cells,
-                    formulas: Mutex::new(None),
+                    formulas: OnceLock::new(),
                     meta: first_meta,
                     estimated_bytes: AtomicUsize::new(first_bytes),
                 }),
@@ -562,6 +631,8 @@ impl SpreadsheetDoc {
         Ok(Self {
             resource,
             state: Mutex::new(WorkbookState {
+                flight: None,
+                epoch: 0,
                 workbook: Some(workbook),
                 sheet_names,
                 cached_sheets,
@@ -640,7 +711,7 @@ impl SpreadsheetDoc {
             .saturating_add(estimate_meta_bytes(&meta));
         let data = Arc::new(CachedSheetData {
             cells,
-            formulas: Mutex::new(None),
+            formulas: OnceLock::new(),
             meta,
             estimated_bytes: AtomicUsize::new(estimated_bytes),
         });
@@ -651,37 +722,78 @@ impl SpreadsheetDoc {
 
     fn ensure_sheet_formulas_loaded(
         &self,
-        guard: &mut WorkbookState,
         sheet_index: usize,
+        name: &str,
+        epoch: u64,
         cached: &Arc<CachedSheetData>,
-    ) -> Result<Option<Arc<SparseFormulas>>, AppError> {
-        if cached.formulas_loaded() {
-            return Ok(cached.formulas());
-        }
+        cancel: &CancelToken,
+    ) -> Result<FormulaIndex, AppError> {
         if cached.meta.parsed_xml && !cached.meta.has_formulas {
-            // Sheet XML pre-scan saw zero `<f>` tags; skip re-parsing workbook formulas.
-            *cached.formulas.lock().unwrap_or_else(|p| p.into_inner()) = Some(None);
+            cached.formulas.get_or_init(|| None);
             return Ok(None);
         }
-        let name = guard.sheet_names.get(sheet_index).cloned().ok_or_else(|| {
-            AppError::internal(format!("sheet index {sheet_index} out of bounds"))
-        })?;
-        let formulas = {
-            let wb = guard.ensure_workbook(&self.resource)?;
-            load_sheet_formulas(wb, &name).map(Arc::new)
+        let mut loan = loop {
+            check_range_cancel(cancel)?;
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(result) = cached.formulas.get() {
+                return Ok(result.clone());
+            }
+            if let Some(flight) = guard.flight.clone() {
+                drop(guard);
+                let result = flight.wait(cancel)?;
+                if flight.sheet == sheet_index && flight.epoch == epoch {
+                    if let ScanState::Finished(index) = result {
+                        return Ok(index);
+                    }
+                }
+                continue;
+            }
+            let flight = Arc::new(FormulaFlight {
+                sheet: sheet_index,
+                epoch,
+                outcome: Mutex::new(ScanState::Running),
+                done: Condvar::new(),
+            });
+            guard.flight = Some(flight.clone());
+            break FormulaLoan {
+                state: &self.state,
+                flight,
+                reader: if guard.epoch == epoch {
+                    guard.workbook.take()
+                } else {
+                    None
+                },
+            };
         };
-        // Hard budget: formulas that would push the resident cache over the
-        // cap are used for this request only, not retained.
+        if loan.reader.is_none() {
+            loan.reader = Some(WorkbookState::reopen(&self.resource)?);
+        }
+        let formulas = load_sheet_formulas(
+            loan.reader.as_mut().expect("reader initialized"),
+            name,
+            cancel,
+        )
+        .map(Arc::new);
+        check_range_cancel(cancel)?;
         let formula_bytes = formulas.as_ref().map_or(0, |f| f.estimated_bytes);
-        let retain = guard.cached_sheets.contains_key(&sheet_index)
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let retain = guard
+            .cached_sheets
+            .get(&sheet_index)
+            .is_some_and(|s| Arc::ptr_eq(s, cached))
             && guard.total_cached_bytes.saturating_add(formula_bytes) <= guard.max_cached_bytes;
         if retain {
-            *cached.formulas.lock().unwrap_or_else(|p| p.into_inner()) = Some(formulas.clone());
+            let _ = cached.formulas.set(formulas.clone());
             cached
                 .estimated_bytes
                 .fetch_add(formula_bytes, Ordering::Relaxed);
             guard.total_cached_bytes = guard.total_cached_bytes.saturating_add(formula_bytes);
         }
+        *loan
+            .flight
+            .outcome
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = ScanState::Finished(formulas.clone());
         Ok(formulas)
     }
 
@@ -693,13 +805,43 @@ impl SpreadsheetDoc {
         col_start: usize,
         col_count: usize,
     ) -> Result<SheetRangeResponse, AppError> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (sheet_name, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
-        let sheet_formulas = self.ensure_sheet_formulas_loaded(&mut guard, sheet_index, &cached)?;
-        drop(guard);
+        self.read_window(
+            &SheetRangeArgs {
+                sheet_index,
+                row_start,
+                row_count,
+                col_start,
+                col_count,
+                include_formulas: true,
+            },
+            &CancelToken::new(),
+        )
+    }
+
+    pub(crate) fn read_window(
+        &self,
+        args: &SheetRangeArgs,
+        cancel: &CancelToken,
+    ) -> Result<SheetRangeResponse, AppError> {
+        let SheetRangeArgs {
+            sheet_index,
+            row_start,
+            row_count,
+            col_start,
+            col_count,
+            include_formulas,
+        } = *args;
+        check_range_cancel(cancel)?;
+        let (sheet_name, cached, epoch) = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let (name, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+            (name, cached, guard.epoch)
+        };
+        let sheet_formulas = if include_formulas {
+            self.ensure_sheet_formulas_loaded(sheet_index, &sheet_name, epoch, &cached, cancel)?
+        } else {
+            None
+        };
 
         let (total_rows, total_cols) = cached.cells.total_bounds();
         let row_end =
@@ -716,6 +858,7 @@ impl SpreadsheetDoc {
             vec![self.wb_meta.styles.first().cloned().unwrap_or_default()];
 
         for r in row_start..row_end {
+            check_range_cancel(cancel)?;
             let mut used = cached
                 .cells
                 .entries_from(r as u32, col_start as u32)
@@ -987,6 +1130,7 @@ impl SpreadsheetDoc {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.cached_sheets.clear();
+        guard.epoch = guard.epoch.wrapping_add(1);
         guard.lru_order.clear();
         guard.total_cached_bytes = 0;
         guard.workbook = None;
@@ -1026,7 +1170,7 @@ impl SpreadsheetDoc {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .cached_sheets
             .get(&sheet_index)
-            .is_some_and(|c| c.formulas_loaded())
+            .is_some_and(|c| c.formulas.get().is_some())
     }
 }
 
@@ -1750,6 +1894,147 @@ mod tests {
             "non-first sheet complexity must refresh: {:?}",
             doc.complex_element_reasons()
         );
+    }
+
+    #[test]
+    fn deferred_values_and_shared_formulas_round_trip_independently() {
+        let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+          <row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B2" si="0">A1+1</f><v>2</v></c></row>
+          <row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" si="0"/><v>3</v></c></row>
+          </sheetData></worksheet>"#;
+        let doc = SpreadsheetDoc::open(build_xlsx_with_sheets(&[sheet], &[])).unwrap();
+        let mut args = SheetRangeArgs {
+            sheet_index: 0,
+            row_start: 0,
+            row_count: 2,
+            col_start: 0,
+            col_count: 2,
+            include_formulas: false,
+        };
+        let values = doc.read_window(&args, &CancelToken::new()).unwrap();
+        assert_eq!(values.rows, [["1", "2"], ["2", "3"]]);
+        assert!(values.formulas.is_empty());
+        assert!(!doc.is_sheet_formulas_loaded(0));
+        args.include_formulas = true;
+        let full = doc.read_window(&args, &CancelToken::new()).unwrap();
+        assert_eq!(
+            full.formulas
+                .iter()
+                .map(|f| f.formula.as_str())
+                .collect::<Vec<_>>(),
+            ["=A1+1", "=A2+1"]
+        );
+        assert_eq!(full.rows, values.rows);
+        args.include_formulas = false;
+        assert!(doc
+            .read_window(&args, &CancelToken::new())
+            .unwrap()
+            .formulas
+            .is_empty());
+    }
+
+    #[test]
+    fn formula_flight_allows_scroll_shares_results_and_survives_cancel_or_trim() {
+        use std::sync::mpsc::{channel, Receiver, Sender};
+        struct PausedResource {
+            inner: Arc<dyn ResourceHandle>,
+            pause: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+        }
+        impl ResourceHandle for PausedResource {
+            fn uri(&self) -> &ResourceUri {
+                self.inner.uri()
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                self.inner.size_bytes()
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                self.inner.open_reader()
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                let pause = self.pause.lock().unwrap().take();
+                if let Some((entered, resume)) = pause {
+                    entered.send(()).unwrap();
+                    resume
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("formula I/O must not block viewport");
+                }
+                self.inner.open_seekable_reader()
+            }
+        }
+        for cancel_first in [true, false] {
+            let handle = Arc::new(PausedResource {
+                inner: build_rich_xlsx(),
+                pause: Mutex::new(None),
+            });
+            let doc = SpreadsheetDoc::open(handle.clone()).unwrap();
+            let args = SheetRangeArgs {
+                sheet_index: 0,
+                row_start: 0,
+                row_count: 4,
+                col_start: 0,
+                col_count: 4,
+                include_formulas: false,
+            };
+            let expected = doc.read_window(&args, &CancelToken::new()).unwrap();
+            let cancel = CancelToken::new();
+            doc.state.lock().unwrap().workbook = None;
+            let (entered, started) = channel();
+            let (resume, blocked) = channel();
+            *handle.pause.lock().unwrap() = Some((entered, blocked));
+            std::thread::scope(|scope| {
+                let leader = scope.spawn(|| {
+                    doc.read_window(
+                        &SheetRangeArgs {
+                            include_formulas: true,
+                            ..args
+                        },
+                        &cancel,
+                    )
+                });
+                started.recv_timeout(Duration::from_secs(5)).unwrap();
+                let scroll = doc.read_window(&args, &CancelToken::new()).unwrap();
+                assert_eq!(scroll.rows, expected.rows);
+                assert!(scroll.formulas.is_empty());
+                let waiter = scope.spawn(|| {
+                    doc.read_window(
+                        &SheetRangeArgs {
+                            include_formulas: true,
+                            ..args
+                        },
+                        &CancelToken::new(),
+                    )
+                });
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while Arc::strong_count(doc.state.lock().unwrap().flight.as_ref().unwrap()) < 3 {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "second formula request did not join"
+                    );
+                    std::thread::yield_now();
+                }
+                if cancel_first {
+                    cancel.cancel();
+                } else {
+                    doc.trim_caches();
+                }
+                resume.send(()).unwrap();
+                let first = leader.join().unwrap();
+                if cancel_first {
+                    assert!(first.is_err());
+                } else {
+                    assert_eq!(first.unwrap().formulas[0].formula, "=1000+234.5");
+                }
+                assert_eq!(
+                    waiter.join().unwrap().unwrap().formulas[0].formula,
+                    "=1000+234.5"
+                );
+            });
+            assert_eq!(doc.is_sheet_formulas_loaded(0), cancel_first);
+            assert_eq!(doc.has_open_workbook(), cancel_first);
+        }
     }
 
     #[test]

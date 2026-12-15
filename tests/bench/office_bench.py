@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import statistics
 import subprocess
@@ -37,6 +38,7 @@ def ensure_bench_fixtures() -> None:
         OFFICE_DIR / "document_rich.docx",
         OFFICE_DIR / "slides_rich.pptx",
         OFFICE_DIR / "large_100k.xlsx",
+        *(OFFICE_DIR / f"formula_100k_{kind}.xlsx" for kind in ("plain", "last", "dense")),
     ]
     if all(p.is_file() for p in required):
         return
@@ -55,10 +57,11 @@ def ensure_bench_fixtures() -> None:
     )
 
 
-def run_once(exe: Path) -> dict[str, float]:
+def run_once(exe: Path, test: str = "bench_office_rich_and_100k_latency", **env: str) -> dict[str, float]:
     proc = subprocess.Popen(
-        [str(exe), "bench_office_rich_and_100k_latency", "--exact", "--ignored", "--nocapture"],
+        [str(exe), test, "--exact", "--ignored", "--nocapture"],
         cwd=ROOT,
+        env={**os.environ, **env},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -84,10 +87,26 @@ def main() -> int:
     parser.add_argument("--runs", type=int, default=3, help="Number of measurement runs (median printed)")
     parser.add_argument("--debug", action="store_true", help="Run debug build instead of --release")
     parser.add_argument("--compare-exe", type=Path, help="Saved baseline integration test binary")
+    parser.add_argument("--formula-windows", action="store_true", help="Compare default and deferred formula reads on three XLSX fixtures")
     args = parser.parse_args()
 
     ensure_bench_fixtures()
     exe = build_bench_binary(release=not args.debug)
+    if args.formula_windows:
+        if args.compare_exe:
+            parser.error("--formula-windows compares both request modes in the same build")
+        results = {}
+        for i in range(max(1, args.runs)):
+            for case in ("plain", "last", "dense"):
+                for mode in (("legacy", "deferred") if i % 2 == 0 else ("deferred", "legacy")):
+                    row = run_once(exe, "bench_xlsx_formula_windows", OV_FORMULA_CASE=case, OV_FORMULA_MODE=mode)
+                    results.setdefault(f"{case}_{mode}", []).append(row)
+        summary = {key: {k: round(statistics.median(row[k] for row in rows), 2) for k in rows[0]} for key, rows in results.items()}
+        out = GEN_DIR / "bench" / "xlsx_formula_windows.json"
+        out.parent.mkdir(exist_ok=True, parents=True)
+        out.write_text(json.dumps({"runs": results, "median": summary}, indent=2), encoding="utf-8")
+        print(json.dumps(summary, indent=2))
+        return 0
     runs, baseline = [], []
     for i in range(max(1, args.runs)):
         if args.compare_exe and i % 2 == 0:

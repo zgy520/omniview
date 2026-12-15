@@ -2699,6 +2699,84 @@ fn bench_office_rich_and_100k_latency() {
 
 #[test]
 #[ignore]
+fn bench_xlsx_formula_windows() {
+    // Each invocation is a fresh process; the Python runner measures peak working set.
+    let case = std::env::var("OV_FORMULA_CASE").unwrap_or_else(|_| "dense".into());
+    assert!(matches!(case.as_str(), "plain" | "last" | "dense"));
+    let deferred = std::env::var("OV_FORMULA_MODE").as_deref() == Ok("deferred");
+    let uri = uri_from_local_path(
+        &require_generated_dir(Some("offices")).join(format!("formula_100k_{case}.xlsx")),
+    )
+    .unwrap();
+    let root = std::env::temp_dir().join(format!("omniview_formula_bench_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let engine = new_engine(
+        Arc::new(TestHost { root: root.clone() }),
+        Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        }),
+    )
+    .unwrap();
+    let start = Instant::now();
+    let doc = engine.doc_open(uri.as_str()).unwrap();
+    let _info = engine.office_get_info(doc.doc_id).unwrap();
+    let read = |row, col, rows, cols, formulas: bool, id| {
+        let mut payload = serde_json::json!({ "sheet_index": 0, "row_start": row, "col_start": col, "row_count": rows, "col_count": cols });
+        if !formulas {
+            payload["include_formulas"] = false.into();
+        }
+        let res = engine
+            .doc_invoke(doc.doc_id, "office.sheet_range", payload, id)
+            .unwrap();
+        serde_json::from_value::<SheetRangeResponse>(res).unwrap()
+    };
+    let open = Instant::now();
+    let first = read(0, 0, 64, 2, !deferred, 1);
+    let ready = Instant::now();
+    assert_eq!(first.rows[63], ["64", "65"]);
+    assert_eq!(
+        first.formulas.len(),
+        if !deferred && case == "dense" { 64 } else { 0 }
+    );
+    let (selected, scroll, overlap) = std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let query = scope.spawn(move || {
+            let t = Instant::now();
+            tx.send(()).unwrap();
+            let cell = read(99_999, 1, 1, 1, true, 2);
+            let elapsed = t.elapsed();
+            assert_eq!(cell.rows[0][0], "100001");
+            if case == "plain" {
+                assert!(cell.formulas.is_empty());
+            } else {
+                assert_eq!(cell.formulas[0].formula, "=A100000+1");
+            }
+            elapsed
+        });
+        rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        let overlap = !query.is_finished();
+        let t = Instant::now();
+        let window = read(50_000, 0, 64, 2, !deferred, 3);
+        let scroll = t.elapsed();
+        assert_eq!(window.rows[0], ["50001", "50002"]);
+        (query.join().unwrap(), scroll, overlap)
+    });
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    println!(
+        "OV_OFFICE_BENCH_JSON={}",
+        serde_json::json!({
+            "open_ms": ms(open-start), "first_window_ms": ms(ready-open), "open_to_values_ms": ms(ready-start),
+            "selected_formula_ms": ms(selected), "scroll_ms": ms(scroll), "scroll_started_during_lookup": u8::from(overlap),
+        })
+    );
+    engine.doc_close(doc.doc_id).unwrap();
+    drop(engine);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+#[ignore]
 fn bench_reader_cross_format_suite() {
     fn round2(ms: f64) -> f64 {
         (ms * 100.0).round() / 100.0

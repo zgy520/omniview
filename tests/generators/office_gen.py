@@ -152,6 +152,15 @@ def _build_large_100k_xlsx(target: Path) -> None:
     _build_xlsx(target, [("Bench100K", sheet_bytes)])
 
 
+def _build_formula_window_xlsx(target: Path, distribution: str) -> None:
+    parts = ['<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>']
+    for row in range(1, 100_001):
+        formula = f"<f>A{row}+1</f>" if distribution == "dense" or (distribution == "last" and row == 100_000) else ""
+        parts.append(f'<row r="{row}"><c r="A{row}"><v>{row}</v></c><c r="B{row}">{formula}<v>{row+1}</v></c></row>')
+    parts.append('</sheetData></worksheet>')
+    _build_xlsx(target, [("Sheet1", "".join(parts).encode())])
+
+
 def _build_sample_docx(target: Path) -> None:
     png_bytes = _make_png_16x16(36, 128, 224)
     doc_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -871,5 +880,9 @@ def generate_office_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
     if profile == "bench":
         _build_large_100k_xlsx(office_dir / "large_100k.xlsx")
         record("large_100k.xlsx")
+        for distribution in ("plain", "last", "dense"):
+            name = f"formula_100k_{distribution}.xlsx"
+            _build_formula_window_xlsx(office_dir / name, distribution)
+            record(name)
 
     return records

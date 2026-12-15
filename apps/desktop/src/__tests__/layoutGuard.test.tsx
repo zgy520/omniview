@@ -664,10 +664,12 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       freeze_rows: 0,
       freeze_cols: 0,
     });
+    vi.spyOn(engineClient, 'officeCellFormula').mockResolvedValue(`=SUM(${LONG_KEY})`);
     const sheet = await renderWithI18n(<OfficeViewer tab={officeTab} />);
     await waitFor(() => {
       expect(screen.getByTestId('office-cell-value')).toHaveTextContent(LONG_VALUE);
     });
+    expect(await screen.findByTestId('office-cell-formula')).toHaveTextContent(LONG_KEY);
     assertNoLayoutViolations();
     sheet.unmount();
 

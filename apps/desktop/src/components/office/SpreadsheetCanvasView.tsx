@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { engineClient } from '../../services/engineClient';
+import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import {
   DISMISS_PRIORITY,
   isZoomInShortcut,
@@ -161,6 +161,7 @@ export function SpreadsheetCanvasView({
 
   const selectedRow = selection.startRow;
   const selectedCol = selection.startCol;
+  const deferredFormulas = info.format_ext === 'xlsx' || info.format_ext === 'xlsm';
   const normSel = useMemo(() => normalizeSelection(selection), [selection]);
 
   const sheetKey = `${docId}:${sheetIndex}`;
@@ -444,6 +445,7 @@ export function SpreadsheetCanvasView({
           CHUNK_ROWS,
           cc * CHUNK_COLS,
           CHUNK_COLS,
+          deferredFormulas ? false : undefined,
         )
         .then((res) => {
           if (inFlightRef.current.get(k) === req) {
@@ -463,7 +465,7 @@ export function SpreadsheetCanvasView({
       inFlightRef.current.set(k, req);
       return req;
     },
-    [docId, sheetIndex, ingestChunk],
+    [docId, sheetIndex, ingestChunk, deferredFormulas],
   );
 
   // Fetch missing fixed chunks covering the active viewport, frozen panes,
@@ -500,6 +502,41 @@ export function SpreadsheetCanvasView({
     () => lookupCell(selectedRow, selectedCol),
     [lookupCell, selectedRow, selectedCol, paintTick],
   );
+
+  // Formula responses are single cells, never value chunks. Keep the identity on the
+  // result so even the render before effect cleanup cannot show the previous selection.
+  const selectionKey = `${sheetKey}:${selectedRow}:${selectedCol}`;
+  const knownFormula = chunkCacheRef.current.formulaAt(selectedRow, selectedCol);
+  const [formulaResult, setFormulaResult] = useState<{ key: string; text: string | null; failed?: boolean } | null>(null);
+  const [formulaRetry, setFormulaRetry] = useState(0);
+  useEffect(() => {
+    if (!deferredFormulas || !selectedCellInfo.loaded || knownFormula !== undefined) return;
+    let live = true;
+    let pendingId: number | undefined;
+    // Let the value paint first and coalesce arrow-key repeats before scanning a cold sheet.
+    const timer = window.setTimeout(() => {
+      pendingId = nextEngineRequestId();
+      void engineClient.officeCellFormula(docId, sheetIndex, selectedRow, selectedCol, pendingId)
+        .then((text) => {
+          pendingId = undefined;
+          if (!live || sheetKeyRef.current !== sheetKey) return;
+          chunkCacheRef.current.rememberFormula(selectedRow, selectedCol, text);
+          setFormulaResult({ key: selectionKey, text });
+        })
+        .catch(() => {
+          pendingId = undefined;
+          if (live) setFormulaResult({ key: selectionKey, text: null, failed: true });
+        });
+    }, 40);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+      if (pendingId !== undefined) void engineClient.requestCancel(pendingId).catch(() => {});
+    };
+  }, [deferredFormulas, docId, sheetIndex, sheetKey, selectedRow, selectedCol, selectionKey, selectedCellInfo.loaded, formulaRetry, knownFormula]);
+  const currentFormula = deferredFormulas
+    ? (knownFormula !== undefined ? knownFormula : formulaResult?.key === selectionKey ? formulaResult.text : null)
+    : selectedCellInfo.formula;
 
   const selectionLoaded = useMemo(
     () => chunkCacheRef.current.isRangeLoaded(normSel, totalRows, totalCols),
@@ -1517,13 +1554,20 @@ export function SpreadsheetCanvasView({
                 {cellRefLabel}
               </button>
             )}
-            {selectedCellInfo.formula && (
+            {currentFormula && (
               <span
                 data-testid="office-cell-formula"
-                className="max-w-xs shrink-0 truncate rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-accent-soft)] px-2 py-0.5 font-mono text-[11px] text-[var(--ov-fg)]"
+                title={currentFormula}
+                className="min-w-0 max-w-xs truncate rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-accent-soft)] px-2 py-0.5 font-mono text-[11px] text-[var(--ov-fg)]"
               >
-                {selectedCellInfo.formula}
+                {currentFormula}
               </span>
+            )}
+            {deferredFormulas && formulaResult?.key === selectionKey && formulaResult.failed && (
+              <button type="button" title={t('office_viewer.load_failed')} className="ov-btn-ghost"
+                onClick={() => { setFormulaResult(null); setFormulaRetry((n) => n + 1); }}>
+                {t('office_viewer.retry')}
+              </button>
             )}
             {copyNotice && (
               <span data-testid="office-copy-notice" className="shrink-0 text-[11px] text-[var(--ov-muted)]">

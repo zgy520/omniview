@@ -30,7 +30,7 @@ export type PptxSearchResponse = { hits: Array<PptxSearchHit>, total_hits: numbe
 
 export type OfficeDocumentInfo = { kind: OfficeKind, title: string, format_ext: string, has_complex_elements: boolean, complex_element_reasons: Array<string>, sheets: Array<SheetMeta>, docx_outline: Array<DocxOutlineItem>, docx_page_layout: DocxPageLayout | null, slide_count: number, slides: Array<PptxSlideSummary>, aspect_ratio: number, canvas_width: number, canvas_height: number, };
 
-export type SheetRangeArgs = { sheet_index: number, row_start: number, row_count: number, col_start: number, col_count: number, };
+export type SheetRangeArgs = { sheet_index: number, row_start: number, row_count: number, col_start: number, col_count: number, include_formulas?: boolean, };
 
 export type GetSlideArgs = { slide_index: number, };
 

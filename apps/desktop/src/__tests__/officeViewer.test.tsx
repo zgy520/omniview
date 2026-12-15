@@ -93,11 +93,43 @@ function makeSheetRange(overrides: Partial<SheetRangeResponse>): SheetRangeRespo
 describe('OfficeViewer component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(engineClient, 'officeCellFormula').mockResolvedValue(null);
     useAppStore.setState({
       tabs: [],
       activeDocId: null,
       viewerStates: {},
     });
+  });
+
+  it('shows values while formulas are pending and cancels stale cell, sheet and unmount requests', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(makeOfficeInfo({ sheets: ['One','Two'].map((name, index) => ({ name, index, row_count: 2, col_count: 2, hidden: false })) }));
+    vi.spyOn(engineClient, 'officeSheetRange').mockImplementation(async (_d, sheet) => makeSheetRange({
+      sheet_index: sheet, rows: sheet ? [['Next', 'Sheet2']] : [['First', 'Second']],
+    }));
+    const pending: Array<(s: string) => void> = [];
+    const formula = vi.mocked(engineClient.officeCellFormula).mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    const cancel = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    const { unmount } = render(<I18nextProvider i18n={i18n}><OfficeViewer tab={baseOfficeTab} /></I18nextProvider>);
+    await waitFor(() => expect(formula).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('office-cell-value')).toHaveTextContent('First');
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(screen.getByTestId('office-cell-value')).toHaveTextContent('Second');
+    await waitFor(() => expect(formula).toHaveBeenCalledTimes(2));
+    expect(cancel).toHaveBeenCalledWith(formula.mock.calls[0][4]);
+    await act(async () => pending[0]('=OLD_CELL'));
+    expect(screen.queryByTestId('office-cell-formula')).toBeNull();
+    fireEvent.click(screen.getByText('Two'));
+    await waitFor(() => expect(formula).toHaveBeenCalledTimes(3));
+    expect(cancel).toHaveBeenCalledWith(formula.mock.calls[1][4]);
+    await act(async () => pending[2]('=CURRENT'));
+    await act(async () => pending[1]('=OLD_SHEET'));
+    expect(screen.getByTestId('office-cell-formula')).toHaveTextContent('=CURRENT');
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => expect(formula).toHaveBeenCalledTimes(4));
+    unmount();
+    expect(cancel).toHaveBeenCalledWith(formula.mock.calls[3][4]);
+    await act(async () => pending[3]('=CLOSED'));
   });
 
   it('renders spreadsheet Canvas grid, multi-sheet switching, formulas, sheet search, selection stats, and copy', async () => {
@@ -135,7 +167,6 @@ describe('OfficeViewer component', () => {
                 [1, 1, 2, 2],
                 [1, 1, 2, 2],
               ],
-              formulas: [{ row: 2, col: 2, formula: 'SUM(C2:C2)' }],
               freeze_rows: 1,
             })
           : makeSheetRange({
@@ -149,6 +180,8 @@ describe('OfficeViewer component', () => {
               ],
             }),
       );
+    vi.mocked(engineClient.officeCellFormula).mockImplementation(async (_doc, sheet, r, c) =>
+      sheet === 0 && r === 2 && c === 2 ? '=SUM(C2:C2)' : null);
     const searchSpy = vi.spyOn(engineClient, 'officeSearchSheet').mockResolvedValue({
       hits: [{ row: 1, col: 2, value: '1280' }],
       total_hits: 1,
@@ -203,7 +236,7 @@ describe('OfficeViewer component', () => {
     // Switch sheet; default app action lives in shell File/Context menus, not in Spreadsheet toolbar
     fireEvent.click(screen.getByText('Metrics'));
     expect(await screen.findByText('Metric')).toBeInTheDocument();
-    expect(rangeSpy).toHaveBeenCalledWith(40, 1, 0, expect.any(Number), 0, expect.any(Number));
+    expect(rangeSpy).toHaveBeenCalledWith(40, 1, 0, expect.any(Number), 0, expect.any(Number), false);
     expect(screen.queryByTestId('office-open-default-btn')).not.toBeInTheDocument();
     expect(openDefaultSpy).not.toHaveBeenCalled();
 
@@ -870,7 +903,7 @@ describe('OfficeViewer component', () => {
       expect(screen.getByTestId('office-cell-value')).toHaveTextContent('R1C1');
     });
     expect(rangeSpy).toHaveBeenCalledTimes(1);
-    expect(rangeSpy).toHaveBeenLastCalledWith(70, 0, 0, CHUNK_ROWS, 0, CHUNK_COLS);
+    expect(rangeSpy).toHaveBeenLastCalledWith(70, 0, 0, CHUNK_ROWS, 0, CHUNK_COLS, false);
 
     // Search R65C1 -> jumps to A65 (row 64, rowStart 62 -> spans chunks (0,0) and (1,0))
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
@@ -885,7 +918,7 @@ describe('OfficeViewer component', () => {
     });
     // Chunk (0,0) was already cached: only (1,0) should have been fetched.
     expect(rangeSpy).toHaveBeenCalledTimes(2);
-    expect(rangeSpy).toHaveBeenLastCalledWith(70, 0, CHUNK_ROWS, CHUNK_ROWS, 0, CHUNK_COLS);
+    expect(rangeSpy).toHaveBeenLastCalledWith(70, 0, CHUNK_ROWS, CHUNK_ROWS, 0, CHUNK_COLS, false);
 
     fireEvent.click(screen.getByTestId('xlsx-copy-cell-btn'));
     await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith('R65C1'));

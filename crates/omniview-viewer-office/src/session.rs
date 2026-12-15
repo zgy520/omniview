@@ -230,14 +230,12 @@ impl OfficeViewerSession {
     pub fn read_sheet_range_args(
         &self,
         args: SheetRangeArgs,
+        ctx: &InvokeContext<'_>,
     ) -> Result<SheetRangeResponse, AppError> {
-        self.read_sheet_range(
-            args.sheet_index,
-            args.row_start,
-            args.row_count,
-            args.col_start,
-            args.col_count,
-        )
+        match &self.backend {
+            OfficeBackend::Spreadsheet(s) => s.read_window(&args, &ctx.cancel),
+            _ => Err(AppError::unsupported_format()),
+        }
     }
 
     pub fn get_slide_args(&self, args: GetSlideArgs) -> Result<PptxSlideContent, AppError> {
@@ -310,6 +308,13 @@ pub struct SheetRangeArgs {
     pub row_count: usize,
     pub col_start: usize,
     pub col_count: usize,
+    #[serde(default = "default_include_formulas")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<bool>", optional))]
+    pub include_formulas: bool,
+}
+
+fn default_include_formulas() -> bool {
+    true
 }
 
 impl SheetRangeArgs {
@@ -421,7 +426,7 @@ impl DocumentSession for OfficeViewerSession {
             SheetRangeArgs::ACTION => {
                 let args: SheetRangeArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid office.sheet_range: {e}")))?;
-                to_json(serde_json::to_value(self.read_sheet_range_args(args)?))
+                to_json(serde_json::to_value(self.read_sheet_range_args(args, ctx)?))
             }
             GetSlideArgs::ACTION => {
                 let args: GetSlideArgs = serde_json::from_value(payload)

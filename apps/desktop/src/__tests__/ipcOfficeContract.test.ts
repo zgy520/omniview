@@ -46,6 +46,8 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
       { index: 1, name: 'Metrics', row_count: 0, col_count: 0, hidden: false },
     ]);
 
+    const values = await officeClient.officeSheetRange(doc.doc_id, 0, 0, 10, 0, 10, false);
+    expect(values.formulas).toEqual([]);
     const r0 = await officeClient.officeSheetRange(doc.doc_id, 0, 0, 10, 0, 10);
     expect(requests.at(-1)).toEqual({
       command: 'doc_invoke',
@@ -57,6 +59,16 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
       },
     });
     expect(r0.sheet_name).toBe('Summary');
+    expect(r0.formulas).toContainEqual({ row: 1, col: 1, formula: '=10+20' });
+    expect(values).toEqual({ ...r0, formulas: [] });
+    expect(await officeClient.officeCellFormula(doc.doc_id, 0, 1, 1, 37)).toBe('=10+20');
+    expect(requests.at(-1)).toEqual({ command: 'doc_invoke', args: {
+      docId: doc.doc_id, requestId: 37, action: 'office.sheet_range',
+      payload: { sheet_index: 0, row_start: 1, row_count: 1, col_start: 1, col_count: 1, include_formulas: true },
+    } });
+    await expect(invoke('doc_invoke', { docId: doc.doc_id, requestId: 0, action: 'office.sheet_range',
+      payload: { sheet_index: 0, row_start: 1, row_count: 1, col_start: 1, col_count: 1, include_formulas: null },
+    })).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
     expect(r0.total_rows).toBe(3);
     expect(r0.total_cols).toBe(4);
     expect(r0.rows[0]).toEqual(['Item', 'Value', 'Flag', 'Date']);

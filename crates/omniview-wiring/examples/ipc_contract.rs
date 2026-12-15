@@ -1229,7 +1229,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     .concat();
     let office_actions = [
         action_entry::<(), OfficeDocumentInfo>(&cfg, OFFICE_GET_INFO_ACTION),
-        office_action(
+        office_action_ctx(
             &cfg,
             SheetRangeArgs::ACTION,
             OfficeViewerSession::read_sheet_range_args,
@@ -2555,6 +2555,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(range_args.sheet_index, 1);
+        assert!(range_args.include_formulas);
         assert!(serde_json::from_value::<SheetRangeArgs>(json!({"sheet_index": 0})).is_err());
         assert!(serde_json::from_value::<SheetRangeArgs>(json!({
             "sheet_index": 0,

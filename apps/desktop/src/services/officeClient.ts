@@ -44,6 +44,8 @@ export const officeClient = {
     rowCount: number,
     colStart: number,
     colCount: number,
+    includeFormulas?: boolean,
+    requestId = 0,
   ): Promise<SheetRangeResponse> {
     return invokeDocumentAction(docId, 'office.sheet_range', {
       sheet_index: sheetIndex,
@@ -51,7 +53,13 @@ export const officeClient = {
       row_count: rowCount,
       col_start: colStart,
       col_count: colCount,
-    });
+      ...(includeFormulas === undefined ? {} : { include_formulas: includeFormulas }),
+    }, requestId);
+  },
+
+  async officeCellFormula(docId: number, sheet: number, row: number, col: number, requestId: number): Promise<string | null> {
+    const window = await officeClient.officeSheetRange(docId, sheet, row, 1, col, 1, true, requestId);
+    return window.formulas.find((f) => f.row === row && f.col === col)?.formula ?? null;
   },
 
   async officeGetSlide(docId: number, slideIndex: number): Promise<PptxSlideContent> {
