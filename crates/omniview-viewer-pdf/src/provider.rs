@@ -2,6 +2,7 @@ use crate::worker::{PdfWorkerConfig, PdfWorkerRegistry};
 use crate::{GlobalPdfRenderCache, PdfViewerSession};
 use omniview_core::{
     AppError, CancelToken, DocumentProvider, DocumentSession, OpenRequest, PluginResolver,
+    WorkPriority, WorkScheduler,
 };
 use std::sync::{Arc, Mutex};
 
@@ -12,6 +13,7 @@ pub(crate) struct PdfPrefetchJob {
     page_indices: Vec<u32>,
     scale: f32,
     rotation_deg: u16,
+    lossless: bool,
     cancel: CancelToken,
 }
 
@@ -22,17 +24,34 @@ pub(crate) struct PdfPrefetchSlot {
 }
 
 impl PdfPrefetchSlot {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn schedule(
         slot_arc: &Arc<Mutex<Self>>,
+        scheduler: Option<&Arc<WorkScheduler>>,
+        doc_id: Option<u64>,
         session: Arc<PdfViewerSession>,
         page_indices: Vec<u32>,
         scale: f32,
         rotation_deg: u16,
+        lossless: bool,
     ) {
         if page_indices.is_empty() {
             return;
         }
         let cancel = session.reset_prefetch_token();
+        if let Some(sched) = scheduler {
+            let cancel_job = cancel.clone();
+            let _ = sched.submit_for_doc(doc_id, WorkPriority::Prefetch, Some(cancel), move || {
+                session.prefetch_pages_with_options(
+                    &page_indices,
+                    scale,
+                    rotation_deg,
+                    lossless,
+                    &cancel_job,
+                );
+            });
+            return;
+        }
         let should_spawn = {
             let mut slot = slot_arc
                 .lock()
@@ -45,6 +64,7 @@ impl PdfPrefetchSlot {
                 page_indices,
                 scale,
                 rotation_deg,
+                lossless,
                 cancel,
             });
             if slot.worker_running {
@@ -69,10 +89,11 @@ impl PdfPrefetchSlot {
                         }
                     }
                 };
-                job.session.prefetch_pages_with_cancel(
+                job.session.prefetch_pages_with_options(
                     &job.page_indices,
                     job.scale,
                     job.rotation_deg,
+                    job.lossless,
                     &job.cancel,
                 );
             });
@@ -84,6 +105,7 @@ pub struct PdfViewerProvider {
     plugin_resolver: Option<Arc<dyn PluginResolver>>,
     render_cache: Arc<GlobalPdfRenderCache>,
     prefetch_slot: Arc<Mutex<PdfPrefetchSlot>>,
+    scheduler: Option<Arc<WorkScheduler>>,
     worker_config: Option<PdfWorkerConfig>,
     worker_registry: Arc<PdfWorkerRegistry>,
 }
@@ -94,9 +116,15 @@ impl PdfViewerProvider {
             plugin_resolver,
             render_cache: GlobalPdfRenderCache::default_shared(),
             prefetch_slot: Arc::new(Mutex::new(PdfPrefetchSlot::default())),
+            scheduler: None,
             worker_config: None,
             worker_registry: Arc::new(PdfWorkerRegistry::new(6, None)),
         }
+    }
+
+    pub fn with_scheduler(mut self, scheduler: Arc<WorkScheduler>) -> Self {
+        self.scheduler = Some(scheduler);
+        self
     }
 
     pub fn with_worker_config(mut self, config: PdfWorkerConfig) -> Self {
@@ -149,6 +177,7 @@ impl DocumentProvider for PdfViewerProvider {
         session.set_runtime_hooks(
             self.plugin_resolver.as_ref().map(Arc::clone),
             Arc::clone(&self.prefetch_slot),
+            self.scheduler.as_ref().map(Arc::clone),
         );
         Ok(Arc::new(session))
     }

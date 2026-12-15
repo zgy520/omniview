@@ -22,6 +22,8 @@ import type {
   PdfTextSpan,
 } from '../../types/engine';
 import {
+  PDF_FAST_SCROLL_SETTLE_MS,
+  PDF_LOW_FALLBACK_QUEUE_THRESHOLD,
   computeCropRenderScale,
   computeFullPageRenderScale,
   getDevicePixelRatioSafe,
@@ -30,6 +32,7 @@ import {
   shouldUseCropRendering,
   transformRectForRotation,
   type PdfRotation,
+  type PdfScrollRenderHint,
 } from './pdfGeometry';
 import { measureSpanScaleX, resolvePdfPaperVisual } from './pdfReadingHelpers';
 
@@ -53,6 +56,10 @@ export interface PdfPageSurfaceProps {
   nextReqId?: () => number;
   /** Delay before page metadata IPC; non-zero while the stage is scrolling so passed-over pages skip it. */
   getMetadataDelayMs?: () => number;
+  /** Velocity-aware scroll & render-queue hint (stable callback so memo stays intact). */
+  getScrollRenderHint?: () => PdfScrollRenderHint;
+  /** Tracks active HiDPI pending requests across mounted pages so low-res fallback is queue-depth gated. */
+  onHiPendingChange?: (delta: 1 | -1) => void;
   highlights: PdfSurfaceHighlightRect[];
   landingFlashY?: number | null;
   pageLabel: string;
@@ -114,6 +121,8 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   contentBox,
   viewportCrop,
   getMetadataDelayMs,
+  getScrollRenderHint,
+  onHiPendingChange,
   highlights,
   landingFlashY = null,
   pageLabel,
@@ -171,6 +180,15 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   const [showLowFallback, setShowLowFallback] = useState<boolean>(false);
   const committedHiSrcRef = useRef<string | null>(null);
   committedHiSrcRef.current = committedHiSrc;
+
+  const hasPendingHi = pendingHiSrc !== null;
+  useEffect(() => {
+    if (!hasPendingHi || !onHiPendingChange) return;
+    onHiPendingChange(1);
+    return () => {
+      onHiPendingChange(-1);
+    };
+  }, [hasPendingHi, onHiPendingChange]);
 
   // Double-buffered Scheme A high-zoom cropped viewport overlay.
   const [committedCrop, setCommittedCrop] = useState<CropLayerFrame | null>(null);
@@ -263,7 +281,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
         })
         .catch(() => {});
     };
-    const delayMs = getMetadataDelayMs?.() ?? 0;
+    const delayMs = getScrollRenderHint?.().metadataDelayMs ?? getMetadataDelayMs?.() ?? 0;
     let timer: number | null = null;
     if (delayMs > 0) {
       timer = window.setTimeout(fetchMetadata, delayMs);
@@ -288,9 +306,11 @@ export const PdfPageSurface = memo(function PdfPageSurface({
 
   // Full-page HiDPI layer update using deterministic URL (req=0) so WebView2's HTTP cache
   // hits instantaneously when scrolling or zooming back.
-  // - Settled initial paint: fire HiDPI immediately (0ms) and only fall back to low-res after
-  //   LOW_RES_FALLBACK_DELAY_MS if HiDPI has not landed yet (eliminates 2x initial render).
-  // - Rapid scroll initial paint: show low-priority 0.5x preview and keep 50ms HiDPI debounce.
+  // - Settled or slow-scroll initial paint: fire HiDPI immediately (0ms, 1 render per page).
+  //   Only fall back to low-res at 140ms when queue depth >= 2 (multi-page burst), or after a
+  //   longer 360ms safety delay for a single slow page.
+  // - Fast-scroll / fling initial paint: show low-priority 0.5x preview and defer HiDPI until
+  //   velocity settles below threshold so passed-over pages never waste HiDPI renders.
   // - Subsequent zoom/lossless updates: keep previous committedHiSrc visible and debounce 50ms.
   useEffect(() => {
     let cancelled = false;
@@ -302,7 +322,9 @@ export const PdfPageSurface = memo(function PdfPageSurface({
     desiredHiSrcRef.current = nextUrl;
 
     const isInitialPaint = committedHiSrcRef.current === null;
-    const isRapidScroll = isInitialPaint && (getMetadataDelayMs?.() ?? 0) > 0;
+    const hint = getScrollRenderHint?.();
+    const isRapidScroll =
+      isInitialPaint && (hint ? hint.fastScroll : (getMetadataDelayMs?.() ?? 0) > 0);
 
     if (committedHiSrcRef.current === nextUrl) {
       setPendingHiSrc(null);
@@ -311,18 +333,37 @@ export const PdfPageSurface = memo(function PdfPageSurface({
 
     let hiTimer: number | null = null;
     let lowTimer: number | null = null;
+    let slowSingleTimer: number | null = null;
 
     if (isInitialPaint && !isRapidScroll) {
       setPendingHiSrc((prev) => (prev === nextUrl ? prev : nextUrl));
       lowTimer = window.setTimeout(() => {
-        if (!cancelled && committedHiSrcRef.current === null) {
+        if (cancelled || committedHiSrcRef.current !== null) return;
+        const queueDepth = getScrollRenderHint?.().hiQueueDepth;
+        if (queueDepth === undefined || queueDepth >= PDF_LOW_FALLBACK_QUEUE_THRESHOLD) {
           setShowLowFallback(true);
+        } else {
+          slowSingleTimer = window.setTimeout(() => {
+            if (!cancelled && committedHiSrcRef.current === null) {
+              setShowLowFallback(true);
+            }
+          }, 220);
         }
       }, LOW_RES_FALLBACK_DELAY_MS);
+    } else if (isRapidScroll) {
+      setShowLowFallback(true);
+      const scheduleSettledHi = () => {
+        hiTimer = window.setTimeout(() => {
+          if (cancelled) return;
+          if (getScrollRenderHint?.().fastScroll) {
+            scheduleSettledHi();
+            return;
+          }
+          setPendingHiSrc((prev) => (prev === nextUrl ? prev : nextUrl));
+        }, PDF_FAST_SCROLL_SETTLE_MS);
+      };
+      scheduleSettledHi();
     } else {
-      if (isRapidScroll) {
-        setShowLowFallback(true);
-      }
       hiTimer = window.setTimeout(() => {
         if (!cancelled) {
           setPendingHiSrc((prev) => (prev === nextUrl ? prev : nextUrl));
@@ -334,8 +375,9 @@ export const PdfPageSurface = memo(function PdfPageSurface({
       cancelled = true;
       if (hiTimer !== null) window.clearTimeout(hiTimer);
       if (lowTimer !== null) window.clearTimeout(lowTimer);
+      if (slowSingleTimer !== null) window.clearTimeout(slowSingleTimer);
     };
-    // `getMetadataDelayMs` is sampled at mount/scale-change time to detect rapid scrolling.
+    // `getScrollRenderHint` / `getMetadataDelayMs` are sampled at mount/scale-change time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, metric.page_index, fullScale, rotation, lossless]);
 

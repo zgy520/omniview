@@ -266,3 +266,59 @@ export function transformRectForRotation(
       return rect;
   }
 }
+
+export const PDF_FAST_SCROLL_VELOCITY_PX_S = 1800;
+export const PDF_SCROLL_IDLE_MS = 160;
+export const PDF_FAST_SCROLL_SETTLE_MS = 120;
+export const PDF_LOW_FALLBACK_QUEUE_THRESHOLD = 2;
+
+export interface PdfScrollMotionState {
+  lastScrollTop: number;
+  lastScrollTs: number;
+  velocityPxPerSec: number;
+}
+
+export interface PdfScrollRenderHint {
+  fastScroll: boolean;
+  metadataDelayMs: number;
+  hiQueueDepth: number;
+}
+
+export function createPdfScrollMotion(): PdfScrollMotionState {
+  return { lastScrollTop: 0, lastScrollTs: 0, velocityPxPerSec: 0 };
+}
+
+/** Updates an EMA scroll velocity tracker (px/s) from a stage scrollTop sample. */
+export function recordPdfScrollSample(
+  state: PdfScrollMotionState,
+  scrollTop: number,
+  nowMs: number,
+): number {
+  const dy = Math.abs(scrollTop - state.lastScrollTop);
+  if (state.lastScrollTs <= 0) {
+    state.lastScrollTop = scrollTop;
+    state.lastScrollTs = nowMs;
+    const inst = dy > 0 ? (dy / 16) * 1000 : 0;
+    state.velocityPxPerSec = inst;
+    return inst;
+  }
+  const dtMs = nowMs - state.lastScrollTs;
+  state.lastScrollTop = scrollTop;
+  state.lastScrollTs = nowMs;
+  if (dtMs <= 0 || dtMs > PDF_SCROLL_IDLE_MS) {
+    const clampedDt = dtMs > 0 ? Math.min(dtMs, PDF_SCROLL_IDLE_MS) : 16;
+    const inst = dy > 0 ? (dy / Math.max(16, clampedDt)) * 1000 : 0;
+    state.velocityPxPerSec = inst;
+    return inst;
+  }
+  const inst = (dy / Math.max(8, dtMs)) * 1000;
+  state.velocityPxPerSec = state.velocityPxPerSec * 0.45 + inst * 0.55;
+  return state.velocityPxPerSec;
+}
+
+/** True only during genuinely rapid scrolling (fling/scrollbar drag), never during calm reading scrolls. */
+export function isPdfFastScrolling(state: PdfScrollMotionState, nowMs: number): boolean {
+  if (state.lastScrollTs <= 0) return false;
+  if (nowMs - state.lastScrollTs > PDF_SCROLL_IDLE_MS) return false;
+  return state.velocityPxPerSec >= PDF_FAST_SCROLL_VELOCITY_PX_S;
+}

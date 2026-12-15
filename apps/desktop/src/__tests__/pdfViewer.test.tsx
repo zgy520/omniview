@@ -13,13 +13,18 @@ import {
 import { PdfGoToPagePopover, resolvePageQuery } from '../components/pdf/PdfGoToPagePopover';
 import { PdfSearchBar } from '../components/pdf/PdfSearchBar';
 import {
+  PDF_FAST_SCROLL_SETTLE_MS,
   computeCropRenderScale,
   computeFullPageRenderScale,
   computeNormalizedViewportCrop,
+  createPdfScrollMotion,
+  isPdfFastScrolling,
+  recordPdfScrollSample,
   shouldReuseViewportCrop,
   stepPdfZoom,
   transformRectForRotation,
 } from '../components/pdf/pdfGeometry';
+import { PdfPageSurface } from '../components/pdf/PdfPageSurface';
 import {
   buildSpreadRows,
   extractPdfSelectionText,
@@ -2921,5 +2926,168 @@ describe('PdfViewer component', () => {
     });
 
     unmount();
+  });
+
+  it('W3: distinguishes slow reading scroll (1 HiDPI render) from fast fling (low-res first, settled HiDPI) and aligns lossless/crop prefetch', async () => {
+    // 1. Scroll velocity tracker unit check
+    const motion = createPdfScrollMotion();
+    recordPdfScrollSample(motion, 0, 100);
+    // Calm reading scroll: 20px per 40ms = 500 px/s -> not fast
+    recordPdfScrollSample(motion, 20, 140);
+    recordPdfScrollSample(motion, 40, 180);
+    expect(isPdfFastScrolling(motion, 190)).toBe(false);
+
+    // Fast fling: 120px per 16ms = 7500 px/s -> fast, decays after idle window (>160ms)
+    recordPdfScrollSample(motion, 160, 196);
+    recordPdfScrollSample(motion, 280, 212);
+    expect(isPdfFastScrolling(motion, 220)).toBe(true);
+    expect(isPdfFastScrolling(motion, 400)).toBe(false);
+
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
+
+    // 2. Slow-scroll single page fires HiDPI immediately and does NOT mount low-res at 140ms (queueDepth=1)
+    vi.useFakeTimers();
+    try {
+      const slowHint = () => ({ fastScroll: false, metadataDelayMs: 0, hiQueueDepth: 1 });
+      const slowMount = render(
+        <I18nextProvider i18n={i18n}>
+          <PdfPageSurface
+            docId={310}
+            metric={{ page_index: 0, width_pt: 595, height_pt: 842, label: null }}
+            zoom={1}
+            rotation={0}
+            handMode={false}
+            paperTone="original"
+            theme="light"
+            contentBox={null}
+            viewportCrop={null}
+            getScrollRenderHint={slowHint}
+            highlights={[]}
+            pageLabel="Page 1"
+          />
+        </I18nextProvider>,
+      );
+      expect(screen.getByTestId('pdf-page-hi-0')).toBeInTheDocument();
+      expect(screen.queryByTestId('pdf-page-low-0')).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      // Queue depth < 2 keeps slow-scrolling page at 1 render past 140ms.
+      expect(screen.queryByTestId('pdf-page-low-0')).not.toBeInTheDocument();
+      slowMount.unmount();
+
+      // 3. Fast-fling mount shows low-res placeholder immediately and defers HiDPI until velocity settles
+      let fastFlag = true;
+      const fastHint = () => ({
+        fastScroll: fastFlag,
+        metadataDelayMs: fastFlag ? 120 : 0,
+        hiQueueDepth: 2,
+      });
+      const fastMount = render(
+        <I18nextProvider i18n={i18n}>
+          <PdfPageSurface
+            docId={311}
+            metric={{ page_index: 2, width_pt: 595, height_pt: 842, label: null }}
+            zoom={1}
+            rotation={0}
+            handMode={false}
+            paperTone="original"
+            theme="light"
+            contentBox={null}
+            viewportCrop={null}
+            getScrollRenderHint={fastHint}
+            highlights={[]}
+            pageLabel="Page 3"
+          />
+        </I18nextProvider>,
+      );
+      expect(screen.getByTestId('pdf-page-low-2')).toBeInTheDocument();
+      expect(screen.queryByTestId('pdf-page-hi-2')).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PDF_FAST_SCROLL_SETTLE_MS);
+      });
+      // Still fast-scrolling -> HiDPI stays deferred.
+      expect(screen.queryByTestId('pdf-page-hi-2')).not.toBeInTheDocument();
+
+      fastFlag = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PDF_FAST_SCROLL_SETTLE_MS);
+      });
+      expect(screen.getByTestId('pdf-page-hi-2')).toBeInTheDocument();
+      fastMount.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 4. Lossless mode + high-zoom crop aligns prefetch with lossless=true and caps to 1 page
+    const prevLossless = useAppStore.getState().pdfLosslessRender;
+    useAppStore.getState().setPdfLosslessRender(true);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInitialInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 8,
+      title: 'Lossless Crop PDF',
+      initial_pages: makePdfPages(8),
+      encrypted: false,
+      details_complete: true,
+    });
+    vi.spyOn(engineClient, 'pdfGetDocumentDetails').mockResolvedValue({
+      page_count: 8,
+      pages: makePdfPages(8),
+      outline: [],
+      metadata: {
+        title: 'Lossless Crop PDF',
+        author: null,
+        subject: null,
+        keywords: null,
+        creator: null,
+        producer: null,
+        creation_date: null,
+        mod_date: null,
+        pdf_version: '1.7',
+        permissions: 0,
+        encrypted: false,
+      },
+      attachments: [],
+    });
+    const prefetchSpy = vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+
+    vi.useFakeTimers();
+    try {
+      const { unmount: unmountViewer } = render(
+        <I18nextProvider i18n={i18n}>
+          <PdfViewer
+            tab={{
+              ...basePdfTab,
+              doc_id: 312,
+              view_state: { currentPage: 2, layout: 'single', zoom: 3.0 },
+            }}
+          />
+        </I18nextProvider>,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(prefetchSpy).toHaveBeenCalledTimes(1);
+      expect(prefetchSpy.mock.lastCall?.[0]).toBe(312);
+      // High-zoom crop caps speculative prefetch to 1 immediate neighbor and carries lossless=true.
+      expect(prefetchSpy.mock.lastCall?.[1]).toHaveLength(1);
+      expect(prefetchSpy.mock.lastCall?.[4]).toBe(true);
+      unmountViewer();
+    } finally {
+      vi.useRealTimers();
+      useAppStore.getState().setPdfLosslessRender(prevLossless);
+    }
   });
 });

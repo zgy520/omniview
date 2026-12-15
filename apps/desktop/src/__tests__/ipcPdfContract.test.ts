@@ -207,6 +207,17 @@ describe('Rust-owned PDF IPC contracts (M1 + M2) through pdfClient and real PDFi
       },
     });
 
+    await pdfClient.pdfPrefetchPages(doc.doc_id, [1], 2.0, 0, true);
+    expect(requests.at(-1)).toEqual({
+      command: 'doc_invoke',
+      args: {
+        docId: doc.doc_id,
+        action: 'pdf.prefetch_pages',
+        payload: { page_indices: [1], scale: 2.0, rotation_deg: 0, lossless: true },
+        requestId: 0,
+      },
+    });
+
     // Omitted rotation_deg defaults to 0 on the Rust side.
     expect(
       await invokeDocumentAction(doc.doc_id, 'pdf.prefetch_pages', {

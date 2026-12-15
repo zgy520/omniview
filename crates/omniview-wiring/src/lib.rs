@@ -37,8 +37,12 @@ pub fn create_desktop_engine_builder_with_pdf_worker(
         &scheduler,
     ))));
     let pdf_provider = match pdf_worker {
-        Some(cfg) => PdfViewerProvider::new(Some(plugin_resolver)).with_worker_config(cfg),
-        None => PdfViewerProvider::new(Some(plugin_resolver)),
+        Some(cfg) => PdfViewerProvider::new(Some(plugin_resolver))
+            .with_worker_config(cfg)
+            .with_scheduler(Arc::clone(&scheduler)),
+        None => {
+            PdfViewerProvider::new(Some(plugin_resolver)).with_scheduler(Arc::clone(&scheduler))
+        }
     };
 
     Ok(builder

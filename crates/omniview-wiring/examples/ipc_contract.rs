@@ -2490,6 +2490,11 @@ mod tests {
         let prefetch: PrefetchPagesArgs =
             serde_json::from_value(json!({"page_indices": [0, 2], "scale": 1.5})).unwrap();
         assert_eq!(prefetch.rotation_deg, 0);
+        assert!(!prefetch.lossless);
+        let prefetch_lossless: PrefetchPagesArgs =
+            serde_json::from_value(json!({"page_indices": [1], "scale": 2.0, "lossless": true}))
+                .unwrap();
+        assert!(prefetch_lossless.lossless);
         assert!(serde_json::from_value::<PrefetchPagesArgs>(
             json!({"page_indices": [0], "scale": 1.0, "rotation_deg": null})
         )

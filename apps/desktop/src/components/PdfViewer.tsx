@@ -42,6 +42,11 @@ import {
   transformRectForRotation,
   type PageStageBounds,
   type PdfRotation,
+  PDF_FAST_SCROLL_SETTLE_MS,
+  createPdfScrollMotion,
+  isPdfFastScrolling,
+  recordPdfScrollSample,
+  type PdfScrollRenderHint,
   type ViewportBox,
 } from './pdf/pdfGeometry';
 import {
@@ -284,6 +289,8 @@ export function PdfViewer({
   const cropCacheRef = useRef<Map<number, PdfRenderCrop>>(new Map());
   const cropContextKeyRef = useRef<string>('');
   const lastScrollTsRef = useRef<number>(0);
+  const scrollMotionRef = useRef(createPdfScrollMotion());
+  const hiPendingCountRef = useRef<number>(0);
 
   const savedView =
     getViewerState<PersistedPdfState>(tab.doc_id) ??
@@ -379,11 +386,22 @@ export function PdfViewer({
   });
 
   const nextReqId = useCallback(() => nextEngineRequestId(), []);
-  // Stable (never breaks memo): pages mounted within 120 ms of a scroll event defer metadata IPC.
-  const getMetadataDelayMs = useCallback(() => {
-    const last = lastScrollTsRef.current;
-    if (last === 0) return 0;
-    return performance.now() - last < 120 ? 80 : 0;
+  // Stable (never breaks memo): velocity-aware scroll & render-queue state.
+  // Slow reading scroll fires HiDPI immediately (1 render/page); only true fast flings
+  // defer metadata and fall back to low-res immediately.
+  const getScrollRenderHint = useCallback((): PdfScrollRenderHint => {
+    const now = performance.now();
+    const fastScroll = isPdfFastScrolling(scrollMotionRef.current, now);
+    const recentlyScrolled = lastScrollTsRef.current > 0 && now - lastScrollTsRef.current < 120;
+    return {
+      fastScroll,
+      metadataDelayMs: fastScroll ? 120 : recentlyScrolled ? 80 : 0,
+      hiQueueDepth: hiPendingCountRef.current,
+    };
+  }, []);
+  const getMetadataDelayMs = useCallback(() => getScrollRenderHint().metadataDelayMs, [getScrollRenderHint]);
+  const onHiPendingChange = useCallback((delta: 1 | -1) => {
+    hiPendingCountRef.current = Math.max(0, hiPendingCountRef.current + delta);
   }, []);
 
   const showToast = useCallback((msg: string) => {
@@ -1286,15 +1304,50 @@ export function PdfViewer({
       else if (unit === previous.unit - 1) direction = -1;
     }
     prefetchHistory.current = { docId: tab.doc_id, layout, coverPage, unit, direction };
-    const candidates = neighborPrefetchPages(unit, direction, pageCount, isSpreadLayout ? spreadRows : undefined);
-    if (candidates.length === 0) return;
+    const rawCandidates = neighborPrefetchPages(
+      unit,
+      direction,
+      pageCount,
+      isSpreadLayout ? spreadRows : undefined,
+    );
+    if (rawCandidates.length === 0) return;
+    // In high-zoom crop mode, cap full-page speculative prefetch to the immediate next page
+    // so crop rendering bandwidth is not starved.
+    const candidates = zoom > 2.5 ? rawCandidates.slice(0, 1) : rawCandidates;
     const dpr = getDevicePixelRatioSafe();
     const scale = computeFullPageRenderScale(zoom, dpr);
-    const timer = window.setTimeout(() => {
-      void engineClient.pdfPrefetchPages(tab.doc_id, candidates, scale, rotation);
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [tab.doc_id, pageCount, isDocReady, currentPage, zoom, rotation, layout, coverPage, isSpreadLayout, spreadRows]);
+    let cancelled = false;
+    let timer = 0;
+    const dispatchPrefetch = () => {
+      if (cancelled) return;
+      if (isPdfFastScrolling(scrollMotionRef.current, performance.now())) {
+        timer = window.setTimeout(dispatchPrefetch, PDF_FAST_SCROLL_SETTLE_MS);
+        return;
+      }
+      if (pdfLosslessRender) {
+        void engineClient.pdfPrefetchPages(tab.doc_id, candidates, scale, rotation, true);
+      } else {
+        void engineClient.pdfPrefetchPages(tab.doc_id, candidates, scale, rotation);
+      }
+    };
+    timer = window.setTimeout(dispatchPrefetch, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    tab.doc_id,
+    pageCount,
+    isDocReady,
+    currentPage,
+    zoom,
+    rotation,
+    layout,
+    coverPage,
+    isSpreadLayout,
+    spreadRows,
+    pdfLosslessRender,
+  ]);
 
   const rotateBy = useCallback((deltaDeg: number) => {
     setRotation((prev) => normalizeRotation(prev + deltaDeg));
@@ -1715,7 +1768,9 @@ export function PdfViewer({
   function handleStageScroll() {
     const el = stageRef.current;
     if (!el) return;
-    lastScrollTsRef.current = performance.now();
+    const now = performance.now();
+    lastScrollTsRef.current = now;
+    recordPdfScrollSample(scrollMotionRef.current, el.scrollTop, now);
     if (selectionMenu) setSelectionMenu(null);
     if (nav.linkPeek) {
       nav.dismissLinkPeek();
@@ -2307,6 +2362,8 @@ export function PdfViewer({
                             viewportCrop={viewportCrop}
                             nextReqId={nextReqId}
                             getMetadataDelayMs={getMetadataDelayMs}
+                            getScrollRenderHint={getScrollRenderHint}
+                            onHiPendingChange={onHiPendingChange}
                             highlights={hits}
                             landingFlashY={
                               nav.landingFlash && nav.landingFlash.pageIndex === pIdx
@@ -2378,6 +2435,8 @@ export function PdfViewer({
                       contentBox={trimBox}
                       viewportCrop={viewportCrop}
                       nextReqId={nextReqId}
+                      getScrollRenderHint={getScrollRenderHint}
+                      onHiPendingChange={onHiPendingChange}
                       highlights={hits}
                       landingFlashY={
                         nav.landingFlash && nav.landingFlash.pageIndex === pIdx

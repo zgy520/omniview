@@ -40,7 +40,7 @@ export type PdfSearchProgress = { scanned_pages: number, total_pages: number, ma
 
 export type UnlockArgs = { password: string, };
 
-export type PrefetchPagesArgs = { page_indices: Array<number>, scale: number, rotation_deg?: number, };
+export type PrefetchPagesArgs = { page_indices: Array<number>, scale: number, rotation_deg?: number, lossless?: boolean, };
 
 export type PageIndexArgs = { page_index: number, };
 

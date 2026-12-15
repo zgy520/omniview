@@ -106,12 +106,14 @@ export const pdfClient = {
     pageIndices: number[],
     scale: number,
     rotationDeg = 0,
+    lossless = false,
   ): Promise<void> {
     if (!isTauriRuntime() || pageIndices.length === 0) return;
     await invokeDocumentAction(docId, 'pdf.prefetch_pages', {
       page_indices: pageIndices,
       scale,
       rotation_deg: rotationDeg,
+      ...(lossless ? { lossless: true } : {}),
     });
   },
 

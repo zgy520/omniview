@@ -563,6 +563,7 @@ impl GlobalPdfRenderCache {
     fn get_or_render_with<F>(
         &self,
         key: GlobalRenderKey,
+        cache_result: bool,
         cancel: &CancelToken,
         render_fn: F,
     ) -> Result<(Arc<[u8]>, &'static str), AppError>
@@ -587,7 +588,9 @@ impl GlobalPdfRenderCache {
                     let outcome = match render_fn() {
                         Ok((encoded_vec, mime)) => {
                             let encoded: Arc<[u8]> = Arc::from(encoded_vec);
-                            self.insert(key, Arc::clone(&encoded), mime);
+                            if cache_result {
+                                self.insert(key, Arc::clone(&encoded), mime);
+                            }
                             Ok((encoded, mime))
                         }
                         Err(e) => Err(e),
@@ -1272,6 +1275,7 @@ pub struct PdfViewerSession {
     prefetch_cancel: Mutex<CancelToken>,
     plugin_resolver: Option<Arc<dyn PluginResolver>>,
     prefetch_slot: Option<Arc<Mutex<PdfPrefetchSlot>>>,
+    scheduler: Option<Arc<omniview_core::WorkScheduler>>,
     worker_config: Option<PdfWorkerConfig>,
 }
 
@@ -1297,9 +1301,11 @@ impl PdfViewerSession {
         &mut self,
         plugin_resolver: Option<Arc<dyn PluginResolver>>,
         prefetch_slot: Arc<Mutex<PdfPrefetchSlot>>,
+        scheduler: Option<Arc<omniview_core::WorkScheduler>>,
     ) {
         self.plugin_resolver = plugin_resolver;
         self.prefetch_slot = Some(prefetch_slot);
+        self.scheduler = scheduler;
     }
     pub fn open(
         handle: Arc<dyn ResourceHandle>,
@@ -1608,6 +1614,7 @@ impl PdfViewerSession {
             prefetch_cancel: Mutex::new(CancelToken::new()),
             plugin_resolver: None,
             prefetch_slot: None,
+            scheduler: None,
             worker_config,
         })
     }
@@ -2296,19 +2303,24 @@ impl PdfViewerSession {
             return Ok((hit_bytes, hit_mime));
         }
 
-        self.render_cache.get_or_render_with(key, cancel, || {
-            self.run_with_backend_retry(|backend| {
-                backend.render_page_encoded(
-                    req.page_index,
-                    req.scale,
-                    req.rotation_deg,
-                    req.crop,
-                    req.priority,
-                    req.lossless,
-                    cancel,
-                )
+        // Ephemeral low-res placeholders (0.5x during fast scroll or thumbnail previews)
+        // share single-flight deduplication but bypass the 64 MiB HiDPI render LRU so
+        // they never evict full-resolution pages.
+        let cache_result = !(req.priority == RenderPriority::Low && req.scale <= 0.55);
+        self.render_cache
+            .get_or_render_with(key, cache_result, cancel, || {
+                self.run_with_backend_retry(|backend| {
+                    backend.render_page_encoded(
+                        req.page_index,
+                        req.scale,
+                        req.rotation_deg,
+                        req.crop,
+                        req.priority,
+                        req.lossless,
+                        cancel,
+                    )
+                })
             })
-        })
     }
 
     /// Cancels any previous prefetch batch for this session and returns a fresh token.
@@ -2327,7 +2339,7 @@ impl PdfViewerSession {
     /// Automatically yields if high-priority visible renders are waiting or cancelled.
     pub fn prefetch_pages(&self, page_indices: &[u32], scale: f32, rotation_deg: u16) {
         let cancel = self.reset_prefetch_token();
-        self.prefetch_pages_with_cancel(page_indices, scale, rotation_deg, &cancel);
+        self.prefetch_pages_with_options(page_indices, scale, rotation_deg, false, &cancel);
     }
 
     pub fn prefetch_pages_with_cancel(
@@ -2335,6 +2347,17 @@ impl PdfViewerSession {
         page_indices: &[u32],
         scale: f32,
         rotation_deg: u16,
+        cancel: &CancelToken,
+    ) {
+        self.prefetch_pages_with_options(page_indices, scale, rotation_deg, false, cancel);
+    }
+
+    pub fn prefetch_pages_with_options(
+        &self,
+        page_indices: &[u32],
+        scale: f32,
+        rotation_deg: u16,
+        lossless: bool,
         cancel: &CancelToken,
     ) {
         let _activity = self.controller.begin_activity();
@@ -2351,13 +2374,13 @@ impl PdfViewerSession {
                 rotation_deg,
                 crop: None,
                 priority: RenderPriority::Normal,
-                lossless: false,
+                lossless,
             };
             let key = self.global_render_key(req);
             if self.render_cache.is_cached_or_in_flight(key) {
                 continue;
             }
-            let _ = self.render_cache.get_or_render_with(key, cancel, || {
+            let _ = self.render_cache.get_or_render_with(key, true, cancel, || {
                 backend.render_page_encoded(
                     req.page_index,
                     req.scale,
@@ -2593,13 +2616,25 @@ impl PdfViewerSession {
     }
 
     pub fn prefetch_pages_args(self: Arc<Self>, args: PrefetchPagesArgs) -> Result<(), AppError> {
+        self.prefetch_pages_for_doc(None, args)
+    }
+
+    pub fn prefetch_pages_for_doc(
+        self: Arc<Self>,
+        doc_id: Option<u64>,
+        args: PrefetchPagesArgs,
+    ) -> Result<(), AppError> {
         if let Some(slot) = self.prefetch_slot.clone() {
+            let sched = self.scheduler.clone();
             PdfPrefetchSlot::schedule(
                 &slot,
+                sched.as_ref(),
+                doc_id,
                 self,
                 args.page_indices,
                 args.scale,
                 args.rotation_deg,
+                args.lossless,
             );
         }
         Ok(())
@@ -2755,6 +2790,9 @@ pub struct PrefetchPagesArgs {
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub rotation_deg: u16,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub lossless: bool,
 }
 
 impl PrefetchPagesArgs {
@@ -3004,7 +3042,7 @@ impl DocumentSession for PdfViewerSession {
             PrefetchPagesArgs::ACTION => {
                 let args: PrefetchPagesArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid pdf.prefetch_pages: {e}")))?;
-                self.prefetch_pages_args(args)?;
+                self.prefetch_pages_for_doc(Some(ctx.doc_id), args)?;
                 Ok(serde_json::Value::Null)
             }
             PageIndexArgs::GET_PAGE_TEXT_ACTION => {
@@ -4254,7 +4292,7 @@ mod tests {
         let calls1 = Arc::clone(&render_calls);
         let b1 = Arc::clone(&entered);
         let t1 = std::thread::spawn(move || {
-            c1.get_or_render_with(key, &CancelToken::new(), || {
+            c1.get_or_render_with(key, true, &CancelToken::new(), || {
                 calls1.fetch_add(1, Ordering::SeqCst);
                 b1.wait();
                 std::thread::sleep(Duration::from_millis(30));
@@ -4267,7 +4305,7 @@ mod tests {
         let b2 = Arc::clone(&entered);
         let t2 = std::thread::spawn(move || {
             b2.wait();
-            c2.get_or_render_with(key, &CancelToken::new(), || {
+            c2.get_or_render_with(key, true, &CancelToken::new(), || {
                 calls2.fetch_add(1, Ordering::SeqCst);
                 Ok((vec![9, 9, 9], "image/png"))
             })
@@ -4292,7 +4330,7 @@ mod tests {
         let e2_a = Arc::clone(&entered2);
         let cache_l = Arc::clone(&cache);
         let t_leader = std::thread::spawn(move || {
-            cache_l.get_or_render_with(key2, &lc_clone, || {
+            cache_l.get_or_render_with(key2, true, &lc_clone, || {
                 e2_a.wait();
                 std::thread::sleep(Duration::from_millis(25));
                 Err(AppError::internal("cancelled"))
@@ -4305,7 +4343,7 @@ mod tests {
             e2_b.wait();
             std::thread::sleep(Duration::from_millis(5));
             leader_cancel.cancel();
-            cache_f.get_or_render_with(key2, &CancelToken::new(), || {
+            cache_f.get_or_render_with(key2, true, &CancelToken::new(), || {
                 Ok((vec![7, 8, 9], "image/jpeg"))
             })
         });
@@ -4573,5 +4611,118 @@ while True:
             std::thread::sleep(Duration::from_millis(15));
         }
         assert_eq!(registry.active_count(), 0);
+    }
+
+    #[test]
+    fn ephemeral_low_res_render_bypasses_lru_without_evicting_hidpi_entries() {
+        let cache = Arc::new(GlobalPdfRenderCache::new(16));
+        let hi_key = GlobalRenderKey {
+            session_id: 7,
+            key: PdfViewerSession::build_render_key_with_page_dims(
+                PdfRenderRequest {
+                    page_index: 0,
+                    scale: 2.0,
+                    rotation_deg: 0,
+                    crop: None,
+                    priority: RenderPriority::High,
+                    lossless: true,
+                },
+                None,
+            ),
+        };
+        let low_key = GlobalRenderKey {
+            session_id: 7,
+            key: PdfViewerSession::build_render_key_with_page_dims(
+                PdfRenderRequest {
+                    page_index: 1,
+                    scale: 0.5,
+                    rotation_deg: 0,
+                    crop: None,
+                    priority: RenderPriority::Low,
+                    lossless: false,
+                },
+                None,
+            ),
+        };
+
+        let (hi_bytes, _) = cache
+            .get_or_render_with(hi_key, true, &CancelToken::new(), || {
+                Ok((vec![1u8; 12], "image/png"))
+            })
+            .expect("render hidpi");
+        assert_eq!(hi_bytes.len(), 12);
+        assert!(cache.get(hi_key).is_some());
+
+        // Low-res ephemeral render uses cache_result=false: does not enter LRU and does not evict hi_key.
+        let (low_bytes, _) = cache
+            .get_or_render_with(low_key, false, &CancelToken::new(), || {
+                Ok((vec![2u8; 12], "image/jpeg"))
+            })
+            .expect("render low");
+        assert_eq!(low_bytes.len(), 12);
+        assert!(
+            cache.get(low_key).is_none(),
+            "ephemeral low-res placeholder must not pollute 64 MiB render LRU"
+        );
+        assert!(
+            cache.get(hi_key).is_some(),
+            "ephemeral low-res placeholder must not evict HiDPI page"
+        );
+    }
+
+    #[test]
+    fn pdf_prefetch_dispatches_via_work_scheduler_and_purges_on_doc_tier_cancel() {
+        use omniview_core::{WorkPriority, WorkScheduler};
+
+        let scheduler = Arc::new(WorkScheduler::new(1));
+        let blocker_gate = Arc::new(std::sync::Barrier::new(2));
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        {
+            let g = Arc::clone(&blocker_gate);
+            let e = Arc::clone(&entered);
+            scheduler
+                .submit(WorkPriority::FirstPaint, move || {
+                    e.wait();
+                    g.wait();
+                })
+                .expect("submit blocker");
+        }
+        entered.wait();
+
+        let slot = Arc::new(Mutex::new(PdfPrefetchSlot::default()));
+        let handle = Arc::new(MemPdf {
+            uri: ResourceUri::parse("file:///D:/sched_prefetch.pdf").unwrap(),
+            bytes: b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n10\n%%EOF\n"
+                .to_vec(),
+        });
+        let mut session = PdfViewerSession::open(handle, "sched.pdf".into(), None).expect("open");
+        session.set_runtime_hooks(None, Arc::clone(&slot), Some(Arc::clone(&scheduler)));
+        let session = Arc::new(session);
+
+        session
+            .prefetch_pages_for_doc(
+                Some(42),
+                PrefetchPagesArgs {
+                    page_indices: vec![1, 2],
+                    scale: 1.5,
+                    rotation_deg: 0,
+                    lossless: true,
+                },
+            )
+            .expect("schedule via WorkScheduler");
+
+        assert_eq!(
+            scheduler.stats().queued_by_tier[WorkPriority::Prefetch as usize],
+            1,
+            "PDF prefetch must queue on shared WorkScheduler::Prefetch"
+        );
+        let purged = scheduler.cancel_queued_tier_for_doc(42, WorkPriority::Prefetch);
+        assert_eq!(
+            purged, 1,
+            "tab-switch Prefetch purge must immediately drop queued PDF prefetch"
+        );
+
+        blocker_gate.wait();
+        scheduler.shutdown(false);
     }
 }
