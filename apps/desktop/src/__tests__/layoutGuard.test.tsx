@@ -988,6 +988,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.queryByTestId('pdf-sidebar')).toBeNull();
     fireEvent.click(tocToggle);
     expect(await screen.findByTestId('pdf-outline-item-0')).toHaveTextContent(LONG_KEY);
+    const pdfZoom = getViewportFitController(pdfTab.doc_id)!;
+    act(() => { for (let n = 0; n < 16; n++) pdfZoom.zoomIn?.(); });
+    expect(pdfZoom.getZoomLabel?.()).toBe('600%');
+    assertNoLayoutViolations();
     fireEvent.click(screen.getByTestId('pdf-outline-item-1'));
     expect(await screen.findByTestId('pdf-nav-pill')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });

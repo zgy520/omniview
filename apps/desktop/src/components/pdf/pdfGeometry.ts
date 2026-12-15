@@ -3,12 +3,12 @@ import type { PdfPageMetric, PdfRenderCrop } from '../../types/engine';
 /** Standard CSS 96 DPI / PDF 72 pt ratio. */
 export const PDF_CSS_PT_SCALE = 96 / 72;
 export const MIN_PDF_ZOOM = 0.25;
-export const MAX_PDF_ZOOM = 5.0;
+export const MAX_PDF_ZOOM = 6.0;
+const MAX_AUXILIARY_PDF_ZOOM = 5.0;
 export const CROP_ZOOM_THRESHOLD = 2.5;
 export const CROP_PIXEL_THRESHOLD = 3072;
-export const ZOOM_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 5.0] as const;
 export const ZOOM_STEPS = [
-  0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
+  0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, MAX_PDF_ZOOM,
 ] as const;
 
 export type PdfRotation = 0 | 90 | 180 | 270;
@@ -39,7 +39,12 @@ export function clampPdfZoom(zoom: number): number {
   return Number(Math.min(MAX_PDF_ZOOM, Math.max(MIN_PDF_ZOOM, zoom)).toFixed(2));
 }
 
-/** Steps smoothly along logarithmic/standard PDF zoom stops (`25%` -> `500%`). */
+/** Split-pane zoom and presentation fit keep their own ceiling. */
+export function clampAuxiliaryPdfZoom(zoom: number): number {
+  return Math.min(MAX_AUXILIARY_PDF_ZOOM, clampPdfZoom(zoom));
+}
+
+/** Steps along the main PDF reader's zoom stops. */
 export function stepPdfZoom(current: number, direction: -1 | 1): number {
   const cur = clampPdfZoom(current);
   const eps = 0.005;

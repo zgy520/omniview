@@ -6,7 +6,7 @@ import type { PdfContentBox, PdfPageMetric } from '../../types/engine';
 import { IconWinClose } from '../Icons';
 import { PdfPageSurface } from './PdfPageSurface';
 import {
-  clampPdfZoom,
+  clampAuxiliaryPdfZoom,
   computeNormalizedViewportCrop,
   getDevicePixelRatioSafe,
   getRotatedPageCssSize,
@@ -93,7 +93,7 @@ export function PdfSplitPane({
     const { widthPt } = getRotatedPagePts(metric, rotation);
     const rotTrim = contentBox ? transformRectForRotation(contentBox, rotation) : null;
     const effWpt = widthPt * (rotTrim ? rotTrim.w : 1);
-    return clampPdfZoom(availW / Math.max(1, effWpt * PDF_CSS_PT_SCALE));
+    return clampAuxiliaryPdfZoom(availW / Math.max(1, effWpt * PDF_CSS_PT_SCALE));
   }, [fitWidth, metric, zoom, viewportBox.width, rotation, contentBox]);
 
   const computedZoomRef = useRef(computedZoom);
@@ -108,7 +108,7 @@ export function PdfSplitPane({
       e.preventDefault();
       const factor = Math.min(1.35, Math.max(0.74, Math.exp(-e.deltaY * 0.0018)));
       setFitWidth(false);
-      setZoom(clampPdfZoom(computedZoomRef.current * factor));
+      setZoom(clampAuxiliaryPdfZoom(computedZoomRef.current * factor));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -200,7 +200,7 @@ export function PdfSplitPane({
             data-testid="pdf-split-zoom-out"
             onClick={() => {
               setFitWidth(false);
-              setZoom(clampPdfZoom(computedZoom - 0.15));
+              setZoom(clampAuxiliaryPdfZoom(computedZoom - 0.15));
             }}
             aria-label={t('pdf_viewer.zoom_out')}
             className="rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
@@ -225,7 +225,7 @@ export function PdfSplitPane({
             data-testid="pdf-split-zoom-in"
             onClick={() => {
               setFitWidth(false);
-              setZoom(clampPdfZoom(computedZoom + 0.15));
+              setZoom(clampAuxiliaryPdfZoom(computedZoom + 0.15));
             }}
             aria-label={t('pdf_viewer.zoom_in')}
             className="rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"

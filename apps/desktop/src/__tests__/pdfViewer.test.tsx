@@ -33,6 +33,7 @@ import { initI18nWithManifest } from '../i18n';
 import { buildPdfPageAssetUrl, engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { flushViewerState } from '../utils/viewerFlush';
 import type {
   DocOpenResponse,
   PdfDocumentInfo,
@@ -256,6 +257,81 @@ describe('PdfViewer component', () => {
       expect(prefetch.mock.lastCall?.[0]).toBe(999);
       expect(prefetch.mock.lastCall?.[1][0]).toBe(3); // first page of next spread, not prior cover
     } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps the 600% main crop anchored, reachable after rotation and restorable on reopen', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(makePdfInfo({
+      plugin_installed: true, page_count: 1, title: 'sheet.pdf', pages: makePdfPages(1, 1440, 1008),
+    }));
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    const save = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    const tab = { ...basePdfTab, doc_id: 851, view_state: { layout: 'single', zoom: 5 } };
+    const viewer = (doc: DocOpenResponse) => render(<I18nextProvider i18n={i18n}><PdfViewer tab={doc} /></I18nextProvider>);
+    const mounted = viewer(tab);
+    const page = await screen.findByTestId('pdf-page-0');
+    const stage = screen.getByTestId('pdf-viewport-stage');
+    const zoom = () => getViewportFitController(tab.doc_id)?.getZoomLabel?.();
+    expect(zoom()).toBe('500%');
+    fireEvent.click(screen.getByTestId('docbar-zoom-in'));
+    expect(page.style.width).toBe('11520px');
+    fireEvent.keyDown(window, { key: '+', ctrlKey: true });
+    expect(zoom()).toBe('600%');
+    fireEvent.keyDown(window, { key: '-', ctrlKey: true });
+    expect(zoom()).toBe('500%');
+
+    stage.scrollLeft = 1200;
+    stage.scrollTop = 800;
+    fireEvent.wheel(stage, { ctrlKey: true, deltaY: -240, clientX: 300, clientY: 200 });
+    await waitFor(() => expect(zoom()).toBe('600%'));
+    expect(stage.scrollLeft).toBeCloseTo((1200 + 300) * 1.2 - 300);
+    expect(stage.scrollTop).toBeCloseTo((800 + 200) * 1.2 - 200);
+    fireEvent.keyDown(window, { key: ']' });
+    expect(page).toHaveAttribute('data-rotation', '90');
+    const w = 1008 * 8, h = 1440 * 8;
+    for (const [x, y] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      stage.scrollLeft = x * (w + 40 - 860);
+      stage.scrollTop = y * (h + 40 - 640);
+      fireEvent.scroll(stage);
+      await waitFor(() => {
+        const params = new URL(screen.getByTestId('pdf-page-crop-0').getAttribute('src')!).searchParams;
+        const cx = Number(params.get('cx')), cy = Number(params.get('cy'));
+        expect(params.get('scale')).toBe('8.00');
+        expect(params.get('rot')).toBe('90');
+        expect(x ? cx + Number(params.get('cw')) : cx).toBeCloseTo(x);
+        expect(y ? cy + Number(params.get('ch')) : cy).toBeCloseTo(y);
+      });
+    }
+    await flushViewerState(tab.doc_id);
+    const call = save.mock.lastCall!;
+    expect(call[2]).toBe(6);
+    expect(call[3]).toMatchObject({ zoom: 6, rotation: 90 });
+    mounted.unmount();
+    viewer({ ...tab, doc_id: 852, view_state: call[3]!, zoom_scale: call[2]! });
+    expect(await screen.findByTestId('pdf-page-0')).toHaveStyle({width: '8064px'});
+    expect(getViewportFitController(852)?.getZoomLabel?.()).toBe('600%');
+  });
+
+  it('caps split-pane and presentation fit at 500% even when the main document is at 600%', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(makePdfInfo({
+      plugin_installed: true, page_count: 1, title: 'stamp.pdf', pages: makePdfPages(1, 48, 48),
+    }));
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    render(<I18nextProvider i18n={i18n}><PdfViewer tab={{...basePdfTab, doc_id: 853, view_state: {zoom: 6}}} /></I18nextProvider>);
+    expect(await screen.findByTestId('pdf-page-0')).toHaveStyle({width: '384px'});
+    fireEvent.click(screen.getByTestId('pdf-split-toggle'));
+    const split = await screen.findByTestId('pdf-split-pane');
+    fireEvent.click(within(split).getByTestId('pdf-split-zoom-in'));
+    expect(within(split).getByTestId('pdf-split-fit')).toHaveTextContent('500%');
+    fireEvent.click(within(split).getByTestId('pdf-split-close'));
+    fireEvent.keyDown(window, {key: 'F5'});
+    const pres = await screen.findByTestId('pdf-presentation-overlay');
+    expect(within(pres).getByTestId('pdf-page-0')).toHaveStyle({width: '320px'});
+    expect(getViewportFitController(853)?.getZoomLabel?.()).toBe('600%');
   });
 
   it('shows on-demand PDFium install card when missing and transitions cleanly after install', async () => {
@@ -1297,7 +1373,9 @@ describe('PdfViewer component', () => {
     expect(stepPdfZoom(1.1, 1)).toBe(1.25);
     expect(stepPdfZoom(1.0, -1)).toBe(0.9);
     expect(stepPdfZoom(0.25, -1)).toBe(0.25);
-    expect(stepPdfZoom(5.0, 1)).toBe(5.0);
+    expect(stepPdfZoom(5.0, 1)).toBe(6.0);
+    expect(stepPdfZoom(6.0, 1)).toBe(6.0);
+    expect(stepPdfZoom(6.0, -1)).toBe(5.0);
 
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});

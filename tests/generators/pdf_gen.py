@@ -244,6 +244,30 @@ def _build_academic_links_labels_pdf() -> bytes:
     return _assemble_pdf(objects, extra_trailer=" /Info 17 0 R")
 
 
+def _build_engineering_zoom_pdf() -> bytes:
+    """20×14 inch vector sheet. The 24 pt central grating is a fixed raster-density target."""
+    commands = ["0.85 G 0.15 w"]
+    for x in range(24, 1440, 48):
+        commands.append(f"{x} 24 m {x} 984 l S")
+    for y in range(24, 1008, 48):
+        commands.append(f"24 {y} m 1416 {y} l S")
+    for x, y, name in [(16, 984, "NW"), (1394, 984, "NE"), (16, 16, "SW"), (1394, 16, "SE")]:
+        commands.append(f"1 0 0 rg {x} {y} 3 3 re f 0 g BT /F1 4 Tf {x+5} {y} Td ({name}) Tj ET")
+    # 96 black stripes, with a black+white pair every quarter point.
+    for i in range(96):
+        commands.append(f"{708 + i/4:.2f} 504 0.125 6 re f")
+    commands.extend(["0 0.7 0 rg 701 486 38 13 re f", "0 g BT /F1 2.5 Tf 705 491 Td (DETAIL C2) Tj ET"])
+    stream = "\n".join(commands).encode("ascii")
+    return _assemble_pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [4 0 R] >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1440 1008] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R /Annots [6 0 R] >>",
+        f"<< /Length {len(stream)} >>\nstream\n".encode("ascii") + stream + b"\nendstream",
+        b"<< /Type /Annot /Subtype /Link /Rect [701 486 739 499] /Border [0 0 0] /Dest [4 0 R /Fit] >>",
+    ])
+
+
 def _assemble_pdf(objects: list[bytes], extra_trailer: str = "") -> bytes:
     buf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets: list[int] = [0]
@@ -297,6 +321,7 @@ def generate_pdf_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
     )
     emit("encrypted_rc4.pdf", _build_encrypted_rc4_pdf("omniview123", "owner123"))
     emit("academic_links_labels.pdf", _build_academic_links_labels_pdf())
+    emit("engineering_zoom.pdf", _build_engineering_zoom_pdf())
     emit("corrupted_header.pdf", b"%PDF-CORRUPT-HEADER-TRUNCATED")
     emit(
         "corrupted_xref.pdf",

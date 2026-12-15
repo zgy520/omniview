@@ -5,7 +5,7 @@ import type { PdfPaperToneMode } from '../../types/pdf';
 import type { PdfPageMetric } from '../../types/engine';
 import { PdfPageSurface } from './PdfPageSurface';
 import {
-  clampPdfZoom,
+  clampAuxiliaryPdfZoom,
   getRotatedPagePts,
   PDF_CSS_PT_SCALE,
   type PdfRotation,
@@ -201,7 +201,7 @@ export function PdfPresentationOverlay({
     const availH = Math.max(240, box.h - padY);
     const zW = availW / Math.max(1, widthPt * PDF_CSS_PT_SCALE);
     const zH = availH / Math.max(1, heightPt * PDF_CSS_PT_SCALE);
-    return clampPdfZoom(Math.min(zW, zH));
+    return clampAuxiliaryPdfZoom(Math.min(zW, zH));
   }, [metric, rotation, box.w, box.h]);
 
   if (!metric) return null;
