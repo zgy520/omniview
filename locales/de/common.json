@@ -520,7 +520,11 @@
     "filter_long_line_partial": "(lange Zeilen gefenstert; Ergebnis kann unvollständig sein)",
     "zoom_presets": "Zoom-Voreinstellungen",
     "load_more_line": "Mehr von dieser Zeile laden",
-    "md_remote_images_blocked_hosts": "{count, plural, one {# externes Bild von {hosts} wurde zum Schutz Ihrer Privatsphäre blockiert} other {# externe Bilder von {hosts} wurden zum Schutz Ihrer Privatsphäre blockiert}}"
+    "md_remote_images_blocked_hosts": "{count, plural, one {# externes Bild von {hosts} wurde zum Schutz Ihrer Privatsphäre blockiert} other {# externe Bilder von {hosts} wurden zum Schutz Ihrer Privatsphäre blockiert}}",
+    "csv_sort_pending": "Gesamte Datei wird sortiert…",
+    "csv_sort_budget_exceeded": "Gesamtsortierung übersprungen (Zeilen-/Speicherlimit überschritten)",
+    "csv_oversized_skipped": "{count, number} zu große Datensätze übersprungen (>32 KiB/512 Spalten/64 KiB); Filter/Statistik ggf. unvollständig",
+    "csv_col_stats_range": "· Min {min} · Max {max}"
   },
   "image_viewer": {
     "prev": "Zurück",

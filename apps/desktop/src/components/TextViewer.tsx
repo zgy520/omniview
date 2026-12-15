@@ -2344,7 +2344,15 @@ export function TextViewer({
                       records={csv.page ?? {header:null,rows:[]}}
                       headerMatches={csv.page?.header_matches}
                       partial={csv.failed || csv.page?.partial}
+                      skippedOversizedRecords={csv.page?.skipped_oversized_records ?? 0}
                       totalLines={csv.page?.total_records ?? 0}
+                      hasHeader={csv.hasHeader}
+                      onHasHeaderChange={(next) => {needsScrollSyncRef.current=true;csv.changeHasHeader(next);}}
+                      sortState={csv.sort}
+                      onSortChange={(next) => {needsScrollSyncRef.current=true;csv.changeSort(next);}}
+                      sortStatus={csv.page?.sort_status ?? 'none'}
+                      externalColStats={csv.page?.col_stats ?? null}
+                      onSelectStatsCol={csv.setStatsCol}
                       filterQuery={csv.filter}
                       onFilterQueryChange={(value) => {needsScrollSyncRef.current=true;csv.changeFilter(value);}}
                       filterPending={!csv.page?.complete}

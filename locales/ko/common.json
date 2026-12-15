@@ -520,7 +520,11 @@
     "filter_long_line_partial": "(긴 줄 분할 스캔, 결과가 불완전할 수 있음)",
     "zoom_presets": "확대/축소 프리셋",
     "load_more_line": "이 줄 더 불러오기",
-    "md_remote_images_blocked_hosts": "{count, plural, other {개인 정보 보호를 위해 {hosts}의 원격 이미지 #개를 차단했습니다}}"
+    "md_remote_images_blocked_hosts": "{count, plural, other {개인 정보 보호를 위해 {hosts}의 원격 이미지 #개를 차단했습니다}}",
+    "csv_sort_pending": "전체 파일 정렬 중…",
+    "csv_sort_budget_exceeded": "행 수 또는 메모리 한도를 초과하여 전체 정렬을 건너뛰었습니다",
+    "csv_oversized_skipped": "제한 초과 레코드 {count, number}건(>32 KiB/512열/64 KiB)을 건너뛰어 필터·통계에서 누락될 수 있습니다",
+    "csv_col_stats_range": "· 최소 {min} · 최대 {max}"
   },
   "image_viewer": {
     "prev": "이전",

@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { CsvWindowBody } from '../../generated/text';
+import type {
+  CsvColumnStats,
+  CsvSortDirection,
+  CsvSortStatus,
+  CsvWindowBody,
+} from '../../generated/text';
 import { InlineLimitControl, ValueSizeBadge } from './json/InlineLimitControl';
 import { useInlineLimit } from './structuredViewPrefs';
 import { resolveCsvColumnCount } from './utils/csv';
@@ -10,8 +15,20 @@ interface CsvTableViewProps {
   records: CsvWindowBody;
   headerMatches?: boolean;
   partial?: boolean;
+  /** Number of records truncated/skipped by CSV parser limits (>32 KiB cell / >512 cols / >64 KiB span). */
+  skippedOversizedRecords?: number;
   /** Total lines in the backing document (used for match totals or viewport-only caveats). */
   totalLines?: number;
+  /** Controlled header row toggle when driven by whole-file CSV engine window. */
+  hasHeader?: boolean;
+  onHasHeaderChange?: (next: boolean) => void;
+  /** Controlled sort state & status when driven by whole-file CSV engine sorting. */
+  sortState?: { colIndex: number; dir: CsvSortDirection } | null;
+  onSortChange?: (next: { colIndex: number; dir: CsvSortDirection } | null) => void;
+  sortStatus?: CsvSortStatus;
+  /** Whole-file column statistics computed by the engine for the selected column. */
+  externalColStats?: CsvColumnStats | null;
+  onSelectStatsCol?: (colIndex: number | null) => void;
   /** Controlled filter text when whole-file filtering is driven by the parent/engine. */
   filterQuery?: string;
   /** Delegates filtering to whole-file engine search instead of only the visible viewport slice. */
@@ -51,6 +68,13 @@ function parseNumericCell(val: string): number | null {
 
 export function CsvTableView({
   totalLines,
+  hasHeader: controlledHasHeader,
+  onHasHeaderChange,
+  sortState: controlledSortState,
+  onSortChange,
+  sortStatus = 'none',
+  externalColStats = null,
+  onSelectStatsCol,
   filterQuery,
   onFilterQueryChange,
   filterPending = false,
@@ -60,20 +84,32 @@ export function CsvTableView({
   records,
   headerMatches,
   partial,
+  skippedOversizedRecords = 0,
 }: CsvTableViewProps) {
   const { t, i18n } = useTranslation('common');
   // Rows come from the hosting virtual scroller (only the visible window is rendered), so
   // cells may use the full chosen inline limit.
   const inlineLimit = useInlineLimit();
-  const [hasHeader, setHasHeader] = useState(true);
+  const [localHasHeader, setLocalHasHeader] = useState(true);
   const [selection, setSelectedCell] = useState<SelectedCell | null>(null);
   const [selectedColStatsIdx, setSelectedColStatsIdx] = useState<number | null>(null);
-  const [sortState, setSortState] = useState<SortState | null>(null);
+  const [localSortState, setLocalSortState] = useState<SortState | null>(null);
   const [localFilterText, setLocalFilterText] = useState('');
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const [toolbarHeight, setToolbarHeight] = useState<number>(29);
+
+  const hasHeader = controlledHasHeader !== undefined ? controlledHasHeader : localHasHeader;
+  const setHasHeader = (next: boolean) => {
+    if (onHasHeaderChange) {
+      onHasHeaderChange(next);
+    } else {
+      setLocalHasHeader(next);
+    }
+  };
+  const isWholeFileSort = typeof onSortChange === 'function';
+  const sortState = controlledSortState !== undefined ? controlledSortState : localSortState;
 
   // The "copied" feedback must not outlive the table: its timer would update a view that is gone.
   useEffect(
@@ -157,7 +193,7 @@ export function CsvTableView({
         ? parsedRows.filter((row) => row.cells.some((c) => c.toLowerCase().includes(needle)))
         : parsedRows;
 
-    if (sortState) {
+    if (sortState && !isWholeFileSort) {
       const { colIndex, dir } = sortState;
       const mult = dir === 'asc' ? 1 : -1;
       const collator = new Intl.Collator(i18n.language, { numeric: true, sensitivity: 'base' });
@@ -176,7 +212,7 @@ export function CsvTableView({
       });
     }
     return rows;
-  }, [parsedRows, trimmedFilter, isWholeFileFilter, sortState, i18n.language]);
+  }, [parsedRows, trimmedFilter, isWholeFileFilter, sortState, isWholeFileSort, i18n.language]);
 
   const totalDocLines = totalLines ?? records.rows.length;
   const totalDataRows = headerCells ? Math.max(0, totalDocLines - 1) : totalDocLines;
@@ -193,10 +229,26 @@ export function CsvTableView({
   const activeColStats = useMemo(() => {
     const colIdx = selectedColStatsIdx ?? selectedCell?.colIndex ?? null;
     if (colIdx === null || colIdx >= colCount) return null;
+    if (externalColStats && externalColStats.col_index === colIdx) {
+      return {
+        colLabel: colLabels[colIdx] ?? `Col ${colIdx + 1}`,
+        nonEmpty: externalColStats.non_empty,
+        unique: externalColStats.unique,
+        uniqueCapped: externalColStats.unique_capped,
+        isNumeric: externalColStats.is_numeric,
+        sum: externalColStats.sum,
+        avg: externalColStats.avg,
+        min: externalColStats.min,
+        max: externalColStats.max,
+        isWholeFile: true,
+      };
+    }
     let nonEmpty = 0;
     const uniq = new Set<string>();
     let numCount = 0;
     let sum = 0;
+    let min: number | null = null;
+    let max: number | null = null;
     for (const row of displayedRows) {
       const val = (row.cells[colIdx] ?? '').trim();
       if (!val) continue;
@@ -206,25 +258,37 @@ export function CsvTableView({
       if (n !== null) {
         numCount += 1;
         sum += n;
+        min = min === null ? n : Math.min(min, n);
+        max = max === null ? n : Math.max(max, n);
       }
     }
     return {
       colLabel: colLabels[colIdx] ?? `Col ${colIdx + 1}`,
       nonEmpty,
       unique: uniq.size,
+      uniqueCapped: false,
       isNumeric: numCount > 0 && numCount === nonEmpty,
       sum,
       avg: numCount > 0 ? sum / numCount : 0,
+      min,
+      max,
+      isWholeFile: false,
     };
-  }, [selectedColStatsIdx, selectedCell, colCount, displayedRows, colLabels]);
+  }, [selectedColStatsIdx, selectedCell, colCount, displayedRows, colLabels, externalColStats]);
 
   const handleHeaderClick = (cIdx: number) => {
     setSelectedColStatsIdx(cIdx);
-    setSortState((prev) => {
+    onSelectStatsCol?.(cIdx);
+    const computeNext = (prev: SortState | null): SortState | null => {
       if (!prev || prev.colIndex !== cIdx) return { colIndex: cIdx, dir: 'asc' };
       if (prev.dir === 'asc') return { colIndex: cIdx, dir: 'desc' };
       return null;
-    });
+    };
+    if (onSortChange) {
+      onSortChange(computeNext(sortState));
+    } else {
+      setLocalSortState(computeNext);
+    }
   };
 
   const handleCopyCell = () => {
@@ -318,7 +382,7 @@ export function CsvTableView({
           </span>
         )}
 
-        {sortState && isPartialWindow && (
+        {sortState && !isWholeFileSort && isPartialWindow && (
           <span
             data-testid="csv-sort-window-badge"
             title={t('text_viewer.csv_sort_window_tooltip', {
@@ -331,6 +395,22 @@ export function CsvTableView({
               rows: displayedRows.length,
               total: partialWindowTotalRows,
             })}
+          </span>
+        )}
+        {sortState && isWholeFileSort && sortStatus === 'pending' && (
+          <span
+            data-testid="csv-sort-status-badge"
+            className="ov-num shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ov-muted)]"
+          >
+            {t('text_viewer.csv_sort_pending')}
+          </span>
+        )}
+        {sortState && isWholeFileSort && sortStatus === 'budget_exceeded' && (
+          <span
+            data-testid="csv-sort-status-badge"
+            className="ov-num shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-[var(--ov-fg)]"
+          >
+            {t('text_viewer.csv_sort_budget_exceeded')}
           </span>
         )}
 
@@ -376,6 +456,14 @@ export function CsvTableView({
           </span>
         )}
 
+        {skippedOversizedRecords > 0 && (
+          <span
+            data-testid="csv-oversized-skipped"
+            className="ov-num shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-[var(--ov-fg)]"
+          >
+            {t('text_viewer.csv_oversized_skipped', { count: skippedOversizedRecords })}
+          </span>
+        )}
         {partial && <span data-testid="csv-partial">{t('text_viewer.csv_incomplete')}</span>}
         {activeColStats && (
           <span
@@ -385,15 +473,30 @@ export function CsvTableView({
             {activeColStats.isNumeric
               ? t('text_viewer.csv_col_stats_num', {
                   nonEmpty: activeColStats.nonEmpty,
-                  unique: activeColStats.unique,
+                  unique: activeColStats.uniqueCapped
+                    ? `${numFmt.format(activeColStats.unique)}+`
+                    : activeColStats.unique,
                   sum: numFmt.format(activeColStats.sum),
                   avg: numFmt.format(activeColStats.avg),
                 })
               : t('text_viewer.csv_col_stats_text', {
                   nonEmpty: activeColStats.nonEmpty,
-                  unique: activeColStats.unique,
+                  unique: activeColStats.uniqueCapped
+                    ? `${numFmt.format(activeColStats.unique)}+`
+                    : activeColStats.unique,
                 })}
-            {isPartialWindow && (
+            {activeColStats.isWholeFile &&
+              activeColStats.isNumeric &&
+              activeColStats.min !== null &&
+              activeColStats.max !== null && (
+                <span data-testid="csv-col-stats-range" className="ms-1 opacity-85">
+                  {t('text_viewer.csv_col_stats_range', {
+                    min: numFmt.format(activeColStats.min),
+                    max: numFmt.format(activeColStats.max),
+                  })}
+                </span>
+              )}
+            {!activeColStats.isWholeFile && isPartialWindow && (
               <span data-testid="csv-col-stats-scope" className="ms-1 opacity-80">
                 {t('text_viewer.csv_col_stats_window_suffix', { rows: displayedRows.length })}
               </span>
@@ -421,7 +524,7 @@ export function CsvTableView({
                   key={cIdx}
                   data-testid={`csv-th-${cIdx}`}
                   title={
-                    isSorted && isPartialWindow
+                    isSorted && !isWholeFileSort && isPartialWindow
                       ? `${label} — ${t('text_viewer.csv_sort_window_tooltip', {
                           rows: displayedRows.length,
                           total: partialWindowTotalRows,
@@ -487,13 +590,15 @@ export function CsvTableView({
                       key={cIdx}
                       data-testid={`csv-cell-${row.lineNumber}-${cIdx}`}
                       title={cell}
-                      onClick={() =>
+                      onClick={() => {
                         setSelectedCell({
                           rowLineNumber: row.lineNumber,
                           colIndex: cIdx,
                           colLabel: colLabels[cIdx] ?? `Col ${cIdx + 1}`,
-                        })
-                      }
+                        });
+                        setSelectedColStatsIdx(cIdx);
+                        onSelectStatsCol?.(cIdx);
+                      }}
                       className={`cursor-pointer whitespace-nowrap border-e border-[var(--ov-border-subtle)] px-2.5 py-1 ${
                         isNum ? 'ov-num text-end font-mono' : 'text-start'
                       } ${

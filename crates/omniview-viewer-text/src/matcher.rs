@@ -14,7 +14,7 @@ pub enum FilterCombineMode {
 }
 
 #[inline]
-fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
+pub(crate) fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
     let n_len = needle_lower.len();
     if n_len == 0 {
         return true;
@@ -63,6 +63,28 @@ pub fn fold_pattern(pattern: &str) -> String {
         fold_char(ch, &mut out);
     }
     out
+}
+
+/// Zero-allocation ASCII / scratch-reusing Unicode case-insensitive substring test.
+pub(crate) fn contains_case_insensitive_with_buf(
+    haystack: &str,
+    needle_folded: &str,
+    ascii_needle_lower: Option<&[u8]>,
+    scratch: &mut String,
+) -> bool {
+    if needle_folded.is_empty() {
+        return true;
+    }
+    if let Some(ascii) = ascii_needle_lower {
+        if haystack.is_ascii() {
+            return contains_ascii_case_insensitive(haystack.as_bytes(), ascii);
+        }
+    }
+    scratch.clear();
+    for ch in haystack.chars() {
+        fold_char(ch, scratch);
+    }
+    scratch.contains(needle_folded)
 }
 
 /// Case-folded text with a map from folded byte offsets back to original byte
@@ -391,6 +413,46 @@ impl SearchMatcher {
 
     pub fn include_mode(&self) -> FilterCombineMode {
         self.include_mode
+    }
+
+    /// Fast SIMD pre-filter for an ASCII-only byte block (`block.is_ascii()`).
+    /// Returns `false` only when it is mathematically impossible for any line in
+    /// `block` to satisfy the literal include terms (even accounting for full
+    /// Unicode case-folding such as `ß` -> `ss`).
+    pub(crate) fn ascii_block_may_match(&self, block: &[u8]) -> bool {
+        if !self.is_literal_only() || self.include_terms.is_empty() {
+            return true;
+        }
+        let term_may_match = |term: &PatternMatcher| -> bool {
+            match term {
+                PatternMatcher::None => true,
+                PatternMatcher::Regex(_) => true,
+                PatternMatcher::Literal {
+                    raw,
+                    lower,
+                    ascii_lower,
+                    finder,
+                } => {
+                    if let Some(f) = finder {
+                        f.find(block).is_some()
+                    } else if lower.is_empty() {
+                        memchr::memmem::find(block, raw.as_bytes()).is_some()
+                    } else if let Some(needle) = ascii_lower {
+                        contains_ascii_case_insensitive(block, needle)
+                    } else if lower.is_ascii() {
+                        // e.g. Unicode pattern "ß" folds to ASCII "ss"
+                        contains_ascii_case_insensitive(block, lower.as_bytes())
+                    } else {
+                        // Non-ASCII folded needle cannot match an all-ASCII block.
+                        false
+                    }
+                }
+            }
+        };
+        match self.include_mode {
+            FilterCombineMode::All => self.include_terms.iter().all(term_may_match),
+            FilterCombineMode::Any => self.include_terms.iter().any(term_may_match),
+        }
     }
 
     /// Evaluates one streaming segment of a line: updates per-include and exclude flags and returns

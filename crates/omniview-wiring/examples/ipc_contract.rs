@@ -956,8 +956,14 @@ fn outputs() -> BTreeMap<&'static str, String> {
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
     let core = format!("{HEADER}{core_types}export type CoreCommandMap = {{\n{core_commands}}};\nexport const CORE_COMMANDS = {{\n{command_names}}} as const;\n");
-    use omniview_viewer_text::csv::{CsvRow, CsvWindowArgs, CsvWindowBody, CsvWindowMeta};
+    use omniview_viewer_text::csv::{
+        CsvColumnStats, CsvRow, CsvSortDirection, CsvSortStatus, CsvWindowArgs, CsvWindowBody,
+        CsvWindowMeta,
+    };
     let text_types = [
+        declaration::<CsvSortDirection>(&cfg),
+        declaration::<CsvSortStatus>(&cfg),
+        declaration::<CsvColumnStats>(&cfg),
         declaration::<CsvRow>(&cfg),
         declaration::<CsvWindowBody>(&cfg),
         declaration::<CsvWindowArgs>(&cfg),

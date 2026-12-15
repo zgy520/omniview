@@ -287,4 +287,71 @@ describe('Text Reading Experience Suite (T1–T4)', () => {
     expect(screen.getByTestId('csv-cell-2-0')).toHaveTextContent('Alice');
     expect(screen.queryByTestId('csv-cell-1-0')).not.toBeInTheDocument();
   });
+
+  it('W4: renders full-file CSV sort status, whole-file column stats with range, budget refusal, and oversized skip badge', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const onSortChange = vi.fn();
+    const onSelectStatsCol = vi.fn();
+    const header = { record: 0, line: 0, byte_offset: 0, cells: ['id', 'score'], incomplete: false };
+    const sortedRows = [
+      { record: 999_999, line: 999_999, byte_offset: 50_000_000, cells: ['999999', '-42'], incomplete: false },
+      { record: 2, line: 2, byte_offset: 32, cells: ['2', '100'], incomplete: false },
+    ];
+
+    const { rerender } = render(
+      <I18nextProvider i18n={i18n}>
+        <CsvTableView
+          records={{ header, rows: sortedRows }}
+          totalLines={1_000_000}
+          skippedOversizedRecords={3}
+          sortState={{ colIndex: 1, dir: 'asc' }}
+          onSortChange={onSortChange}
+          sortStatus="applied"
+          externalColStats={{
+            col_index: 1,
+            non_empty: 999_999,
+            unique: 100_000,
+            unique_capped: true,
+            is_numeric: true,
+            sum: 12_345_678,
+            avg: 12.35,
+            min: -42,
+            max: 99_999,
+          }}
+          onSelectStatsCol={onSelectStatsCol}
+        />
+      </I18nextProvider>,
+    );
+
+    // Oversized skip warning is shown explicitly
+    expect(screen.getByTestId('csv-oversized-skipped')).toHaveTextContent('3 oversized record');
+    // Full-file sort does NOT show the old partial-window sort warning
+    expect(screen.queryByTestId('csv-sort-window-badge')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('csv-sort-status-badge')).not.toBeInTheDocument();
+
+    // Clicking score header requests full-file stats & toggles sort asc -> desc
+    fireEvent.click(screen.getByTestId('csv-th-1'));
+    expect(onSelectStatsCol).toHaveBeenCalledWith(1);
+    expect(onSortChange).toHaveBeenCalledWith({ colIndex: 1, dir: 'desc' });
+
+    // Whole-file column stats show min/max range, capped unique+, and NO partial-window suffix
+    expect(screen.getByTestId('csv-col-stats')).toHaveTextContent('100,000+');
+    expect(screen.getByTestId('csv-col-stats-range')).toHaveTextContent('-42');
+    expect(screen.getByTestId('csv-col-stats-range')).toHaveTextContent('99,999');
+    expect(screen.queryByTestId('csv-col-stats-scope')).not.toBeInTheDocument();
+
+    // Budget exceeded refusal is rendered honestly
+    rerender(
+      <I18nextProvider i18n={i18n}>
+        <CsvTableView
+          records={{ header, rows: sortedRows }}
+          totalLines={2_000_000}
+          sortState={{ colIndex: 1, dir: 'asc' }}
+          onSortChange={onSortChange}
+          sortStatus="budget_exceeded"
+        />
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('csv-sort-status-badge')).toHaveTextContent('budget');
+  });
 });

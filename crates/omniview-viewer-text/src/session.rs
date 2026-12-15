@@ -449,7 +449,7 @@ impl TextViewerSession {
             TextStorage::Small(s) => (s.encoding().to_owned(), s.byte_len()),
             TextStorage::Large(s) => (s.snapshot_stats().2, s.file_size()),
         };
-        let needle = args.filter.trim().to_lowercase();
+        let needle = args.filter.trim().to_string();
         if !csv
             .as_ref()
             .is_some_and(|c| c.same(rev, args.delimiter, &needle))

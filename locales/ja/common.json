@@ -520,7 +520,11 @@
     "filter_long_line_partial": "（長行を分割スキャン。結果が不完全な場合があります）",
     "zoom_presets": "ズームプリセット",
     "load_more_line": "この行の続きを読み込む",
-    "md_remote_images_blocked_hosts": "{count, plural, other {プライバシー保護のため、{hosts} からのリモート画像 # 件をブロックしました}}"
+    "md_remote_images_blocked_hosts": "{count, plural, other {プライバシー保護のため、{hosts} からのリモート画像 # 件をブロックしました}}",
+    "csv_sort_pending": "ファイル全体を並べ替え中…",
+    "csv_sort_budget_exceeded": "行数またはメモリ上限を超えたため全体並べ替えを中止しました",
+    "csv_oversized_skipped": "上限超過の {count, number} 件（>32 KiB/512 列/64 KiB）をスキップしました。検索・統計から漏れる場合があります",
+    "csv_col_stats_range": "· 最小 {min} · 最大 {max}"
   },
   "image_viewer": {
     "prev": "前へ",

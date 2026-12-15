@@ -520,7 +520,11 @@
     "filter_long_line_partial": "(windowed long lines; results may be incomplete)",
     "zoom_presets": "Zoom Presets",
     "load_more_line": "Load more of line",
-    "md_remote_images_blocked_hosts": "{count, plural, one {# remote image from {hosts} was blocked to protect your privacy} other {# remote images from {hosts} were blocked to protect your privacy}}"
+    "md_remote_images_blocked_hosts": "{count, plural, one {# remote image from {hosts} was blocked to protect your privacy} other {# remote images from {hosts} were blocked to protect your privacy}}",
+    "csv_sort_pending": "Sorting full file…",
+    "csv_sort_budget_exceeded": "Full-file sort skipped (exceeds row/memory budget)",
+    "csv_oversized_skipped": "{count, number} oversized record(s) skipped (>32 KiB/512 cols/64 KiB); filter/stats may omit them",
+    "csv_col_stats_range": "· Min {min} · Max {max}"
   },
   "image_viewer": {
     "prev": "Prev",

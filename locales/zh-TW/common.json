@@ -520,7 +520,11 @@
     "filter_long_line_partial": "（超長行分窗，結果可能不完整）",
     "zoom_presets": "縮放預設",
     "load_more_line": "載入此行更多內容",
-    "md_remote_images_blocked_hosts": "{count, plural, other {為保護隱私，已封鎖來自 {hosts} 的 # 張遠端圖片}}"
+    "md_remote_images_blocked_hosts": "{count, plural, other {為保護隱私，已封鎖來自 {hosts} 的 # 張遠端圖片}}",
+    "csv_sort_pending": "正在全檔案排序…",
+    "csv_sort_budget_exceeded": "記錄數或鍵記憶體超出上限，未執行全檔案排序",
+    "csv_oversized_skipped": "已略過 {count, number} 筆超限記錄（>32 KiB/512 欄/64 KiB），篩選與統計可能遺漏",
+    "csv_col_stats_range": "· 最小 {min} · 最大 {max}"
   },
   "image_viewer": {
     "prev": "上一張",

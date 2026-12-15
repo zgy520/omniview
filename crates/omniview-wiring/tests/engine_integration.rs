@@ -3089,6 +3089,46 @@ fn bench_reader_cross_format_suite() {
             skipped.push("text_search_first_batch_ms (timeout)".into());
         }
 
+        let full_scan_req_id = 70_003u64;
+        let t_full = Instant::now();
+        engine
+            .doc_invoke(
+                text_doc.doc_id,
+                "text.search",
+                serde_json::json!({ "query": "__ov_never_match_full_scan_probe__", "case_sensitive": false }),
+                full_scan_req_id,
+            )
+            .expect("start full scan search");
+        let full_scan_done = wait_until(|| {
+            sink.events
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|e| {
+                    matches!(
+                        e,
+                        EngineEvent::ViewerEvent {
+                            request_id: Some(req),
+                            topic,
+                            payload,
+                            ..
+                        } if *req == full_scan_req_id
+                            && topic == "search_completed"
+                            && payload.get("completed").and_then(|v| v.as_bool()) == Some(true)
+                    )
+                })
+        });
+        let full_scan_ms = t_full.elapsed().as_secs_f64() * 1000.0;
+        if full_scan_done {
+            metrics.insert(
+                "text_search_full_scan_ms".into(),
+                serde_json::json!(round2(full_scan_ms)),
+            );
+        } else {
+            engine.request_cancel(full_scan_req_id);
+            skipped.push("text_search_full_scan_ms (timeout)".into());
+        }
+
         let cancel_req_id = 70_002u64;
         engine
             .doc_invoke(
@@ -3486,4 +3526,233 @@ fn bench_reader_cross_format_suite() {
     });
     println!("OV_READER_BENCH_JSON={report}");
     let _ = fs::remove_dir_all(&root);
+}
+
+fn run_w4_text_full_scan_bench(parallel: bool) {
+    use omniview_core::CancelToken;
+    use omniview_vfs::LocalFsProvider;
+    use omniview_viewer_text::search::{
+        search_large_handle, search_large_sequential, SearchParams,
+    };
+    use omniview_viewer_text::FilterCombineMode;
+
+    struct CountSink(std::sync::atomic::AtomicUsize);
+    impl EventSink for CountSink {
+        fn emit(&self, event: EngineEvent) {
+            if let EngineEvent::SearchHitBatch { anchors, .. } = event {
+                self.0
+                    .fetch_add(anchors.len(), std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    let ws_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf();
+    let path = std::env::var("OV_BENCH_TEXT_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| ws_root.join("tests/.generated/bench/w4_256mb.log"));
+    let uri = uri_from_local_path(&path).expect("bench text uri");
+    let vfs = LocalFsProvider;
+    let handle = vfs.open_read(&uri).expect("open bench text");
+    let size_bytes = handle.size_bytes().expect("bench text size");
+    let sink = CountSink(std::sync::atomic::AtomicUsize::new(0));
+    let params = SearchParams {
+        encoding: "UTF-8",
+        query: "OV_W4_RARE_NEEDLE_98765",
+        include_terms: &[],
+        exclude: "",
+        exclude_terms: &[],
+        include_mode: FilterCombineMode::Any,
+        case_sensitive: false,
+        use_regex: false,
+        doc_id: 1,
+        request_id: 1,
+    };
+    let t0 = Instant::now();
+    let outcome = if parallel {
+        search_large_handle(handle.as_ref(), &params, &CancelToken::new(), &sink)
+    } else {
+        search_large_sequential(handle.as_ref(), &params, &CancelToken::new(), &sink)
+    }
+    .expect("full scan search");
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let throughput_mb_s = (size_bytes as f64 / (1024.0 * 1024.0)) / (elapsed_ms / 1000.0).max(1e-6);
+    assert_eq!(outcome.total_hits, 3, "expected 3 embedded rare hits");
+    assert!(!outcome.truncated && !outcome.partial && !outcome.cancelled);
+    assert_eq!(
+        sink.0.load(std::sync::atomic::Ordering::Relaxed),
+        outcome.total_hits
+    );
+    let report = serde_json::json!({
+        "mode": if parallel { "parallel" } else { "sequential" },
+        "size_mb": (size_bytes as f64 / (1024.0 * 1024.0) * 100.0).round() / 100.0,
+        "elapsed_ms": (elapsed_ms * 100.0).round() / 100.0,
+        "throughput_mb_s": (throughput_mb_s * 100.0).round() / 100.0,
+        "scanned_lines": outcome.scanned_lines,
+        "total_hits": outcome.total_hits,
+    });
+    println!("OV_W4_TEXT_BENCH_JSON={report}");
+}
+
+#[test]
+#[ignore = "Manual W4 A/B benchmark: run via `python tests/bench/text_search_csv_bench.py`"]
+fn bench_w4_text_full_scan_seq() {
+    run_w4_text_full_scan_bench(false);
+}
+
+#[test]
+#[ignore = "Manual W4 A/B benchmark: run via `python tests/bench/text_search_csv_bench.py`"]
+fn bench_w4_text_full_scan_par() {
+    run_w4_text_full_scan_bench(true);
+}
+
+#[test]
+#[ignore = "Manual W4 CSV 1M benchmark: run via `python tests/bench/text_search_csv_bench.py`"]
+fn bench_w4_csv_1m_sort_and_stats() {
+    let ws_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf();
+    let path = std::env::var("OV_BENCH_CSV_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| ws_root.join("tests/.generated/bench/w4_1m.csv"));
+    let root = std::env::temp_dir().join(format!("omniview_w4_csv_bench_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create bench root");
+    let host = Arc::new(BundledTestHost {
+        root: root.clone(),
+        bundled_dir: ws_root.join("apps/desktop/src-tauri/resources"),
+    });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink).expect("engine");
+    let uri = uri_from_local_path(&path).expect("bench csv uri");
+
+    let t_open = Instant::now();
+    let doc = engine.doc_open(uri.as_str()).expect("open bench csv");
+    let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+
+    let t_index = Instant::now();
+    let mut meta: serde_json::Value;
+    loop {
+        meta = engine
+            .doc_invoke(
+                doc.doc_id,
+                "text.csv_window",
+                serde_json::json!({
+                    "start": 0,
+                    "source_line": null,
+                    "count": 64,
+                    "delimiter": ",",
+                    "filter": "",
+                    "has_header": true,
+                }),
+                0,
+            )
+            .expect("csv index step");
+        if meta["complete"].as_bool() == Some(true) {
+            break;
+        }
+    }
+    let full_index_ms = t_index.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(meta["total_records"].as_u64(), Some(1_000_001));
+
+    let t_sort_asc = Instant::now();
+    let asc_meta = engine
+        .doc_invoke(
+            doc.doc_id,
+            "text.csv_window",
+            serde_json::json!({
+                "start": 0,
+                "source_line": null,
+                "count": 64,
+                "delimiter": ",",
+                "filter": "",
+                "sort_col": 1,
+                "sort_dir": "asc",
+                "has_header": true,
+            }),
+            0,
+        )
+        .expect("csv sort asc");
+    let sort_asc_ms = t_sort_asc.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(asc_meta["sort_status"].as_str(), Some("applied"));
+    let asc_asset_id = asc_meta["asset_id"].as_str().expect("asc asset id");
+    let asc_payload = engine
+        .read_doc_asset(doc.doc_id, &format!("csv-window/{asc_asset_id}"), None, 0)
+        .expect("asc asset");
+    let asc_body: serde_json::Value = serde_json::from_slice(&asc_payload.bytes).expect("asc json");
+    assert_eq!(asc_body["rows"][0]["cells"][1].as_str(), Some("-999999"));
+
+    let t_sort_desc = Instant::now();
+    let desc_meta = engine
+        .doc_invoke(
+            doc.doc_id,
+            "text.csv_window",
+            serde_json::json!({
+                "start": 0,
+                "source_line": null,
+                "count": 64,
+                "delimiter": ",",
+                "filter": "",
+                "sort_col": 1,
+                "sort_dir": "desc",
+                "has_header": true,
+            }),
+            0,
+        )
+        .expect("csv sort desc");
+    let sort_desc_flip_ms = t_sort_desc.elapsed().as_secs_f64() * 1000.0;
+    let desc_asset_id = desc_meta["asset_id"].as_str().expect("desc asset id");
+    let desc_payload = engine
+        .read_doc_asset(doc.doc_id, &format!("csv-window/{desc_asset_id}"), None, 0)
+        .expect("desc asset");
+    let desc_body: serde_json::Value =
+        serde_json::from_slice(&desc_payload.bytes).expect("desc json");
+    assert_eq!(desc_body["rows"][0]["cells"][1].as_str(), Some("999999"));
+
+    let t_stats = Instant::now();
+    let stats_meta = engine
+        .doc_invoke(
+            doc.doc_id,
+            "text.csv_window",
+            serde_json::json!({
+                "start": 0,
+                "source_line": null,
+                "count": 64,
+                "delimiter": ",",
+                "filter": "",
+                "sort_col": 1,
+                "sort_dir": "desc",
+                "has_header": true,
+                "stats_col": 1,
+            }),
+            0,
+        )
+        .expect("csv col stats");
+    let col_stats_ms = t_stats.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(
+        stats_meta["col_stats"]["non_empty"].as_u64(),
+        Some(1_000_000)
+    );
+    assert_eq!(stats_meta["col_stats"]["min"].as_f64(), Some(-999999.0));
+    assert_eq!(stats_meta["col_stats"]["max"].as_f64(), Some(999999.0));
+
+    engine.doc_close(doc.doc_id).expect("close bench csv");
+    let _ = fs::remove_dir_all(&root);
+
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
+    let report = serde_json::json!({
+        "rows": 1_000_000,
+        "open_ms": round2(open_ms),
+        "full_index_ms": round2(full_index_ms),
+        "sort_asc_ms": round2(sort_asc_ms),
+        "sort_desc_flip_ms": round2(sort_desc_flip_ms),
+        "col_stats_ms": round2(col_stats_ms),
+    });
+    println!("OV_W4_CSV_BENCH_JSON={report}");
 }

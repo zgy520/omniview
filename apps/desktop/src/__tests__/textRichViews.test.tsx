@@ -809,8 +809,8 @@ describe('Markdown reader defect fixes', () => {
     // A heavy page for jsdom: give a busy machine room.
   }, HEAVY_TEST_TIMEOUT_MS);
 
-  it('discloses viewport-only scope when sorting a partial-window CSV and omits it for small CSVs', async () => {
-    mockCsvWindow([['Name','Score'],['Bob','20'],['Alice','95']], [0,1,2],5000);
+  it('delegates full-file CSV sort and column stats via text.csv_window for large CSVs', async () => {
+    const csvSpy = mockCsvWindow([['Name','Score'],['Bob','20'],['Alice','95']], [0,1,2],5000);
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
@@ -856,16 +856,36 @@ describe('Markdown reader defect fixes', () => {
     expect(await screen.findByTestId('csv-sticky-thead')).toBeInTheDocument();
     expect(screen.queryByTestId('csv-sort-window-badge')).not.toBeInTheDocument();
 
-    // Sort by Score ascending -> badge discloses viewport-only scope (2 / 4,999 rows)
+    // Sort by Score ascending -> delegates full-file sort & column stats to engine (no partial-window badge)
     fireEvent.click(await screen.findByTestId('csv-th-1'));
-    const badge = screen.getByTestId('csv-sort-window-badge');
-    expect(badge).toHaveTextContent('Sorted viewport only (2/4,999 rows)');
-    expect(screen.getByTestId('csv-th-1').getAttribute('title')).toContain('current viewport');
+    await waitFor(() => {
+      expect(csvSpy).toHaveBeenCalledWith(
+        823,
+        expect.objectContaining({ sort_col: 1, sort_dir: 'asc', stats_col: 1, has_header: true }),
+        expect.any(Number),
+        expect.any(AbortSignal),
+      );
+    });
+    expect(screen.queryByTestId('csv-sort-window-badge')).not.toBeInTheDocument();
+    expect(screen.getByTestId('csv-col-stats')).toHaveTextContent('Sum 115');
+    expect(screen.queryByTestId('csv-col-stats-scope')).not.toBeInTheDocument();
 
-    // Click twice more (desc -> clear) -> badge disappears
+    // Click twice more (desc -> clear) -> engine receives desc then unsorted request
     fireEvent.click(screen.getByTestId('csv-th-1'));
-    expect(screen.getByTestId('csv-sort-window-badge')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(csvSpy).toHaveBeenCalledWith(
+        823,
+        expect.objectContaining({ sort_col: 1, sort_dir: 'desc', stats_col: 1 }),
+        expect.any(Number),
+        expect.any(AbortSignal),
+      );
+    });
     fireEvent.click(screen.getByTestId('csv-th-1'));
+    await waitFor(() => {
+      const lastArgs = csvSpy.mock.calls.at(-1)?.[1];
+      expect(lastArgs?.sort_col).toBeUndefined();
+      expect(lastArgs?.sort_dir).toBeUndefined();
+    });
     expect(screen.queryByTestId('csv-sort-window-badge')).not.toBeInTheDocument();
 
     assertNoLayoutViolations();
