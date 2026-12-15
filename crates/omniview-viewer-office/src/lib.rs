@@ -11,8 +11,8 @@ pub mod spreadsheet;
 
 pub use provider::OfficeViewerProvider;
 pub use session::{
-    GetSlideArgs, OfficeViewerSession, PptxSearchArgs, SheetRangeArgs, SheetSearchArgs,
-    GET_INFO_ACTION,
+    GetSlideArgs, OfficeViewerSession, PptxSearchArgs, SheetDataEdgeArgs, SheetRangeArgs,
+    SheetSearchArgs, GET_INFO_ACTION,
 };
 
 pub(crate) struct BoxedReadSeek(pub(crate) Box<dyn ReadSeek + Send>);
@@ -131,6 +131,13 @@ pub struct SheetSearchResponse {
     pub hits: Vec<SheetSearchHit>,
     pub total_hits: u32,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SheetDataEdgeResponse {
+    pub row: usize,
+    pub col: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

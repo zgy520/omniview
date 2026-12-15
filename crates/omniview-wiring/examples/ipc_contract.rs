@@ -33,9 +33,9 @@ use omniview_viewer_image::{
 use omniview_viewer_office::{
     DocxOutlineItem, DocxPageLayout, GetSlideArgs, OfficeDocumentInfo, OfficeKind,
     OfficeViewerSession, PptxSearchArgs, PptxSearchHit, PptxSearchResponse, PptxSlideContent,
-    PptxSlideSummary, SheetCellStyle, SheetFormulaCell, SheetMergeRange, SheetMeta, SheetRangeArgs,
-    SheetRangeResponse, SheetSearchArgs, SheetSearchHit, SheetSearchResponse,
-    GET_INFO_ACTION as OFFICE_GET_INFO_ACTION,
+    PptxSlideSummary, SheetCellStyle, SheetDataEdgeArgs, SheetDataEdgeResponse, SheetFormulaCell,
+    SheetMergeRange, SheetMeta, SheetRangeArgs, SheetRangeResponse, SheetSearchArgs,
+    SheetSearchHit, SheetSearchResponse, GET_INFO_ACTION as OFFICE_GET_INFO_ACTION,
 };
 use omniview_viewer_pdf::{
     PageIndexArgs, PdfAttachmentItem, PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentDetails,
@@ -1220,6 +1220,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<SheetRangeResponse>(&cfg),
         declaration::<SheetSearchHit>(&cfg),
         declaration::<SheetSearchResponse>(&cfg),
+        declaration::<SheetDataEdgeResponse>(&cfg),
         declaration::<DocxOutlineItem>(&cfg),
         declaration::<DocxPageLayout>(&cfg),
         declaration::<PptxSlideSummary>(&cfg),
@@ -1231,6 +1232,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<GetSlideArgs>(&cfg),
         declaration::<SheetSearchArgs>(&cfg),
         declaration::<PptxSearchArgs>(&cfg),
+        declaration::<SheetDataEdgeArgs>(&cfg),
     ]
     .concat();
     let office_actions = [
@@ -1254,6 +1256,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
             &cfg,
             PptxSearchArgs::ACTION,
             OfficeViewerSession::search_pptx_args,
+        ),
+        office_action_ctx(
+            &cfg,
+            SheetDataEdgeArgs::ACTION,
+            OfficeViewerSession::find_sheet_data_edge_args,
         ),
     ]
     .concat();
@@ -2605,6 +2612,20 @@ mod tests {
         let ps_args: PptxSearchArgs =
             serde_json::from_value(json!({ "query": "deck", "case_sensitive": true })).unwrap();
         assert!(ps_args.case_sensitive);
+
+        let edge_args: SheetDataEdgeArgs = serde_json::from_value(json!({
+            "sheet_index": 0,
+            "row": 5,
+            "col": 2,
+            "dr": 1,
+            "dc": 0
+        }))
+        .unwrap();
+        assert_eq!(
+            (edge_args.row, edge_args.col, edge_args.dr, edge_args.dc),
+            (5, 2, 1, 0)
+        );
+        assert!(serde_json::from_value::<SheetDataEdgeArgs>(json!({"sheet_index": 0})).is_err());
     }
 
     #[test]

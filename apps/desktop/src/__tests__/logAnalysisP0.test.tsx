@@ -306,4 +306,28 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
     expect(pollSpy).toHaveBeenNthCalledWith(2, nextDocId);
     expect(screen.getByTestId('tail-event-notice')).toHaveTextContent('Log file rotated');
   });
+
+  it('W1: surfaces tail poll errors visibly and clears them once polling recovers', async () => {
+    await renderTailLog();
+    const pollSpy = vi
+      .spyOn(engineClient, 'textPollTail')
+      .mockRejectedValueOnce(new Error('permission denied'))
+      .mockResolvedValueOnce({
+        kind: 'unchanged',
+        total_lines: 120,
+        added_lines: 0,
+        file_size: 4096,
+        filtered_total_lines: null,
+        indexing_complete: true,
+      });
+
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    await tick();
+    expect(pollSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('tail-event-notice')).toHaveTextContent('Tail update failed');
+
+    await tick();
+    expect(pollSpy).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('tail-event-notice')).not.toBeInTheDocument();
+  });
 });

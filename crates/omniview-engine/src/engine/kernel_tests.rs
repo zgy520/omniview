@@ -1086,3 +1086,150 @@ fn doc_set_active_trims_cold_sessions_beyond_warm_budget_and_preserves_provider_
     drop(engine);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn doc_set_active_preserves_background_hash_and_indexing_while_purging_prefetch() {
+    use std::sync::Barrier;
+
+    struct BgSession {
+        title: String,
+    }
+
+    impl DocumentSession for BgSession {
+        fn viewer_kind(&self) -> &'static str {
+            "mock"
+        }
+        fn capabilities(&self) -> DocumentCapabilities {
+            DocumentCapabilities {
+                read: true,
+                ..Default::default()
+            }
+        }
+        fn metadata(&self) -> Result<DocumentMetadata, AppError> {
+            Ok(DocumentMetadata {
+                title: self.title.clone(),
+                mime_or_ext: "mock".into(),
+                size_bytes: Some(12),
+            })
+        }
+        fn outline(&self) -> Result<Vec<omniview_core::OutlineNode>, AppError> {
+            Ok(vec![])
+        }
+        fn extract_text_stream(
+            &self,
+            _sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    struct BgProvider;
+    impl DocumentProvider for BgProvider {
+        fn id(&self) -> &'static str {
+            "omniview.viewer.bg-test"
+        }
+        fn viewer_kind(&self) -> &'static str {
+            "mock"
+        }
+        fn match_extension(&self, ext: &str) -> Option<String> {
+            (ext == "mock").then(|| "mock".into())
+        }
+        fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError> {
+            Ok(Arc::new(BgSession {
+                title: req.display_name.to_string(),
+            }))
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_bg_preserve_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let p_a = root.join("a.mock");
+    let p_b = root.join("b.mock");
+    fs::write(&p_a, b"alpha-content").unwrap();
+    fs::write(&p_b, b"beta-content").unwrap();
+    let uri_a = uri_from_local_path(&p_a).unwrap();
+    let uri_b = uri_from_local_path(&p_b).unwrap();
+
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = OmniViewEngine::builder(host, Arc::clone(&sink) as Arc<dyn EventSink>)
+        .unwrap()
+        .register_provider(Arc::new(BgProvider))
+        .build();
+
+    // Hold every scheduler worker briefly so doc_open's Background BLAKE3 job stays queued
+    // until after we switch active tabs.
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(2);
+    let gate = Arc::new(Barrier::new(worker_count + 1));
+    let entered = Arc::new(Barrier::new(worker_count + 1));
+    for _ in 0..worker_count {
+        let g = Arc::clone(&gate);
+        let e = Arc::clone(&entered);
+        engine
+            .scheduler
+            .submit(WorkPriority::FirstPaint, move || {
+                e.wait();
+                g.wait();
+            })
+            .expect("submit blocker");
+    }
+    entered.wait();
+
+    let da = engine.doc_open(uri_a.as_str()).unwrap();
+    let db = engine.doc_open(uri_b.as_str()).unwrap();
+
+    let prefetch_ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let bg_ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let flag = Arc::clone(&prefetch_ran);
+        engine
+            .scheduler
+            .submit_for_doc(Some(da.doc_id), WorkPriority::Prefetch, None, move || {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+            .expect("submit prefetch");
+    }
+    {
+        let flag = Arc::clone(&bg_ran);
+        engine
+            .scheduler
+            .submit_for_doc(Some(da.doc_id), WorkPriority::Background, None, move || {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+            .expect("submit background");
+    }
+
+    // Activate A then switch away to B while A's Background hash & indexing are still queued.
+    engine.doc_set_active(Some(da.doc_id));
+    engine.doc_set_active(Some(db.doc_id));
+
+    // Release workers and wait for queued background work to drain.
+    gate.wait();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let hashed_a = sink.events.lock().unwrap().iter().any(
+            |ev| matches!(ev, EngineEvent::HashComputed { doc_id, .. } if *doc_id == da.doc_id),
+        );
+        if hashed_a && bg_ran.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Background hash/job for switched-away doc_id={} never ran",
+            da.doc_id
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    assert!(
+        !prefetch_ran.load(std::sync::atomic::Ordering::SeqCst),
+        "speculative Prefetch job for switched-away doc should have been purged"
+    );
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}

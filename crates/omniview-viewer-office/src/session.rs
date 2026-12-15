@@ -2,8 +2,8 @@ use crate::docx::DocxDoc;
 use crate::pptx::PptxDoc;
 use crate::spreadsheet::SpreadsheetDoc;
 use crate::{
-    OfficeDocumentInfo, OfficeKind, PptxSearchResponse, PptxSlideContent, SheetRangeResponse,
-    SheetSearchResponse,
+    OfficeDocumentInfo, OfficeKind, PptxSearchResponse, PptxSlideContent, SheetDataEdgeResponse,
+    SheetRangeResponse, SheetSearchResponse,
 };
 use omniview_core::{
     AppError, AssetPayload, AssetProvider, CancelToken, DocumentCapabilities, DocumentMetadata,
@@ -258,6 +258,24 @@ impl OfficeViewerSession {
         self.search_pptx(args, &ctx.cancel)
     }
 
+    pub fn find_sheet_data_edge_args(
+        &self,
+        args: SheetDataEdgeArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<SheetDataEdgeResponse, AppError> {
+        match &self.backend {
+            OfficeBackend::Spreadsheet(s) => s.find_data_edge(
+                args.sheet_index,
+                args.row,
+                args.col,
+                args.dr,
+                args.dc,
+                &ctx.cancel,
+            ),
+            _ => Err(AppError::unsupported_format()),
+        }
+    }
+
     pub fn read_docx_html(&self) -> Result<Arc<[u8]>, AppError> {
         match &self.backend {
             OfficeBackend::Docx(d) => d.read_html(),
@@ -358,6 +376,20 @@ impl PptxSearchArgs {
     pub const ACTION: &'static str = "office.search_pptx";
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SheetDataEdgeArgs {
+    pub sheet_index: usize,
+    pub row: usize,
+    pub col: usize,
+    pub dr: i8,
+    pub dc: i8,
+}
+
+impl SheetDataEdgeArgs {
+    pub const ACTION: &'static str = "office.sheet_data_edge";
+}
+
 impl DocumentSession for OfficeViewerSession {
     fn viewer_kind(&self) -> &'static str {
         "office"
@@ -442,6 +474,14 @@ impl DocumentSession for OfficeViewerSession {
                 let args: PptxSearchArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid office.search_pptx: {e}")))?;
                 to_json(serde_json::to_value(self.search_pptx_args(args, ctx)?))
+            }
+            SheetDataEdgeArgs::ACTION => {
+                let args: SheetDataEdgeArgs = serde_json::from_value(payload).map_err(|e| {
+                    AppError::internal(format!("invalid office.sheet_data_edge: {e}"))
+                })?;
+                to_json(serde_json::to_value(
+                    self.find_sheet_data_edge_args(args, ctx)?,
+                ))
             }
             _ => Err(AppError::unsupported_action("office", action)),
         }

@@ -80,14 +80,22 @@ function compactPreviewFor(node: JsonAstNode, limit: number): InlineCut {
   return cut;
 }
 
+interface AstMatchBudget {
+  steps: number;
+  exhausted: boolean;
+}
+
 function astMatchesNeedle(
   name: string | number | null,
   node: JsonAstNode,
   needle: string,
-  budget = { steps: 0 },
+  budget: AstMatchBudget = { steps: 0, exhausted: false },
 ): boolean {
   if (!needle) return true;
-  if (budget.steps > 2000) return false;
+  if (budget.steps > 2000) {
+    budget.exhausted = true;
+    return false;
+  }
   budget.steps += 1;
   if (name !== null && String(name).toLowerCase().includes(needle)) return true;
   switch (node.kind) {
@@ -250,8 +258,11 @@ export function JsonTreeView({
   }, [isJsonPathMode, parsed, trimmedQuery]);
 
   // Flatten AST into virtualizable rows
-  const visibleRows = useMemo<VisibleTreeRow[]>(() => {
-    if (!parsed || !parsed.ok) return [];
+  const { visibleRows, filterTruncated } = useMemo<{
+    visibleRows: VisibleTreeRow[];
+    filterTruncated: boolean;
+  }>(() => {
+    if (!parsed || !parsed.ok) return { visibleRows: [], filterTruncated: false };
 
     if (isJsonPathMode && jsonPathResult && !jsonPathResult.error) {
       const out: VisibleTreeRow[] = [];
@@ -366,10 +377,11 @@ export function JsonTreeView({
       jsonPathResult.matches.slice(0, 500).forEach((m, idx) => {
         pushNode(m.node, m.path, m.segments, null, 0, `jp-${idx}`);
       });
-      return out;
+      return { visibleRows: out, filterTruncated: false };
     }
 
     const out: VisibleTreeRow[] = [];
+    let filterTruncated = false;
     const visit = (
       node: JsonAstNode,
       name: string | number | null,
@@ -434,7 +446,12 @@ export function JsonTreeView({
       const limit = pageLimits[path] ?? INITIAL_PAGE_SIZE;
       if (node.kind === 'object' && node.entries) {
         const filtered = filterNeedle
-          ? node.entries.filter((e) => astMatchesNeedle(e.key, e.value, filterNeedle))
+          ? node.entries.filter((e) => {
+              const budget: AstMatchBudget = { steps: 0, exhausted: false };
+              const matched = astMatchesNeedle(e.key, e.value, filterNeedle, budget);
+              if (budget.exhausted) filterTruncated = true;
+              return matched;
+            })
           : node.entries;
         const shown = filtered.slice(0, limit);
         for (const entry of shown) {
@@ -461,7 +478,12 @@ export function JsonTreeView({
       } else if (node.kind === 'array' && node.items) {
         const pairs = node.items.map((item, idx) => ({ idx, item }));
         const filtered = filterNeedle
-          ? pairs.filter((p) => astMatchesNeedle(p.idx, p.item, filterNeedle))
+          ? pairs.filter((p) => {
+              const budget: AstMatchBudget = { steps: 0, exhausted: false };
+              const matched = astMatchesNeedle(p.idx, p.item, filterNeedle, budget);
+              if (budget.exhausted) filterTruncated = true;
+              return matched;
+            })
           : pairs;
         const shown = filtered.slice(0, limit);
         for (const pair of shown) {
@@ -512,7 +534,7 @@ export function JsonTreeView({
     };
 
     visit(parsed.root, null, [], null, 0, 'root');
-    return out;
+    return { visibleRows: out, filterTruncated };
   }, [parsed, isJsonPathMode, jsonPathResult, expandedPaths, embeddedExpandedPaths, pageLimits, filterNeedle]);
 
   const handleCopy = (text: string, label: string) => {
@@ -786,6 +808,16 @@ export function JsonTreeView({
             </button>
           )}
         </div>
+
+        {!isJsonPathMode && filterNeedle && filterTruncated && (
+          <span
+            data-testid="json-tree-filter-truncated"
+            role="status"
+            className="shrink-0 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-warn,var(--ov-muted))]"
+          >
+            {t('text_viewer.json_filter_truncated')}
+          </span>
+        )}
 
         {isJsonPathMode && jsonPathResult && (
           <div className="flex items-center gap-1.5">

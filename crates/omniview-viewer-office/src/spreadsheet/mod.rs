@@ -6,8 +6,8 @@ use self::numfmt::{
 };
 use self::xlsx_meta::{validate_spreadsheet_zip_if_applicable, SheetXmlMeta, WorkbookMeta};
 use crate::{
-    SheetCellStyle, SheetFormulaCell, SheetMeta, SheetRangeArgs, SheetRangeResponse,
-    SheetSearchHit, SheetSearchResponse,
+    SheetCellStyle, SheetDataEdgeResponse, SheetFormulaCell, SheetMeta, SheetRangeArgs,
+    SheetRangeResponse, SheetSearchHit, SheetSearchResponse,
 };
 use calamine::{
     open_workbook_auto_from_rs, Data, DataRef, ExcelDateTime, ExcelDateTimeType, Reader, Sheets,
@@ -134,6 +134,19 @@ impl StoredCell {
             }
     }
 
+    fn is_non_empty(&self) -> bool {
+        match self {
+            Self::ShortText { len, bytes } => {
+                std::str::from_utf8(&bytes[..usize::from(*len)]).is_ok_and(|s| !s.trim().is_empty())
+            }
+            Self::Other(Data::Empty) => false,
+            Self::Other(Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s)) => {
+                !s.trim().is_empty()
+            }
+            Self::Other(_) => true,
+        }
+    }
+
     fn format(&self, fmt: Option<&xlsx_meta::XfNumFmt>, epoch: bool) -> (String, u8) {
         match self {
             Self::ShortText { len, bytes } => (
@@ -166,6 +179,15 @@ impl SparseCells {
     fn entries_from(&self, row: u32, col: u32) -> &[SparseEntry] {
         let start = self.cells.partition_point(|entry| entry.0 < (row, col));
         &self.cells[start..]
+    }
+    fn is_non_empty(&self, row: usize, col: usize) -> bool {
+        let (Ok(r), Ok(c)) = (u32::try_from(row), u32::try_from(col)) else {
+            return false;
+        };
+        self.cells
+            .binary_search_by_key(&(r, c), |entry| entry.0)
+            .ok()
+            .is_some_and(|idx| self.cells[idx].1.is_non_empty())
     }
     fn total_bounds(&self) -> (usize, usize) {
         match self.end {
@@ -230,6 +252,7 @@ type FormulaIndex = Option<Arc<SparseFormulas>>;
 enum ScanState {
     Running,
     Finished(FormulaIndex),
+    Failed(AppError),
     Retry,
 }
 
@@ -461,7 +484,7 @@ fn load_sheet_formulas(
     wb: &mut Sheets<ResourceReadSeek>,
     name: &str,
     cancel: &CancelToken,
-) -> Option<SparseFormulas> {
+) -> Result<Option<SparseFormulas>, AppError> {
     let mut cells: Vec<((u32, u32), String)> = Vec::new();
     let mut est_bytes = 0usize;
     let mut push = |pos: (u32, u32), val: String, cells: &mut Vec<((u32, u32), String)>| {
@@ -471,56 +494,64 @@ fn load_sheet_formulas(
     };
     match wb {
         Sheets::Xlsx(xlsx) => {
-            let mut reader = xlsx.worksheet_cells_reader(name).ok()?;
+            let mut reader = xlsx
+                .worksheet_cells_reader(name)
+                .map_err(|_| AppError::corrupted_document("failed to parse worksheet formulas"))?;
             loop {
-                if cancel.is_cancelled() {
-                    return None;
-                }
+                check_range_cancel(cancel)?;
                 match reader.next_formula() {
                     Ok(Some(cell)) => {
                         if cell.get_value().is_empty() {
                             continue;
                         }
                         if !push(cell.get_position(), cell.get_value().clone(), &mut cells) {
-                            return None;
+                            return Err(sheet_too_large());
                         }
                     }
                     Ok(None) => break,
-                    Err(_) => return None,
+                    Err(_) => {
+                        return Err(AppError::corrupted_document(
+                            "failed to parse worksheet formulas",
+                        ))
+                    }
                 }
             }
         }
         Sheets::Xlsb(xlsb) => {
-            let mut reader = xlsb.worksheet_cells_reader(name).ok()?;
+            let mut reader = xlsb
+                .worksheet_cells_reader(name)
+                .map_err(|_| AppError::corrupted_document("failed to parse worksheet formulas"))?;
             loop {
-                if cancel.is_cancelled() {
-                    return None;
-                }
+                check_range_cancel(cancel)?;
                 match reader.next_formula() {
                     Ok(Some(cell)) => {
                         if cell.get_value().is_empty() {
                             continue;
                         }
                         if !push(cell.get_position(), cell.get_value().clone(), &mut cells) {
-                            return None;
+                            return Err(sheet_too_large());
                         }
                     }
                     Ok(None) => break,
-                    Err(_) => return None,
+                    Err(_) => {
+                        return Err(AppError::corrupted_document(
+                            "failed to parse worksheet formulas",
+                        ))
+                    }
                 }
             }
         }
         other => {
-            let range = other.worksheet_formula(name).ok()?;
+            let range = other
+                .worksheet_formula(name)
+                .map_err(|_| AppError::corrupted_document("failed to parse worksheet formulas"))?;
             // Dense formula range: refuse to walk an absurd bounding box.
             if range.width().saturating_mul(range.height()) > MAX_USED_CELLS.saturating_mul(4) {
-                return None;
+                return Err(sheet_too_large());
             }
             let (start_r, start_c) = range.start().unwrap_or((0, 0));
             for (rel_r, rel_c, f) in range.used_cells() {
-                if cancel.is_cancelled() {
-                    return None;
-                }
+                check_range_cancel(cancel)?;
                 if f.is_empty() {
                     continue;
                 }
@@ -529,17 +560,20 @@ fn load_sheet_formulas(
                     start_c.saturating_add(rel_c as u32),
                 );
                 if !push(pos, f.clone(), &mut cells) {
-                    return None;
+                    return Err(sheet_too_large());
                 }
             }
         }
     }
+    if cells.is_empty() {
+        return Ok(None);
+    }
     cells.sort_by_key(|e| e.0);
     cells.dedup_by_key(|e| e.0);
-    Some(SparseFormulas {
+    Ok(Some(SparseFormulas {
         estimated_bytes: est_bytes.saturating_add(128),
         cells,
-    })
+    }))
 }
 
 pub struct SpreadsheetDoc {
@@ -742,8 +776,10 @@ impl SpreadsheetDoc {
                 drop(guard);
                 let result = flight.wait(cancel)?;
                 if flight.sheet == sheet_index && flight.epoch == epoch {
-                    if let ScanState::Finished(index) = result {
-                        return Ok(index);
+                    match result {
+                        ScanState::Finished(index) => return Ok(index),
+                        ScanState::Failed(err) => return Err(err),
+                        ScanState::Running | ScanState::Retry => {}
                     }
                 }
                 continue;
@@ -766,14 +802,38 @@ impl SpreadsheetDoc {
             };
         };
         if loan.reader.is_none() {
-            loan.reader = Some(WorkbookState::reopen(&self.resource)?);
+            match WorkbookState::reopen(&self.resource) {
+                Ok(wb) => loan.reader = Some(wb),
+                Err(err) => {
+                    *loan
+                        .flight
+                        .outcome
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = ScanState::Failed(err.clone());
+                    return Err(err);
+                }
+            }
         }
-        let formulas = load_sheet_formulas(
+        let formulas = match load_sheet_formulas(
             loan.reader.as_mut().expect("reader initialized"),
             name,
             cancel,
-        )
-        .map(Arc::new);
+        ) {
+            Ok(opt) => opt.map(Arc::new),
+            Err(err) => {
+                // Only broadcast Failed to coalesced waiters on real scan errors;
+                // if this caller cancelled, leave Running so FormulaLoan::drop sets Retry
+                // for any other non-cancelled waiter.
+                if !cancel.is_cancelled() {
+                    *loan
+                        .flight
+                        .outcome
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = ScanState::Failed(err.clone());
+                }
+                return Err(err);
+            }
+        };
         check_range_cancel(cancel)?;
         let formula_bytes = formulas.as_ref().map_or(0, |f| f.estimated_bytes);
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -961,6 +1021,176 @@ impl SpreadsheetDoc {
             hidden_rows,
             freeze_rows: cached.meta.freeze_rows,
             freeze_cols: cached.meta.freeze_cols,
+        })
+    }
+
+    pub fn find_data_edge(
+        &self,
+        sheet_index: usize,
+        row: usize,
+        col: usize,
+        dr: i8,
+        dc: i8,
+        cancel: &CancelToken,
+    ) -> Result<SheetDataEdgeResponse, AppError> {
+        if !matches!((dr, dc), (-1, 0) | (1, 0) | (0, -1) | (0, 1)) {
+            return Err(AppError::internal("invalid sheet data edge direction"));
+        }
+        check_range_cancel(cancel)?;
+        let cached = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let (_, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+            cached
+        };
+        let (total_rows, total_cols) = cached.cells.total_bounds();
+        if total_rows == 0 || total_cols == 0 {
+            return Ok(SheetDataEdgeResponse { row, col });
+        }
+        let max_r = total_rows - 1;
+        let max_c = total_cols - 1;
+        let cur_r = row.min(max_r);
+        let cur_c = col.min(max_c);
+        let hidden_rows = &cached.meta.hidden_rows;
+        let hidden_cols = &cached.meta.hidden_cols;
+
+        let step_one = |r: usize, c: usize| -> Option<(usize, usize)> {
+            let mut nr = r as isize + isize::from(dr);
+            let mut nc = c as isize + isize::from(dc);
+            while nr >= 0 && nr <= max_r as isize && nc >= 0 && nc <= max_c as isize {
+                let ur = nr as usize;
+                let uc = nc as usize;
+                if !hidden_rows.contains(&ur) && !hidden_cols.contains(&uc) {
+                    return Some((ur, uc));
+                }
+                nr += isize::from(dr);
+                nc += isize::from(dc);
+            }
+            None
+        };
+
+        let Some(first_step) = step_one(cur_r, cur_c) else {
+            return Ok(SheetDataEdgeResponse {
+                row: cur_r,
+                col: cur_c,
+            });
+        };
+
+        let cur_filled = cached.cells.is_non_empty(cur_r, cur_c);
+        let next_filled = cached.cells.is_non_empty(first_step.0, first_step.1);
+
+        // Excel Ctrl+Arrow rule 1: inside a contiguous filled run, stop at the last filled visible cell.
+        if cur_filled && next_filled {
+            let mut last = first_step;
+            let mut steps = 0usize;
+            while let Some(probe) = step_one(last.0, last.1) {
+                steps += 1;
+                if steps.is_multiple_of(4096) {
+                    check_range_cancel(cancel)?;
+                }
+                if !cached.cells.is_non_empty(probe.0, probe.1) {
+                    break;
+                }
+                last = probe;
+            }
+            return Ok(SheetDataEdgeResponse {
+                row: last.0,
+                col: last.1,
+            });
+        }
+
+        // Excel Ctrl+Arrow rule 2: jump across empty space to the next filled visible cell,
+        // or to the farthest visible cell on the sheet boundary in that direction.
+        let found = if dr == 0 {
+            let r_u32 = cur_r as u32;
+            let row_start_idx = cached.cells.cells.partition_point(|e| e.0 .0 < r_u32);
+            let row_end_idx = cached.cells.cells.partition_point(|e| e.0 .0 <= r_u32);
+            let row_slice = &cached.cells.cells[row_start_idx..row_end_idx];
+            if dc > 0 {
+                let first_c = first_step.1 as u32;
+                let start = row_slice.partition_point(|e| e.0 .1 < first_c);
+                row_slice[start..].iter().find_map(|((_, c), cell)| {
+                    let uc = *c as usize;
+                    (!hidden_cols.contains(&uc) && cell.is_non_empty()).then_some((cur_r, uc))
+                })
+            } else {
+                let first_c = first_step.1 as u32;
+                let end = row_slice.partition_point(|e| e.0 .1 <= first_c);
+                row_slice[..end].iter().rev().find_map(|((_, c), cell)| {
+                    let uc = *c as usize;
+                    (!hidden_cols.contains(&uc) && cell.is_non_empty()).then_some((cur_r, uc))
+                })
+            }
+        } else {
+            let c_u32 = cur_c as u32;
+            if dr > 0 {
+                let first_r = first_step.0 as u32;
+                let start = cached
+                    .cells
+                    .cells
+                    .partition_point(|e| e.0 < (first_r, c_u32));
+                let mut hit = None;
+                for (i, ((r, c), cell)) in cached.cells.cells[start..].iter().enumerate() {
+                    if i.is_multiple_of(8192) {
+                        check_range_cancel(cancel)?;
+                    }
+                    if *c == c_u32 && !hidden_rows.contains(&(*r as usize)) && cell.is_non_empty() {
+                        hit = Some((*r as usize, cur_c));
+                        break;
+                    }
+                }
+                hit
+            } else {
+                let first_r = first_step.0 as u32;
+                let end = cached
+                    .cells
+                    .cells
+                    .partition_point(|e| e.0 <= (first_r, c_u32));
+                let mut hit = None;
+                for (i, ((r, c), cell)) in cached.cells.cells[..end].iter().rev().enumerate() {
+                    if i.is_multiple_of(8192) {
+                        check_range_cancel(cancel)?;
+                    }
+                    if *c == c_u32 && !hidden_rows.contains(&(*r as usize)) && cell.is_non_empty() {
+                        hit = Some((*r as usize, cur_c));
+                        break;
+                    }
+                }
+                hit
+            }
+        };
+
+        if let Some((target_r, target_c)) = found {
+            return Ok(SheetDataEdgeResponse {
+                row: target_r,
+                col: target_c,
+            });
+        }
+
+        // Fall back to the farthest visible cell on the boundary in the requested direction.
+        let boundary = match (dr, dc) {
+            (1, 0) => (first_step.0..=max_r)
+                .rev()
+                .find(|r| !hidden_rows.contains(r))
+                .map(|r| (r, cur_c))
+                .unwrap_or(first_step),
+            (-1, 0) => (0..=first_step.0)
+                .find(|r| !hidden_rows.contains(r))
+                .map(|r| (r, cur_c))
+                .unwrap_or(first_step),
+            (0, 1) => (first_step.1..=max_c)
+                .rev()
+                .find(|c| !hidden_cols.contains(c))
+                .map(|c| (cur_r, c))
+                .unwrap_or(first_step),
+            (0, -1) => (0..=first_step.1)
+                .find(|c| !hidden_cols.contains(c))
+                .map(|c| (cur_r, c))
+                .unwrap_or(first_step),
+            _ => first_step,
+        };
+        Ok(SheetDataEdgeResponse {
+            row: boundary.0,
+            col: boundary.1,
         })
     }
 
@@ -2108,5 +2338,120 @@ mod tests {
             "hidden col must not fabricate a 16px width"
         );
         assert!(resp.col_widths[0] > 100);
+    }
+
+    #[test]
+    fn formula_scan_failure_is_not_cached_and_recovers_on_retry() {
+        use std::sync::atomic::AtomicBool;
+        struct FlakyResource {
+            inner: Arc<dyn ResourceHandle>,
+            fail_seekable: AtomicBool,
+        }
+        impl ResourceHandle for FlakyResource {
+            fn uri(&self) -> &ResourceUri {
+                self.inner.uri()
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                self.inner.size_bytes()
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                self.inner.open_reader()
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                if self.fail_seekable.load(Ordering::SeqCst) {
+                    return Err(AppError::corrupted_document("transient formula read error"));
+                }
+                self.inner.open_seekable_reader()
+            }
+        }
+
+        let formula_sheet = r#"<?xml version="1.0"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1"><f>10+20</f><v>30</v></c></row>
+  </sheetData>
+</worksheet>"#;
+        let handle = Arc::new(FlakyResource {
+            inner: build_xlsx_with_sheets(&[formula_sheet], &[]),
+            fail_seekable: AtomicBool::new(false),
+        });
+        let doc = SpreadsheetDoc::open(handle.clone()).expect("open xlsx");
+        // Drop cached workbook handle and force transient reopen failure on formula scan.
+        doc.state.lock().unwrap().workbook = None;
+        handle.fail_seekable.store(true, Ordering::SeqCst);
+
+        let err = doc
+            .read_range(0, 0, 4, 0, 4)
+            .expect_err("formula scan failure must surface error");
+        assert_eq!(err.code, omniview_core::ErrorCode::CorruptedDocument);
+        assert!(
+            !doc.is_sheet_formulas_loaded(0),
+            "failed formula scan must not poison OnceLock as formula-free"
+        );
+
+        // Retry after underlying error clears -> succeeds and caches formula.
+        handle.fail_seekable.store(false, Ordering::SeqCst);
+        let recovered = doc
+            .read_range(0, 0, 4, 0, 4)
+            .expect("retry after transient failure should succeed");
+        assert!(doc.is_sheet_formulas_loaded(0));
+        assert_eq!(recovered.formulas.len(), 1);
+        assert_eq!(recovered.formulas[0].formula, "=10+20");
+    }
+
+    #[test]
+    fn find_data_edge_handles_large_gaps_contiguous_runs_and_hidden_tracks() {
+        let sheet = r#"<?xml version="1.0"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <cols>
+    <col min="3" max="3" hidden="1"/>
+  </cols>
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Start</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>Adj</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>HiddenC</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>RunEnd</t></is></c>
+      <c r="AE1" t="inlineStr"><is><t>FarCol</t></is></c>
+    </row>
+    <row r="2"><c r="A2" t="inlineStr"><is><t>R2</t></is></c></row>
+    <row r="3" hidden="1"><c r="A3" t="inlineStr"><is><t>HiddenR3</t></is></c></row>
+    <row r="4"><c r="A4" t="inlineStr"><is><t>R4</t></is></c></row>
+    <row r="150"><c r="A150" t="inlineStr"><is><t>FarRow</t></is></c></row>
+  </sheetData>
+</worksheet>"#;
+        let doc = SpreadsheetDoc::open(build_xlsx_with_sheets(&[sheet], &[]))
+            .expect("open sparse edge xlsx");
+        let cancel = CancelToken::new();
+
+        // Contiguous vertical run skips hidden row 2 (Excel row 3) and stops at row 3 (Excel row 4).
+        let down1 = doc.find_data_edge(0, 0, 0, 1, 0, &cancel).unwrap();
+        assert_eq!((down1.row, down1.col), (3, 0));
+
+        // From row 3 across 145 empty rows (>64 chunk boundary) jumps straight to row 149 (Excel row 150).
+        let down2 = doc.find_data_edge(0, 3, 0, 1, 0, &cancel).unwrap();
+        assert_eq!((down2.row, down2.col), (149, 0));
+
+        // Jumping back up from row 149 lands on row 3.
+        let up1 = doc.find_data_edge(0, 149, 0, -1, 0, &cancel).unwrap();
+        assert_eq!((up1.row, up1.col), (3, 0));
+
+        // Horizontal contiguous run skips hidden col 2 (C) and lands on col 3 (D).
+        let right1 = doc.find_data_edge(0, 0, 0, 0, 1, &cancel).unwrap();
+        assert_eq!((right1.row, right1.col), (0, 3));
+
+        // Across >24 cols gap jumps to col 30 (AE).
+        let right2 = doc.find_data_edge(0, 0, 3, 0, 1, &cancel).unwrap();
+        assert_eq!((right2.row, right2.col), (0, 30));
+
+        // Jumping down in empty column B goes to farthest visible bottom row (149).
+        let empty_down = doc.find_data_edge(0, 0, 1, 1, 0, &cancel).unwrap();
+        assert_eq!((empty_down.row, empty_down.col), (149, 1));
+
+        // Invalid direction fails explicitly.
+        assert!(doc.find_data_edge(0, 0, 0, 1, 1, &cancel).is_err());
     }
 }

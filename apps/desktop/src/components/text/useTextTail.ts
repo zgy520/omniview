@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { engineClient } from '../../services/engineClient';
 import type { TextViewMode } from '../../types/text';
@@ -49,8 +49,10 @@ export function useTextTail({
   const [tailPaused, setTailPaused] = useState<boolean>(false);
   const [pendingTailLines, setPendingTailLines] = useState<number>(0);
   const [tailNotice, setTailNotice] = useState<string | null>(null);
+  const pollErrorActiveRef = useRef<boolean>(false);
 
   function resetTailForDocSwitch(restoredEnabled: boolean) {
+    pollErrorActiveRef.current = false;
     setTailEnabled(restoredEnabled);
     setTailPaused(false);
     setPendingTailLines(0);
@@ -59,6 +61,7 @@ export function useTextTail({
 
   function handleToggleTail() {
     const next = !tailEnabled;
+    pollErrorActiveRef.current = false;
     setTailEnabled(next);
     setTailPaused(false);
     setPendingTailLines(0);
@@ -89,6 +92,11 @@ export function useTextTail({
   // not the lifetime of the poll that is reading it.
   const applyPoll = useEffectEvent((polledDocId: number, resp: TextTailPollResponse) => {
     if (!tailEnabled || polledDocId !== docId) return;
+    if (pollErrorActiveRef.current) {
+      pollErrorActiveRef.current = false;
+      const errMsg = t('text_viewer.tail_poll_error');
+      setTailNotice((cur) => (cur === errMsg ? null : cur));
+    }
     // Even an unchanged file can have a catching-up index.
     const indexingComplete = resp.indexing_complete ?? true;
     setInfo((prev) => {
@@ -133,6 +141,12 @@ export function useTextTail({
     }
   });
 
+  const handlePollError = useEffectEvent((polledDocId: number) => {
+    if (!tailEnabled || polledDocId !== docId) return;
+    pollErrorActiveRef.current = true;
+    setTailNotice(t('text_viewer.tail_poll_error'));
+  });
+
   useEffect(() => {
     if (!tailEnabled) return;
     let active = true;
@@ -145,7 +159,9 @@ export function useTextTail({
         .then((resp) => {
           if (active) applyPoll(docId, resp);
         })
-        .catch(() => {})
+        .catch(() => {
+          if (active) handlePollError(docId);
+        })
         .finally(() => {
           inFlight = false;
         });

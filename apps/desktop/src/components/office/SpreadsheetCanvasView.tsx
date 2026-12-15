@@ -21,7 +21,7 @@ import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import {
   colIndexToLetters,
-  findDataEdgeCell,
+  findLocalDataEdgeCell,
   findNextVisibleIndex,
   formatOfficeComplexNotice,
   parseA1Reference,
@@ -745,6 +745,67 @@ export function SpreadsheetCanvasView({
     return cell.text.trim().length > 0;
   }, []);
 
+  const moveSelectionRef = useRef(moveSelection);
+  moveSelectionRef.current = moveSelection;
+  const edgeJumpSeqRef = useRef(0);
+  const edgeJumpReqIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      edgeJumpSeqRef.current += 1;
+      if (edgeJumpReqIdRef.current !== null) {
+        const reqId = edgeJumpReqIdRef.current;
+        edgeJumpReqIdRef.current = null;
+        void engineClient.requestCancel(reqId).catch(() => {});
+      }
+    };
+  }, [sheetKey]);
+
+  const jumpDataEdge = useCallback(
+    (curR: number, curC: number, dr: -1 | 0 | 1, dc: -1 | 0 | 1, extend: boolean) => {
+      const local = findLocalDataEdgeCell(
+        isCellNonEmpty,
+        curR,
+        curC,
+        dr,
+        dc,
+        totalRows,
+        totalCols,
+        hiddenRows,
+        hiddenCols,
+      );
+      if (!local.uncertain) {
+        edgeJumpSeqRef.current += 1;
+        moveSelectionRef.current(local.row, local.col, extend);
+        return;
+      }
+      const seq = ++edgeJumpSeqRef.current;
+      if (edgeJumpReqIdRef.current !== null) {
+        void engineClient.requestCancel(edgeJumpReqIdRef.current).catch(() => {});
+      }
+      const reqId = nextEngineRequestId();
+      edgeJumpReqIdRef.current = reqId;
+      const targetSheetKey = sheetKey;
+      void engineClient
+        .officeSheetDataEdge(docId, sheetIndex, curR, curC, dr, dc, reqId)
+        .then((edge) => {
+          if (edgeJumpReqIdRef.current === reqId) edgeJumpReqIdRef.current = null;
+          if (unmountedRef.current || edgeJumpSeqRef.current !== seq || sheetKeyRef.current !== targetSheetKey) {
+            return;
+          }
+          moveSelectionRef.current(edge.row, edge.col, extend);
+        })
+        .catch(() => {
+          if (edgeJumpReqIdRef.current === reqId) edgeJumpReqIdRef.current = null;
+          if (unmountedRef.current || edgeJumpSeqRef.current !== seq || sheetKeyRef.current !== targetSheetKey) {
+            return;
+          }
+          moveSelectionRef.current(local.row, local.col, extend);
+        });
+    },
+    [docId, sheetIndex, sheetKey, isCellNonEmpty, totalRows, totalCols, hiddenRows, hiddenCols],
+  );
+
   // Keyboard navigation + Ctrl+C + Ctrl+F + F3/Shift+F3 + Ctrl++/-/0 zoom + Ctrl+Arrow data edge
   useEffect(() => {
     return registerViewerKeyHandler((e, ctx) => {
@@ -786,18 +847,7 @@ export function SpreadsheetCanvasView({
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         if (ctx.mod) {
-          const edge = findDataEdgeCell(
-            isCellNonEmpty,
-            curR,
-            curC,
-            1,
-            0,
-            totalRows,
-            totalCols,
-            hiddenRows,
-            hiddenCols,
-          );
-          moveSelection(edge.row, edge.col, e.shiftKey);
+          jumpDataEdge(curR, curC, 1, 0, e.shiftKey);
         } else {
           moveSelection(findNextVisibleIndex(curR, 1, totalRows, hiddenRows), curC, e.shiftKey);
         }
@@ -806,18 +856,7 @@ export function SpreadsheetCanvasView({
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         if (ctx.mod) {
-          const edge = findDataEdgeCell(
-            isCellNonEmpty,
-            curR,
-            curC,
-            -1,
-            0,
-            totalRows,
-            totalCols,
-            hiddenRows,
-            hiddenCols,
-          );
-          moveSelection(edge.row, edge.col, e.shiftKey);
+          jumpDataEdge(curR, curC, -1, 0, e.shiftKey);
         } else {
           moveSelection(findNextVisibleIndex(curR, -1, totalRows, hiddenRows), curC, e.shiftKey);
         }
@@ -826,18 +865,7 @@ export function SpreadsheetCanvasView({
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         if (ctx.mod) {
-          const edge = findDataEdgeCell(
-            isCellNonEmpty,
-            curR,
-            curC,
-            0,
-            1,
-            totalRows,
-            totalCols,
-            hiddenRows,
-            hiddenCols,
-          );
-          moveSelection(edge.row, edge.col, e.shiftKey);
+          jumpDataEdge(curR, curC, 0, 1, e.shiftKey);
         } else {
           moveSelection(curR, findNextVisibleIndex(curC, 1, totalCols, hiddenCols), e.shiftKey);
         }
@@ -846,18 +874,7 @@ export function SpreadsheetCanvasView({
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         if (ctx.mod) {
-          const edge = findDataEdgeCell(
-            isCellNonEmpty,
-            curR,
-            curC,
-            0,
-            -1,
-            totalRows,
-            totalCols,
-            hiddenRows,
-            hiddenCols,
-          );
-          moveSelection(edge.row, edge.col, e.shiftKey);
+          jumpDataEdge(curR, curC, 0, -1, e.shiftKey);
         } else {
           moveSelection(curR, findNextVisibleIndex(curC, -1, totalCols, hiddenCols), e.shiftKey);
         }
@@ -897,7 +914,7 @@ export function SpreadsheetCanvasView({
   }, [
     applySheetZoom,
     copySelection,
-    isCellNonEmpty,
+    jumpDataEdge,
     moveSelection,
     selection.endRow,
     selection.endCol,

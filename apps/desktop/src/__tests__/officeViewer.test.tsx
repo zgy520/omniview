@@ -1763,4 +1763,163 @@ describe('OfficeViewer component', () => {
     unmount();
   });
 
+  it('W1: resolves Ctrl+Arrow across unloaded spreadsheet chunks via officeSheetDataEdge', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'spreadsheet',
+        title: 'large.xlsx',
+        format_ext: 'xlsx',
+        sheets: [{ index: 0, name: 'Big', row_count: 200, col_count: 4, hidden: false }],
+      }),
+    );
+
+    vi.spyOn(engineClient, 'officeSheetRange').mockImplementation(
+      async (_docId, _sheet, rowStart, rowCount, colStart, colCount) => {
+        const rows = Array.from({ length: Math.min(rowCount, Math.max(0, 200 - rowStart)) }, (_, i) => {
+          const r = rowStart + i;
+          return Array.from({ length: Math.min(colCount, Math.max(0, 4 - colStart)) }, (_, j) => {
+            const c = colStart + j;
+            if (c === 0 && r === 0) return 'Top';
+            if (c === 0 && r === 149) return 'FarBottom';
+            return '';
+          });
+        });
+        return {
+          sheet_index: 0,
+          sheet_name: 'Big',
+          total_rows: 200,
+          total_cols: 4,
+          row_start: rowStart,
+          col_start: colStart,
+          rows,
+          cell_types: rows.map((row) => row.map((v) => (v ? 1 : 0))),
+          cell_styles: rows.map((row) => row.map(() => 0)),
+          styles: [
+            {
+              wrap: false,
+              bold: false,
+              italic: false,
+              color: null,
+              bg_color: null,
+              align: null,
+              valign: null,
+              border_mask: 0,
+              font_size: null,
+            },
+          ],
+          formulas: [],
+          merges: [],
+          col_widths: [120, 120, 120, 120],
+          row_heights: rows.map(() => 24),
+          hidden_cols: [],
+          hidden_rows: [],
+          freeze_rows: 0,
+          freeze_cols: 0,
+        };
+      },
+    );
+
+    const edgeSpy = vi
+      .spyOn(engineClient, 'officeSheetDataEdge')
+      .mockResolvedValue({ row: 149, col: 0 });
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 88, uri: 'file:///D:/offices/large.xlsx' }} />
+      </I18nextProvider>,
+    );
+
+    await screen.findByTestId('office-sheet-canvas');
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent('Top');
+    });
+
+    // Chunk (0,0) only holds rows 0..63; Ctrl+ArrowDown must consult backend across chunk boundary.
+    fireEvent.keyDown(window, { key: 'ArrowDown', ctrlKey: true });
+    await waitFor(() => {
+      expect(edgeSpy).toHaveBeenCalledWith(88, 0, 0, 0, 1, 0, expect.any(Number));
+      expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A150');
+    });
+
+    unmount();
+  });
+
+  it('W1: reuses an in-flight PPTX prefetch when stepping into the next slide instead of re-parsing', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'pptx',
+        title: 'deck.pptx',
+        format_ext: 'pptx',
+        slide_count: 2,
+        slides: [
+          { slide_index: 0, title: 'Slide 1' },
+          { slide_index: 1, title: 'Slide 2' },
+        ],
+      }),
+    );
+
+    type SlidePayload = Awaited<ReturnType<typeof engineClient.officeGetSlide>>;
+    let resolveSlide1!: (slide: SlidePayload) => void;
+    const slide1Promise = new Promise<SlidePayload>((resolve) => {
+      resolveSlide1 = resolve;
+    });
+
+    const getSlideSpy = vi
+      .spyOn(engineClient, 'officeGetSlide')
+      .mockImplementation(async (_docId, idx) => {
+        if (idx === 0) {
+          return {
+            slide_index: 0,
+            title: 'Slide 1',
+            html: '<p>First Slide Body</p>',
+            aspect_ratio: 16 / 9,
+            canvas_width: 960,
+            canvas_height: 540,
+            notes: null,
+          };
+        }
+        return slide1Promise;
+      });
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 89, uri: 'file:///D:/offices/deck.pptx' }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('First Slide Body')).toBeInTheDocument();
+
+    // Wait for the background prefetch of slide 1 to start.
+    await waitFor(() => {
+      expect(getSlideSpy).toHaveBeenCalledWith(89, 1);
+    });
+    expect(getSlideSpy).toHaveBeenCalledTimes(2);
+
+    // Step to slide 1 while its prefetch promise is still in flight.
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    // Must reuse the in-flight prefetch, never firing a second officeGetSlide(89, 1).
+    expect(getSlideSpy).toHaveBeenCalledTimes(2);
+
+    resolveSlide1({
+      slide_index: 1,
+      title: 'Slide 2',
+      html: '<p>Prefetched Slide Body</p>',
+      aspect_ratio: 16 / 9,
+      canvas_width: 960,
+      canvas_height: 540,
+      notes: null,
+    });
+
+    expect(await screen.findByText('Prefetched Slide Body')).toBeInTheDocument();
+    expect(getSlideSpy).toHaveBeenCalledTimes(2);
+
+    unmount();
+  });
+
 });

@@ -16,6 +16,8 @@ export type SheetSearchHit = { row: number, col: number, value: string, };
 
 export type SheetSearchResponse = { hits: Array<SheetSearchHit>, total_hits: number, truncated: boolean, };
 
+export type SheetDataEdgeResponse = { row: number, col: number, };
+
 export type DocxOutlineItem = { title: string, level: number, paragraph_index: number, };
 
 export type DocxPageLayout = { width_px: number, height_px: number, margin_top_px: number, margin_right_px: number, margin_bottom_px: number, margin_left_px: number, landscape: boolean, };
@@ -38,10 +40,13 @@ export type SheetSearchArgs = { sheet_index: number, query: string, case_sensiti
 
 export type PptxSearchArgs = { query: string, case_sensitive: boolean, max_hits: number | null, };
 
+export type SheetDataEdgeArgs = { sheet_index: number, row: number, col: number, dr: number, dc: number, };
+
 export type OfficeActionMap = {
   "office.get_info": { request: null; response: OfficeDocumentInfo };
   "office.sheet_range": { request: SheetRangeArgs; response: SheetRangeResponse };
   "office.get_slide": { request: GetSlideArgs; response: PptxSlideContent };
   "office.search_sheet": { request: SheetSearchArgs; response: SheetSearchResponse };
   "office.search_pptx": { request: PptxSearchArgs; response: PptxSearchResponse };
+  "office.sheet_data_edge": { request: SheetDataEdgeArgs; response: SheetDataEdgeResponse };
 };

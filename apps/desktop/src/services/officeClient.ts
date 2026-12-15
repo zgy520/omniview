@@ -2,6 +2,7 @@ import type {
   OfficeDocumentInfo,
   PptxSearchResponse,
   PptxSlideContent,
+  SheetDataEdgeResponse,
   SheetRangeResponse,
   SheetSearchResponse,
 } from '../types/office';
@@ -84,6 +85,29 @@ export const officeClient = {
         query,
         case_sensitive: caseSensitive,
         max_hits: maxHits,
+      },
+      requestId,
+    );
+  },
+
+  async officeSheetDataEdge(
+    docId: number,
+    sheetIndex: number,
+    row: number,
+    col: number,
+    dr: -1 | 0 | 1,
+    dc: -1 | 0 | 1,
+    requestId = 0,
+  ): Promise<SheetDataEdgeResponse> {
+    return invokeDocumentAction(
+      docId,
+      'office.sheet_data_edge',
+      {
+        sheet_index: sheetIndex,
+        row,
+        col,
+        dr,
+        dc,
       },
       requestId,
     );

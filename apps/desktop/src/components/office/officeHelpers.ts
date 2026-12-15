@@ -111,7 +111,14 @@ export function findNextVisibleIndex(
   return Math.max(0, Math.min(limit - 1, start));
 }
 
-export function findDataEdgeCell(
+export interface LocalDataEdgeResult {
+  row: number;
+  col: number;
+  /** True when the scan touched an unloaded chunk or hit the local scan cap and needs backend resolution. */
+  uncertain: boolean;
+}
+
+export function findLocalDataEdgeCell(
   isNonEmpty: (r: number, c: number) => boolean | null,
   row: number,
   col: number,
@@ -121,7 +128,7 @@ export function findDataEdgeCell(
   totalCols: number,
   hiddenRows: ReadonlySet<number>,
   hiddenCols: ReadonlySet<number>,
-): { row: number; col: number } {
+): LocalDataEdgeResult {
   const maxR = Math.max(0, totalRows - 1);
   const maxC = Math.max(0, totalCols - 1);
   const stepOne = (r: number, c: number): { row: number; col: number } | null => {
@@ -138,36 +145,72 @@ export function findDataEdgeCell(
   };
 
   const firstStep = stepOne(row, col);
-  if (!firstStep) return { row, col };
+  if (!firstStep) return { row, col, uncertain: false };
 
-  const curFilled = isNonEmpty(row, col) === true;
+  const curState = isNonEmpty(row, col);
   const nextState = isNonEmpty(firstStep.row, firstStep.col);
+  if (curState === null || nextState === null) {
+    return { row: firstStep.row, col: firstStep.col, uncertain: true };
+  }
   const MAX_SCAN_STEPS = 20_000;
 
   // Excel Ctrl+Arrow rule:
   // 1) If current and adjacent visible cell are both filled, stop at the last contiguous filled cell.
-  if (curFilled && nextState === true) {
+  if (curState && nextState) {
     let last = firstStep;
     for (let i = 0; i < MAX_SCAN_STEPS; i += 1) {
       const probe = stepOne(last.row, last.col);
-      if (!probe) break;
+      if (!probe) return { row: last.row, col: last.col, uncertain: false };
       const filled = isNonEmpty(probe.row, probe.col);
-      if (filled !== true) break;
+      if (filled === null) {
+        return { row: last.row, col: last.col, uncertain: true };
+      }
+      if (!filled) {
+        return { row: last.row, col: last.col, uncertain: false };
+      }
       last = probe;
     }
-    return last;
+    return { row: last.row, col: last.col, uncertain: true };
   }
 
   // 2) Otherwise scan forward until the next filled cell (or sheet edge).
   let cursor = firstStep;
   for (let i = 0; i < MAX_SCAN_STEPS; i += 1) {
     const filled = isNonEmpty(cursor.row, cursor.col);
-    if (filled === true) return cursor;
+    if (filled === null) {
+      return { row: cursor.row, col: cursor.col, uncertain: true };
+    }
+    if (filled) return { row: cursor.row, col: cursor.col, uncertain: false };
     const probe = stepOne(cursor.row, cursor.col);
-    if (!probe) return cursor;
+    if (!probe) return { row: cursor.row, col: cursor.col, uncertain: false };
     cursor = probe;
   }
-  return cursor;
+  return { row: cursor.row, col: cursor.col, uncertain: true };
+}
+
+export function findDataEdgeCell(
+  isNonEmpty: (r: number, c: number) => boolean | null,
+  row: number,
+  col: number,
+  dr: -1 | 0 | 1,
+  dc: -1 | 0 | 1,
+  totalRows: number,
+  totalCols: number,
+  hiddenRows: ReadonlySet<number>,
+  hiddenCols: ReadonlySet<number>,
+): { row: number; col: number } {
+  const { row: r, col: c } = findLocalDataEdgeCell(
+    isNonEmpty,
+    row,
+    col,
+    dr,
+    dc,
+    totalRows,
+    totalCols,
+    hiddenRows,
+    hiddenCols,
+  );
+  return { row: r, col: c };
 }
 
 export function wrapCanvasTextLines(

@@ -91,6 +91,12 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
       { row: 1, col: 0, value: '财务概览' },
     ]);
 
+    const edgeDown = await officeClient.officeSheetDataEdge(doc.doc_id, 0, 0, 0, 1, 0);
+    expect(edgeDown).toEqual({ row: 2, col: 0 });
+    await expect(
+      officeClient.officeSheetDataEdge(doc.doc_id, 0, 0, 0, 1, 1),
+    ).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+
     const r1 = await officeClient.officeSheetRange(doc.doc_id, 1, 0, 10, 0, 10);
     expect(r1.sheet_name).toBe('Metrics');
     expect(r1.rows).toEqual([

@@ -218,8 +218,13 @@ export function EpubViewer({
     navForwardStack: nav.history.forwardStack,
   });
 
-  const { bookmarks, handleAddBookmark, handleSelectBookmark, handleDeleteBookmark } =
-    useEpubBookmarks({
+  const {
+    bookmarks,
+    bookmarkFeedback,
+    handleAddBookmark,
+    handleSelectBookmark,
+    handleDeleteBookmark,
+  } = useEpubBookmarks({
       docId: tab.doc_id,
       book,
       chapterTitle: chapter?.title,
@@ -690,6 +695,19 @@ export function EpubViewer({
               {t('epub_viewer.stale_anchor_hint')}
             </div>
           )}
+          {bookmarkFeedback && (
+            <div
+              data-testid="epub-bookmark-toast"
+              role="status"
+              className={`border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-4 py-1 text-[11px] ${
+                bookmarkFeedback === 'failed'
+                  ? 'text-[var(--ov-danger,var(--ov-warn))]'
+                  : 'text-[var(--ov-muted)]'
+              }`}
+            >
+              {t(`epub_viewer.toast_bookmark_${bookmarkFeedback}`)}
+            </div>
+          )}
           {!zenMode && chapter && book && (
             <div
               data-testid="epub-running-header"
@@ -912,9 +930,11 @@ export function EpubViewer({
           setSearchQuery(txt);
         }}
         onAddBookmark={(m) => {
-          void handleAddBookmark(spineIndex, m.blockIndex, m.charOffset, m.text).then(() => {
-            setSidebarTab('bookmarks');
-            setTocOpen(true);
+          void handleAddBookmark(spineIndex, m.blockIndex, m.charOffset, m.text).then((res) => {
+            if (res !== 'failed') {
+              setSidebarTab('bookmarks');
+              setTocOpen(true);
+            }
           });
         }}
         fileActions={epubFileContextActions}

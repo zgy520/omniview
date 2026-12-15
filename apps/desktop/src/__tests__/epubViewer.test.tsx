@@ -4125,4 +4125,97 @@ describe('EpubViewer component', () => {
     fireEvent.click(nextChBtn);
     expect(await frameScreen.findByText('Second chapter body.')).toBeInTheDocument();
   });
+
+  it('W1: deduplicates repeated Ctrl+D bookmarks and surfaces save failures cleanly', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'W1 Book',
+      author: 'Ada',
+      publisher: '',
+      language: 'en',
+      description: '',
+      unique_identifier: 'id-w1',
+      cover_href: null,
+      pub_date: '',
+      rights: '',
+      subjects: [],
+      epub_version: '3.0',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      rendition_spread: 'auto',
+      total_spine_bytes: 120,
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'c0', href: 'c0.xhtml', media_type: 'application/xhtml+xml', linear: true, properties: '', byte_len: 120 },
+      ],
+      toc: [],
+      landmarks: [],
+      page_list: [],
+      writing_mode_hint: 'horizontal-tb',
+      direction_hint: 'ltr',
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Only Chapter',
+      href: 'c0.xhtml',
+      linear: true,
+      html: '<p data-ov-block="0">Body text for bookmark dedupe.</p>',
+      css: '',
+      is_fixed_layout: false,
+      fixed_viewport: null,
+      root: { html: {}, body: {} },
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    const upsertSpy = vi
+      .spyOn(engineClient, 'docUpsertBookmark')
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockImplementationOnce(async (_docId, _id, title, anchor) => ({
+        id: 'bm-w1',
+        title,
+        anchor,
+        created_at: 2,
+        preview: '',
+        stale: false,
+      }));
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer
+          tab={{
+            ...baseEpubTab,
+            doc_id: 91,
+            view_state: { layout: 'single', spineIndex: 0, blockIndex: 0 },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(await frameScreen.findByText('Body text for bookmark dedupe.')).toBeInTheDocument();
+
+    // First Ctrl+D fails -> shows failure toast, does not throw unhandled rejection
+    fireEvent.keyDown(window, { key: 'd', ctrlKey: true });
+    expect(await frameScreen.findByTestId('epub-bookmark-toast')).toHaveTextContent(
+      'Failed to save bookmark',
+    );
+    expect(upsertSpy).toHaveBeenCalledTimes(1);
+
+    // Retry Ctrl+D succeeds -> shows saved toast
+    fireEvent.keyDown(window, { key: 'd', ctrlKey: true });
+    await waitFor(() => {
+      expect(upsertSpy).toHaveBeenCalledTimes(2);
+      expect(frameScreen.getByTestId('epub-bookmark-toast')).toHaveTextContent('Bookmark saved');
+    });
+
+    // Pressing Ctrl+D again at the exact same location does not call upsert a 3rd time
+    fireEvent.keyDown(window, { key: 'd', ctrlKey: true });
+    await waitFor(() => {
+      expect(frameScreen.getByTestId('epub-bookmark-toast')).toHaveTextContent(
+        'Bookmark already exists here',
+      );
+    });
+    expect(upsertSpy).toHaveBeenCalledTimes(2);
+  });
 });

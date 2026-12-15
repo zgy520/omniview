@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
 import type { DocBookmarkItem, EpubBookInfo } from '../../types/engine';
 import { formatInteger } from './epubFormat';
 import { formatStandardEpubCfi } from './epubPagination';
+
+export type EpubBookmarkFeedback = 'added' | 'exists' | 'failed';
 
 interface EpubBookmarksOptions {
   docId: number;
@@ -31,7 +33,41 @@ export function useEpubBookmarks({
 }: EpubBookmarksOptions) {
   const { t, i18n } = useTranslation('common');
   const [bookmarks, setBookmarks] = useState<DocBookmarkItem[]>([]);
+  const [bookmarkFeedback, setBookmarkFeedback] = useState<EpubBookmarkFeedback | null>(null);
+  const bookmarksRef = useRef<DocBookmarkItem[]>([]);
+  bookmarksRef.current = bookmarks;
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const feedbackTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
   const identityRevision = useAppStore((s) => s.identityRevisions[docId] ?? 0);
+
+  const showFeedback = useCallback((kind: EpubBookmarkFeedback) => {
+    if (!mountedRef.current) return;
+    setBookmarkFeedback(kind);
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      feedbackTimerRef.current = null;
+      if (mountedRef.current) setBookmarkFeedback(null);
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    inFlightKeysRef.current.clear();
+    setBookmarkFeedback(null);
+  }, [docId]);
 
   // Load persisted SQLite bookmarks with hydrated previews; reload when
   // background hashing merges/splits this document's identity.
@@ -49,7 +85,34 @@ export function useEpubBookmarks({
   }, [docId, identityRevision]);
 
   const handleAddBookmark = useCallback(
-    async (targetSpine: number, targetBlock: number, charOffset = 0, customLabel?: string) => {
+    async (
+      targetSpine: number,
+      targetBlock: number,
+      charOffset = 0,
+      customLabel?: string,
+    ): Promise<EpubBookmarkFeedback> => {
+      const spineIdref = book?.spine[targetSpine]?.id ?? null;
+      const cfi = formatStandardEpubCfi(
+        targetSpine,
+        spineIdref,
+        contentRef.current,
+        targetBlock,
+        charOffset,
+      );
+      const dedupeKey = `${docId}::${targetSpine}::${cfi}`;
+      const alreadyExists =
+        inFlightKeysRef.current.has(dedupeKey) ||
+        bookmarksRef.current.some(
+          (b) =>
+            b.anchor.kind === 'epub_cfi' &&
+            b.anchor.spine_index === targetSpine &&
+            b.anchor.cfi === cfi,
+        );
+      if (alreadyExists) {
+        showFeedback('exists');
+        return 'exists';
+      }
+
       const chTitle =
         chapterTitle ||
         t('epub_viewer.bookmark_untitled_chapter', {
@@ -61,24 +124,30 @@ export function useEpubBookmarks({
             excerpt: customLabel.trim().slice(0, 48),
           })
         : chTitle;
-      const spineIdref = book?.spine[targetSpine]?.id ?? null;
-      const saved = await engineClient.docUpsertBookmark(docId, null, title, {
-        kind: 'epub_cfi',
-        spine_index: targetSpine,
-        cfi: formatStandardEpubCfi(
-          targetSpine,
-          spineIdref,
-          contentRef.current,
-          targetBlock,
-          charOffset,
-        ),
-      });
-      setBookmarks((prev) => {
-        const filtered = prev.filter((b) => b.id !== saved.id);
-        return [...filtered, saved];
-      });
+
+      inFlightKeysRef.current.add(dedupeKey);
+      try {
+        const saved = await engineClient.docUpsertBookmark(docId, null, title, {
+          kind: 'epub_cfi',
+          spine_index: targetSpine,
+          cfi,
+        });
+        if (mountedRef.current) {
+          setBookmarks((prev) => {
+            const filtered = prev.filter((b) => b.id !== saved.id);
+            return [...filtered, saved];
+          });
+        }
+        showFeedback('added');
+        return 'added';
+      } catch {
+        showFeedback('failed');
+        return 'failed';
+      } finally {
+        inFlightKeysRef.current.delete(dedupeKey);
+      }
     },
-    [docId, book, chapterTitle, contentRef, t, i18n.language],
+    [docId, book, chapterTitle, contentRef, t, i18n.language, showFeedback],
   );
 
   const handleSelectBookmark = useCallback(
@@ -122,5 +191,11 @@ export function useEpubBookmarks({
     [docId],
   );
 
-  return { bookmarks, handleAddBookmark, handleSelectBookmark, handleDeleteBookmark };
+  return {
+    bookmarks,
+    bookmarkFeedback,
+    handleAddBookmark,
+    handleSelectBookmark,
+    handleDeleteBookmark,
+  };
 }

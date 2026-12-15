@@ -47,7 +47,9 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   const infoSeqRef = useRef<number>(0);
   const slideSeqRef = useRef<number>(0);
   const slideCacheRef = useRef<Map<number, PptxSlideContent>>(new Map());
-  const slidePrefetchInFlightRef = useRef<Set<number>>(new Set());
+  const slidePrefetchInFlightRef = useRef<Map<number, Promise<PptxSlideContent>>>(new Map());
+  const activeDocIdRef = useRef<number>(tab.doc_id);
+  activeDocIdRef.current = tab.doc_id;
   const [outlineOpen, setOutlineOpen] = useState<boolean>(saved?.outlineOpen ?? false);
   const [paragraphIndex, setParagraphIndex] = useState<number>(
     saved?.paragraphIndex ?? initialAnchorPara,
@@ -256,9 +258,12 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       return;
     }
     setSlideError(false);
-    void engineClient
-      .officeGetSlide(tab.doc_id, slideIndex)
+    const inFlight =
+      slideRetryNonce === 0 ? slidePrefetchInFlightRef.current.get(slideIndex) : undefined;
+    const req = inFlight ?? engineClient.officeGetSlide(tab.doc_id, slideIndex);
+    void req
       .then((res) => {
+        if (activeDocIdRef.current !== tab.doc_id) return;
         cachePptxSlide(res);
         if (slideSeqRef.current === seq) {
           setActiveSlide(res);
@@ -285,20 +290,24 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     if (slideCacheRef.current.has(nextIdx) || slidePrefetchInFlightRef.current.has(nextIdx)) {
       return;
     }
-    let cancelled = false;
+    const docId = tab.doc_id;
+    let timerCleared = false;
     const timer = window.setTimeout(() => {
       if (
-        cancelled ||
+        timerCleared ||
+        activeDocIdRef.current !== docId ||
         slideCacheRef.current.has(nextIdx) ||
         slidePrefetchInFlightRef.current.has(nextIdx)
       ) {
         return;
       }
-      slidePrefetchInFlightRef.current.add(nextIdx);
-      void engineClient
-        .officeGetSlide(tab.doc_id, nextIdx)
+      // Keep the in-flight promise alive across slideIndex changes within the same document
+      // so stepping into `nextIdx` while prefetch is running reuses it instead of re-parsing.
+      const promise = engineClient.officeGetSlide(docId, nextIdx);
+      slidePrefetchInFlightRef.current.set(nextIdx, promise);
+      void promise
         .then((res) => {
-          if (!cancelled) {
+          if (activeDocIdRef.current === docId) {
             cachePptxSlide(res);
           }
         })
@@ -306,11 +315,13 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
           // Best-effort prefetch; explicit navigation handles retries/errors.
         })
         .finally(() => {
-          slidePrefetchInFlightRef.current.delete(nextIdx);
+          if (slidePrefetchInFlightRef.current.get(nextIdx) === promise) {
+            slidePrefetchInFlightRef.current.delete(nextIdx);
+          }
         });
     }, PPTX_PREFETCH_DELAY_MS);
     return () => {
-      cancelled = true;
+      timerCleared = true;
       window.clearTimeout(timer);
     };
   }, [tab.doc_id, info, slideIndex, activeSlide, slideError, cachePptxSlide]);

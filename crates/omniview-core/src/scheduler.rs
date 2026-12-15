@@ -110,6 +110,15 @@ impl QueueState {
         removed
     }
 
+    fn purge_doc_tier(&mut self, doc_id: u64, priority: WorkPriority) -> usize {
+        let q = &mut self.queues[priority as usize];
+        let before = q.len();
+        q.retain(|item| item.doc_id != Some(doc_id));
+        let removed = before - q.len();
+        self.purged_cancelled += removed as u64;
+        removed
+    }
+
     fn stats(&self) -> WorkBudgetStats {
         WorkBudgetStats {
             queued_by_tier: [
@@ -233,6 +242,14 @@ impl WorkScheduler {
     pub fn cancel_queued_for_doc(&self, doc_id: u64, min_priority: WorkPriority) -> usize {
         let mut guard = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.purge_doc(doc_id, min_priority)
+    }
+
+    /// Immediately drops queued jobs for `doc_id` in a single priority tier without disturbing
+    /// other tiers (e.g., purge speculative `Prefetch` on tab switch while keeping one-shot
+    /// `Background` hashing/indexing intact).
+    pub fn cancel_queued_tier_for_doc(&self, doc_id: u64, priority: WorkPriority) -> usize {
+        let mut guard = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.purge_doc_tier(doc_id, priority)
     }
 
     pub fn queued_len(&self) -> usize {
@@ -462,6 +479,46 @@ mod tests {
             vec!["doc1-viewport", "doc2-live"]
         );
         assert!(scheduler.stats().purged_cancelled >= 3);
+    }
+
+    #[test]
+    fn cancels_only_target_tier_preserving_background_work() {
+        let scheduler = WorkScheduler::new(1);
+        let gate = Arc::new(Barrier::new(2));
+        let executed = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+
+        let g_block = Arc::clone(&gate);
+        scheduler
+            .submit(WorkPriority::FirstPaint, move || {
+                g_block.wait();
+            })
+            .expect("blocker");
+        while scheduler.queued_len() > 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        for (prio, tag) in [
+            (WorkPriority::Viewport, "doc1-viewport"),
+            (WorkPriority::Prefetch, "doc1-prefetch"),
+            (WorkPriority::Background, "doc1-background"),
+        ] {
+            let ex = Arc::clone(&executed);
+            scheduler
+                .submit_for_doc(Some(1), prio, None, move || {
+                    ex.lock().unwrap().push(tag);
+                })
+                .expect("submit doc1");
+        }
+
+        let purged = scheduler.cancel_queued_tier_for_doc(1, WorkPriority::Prefetch);
+        assert_eq!(purged, 1);
+
+        gate.wait();
+        scheduler.shutdown(false);
+        assert_eq!(
+            *executed.lock().unwrap(),
+            vec!["doc1-viewport", "doc1-background"]
+        );
     }
 
     #[test]

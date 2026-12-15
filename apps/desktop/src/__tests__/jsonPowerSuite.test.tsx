@@ -358,4 +358,38 @@ describe('JSON Power Suite (P0 Repair/Lossless/Folding/Copy + P1 JSONPath/Embedd
     fireEvent.mouseLeave(openBrace);
     expect(screen.queryByTestId('source-bracket-match')).not.toBeInTheDocument();
   });
+
+  it('W1: shows an explicit truncation badge when JSON tree filter exceeds its traversal budget', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    // Build a single nested array with >2,000 primitive elements so filtering a missing needle
+    // exhausts the 2,000-step astMatchesNeedle budget.
+    const bigPayload = JSON.stringify({
+      huge: Array.from({ length: 2100 }, (_, i) => i),
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <JsonTreeView
+          docId={905}
+          rawJson={bigPayload}
+          fileSize={bigPayload.length}
+          loading={false}
+          tooLarge={false}
+          fontSize={13}
+          onSwitchToSource={() => {}}
+        />
+      </I18nextProvider>,
+    );
+
+    const filterInput = await screen.findByTestId('json-tree-filter-input');
+    expect(screen.queryByTestId('json-tree-filter-truncated')).not.toBeInTheDocument();
+
+    fireEvent.change(filterInput, { target: { value: 'definitely-not-present' } });
+    expect(await screen.findByTestId('json-tree-filter-truncated')).toHaveTextContent(
+      'Filter scan limit reached',
+    );
+
+    fireEvent.change(filterInput, { target: { value: '' } });
+    expect(screen.queryByTestId('json-tree-filter-truncated')).not.toBeInTheDocument();
+  });
 });

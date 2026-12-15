@@ -25,6 +25,7 @@ export type {
   PptxSlideContent,
   PptxSlideSummary,
   SheetCellStyle,
+  SheetDataEdgeResponse,
   SheetFormulaCell,
   SheetMergeRange,
   SheetMeta,

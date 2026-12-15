@@ -1084,8 +1084,11 @@ impl OmniViewEngine {
 
         if let Some(prev) = prev_active {
             if Some(prev) != doc_id {
+                // Only drop speculative prefetch work for the backgrounded tab;
+                // keep one-shot Background hashing and sparse indexing alive so
+                // identity reconciliation and line counts are never silently lost.
                 self.scheduler
-                    .cancel_queued_for_doc(prev, WorkPriority::Prefetch);
+                    .cancel_queued_tier_for_doc(prev, WorkPriority::Prefetch);
             }
         }
         for session in cold_sessions {
