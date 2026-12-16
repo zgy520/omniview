@@ -218,13 +218,31 @@ describe('T1 TextViewer search precision, deep around_byte reveal, minimap ticks
     expect(fullLineSpy).not.toHaveBeenCalled();
 
     // 5. Step to third hit deep at byte 9,999,980 -> automatically requests around_byte window
+    let late!: (slice: Awaited<ReturnType<typeof engineClient.textReadFullLine>>) => void;
+    const cancel = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    fullLineSpy.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
     fireEvent.keyDown(searchInput, { key: 'Enter' });
     await waitFor(() => {
       expect(fullLineSpy).toHaveBeenCalledWith(401, 0, 16 * 1024, {
         aroundByte: 9_999_980,
         aroundEndByte: 9_999_986,
+        requestId: expect.any(Number),
       });
     });
+
+    // Leave the deep hit before its prefix scan finishes. The stale result must not
+    // repaint the short hit or prevent requesting the same deep hit again later.
+    const firstId = fullLineSpy.mock.calls[0][3]!.requestId!;
+    expect(firstId).toBeGreaterThan(0);
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith(firstId));
+    await act(async () => { late({ line_number: 0, byte_offset: 9000, text: 'STALE_REVEAL',
+      total_line_bytes: 10000, truncated: true, clipped_start: true }); });
+    expect(screen.getByTestId('log-line-0')).not.toHaveTextContent('STALE_REVEAL');
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await waitFor(() => expect(fullLineSpy).toHaveBeenCalledTimes(2));
+    expect(fullLineSpy.mock.calls[1][3]?.requestId).not.toBe(firstId);
 
     expect(await screen.findByTestId('line-clipped-start-0')).toBeInTheDocument();
     const deepActive = screen.getByTestId('log-line-0').querySelector('[data-active-hit="true"]');

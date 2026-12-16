@@ -2214,6 +2214,20 @@ fn serve() -> Result<(), Box<dyn Error>> {
             json!(omniview_vfs::uri_from_local_path(&path)?),
         );
     }
+    // A verified two-byte sequence (中), an odd ASCII shift and an astral GB18030
+    // character (U+10000). No platform codec or new test dependency needed.
+    let path = sandbox.0.join("gb-reveal.txt");
+    let unit = [0xd6, 0xd0, 0x90, 0x30, 0x81, 0x30];
+    let mut raw = unit.repeat(4000);
+    raw.push(b'x');
+    raw.extend_from_slice(&unit.repeat(100));
+    raw.extend_from_slice(b"HIT");
+    raw.extend_from_slice(&unit.repeat(1000));
+    fs::write(&path, raw)?;
+    fixtures.insert(
+        "gbReveal".into(),
+        json!(omniview_vfs::uri_from_local_path(&path)?),
+    );
     let host = Arc::new(Host {
         root: sandbox.0.clone(),
         secrets: Mutex::new(HashMap::new()),

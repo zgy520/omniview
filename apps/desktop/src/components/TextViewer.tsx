@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { decodeTextIndexCompleted, decodeTextSearchCompleted } from '../services/textClient';
-import { engineClient } from '../services/engineClient';
+import { engineClient, nextEngineRequestId } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
 import type {
   AnchorCoordinate,
@@ -199,8 +199,7 @@ export function TextViewer({
   >({});
   const expandedLinesRef = useRef(expandedLines);
   expandedLinesRef.current = expandedLines;
-  const searchRevealSeqRef = useRef(0);
-  const lastSearchRevealKeyRef = useRef<string | null>(null);
+  const [switchingEncoding, setSwitchingEncoding] = useState(false);
   const [gotoOpen, setGotoOpen] = useState<boolean>(false);
   const [gotoError, setGotoError] = useState<string | null>(null);
   const [foldAllStacks, setFoldAllStacks] = useState<boolean>(false);
@@ -1674,15 +1673,23 @@ export function TextViewer({
 
   useEffect(() => {
     setExpandedLines({});
-    lastSearchRevealKeyRef.current = null;
-    searchRevealSeqRef.current += 1;
+    setSwitchingEncoding(false);
   }, [tab.doc_id]);
 
-  // Automatically reveal a byte-centered window when the active search hit falls deep inside
-  // a truncated long line (e.g., past the initial 8192-char preview of a 10 MiB single-line JSON).
+  // Depend on the actual target, not the identity of frequently refreshed viewport arrays.
+  // A deep legacy-encoding jump can scan a prefix; replacing the target cancels that work.
+  const hit = searchFilter.activeHit;
+  const revealPool = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
+  const revealLine = hit && viewMode === 'source' && !switchingEncoding
+    ? revealPool.find((l) => l.line_number === hit.lineNumber) : undefined;
+  const needsReveal = hit && revealLine?.truncated &&
+    hit.endByte > revealLine.byte_offset + Math.min(revealLine.text.length, 4096);
+  const revealLineNumber = needsReveal ? hit.lineNumber : null;
+  const revealStart = needsReveal ? hit.startByte : null;
+  const revealEnd = needsReveal ? hit.endByte : null;
+  const revealOccurrence = needsReveal ? hit.occurrenceIndex : null;
   useEffect(() => {
-    const clearSearchReveals = () => {
-      lastSearchRevealKeyRef.current = null;
+    if (revealLineNumber === null || revealStart === null || revealEnd === null || revealOccurrence === null) {
       setExpandedLines((prev) => {
         let changed = false;
         const next: typeof prev = {};
@@ -1695,40 +1702,19 @@ export function TextViewer({
         }
         return changed ? next : prev;
       });
-    };
-
-    const hit = searchFilter.activeHit;
-    if (!hit || viewMode !== 'source') {
-      clearSearchReveals();
       return;
     }
-
-    const activePool = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
-    const renderedLine = activePool.find((l) => l.line_number === hit.lineNumber);
-    if (!renderedLine) return;
-
-    const previewSafeBytes = Math.min(renderedLine.text.length, 4096);
-    const needsAroundReveal =
-      renderedLine.truncated && hit.endByte > renderedLine.byte_offset + previewSafeBytes;
-
-    if (!needsAroundReveal) {
-      clearSearchReveals();
-      return;
-    }
-
-    const revealKey = `${tab.doc_id}:${hit.lineNumber}:${hit.startByte}:${hit.endByte}`;
-    if (lastSearchRevealKeyRef.current === revealKey) return;
-    lastSearchRevealKeyRef.current = revealKey;
-
-    const seq = ++searchRevealSeqRef.current;
+    const requestId = nextEngineRequestId();
+    const revision = encodingRevision.current;
     const docId = tab.doc_id;
+    let active = true;
+    let settled = false;
     void engineClient
-      .textReadFullLine(docId, hit.lineNumber, 16 * 1024, {
-        aroundByte: hit.startByte,
-        aroundEndByte: hit.endByte,
+      .textReadFullLine(docId, revealLineNumber, 16 * 1024, {
+        aroundByte: revealStart, aroundEndByte: revealEnd, requestId,
       })
       .then((slice) => {
-        if (!slice || seq !== searchRevealSeqRef.current || activeDocIdRef.current !== docId) return;
+        if (!slice || !active || encodingRevision.current !== revision || activeDocIdRef.current !== docId) return;
         setExpandedLines((prev) => {
           const next: typeof prev = {};
           for (const [k, v] of Object.entries(prev)) {
@@ -1736,7 +1722,7 @@ export function TextViewer({
               next[Number(k)] = v;
             }
           }
-          next[hit.lineNumber] = {
+          next[revealLineNumber] = {
             text: slice.text,
             truncated: slice.truncated,
             nextColStart: Array.from(slice.text).length,
@@ -1747,25 +1733,20 @@ export function TextViewer({
           return next;
         });
         pendingRevealRef.current = {
-          lineNumber: hit.lineNumber,
-          occurrenceIndex: hit.occurrenceIndex,
-          startByte: hit.startByte,
-          endByte: hit.endByte,
+          lineNumber: revealLineNumber,
+          occurrenceIndex: revealOccurrence,
+          startByte: revealStart,
+          endByte: revealEnd,
         };
       })
-      .catch(() => {
-        if (seq === searchRevealSeqRef.current) {
-          lastSearchRevealKeyRef.current = null;
-        }
-      });
-  }, [
-    tab.doc_id,
-    viewMode,
-    searchFilter.activeHit,
-    searchFilter.isFilterActive,
-    searchFilter.filteredLines,
-    lines,
-  ]);
+      .catch(() => {}) // cancelled, or the document changed while the window was being read
+      .finally(() => { settled = true; });
+    return () => {
+      active = false;
+      if (!settled) void engineClient.requestCancel(requestId).catch(() => {});
+    };
+  }, [tab.doc_id, info?.encoding, info?.file_size, searchFilter.drawerCacheEpoch,
+    revealLineNumber, revealStart, revealEnd, revealOccurrence]);
 
   const handleLoadMoreLine = useCallback(
     async (line: TextLineSlice) => {
@@ -1800,7 +1781,13 @@ export function TextViewer({
   async function handleEncodingChange(nextEnc: string) {
     const docId = tab.doc_id;
     const revision = ++encodingRevision.current;
-    const updated = await engineClient.textSetEncoding(docId, nextEnc);
+    setSwitchingEncoding(true);
+    let updated: TextDocumentInfo;
+    try {
+      updated = await engineClient.textSetEncoding(docId, nextEnc);
+    } finally {
+      if (activeDocIdRef.current === docId && encodingRevision.current === revision) setSwitchingEncoding(false);
+    }
     if (activeDocIdRef.current !== docId || encodingRevision.current !== revision) return;
     setInfo(updated);
     setExpandedLines({});

@@ -228,7 +228,7 @@ export const textClient = {
     docId: number,
     lineNumber: number,
     maxBytes = 512 * 1024,
-    options?: { aroundByte?: number; aroundEndByte?: number },
+    options?: { aroundByte?: number; aroundEndByte?: number; requestId?: number },
   ): Promise<TextLineSlice | null> {
     if (!isTauriRuntime()) return null;
     return invokeDocumentAction(docId, 'text.read_full_line', {
@@ -236,7 +236,7 @@ export const textClient = {
       max_bytes: maxBytes,
       ...(options?.aroundByte !== undefined ? { around_byte: options.aroundByte } : {}),
       ...(options?.aroundEndByte !== undefined ? { around_end_byte: options.aroundEndByte } : {}),
-    });
+    }, options?.requestId ?? 0);
   },
 
   /**

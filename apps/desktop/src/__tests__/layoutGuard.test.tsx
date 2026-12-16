@@ -1016,6 +1016,51 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
+  it('GB long-line reveal keeps the full CJK context in bounds and cancels on encoding change or unmount', async () => {
+    const prefix = '中文𠮷'.repeat(1536) + LONG_ID;
+    const marker = '关键错误';
+    const slice = { line_number: 0, byte_offset: 65535, text: prefix + marker + LONG_VALUE,
+      highlight_range: [prefix.length, prefix.length + marker.length] as [number, number],
+      total_line_bytes: 180000, truncated: true, clipped_start: true };
+    mockTextDocument([{ text: LONG_KEY, truncated: true, totalBytes: slice.total_line_bytes }]);
+    const info = { encoding: 'GBK', detected_encoding: 'GBK', supported_encodings: ['GBK', 'GB18030'],
+      is_markdown: false, is_csv: false, file_size: slice.total_line_bytes, total_lines: 1, indexing_complete: true };
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue(info);
+    vi.spyOn(engineClient, 'textSetEncoding').mockImplementation(async (_docId, encoding) => ({ ...info, encoding }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    let emit!: (event: EngineEventPayload) => void;
+    vi.spyOn(engineClient, 'onEngineEvent').mockImplementation(async cb => { emit = cb; return () => {}; });
+    vi.spyOn(engineClient, 'textSearch').mockImplementation(async (_d, _q, _cs, requestId) => {
+      emit({event: 'search_hit_batch', doc_id: 541, request_id: requestId, anchors: [
+        {kind: 'text_byte_range', line_hint: 0, start_byte: 73729, end_byte: 73737},
+      ]});
+    });
+    let late!: (result: typeof slice) => void;
+    const reveal = vi.spyOn(engineClient, 'textReadFullLine').mockResolvedValue(slice)
+      .mockImplementationOnce(() => new Promise(resolve => { late = resolve; }));
+    const view = await renderWithI18n(<TextViewer tab={textTab(541, LONG_FILE, 'txt')} />);
+    await screen.findByTestId('log-line-0');
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const input = await screen.findByPlaceholderText('Find in document...');
+    fireEvent.change(input, { target: { value: marker } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(reveal).toHaveBeenCalledTimes(1));
+    const select = screen.getByTestId('status-encoding-select');
+    fireEvent.change(select, { target: { value: 'GB18030' } });
+    await waitFor(() => expect(engineClient.requestCancel).toHaveBeenCalledWith(reveal.mock.calls[0][3]?.requestId));
+    await act(async () => { late({ ...slice, text: 'STALE_ENCODING_REVEAL' }); });
+    const row = screen.getByTestId('log-line-0');
+    await waitFor(() => expect(row).toHaveTextContent(prefix));
+    expect(row.querySelector('[data-active-hit="true"]')?.textContent).toBe(marker);
+    expect(row).not.toHaveTextContent('STALE_ENCODING_REVEAL');
+    assertNoLayoutViolations();
+    reveal.mockImplementationOnce(() => new Promise(() => {}));
+    fireEvent.change(select, { target: { value: 'GBK' } });
+    await waitFor(() => expect(reveal).toHaveBeenCalledTimes(3));
+    view.unmount();
+    expect(engineClient.requestCancel).toHaveBeenCalledWith(reveal.mock.calls[2][3]?.requestId);
+  });
+
   it('source view chrome: code outline, find results drawer and long-selection highlight / filter chips', async () => {
     const lines = [
       `export function ${LONG_KEY}(input: string) {`,

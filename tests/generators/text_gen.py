@@ -51,6 +51,14 @@ def generate_text_suite(out_dir: Path, profile: str, seed: int) -> list[dict[str
     ]
     records.append(_write_encoded(out_dir / "gb18030_zh.txt", "".join(gb_lines), "gb18030"))
 
+    # Deep hits with a one-byte shift and a four-byte supplementary character; use
+    # the smoke file for manual QA, and the 10 MiB version for cold/repeated seeks.
+    name = 'gb18030_reveal_10mib.txt' if profile == 'bench' else 'gb18030_reveal.txt'
+    generate_gb_reveal(out_dir / name, large=profile == 'bench')
+    path = out_dir / name
+    records.append({'file': name, 'encoding': 'gb18030', 'bytes': path.stat().st_size,
+                    'sha256': _sha256_file(path)})
+
     # 3. Shift-JIS Japanese sample
     sjis_lines = [
         f"{i:04d}行目：日本語Shift-JIS文字コード自動判別テスト・カタカナ・漢字。\n"
@@ -99,6 +107,21 @@ def generate_text_suite(out_dir: Path, profile: str, seed: int) -> list[dict[str
         records.append(_generate_large_text(large_path, 100 * 1024 * 1024))
 
     return records
+
+
+def generate_gb_reveal(path: Path, large: bool) -> list[int]:
+    unit = '中文𠮷'.encode('gb18030')
+    marker = '关键错误'.encode('gb18030')
+    half = unit * (655_360 if large else 3_000)
+    with path.open('wb') as out:
+        offsets = []
+        for _ in range(2):
+            out.write(half)
+            out.write(b'x' + unit * 100)
+            offsets.append(out.tell())
+            out.write(marker)
+        out.write(unit * 1100 + b'\r\n')
+    return offsets
 
 
 def _generate_single_line_json(path: Path, target_bytes: int, rng: random.Random) -> dict[str, Any]:

@@ -1,6 +1,10 @@
-use crate::encoding::{decode_bytes, decode_bytes_cow_with_errors, resolve_encoding};
+use crate::encoding::{
+    decode_bytes, decode_bytes_cow_with_errors, gb_floor, gb_highlight, is_gb_multibyte,
+    resolve_encoding,
+};
 use omniview_core::{AppError, CancelToken, ResourceHandle};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,6 +32,148 @@ pub const MAX_COL_START: usize = 262_144;
 /// never past this: a multi-megabyte match (a greedy regex on a huge single line) is
 /// clipped and flagged `truncated` instead of travelling over JSON IPC in one piece.
 pub const MAX_AROUND_WINDOW_BYTES: u64 = 64 * 1024;
+
+/// Offsets only, for the selected encoding and current contents. Never locked during I/O.
+#[derive(Default)]
+struct GbBoundaries {
+    epoch: u64,
+    points: VecDeque<(u64, u64)>, // (physical line start, decoder restart offset)
+}
+
+impl GbBoundaries {
+    fn invalidate(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.points.clear();
+    }
+
+    fn remember(&mut self, line: u64, offset: u64) {
+        if offset == line || self.points.back() == Some(&(line, offset)) {
+            return;
+        }
+        self.points.retain(|&p| p != (line, offset));
+        if self.points.len() == 64 {
+            self.points.pop_front();
+        }
+        self.points.push_back((line, offset));
+    }
+}
+
+fn check_reveal_cancel(cancel: &CancelToken) -> Result<(), AppError> {
+    if cancel.is_cancelled() {
+        Err(AppError::internal("text_reveal_cancelled"))
+    } else {
+        Ok(())
+    }
+}
+
+struct GbReveal<'a> {
+    line: u64,
+    line_start: u64,
+    limit: u64, // known trimmed line end for small storage; file end otherwise
+    exact_line_end: bool,
+    budget: u64,
+    hit: [u64; 2],
+    encoding: &'a str,
+    epoch: u64,
+}
+
+impl GbReveal<'_> {
+    fn read<'a>(
+        &self,
+        cache: &Mutex<GbBoundaries>,
+        cancel: &CancelToken,
+        mut read: impl FnMut(u64, usize) -> Result<Cow<'a, [u8]>, AppError>,
+    ) -> Result<Option<TextLineSlice>, AppError> {
+        check_reveal_cancel(cancel)?;
+        let checked = || {
+            let guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.epoch != self.epoch {
+                Err(AppError::internal("text_reveal_stale"))
+            } else {
+                Ok(guard)
+            }
+        };
+        let [hit, end] = self.hit;
+        let desired = hit.saturating_sub(self.budget / 2).max(self.line_start);
+        let mut pos = checked()?
+            .points
+            .iter()
+            .filter_map(|&(line, off)| (line == self.line_start && off <= desired).then_some(off))
+            .max()
+            .unwrap_or(self.line_start);
+        let mut last_saved = pos;
+
+        // Three extra input bytes disambiguate a cut inside a four-byte sequence. The
+        // lookahead never enlarges the returned span. Stop at the requested physical line.
+        let content_end = |pos: u64, bytes: &[u8]| {
+            if self.exact_line_end {
+                return Some(self.limit);
+            }
+            let end = memchr::memchr(b'\n', bytes)
+                .or_else(|| (pos + bytes.len() as u64 == self.limit).then_some(bytes.len()))?;
+            Some(
+                pos + bytes[..end]
+                    .strip_suffix(b"\r")
+                    .unwrap_or(&bytes[..end])
+                    .len() as u64,
+            )
+        };
+        while pos < desired {
+            check_reveal_cancel(cancel)?;
+            let remaining = desired - pos;
+            let target = remaining.min(CHUNK_SIZE as u64) as usize;
+            let len = ((target + 3) as u64).min(self.limit - pos) as usize;
+            let block = read(pos, len)?;
+            let available = content_end(pos, &block).unwrap_or(self.limit);
+            if desired > available {
+                // Stale anchor: do not continue into another physical line.
+                return Ok(None);
+            }
+            let n = (available - pos).min(block.len() as u64) as usize;
+            pos += gb_floor(&block[..n], target) as u64;
+            // Sparse intermediate checkpoints leave room for recent exact reveal starts.
+            if remaining <= CHUNK_SIZE as u64 || pos - last_saved >= 256 * 1024 {
+                checked()?.remember(self.line_start, pos);
+                last_saved = pos;
+            }
+            if remaining <= CHUNK_SIZE as u64 {
+                break;
+            }
+        }
+        check_reveal_cancel(cancel)?;
+        let wanted_end = around_window_end(pos, self.budget, end).min(self.limit);
+        let read_len = (wanted_end.saturating_add(3).min(self.limit) - pos) as usize;
+        let bytes = read(pos, read_len)?;
+        let known_end = content_end(pos, &bytes);
+        let n = (known_end.unwrap_or(self.limit) - pos).min(bytes.len() as u64) as usize;
+        let mut keep = gb_floor(&bytes[..n], (wanted_end - pos) as usize);
+        // A hit ending in a malformed recovery group can require up to three bytes of
+        // lookahead to decode faithfully. Include the group if it fits the *hard* cap.
+        let wanted = (wanted_end - pos) as usize;
+        if keep < wanted.min(n) && pos + (keep as u64) < end {
+            let next = keep + crate::encoding::gb_restart_len(&bytes[keep..n]);
+            if next <= MAX_AROUND_WINDOW_BYTES as usize {
+                keep = next;
+            }
+        }
+        let raw = &bytes[..keep];
+        let text = decode_bytes(raw, self.encoding, false);
+        let offset = |p: u64| p.saturating_sub(pos).min(keep as u64) as usize;
+        let highlight_range = gb_highlight(raw, &text, offset(hit), offset(end));
+        check_reveal_cancel(cancel)?;
+        drop(checked()?);
+        Ok(Some(TextLineSlice {
+            line_number: self.line,
+            byte_offset: pos,
+            text,
+            highlight_range,
+            clipped_start: pos > self.line_start,
+            truncated: pos > self.line_start || known_end.is_none_or(|e| pos + (keep as u64) < e),
+            total_line_bytes: known_end.unwrap_or(pos + keep as u64) - self.line_start,
+            line_bytes_exact: known_end.is_some(),
+        }))
+    }
+}
 
 fn default_true() -> bool {
     true
@@ -125,6 +271,7 @@ impl ChunkLruCache {
 }
 
 pub struct SmallTextStorage {
+    gb_boundaries: Mutex<GbBoundaries>,
     raw_bytes: Vec<u8>,
     encoding: String,
     line_offsets: Vec<u64>,
@@ -136,12 +283,17 @@ impl SmallTextStorage {
         let line_offsets = scan_all_line_offsets(&raw_bytes, mode);
         Self {
             raw_bytes,
+            gb_boundaries: Mutex::default(),
             encoding,
             line_offsets,
         }
     }
 
     pub fn set_encoding(&mut self, encoding: String) {
+        self.gb_boundaries
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate();
         let prev_mode = NewlineMode::from_encoding(&self.encoding);
         let next_mode = NewlineMode::from_encoding(&encoding);
         self.encoding = encoding;
@@ -176,6 +328,10 @@ impl SmallTextStorage {
             return 0;
         }
         let old_len = self.raw_bytes.len();
+        self.gb_boundaries
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate();
         let old_lines = self.total_lines();
         let mode = NewlineMode::from_encoding(&self.encoding);
         let old_ends_with_nl = ends_with_newline(&self.raw_bytes, mode);
@@ -195,6 +351,10 @@ impl SmallTextStorage {
     }
 
     pub fn replace_bytes(&mut self, raw_bytes: Vec<u8>) {
+        self.gb_boundaries
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate();
         let mode = NewlineMode::from_encoding(&self.encoding);
         self.line_offsets = scan_all_line_offsets(&raw_bytes, mode);
         self.raw_bytes = raw_bytes;
@@ -300,10 +460,30 @@ impl SmallTextStorage {
         around_byte: u64,
         around_end_byte: Option<u64>,
     ) -> Option<TextLineSlice> {
+        self.reveal_cancellable(
+            line_number,
+            max_bytes,
+            around_byte,
+            around_end_byte,
+            &CancelToken::new(),
+        )
+        .ok()
+        .flatten()
+    }
+
+    pub(crate) fn reveal_cancellable(
+        &self,
+        line_number: u64,
+        max_bytes: usize,
+        around_byte: u64,
+        around_end_byte: Option<u64>,
+        cancel: &CancelToken,
+    ) -> Result<Option<TextLineSlice>, AppError> {
+        check_reveal_cancel(cancel)?;
         let idx = line_number as usize;
         let total = self.line_offsets.len();
         if idx >= total {
-            return None;
+            return Ok(None);
         }
         let line_start = self.line_offsets[idx];
         let raw_end = if idx + 1 < total {
@@ -324,6 +504,28 @@ impl SmallTextStorage {
         let hit_end = around_end_byte
             .unwrap_or(hit_start)
             .clamp(hit_start, trimmed_end);
+        if is_gb_multibyte(resolve_encoding(&self.encoding)) {
+            let epoch = self
+                .gb_boundaries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .epoch;
+            return GbReveal {
+                line: line_number,
+                line_start,
+                limit: trimmed_end,
+                exact_line_end: true,
+                budget,
+                hit: [hit_start, hit_end],
+                encoding: &self.encoding,
+                epoch,
+            }
+            .read(&self.gb_boundaries, cancel, |pos, n| {
+                Ok(Cow::Borrowed(
+                    &self.raw_bytes[pos as usize..pos as usize + n],
+                ))
+            });
+        }
         let raw_win_start = align_window_start(
             hit_start.saturating_sub(budget / 2).max(line_start),
             line_start,
@@ -335,7 +537,7 @@ impl SmallTextStorage {
             mode,
         );
         let raw_slice = &self.raw_bytes[raw_win_start as usize..raw_win_end as usize];
-        Some(build_around_byte_slice(
+        Ok(Some(build_around_byte_slice(
             line_number,
             line_start,
             raw_win_start,
@@ -347,7 +549,7 @@ impl SmallTextStorage {
             true,
             hit_start,
             hit_end,
-        ))
+        )))
     }
 }
 
@@ -365,6 +567,7 @@ pub struct SparseIndexState {
 }
 
 pub struct LargeTextStorage {
+    gb_boundaries: Mutex<GbBoundaries>,
     handle: Arc<dyn ResourceHandle>,
     file_size: AtomicU64,
     cache: Mutex<ChunkLruCache>,
@@ -378,6 +581,7 @@ impl LargeTextStorage {
         encoding: String,
     ) -> Result<Self, AppError> {
         let storage = Self {
+            gb_boundaries: Mutex::default(),
             handle,
             file_size: AtomicU64::new(file_size),
             cache: Mutex::new(ChunkLruCache::new()),
@@ -433,6 +637,10 @@ impl LargeTextStorage {
     }
 
     pub fn trim_caches(&self) {
+        self.gb_boundaries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate();
         self.cache.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
@@ -636,6 +844,10 @@ impl LargeTextStorage {
             cache_guard.invalidate(old_size / (CHUNK_SIZE as u64));
         }
         let (complete, encoding, old_total, mut checkpoints, mut line_count, generation) = {
+            self.gb_boundaries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .invalidate();
             let guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
             (
                 guard.complete,
@@ -702,6 +914,10 @@ impl LargeTextStorage {
             guard.scanned_bytes = 0;
             guard.complete = false;
             guard.generation += 1;
+            self.gb_boundaries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .invalidate();
         }
         self.scan_initial_window()?;
         Ok(self.snapshot_stats().0)
@@ -724,6 +940,14 @@ impl LargeTextStorage {
     }
 
     pub fn line_start_offset(&self, target_line: u64) -> Result<u64, AppError> {
+        self.line_start_offset_inner(target_line, None)
+    }
+
+    fn line_start_offset_inner(
+        &self,
+        target_line: u64,
+        cancel: Option<&CancelToken>,
+    ) -> Result<u64, AppError> {
         let (checkpoints, total_lines, _, encoding) = self.snapshot_checkpoints();
         if total_lines == 0 || target_line == 0 {
             return Ok(0);
@@ -733,7 +957,7 @@ impl LargeTextStorage {
         let mode = NewlineMode::from_encoding(&encoding);
         let mut budget = CALL_SCAN_BUDGET;
         while cur_line < clamped {
-            match self.find_line_end(cur_offset, mode, &mut budget)? {
+            match self.find_line_end_inner(cur_offset, mode, &mut budget, cancel)? {
                 Some(next) => {
                     cur_offset = next;
                     cur_line += 1;
@@ -759,6 +983,10 @@ impl LargeTextStorage {
             guard.scanned_bytes = 0;
             guard.complete = false;
             guard.generation += 1;
+            self.gb_boundaries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .invalidate();
         }
         self.scan_initial_window()?;
         let (total, complete, _) = self.snapshot_stats();
@@ -802,9 +1030,22 @@ impl LargeTextStorage {
         mode: NewlineMode,
         budget: &mut u64,
     ) -> Result<Option<u64>, AppError> {
+        self.find_line_end_inner(from, mode, budget, None)
+    }
+
+    fn find_line_end_inner(
+        &self,
+        from: u64,
+        mode: NewlineMode,
+        budget: &mut u64,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Option<u64>, AppError> {
         let current_size = self.file_size();
         let mut pos = from;
         while pos < current_size {
+            if let Some(token) = cancel {
+                check_reveal_cancel(token)?;
+            }
             if *budget == 0 {
                 return Ok(None);
             }
@@ -970,12 +1211,35 @@ impl LargeTextStorage {
         around_byte: u64,
         around_end_byte: Option<u64>,
     ) -> Result<Option<TextLineSlice>, AppError> {
-        let (_, total_lines, _, encoding) = self.snapshot_checkpoints();
+        self.reveal_cancellable(
+            line_number,
+            max_bytes,
+            around_byte,
+            around_end_byte,
+            &CancelToken::new(),
+        )
+    }
+
+    pub(crate) fn reveal_cancellable(
+        &self,
+        line_number: u64,
+        max_bytes: usize,
+        around_byte: u64,
+        around_end_byte: Option<u64>,
+        cancel: &CancelToken,
+    ) -> Result<Option<TextLineSlice>, AppError> {
+        check_reveal_cancel(cancel)?;
+        let epoch = self
+            .gb_boundaries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .epoch;
+        let (total_lines, _, encoding) = self.snapshot_stats();
         if line_number >= total_lines {
             return Ok(None);
         }
         let current_size = self.file_size();
-        let line_start = self.line_start_offset(line_number)?;
+        let line_start = self.line_start_offset_inner(line_number, Some(cancel))?;
         if line_start >= current_size {
             return Ok(None);
         }
@@ -985,6 +1249,30 @@ impl LargeTextStorage {
         let hit_end = around_end_byte
             .unwrap_or(hit_start)
             .clamp(hit_start, current_size);
+        if is_gb_multibyte(resolve_encoding(&encoding)) {
+            // One seekable reader per call, no displacement of the viewport's chunk LRU.
+            let mut reader = self.handle.open_seekable_reader()?;
+            return GbReveal {
+                line: line_number,
+                line_start,
+                limit: current_size,
+                exact_line_end: false,
+                budget,
+                hit: [hit_start, hit_end],
+                encoding: &encoding,
+                epoch,
+            }
+            .read(&self.gb_boundaries, cancel, |pos, n| {
+                reader
+                    .seek(SeekFrom::Start(pos))
+                    .map_err(|e| AppError::internal(format!("reveal seek: {e}")))?;
+                let mut bytes = vec![0; n];
+                reader
+                    .read_exact(&mut bytes)
+                    .map_err(|e| AppError::internal(format!("reveal read: {e}")))?;
+                Ok(Cow::Owned(bytes))
+            });
+        }
         let raw_win_start = align_window_start(
             hit_start.saturating_sub(budget / 2).max(line_start),
             line_start,
@@ -1859,6 +2147,286 @@ mod tests {
         let [gs, ge] = gbk_slice.highlight_range.expect("gbk highlight range");
         let gu16: Vec<u16> = gbk_slice.text.encode_utf16().collect();
         assert_eq!(String::from_utf16(&gu16[gs..ge]).unwrap(), marker);
+    }
+
+    #[test]
+    fn gb_reveal_cache_is_bounded_cancellable_and_generation_scoped() {
+        let bytes = [0xd6, 0xd0].repeat(6 * 1024 * 1024);
+        let cache = Mutex::new(GbBoundaries::default());
+        let token = CancelToken::new();
+        let target = bytes.len() - 5000;
+        let query = GbReveal {
+            line: 0,
+            line_start: 0,
+            limit: bytes.len() as u64,
+            exact_line_end: false,
+            budget: 4097,
+            hit: [target as u64, (target + 2) as u64],
+            encoding: "GBK",
+            epoch: 0,
+        };
+        let mut read_bytes = 0;
+        let mut run = || {
+            read_bytes = 0;
+            let slice = query
+                .read(&cache, &token, |pos, n| {
+                    assert!(n <= CHUNK_SIZE + 3);
+                    read_bytes += n;
+                    Ok(Cow::Borrowed(&bytes[pos as usize..pos as usize + n]))
+                })
+                .unwrap()
+                .unwrap();
+            assert!(slice.text.chars().all(|c| c == '中'));
+            read_bytes
+        };
+        let cold = run();
+        let warm = run();
+        assert!(cold >= target && warm <= 4104, "cold={cold}, warm={warm}");
+        assert!(cache.lock().unwrap().points.len() <= 64);
+        cache.lock().unwrap().invalidate();
+        assert!(query.read(&cache, &token, |_, _| unreachable!()).is_err());
+
+        let query = GbReveal { epoch: 1, ..query };
+        let mut calls = 0;
+        let cancelled = query.read(&cache, &token, |pos, n| {
+            calls += 1;
+            if calls == 2 {
+                token.cancel();
+            }
+            Ok(Cow::Borrowed(&bytes[pos as usize..pos as usize + n]))
+        });
+        assert!(cancelled.is_err());
+        assert_eq!(calls, 2);
+        // A content/encoding change during I/O cannot publish checkpoints in the new epoch.
+        assert!(query
+            .read(&cache, &CancelToken::new(), |pos, n| {
+                cache.lock().unwrap().invalidate();
+                Ok(Cow::Borrowed(&bytes[pos as usize..pos as usize + n]))
+            })
+            .is_err());
+        assert!(cache.lock().unwrap().points.is_empty());
+    }
+
+    #[test]
+    fn gb_window_tiers_agree_across_chunk_edges_and_keep_real_invalid_bytes() {
+        let enc = encoding_rs::GB18030;
+        let prefix = enc.encode("𠮷中文").0.repeat(8191);
+        let mut raw = b"first\r\n".to_vec();
+        raw.extend_from_slice(&prefix);
+        let marker = raw.len();
+        raw.extend_from_slice(b"\x81\x30\x81!x"); // malformed group before an ASCII hit
+        raw.extend_from_slice(&prefix);
+        raw.extend_from_slice(b"\x81\x30\r\nlast"); // genuinely incomplete at physical line end
+        let small = SmallTextStorage::from_bytes(raw.clone(), "GB18030".into());
+        let large = LargeTextStorage::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///edges.txt").unwrap(),
+                bytes: Arc::new(raw.clone()),
+            }),
+            raw.len() as u64,
+            "GB18030".into(),
+        )
+        .unwrap();
+        let line_end = raw.len() - 6;
+        for at in [7, marker + 3, marker + 4, line_end - 2] {
+            for budget in [4096, 4097, 65535, 65536] {
+                let a = small
+                    .read_line_around_byte(1, budget, at as u64, Some((at + 1) as u64))
+                    .unwrap();
+                let b = large
+                    .read_line_around_byte(1, budget, at as u64, Some((at + 1) as u64))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    (&a.text, a.byte_offset, a.highlight_range),
+                    (&b.text, b.byte_offset, b.highlight_range)
+                );
+                let prefix_text = enc
+                    .decode_without_bom_handling(&raw[7..a.byte_offset as usize])
+                    .0;
+                assert!(
+                    enc.decode_without_bom_handling(&raw[7..line_end]).0[prefix_text.len()..]
+                        .starts_with(&a.text)
+                );
+                if at == marker + 3 || at == marker + 4 || at == line_end - 2 {
+                    let [s, e] = a.highlight_range.unwrap();
+                    let units: Vec<_> = a.text.encode_utf16().collect();
+                    assert_eq!(
+                        String::from_utf16(&units[s..e]).unwrap(),
+                        if at == marker + 3 {
+                            "!"
+                        } else if at == marker + 4 {
+                            "x"
+                        } else {
+                            "�"
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gb_boundary_cache_invalidates_on_encoding_and_content_changes_in_both_tiers() {
+        let old = [0xd6, 0xd0].repeat(8192);
+        let mut shifted = vec![b'x'];
+        shifted.extend_from_slice(&old[..old.len() - 2]);
+        shifted.push(b'y');
+        let mut small = SmallTextStorage::from_bytes(old.clone(), "GBK".into());
+        let reveal =
+            |s: &SmallTextStorage| s.read_line_around_byte(0, 4096, 9001, Some(9003)).unwrap();
+        assert_eq!(reveal(&small).byte_offset % 2, 0);
+        small.replace_bytes(shifted);
+        assert_eq!(reveal(&small).byte_offset % 2, 1);
+        small.set_encoding("GB18030".into());
+        assert!(small.gb_boundaries.lock().unwrap().points.is_empty());
+        reveal(&small);
+        small.append_bytes(b"z");
+        assert!(small.gb_boundaries.lock().unwrap().points.is_empty());
+
+        let large = LargeTextStorage::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///epoch.txt").unwrap(),
+                bytes: Arc::new(old.clone()),
+            }),
+            old.len() as u64 - 1,
+            "GBK".into(),
+        )
+        .unwrap();
+        let fill = || {
+            assert!(large
+                .read_line_around_byte(0, 4096, 9001, Some(9003))
+                .unwrap()
+                .is_some());
+            assert!(!large.gb_boundaries.lock().unwrap().points.is_empty());
+        };
+        fill();
+        large
+            .sync_appended_bounded(old.len() as u64, CHUNK_SIZE as u64)
+            .unwrap();
+        assert!(large.gb_boundaries.lock().unwrap().points.is_empty());
+        fill();
+        large.set_encoding("GB18030".into()).unwrap();
+        assert!(large.gb_boundaries.lock().unwrap().points.is_empty());
+        fill();
+        large.reset_for_new_size(old.len() as u64 - 20).unwrap();
+        assert!(large.gb_boundaries.lock().unwrap().points.is_empty());
+    }
+
+    #[test]
+    fn gb_deep_reveal_read_volume_is_bounded_on_repeated_jumps() {
+        // Same layout and positions as text_gen.generate_gb_reveal(large=True).
+        let unit = encoding_rs::GB18030.encode("中文𠮷").0.into_owned();
+        let mut raw = Vec::new();
+        let mut hits = Vec::new();
+        for _ in 0..2 {
+            raw.extend_from_slice(&unit.repeat(655360));
+            raw.push(b'x');
+            raw.extend_from_slice(&unit.repeat(100));
+            hits.push(raw.len() as u64);
+            raw.extend_from_slice(&encoding_rs::GB18030.encode("关键错误").0);
+        }
+        raw.extend_from_slice(&unit.repeat(1100));
+        raw.extend_from_slice(b"\r\n");
+        for hit in hits {
+            let query = GbReveal {
+                line: 0,
+                line_start: 0,
+                limit: raw.len() as u64,
+                exact_line_end: false,
+                budget: 16384,
+                hit: [hit, hit + 8],
+                encoding: "GB18030",
+                epoch: 0,
+            };
+            let cache = Mutex::default();
+            for cold in [true, false] {
+                let mut read_bytes = 0;
+                let slice = query
+                    .read(&cache, &CancelToken::new(), |pos, n| {
+                        read_bytes += n;
+                        Ok(Cow::Borrowed(&raw[pos as usize..pos as usize + n]))
+                    })
+                    .unwrap()
+                    .unwrap();
+                assert!(slice.highlight_range.is_some());
+                if cold {
+                    assert!(read_bytes >= hit as usize);
+                } else {
+                    assert!(read_bytes <= 16394);
+                }
+                println!("hit={hit} cold={cold} reveal_input_bytes={read_bytes}");
+            }
+        }
+    }
+
+    #[test]
+    fn gb_megabyte_hit_stops_at_a_decodable_edge_inside_the_hard_cap() {
+        let raw = encoding_rs::GB18030.encode("中文𠮷").0.repeat(200_000);
+        let doc = SmallTextStorage::from_bytes(raw, "GB18030".into());
+        let slice = doc
+            .read_line_around_byte(0, 4097, 123_456, Some(u64::MAX))
+            .unwrap();
+        let utf16: Vec<_> = slice.text.encode_utf16().collect();
+        let [start, end] = slice.highlight_range.unwrap();
+        assert_eq!(end, utf16.len());
+        assert!(!slice.text.contains('�') && slice.clipped_start && slice.truncated);
+        let covered = encoding_rs::GB18030.encode(&slice.text).0.len();
+        assert!((65_533..=65_536).contains(&covered));
+        assert_eq!(
+            encoding_rs::GB18030
+                .encode(&String::from_utf16(&utf16[..start]).unwrap())
+                .0
+                .len() as u64
+                + slice.byte_offset,
+            123_456
+        );
+    }
+
+    #[test]
+    fn gb_hit_window_matches_entire_original_fragment_for_both_storage_tiers() {
+        for (label, unit) in [("GBK", "中文测试"), ("GB18030", "中文𠮷")] {
+            let enc = resolve_encoding(label);
+            let marker = "关键错误";
+            let prefix = format!("{}x{}", unit.repeat(3000), unit.repeat(100));
+            let text = format!("{prefix}{marker}{}", unit.repeat(12000));
+            let raw = enc.encode(&text).0.into_owned();
+            let hit = enc.encode(&prefix).0.len() as u64;
+            let end = hit + enc.encode(marker).0.len() as u64;
+            let small = SmallTextStorage::from_bytes(raw.clone(), label.into());
+            let large = LargeTextStorage::open(
+                Arc::new(MemHandle {
+                    uri: ResourceUri::parse("file:///gb.txt").unwrap(),
+                    bytes: Arc::new(raw.clone()),
+                }),
+                raw.len() as u64,
+                label.into(),
+            )
+            .unwrap();
+            for budget in [4096, 4097, 16384, 65535, 65536] {
+                for slice in [
+                    small
+                        .read_line_around_byte(0, budget, hit, Some(end))
+                        .unwrap(),
+                    large
+                        .read_line_around_byte(0, budget, hit, Some(end))
+                        .unwrap()
+                        .unwrap(),
+                ] {
+                    let start = slice.byte_offset as usize;
+                    let (prefix, _, prefix_error) = enc.decode(&raw[..start]);
+                    assert!(!prefix_error && text.starts_with(prefix.as_ref()));
+                    assert!(
+                        text[prefix.len()..].starts_with(&slice.text),
+                        "{label}, budget={budget}: not the original context"
+                    );
+                    let [s, e] = slice.highlight_range.unwrap();
+                    let units: Vec<_> = slice.text.encode_utf16().collect();
+                    assert_eq!(String::from_utf16(&units[s..e]).unwrap(), marker);
+                    assert!(enc.encode(&slice.text).0.len() <= MAX_AROUND_WINDOW_BYTES as usize);
+                }
+            }
+        }
     }
 
     #[test]

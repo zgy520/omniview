@@ -59,6 +59,37 @@ describe('Rust-owned IPC contracts through the real clients and headless engine'
     await docClient.docClose(doc.doc_id);
   });
 
+  it('returns the exact GB18030 context, original offset and UTF-16 selection through the real reveal client', async () => {
+    const doc = await docClient.docOpen(fixtures.gbReveal);
+    const docId = doc.doc_id;
+    try {
+      await textClient.textSetEncoding(docId, 'GB18030');
+      const opts = { aroundByte: 24601, aroundEndByte: 24604, requestId: 6912 };
+      await docClient.requestCancel(opts.requestId);
+      await expect(textClient.textReadFullLine(docId, 0, 4097, opts)).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+      const read = async () => {
+        const slice = await textClient.textReadFullLine(docId, 0, 4097, { ...opts, requestId: 6913 });
+        expect(slice).not.toBeNull();
+        return slice!;
+      };
+      const slice = await read();
+      const source = '中𐀀'.repeat(4000) + 'x' + '中𐀀'.repeat(100) + 'HIT' + '中𐀀'.repeat(1000);
+      // Each 6-byte unit occupies 3 UTF-16 units; a cut inside the astral character
+      // is not a legal start even if decoding those raw bytes would appear to succeed.
+      const start = slice.byte_offset;
+      expect([0, 2]).toContain(start % 6);
+      const utf16Start = Math.floor(start / 6) * 3 + (start % 6 === 2 ? 1 : 0);
+      expect(slice.text).toBe(source.slice(utf16Start, utf16Start + slice.text.length));
+      expect(slice.text.slice(...slice.highlight_range!)).toBe('HIT');
+      expect(slice.highlight_range![0] + utf16Start).toBe(source.indexOf('HIT'));
+      expect(slice).toMatchObject({ clipped_start: true, truncated: true, line_bytes_exact: true });
+      await textClient.textSetEncoding(docId, 'windows-1252');
+      expect((await read()).text).not.toBe(slice.text);
+      await textClient.textSetEncoding(docId, 'GB18030');
+      expect(await read()).toEqual(slice);
+    } finally { await docClient.docClose(docId); }
+  });
+
   it('reads one CSV record across physical line 500 via the versioned raw asset', async () => {
     const doc = await docClient.docOpen(fixtures.csv);
     const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {

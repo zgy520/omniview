@@ -289,6 +289,83 @@ pub fn decode_bytes(bytes: &[u8], encoding_name: &str, at_file_start: bool) -> S
     decode_bytes_cow(bytes, enc, at_file_start).into_owned()
 }
 
+pub(crate) fn is_gb_multibyte(enc: &'static Encoding) -> bool {
+    enc == encoding_rs::GBK || enc == encoding_rs::GB18030
+}
+
+/// Starting at a known boundary, consume an independently decodable group. Both labels
+/// use the GB18030 decoder. Keep malformed lookahead/replayed ASCII together: decoding
+/// [lead, digit] as EOF is different from decoding it before '!'. Supply three bytes of
+/// lookahead beyond an artificial cut; a short final slice ends at the actual line end.
+pub(crate) fn gb_restart_len(bytes: &[u8]) -> usize {
+    match bytes {
+        [0x81..=0xfe, b'0'..=b'9', 0x81..=0xfe, ..] => bytes.len().min(4),
+        [0x81..=0xfe, b'0'..=b'9', ..] => bytes.len().min(3),
+        [0x81..=0xfe, ..] => bytes.len().min(2),
+        _ => 1,
+    }
+}
+
+pub(crate) fn gb_floor(bytes: &[u8], limit: usize) -> usize {
+    let limit = limit.min(bytes.len());
+    // The next restart point from any byte is at most three bytes ahead. If all four
+    // possible starts in a short suffix converge on the same cut, that cut is proven
+    // without walking the rest of the block. Runs of ambiguous high bytes fall back to
+    // the known boundary at offset zero; valid-looking output alone is never evidence.
+    if limit >= 128 {
+        let base = limit - 48;
+        let floor_from = |start| start + gb_floor_sequential(&bytes[start..], limit - start);
+        let candidate = floor_from(base);
+        if (1..4).all(|i| floor_from(base + i) == candidate) {
+            return candidate;
+        }
+    }
+    gb_floor_sequential(bytes, limit)
+}
+
+fn gb_floor_sequential(bytes: &[u8], limit: usize) -> usize {
+    let mut pos = 0;
+    while pos < limit {
+        let next = pos + gb_restart_len(&bytes[pos..]);
+        if next > limit {
+            break;
+        }
+        pos = next;
+    }
+    pos
+}
+
+/// Bytes belonging to the next emitted scalar (including a genuine replacement). On
+/// malformed four-byte sequences the decoder reprocesses the digit and subsequent bytes.
+/// The Unicode value and its UTF-16 length come from encoding_rs, not a second mapping table.
+fn gb_scalar_len(bytes: &[u8]) -> usize {
+    match bytes {
+        [0x81..=0xfe, b'0'..=b'9', third, ..] if !(0x81..=0xfe).contains(third) => 1,
+        [0x81..=0xfe, b'0'..=b'9', _, fourth, ..] if !fourth.is_ascii_digit() => 1,
+        [0x81..=0xfe, 0..=0x2f | 0x3a..=0x3f | 0x7f, ..] => 1,
+        _ => gb_restart_len(bytes),
+    }
+}
+
+pub(crate) fn gb_highlight(raw: &[u8], text: &str, start: usize, end: usize) -> Option<[usize; 2]> {
+    if start >= end {
+        return None;
+    }
+    let (mut byte, mut utf16, mut from) = (0, 0, None);
+    for ch in text.chars() {
+        let next = byte + gb_scalar_len(&raw[byte..]);
+        if next > start && from.is_none() {
+            from = Some(utf16);
+        }
+        utf16 += ch.len_utf16();
+        if next >= end {
+            return from.map(|s| [s, utf16]);
+        }
+        byte = next;
+    }
+    None
+}
+
 pub struct LineSegment<'a> {
     pub line_start_offset: u64,
     pub segment_start_offset: u64,
@@ -1090,6 +1167,75 @@ fn is_utf16_low_surrogate(pair: &[u8], is_be: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gb_restart_edges_and_utf16_offsets_follow_the_reference_decoder() {
+        let enc = encoding_rs::GB18030;
+        // Every possible cut through representative single/two/four-byte and malformed
+        // groups, including lookahead replay, truncated EOF, unmapped pointers and astral text.
+        let decode = |raw: &[u8]| enc.decode_without_bom_handling(raw).0.into_owned();
+        let cases: &[&[u8]] = &[
+            b"a\x80\xfe\xfe!",
+            b"\x81\x30\x81\x30!",
+            b"\x90\x30\x81\x30!",
+            b"\xff!",
+            b"\x81\xff!",
+            b"\x81\x7f!",
+            b"\x81\x30!",
+            b"\x81\x30\x81!!",
+            b"\x81\x30\x81\xff!",
+            b"\xfe\x39\xfe\x39!",
+            b"x\x81",
+            b"x\x81\x30",
+            b"x\x81\x30\xfe",
+        ];
+        for &raw in cases {
+            let whole = decode(raw);
+            for cut in 0..=raw.len() {
+                let split = gb_floor(raw, cut);
+                assert!(split <= cut && cut - split < 4);
+                assert_eq!(
+                    format!("{}{}", decode(&raw[..split]), decode(&raw[split..])),
+                    whole,
+                    "{raw:x?} cut={cut}"
+                );
+            }
+            if raw.ends_with(b"!") {
+                let n = whole.encode_utf16().count();
+                assert_eq!(
+                    gb_highlight(raw, &whole, raw.len() - 1, raw.len()),
+                    Some([n - 1, n]),
+                    "{raw:x?}"
+                );
+            }
+        }
+        for &raw in &[
+            &b"\x81\x30\x81\x30"[..],
+            &b"\x90\x30\x81\x30"[..],
+            &b"\xfe\xfe"[..],
+        ] {
+            for i in 0..raw.len() {
+                assert_eq!(
+                    gb_highlight(raw, &decode(raw), i, i + 1),
+                    Some([0, decode(raw).encode_utf16().count()])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gb_suffix_shortcut_agrees_with_scanning_from_a_known_boundary() {
+        for pattern in [
+            b"\x81\x82".as_slice(),
+            b"\xd6\xd0\x90\x30\x81\x30",
+            b"x\x81\x30\x81!\xff\x81\x30\xff",
+        ] {
+            let data = pattern.repeat(300);
+            for cut in 120..data.len() {
+                assert_eq!(gb_floor(&data, cut), gb_floor_sequential(&data, cut));
+            }
+        }
+    }
     use omniview_core::{ReadSeek, ResourceUri};
     use std::io::Cursor;
     use std::path::Path;

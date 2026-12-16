@@ -297,12 +297,21 @@ impl TextViewerSession {
         &self,
         args: ReadFullLineArgs,
     ) -> Result<Option<TextLineSlice>, AppError> {
+        self.read_full_line_args_cancellable(args, &CancelToken::new())
+    }
+
+    fn read_full_line_args_cancellable(
+        &self,
+        args: ReadFullLineArgs,
+        cancel: &CancelToken,
+    ) -> Result<Option<TextLineSlice>, AppError> {
         if let Some(around_byte) = args.around_byte {
-            self.read_line_around_byte(
+            self.reveal_cancellable(
                 args.line_number,
                 args.max_bytes,
                 around_byte,
                 args.around_end_byte,
+                cancel,
             )
         } else {
             self.read_full_line(args.line_number, args.max_bytes)
@@ -1054,23 +1063,50 @@ impl TextViewerSession {
         around_byte: u64,
         around_end_byte: Option<u64>,
     ) -> Result<Option<TextLineSlice>, AppError> {
+        self.reveal_cancellable(
+            line_number,
+            max_bytes,
+            around_byte,
+            around_end_byte,
+            &CancelToken::new(),
+        )
+    }
+
+    fn reveal_cancellable(
+        &self,
+        line_number: u64,
+        max_bytes: usize,
+        around_byte: u64,
+        around_end_byte: Option<u64>,
+        cancel: &CancelToken,
+    ) -> Result<Option<TextLineSlice>, AppError> {
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
         match &*storage {
-            TextStorage::Small(small) => Ok(small.read_line_around_byte(
+            TextStorage::Small(small) => small.reveal_cancellable(
                 line_number,
                 max_bytes,
                 around_byte,
                 around_end_byte,
-            )),
+                cancel,
+            ),
             TextStorage::Large(large) => {
                 let large = Arc::clone(large);
                 drop(storage);
                 let (total, complete, _) = large.snapshot_stats();
                 if !complete && line_number >= total {
-                    let _ = large
-                        .advance_index_bounded(VIEWPORT_ADVANCE_BYTES, Some(line_number + 1))?;
+                    large.advance_index(
+                        cancel,
+                        Some(VIEWPORT_ADVANCE_BYTES),
+                        Some(line_number.saturating_add(1)),
+                    )?;
                 }
-                large.read_line_around_byte(line_number, max_bytes, around_byte, around_end_byte)
+                large.reveal_cancellable(
+                    line_number,
+                    max_bytes,
+                    around_byte,
+                    around_end_byte,
+                    cancel,
+                )
             }
         }
     }
@@ -1855,7 +1891,9 @@ impl DocumentSession for TextViewerSession {
             ReadFullLineArgs::ACTION => {
                 let args: ReadFullLineArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.read_full_line: {e}")))?;
-                to_json(serde_json::to_value(self.read_full_line_args(args)?))
+                to_json(serde_json::to_value(
+                    self.read_full_line_args_cancellable(args, &ctx.cancel)?,
+                ))
             }
             POLL_TAIL_ACTION => {
                 let resp = self.poll_tail()?;
@@ -2032,6 +2070,55 @@ mod tests {
     impl EventSink for SinkCollector {
         fn emit(&self, event: EngineEvent) {
             self.0.lock().unwrap().push(event);
+        }
+    }
+
+    #[test]
+    fn gb_reveal_is_identical_on_either_side_of_the_storage_threshold() {
+        let enc = encoding_rs::GB18030;
+        let before = format!("{}a{}", "中文𠮷".repeat(12000), "中文".repeat(100));
+        let marker = "𠮷42";
+        let text = format!("{before}{marker}{}", "尾部".repeat(20000));
+        let source = enc.encode(&text).0.into_owned();
+        let at = enc.encode(&before).0.len() as u64;
+        let hit_end = at + enc.encode(marker).0.len() as u64;
+        let mut expected = None;
+        for size in [
+            SMALL_FILE_THRESHOLD - 1,
+            SMALL_FILE_THRESHOLD,
+            SMALL_FILE_THRESHOLD + 1,
+        ] {
+            let mut bytes = source.clone();
+            bytes.extend_from_slice(b"\r\n");
+            bytes.resize(size as usize, b'X');
+            let session = TextViewerSession::open(
+                Arc::new(MemHandle {
+                    uri: ResourceUri::parse("file:///threshold.txt").unwrap(),
+                    data: Arc::new(bytes),
+                }),
+                "txt",
+            )
+            .unwrap();
+            session.set_encoding("GB18030").unwrap();
+            assert_eq!(
+                session.large_storage().is_some(),
+                size >= SMALL_FILE_THRESHOLD
+            );
+            let slice = session
+                .read_line_around_byte(0, 4097, at, Some(hit_end))
+                .unwrap()
+                .unwrap();
+            let prefix = enc
+                .decode_without_bom_handling(&source[..slice.byte_offset as usize])
+                .0;
+            assert!(text[prefix.len()..].starts_with(&slice.text));
+            let [s, e] = slice.highlight_range.unwrap();
+            assert_eq!(
+                String::from_utf16(&slice.text.encode_utf16().collect::<Vec<_>>()[s..e]).unwrap(),
+                marker
+            );
+            let result = (slice.byte_offset, slice.text, slice.highlight_range);
+            assert_eq!(&result, expected.get_or_insert_with(|| result.clone()));
         }
     }
 
