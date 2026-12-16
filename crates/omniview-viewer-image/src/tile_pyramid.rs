@@ -7,7 +7,7 @@ use image::{
 use omniview_core::{AppError, CancelToken, ResourceHandle};
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -101,6 +101,24 @@ pub fn encode_png_with_icc_arc(
     icc_profile: Option<&[u8]>,
 ) -> Result<Arc<[u8]>, AppError> {
     encode_png_with_icc(img, icc_profile).map(|v| Arc::from(v.into_boxed_slice()))
+}
+
+/// Opaque photographic previews: preserve their colour profile without shipping a multi-MB
+/// lossless raster. Other formats (including alpha and deep pixels) keep the PNG path.
+pub(crate) fn encode_jpeg_preview_with_icc_arc(
+    img: &DynamicImage,
+    icc_profile: Option<&[u8]>,
+) -> Result<Arc<[u8]>, AppError> {
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+    if let Some(icc) = icc_profile.filter(|p| !p.is_empty()) {
+        encoder
+            .set_icc_profile(icc.to_vec())
+            .map_err(|e| AppError::internal(format!("preview jpeg profile: {e}")))?;
+    }
+    img.write_with_encoder(encoder)
+        .map_err(|e| AppError::internal(format!("encode jpeg preview: {e}")))?;
+    Ok(Arc::from(out))
 }
 
 /// Attempts to extract and orient an embedded EXIF IFD1 JPEG thumbnail from container header bytes.
@@ -202,6 +220,26 @@ pub fn decode_with_limits_and_icc(
         inner: handle.open_seekable_reader()?,
         remaining: MAX_DECODE_INPUT_BYTES,
     });
+    decode_reader_with_limits_and_icc(reader, format_hint)
+}
+
+/// [`decode_with_limits_and_icc`] for an image that is already held in memory.
+pub(crate) fn decode_bytes_with_limits_and_icc(
+    bytes: &[u8],
+    format_hint: Option<ImageFormat>,
+) -> Result<DecodedImageWithIcc, AppError> {
+    if bytes.len() as u64 > MAX_DECODE_INPUT_BYTES {
+        return Err(AppError::corrupted_document(
+            "image file exceeds decode input limit",
+        ));
+    }
+    decode_reader_with_limits_and_icc(Cursor::new(bytes), format_hint)
+}
+
+fn decode_reader_with_limits_and_icc<R: BufRead + Seek>(
+    reader: R,
+    format_hint: Option<ImageFormat>,
+) -> Result<DecodedImageWithIcc, AppError> {
     let mut img_reader = ImageReader::new(reader);
     if let Some(fmt) = format_hint {
         img_reader.set_format(fmt);
@@ -502,6 +540,173 @@ fn resize_fast_preview(
     };
     check_preview_cancel(cancel)?;
     Ok(mid.resize_exact(tw, th, FilterType::Triangle))
+}
+
+const AREA_WEIGHT_BITS: u32 = 8;
+const AREA_WEIGHT_ONE: usize = 1 << AREA_WEIGHT_BITS;
+
+/// Per-axis coverage weights of an area-average (box filter) downscale.
+///
+/// Destination index `i` covers the source span `[i * src / dst, (i + 1) * src / dst)`. Each
+/// source pixel under it is weighted by the length it covers, in 8-bit fixed point, and the
+/// weights of one destination pixel add up to exactly `AREA_WEIGHT_ONE`, so a flat colour
+/// stays flat.
+struct AreaTaps {
+    max_taps: usize,
+    starts: Vec<u32>,
+    counts: Vec<u32>,
+    weights: Vec<u16>,
+}
+
+impl AreaTaps {
+    fn new(src_len: usize, dst_len: usize) -> Self {
+        let max_taps = src_len.div_ceil(dst_len) + 1;
+        let mut starts = Vec::with_capacity(dst_len);
+        let mut counts = Vec::with_capacity(dst_len);
+        let mut weights = vec![0u16; dst_len * max_taps];
+        for (i, slot) in weights.chunks_exact_mut(max_taps).enumerate() {
+            // Positions in units of 1 / dst_len of a source pixel keep the arithmetic exact.
+            let lo = i * src_len;
+            let hi = lo + src_len;
+            let first = lo / dst_len;
+            let last = (hi - 1) / dst_len;
+            debug_assert!(last - first < max_taps);
+            let mut covered = 0usize;
+            let mut emitted = 0usize;
+            for (weight, j) in slot.iter_mut().zip(first..=last) {
+                covered += hi.min((j + 1) * dst_len) - lo.max(j * dst_len);
+                // Rounding the running total instead of each weight makes them add up.
+                let total = (covered * AREA_WEIGHT_ONE + src_len / 2) / src_len;
+                *weight = (total - emitted) as u16;
+                emitted = total;
+            }
+            starts.push(first as u32);
+            counts.push((last - first + 1) as u32);
+        }
+        Self {
+            max_taps,
+            starts,
+            counts,
+            weights,
+        }
+    }
+
+    fn taps(&self, i: usize) -> (usize, &[u16]) {
+        let at = i * self.max_taps;
+        (
+            self.starts[i] as usize,
+            &self.weights[at..at + self.counts[i] as usize],
+        )
+    }
+}
+
+/// Area-average downscale of an 8-bit interleaved buffer to `tw` x `th`: one pass over the
+/// source and no float intermediates. The `image` crate's `Triangle` resize goes through an
+/// RGBA32F image and takes several times longer at the ratio a 12 MP photo needs (4032 px to
+/// 1600 px).
+fn area_downscale<P, const N: usize>(
+    src: &image::ImageBuffer<P, Vec<u8>>,
+    tw: u32,
+    th: u32,
+    cancel: &CancelToken,
+) -> Result<image::ImageBuffer<P, Vec<u8>>, AppError>
+where
+    P: image::Pixel<Subpixel = u8>,
+{
+    let (sw, sh) = (src.width() as usize, src.height() as usize);
+    let (dw, dh) = (tw as usize, th as usize);
+    let x_taps = AreaTaps::new(sw, dw);
+    let y_taps = AreaTaps::new(sh, dh);
+    let mut dst = image::ImageBuffer::new(tw, th);
+    dst.set_color_space(src.color_space())
+        .map_err(|e| AppError::internal(format!("preview color space: {e}")))?;
+    let src_rows = src.as_raw();
+    let stride = sw * N;
+    // Rows first. With 8-bit weights the running sums fit 16 bits (255 * 256), so this is a
+    // plain multiply-add over whole source rows that vectorises even on baseline SSE2. The
+    // gathering column pass then runs once per destination row only.
+    let mut column_sums = vec![0u16; stride];
+    let half = 1u32 << (2 * AREA_WEIGHT_BITS - 1);
+    for (y, out_row) in dst.as_mut().chunks_exact_mut(dw * N).enumerate() {
+        check_preview_cancel(cancel)?;
+        column_sums.fill(0);
+        let (y0, y_weights) = y_taps.taps(y);
+        for (sy, &wy) in (y0..).zip(y_weights) {
+            let row = &src_rows[sy * stride..(sy + 1) * stride];
+            for (sum, &v) in column_sums.iter_mut().zip(row) {
+                *sum += u16::from(v) * wy;
+            }
+        }
+        for (x, out) in out_row.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+            let (x0, x_weights) = x_taps.taps(x);
+            let mut sums = [0u32; N];
+            let columns = column_sums[x0 * N..].as_chunks::<N>().0;
+            for (px, &wx) in columns.iter().zip(x_weights) {
+                for (sum, &v) in sums.iter_mut().zip(px) {
+                    *sum += u32::from(v) * u32::from(wx);
+                }
+            }
+            for (value, sum) in out.iter_mut().zip(sums) {
+                *value = ((sum + half) >> (2 * AREA_WEIGHT_BITS)) as u8;
+            }
+        }
+    }
+    Ok(dst)
+}
+
+/// Largest size in the source aspect ratio whose longest edge is at most `max_edge` and whose
+/// pixel count is at most `max_pixels`. Never larger than the source.
+pub(crate) fn bounded_preview_dimensions(
+    w: u32,
+    h: u32,
+    max_edge: u32,
+    max_pixels: u64,
+) -> (u32, u32) {
+    let (wf, hf) = (f64::from(w), f64::from(h));
+    let edge_scale = f64::from(max_edge) / wf.max(hf);
+    let pixel_scale = (max_pixels as f64 / (wf * hf)).sqrt();
+    let scale = edge_scale.min(pixel_scale).min(1.0);
+    let mut tw = ((wf * scale).round().max(1.0) as u32).min(w);
+    let mut th = ((hf * scale).round().max(1.0) as u32).min(h);
+    // Rounding both edges up can land one row or column over the pixel budget.
+    while u64::from(tw) * u64::from(th) > max_pixels && (tw > 1 || th > 1) {
+        if tw >= th {
+            tw -= 1;
+        } else {
+            th -= 1;
+        }
+    }
+    (tw, th)
+}
+
+/// Downscales `img` to `tw` x `th` (neither larger than the source) for the bounded preview
+/// of a neighbor image. 8-bit buffers take the single-pass area average; other pixel layouts
+/// fall back to the generic resize.
+pub(crate) fn resize_bounded_preview(
+    img: &DynamicImage,
+    tw: u32,
+    th: u32,
+    cancel: &CancelToken,
+) -> Result<DynamicImage, AppError> {
+    check_preview_cancel(cancel)?;
+    if tw >= img.width() && th >= img.height() {
+        return Ok(img.clone());
+    }
+    Ok(match img {
+        DynamicImage::ImageRgb8(src) => {
+            DynamicImage::ImageRgb8(area_downscale::<_, 3>(src, tw, th, cancel)?)
+        }
+        DynamicImage::ImageRgba8(src) => {
+            DynamicImage::ImageRgba8(area_downscale::<_, 4>(src, tw, th, cancel)?)
+        }
+        DynamicImage::ImageLuma8(src) => {
+            DynamicImage::ImageLuma8(area_downscale::<_, 1>(src, tw, th, cancel)?)
+        }
+        DynamicImage::ImageLumaA8(src) => {
+            DynamicImage::ImageLumaA8(area_downscale::<_, 2>(src, tw, th, cancel)?)
+        }
+        _ => img.resize_exact(tw, th, FilterType::Triangle),
+    })
 }
 
 /// Downscale to thumbnail size by repeated 2x2 halving (cheap box filter)
@@ -1903,6 +2108,241 @@ mod tests {
             decoded - start,
             resized - decoded,
             encoded - resized
+        );
+    }
+
+    /// Photo-like pixels: smooth gradients, mid-frequency waves and per-pixel noise, so the
+    /// encoded JPEG carries real entropy. A flat image decodes several times faster than a
+    /// camera photo and would flatter every stage.
+    fn synthetic_photo(width: u32, height: u32) -> DynamicImage {
+        let mut seed = 0x2545_F491u32;
+        let img = RgbImage::from_fn(width, height, |x, y| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let noise = ((seed >> 16) & 0x0F) as f32 - 8.0;
+            let fx = x as f32 / width as f32;
+            let fy = y as f32 / height as f32;
+            let wave = ((fx * 37.0).sin() + (fy * 23.0).cos()) * 28.0;
+            let r = 40.0 + 180.0 * fx + wave + noise;
+            let g = 60.0 + 150.0 * fy - wave * 0.5 + noise;
+            let b = 200.0 - 140.0 * fx * fy + wave * 0.3 + noise;
+            image::Rgb([
+                r.clamp(0.0, 255.0) as u8,
+                g.clamp(0.0, 255.0) as u8,
+                b.clamp(0.0, 255.0) as u8,
+            ])
+        });
+        DynamicImage::ImageRgb8(img)
+    }
+
+    #[test]
+    #[ignore = "timing probe; run in release mode with --nocapture"]
+    fn bench_bounded_preview_stages_12mp() {
+        use image::codecs::jpeg::JpegEncoder;
+        let photo = synthetic_photo(4032, 3024);
+        let mut jpeg = Vec::new();
+        photo
+            .write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, 90))
+            .unwrap();
+        drop(photo);
+        println!("source: 4032x3024 jpeg, {} bytes", jpeg.len());
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///bench_12mp.jpg").unwrap(),
+            bytes: Arc::new(jpeg),
+        };
+        let ms = |d: Duration| (d.as_secs_f64() * 1e4).round() / 10.0;
+        let (tw, th) = bounded_preview_dimensions(4032, 3024, PREVIEW_MAX_EDGE, 6_291_456);
+        assert_eq!((tw, th), (1600, 1200));
+        for round in 0..7 {
+            let t = Instant::now();
+            let (img, icc) = decode_with_limits_and_icc(&handle, Some(ImageFormat::Jpeg)).unwrap();
+            let decode = t.elapsed();
+
+            let t = Instant::now();
+            let preview = resize_bounded_preview(&img, tw, th, &CancelToken::new()).unwrap();
+            let resize = t.elapsed();
+            drop(img);
+
+            let t = Instant::now();
+            let png = encode_png_with_icc_arc(&preview, icc.as_deref()).unwrap();
+            let encode = t.elapsed();
+            let t = Instant::now();
+            let jpeg = encode_jpeg_preview_with_icc_arc(&preview, icc.as_deref()).unwrap();
+            let jpeg_encode = t.elapsed();
+
+            println!(
+                "OV_BOUNDED_PREVIEW_BENCH_JSON={{\"round\":{round},\"decode_ms\":{},\"resize_ms\":{},\"encode_ms\":{},\"total_ms\":{},\"png_bytes\":{},\"jpeg_encode_ms\":{},\"jpeg_total_ms\":{},\"jpeg_bytes\":{}}}",
+                ms(decode),
+                ms(resize),
+                ms(encode),
+                ms(decode + resize + encode),
+                png.len(),
+                ms(jpeg_encode),
+                ms(decode + resize + jpeg_encode),
+                jpeg.len(),
+            );
+        }
+    }
+
+    #[test]
+    fn area_downscale_is_an_exact_box_average_that_keeps_flat_colour_and_colour_space() {
+        let noise = |w: u32, h: u32| {
+            let mut seed = 0x1234_5678u32;
+            RgbaImage::from_fn(w, h, |_, _| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                image::Rgba([
+                    (seed >> 8) as u8,
+                    (seed >> 14) as u8,
+                    (seed >> 20) as u8,
+                    (seed >> 24) as u8,
+                ])
+            })
+        };
+        let cancel = CancelToken::new();
+
+        // Halving even dimensions is the 2x2 mean, bit for bit the existing box downsample.
+        let even = DynamicImage::ImageRgba8(noise(64, 40));
+        for img in [
+            DynamicImage::ImageRgb8(even.to_rgb8()),
+            DynamicImage::ImageLuma8(even.to_luma8()),
+            DynamicImage::ImageLumaA8(even.to_luma_alpha8()),
+            even,
+        ] {
+            let got = resize_bounded_preview(&img, 32, 20, &cancel).unwrap();
+            let expected = downsample_half_fast(&img);
+            assert_eq!(got.color(), img.color());
+            assert_eq!((got.width(), got.height()), (32, 20));
+            assert_eq!(got.as_bytes(), expected.as_bytes(), "{:?}", img.color());
+        }
+
+        // A 3x3 block of a linear ramp averages to the value at its centre.
+        let ramp = image::GrayImage::from_fn(9, 6, |x, y| image::Luma([(x * 10 + y * 30) as u8]));
+        let third = area_downscale::<_, 1>(&ramp, 3, 2, &cancel).unwrap();
+        for (x, y, px) in third.enumerate_pixels() {
+            assert_eq!(
+                px.0[0],
+                ramp.get_pixel(x * 3 + 1, y * 3 + 1).0[0],
+                "block {x},{y}"
+            );
+        }
+
+        // The photo ratio (4032 -> 1600 is 2.52) has fractional coverage on every edge.
+        for (w, h, tw, th) in [
+            (63, 47, 25, 19),
+            (101, 67, 40, 27),
+            (7, 300, 3, 119),
+            (5, 5, 1, 1),
+        ] {
+            // Weights add up exactly, so a flat colour comes out unchanged.
+            let flat = RgbImage::from_pixel(w, h, image::Rgb([201, 17, 94]));
+            let out = area_downscale::<_, 3>(&flat, tw, th, &cancel).unwrap();
+            assert_eq!((out.width(), out.height()), (tw, th));
+            assert!(out.pixels().all(|p| p.0 == [201, 17, 94]), "{w}x{h}");
+
+            // Area averaging preserves the mean of every channel.
+            let src = noise(w, h);
+            let out = area_downscale::<_, 4>(&src, tw, th, &cancel).unwrap();
+            for c in 0..4 {
+                let mean = |raw: &[u8]| {
+                    raw.iter()
+                        .skip(c)
+                        .step_by(4)
+                        .map(|&v| f64::from(v))
+                        .sum::<f64>()
+                        / (raw.len() / 4) as f64
+                };
+                let (before, after) = (mean(src.as_raw()), mean(out.as_raw()));
+                assert!(
+                    (before - after).abs() < 1.0,
+                    "{w}x{h} c{c}: {before} vs {after}"
+                );
+            }
+
+            // A ramp stays a ramp: no column is weighted out of order.
+            let ramp = image::GrayImage::from_fn(w, h, |x, _| image::Luma([(x * 255 / w) as u8]));
+            let out = area_downscale::<_, 1>(&ramp, tw, th, &cancel).unwrap();
+            for row in out.rows() {
+                let values: Vec<u8> = row.map(|p| p.0[0]).collect();
+                assert!(
+                    values.windows(2).all(|pair| pair[0] <= pair[1]),
+                    "{values:?}"
+                );
+            }
+        }
+
+        // Colour space metadata travels with the pixels of the 8-bit layouts.
+        let mut tagged =
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(50, 30, image::Rgb([9, 9, 9])));
+        tagged.set_transfer_function(image::metadata::CicpTransferCharacteristics::Linear);
+        let out = resize_bounded_preview(&tagged, 20, 12, &cancel).unwrap();
+        assert_eq!(
+            (out.width(), out.height(), out.color()),
+            (20, 12, tagged.color())
+        );
+        assert_eq!(out.color_space(), tagged.color_space());
+
+        // Deeper pixels take the generic resize and keep their layout.
+        let deep = DynamicImage::ImageRgba16(image::ImageBuffer::from_pixel(
+            50,
+            30,
+            image::Rgba([900u16, 900, 900, 65_535]),
+        ));
+        let out = resize_bounded_preview(&deep, 20, 12, &cancel).unwrap();
+        assert_eq!(
+            (out.width(), out.height(), out.color()),
+            (20, 12, deep.color())
+        );
+
+        // Already within bounds: untouched. Cancelled: no work, no partial image.
+        let small = DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3])));
+        let same = resize_bounded_preview(&small, 8, 8, &cancel).unwrap();
+        assert_eq!(same.as_bytes(), small.as_bytes());
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(resize_bounded_preview(&small, 4, 4, &cancelled).is_err());
+    }
+
+    #[test]
+    fn bounded_preview_dimensions_respect_both_the_edge_and_the_pixel_budget() {
+        // The edge cap decides for photos under the desktop predecode budget.
+        assert_eq!(
+            bounded_preview_dimensions(4032, 3024, PREVIEW_MAX_EDGE, 6_291_456),
+            (1600, 1200)
+        );
+        assert_eq!(
+            bounded_preview_dimensions(3024, 4032, PREVIEW_MAX_EDGE, 6_291_456),
+            (1200, 1600)
+        );
+        assert_eq!(
+            bounded_preview_dimensions(3840, 2160, PREVIEW_MAX_EDGE, 6_291_456),
+            (1600, 900)
+        );
+        // A small pixel budget decides instead, and rounding never overshoots it.
+        for (w, h, budget) in [
+            (200u32, 120u32, 2_000u64),
+            (4096, 4096, 1_000_000),
+            (97, 3, 100),
+            (3, 97, 7),
+        ] {
+            let (tw, th) = bounded_preview_dimensions(w, h, PREVIEW_MAX_EDGE, budget);
+            assert!(tw >= 1 && th >= 1 && tw <= w && th <= h, "{w}x{h}");
+            assert!(
+                u64::from(tw) * u64::from(th) <= budget,
+                "{w}x{h} -> {tw}x{th}"
+            );
+            // One more row and column would not have fitted.
+            assert!(
+                u64::from(tw + 1) * u64::from(th + 1) > budget || tw == w || th == h,
+                "{w}x{h} -> {tw}x{th} leaves room"
+            );
+        }
+        // Never larger than the source, even with room to spare.
+        assert_eq!(
+            bounded_preview_dimensions(640, 480, PREVIEW_MAX_EDGE, u64::MAX),
+            (640, 480)
+        );
+        assert_eq!(
+            bounded_preview_dimensions(1, 1, PREVIEW_MAX_EDGE, 1),
+            (1, 1)
         );
     }
 

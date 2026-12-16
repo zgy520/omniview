@@ -32,7 +32,7 @@ import { useImageSessionPrefs } from '../components/image/imageSessionPrefs';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
-import type { DocOpenResponse } from '../types/engine';
+import type { DocOpenResponse, ImageDocumentInfo } from '../types/engine';
 import { getViewportFitController, invokeViewportFitAction } from '../utils/viewportFitRegistry';
 
 const baseImageTab: DocOpenResponse = {
@@ -1383,6 +1383,91 @@ describe('ImageViewer component', () => {
     const photoFit = computeImageFitTransform(photo, 0, 900, 620, 'window');
     expect(photoFit.scale).toBeLessThan(1);
     expect(photoFit.scale).toBeCloseTo((900 - 36) / 3000, 5);
+  });
+
+  it.each(['opaque', 'alpha', 'network-error', 'decode-error', 'cancelled'])('I1: retains the preview while loading and commits the native original atomically (%s)', async (mode) => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const preview = new Image();
+    Object.defineProperties(preview, {
+      naturalWidth: { value: 1600 }, naturalHeight: { value: 1200 },
+    });
+    setCachedImageSiblings(baseImageTab.uri, [{
+      uri: baseImageTab.uri, display_name: 'a.png', size_bytes: 102400, modified_at: 1,
+    }]);
+    storePredecodedViewEntry(thumbCacheKey(baseImageTab.uri, 102400, 1), 'blob:preview', 1024, preview);
+    vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+      width: 4032, height: 3024, format: 'PNG', has_alpha: mode !== 'opaque', is_tiled: false,
+      is_svg: false, is_animated: false, preview_width: 4032, preview_height: 3024,
+      exif: { orientation: 1 },
+    } as ImageDocumentInfo);
+    vi.spyOn(engineClient, 'imageListSiblings').mockRejectedValue(new Error('cached listing'));
+    const cancelRequest = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    let finish!: () => void;
+    let fail!: (error: Error) => void;
+    const beforeDecode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      configurable: true,
+      value: () => new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; }),
+    });
+    const view = render(<I18nextProvider i18n={i18n}><ImageViewer tab={baseImageTab} onNavigateUri={vi.fn()} /></I18nextProvider>);
+    try {
+      if (mode === 'opaque') {
+        const layer = await screen.findByTestId('image-transform-layer');
+        const main = layer.querySelector('img')!;
+        expect(main.getAttribute('src')).toContain('/image/10/raw');
+        expect(main.style.backgroundImage).toContain('blob:preview');
+        expect(layer.querySelectorAll('img')).toHaveLength(1);
+        expect(screen.queryByTestId('image-original')).toBeNull();
+        expect(screen.getByTestId('image-print-surface').querySelector('img')).toHaveAttribute('src', main.getAttribute('src'));
+        return;
+      }
+      const original = await screen.findByTestId('image-original');
+      const layer = screen.getByTestId('image-transform-layer');
+      expect(layer.querySelector('img')).toHaveAttribute('src', 'blob:preview');
+      fireEvent.load(layer.querySelector('img')!);
+      expect(original).toHaveClass('invisible');
+      expect(original).toHaveAttribute('decoding', 'async');
+      const id = Number(new URL(original.getAttribute('src')!).searchParams.get('req'));
+      expect(id).toBeGreaterThan(0);
+      if (mode === 'network-error') {
+        fireEvent.error(original);
+        expect(await screen.findByTestId('image-load-error')).toBeInTheDocument();
+        return;
+      }
+      Object.defineProperties(original, { naturalWidth: { value: 4032 }, naturalHeight: { value: 3024 } });
+      fireEvent.load(original);
+      expect(original).toHaveClass('invisible');
+      expect(layer.querySelector('img')).toHaveAttribute('src', 'blob:preview');
+      if (mode === 'cancelled') {
+        view.unmount();
+        expect(cancelRequest).toHaveBeenCalledWith(id);
+        // Do not mutate src during unmount: Chromium's broken-image listener retains it.
+        expect(original).toHaveAttribute('src');
+        await act(async () => { finish(); });
+        expect(screen.queryByTestId('image-transform-layer')).toBeNull();
+        return;
+      }
+      if (mode === 'decode-error') {
+        await act(async () => { fail(new Error('broken original')); });
+        expect(await screen.findByTestId('image-load-error')).toBeInTheDocument();
+        return;
+      }
+      await act(async () => { finish(); });
+      await waitFor(() => expect(original).not.toHaveClass('invisible'));
+      expect(original.getAttribute('src')).toContain('/image/10/raw');
+      // One visible image: alpha is never composited twice and dimensions / transforms stay put.
+      expect(layer.querySelectorAll('img')).toHaveLength(1);
+      expect(layer.style.width).toBe('4032px');
+      expect(layer.style.height).toBe('3024px');
+      expect(screen.getByTestId('image-print-surface').querySelector('img')).toHaveAttribute('src', original.getAttribute('src'));
+      view.unmount();
+      expect(cancelRequest).toHaveBeenCalledWith(id);
+    } finally {
+      view.unmount();
+      if (beforeDecode) Object.defineProperty(HTMLImageElement.prototype, 'decode', beforeDecode);
+      else Reflect.deleteProperty(HTMLImageElement.prototype, 'decode');
+      clearImageDirectoryCache();
+    }
   });
 
   it('R1-A: predecoded neighbor LRU enforces entry & byte caps, revokes URLs, and ImageViewer serves cached blob URL directly', async () => {

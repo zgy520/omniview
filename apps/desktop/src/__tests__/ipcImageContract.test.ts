@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { docClient } from '../services/docClient';
 import { imageClient } from '../services/imageClient';
+import { buildImageAssetUrl } from '../services/assets';
 import { samples } from '../generated/fixtures';
 import { startRustContractBridge, type RustContractBridge } from './support/rustContractBridge.mjs';
 
@@ -133,6 +134,34 @@ describe('Rust-owned Image + Provider IPC contracts (M4)', () => {
       expect(sibling.modified_at === null || typeof sibling.modified_at === 'number').toBe(true);
     }
     await docClient.docClose(pngDoc.doc_id);
+  });
+
+  it('routes the optional sibling pixel budget through the real image asset provider', async () => {
+    const doc = await docClient.docOpen(fixtures.imagePng);
+    try {
+      const read = (uri: string, suffix = '') => {
+        const url = new URL(buildImageAssetUrl(doc.doc_id, `sibling-view?uri=${encodeURIComponent(uri)}${suffix}`));
+        return invoke<{ ok: boolean; mime: string; magicHex: string; byteLen: number; error?: { code: string } }>('contract.read_asset_uri', {
+          path: url.pathname, query: url.search.slice(1),
+        });
+      };
+      const raw = await read(fixtures.imageExifJpg);
+      expect(raw).toMatchObject({ ok: true, mime: 'image/jpeg' });
+      const fit = await read(fixtures.imageExifJpg, '&max_px=128');
+      expect(fit).toEqual(raw);
+      const bounded = await read(fixtures.imageExifJpg, '&max_px=32');
+      expect(bounded).toMatchObject({ ok: true, mime: 'image/jpeg' });
+      expect(bounded.magicHex.startsWith('ffd8')).toBe(true);
+      expect(bounded.byteLen).not.toBe(raw.byteLen);
+      expect(await read(fixtures.imageGif, '&max_px=1')).toMatchObject({ ok: true, mime: 'image/gif' });
+      expect(await read(fixtures.imageSvg, '&max_px=1')).toMatchObject({ ok: true, mime: 'image/svg+xml' });
+      for (const invalid of ['0', '-1', 'abc']) {
+        expect(await read(fixtures.imageExifJpg, `&max_px=${invalid}`)).toMatchObject({ ok: false, error: { code: 'INVALID_RESOURCE_URI' } });
+      }
+      await docClient.requestCancel(84531);
+      expect(await read(fixtures.imageExifJpg, '&max_px=32&req=84531')).toMatchObject({ ok: false });
+      expect(await read(fixtures.imageExifJpg, '&max_px=32')).toMatchObject({ ok: true });
+    } finally { await docClient.docClose(doc.doc_id); }
   });
 
   it('dispatches provider_invoke for image.prefetch, skips empty lists, and validates errors', async () => {

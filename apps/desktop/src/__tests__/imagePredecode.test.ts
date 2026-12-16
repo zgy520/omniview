@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearImageDirectoryCache,
+  getPredecodedView,
   getPredecodedViewUrl,
   MAX_SINGLE_PREDECODED_VIEW_BYTES,
   predecodedViewStats,
@@ -57,8 +58,9 @@ class HeaderFirstImage {
     this.listeners.get(type)?.delete(listener);
   }
 
-  decode(): Promise<void> {
+  async decode(): Promise<void> {
     HeaderFirstImage.decodeCalls.push(this.current);
+    await Promise.resolve();
     return this.naturalWidth > 0 ? Promise.resolve() : Promise.reject(new Error('broken image'));
   }
 
@@ -147,12 +149,20 @@ describe('neighbor image predecode', () => {
     expect(url).toBe('blob:predecode-1');
     expect(HeaderFirstImage.decodeCalls).toEqual(['blob:predecode-1']);
     expect(getPredecodedViewUrl(hd.key)).toBe('blob:predecode-1');
+    expect(getPredecodedView(hd.key)).toMatchObject({ width: 1920, height: 1080 });
     expect(predecodedViewStats()).toEqual({ entries: 1, bytes: 1920 * 1080 * 4 });
     expect(revoked).toEqual([]);
 
     // A second request is served from the cache.
     expect(await predecodeSiblingView(hd.key, hd.url)).toBe('blob:predecode-1');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains bounded preview dimensions for the viewer to request its original separately', async () => {
+    const preview = register(neighbor('preview.png', 100_000, 1600, 1200));
+    await predecodeSiblingView(preview.key, preview.url);
+    expect(getPredecodedView(preview.key)).toMatchObject({ width: 1600, height: 1200 });
+    expect(predecodedViewStats()).toEqual({ entries: 1, bytes: 1600 * 1200 * 4 });
   });
 
   it('never decodes a neighbor that cannot be cached and does not fetch it again', async () => {
@@ -211,6 +221,21 @@ describe('neighbor image predecode', () => {
 
     // Nothing was remembered as oversized: the neighbor can be predecoded later.
     expect(await predecodeSiblingView(hd.key, hd.url)).not.toBeNull();
+  });
+
+  it('restarts a neighbor after a directory refresh aborts its still-unwinding request', async () => {
+    const item = register(neighbor('next.png', 5000, 1600, 1200));
+    let rejectOld!: (error: Error) => void;
+    fetchMock.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject; }));
+    const old = new AbortController();
+    const first = predecodeSiblingView(item.key, item.url, old.signal);
+    old.abort();
+    const replacement = predecodeSiblingView(item.key, item.url, new AbortController().signal);
+    rejectOld(new Error('aborted'));
+    expect(await first).toBeNull();
+    expect(await replacement).toBe('blob:predecode-1');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(getPredecodedView(item.key)).toMatchObject({ width: 1600, height: 1200 });
   });
 
   it('keeps a broken image out of the decode path without hanging', async () => {

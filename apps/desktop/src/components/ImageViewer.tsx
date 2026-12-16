@@ -38,7 +38,8 @@ import { recordViewerFirstContentPaint } from '../utils/perfTrace';
 import {
   canUseThumbBlobCache,
   getCachedImageSiblings,
-  getPredecodedViewUrl,
+  getPredecodedView,
+  MAX_PREDECODED_VIEW_PIXELS,
   predecodeSiblingView,
   setCachedImageSiblings,
   thumbCacheKey,
@@ -62,7 +63,7 @@ import {
   type TileCoord,
 } from './image/imageGeometry';
 import { useImageSessionPrefs } from './image/imageSessionPrefs';
-import { buildImageAssetUrl, engineClient } from '../services/engineClient';
+import { buildImageAssetUrl, engineClient, nextEngineRequestId } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import {
@@ -161,6 +162,7 @@ export function ImageViewer({
   const loadedTilesRef = useRef<Set<string>>(new Set());
   const prevTilesRef = useRef<TileCoord[]>([]);
   const baseImgRef = useRef<HTMLImageElement | null>(null);
+  const originalImgRef = useRef<HTMLImageElement | null>(null);
   const animCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const animDecoderRef = useRef<WebImageDecoderInstance | null>(null);
   const animDecoderPromiseRef = useRef<Promise<WebImageDecoderInstance | null> | null>(null);
@@ -245,6 +247,7 @@ export function ImageViewer({
   const [slideshowActive, setSlideshowActive] = useState<boolean>(false);
   const [slideshowPaused, setSlideshowPaused] = useState<boolean>(false);
   const [predecodedFallbackFailed, setPredecodedFallbackFailed] = useState<boolean>(false);
+  const [decodedOriginal, setDecodedOriginal] = useState<string | null>(null);
   const wheelNavLastAtRef = useRef<number>(0);
   const [openToolbarMenu, setOpenToolbarMenu] = useState<'none' | 'more'>('none');
   const [baseImgLoaded, setBaseImgLoaded] = useState<boolean>(false);
@@ -678,41 +681,6 @@ export function ImageViewer({
     setPredecodedFallbackFailed(false);
   }, [tab.doc_id, tab.uri]);
 
-  // Predecode immediate neighbors off-thread only AFTER the current image has painted so
-  // background work never competes with first-frame display.
-  useEffect(() => {
-    if (!baseImgLoaded || !info || siblings.length <= 1 || currentSiblingIndex < 0) return;
-    if (!canUseThumbBlobCache()) return;
-
-    const controller = new AbortController();
-    const offsets = lastNavDirection >= 0 ? [1, -1] : [-1, 1];
-    const targets: ImageSiblingItem[] = [];
-    for (const off of offsets) {
-      const idx =
-        (((currentSiblingIndex + off) % siblings.length) + siblings.length) % siblings.length;
-      const item = siblings[idx];
-      if (item && item.uri !== tab.uri && !targets.some((t) => t.uri === item.uri)) {
-        targets.push(item);
-      }
-    }
-
-    void (async () => {
-      for (const item of targets) {
-        if (controller.signal.aborted) break;
-        const key = thumbCacheKey(item.uri, item.size_bytes, item.modified_at);
-        const url = buildImageAssetUrl(
-          tab.doc_id,
-          `sibling-view?uri=${encodeURIComponent(item.uri)}`,
-        );
-        await predecodeSiblingView(key, url, controller.signal);
-      }
-    })();
-
-    return () => {
-      controller.abort();
-    };
-  }, [baseImgLoaded, info, siblings, currentSiblingIndex, lastNavDirection, tab.doc_id, tab.uri]);
-
   // Track native Web Fullscreen state on the image stage.
   useEffect(() => {
     const syncFullscreen = () => {
@@ -1094,8 +1062,12 @@ export function ImageViewer({
   const handleCopyImage = useCallback(async () => {
     if (!info) return;
     let source: HTMLImageElement | HTMLCanvasElement | null =
-      animPaused && animCanvasRef.current ? animCanvasRef.current : baseImgRef.current;
-    if (info.is_tiled) {
+      animPaused && animCanvasRef.current ? animCanvasRef.current :
+        decodedOriginal && originalImgRef.current ? originalImgRef.current : baseImgRef.current;
+    if (info.is_tiled || (
+      source instanceof HTMLImageElement && source.naturalWidth > 0 &&
+      source.naturalWidth * source.naturalHeight < info.width * info.height
+    )) {
       const highRes = await loadOffscreenImage(buildImageAssetUrl(tab.doc_id, 'copy-image'));
       if (highRes) {
         source = highRes;
@@ -1123,7 +1095,7 @@ export function ImageViewer({
     } catch {
       // Ignore clipboard write errors in restricted environments
     }
-  }, [info, tab.doc_id, animPaused, rotation, flipH, flipV, flashHud, t]);
+  }, [info, tab.doc_id, animPaused, decodedOriginal, rotation, flipH, flipV, flashHud, t]);
 
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => {
@@ -1564,7 +1536,8 @@ export function ImageViewer({
       let hex: string | null = null;
       let rgba: string | null = null;
       try {
-        const source = animPaused && animCanvasRef.current ? animCanvasRef.current : baseImgRef.current;
+        const source = animPaused && animCanvasRef.current ? animCanvasRef.current :
+          decodedOriginal && originalImgRef.current ? originalImgRef.current : baseImgRef.current;
         if (source) {
           const srcKey = `${tab.doc_id}:${animPaused ? animFrameIndex : 'live'}:svg${svgRasterFactor}`;
           let entry = eyedropperCacheRef.current;
@@ -1612,7 +1585,7 @@ export function ImageViewer({
       setProbeSample(nextSample);
       return nextSample;
     },
-    [info, tx, ty, scale, rotation, flipH, flipV, animPaused, animFrameIndex, svgRasterFactor, tab.doc_id],
+    [info, tx, ty, scale, rotation, flipH, flipV, animPaused, animFrameIndex, svgRasterFactor, tab.doc_id, decodedOriginal],
   );
 
   function handlePointerDown(e: PointerEvent<HTMLDivElement>) {
@@ -1931,9 +1904,9 @@ export function ImageViewer({
 
   const currentSiblingMeta =
     currentSiblingIndex >= 0 ? siblings[currentSiblingIndex] ?? null : null;
-  const predecodedBaseSrc = useMemo(() => {
+  const predecodedView = useMemo(() => {
     if (predecodedFallbackFailed || !currentSiblingMeta) return null;
-    return getPredecodedViewUrl(
+    return getPredecodedView(
       thumbCacheKey(
         currentSiblingMeta.uri,
         currentSiblingMeta.size_bytes,
@@ -1941,6 +1914,7 @@ export function ImageViewer({
       ),
     );
   }, [currentSiblingMeta, predecodedFallbackFailed]);
+  const predecodedBaseSrc = predecodedView?.url ?? null;
 
   const directBaseSrc = info
     ? buildImageAssetUrl(
@@ -1948,7 +1922,72 @@ export function ImageViewer({
         info.is_tiled && !info.is_animated ? 'preview' : 'raw',
       )
     : '';
-  const baseSrc = info ? predecodedBaseSrc ?? directBaseSrc : '';
+  const needsOriginal = Boolean(
+    info && predecodedView && !info.is_tiled && !info.is_svg && !info.is_animated &&
+    predecodedView.width > 0 && predecodedView.height > 0 &&
+    predecodedView.width * predecodedView.height < info.width * info.height,
+  );
+  // Opaque originals naturally cover their predecoded background as they paint, allowing
+  // the browser's display-size decode. Transparent originals need an atomic layer swap.
+  const opaquePreview = needsOriginal && !info?.has_alpha;
+  const originalSrc = needsOriginal && decodedOriginal === directBaseSrc ? directBaseSrc : null;
+  const baseSrc = info ? opaquePreview ? directBaseSrc : predecodedBaseSrc ?? directBaseSrc : '';
+  const originalRequestId = useMemo(
+    () => needsOriginal && !opaquePreview && directBaseSrc ? nextEngineRequestId() : 0,
+    [needsOriginal, opaquePreview, directBaseSrc],
+  );
+  const originalAssetSrc = `${directBaseSrc}?req=${originalRequestId}`;
+  useEffect(() => {
+    const element = originalImgRef.current;
+    if (!needsOriginal || opaquePreview || !element) return;
+    let active = true;
+    const ready = async () => {
+      try {
+        if (typeof element.decode === 'function') await element.decode();
+        if (!active || !element.naturalWidth) return;
+        eyedropperCacheRef.current = null;
+        setDecodedOriginal(directBaseSrc);
+      } catch {
+        if (active) { setBaseImgLoaded(true); setImageLoadError(true); }
+      }
+    };
+    element.addEventListener('load', ready);
+    if (element.complete && element.naturalWidth > 0) void ready();
+    return () => {
+      active = false;
+      element.removeEventListener('load', ready);
+      // Removing src from a still-connected image activates Chromium's broken-image
+      // viewport listener, which can retain its detached subtree. React owns removal of
+      // the element; cancel the engine request instead of mutating the retiring node.
+      void engineClient.requestCancel(originalRequestId).catch(() => {});
+    };
+  }, [needsOriginal, opaquePreview, directBaseSrc, originalRequestId]);
+
+  // Finish the current original before spending CPU on the next previews. A preview's load
+  // event alone is not permission to compete with the current image's full-resolution decode.
+  useEffect(() => {
+    if (!baseImgLoaded || !info || (needsOriginal && !opaquePreview && !originalSrc) ||
+      siblings.length <= 1 || currentSiblingIndex < 0 || !canUseThumbBlobCache()) return;
+    const controller = new AbortController();
+    const offsets = lastNavDirection >= 0 ? [1, -1] : [-1, 1];
+    const targets: ImageSiblingItem[] = [];
+    for (const off of offsets) {
+      const idx = ((currentSiblingIndex + off) % siblings.length + siblings.length) % siblings.length;
+      const item = siblings[idx];
+      if (item && item.uri !== tab.uri && !targets.some((t) => t.uri === item.uri)) targets.push(item);
+    }
+    void (async () => {
+      for (const item of targets) {
+        if (controller.signal.aborted) break;
+        await predecodeSiblingView(
+          thumbCacheKey(item.uri, item.size_bytes, item.modified_at),
+          buildImageAssetUrl(tab.doc_id, `sibling-view?uri=${encodeURIComponent(item.uri)}&max_px=${MAX_PREDECODED_VIEW_PIXELS}`),
+          controller.signal,
+        );
+      }
+    })();
+    return () => controller.abort();
+  }, [baseImgLoaded, info, needsOriginal, opaquePreview, originalSrc, siblings, currentSiblingIndex, lastNavDirection, tab.doc_id, tab.uri]);
 
   const imgStyle: CSSProperties = {
     imageOrientation: 'from-image',
@@ -1990,7 +2029,7 @@ export function ImageViewer({
   };
 
   const handleBaseImageError = () => {
-    if (predecodedBaseSrc && !predecodedFallbackFailed) {
+    if (!opaquePreview && !originalSrc && predecodedBaseSrc && !predecodedFallbackFailed) {
       setPredecodedFallbackFailed(true);
       return;
     }
@@ -2232,7 +2271,7 @@ export function ImageViewer({
                     style={imgStyle}
                   />
                 </div>
-              ) : (
+              ) : !originalSrc ? (
                 <img
                   ref={baseImgRef}
                   src={baseSrc}
@@ -2244,6 +2283,26 @@ export function ImageViewer({
                   className={`block h-full w-full select-none object-contain ${
                     animSupported && (animPaused || animCanvasReady) ? 'invisible' : ''
                   }`}
+                  style={opaquePreview && predecodedBaseSrc ? {
+                    ...imgStyle,
+                    backgroundImage: `url("${predecodedBaseSrc}")`,
+                    backgroundSize: 'contain',
+                    backgroundPosition: 'center',
+                    backgroundRepeat: 'no-repeat',
+                  } : imgStyle}
+                />
+              ) : null}
+              {needsOriginal && !opaquePreview && (
+                <img
+                  ref={originalImgRef}
+                  data-testid="image-original"
+                  src={originalAssetSrc}
+                  alt={tab.metadata.title}
+                  crossOrigin="anonymous"
+                  decoding="async"
+                  draggable={false}
+                  onError={() => { setBaseImgLoaded(true); setImageLoadError(true); }}
+                  className={`absolute inset-0 block h-full w-full select-none object-contain ${originalSrc ? '' : 'invisible'}`}
                   style={imgStyle}
                 />
               )}
@@ -2452,7 +2511,7 @@ export function ImageViewer({
           {info && !imageLoadError && (
             <div data-testid="image-print-surface" className="hidden">
               <img
-                src={baseSrc}
+                src={needsOriginal && !opaquePreview ? originalAssetSrc : baseSrc}
                 alt={tab.metadata.title}
                 style={{
                   maxWidth: rotation === 90 || rotation === 270 ? '96vh' : '96vw',
@@ -2500,7 +2559,7 @@ export function ImageViewer({
         {showInfo && info && (
           <ImageExifSidebar
             info={info}
-            imageElement={baseImgRef.current}
+            imageElement={originalSrc ? originalImgRef.current : baseImgRef.current}
             imageSrc={baseSrc}
           />
         )}

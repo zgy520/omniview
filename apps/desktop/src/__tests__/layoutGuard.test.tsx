@@ -7,6 +7,7 @@ import { SettingsModal } from '../components/SettingsModal';
 import { WakeErrorPlaceholder } from '../components/ShellErrorBanner';
 import { EpubViewer } from '../components/EpubViewer';
 import { ImageViewer } from '../components/ImageViewer';
+import * as imageDirectoryCache from '../components/image/imageDirectoryCache';
 import { OfficeViewer } from '../components/OfficeViewer';
 import { PdfViewer } from '../components/PdfViewer';
 import { PdfPropertiesModal } from '../components/pdf/PdfPropertiesModal';
@@ -903,7 +904,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       color_space: 'Rgb8',
       color_profile: `Display_P3_${LONG_ID}`,
       bit_depth: 10,
-      has_alpha: false,
+      has_alpha: true,
       file_size: 102400,
       is_animated: false,
       is_svg: false,
@@ -936,6 +937,14 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       uri: 'file:///D:/images/a.png',
       viewer_kind: 'image',
     };
+    const previewImage = new Image();
+    Object.defineProperties(previewImage, { naturalWidth: { value: 800 }, naturalHeight: { value: 600 } });
+    imageDirectoryCache.setCachedImageSiblings(imageTab.uri, [
+      { uri: imageTab.uri, display_name: `${LONG_ID}.png`, size_bytes: 1024, modified_at: 10 },
+    ]);
+    imageDirectoryCache.storePredecodedViewEntry(
+      imageDirectoryCache.thumbCacheKey(imageTab.uri, 1024, 10), 'blob:layout-preview', 1024, previewImage,
+    );
     const image = await renderWithI18n(<ImageViewer tab={imageTab} onNavigateUri={() => {}} />);
     expect(await screen.findByText(/1600 × 1200 · JPEG/)).toBeInTheDocument();
     // The info inspector, filmstrip, and context menu stay within layout bounds under over-long data.
@@ -946,7 +955,15 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.contextMenu(screen.getByTestId('image-stage'), { clientX: 180, clientY: 160 });
     expect(await screen.findByTestId('image-context-menu')).toBeInTheDocument();
     assertNoLayoutViolations();
+    expect(screen.getByTestId('image-transform-layer').querySelector('img')).toHaveAttribute('src', 'blob:layout-preview');
+    const original = screen.getByTestId('image-original');
+    Object.defineProperties(original, { naturalWidth: { value: 1600 }, naturalHeight: { value: 1200 } });
+    fireEvent.load(original);
+    await waitFor(() => expect(original).not.toHaveClass('invisible'));
+    expect(screen.getByTestId('image-transform-layer').querySelectorAll('img')).toHaveLength(1);
+    assertNoLayoutViolations();
     image.unmount();
+    imageDirectoryCache.clearImageDirectoryCache();
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();

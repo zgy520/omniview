@@ -11,6 +11,7 @@ export const MAX_SINGLE_THUMB_BYTES = 8 * 1024 * 1024;
 export const MAX_PREDECODED_VIEW_ENTRIES = 3;
 export const MAX_PREDECODED_VIEW_BYTES = 48 * 1024 * 1024;
 export const MAX_SINGLE_PREDECODED_VIEW_BYTES = 24 * 1024 * 1024;
+export const MAX_PREDECODED_VIEW_PIXELS = MAX_SINGLE_PREDECODED_VIEW_BYTES / 4;
 
 export function estimatePredecodedRasterBytes(
   blobBytes: number,
@@ -38,6 +39,8 @@ interface CachedThumbEntry {
 interface CachedPredecodedViewEntry {
   url: string;
   bytes: number;
+  width: number;
+  height: number;
   /** Retain decoded Image object so WebView2 keeps the raster warm in memory until evicted. */
   decodedImage: HTMLImageElement | null;
 }
@@ -59,7 +62,7 @@ const thumbUrlCache = new Map<string, CachedThumbEntry>();
 let thumbCacheBytes = 0;
 const predecodedViewCache = new Map<string, CachedPredecodedViewEntry>();
 let predecodedViewBytes = 0;
-const inFlightPredecodes = new Map<string, AbortController>();
+const inFlightPredecodes = new Map<string, { controller: AbortController; done: Promise<void> }>();
 /** Neighbors whose raster cannot fit the single-entry budget. Remembered (bounded, oldest
  *  first out) so stepping past them does not fetch the whole file again just to reject it.
  *  Keys carry size + mtime, so a replaced file is judged afresh. */
@@ -312,12 +315,18 @@ export function loadCachedThumbObjectUrl(
   });
 }
 
-export function getPredecodedViewUrl(cacheKey: string): string | null {
+export function getPredecodedView(
+  cacheKey: string,
+): Readonly<Pick<CachedPredecodedViewEntry, 'url' | 'width' | 'height'>> | null {
   const hit = predecodedViewCache.get(cacheKey);
   if (!hit) return null;
   predecodedViewCache.delete(cacheKey);
   predecodedViewCache.set(cacheKey, hit);
-  return hit.url;
+  return hit;
+}
+
+export function getPredecodedViewUrl(cacheKey: string): string | null {
+  return getPredecodedView(cacheKey)?.url ?? null;
 }
 
 function evictPredecodedViewEntry(key: string): void {
@@ -359,7 +368,13 @@ export function storePredecodedViewEntry(
     if (oldestKey === undefined) break;
     evictPredecodedViewEntry(oldestKey);
   }
-  predecodedViewCache.set(cacheKey, { url: objectUrl, bytes: effectiveBytes, decodedImage });
+  predecodedViewCache.set(cacheKey, {
+    url: objectUrl,
+    bytes: effectiveBytes,
+    width: decodedImage?.naturalWidth ?? 0,
+    height: decodedImage?.naturalHeight ?? 0,
+    decodedImage,
+  });
   predecodedViewBytes += effectiveBytes;
   return true;
 }
@@ -372,10 +387,20 @@ export async function predecodeSiblingView(
   const existing = getPredecodedViewUrl(cacheKey);
   if (existing) return existing;
   if (oversizedPredecodeKeys.has(cacheKey)) return null;
-  if (signal?.aborted || inFlightPredecodes.has(cacheKey)) return null;
+  if (signal?.aborted) return null;
+  const previous = inFlightPredecodes.get(cacheKey);
+  if (previous) {
+    if (!previous.controller.signal.aborted) return null;
+    // A refreshed directory list restarts the effect while its old fetch is still unwinding.
+    // Wait for that abort, then retry; otherwise the next neighbor is silently never warmed.
+    await previous.done;
+    return predecodeSiblingView(cacheKey, fetchUrl, signal);
+  }
 
   const controller = new AbortController();
-  inFlightPredecodes.set(cacheKey, controller);
+  let finished!: () => void;
+  const entry = { controller, done: new Promise<void>((resolve) => { finished = resolve; }) };
+  inFlightPredecodes.set(cacheKey, entry);
   const onAbort = () => controller.abort();
   signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -422,7 +447,8 @@ export async function predecodeSiblingView(
     return null;
   } finally {
     signal?.removeEventListener('abort', onAbort);
-    inFlightPredecodes.delete(cacheKey);
+    if (inFlightPredecodes.get(cacheKey) === entry) inFlightPredecodes.delete(cacheKey);
+    finished();
   }
 }
 
@@ -442,7 +468,7 @@ export function clearImageDirectoryCache(): void {
   predecodedViewCache.clear();
   predecodedViewBytes = 0;
   oversizedPredecodeKeys.clear();
-  for (const controller of inFlightPredecodes.values()) {
+  for (const { controller } of inFlightPredecodes.values()) {
     controller.abort();
   }
   inFlightPredecodes.clear();

@@ -5,11 +5,12 @@ use crate::exif_meta::{
 use crate::provider::{is_avif_header, is_supported_image_name, ThumbSemaphore};
 use crate::svg_sanitize::sanitize_svg;
 use crate::tile_pyramid::{
-    apply_exif_orientation, build_cache_stamp, build_decode_limits, decode_with_limits_and_icc,
-    encode_png_with_icc_arc, resize_thumb_fast, try_extract_exif_thumbnail, ByteLruCache,
-    DecodedImagePool, LimitedReadSeek, SharedPreviewCache, SharedTileCache, TilePyramid,
-    MAX_DECODE_ALLOC_BYTES, MAX_DECODE_DIMENSION, MAX_DECODE_INPUT_BYTES, MAX_THUMB_CACHE_BYTES,
-    PREVIEW_MAX_EDGE, TILE_SIZE, TILE_THRESHOLD,
+    apply_exif_orientation, bounded_preview_dimensions, build_cache_stamp, build_decode_limits,
+    decode_bytes_with_limits_and_icc, decode_with_limits_and_icc, encode_jpeg_preview_with_icc_arc,
+    encode_png_with_icc_arc, resize_bounded_preview, resize_thumb_fast, try_extract_exif_thumbnail,
+    ByteLruCache, DecodeGatePriority, DecodedImagePool, LimitedReadSeek, SharedPreviewCache,
+    SharedTileCache, TilePyramid, MAX_DECODE_ALLOC_BYTES, MAX_DECODE_DIMENSION,
+    MAX_DECODE_INPUT_BYTES, MAX_THUMB_CACHE_BYTES, PREVIEW_MAX_EDGE, TILE_SIZE, TILE_THRESHOLD,
 };
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use omniview_core::{
@@ -801,12 +802,115 @@ impl ImageViewerSession {
         Ok((bytes, mime))
     }
 
-    /// Reads display bytes (`raw` for standard images, `preview` for tiled images) for a
-    /// verified same-directory sibling so the desktop frontend can predecode adjacent images
-    /// off-thread before the user steps to them.
+    /// Bounded preview (longest edge `PREVIEW_MAX_EDGE`, at most `max_pixels` pixels) of
+    /// a non-tiled static raster, or `None` when the image already fits `max_pixels` or the
+    /// engine has nothing smaller to offer: SVG is vector, an animation would lose its
+    /// frames, AVIF has no decoder here, and tiled images have their own preview.
+    ///
+    /// EXIF orientation is applied and the ICC profile kept, like every other preview. The
+    /// decode runs behind the shared heavy-decode gate at prefetch priority, so it neither
+    /// overlaps another large decode nor delays a foreground open.
+    fn bounded_preview_arc(
+        &self,
+        max_pixels: u64,
+        cancel: &CancelToken,
+    ) -> Result<Option<AssetPayload>, AppError> {
+        if self.info.is_svg || self.info.is_animated || self.info.is_tiled {
+            return Ok(None);
+        }
+        let (width, height) = (self.info.width, self.info.height);
+        if u64::from(width) * u64::from(height) <= max_pixels {
+            return Ok(None);
+        }
+        match &self.payload {
+            ImagePayload::InMemory { mime, .. } | ImagePayload::StreamHandle { mime, .. }
+                if *mime == "image/avif" =>
+            {
+                return Ok(None);
+            }
+            ImagePayload::Tiled(_) => return Ok(None),
+            ImagePayload::InMemory { .. } | ImagePayload::StreamHandle { .. } => {}
+        }
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image preview request cancelled"));
+        }
+
+        let (tw, th) = bounded_preview_dimensions(width, height, PREVIEW_MAX_EDGE, max_pixels);
+        let jpeg = self.info.format == "JPEG" && !self.info.has_alpha;
+        let mime = if jpeg { "image/jpeg" } else { "image/png" };
+        let cache_key = format!("sibling-preview:{mime}:{tw}x{th}:{}", self.cache_stamp);
+        let cached = || {
+            self.preview_cache.as_ref().and_then(|cache| {
+                cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&cache_key)
+            })
+        };
+        if let Some(hit) = cached() {
+            return Ok(Some(AssetPayload::from_arc(hit, mime)));
+        }
+        let _permit = match &self.decoded_pool {
+            Some(pool) => Some(pool.acquire_heavy_decode(DecodeGatePriority::Prefetch, cancel)?),
+            None => None,
+        };
+        // Another request may have produced it while this one waited at the gate.
+        if let Some(hit) = cached() {
+            return Ok(Some(AssetPayload::from_arc(hit, mime)));
+        }
+
+        let ((decoded, decoder_icc), orientation) = match &self.payload {
+            ImagePayload::InMemory {
+                bytes, oriented, ..
+            } => (
+                decode_bytes_with_limits_and_icc(bytes, None)?,
+                if *oriented {
+                    1
+                } else {
+                    self.info.exif.orientation
+                },
+            ),
+            ImagePayload::StreamHandle { handle, .. } => (
+                decode_with_limits_and_icc(handle.as_ref(), None)?,
+                self.info.exif.orientation,
+            ),
+            ImagePayload::Tiled(_) => return Ok(None),
+        };
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image preview request cancelled"));
+        }
+        let upright = apply_exif_orientation(decoded, orientation);
+        let preview = resize_bounded_preview(&upright, tw, th, cancel)?;
+        drop(upright);
+        let icc = decoder_icc.or_else(|| self.icc_profile.clone());
+        let encoded = if jpeg {
+            encode_jpeg_preview_with_icc_arc(&preview, icc.as_deref())?
+        } else {
+            encode_png_with_icc_arc(&preview, icc.as_deref())?
+        };
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("image preview request cancelled"));
+        }
+        if let Some(cache) = &self.preview_cache {
+            cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(cache_key, Arc::clone(&encoded));
+        }
+        Ok(Some(AssetPayload::from_arc(encoded, mime)))
+    }
+
+    /// Reads display bytes for a verified same-directory sibling so the desktop frontend can
+    /// predecode adjacent images off-thread before the user steps to them: the `preview` of a
+    /// tiled image, otherwise `raw`.
+    ///
+    /// `max_pixels` is the largest decoded raster the caller can keep. A static non-tiled
+    /// raster above it is answered with a bounded preview instead of the original, so that a
+    /// 12 MP photo can still be predecoded. Without it nothing is ever downscaled.
     fn read_sibling_view_arc(
         &self,
         target_uri_raw: &str,
+        max_pixels: Option<u64>,
         doc_uri: &ResourceUri,
         cancel: &CancelToken,
     ) -> Result<(Arc<[u8]>, &'static str), AppError> {
@@ -857,6 +961,11 @@ impl ImageViewerSession {
         if let ImagePayload::Tiled(pyramid) = &sibling_session.payload {
             if !sibling_session.info().is_animated {
                 return Ok((pyramid.preview_png_arc_for_prefetch(cancel)?, "image/png"));
+            }
+        }
+        if let Some(budget) = max_pixels {
+            if let Some(preview) = sibling_session.bounded_preview_arc(budget, cancel)? {
+                return Ok((preview.bytes, preview.mime));
             }
         }
         sibling_session.read_asset_arc_cancellable(ImageAssetKind::Raw, cancel)
@@ -970,8 +1079,18 @@ impl AssetProvider for ImageViewerSession {
             ["sibling-view"] => {
                 let raw_uri = extract_query_param(query, "uri")
                     .ok_or_else(|| AppError::invalid_uri("missing sibling-view uri"))?;
+                // Optional: the largest decoded raster, in pixels, the caller can keep.
+                let max_pixels = match extract_query_param(query, "max_px") {
+                    Some(raw) => Some(
+                        raw.parse::<u64>()
+                            .ok()
+                            .filter(|px| *px > 0)
+                            .ok_or_else(|| AppError::invalid_uri("invalid sibling-view max_px"))?,
+                    ),
+                    None => None,
+                };
                 let (bytes, mime) =
-                    self.read_sibling_view_arc(&raw_uri, ctx.doc_uri, &ctx.cancel)?;
+                    self.read_sibling_view_arc(&raw_uri, max_pixels, ctx.doc_uri, &ctx.cancel)?;
                 Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["tile", z, x, y] => {
@@ -2427,13 +2546,13 @@ mod tests {
         session.set_vfs(Arc::new(FakeVfs { files }) as Arc<dyn VfsAccessor>);
 
         let (bytes, mime) = session
-            .read_sibling_view_arc(sibling_uri, &doc_uri, &CancelToken::new())
+            .read_sibling_view_arc(sibling_uri, None, &doc_uri, &CancelToken::new())
             .expect("sibling view");
         assert_eq!(mime, "image/png");
         assert_eq!(bytes.as_ref(), expected_b.as_slice());
 
         let err_outside = session
-            .read_sibling_view_arc(outside_uri, &doc_uri, &CancelToken::new())
+            .read_sibling_view_arc(outside_uri, None, &doc_uri, &CancelToken::new())
             .expect_err("cross-directory sibling view must be rejected");
         assert_eq!(
             err_outside.code,
@@ -2441,7 +2560,7 @@ mod tests {
         );
 
         let err_non_img = session
-            .read_sibling_view_arc(non_image_uri, &doc_uri, &CancelToken::new())
+            .read_sibling_view_arc(non_image_uri, None, &doc_uri, &CancelToken::new())
             .expect_err("non-image sibling view must be rejected");
         assert_eq!(
             err_non_img.code,
@@ -2612,7 +2731,6 @@ mod tests {
 
     #[test]
     fn sibling_view_tiled_image_uses_shared_decoded_pool_gate_and_honors_cancel() {
-        use crate::tile_pyramid::DecodeGatePriority;
         let doc_uri = ResourceUri::parse("file:///D:/tiled/current.png").unwrap();
         let big_uri = "file:///D:/tiled/big_neighbor.png";
         // 4200x16 exceeds TILE_THRESHOLD (4096) so sibling_session takes the Tiled preview path.
@@ -2640,7 +2758,7 @@ mod tests {
         let session = Arc::new(session);
         let session_worker = Arc::clone(&session);
         let worker = std::thread::spawn(move || {
-            session_worker.read_sibling_view_arc(big_uri, &doc_uri_worker, &cancel_worker)
+            session_worker.read_sibling_view_arc(big_uri, None, &doc_uri_worker, &cancel_worker)
         });
 
         std::thread::sleep(std::time::Duration::from_millis(30));
@@ -2659,11 +2777,428 @@ mod tests {
         drop(hold);
         // Once the gate is free, sibling-view succeeds and returns the resized preview PNG.
         let (preview, mime) = session
-            .read_sibling_view_arc(big_uri, &doc_uri, &CancelToken::new())
+            .read_sibling_view_arc(big_uri, None, &doc_uri, &CancelToken::new())
             .expect("tiled sibling-view after gate release");
         assert_eq!(mime, "image/png");
         let decoded = image::load_from_memory(&preview).unwrap();
         assert!(decoded.width() > 0 && decoded.width() <= 1600);
         assert!(decoded.height() > 0 && decoded.height() <= 1600);
+    }
+
+    fn quadrant_png(width: u32, height: u32) -> (Vec<u8>, image::RgbaImage) {
+        let (_, quadrants) = build_corner_tiff(width, height, 1);
+        let mut png = Vec::new();
+        DynamicImage::ImageRgba8(quadrants.clone())
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .expect("png");
+        (png, quadrants)
+    }
+
+    /// A JPEG of `img` carrying only an EXIF orientation tag, so its pixels are stored unrotated.
+    fn jpeg_with_orientation(img: &image::RgbaImage, orientation: u16) -> Vec<u8> {
+        let mut base = Vec::new();
+        DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(img.clone()).to_rgb8())
+            .write_to(&mut Cursor::new(&mut base), ImageFormat::Jpeg)
+            .expect("jpeg");
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II\x2a\x00");
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&orientation.to_le_bytes());
+        tiff.extend_from_slice(&0u16.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        jpeg.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+        jpeg.extend_from_slice(b"Exif\0\0");
+        jpeg.extend_from_slice(&tiff);
+        jpeg.extend_from_slice(&base[2..]);
+        jpeg
+    }
+
+    /// Smallest AVIF the session accepts: `ftyp` plus a `meta` box that declares the size.
+    fn minimal_avif(width: u32, height: u32) -> Vec<u8> {
+        let boxed = |kind: &[u8; 4], body: &[u8]| {
+            let mut out = ((8 + body.len()) as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out
+        };
+        let mut ispe = vec![0u8; 4];
+        ispe.extend_from_slice(&width.to_be_bytes());
+        ispe.extend_from_slice(&height.to_be_bytes());
+        let ipco = boxed(b"ipco", &boxed(b"ispe", &ispe));
+        let iprp = boxed(b"iprp", &ipco);
+        let mut meta = vec![0u8; 4];
+        meta.extend_from_slice(&iprp);
+        let mut avif = boxed(b"ftyp", b"avif\0\0\0\0mif1");
+        avif.extend_from_slice(&boxed(b"meta", &meta));
+        avif
+    }
+
+    fn corners_within(got: [[u8; 4]; 4], want: [[u8; 4]; 4], tolerance: i32) -> bool {
+        got.iter().zip(&want).all(|(a, b)| {
+            a.iter()
+                .zip(b)
+                .all(|(x, y)| (i32::from(*x) - i32::from(*y)).abs() <= tolerance)
+        })
+    }
+
+    #[test]
+    fn sibling_view_pixel_budget_yields_a_bounded_preview_only_for_oversized_static_rasters() {
+        use omniview_core::{EngineEvent, EventSink};
+        struct NullSink;
+        impl EventSink for NullSink {
+            fn emit(&self, _: EngineEvent) {}
+        }
+
+        let doc_uri = ResourceUri::parse("file:///D:/album/current.png").unwrap();
+        let cur_png = png_bytes(32, 32, [200, 80, 80, 255]);
+        let big_uri = "file:///D:/album/big.png";
+        let (big_png, quadrants) = quadrant_png(200, 120);
+        let small_uri = "file:///D:/album/small.png";
+        let small_png = png_bytes(40, 30, [5, 6, 7, 255]);
+        let svg_uri = "file:///D:/album/vector.svg";
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#123456"/></svg>"##.to_vec();
+        let gif_uri = "file:///D:/album/anim.gif";
+        let gif = {
+            let mut out = Vec::new();
+            {
+                let mut encoder = image::codecs::gif::GifEncoder::new(&mut out);
+                let frame = |rgba: [u8; 4]| {
+                    image::Frame::new(image::RgbaImage::from_pixel(120, 90, image::Rgba(rgba)))
+                };
+                encoder
+                    .encode_frames(vec![frame([255, 0, 0, 255]), frame([0, 0, 255, 255])])
+                    .expect("gif");
+            }
+            out
+        };
+        let avif_uri = "file:///D:/album/photo.avif";
+        let avif = minimal_avif(1920, 1080);
+
+        let mut files = std::collections::HashMap::new();
+        files.insert(doc_uri.as_str().to_string(), (cur_png.clone(), 100));
+        files.insert(big_uri.to_string(), (big_png.clone(), 100));
+        files.insert(small_uri.to_string(), (small_png.clone(), 100));
+        files.insert(svg_uri.to_string(), (svg, 100));
+        files.insert(gif_uri.to_string(), (gif.clone(), 100));
+        files.insert(avif_uri.to_string(), (avif.clone(), 100));
+
+        let mut session =
+            ImageViewerSession::open(handle_for("current.png", cur_png), "png").expect("open");
+        session.set_vfs(Arc::new(FakeVfs { files }) as Arc<dyn VfsAccessor>);
+        session.set_decoded_pool(Arc::new(DecodedImagePool::default()));
+        session.set_preview_cache(Arc::new(Mutex::new(ByteLruCache::new(4 * 1024 * 1024))));
+        let view = |uri: &str, budget: Option<u64>| {
+            session
+                .read_sibling_view_arc(uri, budget, &doc_uri, &CancelToken::new())
+                .unwrap_or_else(|e| panic!("{uri} {budget:?}: {e}"))
+        };
+
+        // No budget, or one the image fits: the original bytes, untouched.
+        for budget in [None, Some(200 * 120), Some(u64::MAX)] {
+            let (bytes, mime) = view(big_uri, budget);
+            assert_eq!(mime, "image/png");
+            assert_eq!(bytes.as_ref(), big_png.as_slice(), "{budget:?}");
+        }
+        let (bytes, _) = view(small_uri, Some(2_000));
+        assert_eq!(bytes.as_ref(), small_png.as_slice());
+
+        // Over budget: a PNG inside both bounds that shows the same picture.
+        let budget = 2_000u64;
+        let (preview, mime) = view(big_uri, Some(budget));
+        assert_eq!(mime, "image/png");
+        let decoded = image::load_from_memory(&preview).unwrap().to_rgba8();
+        let (pw, ph) = decoded.dimensions();
+        assert_eq!(
+            (pw, ph),
+            bounded_preview_dimensions(200, 120, PREVIEW_MAX_EDGE, budget)
+        );
+        assert!(u64::from(pw) * u64::from(ph) <= budget && pw > ph);
+        assert_eq!(corner_colors(&decoded), corner_colors(&quadrants));
+
+        // The second request comes from the shared preview cache; another budget does not.
+        let (again, _) = view(big_uri, Some(budget));
+        assert!(Arc::ptr_eq(&preview, &again));
+        let (larger, _) = view(big_uri, Some(6_000));
+        assert!(!Arc::ptr_eq(&preview, &larger));
+        let larger_px = image::load_from_memory(&larger).unwrap();
+        assert!(u64::from(larger_px.width()) * u64::from(larger_px.height()) <= 6_000);
+        assert!(larger_px.width() > pw);
+
+        // Nothing smaller to offer: vector art, animations and AVIF keep their own bytes.
+        let (bytes, mime) = view(svg_uri, Some(100));
+        assert_eq!(mime, "image/svg+xml");
+        assert!(String::from_utf8_lossy(&bytes).contains("<svg"));
+        let (bytes, mime) = view(gif_uri, Some(100));
+        assert_eq!(mime, "image/gif");
+        assert_eq!(bytes.as_ref(), gif.as_slice());
+        let (bytes, mime) = view(avif_uri, Some(100));
+        assert_eq!(mime, "image/avif");
+        assert_eq!(bytes.as_ref(), avif.as_slice());
+
+        // The asset route carries the budget as `max_px` and rejects values that are not one.
+        let ctx = InvokeContext {
+            doc_id: 1,
+            doc_uri: &doc_uri,
+            request_id: 0,
+            cancel: CancelToken::new(),
+            sink: Arc::new(NullSink),
+        };
+        let route =
+            |query: &str| AssetProvider::read_asset(&session, "sibling-view", Some(query), &ctx);
+        let routed = route(&format!("uri={big_uri}&max_px={budget}")).expect("routed preview");
+        assert_eq!(routed.mime, "image/png");
+        assert!(Arc::ptr_eq(&routed.bytes, &preview));
+        let plain = route(&format!("uri={big_uri}")).expect("routed raw");
+        assert_eq!(plain.bytes.as_ref(), big_png.as_slice());
+        for bad in ["0", "abc", "-5", "1.5", ""] {
+            let err = route(&format!("uri={big_uri}&max_px={bad}"))
+                .expect_err("max_px must be a positive integer");
+            assert_eq!(err.code, ErrorCode::InvalidResourceUri, "max_px={bad:?}");
+        }
+    }
+
+    #[test]
+    fn sibling_bounded_preview_is_upright_once_and_keeps_the_colour_profile() {
+        let anchor_uri = ResourceUri::parse("file:///D:/shots/anchor.png").unwrap();
+        let anchor_png = png_bytes(32, 32, [10, 10, 10, 255]);
+        let budget = 3_000u64;
+
+        for ori in 1u16..=8 {
+            let (tiff_bytes, stored) = build_corner_tiff(160, 96, ori);
+            let upright =
+                apply_exif_orientation(DynamicImage::ImageRgba8(stored.clone()), u32::from(ori))
+                    .to_rgba8();
+            // A TIFF is converted (and turned upright) when it is opened; a JPEG keeps its
+            // stored pixels and the preview has to turn them. Both must turn exactly once.
+            for (name, bytes, tolerance) in [
+                (format!("ori_{ori}.tif"), tiff_bytes, 0),
+                (
+                    format!("ori_{ori}.jpg"),
+                    jpeg_with_orientation(&stored, ori),
+                    14,
+                ),
+            ] {
+                let uri = format!("file:///D:/shots/{name}");
+                let mut files = std::collections::HashMap::new();
+                files.insert(anchor_uri.as_str().to_string(), (anchor_png.clone(), 100));
+                files.insert(uri.clone(), (bytes, 100));
+                let mut anchor =
+                    ImageViewerSession::open(handle_for("anchor.png", anchor_png.clone()), "png")
+                        .expect("open anchor");
+                anchor.set_vfs(Arc::new(FakeVfs { files }) as Arc<dyn VfsAccessor>);
+
+                let (preview, mime) = anchor
+                    .read_sibling_view_arc(&uri, Some(budget), &anchor_uri, &CancelToken::new())
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(
+                    mime,
+                    if name.ends_with(".jpg") {
+                        "image/jpeg"
+                    } else {
+                        "image/png"
+                    },
+                    "{name}"
+                );
+                let decoded = image::load_from_memory(&preview).unwrap().to_rgba8();
+                assert_eq!(
+                    decoded.dimensions(),
+                    bounded_preview_dimensions(
+                        upright.width(),
+                        upright.height(),
+                        PREVIEW_MAX_EDGE,
+                        budget
+                    ),
+                    "{name}"
+                );
+                assert!(
+                    corners_within(corner_colors(&decoded), corner_colors(&upright), tolerance),
+                    "{name}: {:?} vs {:?}",
+                    corner_colors(&decoded),
+                    corner_colors(&upright)
+                );
+            }
+        }
+
+        // A wide-gamut source keeps its profile, or the preview would shift colour when the
+        // original replaces it.
+        let mut icc = vec![0u8; 256];
+        icc[36..40].copy_from_slice(b"acsp");
+        icc[128..132].copy_from_slice(&1u32.to_be_bytes());
+        icc[132..136].copy_from_slice(b"desc");
+        icc[136..140].copy_from_slice(&144u32.to_be_bytes());
+        icc[140..144].copy_from_slice(&48u32.to_be_bytes());
+        let tag = &mut icc[144..192];
+        tag[0..4].copy_from_slice(b"mluc");
+        tag[8..12].copy_from_slice(&1u32.to_be_bytes());
+        tag[12..16].copy_from_slice(&12u32.to_be_bytes());
+        let name: Vec<u8> = "Display P3"
+            .encode_utf16()
+            .flat_map(|u| u.to_be_bytes())
+            .collect();
+        tag[20..24].copy_from_slice(&(name.len() as u32).to_be_bytes());
+        tag[24..28].copy_from_slice(&28u32.to_be_bytes());
+        tag[28..28 + name.len()].copy_from_slice(&name);
+        let wide_png =
+            crate::tile_pyramid::encode_png_with_icc(&DynamicImage::new_rgb8(300, 200), Some(&icc))
+                .expect("png with icc");
+        let wide_uri = "file:///D:/shots/wide.png";
+        let mut files = std::collections::HashMap::new();
+        files.insert(anchor_uri.as_str().to_string(), (anchor_png.clone(), 100));
+        files.insert(wide_uri.to_string(), (wide_png, 100));
+        let mut anchor = ImageViewerSession::open(handle_for("anchor.png", anchor_png), "png")
+            .expect("open anchor");
+        anchor.set_vfs(Arc::new(FakeVfs { files }) as Arc<dyn VfsAccessor>);
+        let (preview, _) = anchor
+            .read_sibling_view_arc(wide_uri, Some(budget), &anchor_uri, &CancelToken::new())
+            .expect("wide preview");
+        let mut decoder = image::codecs::png::PngDecoder::new(Cursor::new(&preview)).expect("png");
+        assert!((decoder.dimensions().0 as u64) * (decoder.dimensions().1 as u64) <= budget);
+        assert_eq!(decoder.icc_profile().expect("icc"), Some(icc.clone()));
+
+        // The approved JPEG branch is limited to opaque JPEG photos. The small preview
+        // remains colour-tagged and is cached with its actual MIME, not assumed to be PNG.
+        use image::ImageEncoder;
+        let mut photo_bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut photo_bytes, 90);
+        encoder.set_icc_profile(icc.clone()).expect("jpeg profile");
+        DynamicImage::new_rgb8(300, 200)
+            .write_with_encoder(encoder)
+            .unwrap();
+        let mut photo = ImageViewerSession::open(handle_for("p3.jpg", photo_bytes), "jpg").unwrap();
+        photo.set_preview_cache(Arc::new(Mutex::new(ByteLruCache::new(1024 * 1024))));
+        let preview = photo
+            .bounded_preview_arc(budget, &CancelToken::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview.mime, "image/jpeg");
+        let mut decoder =
+            image::codecs::jpeg::JpegDecoder::new(Cursor::new(&preview.bytes)).unwrap();
+        assert!(u64::from(decoder.dimensions().0) * u64::from(decoder.dimensions().1) <= budget);
+        assert_eq!(decoder.icc_profile().unwrap(), Some(icc));
+        let cached = photo
+            .bounded_preview_arc(budget, &CancelToken::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.mime, preview.mime);
+        assert!(Arc::ptr_eq(&cached.bytes, &preview.bytes));
+    }
+
+    #[test]
+    fn bounded_preview_reads_large_files_from_the_stream_and_declines_when_unneeded() {
+        struct LargeFileHandle {
+            uri: ResourceUri,
+            bytes: Arc<Vec<u8>>,
+        }
+        impl ResourceHandle for LargeFileHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                // Above SMALL_IMAGE_THRESHOLD, so the session keeps a stream handle.
+                Some(5 * 1024 * 1024)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+        }
+
+        let (_, stored) = build_corner_tiff(160, 96, 1);
+        let handle: Arc<dyn ResourceHandle> = Arc::new(LargeFileHandle {
+            uri: ResourceUri::parse("file:///D:/camera/large.jpg").unwrap(),
+            bytes: Arc::new(jpeg_with_orientation(&stored, 6)),
+        });
+        let session = ImageViewerSession::open(handle, "jpg").expect("open stream session");
+        assert!(matches!(session.payload, ImagePayload::StreamHandle { .. }));
+        assert_eq!((session.info().width, session.info().height), (96, 160));
+        let upright = apply_exif_orientation(DynamicImage::ImageRgba8(stored), 6).to_rgba8();
+
+        let preview = session
+            .bounded_preview_arc(3_000, &CancelToken::new())
+            .expect("preview")
+            .expect("over budget");
+        assert_eq!(preview.mime, "image/jpeg");
+        let decoded = image::load_from_memory(&preview.bytes).unwrap().to_rgba8();
+        assert_eq!(
+            decoded.dimensions(),
+            bounded_preview_dimensions(96, 160, PREVIEW_MAX_EDGE, 3_000)
+        );
+        assert!(corners_within(
+            corner_colors(&decoded),
+            corner_colors(&upright),
+            14
+        ));
+
+        // Fits the budget: the caller keeps the original.
+        assert!(session
+            .bounded_preview_arc(96 * 160, &CancelToken::new())
+            .expect("no preview needed")
+            .is_none());
+    }
+
+    #[test]
+    fn sibling_bounded_preview_waits_at_the_decode_gate_and_stops_when_cancelled() {
+        let doc_uri = ResourceUri::parse("file:///D:/gate/current.png").unwrap();
+        let big_uri = "file:///D:/gate/neighbor.png";
+        let (big_png, _) = quadrant_png(200, 120);
+        let cur_png = png_bytes(32, 32, [200, 80, 80, 255]);
+        let mut files = std::collections::HashMap::new();
+        files.insert(doc_uri.as_str().to_string(), (cur_png.clone(), 100));
+        files.insert(big_uri.to_string(), (big_png, 100));
+
+        let pool = Arc::new(DecodedImagePool::default());
+        let mut session =
+            ImageViewerSession::open(handle_for("current.png", cur_png), "png").expect("open cur");
+        session.set_vfs(Arc::new(FakeVfs { files }) as Arc<dyn VfsAccessor>);
+        session.set_decoded_pool(Arc::clone(&pool));
+        session.set_preview_cache(Arc::new(Mutex::new(ByteLruCache::new(1024 * 1024))));
+        let session = Arc::new(session);
+
+        // A request that is already cancelled does no work at all.
+        let dead = CancelToken::new();
+        dead.cancel();
+        assert!(session
+            .read_sibling_view_arc(big_uri, Some(2_000), &doc_uri, &dead)
+            .is_err());
+
+        // A foreground decode holds the gate: the prefetch waits behind it, and gives up
+        // as soon as it is cancelled.
+        let hold = pool
+            .acquire_heavy_decode(DecodeGatePriority::Foreground, &CancelToken::new())
+            .expect("hold gate");
+        let cancel = CancelToken::new();
+        let (worker_session, worker_uri, worker_cancel) =
+            (Arc::clone(&session), doc_uri.clone(), cancel.clone());
+        let worker = std::thread::spawn(move || {
+            worker_session.read_sibling_view_arc(big_uri, Some(2_000), &worker_uri, &worker_cancel)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(
+            !worker.is_finished(),
+            "a bounded preview must wait for the shared heavy-decode gate"
+        );
+        cancel.cancel();
+        let err = worker
+            .join()
+            .unwrap()
+            .expect_err("a cancelled preview returns an error");
+        assert_eq!(err.code, ErrorCode::InternalError);
+        // Nothing half-made was cached.
+        drop(hold);
+        let (first, mime) = session
+            .read_sibling_view_arc(big_uri, Some(2_000), &doc_uri, &CancelToken::new())
+            .expect("preview once the gate is free");
+        assert_eq!(mime, "image/png");
+        assert!(image::load_from_memory(&first).is_ok());
     }
 }
