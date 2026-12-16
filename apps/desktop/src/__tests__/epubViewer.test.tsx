@@ -190,7 +190,8 @@ describe('EpubViewer component', () => {
 
     fireEvent.click(frameScreen.getByText('Chapter 2: Performance'));
     expect(await frameScreen.findByText('Chapter 2 Body')).toBeInTheDocument();
-    expect(readSpy).toHaveBeenCalledWith(20, 1);
+    // The chapter may have been prefetched; only a foreground read carries a request ID.
+    expect(readSpy.mock.calls.map(([docId, spineIndex]) => [docId, spineIndex])).toContainEqual([20, 1]);
 
     // Back / Forward history restores Chapter 1 and Chapter 2 (inside More menu)
     fireEvent.click(frameScreen.getByTestId('epub-more-tools-btn'));
