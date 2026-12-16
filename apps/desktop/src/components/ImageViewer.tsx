@@ -1145,7 +1145,7 @@ export function ImageViewer({
       },
       {
         id: 'image-fullscreen',
-        label: t('image_viewer.fullscreen_toggle'),
+        label: isFullscreen ? t('image_viewer.exit_fullscreen') : t('image_viewer.fullscreen'),
         shortcut: 'F',
         keywords: 'fullscreen',
         run: () => toggleFullscreen(),

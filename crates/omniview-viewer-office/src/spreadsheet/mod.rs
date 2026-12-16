@@ -582,6 +582,11 @@ pub struct SpreadsheetDoc {
     initial_sheets: Vec<SheetMeta>,
     wb_meta: WorkbookMeta,
     complex_reasons: Mutex<Vec<String>>,
+    /// XLSX/XLSM windows can be read without formulas (the shell fetches the formula of
+    /// the selected cell on its own request), so a failed formula scan is reported to
+    /// that request and may be retried. Every other format reads values and formulas
+    /// in one window; there a formula failure must not take the values down with it.
+    formula_failure_is_reported: bool,
 }
 
 impl SpreadsheetDoc {
@@ -596,6 +601,7 @@ impl SpreadsheetDoc {
         if sheet_names.is_empty() {
             return Err(AppError::corrupted_document("workbook has no sheets"));
         }
+        let formula_failure_is_reported = matches!(workbook, Sheets::Xlsx(_));
 
         // Eagerly validate & measure sheet 0 so corrupted sheets fail before Recent Files entry.
         if let Some(size) = wb_meta.sheet_entry_size(resource.as_ref(), &sheet_names[0]) {
@@ -677,6 +683,7 @@ impl SpreadsheetDoc {
             initial_sheets,
             wb_meta,
             complex_reasons: Mutex::new(reasons.into_iter().collect()),
+            formula_failure_is_reported,
         })
     }
 
@@ -898,7 +905,27 @@ impl SpreadsheetDoc {
             (name, cached, guard.epoch)
         };
         let sheet_formulas = if include_formulas {
-            self.ensure_sheet_formulas_loaded(sheet_index, &sheet_name, epoch, &cached, cancel)?
+            match self.ensure_sheet_formulas_loaded(
+                sheet_index,
+                &sheet_name,
+                epoch,
+                &cached,
+                cancel,
+            ) {
+                Ok(formulas) => formulas,
+                Err(err) if self.formula_failure_is_reported || cancel.is_cancelled() => {
+                    return Err(err);
+                }
+                Err(_) => {
+                    // XLSB/XLS/ODS: the values are already loaded, and these formats have
+                    // no values-only request to fall back on. A formula stream the reader
+                    // cannot decode (unsupported token, over budget) therefore degrades to
+                    // "no formulas" instead of failing the whole window. Remember that, so
+                    // later windows of this sheet do not rescan to the same failure.
+                    let _ = cached.formulas.set(None);
+                    None
+                }
+            }
         } else {
             None
         };
@@ -2400,6 +2427,124 @@ mod tests {
         assert!(doc.is_sheet_formulas_loaded(0));
         assert_eq!(recovered.formulas.len(), 1);
         assert_eq!(recovered.formulas[0].formula, "=10+20");
+    }
+
+    fn build_ods_with_formula() -> Arc<dyn ResourceHandle> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let stored = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            let deflated = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("mimetype", stored).expect("start mimetype");
+            zw.write_all(b"application/vnd.oasis.opendocument.spreadsheet")
+                .expect("write mimetype");
+            zw.start_file("META-INF/manifest.xml", deflated)
+                .expect("start manifest");
+            zw.write_all(br#"<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/></manifest:manifest>"#)
+                .expect("write manifest");
+            zw.start_file("content.xml", deflated)
+                .expect("start content");
+            // No whitespace between a row and its cells: the reader rejects stray text there.
+            zw.write_all(br#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="S1"><table:table-row><table:table-cell office:value-type="float" office:value="30" table:formula="of:=10+20"><text:p>30</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>label</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#)
+                .expect("write content");
+            zw.finish().expect("finish");
+        }
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/formula.ods").expect("uri"),
+            bytes: cursor.into_inner(),
+        })
+    }
+
+    #[test]
+    fn formula_scan_failure_outside_xlsx_keeps_the_values_readable() {
+        use std::sync::atomic::AtomicBool;
+        struct FlakyResource {
+            inner: Arc<dyn ResourceHandle>,
+            fail_seekable: AtomicBool,
+            failed_opens: AtomicUsize,
+        }
+        impl ResourceHandle for FlakyResource {
+            fn uri(&self) -> &ResourceUri {
+                self.inner.uri()
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                self.inner.size_bytes()
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                self.inner.open_reader()
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                if self.fail_seekable.load(Ordering::SeqCst) {
+                    self.failed_opens.fetch_add(1, Ordering::SeqCst);
+                    return Err(AppError::corrupted_document("formula stream unreadable"));
+                }
+                self.inner.open_seekable_reader()
+            }
+        }
+
+        // Only XLSX/XLSM have a values-only request, so only they report the failure.
+        let formula_sheet = r#"<?xml version="1.0"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1"><f>10+20</f><v>30</v></c></row></sheetData>
+</worksheet>"#;
+        let xlsx =
+            SpreadsheetDoc::open(build_xlsx_with_sheets(&[formula_sheet], &[])).expect("open xlsx");
+        assert!(xlsx.formula_failure_is_reported);
+
+        // A healthy ODS serves its formulas together with the values.
+        let healthy = SpreadsheetDoc::open(build_ods_with_formula()).expect("open ods");
+        assert!(!healthy.formula_failure_is_reported);
+        let resp = healthy.read_range(0, 0, 4, 0, 4).expect("read ods");
+        assert_eq!(resp.rows[0][0], "30");
+        assert_eq!(resp.formulas.len(), 1);
+        assert!(resp.formulas[0].formula.contains("10+20"));
+
+        // When its formula scan fails, the window still returns the values.
+        let handle = Arc::new(FlakyResource {
+            inner: build_ods_with_formula(),
+            fail_seekable: AtomicBool::new(false),
+            failed_opens: AtomicUsize::new(0),
+        });
+        let doc = SpreadsheetDoc::open(handle.clone()).expect("open flaky ods");
+        doc.state.lock().unwrap().workbook = None;
+        handle.fail_seekable.store(true, Ordering::SeqCst);
+
+        let degraded = doc
+            .read_range(0, 0, 4, 0, 4)
+            .expect("values must stay readable when formulas cannot be read");
+        assert_eq!(degraded.rows[0][0], "30");
+        assert_eq!(degraded.rows[0][1], "label");
+        assert!(degraded.formulas.is_empty());
+        let attempts = handle.failed_opens.load(Ordering::SeqCst);
+        assert!(attempts >= 1, "the formula scan was attempted");
+
+        // Later windows reuse that outcome instead of rescanning to the same failure.
+        assert!(doc.is_sheet_formulas_loaded(0));
+        let again = doc.read_range(0, 0, 4, 0, 4).expect("second window");
+        assert_eq!(again.rows[0][0], "30");
+        assert_eq!(handle.failed_opens.load(Ordering::SeqCst), attempts);
+
+        // A cancelled request never degrades or records anything.
+        let fresh = SpreadsheetDoc::open(build_ods_with_formula()).expect("open ods");
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let args = SheetRangeArgs {
+            sheet_index: 0,
+            row_start: 0,
+            row_count: 4,
+            col_start: 0,
+            col_count: 4,
+            include_formulas: true,
+        };
+        assert!(fresh.read_window(&args, &cancelled).is_err());
+        assert!(!fresh.is_sheet_formulas_loaded(0));
     }
 
     #[test]

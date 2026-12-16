@@ -46,6 +46,10 @@ struct QueuedJob {
     enqueued_at: Instant,
     doc_id: Option<u64>,
     cancel: Option<CancelToken>,
+    /// Priority the job was submitted with. Aging only moves a job between
+    /// queues to prevent starvation; it never changes what the job *is*, so
+    /// per-document purges match on this instead of the queue it sits in.
+    origin: WorkPriority,
 }
 
 #[derive(Default)]
@@ -98,23 +102,30 @@ impl QueueState {
         None
     }
 
+    /// Drops queued jobs of `doc_id` that were submitted at or below `min_priority`.
+    /// Every queue is scanned because aging may have promoted a job out of the
+    /// queue it was submitted to.
     fn purge_doc(&mut self, doc_id: u64, min_priority: WorkPriority) -> usize {
         let mut removed = 0usize;
-        for tier in (min_priority as usize)..self.queues.len() {
-            let q = &mut self.queues[tier];
+        for q in &mut self.queues {
             let before = q.len();
-            q.retain(|item| item.doc_id != Some(doc_id));
+            q.retain(|item| !(item.doc_id == Some(doc_id) && item.origin >= min_priority));
             removed += before - q.len();
         }
         self.purged_cancelled += removed as u64;
         removed
     }
 
+    /// Drops queued jobs of `doc_id` that were submitted at exactly `priority`,
+    /// wherever aging has moved them, and leaves jobs submitted at other
+    /// priorities alone even when they currently sit in that tier's queue.
     fn purge_doc_tier(&mut self, doc_id: u64, priority: WorkPriority) -> usize {
-        let q = &mut self.queues[priority as usize];
-        let before = q.len();
-        q.retain(|item| item.doc_id != Some(doc_id));
-        let removed = before - q.len();
+        let mut removed = 0usize;
+        for q in &mut self.queues {
+            let before = q.len();
+            q.retain(|item| !(item.doc_id == Some(doc_id) && item.origin == priority));
+            removed += before - q.len();
+        }
         self.purged_cancelled += removed as u64;
         removed
     }
@@ -232,21 +243,25 @@ impl WorkScheduler {
             enqueued_at: Instant::now(),
             doc_id,
             cancel,
+            origin: priority,
         });
         self.shared.cvar.notify_one();
         Ok(())
     }
 
-    /// Immediately drops queued jobs for `doc_id` at or below `min_priority` (numerically `>=`).
+    /// Immediately drops queued jobs for `doc_id` submitted at or below `min_priority`
+    /// (numerically `>=`), including ones aging has since promoted to a higher queue.
     /// Returns the number of dropped queued jobs.
     pub fn cancel_queued_for_doc(&self, doc_id: u64, min_priority: WorkPriority) -> usize {
         let mut guard = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.purge_doc(doc_id, min_priority)
     }
 
-    /// Immediately drops queued jobs for `doc_id` in a single priority tier without disturbing
-    /// other tiers (e.g., purge speculative `Prefetch` on tab switch while keeping one-shot
-    /// `Background` hashing/indexing intact).
+    /// Immediately drops queued jobs for `doc_id` submitted at exactly `priority` without
+    /// disturbing work submitted at other priorities (e.g., purge speculative `Prefetch` on
+    /// tab switch while keeping one-shot `Background` hashing/indexing intact). The match is
+    /// on the submitted priority, so a `Background` job that aged into the `Prefetch` queue
+    /// survives and a `Prefetch` job that aged into the `Viewport` queue is still dropped.
     pub fn cancel_queued_tier_for_doc(&self, doc_id: u64, priority: WorkPriority) -> usize {
         let mut guard = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.purge_doc_tier(doc_id, priority)
@@ -402,6 +417,7 @@ mod tests {
             enqueued_at: old,
             doc_id: None,
             cancel: None,
+            origin: WorkPriority::Background,
         });
         // Two aging passes promote Background -> Prefetch -> Viewport.
         state.age_queues(Instant::now());
@@ -518,6 +534,118 @@ mod tests {
         assert_eq!(
             *executed.lock().unwrap(),
             vec!["doc1-viewport", "doc1-background"]
+        );
+    }
+
+    #[test]
+    fn document_purges_match_the_submitted_priority_after_aging_moved_the_jobs() {
+        let old = Instant::now() - AGING_PROMOTION_AFTER - Duration::from_millis(10);
+        let aged_state = || {
+            let mut state = QueueState::default();
+            for origin in [WorkPriority::Background, WorkPriority::Prefetch] {
+                state.queues[origin as usize].push_back(QueuedJob {
+                    job: Box::new(|| {}),
+                    enqueued_at: old,
+                    doc_id: Some(1),
+                    cancel: None,
+                    origin,
+                });
+            }
+            // One aging pass shifts both jobs up a queue: the Background job now sits in
+            // the Prefetch queue and the Prefetch job in the Viewport queue.
+            state.age_queues(Instant::now());
+            assert_eq!(
+                [
+                    state.queues[WorkPriority::Viewport as usize].len(),
+                    state.queues[WorkPriority::Prefetch as usize].len(),
+                    state.queues[WorkPriority::Background as usize].len(),
+                ],
+                [1, 1, 0]
+            );
+            state
+        };
+        let origins = |state: &QueueState| -> Vec<WorkPriority> {
+            state.queues.iter().flatten().map(|j| j.origin).collect()
+        };
+
+        // Tab switch: only the speculative Prefetch job goes, although it is the
+        // Background job that currently occupies the Prefetch queue.
+        let mut state = aged_state();
+        assert_eq!(state.purge_doc_tier(1, WorkPriority::Prefetch), 1);
+        assert_eq!(origins(&state), vec![WorkPriority::Background]);
+
+        // Another document's purge never touches these jobs.
+        let mut state = aged_state();
+        assert_eq!(state.purge_doc_tier(2, WorkPriority::Prefetch), 0);
+        assert_eq!(state.purge_doc(2, WorkPriority::FirstPaint), 0);
+        assert_eq!(origins(&state).len(), 2);
+
+        // "At or below Background" must not take the Prefetch job that aged into Viewport,
+        // and "at or below Prefetch" takes both wherever they sit.
+        let mut state = aged_state();
+        assert_eq!(state.purge_doc(1, WorkPriority::Background), 1);
+        assert_eq!(origins(&state), vec![WorkPriority::Prefetch]);
+        let mut state = aged_state();
+        assert_eq!(state.purge_doc(1, WorkPriority::Prefetch), 2);
+        assert!(origins(&state).is_empty());
+    }
+
+    #[test]
+    fn background_job_that_aged_while_queued_survives_a_tab_switch_purge() {
+        let scheduler = WorkScheduler::new(1);
+        let release_blocker = Arc::new(Barrier::new(2));
+        let blocker = Arc::clone(&release_blocker);
+        scheduler
+            .submit(WorkPriority::FirstPaint, move || {
+                blocker.wait();
+            })
+            .expect("blocker");
+        while scheduler.queued_len() > 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        let background_ran = Arc::new(Mutex::new(false));
+        let ran = Arc::clone(&background_ran);
+        scheduler
+            .submit_for_doc(Some(1), WorkPriority::Background, None, move || {
+                *ran.lock().unwrap() = true;
+            })
+            .expect("doc 1 background");
+
+        // Foreground work of another document: the worker takes it right after the
+        // blocker and parks in it, so the aged Background job stays observable in queue.
+        let viewport_entered = Arc::new(Barrier::new(2));
+        let release_viewport = Arc::new(Barrier::new(2));
+        let (entered, release) = (Arc::clone(&viewport_entered), Arc::clone(&release_viewport));
+        scheduler
+            .submit_for_doc(Some(2), WorkPriority::Viewport, None, move || {
+                entered.wait();
+                release.wait();
+            })
+            .expect("doc 2 viewport");
+
+        // Only a lower bound matters: the Background job must have waited past the
+        // aging threshold before the worker looks at the queues again.
+        thread::sleep(AGING_PROMOTION_AFTER + Duration::from_millis(50));
+        release_blocker.wait();
+        viewport_entered.wait();
+        assert_eq!(
+            scheduler.stats().queued_by_tier,
+            [0, 0, 1, 0],
+            "the Background job aged into the Prefetch queue"
+        );
+
+        // What the engine does for the tab being left.
+        assert_eq!(
+            scheduler.cancel_queued_tier_for_doc(1, WorkPriority::Prefetch),
+            0
+        );
+
+        release_viewport.wait();
+        scheduler.shutdown(false);
+        assert!(
+            *background_ran.lock().unwrap(),
+            "one-shot Background work must still run after the tab switch"
         );
     }
 

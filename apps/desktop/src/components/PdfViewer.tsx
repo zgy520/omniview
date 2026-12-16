@@ -1937,7 +1937,7 @@ export function PdfViewer({
       },
       {
         id: 'pdf-bookmark',
-        label: t('pdf_viewer.bookmark_add'),
+        label: t('pdf_viewer.bookmarks_add_current'),
         shortcut: 'Ctrl+D',
         keywords: 'bookmark',
         run: () => void docActions.addBookmarkForPage(latestRef.current.currentPage),

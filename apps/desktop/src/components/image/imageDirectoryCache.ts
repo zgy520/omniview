@@ -60,6 +60,38 @@ let thumbCacheBytes = 0;
 const predecodedViewCache = new Map<string, CachedPredecodedViewEntry>();
 let predecodedViewBytes = 0;
 const inFlightPredecodes = new Map<string, AbortController>();
+/** Neighbors whose raster cannot fit the single-entry budget. Remembered (bounded, oldest
+ *  first out) so stepping past them does not fetch the whole file again just to reject it.
+ *  Keys carry size + mtime, so a replaced file is judged afresh. */
+const MAX_OVERSIZED_PREDECODE_KEYS = 256;
+const oversizedPredecodeKeys = new Set<string>();
+
+function rememberOversizedPredecode(cacheKey: string): void {
+  oversizedPredecodeKeys.delete(cacheKey);
+  oversizedPredecodeKeys.add(cacheKey);
+  while (oversizedPredecodeKeys.size > MAX_OVERSIZED_PREDECODE_KEYS) {
+    const oldest = oversizedPredecodeKeys.values().next().value;
+    if (oldest === undefined) break;
+    oversizedPredecodeKeys.delete(oldest);
+  }
+}
+
+/** Resolves once the image header is in (`naturalWidth` known), the load failed, or the
+ *  request was aborted. The header arrives with `load`, well before the raster is decoded. */
+function waitForImageHeader(img: HTMLImageElement, signal: AbortSignal): Promise<void> {
+  if (img.complete || img.naturalWidth > 0 || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      img.removeEventListener('load', done);
+      img.removeEventListener('error', done);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    img.addEventListener('load', done);
+    img.addEventListener('error', done);
+    signal.addEventListener('abort', done);
+  });
+}
 
 export function predecodedViewStats(): { entries: number; bytes: number } {
   return { entries: predecodedViewCache.size, bytes: predecodedViewBytes };
@@ -339,6 +371,7 @@ export async function predecodeSiblingView(
 ): Promise<string | null> {
   const existing = getPredecodedViewUrl(cacheKey);
   if (existing) return existing;
+  if (oversizedPredecodeKeys.has(cacheKey)) return null;
   if (signal?.aborted || inFlightPredecodes.has(cacheKey)) return null;
 
   const controller = new AbortController();
@@ -350,25 +383,40 @@ export async function predecodeSiblingView(
     const resp = await fetch(fetchUrl, { signal: controller.signal });
     if (!resp.ok || controller.signal.aborted) return null;
     const blob = await resp.blob();
-    if (controller.signal.aborted || blob.size <= 0 || blob.size > MAX_SINGLE_PREDECODED_VIEW_BYTES) {
+    if (controller.signal.aborted || blob.size <= 0) return null;
+    if (blob.size > MAX_SINGLE_PREDECODED_VIEW_BYTES) {
+      rememberOversizedPredecode(cacheKey);
       return null;
     }
     const objUrl = URL.createObjectURL(blob);
+    const discard = (img: HTMLImageElement | null): null => {
+      if (img) img.src = '';
+      URL.revokeObjectURL(objUrl);
+      return null;
+    };
     let img: HTMLImageElement | null = null;
     if (typeof Image !== 'undefined') {
       img = new Image();
       img.decoding = 'async';
       img.src = objUrl;
       if (typeof img.decode === 'function') {
+        // Budget check on the header, before the expensive part: an image that cannot be
+        // cached must not be fully decoded only to be thrown away on every step.
+        await waitForImageHeader(img, controller.signal);
+        if (controller.signal.aborted) return discard(img);
+        if (estimatePredecodedRasterBytes(blob.size, img) > MAX_SINGLE_PREDECODED_VIEW_BYTES) {
+          rememberOversizedPredecode(cacheKey);
+          return discard(img);
+        }
         await img.decode().catch(() => {});
       }
     }
-    if (controller.signal.aborted) {
-      if (img) img.src = '';
-      URL.revokeObjectURL(objUrl);
-      return null;
-    }
+    if (controller.signal.aborted) return discard(img);
     const effectiveBytes = estimatePredecodedRasterBytes(blob.size, img);
+    if (effectiveBytes > MAX_SINGLE_PREDECODED_VIEW_BYTES) {
+      rememberOversizedPredecode(cacheKey);
+      return discard(img);
+    }
     return storePredecodedViewEntry(cacheKey, objUrl, effectiveBytes, img) ? objUrl : null;
   } catch {
     return null;
@@ -393,6 +441,7 @@ export function clearImageDirectoryCache(): void {
   thumbCacheBytes = 0;
   predecodedViewCache.clear();
   predecodedViewBytes = 0;
+  oversizedPredecodeKeys.clear();
   for (const controller of inFlightPredecodes.values()) {
     controller.abort();
   }

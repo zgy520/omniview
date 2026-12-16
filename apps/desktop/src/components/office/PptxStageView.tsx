@@ -202,7 +202,7 @@ export function PptxStageView({
   paletteCommandsRef.current = () => [
     {
       id: 'pptx-presentation',
-      label: t('office_viewer.pptx_present'),
+      label: t('office_viewer.present_mode'),
       shortcut: 'F5',
       keywords: 'presentation fullscreen slideshow',
       run: () => setPresenting((v) => !v),

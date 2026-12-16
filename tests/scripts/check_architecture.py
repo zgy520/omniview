@@ -270,6 +270,51 @@ def check_locales() -> list[str]:
     return errors
 
 
+# `t('ns.key')`, `i18n.t("ns.key")`, `cur.t(\n  'ns.key', {...})`; not `it(`, `split(`, `import(`.
+I18N_CALL_RE = re.compile(r"""(?<![A-Za-z0-9_$])t\(\s*(['"])([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)\1""")
+# Data tables that carry a key for a later `t(...)`: `labelKey: 'ns.key'`, `titleKey: "ns.key"`.
+I18N_KEY_PROP_RE = re.compile(
+    r"""\b[A-Za-z]*(?:[Ll]abel|[Tt]itle)Key\s*:\s*(['"])([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)\1"""
+)
+
+
+def check_i18n_key_usage_values(sources: dict[str, str], known_keys: set[str]) -> list[str]:
+    """Every literal dictionary key referenced by the frontend must exist in the dictionaries.
+
+    i18next renders an unknown key as the key itself, so a mistyped key ships as raw `ns.key`
+    text in the UI. Type checking cannot see it, and `check_locales` only compares the
+    dictionaries with each other. Keys built at run time are out of reach and are ignored.
+    """
+    errors: list[str] = []
+    for rel_path in sorted(sources):
+        content = sources[rel_path]
+        seen: set[tuple[int, str]] = set()
+        for pattern in (I18N_CALL_RE, I18N_KEY_PROP_RE):
+            for match in pattern.finditer(content):
+                key = match.group(2)
+                if key in known_keys:
+                    continue
+                line_no = content.count("\n", 0, match.start(2)) + 1
+                if (line_no, key) not in seen:
+                    seen.add((line_no, key))
+                    errors.append(f"i18n key missing from the dictionaries: {key} ({rel_path}:{line_no})")
+    return errors
+
+
+def check_i18n_key_usage() -> list[str]:
+    manifest = json.loads((ROOT / "locales" / "manifest.json").read_text(encoding="utf-8"))
+    # `check_locales` keeps every locale's key set identical to the default locale's.
+    dict_path = ROOT / "locales" / manifest["default_locale"] / "common.json"
+    known_keys = set(flatten_dict(json.loads(dict_path.read_text(encoding="utf-8"))))
+    src_dir = ROOT / "apps" / "desktop" / "src"
+    sources: dict[str, str] = {}
+    for file in src_dir.rglob("*"):
+        if file.suffix not in {".ts", ".tsx"} or "__tests__" in file.parts or "generated" in file.parts:
+            continue
+        sources[file.relative_to(ROOT).as_posix()] = file.read_text(encoding="utf-8")
+    return check_i18n_key_usage_values(sources, known_keys)
+
+
 IMPORT_RE = re.compile(r"""(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]""")
 
 VIEWER_SLICES = ("text", "pdf", "image", "epub", "office")
@@ -381,6 +426,7 @@ def main() -> int:
     failures = []
     failures.extend(check_crates())
     failures.extend(check_locales())
+    failures.extend(check_i18n_key_usage())
     failures.extend(check_frontend_antipatterns())
     failures.extend(check_pdfium_pins())
     failures.extend(check_migration_registry())

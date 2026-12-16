@@ -636,11 +636,18 @@ fn parse_xhtml_with_fallback<'a>(
     if roxmltree::Document::parse(raw_xhtml).is_ok() {
         return roxmltree::Document::parse(raw_xhtml).ok();
     }
-    if let Cow::Owned(norm) = decode_common_html_entities_for_xml(raw_xhtml) {
-        *scratch = Some(norm);
-        if let Some(ref s) = *scratch {
-            return roxmltree::Document::parse(s).ok();
-        }
+    // Chapters routinely open with `<!DOCTYPE html>` or the XHTML 1.1 public identifier,
+    // which the DTD-rejecting parser refuses outright. Drop an entity-free DOCTYPE first:
+    // it sits outside the root element, so element steps and text offsets are unchanged.
+    // A DTD that declares entities is kept and stays rejected.
+    let without_doctype = crate::opf::strip_harmless_xml_doctype(raw_xhtml);
+    let normalized = decode_common_html_entities_for_xml(&without_doctype);
+    if matches!(without_doctype, Cow::Borrowed(_)) && matches!(normalized, Cow::Borrowed(_)) {
+        return None;
+    }
+    *scratch = Some(normalized.into_owned());
+    if let Some(ref s) = *scratch {
+        return roxmltree::Document::parse(s).ok();
     }
     None
 }
@@ -1556,6 +1563,74 @@ mod tests {
         .expect("resolved via id fallback");
         assert_eq!(resolved.block_index, 7);
         assert_eq!(resolved.char_offset, Some(10));
+    }
+
+    #[test]
+    fn chapters_with_an_entity_free_doctype_keep_standard_cfi() {
+        // `&nbsp;` also exercises the named-entity fallback together with the DOCTYPE.
+        let body = r#"<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>t</title></head>
+<body>
+  <h1>Heading</h1>
+  <p id="p1">Hello&nbsp;<em>brave</em> world</p>
+</body></html>"#;
+        let plain = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{body}");
+        let expected_infos = extract_raw_block_cfi_infos(&plain);
+        assert_eq!(expected_infos.len(), 2);
+        let expected_cfi =
+            format_standard_cfi_for_block_offset(&plain, 1, "ch2", 1, 8).expect("plain chapter");
+        assert_eq!(expected_cfi, "epubcfi(/6/4[ch2]!/4/4[p1]/2/1:2)");
+
+        for doctype in [
+            "<!DOCTYPE html>",
+            "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\">",
+        ] {
+            let raw = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{doctype}\n{body}");
+            assert_eq!(
+                extract_raw_block_cfi_infos(&raw),
+                expected_infos,
+                "{doctype}"
+            );
+            let cfi = format_standard_cfi_for_block_offset(&raw, 1, "ch2", 1, 8)
+                .unwrap_or_else(|| panic!("{doctype}: must format a standard CFI"));
+            assert_eq!(cfi, expected_cfi, "{doctype}");
+
+            // The shell writes standard CFIs only when the sanitizer annotates the blocks.
+            let sanitized = sanitize_chapter_html(&raw, "OEBPS/ch2.xhtml");
+            assert!(
+                sanitized.contains("data-ov-cfi-path=\"/4/4[p1]\""),
+                "{doctype}: {sanitized}"
+            );
+            let CfiKind::Standard {
+                steps,
+                char_offset,
+                text_assertion,
+                fragment,
+                ..
+            } = parse_epub_cfi_v2(&cfi).unwrap()
+            else {
+                panic!("{doctype}: standard");
+            };
+            let resolved = resolve_standard_cfi_in_chapter(
+                &raw,
+                &sanitized,
+                &steps,
+                char_offset,
+                text_assertion.as_ref(),
+                fragment.as_deref(),
+            )
+            .unwrap_or_else(|| panic!("{doctype}: resolve"));
+            assert_eq!(resolved.block_index, 1, "{doctype}");
+            assert_eq!(resolved.char_offset, Some(8), "{doctype}");
+        }
+
+        // A DTD that declares entities is never stripped, so the chapter stays unparsed
+        // here and callers keep their existing fallback.
+        let hostile = format!(
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE html [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]>\n{body}"
+        );
+        assert!(extract_raw_block_cfi_infos(&hostile).is_empty());
+        assert!(format_standard_cfi_for_block_offset(&hostile, 1, "ch2", 1, 8).is_none());
     }
 
     #[test]

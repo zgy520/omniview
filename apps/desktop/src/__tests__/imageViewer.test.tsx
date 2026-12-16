@@ -578,8 +578,13 @@ describe('ImageViewer component', () => {
         ready: Promise.resolve(),
         selectedTrack: { frameCount: 4 },
       };
+      // One hour per frame (microseconds). Playback runs on real timers, so with a short
+      // frame the animation keeps advancing while the test works through the EXIF, sort and
+      // eyedropper steps below, and the frame it pauses on then depends on machine speed.
       decode = vi.fn(async () => ({
-        image: { close: closeSpy } as unknown as CanvasImageSource & { close(): void },
+        image: { close: closeSpy, duration: 3_600_000_000 } as unknown as CanvasImageSource & {
+          close(): void;
+        },
       }));
       close = vi.fn();
     }

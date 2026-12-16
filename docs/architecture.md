@@ -116,6 +116,8 @@ pub trait ResourceHandle: Send + Sync {
 pub trait VfsProvider: Send + Sync {
     fn scheme(&self) -> &'static str;
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
+    /// 结果有上限：返回按名称排序后的前 N 项，而不是文件系统枚举顺序的前 N 项
+    /// （本地适配器 N = 20,000，单次最多扫描 200,000 项）
     fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
     /// 仅当 uri 的规范位置仍在 base_dir_uri 之内时打开（防符号链接/联接点逃逸，供文档相对资源使用）；
@@ -490,7 +492,7 @@ pub struct AppError {
 
 **搜索与洞察扩展迁移**：`text.search` 的参数和索引完成 payload 属于文本查看器，通用 `SearchHitBatch` 属于 core 事件信封；大文件（`>= 16 MiB`）可随机读字面量搜索在多核环境下经 `std::thread::scope` 按换行对齐波分片并行扫描并启用 UTF-8 64 KiB ASCII 块级预筛，保持与串行扫描完全一致的顺序、行号/字节偏移、截断与取消语义。过滤、直方图、Minimap、时间跳转、JSON 惰性读取和摘录的 DTO 留在 `omniview-ext-text-insights`，生成独立 `insights.ts`。请求默认字段按 serde 输入语义导出为可省略，响应默认字段仍必返，`preview_truncated` 保留原有条件省略。搜索推送命中批次 `SearchHitBatch`，进度与结束经 `search_completed` 查看器事件（`TextSearchCompleted`）推送，过滤继续轮询 `filter_status`；取消沿用 `request_cancel` 与原有请求 ID 关联。
 
-**T1 搜索精确定位与换行一致性**：命中批次在首个确认命中时立即推送（小文件、串行与并行三条路径一致），其后按 50 条或 16 ms 合批；并行扫描首波按 `workers × 256 KiB` 探测文件头，后续波次恢复 4 MiB 分片，命中顺序、截断与取消语义不变。`text.read_full_line` 新增可选 `around_byte` / `around_end_byte`（原始字节偏移），返回以命中为中心的有界窗口，`TextLineSlice` 新增可选 `clipped_start`（窗口左侧被裁）与 `highlight_range`（命中在 `text` 内的 UTF-16 码元区间），供超长单行深处命中自动揭示。UTF-16 换行严格按实际字节序（`NewlineMode::{Byte, Utf16Le, Utf16Be}`）识别，LE↔BE 切换时重建行偏移；`TextDocumentInfo.line_ending`（`none` / `lf` / `crlf` / `mixed`，按首块采样）供状态栏显示。纯 CR 换行不在本切片范围内。前端高亮与 Rust `fold_char` 对齐（`ß`→`ss`、终止 sigma、连字），单行上限 2,000 处，当前命中独立样式。
+**T1 搜索精确定位与换行一致性**：命中批次在首个确认命中时立即推送（小文件、串行与并行三条路径一致），其后按 50 条或 16 ms 合批；并行扫描首波按 `workers × 256 KiB` 探测文件头，后续波次恢复 4 MiB 分片，命中顺序、截断与取消语义不变。`text.read_full_line` 新增可选 `around_byte` / `around_end_byte`（原始字节偏移），返回以命中为中心的有界窗口：窗口取请求预算（4–64 KiB），为完整显示命中可向后扩展，但总长不超过 64 KiB，更宽的命中被裁剪并置 `truncated`；`TextLineSlice` 新增可选 `clipped_start`（窗口左侧被裁）与 `highlight_range`（命中在 `text` 内的 UTF-16 码元区间），供超长单行深处命中自动揭示。UTF-16 换行严格按实际字节序（`NewlineMode::{Byte, Utf16Le, Utf16Be}`）识别，LE↔BE 切换时重建行偏移；`TextDocumentInfo.line_ending`（`none` / `lf` / `crlf` / `mixed`，按首块采样）供状态栏显示。纯 CR 换行不在本切片范围内。前端高亮与 Rust `fold_char` 对齐（`ß`→`ss`、终止 sigma、连字），单行上限 2,000 处，当前命中独立样式。
 
 **桌面保存摘录契约**：`text_save_excerpt_file` 的请求与响应归属 `apps/desktop/src-tauri`，由默认关闭的桌面 `ipc-contract` feature 导出到 `src/generated/desktop/`，与无头生成器通过 `ipc:generate` / `ipc:check` 顺序组合；wiring 不依赖桌面壳。命令继续接收扁平 camelCase 参数；`source` 与 `options` 在壳边界保持 JSON，由原有 `text.build_excerpt` 校验具体语义，`options` 可省略或 null，其余参数必传（客户端 `maxLines` 默认 10000）。保存对话框取消返回完整零值响应，保存成功返回实际统计，写入失败及拒绝覆盖源文件保留原错误行为。文件选择与写入仅在桌面壳处理，回归通过固定沙箱替换选择器，执行真实引擎与同一保存适配器。
 
@@ -508,9 +510,9 @@ pub struct AppError {
     - 跨设备同步（Phase 3/4）：`sync_status()` / `sync_pair_device(...)` / `sync_trigger()` / `sync_pull_blob(file_id)`
   - **轨道 B（高易变格式与扩展动作统一分发）**：
     - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`，其动作沿用 `text.*` 前缀），覆盖 `text.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作，**外壳层与 `omniview-ffi` 零样板扩张**。
-    - `office.sheet_range` 接受可省略的布尔字段 `include_formulas`（默认 `true`，不接受 `null`）。传 `false` 返回相同的缓存值、样式、尺寸和合并信息，`formulas` 为空数组，且不启动或等待公式扫描。桌面 XLSX/XLSM 的视口走此路径；公式栏按选区另发带 `request_id` 的单格请求。取消或扫描失败均不落入公式缓存（失败显式返回错误并允许重试）；两条路径均不重算或写回公式。
+    - `office.sheet_range` 接受可省略的布尔字段 `include_formulas`（默认 `true`，不接受 `null`）。传 `false` 返回相同的缓存值、样式、尺寸和合并信息，`formulas` 为空数组，且不启动或等待公式扫描。桌面 XLSX/XLSM 的视口走此路径；公式栏按选区另发带 `request_id` 的单格请求。取消或扫描失败均不落入公式缓存（失败显式返回错误并允许重试）；两条路径均不重算或写回公式。这条"失败即报错"的规则只适用于 XLSX/XLSM：XLSB/XLS/ODS 没有只取值的请求，公式读取失败（读取库不支持的公式记号、超出预算）时窗口照常返回值、`formulas` 为空，并在该工作表的缓存期内不再重扫。
     - `office.sheet_data_edge` 接受 `{ sheet_index, row, col, dr, dc }`（四方向单位步进），在已加载的稀疏工作表内存结构中跳过隐藏行列并按 Excel `Ctrl+方向键` 规则返回 `{ row, col }`，避免前端仅在 `64×24` 已加载块内截断。
-    - `pdf.prefetch_pages` 接受 `{ page_indices, scale, rotation_deg?, lossless? }`（`rotation_deg` 默认 `0`，`lossless` 默认 `false`），经引擎共享 `WorkScheduler` 的 `WorkPriority::Prefetch` 队列派发（切走标签随 `Prefetch` 单层清理自动出队，存在高优可见页时让行）；前台快滚临时低清占位（`RenderPriority::Low` 且 `scale <= 0.55`）仅单飞去重而不写入 64 MiB 高清渲染缓存。引擎共享 `WorkScheduler` 当前覆盖：文本视口/后台稀疏索引、文本洞察过滤、图片邻图预取、PDF 邻页预取与引擎后台 `BLAKE3` 哈希（`WorkPriority::FirstPaint` 与 `MemoryPressure::Moderate` 当前为预留分级；EPUB/Office 预取在前端轻量控频）。
+    - `pdf.prefetch_pages` 接受 `{ page_indices, scale, rotation_deg?, lossless? }`（`rotation_deg` 默认 `0`，`lossless` 默认 `false`），经引擎共享 `WorkScheduler` 的 `WorkPriority::Prefetch` 队列派发（切走标签随 `Prefetch` 单层清理自动出队，存在高优可见页时让行；清理按任务提交时的优先级匹配，防饥饿老化只移动任务所在队列而不改变其归属，因此老化进 `Prefetch` 队列的 `Background` 哈希/索引不会被这次清理带走）；前台快滚临时低清占位（`RenderPriority::Low` 且 `scale <= 0.55`）仅单飞去重而不写入 64 MiB 高清渲染缓存。引擎共享 `WorkScheduler` 当前覆盖：文本视口/后台稀疏索引、文本洞察过滤、图片邻图预取、PDF 邻页预取与引擎后台 `BLAKE3` 哈希（`WorkPriority::FirstPaint` 与 `MemoryPressure::Moderate` 当前为预留分级；EPUB/Office 预取在前端轻量控频）。
     - `provider_invoke(viewer_kind, action, payload, request_id)`：透传至 `DocumentProvider::invoke_provider`，承载不绑定已打开文档的动作（如 `image.prefetch`）。
     - `read_doc_asset(doc_id, sub_path, query, request_id)`：透传至 `AssetProvider::read_asset`，返回零拷贝 `AssetPayload { bytes: Arc<[u8]>, mime }`。
       - **Markdown 资产路由**：`text/<doc_id>/md-html` 返回已清洗的 `text/html; charset=utf-8` 原始字节（已移除 JSON 动作 `text.render_markdown`），带 `?req=<id>` 时渲染可被 `request_cancel` 中止；本地图片经 `omniview-asset://localhost/md-img/<doc_id>/<path>?up=N` 读取，`up` 为上溯的目录层数（[ADR-004](adr/004-markdown-parent-directory-images.md)）；远程 `https://` 图片由桌面 CSP 禁止直连，仅经显式逐 `(doc_id, host)` 授权后通过桌面壳 `/remote-img?doc_id=...&url=...`（WinHTTP 无 Cookie/无 Referer、阻断私网 IP、限 16 MiB 栅格 MIME）代理加载并在关标签时撤销。渲染缓存、源码行号、安全清洗（[ADR-003](adr/003-markdown-raw-html-and-remote-images.md)）、数学公式与阅读器性能约定见 [`markdown-reader.md`](markdown-reader.md)。

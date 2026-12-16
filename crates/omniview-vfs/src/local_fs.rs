@@ -2,14 +2,91 @@ use omniview_core::{
     AppError, LiveResourceStat, ReadSeek, ResourceHandle, ResourceKind, ResourceUri, VfsEntry,
     VfsProvider,
 };
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use url::Url;
 
-/// Maximum entries returned by one `list_dir` call.
-pub const MAX_LIST_DIR_ENTRIES: usize = 2_000;
+/// Maximum entries returned by one `list_dir` call: the first ones in name order.
+/// Bounds the memory one listing can hold (a few hundred bytes per entry).
+pub const MAX_LIST_DIR_ENTRIES: usize = 20_000;
+
+/// Upper bound on directory entries one `list_dir` call examines, so a pathological
+/// directory cannot stall the caller. Within this bound the result is exactly the
+/// first `MAX_LIST_DIR_ENTRIES` names in sorted order, regardless of the order the
+/// filesystem enumerates them in.
+const MAX_LIST_DIR_SCAN: usize = 200_000;
+
+/// One directory child, reduced to what `list_dir` returns. Ordered by display name
+/// (then raw name) so a bounded max-heap can keep the smallest names while scanning.
+struct ListedChild {
+    name: String,
+    os_name: OsString,
+    is_dir: bool,
+    is_symlink: bool,
+    file_size: Option<u64>,
+    modified_at: Option<i64>,
+}
+
+impl PartialEq for ListedChild {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for ListedChild {}
+impl PartialOrd for ListedChild {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for ListedChild {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.name
+            .cmp(&other.name)
+            .then_with(|| self.os_name.cmp(&other.os_name))
+    }
+}
+
+/// Lists `dir_path`, returning at most `max_entries` children: the first ones in name
+/// order among up to `max_scan` enumerated entries. Truncating while enumerating
+/// would instead keep whatever the filesystem happened to return first, which drops
+/// arbitrary files (for example the one being viewed) from large directories.
+fn list_dir_bounded(
+    dir_path: &Path,
+    max_entries: usize,
+    max_scan: usize,
+) -> io::Result<Vec<ListedChild>> {
+    let mut smallest: BinaryHeap<ListedChild> = BinaryHeap::new();
+    for entry_res in fs::read_dir(dir_path)?.take(max_scan) {
+        let entry = entry_res?;
+        // DirEntry metadata avoids a second path lookup; broken links
+        // and unreadable entries are skipped, not fatal.
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let os_name = entry.file_name();
+        smallest.push(ListedChild {
+            name: os_name.to_string_lossy().into_owned(),
+            os_name,
+            is_dir: meta.is_dir(),
+            is_symlink: meta.file_type().is_symlink(),
+            file_size: meta.is_file().then_some(meta.len()),
+            modified_at: meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64),
+        });
+        if smallest.len() > max_entries {
+            smallest.pop();
+        }
+    }
+    Ok(smallest.into_sorted_vec())
+}
 
 /// Canonicalizes an existing path (resolving symlinks/junctions and `.`/`..`),
 /// stripping the Windows verbatim `\\?\` prefix so the result round-trips
@@ -264,46 +341,42 @@ impl VfsProvider for LocalFsProvider {
             return Err(AppError::invalid_uri(dir_uri.as_str()));
         }
         let parent_uri = uri_from_local_path(&dir_path).ok();
-        let entries = fs::read_dir(&dir_path).map_err(|e| map_io_err(dir_uri, e))?;
-        let mut out = Vec::new();
-        for entry_res in entries {
-            if out.len() >= MAX_LIST_DIR_ENTRIES {
-                break;
-            }
-            let entry = entry_res.map_err(|e| map_io_err(dir_uri, e))?;
-            // DirEntry metadata avoids a second path lookup; broken links
-            // and unreadable entries are skipped, not fatal.
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            let child_path = entry.path();
-            let Ok(child_uri) = uri_from_local_path(&child_path) else {
-                continue;
-            };
-            let kind = if meta.is_dir() {
-                ResourceKind::Directory
+        let children = list_dir_bounded(&dir_path, MAX_LIST_DIR_ENTRIES, MAX_LIST_DIR_SCAN)
+            .map_err(|e| map_io_err(dir_uri, e))?;
+        let mut out = Vec::with_capacity(children.len());
+        for child in children {
+            let child_path = dir_path.join(&child.os_name);
+            let child_uri = if child.is_symlink {
+                // Links resolve to their target so aliases share one identity URI.
+                uri_from_local_path(&child_path)
             } else {
-                ResourceKind::File
+                // `dir_path` is already canonical and the enumerated name is the on-disk
+                // one, so this is the canonical child path: no per-entry filesystem
+                // round trip is needed to derive the same identity URI.
+                let url = if child.is_dir {
+                    Url::from_directory_path(&child_path)
+                } else {
+                    Url::from_file_path(&child_path)
+                };
+                url.map_err(|()| AppError::invalid_uri(&child_path.to_string_lossy()))
+                    .and_then(|url| ResourceUri::parse(url.as_str()))
             };
-            let modified_at = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64);
+            let Ok(child_uri) = child_uri else {
+                continue;
+            };
             out.push(VfsEntry {
                 uri: child_uri,
                 parent_uri: parent_uri.clone(),
-                name: entry.file_name().to_string_lossy().into_owned(),
-                kind,
-                size_bytes: if meta.is_file() {
-                    Some(meta.len())
+                name: child.name,
+                kind: if child.is_dir {
+                    ResourceKind::Directory
                 } else {
-                    None
+                    ResourceKind::File
                 },
-                modified_at,
+                size_bytes: child.file_size,
+                modified_at: child.modified_at,
             });
         }
-        out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
     }
 
@@ -452,6 +525,106 @@ mod tests {
         };
         assert_eq!(err.code, omniview_core::ErrorCode::InvalidResourceUri);
         assert!(provider.open_read_within(&dir_uri, &file_uri).is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_vfs_{tag}_{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn truncated_listing_keeps_the_first_names_in_sorted_order() {
+        let dir = unique_temp_dir("list_bounded");
+        // Mixed case: filesystems enumerate these in an order (case-insensitive on NTFS,
+        // hash order elsewhere) that differs from the byte order results are sorted in.
+        let names = [
+            "b.png", "Z.png", "a2.png", "A.png", "m.png", "c.png", "Y.png",
+        ];
+        for name in names {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        let mut sorted: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        sorted.sort();
+        let listed_names = |max_entries: usize, max_scan: usize| -> Vec<String> {
+            list_dir_bounded(&dir, max_entries, max_scan)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.name)
+                .collect()
+        };
+
+        // Untruncated: everything, sorted.
+        assert_eq!(listed_names(100, usize::MAX), sorted);
+        // Truncated: exactly the sorted prefix, never "whatever was enumerated first".
+        for keep in [0, 1, 3, names.len() - 1] {
+            assert_eq!(
+                listed_names(keep, usize::MAX),
+                sorted[..keep],
+                "keep={keep}"
+            );
+        }
+        // The scan bound limits how many entries are examined at all.
+        let scanned = listed_names(100, 4);
+        assert_eq!(scanned.len(), 4);
+        assert!(scanned.windows(2).all(|w| w[0] < w[1]));
+        assert!(scanned.iter().all(|n| sorted.contains(n)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listed_children_carry_the_same_identity_uri_as_stat() {
+        let dir = unique_temp_dir("list_identity");
+        let files = [
+            "plain.png",
+            "with space.JPG",
+            "中文 图片.png",
+            "100% #1 [a]&b.gif",
+            "MiXeD.Case.WebP",
+        ];
+        for (i, name) in files.iter().enumerate() {
+            fs::write(dir.join(name), vec![b'x'; i + 1]).unwrap();
+        }
+        fs::create_dir(dir.join("sub dir")).unwrap();
+
+        let provider = LocalFsProvider;
+        let dir_uri = uri_from_local_path(&dir).unwrap();
+        let listed = provider.list_dir(&dir_uri).unwrap();
+        assert_eq!(listed.len(), files.len() + 1);
+        assert!(listed.windows(2).all(|w| w[0].name < w[1].name));
+
+        for entry in &listed {
+            let path = dir.join(&entry.name);
+            // Same URI the engine derives when the file itself is opened, so callers
+            // can find the current document among its siblings by URI equality.
+            assert_eq!(
+                entry.uri,
+                uri_from_local_path(&path).unwrap(),
+                "{}",
+                entry.name
+            );
+            assert_eq!(entry.uri, provider.stat(&entry.uri).unwrap().uri);
+            assert_eq!(entry.parent_uri.as_ref(), Some(&dir_uri));
+            if entry.name == "sub dir" {
+                assert_eq!(entry.kind, ResourceKind::Directory);
+                assert_eq!(entry.size_bytes, None);
+                assert!(entry.uri.as_str().ends_with('/'));
+            } else {
+                let idx = files.iter().position(|n| *n == entry.name).unwrap();
+                assert_eq!(entry.kind, ResourceKind::File);
+                assert_eq!(entry.size_bytes, Some(idx as u64 + 1));
+                assert!(entry.modified_at.is_some());
+            }
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

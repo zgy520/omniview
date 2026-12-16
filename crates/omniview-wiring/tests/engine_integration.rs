@@ -727,6 +727,68 @@ fn reads_python_generated_multi_encoding_and_long_json_samples() {
 }
 
 #[test]
+fn image_siblings_keep_the_open_file_listed_in_directories_beyond_two_thousand_entries() {
+    let sample = fs::read(require_generated_dir(Some("images")).join("sample.png"))
+        .expect("read sample.png");
+
+    let root = std::env::temp_dir().join(format!("omniview_img_bigdir_{}", Uuid::new_v4()));
+    let album = root.join("album");
+    fs::create_dir_all(&album).expect("create album");
+    // More images than the 2,000-entry sibling window, plus files the listing filters out.
+    const IMAGES: usize = 2_300;
+    const WINDOW: usize = 2_000;
+    let image_name = |i: usize| format!("img_{i:05}.png");
+    let opened = [0, 1_150, IMAGES - 1];
+    for i in 0..IMAGES {
+        // Only the files that get opened need to be real images.
+        let bytes: &[u8] = if opened.contains(&i) { &sample } else { b"x" };
+        fs::write(album.join(image_name(i)), bytes).expect("write image");
+    }
+    for i in 0..40 {
+        fs::write(album.join(format!("note_{i:03}.txt")), b"not an image").expect("write note");
+    }
+
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink).expect("engine");
+
+    for index in opened {
+        let uri = uri_from_local_path(&album.join(image_name(index))).expect("uri");
+        let doc = engine.doc_open(uri.as_str()).expect("open image");
+        let siblings = engine.image_list_siblings(doc.doc_id).expect("siblings");
+        assert_eq!(siblings.len(), WINDOW, "index {index}");
+        assert!(
+            siblings.iter().all(|s| s.display_name.ends_with(".png")),
+            "index {index}: only images are listed"
+        );
+        let pos = siblings
+            .iter()
+            .position(|s| s.uri == doc.uri)
+            .unwrap_or_else(|| panic!("index {index}: the open image must be among its siblings"));
+        // The window is cut around the open image, so its real neighbours are reachable.
+        let start = index.saturating_sub(WINDOW / 2).min(IMAGES - WINDOW);
+        assert_eq!(pos, index - start, "index {index}");
+        assert_eq!(siblings[0].display_name, image_name(start));
+        assert_eq!(
+            siblings[WINDOW - 1].display_name,
+            image_name(start + WINDOW - 1)
+        );
+        if pos > 0 {
+            assert_eq!(siblings[pos - 1].display_name, image_name(index - 1));
+        }
+        if pos + 1 < WINDOW {
+            assert_eq!(siblings[pos + 1].display_name, image_name(index + 1));
+        }
+        engine.doc_close(doc.doc_id).expect("close image");
+    }
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn opens_python_generated_images_exif_svg_tiff_tiles_and_siblings() {
     let img_dir = require_generated_dir(Some("images"));
 

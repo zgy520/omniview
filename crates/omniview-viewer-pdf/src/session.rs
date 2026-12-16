@@ -4394,10 +4394,13 @@ mod tests {
         .expect("open");
 
         let cancel = CancelToken::new();
-        // Best-effort prefetch yields while parallel tests hold High-priority PDFium permits.
-        for _ in 0..20 {
+        // Best-effort prefetch gives way whenever another test in this binary is queued on
+        // the process-wide PDFium scheduler at High priority, so keep offering it until it
+        // gets to run. The deadline only bounds a hang; the assertions are unchanged.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
             session.prefetch_pages_with_cancel(&[0], 3.5, 0, &cancel);
-            if session.render_cache.entry_count() == 1 {
+            if session.render_cache.entry_count() == 1 || Instant::now() >= deadline {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));

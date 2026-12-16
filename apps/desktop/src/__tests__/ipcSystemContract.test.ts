@@ -57,6 +57,18 @@ describe('Rust-owned Preferences, Entitlement & AdSlot IPC contracts (M7)', () =
     });
   });
 
+  it('accepts the viewer behaviour preferences the desktop shell persists', async () => {
+    // The engine rejects unregistered keys, and the viewers swallow that rejection,
+    // so a missing registration silently drops the user's choice on every restart.
+    await systemClient.prefsSet('image.wheel_action', 'navigate');
+    await systemClient.prefsSet('pdf.lossless_render', true);
+
+    await invoke('contract.restart_engine');
+
+    expect(await systemClient.prefsGet('image.wheel_action')).toBe('navigate');
+    expect(await systemClient.prefsGet('pdf.lossless_render')).toBe(true);
+  });
+
   it('verifies Ed25519 entitlement tokens, offline grace, tamper rejection, persistence, and clear', async () => {
     expect(await systemClient.entitlementStatus()).toEqual({
       tier: 'free',

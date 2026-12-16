@@ -1615,7 +1615,7 @@ export function SpreadsheetCanvasView({
         },
         {
           id: 'sheet-goto-cell',
-          label: cur.t('text_viewer.goto_title'),
+          label: cur.t('text_viewer.goto_toggle'),
           keywords: 'goto cell name box jump a1',
           run: () => cur.openNameBox(),
         },

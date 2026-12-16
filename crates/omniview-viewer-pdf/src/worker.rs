@@ -2488,6 +2488,12 @@ pub(crate) mod tests {
             !encrypted.is_hibernated(),
             "encrypted worker must not be hibernated by gentle idle TTL"
         );
+        // The reaper hibernates a worker outside the registry lock and drops its entry
+        // right after, so the count settles a moment later than the hibernation itself.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while registry.active_count() != 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(registry.active_count(), 1);
     }
 

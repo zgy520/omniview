@@ -1166,6 +1166,7 @@ fn preference_scope_for_key(key: &str) -> Result<PreferenceScope, AppError> {
         | "default_fit_mode"
         | "reader_toc_side"
         | "pdf.lossless_render"
+        | "image.wheel_action"
         | "epub_typography_defaults"
         | "epub_search_prefs"
         | "structured_view_prefs" => PreferenceScope::GlobalSync,
@@ -1307,6 +1308,15 @@ mod registry_tests {
             preference_scope_for_key("workspace_session").unwrap(),
             PreferenceScope::DeviceLocal
         );
+        // Viewer-level behaviour toggles the desktop shell persists must stay registered,
+        // otherwise prefs_get/prefs_set reject them and the choice is silently lost.
+        for key in ["pdf.lossless_render", "image.wheel_action"] {
+            assert_eq!(
+                preference_scope_for_key(key).unwrap(),
+                PreferenceScope::GlobalSync,
+                "{key} must be a registered syncable preference"
+            );
+        }
         assert_eq!(
             preference_scope_for_key("ext.my_feature").unwrap(),
             PreferenceScope::DeviceLocal

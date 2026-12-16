@@ -23,6 +23,11 @@ const CALL_SCAN_BUDGET: u64 = 32 * 1024 * 1024;
 /// Horizontal continuation cap: `col_start` beyond this returns an empty,
 /// truncated slice instead of decoding an unbounded prefix on every request.
 pub const MAX_COL_START: usize = 262_144;
+/// Hard cap on the raw bytes one hit-centred `read_line_around_byte` window covers.
+/// The window grows past the requested budget to keep a hit visible end to end, but
+/// never past this: a multi-megabyte match (a greedy regex on a huge single line) is
+/// clipped and flagged `truncated` instead of travelling over JSON IPC in one piece.
+pub const MAX_AROUND_WINDOW_BYTES: u64 = 64 * 1024;
 
 fn default_true() -> bool {
     true
@@ -313,7 +318,7 @@ impl SmallTextStorage {
             &self.encoding,
         ) as u64;
         let total_line_bytes = trimmed_end.saturating_sub(line_start);
-        let budget = max_bytes.clamp(4 * 1024, 64 * 1024) as u64;
+        let budget = max_bytes.clamp(4 * 1024, MAX_AROUND_WINDOW_BYTES as usize) as u64;
         let mode = NewlineMode::from_encoding(&self.encoding);
         let hit_start = around_byte.clamp(line_start, trimmed_end);
         let hit_end = around_end_byte
@@ -325,10 +330,7 @@ impl SmallTextStorage {
             mode,
         );
         let raw_win_end = align_window_end(
-            raw_win_start
-                .saturating_add(budget)
-                .max(hit_end)
-                .min(trimmed_end),
+            around_window_end(raw_win_start, budget, hit_end).min(trimmed_end),
             raw_win_start,
             mode,
         );
@@ -978,7 +980,7 @@ impl LargeTextStorage {
             return Ok(None);
         }
         let mode = NewlineMode::from_encoding(&encoding);
-        let budget = max_bytes.clamp(4 * 1024, 64 * 1024) as u64;
+        let budget = max_bytes.clamp(4 * 1024, MAX_AROUND_WINDOW_BYTES as usize) as u64;
         let hit_start = around_byte.clamp(line_start, current_size);
         let hit_end = around_end_byte
             .unwrap_or(hit_start)
@@ -988,8 +990,9 @@ impl LargeTextStorage {
             line_start,
             mode,
         );
-        let read_len = (budget.max(hit_end.saturating_sub(raw_win_start)))
-            .min(current_size.saturating_sub(raw_win_start)) as usize;
+        let read_len = around_window_end(raw_win_start, budget, hit_end)
+            .min(current_size)
+            .saturating_sub(raw_win_start) as usize;
         let bytes = self.read_range(raw_win_start, read_len)?;
         let hit_rel = hit_start.saturating_sub(raw_win_start) as usize;
         // Clamp left boundary after any newline preceding hit_start (defensive against stale offsets).
@@ -1373,6 +1376,17 @@ fn align_window_end(end: u64, start: u64, mode: NewlineMode) -> u64 {
     } else {
         clamped
     }
+}
+
+/// Exclusive end of a hit-centred window that starts at `win_start`: the requested
+/// `budget`, extended to `hit_end` so the hit stays visible end to end, but never
+/// beyond `MAX_AROUND_WINDOW_BYTES` from the start. Callers still clamp to the line
+/// (or file) end.
+fn around_window_end(win_start: u64, budget: u64, hit_end: u64) -> u64 {
+    win_start
+        .saturating_add(budget)
+        .max(hit_end)
+        .min(win_start.saturating_add(MAX_AROUND_WINDOW_BYTES))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1845,5 +1859,59 @@ mod tests {
         let [gs, ge] = gbk_slice.highlight_range.expect("gbk highlight range");
         let gu16: Vec<u16> = gbk_slice.text.encode_utf16().collect();
         assert_eq!(String::from_utf16(&gu16[gs..ge]).unwrap(), marker);
+    }
+
+    #[test]
+    fn around_byte_window_stays_bounded_when_the_hit_is_megabytes_wide() {
+        let cap = MAX_AROUND_WINDOW_BYTES as usize;
+        // One 3 MiB line for the in-memory storage, one 10 MiB line for the chunked one.
+        let small = SmallTextStorage::from_bytes(vec![b'x'; 3 * 1024 * 1024], "UTF-8".into());
+        let large_bytes = vec![b'y'; 10 * 1024 * 1024];
+        let large = LargeTextStorage::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///D:/wide_hit.json").unwrap(),
+                bytes: Arc::new(large_bytes.clone()),
+            }),
+            large_bytes.len() as u64,
+            "UTF-8".into(),
+        )
+        .expect("open large");
+        let read = |max_bytes: usize, start: u64, end: u64| -> [TextLineSlice; 2] {
+            [
+                small
+                    .read_line_around_byte(0, max_bytes, start, Some(end))
+                    .expect("small slice"),
+                large
+                    .read_line_around_byte(0, max_bytes, start, Some(end))
+                    .expect("large read")
+                    .expect("large slice"),
+            ]
+        };
+
+        // A 2 MiB match (greedy regex on a single-line file) and a nonsensical end offset:
+        // the window is clipped at the hard cap instead of returning megabytes of text.
+        for end in [2_100_000u64, u64::MAX] {
+            for slice in read(16 * 1024, 100_000, end) {
+                assert_eq!(slice.text.len(), cap, "end={end}");
+                assert!(slice.clipped_start && slice.truncated);
+                assert_eq!(slice.byte_offset, 100_000 - 8 * 1024);
+                // The highlight starts at the hit and runs to the clipped window end.
+                assert_eq!(slice.highlight_range, Some([8 * 1024, cap]));
+            }
+        }
+
+        // A hit longer than the requested budget but inside the cap is still shown whole.
+        for slice in read(8 * 1024, 500_000, 540_000) {
+            assert_eq!(slice.byte_offset, 500_000 - 4 * 1024);
+            assert_eq!(slice.text.len(), 4 * 1024 + 40_000);
+            assert_eq!(slice.highlight_range, Some([4 * 1024, 4 * 1024 + 40_000]));
+            assert!(slice.truncated);
+        }
+
+        // Ordinary hits keep the requested budget exactly.
+        for slice in read(8 * 1024, 500_000, 500_010) {
+            assert_eq!(slice.text.len(), 8 * 1024);
+            assert_eq!(slice.highlight_range, Some([4 * 1024, 4 * 1024 + 10]));
+        }
     }
 }
