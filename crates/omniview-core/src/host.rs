@@ -1,7 +1,9 @@
+use crate::collation::TextCollator;
 use crate::document::VfsProvider;
 use crate::error::AppError;
 use crate::uri::ResourceUri;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +62,14 @@ pub trait PlatformHost: Send + Sync {
         _on_progress: &dyn Fn(u64, Option<u64>),
     ) -> Result<(), AppError> {
         Err(AppError::unsupported_scheme("https"))
+    }
+
+    /// Collation of the platform for `locale` (a BCP 47 tag such as `zh-CN`): the order a reader
+    /// of that language expects, with letter case and character width ignored and digit runs
+    /// compared by value. `None` when the platform has no collation for that locale; callers
+    /// then use the built-in fallback through [`CollationService`](crate::CollationService).
+    fn text_collator(&self, _locale: &str) -> Option<Arc<dyn TextCollator>> {
+        None
     }
 }
 

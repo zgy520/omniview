@@ -17,6 +17,7 @@ import { PdfPageSurface, type PdfSurfaceHighlightRect } from './pdf/PdfPageSurfa
 import { PdfPasswordGate } from './pdf/PdfPasswordGate';
 import { PdfPluginInstallCard } from './pdf/PdfPluginInstallCard';
 import { PdfPresentationOverlay } from './pdf/PdfPresentationOverlay';
+import { PdfPageOverview } from './pdf/PdfPageOverview';
 import { PdfPropertiesModal } from './pdf/PdfPropertiesModal';
 import { PdfReadingGuideOverlay } from './pdf/PdfReadingGuideOverlay';
 import { PdfSearchBar } from './pdf/PdfSearchBar';
@@ -349,6 +350,7 @@ export function PdfViewer({
   const [splitOpen, setSplitOpen] = useState<boolean>(false);
   const [splitPage, setSplitPage] = useState<number>(0);
   const [presentationOpen, setPresentationOpen] = useState<boolean>(false);
+  const [overviewOpen, setOverviewOpen] = useState(false);
   const [readingGuideOpen, setReadingGuideOpen] = useState<boolean>(false);
   const [readingGuideBandPx, setReadingGuideBandPx] = useState<number>(64);
 
@@ -928,6 +930,7 @@ export function PdfViewer({
     cropCacheRef.current.clear();
     setSplitOpen(false);
     setPresentationOpen(false);
+    setOverviewOpen(false);
     prevLayoutRef.current = null;
   }, [tab.doc_id]);
 
@@ -1401,6 +1404,13 @@ export function PdfViewer({
   useEffect(() => {
     const unregisterKeys = registerViewerKeyHandler((e, ctx) => {
       const lower = e.key.toLowerCase();
+      if (overviewOpen) return false;
+      if (lower === 'o' && !ctx.mod && !e.altKey && !e.shiftKey && !ctx.isEditable && latestRef.current.ready) {
+        if (presentationOpen || !info?.page_count) return false;
+        e.preventDefault();
+        if (!e.repeat) setOverviewOpen(true);
+        return true;
+      }
 
       if (ctx.mod && lower === 'f') {
         if (!latestRef.current.ready) return false;
@@ -1634,6 +1644,8 @@ export function PdfViewer({
     };
   }, [
     isDocReady,
+    overviewOpen,
+    presentationOpen,
     isContinuousLayout,
     search.openSearchAndFocus,
     search.handleF3Step,
@@ -1899,8 +1911,14 @@ export function PdfViewer({
 
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => {
-    if (!isDocReady) return [];
+    if (!isDocReady || presentationOpen || overviewOpen) return [];
     return [
+      {
+        id: 'pdf-overview',
+        label: t('pdf_viewer.overview'),
+        shortcut: 'O',
+        run: () => setOverviewOpen(true),
+      },
       {
         id: 'pdf-split',
         label: t('pdf_viewer.split_pane_title'),
@@ -2118,7 +2136,9 @@ export function PdfViewer({
         onCycleReadingGuideBand={() =>
           setReadingGuideBandPx((cur) => (cur === 44 ? 64 : cur === 64 ? 96 : 44))
         }
-        onOpenPresentation={() => setPresentationOpen(true)}
+        onToggleOverview={presentationOpen ? undefined : () => setOverviewOpen(v => !v)}
+        overviewOpen={overviewOpen}
+        onOpenPresentation={() => { setOverviewOpen(false); setPresentationOpen(true); }}
         currentPage={currentPage}
         pageCount={info.page_count}
         currentPageLabel={currentPageLabel}
@@ -2159,6 +2179,14 @@ export function PdfViewer({
           }
         }}
       >
+        {overviewOpen && !presentationOpen && info.pages.length > 0 && (
+          <PdfPageOverview key={tab.doc_id} docId={tab.doc_id} pages={info.pages} current={currentPage}
+            rotation={rotation} boxes={effectiveContentBoxes} onClose={() => setOverviewOpen(false)}
+            onJump={(page) => {
+              setOverviewOpen(false);
+              if (page !== currentPage) nav.navigateWithHistory(page);
+            }} />
+        )}
         {!zenMode && (
           <button
             ref={tocToggleRef}

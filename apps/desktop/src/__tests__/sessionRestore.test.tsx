@@ -8,6 +8,7 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import { flushViewerState } from '../utils/viewerFlush';
+import { mockImageSiblings } from './support/imageSiblings';
 import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 
 describe('Full workspace session & per-file view state restoration', () => {
@@ -342,7 +343,7 @@ describe('Full workspace session & per-file view state restoration', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    mockImageSiblings([]);
 
     vi.spyOn(engineClient, 'docSaveReadingState').mockImplementation(async (docId) => {
       callOrder.push(`save:${docId}`);
@@ -523,7 +524,7 @@ describe('Full workspace session & per-file view state restoration', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    mockImageSiblings([]);
 
     render(
       <I18nextProvider i18n={i18n}>

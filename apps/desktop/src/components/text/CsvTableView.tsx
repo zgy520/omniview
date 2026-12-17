@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { CollationKind } from '../../generated/core';
 import type {
   CsvColumnStats,
+  CsvNumberFormat,
   CsvSortDirection,
   CsvSortStatus,
+  CsvStatsStatus,
   CsvWindowBody,
 } from '../../generated/text';
 import { InlineLimitControl, ValueSizeBadge } from './json/InlineLimitControl';
 import { useInlineLimit } from './structuredViewPrefs';
 import { resolveCsvColumnCount } from './utils/csv';
+import { csvCellValue, resolveCsvNumberRule, type CsvNumberRule } from './utils/csvNumber';
 import { cutInline, utf8ByteLength } from './utils/jsonValueFormat';
 
 interface CsvTableViewProps {
@@ -26,9 +30,16 @@ interface CsvTableViewProps {
   sortState?: { colIndex: number; dir: CsvSortDirection } | null;
   onSortChange?: (next: { colIndex: number; dir: CsvSortDirection } | null) => void;
   sortStatus?: CsvSortStatus;
+  /** What ordered the text of the applied whole-file sort; null when no text was ordered. */
+  collation?: CollationKind | null;
   /** Whole-file column statistics computed by the engine for the selected column. */
   externalColStats?: CsvColumnStats | null;
+  /** Whether the engine is still working on the whole-file statistics that were asked for. */
+  statsStatus?: CsvStatsStatus;
   onSelectStatsCol?: (colIndex: number | null) => void;
+  /** How the numbers of the file are written; controlled when the engine sorts and summarizes. */
+  numberFormat?: CsvNumberFormat;
+  onNumberFormatChange?: (next: CsvNumberFormat) => void;
   /** Controlled filter text when whole-file filtering is driven by the parent/engine. */
   filterQuery?: string;
   /** Delegates filtering to whole-file engine search instead of only the visible viewport slice. */
@@ -59,12 +70,12 @@ interface SortState {
   dir: SortDirection;
 }
 
-function parseNumericCell(val: string): number | null {
-  const t = val.trim().replace(/,/g, '');
-  if (!t) return null;
-  const n = Number(t);
-  return Number.isFinite(n) ? n : null;
-}
+const NUMBER_FORMATS: readonly CsvNumberFormat[] = ['auto', 'dot_decimal', 'comma_decimal'];
+const NUMBER_FORMAT_LABEL_KEYS: Record<CsvNumberFormat, string> = {
+  auto: 'text_viewer.csv_number_format_auto',
+  dot_decimal: 'text_viewer.csv_number_format_dot',
+  comma_decimal: 'text_viewer.csv_number_format_comma',
+};
 
 export function CsvTableView({
   totalLines,
@@ -73,8 +84,12 @@ export function CsvTableView({
   sortState: controlledSortState,
   onSortChange,
   sortStatus = 'none',
+  collation = null,
   externalColStats = null,
+  statsStatus = 'none',
   onSelectStatsCol,
+  numberFormat: controlledNumberFormat,
+  onNumberFormatChange,
   filterQuery,
   onFilterQueryChange,
   filterPending = false,
@@ -95,6 +110,7 @@ export function CsvTableView({
   const [selectedColStatsIdx, setSelectedColStatsIdx] = useState<number | null>(null);
   const [localSortState, setLocalSortState] = useState<SortState | null>(null);
   const [localFilterText, setLocalFilterText] = useState('');
+  const [localNumberFormat, setLocalNumberFormat] = useState<CsvNumberFormat>('auto');
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
@@ -106,6 +122,14 @@ export function CsvTableView({
       onHasHeaderChange(next);
     } else {
       setLocalHasHeader(next);
+    }
+  };
+  const numberFormat = controlledNumberFormat ?? localNumberFormat;
+  const setNumberFormat = (next: CsvNumberFormat) => {
+    if (onNumberFormatChange) {
+      onNumberFormatChange(next);
+    } else {
+      setLocalNumberFormat(next);
     }
   };
   const isWholeFileSort = typeof onSortChange === 'function';
@@ -168,6 +192,17 @@ export function CsvTableView({
     return labels;
   }, [colCount, headerCells]);
 
+  // How each column of the rows on screen is read. A table sorted and summarized by the engine
+  // uses these only to align numbers; the engine decides from the whole file.
+  const columnRules = useMemo(() => {
+    const rules: CsvNumberRule[] = [];
+    for (let c = 0; c < colCount; c += 1) {
+      const cells = parsedRows.map((row) => row.cells[c] ?? '').filter((cell) => cell.trim());
+      rules.push(resolveCsvNumberRule(numberFormat, cells));
+    }
+    return rules;
+  }, [colCount, parsedRows, numberFormat]);
+
   // Detect numeric columns so numbers right-align cleanly
   const numericCols = useMemo(() => {
     const flags: boolean[] = [];
@@ -178,12 +213,12 @@ export function CsvTableView({
         const val = (parsedRows[r].cells[c] ?? '').trim();
         if (!val) continue;
         nonEmpty += 1;
-        if (parseNumericCell(val) !== null) numeric += 1;
+        if (csvCellValue(columnRules[c], val).kind === 'number') numeric += 1;
       }
       flags.push(nonEmpty > 0 && numeric / nonEmpty >= 0.85);
     }
     return flags;
-  }, [colCount, parsedRows]);
+  }, [colCount, parsedRows, columnRules]);
 
   const displayedRows = useMemo(() => {
     const needle = trimmedFilter.toLowerCase();
@@ -194,8 +229,11 @@ export function CsvTableView({
         : parsedRows;
 
     if (sortState && !isWholeFileSort) {
+      // The order of the engine, over the rows on screen: numbers by value, then text, then
+      // empty cells; rows with equal keys keep their order.
       const { colIndex, dir } = sortState;
       const mult = dir === 'asc' ? 1 : -1;
+      const rule = columnRules[colIndex] ?? 'unproven';
       const collator = new Intl.Collator(i18n.language, { numeric: true, sensitivity: 'base' });
       rows = [...rows].sort((a, b) => {
         const av = (a.cells[colIndex] ?? '').trim();
@@ -203,16 +241,18 @@ export function CsvTableView({
         if (!av && !bv) return 0;
         if (!av) return 1;
         if (!bv) return -1;
-        const an = parseNumericCell(av);
-        const bn = parseNumericCell(bv);
-        if (an !== null && bn !== null) {
-          return (an - bn) * mult;
+        const an = csvCellValue(rule, av);
+        const bn = csvCellValue(rule, bv);
+        if (an.kind === 'number' && bn.kind === 'number') {
+          return (an.value - bn.value) * mult;
         }
+        if (an.kind === 'number') return -mult;
+        if (bn.kind === 'number') return mult;
         return collator.compare(av, bv) * mult;
       });
     }
     return rows;
-  }, [parsedRows, trimmedFilter, isWholeFileFilter, sortState, isWholeFileSort, i18n.language]);
+  }, [parsedRows, trimmedFilter, isWholeFileFilter, sortState, isWholeFileSort, i18n.language, columnRules]);
 
   const totalDocLines = totalLines ?? records.rows.length;
   const totalDataRows = headerCells ? Math.max(0, totalDocLines - 1) : totalDocLines;
@@ -240,12 +280,16 @@ export function CsvTableView({
         avg: externalColStats.avg,
         min: externalColStats.min,
         max: externalColStats.max,
+        ambiguous: externalColStats.ambiguous,
+        mixed: externalColStats.mixed,
         isWholeFile: true,
       };
     }
+    const rule = columnRules[colIdx] ?? 'unproven';
     let nonEmpty = 0;
     const uniq = new Set<string>();
     let numCount = 0;
+    let ambiguous = 0;
     let sum = 0;
     let min: number | null = null;
     let max: number | null = null;
@@ -254,12 +298,14 @@ export function CsvTableView({
       if (!val) continue;
       nonEmpty += 1;
       uniq.add(val);
-      const n = parseNumericCell(val);
-      if (n !== null) {
+      const cell = csvCellValue(rule, val);
+      if (cell.kind === 'number') {
         numCount += 1;
-        sum += n;
-        min = min === null ? n : Math.min(min, n);
-        max = max === null ? n : Math.max(max, n);
+        sum += cell.value;
+        min = min === null ? cell.value : Math.min(min, cell.value);
+        max = max === null ? cell.value : Math.max(max, cell.value);
+      } else if (cell.kind === 'ambiguous') {
+        ambiguous += 1;
       }
     }
     return {
@@ -272,9 +318,11 @@ export function CsvTableView({
       avg: numCount > 0 ? sum / numCount : 0,
       min,
       max,
+      ambiguous,
+      mixed: rule === 'mixed',
       isWholeFile: false,
     };
-  }, [selectedColStatsIdx, selectedCell, colCount, displayedRows, colLabels, externalColStats]);
+  }, [selectedColStatsIdx, selectedCell, colCount, displayedRows, colLabels, externalColStats, columnRules]);
 
   const handleHeaderClick = (cIdx: number) => {
     setSelectedColStatsIdx(cIdx);
@@ -408,14 +456,49 @@ export function CsvTableView({
         {sortState && isWholeFileSort && sortStatus === 'budget_exceeded' && (
           <span
             data-testid="csv-sort-status-badge"
-            className="ov-num shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-[var(--ov-fg)]"
+            className="min-w-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-[var(--ov-fg)]"
           >
             {t('text_viewer.csv_sort_budget_exceeded')}
+          </span>
+        )}
+        {sortState && isWholeFileSort && sortStatus === 'applied' && collation === 'fallback' && (
+          <span
+            data-testid="csv-sort-collation-badge"
+            title={t('text_viewer.csv_sort_fallback_tooltip')}
+            className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-[var(--ov-fg)]"
+          >
+            {t('text_viewer.csv_sort_fallback')}
           </span>
         )}
 
         <span className="ov-divider" />
 
+        <label
+          data-testid="csv-number-format"
+          title={t('text_viewer.csv_number_format_hint')}
+          className="flex shrink-0 items-center gap-1 text-[11px] text-[var(--ov-muted)]"
+        >
+          <span>{t('text_viewer.csv_number_format_label')}</span>
+          <select
+            data-testid="csv-number-format-select"
+            value={numberFormat}
+            onChange={(e) => {
+              const next = NUMBER_FORMATS.find((format) => format === e.target.value);
+              if (next) setNumberFormat(next);
+            }}
+            className="ov-select-compact ov-num cursor-pointer rounded bg-transparent px-1 py-0.5 font-mono text-[11px] font-medium text-[var(--ov-fg)] outline-none transition-colors hover:bg-[var(--ov-accent-soft)]"
+          >
+            {NUMBER_FORMATS.map((format) => (
+              <option
+                key={format}
+                value={format}
+                className="bg-[var(--ov-popover-bg)] text-[var(--ov-popover-fg)]"
+              >
+                {t(NUMBER_FORMAT_LABEL_KEYS[format])}
+              </option>
+            ))}
+          </select>
+        </label>
         <InlineLimitControl />
         {!trimmedFilter && filterPending && !partial && <span role="status">{t('text_viewer.indexing_badge')}</span>}
 
@@ -459,16 +542,40 @@ export function CsvTableView({
         {skippedOversizedRecords > 0 && (
           <span
             data-testid="csv-oversized-skipped"
-            className="ov-num shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-[var(--ov-fg)]"
+            className="min-w-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-[var(--ov-fg)]"
           >
             {t('text_viewer.csv_oversized_skipped', { count: skippedOversizedRecords })}
           </span>
         )}
         {partial && <span data-testid="csv-partial">{t('text_viewer.csv_incomplete')}</span>}
+        {activeColStats && (activeColStats.mixed || activeColStats.ambiguous > 0) && (
+          // A sentence, not a figure: it wraps inside the toolbar instead of widening it.
+          <span
+            data-testid="csv-number-format-notice"
+            className="min-w-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-[var(--ov-fg)]"
+          >
+            {t(
+              activeColStats.mixed
+                ? 'text_viewer.csv_numbers_mixed'
+                : 'text_viewer.csv_numbers_ambiguous',
+              { count: activeColStats.ambiguous },
+            )}
+          </span>
+        )}
+        {activeColStats && statsStatus === 'pending' && (
+          <span
+            data-testid="csv-stats-pending"
+            role="status"
+            className="shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]"
+          >
+            {t('text_viewer.csv_stats_pending')}
+          </span>
+        )}
         {activeColStats && (
+          // Wide for a whole-file summary in a long language: it may wrap, never push the bar.
           <span
             data-testid="csv-col-stats"
-            className="ov-num ms-auto shrink-0 rounded bg-[var(--ov-surface)] px-2 py-0.5 font-mono text-[10px] text-[var(--ov-muted)]"
+            className="ov-num ms-auto min-w-0 rounded bg-[var(--ov-surface)] px-2 py-0.5 font-mono text-[10px] text-[var(--ov-muted)]"
           >
             {activeColStats.isNumeric
               ? t('text_viewer.csv_col_stats_num', {

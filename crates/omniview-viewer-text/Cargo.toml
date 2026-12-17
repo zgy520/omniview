@@ -13,6 +13,7 @@ omniview-core.workspace = true
 ammonia.workspace = true
 chardetng.workspace = true
 encoding_rs.workspace = true
+flate2.workspace = true
 math-core.workspace = true
 memchr.workspace = true
 pulldown-cmark.workspace = true

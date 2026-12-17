@@ -16,12 +16,12 @@ use crate::fingerprint::{
 };
 use crate::logger::{LogLevel, SanitizedLogger};
 use omniview_core::{
-    AdSlotConfig, AnchorCoordinate, AppError, CancelHandle, CancelToken, DocumentCapabilities,
-    DocumentMetadata, DocumentProvider, DocumentSession, DomainEvent, DomainEventSubscriber,
-    EngineEvent, EntitlementStatus, EntitlementTier, EventSink, HlcClock, InvokeContext,
-    MemoryPressure, OpenRequest, PlatformHost, PluginHostPort, PluginResolver, PreferenceScope,
-    ProviderInvokeContext, RecentFileSummary, ResourceHandle, ResourceUri, StoragePort,
-    VfsAccessor, WorkBudgetStats, WorkPriority, WorkScheduler,
+    AdSlotConfig, AnchorCoordinate, AppError, CancelHandle, CancelToken, CollationService,
+    DocumentCapabilities, DocumentMetadata, DocumentProvider, DocumentSession, DomainEvent,
+    DomainEventSubscriber, EngineEvent, EntitlementStatus, EntitlementTier, EventSink, HlcClock,
+    InvokeContext, MemoryPressure, OpenRequest, PlatformHost, PluginHostPort, PluginResolver,
+    PreferenceScope, ProviderInvokeContext, RecentFileSummary, ResourceHandle, ResourceUri,
+    StoragePort, VfsAccessor, WorkBudgetStats, WorkPriority, WorkScheduler,
 };
 use omniview_entitlement::EntitlementService;
 use omniview_plugin_host::PluginManager;
@@ -332,6 +332,7 @@ pub struct EngineBuilder {
     providers: ProviderRegistry,
     event_bus: Arc<DomainEventBus>,
     scheduler: Arc<WorkScheduler>,
+    collation: Arc<CollationService>,
 }
 
 impl EngineBuilder {
@@ -362,6 +363,7 @@ impl EngineBuilder {
             host.plugin_policy(),
         ));
         let entitlement = Arc::new(EntitlementService::load_from_host(host.as_ref())?);
+        let collation = Arc::new(CollationService::new(Some(Arc::clone(&host))));
 
         Ok(Self {
             host,
@@ -379,6 +381,7 @@ impl EngineBuilder {
                     .map(|n| n.get().clamp(2, 4))
                     .unwrap_or(2),
             )),
+            collation,
         })
     }
 
@@ -419,6 +422,12 @@ impl EngineBuilder {
     /// Exposes the shared bounded priority scheduler for providers/extensions that run background jobs.
     pub fn scheduler(&self) -> Arc<WorkScheduler> {
         Arc::clone(&self.scheduler)
+    }
+
+    /// Text collation for providers that order names or cells: the platform's where the shell
+    /// provides one, the built-in fallback otherwise.
+    pub fn collation(&self) -> Arc<CollationService> {
+        Arc::clone(&self.collation)
     }
 
     /// Registers an internal domain event subscriber (e.g. Phase 3 FTS5 / Sync / Phase 4 AI).

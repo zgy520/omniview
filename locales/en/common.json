@@ -147,6 +147,7 @@
     "placeholder_desc": "Zero ads inside reading viewports. Upgrade to Pro to hide this card."
   },
   "text_viewer": {
+    "gzip_incomplete": "{reason, select, budget {Gzip memory limit reached.} truncated {The gzip stream ended early.} other {Gzip validation failed.}} Only the recovered portion is shown and searched.",
     "encoding": "Encoding",
     "wrap_on": "Wrap On",
     "wrap_off": "Wrap Off",
@@ -524,7 +525,17 @@
     "csv_sort_pending": "Sorting full file…",
     "csv_sort_budget_exceeded": "Full-file sort skipped (exceeds row/memory budget)",
     "csv_oversized_skipped": "{count, number} oversized record(s) skipped (>32 KiB/512 cols/64 KiB); filter/stats may omit them",
-    "csv_col_stats_range": "· Min {min} · Max {max}"
+    "csv_col_stats_range": "· Min {min} · Max {max}",
+    "csv_number_format_label": "Numbers",
+    "csv_number_format_hint": "How numbers are written in this file. Used for sorting and for column statistics.",
+    "csv_number_format_auto": "Auto",
+    "csv_number_format_dot": "1,234.56",
+    "csv_number_format_comma": "1.234,56",
+    "csv_numbers_ambiguous": "{count, number} value(s) such as 1,234 not counted as numbers. Choose a number format.",
+    "csv_numbers_mixed": "This column mixes 1,234.56 and 1.234,56. {count, number} value(s) not counted. Choose a number format.",
+    "csv_stats_pending": "Calculating column…",
+    "csv_sort_fallback": "Not in language order",
+    "csv_sort_fallback_tooltip": "No sorting rules for the interface language are available on this system. Text is ordered by character code, ignoring letter case, with digit runs by value."
   },
   "image_viewer": {
     "prev": "Prev",
@@ -603,7 +614,13 @@
     "loading": "Loading image...",
     "more_tools": "More image tools",
     "zoom_presets": "Zoom Presets",
-    "retry": "Retry"
+    "retry": "Retry",
+    "siblings_truncated": "Partial list",
+    "siblings_truncated_tooltip": "This folder holds more entries than are examined at once. Some neighbouring images may be missing from the list.",
+    "sort_fallback": "Not in language order",
+    "sort_fallback_tooltip": "No sorting rules for the interface language are available on this system. Names are ordered by character code, ignoring letter case, with digit runs by value.",
+    "filmstrip_more_before": "{count, plural, one {# more image before these} other {# more images before these}}",
+    "filmstrip_more_after": "{count, plural, one {# more image after these} other {# more images after these}}"
   },
   "epub_viewer": {
     "toc_toggle": "Contents",
@@ -780,6 +797,7 @@
     "install_failed": "Failed to install or verify PDF engine"
   },
   "pdf_viewer": {
+    "overview": "Page overview",
     "sidebar_none": "Hide Sidebar",
     "sidebar_outline": "Outline",
     "sidebar_thumbs": "Thumbnails",

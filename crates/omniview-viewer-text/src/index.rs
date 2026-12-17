@@ -185,6 +185,7 @@ fn default_true() -> bool {
 pub enum TextLineEnding {
     #[default]
     None,
+    Cr,
     Lf,
     Crlf,
     Mixed,
@@ -1565,6 +1566,12 @@ pub fn detect_line_ending(sample: &[u8], encoding: &str) -> TextLineEnding {
         (true, true) => TextLineEnding::Mixed,
         (false, true) => TextLineEnding::Crlf,
         (true, false) => TextLineEnding::Lf,
+        (false, false)
+            if mode.is_utf16() && sample.as_chunks::<2>().0.contains(&mode.cr_pair()) =>
+        {
+            TextLineEnding::Cr
+        }
+        (false, false) if !mode.is_utf16() && sample.contains(&b'\r') => TextLineEnding::Cr,
         (false, false) => TextLineEnding::None,
     }
 }

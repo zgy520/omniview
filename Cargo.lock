@@ -2987,6 +2987,7 @@ dependencies = [
  "ammonia",
  "chardetng",
  "encoding_rs",
+ "flate2",
  "math-core",
  "memchr",
  "omniview-core",

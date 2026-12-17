@@ -16,6 +16,7 @@ import { ShellSlotsProvider } from '../components/ShellSlots';
 import type { SnapshotFrame } from '../components/snapshot/model/frame';
 import { SnapshotStudio } from '../components/snapshot/SnapshotStudio';
 import { TextViewer } from '../components/TextViewer';
+import { CsvTableView } from '../components/text/CsvTableView';
 import { resetRemoteImageConsent } from '../components/text/utils/remoteImages';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { initI18nWithManifest } from '../i18n';
@@ -25,6 +26,7 @@ import type { DocOpenResponse, EngineEventPayload, TabViewState } from '../types
 import { assertNoLayoutViolations } from './support/layoutInvariants';
 import { mockCsvWindow } from './support/csvWindow';
 import { frameScreen } from './support/frames';
+import { mockImageSiblings } from './support/imageSiblings';
 
 /**
  * Real-browser overflow regressions (rows wider than the window, panels pushed off-screen,
@@ -128,6 +130,23 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it.each(['budget', 'truncated', 'invalid'] as const)('keeps a partial gzip notice visible with long lines (%s)', async (gzip) => {
+    mockTextDocument([LONG_VALUE, LONG_KEY]);
+    vi.mocked(engineClient.textGetInfo).mockResolvedValue({
+      encoding: 'UTF-8', detected_encoding: 'UTF-8', supported_encodings: ['UTF-8'],
+      total_lines: 2, indexing_complete: true, is_markdown: false, is_csv: false,
+      line_ending: 'cr', file_size: 1024, gzip,
+    });
+    presetTextView(529, { tailEnabled: true });
+    await renderWithI18n(<TextViewer tab={textTab(529, `${LONG_ID}.log.gz`, 'gz')} />);
+    expect(await screen.findByTestId('gzip-incomplete')).toHaveTextContent('Only the recovered portion');
+    expect(screen.getByTestId('status-line-ending')).toHaveTextContent(/^CR$/);
+    expect(screen.queryByTestId('tail-toggle-btn')).toBeNull();
+    fireEvent.click(screen.getByTestId('docbar-find-btn'));
+    expect(screen.getByTestId('gzip-incomplete')).toBeVisible();
+    assertNoLayoutViolations();
   });
 
   it('source view: Codex rollout rows, inspector, highlight chips, bookmarks panel and wrap mode', async () => {
@@ -580,6 +599,76 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     }
   });
 
+  it('CSV table toolbar: number format, sort and statistics notices with long German labels', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+    const header = { record: 0, line: 0, byte_offset: 0, cells: ['id', LONG_KEY], incomplete: false };
+    const rows = [
+      { record: 1, line: 1, byte_offset: 16, cells: ['1', '1,234'], incomplete: false },
+      { record: 2, line: 2, byte_offset: 32, cells: ['2', LONG_VALUE], incomplete: false },
+    ];
+    const table = (props: Partial<Parameters<typeof CsvTableView>[0]>) => (
+      <I18nextProvider i18n={i18n}>
+        <CsvTableView
+          records={{ header, rows }}
+          totalLines={1_000_001}
+          viewportWidth={420}
+          sortState={{ colIndex: 1, dir: 'asc' }}
+          onSortChange={() => {}}
+          onSelectStatsCol={() => {}}
+          numberFormat="auto"
+          onNumberFormatChange={() => {}}
+          skippedOversizedRecords={3}
+          {...props}
+        />
+      </I18nextProvider>
+    );
+    const stats = {
+      col_index: 1,
+      non_empty: 1_000_000,
+      unique: 100_000,
+      unique_capped: true,
+      is_numeric: false,
+      sum: 123_456_789.25,
+      avg: 123.46,
+      min: -999_999,
+      max: 999_999,
+      number_format: 'dot_decimal' as const,
+      ambiguous: 987_654,
+      mixed: false,
+    };
+
+    // Sorting and summarizing in the background: both waits are shown next to the window figures.
+    const { rerender } = render(table({ sortStatus: 'pending', statsStatus: 'pending' }));
+    fireEvent.click(screen.getByTestId('csv-cell-2-1'));
+    expect(screen.getByTestId('csv-stats-pending')).toBeInTheDocument();
+    expect(screen.getByTestId('csv-sort-status-badge')).toBeInTheDocument();
+    expect(screen.getByTestId('csv-number-format-notice')).toBeInTheDocument();
+    assertNoLayoutViolations();
+
+    // Everything at once: fallback collation, values the engine would not guess, capped uniques.
+    rerender(
+      table({
+        sortStatus: 'applied',
+        collation: 'fallback',
+        statsStatus: 'ready',
+        externalColStats: stats,
+      }),
+    );
+    expect(screen.getByTestId('csv-sort-collation-badge')).toBeInTheDocument();
+    expect(screen.getByTestId('csv-number-format-notice')).toHaveTextContent('987.654');
+    assertNoLayoutViolations();
+
+    rerender(
+      table({
+        sortStatus: 'budget_exceeded',
+        statsStatus: 'ready',
+        externalColStats: { ...stats, mixed: true, is_numeric: true },
+      }),
+    );
+    expect(screen.getByTestId('csv-number-format-notice')).toHaveTextContent('1.234,56');
+    assertNoLayoutViolations();
+  });
+
   it('config, XML, prose and ignore-rule views with unbreakable keys, values, paths and words', async () => {
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
 
@@ -927,31 +1016,39 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         gps_coords: '31.23042, 121.47370',
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: 'file:///D:/images/a.png', display_name: `${LONG_ID}.png`, size_bytes: 1024, modified_at: 10 },
-      { uri: 'file:///D:/images/b.png', display_name: `${LONG_KEY}.png`, size_bytes: 2048, modified_at: 20 },
-    ]);
-    vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
     const imageTab: DocOpenResponse = {
       ...textTab(521, `${LONG_ID}.png`, 'png'),
       uri: 'file:///D:/images/a.png',
       viewer_kind: 'image',
     };
+    // An album far larger than the window a viewer holds, in a folder too large to scan whole
+    // and ordered without the rules of a language: the counter, both notices and the "more
+    // images" ends of the filmstrip are all on screen, with over-long names.
+    const album = Array.from({ length: 1200 }, (_, i) => ({
+      uri: i === 600 ? imageTab.uri : `file:///D:/images/${LONG_KEY}_${i}.png`,
+      display_name: `${String(i).padStart(5, '0')}_${i % 2 === 0 ? LONG_ID : LONG_KEY}.png`,
+      size_bytes: 1024,
+      modified_at: 10,
+    }));
+    mockImageSiblings(album, imageTab.uri, { scanTruncated: true, collation: 'fallback' });
+    vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
     const previewImage = new Image();
     Object.defineProperties(previewImage, { naturalWidth: { value: 800 }, naturalHeight: { value: 600 } });
-    imageDirectoryCache.setCachedImageSiblings(imageTab.uri, [
-      { uri: imageTab.uri, display_name: `${LONG_ID}.png`, size_bytes: 1024, modified_at: 10 },
-    ]);
     imageDirectoryCache.storePredecodedViewEntry(
       imageDirectoryCache.thumbCacheKey(imageTab.uri, 1024, 10), 'blob:layout-preview', 1024, previewImage,
     );
     const image = await renderWithI18n(<ImageViewer tab={imageTab} onNavigateUri={() => {}} />);
     expect(await screen.findByText(/1600 × 1200 · JPEG/)).toBeInTheDocument();
+    expect(await screen.findByTestId('image-sibling-counter')).toHaveTextContent('601 / 1,200');
+    expect(screen.getByTestId('image-siblings-truncated')).toBeInTheDocument();
+    expect(screen.getByTestId('image-sort-collation-badge')).toBeInTheDocument();
     // The info inspector, filmstrip, and context menu stay within layout bounds under over-long data.
     fireEvent.keyDown(window, { key: 'Enter', altKey: true });
     expect(await screen.findByTestId('image-exif-sidebar')).toHaveTextContent(LONG_ID);
     fireEvent.click(screen.getByTestId('image-filmstrip-toggle'));
     expect(await screen.findByTestId('image-filmstrip')).toBeInTheDocument();
+    expect(screen.getByTestId('image-filmstrip-more-before')).toHaveTextContent('+400');
+    expect(screen.getByTestId('image-filmstrip-more-after')).toHaveTextContent('+399');
     fireEvent.contextMenu(screen.getByTestId('image-stage'), { clientX: 180, clientY: 160 });
     expect(await screen.findByTestId('image-context-menu')).toBeInTheDocument();
     assertNoLayoutViolations();
@@ -977,7 +1074,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       page_count: 2,
       title: `${LONG_ID}.pdf`,
       pages: [
-        { page_index: 0, width_pt: 595, height_pt: 842, label: '1' },
+        { page_index: 0, width_pt: 595, height_pt: 842, label: LONG_ID },
         { page_index: 1, width_pt: 595, height_pt: 842, label: '2' },
       ],
       outline: [
@@ -1002,6 +1099,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const pdfTab: DocOpenResponse = { ...textTab(522, `${LONG_ID}.pdf`, 'pdf'), viewer_kind: 'pdf' };
     await renderWithI18n(<PdfViewer tab={pdfTab} />);
     const tocToggle = await screen.findByTestId('pdf-toc-toggle-btn');
+    fireEvent.click(screen.getByTestId('pdf-overview-btn'));
+    expect(await screen.findByTestId('pdf-overview-page-0')).toHaveTextContent(LONG_ID);
+    assertNoLayoutViolations();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('pdf-overview')).toBeNull();
     expect(screen.queryByTestId('pdf-sidebar')).toBeNull();
     fireEvent.click(tocToggle);
     expect(await screen.findByTestId('pdf-outline-item-0')).toHaveTextContent(LONG_KEY);

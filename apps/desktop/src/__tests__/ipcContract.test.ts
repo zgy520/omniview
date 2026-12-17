@@ -105,6 +105,17 @@ describe('Rust-owned IPC contracts through the real clients and headless engine'
       const filtered = await textClient.textCsvWindow(doc.doc_id,{...args,source_line:null,filter:'SECOND'},9092,new AbortController().signal);
       expect(filtered.matched_records).toBe(1);
       expect(filtered.rows).toEqual(w.rows.slice(0,1));
+      // Sort, statistics, number format and collation travel with the window request.
+      expect(w).toMatchObject({sort_status:'none',stats_status:'none',col_stats:null,collation:null});
+      const analysed = await textClient.textCsvWindow(doc.doc_id,
+        {...args,source_line:null,count:3,sort_col:1,sort_dir:'asc',stats_col:0,number_format:'dot_decimal',collation_locale:'en'},
+        9093,new AbortController().signal);
+      // The bridge host has no platform collation, and the answer says which order it used.
+      expect(analysed).toMatchObject({sort_status:'applied',stats_status:'ready',collation:'fallback',
+        col_stats:{col_index:0,non_empty:500,is_numeric:true,sum:85,min:0,max:43,number_format:'dot_decimal',ambiguous:0,mixed:false}});
+      expect(analysed.rows.map(r=>r.cells[1])).toEqual(['first\r\nsecond "quoted" second','last','ordinary']);
+      await expect(textClient.textCsvWindow(doc.doc_id,{...args,source_line:null,sort_col:1,sort_dir:'asc',collation_locale:'en_US.UTF-8'},
+        9094,new AbortController().signal)).rejects.toBeDefined();
       expect(await bridge.request('contract.read_asset_uri',{path:`/text/${doc.doc_id}/csv-window/${w.asset_id}`,query:null})).toMatchObject({ok:false});
       expect((await textClient.textReadViewport(doc.doc_id,499,2)).lines.map(l=>l.text)).toEqual(['42,"first','second ""quoted"" second"']);
     } finally {transport.mockRestore(); await docClient.docClose(doc.doc_id);}

@@ -26,7 +26,8 @@ use omniview_viewer_epub::{
     ReadChapterArgs, ResolveCfiArgs, SearchArgs, GET_BOOK_INFO_ACTION as EPUB_GET_BOOK_INFO_ACTION,
 };
 use omniview_viewer_image::{
-    ImageDocumentInfo, ImageExifMetadata, ImagePrefetchArgs, ImageSiblingItem, ImageViewerProvider,
+    ImageDocumentInfo, ImageExifMetadata, ImagePrefetchArgs, ImageSiblingItem, ImageSiblingSort,
+    ImageSiblingWindow, ImageSiblingWindowArgs, ImageSiblingWindowKey, ImageViewerProvider,
     ImageViewerSession, GET_INFO_ACTION as IMAGE_GET_INFO_ACTION,
     LIST_SIBLINGS_ACTION as IMAGE_LIST_SIBLINGS_ACTION,
 };
@@ -122,6 +123,14 @@ fn pdf_action_arc_ctx<P: TS, R: TS>(
         P,
         &omniview_core::InvokeContext<'_>,
     ) -> Result<R, AppError>,
+) -> String {
+    action_entry::<P, R>(cfg, name)
+}
+
+fn image_action_ctx<P: TS, R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(&ImageViewerSession, P, &omniview_core::InvokeContext<'_>) -> Result<R, AppError>,
 ) -> String {
     action_entry::<P, R>(cfg, name)
 }
@@ -324,6 +333,7 @@ fn samples() -> Value {
         file_size: 10,
         indexed_bytes: 10,
         line_ending: omniview_viewer_text::TextLineEnding::Lf,
+        gzip: None,
     };
     let tail_states: Vec<_> = [
         TailPollKind::Unchanged,
@@ -500,6 +510,26 @@ fn samples() -> Value {
             modified_at: None,
         },
     ];
+    // The second of 60,000 images, with one neighbour on each side.
+    let image_sibling_window = ImageSiblingWindow {
+        version: 7,
+        start: 0,
+        count: 3,
+        total: 60_000,
+        current: Some(1),
+        unchanged: false,
+        items: ["alpha.png", "beta.png", "gamma.png"]
+            .iter()
+            .map(|name| ImageSiblingItem {
+                uri: format!("file:///contract/images/{name}"),
+                display_name: (*name).into(),
+                size_bytes: Some(75),
+                modified_at: Some(1_700_000_000),
+            })
+            .collect(),
+        scan_truncated: false,
+        collation: omniview_core::CollationKind::Platform,
+    };
     let office_infos = vec![
         OfficeDocumentInfo {
             kind: OfficeKind::Spreadsheet,
@@ -730,6 +760,7 @@ fn samples() -> Value {
         ),
         "imageInfo": image_info,
         "imageSiblings": image_siblings,
+        "imageSiblingWindow": image_sibling_window,
         "officeInfos": office_infos,
         "officeSheetRange": office_sheet_range,
         "officeSlide": office_slide,
@@ -832,6 +863,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<AdSlotConfig>(&cfg),
         declaration::<PluginPolicy>(&cfg),
         declaration::<PluginStatus>(&cfg),
+        declaration::<omniview_core::CollationKind>(&cfg),
         declaration::<DocSetActiveArgs>(&cfg),
         declaration::<DocCloseArgs>(&cfg),
         declaration::<DocSaveReadingStateArgs>(&cfg),
@@ -960,12 +992,14 @@ fn outputs() -> BTreeMap<&'static str, String> {
     .concat();
     let core = format!("{HEADER}{core_types}export type CoreCommandMap = {{\n{core_commands}}};\nexport const CORE_COMMANDS = {{\n{command_names}}} as const;\n");
     use omniview_viewer_text::csv::{
-        CsvColumnStats, CsvRow, CsvSortDirection, CsvSortStatus, CsvWindowArgs, CsvWindowBody,
-        CsvWindowMeta,
+        CsvColumnStats, CsvNumberFormat, CsvRow, CsvSortDirection, CsvSortStatus, CsvStatsStatus,
+        CsvWindowArgs, CsvWindowBody, CsvWindowMeta,
     };
     let text_types = [
         declaration::<CsvSortDirection>(&cfg),
         declaration::<CsvSortStatus>(&cfg),
+        declaration::<CsvStatsStatus>(&cfg),
+        declaration::<CsvNumberFormat>(&cfg),
         declaration::<CsvColumnStats>(&cfg),
         declaration::<CsvRow>(&cfg),
         declaration::<CsvWindowBody>(&cfg),
@@ -973,6 +1007,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<CsvWindowMeta>(&cfg),
         declaration::<ReadViewportArgs>(&cfg),
         declaration::<omniview_viewer_text::TextLineEnding>(&cfg),
+        declaration::<omniview_viewer_text::GzipStatus>(&cfg),
         declaration::<TextLineSlice>(&cfg),
         declaration::<TextViewportResponse>(&cfg),
         declaration::<TextDocumentInfo>(&cfg),
@@ -1026,7 +1061,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
     ]
     .concat();
-    let text = format!("{HEADER}{text_types}export type TextActionMap = {{\n{text_actions}}};\nexport const TEXT_EVENT_TOPICS = {{ indexCompleted: {:?}, searchCompleted: {:?} }} as const;\n", TextIndexCompleted::TOPIC, TextSearchCompleted::TOPIC);
+    let text = format!("{HEADER}import type {{ CollationKind }} from './core';\n\n{text_types}export type TextActionMap = {{\n{text_actions}}};\nexport const TEXT_EVENT_TOPICS = {{ indexCompleted: {:?}, searchCompleted: {:?} }} as const;\n", TextIndexCompleted::TOPIC, TextSearchCompleted::TOPIC);
     let insight_types = [
         declaration::<insights::LogLevelCounts>(&cfg),
         declaration::<insights::TextFilterQuery>(&cfg),
@@ -1204,12 +1239,21 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<ImageExifMetadata>(&cfg),
         declaration::<ImageDocumentInfo>(&cfg),
         declaration::<ImageSiblingItem>(&cfg),
+        declaration::<ImageSiblingSort>(&cfg),
+        declaration::<ImageSiblingWindowKey>(&cfg),
+        declaration::<ImageSiblingWindowArgs>(&cfg),
+        declaration::<ImageSiblingWindow>(&cfg),
         declaration::<ImagePrefetchArgs>(&cfg),
     ]
     .concat();
     let image_actions = [
         action_entry::<(), ImageDocumentInfo>(&cfg, IMAGE_GET_INFO_ACTION),
         action_entry::<(), Vec<ImageSiblingItem>>(&cfg, IMAGE_LIST_SIBLINGS_ACTION),
+        image_action_ctx(
+            &cfg,
+            ImageSiblingWindowArgs::ACTION,
+            ImageViewerSession::sibling_window,
+        ),
     ]
     .concat();
     let image_provider_actions = [image_provider_action(
@@ -1219,7 +1263,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     )]
     .concat();
     let image = format!(
-        "{HEADER}{image_types}export type ImageActionMap = {{\n{image_actions}}};\nexport type ImageProviderActionMap = {{\n{image_provider_actions}}};\n"
+        "{HEADER}import type {{ CollationKind }} from './core';\n\n{image_types}export type ImageActionMap = {{\n{image_actions}}};\nexport type ImageProviderActionMap = {{\n{image_provider_actions}}};\n"
     );
     let office_types = [
         declaration::<OfficeKind>(&cfg),
@@ -1307,7 +1351,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let epub = format!("{HEADER}{epub_types}export type EpubActionMap = {{\n{epub_actions}}};\n");
-    let fixtures = format!("{HEADER}import type {{ AdSlotConfig, DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, EntitlementStatus, PluginStatus, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\nimport type {{ ImageDocumentInfo, ImageSiblingItem }} from './image';\nimport type {{ OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse }} from './office';\nimport type {{ EpubBookInfo, EpubChapterMeta, EpubResolvedLocation, EpubSearchResponse }} from './epub';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  imageInfo: ImageDocumentInfo;\n  imageSiblings: ImageSiblingItem[];\n  officeInfos: OfficeDocumentInfo[];\n  officeSheetRange: SheetRangeResponse;\n  officeSlide: PptxSlideContent;\n  epubInfo: EpubBookInfo;\n  epubChapterMeta: EpubChapterMeta;\n  epubResolvedLocation: EpubResolvedLocation;\n  epubSearch: EpubSearchResponse;\n  entitlementStatuses: EntitlementStatus[];\n  adSlotConfig: AdSlotConfig;\n  pluginStatuses: PluginStatus[];\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
+    let fixtures = format!("{HEADER}import type {{ AdSlotConfig, DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, EntitlementStatus, PluginStatus, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\nimport type {{ ImageDocumentInfo, ImageSiblingItem, ImageSiblingWindow }} from './image';\nimport type {{ OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse }} from './office';\nimport type {{ EpubBookInfo, EpubChapterMeta, EpubResolvedLocation, EpubSearchResponse }} from './epub';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  imageInfo: ImageDocumentInfo;\n  imageSiblings: ImageSiblingItem[];\n  imageSiblingWindow: ImageSiblingWindow;\n  officeInfos: OfficeDocumentInfo[];\n  officeSheetRange: SheetRangeResponse;\n  officeSlide: PptxSlideContent;\n  epubInfo: EpubBookInfo;\n  epubChapterMeta: EpubChapterMeta;\n  epubResolvedLocation: EpubResolvedLocation;\n  epubSearch: EpubSearchResponse;\n  entitlementStatuses: EntitlementStatus[];\n  adSlotConfig: AdSlotConfig;\n  pluginStatuses: PluginStatus[];\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
     BTreeMap::from([
         ("core.ts", core),
         ("text.ts", text),
@@ -2585,6 +2629,56 @@ mod tests {
             serde_json::from_value(json!({"uris": ["file:///a.png"]})).unwrap();
         assert_eq!(prefetch.uris, vec!["file:///a.png"]);
         assert!(serde_json::from_value::<ImagePrefetchArgs>(json!({"uris": null})).is_err());
+
+        let least: ImageSiblingWindowArgs = serde_json::from_value(json!({"radius": 200})).unwrap();
+        assert_eq!(least.sort, ImageSiblingSort::Name);
+        assert!(least.locale.is_none() && least.center.is_none() && least.held.is_none());
+        assert!(!least.refresh);
+        let most: ImageSiblingWindowArgs = serde_json::from_value(json!({
+            "sort": "mtime_desc",
+            "locale": "zh-CN",
+            "center": 59_999,
+            "radius": 200,
+            "held": {"version": 7, "start": 59_799, "count": 201},
+            "refresh": true
+        }))
+        .unwrap();
+        assert_eq!(most.sort, ImageSiblingSort::MtimeDesc);
+        assert_eq!(most.locale.as_deref(), Some("zh-CN"));
+        assert_eq!(
+            (most.center, most.radius, most.refresh),
+            (Some(59_999), 200, true)
+        );
+        assert_eq!(
+            most.held,
+            Some(ImageSiblingWindowKey {
+                version: 7,
+                start: 59_799,
+                count: 201
+            })
+        );
+        for malformed in [
+            json!({}),
+            json!({"radius": -1}),
+            json!({"radius": 1, "sort": "date"}),
+            json!({"radius": 1, "held": {"version": 7}}),
+            // Fields with a default may be left out, not sent as null.
+            json!({"radius": 1, "sort": null}),
+            json!({"radius": 1, "refresh": null}),
+        ] {
+            assert!(serde_json::from_value::<ImageSiblingWindowArgs>(malformed).is_err());
+        }
+        // Optional fields may be left out or null.
+        let nulls: ImageSiblingWindowArgs = serde_json::from_value(
+            json!({"radius": 1, "locale": null, "center": null, "held": null}),
+        )
+        .unwrap();
+        assert!(nulls.locale.is_none() && nulls.center.is_none() && nulls.held.is_none());
+        let window = &samples()["imageSiblingWindow"];
+        assert_eq!(window["current"], 1);
+        assert_eq!(window["collation"], "platform");
+        assert_eq!(window["items"][2]["display_name"], "gamma.png");
+        let _: ImageSiblingWindow = serde_json::from_value(window.clone()).unwrap();
     }
 
     #[test]

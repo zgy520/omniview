@@ -1,27 +1,30 @@
-import { memo, useEffect, useMemo, useRef, useState, type WheelEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type Ref, type WheelEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { IconSort } from '../Icons';
 import {
   canUseThumbBlobCache,
-  getCachedImageSiblings,
+  getCachedFilmstripScroll,
   getCachedThumbObjectUrl,
   loadCachedThumbObjectUrl,
   setCachedFilmstripScroll,
   thumbCacheKey,
+  type HeldSiblingWindow,
 } from './imageDirectoryCache';
 import { buildImageAssetUrl } from '../../services/engineClient';
-import type { ImageSiblingItem, ImageSiblingSortMode } from '../../types/image';
+import type { ImageSiblingSortMode } from '../../types/image';
 
 interface ImageFilmstripProps {
   docId: number;
   currentUri: string;
-  siblings: ImageSiblingItem[];
+  /** The images around the open one. A directory can hold many more than are shown here. */
+  held: HeldSiblingWindow;
   sortMode: ImageSiblingSortMode;
   onChangeSortMode: (mode: ImageSiblingSortMode) => void;
   onSelectUri: (uri: string) => void;
 }
 
-const ITEM_STRIDE_PX = 54; // 48px button (h-12 w-12) + 6px gap (gap-1.5)
+const ITEM_GAP_PX = 6; // gap-1.5
+const ITEM_STRIDE_PX = 48 + ITEM_GAP_PX; // 48px button (h-12 w-12) + gap
 const WINDOW_THRESHOLD = 40;
 const WINDOW_OVERSCAN = 12;
 
@@ -92,10 +95,36 @@ const FilmstripThumb = memo(function FilmstripThumb({
   );
 });
 
+/** Says how many images of the order lie beyond an end of the strip. */
+function MoreImages({
+  count,
+  label,
+  testId,
+  chipRef,
+}: {
+  count: number;
+  label: string;
+  testId: string;
+  chipRef?: Ref<HTMLSpanElement>;
+}) {
+  const { i18n } = useTranslation('common');
+  return (
+    <span
+      ref={chipRef}
+      data-testid={testId}
+      title={label}
+      aria-label={label}
+      className="ov-num flex h-12 shrink-0 items-center whitespace-nowrap rounded-md border border-dashed border-[var(--ov-border-subtle)] px-2 font-mono text-[10px] text-[var(--ov-muted)]"
+    >
+      +{new Intl.NumberFormat(i18n.language).format(count)}
+    </span>
+  );
+}
+
 export function ImageFilmstrip({
   docId,
   currentUri,
-  siblings,
+  held,
   sortMode,
   onChangeSortMode,
   onSelectUri,
@@ -103,10 +132,19 @@ export function ImageFilmstrip({
   const { t } = useTranslation('common');
   const stripRef = useRef<HTMLDivElement | null>(null);
   const activeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const [scrollLeft, setScrollLeft] = useState(
-    () => getCachedImageSiblings(currentUri)?.scrollLeft ?? 0,
-  );
+  const moreBeforeRef = useRef<HTMLSpanElement | null>(null);
+  const [scrollLeft, setScrollLeft] = useState(() => getCachedFilmstripScroll(currentUri, held));
   const [viewportWidth, setViewportWidth] = useState(800);
+  const siblings = held.items;
+  // The strip shows one window of the order. When the viewer is handed another, every
+  // thumbnail moves, so the strip jumps to the open image rather than scrolling there.
+  const windowId = `${held.version}:${held.start}`;
+  const centredWindowRef = useRef<string | null>(null);
+  /** Width the note about earlier images takes at the head of the strip, with its gap. */
+  const leadWidth = () => {
+    const chip = moreBeforeRef.current;
+    return chip ? chip.offsetWidth + ITEM_GAP_PX : 0;
+  };
 
   const currentIndex = useMemo(
     () => siblings.findIndex((s) => s.uri === currentUri),
@@ -117,8 +155,8 @@ export function ImageFilmstrip({
   useEffect(() => {
     const strip = stripRef.current;
     if (!strip) return;
-    const savedScroll = getCachedImageSiblings(currentUri)?.scrollLeft;
-    if (savedScroll && savedScroll > 0 && strip.scrollLeft === 0) {
+    const savedScroll = getCachedFilmstripScroll(currentUri, held);
+    if (savedScroll > 0 && strip.scrollLeft === 0) {
       strip.scrollLeft = savedScroll;
       setScrollLeft(savedScroll);
     }
@@ -132,41 +170,50 @@ export function ImageFilmstrip({
       return () => ro.disconnect();
     }
     return undefined;
-  }, [currentUri]);
+    // `held` matters only through `windowId`: a saved offset belongs to one window.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUri, windowId]);
 
   useEffect(() => {
+    const behavior: ScrollBehavior =
+      centredWindowRef.current === null || centredWindowRef.current === windowId ? 'smooth' : 'auto';
+    centredWindowRef.current = windowId;
     const el = activeBtnRef.current;
     if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+      el.scrollIntoView({ block: 'nearest', inline: 'center', behavior });
       return;
     }
     const strip = stripRef.current;
     if (strip && isWindowed && currentIndex >= 0) {
-      const targetCenter = currentIndex * ITEM_STRIDE_PX - (strip.clientWidth || viewportWidth) / 2 + 24;
+      const targetCenter =
+        leadWidth() + currentIndex * ITEM_STRIDE_PX - (strip.clientWidth || viewportWidth) / 2 + 24;
       const nextLeft = Math.max(0, targetCenter);
       if (typeof strip.scrollTo === 'function') {
-        strip.scrollTo({ left: nextLeft, behavior: 'smooth' });
+        strip.scrollTo({ left: nextLeft, behavior });
       } else {
         strip.scrollLeft = nextLeft;
       }
       setScrollLeft(nextLeft);
-      setCachedFilmstripScroll(currentUri, nextLeft);
+      setCachedFilmstripScroll(currentUri, held, nextLeft);
     }
-  }, [currentUri, currentIndex, isWindowed, viewportWidth]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUri, currentIndex, isWindowed, viewportWidth, windowId]);
 
   const visibleRange = useMemo(() => {
     if (!isWindowed) {
       return { start: 0, end: Math.max(0, siblings.length - 1) };
     }
-    const absScroll = Math.abs(scrollLeft);
+    const absScroll = Math.max(0, Math.abs(scrollLeft) - leadWidth());
     const firstVisible = Math.floor(absScroll / ITEM_STRIDE_PX);
     const visibleCount = Math.ceil(Math.max(200, viewportWidth) / ITEM_STRIDE_PX);
     const start = Math.max(0, firstVisible - WINDOW_OVERSCAN);
     const end = Math.min(siblings.length - 1, firstVisible + visibleCount + WINDOW_OVERSCAN);
     return { start, end };
-  }, [isWindowed, scrollLeft, viewportWidth, siblings.length]);
+    // The note about earlier images is there or not with the window: `windowId` covers it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isWindowed, scrollLeft, viewportWidth, siblings.length, windowId]);
 
-  if (siblings.length <= 1) return null;
+  if (held.total <= 1) return null;
 
   const leadingPad = isWindowed ? visibleRange.start * ITEM_STRIDE_PX : 0;
   const trailingPad = isWindowed
@@ -175,6 +222,8 @@ export function ImageFilmstrip({
   const visibleItems = isWindowed
     ? siblings.slice(visibleRange.start, visibleRange.end + 1)
     : siblings;
+  const moreBefore = held.start;
+  const moreAfter = Math.max(0, held.total - held.start - siblings.length);
 
   function handleWheel(e: WheelEvent<HTMLDivElement>) {
     const strip = stripRef.current;
@@ -185,7 +234,7 @@ export function ImageFilmstrip({
       const delta = e.deltaY * (e.deltaMode === 1 ? 28 : 1);
       strip.scrollLeft += delta;
       setScrollLeft(strip.scrollLeft);
-      setCachedFilmstripScroll(currentUri, strip.scrollLeft);
+      setCachedFilmstripScroll(currentUri, held, strip.scrollLeft);
     }
   }
 
@@ -218,11 +267,19 @@ export function ImageFilmstrip({
         onScroll={(e) => {
           const next = e.currentTarget.scrollLeft;
           setScrollLeft(next);
-          setCachedFilmstripScroll(currentUri, next);
+          setCachedFilmstripScroll(currentUri, held, next);
         }}
         onWheel={handleWheel}
-        className="flex h-full min-w-0 flex-1 items-center overflow-x-auto px-3 py-1.5"
+        className="flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-3 py-1.5"
       >
+        {moreBefore > 0 && (
+          <MoreImages
+            chipRef={moreBeforeRef}
+            count={moreBefore}
+            label={t('image_viewer.filmstrip_more_before', { count: moreBefore })}
+            testId="image-filmstrip-more-before"
+          />
+        )}
         <div
           className="flex shrink-0 items-center gap-1.5"
           style={
@@ -261,6 +318,13 @@ export function ImageFilmstrip({
             );
           })}
         </div>
+        {moreAfter > 0 && (
+          <MoreImages
+            count={moreAfter}
+            label={t('image_viewer.filmstrip_more_after', { count: moreAfter })}
+            testId="image-filmstrip-more-after"
+          />
+        )}
       </div>
     </div>
   );

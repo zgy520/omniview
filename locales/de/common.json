@@ -147,6 +147,7 @@
     "placeholder_desc": "Keine Werbung im Lesebereich. Mit Pro dauerhaft ausblenden."
   },
   "text_viewer": {
+    "gzip_incomplete": "{reason, select, budget {Speichergrenze beim Entpacken erreicht.} truncated {Der gzip-Datenstrom endet vorzeitig.} other {Die gzip-Prüfung ist fehlgeschlagen.}} Nur der entpackte Teil wird angezeigt und durchsucht.",
     "encoding": "Kodierung",
     "wrap_on": "Umbruch ein",
     "wrap_off": "Umbruch aus",
@@ -524,7 +525,17 @@
     "csv_sort_pending": "Gesamte Datei wird sortiert…",
     "csv_sort_budget_exceeded": "Gesamtsortierung übersprungen (Zeilen-/Speicherlimit überschritten)",
     "csv_oversized_skipped": "{count, number} zu große Datensätze übersprungen (>32 KiB/512 Spalten/64 KiB); Filter/Statistik ggf. unvollständig",
-    "csv_col_stats_range": "· Min {min} · Max {max}"
+    "csv_col_stats_range": "· Min {min} · Max {max}",
+    "csv_number_format_label": "Zahlen",
+    "csv_number_format_hint": "Schreibweise der Zahlen in dieser Datei. Gilt für die Sortierung und die Spaltenstatistik.",
+    "csv_number_format_auto": "Automatisch",
+    "csv_number_format_dot": "1,234.56",
+    "csv_number_format_comma": "1.234,56",
+    "csv_numbers_ambiguous": "{count, number} Wert(e) wie 1,234 nicht als Zahl gezählt. Zahlenformat wählen.",
+    "csv_numbers_mixed": "Diese Spalte mischt 1,234.56 und 1.234,56. {count, number} Wert(e) nicht gezählt. Zahlenformat wählen.",
+    "csv_stats_pending": "Spalte wird berechnet…",
+    "csv_sort_fallback": "Nicht in Sprachreihenfolge",
+    "csv_sort_fallback_tooltip": "Auf diesem System gibt es keine Sortierregeln für die Sprache der Oberfläche. Text wird nach Zeichencode sortiert, ohne Unterschied zwischen Groß- und Kleinschreibung, Ziffernfolgen nach ihrem Wert."
   },
   "image_viewer": {
     "prev": "Zurück",
@@ -603,7 +614,13 @@
     "loading": "Bild wird geladen...",
     "more_tools": "Weitere Bildwerkzeuge",
     "zoom_presets": "Zoom-Voreinstellungen",
-    "retry": "Erneut versuchen"
+    "retry": "Erneut versuchen",
+    "siblings_truncated": "Liste unvollständig",
+    "siblings_truncated_tooltip": "Dieser Ordner enthält mehr Einträge, als auf einmal geprüft werden. Benachbarte Bilder fehlen möglicherweise in der Liste.",
+    "sort_fallback": "Nicht in Sprachreihenfolge",
+    "sort_fallback_tooltip": "Auf diesem System gibt es keine Sortierregeln für die Sprache der Oberfläche. Namen werden nach Zeichencode sortiert, ohne Unterschied zwischen Groß- und Kleinschreibung, Ziffernfolgen nach ihrem Wert.",
+    "filmstrip_more_before": "{count, plural, one {# weiteres Bild davor} other {# weitere Bilder davor}}",
+    "filmstrip_more_after": "{count, plural, one {# weiteres Bild danach} other {# weitere Bilder danach}}"
   },
   "epub_viewer": {
     "toc_toggle": "Inhalt",
@@ -780,6 +797,7 @@
     "install_failed": "PDF-Engine konnte nicht installiert oder verifiziert werden"
   },
   "pdf_viewer": {
+    "overview": "Seitenübersicht",
     "sidebar_none": "Seitenleiste ausblenden",
     "sidebar_outline": "Gliederung",
     "sidebar_thumbs": "Miniaturen",

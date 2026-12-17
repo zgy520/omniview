@@ -1,3 +1,5 @@
+mod boot_trace;
+mod collation;
 mod commands;
 mod dpapi;
 mod host;
@@ -32,6 +34,7 @@ use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut boot = boot_trace::BootTrace::start_if_requested();
     tauri::Builder::default()
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("nav-guard")
@@ -103,16 +106,20 @@ pub fn run() {
             protocols::handle_asset_protocol,
         )
         .register_asynchronous_uri_scheme_protocol("omniview-epub", protocols::handle_epub_protocol)
-        .setup(|app| {
+        .setup(move |app| {
+            // Tauri creates the configured window and its WebView before it calls this hook.
+            boot_trace::stage(&mut boot, "window_and_webview");
             commands::pdf::sweep_stale_attachment_dirs(
                 &std::env::temp_dir().join("omniview-attachments"),
                 std::process::id(),
             );
+            boot_trace::stage(&mut boot, "attachment_sweep");
             let handle = app.handle().clone();
             let host = Arc::new(
                 WindowsDesktopHost::from_app(&handle)
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
+            boot_trace::stage(&mut boot, "host");
             let sink = Arc::new(TauriEventSink::new(handle.clone()));
             // PDF parsing must run out-of-process. If the executable path
             // cannot be resolved we degrade to in-process parsing, but never
@@ -130,6 +137,7 @@ pub fn run() {
                 create_desktop_engine_with_pdf_worker(host, sink, pdf_worker)
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
+            boot_trace::stage(&mut boot, "engine");
             let initial_hotkey = engine
                 .prefs_get(SNAPSHOT_HOTKEY_PREF_KEY)
                 .ok()
@@ -140,6 +148,7 @@ pub fn run() {
             let hotkey_manager = Arc::new(GlobalHotkeyManager::start(&initial_hotkey, move || {
                 let _ = commands::snapshot::launch_system_snapshot_overlay(&hotkey_app);
             }));
+            boot_trace::stage(&mut boot, "hotkey");
             let launch_uris = resolve_launch_uris();
             app.manage(AppState {
                 engine,
@@ -154,6 +163,10 @@ pub fn run() {
                 snapshot_scroll: Mutex::new(None),
                 hotkey_manager,
             });
+            boot_trace::stage(&mut boot, "state");
+            if let Some(trace) = boot.take() {
+                trace.finish();
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

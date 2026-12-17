@@ -2,8 +2,6 @@ import type {
   ImageCheckerMode,
   ImageDocumentInfo,
   ImageFitKind,
-  ImageSiblingItem,
-  ImageSiblingSortMode,
   ImageStageBackdrop,
   ImageTabViewState,
 } from '../../types/image';
@@ -67,24 +65,6 @@ export function screenPointToImagePixel(
     x: Math.min(info.width - 1, Math.max(0, Math.floor(lx))),
     y: Math.min(info.height - 1, Math.max(0, Math.floor(ly))),
   };
-}
-
-export function sortImageSiblings(
-  items: ImageSiblingItem[],
-  sortMode: ImageSiblingSortMode,
-  locale: string,
-): ImageSiblingItem[] {
-  const collator = new Intl.Collator(locale, { numeric: true, sensitivity: 'base' });
-  return [...items].sort((a, b) => {
-    if (sortMode === 'mtime_desc') {
-      const diff = (b.modified_at ?? 0) - (a.modified_at ?? 0);
-      if (diff !== 0) return diff;
-    } else if (sortMode === 'size_desc') {
-      const diff = (b.size_bytes ?? 0) - (a.size_bytes ?? 0);
-      if (diff !== 0) return diff;
-    }
-    return collator.compare(a.display_name, b.display_name);
-  });
 }
 
 export function clampImageScale(s: number, floor: number = MIN_IMAGE_SCALE): number {

@@ -18,6 +18,7 @@ import type { OfficeDocumentInfo } from '../types/office';
 import type { PdfDocumentInfo } from '../types/pdf';
 import { frameWindows } from './support/frames';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { mockImageSiblings } from './support/imageSiblings';
 import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 
 const imageTab: DocOpenResponse = {
@@ -309,7 +310,7 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    mockImageSiblings([]);
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>

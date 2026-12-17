@@ -17,6 +17,7 @@ import type { EpubBookInfo, EpubChapterContent } from '../types/epub';
 import type { OfficeDocumentInfo } from '../types/office';
 import type { PdfDocumentInfo } from '../types/pdf';
 import { frameScreen } from './support/frames';
+import { mockImageSiblings } from './support/imageSiblings';
 import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 
 const txtTab: DocOpenResponse = {
@@ -646,7 +647,7 @@ describe('S4 unified F3/Shift+F3, Ctrl+P print, Alt+Enter properties/EXIF, and s
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    mockImageSiblings([]);
 
     render(
       <I18nextProvider i18n={i18n}>

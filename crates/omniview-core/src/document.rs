@@ -3,6 +3,7 @@ use crate::error::AppError;
 use crate::event::{CancelToken, EventSink};
 use crate::uri::ResourceUri;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,6 +37,72 @@ pub struct LiveResourceStat {
 pub trait ReadSeek: Read + Seek {}
 impl<T: Read + Seek> ReadSeek for T {}
 
+/// One child of a directory as a scan reports it: enough to filter and order the children,
+/// without an identity URI for each of them.
+#[derive(Debug, Clone, Copy)]
+pub struct DirChild<'a> {
+    pub name: &'a str,
+    pub kind: ResourceKind,
+    /// The child is a link: its identity is that of the resource it leads to, which only
+    /// the source can work out.
+    pub is_link: bool,
+    pub size_bytes: Option<u64>,
+    pub modified_at: Option<i64>,
+}
+
+/// How a directory scan ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirScan {
+    /// The directory has more children than the scan was allowed to examine, so some were
+    /// never visited.
+    pub truncated: bool,
+}
+
+fn scan_cancelled() -> AppError {
+    AppError::internal("directory scan cancelled")
+}
+
+/// `scan_dir` for a source that can only list: visits what `list` returns.
+fn scan_listing(
+    listing: Vec<VfsEntry>,
+    max_children: usize,
+    cancel: &CancelToken,
+    visit: &mut dyn FnMut(DirChild<'_>),
+) -> Result<DirScan, AppError> {
+    for (examined, entry) in listing.iter().enumerate() {
+        if examined == max_children {
+            return Ok(DirScan { truncated: true });
+        }
+        if examined % 256 == 0 && cancel.is_cancelled() {
+            return Err(scan_cancelled());
+        }
+        visit(DirChild {
+            name: &entry.name,
+            kind: entry.kind,
+            // A listing gives every child its identity URI, so nothing is left to work out.
+            is_link: false,
+            size_bytes: entry.size_bytes,
+            modified_at: entry.modified_at,
+        });
+    }
+    Ok(DirScan { truncated: false })
+}
+
+/// `child_uris` for a source that can only list: looks the names up in what `list` returns.
+fn uris_from_listing(
+    listing: Vec<VfsEntry>,
+    children: &[DirChild<'_>],
+) -> Vec<Option<ResourceUri>> {
+    let by_name: HashMap<&str, &ResourceUri> = listing
+        .iter()
+        .map(|entry| (entry.name.as_str(), &entry.uri))
+        .collect();
+    children
+        .iter()
+        .map(|child| by_name.get(child.name).map(|uri| (*uri).clone()))
+        .collect()
+}
+
 pub trait ResourceHandle: Send + Sync {
     fn uri(&self) -> &ResourceUri;
     /// Returns `Some` only when direct local memory-mapping is safe; `None` for remote/virtual streams.
@@ -56,6 +123,32 @@ pub trait VfsProvider: Send + Sync {
     fn scheme(&self) -> &'static str;
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
     fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
+    /// Visits the children of `dir_uri` in the order the source enumerates them, without
+    /// sorting or keeping any: the caller decides what to retain, so a directory far larger
+    /// than one listing may hold can still be gone through. Stops, reporting `truncated`,
+    /// once `max_children` children have been examined. The default visits what `list_dir`
+    /// returns, bounds included.
+    fn scan_dir(
+        &self,
+        dir_uri: &ResourceUri,
+        max_children: usize,
+        cancel: &CancelToken,
+        visit: &mut dyn FnMut(DirChild<'_>),
+    ) -> Result<DirScan, AppError> {
+        scan_listing(self.list_dir(dir_uri)?, max_children, cancel, visit)
+    }
+    /// The identity URIs of children of `dir_uri` as a scan reported them, in the order
+    /// given: the URIs `stat` and `list_dir` report for them. They are worked out from what
+    /// the scan said, without looking at each child again, so a child removed since the scan
+    /// still gets the URI it had. `None` for a child the source cannot name. The default
+    /// looks the names up in what `list_dir` returns.
+    fn child_uris(
+        &self,
+        dir_uri: &ResourceUri,
+        children: &[DirChild<'_>],
+    ) -> Result<Vec<Option<ResourceUri>>, AppError> {
+        Ok(uris_from_listing(self.list_dir(dir_uri)?, children))
+    }
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
     /// Opens `uri` only if its canonical location stays inside `base_dir_uri`
     /// (symlink/junction escape check for document-relative resources).
@@ -87,6 +180,24 @@ pub trait VfsWriter: Send + Sync {
 pub trait VfsAccessor: Send + Sync {
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
     fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
+    /// See [`VfsProvider::scan_dir`].
+    fn scan_dir(
+        &self,
+        dir_uri: &ResourceUri,
+        max_children: usize,
+        cancel: &CancelToken,
+        visit: &mut dyn FnMut(DirChild<'_>),
+    ) -> Result<DirScan, AppError> {
+        scan_listing(self.list_dir(dir_uri)?, max_children, cancel, visit)
+    }
+    /// See [`VfsProvider::child_uris`].
+    fn child_uris(
+        &self,
+        dir_uri: &ResourceUri,
+        children: &[DirChild<'_>],
+    ) -> Result<Vec<Option<ResourceUri>>, AppError> {
+        Ok(uris_from_listing(self.list_dir(dir_uri)?, children))
+    }
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
     fn open_read_within(
         &self,

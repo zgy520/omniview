@@ -147,6 +147,7 @@
     "placeholder_desc": "閲覧画面には広告を表示しません。Pro で非表示にできます。"
   },
   "text_viewer": {
+    "gzip_incomplete": "{reason, select, budget {gzip 展開用メモリの上限に達しました。} truncated {gzip データが途中で終了しました。} other {gzip の検証に失敗しました。}}展開できた部分のみ表示・検索します。",
     "encoding": "文字コード",
     "wrap_on": "折り返しあり",
     "wrap_off": "折り返しなし",
@@ -524,7 +525,17 @@
     "csv_sort_pending": "ファイル全体を並べ替え中…",
     "csv_sort_budget_exceeded": "行数またはメモリ上限を超えたため全体並べ替えを中止しました",
     "csv_oversized_skipped": "上限超過の {count, number} 件（>32 KiB/512 列/64 KiB）をスキップしました。検索・統計から漏れる場合があります",
-    "csv_col_stats_range": "· 最小 {min} · 最大 {max}"
+    "csv_col_stats_range": "· 最小 {min} · 最大 {max}",
+    "csv_number_format_label": "数値の書式",
+    "csv_number_format_hint": "このファイルでの数値の書き方。並べ替えと列の統計に使います。",
+    "csv_number_format_auto": "自動",
+    "csv_number_format_dot": "1,234.56",
+    "csv_number_format_comma": "1.234,56",
+    "csv_numbers_ambiguous": "1,234 のような値 {count, number} 件は解釈が定まらないため、数値として集計していません。数値の書式を選んでください。",
+    "csv_numbers_mixed": "この列には 1,234.56 と 1.234,56 の両方の書き方があります。{count, number} 件は集計していません。数値の書式を選んでください。",
+    "csv_stats_pending": "列を集計中…",
+    "csv_sort_fallback": "言語の並び順ではありません",
+    "csv_sort_fallback_tooltip": "このシステムには表示言語の並べ替え規則がありません。文字は文字コード順（大文字と小文字は区別せず、数字の並びは数値順）で並べています。"
   },
   "image_viewer": {
     "prev": "前へ",
@@ -603,7 +614,13 @@
     "loading": "画像を読み込み中...",
     "more_tools": "その他の画像ツール",
     "zoom_presets": "ズームプリセット",
-    "retry": "再試行"
+    "retry": "再試行",
+    "siblings_truncated": "一覧は一部のみ",
+    "siblings_truncated_tooltip": "このフォルダーには一度に調べられる数を超える項目があります。前後の画像の一部が一覧にない可能性があります。",
+    "sort_fallback": "言語の並び順ではありません",
+    "sort_fallback_tooltip": "このシステムには表示言語の並べ替え規則がありません。名前は文字コード順（大文字と小文字は区別せず、数字の並びは数値順）で並べています。",
+    "filmstrip_more_before": "この前にさらに {count, number} 枚の画像",
+    "filmstrip_more_after": "この後にさらに {count, number} 枚の画像"
   },
   "epub_viewer": {
     "toc_toggle": "目次",
@@ -780,6 +797,7 @@
     "install_failed": "PDF エンジンの導入または検証に失敗しました"
   },
   "pdf_viewer": {
+    "overview": "ページ一覧",
     "sidebar_none": "サイドバーを隠す",
     "sidebar_outline": "目次",
     "sidebar_thumbs": "サムネイル",

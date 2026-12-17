@@ -1,4 +1,4 @@
-use crate::csv::{CsvIndex, CsvWindowArgs, CsvWindowMeta};
+use crate::csv::{CsvIndex, CsvWindowArgs, CsvWindowMeta, Finished, Heavy, Work};
 use crate::encoding::{
     canonical_selected_name, detect_encoding_from_handle, normalize_encoding_name,
     SUPPORTED_ENCODINGS,
@@ -13,11 +13,12 @@ use crate::search::{
     emit_search_outcome, find_next_large_indexed, find_next_small, search_large_handle,
     search_small_buffer, SearchOutcome, SearchParams,
 };
+use crate::source::{self, CrSource, GzipStatus, BLOCK};
 use omniview_core::{
     AnchorCoordinate, AppError, AssetPayload, AssetProvider, BookmarkPreview, CancelToken,
-    DocumentCapabilities, DocumentMetadata, DocumentSession, EngineEvent, ErrorCode, EventSink,
-    InvokeContext, LiveResourceStat, OutlineNode, ResourceHandle, TextChunk, VfsAccessor,
-    WorkPriority, WorkScheduler,
+    CollationService, DocumentCapabilities, DocumentMetadata, DocumentSession, EngineEvent,
+    ErrorCode, EventSink, InvokeContext, LiveResourceStat, OutlineNode, ResourceHandle, TextChunk,
+    VfsAccessor, WorkPriority, WorkScheduler,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{Read, SeekFrom};
@@ -43,6 +44,9 @@ pub struct TextDocumentInfo {
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub line_ending: TextLineEnding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub gzip: Option<GzipStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +140,8 @@ pub const MARKDOWN_HTML_ASSET: &str = "md-html";
 
 pub struct TextViewerSession {
     handle: Arc<dyn ResourceHandle>,
+    gzip: Option<GzipStatus>,
+    cr_only: bool,
     mime_or_ext: String,
     storage: RwLock<TextStorage>,
     /// Bumped (under the storage write lock) on every change of the decoded content.
@@ -149,6 +155,8 @@ pub struct TextViewerSession {
     vfs: Option<Arc<dyn VfsAccessor>>,
     insights: Option<Arc<dyn TextInsightsPort>>,
     scheduler: Option<Arc<WorkScheduler>>,
+    /// Orders text by the rules of a language; the built-in order until the shell provides one.
+    collation: Arc<CollationService>,
     /// Cancel token of the current background index job, if any; a new job
     /// (encoding switch, rotation) cancels the previous one.
     index_cancel: Mutex<Option<CancelToken>>,
@@ -412,8 +420,35 @@ impl TextViewerSession {
     pub(crate) fn set_scheduler(&mut self, scheduler: Arc<WorkScheduler>) {
         self.scheduler = Some(scheduler);
     }
+
+    pub(crate) fn set_collation(&mut self, collation: Arc<CollationService>) {
+        self.collation = collation;
+    }
     pub fn open(handle: Arc<dyn ResourceHandle>, mime_or_ext: &str) -> Result<Self, AppError> {
-        let ext_lower = mime_or_ext.to_ascii_lowercase();
+        let mut ext_lower = mime_or_ext.to_ascii_lowercase();
+        let (handle, gzip) = if ext_lower == "gz" {
+            let title = handle
+                .uri()
+                .as_str()
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default()
+                .rsplit('/')
+                .next()
+                .unwrap_or_default();
+            let inner = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
+            ext_lower = inner
+                .rsplit_once('.')
+                .map_or("txt", |(_, ext)| ext)
+                .to_ascii_lowercase();
+            if ext_lower == "tar" {
+                return Err(AppError::unsupported_format());
+            }
+            let (expanded, status) = source::expand(handle.as_ref())?;
+            (expanded, Some(status))
+        } else {
+            (handle, None)
+        };
         let is_markdown = matches!(ext_lower.as_str(), "md" | "markdown");
         let is_csv = matches!(ext_lower.as_str(), "csv" | "tsv");
 
@@ -421,9 +456,17 @@ impl TextViewerSession {
         let size_hint = live_stat
             .map(|s| s.size_bytes)
             .or_else(|| handle.size_bytes());
-        let sample = read_sample(handle.as_ref(), 64 * 1024)?;
+        let sample = read_sample(handle.as_ref(), BLOCK)?;
         let detected_encoding =
             detect_encoding_from_handle(handle.as_ref(), &sample, size_hint).to_string();
+        let mode = crate::index::NewlineMode::from_encoding(&detected_encoding);
+        let cr_only =
+            crate::index::detect_line_ending(&sample, &detected_encoding) == TextLineEnding::Cr;
+        let handle: Arc<dyn ResourceHandle> = if cr_only {
+            Arc::new(CrSource(handle, mode))
+        } else {
+            handle
+        };
 
         let is_small = size_hint
             .map(|sz| sz < SMALL_FILE_THRESHOLD)
@@ -433,7 +476,7 @@ impl TextViewerSession {
             let already_complete = size_hint
                 .map(|sz| sz <= (64 * 1024) && sz as usize == sample.len())
                 .unwrap_or_else(|| sample.len() < 64 * 1024);
-            let all_bytes = if already_complete {
+            let all_bytes = if already_complete && !cr_only {
                 sample
             } else {
                 let mut reader = handle.open_reader()?;
@@ -453,6 +496,8 @@ impl TextViewerSession {
             let small = SmallTextStorage::from_bytes(all_bytes, detected_encoding.clone());
             return Ok(Self {
                 handle,
+                gzip,
+                cr_only,
                 mime_or_ext: ext_lower,
                 storage: RwLock::new(TextStorage::Small(small)),
                 content_rev: AtomicU64::new(0),
@@ -465,6 +510,7 @@ impl TextViewerSession {
                 vfs: None,
                 insights: None,
                 scheduler: None,
+                collation: Arc::new(CollationService::fallback_only()),
                 index_cancel: Mutex::new(None),
             });
         }
@@ -479,6 +525,8 @@ impl TextViewerSession {
             LargeTextStorage::open(Arc::clone(&handle), file_size, detected_encoding.clone())?;
         Ok(Self {
             handle,
+            gzip,
+            cr_only,
             mime_or_ext: ext_lower,
             storage: RwLock::new(TextStorage::Large(Arc::new(large))),
             content_rev: AtomicU64::new(0),
@@ -491,16 +539,33 @@ impl TextViewerSession {
             vfs: None,
             insights: None,
             scheduler: None,
+            collation: Arc::new(CollationService::fallback_only()),
             index_cancel: Mutex::new(None),
         })
     }
 
+    /// A window of CSV records, with the sort and the column statistics the request asks for.
+    ///
+    /// For a file read from disk in chunks those two are computed on a worker, not in this
+    /// call: the answer says `pending` until a later request finds them ready, and scrolling
+    /// keeps working meanwhile. Asking for another column or format, a change of the content,
+    /// or closing the document cancels the work.
     pub fn csv_window(
-        &self,
+        self: &Arc<Self>,
         args: CsvWindowArgs,
-        cancel: &CancelToken,
+        ctx: &InvokeContext<'_>,
     ) -> Result<CsvWindowMeta, AppError> {
-        if !self.is_csv || !matches!(args.delimiter, ',' | ';' | '\t') || args.filter.len() > 8192 {
+        let locale_ok = args.collation_locale.as_deref().is_none_or(|locale| {
+            locale.len() <= 64
+                && locale
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+        if !self.is_csv
+            || !matches!(args.delimiter, ',' | ';' | '\t')
+            || args.filter.len() > 8192
+            || !locale_ok
+        {
             return Err(AppError::unsupported_format());
         }
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
@@ -511,18 +576,73 @@ impl TextViewerSession {
             TextStorage::Large(s) => (s.snapshot_stats().2, s.file_size()),
         };
         let needle = args.filter.trim().to_string();
-        if !csv
-            .as_ref()
-            .is_some_and(|c| c.same(rev, args.delimiter, &needle))
-        {
-            *csv = Some(Box::new(CsvIndex::new(rev, &enc, args.delimiter, needle)));
+        let index = match &mut *csv {
+            Some(index) if index.same(rev, args.delimiter, &needle) => index,
+            slot => slot.insert(Box::new(CsvIndex::new(rev, &enc, args.delimiter, needle))),
+        };
+        // A small file is in memory and quick to go through; a large one is read from disk.
+        let (heavy, large) = match &*storage {
+            TextStorage::Small(_) => (Heavy::Inline(&self.collation), None),
+            TextStorage::Large(large) => (Heavy::Deferred, Some(Arc::clone(large))),
+        };
+        let outcome = index.window(size, &args, &ctx.cancel, heavy, |off, n| match &*storage {
+            TextStorage::Small(s) => Ok(s.raw_bytes()[off as usize..off as usize + n].to_vec()),
+            TextStorage::Large(s) => s.read_range(off, n),
+        })?;
+        drop(csv);
+        drop(storage);
+        if let Some(large) = large {
+            for work in outcome.work {
+                self.spawn_csv_work(ctx.doc_id, &large, work);
+            }
         }
-        csv.as_mut()
-            .unwrap()
-            .window(size, &args, cancel, |off, n| match &*storage {
-                TextStorage::Small(s) => Ok(s.raw_bytes()[off as usize..off as usize + n].to_vec()),
-                TextStorage::Large(s) => s.read_range(off, n),
-            })
+        Ok(outcome.meta)
+    }
+
+    /// Runs CSV work on a worker and delivers its result to the index that asked for it.
+    fn spawn_csv_work(self: &Arc<Self>, doc_id: u64, large: &Arc<LargeTextStorage>, work: Work) {
+        // The worker must not keep a closed document alive: it holds the bytes, not the session.
+        let session = Arc::downgrade(self);
+        let large = Arc::clone(large);
+        let collation = Arc::clone(&self.collation);
+        let cancel = work.cancel_token();
+        let job = move || {
+            let finished = work.run(&collation, &mut |off, n| large.read_range(off, n));
+            if let Some(session) = session.upgrade() {
+                session.finish_csv_work(finished);
+            }
+        };
+        // The scheduler takes the job by value and drops it when its queue is full. The job
+        // waits in a shared slot so that it can still run on a thread of its own then.
+        let slot = Arc::new(Mutex::new(Some(job)));
+        let queued = self.scheduler.as_ref().is_some_and(|scheduler| {
+            let slot = Arc::clone(&slot);
+            scheduler
+                .submit_for_doc(
+                    Some(doc_id),
+                    WorkPriority::Viewport,
+                    Some(cancel),
+                    move || {
+                        let job = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+                        if let Some(job) = job {
+                            job();
+                        }
+                    },
+                )
+                .is_ok()
+        });
+        if !queued {
+            let job = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+            if let Some(job) = job {
+                std::thread::spawn(job);
+            }
+        }
+    }
+
+    fn finish_csv_work(&self, finished: Finished) {
+        if let Some(index) = self.csv.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            index.finish(finished);
+        }
     }
 
     pub fn info(&self) -> TextDocumentInfo {
@@ -572,7 +692,12 @@ impl TextViewerSession {
             is_csv: self.is_csv,
             file_size,
             indexed_bytes,
-            line_ending,
+            line_ending: if self.cr_only {
+                TextLineEnding::Cr
+            } else {
+                line_ending
+            },
+            gzip: self.gzip,
         }
     }
 
@@ -952,7 +1077,7 @@ impl TextViewerSession {
         sink: &dyn EventSink,
     ) -> Result<SearchOutcome, AppError> {
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        match &*storage {
+        let mut result = match &*storage {
             TextStorage::Small(small) => {
                 let params = SearchParams {
                     encoding: small.encoding(),
@@ -986,7 +1111,11 @@ impl TextViewerSession {
                 };
                 search_large_handle(large.handle().as_ref(), &params, cancel, sink)
             }
-        }
+        }?;
+        result.partial |= self
+            .gzip
+            .is_some_and(|status| status != GzipStatus::Complete);
+        Ok(result)
     }
 
     pub fn read_context_lines(
@@ -1112,6 +1241,9 @@ impl TextViewerSession {
     }
 
     pub fn poll_tail(&self) -> Result<TextTailPollResponse, AppError> {
+        if self.gzip.is_some() {
+            return Ok(self.unchanged_tail_response());
+        }
         let stat_res = self.handle.live_stat();
         let new_stat = match stat_res {
             Ok(Some(st)) => st,
@@ -1853,7 +1985,7 @@ impl DocumentSession for TextViewerSession {
             CsvWindowArgs::ACTION => {
                 let args = serde_json::from_value(payload)
                     .map_err(|_| AppError::internal("csv_window_args"))?;
-                to_json(serde_json::to_value(self.csv_window(args, &ctx.cancel)?))
+                to_json(serde_json::to_value(self.csv_window(args, ctx)?))
             }
             ReadViewportArgs::ACTION => {
                 let args: ReadViewportArgs = serde_json::from_value(payload)
@@ -2070,6 +2202,183 @@ mod tests {
     impl EventSink for SinkCollector {
         fn emit(&self, event: EngineEvent) {
             self.0.lock().unwrap().push(event);
+        }
+    }
+
+    fn log_session(data: Vec<u8>, ext: &str) -> Result<TextViewerSession, AppError> {
+        TextViewerSession::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse(&format!("file:///history.log.{ext}")).unwrap(),
+                data: Arc::new(data),
+            }),
+            ext,
+        )
+    }
+
+    fn gzip_bytes(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn history_cr_and_gzip_match_plain_log_search_and_offsets() {
+        for size in [
+            BLOCK,
+            SMALL_FILE_THRESHOLD as usize - 1,
+            SMALL_FILE_THRESHOLD as usize,
+            SMALL_FILE_THRESHOLD as usize + 1,
+        ] {
+            let mut raw = b"head\r".to_vec();
+            let tail = "\r中文 needle\rfinal".as_bytes();
+            raw.resize(size - tail.len(), b'x');
+            raw.extend(tail);
+            let mut gzip = gzip_bytes(&raw[..BLOCK - 1]);
+            gzip.extend(gzip_bytes(&raw[BLOCK - 1..]));
+            for session in [
+                log_session(raw, "log").unwrap(),
+                log_session(gzip, "gz").unwrap(),
+            ] {
+                let cancel = CancelToken::new();
+                session.complete_background_index(&cancel).unwrap();
+                let info = session.info();
+                assert_eq!(
+                    (info.total_lines, info.file_size, info.line_ending),
+                    (4, size as u64, TextLineEnding::Cr)
+                );
+                let lines = session.read_context_lines(2, 1, 1, 0, 100).unwrap();
+                assert_eq!(lines[1].byte_offset, (size - tail.len() + 1) as u64);
+                assert_eq!(lines[1].text, "中文 needle");
+                assert_eq!(lines[2].text, "final");
+                assert_eq!(
+                    session
+                        .find_next_occurrence("final", 0, false, true)
+                        .unwrap(),
+                    Some(3)
+                );
+                let hits = session
+                    .search(
+                        "needle",
+                        "",
+                        true,
+                        false,
+                        1,
+                        1,
+                        &cancel,
+                        &SinkCollector(Mutex::default()),
+                    )
+                    .unwrap();
+                assert_eq!(hits.total_hits, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn history_utf16_cr_and_progress_carriage_returns() {
+        for big in [false, true] {
+            let raw = "\u{feff}甲\r乙\r末"
+                .encode_utf16()
+                .flat_map(|c| {
+                    if big {
+                        c.to_be_bytes()
+                    } else {
+                        c.to_le_bytes()
+                    }
+                })
+                .collect::<Vec<_>>();
+            let session = log_session(gzip_bytes(&raw), "gz").unwrap();
+            assert_eq!(session.info().gzip, Some(GzipStatus::Complete));
+            let lines = session.read_viewport(0, 5, 0, 80).unwrap().lines;
+            assert_eq!(lines.len(), 3);
+            assert_eq!((lines[1].text.as_str(), lines[1].byte_offset), ("乙", 6));
+        }
+        let session = log_session(b"1%\r2%\r\nend".to_vec(), "log").unwrap();
+        assert_eq!(session.info().line_ending, TextLineEnding::Crlf);
+        assert_eq!(session.info().total_lines, 2);
+    }
+
+    #[test]
+    #[ignore = "manual benchmark; run tests/bench/history_log_bench.py"]
+    fn bench_history_log() {
+        use std::time::Instant;
+        let path = std::path::PathBuf::from(std::env::var_os("OV_HISTORY_LOG").unwrap());
+        let ext = path.extension().unwrap().to_str().unwrap().to_owned();
+        let uri = ResourceUri::parse(&format!("file:///history.log.{ext}")).unwrap();
+        let source: Arc<dyn ResourceHandle> = Arc::new(DynamicFileHandle { uri, path });
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let session = TextViewerSession::open(source.clone(), &ext).unwrap();
+        let open = ms(start);
+        assert_eq!(
+            session.read_viewport(0, 60, 0, 300).unwrap().lines.len(),
+            60
+        );
+        let first = ms(start);
+        let jump = || {
+            let start = Instant::now();
+            let rows = session.read_context_lines(499_999, 1, 1, 0, 300).unwrap();
+            assert!(rows
+                .iter()
+                .any(|line| line.line_number == 499_999 && line.text.contains("needle")));
+            ms(start)
+        };
+        let start = Instant::now();
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+        jump();
+        let deep = ms(start);
+        let repeated = jump();
+        assert_eq!(
+            session
+                .find_next_occurrence("needle", 0, false, true)
+                .unwrap(),
+            Some(499_999)
+        );
+        drop(session);
+        let inflate = if ext == "gz" {
+            let start = Instant::now();
+            let (_data, status) = source::expand(source.as_ref()).unwrap();
+            assert_eq!(status, GzipStatus::Complete);
+            ms(start)
+        } else {
+            0.0
+        };
+        println!(
+            "OV_HISTORY_JSON={}",
+            serde_json::json!({"open_ms":open,"first_ms":first,"index_and_jump_ms":deep,"repeat_ms":repeated,"inflate_separate_ms":inflate})
+        );
+    }
+
+    #[test]
+    fn history_invalid_streams_never_claim_a_complete_search() {
+        for invalid in [b"plain".to_vec(), gzip_bytes(b"\x00\x01"), gzip_bytes(b"")] {
+            assert!(log_session(invalid, "gz").is_err());
+        }
+        for status in [GzipStatus::Truncated, GzipStatus::Invalid] {
+            let mut bytes = gzip_bytes(b"one\ntwo");
+            if status == GzipStatus::Truncated {
+                bytes.pop();
+            } else {
+                *bytes.last_mut().unwrap() ^= 1;
+            }
+            let session = log_session(bytes, "gz").unwrap();
+            assert_eq!(session.info().gzip, Some(status));
+            assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Unchanged);
+            let found = session
+                .search(
+                    "two",
+                    "",
+                    true,
+                    false,
+                    1,
+                    2,
+                    &CancelToken::new(),
+                    &SinkCollector(Mutex::default()),
+                )
+                .unwrap();
+            assert_eq!((found.total_hits, found.partial), (1, true));
         }
     }
 
@@ -2826,5 +3135,159 @@ mod tests {
             saw_completed,
             "pre-cancelled search skipped by WorkScheduler must still emit search_completed"
         );
+    }
+
+    /// A CSV too large to be held in memory, with its number of data rows.
+    fn large_csv() -> (Vec<u8>, u64) {
+        let mut csv = String::from("id,score,label\n");
+        let mut rows = 0u64;
+        while csv.len() < SMALL_FILE_THRESHOLD as usize + 64 * 1024 {
+            rows += 1;
+            csv.push_str(&format!(
+                "{rows},{},label-{}\n",
+                (rows * 7919) % 100_000,
+                rows % 97
+            ));
+        }
+        (csv.into_bytes(), rows)
+    }
+
+    fn sorted_stats_args() -> CsvWindowArgs {
+        CsvWindowArgs {
+            start: 0,
+            source_line: None,
+            count: 4,
+            delimiter: ',',
+            filter: String::new(),
+            sort_col: Some(1),
+            sort_dir: Some(crate::csv::CsvSortDirection::Asc),
+            has_header: Some(true),
+            stats_col: Some(1),
+            number_format: None,
+            collation_locale: Some("en".into()),
+        }
+    }
+
+    #[test]
+    fn csv_sort_and_stats_of_a_large_file_run_on_a_worker_and_reach_later_requests() {
+        use crate::csv::{CsvSortStatus, CsvStatsStatus};
+        let (bytes, rows) = large_csv();
+        let uri = ResourceUri::parse("file:///D:/big.csv").unwrap();
+        let mut session = TextViewerSession::open(
+            Arc::new(MemHandle {
+                uri: uri.clone(),
+                data: Arc::new(bytes),
+            }),
+            "csv",
+        )
+        .expect("open csv");
+        session.set_scheduler(Arc::new(WorkScheduler::new(2)));
+        let session = Arc::new(session);
+        let ctx = InvokeContext {
+            doc_id: 5,
+            doc_uri: &uri,
+            request_id: 1,
+            cancel: CancelToken::new(),
+            sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+        };
+
+        let mut meta = session.csv_window(sorted_stats_args(), &ctx).unwrap();
+        while !meta.complete {
+            assert_eq!(meta.sort_status, CsvSortStatus::Pending);
+            meta = session.csv_window(sorted_stats_args(), &ctx).unwrap();
+        }
+        // The request that finishes the index hands the work to a worker and does not wait.
+        assert_eq!(meta.sort_status, CsvSortStatus::Pending);
+        assert_eq!(meta.stats_status, CsvStatsStatus::Pending);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            meta = session.csv_window(sorted_stats_args(), &ctx).unwrap();
+            if meta.sort_status == CsvSortStatus::Applied
+                && meta.stats_status == CsvStatsStatus::Ready
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker never delivered"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let stats = meta.col_stats.clone().expect("stats");
+        assert_eq!(stats.non_empty, rows);
+        assert_eq!(stats.min, Some(0.0));
+        let window = session
+            .read_asset(&format!("csv-window/{}", meta.asset_id), None, &ctx)
+            .expect("window asset");
+        let body: serde_json::Value = serde_json::from_slice(&window.bytes).unwrap();
+        // 7919 is prime, so the score is 0 exactly on the rows that are multiples of 100,000.
+        assert_eq!(body["rows"][0]["cells"][1], "0");
+        assert_eq!(body["rows"][0]["cells"][0], "100000");
+    }
+
+    #[test]
+    fn csv_work_of_a_closed_document_is_thrown_away_without_running() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        let (bytes, _) = large_csv();
+        let uri = ResourceUri::parse("file:///D:/closing.csv").unwrap();
+        // The only worker is kept busy, so the CSV work stays in the queue.
+        let scheduler = Arc::new(WorkScheduler::new(1));
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        scheduler
+            .submit(WorkPriority::FirstPaint, move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            })
+            .expect("occupy the worker");
+        started_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker started");
+
+        let mut session = TextViewerSession::open(
+            Arc::new(MemHandle {
+                uri: uri.clone(),
+                data: Arc::new(bytes),
+            }),
+            "csv",
+        )
+        .expect("open csv");
+        session.set_scheduler(Arc::clone(&scheduler));
+        let session = Arc::new(session);
+        let ctx = InvokeContext {
+            doc_id: 6,
+            doc_uri: &uri,
+            request_id: 1,
+            cancel: CancelToken::new(),
+            sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+        };
+        while !session
+            .csv_window(sorted_stats_args(), &ctx)
+            .unwrap()
+            .complete
+        {}
+        // The sort and the statistics wait behind the busy worker.
+        assert_eq!(scheduler.queued_len(), 2);
+        // Queued work holds the bytes of the document, never the document itself.
+        assert_eq!(Arc::strong_count(&session), 1);
+
+        let closed = Arc::downgrade(&session);
+        drop(session);
+        assert!(closed.upgrade().is_none());
+
+        // Closing cancelled both: once the worker is free they are discarded, not run.
+        let discarded_before = scheduler.stats().purged_cancelled;
+        release_tx.send(()).expect("release the worker");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while scheduler.stats().purged_cancelled < discarded_before + 2 {
+            assert!(
+                Instant::now() < deadline,
+                "work of a closed document was not discarded"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(scheduler.queued_len(), 0);
     }
 }

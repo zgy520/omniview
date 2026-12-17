@@ -8,6 +8,7 @@ import {
   IconCursorText,
   IconHand,
   IconLayout,
+  IconPixelGrid,
   IconPresentation,
   IconReadingGuide,
   IconRotateCcw,
@@ -59,6 +60,8 @@ export interface PdfViewerControlsProps {
   readingGuideBandPx: number;
   onCycleReadingGuideBand: () => void;
   onOpenPresentation: () => void;
+  onToggleOverview?: () => void;
+  overviewOpen?: boolean;
   currentPage: number;
   pageCount: number;
   currentPageLabel: string | undefined;
@@ -100,6 +103,8 @@ export function PdfViewerControls({
   readingGuideBandPx,
   onCycleReadingGuideBand,
   onOpenPresentation,
+  onToggleOverview,
+  overviewOpen,
   currentPage,
   pageCount,
   currentPageLabel,
@@ -301,6 +306,14 @@ export function PdfViewerControls({
         </div>
 
         {/* 2. Split View & Presentation Mode promoted to layer 1 */}
+        {onToggleOverview && (
+          <button type="button" data-testid="pdf-overview-btn" aria-pressed={overviewOpen}
+            title={`${t('pdf_viewer.overview')} (O)`} aria-label={t('pdf_viewer.overview')}
+            className={`ov-btn-ghost ov-md-tool shrink-0 ${overviewOpen ? 'ov-btn-ghost-active' : ''}`}
+            onClick={() => { setOpenToolbarMenu('none'); onToggleOverview(); }}>
+            <IconPixelGrid size={14} />
+          </button>
+        )}
         <button
           type="button"
           data-testid="pdf-split-toggle"
@@ -454,7 +467,7 @@ export function PdfViewerControls({
         <ViewerStepper
           prevLabel={t('pdf_viewer.prev_page')}
           nextLabel={t('pdf_viewer.next_page')}
-          labelTitle={t('pdf_viewer.goto_page_title')}
+          labelTitle={hasDistinctLabel ? `${currentPageLabel} · ${t('pdf_viewer.goto_page_title')}` : t('pdf_viewer.goto_page_title')}
           label={
             hasDistinctLabel
               ? `${currentPageLabel} · ${t('pdf_viewer.page_counter', {

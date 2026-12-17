@@ -8,7 +8,7 @@ use encoding_rs::Encoding;
 use omniview_core::{
     AnchorCoordinate, AppError, CancelToken, EngineEvent, EventSink, ResourceHandle,
 };
-use std::io::SeekFrom;
+use std::io::{Read, SeekFrom};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
@@ -307,12 +307,17 @@ fn scan_range_for_match(
         Ok(ControlFlow::Continue(()))
     };
 
+    // The stream decoders flush an unterminated line on EOF, not on a scan budget
+    // boundary. Expose EOF at the snapshot size even if a live file has grown.
+    let length = end_offset - start_offset;
+    let mut bounded = reader.take(length);
+    let limit = (end_offset < file_size).then_some(length);
     if utf16 {
         stream_utf16_lines(
-            reader.as_mut(),
+            &mut bounded,
             encoding,
             start_offset,
-            Some(end_offset - start_offset),
+            limit,
             MAX_LINE_SCAN_BYTES,
             overlap,
             cancel,
@@ -320,10 +325,10 @@ fn scan_range_for_match(
         )?;
     } else {
         stream_byte_lines(
-            reader.as_mut(),
+            &mut bounded,
             encoding,
             start_offset,
-            Some(end_offset - start_offset),
+            limit,
             end_offset >= file_size,
             MAX_LINE_SCAN_BYTES,
             overlap,

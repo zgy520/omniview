@@ -47,7 +47,12 @@ import type {
 } from '../../generated/core';
 import type { AppErrorPayload } from '../../types/core';
 import { isAppError, normalizeAppError } from '../../utils/appError';
-import type { ImageDocumentInfo, ImageExifMetadata, ImageSiblingItem } from '../../generated/image';
+import type {
+  ImageDocumentInfo,
+  ImageExifMetadata,
+  ImageSiblingItem,
+  ImageSiblingWindow,
+} from '../../generated/image';
 import type { OfficeDocumentInfo, PptxSlideContent, SheetMeta, SheetRangeResponse } from '../../generated/office';
 import type {
   EpubBookInfo,
@@ -321,6 +326,37 @@ export function checkImageAndProviderContractTypes(
   const missingSize: ImageSiblingItem = { ...sibling, size_bytes: undefined };
   // @ts-expect-error modified_at is nullable but always serialized in ImageSiblingItem
   const missingModified: ImageSiblingItem = { ...sibling, modified_at: undefined };
+
+  const window: Promise<ImageSiblingWindow> = invokeDocumentAction(1, 'image.sibling_window', {
+    sort: 'mtime_desc',
+    locale: 'zh-CN',
+    center: 59_999,
+    radius: 200,
+    held: { version: 7, start: 59_799, count: 201 },
+    refresh: false,
+  });
+  // Only the radius is required: the order, the language, the position, the window held and
+  // the forced look may all be left out.
+  void invokeDocumentAction(1, 'image.sibling_window', { radius: 200 });
+  // @ts-expect-error image.sibling_window takes arguments
+  invokeDocumentAction(1, 'image.sibling_window', null);
+  // @ts-expect-error radius is required
+  invokeDocumentAction(1, 'image.sibling_window', { sort: 'name', refresh: false });
+  // @ts-expect-error the orders are a closed set
+  invokeDocumentAction(1, 'image.sibling_window', { sort: 'date', radius: 1 });
+  // @ts-expect-error a field with a default is left out, never null
+  invokeDocumentAction(1, 'image.sibling_window', { sort: null, radius: 1 });
+  // @ts-expect-error a window held is named by its version, start and count
+  invokeDocumentAction(1, 'image.sibling_window', { radius: 1, held: { version: 7 } });
+  void window.then((answer) => {
+    const position: number | null = answer.current;
+    const kind: 'platform' | 'fallback' = answer.collation;
+    // @ts-expect-error current is nullable: an image by content only has no place in the order
+    const always: number = answer.current;
+    // @ts-expect-error scan_truncated is always serialized in ImageSiblingWindow
+    const missingTruncated: ImageSiblingWindow = { ...answer, scan_truncated: undefined };
+    void position; void kind; void always; void missingTruncated;
+  });
   void imageInfo; void siblings; void prefetched;
   void missingAlpha; void missingProfile; void missingBitDepth;
   void missingLens; void missingGps; void missingSize; void missingModified;

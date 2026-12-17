@@ -88,7 +88,11 @@ import {
   type ParsedShortcut,
 } from './utils/shortcut';
 import { flushAllViewerStates, flushViewerState } from './utils/viewerFlush';
-import { recordDocOpenReady } from './utils/perfTrace';
+import {
+  markBootStage,
+  markInteractiveAfterNextFrame,
+  recordDocOpenReady,
+} from './utils/perfTrace';
 
 function markDocOpenReady(doc: DocOpenResponse, startPerf: number): void {
   useAppStore.getState().setDocStartPerf(doc.doc_id, startPerf);
@@ -523,6 +527,7 @@ export function App() {
       // Launch files first: the first one opens immediately, the rest in
       // parallel, with a single recent-list refresh for the batch.
       const launchUris = await launchUrisPromise;
+      markBootStage('launch_uris_known');
       let launchOpened = false;
       if (!cancelled && launchUris.length > 0) {
         launchOpened = await openManyRef.current(launchUris);
@@ -1878,6 +1883,12 @@ export function App() {
       },
     });
   }, [selectTab]);
+
+  // Startup trace. Effects run in declaration order, so the handlers above are already registered.
+  useEffect(() => {
+    markBootStage('keys_ready');
+    markInteractiveAfterNextFrame();
+  }, []);
 
   // Windows menubar convention: a clean solo Alt press-and-release (< 450ms,
   // no chords, no pointer activity) toggles focus onto the top menubar.

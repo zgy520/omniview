@@ -1,7 +1,8 @@
 use crate::insights_port::TextInsightsFactory;
 use crate::TextViewerSession;
 use omniview_core::{
-    AppError, DocumentProvider, DocumentSession, OpenRequest, VfsAccessor, WorkScheduler,
+    AppError, CollationService, DocumentProvider, DocumentSession, OpenRequest, VfsAccessor,
+    WorkScheduler,
 };
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ pub struct TextViewerProvider {
     vfs: Option<Arc<dyn VfsAccessor>>,
     insights_factory: Option<Arc<dyn TextInsightsFactory>>,
     scheduler: Option<Arc<WorkScheduler>>,
+    collation: Option<Arc<CollationService>>,
 }
 
 impl TextViewerProvider {
@@ -17,6 +19,7 @@ impl TextViewerProvider {
             vfs,
             insights_factory: None,
             scheduler: None,
+            collation: None,
         }
     }
 
@@ -27,6 +30,12 @@ impl TextViewerProvider {
 
     pub fn with_scheduler(mut self, scheduler: Arc<WorkScheduler>) -> Self {
         self.scheduler = Some(scheduler);
+        self
+    }
+
+    /// Sorts table text by the rules of a language where the platform knows them.
+    pub fn with_collation(mut self, collation: Arc<CollationService>) -> Self {
+        self.collation = Some(collation);
         self
     }
 }
@@ -42,14 +51,16 @@ impl DocumentProvider for TextViewerProvider {
 
     fn match_extension(&self, ext: &str) -> Option<String> {
         match ext {
-            "txt" | "log" | "md" | "markdown" | "json" | "jsonl" | "ndjson" | "jsonc" | "json5"
-            | "csv" | "tsv" | "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "c"
-            | "cpp" | "cc" | "cxx" | "h" | "hpp" | "hh" | "go" | "java" | "kt" | "kts" | "cs"
-            | "sh" | "bash" | "zsh" | "ps1" | "bat" | "cmd" | "sql" | "toml" | "yaml" | "yml"
-            | "xml" | "html" | "htm" | "css" | "scss" | "less" | "gitignore" | "dockerignore"
-            | "npmignore" | "eslintignore" | "prettierignore" | "cursorignore" | "hgignore"
-            | "ignore" | "gitattributes" | "diff" | "patch" | "ini" | "cfg" | "conf" | "env"
-            | "properties" | "plist" | "csproj" | "xaml" | "pom" => Some(ext.to_string()),
+            "gz" | "txt" | "log" | "md" | "markdown" | "json" | "jsonl" | "ndjson" | "jsonc"
+            | "json5" | "csv" | "tsv" | "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs"
+            | "py" | "c" | "cpp" | "cc" | "cxx" | "h" | "hpp" | "hh" | "go" | "java" | "kt"
+            | "kts" | "cs" | "sh" | "bash" | "zsh" | "ps1" | "bat" | "cmd" | "sql" | "toml"
+            | "yaml" | "yml" | "xml" | "html" | "htm" | "css" | "scss" | "less" | "gitignore"
+            | "dockerignore" | "npmignore" | "eslintignore" | "prettierignore" | "cursorignore"
+            | "hgignore" | "ignore" | "gitattributes" | "diff" | "patch" | "ini" | "cfg"
+            | "conf" | "env" | "properties" | "plist" | "csproj" | "xaml" | "pom" => {
+                Some(ext.to_string())
+            }
             _ => None,
         }
     }
@@ -72,6 +83,9 @@ impl DocumentProvider for TextViewerProvider {
         }
         if let Some(scheduler) = &self.scheduler {
             session.set_scheduler(Arc::clone(scheduler));
+        }
+        if let Some(collation) = &self.collation {
+            session.set_collation(Arc::clone(collation));
         }
         Ok(Arc::new(session))
     }

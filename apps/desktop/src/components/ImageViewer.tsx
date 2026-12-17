@@ -37,12 +37,21 @@ import { renderImageElementToRgba } from './image/imageClipboard';
 import { recordViewerFirstContentPaint } from '../utils/perfTrace';
 import {
   canUseThumbBlobCache,
-  getCachedImageSiblings,
+  getHeldSiblingWindow,
   getPredecodedView,
+  heldAfterAnswer,
+  holdSiblingWindow,
   MAX_PREDECODED_VIEW_PIXELS,
+  noteSiblingStep,
   predecodeSiblingView,
-  setCachedImageSiblings,
+  SIBLING_WINDOW_RADIUS,
+  siblingAt,
+  siblingCandidates,
+  siblingPosition,
+  siblingWindowKey,
+  takeSkippedSiblingStep,
   thumbCacheKey,
+  type HeldSiblingWindow,
 } from './image/imageDirectoryCache';
 import {
   MIN_IMAGE_SCALE,
@@ -59,7 +68,6 @@ import {
   resolveStageBackdropStyle,
   screenPointToImagePixel,
   shouldRenderCheckerboard,
-  sortImageSiblings,
   type TileCoord,
 } from './image/imageGeometry';
 import { useImageSessionPrefs } from './image/imageSessionPrefs';
@@ -86,6 +94,8 @@ import type {
   ImageDocumentInfo,
   ImageFitKind,
   ImageSiblingItem,
+  ImageSiblingWindow,
+  ImageSiblingWindowArgs,
   ImageTabViewState,
 } from '../types/engine';
 import type { ImageSlideshowIntervalSec, ImageWheelAction } from '../types/image';
@@ -203,14 +213,38 @@ export function ImageViewer({
   const [infoError, setInfoError] = useState<boolean>(false);
   const [loadNonce, setLoadNonce] = useState<number>(0);
   const [animFailed, setAnimFailed] = useState<boolean>(false);
-  const [rawSiblings, setRawSiblings] = useState<ImageSiblingItem[]>(
-    () => getCachedImageSiblings(tab.uri)?.items ?? [],
-  );
   const sortMode = useImageSessionPrefs((s) => s.sortMode);
   const setSortMode = useImageSessionPrefs((s) => s.setSortMode);
-  const siblings = useMemo(
-    () => sortImageSiblings(rawSiblings, sortMode, i18n.language),
-    [rawSiblings, sortMode, i18n.language],
+  const siblingLocale = i18n.language;
+  // The engine keeps the order of the directory's images; this is the window of it around the
+  // open one. Stepping, the counter and the filmstrip all read positions of the whole order.
+  const [siblingWindow, setSiblingWindow] = useState<HeldSiblingWindow | null>(() =>
+    getHeldSiblingWindow(tab.uri, sortMode, siblingLocale),
+  );
+  // A window of another order is still shown until its successor arrives, but not stepped in.
+  const siblingOrderReady =
+    siblingWindow !== null &&
+    siblingWindow.sort === sortMode &&
+    siblingWindow.locale === siblingLocale;
+  const siblingTotal = siblingWindow?.total ?? 0;
+  const hasSiblings = siblingTotal > 1;
+  const currentSiblingPosition = useMemo(
+    () => siblingPosition(siblingWindow, tab.uri),
+    [siblingWindow, tab.uri],
+  );
+  const siblingJumpSeqRef = useRef<number>(0);
+  /** Requests for a window the engine has not answered yet. */
+  const siblingRequestsRef = useRef<Set<number>>(new Set());
+  const askSiblingWindow = useCallback(
+    (args: ImageSiblingWindowArgs): Promise<ImageSiblingWindow> => {
+      const requestId = nextEngineRequestId();
+      const pending = siblingRequestsRef.current;
+      pending.add(requestId);
+      return engineClient
+        .imageSiblingWindow(tab.doc_id, args, requestId)
+        .finally(() => pending.delete(requestId));
+    },
+    [tab.doc_id],
   );
   const [scale, setScale] = useState<number>(savedView?.scale ?? 1);
   const [tx, setTx] = useState<number>(savedView?.tx ?? 450);
@@ -581,37 +615,67 @@ export function ImageViewer({
         if (!cancelled) setInfoError(true);
       });
 
-    const cachedSiblings = getCachedImageSiblings(tab.uri)?.items ?? [];
-    setRawSiblings(cachedSiblings);
-
-    void engineClient
-      .imageListSiblings(tab.doc_id)
-      .then((fetchedSiblings) => {
-        if (cancelled) return;
-        setCachedImageSiblings(tab.uri, fetchedSiblings);
-        const sorted = sortImageSiblings(
-          fetchedSiblings,
-          useImageSessionPrefs.getState().sortMode,
-          i18n.language,
-        );
-        setRawSiblings(fetchedSiblings);
-        const idx = sorted.findIndex((s) => s.uri === tab.uri);
-        if (idx >= 0) {
-          const neighborIndices = [idx - 1, idx + 1, idx - 2, idx + 2].filter(
-            (i) => i >= 0 && i < sorted.length && i !== idx,
-          );
-          const neighborUris = neighborIndices.map((i) => sorted[i].uri);
-          void engineClient.imagePrefetch(neighborUris).catch(() => {});
-        }
-      })
-      .catch(() => {
-        // Keep cached siblings; filmstrip/navigation degrade gracefully.
-      });
-
     return () => {
       cancelled = true;
     };
   }, [tab.doc_id, tab.uri, i18n.language, loadNonce]);
+
+  // Ask the engine for the window around this image. It is told which window is held, and
+  // sends another only when that one no longer serves.
+  useEffect(() => {
+    let cancelled = false;
+    const held = getHeldSiblingWindow(tab.uri, sortMode, siblingLocale);
+    if (held) setSiblingWindow(held);
+
+    void askSiblingWindow({
+      sort: sortMode,
+      locale: siblingLocale,
+      radius: SIBLING_WINDOW_RADIUS,
+      held: held ? siblingWindowKey(held) : undefined,
+      // The image a step asked for was skipped: the directory is not what the listing says.
+      refresh: takeSkippedSiblingStep(tab.uri),
+    })
+      .then((answer) => {
+        if (cancelled) return;
+        const next = heldAfterAnswer(held, answer, sortMode, siblingLocale);
+        if (!next) return;
+        holdSiblingWindow(tab.uri, next);
+        setSiblingWindow(next);
+        const position = siblingPosition(next, tab.uri);
+        if (position >= 0) {
+          const neighborUris = [position - 1, position + 1, position - 2, position + 2]
+            .map((p) => siblingAt(next, p)?.uri)
+            .filter((uri): uri is string => uri !== undefined);
+          void engineClient.imagePrefetch(neighborUris).catch(() => {});
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        // A window of this order still serves; the neighbours one of another order names
+        // are not the neighbours asked for.
+        setSiblingWindow((current) =>
+          current && current.sort === sortMode && current.locale === siblingLocale ? current : null,
+        );
+      });
+
+    return () => {
+      cancelled = true;
+      // An answer to a jump asked from this image, or in this order, is no longer wanted.
+      siblingJumpSeqRef.current += 1;
+    };
+  }, [tab.doc_id, tab.uri, sortMode, siblingLocale, loadNonce, askSiblingWindow]);
+
+  // What the engine is still doing for this image when it is left is of no use to it. (The
+  // engine finishes short work all the same: the next image of the folder asks for it.)
+  useEffect(() => {
+    const pending = siblingRequestsRef.current;
+    return () => {
+      for (const requestId of pending) {
+        void engineClient.requestCancel(requestId).catch(() => {});
+      }
+      pending.clear();
+    };
+  }, [tab.doc_id]);
 
   useEffect(() => {
     if (!info || fitKind === 'custom') return;
@@ -621,29 +685,72 @@ export function ImageViewer({
     setTy(fit.ty);
   }, [info, fitKind, rotation, stageSize.w, stageSize.h]);
 
-  const currentSiblingIndex = useMemo(
-    () => siblings.findIndex((s) => s.uri === tab.uri),
-    [siblings, tab.uri],
+  /**
+   * Opens the image at `position` of the order. A step (`delta` of 1 or -1) names the images
+   * after it as well, to fall back on if it cannot be opened; a jump (`delta` of 0) does not.
+   * A position outside the window held is asked of the engine first.
+   */
+  const openSiblingAt = useCallback(
+    (position: number, delta: number) => {
+      // Whatever was asked for before, this is what is wanted now.
+      siblingJumpSeqRef.current += 1;
+      if (!siblingWindow || !siblingOrderReady) return;
+      const from = delta === 0 ? -1 : currentSiblingPosition;
+      const open = (held: HeldSiblingWindow, target: number): boolean => {
+        const uris = siblingCandidates(held, target, delta, from);
+        if (uris.length === 0) return false;
+        // Home or End on the image already open moves nowhere.
+        if (uris[0] !== tab.uri) noteSiblingStep(uris[0]);
+        if (delta === 0) {
+          onNavigateUri(uris[0], []);
+        } else if (uris.length > 1) {
+          onNavigateUri(uris[0], uris.slice(1));
+        } else {
+          onNavigateUri(uris[0]);
+        }
+        return true;
+      };
+      if (open(siblingWindow, position)) return;
+      const seq = siblingJumpSeqRef.current;
+      void askSiblingWindow({
+        sort: sortMode,
+        locale: siblingLocale,
+        center: position,
+        radius: SIBLING_WINDOW_RADIUS,
+        refresh: false,
+      })
+        .then((answer) => {
+          if (seq !== siblingJumpSeqRef.current) return;
+          const next = heldAfterAnswer(null, answer, sortMode, siblingLocale);
+          if (!next) return;
+          // Held for the image about to open; this one keeps showing its own window.
+          holdSiblingWindow(tab.uri, next);
+          // The order may have fewer images by now: its last one is then the one meant.
+          open(next, Math.min(position, next.total - 1));
+        })
+        .catch(() => {});
+    },
+    [
+      siblingWindow,
+      siblingOrderReady,
+      currentSiblingPosition,
+      onNavigateUri,
+      askSiblingWindow,
+      tab.uri,
+      sortMode,
+      siblingLocale,
+    ],
   );
 
   const stepSibling = useCallback(
     (delta: number) => {
-      if (siblings.length <= 1 || currentSiblingIndex < 0) return;
-      setLastNavDirection(delta < 0 ? -1 : 1);
-      const ordered: string[] = [];
-      for (let step = 1; step < siblings.length; step += 1) {
-        const nextIdx =
-          (((currentSiblingIndex + delta * step) % siblings.length) + siblings.length) %
-          siblings.length;
-        ordered.push(siblings[nextIdx].uri);
-      }
-      if (ordered.length > 1) {
-        onNavigateUri(ordered[0], ordered.slice(1));
-      } else if (ordered.length === 1) {
-        onNavigateUri(ordered[0]);
-      }
+      if (siblingTotal <= 1 || currentSiblingPosition < 0) return;
+      const direction = delta < 0 ? -1 : 1;
+      setLastNavDirection(direction);
+      const target = (((currentSiblingPosition + direction) % siblingTotal) + siblingTotal) % siblingTotal;
+      openSiblingAt(target, direction);
     },
-    [siblings, currentSiblingIndex, onNavigateUri, setLastNavDirection],
+    [siblingTotal, currentSiblingPosition, openSiblingAt, setLastNavDirection],
   );
 
   // Hydrate persisted mouse-wheel action preference once per session.
@@ -707,7 +814,7 @@ export function ImageViewer({
   // Slideshow timer + Escape dismissal integration.
   useEffect(() => {
     if (!slideshowActive) return;
-    if (siblings.length <= 1) {
+    if (!hasSiblings) {
       setSlideshowActive(false);
       return;
     }
@@ -717,20 +824,20 @@ export function ImageViewer({
       return true;
     });
     return unregisterDismiss;
-  }, [slideshowActive, siblings.length]);
+  }, [slideshowActive, hasSiblings]);
 
   useEffect(() => {
-    if (!slideshowActive || slideshowPaused || siblings.length <= 1) return;
+    if (!slideshowActive || slideshowPaused || !hasSiblings) return;
     const timer = window.setInterval(() => {
       stepSibling(1);
     }, slideshowIntervalSec * 1000);
     return () => {
       window.clearInterval(timer);
     };
-  }, [slideshowActive, slideshowPaused, slideshowIntervalSec, siblings.length, stepSibling]);
+  }, [slideshowActive, slideshowPaused, slideshowIntervalSec, hasSiblings, stepSibling]);
 
   const toggleSlideshow = useCallback(() => {
-    if (siblings.length <= 1) return;
+    if (!hasSiblings) return;
     setSlideshowActive((active) => {
       if (active) {
         setSlideshowPaused(false);
@@ -739,10 +846,12 @@ export function ImageViewer({
       setSlideshowPaused(false);
       return true;
     });
-  }, [siblings.length]);
+  }, [hasSiblings]);
 
   const selectSiblingUri = useCallback(
     (targetUri: string) => {
+      siblingJumpSeqRef.current += 1;
+      noteSiblingStep(targetUri);
       onNavigateUri(targetUri, []);
     },
     [onNavigateUri],
@@ -1130,7 +1239,7 @@ export function ImageViewer({
         run: () => void handleCopyImage(),
       },
     ];
-    if (siblings.length > 1) {
+    if (hasSiblings) {
       cmds.push({
         id: 'image-slideshow',
         label: slideshowActive ? t('image_viewer.slideshow_stop') : t('image_viewer.slideshow_start'),
@@ -1302,7 +1411,7 @@ export function ImageViewer({
         return true;
       }
       if (e.key === ' ' || e.code === 'Space') {
-        if (siblings.length > 1) {
+        if (hasSiblings) {
           e.preventDefault();
           stepSibling(e.shiftKey ? -1 : 1);
           return true;
@@ -1310,17 +1419,17 @@ export function ImageViewer({
         return false;
       }
       if (e.key === 'Home') {
-        if (siblings.length > 1) {
+        if (hasSiblings) {
           e.preventDefault();
-          selectSiblingUri(siblings[0].uri);
+          openSiblingAt(0, 0);
           return true;
         }
         return false;
       }
       if (e.key === 'End') {
-        if (siblings.length > 1) {
+        if (hasSiblings) {
           e.preventDefault();
-          selectSiblingUri(siblings[siblings.length - 1].uri);
+          openSiblingAt(siblingTotal - 1, 0);
           return true;
         }
         return false;
@@ -1405,7 +1514,7 @@ export function ImageViewer({
         return true;
       }
       if (e.key === 'g' || e.key === 'G') {
-        if (siblings.length > 1) {
+        if (hasSiblings) {
           e.preventDefault();
           setShowFilmstrip(!showFilmstrip);
           return true;
@@ -1428,8 +1537,9 @@ export function ImageViewer({
     };
   }, [
     stepSibling,
-    selectSiblingUri,
-    siblings,
+    openSiblingAt,
+    hasSiblings,
+    siblingTotal,
     zoomAtPoint,
     scale,
     stageSize.w,
@@ -1454,7 +1564,7 @@ export function ImageViewer({
 
   function handleWheel(e: WheelEvent<HTMLDivElement>) {
     e.preventDefault();
-    if (wheelAction === 'navigate' && !e.ctrlKey && !e.metaKey && siblings.length > 1) {
+    if (wheelAction === 'navigate' && !e.ctrlKey && !e.metaKey && hasSiblings) {
       const now = performance.now();
       if (now - wheelNavLastAtRef.current >= WHEEL_NAV_COOLDOWN_MS && Math.abs(e.deltaY) >= 4) {
         wheelNavLastAtRef.current = now;
@@ -1902,8 +2012,16 @@ export function ImageViewer({
         .join(' · ')
     : '';
 
-  const currentSiblingMeta =
-    currentSiblingIndex >= 0 ? siblings[currentSiblingIndex] ?? null : null;
+  const currentSiblingMeta = siblingAt(siblingWindow, currentSiblingPosition);
+  // Positions of an album of tens of thousands read better with digit grouping.
+  const siblingCounterLabel = useMemo(() => {
+    if (currentSiblingPosition < 0) return '—';
+    const number = new Intl.NumberFormat(siblingLocale);
+    return t('image_viewer.sibling_counter', {
+      current: number.format(currentSiblingPosition + 1),
+      total: number.format(siblingTotal),
+    });
+  }, [currentSiblingPosition, siblingTotal, siblingLocale, t]);
   const predecodedView = useMemo(() => {
     if (predecodedFallbackFailed || !currentSiblingMeta) return null;
     return getPredecodedView(
@@ -1967,13 +2085,14 @@ export function ImageViewer({
   // event alone is not permission to compete with the current image's full-resolution decode.
   useEffect(() => {
     if (!baseImgLoaded || !info || (needsOriginal && !opaquePreview && !originalSrc) ||
-      siblings.length <= 1 || currentSiblingIndex < 0 || !canUseThumbBlobCache()) return;
+      !siblingOrderReady || siblingTotal <= 1 || currentSiblingPosition < 0 || !canUseThumbBlobCache()) return;
     const controller = new AbortController();
     const offsets = lastNavDirection >= 0 ? [1, -1] : [-1, 1];
     const targets: ImageSiblingItem[] = [];
     for (const off of offsets) {
-      const idx = ((currentSiblingIndex + off) % siblings.length + siblings.length) % siblings.length;
-      const item = siblings[idx];
+      // The neighbour past an end of the order is the image at its other end, when held.
+      const position = ((currentSiblingPosition + off) % siblingTotal + siblingTotal) % siblingTotal;
+      const item = siblingAt(siblingWindow, position);
       if (item && item.uri !== tab.uri && !targets.some((t) => t.uri === item.uri)) targets.push(item);
     }
     void (async () => {
@@ -1987,7 +2106,7 @@ export function ImageViewer({
       }
     })();
     return () => controller.abort();
-  }, [baseImgLoaded, info, needsOriginal, opaquePreview, originalSrc, siblings, currentSiblingIndex, lastNavDirection, tab.doc_id, tab.uri]);
+  }, [baseImgLoaded, info, needsOriginal, opaquePreview, originalSrc, siblingWindow, siblingOrderReady, siblingTotal, currentSiblingPosition, lastNavDirection, tab.doc_id, tab.uri]);
 
   const imgStyle: CSSProperties = {
     imageOrientation: 'from-image',
@@ -2051,7 +2170,7 @@ export function ImageViewer({
     <div className="relative flex min-h-0 flex-1 flex-col">
       {/* Document-Specific Toolbar */}
       <ViewerDocumentBar docId={tab.doc_id}>
-        {siblings.length > 1 && (
+        {hasSiblings && (
           <>
             <button
               type="button"
@@ -2151,7 +2270,7 @@ export function ImageViewer({
             type="button"
             role="menuitem"
             data-testid="image-slideshow-btn"
-            disabled={siblings.length <= 1}
+            disabled={!hasSiblings}
             onClick={() => {
               setOpenToolbarMenu('none');
               toggleSlideshow();
@@ -2416,7 +2535,7 @@ export function ImageViewer({
             />
           )}
 
-          {slideshowActive && siblings.length > 1 && (
+          {slideshowActive && hasSiblings && (
             <div
               data-testid="image-slideshow-bar"
               onPointerDown={(e) => e.stopPropagation()}
@@ -2438,12 +2557,7 @@ export function ImageViewer({
                   {slideshowPaused ? <IconPlay size={12} /> : <IconPause size={12} />}
                 </button>
                 <span className="ov-num px-1 font-mono text-[11px] text-white/90">
-                  {currentSiblingIndex >= 0
-                    ? t('image_viewer.sibling_counter', {
-                        current: currentSiblingIndex + 1,
-                        total: siblings.length,
-                      })
-                    : `1 / ${siblings.length}`}
+                  {siblingCounterLabel}
                 </span>
                 <div className="flex items-center gap-0.5 border-s border-white/15 ps-1.5">
                   {SLIDESHOW_INTERVALS.map((sec) => (
@@ -2479,7 +2593,7 @@ export function ImageViewer({
             </div>
           )}
 
-          {info && siblings.length > 1 && (
+          {info && hasSiblings && (
             <>
               <button
                 type="button"
@@ -2565,11 +2679,11 @@ export function ImageViewer({
         )}
       </div>
 
-      {showFilmstrip && siblings.length > 1 && (
+      {showFilmstrip && siblingWindow && hasSiblings && (
         <ImageFilmstrip
           docId={tab.doc_id}
           currentUri={tab.uri}
-          siblings={siblings}
+          held={siblingWindow}
           sortMode={sortMode}
           onChangeSortMode={setSortMode}
           onSelectUri={selectSiblingUri}
@@ -2597,26 +2711,37 @@ export function ImageViewer({
 
       {/* Document-Specific Bottom Status Items */}
       <ViewerStatusItems>
-        {siblings.length > 1 && (
+        {hasSiblings && (
           <ViewerStepper
             prevLabel={t('image_viewer.prev')}
             nextLabel={t('image_viewer.next')}
-            label={
-              currentSiblingIndex >= 0
-                ? t('image_viewer.sibling_counter', {
-                    current: currentSiblingIndex + 1,
-                    total: siblings.length,
-                  })
-                : '—'
-            }
-            canPrev={siblings.length > 1}
-            canNext={siblings.length > 1}
+            label={siblingCounterLabel}
+            canPrev={hasSiblings}
+            canNext={hasSiblings}
             onPrev={() => stepSibling(-1)}
             onNext={() => stepSibling(1)}
             prevTestId="image-prev-btn"
             nextTestId="image-next-btn"
             labelTestId="image-sibling-counter"
           />
+        )}
+        {siblingWindow?.scanTruncated && (
+          <span
+            data-testid="image-siblings-truncated"
+            title={t('image_viewer.siblings_truncated_tooltip')}
+            className="inline-flex shrink-0 whitespace-nowrap rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px] font-medium text-[var(--ov-fg)]"
+          >
+            {t('image_viewer.siblings_truncated')}
+          </span>
+        )}
+        {hasSiblings && siblingOrderReady && sortMode === 'name' && siblingWindow?.collation === 'fallback' && (
+          <span
+            data-testid="image-sort-collation-badge"
+            title={t('image_viewer.sort_fallback_tooltip')}
+            className="hidden shrink-0 whitespace-nowrap rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px] md:inline-flex"
+          >
+            {t('image_viewer.sort_fallback')}
+          </span>
         )}
         {info?.is_tiled && (
           <span className="hidden rounded-full bg-[var(--ov-accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--ov-fg)] md:inline-flex">

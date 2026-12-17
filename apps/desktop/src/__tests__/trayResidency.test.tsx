@@ -7,10 +7,11 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import {
   clearImageDirectoryCache,
-  getCachedImageSiblings,
-  setCachedImageSiblings,
+  getHeldSiblingWindow,
+  holdSiblingWindow,
 } from '../components/image/imageDirectoryCache';
 import { useAppStore } from '../store/appStore';
+import { wholeDirectory } from './support/imageSiblings';
 
 function makeDoc(docId: number, uri: string, title: string, viewerKind = 'text'): DocOpenResponse {
   return {
@@ -331,15 +332,14 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
 
   it('S7: closes non-protected sessions and clears frontend caches before windowHideToTray', async () => {
     clearImageDirectoryCache();
-    setCachedImageSiblings('file:///D:/album/01.jpg', [
-      {
-        uri: 'file:///D:/album/01.jpg',
-        display_name: '01.jpg',
-        size_bytes: 1024,
-        modified_at: null,
-      },
-    ]);
-    expect(getCachedImageSiblings('file:///D:/album/01.jpg')).not.toBeNull();
+    const albumImage = 'file:///D:/album/01.jpg';
+    holdSiblingWindow(
+      albumImage,
+      wholeDirectory([
+        { uri: albumImage, display_name: '01.jpg', size_bytes: 1024, modified_at: null },
+      ]),
+    );
+    expect(getHeldSiblingWindow(albumImage, 'name', 'en')).not.toBeNull();
 
     const doc1 = makeDoc(301, 'file:///D:/album/01.jpg', '01.jpg', 'image');
     const doc2 = makeDoc(302, 'file:///D:/notes.txt', 'notes.txt', 'text');
@@ -372,6 +372,6 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
     expect(order.indexOf('close:302')).toBeLessThan(order.indexOf('hide'));
     expect(order).not.toContain('close:303');
     expect(useAppStore.getState().trayHibernated).toBe(true);
-    expect(getCachedImageSiblings('file:///D:/album/01.jpg')).toBeNull();
+    expect(getHeldSiblingWindow(albumImage, 'name', 'en')).toBeNull();
   });
 });

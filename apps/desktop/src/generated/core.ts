@@ -41,6 +41,8 @@ export type PluginPolicy = "dynamic_download" | "static_bundled" | "host_native_
 
 export type PluginStatus = { plugin_id: string, installed: boolean, version: string | null, abi_version: number | null, policy: PluginPolicy, entry_ready: boolean, sha256: string | null, };
 
+export type CollationKind = "platform" | "fallback";
+
 export type DocSetActiveArgs = { docId?: number | null, };
 
 export type DocCloseArgs = { docId: number, };

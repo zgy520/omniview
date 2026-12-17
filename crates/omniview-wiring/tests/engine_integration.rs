@@ -1,6 +1,6 @@
 use omniview_core::{
-    AnchorCoordinate, AppError, EngineEvent, EventSink, FormFactor, PlatformHost, PlatformKind,
-    PluginPolicy, ResourceUri, VfsProvider,
+    AnchorCoordinate, AppError, CollationKind, EngineEvent, EventSink, FallbackCollator,
+    FormFactor, PlatformHost, PlatformKind, PluginPolicy, ResourceUri, TextCollator, VfsProvider,
 };
 use omniview_engine::{DocOpenResponse, OmniViewEngine};
 use omniview_plugin_host::{PluginManager, PDFIUM_PLUGIN_ID};
@@ -8,7 +8,10 @@ use omniview_vfs::uri_from_local_path;
 use omniview_viewer_epub::{
     EpubBookInfo, EpubChapterContent, EpubChapterMeta, EpubResolvedLocation,
 };
-use omniview_viewer_image::{ImageAssetKind, ImageDocumentInfo, ImageSiblingItem};
+use omniview_viewer_image::{
+    ImageAssetKind, ImageDocumentInfo, ImageSiblingItem, ImageSiblingSort, ImageSiblingWindow,
+    ImageSiblingWindowArgs, ImageSiblingWindowKey,
+};
 use omniview_viewer_office::{OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse};
 use omniview_viewer_pdf::{
     PdfContentBox, PdfDocumentInfo, PdfPageLink, PdfRenderRequest, PdfSearchResponse, PdfTextSpan,
@@ -17,9 +20,9 @@ use omniview_viewer_pdf::{
 use omniview_viewer_text::{TextDocumentInfo, TextViewportResponse};
 use omniview_wiring::create_desktop_engine;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use uuid::Uuid;
 
 fn new_engine(
@@ -107,6 +110,11 @@ trait TestEngineExt {
     ) -> Result<(Vec<u8>, &'static str), AppError>;
     fn image_get_info(&self, doc_id: u64) -> Result<ImageDocumentInfo, AppError>;
     fn image_list_siblings(&self, doc_id: u64) -> Result<Vec<ImageSiblingItem>, AppError>;
+    fn image_sibling_window(
+        &self,
+        doc_id: u64,
+        args: &ImageSiblingWindowArgs,
+    ) -> Result<ImageSiblingWindow, AppError>;
     fn image_read_asset(
         &self,
         doc_id: u64,
@@ -234,6 +242,14 @@ impl TestEngineExt for OmniViewEngine {
     }
     fn image_list_siblings(&self, doc_id: u64) -> Result<Vec<ImageSiblingItem>, AppError> {
         decode(self.doc_invoke(doc_id, "image.list_siblings", serde_json::Value::Null, 0)?)
+    }
+    fn image_sibling_window(
+        &self,
+        doc_id: u64,
+        args: &ImageSiblingWindowArgs,
+    ) -> Result<ImageSiblingWindow, AppError> {
+        let payload = serde_json::to_value(args).expect("serialize sibling window args");
+        decode(self.doc_invoke(doc_id, ImageSiblingWindowArgs::ACTION, payload, 0)?)
     }
     fn image_read_asset(
         &self,
@@ -783,6 +799,410 @@ fn image_siblings_keep_the_open_file_listed_in_directories_beyond_two_thousand_e
         }
         engine.doc_close(doc.doc_id).expect("close image");
     }
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// One image of an album on disk, as the file system reports it.
+struct AlbumFile {
+    name: String,
+    size: u64,
+    modified: i64,
+}
+
+/// Writes `IMG_<n>.png` for every `n` below `count`. Sizes and times repeat and follow no
+/// order of the names. The files `is_real` picks hold `sample`, a real image, and can be
+/// opened; the others only have to be listed.
+fn write_album(dir: &Path, count: usize, is_real: impl Fn(usize) -> bool, sample: &[u8]) {
+    use std::io::Write;
+    fs::create_dir_all(dir).expect("create album");
+    let filler = [b'x'; 13];
+    for n in 0..count {
+        let mut file = fs::File::create(dir.join(format!("IMG_{n}.png"))).expect("create image");
+        let bytes = if is_real(n) {
+            sample
+        } else {
+            &filler[..1 + (n * 37) % 13]
+        };
+        file.write_all(bytes).expect("write image");
+        let modified = UNIX_EPOCH + Duration::from_secs(1_600_000_000 + ((n * 101) % 900) as u64);
+        file.set_modified(modified).expect("set image time");
+    }
+}
+
+/// The images of `dir` as the file system reports them.
+fn read_album(dir: &Path) -> Vec<AlbumFile> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).expect("read album") {
+        let entry = entry.expect("album entry");
+        let meta = entry.metadata().expect("album entry metadata");
+        let name = entry.file_name().into_string().expect("unicode name");
+        if meta.is_file() && name.ends_with(".png") {
+            let modified = meta.modified().expect("modified time");
+            files.push(AlbumFile {
+                name,
+                size: meta.len(),
+                modified: modified.duration_since(UNIX_EPOCH).expect("time").as_secs() as i64,
+            });
+        }
+    }
+    files
+}
+
+/// The names of `files` in the order `sort` asks for, by the built-in collation: worked out
+/// apart from the engine, to check the engine against.
+fn album_order(files: &[AlbumFile], sort: ImageSiblingSort) -> Vec<String> {
+    let mut keyed: Vec<(Vec<u8>, &AlbumFile)> = files
+        .iter()
+        .map(|file| {
+            let mut key = Vec::new();
+            assert!(FallbackCollator.sort_key(&file.name, &mut key));
+            (key, file)
+        })
+        .collect();
+    keyed.sort_by(|(key_a, a), (key_b, b)| {
+        let by_value = match sort {
+            ImageSiblingSort::Name => std::cmp::Ordering::Equal,
+            ImageSiblingSort::MtimeDesc => b.modified.cmp(&a.modified),
+            ImageSiblingSort::SizeDesc => b.size.cmp(&a.size),
+        };
+        by_value
+            .then_with(|| key_a.cmp(key_b))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    keyed
+        .into_iter()
+        .map(|(_, file)| file.name.clone())
+        .collect()
+}
+
+fn sibling_args(sort: ImageSiblingSort, center: Option<u64>) -> ImageSiblingWindowArgs {
+    ImageSiblingWindowArgs {
+        sort,
+        locale: Some("en".into()),
+        center,
+        radius: 200,
+        held: None,
+        refresh: false,
+    }
+}
+
+fn sibling_key(window: &ImageSiblingWindow) -> ImageSiblingWindowKey {
+    ImageSiblingWindowKey {
+        version: window.version,
+        start: window.start,
+        count: window.count,
+    }
+}
+
+fn sibling_names(window: &ImageSiblingWindow) -> Vec<&str> {
+    window
+        .items
+        .iter()
+        .map(|item| item.display_name.as_str())
+        .collect()
+}
+
+/// Steps through an album the way the image viewer does: it holds one window of the order,
+/// opens the neighbour that window names, and asks with every image opened whether the
+/// window still serves.
+struct AlbumWalk<'a> {
+    engine: &'a OmniViewEngine,
+    sort: ImageSiblingSort,
+    doc: DocOpenResponse,
+    window: ImageSiblingWindow,
+    current: u64,
+    /// How many windows were sent in full, the first included.
+    windows_sent: usize,
+    /// How long each window request took, in milliseconds.
+    request_ms: Vec<f64>,
+}
+
+impl<'a> AlbumWalk<'a> {
+    fn open(engine: &'a OmniViewEngine, uri: &str, sort: ImageSiblingSort) -> Self {
+        let doc = engine.doc_open(uri).expect("open image");
+        let started = Instant::now();
+        let window = engine
+            .image_sibling_window(doc.doc_id, &sibling_args(sort, None))
+            .expect("first window");
+        let request_ms = vec![started.elapsed().as_secs_f64() * 1e3];
+        let current = window.current.expect("the open image has a position");
+        Self {
+            engine,
+            sort,
+            doc,
+            window,
+            current,
+            windows_sent: 1,
+            request_ms,
+        }
+    }
+
+    /// The name at `position`, which the window held must cover.
+    fn name_at(&self, position: u64) -> &str {
+        &self.window.items[(position - self.window.start) as usize].display_name
+    }
+
+    /// Opens the image `delta` positions on and closes the one that was open. Returns its
+    /// name.
+    fn step(&mut self, delta: i64) -> String {
+        let target = self
+            .current
+            .checked_add_signed(delta)
+            .expect("in the order");
+        let item = &self.window.items[(target - self.window.start) as usize];
+        let next = self.engine.doc_open(&item.uri).expect("open neighbour");
+        self.engine
+            .doc_close(self.doc.doc_id)
+            .expect("close previous");
+        self.doc = next;
+        let started = Instant::now();
+        let answer = self
+            .engine
+            .image_sibling_window(
+                self.doc.doc_id,
+                &ImageSiblingWindowArgs {
+                    held: Some(sibling_key(&self.window)),
+                    ..sibling_args(self.sort, None)
+                },
+            )
+            .expect("window after a step");
+        self.request_ms.push(started.elapsed().as_secs_f64() * 1e3);
+        self.current = answer.current.expect("the open image has a position");
+        if !answer.unchanged {
+            self.windows_sent += 1;
+            self.window = answer;
+        }
+        self.name_at(self.current).to_string()
+    }
+
+    fn close(self) {
+        self.engine.doc_close(self.doc.doc_id).expect("close image");
+    }
+}
+
+#[test]
+fn image_sibling_windows_walk_a_real_directory_in_every_order() {
+    let sample = fs::read(require_generated_dir(Some("images")).join("sample.png"))
+        .expect("read sample.png");
+    let root = std::env::temp_dir().join(format!("omniview_img_windows_{}", Uuid::new_v4()));
+    let album = root.join("album");
+    const IMAGES: usize = 2_600;
+    // Opened in turn: both ends, both sides of the first window's edge, and the middle.
+    let opened = [0usize, 1, 200, 201, 1_300, 2_598, 2_599];
+    // And walked through from the middle.
+    let walked = 1_290..=1_460;
+    write_album(
+        &album,
+        IMAGES,
+        |n| opened.contains(&n) || walked.contains(&n),
+        &sample,
+    );
+    for i in 0..25 {
+        fs::write(album.join(format!("note_{i}.txt")), b"not an image").expect("write note");
+    }
+    fs::create_dir(album.join("folder.png")).expect("a directory with the name of an image");
+    let files = read_album(&album);
+    assert_eq!(files.len(), IMAGES);
+    let distinct = |value: fn(&AlbumFile) -> i64| {
+        let mut values: Vec<i64> = files.iter().map(value).collect();
+        values.sort_unstable();
+        values.dedup();
+        values.len()
+    };
+    // The times and sizes written are the ones read back, with many ties among them.
+    assert_eq!(distinct(|file| file.modified), 900);
+    assert_eq!(distinct(|file| file.size as i64), 14);
+
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink).expect("engine");
+    let uri_of = |name: &str| uri_from_local_path(&album.join(name)).expect("uri");
+
+    for sort in [
+        ImageSiblingSort::Name,
+        ImageSiblingSort::MtimeDesc,
+        ImageSiblingSort::SizeDesc,
+    ] {
+        let expected = album_order(&files, sort);
+        if sort == ImageSiblingSort::Name {
+            // By number, which is not the order the file system keeps the names in.
+            assert_eq!(expected[..3], ["IMG_0.png", "IMG_1.png", "IMG_2.png"]);
+            assert_eq!(expected[IMAGES - 1], "IMG_2599.png");
+        }
+        for n in opened {
+            let name = format!("IMG_{n}.png");
+            let position = expected.iter().position(|e| *e == name).expect("listed");
+            let doc = engine.doc_open(uri_of(&name).as_str()).expect("open image");
+            let window = engine
+                .image_sibling_window(doc.doc_id, &sibling_args(sort, None))
+                .expect("window");
+            assert_eq!(window.total, IMAGES as u64);
+            assert_eq!(window.current, Some(position as u64), "{sort:?} {name}");
+            let start = position.saturating_sub(200);
+            let end = (position + 201).min(IMAGES);
+            assert_eq!(
+                (window.start, window.count),
+                (start as u64, (end - start) as u64)
+            );
+            assert_eq!(
+                sibling_names(&window),
+                expected[start..end],
+                "{sort:?} {name}"
+            );
+            assert_eq!(window.items[position - start].uri, doc.uri);
+            assert!(!window.scan_truncated && !window.unchanged);
+            assert_eq!(window.collation, CollationKind::Fallback);
+
+            // Asked again with the window held: nothing is sent a second time.
+            let again = engine
+                .image_sibling_window(
+                    doc.doc_id,
+                    &ImageSiblingWindowArgs {
+                        held: Some(sibling_key(&window)),
+                        ..sibling_args(sort, None)
+                    },
+                )
+                .expect("window again");
+            assert!(again.unchanged && again.items.is_empty());
+            assert_eq!(sibling_key(&again), sibling_key(&window));
+            engine.doc_close(doc.doc_id).expect("close image");
+        }
+
+        // The ends of the order by position, as Home and End ask for them, from the middle.
+        let doc = engine
+            .doc_open(uri_of("IMG_1300.png").as_str())
+            .expect("open middle");
+        let first = engine
+            .image_sibling_window(doc.doc_id, &sibling_args(sort, Some(0)))
+            .expect("first images");
+        assert_eq!(first.start, 0);
+        assert_eq!(sibling_names(&first), expected[..201]);
+        let last = engine
+            .image_sibling_window(doc.doc_id, &sibling_args(sort, Some(IMAGES as u64 - 1)))
+            .expect("last images");
+        assert_eq!(sibling_names(&last), expected[IMAGES - 201..]);
+        // Each image is listed under the URI it is opened with, with its size and time.
+        for (item, name) in last.items.iter().zip(&expected[IMAGES - 201..]) {
+            assert_eq!(item.uri, uri_of(name).as_str());
+            let file = files.iter().find(|f| f.name == *name).expect("on disk");
+            assert_eq!(item.size_bytes, Some(file.size));
+            assert_eq!(item.modified_at, Some(file.modified));
+        }
+        engine.doc_close(doc.doc_id).expect("close middle");
+    }
+
+    // Stepping from the middle by name: every step lands on the true neighbour, and the
+    // window is sent anew only when the open image nears its edge.
+    let expected = album_order(&files, ImageSiblingSort::Name);
+    let mut walk = AlbumWalk::open(
+        &engine,
+        uri_of("IMG_1300.png").as_str(),
+        ImageSiblingSort::Name,
+    );
+    for name in &expected[1_301..=1_460] {
+        assert_eq!(walk.step(1), *name);
+    }
+    // Windows of 200 on each side, replaced with fewer than 50 ahead: at 1300 and 1451.
+    assert_eq!(walk.windows_sent, 2);
+    assert_eq!((walk.window.start, walk.window.count), (1_251, 401));
+    // Straight back again, past the image the walk began with.
+    for name in expected[1_290..1_460].iter().rev() {
+        assert_eq!(walk.step(-1), *name);
+    }
+    assert_eq!(walk.windows_sent, 3);
+    assert_eq!(walk.window.start, 1_100);
+
+    // An image deleted behind the viewer's back stays listed until the directory is looked
+    // at again; a caller that found it gone asks for that.
+    fs::remove_file(album.join("IMG_1291.png")).expect("delete neighbour");
+    let stale = walk.window.total;
+    let fresh = engine
+        .image_sibling_window(
+            walk.doc.doc_id,
+            &ImageSiblingWindowArgs {
+                held: Some(sibling_key(&walk.window)),
+                refresh: true,
+                ..sibling_args(ImageSiblingSort::Name, None)
+            },
+        )
+        .expect("window after a deletion");
+    assert_eq!(stale, IMAGES as u64);
+    assert!(!fresh.unchanged);
+    assert_eq!(fresh.total, IMAGES as u64 - 1);
+    assert_eq!(fresh.current, Some(1_290));
+    let near = (fresh.current.unwrap() - fresh.start) as usize;
+    assert_eq!(fresh.items[near].display_name, "IMG_1290.png");
+    assert_eq!(fresh.items[near + 1].display_name, "IMG_1292.png");
+
+    // An image that appears and is opened is found among its siblings without being asked.
+    fs::write(album.join("IMG_1290b.png"), &sample).expect("write new image");
+    let added = engine
+        .doc_open(uri_of("IMG_1290b.png").as_str())
+        .expect("open new image");
+    let window = engine
+        .image_sibling_window(added.doc_id, &sibling_args(ImageSiblingSort::Name, None))
+        .expect("window of the new image");
+    assert_eq!(window.total, IMAGES as u64);
+    assert_eq!(window.current, Some(1_291));
+    let near = (1_291 - window.start) as usize;
+    assert_eq!(window.items[near - 1].display_name, "IMG_1290.png");
+    assert_eq!(window.items[near].uri, added.uri);
+    assert_eq!(window.items[near + 1].display_name, "IMG_1292.png");
+    engine.doc_close(added.doc_id).expect("close new image");
+
+    // The older action is served from the same listing.
+    let listed = engine
+        .image_list_siblings(walk.doc.doc_id)
+        .expect("list siblings");
+    assert_eq!(listed.len(), 2_000);
+    assert_eq!(listed[1_000].uri, walk.doc.uri);
+    assert_eq!(listed[1_001].display_name, "IMG_1290b.png");
+
+    // Another directory takes the place of this one in the engine, which keeps one. Back in
+    // the first, the window a viewer held of it is not taken for one of the new listing.
+    let other = root.join("other album");
+    write_album(&other, 3, |_| true, &sample);
+    let by_name = sibling_args(ImageSiblingSort::Name, None);
+    let before = engine
+        .image_sibling_window(walk.doc.doc_id, &by_name)
+        .expect("window before leaving");
+    let holding_before = ImageSiblingWindowArgs {
+        held: Some(sibling_key(&before)),
+        ..by_name.clone()
+    };
+    let elsewhere_uri = uri_from_local_path(&other.join("IMG_1.png")).expect("uri");
+    let elsewhere = engine
+        .doc_open(elsewhere_uri.as_str())
+        .expect("open in another directory");
+    let there = engine
+        .image_sibling_window(elsewhere.doc_id, &holding_before)
+        .expect("window in another directory");
+    assert!(!there.unchanged);
+    assert_ne!(there.version, before.version);
+    assert_eq!((there.total, there.current), (3, Some(1)));
+    assert_eq!(
+        sibling_names(&there),
+        ["IMG_0.png", "IMG_1.png", "IMG_2.png"]
+    );
+    let back = engine
+        .image_sibling_window(walk.doc.doc_id, &holding_before)
+        .expect("window back in the first directory");
+    assert!(!back.unchanged);
+    assert_ne!(back.version, before.version);
+    assert_ne!(back.version, there.version);
+    assert_eq!(
+        (back.total, back.current, back.start),
+        (before.total, before.current, before.start)
+    );
+    assert_eq!(sibling_names(&back), sibling_names(&before));
+    engine
+        .doc_close(elsewhere.doc_id)
+        .expect("close in another directory");
+    walk.close();
 
     drop(engine);
     let _ = fs::remove_dir_all(&root);
@@ -1457,6 +1877,58 @@ impl PlatformHost for BundledTestHost {
     fn bundled_resource_dir_uri(&self) -> Result<Option<ResourceUri>, AppError> {
         Ok(Some(uri_from_local_path(&self.bundled_dir)?))
     }
+}
+
+#[test]
+#[ignore = "Release PDFium overview asset benchmark"]
+fn bench_overview_assets() {
+    let root = std::env::temp_dir().join(format!("omniview_overview_{}", Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let engine = new_engine(
+        Arc::new(BundledTestHost {
+            root: root.clone(),
+            bundled_dir: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../apps/desktop/src-tauri/resources"),
+        }),
+        Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        }),
+    )
+    .unwrap();
+    let uri =
+        uri_from_local_path(&require_generated_dir(Some("pdfs")).join("overview_mixed_500p.pdf"))
+            .unwrap();
+    let doc = engine.doc_open(uri.as_str()).unwrap();
+    assert_eq!(engine.pdf_get_info(doc.doc_id).unwrap().page_count, 500);
+    let page = |index, query: &str| {
+        engine
+            .read_doc_asset(doc.doc_id, &format!("page/{index}"), Some(query), 0)
+            .unwrap()
+            .bytes
+    };
+    let ms = |start: Instant| start.elapsed().as_secs_f64() * 1000.0;
+    let start = Instant::now();
+    let original = page(0, "scale=1.50&pri=high");
+    let baseline = ms(start);
+    let start = Instant::now();
+    let mut bytes = 0;
+    for i in 0..6 {
+        let thumbnail = page(i, "scale=0.25&pri=low");
+        assert!(!thumbnail.is_empty());
+        bytes += thumbnail.len();
+    }
+    let batch = ms(start);
+    let start = Instant::now();
+    let target = page(499, "scale=1.50&pri=high");
+    let hd = ms(start);
+    assert!(Arc::ptr_eq(&original, &page(0, "scale=1.50&pri=high")));
+    println!(
+        "OV_OVERVIEW_JSON={}",
+        serde_json::json!({"baseline_ms":baseline,"six_low_ms":batch,"six_bytes":bytes,"target_ms":hd,"two_hd_bytes":original.len()+target.len()})
+    );
+    engine.doc_close(doc.doc_id).unwrap();
+    drop(engine);
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -3045,6 +3517,390 @@ fn bench_image_jpeg_cold_preview() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// The private bytes and the working set of this process, in MiB, where the platform tells.
+#[cfg(windows)]
+fn process_memory_mib() -> Option<(f64, f64)> {
+    #[repr(C)]
+    struct Counters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+    }
+    let size = std::mem::size_of::<Counters>() as u32;
+    let mut counters = std::mem::MaybeUninit::<Counters>::zeroed();
+    // SAFETY: `counters` is a writable buffer of the size passed, and the pseudo handle of the
+    // current process is always valid. The buffer is read only when the call reports success,
+    // in which case the system has filled it in.
+    let counters = unsafe {
+        if K32GetProcessMemoryInfo(GetCurrentProcess(), counters.as_mut_ptr(), size) == 0 {
+            return None;
+        }
+        counters.assume_init()
+    };
+    let mib = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+    Some((mib(counters.pagefile_usage), mib(counters.working_set_size)))
+}
+
+#[cfg(not(windows))]
+fn process_memory_mib() -> Option<(f64, f64)> {
+    None
+}
+
+/// Stepping through a large album: how long the first window of a directory takes, how long
+/// the requests of every later step take, and what a change in the directory costs.
+///
+/// `OV_BENCH_ALBUM_DIR` names an album made by `tests/bench/image_sibling_bench.py`: images
+/// `IMG_<n>.png`, of which the hundred on each side of the middle one can be opened. Without
+/// it an album of `OV_BENCH_ALBUM_COUNT` images (2,600 when unset) is written first.
+#[test]
+#[ignore]
+fn bench_image_sibling_windows() {
+    fn round2(value: f64) -> f64 {
+        (value * 100.0).round() / 100.0
+    }
+    /// Adds the median, the 95th percentile and the largest of `samples` to `report`.
+    fn put(report: &mut serde_json::Map<String, serde_json::Value>, name: &str, samples: &[f64]) {
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let at = |pct: f64| {
+            let rank = pct / 100.0 * (sorted.len() - 1) as f64;
+            let (lo, hi) = (rank.floor() as usize, rank.ceil() as usize);
+            round2(sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo as f64))
+        };
+        for (suffix, pct) in [("p50", 50.0), ("p95", 95.0), ("max", 100.0)] {
+            report.insert(format!("{name}_{suffix}_ms"), at(pct).into());
+        }
+    }
+    let ms = |started: Instant| started.elapsed().as_secs_f64() * 1e3;
+
+    let root = std::env::temp_dir().join(format!("omniview_sibling_bench_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create bench root");
+    let album = match std::env::var("OV_BENCH_ALBUM_DIR") {
+        Ok(dir) => PathBuf::from(dir),
+        Err(_) => {
+            let count = std::env::var("OV_BENCH_ALBUM_COUNT")
+                .ok()
+                .and_then(|raw| raw.parse::<usize>().ok())
+                .unwrap_or(2_600);
+            let sample = fs::read(require_generated_dir(Some("images")).join("sample.png"))
+                .expect("read sample.png");
+            let album = root.join("album");
+            write_album(&album, count, |n| n.abs_diff(count / 2) <= 100, &sample);
+            album
+        }
+    };
+    let extra = album.join(format!("IMG_added_by_bench_{}.png", Uuid::new_v4()));
+    let files = read_album(&album);
+    let count = files.len();
+    let middle = count / 2;
+    let orders = [
+        ImageSiblingSort::Name,
+        ImageSiblingSort::MtimeDesc,
+        ImageSiblingSort::SizeDesc,
+    ]
+    .map(|sort| (sort, album_order(&files, sort)));
+    let by_name = &orders[0].1;
+    assert_eq!(by_name[middle], format!("IMG_{middle}.png"));
+
+    let engine = new_engine(
+        Arc::new(TestHost { root: root.clone() }),
+        Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        }),
+    )
+    .expect("engine");
+    let uri_of = |name: &str| uri_from_local_path(&album.join(name)).expect("uri");
+    // Checks a window against the whole order worked out here.
+    let check = |window: &ImageSiblingWindow, expected: &[String]| {
+        assert_eq!(window.total, count as u64);
+        let (start, end) = (
+            window.start as usize,
+            (window.start + window.count) as usize,
+        );
+        assert_eq!(sibling_names(window), expected[start..end]);
+        assert!(!window.scan_truncated);
+    };
+
+    // The first window of a directory: it is scanned and its names are put in order.
+    let started = Instant::now();
+    let doc = engine
+        .doc_open(uri_of(&by_name[middle]).as_str())
+        .expect("open the middle image");
+    let open_ms = ms(started);
+    let memory_before = process_memory_mib();
+    let started = Instant::now();
+    let first = engine
+        .image_sibling_window(doc.doc_id, &sibling_args(ImageSiblingSort::Name, None))
+        .expect("first window");
+    let first_window_ms = ms(started);
+    check(&first, by_name);
+    assert_eq!(first.current, Some(middle as u64));
+    assert_eq!(first.count, 401.min(count as u64));
+    // What goes over IPC: a full window once, and next to nothing while it is kept.
+    let json_bytes =
+        |window: &ImageSiblingWindow| serde_json::to_vec(window).expect("serialize window").len();
+    let window_json_bytes = json_bytes(&first);
+
+    // Asked again with the window held, as after a step that stays inside it.
+    let held = ImageSiblingWindowArgs {
+        held: Some(sibling_key(&first)),
+        ..sibling_args(ImageSiblingSort::Name, None)
+    };
+    let mut held_ms = Vec::new();
+    let mut held_json_bytes = 0;
+    for _ in 0..200 {
+        let started = Instant::now();
+        let answer = engine
+            .image_sibling_window(doc.doc_id, &held)
+            .expect("held window");
+        held_ms.push(ms(started));
+        assert!(answer.unchanged);
+        held_json_bytes = json_bytes(&answer);
+    }
+
+    // Another window of the same order, as when the open image nears the edge of the one
+    // held or the viewer jumps to an end: 40 positions across the whole order.
+    let mut moved_ms = Vec::new();
+    for step in 0..40u64 {
+        let center = step * (count as u64 - 1) / 39;
+        let started = Instant::now();
+        let window = engine
+            .image_sibling_window(
+                doc.doc_id,
+                &sibling_args(ImageSiblingSort::Name, Some(center)),
+            )
+            .expect("moved window");
+        moved_ms.push(ms(started));
+        check(&window, by_name);
+        assert!(window.start <= center && center < window.start + window.count);
+    }
+
+    // The other orders: made the first time they are asked for, kept after that.
+    let mut report = serde_json::Map::new();
+    for (sort, expected) in &orders[1..] {
+        let started = Instant::now();
+        let window = engine
+            .image_sibling_window(doc.doc_id, &sibling_args(*sort, None))
+            .expect("window of another order");
+        let label = match sort {
+            ImageSiblingSort::MtimeDesc => "order_by_time_cold_ms",
+            _ => "order_by_size_cold_ms",
+        };
+        report.insert(label.into(), round2(ms(started)).into());
+        check(&window, expected);
+        let position = expected.iter().position(|name| *name == by_name[middle]);
+        assert_eq!(window.current, position.map(|p| p as u64));
+        for center in [0, count as u64 - 1] {
+            let window = engine
+                .image_sibling_window(doc.doc_id, &sibling_args(*sort, Some(center)))
+                .expect("end of another order");
+            check(&window, expected);
+        }
+    }
+    // What the listing and its three orders hold of the memory of the process.
+    let memory_listed = process_memory_mib();
+    let mut switch_ms = Vec::new();
+    for round in 0..30 {
+        let (sort, expected) = &orders[round % 3];
+        let started = Instant::now();
+        let window = engine
+            .image_sibling_window(doc.doc_id, &sibling_args(*sort, None))
+            .expect("switch order");
+        switch_ms.push(ms(started));
+        check(&window, expected);
+    }
+
+    // Looking at the directory again: unchanged, the listing and the held window are kept.
+    let mut rescan_same_ms = Vec::new();
+    for _ in 0..5 {
+        let started = Instant::now();
+        let answer = engine
+            .image_sibling_window(
+                doc.doc_id,
+                &ImageSiblingWindowArgs {
+                    refresh: true,
+                    ..held.clone()
+                },
+            )
+            .expect("rescan");
+        rescan_same_ms.push(ms(started));
+        assert!(answer.unchanged);
+    }
+    // Changed by one file: the listing and the order of the names are made anew.
+    let mut rescan_changed_ms = Vec::new();
+    for round in 0..4 {
+        if round % 2 == 0 {
+            fs::File::create_new(&extra).expect("add a file");
+        } else {
+            fs::remove_file(&extra).expect("remove the file");
+        }
+        let started = Instant::now();
+        let answer = engine
+            .image_sibling_window(
+                doc.doc_id,
+                &ImageSiblingWindowArgs {
+                    refresh: true,
+                    ..held.clone()
+                },
+            )
+            .expect("rescan after a change");
+        rescan_changed_ms.push(ms(started));
+        assert!(!answer.unchanged);
+        assert_eq!(answer.total, (count + (round + 1) % 2) as u64);
+    }
+    engine
+        .doc_close(doc.doc_id)
+        .expect("close the middle image");
+
+    // Stepping: 100 images forwards, then the 90 that are timed, in which the window held
+    // is replaced once; then 90 straight back.
+    let mut walk = AlbumWalk::open(
+        &engine,
+        uri_of(&by_name[middle - 95]).as_str(),
+        ImageSiblingSort::Name,
+    );
+    let mut position = middle - 95;
+    for _ in 0..100 {
+        position += 1;
+        assert_eq!(walk.step(1), by_name[position]);
+    }
+    let (sent_before, timed_from) = (walk.windows_sent, walk.request_ms.len());
+    let mut step_ms = Vec::new();
+    let forward = Instant::now();
+    for _ in 0..90 {
+        position += 1;
+        let started = Instant::now();
+        assert_eq!(walk.step(1), by_name[position]);
+        step_ms.push(ms(started));
+    }
+    let forward_ms = ms(forward);
+    let windows_sent_forward = walk.windows_sent - sent_before;
+    let backward = Instant::now();
+    for _ in 0..90 {
+        position -= 1;
+        let started = Instant::now();
+        assert_eq!(walk.step(-1), by_name[position]);
+        step_ms.push(ms(started));
+    }
+    let backward_ms = ms(backward);
+    let windows_sent_walk = walk.windows_sent - sent_before;
+    let walk_request_ms = walk.request_ms[timed_from..].to_vec();
+    // The last image document closed: the provider gives the listing up.
+    walk.close();
+    let memory_closed = process_memory_mib();
+
+    if let (Some(before), Some(listed), Some(closed)) =
+        (memory_before, memory_listed, memory_closed)
+    {
+        for (label, sample) in [("listed", listed), ("closed", closed)] {
+            report.insert(
+                format!("private_{label}_delta_mb"),
+                round2(sample.0 - before.0).into(),
+            );
+            report.insert(
+                format!("working_set_{label}_delta_mb"),
+                round2(sample.1 - before.1).into(),
+            );
+        }
+    }
+    report.insert("images".into(), count.into());
+    report.insert("open_ms".into(), round2(open_ms).into());
+    report.insert("first_window_ms".into(), round2(first_window_ms).into());
+    report.insert("window_json_bytes".into(), window_json_bytes.into());
+    report.insert("held_answer_json_bytes".into(), held_json_bytes.into());
+    put(&mut report, "held_window", &held_ms);
+    put(&mut report, "moved_window", &moved_ms);
+    put(&mut report, "order_switch", &switch_ms);
+    put(&mut report, "rescan_same", &rescan_same_ms);
+    put(&mut report, "rescan_changed", &rescan_changed_ms);
+    report.insert("walk_90_forward_ms".into(), round2(forward_ms).into());
+    report.insert("walk_90_backward_ms".into(), round2(backward_ms).into());
+    put(&mut report, "walk_step", &step_ms);
+    put(&mut report, "walk_window_request", &walk_request_ms);
+    report.insert(
+        "walk_windows_sent_forward".into(),
+        windows_sent_forward.into(),
+    );
+    report.insert("walk_windows_sent".into(), windows_sent_walk.into());
+    println!(
+        "OV_IMAGE_SIBLING_BENCH_JSON={}",
+        serde_json::Value::Object(report)
+    );
+    drop(engine);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// How long the shell's `setup` hook spends building the engine: once on an empty data directory
+/// (database created and migrated) and then on that same directory, as on every later start.
+#[test]
+#[ignore]
+fn bench_engine_startup() {
+    fn percentile(sorted: &[f64], pct: f64) -> f64 {
+        let rank = pct / 100.0 * (sorted.len() - 1) as f64;
+        let (lo, hi) = (rank.floor() as usize, rank.ceil() as usize);
+        let value = sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo as f64);
+        (value * 100.0).round() / 100.0
+    }
+    fn summary(mut samples: Vec<f64>) -> serde_json::Value {
+        samples.sort_by(f64::total_cmp);
+        serde_json::json!({
+            "p50": percentile(&samples, 50.0),
+            "p95": percentile(&samples, 95.0),
+            "min": percentile(&samples, 0.0),
+            "max": percentile(&samples, 100.0),
+        })
+    }
+
+    let res_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("apps")
+        .join("desktop")
+        .join("src-tauri")
+        .join("resources");
+    const RUNS: usize = 15;
+    let mut first_start = Vec::with_capacity(RUNS);
+    let mut later_start = Vec::with_capacity(RUNS);
+    for _ in 0..RUNS {
+        let root = std::env::temp_dir().join(format!("omniview_startup_bench_{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).expect("create bench root");
+        for samples in [&mut first_start, &mut later_start] {
+            let host = Arc::new(BundledTestHost {
+                root: root.clone(),
+                bundled_dir: res_dir.clone(),
+            });
+            let sink = Arc::new(CaptureSink {
+                events: Mutex::new(Vec::new()),
+            });
+            let start = Instant::now();
+            let engine = new_engine(host, sink).expect("engine");
+            samples.push(start.elapsed().as_secs_f64() * 1000.0);
+            drop(engine);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+    println!(
+        "ENGINE_STARTUP_BENCH {}",
+        serde_json::json!({
+            "runs": RUNS,
+            "first_start_ms": summary(first_start),
+            "later_start_ms": summary(later_start),
+        })
+    );
+}
+
 #[test]
 #[ignore]
 fn bench_reader_cross_format_suite() {
@@ -3809,18 +4665,44 @@ fn bench_t1_sparse_first_hit() {
     println!("OV_T1_SPARSE_BENCH_JSON={report}");
 }
 
+/// Sorting and summarizing a large CSV as the table view does it: every step is a window
+/// request, and the sort and the statistics arrive on a later request. Measures how long each
+/// takes to arrive and how long the window requests issued meanwhile take.
+///
+/// `OV_BENCH_CSV_FILE` names the table (columns `id,score,region[,name,amount]`) and
+/// `OV_BENCH_CSV_ROWS` its number of data rows.
 #[test]
-#[ignore = "Manual W4 CSV 1M benchmark: run via `python tests/bench/text_search_csv_bench.py`"]
-fn bench_w4_csv_1m_sort_and_stats() {
+#[ignore = "Manual CSV table benchmark: run via `python tests/bench/text_search_csv_bench.py`"]
+fn bench_csv_table_analysis() {
+    use serde_json::{json, Value};
+
+    struct Settled {
+        /// From the first request until the one that found the work done.
+        total_ms: f64,
+        /// Durations of the requests answered while the work was still running.
+        waits_ms: Vec<f64>,
+        meta: Value,
+    }
+    fn percentile(samples: &[f64], pct: f64) -> Option<f64> {
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let rank = pct / 100.0 * (sorted.len().checked_sub(1)? as f64);
+        let (lo, hi) = (rank.floor() as usize, rank.ceil() as usize);
+        Some(sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo as f64))
+    }
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
+
     let ws_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(|p| p.parent())
         .expect("workspace root")
         .to_path_buf();
-    let path = std::env::var("OV_BENCH_CSV_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| ws_root.join("tests/.generated/bench/w4_1m.csv"));
-    let root = std::env::temp_dir().join(format!("omniview_w4_csv_bench_{}", Uuid::new_v4()));
+    let path = PathBuf::from(std::env::var("OV_BENCH_CSV_FILE").expect("OV_BENCH_CSV_FILE"));
+    let rows: u64 = std::env::var("OV_BENCH_CSV_ROWS")
+        .expect("OV_BENCH_CSV_ROWS")
+        .parse()
+        .expect("row count");
+    let root = std::env::temp_dir().join(format!("omniview_csv_table_bench_{}", Uuid::new_v4()));
     fs::create_dir_all(&root).expect("create bench root");
     let host = Arc::new(BundledTestHost {
         root: root.clone(),
@@ -3836,123 +4718,176 @@ fn bench_w4_csv_1m_sort_and_stats() {
     let doc = engine.doc_open(uri.as_str()).expect("open bench csv");
     let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
 
-    let t_index = Instant::now();
-    let mut meta: serde_json::Value;
-    loop {
-        meta = engine
-            .doc_invoke(
+    let request = |payload: &Value| -> (Value, f64) {
+        let started = Instant::now();
+        let meta = engine
+            .doc_invoke(doc.doc_id, "text.csv_window", payload.clone(), 0)
+            .expect("csv window");
+        (meta, started.elapsed().as_secs_f64() * 1000.0)
+    };
+    let cells_of_first_row = |meta: &Value| -> Vec<String> {
+        let asset = engine
+            .read_doc_asset(
                 doc.doc_id,
-                "text.csv_window",
-                serde_json::json!({
-                    "start": 0,
-                    "source_line": null,
-                    "count": 64,
-                    "delimiter": ",",
-                    "filter": "",
-                    "has_header": true,
-                }),
+                &format!(
+                    "csv-window/{}",
+                    meta["asset_id"].as_str().expect("asset id")
+                ),
+                None,
                 0,
             )
-            .expect("csv index step");
-        if meta["complete"].as_bool() == Some(true) {
-            break;
+            .expect("window asset");
+        let body: Value = serde_json::from_slice(&asset.bytes).expect("window json");
+        body["rows"][0]["cells"]
+            .as_array()
+            .expect("cells")
+            .iter()
+            .map(|cell| cell.as_str().expect("cell").to_string())
+            .collect()
+    };
+    let window = |extra: Value| -> Value {
+        let mut payload = json!({
+            "start": 0, "source_line": null, "count": 64, "delimiter": ",", "filter": "",
+            "has_header": true,
+        });
+        for (key, value) in extra.as_object().expect("object") {
+            payload[key] = value.clone();
         }
-    }
-    let full_index_ms = t_index.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(meta["total_records"].as_u64(), Some(1_000_001));
+        payload
+    };
+    // Repeats one request, moving through the table as a reader scrolling would, until `done`.
+    let settle = |payload: Value, done: &dyn Fn(&Value) -> bool| -> Settled {
+        let started = Instant::now();
+        let mut payload = payload;
+        let mut waits_ms = Vec::new();
+        let mut step = 0u64;
+        loop {
+            payload["start"] = json!((step * 9973) % rows);
+            let (meta, took) = request(&payload);
+            if done(&meta) {
+                return Settled {
+                    total_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    waits_ms,
+                    meta,
+                };
+            }
+            waits_ms.push(took);
+            step += 1;
+            assert!(
+                started.elapsed() < Duration::from_secs(180),
+                "the work never finished"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let sort_done = |meta: &Value| meta["sort_status"] != "pending";
+    let stats_done = |meta: &Value| meta["stats_status"] != "pending";
+    let mut report = serde_json::Map::new();
+    // For each piece of work: how long it took to arrive, and how long the window requests
+    // answered meanwhile took. Those windows are in file order while a sort is on its way and
+    // in sorted order, which reads scattered blocks, while statistics of a sorted table are.
+    let record = |report: &mut serde_json::Map<String, Value>, name: &str, settled: &Settled| {
+        report.insert(format!("{name}_ms"), json!(round2(settled.total_ms)));
+        report.insert(
+            format!("{name}_windows_meanwhile"),
+            json!(settled.waits_ms.len()),
+        );
+        for (label, pct) in [("p50", 50.0), ("p95", 95.0), ("max", 100.0)] {
+            report.insert(
+                format!("{name}_window_meanwhile_{label}_ms"),
+                json!(percentile(&settled.waits_ms, pct).map(round2)),
+            );
+        }
+    };
 
-    let t_sort_asc = Instant::now();
-    let asc_meta = engine
-        .doc_invoke(
-            doc.doc_id,
-            "text.csv_window",
-            serde_json::json!({
-                "start": 0,
-                "source_line": null,
-                "count": 64,
-                "delimiter": ",",
-                "filter": "",
-                "sort_col": 1,
-                "sort_dir": "asc",
-                "has_header": true,
-            }),
-            0,
-        )
-        .expect("csv sort asc");
-    let sort_asc_ms = t_sort_asc.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(asc_meta["sort_status"].as_str(), Some("applied"));
-    let asc_asset_id = asc_meta["asset_id"].as_str().expect("asc asset id");
-    let asc_payload = engine
-        .read_doc_asset(doc.doc_id, &format!("csv-window/{asc_asset_id}"), None, 0)
-        .expect("asc asset");
-    let asc_body: serde_json::Value = serde_json::from_slice(&asc_payload.bytes).expect("asc json");
-    assert_eq!(asc_body["rows"][0]["cells"][1].as_str(), Some("-999999"));
+    let (_, first_window_ms) = request(&window(json!({})));
+    let indexed = settle(window(json!({})), &|meta| meta["complete"] == true);
+    assert_eq!(indexed.meta["total_records"].as_u64(), Some(rows + 1));
+    report.insert("rows".into(), json!(rows));
+    report.insert("open_ms".into(), json!(round2(open_ms)));
+    report.insert("first_window_ms".into(), json!(round2(first_window_ms)));
+    report.insert("full_index_ms".into(), json!(round2(indexed.total_ms)));
 
-    let t_sort_desc = Instant::now();
-    let desc_meta = engine
-        .doc_invoke(
-            doc.doc_id,
-            "text.csv_window",
-            serde_json::json!({
-                "start": 0,
-                "source_line": null,
-                "count": 64,
-                "delimiter": ",",
-                "filter": "",
-                "sort_col": 1,
-                "sort_dir": "desc",
-                "has_header": true,
-            }),
-            0,
-        )
-        .expect("csv sort desc");
-    let sort_desc_flip_ms = t_sort_desc.elapsed().as_secs_f64() * 1000.0;
-    let desc_asset_id = desc_meta["asset_id"].as_str().expect("desc asset id");
-    let desc_payload = engine
-        .read_doc_asset(doc.doc_id, &format!("csv-window/{desc_asset_id}"), None, 0)
-        .expect("desc asset");
-    let desc_body: serde_json::Value =
-        serde_json::from_slice(&desc_payload.bytes).expect("desc json");
-    assert_eq!(desc_body["rows"][0]["cells"][1].as_str(), Some("999999"));
+    // Statistics of a table that is not sorted: the windows meanwhile are in file order.
+    let stats = settle(window(json!({ "stats_col": 1 })), &stats_done);
+    record(&mut report, "numeric_stats", &stats);
+    let col_stats = &stats.meta["col_stats"];
+    assert_eq!(col_stats["non_empty"].as_u64(), Some(rows));
+    assert_eq!(col_stats["is_numeric"], true);
+    assert_eq!(col_stats["min"].as_f64(), Some(-999999.0));
+    assert_eq!(col_stats["max"].as_f64(), Some(999999.0));
 
-    let t_stats = Instant::now();
-    let stats_meta = engine
-        .doc_invoke(
-            doc.doc_id,
-            "text.csv_window",
-            serde_json::json!({
-                "start": 0,
-                "source_line": null,
-                "count": 64,
-                "delimiter": ",",
-                "filter": "",
-                "sort_col": 1,
-                "sort_dir": "desc",
-                "has_header": true,
-                "stats_col": 1,
-            }),
-            0,
-        )
-        .expect("csv col stats");
-    let col_stats_ms = t_stats.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(
-        stats_meta["col_stats"]["non_empty"].as_u64(),
-        Some(1_000_000)
+    // Numbers: the smallest score is on one known row, the largest on another.
+    let by_score = |dir: &str| window(json!({ "sort_col": 1, "sort_dir": dir }));
+    let sorted = settle(by_score("asc"), &sort_done);
+    assert_eq!(sorted.meta["sort_status"], "applied");
+    record(&mut report, "numeric_sort", &sorted);
+    let (top, sorted_window_ms) = request(&by_score("asc"));
+    assert_eq!(cells_of_first_row(&top)[1], "-999999");
+    report.insert("sorted_window_ms".into(), json!(round2(sorted_window_ms)));
+    let (top, first_desc_ms) = request(&by_score("desc"));
+    assert_eq!(top["sort_status"], "applied");
+    assert_eq!(cells_of_first_row(&top)[1], "999999");
+    report.insert(
+        "first_descending_window_ms".into(),
+        json!(round2(first_desc_ms)),
     );
-    assert_eq!(stats_meta["col_stats"]["min"].as_f64(), Some(-999999.0));
-    assert_eq!(stats_meta["col_stats"]["max"].as_f64(), Some(999999.0));
+    let (_, desc_again_ms) = request(&by_score("desc"));
+    report.insert("descending_window_ms".into(), json!(round2(desc_again_ms)));
+
+    // Statistics of another column while the table stays sorted: the windows meanwhile are
+    // sorted ones.
+    let stats_sorted = settle(
+        window(json!({ "sort_col": 1, "sort_dir": "desc", "stats_col": 0 })),
+        &stats_done,
+    );
+    record(&mut report, "stats_of_sorted_table", &stats_sorted);
+    assert_eq!(
+        stats_sorted.meta["col_stats"]["non_empty"].as_u64(),
+        Some(rows)
+    );
+
+    // Text with four distinct values.
+    let regions = settle(
+        window(json!({ "sort_col": 2, "sort_dir": "asc" })),
+        &sort_done,
+    );
+    assert_eq!(regions.meta["sort_status"], "applied");
+    record(&mut report, "repeated_text_sort", &regions);
+    let (top, _) = request(&window(json!({ "sort_col": 2, "sort_dir": "asc" })));
+    assert_eq!(cells_of_first_row(&top)[2], "east");
+    report.insert("collation".into(), top["collation"].clone());
+
+    let columns = cells_of_first_row(&top).len();
+    if columns >= 5 {
+        // Text that differs on nearly every row: the key bytes are what the budget is about.
+        let names = settle(
+            window(json!({ "sort_col": 3, "sort_dir": "asc" })),
+            &sort_done,
+        );
+        record(&mut report, "distinct_text_sort", &names);
+        report.insert(
+            "distinct_text_sort_status".into(),
+            names.meta["sort_status"].clone(),
+        );
+
+        // Amounts written like "12,345.67": `auto` has to find the decimal point.
+        let amounts = settle(window(json!({ "stats_col": 4 })), &stats_done);
+        record(&mut report, "amount_stats", &amounts);
+        let col_stats = &amounts.meta["col_stats"];
+        assert_eq!(col_stats["non_empty"].as_u64(), Some(rows));
+        assert_eq!(col_stats["is_numeric"], true);
+        assert_eq!(col_stats["number_format"], "dot_decimal");
+        assert_eq!(col_stats["ambiguous"].as_u64(), Some(0));
+        let amount_sort = settle(
+            window(json!({ "sort_col": 4, "sort_dir": "asc" })),
+            &sort_done,
+        );
+        assert_eq!(amount_sort.meta["sort_status"], "applied");
+        record(&mut report, "amount_sort", &amount_sort);
+    }
 
     engine.doc_close(doc.doc_id).expect("close bench csv");
     let _ = fs::remove_dir_all(&root);
-
-    let round2 = |v: f64| (v * 100.0).round() / 100.0;
-    let report = serde_json::json!({
-        "rows": 1_000_000,
-        "open_ms": round2(open_ms),
-        "full_index_ms": round2(full_index_ms),
-        "sort_asc_ms": round2(sort_asc_ms),
-        "sort_desc_flip_ms": round2(sort_desc_flip_ms),
-        "col_stats_ms": round2(col_stats_ms),
-    });
-    println!("OV_W4_CSV_BENCH_JSON={report}");
+    println!("OV_CSV_TABLE_BENCH_JSON={}", Value::Object(report));
 }

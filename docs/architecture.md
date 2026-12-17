@@ -113,12 +113,35 @@ pub trait ResourceHandle: Send + Sync {
     fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> { /* 默认实现 */ }
 }
 
+/// 目录扫描报告的一个子项：只带筛选与排序所需的信息，不为每个子项生成身份 URI
+pub struct DirChild<'a> {
+    pub name: &'a str,
+    pub kind: ResourceKind,
+    /// 子项是链接：它的身份是所指向资源的身份，只有数据源能解析
+    pub is_link: bool,
+    pub size_bytes: Option<u64>,
+    pub modified_at: Option<i64>,
+}
+
+/// 目录扫描的结束方式；`truncated` 表示目录的子项多于本次允许检查的数量
+pub struct DirScan { pub truncated: bool }
+
 pub trait VfsProvider: Send + Sync {
     fn scheme(&self) -> &'static str;
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
     /// 结果有上限：返回按名称排序后的前 N 项，而不是文件系统枚举顺序的前 N 项
     /// （本地适配器 N = 20,000，单次最多扫描 200,000 项）
     fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
+    /// 按数据源的枚举顺序逐个访问子项，不排序也不保留：由调用方决定留下什么，
+    /// 因此远大于一次列表上限的目录也能走完。检查满 `max_children` 项即停并报告
+    /// `truncated`；可取消。默认实现访问 `list_dir` 的结果（含其上限）。
+    fn scan_dir(&self, dir_uri: &ResourceUri, max_children: usize, cancel: &CancelToken,
+        visit: &mut dyn FnMut(DirChild<'_>)) -> Result<DirScan, AppError> { /* 默认实现 */ }
+    /// 为扫描报告过的子项给出身份 URI（与 `stat` / `list_dir` 给出的一致），按传入顺序返回。
+    /// 只依据扫描时的信息推出，不再逐项访问数据源（链接除外），所以扫描后被删除的子项
+    /// 仍得到它原来的 URI；数据源无法命名的子项返回 `None`。默认实现在 `list_dir` 结果里按名查找。
+    fn child_uris(&self, dir_uri: &ResourceUri, children: &[DirChild<'_>])
+        -> Result<Vec<Option<ResourceUri>>, AppError> { /* 默认实现 */ }
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
     /// 仅当 uri 的规范位置仍在 base_dir_uri 之内时打开（防符号链接/联接点逃逸，供文档相对资源使用）；
     /// 无文件系统边界的 Provider 默认退化为 open_read
@@ -133,6 +156,11 @@ pub trait VfsProvider: Send + Sync {
 pub trait VfsAccessor: Send + Sync {
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
     fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
+    /// 同 `VfsProvider::scan_dir` / `child_uris`，默认实现相同
+    fn scan_dir(&self, dir_uri: &ResourceUri, max_children: usize, cancel: &CancelToken,
+        visit: &mut dyn FnMut(DirChild<'_>)) -> Result<DirScan, AppError> { /* 默认实现 */ }
+    fn child_uris(&self, dir_uri: &ResourceUri, children: &[DirChild<'_>])
+        -> Result<Vec<Option<ResourceUri>>, AppError> { /* 默认实现 */ }
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
     fn open_read_within(&self, _base_dir_uri: &ResourceUri, uri: &ResourceUri)
         -> Result<Box<dyn ResourceHandle>, AppError> { self.open_read(uri) }
@@ -208,6 +236,28 @@ pub trait PlatformHost: Send + Sync {
     /// 可选：按需插件的系统下载钩子，默认返回 UnsupportedUriScheme
     fn download_file(&self, url: &str, dest_path: &std::path::Path,
         on_progress: &dyn Fn(u64, Option<u64>)) -> Result<(), AppError> { /* 默认不支持 */ }
+    /// 可选：平台对 `locale`（BCP 47）的文本排序能力，默认 None。
+    fn text_collator(&self, locale: &str) -> Option<Arc<dyn TextCollator>> { None }
+}
+
+/// 按某种语言的阅读习惯排序短文本（文件名、表格单元格）：忽略大小写与全半角，
+/// 连续数字按数值比较。无头 crate 不带排序数据，由外壳提供平台实现。
+pub trait TextCollator: Send + Sync {
+    /// 把 `text` 的排序键追加到 `out`；键按字节比较的结果就是排序结果。
+    /// 排不出键时返回 false 且不改动 `out`。键相同的文本由调用方自行决定先后。
+    fn sort_key(&self, text: &str, out: &mut Vec<u8>) -> bool;
+}
+
+/// 排序结果由谁得出，随结果返回，界面据此说明"未按语言规则排序"。
+#[serde(rename_all = "snake_case")]
+pub enum CollationKind { Platform, Fallback }
+
+/// 按 locale 取排序器：宿主提供则用平台实现，否则用内置回退
+/// （小写后按码点比较、连续 ASCII 数字按数值，不属于任何语言的规则）。
+pub struct CollationService { /* host: Option<Arc<dyn PlatformHost>>，每个 locale 只创建一次 */ }
+impl CollationService {
+    pub fn new(host: Option<Arc<dyn PlatformHost>>) -> Self;
+    pub fn collator(&self, locale: &str) -> ResolvedCollator; // { collator, kind }
 }
 
 /// 零依赖轻量任务取消令牌（用于快滑取消旧 PDF 页渲染、中止长搜索或关标签页清理）。
@@ -486,9 +536,13 @@ pub struct AppError {
 
 **IPC 类型来源与回归（[ADR-005](adr/005-rust-owned-ipc-contracts.md)）**：`doc_open` / `text.read_viewport` 首批采用 Rust DTO 单一来源，经默认关闭的 `ipc-contract` 开发 feature 导出 TypeScript 与动作映射。生成结果入库，CI 只读检查漂移；真实客户端请求经开发用 Rust runner 执行实际引擎并序列化响应，覆盖运输边界而非 mock 业务方法。Tauri 外层 camelCase、格式 payload snake_case 与既有响应保持兼容。JSON 大整数仍为 `number`，精确往返限定 JavaScript 安全整数范围；不在本切片改用字符串或 bigint。
 
-**文本基础接口存量迁移**：同一机制现覆盖 `text.get_info`、`text.set_encoding`、`text.read_context_lines`、`text.read_lines`、`text.read_full_line`、`text.poll_tail`、`text.find_next`。请求与响应 DTO、action 名及处理方法继续属于文本查看器；保留既有默认参数、行数／字节预算、nullable 返回值、Tail 状态和客户端非 Tauri 短路行为。`detected_encoding` 是必返字段；编码名仍是数据字符串。迁移进度与测试说明见 [ipc-contracts.md](ipc-contracts.md)。
+**文本基础接口存量迁移**：`text.get_info` / `text.set_encoding` 的 `TextDocumentInfo` 必返 `detected_encoding`；`line_ending` 新增 `cr`（前 64 KiB 只有 CR 时，按原编码等长映射单独 CR）。仅 gzip 文档返回 `gzip`：`complete` / `budget` / `truncated` / `invalid`。后面三种只读已展开部分，搜索完成标记 `partial`。`file_size`、索引、搜索与锚点使用展开字节，文档身份和打开信封保持原资源；`text.poll_tail` 返回 `unchanged`。所有解压快照共用 256 MiB 上限，最后一个读取者释放后归还。迁移进度与测试说明见 [ipc-contracts.md](ipc-contracts.md)。
 
-**CSV 记录窗口（[ADR-007](adr/007-csv-logical-record-windows.md)）**：`text.csv_window` 输入 `start`（从零起算的匹配记录位置）、`source_line`（可选物理行，优先定位包含它的记录）、`count`（1–128）、`delimiter`、`filter`，以及可选的 `sort_col`、`sort_dir`（`asc` / `desc`）、`has_header` 与 `stats_col`。返回已扫描记录数、匹配数、窗口起点、扫描是否完成、过滤是否部分、超限跳过记录数（`skipped_oversized_records`，覆盖 `>32 KiB` 单元格 / `>512` 列 / `>64 KiB` 跨度）、全文件排序状态（`sort_status`：`none` / `pending` / `applied` / `budget_exceeded`；默认上限 1,000,000 行 / 32 MiB 键池，超预算诚实拒绝）、可选全文件列统计（`col_stats`，唯一值集合上限 100,000 / 8 MiB 并标 `unique_capped`）及资产标识。`text/{doc_id}/csv-window/{asset_id}` 返回不超过 256 KiB 的 UTF-8 JSON 资产字节（首记录与窗口记录，各含原记录号、起始物理行/字节、单元格及不完整标志）；命令 IPC 不携带正文。源视图和持久锚点仍按物理行定位，窗口受内容版本及请求取消约束。
+**CSV 记录窗口（[ADR-007](adr/007-csv-logical-record-windows.md)）**：`text.csv_window` 输入 `start`（从零起算的匹配记录位置）、`source_line`（可选物理行，优先定位包含它的记录）、`count`（1–128）、`delimiter`、`filter`，以及可选的 `sort_col`、`sort_dir`（`asc` / `desc`）、`has_header`、`stats_col`、`number_format`（`auto` / `dot_decimal` / `comma_decimal`，缺省 `auto`）与 `collation_locale`（BCP 47，只含字母、数字和 `-`，最长 64 字节，否则拒绝）。返回已扫描记录数、匹配数、窗口起点、扫描是否完成、过滤是否部分、超限跳过记录数（`skipped_oversized_records`，覆盖 `>32 KiB` 单元格 / `>512` 列 / `>64 KiB` 跨度）、全文件排序状态（`sort_status`：`none` / `pending` / `applied` / `budget_exceeded`；默认上限 1,000,000 行 / 32 MiB 键池，超预算诚实拒绝）、列统计状态（`stats_status`：`none` / `pending` / `ready`）、可选全文件列统计（`col_stats`，唯一值集合上限 100,000 / 8 MiB 并标 `unique_capped`）、文本排序所用的规则（`collation`：`platform` / `fallback`，未排序文本时为 `null`）及资产标识。`text/{doc_id}/csv-window/{asset_id}` 返回不超过 256 KiB 的 UTF-8 JSON 资产字节（首记录与窗口记录，各含原记录号、起始物理行/字节、单元格及不完整标志）；命令 IPC 不携带正文。源视图和持久锚点仍按物理行定位，窗口受内容版本及请求取消约束。
+
+- **数值**：文法为可选符号（`+`、`-`、U+2212）、整数部分、可选小数部分、可选指数。整数部分是纯数字，或者以同一个分隔符三位一组（首组 1–3 位且不以 0 开头）；可用的分组符是 `.` 与 `,` 中不作小数点的那个，以及空格、U+00A0、U+202F、`'`、U+2019。超过 128 字节的单元格、非有限值、十六进制、货币符号、百分号、括号负数都不是数值。`auto` 逐列判定：只在一种写法下成立的单元格是证据（`1,234.56`、`12.5` 对应小数点，`1.234,56`、`12,5` 对应小数逗号），证据取自该列全部数据行，与过滤无关。只有一方有证据时整列按它解释；两方都有证据（`mixed`）时只计入能唯一解释的值；没有证据时小数点按小数处理，含逗号的两解值（`1,234`）不猜。未被计入的两解值个数在 `col_stats.ambiguous`，它们不计入数值统计并按文本排序。`col_stats.number_format` 是实际采用的写法（不会是 `auto`）。真值表在 `tests/fixtures/csv_numeric_cases.json`，引擎与表格视图各自对照它测试。
+- **排序次序**：数值在前（按值），文本在后（取前 64 个字符生成排序键，键截到 128 字节），空单元格最后；键相同的行在升序和降序里都保持文件中的先后。文本排序键来自 `CollationService`，`collation_locale` 缺省时用内置回退。
+- **计算位置**：`<4 MiB` 的文件在窗口请求内算完。分块读取的大文件由调度器在后台计算：请求立即返回 `pending`，排序未就绪时窗口保持文件顺序，后续请求取到结果。每个文档同时至多一个排序任务和一个统计任务；请求换了列、写法或语言就取消旧任务，内容版本变化、会话缓存回收或关闭文档也会取消，过期结果不写入。后台任务读取失败时，下一次同样的请求返回错误一次，之后可以重新开始。
 
 **搜索与洞察扩展迁移**：`text.search` 的参数和索引完成 payload 属于文本查看器，通用 `SearchHitBatch` 属于 core 事件信封；大文件（`>= 16 MiB`）可随机读字面量搜索在多核环境下经 `std::thread::scope` 按换行对齐波分片并行扫描并启用 UTF-8 64 KiB ASCII 块级预筛，保持与串行扫描完全一致的顺序、行号/字节偏移、截断与取消语义。过滤、直方图、Minimap、时间跳转、JSON 惰性读取和摘录的 DTO 留在 `omniview-ext-text-insights`，生成独立 `insights.ts`。请求默认字段按 serde 输入语义导出为可省略，响应默认字段仍必返，`preview_truncated` 保留原有条件省略。搜索推送命中批次 `SearchHitBatch`，进度与结束经 `search_completed` 查看器事件（`TextSearchCompleted`）推送，过滤继续轮询 `filter_status`；取消沿用 `request_cancel` 与原有请求 ID 关联。
 
@@ -516,6 +570,12 @@ pub struct AppError {
     - `office.sheet_data_edge` 接受 `{ sheet_index, row, col, dr, dc }`（四方向单位步进），在已加载的稀疏工作表内存结构中跳过隐藏行列并按 Excel `Ctrl+方向键` 规则返回 `{ row, col }`，避免前端仅在 `64×24` 已加载块内截断。
     - `pdf.prefetch_pages` 接受 `{ page_indices, scale, rotation_deg?, lossless? }`（`rotation_deg` 默认 `0`，`lossless` 默认 `false`），经引擎共享 `WorkScheduler` 的 `WorkPriority::Prefetch` 队列派发（切走标签随 `Prefetch` 单层清理自动出队，存在高优可见页时让行；清理按任务提交时的优先级匹配，防饥饿老化只移动任务所在队列而不改变其归属，因此老化进 `Prefetch` 队列的 `Background` 哈希/索引不会被这次清理带走）；前台快滚临时低清占位（`RenderPriority::Low` 且 `scale <= 0.55`）仅单飞去重而不写入 64 MiB 高清渲染缓存。引擎共享 `WorkScheduler` 当前覆盖：文本视口/后台稀疏索引、文本洞察过滤、图片邻图预取、PDF 邻页预取与引擎后台 `BLAKE3` 哈希（`WorkPriority::FirstPaint` 与 `MemoryPressure::Moderate` 当前为预留分级；EPUB/Office 预取在前端轻量控频）。
     - `provider_invoke(viewer_kind, action, payload, request_id)`：透传至 `DocumentProvider::invoke_provider`，承载不绑定已打开文档的动作（如 `image.prefetch`）。
+    - **同目录图片顺序 `image.sibling_window`**：目录内全部受支持图片的顺序由引擎保存，调用方只持有其中一个窗口。输入 `sort`（`name` / `mtime_desc` / `size_desc`，缺省 `name`）、`locale`（BCP 47，只含字母、数字和 `-`，最长 64 字节，否则拒绝；缺省用内置回退）、`center`（可选，全序中的位置；超出末尾按末尾处理）、`radius`（每侧条数，上限 200）、`held`（可选，调用方持有的窗口 `{ version, start, count }`）与 `refresh`（缺省 `false`，为 `true` 时无条件重新扫描目录）。返回 `version`、窗口在全序中的 `start` 与 `count`、全序总数 `total`、当前图片的位置 `current`（仅按内容识别为图片、扩展名不受支持的文档为 `null`）、`unchanged`、`items`、`scan_truncated` 与 `collation`（`platform` / `fallback`）。
+      - **次序**：`name` 按 `CollationService` 给出的排序键；`mtime_desc` / `size_desc` 按数值从大到小，没有该值的图片排最后，相同时按名称次序。排序器排不出某个文件名的键时，整个目录改用内置回退并标 `fallback`，不混用两种规则。
+      - **窗口**：不带 `center` 时窗口跟随当前图片——以它为中心；但调用方持有同一顺序的窗口、且当前图片距窗口两端都不少于 `radius / 4`（位于全序首尾的一端不计）时保留该窗口。答案就是所持窗口时 `unchanged` 为 `true`、`items` 为空。`version` 标识一个顺序：换排序方式、换语言或目录内容变化都会得到新的 `version`。窗口内每个位置都有条目；数据源给不出 URI 的子项从列表中剔除后重新取窗。当前图片按打开它时的 URI 列出。
+      - **目录变化**：每次请求比对目录修改时间；修改时间未变时，缓存有效期取 5 秒和扫描耗时的 20 倍中的较大值，到期后重新扫描。扫描结果相同时保留原列表及其 `version`。列表完整却不含当前图片时立即重新扫描。跳到的图片打不开、落到了后面一张时，桌面查看器带 `refresh: true` 取窗。
+      - **边界**：单次扫描最多检查 200,000 个子项、保留 16 MiB 文件名，超出时 `scan_truncated` 为 `true`，当前图片仍按其位置列入。只缓存最近一个目录（至多 4 个顺序）；最后一个文档关闭或内存回收时释放。扫描与排序可取消，但请求开始后 250 ms 内的工作照常做完并保留（连续翻图时上一张图片的请求随文档关闭被取消，下一张图片马上要用同一份列表）；超过这一时限被取消的扫描作废，原有列表继续使用到下一次到期。
+      - `image.list_siblings` 保留：返回按名称排序、以当前图片为中心的至多 2,000 项，由同一份列表供数。
     - `read_doc_asset(doc_id, sub_path, query, request_id)`：透传至 `AssetProvider::read_asset`，返回零拷贝 `AssetPayload { bytes: Arc<[u8]>, mime }`。
       - **Markdown 资产路由**：`text/<doc_id>/md-html` 返回已清洗的 `text/html; charset=utf-8` 原始字节（已移除 JSON 动作 `text.render_markdown`），带 `?req=<id>` 时渲染可被 `request_cancel` 中止；本地图片经 `omniview-asset://localhost/md-img/<doc_id>/<path>?up=N` 读取，`up` 为上溯的目录层数（[ADR-004](adr/004-markdown-parent-directory-images.md)）；远程 `https://` 图片由桌面 CSP 禁止直连，仅经显式逐 `(doc_id, host)` 授权后通过桌面壳 `/remote-img?doc_id=...&url=...`（WinHTTP 无 Cookie/无 Referer、阻断私网 IP、限 16 MiB 栅格 MIME）代理加载并在关标签时撤销。渲染缓存、源码行号、安全清洗（[ADR-003](adr/003-markdown-raw-html-and-remote-images.md)）、数学公式与阅读器性能约定见 [`markdown-reader.md`](markdown-reader.md)。
       - **图片资产路由**：`image/<doc_id>/sibling-view?uri=<同目录图片 URI>` 供前端在后台预解码邻图：先校验目标与当前文档同目录且为受支持的图片，瓦片图返回长边 1600 的预览 PNG，其余返回 `raw` 字节。可选参数 `max_px=<正整数像素数>` 是调用方单张可接受的解码像素上限：邻图为非瓦片的静态位图且像素数超过该值时，改为返回长边不超过 1600、像素数不超过预算的预览。经 I1 补充批准，不透明 JPEG 照片采用 quality=90 JPEG，其余栅格（含透明图）保持 PNG；均应用 EXIF 方向并保留 ICC，以 Prefetch 优先级经重解码闸门生成，可取消，进入按 MIME/尺寸/资源身份区分的共享预览缓存。SVG、动图和引擎不解码的 AVIF 仍返回 `raw`；不带 `max_px` 时行为不变。其余子路径（`raw`、`preview`、`thumb`、`copy-image`、`sibling-thumb`、`tile/<z>/<x>/<y>`）不受影响。

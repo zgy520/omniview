@@ -1,6 +1,18 @@
-import type { ImageSiblingItem } from '../../types/image';
+import type { CollationKind } from '../../generated/core';
+import type {
+  ImageSiblingItem,
+  ImageSiblingSortMode,
+  ImageSiblingWindow,
+  ImageSiblingWindowKey,
+} from '../../types/image';
 
 const MAX_DIR_CACHE_ENTRIES = 16;
+/** Images a viewer holds on each side of the open one. The engine gives no more than 200. */
+export const SIBLING_WINDOW_RADIUS = 200;
+/** Images tried in turn, in the direction of a step, when the one stepped to cannot be opened. */
+const MAX_STEP_CANDIDATES = 64;
+/** A step whose image was skipped is forgotten after this long. */
+const SKIPPED_STEP_TTL_MS = 30_000;
 const MAX_THUMB_CACHE_ENTRIES = 160;
 /** Hard byte budget for cached thumbnail blobs (entry count alone allowed
  * 160 full-size AVIF/SVG payloads to reach GB scale). */
@@ -22,13 +34,32 @@ export function estimatePredecodedRasterBytes(
   }
   return blobBytes;
 }
-const DIR_CACHE_TTL_MS = 60_000;
 const MAX_CONCURRENT_THUMB_FETCHES = 4;
 
-interface CachedDirEntry {
+/**
+ * The part of the order of a directory's images that a viewer holds: the images at `start`,
+ * `start + 1`, ... of `total`. The engine keeps the whole order and hands out windows of it.
+ */
+export interface HeldSiblingWindow {
+  /** Names the order the window was cut from: another sort, another language and a directory
+   *  that has changed each have another. */
+  version: number;
+  sort: ImageSiblingSortMode;
+  locale: string;
+  start: number;
+  total: number;
   items: ImageSiblingItem[];
+  /** The directory has more entries than the engine examines, so images may be missing. */
+  scanTruncated: boolean;
+  /** What ordered the names. */
+  collation: CollationKind;
+}
+
+interface CachedDirEntry {
+  window: HeldSiblingWindow;
   scrollLeft: number;
-  storedAt: number;
+  /** The window `scrollLeft` was measured in; it means nothing in another. */
+  scrollWindow: string;
 }
 
 interface CachedThumbEntry {
@@ -137,25 +168,97 @@ export function getParentDirKey(uri: string): string {
   return idx >= 0 ? base.slice(0, idx + 1) : base;
 }
 
-export function getCachedImageSiblings(docUri: string): {
-  items: ImageSiblingItem[];
-  scrollLeft: number;
-} | null {
-  const dirKey = getParentDirKey(docUri);
-  const hit = dirCache.get(dirKey);
-  if (!hit || Date.now() - hit.storedAt > DIR_CACHE_TTL_MS) {
-    if (hit) dirCache.delete(dirKey);
-    return null;
-  }
-  if (!hit.items.some((item) => item.uri === docUri)) {
-    return null;
-  }
-  dirCache.delete(dirKey);
-  dirCache.set(dirKey, hit);
-  return { items: hit.items, scrollLeft: hit.scrollLeft };
+/** What tells the engine which window a viewer holds. */
+export function siblingWindowKey(held: HeldSiblingWindow): ImageSiblingWindowKey {
+  return { version: held.version, start: held.start, count: held.items.length };
 }
 
-export function setCachedImageSiblings(docUri: string, items: ImageSiblingItem[]): void {
+function scrollWindowOf(held: HeldSiblingWindow): string {
+  return `${held.version}:${held.start}`;
+}
+
+/** Position of `uri` in the whole order, or -1 when the window does not hold it. */
+export function siblingPosition(held: HeldSiblingWindow | null, uri: string): number {
+  if (!held) return -1;
+  const index = held.items.findIndex((item) => item.uri === uri);
+  return index >= 0 ? held.start + index : -1;
+}
+
+/** The image at `position` of the whole order, when the window holds it. */
+export function siblingAt(held: HeldSiblingWindow | null, position: number): ImageSiblingItem | null {
+  if (!held) return null;
+  return held.items[position - held.start] ?? null;
+}
+
+/**
+ * The images to try for a move to position `first` of the order: that one, then, for a step
+ * (`delta` of 1 or -1), the ones after it in the same direction, for when it cannot be opened.
+ * They stop where the window ends, at `from` (the image moved away from), or after a few dozen.
+ * Past either end of the order they go on at the other. Empty when the window does not hold
+ * `first`.
+ */
+export function siblingCandidates(
+  held: HeldSiblingWindow,
+  first: number,
+  delta: number,
+  from: number,
+): string[] {
+  const uris: string[] = [];
+  const total = held.total;
+  let position = first;
+  while (uris.length < Math.min(MAX_STEP_CANDIDATES, total)) {
+    const item = siblingAt(held, position);
+    if (!item || position === from) break;
+    uris.push(item.uri);
+    if (delta === 0) break;
+    position = (((position + delta) % total) + total) % total;
+  }
+  return uris;
+}
+
+/**
+ * The window a viewer holds after an answer of the engine: the one it held when the answer
+ * says so, otherwise the one the answer carries. `null` when the answer leaves it with none.
+ */
+export function heldAfterAnswer(
+  held: HeldSiblingWindow | null,
+  answer: ImageSiblingWindow,
+  sort: ImageSiblingSortMode,
+  locale: string,
+): HeldSiblingWindow | null {
+  if (answer.unchanged) return held;
+  return {
+    version: answer.version,
+    sort,
+    locale,
+    start: answer.start,
+    total: answer.total,
+    items: answer.items,
+    scanTruncated: answer.scan_truncated,
+    collation: answer.collation,
+  };
+}
+
+/**
+ * The window held of the directory of `docUri` in this order, if it has that image. A window
+ * that may be out of date is still worth showing until the engine answers: the engine is told
+ * which one it is and says whether it still serves.
+ */
+export function getHeldSiblingWindow(
+  docUri: string,
+  sort: ImageSiblingSortMode,
+  locale: string,
+): HeldSiblingWindow | null {
+  const dirKey = getParentDirKey(docUri);
+  const hit = dirCache.get(dirKey);
+  if (!hit || hit.window.sort !== sort || hit.window.locale !== locale) return null;
+  if (!hit.window.items.some((item) => item.uri === docUri)) return null;
+  dirCache.delete(dirKey);
+  dirCache.set(dirKey, hit);
+  return hit.window;
+}
+
+export function holdSiblingWindow(docUri: string, held: HeldSiblingWindow): void {
   const dirKey = getParentDirKey(docUri);
   const prev = dirCache.get(dirKey);
   if (prev) {
@@ -166,19 +269,48 @@ export function setCachedImageSiblings(docUri: string, items: ImageSiblingItem[]
       dirCache.delete(oldest);
     }
   }
+  const sameWindow = prev !== undefined && prev.scrollWindow === scrollWindowOf(held);
   dirCache.set(dirKey, {
-    items,
-    scrollLeft: prev?.scrollLeft ?? 0,
-    storedAt: Date.now(),
+    window: held,
+    scrollLeft: sameWindow ? prev.scrollLeft : 0,
+    scrollWindow: scrollWindowOf(held),
   });
 }
 
-export function setCachedFilmstripScroll(docUri: string, scrollLeft: number): void {
-  const dirKey = getParentDirKey(docUri);
-  const entry = dirCache.get(dirKey);
-  if (entry) {
+/** Where the filmstrip of the directory of `docUri` was scrolled to, while it showed `held`. */
+export function getCachedFilmstripScroll(docUri: string, held: HeldSiblingWindow | null): number {
+  const entry = dirCache.get(getParentDirKey(docUri));
+  if (!entry || !held || entry.scrollWindow !== scrollWindowOf(held)) return 0;
+  return entry.scrollLeft;
+}
+
+export function setCachedFilmstripScroll(
+  docUri: string,
+  held: HeldSiblingWindow | null,
+  scrollLeft: number,
+): void {
+  const entry = dirCache.get(getParentDirKey(docUri));
+  if (entry && held && entry.scrollWindow === scrollWindowOf(held)) {
     entry.scrollLeft = Math.max(0, scrollLeft);
   }
+}
+
+let pendingSiblingStep: { dirKey: string; target: string; at: number } | null = null;
+
+/** Remembers the image a step in a directory asked for. */
+export function noteSiblingStep(targetUri: string): void {
+  pendingSiblingStep = { dirKey: getParentDirKey(targetUri), target: targetUri, at: Date.now() };
+}
+
+/**
+ * Whether the image now open is another than the last step in its directory asked for: the
+ * one asked for could not be opened, so the directory is no longer what its listing says.
+ */
+export function takeSkippedSiblingStep(openUri: string): boolean {
+  const step = pendingSiblingStep;
+  if (!step || step.dirKey !== getParentDirKey(openUri)) return false;
+  pendingSiblingStep = null;
+  return step.target !== openUri && Date.now() - step.at < SKIPPED_STEP_TTL_MS;
 }
 
 export function getCachedThumbObjectUrl(itemUri: string): string | null {
@@ -454,6 +586,7 @@ export async function predecodeSiblingView(
 
 export function clearImageDirectoryCache(): void {
   dirCache.clear();
+  pendingSiblingStep = null;
   if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
     for (const entry of thumbUrlCache.values()) {
       URL.revokeObjectURL(entry.url);

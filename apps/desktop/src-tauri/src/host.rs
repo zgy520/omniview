@@ -1,6 +1,6 @@
 use omniview_core::{
     new_device_id, AppError, EngineEvent, EventSink, FormFactor, PlatformHost, PlatformKind,
-    PluginPolicy, ResourceUri, VfsProvider,
+    PluginPolicy, ResourceUri, TextCollator, VfsProvider,
 };
 use omniview_vfs::uri_from_local_path;
 use std::collections::HashMap;
@@ -140,6 +140,10 @@ impl PlatformHost for WindowsDesktopHost {
 
     fn system_locale(&self) -> Option<String> {
         None
+    }
+
+    fn text_collator(&self, locale: &str) -> Option<std::sync::Arc<dyn TextCollator>> {
+        crate::collation::platform_collator(locale)
     }
 
     fn secure_store_get(&self, key: &str) -> Result<Option<String>, AppError> {

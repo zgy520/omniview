@@ -1,11 +1,16 @@
 //! Read-only logical-record windows. The physical text index never depends on CSV syntax.
+mod column;
+mod number;
+
 use crate::encoding::{decode_bytes_cow, resolve_encoding};
 use crate::matcher::{contains_case_insensitive_with_buf, fold_pattern};
+pub(crate) use column::ReadBytes;
+use column::{compute_sort, compute_stats, RowRef, SortOutcome, SortedRows};
 use encoding_rs::{Decoder, Encoding, UTF_16BE, UTF_16LE};
-use omniview_core::{AppError, CancelToken};
+pub use number::CsvNumberFormat;
+use omniview_core::{AppError, CancelToken, CollationKind, CollationService};
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering as CmpOrdering;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -16,10 +21,8 @@ const CELL_BYTES: usize = 32 * 1024;
 const MAX_COLS: usize = 512;
 const DEFAULT_MAX_SORT_RECORDS: usize = 1_000_000;
 const DEFAULT_MAX_SORT_KEY_BYTES: usize = 32 * 1024 * 1024;
-const MAX_SORT_TEXT_KEY_BYTES: usize = 128;
-const MAX_STATS_UNIQUE_VALUES: usize = 100_000;
-const MAX_STATS_UNIQUE_BYTES: usize = 8 * 1024 * 1024;
 static NEXT_ASSET: AtomicU64 = AtomicU64::new(1);
+static NEXT_INDEX: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -35,9 +38,22 @@ pub enum CsvSortDirection {
 pub enum CsvSortStatus {
     #[default]
     None,
+    /// The table is still being indexed or sorted; the window is in file order meanwhile.
     Pending,
     Applied,
     BudgetExceeded,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CsvStatsStatus {
+    /// No column statistics were asked for.
+    #[default]
+    None,
+    /// The table is still being indexed or the column summarized; `col_stats` is null meanwhile.
+    Pending,
+    Ready,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,6 +68,14 @@ pub struct CsvColumnStats {
     pub avg: f64,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// How the numbers of the column were read: `dot_decimal` or `comma_decimal`, never `auto`.
+    pub number_format: CsvNumberFormat,
+    /// Cells left out of the numbers because they read as two different values, like `1,234`,
+    /// and nothing in the column decides between them. Zero under an explicit format.
+    pub ambiguous: u64,
+    /// Under `auto`: the column has cells that read only with a decimal point and cells that
+    /// read only with a decimal comma.
+    pub mixed: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -74,6 +98,14 @@ pub struct CsvWindowArgs {
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(optional))]
     pub stats_col: Option<usize>,
+    /// How numbers are written in this file, for sorting and statistics. Defaults to `auto`.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub number_format: Option<CsvNumberFormat>,
+    /// BCP 47 tag of the language whose order sorts text, normally the interface language.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub collation_locale: Option<String>,
 }
 impl CsvWindowArgs {
     pub const ACTION: &'static str = "text.csv_window";
@@ -96,6 +128,11 @@ pub struct CsvWindowMeta {
     pub sort_status: CsvSortStatus,
     #[serde(default)]
     pub col_stats: Option<CsvColumnStats>,
+    #[serde(default)]
+    pub stats_status: CsvStatsStatus,
+    /// What ordered the text of an applied sort; null when no text was ordered.
+    #[serde(default)]
+    pub collation: Option<CollationKind>,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -140,11 +177,16 @@ struct Parser {
     partial: bool,
     oversized: bool,
     cr: bool,
+    /// When set, only the text of this column is kept; every other cell comes out empty.
+    /// Records, lines and limits are counted exactly as when all cells are kept.
+    only_col: Option<usize>,
 }
 impl Parser {
     fn push(&mut self, ch: char) {
         if self.bytes + ch.len_utf8() <= CELL_BYTES && self.fields.len() < MAX_COLS {
-            self.cell.push(ch);
+            if self.only_col.is_none_or(|col| col == self.fields.len()) {
+                self.cell.push(ch);
+            }
             self.bytes += ch.len_utf8();
         } else {
             self.partial = true;
@@ -204,7 +246,9 @@ impl Parser {
         }
         self.partial |= self.state == Field::Quoted;
         self.end_field();
+        let only_col = self.only_col;
         let fields = std::mem::take(self);
+        self.only_col = only_col;
         Some((
             CsvRow {
                 record: pos.record,
@@ -238,6 +282,15 @@ impl Scanner {
             scratch: String::new(),
             match_scratch: String::new(),
         }
+    }
+
+    /// A scanner that keeps the text of one column only, for passes that read nothing else.
+    /// The other cells come out empty, so it must not be used with a filter, which looks at
+    /// every cell.
+    fn for_column(start: Position, col: usize) -> Self {
+        let mut scanner = Self::at(start);
+        scanner.parser.only_col = Some(col);
+        scanner
     }
 
     // Raw LF is unambiguous in the supported ASCII-compatible encodings; UTF-16 uses
@@ -346,26 +399,7 @@ impl Scanner {
     }
 }
 
-fn parse_numeric_cell(raw: &str) -> Option<f64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if !trimmed.as_bytes().contains(&b',') {
-        return trimmed.parse::<f64>().ok().filter(|n| n.is_finite());
-    }
-    if trimmed.len() > 128 {
-        return None;
-    }
-    let mut cleaned = String::with_capacity(trimmed.len());
-    for b in trimmed.bytes() {
-        if b != b',' {
-            cleaned.push(b as char);
-        }
-    }
-    cleaned.parse::<f64>().ok().filter(|n| n.is_finite())
-}
-
+#[derive(Clone)]
 struct Syntax {
     enc: &'static Encoding,
     delim: char,
@@ -412,6 +446,8 @@ impl Syntax {
         })
     }
 }
+
+#[derive(Clone, Copy)]
 struct Block {
     start: Position,
     end: Position,
@@ -419,61 +455,254 @@ struct Block {
     oversized_records: u64,
 }
 
-#[derive(Clone, Copy)]
-enum SortKey {
-    Num(f64),
-    Text { off: u32, len: u16 },
-    Empty,
+/// What a whole-column pass needs from the index, detached from it so that the pass can run
+/// while the index keeps serving windows.
+#[derive(Clone)]
+pub(crate) struct ScanPlan {
+    blocks: Vec<Block>,
+    syntax: Syntax,
+    size: u64,
+    /// Records that match the filter, the first record included.
+    matched_records: u64,
+    /// Whether the first record matches the filter.
+    first_record_matches: bool,
+    max_sort_records: usize,
+    max_sort_key_bytes: usize,
 }
 
-#[derive(Clone, Copy)]
-struct SortEntry {
-    block_idx: u32,
-    record_in_block: u16,
-    record: u64,
-    key: SortKey,
-}
-
-#[derive(Clone, Copy)]
-struct RowRef {
-    block_idx: u32,
-    record_in_block: u16,
-}
-
-struct CachedSort {
-    col_index: usize,
+/// What a sort depends on. The direction is not part of it: one sort serves both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SortSpec {
+    col: usize,
     has_header: bool,
-    status: CsvSortStatus,
-    /// Sorted ascending non-empty row refs followed by empty row refs in original record order.
-    entries: Vec<RowRef>,
-    non_empty_count: usize,
+    format: CsvNumberFormat,
+    locale: String,
 }
 
-impl CachedSort {
-    fn entry_at(&self, idx: usize, dir: CsvSortDirection) -> Option<RowRef> {
-        if idx >= self.entries.len() {
-            return None;
+/// What the statistics of a column depend on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StatsSpec {
+    col: usize,
+    has_header: bool,
+    format: CsvNumberFormat,
+}
+
+enum SortState {
+    Sorted {
+        rows: SortedRows,
+        /// The descending order, made the first time it is asked for.
+        descending: Option<Vec<RowRef>>,
+        collation: CollationKind,
+    },
+    BudgetExceeded,
+}
+
+impl SortState {
+    fn new(outcome: SortOutcome, collation: CollationKind) -> Self {
+        match outcome {
+            SortOutcome::Sorted(rows) => Self::Sorted {
+                rows,
+                descending: None,
+                collation,
+            },
+            SortOutcome::BudgetExceeded => Self::BudgetExceeded,
         }
-        match dir {
-            CsvSortDirection::Asc => Some(self.entries[idx]),
-            CsvSortDirection::Desc => {
-                if idx < self.non_empty_count {
-                    Some(self.entries[self.non_empty_count - 1 - idx])
-                } else {
-                    Some(self.entries[idx])
-                }
-            }
+    }
+
+    fn status(&self) -> CsvSortStatus {
+        match self {
+            Self::Sorted { .. } => CsvSortStatus::Applied,
+            Self::BudgetExceeded => CsvSortStatus::BudgetExceeded,
+        }
+    }
+
+    /// What ordered the text, when any text was ordered.
+    fn text_collation(&self) -> Option<CollationKind> {
+        match self {
+            Self::Sorted {
+                rows, collation, ..
+            } if rows.ordered_text => Some(*collation),
+            _ => None,
+        }
+    }
+
+    fn order(&mut self, dir: CsvSortDirection) -> Option<&[RowRef]> {
+        match self {
+            Self::Sorted {
+                rows, descending, ..
+            } => Some(match dir {
+                CsvSortDirection::Asc => rows.ascending(),
+                CsvSortDirection::Desc => descending
+                    .get_or_insert_with(|| rows.descending())
+                    .as_slice(),
+            }),
+            Self::BudgetExceeded => None,
         }
     }
 }
 
-struct CachedColStats {
-    col_index: usize,
-    has_header: bool,
-    stats: CsvColumnStats,
+/// A value derived from the whole table for one request: computed, being computed, or failed.
+struct Derived<S, V> {
+    ready: Option<(S, V)>,
+    running: Option<(S, CancelToken)>,
+    /// A computation that ran outside a request and failed. The next request for the same
+    /// thing reports the failure, once.
+    failed: Option<S>,
+}
+
+impl<S: PartialEq, V> Derived<S, V> {
+    fn new() -> Self {
+        Self {
+            ready: None,
+            running: None,
+            failed: None,
+        }
+    }
+
+    fn ready(&self, spec: &S) -> Option<&V> {
+        self.ready
+            .as_ref()
+            .filter(|(ready, _)| ready == spec)
+            .map(|(_, value)| value)
+    }
+
+    fn is_running(&self, spec: &S) -> bool {
+        matches!(&self.running, Some((running, _)) if running == spec)
+    }
+
+    /// Cancels the computation in progress, if any.
+    fn stop(&mut self) {
+        if let Some((_, cancel)) = self.running.take() {
+            cancel.cancel();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.stop();
+        self.ready = None;
+        self.failed = None;
+    }
+
+    /// Makes `spec` the computation in progress. What was computed for another request is
+    /// dropped: only one result is kept.
+    fn start(&mut self, spec: S) -> CancelToken {
+        self.clear();
+        let cancel = CancelToken::new();
+        self.running = Some((spec, cancel.clone()));
+        cancel
+    }
+
+    fn take_failure(&mut self, spec: &S) -> bool {
+        if self.failed.as_ref() == Some(spec) {
+            self.failed = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records the end of a computation, unless another one has replaced it meanwhile.
+    fn finish(&mut self, spec: S, result: Result<V, AppError>) {
+        if !self.is_running(&spec) {
+            return;
+        }
+        self.running = None;
+        match result {
+            Ok(value) => self.ready = Some((spec, value)),
+            Err(_) => self.failed = Some(spec),
+        }
+    }
+}
+
+/// How a window request gets a sort or statistics that are not computed yet.
+pub(crate) enum Heavy<'a> {
+    /// Compute them before answering.
+    Inline(&'a CollationService),
+    /// Answer `pending` and hand the work back to the caller, to run away from the index.
+    Deferred,
+}
+
+/// Identifies the index, and the content revision, that some work was started for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Ticket {
+    index: u64,
+    revision: u64,
+}
+
+enum WorkKind {
+    Sort(SortSpec),
+    Stats(StatsSpec),
+}
+
+/// A sort or the statistics of a column, to be computed away from the index.
+pub(crate) struct Work {
+    ticket: Ticket,
+    plan: ScanPlan,
+    cancel: CancelToken,
+    kind: WorkKind,
+}
+
+enum WorkResult {
+    Sort(SortSpec, Result<SortState, AppError>),
+    Stats(StatsSpec, Result<CsvColumnStats, AppError>),
+}
+
+/// The result of [`Work`], to be handed back to the index with [`CsvIndex::finish`].
+pub(crate) struct Finished {
+    ticket: Ticket,
+    result: WorkResult,
+}
+
+impl Work {
+    /// Cancelled when the index stops wanting this work.
+    pub(crate) fn cancel_token(&self) -> CancelToken {
+        self.cancel.clone()
+    }
+
+    pub(crate) fn run(self, collation: &CollationService, read: &mut ReadBytes<'_>) -> Finished {
+        let result = match self.kind {
+            WorkKind::Sort(spec) => {
+                let resolved = collation.collator(&spec.locale);
+                let result = compute_sort(
+                    &self.plan,
+                    spec.col,
+                    spec.has_header,
+                    spec.format,
+                    resolved.collator.as_ref(),
+                    &self.cancel,
+                    read,
+                )
+                .map(|outcome| SortState::new(outcome, resolved.kind));
+                WorkResult::Sort(spec, result)
+            }
+            WorkKind::Stats(spec) => {
+                let result = compute_stats(
+                    &self.plan,
+                    spec.col,
+                    spec.has_header,
+                    spec.format,
+                    &self.cancel,
+                    read,
+                );
+                WorkResult::Stats(spec, result)
+            }
+        };
+        Finished {
+            ticket: self.ticket,
+            result,
+        }
+    }
+}
+
+/// A window of records, and the work its request started.
+pub(crate) struct WindowOutcome {
+    pub meta: CsvWindowMeta,
+    pub work: Vec<Work>,
 }
 
 pub(crate) struct CsvIndex {
+    /// Distinguishes this index from the one that replaces it.
+    id: u64,
     revision: u64,
     syntax: Syntax,
     scanner: Scanner,
@@ -482,10 +711,18 @@ pub(crate) struct CsvIndex {
     partial: bool,
     skipped_oversized_records: u64,
     asset: Option<(String, Arc<[u8]>)>,
-    sort_cache: Option<CachedSort>,
-    stats_cache: Option<CachedColStats>,
+    sort: Derived<SortSpec, SortState>,
+    stats: Derived<StatsSpec, CsvColumnStats>,
     max_sort_records: usize,
     max_sort_key_bytes: usize,
+}
+
+impl Drop for CsvIndex {
+    fn drop(&mut self) {
+        // Work started for this index has nowhere left to deliver its result.
+        self.sort.stop();
+        self.stats.stop();
+    }
 }
 
 impl CsvIndex {
@@ -494,8 +731,8 @@ impl CsvIndex {
     pub fn appended(&mut self, rev: u64, old_size: u64) {
         self.revision = rev;
         self.asset = None;
-        self.sort_cache = None;
-        self.stats_cache = None;
+        self.sort.clear();
+        self.stats.clear();
         if self.scanner.cursor == old_size {
             if let Some(last) = self.blocks.pop() {
                 self.scanner = Scanner::at(last.start);
@@ -510,6 +747,7 @@ impl CsvIndex {
     }
     pub fn new(revision: u64, encoding: &str, delim: char, needle: String) -> Self {
         Self {
+            id: NEXT_INDEX.fetch_add(1, Ordering::Relaxed),
             revision,
             syntax: Syntax::new(resolve_encoding(encoding), delim, needle),
             scanner: Scanner::at(Position::default()),
@@ -518,8 +756,8 @@ impl CsvIndex {
             partial: false,
             skipped_oversized_records: 0,
             asset: None,
-            sort_cache: None,
-            stats_cache: None,
+            sort: Derived::new(),
+            stats: Derived::new(),
             max_sort_records: DEFAULT_MAX_SORT_RECORDS,
             max_sort_key_bytes: DEFAULT_MAX_SORT_KEY_BYTES,
         }
@@ -534,322 +772,147 @@ impl CsvIndex {
             .map(|(_, v)| Arc::clone(v))
     }
 
-    fn ensure_sort_cache(
+    fn ticket(&self) -> Ticket {
+        Ticket {
+            index: self.id,
+            revision: self.revision,
+        }
+    }
+
+    fn plan(&self, size: u64) -> ScanPlan {
+        ScanPlan {
+            blocks: self.blocks.clone(),
+            syntax: self.syntax.clone(),
+            size,
+            matched_records: self.scanner.start.matched,
+            first_record_matches: self.header.as_ref().is_some_and(|r| self.syntax.matches(r)),
+            max_sort_records: self.max_sort_records,
+            max_sort_key_bytes: self.max_sort_key_bytes,
+        }
+    }
+
+    /// Takes in the result of work this index handed out. A result for content, or for a
+    /// request, that has since been replaced is dropped.
+    pub fn finish(&mut self, finished: Finished) {
+        if finished.ticket != self.ticket() {
+            return;
+        }
+        match finished.result {
+            WorkResult::Sort(spec, result) => self.sort.finish(spec, result),
+            WorkResult::Stats(spec, result) => self.stats.finish(spec, result),
+        }
+    }
+
+    /// The status of the sort `spec` once the table is fully indexed, computing or starting
+    /// the sort when there is none.
+    fn ensure_sort(
         &mut self,
         size: u64,
-        col_index: usize,
-        has_header: bool,
+        spec: &SortSpec,
+        heavy: &Heavy<'_>,
         cancel: &CancelToken,
-        read: &mut impl FnMut(u64, usize) -> Result<Vec<u8>, AppError>,
+        read: &mut ReadBytes<'_>,
+        work: &mut Vec<Work>,
     ) -> Result<CsvSortStatus, AppError> {
-        if let Some(cached) = &self.sort_cache {
-            if cached.col_index == col_index && cached.has_header == has_header {
-                return Ok(cached.status);
-            }
+        if let Some(state) = self.sort.ready(spec) {
+            return Ok(state.status());
         }
-        let check = || {
-            if cancel.is_cancelled() {
-                Err(AppError::internal("csv_cancelled"))
-            } else {
-                Ok(())
-            }
-        };
-        let header_matches = self.header.as_ref().is_some_and(|r| self.syntax.matches(r));
-        let estimated_rows = self
-            .scanner
-            .start
-            .matched
-            .saturating_sub(u64::from(has_header && header_matches));
-        if estimated_rows as usize > self.max_sort_records {
-            self.sort_cache = Some(CachedSort {
-                col_index,
-                has_header,
-                status: CsvSortStatus::BudgetExceeded,
-                entries: Vec::new(),
-                non_empty_count: 0,
-            });
-            return Ok(CsvSortStatus::BudgetExceeded);
+        if self.sort.take_failure(spec) {
+            return Err(AppError::internal("csv_sort_failed"));
         }
-
-        let cap = (estimated_rows as usize).min(self.max_sort_records);
-        let mut non_empty: Vec<SortEntry> = Vec::with_capacity(cap);
-        let mut empty: Vec<SortEntry> = Vec::new();
-        let mut arena: Vec<u8> = Vec::new();
-        let mut budget_exceeded = false;
-
-        for block_idx in 0..self.blocks.len() {
-            check()?;
-            let block = &self.blocks[block_idx];
-            if block.end.matched == block.start.matched {
-                continue;
+        match heavy {
+            Heavy::Inline(collation) => {
+                self.sort.clear();
+                let resolved = collation.collator(&spec.locale);
+                let outcome = compute_sort(
+                    &self.plan(size),
+                    spec.col,
+                    spec.has_header,
+                    spec.format,
+                    resolved.collator.as_ref(),
+                    cancel,
+                    read,
+                )?;
+                let state = SortState::new(outcome, resolved.kind);
+                let status = state.status();
+                self.sort.ready = Some((spec.clone(), state));
+                Ok(status)
             }
-            let span = block.end.byte - block.start.byte;
-            if span > CHUNK as u64 {
-                if !has_header || block.start.record != 0 {
-                    if non_empty.len() + empty.len() >= self.max_sort_records {
-                        budget_exceeded = true;
-                        break;
-                    }
-                    empty.push(SortEntry {
-                        block_idx: block_idx as u32,
-                        record_in_block: 0,
-                        record: block.start.record,
-                        key: SortKey::Empty,
+            Heavy::Deferred => {
+                if !self.sort.is_running(spec) {
+                    let cancel = self.sort.start(spec.clone());
+                    work.push(Work {
+                        ticket: self.ticket(),
+                        plan: self.plan(size),
+                        cancel,
+                        kind: WorkKind::Sort(spec.clone()),
                     });
                 }
-                continue;
-            }
-            let buf = read(block.start.byte, span as usize)?;
-            if buf.len() != span as usize {
-                return Err(AppError::internal("csv_changed"));
-            }
-            let mut local_idx: u16 = 0;
-            Scanner::at(block.start).scan(
-                &buf,
-                block.end.byte == size,
-                &self.syntax,
-                |pos, end, row, _| {
-                    let cur_local = local_idx;
-                    local_idx = local_idx.saturating_add(1);
-                    if budget_exceeded || pos.matched == end.matched {
-                        return;
-                    }
-                    if has_header && row.record == 0 {
-                        return;
-                    }
-                    if non_empty.len() + empty.len() >= self.max_sort_records {
-                        budget_exceeded = true;
-                        return;
-                    }
-                    let val = row.cells.get(col_index).map(|s| s.trim()).unwrap_or("");
-                    if val.is_empty() {
-                        empty.push(SortEntry {
-                            block_idx: block_idx as u32,
-                            record_in_block: cur_local,
-                            record: row.record,
-                            key: SortKey::Empty,
-                        });
-                    } else if let Some(num) = parse_numeric_cell(val) {
-                        non_empty.push(SortEntry {
-                            block_idx: block_idx as u32,
-                            record_in_block: cur_local,
-                            record: row.record,
-                            key: SortKey::Num(num),
-                        });
-                    } else {
-                        let off = arena.len();
-                        let written = if val.is_ascii() {
-                            let take_len = val.len().min(MAX_SORT_TEXT_KEY_BYTES);
-                            if off + take_len > self.max_sort_key_bytes {
-                                budget_exceeded = true;
-                                return;
-                            }
-                            arena.extend(
-                                val.as_bytes()[..take_len]
-                                    .iter()
-                                    .map(u8::to_ascii_lowercase),
-                            );
-                            take_len
-                        } else {
-                            let folded = fold_pattern(val);
-                            let mut end_idx = folded.len().min(MAX_SORT_TEXT_KEY_BYTES);
-                            while end_idx > 0 && !folded.is_char_boundary(end_idx) {
-                                end_idx -= 1;
-                            }
-                            if off + end_idx > self.max_sort_key_bytes {
-                                budget_exceeded = true;
-                                return;
-                            }
-                            arena.extend_from_slice(&folded.as_bytes()[..end_idx]);
-                            end_idx
-                        };
-                        if off > u32::MAX as usize {
-                            budget_exceeded = true;
-                            return;
-                        }
-                        non_empty.push(SortEntry {
-                            block_idx: block_idx as u32,
-                            record_in_block: cur_local,
-                            record: row.record,
-                            key: SortKey::Text {
-                                off: off as u32,
-                                len: written as u16,
-                            },
-                        });
-                    }
-                },
-            );
-            if budget_exceeded {
-                break;
+                Ok(CsvSortStatus::Pending)
             }
         }
-        check()?;
-        if budget_exceeded {
-            self.sort_cache = Some(CachedSort {
-                col_index,
-                has_header,
-                status: CsvSortStatus::BudgetExceeded,
-                entries: Vec::new(),
-                non_empty_count: 0,
-            });
-            return Ok(CsvSortStatus::BudgetExceeded);
-        }
-
-        // Strict total order: numeric values first (ascending), then case-folded text,
-        // with deterministic record number tie-breaking. Empty rows stay at the end.
-        let arena_ref = &arena;
-        non_empty.sort_unstable_by(|a, b| {
-            let ord = match (a.key, b.key) {
-                (SortKey::Num(x), SortKey::Num(y)) => x.total_cmp(&y),
-                (SortKey::Num(_), SortKey::Text { .. }) => CmpOrdering::Less,
-                (SortKey::Text { .. }, SortKey::Num(_)) => CmpOrdering::Greater,
-                (SortKey::Text { off: ao, len: al }, SortKey::Text { off: bo, len: bl }) => {
-                    let sa = &arena_ref[ao as usize..ao as usize + al as usize];
-                    let sb = &arena_ref[bo as usize..bo as usize + bl as usize];
-                    sa.cmp(sb)
-                }
-                _ => CmpOrdering::Equal,
-            };
-            ord.then_with(|| a.record.cmp(&b.record))
-        });
-        check()?;
-
-        let non_empty_count = non_empty.len();
-        let mut refs = Vec::with_capacity(non_empty_count + empty.len());
-        refs.extend(non_empty.into_iter().map(|e| RowRef {
-            block_idx: e.block_idx,
-            record_in_block: e.record_in_block,
-        }));
-        refs.extend(empty.into_iter().map(|e| RowRef {
-            block_idx: e.block_idx,
-            record_in_block: e.record_in_block,
-        }));
-        drop(arena);
-        self.sort_cache = Some(CachedSort {
-            col_index,
-            has_header,
-            status: CsvSortStatus::Applied,
-            entries: refs,
-            non_empty_count,
-        });
-        Ok(CsvSortStatus::Applied)
     }
 
-    fn ensure_col_stats(
+    /// The statistics `spec` once the table is fully indexed, or `None` while they are being
+    /// computed elsewhere.
+    fn ensure_stats(
         &mut self,
         size: u64,
-        col_index: usize,
-        has_header: bool,
+        spec: &StatsSpec,
+        heavy: &Heavy<'_>,
         cancel: &CancelToken,
-        read: &mut impl FnMut(u64, usize) -> Result<Vec<u8>, AppError>,
-    ) -> Result<CsvColumnStats, AppError> {
-        if let Some(cached) = &self.stats_cache {
-            if cached.col_index == col_index && cached.has_header == has_header {
-                return Ok(cached.stats.clone());
+        read: &mut ReadBytes<'_>,
+        work: &mut Vec<Work>,
+    ) -> Result<Option<CsvColumnStats>, AppError> {
+        if let Some(stats) = self.stats.ready(spec) {
+            return Ok(Some(stats.clone()));
+        }
+        if self.stats.take_failure(spec) {
+            return Err(AppError::internal("csv_stats_failed"));
+        }
+        match heavy {
+            Heavy::Inline(_) => {
+                self.stats.clear();
+                let stats = compute_stats(
+                    &self.plan(size),
+                    spec.col,
+                    spec.has_header,
+                    spec.format,
+                    cancel,
+                    read,
+                )?;
+                self.stats.ready = Some((spec.clone(), stats.clone()));
+                Ok(Some(stats))
+            }
+            Heavy::Deferred => {
+                if !self.stats.is_running(spec) {
+                    let cancel = self.stats.start(spec.clone());
+                    work.push(Work {
+                        ticket: self.ticket(),
+                        plan: self.plan(size),
+                        cancel,
+                        kind: WorkKind::Stats(spec.clone()),
+                    });
+                }
+                Ok(None)
             }
         }
-        let check = || {
-            if cancel.is_cancelled() {
-                Err(AppError::internal("csv_cancelled"))
-            } else {
-                Ok(())
-            }
-        };
-        let mut non_empty: u64 = 0;
-        let mut unique_set: HashSet<String> = HashSet::new();
-        let mut unique_bytes: usize = 0;
-        let mut unique_capped = false;
-        let mut num_count: u64 = 0;
-        let mut sum: f64 = 0.0;
-        let mut min_val: Option<f64> = None;
-        let mut max_val: Option<f64> = None;
-
-        for block_idx in 0..self.blocks.len() {
-            check()?;
-            let block = &self.blocks[block_idx];
-            if block.end.matched == block.start.matched {
-                continue;
-            }
-            let span = block.end.byte - block.start.byte;
-            if span > CHUNK as u64 {
-                continue;
-            }
-            let buf = read(block.start.byte, span as usize)?;
-            if buf.len() != span as usize {
-                return Err(AppError::internal("csv_changed"));
-            }
-            Scanner::at(block.start).scan(
-                &buf,
-                block.end.byte == size,
-                &self.syntax,
-                |pos, end, row, _| {
-                    if pos.matched == end.matched {
-                        return;
-                    }
-                    if has_header && row.record == 0 {
-                        return;
-                    }
-                    let val = row.cells.get(col_index).map(|s| s.trim()).unwrap_or("");
-                    if val.is_empty() {
-                        return;
-                    }
-                    non_empty += 1;
-                    if !unique_capped && !unique_set.contains(val) {
-                        if unique_set.len() >= MAX_STATS_UNIQUE_VALUES
-                            || unique_bytes + val.len() > MAX_STATS_UNIQUE_BYTES
-                        {
-                            unique_capped = true;
-                        } else {
-                            unique_bytes += val.len();
-                            unique_set.insert(val.to_owned());
-                        }
-                    }
-                    if let Some(n) = parse_numeric_cell(val) {
-                        num_count += 1;
-                        sum += n;
-                        min_val = Some(match min_val {
-                            Some(cur) => cur.min(n),
-                            None => n,
-                        });
-                        max_val = Some(match max_val {
-                            Some(cur) => cur.max(n),
-                            None => n,
-                        });
-                    }
-                },
-            );
-        }
-        check()?;
-        let stats = CsvColumnStats {
-            col_index,
-            non_empty,
-            unique: unique_set.len() as u64,
-            unique_capped,
-            is_numeric: num_count > 0 && num_count == non_empty,
-            sum,
-            avg: if num_count > 0 {
-                sum / num_count as f64
-            } else {
-                0.0
-            },
-            min: min_val,
-            max: max_val,
-        };
-        self.stats_cache = Some(CachedColStats {
-            col_index,
-            has_header,
-            stats: stats.clone(),
-        });
-        Ok(stats)
     }
 
+    /// Advances the index by a bounded step and returns a window of records.
+    ///
+    /// A sort or statistics are answered once the whole table is indexed. With
+    /// [`Heavy::Deferred`] they are not computed here: the request is answered `pending`, with
+    /// the window in file order, and the returned work computes them. The caller runs that work
+    /// and passes its result to [`CsvIndex::finish`]; a later request then finds them ready.
     pub fn window(
         &mut self,
         size: u64,
         args: &CsvWindowArgs,
         cancel: &CancelToken,
+        heavy: Heavy<'_>,
         mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, AppError>,
-    ) -> Result<CsvWindowMeta, AppError> {
+    ) -> Result<WindowOutcome, AppError> {
         let first = self.scanner.cursor == 0;
         let until = size.min(
             self.scanner
@@ -911,22 +974,50 @@ impl CsvIndex {
         let complete = self.scanner.cursor == size;
         let has_header = args.has_header.unwrap_or(true);
         let header_matches = self.header.as_ref().is_some_and(|r| self.syntax.matches(r));
+        let format = args.number_format.unwrap_or_default();
+        let mut work = Vec::new();
 
         let sort_request = match (args.sort_col, args.sort_dir) {
-            (Some(col), Some(dir)) => Some((col, dir)),
+            (Some(col), Some(dir)) => Some((
+                SortSpec {
+                    col,
+                    has_header,
+                    format,
+                    locale: args.collation_locale.clone().unwrap_or_default(),
+                },
+                dir,
+            )),
             _ => None,
         };
-        let sort_status = match sort_request {
-            None => CsvSortStatus::None,
+        let sort_status = match &sort_request {
+            None => {
+                // Nobody is waiting for the sort any more.
+                self.sort.stop();
+                CsvSortStatus::None
+            }
             Some(_) if !complete => CsvSortStatus::Pending,
-            Some((col, _)) => self.ensure_sort_cache(size, col, has_header, cancel, &mut read)?,
+            Some((spec, _)) => {
+                self.ensure_sort(size, spec, &heavy, cancel, &mut read, &mut work)?
+            }
         };
 
-        let col_stats = match args.stats_col {
-            Some(col) if complete => {
-                Some(self.ensure_col_stats(size, col, has_header, cancel, &mut read)?)
+        let stats_request = args.stats_col.map(|col| StatsSpec {
+            col,
+            has_header,
+            format,
+        });
+        let (stats_status, col_stats) = match &stats_request {
+            None => {
+                self.stats.stop();
+                (CsvStatsStatus::None, None)
             }
-            _ => None,
+            Some(_) if !complete => (CsvStatsStatus::Pending, None),
+            Some(spec) => {
+                match self.ensure_stats(size, spec, &heavy, cancel, &mut read, &mut work)? {
+                    Some(stats) => (CsvStatsStatus::Ready, Some(stats)),
+                    None => (CsvStatsStatus::Pending, None),
+                }
+            }
         };
 
         let mut body = CsvWindowBody {
@@ -936,26 +1027,37 @@ impl CsvIndex {
         let mut left =
             ASSET_LIMIT - serde_json::to_vec(&body).expect("csv header").len() - 128 * 128;
 
-        let start = if let (Some((_, dir)), CsvSortStatus::Applied) = (sort_request, sort_status) {
-            let cached = self.sort_cache.as_ref().expect("sort cache present");
-            let total_sorted = cached.entries.len() as u64;
+        let applied = match (&sort_request, sort_status) {
+            (Some((spec, dir)), CsvSortStatus::Applied) => self
+                .sort
+                .ready
+                .as_mut()
+                .filter(|(ready, _)| ready == spec)
+                .map(|(_, state)| (state.text_collation(), state.order(*dir))),
+            _ => None,
+        };
+        let (collation, order) = match applied {
+            Some((collation, Some(order))) => (collation, Some(order)),
+            _ => (None, None),
+        };
+
+        let start = if let Some(order) = order {
+            let total_sorted = order.len() as u64;
             let wanted = if total_sorted == 0 {
                 0
             } else {
                 args.start.min(total_sorted - 1)
             };
-            let take_end = ((wanted as usize).saturating_add(count)).min(cached.entries.len());
-            let slice_len = take_end.saturating_sub(wanted as usize);
+            let take_end = ((wanted as usize).saturating_add(count)).min(order.len());
+            let slice = &order[(wanted as usize).min(take_end)..take_end];
             let mut by_block: BTreeMap<u32, Vec<(usize, u16)>> = BTreeMap::new();
-            for slot in 0..slice_len {
-                if let Some(entry) = cached.entry_at(wanted as usize + slot, dir) {
-                    by_block
-                        .entry(entry.block_idx)
-                        .or_default()
-                        .push((slot, entry.record_in_block));
-                }
+            for (slot, row) in slice.iter().enumerate() {
+                by_block
+                    .entry(row.block_idx)
+                    .or_default()
+                    .push((slot, row.record_in_block));
             }
-            let mut slots: Vec<Option<CsvRow>> = vec![None; slice_len];
+            let mut slots: Vec<Option<CsvRow>> = vec![None; slice.len()];
             for (block_idx, targets) in by_block {
                 check()?;
                 let block = &self.blocks[block_idx as usize];
@@ -1084,18 +1186,23 @@ impl CsvIndex {
         check()?;
         let id = NEXT_ASSET.fetch_add(1, Ordering::Relaxed).to_string();
         self.asset = Some((id.clone(), Arc::from(bytes)));
-        Ok(CsvWindowMeta {
-            start,
-            total_records: total.record,
-            matched_records: total.matched,
-            header_matches,
-            complete,
-            partial: self.partial,
-            scanned_bytes: self.scanner.cursor,
-            asset_id: id,
-            skipped_oversized_records: self.skipped_oversized_records,
-            sort_status,
-            col_stats,
+        Ok(WindowOutcome {
+            meta: CsvWindowMeta {
+                start,
+                total_records: total.record,
+                matched_records: total.matched,
+                header_matches,
+                complete,
+                partial: self.partial,
+                scanned_bytes: self.scanner.cursor,
+                asset_id: id,
+                skipped_oversized_records: self.skipped_oversized_records,
+                sort_status,
+                col_stats,
+                stats_status,
+                collation,
+            },
+            work,
         })
     }
 }

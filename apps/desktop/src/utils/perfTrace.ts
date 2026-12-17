@@ -137,6 +137,50 @@ export function clearPerfTraces(): void {
   byDocId.clear();
 }
 
+/**
+ * Startup stages of the shell, recorded once each as User Timing marks named `ov:boot:<stage>`:
+ *
+ * - `script_start`: the entry module began to run;
+ * - `i18n_ready`: the dictionary of the start language is loaded;
+ * - `app_module_ready`: the shell module is loaded;
+ * - `first_render`: the first React render was requested;
+ * - `keys_ready`: the shell keyboard handlers are registered;
+ * - `interactive`: a frame has been presented with those handlers in place;
+ * - `launch_uris_known`: the shell knows which files it was started with.
+ *
+ * A mark's wall-clock time is `performance.timeOrigin + startTime`, which a benchmark can compare
+ * with the creation time of the process.
+ */
+export type BootStage =
+  | 'script_start'
+  | 'i18n_ready'
+  | 'app_module_ready'
+  | 'first_render'
+  | 'keys_ready'
+  | 'interactive'
+  | 'launch_uris_known';
+
+const markedBootStages = new Set<BootStage>();
+
+export function markBootStage(stage: BootStage): void {
+  if (markedBootStages.has(stage)) return;
+  markedBootStages.add(stage);
+  safeMark(`ov:boot:${stage}`);
+}
+
+/** Marks `interactive` once the frame that follows the current work has been presented. */
+export function markInteractiveAfterNextFrame(): void {
+  if (markedBootStages.has('interactive')) return;
+  if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+    markBootStage('interactive');
+    return;
+  }
+  // The frame callback runs before that frame is painted; the task queued from it runs after.
+  window.requestAnimationFrame(() => {
+    window.setTimeout(() => markBootStage('interactive'), 0);
+  });
+}
+
 declare global {
   interface Window {
     __OV_PERF__?: {

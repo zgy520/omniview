@@ -6,6 +6,7 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../types/engine';
+import { mockImageSiblings } from './support/imageSiblings';
 import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 
 const tabReport: DocOpenResponse = {
@@ -266,7 +267,7 @@ describe('File tab and recent card right-click context menu', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    mockImageSiblings([]);
     vi.spyOn(engineClient, 'officeGetInfo').mockImplementation(async (docId) => {
       if (docId === 3) {
         return {

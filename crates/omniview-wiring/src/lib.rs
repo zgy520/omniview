@@ -33,6 +33,7 @@ pub fn create_desktop_engine_builder_with_pdf_worker(
     let vfs = builder.vfs_accessor();
     let plugin_resolver = builder.plugin_resolver();
     let scheduler = builder.scheduler();
+    let collation = builder.collation();
     let text_insights = Arc::new(TextInsightsExtensionFactory::new(Some(Arc::clone(
         &scheduler,
     ))));
@@ -48,14 +49,17 @@ pub fn create_desktop_engine_builder_with_pdf_worker(
     Ok(builder
         .register_provider(Arc::new(pdf_provider))
         .register_provider(Arc::new(
-            ImageViewerProvider::new(Some(Arc::clone(&vfs))).with_scheduler(Arc::clone(&scheduler)),
+            ImageViewerProvider::new(Some(Arc::clone(&vfs)))
+                .with_scheduler(Arc::clone(&scheduler))
+                .with_collation(Arc::clone(&collation)),
         ))
         .register_provider(Arc::new(EpubViewerProvider))
         .register_provider(Arc::new(OfficeViewerProvider))
         .register_provider(Arc::new(
             TextViewerProvider::new(Some(vfs))
                 .with_insights(text_insights)
-                .with_scheduler(scheduler),
+                .with_scheduler(scheduler)
+                .with_collation(collation),
         )))
 }
 

@@ -34,7 +34,7 @@ export function ViewerStepper({
   labelTestId,
 }: ViewerStepperProps) {
   return (
-    <div className="flex items-center gap-0.5">
+    <div className="flex min-w-0 items-center gap-0.5">
       <button
         type="button"
         data-testid={prevTestId}
@@ -52,7 +52,7 @@ export function ViewerStepper({
           data-testid={labelTestId}
           title={labelTitle}
           onClick={onLabelClick}
-          className="ov-num rounded px-1.5 py-0.5 font-mono text-[11px] transition-colors hover:bg-[var(--ov-surface-hover)]"
+          className="ov-num min-w-0 max-w-56 truncate rounded px-1.5 py-0.5 font-mono text-[11px] transition-colors hover:bg-[var(--ov-surface-hover)]"
         >
           {label}
         </button>

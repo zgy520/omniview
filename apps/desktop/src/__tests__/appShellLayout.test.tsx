@@ -7,6 +7,7 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
+import { mockImageSiblings } from './support/imageSiblings';
 import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 import {
   grantRemoteImageConsent,
@@ -232,7 +233,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
+    mockImageSiblings([
       { uri: imageTab.uri, display_name: 'hero shot.png', size_bytes: 4096, modified_at: null },
     ]);
 
@@ -544,7 +545,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
       fast_fingerprint: 'fp-webp',
     };
 
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
+    const siblings = mockImageSiblings([
       { uri: aTab.uri, display_name: 'a.png', size_bytes: 512, modified_at: null },
       { uri: 'file:///D:/images/corrupted.png', display_name: 'corrupted.png', size_bytes: 512, modified_at: null },
       { uri: webpTab.uri, display_name: 'sample.webp', size_bytes: 512, modified_at: null },
@@ -615,6 +616,13 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     );
 
     expect(await screen.findByText(/64 × 64 · PNG/)).toBeInTheDocument();
+    expect(await screen.findByTestId('image-sibling-counter')).toHaveTextContent('1 / 3');
+    // The image only looks at its directory again when a step did not land where it aimed.
+    expect(siblings.spy).toHaveBeenLastCalledWith(
+      aTab.doc_id,
+      expect.objectContaining({ refresh: false }),
+      expect.any(Number),
+    );
     fireEvent.keyDown(window, { key: 'ArrowRight' });
 
     expect(await screen.findByText(/16 × 16 · WebP/)).toBeInTheDocument();
@@ -622,6 +630,16 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(screen.getByTestId('shell-toast')).toHaveTextContent(
       'corrupted.png: The document appears corrupted or unreadable',
     );
+    // The step asked for corrupted.png and landed on the image after it: the listing the
+    // viewer held named an image that cannot be opened, so the engine is told to look again.
+    await waitFor(() => {
+      expect(siblings.spy).toHaveBeenLastCalledWith(
+        webpTab.doc_id,
+        expect.objectContaining({ refresh: true }),
+        expect.any(Number),
+      );
+    });
+    expect(await screen.findByTestId('image-sibling-counter')).toHaveTextContent('3 / 3');
   });
 
   it('preserves reading position when reloading a modified file (new file_id with empty backend reading state)', async () => {
@@ -744,7 +762,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
       indexing_complete: true,
       lines: [{ line_number: 40, byte_offset: 800, text: 'line 41', truncated: false, total_line_bytes: 7 }],
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    mockImageSiblings([]);
     vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
       width: 32,
       height: 32,

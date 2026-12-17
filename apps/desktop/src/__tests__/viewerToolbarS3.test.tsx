@@ -16,6 +16,7 @@ import { engineClient } from '../services/engineClient';
 import type { DocOpenResponse } from '../types/engine';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { frameScreen } from './support/frames';
+import { mockImageSiblings } from './support/imageSiblings';
 
 describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
   it('ViewerZoomCapsule passes labelRef, triggers zoom steps, and renders fitOptions + presets inside .ov-popover', () => {
@@ -303,10 +304,13 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
       },
     });
     // 1. ImageViewer: multi-image stepper moves to statusSlot, rotate moves into More menu, top bar keeps zoom capsule
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: 'file:///D:/samples/photo.png', display_name: 'photo.png', size_bytes: 2048, modified_at: null },
-      { uri: 'file:///D:/samples/photo2.png', display_name: 'photo2.png', size_bytes: 2048, modified_at: null },
-    ]);
+    mockImageSiblings(
+      [
+        { uri: 'file:///D:/samples/photo.png', display_name: 'photo.png', size_bytes: 2048, modified_at: null },
+        { uri: 'file:///D:/samples/photo2.png', display_name: 'photo2.png', size_bytes: 2048, modified_at: null },
+      ],
+      'file:///D:/samples/photo.png',
+    );
     vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 

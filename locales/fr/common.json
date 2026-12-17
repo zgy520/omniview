@@ -147,6 +147,7 @@
     "placeholder_desc": "Aucune publicité dans la zone de lecture. Passez à Pro pour masquer."
   },
   "text_viewer": {
+    "gzip_incomplete": "{reason, select, budget {Limite de mémoire atteinte pendant la décompression.} truncated {Le flux gzip est tronqué.} other {Échec de la vérification gzip.}} Seule la partie décompressée est affichée et prise en compte dans la recherche.",
     "encoding": "Encodage",
     "wrap_on": "Retour à la ligne",
     "wrap_off": "Sans retour",
@@ -524,7 +525,17 @@
     "csv_sort_pending": "Tri du fichier complet…",
     "csv_sort_budget_exceeded": "Tri complet ignoré (limite de lignes/mémoire dépassée)",
     "csv_oversized_skipped": "{count, number} enregistrement(s) trop volumineux ignoré(s) (>32 Kio/512 col./64 Kio) ; filtre/stats possiblement incomplets",
-    "csv_col_stats_range": "· Min {min} · Max {max}"
+    "csv_col_stats_range": "· Min {min} · Max {max}",
+    "csv_number_format_label": "Nombres",
+    "csv_number_format_hint": "Écriture des nombres dans ce fichier. Sert au tri et aux statistiques de colonne.",
+    "csv_number_format_auto": "Auto",
+    "csv_number_format_dot": "1,234.56",
+    "csv_number_format_comma": "1.234,56",
+    "csv_numbers_ambiguous": "{count, number} valeur(s) comme 1,234 non comptée(s) comme nombres. Choisissez un format de nombre.",
+    "csv_numbers_mixed": "Cette colonne mélange 1,234.56 et 1.234,56. {count, number} valeur(s) non comptée(s). Choisissez un format de nombre.",
+    "csv_stats_pending": "Calcul de la colonne…",
+    "csv_sort_fallback": "Hors ordre linguistique",
+    "csv_sort_fallback_tooltip": "Ce système ne fournit pas de règles de tri pour la langue de l'interface. Le texte est trié par code de caractère, sans distinction de casse, et les suites de chiffres par valeur."
   },
   "image_viewer": {
     "prev": "Précédent",
@@ -603,7 +614,13 @@
     "loading": "Chargement de l'image...",
     "more_tools": "Plus d'outils d'image",
     "zoom_presets": "Préréglages de zoom",
-    "retry": "Réessayer"
+    "retry": "Réessayer",
+    "siblings_truncated": "Liste partielle",
+    "siblings_truncated_tooltip": "Ce dossier contient plus d'éléments qu'il n'en est examiné en une fois. Certaines images voisines peuvent manquer dans la liste.",
+    "sort_fallback": "Hors ordre linguistique",
+    "sort_fallback_tooltip": "Ce système ne fournit pas de règles de tri pour la langue de l'interface. Les noms sont triés par code de caractère, sans distinction de casse, et les suites de chiffres par valeur.",
+    "filmstrip_more_before": "{count, plural, one {# autre image avant} other {# autres images avant}}",
+    "filmstrip_more_after": "{count, plural, one {# autre image après} other {# autres images après}}"
   },
   "epub_viewer": {
     "toc_toggle": "Sommaire",
@@ -780,6 +797,7 @@
     "install_failed": "Échec de l'installation ou de la vérification"
   },
   "pdf_viewer": {
+    "overview": "Aperçu des pages",
     "sidebar_none": "Masquer le panneau",
     "sidebar_outline": "Sommaire",
     "sidebar_thumbs": "Vignettes",

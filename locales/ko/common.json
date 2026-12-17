@@ -147,6 +147,7 @@
     "placeholder_desc": "문서 보기 영역에는 광고가 없습니다. Pro 업그레이드 시 숨겨집니다."
   },
   "text_viewer": {
+    "gzip_incomplete": "{reason, select, budget {gzip 압축 해제 메모리 한도에 도달했습니다.} truncated {gzip 데이터가 중간에 끝났습니다.} other {gzip 검증에 실패했습니다.}} 압축을 푼 부분만 표시하고 검색합니다.",
     "encoding": "인코딩",
     "wrap_on": "줄 바꿈 켜기",
     "wrap_off": "줄 바꿈 끄기",
@@ -524,7 +525,17 @@
     "csv_sort_pending": "전체 파일 정렬 중…",
     "csv_sort_budget_exceeded": "행 수 또는 메모리 한도를 초과하여 전체 정렬을 건너뛰었습니다",
     "csv_oversized_skipped": "제한 초과 레코드 {count, number}건(>32 KiB/512열/64 KiB)을 건너뛰어 필터·통계에서 누락될 수 있습니다",
-    "csv_col_stats_range": "· 최소 {min} · 최대 {max}"
+    "csv_col_stats_range": "· 최소 {min} · 최대 {max}",
+    "csv_number_format_label": "숫자 형식",
+    "csv_number_format_hint": "이 파일에서 숫자를 쓰는 방식입니다. 정렬과 열 통계에 사용됩니다.",
+    "csv_number_format_auto": "자동",
+    "csv_number_format_dot": "1,234.56",
+    "csv_number_format_comma": "1.234,56",
+    "csv_numbers_ambiguous": "1,234와 같은 값 {count, number}개는 뜻을 확정할 수 없어 숫자로 집계하지 않았습니다. 숫자 형식을 선택하세요.",
+    "csv_numbers_mixed": "이 열에는 1,234.56과 1.234,56 두 가지 표기가 섞여 있습니다. {count, number}개는 집계하지 않았습니다. 숫자 형식을 선택하세요.",
+    "csv_stats_pending": "열 집계 중…",
+    "csv_sort_fallback": "언어 순서가 아님",
+    "csv_sort_fallback_tooltip": "이 시스템에는 표시 언어의 정렬 규칙이 없습니다. 텍스트는 문자 코드 순서(대소문자 무시, 연속된 숫자는 값 기준)로 정렬됩니다."
   },
   "image_viewer": {
     "prev": "이전",
@@ -603,7 +614,13 @@
     "loading": "이미지 불러오는 중...",
     "more_tools": "더 많은 이미지 도구",
     "zoom_presets": "확대/축소 프리셋",
-    "retry": "다시 시도"
+    "retry": "다시 시도",
+    "siblings_truncated": "목록 일부만 표시",
+    "siblings_truncated_tooltip": "이 폴더에는 한 번에 검사하는 수보다 많은 항목이 있습니다. 앞뒤 이미지 중 일부가 목록에 없을 수 있습니다.",
+    "sort_fallback": "언어 순서가 아님",
+    "sort_fallback_tooltip": "이 시스템에는 표시 언어의 정렬 규칙이 없습니다. 이름은 문자 코드 순서(대소문자 무시, 연속된 숫자는 값 기준)로 정렬됩니다.",
+    "filmstrip_more_before": "앞에 이미지 {count, number}개 더 있음",
+    "filmstrip_more_after": "뒤에 이미지 {count, number}개 더 있음"
   },
   "epub_viewer": {
     "toc_toggle": "목차",
@@ -780,6 +797,7 @@
     "install_failed": "PDF 엔진 설치 또는 검증에 실패했습니다"
   },
   "pdf_viewer": {
+    "overview": "페이지 한눈에 보기",
     "sidebar_none": "사이드바 숨기기",
     "sidebar_outline": "목차",
     "sidebar_thumbs": "미리보기",

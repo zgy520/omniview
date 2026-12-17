@@ -1,8 +1,11 @@
+import type { ImageSiblingSort } from '../generated/image';
+
 export type ImageBgMode = 'checker' | 'light' | 'dark';
 export type ImageStageBackdrop = 'auto' | 'neutral' | 'light' | 'dark' | 'black';
 export type ImageCheckerMode = 'auto' | 'on' | 'off';
 export type ImageFitKind = 'window' | 'width' | 'custom';
-export type ImageSiblingSortMode = 'name' | 'mtime_desc' | 'size_desc';
+/** The orders the engine can put the images of a directory in. */
+export type ImageSiblingSortMode = ImageSiblingSort;
 export type ImageWheelAction = 'zoom' | 'navigate';
 export type ImageSlideshowIntervalSec = 2 | 3 | 5 | 10;
 
@@ -28,4 +31,7 @@ export type {
   ImageDocumentInfo,
   ImageExifMetadata,
   ImageSiblingItem,
+  ImageSiblingWindow,
+  ImageSiblingWindowArgs,
+  ImageSiblingWindowKey,
 } from '../generated/image';

@@ -3,7 +3,7 @@
 import type { AdSlotConfig, DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, EntitlementStatus, PluginStatus, RecentFileSummary, DocBookmarkItem } from './core';
 import type { TextViewportResponse, TextDocumentInfo, TextTailPollResponse } from './text';
 import type { PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan } from './pdf';
-import type { ImageDocumentInfo, ImageSiblingItem } from './image';
+import type { ImageDocumentInfo, ImageSiblingItem, ImageSiblingWindow } from './image';
 import type { OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse } from './office';
 import type { EpubBookInfo, EpubChapterMeta, EpubResolvedLocation, EpubSearchResponse } from './epub';
 
@@ -374,6 +374,36 @@ export const samples = {
     "tile_rows": 0,
     "tile_size": 0,
     "width": 16
+  },
+  "imageSiblingWindow": {
+    "collation": "platform",
+    "count": 3,
+    "current": 1,
+    "items": [
+      {
+        "display_name": "alpha.png",
+        "modified_at": 1700000000,
+        "size_bytes": 75,
+        "uri": "file:///contract/images/alpha.png"
+      },
+      {
+        "display_name": "beta.png",
+        "modified_at": 1700000000,
+        "size_bytes": 75,
+        "uri": "file:///contract/images/beta.png"
+      },
+      {
+        "display_name": "gamma.png",
+        "modified_at": 1700000000,
+        "size_bytes": 75,
+        "uri": "file:///contract/images/gamma.png"
+      }
+    ],
+    "scan_truncated": false,
+    "start": 0,
+    "total": 60000,
+    "unchanged": false,
+    "version": 7
   },
   "imageSiblings": [
     {
@@ -848,6 +878,7 @@ export const samples = {
   pdfSearchProgressEvent: EngineEvent;
   imageInfo: ImageDocumentInfo;
   imageSiblings: ImageSiblingItem[];
+  imageSiblingWindow: ImageSiblingWindow;
   officeInfos: OfficeDocumentInfo[];
   officeSheetRange: SheetRangeResponse;
   officeSlide: PptxSlideContent;

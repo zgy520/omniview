@@ -530,6 +530,10 @@ impl PlatformHost for Host {
     fn system_locale(&self) -> Option<String> {
         None
     }
+    fn text_collator(&self, locale: &str) -> Option<Arc<dyn omniview_core::TextCollator>> {
+        // The contract bridge orders text exactly as the desktop shell does.
+        crate::collation::platform_collator(locale)
+    }
     fn secure_store_get(&self, key: &str) -> Result<Option<String>, AppError> {
         Ok(self.secrets.lock().unwrap().get(key).cloned())
     }
@@ -1504,6 +1508,313 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The collation of the operating system reaches the table sort through the host port.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn csv_text_sort_uses_the_platform_collation_of_the_requested_locale() {
+        let sandbox = Sandbox::new().unwrap();
+        for dir in ["data", "cache", "plugins", "logs"] {
+            fs::create_dir(sandbox.0.join(dir)).unwrap();
+        }
+        // By code point: 中 (U+4E2D) < 波 (U+6CE2) < 阿 (U+963F), and "Item1" < "item10" < "item2".
+        let table = sandbox.0.join("names.csv");
+        fs::write(
+            &table,
+            "id,name\n1,\u{4e2d}\n2,\u{963f}\n3,\u{6ce2}\n4,item10\n5,item2\n6,Item1\n",
+        )
+        .unwrap();
+        let engine = omniview_wiring::create_desktop_engine(
+            Arc::new(Host {
+                root: sandbox.0.clone(),
+                secrets: Mutex::new(HashMap::new()),
+            }),
+            Arc::new(Sink),
+        )
+        .unwrap();
+        let uri = uri_from_local_path(&table).unwrap();
+        let doc = engine.doc_open(uri.as_str()).unwrap();
+        let sorted_ids = |locale: Value| {
+            let meta = engine
+                .doc_invoke(
+                    doc.doc_id,
+                    "text.csv_window",
+                    json!({
+                        "start": 0, "source_line": null, "count": 16, "delimiter": ",",
+                        "filter": "", "sort_col": 1, "sort_dir": "asc", "has_header": true,
+                        "collation_locale": locale,
+                    }),
+                    0,
+                )
+                .unwrap();
+            assert_eq!(meta["sort_status"], "applied");
+            let asset = engine
+                .read_doc_asset(
+                    doc.doc_id,
+                    &format!("csv-window/{}", meta["asset_id"].as_str().unwrap()),
+                    None,
+                    0,
+                )
+                .unwrap();
+            let body: Value = serde_json::from_slice(&asset.bytes).unwrap();
+            let ids: Vec<String> = body["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["cells"][0].as_str().unwrap().to_string())
+                .collect();
+            (ids, meta["collation"].clone())
+        };
+
+        // Latin before Han, digit runs by value, case ignored; Han by pinyin: 阿 波 中.
+        let (ids, collation) = sorted_ids(json!("zh-CN"));
+        assert_eq!(ids, ["6", "5", "4", "2", "3", "1"]);
+        assert_eq!(collation, "platform");
+
+        // A locale the system does not know falls back to the built-in order, and says so.
+        let (ids, collation) = sorted_ids(json!("xx-not-a-locale-zz"));
+        assert_eq!(collation, "fallback");
+        assert_eq!(ids, ["6", "5", "4", "1", "3", "2"]);
+
+        // A malformed locale is rejected rather than passed to the system.
+        assert!(engine
+            .doc_invoke(
+                doc.doc_id,
+                "text.csv_window",
+                json!({
+                    "start": 0, "source_line": null, "count": 16, "delimiter": ",",
+                    "filter": "", "sort_col": 1, "sort_dir": "asc",
+                    "collation_locale": "en_US.UTF-8",
+                }),
+                0,
+            )
+            .is_err());
+        engine.doc_close(doc.doc_id).unwrap();
+    }
+
+    /// How long a text sort of a large table takes with the collation of the operating system,
+    /// next to the built-in fallback, asked for the way the table view asks.
+    ///
+    /// `OV_BENCH_CSV_FILE` names a table with the columns `id,score,region,name,amount`, as
+    /// written by `tests/bench/text_search_csv_bench.py`.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "manual benchmark; needs OV_BENCH_CSV_FILE"]
+    fn bench_csv_text_sort_with_platform_collation() {
+        use std::time::{Duration, Instant};
+        let table = PathBuf::from(std::env::var("OV_BENCH_CSV_FILE").expect("OV_BENCH_CSV_FILE"));
+        let sandbox = Sandbox::new().unwrap();
+        for dir in ["data", "cache", "plugins", "logs"] {
+            fs::create_dir(sandbox.0.join(dir)).unwrap();
+        }
+        let engine = omniview_wiring::create_desktop_engine(
+            Arc::new(Host {
+                root: sandbox.0.clone(),
+                secrets: Mutex::new(HashMap::new()),
+            }),
+            Arc::new(Sink),
+        )
+        .unwrap();
+        let uri = uri_from_local_path(&table).unwrap();
+        let doc = engine.doc_open(uri.as_str()).unwrap();
+        let request = |extra: Value| -> Value {
+            let mut payload = json!({
+                "start": 0, "source_line": null, "count": 64, "delimiter": ",", "filter": "",
+                "has_header": true,
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                payload[key] = value.clone();
+            }
+            engine
+                .doc_invoke(doc.doc_id, "text.csv_window", payload, 0)
+                .unwrap()
+        };
+        while request(json!({}))["complete"] != true {}
+
+        let mut report = serde_json::Map::new();
+        for (label, locale) in [
+            ("fallback", "xx-not-a-locale-zz"),
+            ("en", "en"),
+            ("zh_cn", "zh-CN"),
+        ] {
+            for (column, col) in [("repeated_text", 2), ("distinct_text", 3)] {
+                let args =
+                    json!({ "sort_col": col, "sort_dir": "asc", "collation_locale": locale });
+                let started = Instant::now();
+                let meta = loop {
+                    let meta = request(args.clone());
+                    if meta["sort_status"] != "pending" {
+                        break meta;
+                    }
+                    assert!(started.elapsed() < Duration::from_secs(180));
+                    std::thread::sleep(Duration::from_millis(2));
+                };
+                let ms = (started.elapsed().as_secs_f64() * 100_000.0).round() / 100.0;
+                report.insert(format!("{label}_{column}_sort_ms"), json!(ms));
+                report.insert(
+                    format!("{label}_{column}_sort_status"),
+                    meta["sort_status"].clone(),
+                );
+                report.insert(
+                    format!("{label}_{column}_collation"),
+                    meta["collation"].clone(),
+                );
+            }
+        }
+        engine.doc_close(doc.doc_id).unwrap();
+        println!("OV_CSV_COLLATION_BENCH_JSON={}", Value::Object(report));
+    }
+
+    /// A 2x2 RGBA PNG.
+    #[cfg(target_os = "windows")]
+    const TINY_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x02\x00\x00\x00\x02\x08\x06\x00\x00\x00r\xb6\r$\x00\x00\x00\x12IDATx\x9cc\xf8\xcf\xc0\xd0\xc0\xf0\x1f\x0c!\x0c\x00<_\x06\xfbC\x98B>\x00\x00\x00\x00IEND\xaeB`\x82";
+
+    /// The collation of the operating system reaches the order of an album through the host
+    /// port.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn image_sibling_order_uses_the_platform_collation_of_the_requested_locale() {
+        let sandbox = Sandbox::new().unwrap();
+        for dir in ["data", "cache", "plugins", "logs", "album"] {
+            fs::create_dir(sandbox.0.join(dir)).unwrap();
+        }
+        let album = sandbox.0.join("album");
+        // By code point: 中 (U+4E2D) < 波 (U+6CE2) < 阿 (U+963F), and "Item1" < "item10" < "item2".
+        for name in [
+            "\u{4e2d}.png",
+            "\u{963f}.png",
+            "\u{6ce2}.png",
+            "item10.png",
+            "item2.png",
+            "Item1.png",
+        ] {
+            fs::write(album.join(name), TINY_PNG).unwrap();
+        }
+        let engine = omniview_wiring::create_desktop_engine(
+            Arc::new(Host {
+                root: sandbox.0.clone(),
+                secrets: Mutex::new(HashMap::new()),
+            }),
+            Arc::new(Sink),
+        )
+        .unwrap();
+        let uri = uri_from_local_path(&album.join("item2.png")).unwrap();
+        let doc = engine.doc_open(uri.as_str()).unwrap();
+        let window = |locale: &str| {
+            engine.doc_invoke(
+                doc.doc_id,
+                "image.sibling_window",
+                json!({ "sort": "name", "locale": locale, "radius": 10, "refresh": false }),
+                0,
+            )
+        };
+        let order = |locale: &str| {
+            let window = window(locale).unwrap();
+            let names: Vec<String> = window["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["display_name"].as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(
+                names[window["current"].as_u64().unwrap() as usize],
+                "item2.png"
+            );
+            (names, window["collation"].clone())
+        };
+
+        // Latin before Han, digit runs by value, case ignored; Han by pinyin: 阿 波 中.
+        let (names, collation) = order("zh-CN");
+        assert_eq!(
+            names,
+            [
+                "Item1.png",
+                "item2.png",
+                "item10.png",
+                "\u{963f}.png",
+                "\u{6ce2}.png",
+                "\u{4e2d}.png"
+            ]
+        );
+        assert_eq!(collation, "platform");
+
+        // A locale the system does not know falls back to the built-in order, and says so.
+        let (names, collation) = order("xx-not-a-locale-zz");
+        assert_eq!(collation, "fallback");
+        assert_eq!(
+            names,
+            [
+                "Item1.png",
+                "item2.png",
+                "item10.png",
+                "\u{4e2d}.png",
+                "\u{6ce2}.png",
+                "\u{963f}.png"
+            ]
+        );
+
+        // A malformed locale is rejected rather than passed to the system.
+        assert!(window("en_US.UTF-8").is_err());
+        engine.doc_close(doc.doc_id).unwrap();
+    }
+
+    /// How long the first window of a large album takes with the collation of the operating
+    /// system, and the order of its names in each language once the directory is listed.
+    ///
+    /// `OV_BENCH_ALBUM_DIR` names an album written by `tests/bench/image_sibling_bench.py`.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "manual benchmark; needs OV_BENCH_ALBUM_DIR"]
+    fn bench_image_sibling_order_with_platform_collation() {
+        use std::time::Instant;
+        let album = PathBuf::from(std::env::var("OV_BENCH_ALBUM_DIR").expect("OV_BENCH_ALBUM_DIR"));
+        let images = fs::read_dir(&album).unwrap().count();
+        let sandbox = Sandbox::new().unwrap();
+        for dir in ["data", "cache", "plugins", "logs"] {
+            fs::create_dir(sandbox.0.join(dir)).unwrap();
+        }
+        let engine = omniview_wiring::create_desktop_engine(
+            Arc::new(Host {
+                root: sandbox.0.clone(),
+                secrets: Mutex::new(HashMap::new()),
+            }),
+            Arc::new(Sink),
+        )
+        .unwrap();
+        let middle = album.join(format!("IMG_{}.png", images / 2));
+        let doc = engine
+            .doc_open(uri_from_local_path(&middle).unwrap().as_str())
+            .unwrap();
+        let mut report = serde_json::Map::new();
+        report.insert("images".into(), json!(images));
+        // The first request scans the directory; the later ones only order its names.
+        for (label, locale) in [
+            ("first_window_en_ms", "en"),
+            ("order_fallback_ms", "xx-not-a-locale-zz"),
+            ("order_zh_cn_ms", "zh-CN"),
+            ("order_de_ms", "de"),
+        ] {
+            let started = Instant::now();
+            let window = engine
+                .doc_invoke(
+                    doc.doc_id,
+                    "image.sibling_window",
+                    json!({ "sort": "name", "locale": locale, "radius": 200, "refresh": false }),
+                    0,
+                )
+                .unwrap();
+            let ms = (started.elapsed().as_secs_f64() * 100_000.0).round() / 100.0;
+            assert_eq!(window["total"], json!(images));
+            assert_eq!(window["current"], json!(images / 2));
+            report.insert(label.into(), json!(ms));
+            report.insert(
+                label.replace("_ms", "_collation"),
+                window["collation"].clone(),
+            );
+        }
+        engine.doc_close(doc.doc_id).unwrap();
+        println!("OV_IMAGE_COLLATION_BENCH_JSON={}", Value::Object(report));
+    }
 
     #[test]
     fn check_detects_missing_changed_and_obsolete_outputs_without_writing() {

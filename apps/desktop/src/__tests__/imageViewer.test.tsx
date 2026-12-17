@@ -5,16 +5,16 @@ import { ImageViewer } from '../components/ImageViewer';
 import {
   clearImageDirectoryCache,
   estimatePredecodedRasterBytes,
-  getCachedImageSiblings,
   getCachedThumbObjectUrl,
+  getHeldSiblingWindow,
   getPredecodedViewUrl,
+  holdSiblingWindow,
   loadCachedThumbObjectUrl,
   MAX_PREDECODED_VIEW_BYTES,
   MAX_PREDECODED_VIEW_ENTRIES,
   MAX_SINGLE_PREDECODED_VIEW_BYTES,
   MAX_THUMB_CACHE_BYTES,
   predecodedViewStats,
-  setCachedImageSiblings,
   storePredecodedViewEntry,
   thumbCacheKey,
   thumbCacheStats,
@@ -26,7 +26,6 @@ import {
   minImageScaleFor,
   pinchGeometry,
   screenPointToImagePixel,
-  sortImageSiblings,
 } from '../components/image/imageGeometry';
 import { useImageSessionPrefs } from '../components/image/imageSessionPrefs';
 import { initI18nWithManifest } from '../i18n';
@@ -34,6 +33,7 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, ImageDocumentInfo } from '../types/engine';
 import { getViewportFitController, invokeViewportFitAction } from '../utils/viewportFitRegistry';
+import { mockImageSiblings, wholeDirectory } from './support/imageSiblings';
 
 const baseImageTab: DocOpenResponse = {
   doc_id: 10,
@@ -113,10 +113,13 @@ describe('ImageViewer component', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: 'file:///D:/images/b.png', display_name: 'b.png', size_bytes: 1024, modified_at: null },
-      { uri: 'file:///D:/images/a.png', display_name: 'a.png', size_bytes: 1024, modified_at: null },
-    ]);
+    mockImageSiblings(
+      [
+        { uri: 'file:///D:/images/b.png', display_name: 'b.png', size_bytes: 1024, modified_at: null },
+        { uri: 'file:///D:/images/a.png', display_name: 'a.png', size_bytes: 1024, modified_at: null },
+      ],
+      baseImageTab.uri,
+    );
     const prefetchSpy = vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
 
     render(
@@ -241,10 +244,13 @@ describe('ImageViewer component', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: 'file:///D:/images/a.png', display_name: 'a.png', size_bytes: 40960, modified_at: null },
-      { uri: 'file:///D:/images/b.png', display_name: 'b.png', size_bytes: 40960, modified_at: null },
-    ]);
+    mockImageSiblings(
+      [
+        { uri: 'file:///D:/images/a.png', display_name: 'a.png', size_bytes: 40960, modified_at: null },
+        { uri: 'file:///D:/images/b.png', display_name: 'b.png', size_bytes: 40960, modified_at: null },
+      ],
+      { 10: 'file:///D:/images/a.png', 20: 'file:///D:/images/b.png' },
+    );
     vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
 
     const { rerender } = render(
@@ -332,7 +338,7 @@ describe('ImageViewer component', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    mockImageSiblings([], baseImageTab.uri);
 
     render(
       <I18nextProvider i18n={i18n}>
@@ -379,9 +385,10 @@ describe('ImageViewer component', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: 'file:///D:/images/huge.png', display_name: 'huge.png', size_bytes: 5543434, modified_at: null },
-    ]);
+    mockImageSiblings(
+      [{ uri: 'file:///D:/images/huge.png', display_name: 'huge.png', size_bytes: 5543434, modified_at: null }],
+      'file:///D:/images/huge.png',
+    );
 
     render(
       <I18nextProvider i18n={i18n}>
@@ -453,7 +460,7 @@ describe('ImageViewer component', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue(manySiblings);
+    mockImageSiblings(manySiblings, manySiblings[5].uri);
     vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
     const revealSpy = vi.spyOn(engineClient, 'revealInFileManager').mockResolvedValue();
 
@@ -553,22 +560,12 @@ describe('ImageViewer component', () => {
       screenPointToImagePixel(10, 10, 200, 200, 1, 0, false, false, { width: 100, height: 50 }),
     ).toBeNull();
 
-    // 2. Verify sortImageSiblings helper
+    // 2. The engine orders the images; the viewer only says which order it wants.
     const unsorted = [
       { uri: 'file:///a.png', display_name: 'a.png', size_bytes: 100, modified_at: 10 },
       { uri: 'file:///b.png', display_name: 'b.png', size_bytes: 500, modified_at: 30 },
       { uri: 'file:///c.png', display_name: 'c.png', size_bytes: 200, modified_at: 20 },
     ];
-    expect(sortImageSiblings(unsorted, 'mtime_desc', 'en').map((s) => s.display_name)).toEqual([
-      'b.png',
-      'c.png',
-      'a.png',
-    ]);
-    expect(sortImageSiblings(unsorted, 'size_desc', 'en').map((s) => s.display_name)).toEqual([
-      'b.png',
-      'c.png',
-      'a.png',
-    ]);
 
     // 3. Render animated image with mock ImageDecoder + rich EXIF/ICC + multiple siblings
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
@@ -624,7 +621,7 @@ describe('ImageViewer component', () => {
           gps_coords: '31.23042, 121.47370',
         },
       });
-      vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue(unsorted);
+      const siblings = mockImageSiblings(unsorted, 'file:///a.png');
       vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
 
       render(
@@ -654,13 +651,24 @@ describe('ImageViewer component', () => {
       fireEvent.click(histBtn);
       expect(histBtn).toHaveTextContent('Luma Only');
 
-      // Filmstrip sort button cycles Name -> Date and updates sibling counter (a.png becomes 3 / 3)
+      // Filmstrip sort button cycles Name -> Date: the engine is asked for that order, and in
+      // it a.png, the oldest, is the last of three.
       fireEvent.click(screen.getByTestId('image-filmstrip-toggle'));
       const sortBtn = await screen.findByTestId('image-filmstrip-sort');
       expect(screen.getByText('1 / 3')).toBeInTheDocument();
       fireEvent.click(sortBtn);
       expect(sortBtn).toHaveTextContent('Date');
-      expect(screen.getByText('3 / 3')).toBeInTheDocument();
+      expect(await screen.findByText('3 / 3')).toBeInTheDocument();
+      expect(siblings.spy).toHaveBeenLastCalledWith(
+        40,
+        expect.objectContaining({ sort: 'mtime_desc', locale: 'en' }),
+        expect.any(Number),
+      );
+      expect(
+        Array.from(screen.getByTestId('image-filmstrip-track').querySelectorAll('button')).map(
+          (button) => button.getAttribute('title'),
+        ),
+      ).toEqual(['b.png', 'c.png', 'a.png']);
 
       // Eyedropper via 'E' key activates crosshair and shows coordinate probe pill
       fireEvent.keyDown(window, { key: 'e' });
@@ -721,7 +729,7 @@ describe('ImageViewer component', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    mockImageSiblings([], baseImageTab.uri);
 
     const origPrint = window.print;
     let printAttrSeen: string | undefined;
@@ -778,7 +786,7 @@ describe('ImageViewer component', () => {
     }
   });
 
-  it('mounts new image immediately on imageGetInfo without waiting for listSiblings or rendering previous-image ghost', async () => {
+  it('mounts new image immediately on imageGetInfo without waiting for its siblings or rendering previous-image ghost', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
     vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
@@ -811,8 +819,8 @@ describe('ImageViewer component', () => {
         gps_coords: null,
       },
     });
-    // Keep imageListSiblings unresolved to prove base image renders immediately from imageGetInfo.
-    vi.spyOn(engineClient, 'imageListSiblings').mockReturnValue(new Promise(() => {}));
+    // Keep the sibling window unresolved to prove base image renders immediately from imageGetInfo.
+    vi.spyOn(engineClient, 'imageSiblingWindow').mockReturnValue(new Promise(() => {}));
 
     render(
       <I18nextProvider i18n={i18n}>
@@ -881,7 +889,7 @@ describe('ImageViewer component', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    mockImageSiblings([]);
 
     try {
       render(
@@ -902,14 +910,19 @@ describe('ImageViewer component', () => {
     }
   });
 
-  it('caches sibling directories and deduplicates thumbnail blob fetches across docId changes', async () => {
+  it('holds one window of siblings per directory and order, and deduplicates thumbnail blob fetches across docId changes', async () => {
     const items = [
       { uri: 'file:///D:/album/01.jpg', display_name: '01.jpg', size_bytes: 1024, modified_at: null },
       { uri: 'file:///D:/album/02.jpg', display_name: '02.jpg', size_bytes: 1024, modified_at: null },
     ];
-    setCachedImageSiblings('file:///D:/album/01.jpg', items);
-    expect(getCachedImageSiblings('file:///D:/album/02.jpg')?.items).toEqual(items);
-    expect(getCachedImageSiblings('file:///D:/album/99.jpg')).toBeNull();
+    const held = wholeDirectory(items);
+    holdSiblingWindow('file:///D:/album/01.jpg', held);
+    // Any image of the window finds it; an image it does not hold, or another order, does not.
+    expect(getHeldSiblingWindow('file:///D:/album/02.jpg', 'name', 'en')).toBe(held);
+    expect(getHeldSiblingWindow('file:///D:/album/99.jpg', 'name', 'en')).toBeNull();
+    expect(getHeldSiblingWindow('file:///D:/other/02.jpg', 'name', 'en')).toBeNull();
+    expect(getHeldSiblingWindow('file:///D:/album/02.jpg', 'size_desc', 'en')).toBeNull();
+    expect(getHeldSiblingWindow('file:///D:/album/02.jpg', 'name', 'de')).toBeNull();
 
     const origFetch = globalThis.fetch;
     const origCreate = URL.createObjectURL;
@@ -996,7 +1009,7 @@ describe('ImageViewer component', () => {
       preview_width: 1920,
       preview_height: 1080,
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    mockImageSiblings([]);
     const svgView = render(
       <I18nextProvider i18n={i18n}>
         <ImageViewer
@@ -1286,7 +1299,7 @@ describe('ImageViewer component', () => {
           gps_coords: null,
         },
       });
-    vi.spyOn(engineClient, 'imageListSiblings').mockRejectedValue(new Error('no siblings'));
+    vi.spyOn(engineClient, 'imageSiblingWindow').mockRejectedValue(new Error('no siblings'));
     render(
       <I18nextProvider i18n={i18n}>
         <ImageViewer
@@ -1334,14 +1347,17 @@ describe('ImageViewer component', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      {
-        uri: 'file:///D:/images/huge-s5.png',
-        display_name: 'huge-s5.png',
-        size_bytes: 5543434,
-        modified_at: null,
-      },
-    ]);
+    mockImageSiblings(
+      [
+        {
+          uri: 'file:///D:/images/huge-s5.png',
+          display_name: 'huge-s5.png',
+          size_bytes: 5543434,
+          modified_at: null,
+        },
+      ],
+      'file:///D:/images/huge-s5.png',
+    );
 
     render(
       <I18nextProvider i18n={i18n}>
@@ -1391,16 +1407,19 @@ describe('ImageViewer component', () => {
     Object.defineProperties(preview, {
       naturalWidth: { value: 1600 }, naturalHeight: { value: 1200 },
     });
-    setCachedImageSiblings(baseImageTab.uri, [{
-      uri: baseImageTab.uri, display_name: 'a.png', size_bytes: 102400, modified_at: 1,
-    }]);
+    holdSiblingWindow(
+      baseImageTab.uri,
+      wholeDirectory([
+        { uri: baseImageTab.uri, display_name: 'a.png', size_bytes: 102400, modified_at: 1 },
+      ]),
+    );
     storePredecodedViewEntry(thumbCacheKey(baseImageTab.uri, 102400, 1), 'blob:preview', 1024, preview);
     vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
       width: 4032, height: 3024, format: 'PNG', has_alpha: mode !== 'opaque', is_tiled: false,
       is_svg: false, is_animated: false, preview_width: 4032, preview_height: 3024,
       exif: { orientation: 1 },
     } as ImageDocumentInfo);
-    vi.spyOn(engineClient, 'imageListSiblings').mockRejectedValue(new Error('cached listing'));
+    vi.spyOn(engineClient, 'imageSiblingWindow').mockRejectedValue(new Error('held window'));
     const cancelRequest = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
     let finish!: () => void;
     let fail!: (error: Error) => void;
@@ -1524,10 +1543,13 @@ describe('ImageViewer component', () => {
           gps_coords: null,
         },
       });
-      vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-        { uri: 'file:///D:/images/a.png', display_name: 'a.png', size_bytes: 100, modified_at: 1 },
-        { uri: 'file:///D:/images/b.png', display_name: 'b.png', size_bytes: 100, modified_at: 1 },
-      ]);
+      mockImageSiblings(
+        [
+          { uri: 'file:///D:/images/a.png', display_name: 'a.png', size_bytes: 100, modified_at: 1 },
+          { uri: 'file:///D:/images/b.png', display_name: 'b.png', size_bytes: 100, modified_at: 1 },
+        ],
+        'file:///D:/images/b.png',
+      );
       vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
 
       render(
@@ -1583,11 +1605,14 @@ describe('ImageViewer component', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: 'file:///D:/images/1.jpg', display_name: '1.jpg', size_bytes: 4096, modified_at: 10 },
-      { uri: 'file:///D:/images/2.jpg', display_name: '2.jpg', size_bytes: 4096, modified_at: 20 },
-      { uri: 'file:///D:/images/3.jpg', display_name: '3.jpg', size_bytes: 4096, modified_at: 30 },
-    ]);
+    mockImageSiblings(
+      [
+        { uri: 'file:///D:/images/1.jpg', display_name: '1.jpg', size_bytes: 4096, modified_at: 10 },
+        { uri: 'file:///D:/images/2.jpg', display_name: '2.jpg', size_bytes: 4096, modified_at: 20 },
+        { uri: 'file:///D:/images/3.jpg', display_name: '3.jpg', size_bytes: 4096, modified_at: 30 },
+      ],
+      'file:///D:/images/1.jpg',
+    );
     vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
 
     render(
@@ -1753,11 +1778,14 @@ describe('ImageViewer component', () => {
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: 'file:///D:/images/1.jpg', display_name: '1.jpg', size_bytes: 100, modified_at: 1 },
-      { uri: 'file:///D:/images/2.jpg', display_name: '2.jpg', size_bytes: 100, modified_at: 2 },
-      { uri: 'file:///D:/images/3.jpg', display_name: '3.jpg', size_bytes: 100, modified_at: 3 },
-    ]);
+    mockImageSiblings(
+      [
+        { uri: 'file:///D:/images/1.jpg', display_name: '1.jpg', size_bytes: 100, modified_at: 1 },
+        { uri: 'file:///D:/images/2.jpg', display_name: '2.jpg', size_bytes: 100, modified_at: 2 },
+        { uri: 'file:///D:/images/3.jpg', display_name: '3.jpg', size_bytes: 100, modified_at: 3 },
+      ],
+      'file:///D:/images/1.jpg',
+    );
     vi.spyOn(engineClient, 'prefsGet').mockResolvedValue(null);
     const onNavigate = vi.fn();
 

@@ -136,6 +136,71 @@ describe('Rust-owned Image + Provider IPC contracts (M4)', () => {
     await docClient.docClose(pngDoc.doc_id);
   });
 
+  it('cuts windows of the sibling order through image.sibling_window and keeps the one held', async () => {
+    const pngDoc = await docClient.docOpen(fixtures.imagePng);
+    try {
+      const asked = { sort: 'name' as const, locale: 'en', radius: 200, refresh: false };
+      const first = await imageClient.imageSiblingWindow(pngDoc.doc_id, asked);
+      expect(requests.at(-1)).toEqual({
+        command: 'doc_invoke',
+        args: { docId: pngDoc.doc_id, action: 'image.sibling_window', payload: asked, requestId: 0 },
+      });
+      // The whole order, with the open image at its place and under the URI it was opened with.
+      expect(first.items.map((item) => item.display_name)).toEqual([
+        'alpha.png',
+        'anim.gif',
+        'photo.jpg',
+        'vector.svg',
+      ]);
+      expect(first).toMatchObject({
+        start: 0,
+        count: 4,
+        total: 4,
+        current: 0,
+        unchanged: false,
+        scan_truncated: false,
+        // The host of the contract bridge has no collation of its own.
+        collation: 'fallback',
+      });
+      expect(first.items[0].uri).toBe(pngDoc.uri);
+      expect(first.version).toBeGreaterThan(0);
+
+      // Told which window is held, the engine sends nothing a second time.
+      const held = { version: first.version, start: first.start, count: first.count };
+      const again = await imageClient.imageSiblingWindow(pngDoc.doc_id, { ...asked, held });
+      expect(again).toMatchObject({ ...held, total: 4, current: 0, unchanged: true, items: [] });
+
+      // Another order is another version; a window by position need not hold the open image.
+      const largest = await imageClient.imageSiblingWindow(pngDoc.doc_id, {
+        ...asked,
+        sort: 'size_desc',
+        center: 0,
+        radius: 1,
+        held,
+      });
+      expect(largest.unchanged).toBe(false);
+      expect(largest.version).not.toBe(first.version);
+      expect(largest).toMatchObject({ start: 0, count: 2, total: 4 });
+      expect(largest.items[0].display_name).toBe('photo.jpg');
+      expect(largest.items[0].size_bytes).toBeGreaterThanOrEqual(largest.items[1].size_bytes ?? 0);
+      expect(largest.current).toBeGreaterThanOrEqual(0);
+
+      // A request without its required fields, or with a language tag that is none, is refused.
+      await expect(
+        invoke('doc_invoke', {
+          docId: pngDoc.doc_id,
+          action: 'image.sibling_window',
+          payload: { sort: 'name' },
+        }),
+      ).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+      await expect(
+        imageClient.imageSiblingWindow(pngDoc.doc_id, { ...asked, locale: 'en_US.UTF-8' }),
+      ).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    } finally {
+      await docClient.docClose(pngDoc.doc_id);
+    }
+  });
+
   it('routes the optional sibling pixel budget through the real image asset provider', async () => {
     const doc = await docClient.docOpen(fixtures.imagePng);
     try {
@@ -233,5 +298,15 @@ describe('Rust-owned Image + Provider IPC contracts (M4)', () => {
     expect(samples.imageInfo).toHaveProperty('has_alpha');
     expect(samples.imageSiblings[0]).toHaveProperty('size_bytes');
     expect(samples.imageSiblings[0]).toHaveProperty('modified_at');
+    expect(samples.imageSiblingWindow).toMatchObject({
+      start: 0,
+      count: 3,
+      total: 60_000,
+      current: 1,
+      unchanged: false,
+      scan_truncated: false,
+      collation: 'platform',
+    });
+    expect(samples.imageSiblingWindow.items).toHaveLength(samples.imageSiblingWindow.count);
   });
 });

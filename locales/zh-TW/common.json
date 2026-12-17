@@ -147,6 +147,7 @@
     "placeholder_desc": "閱讀檢視區內永遠零廣告，升級 Pro 後可徹底隱藏此卡片"
   },
   "text_viewer": {
+    "gzip_incomplete": "{reason, select, budget {已達 gzip 解壓縮記憶體上限。} truncated {gzip 資料流提前結束。} other {gzip 驗證失敗。}}僅顯示及搜尋已解壓縮的部分。",
     "encoding": "編碼",
     "wrap_on": "自動換行",
     "wrap_off": "不換行",
@@ -524,7 +525,17 @@
     "csv_sort_pending": "正在全檔案排序…",
     "csv_sort_budget_exceeded": "記錄數或鍵記憶體超出上限，未執行全檔案排序",
     "csv_oversized_skipped": "已略過 {count, number} 筆超限記錄（>32 KiB/512 欄/64 KiB），篩選與統計可能遺漏",
-    "csv_col_stats_range": "· 最小 {min} · 最大 {max}"
+    "csv_col_stats_range": "· 最小 {min} · 最大 {max}",
+    "csv_number_format_label": "數字格式",
+    "csv_number_format_hint": "此檔案中數字的寫法，用於排序與欄位統計。",
+    "csv_number_format_auto": "自動",
+    "csv_number_format_dot": "1,234.56",
+    "csv_number_format_comma": "1.234,56",
+    "csv_numbers_ambiguous": "有 {count, number} 個類似 1,234 的值無法確定含義，未計為數值。請選擇數字格式。",
+    "csv_numbers_mixed": "此欄同時出現 1,234.56 與 1.234,56 兩種寫法，{count, number} 個值未計入。請選擇數字格式。",
+    "csv_stats_pending": "正在統計整欄…",
+    "csv_sort_fallback": "未依語言規則排序",
+    "csv_sort_fallback_tooltip": "目前系統沒有介面語言的排序規則。文字依字元編碼排序（忽略大小寫，連續數字依數值）。"
   },
   "image_viewer": {
     "prev": "上一張",
@@ -603,7 +614,13 @@
     "loading": "影像載入中...",
     "more_tools": "更多圖片工具",
     "zoom_presets": "縮放預設",
-    "retry": "重試"
+    "retry": "重試",
+    "siblings_truncated": "清單不完整",
+    "siblings_truncated_tooltip": "此資料夾的項目數超過一次檢查的上限，相鄰圖片可能未全部列出。",
+    "sort_fallback": "未依語言規則排序",
+    "sort_fallback_tooltip": "目前系統沒有介面語言的排序規則。名稱依字元編碼排序（忽略大小寫，連續數字依數值）。",
+    "filmstrip_more_before": "前面還有 {count, number} 張圖片",
+    "filmstrip_more_after": "後面還有 {count, number} 張圖片"
   },
   "epub_viewer": {
     "toc_toggle": "目錄",
@@ -780,6 +797,7 @@
     "install_failed": "PDF 引擎安裝或驗證失敗"
   },
   "pdf_viewer": {
+    "overview": "頁面總覽",
     "sidebar_none": "隱藏側欄",
     "sidebar_outline": "目錄",
     "sidebar_thumbs": "縮圖",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import struct
+import zlib
 from pathlib import Path
 
 # Standard PDF RC4-40 padding string (ISO 32000-1 Algorithm 2)
@@ -290,6 +291,25 @@ def _assemble_pdf(objects: list[bytes], extra_trailer: str = "") -> bytes:
     return bytes(buf)
 
 
+def _mixed_overview_pdf() -> bytes:
+    """Alternate vector text and image-only pages. Each bitmap encodes a different page number."""
+    kids = ' '.join(f'{4 + 2*i} 0 R' for i in range(500))
+    objects = [b'<< /Type /Catalog /Pages 2 0 R >>',
+               f'<< /Type /Pages /Count 500 /Kids [{kids}] >>'.encode(),
+               b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+    for i in range(500):
+        objects.append(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {5+2*i} 0 R >>'.encode())
+        if i % 2:
+            row = b''.join((b'\x22' if (i+1) & (1 << bit) else b'\xee') * 60 for bit in range(10))
+            pixels = b'\xff' * 60000 + row * 100 + (b'\xff' * 1200 + b'\xcc' * 600) * 200
+            image = zlib.compress(pixels).hex().encode()
+            stream = b'q 560 0 0 740 26 26 cm BI /W 600 /H 800 /CS /G /BPC 8 /F [/AHx /Fl] ID\n' + image + b'>\nEI Q'
+        else:
+            stream = f'BT /F1 72 Tf 60 600 Td (Page {i+1}) Tj ET'.encode()
+        objects.append(f'<< /Length {len(stream)} >>\nstream\n'.encode() + stream + b'\nendstream')
+    return _assemble_pdf(objects)
+
+
 def generate_pdf_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
     _ = seed
     pdf_dir = out_dir / "pdfs"
@@ -322,6 +342,7 @@ def generate_pdf_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
     emit("encrypted_rc4.pdf", _build_encrypted_rc4_pdf("omniview123", "owner123"))
     emit("academic_links_labels.pdf", _build_academic_links_labels_pdf())
     emit("engineering_zoom.pdf", _build_engineering_zoom_pdf())
+    emit("overview_mixed_500p.pdf", _mixed_overview_pdf())
     emit("corrupted_header.pdf", b"%PDF-CORRUPT-HEADER-TRUNCATED")
     emit(
         "corrupted_xref.pdf",

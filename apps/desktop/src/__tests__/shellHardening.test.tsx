@@ -8,14 +8,15 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import {
   clearImageDirectoryCache,
-  getCachedImageSiblings,
-  setCachedImageSiblings,
+  getHeldSiblingWindow,
+  holdSiblingWindow,
 } from '../components/image/imageDirectoryCache';
 import { createDormantTabPlaceholder, useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/core';
 import { sanitizeErrorParamsForDisplay } from '../utils/appError';
 import { trapModalFocusKeyDown } from '../utils/focusTrap';
 import { attemptSessionCandidates } from '../utils/startup';
+import { wholeDirectory } from './support/imageSiblings';
 
 function makeDoc(docId: number, uri: string, title: string): DocOpenResponse {
   return {
@@ -1014,15 +1015,14 @@ describe('shell hardening (review item 9)', () => {
 
   it('S7: closing the last open tab clears frontend image directory cache while keeping it across non-empty closes', async () => {
     clearImageDirectoryCache();
-    setCachedImageSiblings('file:///D:/album/01.jpg', [
-      {
-        uri: 'file:///D:/album/01.jpg',
-        display_name: '01.jpg',
-        size_bytes: 1024,
-        modified_at: null,
-      },
-    ]);
-    expect(getCachedImageSiblings('file:///D:/album/01.jpg')).not.toBeNull();
+    const albumImage = 'file:///D:/album/01.jpg';
+    holdSiblingWindow(
+      albumImage,
+      wholeDirectory([
+        { uri: albumImage, display_name: '01.jpg', size_bytes: 1024, modified_at: null },
+      ]),
+    );
+    expect(getHeldSiblingWindow(albumImage, 'name', 'en')).not.toBeNull();
 
     const closeSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue();
     const t1 = makeDoc(901, 'file:///D:/one.txt', 'one.txt');
@@ -1035,12 +1035,12 @@ describe('shell hardening (review item 9)', () => {
     fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
     await waitFor(() => expect(closeSpy).toHaveBeenCalledWith(902));
     await waitFor(() => expect(useAppStore.getState().tabs).toHaveLength(1));
-    expect(getCachedImageSiblings('file:///D:/album/01.jpg')).not.toBeNull();
+    expect(getHeldSiblingWindow(albumImage, 'name', 'en')).not.toBeNull();
 
     // Closing the final remaining tab reclaims shell caches immediately.
     fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
     await waitFor(() => expect(closeSpy).toHaveBeenCalledWith(901));
     await waitFor(() => expect(useAppStore.getState().tabs).toEqual([]));
-    expect(getCachedImageSiblings('file:///D:/album/01.jpg')).toBeNull();
+    expect(getHeldSiblingWindow(albumImage, 'name', 'en')).toBeNull();
   });
 });

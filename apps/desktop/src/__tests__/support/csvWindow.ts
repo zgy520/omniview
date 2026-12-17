@@ -77,6 +77,9 @@ export function mockCsvWindow(cells: string[][], sourceLines = cells.map((_, i) 
         avg: numCount > 0 ? sum / numCount : 0,
         min,
         max,
+        number_format: args.number_format === 'comma_decimal' ? 'comma_decimal' : 'dot_decimal',
+        ambiguous: 0,
+        mixed: false,
       };
     }
     const start =
@@ -95,6 +98,8 @@ export function mockCsvWindow(cells: string[][], sourceLines = cells.map((_, i) 
       skipped_oversized_records: 0,
       sort_status: sortStatus,
       col_stats: colStats,
+      stats_status: colStats ? ('ready' as const) : ('none' as const),
+      collation: null,
       header: records[0],
       rows: ordered.slice(start, start + args.count),
     };

@@ -146,7 +146,11 @@ export function TextViewer({
     docId: number; encoding: string; delimiter: CsvDelimiter;
   } | null>(null);
   const encodingRevision = useRef(0);
-  const isTsv = tab.metadata.mime_or_ext.toLowerCase() === 'tsv';
+  const compressed = tab.metadata.mime_or_ext.toLowerCase() === 'gz';
+  const innerName = compressed ? tab.metadata.title.replace(/\.gz$/i, '') : tab.metadata.title;
+  const textExt = compressed ? /\.([^.]+)$/.exec(innerName)?.[1] ?? 'txt' : tab.metadata.mime_or_ext;
+  const isTsv = textExt.toLowerCase() === 'tsv';
+  const incompleteGzip = info?.gzip && info.gzip !== 'complete' ? info.gzip : null;
   const currentPrefix = csvPrefix?.docId === tab.doc_id && csvPrefix.encoding === info?.encoding ? csvPrefix : null;
   const csvDelimiter = isTsv ? '\t' : currentPrefix?.delimiter ?? ',';
   const [lines, setLines] = useState<TextLineSlice[]>([]);
@@ -214,8 +218,8 @@ export function TextViewer({
 
   const richViews = useTextRichViews({
     docId: tab.doc_id,
-    mimeOrExt: tab.metadata.mime_or_ext,
-    title: tab.metadata.title,
+    mimeOrExt: textExt,
+    title: innerName,
     maxCols: MAX_COLS,
     initialMdTocOpen: savedView?.mdTocOpen,
     initialMdWidthMode: savedView?.mdWidthMode,
@@ -278,7 +282,8 @@ export function TextViewer({
   const recordView = viewMode === 'csv_table';
   const csv = useCsvWindow(tab.doc_id, recordView && !!currentPrefix, info?.encoding, csvDelimiter,
     startLine, Math.min(128, Math.max(20, Math.ceil(viewportHeight / lineHeight)) + OVERSCAN_ROWS),
-    `${info?.file_size}:${searchFilter.drawerCacheEpoch}`);
+    `${info?.file_size}:${searchFilter.drawerCacheEpoch}`,
+    { locale: i18n.language, onSortedToTop: () => { needsScrollSyncRef.current = true; } });
   const csvTop = csv.page?.rows[0];
   const activeRowCount = recordView ? csv.page?.matched_records ?? 0 : searchFilter.isFilterActive
     ? (searchFilter.filterSummary?.matched_lines ?? 0)
@@ -743,7 +748,7 @@ export function TextViewer({
     const restoredHistogramOpen = currentSavedView?.histogramOpen ?? false;
     const restoredBookmarksOpenPref = currentSavedView?.bookmarksOpen;
     const restoredFocusedLineNum = currentSavedView?.focusedLineNumber ?? null;
-    const restoredTailEnabled = currentSavedView?.tailEnabled ?? false;
+    const restoredTailEnabled = !compressed && Boolean(currentSavedView?.tailEnabled);
     const restoredForceLogMode = currentSavedView?.forceLogMode ?? false;
     const restoredMdTocOpen = currentSavedView?.mdTocOpen ?? false;
     const restoredMdWidthMode: MarkdownWidthMode =
@@ -816,7 +821,7 @@ export function TextViewer({
         }
       }
 
-      const isIgnoreTab = detectIgnoreFile(tab.metadata.mime_or_ext ?? '', tab.metadata.title);
+      const isIgnoreTab = detectIgnoreFile(textExt, innerName);
       const baseMode: TextViewMode = !hasExplicitSavedViewMode
         ? docInfo.is_markdown
           ? 'markdown'
@@ -2023,8 +2028,8 @@ export function TextViewer({
   const adaptiveCaps = useMemo(
     () =>
       resolveTextAdaptiveCapabilities({
-        mimeOrExt: tab.metadata.mime_or_ext,
-        title: tab.metadata.title,
+        mimeOrExt: textExt,
+        title: innerName,
         info,
         minimap: timeline.minimap,
         filterSummary: searchFilter.filterSummary,
@@ -2038,8 +2043,8 @@ export function TextViewer({
         hasSearchHits: searchFilter.searchHits.length > 0,
       }),
     [
-      tab.metadata.mime_or_ext,
-      tab.metadata.title,
+      textExt,
+      innerName,
       info,
       timeline.minimap,
       searchFilter.filterSummary,
@@ -2109,8 +2114,8 @@ export function TextViewer({
     () =>
       adaptiveCaps.isLogProfile
         ? null
-        : resolveSyntaxLanguage(tab.metadata.mime_or_ext, tab.metadata.title),
-    [adaptiveCaps.isLogProfile, tab.metadata.mime_or_ext, tab.metadata.title],
+        : resolveSyntaxLanguage(textExt, innerName),
+    [adaptiveCaps.isLogProfile, textExt, innerName],
   );
 
   const isProseEligible =
@@ -2259,7 +2264,7 @@ export function TextViewer({
           isMarkdownReaderFind ? richViews.mdReaderHitIdx : searchFilter.activeHitIdx
         }
         searchScanning={isMarkdownReaderFind ? false : searchFilter.searchScanning}
-        searchPartial={!isMarkdownReaderFind && Boolean(searchFilter.searchOutcome?.partial)}
+        searchPartial={Boolean(incompleteGzip || (!isMarkdownReaderFind && searchFilter.searchOutcome?.partial))}
         searchTruncated={!isMarkdownReaderFind && Boolean(searchFilter.searchOutcome?.truncated)}
         resultsDrawerOpen={searchFilter.resultsDrawerOpen}
         historyOpen={searchFilter.historyOpen}
@@ -2335,6 +2340,11 @@ export function TextViewer({
         />
       )}
 
+      {incompleteGzip && (
+        <div role="status" data-testid="gzip-incomplete" className="min-w-0 shrink-0 wrap-anywhere border-b border-[var(--ov-border)] px-3 py-1 text-xs">
+          {t('text_viewer.gzip_incomplete', { reason: incompleteGzip })}
+        </div>
+      )}
       {/* Tail Truncation / Rotation Notice */}
       {tail.tailNotice && (
         <div
@@ -2474,8 +2484,16 @@ export function TextViewer({
                       sortState={csv.sort}
                       onSortChange={(next) => {needsScrollSyncRef.current=true;csv.changeSort(next);}}
                       sortStatus={csv.page?.sort_status ?? 'none'}
+                      collation={csv.page?.collation ?? null}
                       externalColStats={csv.page?.col_stats ?? null}
+                      statsStatus={csv.page?.stats_status ?? 'none'}
                       onSelectStatsCol={csv.setStatsCol}
+                      numberFormat={csv.numberFormat}
+                      onNumberFormatChange={(next) => {
+                        // Only a sorted table starts over; otherwise the rows stay where they are.
+                        if (csv.sort) needsScrollSyncRef.current = true;
+                        csv.changeNumberFormat(next);
+                      }}
                       filterQuery={csv.filter}
                       onFilterQueryChange={(value) => {needsScrollSyncRef.current=true;csv.changeFilter(value);}}
                       filterPending={!csv.page?.complete}

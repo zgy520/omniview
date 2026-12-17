@@ -1,6 +1,6 @@
 use omniview_core::{
-    AppError, LiveResourceStat, ReadSeek, ResourceHandle, ResourceKind, ResourceUri, VfsEntry,
-    VfsProvider,
+    AppError, CancelToken, DirChild, DirScan, LiveResourceStat, ReadSeek, ResourceHandle,
+    ResourceKind, ResourceUri, VfsEntry, VfsProvider,
 };
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -88,6 +88,31 @@ fn list_dir_bounded(
     Ok(smallest.into_sorted_vec())
 }
 
+/// The identity URI of a child of the canonical directory `dir_path` as a scan reported it,
+/// built as `list_dir` builds it. Only a link is looked at again, to find where it leads.
+/// A name that is not one plain file name (a separator, `..`, a drive prefix) names no child.
+fn child_uri(dir_path: &Path, child: &DirChild<'_>) -> Option<ResourceUri> {
+    let mut components = Path::new(child.name).components();
+    let plain = matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    if !plain || child.name.chars().any(std::path::is_separator) {
+        return None;
+    }
+    let child_path = dir_path.join(child.name);
+    if child.is_link {
+        // Links resolve to their target so aliases share one identity URI.
+        return uri_from_local_path(&child_path).ok();
+    }
+    let url = if child.kind == ResourceKind::Directory {
+        Url::from_directory_path(&child_path)
+    } else {
+        Url::from_file_path(&child_path)
+    };
+    ResourceUri::parse(url.ok()?.as_str()).ok()
+}
+
 /// Canonicalizes an existing path (resolving symlinks/junctions and `.`/`..`),
 /// stripping the Windows verbatim `\\?\` prefix so the result round-trips
 /// through `file://` URIs. Preserves the underlying `io::Error` (e.g.
@@ -129,6 +154,17 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     out
 }
 
+/// The `file://` URI of `path`, which is canonical already: nothing is looked up again.
+fn uri_of_canonical(path: &Path, is_dir: bool) -> Result<ResourceUri, AppError> {
+    let url = if is_dir {
+        Url::from_directory_path(path)
+    } else {
+        Url::from_file_path(path)
+    }
+    .map_err(|()| AppError::invalid_uri(&path.to_string_lossy()))?;
+    ResourceUri::parse(url.as_str())
+}
+
 /// Converts an OS filesystem path to a canonical `file://` `ResourceUri`.
 /// Existing paths are canonicalized first, so symlink/junction aliases of the
 /// same file map to one identity URI. This adapter is the ONLY boundary
@@ -142,15 +178,7 @@ pub fn uri_from_local_path(path: &Path) -> Result<ResourceUri, AppError> {
             .join(path)
     };
     let resolved = canonicalize_existing(&abs).unwrap_or_else(|_| normalize_lexical(&abs));
-
-    let url = if resolved.is_dir() {
-        Url::from_directory_path(&resolved)
-    } else {
-        Url::from_file_path(&resolved)
-    }
-    .map_err(|()| AppError::invalid_uri(&resolved.to_string_lossy()))?;
-
-    ResourceUri::parse(url.as_str())
+    uri_of_canonical(&resolved, resolved.is_dir())
 }
 
 /// Converts a `file://` `ResourceUri` back to a local `PathBuf`.
@@ -303,8 +331,10 @@ impl VfsProvider for LocalFsProvider {
         } else {
             ResourceKind::File
         };
-        let canonical_uri = uri_from_local_path(&path)?;
-        let parent_uri = path.parent().and_then(|p| uri_from_local_path(p).ok());
+        // `path` is canonical, and so is the directory it is in: their URIs are built
+        // without looking either of them up again.
+        let canonical_uri = uri_of_canonical(&path, meta.is_dir())?;
+        let parent_uri = path.parent().and_then(|p| uri_of_canonical(p, true).ok());
         // Display name keeps the name the user asked for; identity is canonical.
         let name = requested
             .file_name()
@@ -340,7 +370,7 @@ impl VfsProvider for LocalFsProvider {
         if !dir_path.is_dir() {
             return Err(AppError::invalid_uri(dir_uri.as_str()));
         }
-        let parent_uri = uri_from_local_path(&dir_path).ok();
+        let parent_uri = uri_of_canonical(&dir_path, true).ok();
         let children = list_dir_bounded(&dir_path, MAX_LIST_DIR_ENTRIES, MAX_LIST_DIR_SCAN)
             .map_err(|e| map_io_err(dir_uri, e))?;
         let mut out = Vec::with_capacity(children.len());
@@ -380,6 +410,72 @@ impl VfsProvider for LocalFsProvider {
         Ok(out)
     }
 
+    fn scan_dir(
+        &self,
+        dir_uri: &ResourceUri,
+        max_children: usize,
+        cancel: &CancelToken,
+        visit: &mut dyn FnMut(DirChild<'_>),
+    ) -> Result<DirScan, AppError> {
+        let requested = uri_to_local_path(dir_uri)?;
+        let dir_path = canonicalize_existing(&requested).map_err(|e| map_io_err(dir_uri, e))?;
+        if !dir_path.is_dir() {
+            return Err(AppError::invalid_uri(dir_uri.as_str()));
+        }
+        let children = fs::read_dir(&dir_path).map_err(|e| map_io_err(dir_uri, e))?;
+        for (examined, entry_res) in children.enumerate() {
+            if examined == max_children {
+                return Ok(DirScan { truncated: true });
+            }
+            if examined % 256 == 0 && cancel.is_cancelled() {
+                return Err(AppError::internal("directory scan cancelled"));
+            }
+            let entry = entry_res.map_err(|e| map_io_err(dir_uri, e))?;
+            // As in `list_dir`: metadata of the entry itself, and unreadable entries skipped.
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            // A name that is not Unicode cannot be written in a URI: such a child has no
+            // identity here, and `list_dir` leaves it out as well.
+            let os_name = entry.file_name();
+            let Some(name) = os_name.to_str() else {
+                continue;
+            };
+            visit(DirChild {
+                name,
+                kind: if meta.is_dir() {
+                    ResourceKind::Directory
+                } else {
+                    ResourceKind::File
+                },
+                is_link: meta.file_type().is_symlink(),
+                size_bytes: meta.is_file().then_some(meta.len()),
+                modified_at: meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64),
+            });
+        }
+        Ok(DirScan { truncated: false })
+    }
+
+    fn child_uris(
+        &self,
+        dir_uri: &ResourceUri,
+        children: &[DirChild<'_>],
+    ) -> Result<Vec<Option<ResourceUri>>, AppError> {
+        let requested = uri_to_local_path(dir_uri)?;
+        let dir_path = canonicalize_existing(&requested).map_err(|e| map_io_err(dir_uri, e))?;
+        if !dir_path.is_dir() {
+            return Err(AppError::invalid_uri(dir_uri.as_str()));
+        }
+        Ok(children
+            .iter()
+            .map(|child| child_uri(&dir_path, child))
+            .collect())
+    }
+
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
         let requested = uri_to_local_path(uri)?;
         let path = canonicalize_existing(&requested).map_err(|e| map_io_err(uri, e))?;
@@ -388,7 +484,7 @@ impl VfsProvider for LocalFsProvider {
             return Err(AppError::invalid_uri(uri.as_str()));
         }
         Ok(Box::new(LocalFileHandle {
-            uri: uri_from_local_path(&path)?,
+            uri: uri_of_canonical(&path, false)?,
             path,
             size_bytes: Some(meta.len()),
         }))
@@ -417,7 +513,7 @@ impl VfsProvider for LocalFsProvider {
             return Err(AppError::invalid_uri(uri.as_str()));
         }
         Ok(Box::new(LocalFileHandle {
-            uri: uri_from_local_path(&target)?,
+            uri: uri_of_canonical(&target, false)?,
             path: target,
             size_bytes: Some(meta.len()),
         }))
@@ -629,6 +725,169 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// What a scan reports of each child, kept beyond the scan.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Scanned {
+        name: String,
+        kind: ResourceKind,
+        is_link: bool,
+        size_bytes: Option<u64>,
+        modified_at: Option<i64>,
+    }
+
+    impl Scanned {
+        fn as_child(&self) -> DirChild<'_> {
+            DirChild {
+                name: &self.name,
+                kind: self.kind,
+                is_link: self.is_link,
+                size_bytes: self.size_bytes,
+                modified_at: self.modified_at,
+            }
+        }
+    }
+
+    fn scan(dir_uri: &ResourceUri, max_children: usize) -> (Vec<Scanned>, bool) {
+        let mut seen = Vec::new();
+        let outcome = LocalFsProvider
+            .scan_dir(dir_uri, max_children, &CancelToken::new(), &mut |child| {
+                seen.push(Scanned {
+                    name: child.name.to_string(),
+                    kind: child.kind,
+                    is_link: child.is_link,
+                    size_bytes: child.size_bytes,
+                    modified_at: child.modified_at,
+                });
+            })
+            .unwrap();
+        (seen, outcome.truncated)
+    }
+
+    #[test]
+    fn a_scan_visits_every_child_once_and_says_when_it_stopped_short() {
+        let dir = unique_temp_dir("scan");
+        let names = [
+            "b.png", "Z.png", "a2.png", "A.txt", "m.png", "c.png", "Y.png",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            fs::write(dir.join(name), vec![b'x'; i + 1]).unwrap();
+        }
+        fs::create_dir(dir.join("sub dir")).unwrap();
+        let provider = LocalFsProvider;
+        let dir_uri = uri_from_local_path(&dir).unwrap();
+
+        // Everything a listing has, with the same kinds, sizes and times; in no promised order.
+        let (mut all, truncated) = scan(&dir_uri, usize::MAX);
+        assert!(!truncated);
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        let listed: Vec<Scanned> = provider
+            .list_dir(&dir_uri)
+            .unwrap()
+            .into_iter()
+            .map(|entry| Scanned {
+                name: entry.name,
+                kind: entry.kind,
+                is_link: false,
+                size_bytes: entry.size_bytes,
+                modified_at: entry.modified_at,
+            })
+            .collect();
+        assert_eq!(all, listed);
+        assert_eq!(all.len(), names.len() + 1);
+        let sub = all.iter().find(|child| child.name == "sub dir").unwrap();
+        assert_eq!((sub.kind, sub.size_bytes), (ResourceKind::Directory, None));
+        let text = all.iter().find(|child| child.name == "A.txt").unwrap();
+        assert_eq!((text.kind, text.size_bytes), (ResourceKind::File, Some(4)));
+
+        // As many children as allowed and no more, saying that there are more.
+        for max_children in [0, 1, 3, names.len()] {
+            let (some, truncated) = scan(&dir_uri, max_children);
+            assert_eq!(some.len(), max_children);
+            assert!(truncated, "max_children={max_children}");
+            assert!(some.iter().all(|child| all.contains(child)));
+        }
+        // Allowed exactly as many as there are: nothing was left out.
+        let (exact, truncated) = scan(&dir_uri, names.len() + 1);
+        assert_eq!(exact.len(), names.len() + 1);
+        assert!(!truncated);
+
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(provider
+            .scan_dir(&dir_uri, usize::MAX, &cancel, &mut |_| {})
+            .is_err());
+        // A file has no children to go through.
+        let file_uri = uri_from_local_path(&dir.join("b.png")).unwrap();
+        let err = provider
+            .scan_dir(&file_uri, usize::MAX, &CancelToken::new(), &mut |_| {})
+            .expect_err("a file is not a directory");
+        assert_eq!(err.code, omniview_core::ErrorCode::InvalidResourceUri);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scanned_children_get_the_identity_uris_a_listing_gives_them() {
+        let dir = unique_temp_dir("child_uris");
+        let files = [
+            "plain.png",
+            "with space.JPG",
+            "中文 图片.png",
+            "100% #1 [a]&b.gif",
+            "MiXeD.Case.WebP",
+        ];
+        for name in files {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        fs::create_dir(dir.join("sub dir")).unwrap();
+        let provider = LocalFsProvider;
+        let dir_uri = uri_from_local_path(&dir).unwrap();
+        let listed = provider.list_dir(&dir_uri).unwrap();
+
+        let (scanned, _) = scan(&dir_uri, usize::MAX);
+        assert_eq!(scanned.len(), listed.len());
+        let children: Vec<DirChild<'_>> = scanned.iter().map(Scanned::as_child).collect();
+        let uris = provider.child_uris(&dir_uri, &children).unwrap();
+        assert_eq!(uris.len(), children.len());
+        for (child, uri) in children.iter().zip(&uris) {
+            let entry = listed.iter().find(|e| e.name == child.name).unwrap();
+            assert_eq!(uri.as_ref(), Some(&entry.uri), "{}", child.name);
+            // The URI the engine gives the child when it is opened, so that the open
+            // document is found among its siblings by its URI; and its directory is the one
+            // that was scanned.
+            let opened = provider.stat(&entry.uri).unwrap();
+            assert_eq!(opened.uri, entry.uri);
+            assert_eq!(opened.parent_uri.as_ref(), Some(&dir_uri), "{}", child.name);
+        }
+
+        // Worked out from what the scan said alone: a child removed since keeps its URI.
+        fs::remove_file(dir.join("plain.png")).unwrap();
+        assert_eq!(provider.child_uris(&dir_uri, &children).unwrap(), uris);
+
+        // What is not one plain file name names no child, whatever it would lead to.
+        let mut not_names = vec!["", ".", "..", "sub dir/", "sub dir/x.png", "../x.png"];
+        if cfg!(windows) {
+            not_names.extend(["..\\x.png", "sub dir\\x.png", "C:x.png", "C:\\x.png"]);
+        }
+        let strangers: Vec<DirChild<'_>> = not_names
+            .iter()
+            .map(|name| DirChild {
+                name,
+                kind: ResourceKind::File,
+                is_link: false,
+                size_bytes: None,
+                modified_at: None,
+            })
+            .collect();
+        let none = provider.child_uris(&dir_uri, &strangers).unwrap();
+        assert_eq!(none, vec![None; not_names.len()]);
+        // Nor has a file children.
+        let file_uri = uri_from_local_path(&dir.join("with space.JPG")).unwrap();
+        assert!(provider.child_uris(&file_uri, &children).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlink_aliases_share_identity_and_cannot_escape_base_dir() {
@@ -676,6 +935,18 @@ mod tests {
         let listed = provider.list_dir(&docs_uri).unwrap();
         assert_eq!(listed.len(), 3);
         assert!(listed.windows(2).all(|w| w[0].name <= w[1].name));
+
+        // A scan says which children are links, and they get the URIs of what they lead to.
+        let (scanned, _) = scan(&docs_uri, usize::MAX);
+        let children: Vec<DirChild<'_>> = scanned.iter().map(Scanned::as_child).collect();
+        let uris = provider.child_uris(&docs_uri, &children).unwrap();
+        for (child, uri) in children.iter().zip(&uris) {
+            assert_eq!(child.is_link, child.name != "real.txt", "{}", child.name);
+            let entry = listed.iter().find(|e| e.name == child.name).unwrap();
+            assert_eq!(uri.as_ref(), Some(&entry.uri), "{}", child.name);
+        }
+        let alias = children.iter().position(|c| c.name == "alias.txt").unwrap();
+        assert_eq!(uris[alias].as_ref(), Some(&real_uri));
 
         let _ = fs::remove_dir_all(&base);
     }

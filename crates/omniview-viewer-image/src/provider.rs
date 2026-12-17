@@ -1,12 +1,13 @@
 use crate::session::SharedThumbCache;
+use crate::siblings::SiblingDirectory;
 use crate::tile_pyramid::{
     build_cache_stamp, ByteLruCache, DecodedImagePool, SharedPreviewCache, SharedTileCache,
     MAX_GLOBAL_TILE_CACHE_BYTES, MAX_PREVIEW_CACHE_BYTES, MAX_THUMB_CACHE_BYTES,
 };
-use crate::{ImageSiblingItem, ImageViewerSession};
+use crate::ImageViewerSession;
 use omniview_core::{
-    AppError, CancelToken, DocumentProvider, DocumentSession, OpenRequest, ProviderInvokeContext,
-    ResourceHandle, ResourceUri, VfsAccessor, WorkPriority, WorkScheduler,
+    AppError, CancelToken, CollationService, DocumentProvider, DocumentSession, OpenRequest,
+    ProviderInvokeContext, ResourceHandle, ResourceUri, VfsAccessor, WorkPriority, WorkScheduler,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -18,7 +19,6 @@ const MAX_CONCURRENT_THUMB_DECODES: usize = 2;
 const MAX_PREFETCH_SESSIONS: usize = 6;
 const MAX_PREFETCH_URIS: usize = 4;
 const PREFETCH_TTL: Duration = Duration::from_secs(120);
-pub(crate) const MAX_SIBLINGS: usize = 2000;
 
 pub(crate) struct ThumbSemaphore {
     state: Mutex<usize>,
@@ -81,6 +81,8 @@ struct PrefetchState {
 pub struct ImageViewerProvider {
     vfs: Option<Arc<dyn VfsAccessor>>,
     scheduler: Option<Arc<WorkScheduler>>,
+    /// The order of the images in the directory looked at last; needs a VFS to list it.
+    siblings: Option<Arc<SiblingDirectory>>,
     prefetch_cache: ImagePrefetchQueue,
     prefetch_state: Arc<Mutex<PrefetchState>>,
     thumb_cache: SharedThumbCache,
@@ -92,9 +94,16 @@ pub struct ImageViewerProvider {
 
 impl ImageViewerProvider {
     pub fn new(vfs: Option<Arc<dyn VfsAccessor>>) -> Self {
+        let siblings = vfs.as_ref().map(|vfs| {
+            Arc::new(SiblingDirectory::new(
+                Arc::clone(vfs),
+                Arc::new(CollationService::fallback_only()),
+            ))
+        });
         Self {
             vfs,
             scheduler: None,
+            siblings,
             prefetch_cache: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_PREFETCH_SESSIONS))),
             prefetch_state: Arc::new(Mutex::new(PrefetchState::default())),
             thumb_cache: Arc::new(Mutex::new(ByteLruCache::new(MAX_THUMB_CACHE_BYTES))),
@@ -107,6 +116,15 @@ impl ImageViewerProvider {
 
     pub fn with_scheduler(mut self, scheduler: Arc<WorkScheduler>) -> Self {
         self.scheduler = Some(scheduler);
+        self
+    }
+
+    /// Orders image names by the rules of a language where the platform knows them.
+    pub fn with_collation(mut self, collation: Arc<CollationService>) -> Self {
+        self.siblings = self
+            .vfs
+            .as_ref()
+            .map(|vfs| Arc::new(SiblingDirectory::new(Arc::clone(vfs), collation)));
         self
     }
 
@@ -144,6 +162,7 @@ impl ImageViewerProvider {
         let tile_cache = Arc::clone(&self.tile_cache);
         let decoded_pool = Arc::clone(&self.decoded_pool);
         let thumb_semaphore = Arc::clone(&self.thumb_semaphore);
+        let siblings = self.siblings.clone();
         let worker_job = move || loop {
             let (uris, cancel) = {
                 let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
@@ -203,6 +222,9 @@ impl ImageViewerProvider {
                 let handle_arc: Arc<dyn ResourceHandle> = Arc::from(handle);
                 if let Ok(mut session) = ImageViewerSession::open(handle_arc, &mime_or_ext) {
                     session.set_vfs(Arc::clone(&vfs));
+                    if let Some(siblings) = &siblings {
+                        session.set_siblings(Arc::clone(siblings));
+                    }
                     session.set_thumb_cache(Arc::clone(&thumb_cache));
                     session.set_preview_cache(Arc::clone(&preview_cache));
                     session.set_tile_cache(Arc::clone(&tile_cache));
@@ -309,6 +331,9 @@ impl DocumentProvider for ImageViewerProvider {
                 if let Some(vfs) = &self.vfs {
                     opened.set_vfs(Arc::clone(vfs));
                 }
+                if let Some(siblings) = &self.siblings {
+                    opened.set_siblings(Arc::clone(siblings));
+                }
                 opened.set_thumb_cache(Arc::clone(&self.thumb_cache));
                 opened.set_preview_cache(Arc::clone(&self.preview_cache));
                 opened.set_tile_cache(Arc::clone(&self.tile_cache));
@@ -365,6 +390,9 @@ impl DocumentProvider for ImageViewerProvider {
             .unwrap_or_else(|p| p.into_inner())
             .clear();
         self.decoded_pool.clear();
+        if let Some(siblings) = &self.siblings {
+            siblings.clear();
+        }
     }
 }
 
@@ -449,75 +477,6 @@ fn sniff_image_handle(handle: &dyn ResourceHandle) -> Option<String> {
     match_image_ext(&ext.to_ascii_lowercase())
 }
 
-pub(crate) fn list_siblings_via_vfs(
-    vfs: &dyn VfsAccessor,
-    uri: &ResourceUri,
-) -> Result<Vec<ImageSiblingItem>, AppError> {
-    let entry = vfs.stat(uri)?;
-    let Some(parent_uri) = entry.parent_uri else {
-        return Ok(vec![ImageSiblingItem {
-            uri: uri.as_str().to_string(),
-            display_name: entry.name,
-            size_bytes: entry.size_bytes,
-            modified_at: entry.modified_at,
-        }]);
-    };
-    let entries = vfs.list_dir(&parent_uri)?;
-    let mut siblings: Vec<ImageSiblingItem> = entries
-        .into_iter()
-        .filter(|e| e.kind == omniview_core::ResourceKind::File && is_supported_image_name(&e.name))
-        .map(|e| ImageSiblingItem {
-            uri: e.uri.as_str().to_string(),
-            display_name: e.name,
-            size_bytes: e.size_bytes,
-            modified_at: e.modified_at,
-        })
-        .collect();
-    // Directory listings are bounded, so in a very large folder the open image can sort
-    // past the cut. Keep it listed at its sorted position: an image must always find
-    // itself among its siblings, otherwise stepping from it silently stops working.
-    if is_supported_image_name(&entry.name) && !siblings.iter().any(|s| s.uri == uri.as_str()) {
-        let pos = siblings.partition_point(|s| s.display_name.as_str() < entry.name.as_str());
-        siblings.insert(
-            pos,
-            ImageSiblingItem {
-                uri: uri.as_str().to_string(),
-                display_name: entry.name.clone(),
-                size_bytes: entry.size_bytes,
-                modified_at: entry.modified_at,
-            },
-        );
-    }
-    siblings = cap_siblings(siblings, uri.as_str());
-    if siblings.is_empty() {
-        siblings.push(ImageSiblingItem {
-            uri: uri.as_str().to_string(),
-            display_name: entry.name,
-            size_bytes: entry.size_bytes,
-            modified_at: entry.modified_at,
-        });
-    }
-    Ok(siblings)
-}
-
-/// Bound the sibling list returned over IPC: keep a window of at most
-/// MAX_SIBLINGS entries centred on the current image.
-pub(crate) fn cap_siblings(
-    siblings: Vec<ImageSiblingItem>,
-    current_uri: &str,
-) -> Vec<ImageSiblingItem> {
-    if siblings.len() <= MAX_SIBLINGS {
-        return siblings;
-    }
-    let idx = siblings
-        .iter()
-        .position(|s| s.uri == current_uri)
-        .unwrap_or(0);
-    let half = MAX_SIBLINGS / 2;
-    let start = idx.saturating_sub(half).min(siblings.len() - MAX_SIBLINGS);
-    siblings[start..start + MAX_SIBLINGS].to_vec()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,96 +542,6 @@ mod tests {
         let second = provider.open(&req).expect("second open");
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(provider.prefetch_cache.lock().unwrap().len(), 1);
-    }
-    #[test]
-    fn cap_siblings_keeps_window_centred_on_current() {
-        let items: Vec<ImageSiblingItem> = (0..5000)
-            .map(|i| ImageSiblingItem {
-                uri: format!("file:///D:/album/{i:04}.jpg"),
-                display_name: format!("{i:04}.jpg"),
-                size_bytes: Some(1),
-                modified_at: None,
-            })
-            .collect();
-        let capped = cap_siblings(items, "file:///D:/album/4000.jpg");
-        assert_eq!(capped.len(), MAX_SIBLINGS);
-        assert!(capped.iter().any(|s| s.uri == "file:///D:/album/4000.jpg"));
-    }
-
-    /// A directory whose bounded listing stops after `listed` names.
-    struct TruncatedDirVfs {
-        dir: ResourceUri,
-        listed: Vec<&'static str>,
-    }
-
-    impl TruncatedDirVfs {
-        fn entry(&self, name: &str) -> omniview_core::VfsEntry {
-            omniview_core::VfsEntry {
-                uri: ResourceUri::parse(&format!("{}{name}", self.dir.as_str())).unwrap(),
-                parent_uri: Some(self.dir.clone()),
-                name: name.to_string(),
-                kind: omniview_core::ResourceKind::File,
-                size_bytes: Some(name.len() as u64),
-                modified_at: Some(7),
-            }
-        }
-    }
-
-    impl VfsAccessor for TruncatedDirVfs {
-        fn stat(&self, uri: &ResourceUri) -> Result<omniview_core::VfsEntry, AppError> {
-            let name = uri.as_str().rsplit('/').next().unwrap_or_default();
-            Ok(self.entry(name))
-        }
-        fn list_dir(&self, _dir: &ResourceUri) -> Result<Vec<omniview_core::VfsEntry>, AppError> {
-            Ok(self.listed.iter().map(|name| self.entry(name)).collect())
-        }
-        fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
-            Err(AppError::invalid_uri(uri.as_str()))
-        }
-    }
-
-    #[test]
-    fn open_image_stays_among_its_siblings_when_the_directory_listing_is_cut_short() {
-        let vfs = TruncatedDirVfs {
-            dir: ResourceUri::parse("file:///D:/album/").unwrap(),
-            listed: vec!["a.png", "c.png", "notes.txt", "e.png"],
-        };
-        let names = |uri: &str| -> Vec<String> {
-            list_siblings_via_vfs(&vfs, &ResourceUri::parse(uri).unwrap())
-                .unwrap()
-                .into_iter()
-                .map(|s| s.display_name)
-                .collect()
-        };
-
-        // Listed image: unchanged, non-images filtered out, no duplicate of the open file.
-        assert_eq!(names("file:///D:/album/c.png"), ["a.png", "c.png", "e.png"]);
-        // Images the bounded listing dropped are put back at their sorted position.
-        assert_eq!(
-            names("file:///D:/album/z.png"),
-            ["a.png", "c.png", "e.png", "z.png"]
-        );
-        assert_eq!(
-            names("file:///D:/album/d.png"),
-            ["a.png", "c.png", "d.png", "e.png"]
-        );
-        assert_eq!(
-            names("file:///D:/album/0.png"),
-            ["0.png", "a.png", "c.png", "e.png"]
-        );
-        // A document that is an image only by content (not by name) is not added to a
-        // list that is defined by file names.
-        assert_eq!(
-            names("file:///D:/album/photo.dat"),
-            ["a.png", "c.png", "e.png"]
-        );
-
-        let reinserted =
-            list_siblings_via_vfs(&vfs, &ResourceUri::parse("file:///D:/album/z.png").unwrap())
-                .unwrap();
-        let z = reinserted.last().unwrap();
-        assert_eq!(z.uri, "file:///D:/album/z.png");
-        assert_eq!((z.size_bytes, z.modified_at), (Some(5), Some(7)));
     }
 
     #[test]

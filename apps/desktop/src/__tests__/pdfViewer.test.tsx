@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PdfViewer } from '../components/PdfViewer';
+import { PdfPageOverview } from '../components/pdf/PdfPageOverview';
+import { collectViewerCommands } from '../utils/commandRegistry';
 import {
   PdfLinkPeekCard,
   computePdfPeekCrop,
@@ -202,6 +204,97 @@ describe('PdfViewer component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
+  });
+
+  it('opens the 500-page overview from all entries and preserves the reading spot and history', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(makePdfInfo({
+      plugin_installed: true, page_count: 500, title: 'book.pdf', pages: makePdfPages(500),
+    }));
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    const tab = { ...basePdfTab, view_state: { currentPage: 250, layout: 'single', rotation: 90, trimMargins: true } };
+    render(<I18nextProvider i18n={i18n}><PdfViewer tab={tab} /></I18nextProvider>);
+    const page = await screen.findByTestId('pdf-page-250');
+    const key = (key: string, altKey = false) => fireEvent.keyDown(window, { key, altKey });
+    fireEvent.click(screen.getByTestId('pdf-overview-btn'));
+    expect(screen.getByTestId('pdf-overview-page-250')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getAllByRole('option').length).toBeLessThan(40);
+    key('Home'); key('ArrowRight');
+    expect(screen.getByTestId('pdf-overview-page-1')).toHaveAttribute('aria-selected', 'true');
+    key('PageDown'); key('PageUp'); key('Escape');
+    expect(screen.queryByTestId('pdf-overview')).toBeNull();
+    expect(screen.getByTestId('pdf-page-250')).toBe(page);
+    key('o'); key('End'); key('Enter');
+    expect(await screen.findByTestId('pdf-page-499')).toBeInTheDocument();
+    key('ArrowLeft', true);
+    expect(await screen.findByTestId('pdf-page-250')).toBeInTheDocument();
+    act(() => collectViewerCommands(tab.doc_id).find(cmd => cmd.id === 'pdf-overview')!.run());
+    key('Home');
+    fireEvent.click(screen.getByTestId('pdf-overview-page-0'));
+    expect(await screen.findByTestId('pdf-page-0')).toBeInTheDocument();
+    key('F5'); key('o');
+    expect(screen.getByTestId('pdf-presentation-overlay')).toBeInTheDocument();
+    expect(screen.queryByTestId('pdf-overview')).toBeNull();
+  });
+
+  it('settles before loading low priority rotated thumbnails and cancels work when leaving the viewport', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const cancel = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    const finish: Array<(value: Response) => void> = [];
+    const fetcher = vi.fn((_url: string, { signal }: { signal: AbortSignal }) => new Promise<Response>((resolve, reject) => {
+      finish.push(resolve);
+      signal.addEventListener('abort', () => reject(new Error('cancelled')));
+    }));
+    const create = URL.createObjectURL;
+    const revoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:thumb');
+    URL.revokeObjectURL = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    vi.useFakeTimers();
+    try {
+      const jump = vi.fn();
+      const view = render(<I18nextProvider i18n={i18n}><PdfPageOverview docId={8} pages={makePdfPages(500)} current={0}
+        rotation={90} boxes={{ 0: { x: 0.1, y: 0.2, w: 0.6, h: 0.7 } }} onClose={vi.fn()} onJump={jump} /></I18nextProvider>);
+      const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      await tick(119);
+      expect(fetcher).not.toHaveBeenCalled();
+      await tick(1);
+      expect(fetcher).toHaveBeenCalledTimes(6);
+      const params = new URL(fetcher.mock.calls[0][0]).searchParams;
+      expect(params.get('pri')).toBe('low');
+      expect(params.get('rot')).toBe('90');
+      expect(Number(params.get('cw'))).toBeCloseTo(0.7);
+      expect(Number(params.get('scale'))).toBeLessThanOrEqual(0.55);
+      await act(async () => finish[0](new Response(new Uint8Array([1, 2, 3]))));
+      expect(fetcher).toHaveBeenCalledTimes(7);
+      const scroll = screen.getByTestId('pdf-overview-scroll');
+      fireEvent.scroll(scroll, { target: { scrollTop: 8000 } });
+      await tick(90);
+      fireEvent.scroll(scroll, { target: { scrollTop: 9000 } });
+      await tick(119);
+      expect(cancel).toHaveBeenCalledTimes(6);
+      expect(fetcher).toHaveBeenCalledTimes(7);
+      await tick(1);
+      expect(fetcher).toHaveBeenCalledTimes(13);
+      expect(fetcher.mock.calls[7][0]).not.toContain('/page/7?');
+      fireEvent.keyDown(window, { key: 'End' });
+      fireEvent.keyDown(window, { key: ' ' });
+      expect(jump).toHaveBeenCalledWith(499);
+      view.unmount();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:thumb');
+      expect(cancel).toHaveBeenCalledTimes(12);
+      await tick(200);
+      expect(fetcher).toHaveBeenCalledTimes(13);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      URL.createObjectURL = create;
+      URL.revokeObjectURL = revoke;
+    }
   });
 
   it('keeps adjacent prefetch within the document and outside the current page or spread', () => {

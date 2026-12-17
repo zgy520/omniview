@@ -317,6 +317,9 @@ describe('Text Reading Experience Suite (T1–T4)', () => {
             avg: 12.35,
             min: -42,
             max: 99_999,
+            number_format: 'dot_decimal',
+            ambiguous: 0,
+            mixed: false,
           }}
           onSelectStatsCol={onSelectStatsCol}
         />

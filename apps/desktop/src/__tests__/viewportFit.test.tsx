@@ -7,6 +7,7 @@ import { OfficeViewer } from '../components/OfficeViewer';
 import { ShellSlotsProvider } from '../components/ShellSlots';
 import { defaultManifest, initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
+import { mockImageSiblings } from './support/imageSiblings';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import {
@@ -110,7 +111,7 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
         gps_coords: null,
       },
     });
-    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    mockImageSiblings([]);
     vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue(undefined);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue(undefined);
 

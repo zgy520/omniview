@@ -3,6 +3,7 @@ use crate::exif_meta::{
     orientation_swaps_axes, parse_icc_desc_tag, ImageExifMetadata,
 };
 use crate::provider::{is_avif_header, is_supported_image_name, ThumbSemaphore};
+use crate::siblings::{ImageSiblingWindow, ImageSiblingWindowArgs, Place, SiblingDirectory};
 use crate::svg_sanitize::sanitize_svg;
 use crate::tile_pyramid::{
     apply_exif_orientation, bounded_preview_dimensions, build_cache_stamp, build_decode_limits,
@@ -20,7 +21,7 @@ use omniview_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const SMALL_IMAGE_THRESHOLD: u64 = 4 * 1024 * 1024;
 const HEADER_SAMPLE_BYTES: usize = 256 * 1024;
@@ -105,6 +106,11 @@ pub struct ImageViewerSession {
     info: ImageDocumentInfo,
     payload: ImagePayload,
     vfs: Option<Arc<dyn VfsAccessor>>,
+    /// The order of the images in the directory of this one, shared with the other image
+    /// documents.
+    siblings: Option<Arc<SiblingDirectory>>,
+    /// Where this image is, once it has been asked for: a document does not move.
+    place: OnceLock<Option<Place>>,
     icc_profile: Option<Arc<[u8]>>,
     thumb_cache: SharedThumbCache,
     thumb_semaphore: Arc<ThumbSemaphore>,
@@ -118,6 +124,10 @@ impl ImageViewerSession {
     }
     pub(crate) fn set_vfs(&mut self, vfs: Arc<dyn VfsAccessor>) {
         self.vfs = Some(vfs);
+    }
+
+    pub(crate) fn set_siblings(&mut self, siblings: Arc<SiblingDirectory>) {
+        self.siblings = Some(siblings);
     }
 
     pub(crate) fn set_thumb_cache(&mut self, cache: SharedThumbCache) {
@@ -205,6 +215,8 @@ impl ImageViewerSession {
                     oriented: true,
                 },
                 vfs: None,
+                siblings: None,
+                place: OnceLock::new(),
                 icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
@@ -301,6 +313,8 @@ impl ImageViewerSession {
                 info,
                 payload,
                 vfs: None,
+                siblings: None,
+                place: OnceLock::new(),
                 icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
@@ -417,6 +431,8 @@ impl ImageViewerSession {
                     is_animated,
                 ))),
                 vfs: None,
+                siblings: None,
+                place: OnceLock::new(),
                 icc_profile: None,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
@@ -459,6 +475,8 @@ impl ImageViewerSession {
                     oriented: true,
                 },
                 vfs: None,
+                siblings: None,
+                place: OnceLock::new(),
                 icc_profile: icc.or(scanned_icc),
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
@@ -482,6 +500,8 @@ impl ImageViewerSession {
             info,
             payload,
             vfs: None,
+            siblings: None,
+            place: OnceLock::new(),
             icc_profile: scanned_icc,
             thumb_cache,
             thumb_semaphore,
@@ -494,16 +514,63 @@ impl ImageViewerSession {
         self.info.clone()
     }
 
-    pub fn list_siblings(&self, doc_uri: &ResourceUri) -> Result<Vec<ImageSiblingItem>, AppError> {
-        match &self.vfs {
-            Some(vfs) => crate::provider::list_siblings_via_vfs(vfs.as_ref(), doc_uri),
-            None => Ok(vec![ImageSiblingItem {
-                uri: doc_uri.as_str().to_string(),
-                display_name: self.title.clone(),
-                size_bytes: Some(self.info.file_size),
-                modified_at: None,
-            }]),
+    /// The open image as the only item of its list, for a document without a directory to
+    /// look in.
+    fn own_sibling_item(&self, doc_uri: &ResourceUri) -> ImageSiblingItem {
+        ImageSiblingItem {
+            uri: doc_uri.as_str().to_string(),
+            display_name: self.title.clone(),
+            size_bytes: Some(self.info.file_size),
+            modified_at: None,
         }
+    }
+
+    /// The directory of the open image and its name there, or `None` for a document that is
+    /// in no directory.
+    fn sibling_place(
+        &self,
+        siblings: &SiblingDirectory,
+        doc_uri: &ResourceUri,
+    ) -> Result<Option<&Place>, AppError> {
+        if self.place.get().is_none() {
+            // A failure to find it is not remembered: the next request tries again.
+            let place = siblings.place_of(doc_uri)?;
+            let _ = self.place.set(place);
+        }
+        Ok(self.place.get().and_then(Option::as_ref))
+    }
+
+    /// Up to 2,000 images of the directory around the open one, in the order of their names.
+    /// Kept for callers that predate [`ImageViewerSession::sibling_window`], which reaches
+    /// every image of the directory in any order.
+    pub fn list_siblings(&self, doc_uri: &ResourceUri) -> Result<Vec<ImageSiblingItem>, AppError> {
+        let listed = match &self.siblings {
+            Some(siblings) => match self.sibling_place(siblings, doc_uri)? {
+                Some(place) => siblings.list(doc_uri, place)?,
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        if listed.is_empty() {
+            // Without a directory to look in, or an image by content and not by name in a
+            // directory without images: the open file is still its own, only, sibling.
+            return Ok(vec![self.own_sibling_item(doc_uri)]);
+        }
+        Ok(listed)
+    }
+
+    /// A window of the images of the directory in the order asked for.
+    pub fn sibling_window(
+        &self,
+        args: ImageSiblingWindowArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<ImageSiblingWindow, AppError> {
+        if let Some(siblings) = &self.siblings {
+            if let Some(place) = self.sibling_place(siblings, ctx.doc_uri)? {
+                return siblings.window(ctx.doc_uri, place, &args, &ctx.cancel);
+            }
+        }
+        Ok(crate::siblings::alone(self.own_sibling_item(ctx.doc_uri)))
     }
 
     pub fn read_asset(&self, kind: ImageAssetKind) -> Result<(Vec<u8>, &'static str), AppError> {
@@ -1150,7 +1217,7 @@ impl DocumentSession for ImageViewerSession {
     fn invoke(
         self: Arc<Self>,
         action: &str,
-        _payload: serde_json::Value,
+        payload: serde_json::Value,
         ctx: &InvokeContext<'_>,
     ) -> Result<serde_json::Value, AppError> {
         let to_json = |val: Result<serde_json::Value, serde_json::Error>| {
@@ -1159,6 +1226,13 @@ impl DocumentSession for ImageViewerSession {
         match action {
             GET_INFO_ACTION => to_json(serde_json::to_value(self.info())),
             LIST_SIBLINGS_ACTION => to_json(serde_json::to_value(self.list_siblings(ctx.doc_uri)?)),
+            ImageSiblingWindowArgs::ACTION => {
+                let args: ImageSiblingWindowArgs =
+                    serde_json::from_value(payload).map_err(|e| {
+                        AppError::internal(format!("invalid image.sibling_window: {e}"))
+                    })?;
+                to_json(serde_json::to_value(self.sibling_window(args, ctx)?))
+            }
             _ => Err(AppError::unsupported_action("image", action)),
         }
     }

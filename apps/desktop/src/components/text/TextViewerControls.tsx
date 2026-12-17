@@ -492,11 +492,7 @@ export function TextViewerControls({
                   data-line-ending={info.line_ending}
                   className="ov-num font-mono text-[11px] text-[var(--ov-muted)]"
                 >
-                  {info.line_ending === 'crlf'
-                    ? 'CRLF'
-                    : info.line_ending === 'mixed'
-                      ? 'CRLF/LF'
-                      : 'LF'}
+                  {info.line_ending === 'mixed' ? 'CRLF/LF' : info.line_ending.toUpperCase()}
                 </span>
               </>
             )}

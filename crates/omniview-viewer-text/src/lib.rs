@@ -7,6 +7,8 @@ pub mod matcher;
 pub mod provider;
 pub mod search;
 pub mod session;
+mod source;
+pub use source::GzipStatus;
 
 pub use encoding::SUPPORTED_ENCODINGS;
 pub use index::{TextLineEnding, TextLineSlice};

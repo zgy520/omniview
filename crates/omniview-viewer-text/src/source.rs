@@ -1,0 +1,318 @@
+//! Seekable views of text bytes. Both adapters preserve the resource identity; offsets
+//! are always relative to the uncompressed stream, including its BOM.
+use crate::index::NewlineMode;
+use omniview_core::{AppError, LiveResourceStat, ReadSeek, ResourceHandle, ResourceUri};
+use serde::{Deserialize, Serialize};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+pub(crate) const BLOCK: usize = 64 * 1024;
+static REMAINING: AtomicUsize = AtomicUsize::new(256 * 1024 * 1024);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum GzipStatus {
+    Complete,
+    Budget,
+    Truncated,
+    Invalid,
+}
+
+struct Snapshot {
+    budget: &'static AtomicUsize,
+    pages: Vec<Box<[u8]>>,
+    len: usize,
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        self.pages.clear();
+        self.budget.fetch_add(self.len, Ordering::AcqRel);
+    }
+}
+
+struct Expanded(ResourceUri, Arc<Snapshot>);
+struct Pages(Arc<Snapshot>, u64);
+
+impl Read for Pages {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.1 >= self.0.len as u64 {
+            return Ok(0);
+        }
+        let pos = self.1 as usize;
+        let mut src = &self.0.pages[pos / BLOCK][pos % BLOCK..];
+        let n = src.read(buf)?;
+        self.1 += n as u64;
+        Ok(n)
+    }
+}
+
+fn seek_to(current: u64, len: u64, from: SeekFrom) -> io::Result<u64> {
+    match from {
+        SeekFrom::Start(n) => Some(n),
+        SeekFrom::Current(delta) => current.checked_add_signed(delta),
+        SeekFrom::End(delta) => len.checked_add_signed(delta),
+    }
+    .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+}
+
+impl Seek for Pages {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.1 = seek_to(self.1, self.0.len as u64, from)?;
+        Ok(self.1)
+    }
+}
+
+impl ResourceHandle for Expanded {
+    fn uri(&self) -> &ResourceUri {
+        &self.0
+    }
+    fn try_local_path(&self) -> Option<&Path> {
+        None
+    }
+    fn size_bytes(&self) -> Option<u64> {
+        Some(self.1.len as u64)
+    }
+    fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+        Ok(Box::new(Pages(self.1.clone(), 0)))
+    }
+    fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+        Ok(Box::new(Pages(self.1.clone(), 0)))
+    }
+}
+
+pub(crate) fn expand(
+    input: &dyn ResourceHandle,
+) -> Result<(Arc<dyn ResourceHandle>, GzipStatus), AppError> {
+    let mut reader = input.open_seekable_reader()?;
+    let mut header = [0; 3];
+    if reader.read_exact(&mut header).is_err() || header != [0x1f, 0x8b, 8] {
+        return Err(AppError::unsupported_format());
+    }
+    reader
+        .rewind()
+        .map_err(|_| AppError::corrupted_document("gzip_seek"))?;
+    let (data, status) = inflate(reader, &REMAINING)?;
+    Ok((
+        Arc::new(Expanded(input.uri().clone(), Arc::new(data))),
+        status,
+    ))
+}
+
+fn inflate(
+    input: impl Read,
+    budget: &'static AtomicUsize,
+) -> Result<(Snapshot, GzipStatus), AppError> {
+    let mut decoder = flate2::read::MultiGzDecoder::new(input);
+    let mut data = Snapshot {
+        budget,
+        pages: Vec::new(),
+        len: 0,
+    };
+    let mut buf = vec![0; BLOCK];
+    let status = 'pages: loop {
+        let mut filled = 0;
+        let mut end = None;
+        while filled < BLOCK {
+            // At the exact limit still verify the trailer. One byte distinguishes EOF
+            // from an over-budget stream without retaining another page.
+            let want =
+                (BLOCK - filled).min(budget.load(Ordering::Acquire).saturating_sub(filled).max(1));
+            match decoder.read(&mut buf[filled..filled + want]) {
+                Ok(0) => end = Some(GzipStatus::Complete),
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    end = Some(GzipStatus::Truncated)
+                }
+                Err(_) => end = Some(GzipStatus::Invalid),
+            }
+            if end.is_some() || filled > budget.load(Ordering::Acquire) {
+                break;
+            }
+        }
+        let available = budget
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                Some(left.saturating_sub(filled))
+            })
+            .unwrap();
+        let keep = filled.min(available);
+        data.len += keep;
+        if keep > 0 {
+            data.pages.push(Box::from(&buf[..keep]));
+        }
+        if data.pages.len() == 1 && !crate::provider::looks_like_text(&data.pages[0]) {
+            return Err(AppError::unsupported_format());
+        }
+        if keep < filled || (keep < BLOCK && end.is_none()) {
+            break 'pages GzipStatus::Budget;
+        }
+        if let Some(status) = end {
+            break 'pages status;
+        }
+    };
+    if data.len == 0 {
+        return Err(if status == GzipStatus::Budget {
+            AppError::internal("gzip_budget")
+        } else {
+            AppError::corrupted_document("gzip_empty")
+        });
+    }
+    Ok((data, status))
+}
+
+pub(crate) struct CrSource(pub Arc<dyn ResourceHandle>, pub NewlineMode);
+
+impl ResourceHandle for CrSource {
+    fn uri(&self) -> &ResourceUri {
+        self.0.uri()
+    }
+    fn try_local_path(&self) -> Option<&Path> {
+        None
+    }
+    fn size_bytes(&self) -> Option<u64> {
+        self.0.size_bytes()
+    }
+    fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> {
+        self.0.live_stat()
+    }
+    fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+        Ok(self.open_seekable_reader()?)
+    }
+    fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+        Ok(Box::new(CrReader {
+            inner: self.0.open_seekable_reader()?,
+            mode: self.1,
+            pos: 0,
+            start: 0,
+            block: Vec::new(),
+        }))
+    }
+}
+
+struct CrReader {
+    inner: Box<dyn ReadSeek + Send>,
+    mode: NewlineMode,
+    pos: u64,
+    start: u64,
+    block: Vec<u8>,
+}
+
+impl Seek for CrReader {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.pos = match from {
+            SeekFrom::End(_) => self.inner.seek(from)?,
+            _ => seek_to(self.pos, 0, from)?,
+        };
+        Ok(self.pos)
+    }
+}
+
+impl Read for CrReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        // Align even odd-byte seeks to complete UTF-16 units. Look ahead one unit so a
+        // CRLF later than the detection sample never becomes two line breaks.
+        let offset = (self.pos % BLOCK as u64) as usize;
+        let start = self.pos - offset as u64;
+        if self.start != start || self.block.len() <= offset {
+            self.inner.seek(SeekFrom::Start(start))?;
+            self.block.clear();
+            let width = if self.mode.is_utf16() { 2 } else { 1 };
+            self.inner
+                .by_ref()
+                .take((BLOCK + width) as u64)
+                .read_to_end(&mut self.block)?;
+            let cr = self.mode.cr_pair();
+            let lf = self.mode.lf_pair();
+            for at in (0..self.block.len().min(BLOCK)).step_by(width) {
+                let next = at + width;
+                if self.block.get(at..next) == Some(&cr[..width])
+                    && self.block.get(next..next + width) != Some(&lf[..width])
+                {
+                    self.block[at..next].copy_from_slice(&lf[..width]);
+                }
+            }
+            self.block.truncate(BLOCK);
+            self.start = start;
+        }
+        let Some(mut bytes) = self.block.get(offset..) else {
+            return Ok(0);
+        };
+        let n = bytes.read(out)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+
+    #[test]
+    fn shared_budget_is_exact_and_follows_the_last_reader() {
+        static LIMIT: AtomicUsize = AtomicUsize::new(BLOCK + 3);
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&vec![b'x'; BLOCK]).unwrap();
+        let input = encoder.finish().unwrap();
+        let (first, status) = inflate(input.as_slice(), &LIMIT).unwrap();
+        assert_eq!(status, GzipStatus::Complete);
+        let (extra, status) = inflate(input.as_slice(), &LIMIT).unwrap();
+        assert_eq!((extra.len, status), (3, GzipStatus::Budget));
+        assert!(inflate(input.as_slice(), &LIMIT).is_err());
+        let handle = Expanded(
+            ResourceUri::parse("file:///test.gz").unwrap(),
+            Arc::new(first),
+        );
+        let reader = handle.open_reader().unwrap();
+        drop(handle);
+        assert_eq!(LIMIT.load(Ordering::Acquire), 0);
+        drop(reader);
+        let (exact, status) = inflate(input.as_slice(), &LIMIT).unwrap();
+        assert_eq!(status, GzipStatus::Complete);
+        drop((exact, extra));
+        assert_eq!(LIMIT.load(Ordering::Acquire), BLOCK + 3);
+    }
+
+    #[test]
+    fn odd_reads_and_seeks_preserve_crlf_and_non_ascii_code_units() {
+        for mode in [
+            NewlineMode::Byte,
+            NewlineMode::Utf16Le,
+            NewlineMode::Utf16Be,
+        ] {
+            let width = if mode.is_utf16() { 2 } else { 1 };
+            let cr = mode.cr_pair();
+            let lf = mode.lf_pair();
+            let mut input = vec![b'x'; BLOCK - width];
+            input.extend(&cr[..width]);
+            input.extend(&lf[..width]);
+            input.extend([13, 13]);
+            input.extend(&cr[..width]);
+            let mut expected = input.clone();
+            expected[BLOCK + width + 2..].copy_from_slice(&lf[..width]);
+            if width == 1 {
+                expected[BLOCK + 1..BLOCK + 3].fill(10);
+            }
+            let mut reader = CrReader {
+                inner: Box::new(Cursor::new(input)),
+                mode,
+                block: vec![],
+                start: 0,
+                pos: 0,
+            };
+            for at in (BLOCK - 3..expected.len()).rev() {
+                reader.seek(SeekFrom::Start(at as u64)).unwrap();
+                let mut byte = [0];
+                reader.read_exact(&mut byte).unwrap();
+                assert_eq!(byte[0], expected[at]);
+            }
+        }
+    }
+}
