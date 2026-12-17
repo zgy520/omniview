@@ -1,5 +1,7 @@
 # OmniView Snapshot Studio：交互规格与验收
 
+> 本文记录已实现的交互与复测步骤。新增需求、优化和实机验证状态统一维护在 [Phase 1 总表 · QA-04](phase1-roadmap.md#quality)。
+
 从系统热键、应用入口或托盘唤起截图。截图实现面向 Windows；其他平台不注册 Windows 截屏能力。不提供录屏、OCR、聊天分享或开机自启。平台边界见 [ADR 002](adr/002-snapshot-studio-and-tray-residency.md)，命令、事件和偏好键以 [architecture.md](architecture.md) 为准。
 
 | 切片 | 用户操作 | 预期结果 |

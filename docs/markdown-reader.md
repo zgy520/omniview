@@ -1,6 +1,6 @@
 # OmniView Markdown 阅读器：渲染、安全与性能约定
 
-文本查看器（`omniview-viewer-text`）把 Markdown 渲染为 HTML，由桌面阅读器显示。本文记录渲染输出、安全清洗、数学公式与阅读器性能的约定。资产路由以 [architecture.md](architecture.md) §3.1 为准；安全决策见 [ADR-003](adr/003-markdown-raw-html-and-remote-images.md) 与 [ADR-004](adr/004-markdown-parent-directory-images.md)，目录与工具栏的交互见 [reader-navigation-plan.md](reader-navigation-plan.md)。
+文本查看器（`omniview-viewer-text`）把 Markdown 渲染为 HTML，由桌面阅读器显示。本文记录渲染输出、安全清洗、数学公式与阅读器性能的约定。资产路由以 [architecture.md](architecture.md) §3.1 为准；安全决策见 [ADR-003](adr/003-markdown-raw-html-and-remote-images.md) 与 [ADR-004](adr/004-markdown-parent-directory-images.md)。分段阅读与导航优化统一见 [Phase 1 总表](phase1-roadmap.md#markdown)。
 
 ## 排版结果
 

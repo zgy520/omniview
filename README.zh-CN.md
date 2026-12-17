@@ -106,10 +106,10 @@ OmniView/
 ├── locales/                         # 数据驱动 7 语种词典包与 manifest.json
 ├── scripts/                         # 构建辅助脚本（含校验版 PDFium 下载脚本）
 ├── tests/                           # Python 测试样本生成器与架构/性能门禁脚本
-└── docs/                            # 架构契约 (architecture.md) 与 Phase 1 设计基线
+└── docs/                            # 架构契约、操作指南与 Phase 1 开发优化总表
 ```
 
-更多权威接口与演进设计见 [`docs/architecture.md`](docs/architecture.md) 与 [`docs/phase1-design.md`](docs/phase1-design.md)。
+权威接口见 [架构契约](docs/architecture.md)，各格式的现有功能与快捷键见 [操作指南](docs/core-operations.md)。
 
 ---
 
@@ -168,8 +168,7 @@ python tests/scripts/check_architecture.py
 
 ## 演进路线
 
-- [x] **Phase 0 & Phase 1 (MVP · Current)**：极速只读多格式查看器（PDF / EPUB / Office / 图片 / 文本日志）、多标签与护眼主题、系统级全局截图与标注、系统级视图适应、7 语种 i18n。
-- [ ] **Phase 2**：精选轻量编辑（Markdown/文本实时编辑、PDF 批注/签名/合并拆分、图片裁剪与编辑写回）。
+当前聚焦只读查看体验。所有功能与优化的优先级、任务状态和验收标准统一维护在 [Phase 1 开发与优化总表](docs/phase1-roadmap.md#order)。
 
 ---
 

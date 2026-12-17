@@ -1,6 +1,6 @@
 # OmniView — 权威架构与契约规范 (`architecture.md`)
 
-> 本文档定义 **OmniView** 的核心抽象、跨阶段数据结构、IPC 规范、本地 SQLite 演进 Schema、插件协议与权益状态机。Phase 1 只读查看器的详细实现方案见 [`phase1-design.md`](phase1-design.md)。所有代码实现必须严格遵循本文档契约；遵循 [`AGENTS.md`](../AGENTS.md) 第 8 节，一切契约变更与方案实施前须先经用户（PM + 架构师 + QA）确认。
+> 本文档定义 **OmniView** 的核心抽象、数据结构、IPC 规范、SQLite Schema、插件协议与权益状态机。开发、优化及验收排期仅见 [Phase 1 总表](phase1-roadmap.md)。既有跨阶段接口、表结构与协议仅为冻结的技术约束，不产生开发任务。所有代码实现必须严格遵循本文档契约；遵循 [`AGENTS.md`](../AGENTS.md) 第 8 节，一切契约变更与方案实施前须先经用户（PM + 架构师 + QA）确认。
 
 ---
 
@@ -560,7 +560,7 @@ pub struct AppError {
     - 通用任务取消：`request_cancel(request_id)`。任务的 `CancelToken` 在最后一个克隆释放时由清理钩子自动注销。**`request_id` 在整个引擎实例内必须唯一**：登记表全局共享，重复编号会取消已持有该编号的任务；取消一个当前未运行的编号，会在 30 秒内取消随后以该编号登记的任务；`0` 表示不按编号登记。桌面前端一律经 `services/transport.ts` 的 `nextEngineRequestId()` 取号，原生壳同样须保证全局唯一。
     - 文档关闭即取消：绑定到已打开文档的调用（`doc_invoke` 与资源读取，带不带 `request_id` 都算）另按 `doc_id` 登记；`doc_close` 与引擎销毁时取消该文档全部在途任务并注销其请求编号。查找会话与登记令牌在同一把会话表锁内完成，因此与关闭并发的调用要么被拒绝，要么被取消。
     - 系统级能力：`plugin_status(plugin_id)` / `plugin_install(plugin_id, local_source_uri?)` / `entitlement_status()` / `entitlement_apply_token(token_json)` / `entitlement_clear_token()` / `ad_slot_config()` / `prefs_get(key)` / `prefs_set(key, value)`
-  - **轨道 A 规划命令（尚未实现；进入对应阶段前须按 AGENTS.md 第 8 节确认）**：
+  - **轨道 A 历史预留名称（未实现、冻结，不属于当前 IPC 或排期）**：
     - 统一编辑与导出（Phase 2/3）：`doc_apply_patch(doc_id, patch)` / `doc_undo(doc_id)` / `doc_redo(doc_id)` / `doc_save(doc_id, target_uri)` / `doc_export(doc_id, target_ext, out_uri)`
     - VFS 与网页（Phase 3 / 长期插件）：`vfs_list_dir(uri)` / `vfs_stat(uri)` / `vfs_list_volumes()` / `web_fetch_preview(uri)`
     - 跨设备同步（Phase 3/4）：`sync_status()` / `sync_pair_device(...)` / `sync_trigger()` / `sync_pull_blob(file_id)`
@@ -951,15 +951,9 @@ pub trait SyncTransport: Send + Sync {
 
 ---
 
-## 9. 分阶段验收清单 (Definition of Done)
+## 9. 阶段验收入口
 
-| 阶段 | 客观验收标准 (DoD) |
-| :--- | :--- |
-| **Phase 0** | Windows x64 安装包 `< 15 MB`；已记录初始依赖清单与 Release 安装包体积基线；冷启动 `< 300 ms`；空载 RSS `< 70 MB`；`crates/*` 零 `tauri`/OS-UI 依赖且所有业务经由无头 `omniview-engine` + `PlatformHost`/`EventSink`/`CancelToken` 注入运行；所有文件/目录接口均采用 `ResourceUri`（`omniview-vfs` 外零裸 OS 路径）；`V001` Schema 含 `fast_fingerprint`、`preferences.scope`、`device_file_bindings` 与 `hlc_ts`/`deleted_at_hlc`；脱敏滚动诊断日志不泄露路径/正文；通过 `locales/manifest.json` 动态添加测试语种无需修改任何代码即可生效且 CI 词条校验通过；Python 测试数据构造器可确定性生成 100 MB 大文本与多编码测试文件（输出至 `tests/.generated/`）；100 MB 文本原型 `< 200 ms` 打开并 60fps 滚动且不占锁小文件。 |
-| **Phase 1** | 文本/代码/MD/CSV、图片、PDF（按需插件）、EPUB（含竖排/CSP）、Office 基础只读全部基于 `ResourceHandle` + 四级探测路由流畅查看；`tests/generators/` 与 `tests/fixtures/` 回归集（多编码/大文件/合成与畸形 PDF/含脚本 EPUB/图片/Office OOXML）全绿；阅读状态跨重启恢复；Home/侧栏非侵入广告位按状态机正常显示与折叠。 |
-| **Phase 2** | 文本/MD 支持撤销/重做与安全写回；PDF 支持批注/旋转/合并拆分；图片支持裁剪与基础标注；已有只读性能基线无回退。 |
-| **Phase 3** | 标签管理、锚点高亮与双链笔记可用；MD/PDF/图片常用格式转换跑通；万级本地文档 SQLite FTS5 毫秒级检索（含 CJK）；`disk://` 卷与目录浏览基础能力跑通；同局域网 P2P 与 BYOS WebDAV/S3 跨设备阅读接力（`AnchorCoordinate` + 按需文件块拉取）可用。 |
-| **Phase 4** | 离线索引队列不卡 UI；70/30 混合检索回答准确率与溯源跳转精确到页/行/CFI/网页选区；BYOK、本地模型与托管额度切换正常；跨网端到端加密中继同步与多端 AI 知识库协同稳定运行。 |
+当前只读阶段的完成条件、回归样本和实测口径见 [Phase 1 总表 · 验收标准](phase1-roadmap.md#acceptance)。工程硬性约束与验证命令见 [AGENTS.md](../AGENTS.md)。
 
 ---
 

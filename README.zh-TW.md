@@ -67,7 +67,7 @@ Rust 核心不依賴圖形介面，透過輕量的桌面層整合 Windows，未�
 | `crates/omniview-viewer-*`、`crates/omniview-{plugin-host,entitlement}` | 各格式獨立的檢視器、外掛驗證與離線授權。 |
 | `locales/`、`scripts/`、`tests/` | 語言清單與字典、建置工具、測試樣本產生器與專案檢查。 |
 
-詳見[架構契約](docs/architecture.md)與[第一階段設計](docs/phase1-design.md)（簡體中文）。
+詳見[架構契約](docs/architecture.md)（簡體中文）。
 
 ## 從原始碼建置
 
@@ -97,8 +97,7 @@ python tests/scripts/check_architecture.py
 
 ## 開發路線
 
-- **第 0–1 階段（已提供）：** 多格式唯讀檢視、分頁與主題、全域螢幕擷取與標註、依格式調整檢視，以及七種介面語言。
-- **第 2 階段（規劃中）：** 編輯文字與 Markdown、為 PDF 加註或簽名、合併或分割 PDF，以及裁切圖片並儲存變更。
+開發與最佳化的優先順序、進度和驗收標準統一記錄於[第一階段開發總表](docs/phase1-roadmap.md#order)（簡體中文）。
 
 ## 參與貢獻與授權
 

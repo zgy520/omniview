@@ -69,7 +69,7 @@ Le cœur en Rust ne dépend d’aucune interface graphique. Un adaptateur léger
 | `crates/omniview-viewer-*`, `crates/omniview-{plugin-host,entitlement}` | Lecteurs indépendants par format, vérification des extensions et gestion des droits hors ligne. |
 | `locales/`, `scripts/`, `tests/` | Catalogue des langues et dictionnaires, outils de compilation, génération d’échantillons et contrôles du projet. |
 
-Consultez le [contrat d’architecture](docs/architecture.md) et la [conception de la phase 1](docs/phase1-design.md) (en chinois).
+Consultez le [contrat d’architecture](docs/architecture.md) (en chinois).
 
 ## Compiler à partir des sources
 
@@ -99,8 +99,7 @@ python tests/scripts/check_architecture.py
 
 ## Feuille de route
 
-- **Phases 0 et 1 (disponibles) :** visionneuse multiformat en lecture seule, onglets et thèmes, capture d’écran et annotation, ajustement de la vue selon le format et interface en sept langues.
-- **Phase 2 (prévue) :** édition de texte et de Markdown, annotation, signature, fusion et découpage de PDF, recadrage d’images et enregistrement des modifications.
+Les priorités de développement et d’optimisation, l’avancement et les critères de validation sont regroupés dans la [feuille de route de la phase 1](docs/phase1-roadmap.md#order) (en chinois).
 
 ## Contributions et licences
 

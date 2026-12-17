@@ -1,6 +1,6 @@
 # OmniView — 项目级 AI 工程契约 (`AGENTS.md`)
 
-> 本文件是对全局 `AGENTS.md` 的项目级补充，约束 **OmniView** 的架构边界、技术选型、性能红线与防返工协议。权威接口与数据结构定义见 [`docs/architecture.md`](docs/architecture.md)，Phase 1 详细设计基线见 [`docs/phase1-design.md`](docs/phase1-design.md)。
+> 本文件是对全局 `AGENTS.md` 的项目级补充，约束 **OmniView** 的架构边界、技术选型、性能红线与防返工协议。权威接口与数据结构定义见 [`docs/architecture.md`](docs/architecture.md)，**唯一开发与优化规划、优先级及任务状态见 [`docs/phase1-roadmap.md`](docs/phase1-roadmap.md)**。
 >
 > **最高协同原则**：用户在本项目中同时担任 **产品经理 (PM) + 架构师 + 测试人员 (QA)**。**所有功能需求、关键技术方案与依赖变更必须先经用户明确确认方可实施；每次实现完成后，必须提交代码组织情况与 QA 验收清单供用户审阅确认。**
 
@@ -8,23 +8,17 @@
 
 ## 1. 项目定位与当前阶段门禁 (Scope & Phase Gates)
 
-- **项目名称**：**OmniView**（极小、极快、丝滑的万能文件查看器 → 编辑器 → 效率增强器 → 本地 AI 知识库）
+- **项目名称**：**OmniView**（极小、极快、丝滑的万能文件查看器）
 - **跨端战略与首发优先级**：**Windows 10/11 (x64, WebView2) 优先**，架构从 Day 1 面向 **macOS、Linux、Android、iPadOS/iOS 及其他操作系统**（如 HarmonyOS 等）。
   - 核心原则：**「同一套无头 Rust 核心逻辑 + 各端最合适的独立外壳」**——桌面端优先 Tauri v2（必要时 macOS 可切换原生 SwiftUI 壳），移动端/平板端预留原生壳（iPadOS/iOS 用 SwiftUI，Android 用 Kotlin/Jetpack Compose，其他系统通过标准 C ABI/FFI 接入）。
 - **当前阶段**：**Phase 1（MVP）——按切片迭代中**。Phase 0 底座与五大只读查看器（文本/图片/PDF/EPUB/Office）均已落地；Phase 2 尚未启动（`EditableDocument`、`ExportableDocument`、`VfsWriter` 仅有契约，尚无实现）。
   > ⛔ **硬性门禁**：未经用户明确指令批准进入 Phase 2，严禁提前实现 Phase 2+ 能力；下方「Phase 1 严禁事项」继续全部有效。
-- **桌面平台能力（ADR-002）**：Snapshot Studio（截图、标注、贴图、滚动截图）与托盘常驻已在桌面壳实现，不属于下表的四阶段文档管线；截图数据不经过文档引擎与 VFS，仅偏好复用 `prefs_get` / `prefs_set`。决策见 [`docs/adr/002-snapshot-studio-and-tray-residency.md`](docs/adr/002-snapshot-studio-and-tray-residency.md)，交互规格见 [`docs/snapshot-studio.md`](docs/snapshot-studio.md)。
+- **桌面平台能力（ADR-002）**：Snapshot Studio（截图、标注、贴图、滚动截图）与托盘常驻已在桌面壳实现；截图数据不经过文档引擎与 VFS，仅偏好复用 `prefs_get` / `prefs_set`。决策见 [`docs/adr/002-snapshot-studio-and-tray-residency.md`](docs/adr/002-snapshot-studio-and-tray-residency.md)，交互规格见 [`docs/snapshot-studio.md`](docs/snapshot-studio.md)。
 
-### 四阶段演进路线与范围边界
+### 当前排期与维护规则
 
-| 阶段 | 核心交付 | 明确边界（防范围蔓延） |
-| :--- | :--- | :--- |
-| **Phase 0** | Cargo Workspace + Tauri v2 微内核骨架、`omniview-vfs` URI 路由、多标签壳、数据驱动 7 语种 i18n、CI 性能门禁、插件/权益/广告插槽 | 仅含最小文本原型验证管线，不引入重型格式引擎 |
-| **Phase 1 (MVP)** | **纯只读查看器**：文本/代码/MD/CSV + 图片 + PDF + EPUB + Office 基础只读 + 推广期非侵入广告位 | **严禁**实现文件写回、格式转换或 AI 问答逻辑 |
-| **Phase 2** | **精选轻量编辑**：文本/MD 实时编辑、PDF 批注/签名/合并拆分、图片裁剪标注马赛克 | 不做重型富文本 Word 排版编辑器 |
-| **Phase 3** | **增强器、全文搜索与局域网/BYOS 同步**：跨格式标签、统一锚点笔记、本地格式转换、SQLite FTS5 秒搜（含 CJK 分词）、系统磁盘卷/目录浏览基础、同局域网 P2P 直连与跨网 BYOS（WebDAV/S3）接力同步 | 保持零外部数据库依赖 |
-| **Phase 4** | **本地/混合 AI 知识库与跨网云同步**：`sqlite-vec` + `FTS5` 70/30 混合检索、RAG 溯源高亮跳转、BYOK / 本地模型 / 托管额度、跨网端到端加密中继/云同步与多端知识库协同 | AI 模型运行时作为可选插件，不捆绑进核心安装包 |
-| **长期插件扩展** | 系统磁盘管理（卷/目录操作）、网页查询/浏览与摘录、OFD（国家版式/电子发票）、音视频（`mpv`/FFmpeg + 时间戳笔记 + 语音转写）、压缩包免解压预览等 | 全部基于 `ResourceUri` + VFS/独立插件按需加载 |
+- 开始任何功能或优化前，先读 [Phase 1 总表](docs/phase1-roadmap.md#order)，按模块编号核实范围、优先级与前置条件。新需求、缺陷、调整、验收结论和基准只在总表更新；不得另建并行规划、从旧文档恢复失效排期或沿用历史批次授权。
+- 仅规划 Phase 1。Office 只读增强已恢复正常排期。当前阶段经用户验收完成前，后续阶段不拆任务、不排期、不提前实现。技术文档中的历史预留仅为契约约束。第 8 节的确认、审批与验收门禁继续有效。
 
 ### ⛔ Phase 1 严禁事项 (No-Go List)
 
@@ -83,15 +77,12 @@ OmniView/
 ├── .github/workflows/               # ci.yml（Windows：格式、Clippy、测试、前端构建、架构校验）、release.yml（打 tag 时构建并发布 NSIS 安装包）
 ├── docs/
 │   ├── architecture.md              # 权威接口、Schema、IPC/FFI、插件与权益契约
-│   ├── phase1-design.md             # Phase 1（纯只读·极致体验）详细设计基线
+│   ├── phase1-roadmap.md            # 唯一开发与优化总表：模块、优先级、依赖、验收与实测
+│   ├── core-operations.md           # 已实现的操作入口与快捷键
 │   ├── snapshot-studio.md           # Snapshot Studio 交互规格与验收
 │   ├── markdown-reader.md           # Markdown 阅读器的渲染输出、安全清洗、数学公式与性能约定
 │   ├── ipc-contracts.md             # Rust 同源 IPC 类型、生成一致性与真实客户端边界回归
-│   ├── ipc-migration-roadmap.md     # 剩余 IPC 命令／动作／事件迁移顺序、代码落点与验收标准
-│   ├── reader-navigation-plan.md    # 阅读界面目录与工具栏规划
-│   ├── viewer-consistency-plan.md   # 跨查看器体验一致性盘点、快捷键冲突治理与渐进收口规划（S0–S4）
-│   ├── epub-reader-roadmap.md       # EPUB 阅读器剩余优化切片、现状证据、优先级与验收标准
-│   └── adr/                         # 架构决策记录 (NNN-short-title.md)，现有 001~006
+│   └── adr/                         # 架构决策记录 (NNN-short-title.md)，现有 001~007
 ├── locales/                         # 数据驱动 i18n 清单 (manifest.json) 与各语种词典 ({bcp47}/common.json)
 ├── scripts/
 │   └── fetch_pdfium.py              # 下载并按固定 SHA-256 校验 pdfium.dll，放入 src-tauri/resources/（不入库）

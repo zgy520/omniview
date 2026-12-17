@@ -1,5 +1,7 @@
 # 006. EPUB 章节的协议传输与 iframe 隔离
 
+> 本文保留决策时的背景。章节隔离与 EPUB IPC 同源迁移均已落地，当前接口见 [IPC 契约](../ipc-contracts.md)，剩余优化与实机验证见 [Phase 1 总表](../phase1-roadmap.md#epub)。
+
 - **状态**：Accepted（用户批准总体方向与 C2a，2026-12-11；C2b 确认单获批，2026-12-11，按下文"决策 2–6"实施）
 - **范围**：`omniview-viewer-epub` 的章节传输、桌面壳 `omniview-epub` 协议处理、桌面 EPUB 阅读器的正文容器（主栏、固定版式对页、分屏、脚注弹窗、灯箱）。
 - **依据**：
@@ -20,7 +22,7 @@
 | e | 书里的 `@font-face` / `@keyframes` 作用于整个应用 | 两者都是文档级的 |
 | f | 没有第二道防线 | 应用 CSP 为 Markdown 远程图片放开了 `img-src https:`；清洗器一旦有漏洞，书就能发出远程请求 |
 
-另外，章节 HTML 目前通过 JSON IPC（`epub.read_chapter`）传输，违反 AGENTS.md No-Go #4，也与 `phase1-design.md` §3.4 约定的协议加载不符。
+另外，决策前章节 HTML 通过 JSON IPC（`epub.read_chapter`）传输，违反 AGENTS.md No-Go #4，也与当时约定的协议加载不符。
 
 ## 实测（Edge 158，headless，真实输入）
 

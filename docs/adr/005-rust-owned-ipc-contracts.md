@@ -1,5 +1,7 @@
 # 005. Rust 同源 IPC 类型与边界回归
 
+> 本文记录当时的设计取舍。当前覆盖范围见 [IPC 契约](../ipc-contracts.md)，实施和验收进度统一见 [Phase 1 总表](../phase1-roadmap.md#baseline)。
+
 - **状态**：Accepted（用户确认方案与 ts-rs 开发期依赖，2026-12-11）
 - **范围**：`doc_open` 与 `text.read_viewport` 样板；继续保留 ADR-001 的双轨分发。
 - **依据**：已核对 ts-rs 12.0.1 官方文档的 serde 属性、JSON 类型和整数配置支持；本次无可用的 digital-knowledge 接口。

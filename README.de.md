@@ -69,7 +69,7 @@ Der Rust-Kern ist unabhängig von der Benutzeroberfläche. Ein schlanker Desktop
 | `crates/omniview-viewer-*`, `crates/omniview-{plugin-host,entitlement}` | Unabhängige Formatleser, Plugin-Prüfung und Offline-Berechtigungen. |
 | `locales/`, `scripts/`, `tests/` | Sprachverzeichnis und Wörterbücher, Build-Hilfen, Testdatengeneratoren und Projektprüfungen. |
 
-Weitere Einzelheiten stehen in der [Architekturspezifikation](docs/architecture.md) und im [Entwurf für Phase 1](docs/phase1-design.md) (beide auf Chinesisch).
+Weitere Einzelheiten stehen in der [Architekturspezifikation](docs/architecture.md) (auf Chinesisch).
 
 ## Aus dem Quellcode bauen
 
@@ -99,8 +99,7 @@ python tests/scripts/check_architecture.py
 
 ## Entwicklungsplan
 
-- **Phasen 0–1 (verfügbar):** Mehrformat-Betrachter mit Lesezugriff, Tabs, Farbschemata, Bildschirmfotos mit Markierungen, formatgerechte Ansichten und sieben Oberflächensprachen.
-- **Phase 2 (geplant):** Text und Markdown bearbeiten, PDFs kommentieren, signieren, zusammenführen und teilen sowie Bilder zuschneiden und Änderungen speichern.
+Prioritäten, Fortschritt und Abnahmekriterien für die Entwicklung und Optimierung stehen zentral im [Plan für Phase 1](docs/phase1-roadmap.md#order) (auf Chinesisch).
 
 ## Mitwirken und Lizenz
 

@@ -67,7 +67,7 @@ Rust 코어는 UI에 의존하지 않습니다. Windows 통합은 얇은 데스�
 | `crates/omniview-viewer-*`, `crates/omniview-{plugin-host,entitlement}` | 형식별 독립 뷰어, 플러그인 검증 및 오프라인 이용 권한. |
 | `locales/`, `scripts/`, `tests/` | 언어 목록과 사전, 빌드 도구, 테스트 샘플 생성기 및 프로젝트 검사. |
 
-자세한 내용은 [아키텍처 명세](docs/architecture.md)와 [1단계 설계](docs/phase1-design.md)를 참고하세요(중국어).
+자세한 내용은 [아키텍처 명세](docs/architecture.md)를 참고하세요(중국어).
 
 ## 소스에서 빌드하기
 
@@ -97,8 +97,7 @@ python tests/scripts/check_architecture.py
 
 ## 로드맵
 
-- **0–1단계(제공 중):** 여러 형식의 읽기 전용 뷰어, 탭과 테마, 화면 캡처와 주석, 형식별 보기 맞춤, 일곱 가지 인터페이스 언어.
-- **2단계(계획):** 텍스트와 Markdown 편집, PDF 주석·서명·병합·분할, 이미지 자르기와 변경 사항 저장.
+개발 및 최적화의 우선순위, 진행 상황과 검수 기준은 [1단계 로드맵](docs/phase1-roadmap.md#order)에서 통합 관리합니다(중국어).
 
 ## 기여 및 라이선스
 

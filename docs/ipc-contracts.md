@@ -2,7 +2,7 @@
 
 决策见 [ADR-005](adr/005-rust-owned-ipc-contracts.md)，接口与分层以 [architecture.md](architecture.md) §3.1 为准。
 
-后续切片、剩余命令／动作／事件清单与验收标准见 [IPC 剩余迁移路线](ipc-migration-roadmap.md)。
+本文记录当前契约及验证方法。原 M1–M12 已交付，后续开发与实机验收统一维护在 [Phase 1 总表](phase1-roadmap.md#quality)。
 
 ## 当前范围与代码组织
 

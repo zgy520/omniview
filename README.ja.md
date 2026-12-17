@@ -67,7 +67,7 @@ Rust コアは UI に依存しません。デスクトップ側を薄いアダ�
 | `crates/omniview-viewer-*`、`crates/omniview-{plugin-host,entitlement}` | 形式ごとに独立したビューア、プラグインの検証、オフラインでの利用権管理。 |
 | `locales/`、`scripts/`、`tests/` | 言語マニフェストと辞書、ビルド補助、テストデータの生成と各種チェック。 |
 
-詳細は[アーキテクチャ仕様](docs/architecture.md)と[フェーズ 1 の設計](docs/phase1-design.md)（いずれも中国語）を参照してください。
+詳細は[アーキテクチャ仕様](docs/architecture.md)（中国語）を参照してください。
 
 ## ソースからのビルド
 
@@ -97,8 +97,7 @@ python tests/scripts/check_architecture.py
 
 ## ロードマップ
 
-- **フェーズ 0–1（提供中）：** 複数形式の読み取り専用ビューア、タブとテーマ、画面キャプチャと注釈、形式に応じた表示調整、7 言語の UI。
-- **フェーズ 2（予定）：** テキストと Markdown の編集、PDF の注釈・署名・結合・分割、画像のトリミングと保存。
+開発と改善の優先順位、進捗、受け入れ基準は[フェーズ 1 のロードマップ](docs/phase1-roadmap.md#order)（中国語）で一元管理しています。
 
 ## コントリビューションとライセンス
 

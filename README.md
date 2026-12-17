@@ -67,7 +67,7 @@ The headless Rust core has no UI dependencies. The thin desktop shell targets Wi
 | `crates/omniview-viewer-*`, `crates/omniview-{plugin-host,entitlement}` | Independent format readers, plugin verification and offline entitlements. |
 | `locales/`, `scripts/`, `tests/` | Language manifest and dictionaries, build helpers, sample generators and project checks. |
 
-See the [architecture contract](docs/architecture.md) and [Phase 1 design](docs/phase1-design.md) (in Chinese).
+See the [architecture contract](docs/architecture.md) (in Chinese).
 
 ## Build from source
 
@@ -97,8 +97,7 @@ python tests/scripts/check_architecture.py
 
 ## Roadmap
 
-- **Phases 0–1 (available):** Read-only multi-format viewing, tabs and themes, screen capture and annotation, format-aware view fitting and seven interface languages.
-- **Phase 2 (planned):** Text and Markdown editing, PDF annotation, signing, merging and splitting, and image cropping with changes saved to disk.
+The [Phase 1 roadmap](docs/phase1-roadmap.md#order) (in Chinese) is the single source for development priorities, progress and acceptance criteria.
 
 ## Contributing and licensing
 
