@@ -93,7 +93,30 @@
     "recent_count": "{count, plural, =0 {暫無最近檔案} other {共 {count} 個最近檔案}}",
     "empty_recent": "尚未開啟過任何檔案",
     "recent_clear_all": "清除最近記錄與已儲存工作階段",
-    "recent_remove_item": "從最近開啟中移除"
+    "recent_remove_item": "從最近開啟中移除",
+    "search": "搜尋最近開啟的檔案",
+    "clear_query": "清除搜尋文字",
+    "clear_all_history": "清除所有最近記錄與已儲存工作階段",
+    "reset": "重設篩選條件",
+    "format": "依檔案格式篩選",
+    "matches": "最近 {total, number} 個檔案中{count, plural, =0 {沒有符合的項目} other {有 # 個符合的項目}}",
+    "show_more": "顯示最近 {total, number} 個檔案",
+    "show_less": "收合清單",
+    "formats": {
+      "all": "所有格式",
+      "pdf": "PDF",
+      "image": "圖片",
+      "word": "Word 文件",
+      "excel": "Excel 試算表",
+      "powerpoint": "PowerPoint 簡報",
+      "epub": "EPUB",
+      "log": "記錄檔",
+      "markdown": "Markdown",
+      "json": "JSON",
+      "csv": "CSV / TSV",
+      "text": "文字與程式碼",
+      "other": "其他"
+    }
   },
   "viewer": {
     "phase0_notice": "Phase 0 微核心骨架已就緒（具體格式渲染器將於 Slice 1~5 接入）",

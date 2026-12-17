@@ -93,7 +93,30 @@
     "recent_count": "{count, plural, =0 {Keine aktuellen Dateien} one {# aktuelle Datei} other {# aktuelle Dateien}}",
     "empty_recent": "Noch keine Dateien geöffnet",
     "recent_clear_all": "Zuletzt geöffnet & gespeicherte Sitzung löschen",
-    "recent_remove_item": "Aus Verlauf entfernen"
+    "recent_remove_item": "Aus Verlauf entfernen",
+    "search": "Zuletzt geöffnete Dateien durchsuchen",
+    "clear_query": "Suchtext löschen",
+    "clear_all_history": "Gesamten Verlauf und gespeicherte Sitzung löschen",
+    "reset": "Filter zurücksetzen",
+    "format": "Nach Dateiformat filtern",
+    "matches": "{count, plural, =0 {Keine Treffer} other {# Treffer}} in {total, plural, one {# zuletzt geöffneten Datei} other {# zuletzt geöffneten Dateien}}",
+    "show_more": "Alle {total, number} zuletzt geöffneten Dateien anzeigen",
+    "show_less": "Liste einklappen",
+    "formats": {
+      "all": "Alle Formate",
+      "pdf": "PDF",
+      "image": "Bilder",
+      "word": "Word-Dokumente",
+      "excel": "Excel-Tabellen",
+      "powerpoint": "PowerPoint-Präsentationen",
+      "epub": "EPUB",
+      "log": "Protokolle",
+      "markdown": "Markdown",
+      "json": "JSON",
+      "csv": "CSV / TSV",
+      "text": "Text und Code",
+      "other": "Sonstige"
+    }
   },
   "viewer": {
     "phase0_notice": "Phase-0-Mikrokernel aktiv (Format-Viewer folgen in Slice 1–5)",

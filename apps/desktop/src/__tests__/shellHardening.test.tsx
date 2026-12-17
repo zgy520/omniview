@@ -193,6 +193,34 @@ describe('shell hardening (review item 9)', () => {
     expect(recentSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('searches beyond the home preview without another request and preserves shell shortcuts', async () => {
+    const files = Array.from({ length: 25 }, (_, i) => ({
+      file_id: `r${i}`, display_name: `report-${i}.txt`, local_uri: `file:///docs/report-${i}.txt`,
+      mime_or_ext: 'txt', file_size: 2048, last_opened_at: 100 - i,
+    }));
+    const target = files[24];
+    const list = vi.spyOn(engineClient, 'docListRecent').mockResolvedValue(files);
+    const pick = vi.spyOn(engineClient, 'pickFileUris').mockResolvedValue([]);
+    const open = vi.spyOn(engineClient, 'docOpen').mockResolvedValue(makeDoc(25, target.local_uri, target.display_name));
+    await renderApp();
+    const input = await screen.findByRole('searchbox');
+    expect(screen.queryByText(target.display_name)).not.toBeInTheDocument();
+    fireEvent.change(input, { target: { value: '24 report' } });
+    expect(screen.getByText(target.display_name)).toBeInTheDocument();
+    expect(fireEvent.keyDown(input, { key: 'a', ctrlKey: true })).toBe(true);
+    fireEvent.keyDown(input, { key: 'o', ctrlKey: true });
+    await waitFor(() => expect(pick).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(input, { key: 'k', ctrlKey: true });
+    expect(await screen.findByTestId('command-palette')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(input).toHaveValue('24 report');
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(useAppStore.getState().activeDocId).toBe(25));
+    expect(open).toHaveBeenCalledWith(target.local_uri);
+  });
+
   it('turning off recent recording clears the UI, palette and backend immediately', async () => {
     useAppStore.setState({
       recentFiles: [
@@ -213,6 +241,7 @@ describe('shell hardening (review item 9)', () => {
 
     await renderApp();
     expect(await screen.findByText('secret-plan.txt')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'secret-plan' } });
 
     fireEvent.click(screen.getByLabelText('Settings'));
     fireEvent.click(await screen.findByTestId('record-recent-toggle'));
@@ -220,12 +249,14 @@ describe('shell hardening (review item 9)', () => {
     fireEvent.click(within(screen.getByTestId('settings-modal')).getByText('Close'));
 
     await waitFor(() => expect(screen.queryByText('secret-plan.txt')).not.toBeInTheDocument());
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('secret-plan')).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const palette = await screen.findByTestId('command-palette');
     expect(within(palette).queryByText(/secret-plan/)).not.toBeInTheDocument();
   });
 
-  it('clearing recent also clears the saved session', async () => {
+  it('clearing while filtered clears the saved session and discards delayed history responses', async () => {
     useAppStore.setState({
       recentFiles: [
         {
@@ -238,10 +269,17 @@ describe('shell hardening (review item 9)', () => {
         },
       ],
     });
-    vi.spyOn(engineClient, 'docClearRecent').mockResolvedValue();
+    const before = useAppStore.getState().recentFiles;
+    let finish!: (files: typeof before) => void;
+    const list = vi.spyOn(engineClient, 'docListRecent').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const clear = vi.spyOn(engineClient, 'docClearRecent').mockResolvedValue();
     const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
 
     await renderApp();
+    await waitFor(() => expect(list).toHaveBeenCalledWith(100));
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'missing' } });
+    expect(screen.queryByTestId('recent-remove-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('recent-clear-btn')).toHaveTextContent('Clear All Recent Files & Saved Session');
     fireEvent.click(await screen.findByTestId('recent-clear-btn'));
     await waitFor(() => {
       expect(prefsSetSpy).toHaveBeenCalledWith('workspace_session', {
@@ -249,7 +287,11 @@ describe('shell hardening (review item 9)', () => {
         active_uri: null,
       });
     });
+    await act(async () => finish(before));
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(clear).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().recentFiles).toEqual([]);
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
   });
 
   it('error banner never renders raw detail and offers retry/reveal/default-app', async () => {

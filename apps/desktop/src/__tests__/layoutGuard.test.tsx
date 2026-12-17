@@ -1719,6 +1719,16 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(await screen.findByTestId('recent-clear-btn')).toBeInTheDocument();
     expect(screen.getByTestId('recent-remove-btn')).toBeInTheDocument();
     assertNoLayoutViolations();
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, { target: { value: LONG_FILE } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter by file format' }), { target: { value: 'log' } });
+    expect(screen.getByTestId('recent-remove-btn')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.change(search, { target: { value: LONG_VALUE } });
+    expect(screen.queryByTestId('recent-remove-btn')).not.toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(screen.getByTestId('recent-remove-btn')).toBeInTheDocument();
 
     const i18n = await initI18nWithManifest(undefined, undefined, 'de');
     render(

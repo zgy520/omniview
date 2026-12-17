@@ -93,7 +93,30 @@
     "recent_count": "{count, plural, =0 {No recent files} one {# recent file} other {# recent files}}",
     "empty_recent": "No files opened yet",
     "recent_clear_all": "Clear Recent & Saved Session",
-    "recent_remove_item": "Remove from Recent"
+    "recent_remove_item": "Remove from Recent",
+    "search": "Search recent files",
+    "clear_query": "Clear search text",
+    "clear_all_history": "Clear All Recent Files & Saved Session",
+    "reset": "Reset filters",
+    "format": "Filter by file format",
+    "matches": "{count, plural, =0 {No matches} one {# match} other {# matches}} in {total, plural, one {# recent file} other {# recent files}}",
+    "show_more": "Show all {total, number} recent files",
+    "show_less": "Collapse list",
+    "formats": {
+      "all": "All formats",
+      "pdf": "PDF",
+      "image": "Images",
+      "word": "Word documents",
+      "excel": "Excel spreadsheets",
+      "powerpoint": "PowerPoint presentations",
+      "epub": "EPUB",
+      "log": "Logs",
+      "markdown": "Markdown",
+      "json": "JSON",
+      "csv": "CSV / TSV",
+      "text": "Text and code",
+      "other": "Other"
+    }
   },
   "viewer": {
     "phase0_notice": "Phase 0 microkernel shell is active (format renderers arrive in Slices 1–5)",

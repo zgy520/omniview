@@ -93,7 +93,30 @@
     "recent_count": "{count, plural, =0 {Aucun fichier récent} one {# fichier récent} other {# fichiers récents}}",
     "empty_recent": "Aucun fichier ouvert pour le moment",
     "recent_clear_all": "Effacer les récents et la session enregistrée",
-    "recent_remove_item": "Retirer des récents"
+    "recent_remove_item": "Retirer des récents",
+    "search": "Rechercher dans les fichiers récents",
+    "clear_query": "Effacer le texte de recherche",
+    "clear_all_history": "Effacer tout l’historique et la session enregistrée",
+    "reset": "Réinitialiser les filtres",
+    "format": "Filtrer par format de fichier",
+    "matches": "{count, plural, =0 {Aucun résultat} one {# résultat} other {# résultats}} parmi {total, plural, one {# fichier récent} other {# fichiers récents}}",
+    "show_more": "Afficher les {total, number} fichiers récents",
+    "show_less": "Réduire la liste",
+    "formats": {
+      "all": "Tous les formats",
+      "pdf": "PDF",
+      "image": "Images",
+      "word": "Documents Word",
+      "excel": "Feuilles de calcul Excel",
+      "powerpoint": "Présentations PowerPoint",
+      "epub": "EPUB",
+      "log": "Journaux",
+      "markdown": "Markdown",
+      "json": "JSON",
+      "csv": "CSV / TSV",
+      "text": "Texte et code",
+      "other": "Autres"
+    }
   },
   "viewer": {
     "phase0_notice": "Micro-noyau Phase 0 actif (les moteurs de format arrivent aux tranches 1–5)",

@@ -93,7 +93,30 @@
     "recent_count": "{count, plural, =0 {최근 파일 없음} other {최근 파일 {count}개}}",
     "empty_recent": "아직 연 파일이 없습니다",
     "recent_clear_all": "최근 기록 및 저장된 세션 지우기",
-    "recent_remove_item": "최근 목록에서 제거"
+    "recent_remove_item": "최근 목록에서 제거",
+    "search": "최근 파일 검색",
+    "clear_query": "검색어 지우기",
+    "clear_all_history": "모든 최근 기록 및 저장된 세션 지우기",
+    "reset": "필터 초기화",
+    "format": "파일 형식으로 필터링",
+    "matches": "최근 파일 {total, number}개 중 {count, plural, =0 {일치하는 파일 없음} other {#개 일치}}",
+    "show_more": "최근 파일 {total, number}개 모두 보기",
+    "show_less": "목록 접기",
+    "formats": {
+      "all": "모든 형식",
+      "pdf": "PDF",
+      "image": "이미지",
+      "word": "Word 문서",
+      "excel": "Excel 스프레드시트",
+      "powerpoint": "PowerPoint 프레젠테이션",
+      "epub": "EPUB",
+      "log": "로그",
+      "markdown": "Markdown",
+      "json": "JSON",
+      "csv": "CSV / TSV",
+      "text": "텍스트 및 코드",
+      "other": "기타"
+    }
   },
   "viewer": {
     "phase0_notice": "Phase 0 마이크로커널 활성화됨 (형식별 뷰어는 Slice 1~5에서 추가)",

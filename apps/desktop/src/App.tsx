@@ -11,6 +11,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { AboutModal } from './components/AboutModal';
 import { CommandPalette } from './components/CommandPalette';
+import { HomeRecentFiles } from './components/home/HomeRecentFiles';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutCheatsheetModal } from './components/ShortcutCheatsheetModal';
 import { ShellErrorBanner, WakeErrorPlaceholder } from './components/ShellErrorBanner';
@@ -20,9 +21,7 @@ import { ShellFileContextMenu } from './components/shell/ShellFileContextMenu';
 import {
   FileTypeBadgeIcon,
   IconBrand,
-  IconClose,
   IconCommand,
-  IconFolderOpen,
   IconHome,
   IconPin,
   IconPlus,
@@ -66,6 +65,7 @@ import {
   type ContextMenuContribution,
 } from './utils/contextMenuContributions';
 import { formatResourceUriLocation } from './utils/resourceUri';
+import { RECENT_PREVIEW_LIMIT } from './utils/recentFiles';
 import {
   appErrorI18nKey,
   normalizeAppError,
@@ -112,29 +112,6 @@ const THEME_PREFS: ThemePreference[] = ['system', 'light', 'paper', 'sepia', 'da
 const BATCH_OPEN_CONCURRENCY = 4;
 const EXTERNAL_URI_BATCH_MS = 20;
 
-function formatHumanFileSize(bytes: number | null, locale: string): string {
-  if (bytes === null) return '';
-  if (bytes < 1024) {
-    return `${new Intl.NumberFormat(locale).format(bytes)} B`;
-  }
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let val = bytes / 1024;
-  let u = 0;
-  while (val >= 1024 && u < units.length - 1) {
-    val /= 1024;
-    u += 1;
-  }
-  const fmt = new Intl.NumberFormat(locale, {
-    maximumFractionDigits: val < 10 ? 1 : 0,
-  }).format(val);
-  return `${fmt} ${units[u]}`;
-}
-
-function extFromName(name: string): string {
-  const idx = name.lastIndexOf('.');
-  return idx >= 0 ? name.slice(idx + 1).toLowerCase() : '';
-}
-
 export function App() {
   const { t, i18n } = useTranslation('common');
   // Only what the shell shows. A viewer saving its reading position rewrites its tab, which
@@ -143,7 +120,7 @@ export function App() {
   const tabs = useAppStoreEq((s) => s.tabs, sameShellTabs);
   const activeDocId = useAppStore((s) => s.activeDocId);
   const recentFiles = useAppStore((s) => s.recentFiles);
-  const recentFilesMenu = useMemo(() => recentFiles.slice(0, 12), [recentFiles]);
+  const recentFilesMenu = useMemo(() => recentFiles.slice(0, RECENT_PREVIEW_LIMIT), [recentFiles]);
   const [menubarActiveIndex, setMenubarActiveIndex] = useState<number>(0);
   const theme = useAppStore((s) => s.theme);
   const themePreference = useAppStore((s) => s.themePreference);
@@ -706,8 +683,11 @@ export function App() {
       // Non-core state, deferred until the shell is already usable.
       void recordRecentDone.then(async (recordRecent) => {
         if (!recordRecent || cancelled) return;
+        const generation = historyGeneration.current;
         const recent = await settled(engineClient.docListRecent(100), null);
-        if (!cancelled && recent && recordRecentRef.current) setRecentFiles(recent);
+        if (!cancelled && recent && recordRecentRef.current && generation === historyGeneration.current) {
+          setRecentFiles(recent);
+        }
       });
       void settled(engineClient.entitlementStatus(), {
         tier: 'free' as const,
@@ -1049,9 +1029,21 @@ export function App() {
   /** Refreshes the recent list once; a failure here never fails the open. */
   const refreshRecentFiles = useCallback(async () => {
     if (!recordRecentRef.current) return;
+    const generation = historyGeneration.current;
     const recent = await engineClient.docListRecent(100).catch(() => null);
-    if (recent && recordRecentRef.current) setRecentFiles(recent);
+    if (recent && recordRecentRef.current && generation === historyGeneration.current) {
+      setRecentFiles(recent);
+    }
   }, [setRecentFiles]);
+
+  async function handleRemoveRecent(uri: string) {
+    try {
+      await engineClient.docRemoveRecent(uri);
+      setRecentFiles(useAppStore.getState().recentFiles.filter((file) => file.local_uri !== uri));
+    } catch (err) {
+      setLastError(normalizeAppError(err));
+    }
+  }
 
   /**
    * Opens one URI without touching the recent list. Returns true when a tab
@@ -2633,93 +2625,16 @@ export function App() {
                 </div>
               </div>
 
-              {/* Completely Borderless & Cardless Recent Files List */}
               {recordRecentFiles && recentFiles.length > 0 && (
-                <div>
-                  <div className="mb-2 flex items-center justify-between gap-2 px-2">
-                    <h2 className="min-w-0 truncate text-[11px] font-medium text-[var(--ov-muted)]">
-                      {t('home.recent_heading')}
-                    </h2>
-                    <button
-                      type="button"
-                      data-testid="recent-clear-btn"
-                      onClick={() => {
-                        void handleClearRecentFiles().catch((err) =>
-                          setLastError(normalizeAppError(err)),
-                        );
-                      }}
-                      className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
-                    >
-                      {t('home.recent_clear_all')}
-                    </button>
-                  </div>
-
-                  <ul className="flex flex-col gap-0.5">
-                    {recentFilesMenu.map((item) => {
-                      const ext = item.mime_or_ext || extFromName(item.display_name);
-                      const humanSize = formatHumanFileSize(item.file_size, locale);
-                      return (
-                        <li
-                          key={item.file_id}
-                          className="group flex items-center rounded-md transition-colors hover:bg-[var(--ov-surface)]"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => void handleOpenUri(item.local_uri)}
-                            onContextMenu={(e) => openFileContextMenu(e, item.local_uri, null)}
-                            className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2.5 px-2 py-1.5 text-start"
-                          >
-                            <span className="flex min-w-0 items-center gap-2.5">
-                              <FileTypeBadgeIcon ext={ext} size={15} />
-                              <span className="truncate text-[13px] text-[var(--ov-fg)]">
-                                {item.display_name}
-                              </span>
-                            </span>
-                            {humanSize && (
-                              <span className="ov-num shrink-0 text-[11px] text-[var(--ov-muted)]">
-                                {humanSize}
-                              </span>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            title={t('app_shell.reveal_in_folder')}
-                            aria-label={t('app_shell.reveal_in_folder')}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleRevealInFolder(item.local_uri);
-                            }}
-                            className="shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
-                          >
-                            <IconFolderOpen size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="recent-remove-btn"
-                            title={t('home.recent_remove_item')}
-                            aria-label={t('home.recent_remove_item')}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void engineClient
-                                .docRemoveRecent(item.local_uri)
-                                .then(() =>
-                                  setRecentFiles(
-                                    useAppStore
-                                      .getState()
-                                      .recentFiles.filter((f) => f.local_uri !== item.local_uri),
-                                  ),
-                                )
-                                .catch((err) => setLastError(normalizeAppError(err)));
-                            }}
-                            className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
-                          >
-                            <IconClose size={12} />
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
+                <HomeRecentFiles
+                  files={recentFiles}
+                  locale={locale}
+                  onOpen={handleOpenUri}
+                  onReveal={handleRevealInFolder}
+                  onContextMenu={(event, uri) => openFileContextMenu(event, uri, null)}
+                  onRemove={handleRemoveRecent}
+                  onClear={() => void handleClearRecentFiles().catch((err) => setLastError(normalizeAppError(err)))}
+                />
               )}
 
               {showHomeAd && (

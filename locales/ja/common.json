@@ -93,7 +93,30 @@
     "recent_count": "{count, plural, =0 {最近のファイルはありません} other {{count} 件の最近のファイル}}",
     "empty_recent": "まだファイルを開いていません",
     "recent_clear_all": "最近の履歴と保存済みセッションを消去",
-    "recent_remove_item": "履歴から削除"
+    "recent_remove_item": "履歴から削除",
+    "search": "最近開いたファイルを検索",
+    "clear_query": "検索語を消去",
+    "clear_all_history": "すべての履歴と保存済みセッションを消去",
+    "reset": "絞り込みを解除",
+    "format": "ファイル形式で絞り込む",
+    "matches": "最近のファイル {total, number} 件のうち{count, plural, =0 {一致するものはありません} other { # 件が一致}}",
+    "show_more": "最近のファイル {total, number} 件をすべて表示",
+    "show_less": "リストを折りたたむ",
+    "formats": {
+      "all": "すべての形式",
+      "pdf": "PDF",
+      "image": "画像",
+      "word": "Word 文書",
+      "excel": "Excel ブック",
+      "powerpoint": "PowerPoint プレゼンテーション",
+      "epub": "EPUB",
+      "log": "ログ",
+      "markdown": "Markdown",
+      "json": "JSON",
+      "csv": "CSV / TSV",
+      "text": "テキストとコード",
+      "other": "その他"
+    }
   },
   "viewer": {
     "phase0_notice": "Phase 0 マイクロカーネル稼働中（各形式ビューアは Slice 1〜5 で順次追加）",
