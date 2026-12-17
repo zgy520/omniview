@@ -7,7 +7,7 @@
 <a id="order"></a>
 ## 1. 先做什么
 
-**当前：[FILE-01 统一文件状态与内容版本](#file-01)运行时实现待方案确认。** [ADR-009](adr/009-resource-status-and-content-version.md) 设计已验收，查询命令尚未实现。已提交批次的[实机验收](#acceptance)在环境可用时优先补齐。
+**当前：[FILE-01 运行时方案](#file-01-runtime)已记录，暂不实施。** [ADR-009](adr/009-resource-status-and-content-version.md) 设计已验收，查询命令尚未实现。已提交批次的[实机验收](#acceptance)在环境可用时优先补齐。
 
 **怎么看表**：模块表是每项任务的唯一记录。按下表批次、从左到右选取前置条件已满足的任务。优先级表示紧迫性，批次表示实际建议顺序；小／中／大表示改动范围，不是工期。编号永久保留，不因调整顺序重排。
 
@@ -46,7 +46,7 @@
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
 | HOME-02 | P1 / 中 | 待设计 | **常用文件收藏与置顶**。与固定标签分开；跨重启保留，移除、文件失效、清空历史与隐私模式行为明确。 | [HOME-01](#home-01) |
-| FILE-01 | P0 / 中 | 待开发 | **统一文件状态读取**。复用 VFS，按文档和已接管内容版本提供大小、时间、身份依据和可用性。异步、有界、可取消，兼容临时及无时间戳来源，不向 UI 传裸路径。[设计已验收](#file-01)，运行时实现待方案确认。 | — |
+| FILE-01 | P0 / 中 | 待开发（暂不实施） | **统一文件状态读取**。复用 VFS，按文档和已接管内容版本提供大小、时间、身份依据和可用性。异步、有界、可取消，兼容临时及无时间戳来源，不向 UI 传裸路径。[设计已验收](#file-01)，[运行时方案](#file-01-runtime)待明确批准后实施。 | — |
 | FILE-02 | P0 / 中 | 待开发 | **外部变更感知**。窗口重新聚焦、切回标签时合并检查。覆盖原地改写、替换、删除、权限变化；提示刷新或暂忽略，重载保留有效位置。与日志 Tail、Markdown 自动刷新和 gzip 快照协调，不重复刷新。 | FILE-01 |
 | FILE-03 | P1 / 小 | 待开发 | **通用属性**。`Alt+Enter` 补齐文本与 Office；路径、大小、修改时间、格式、编码、已知指纹可查。保留 PDF、EPUB、EXIF 专有属性；未知字段不伪造，不为显示指纹阻塞打开。 | FILE-01 |
 | WS-02 | P1 / 大 | 待开发 | **跨文档双栏分屏**。先并排两个不同的已打开文档，支持调宽、切焦点、交换和退出；快捷键只作用于当前栏。首版不嵌套同文档分屏，不强制跨格式同步滚动。 | WS-01、KEY-01、PERF-01 |
@@ -65,7 +65,27 @@
 
 - **设计已完成**：基线 `ff71435`，用户验收 [ADR-009](adr/009-resource-status-and-content-version.md)（Accepted）与[架构契约 §3.4](architecture.md#resource-status)，提交 `docs(file-01): accept resource status and content version design`。区分已接管基线和外部观察。常规检查不读正文，按需采样上限 128 KiB。缺少可靠版本证明时不混用新旧内容。本次无代码、依赖、数据库或安装包变更。
 - **已核对**：Rust 1.100.1 的 Windows `volume_serial_number()`、`file_index()` 探测均报 `E0658`，首版允许缺少对象身份。现行 VFS 单元测试 8 项、引擎哈希漂移、日志 Tail 轮转和 gzip 历史读取各 1 项通过。
-- **运行时待确认**：按 [20 个场景](adr/009-resource-status-and-content-version.md#scenarios)验证判定规则、版本接管和取消边界。慢设备、同大小替换、10 GB 读取量及性能预算待实测。FILE-02 负责变更提示与刷新协调，FILE-03 负责属性展示。
+
+<a id="file-01-runtime"></a>
+#### FILE-01 运行时实现方案 · 2026-12-17
+
+**暂不实施。** 本次仅保存基于 `328eb37` 的方案。待用户明确批准开工后，按一个只读切片打通 Core → VFS → Engine → Tauri → TypeScript。沿用[架构契约 §3.4](architecture.md#resource-status)的六种可用性和五种变化结果。无新增依赖、crate、常驻线程、原生 SDK 或 SQLite 迁移。
+
+| 接入点 | 拟议改动与边界 |
+| --- | --- |
+| Core / VFS | 在 `omniview-core/src/resource_status.rs` 定义 `ResourceObservation` 和来源能力，在 `document.rs` 为 `ResourceHandle` 增加带取消参数的 `observe_resource` 默认实现，保留 `live_stat`。仅有缓存大小时不声明实时能力。`omniview-vfs/src/local_fs.rs` 读取当前元数据并区分访问错误，Windows 对象身份允许缺失。 |
+| Engine | 在 `OpenDocSession` 保留轻量 `ResourceBaseline`、内容代次和观察顺序。`engine/resource_status.rs` 负责比较、合并和取消。`fingerprint.rs` 复用现有指纹算法，按当前读取器实际长度定位尾部，采样前后复核，短读或漂移时丢弃。常规检查读正文 0 B，单次复核最多 128 KiB，不触发全量哈希。 |
+| 内容接管 | 首代为 1。通过 `DocumentSession` 的可选默认方法提供已接管版本证据。文本 `session.rs` 仅在 Tail 成功接管新字节后递增并同步基线。编码切换也会改变 `content_rev`，不能直接复用它。查询、忽略、哈希归并及重载失败均不换代。成功重开按新 `doc_id` 隔离，gzip 只观察原件。 |
+| IPC / 桌面 | 在引擎 `engine/ipc.rs` 声明 `doc_get_resource_status`，由 Tauri `commands/doc.rs` 异步转发并在 `lib.rs` 注册。仅接收有权访问的活动 `docId` 和全局唯一非零 `requestId`，准入和交付时均核权。`docClient.docGetResourceStatus` 使用 `nextEngineRequestId()` 分配的编号。 |
+| 契约生成 | 由 `omniview-wiring/examples/ipc_contract.rs` 导出 `ResourceStatus`、命令映射与真实调用，`CoreCommandMap` 预计从 20 项增至 21 项。按 [ADR-005](adr/005-rust-owned-ipc-contracts.md) 生成 `generated/core.ts`，同步 IPC 文档和工程契约统计。 |
+
+**传输与失败处理**：请求使用 camelCase，响应字段和枚举值拟用 snake_case。时间对外使用 UTC Unix 毫秒，内部保留来源精度。未知或超出 JS 安全整数的可选数值为 `null`。元数据可用性与正文访问分别报告，弱证据相同不能令 `continuity_verified` 为真。来源缺失、权限变化等返回结构化状态；无效会话、未授权调用、取消、超时或过载沿用 `AppError` 和结构化原因，不新增错误枚举，不暴露原生路径或底层身份。
+
+**调度预算（建议初值，未实测）**：复用 `WorkScheduler` 后台优先级。每引擎最多执行 1 个状态检查、等待 8 个，每次共享检查最多 16 个订阅者，单请求等待上限 1,500 ms。同会话、同代次、同来源及权限、校验要求相容时才合并。逐请求取消，最后一个订阅者离开或文档关闭时取消底层任务。超时后仍阻塞的 I/O 继续占用名额，返回时复核有效性并丢弃过期结果。空闲不轮询。
+
+**实施后验收**：按 [20 个场景](adr/009-resource-status-and-content-version.md#scenarios)覆盖变化判定、采样漂移、弱证据、Tail 与编码切换、gzip 隔离、队列饱和、独立取消和重载竞争。以计数读取器验证 10 GB 逻辑资源的读取上限，另测慢设备、同大小替换和 Release 资源开销。`kernel_tests.rs` 覆盖并发和生命周期，`ipcContract.test.ts` 验证真实请求、空值、精度与错误。执行 `pnpm --dir apps/desktop ipc:generate` 后按[工程契约 §8](../AGENTS.md)运行标准检查。真实多视图随工作区功能补测。
+
+本切片不接入 UI 或文件监听。FILE-02 负责变更提示与刷新协调，FILE-03 负责属性展示，OPEN-01 负责临时资源提供者。
 
 <a id="text"></a>
 ## 3. 文本、代码与历史日志
