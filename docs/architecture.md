@@ -179,7 +179,7 @@ pub trait VfsWriter: Send + Sync {
 
 > **分层安全读取策略（防 Windows 占锁与外部截断崩溃）**：
 > - `< 4 MB` 文件一次性读入内存并**立即关闭文件句柄**（Windows 下不阻塞外部编辑器保存或删除）。
-> - `>= 4 MB` 大文件采用带共享读写权限的分块 `open_seekable_reader()` + 64 KB 分块 LRU 页缓存，并通过 `live_stat` 轮询 `mtime/size` 变更、通知外壳提示重载。现行实现不使用 `mmap`。
+> - `>= 4 MB` 大文本通过共享读写的 `open_seekable_reader()` 分块读取，采用 64 KB 分块 LRU 页缓存。现有 `text.poll_tail` 服务于文本 Tail 和 Markdown 刷新，`live_stat` 默认实现可能只有打开时的大小。`DocumentExternalModified` 仅有事件定义，通用状态查询的目标契约见[§3.4](#resource-status)。现行实现不使用 `mmap`。
 
 ### 2.2 平台宿主注入 (`PlatformHost`)、事件流 (`EventSink`) 与任务取消 (`CancelToken`)
 
@@ -706,6 +706,29 @@ pub struct AppError {
 | 保存与恢复 | 最近有效主动操作决定文件默认进度。引擎与存储仲裁已写和待写现场，归并方向不能改变结果。版本化快照分别恢复视图，不保存运行时句柄或授权；清空后旧写入不能回填。 |
 
 WS-01 只记录设计。可见集合、跨窗通信、编号分配、新快照序列化和容量均未定义新接口；涉及 IPC 时须先修订本契约并按 ADR-005 生成和校验类型。设计推演见 [ADR-008 §9](adr/008-workspace-and-document-session-model.md#scenarios)，设计验收见[总表记录](phase1-roadmap.md#ws-01-review)，后续实施见[工作区任务](phase1-roadmap.md#shell)。
+
+<a id="resource-status"></a>
+### 3.4 统一资源状态与内容版本（ADR-009）
+
+**目标契约（Accepted）**，详见 [ADR-009](adr/009-resource-status-and-content-version.md)。当前 `doc_open` 返回打开时的元数据和已知身份，`LiveResourceStat` 提供大小及可选的创建、修改时间。以下查询尚未注册，现行 `doc_open`、`doc_invoke`、事件、FFI 和存储格式均不变。
+
+拟由无头引擎提供通用只读命令 `doc_get_resource_status(doc_id, request_id) → Result<ResourceStatus, AppError>`。只接受调用方有权访问的活动会话和引擎内唯一的非零请求号，适用 [§3.1](#engine-dispatch) 的取消规则。不得接受 URI、路径或客户端提供的基线。前端按请求上下文关联响应；授权在准入与交付时均须有效。
+
+| 目标响应字段 | 语义及约束 |
+| --- | --- |
+| `doc_id`、`content_generation` | 本次比较所针对的已接管会话和内容代次，合起来标识基线。查询本身不推进代次。不能用来证明外部文件仍未变化。 |
+| `availability` | 本次来源元数据的可用性。`Available` 观察成功，`Missing` 明确不存在，`AccessDenied` 明确拒绝，`TemporarilyUnavailable` 已知暂时不可用，`Unsupported` 来源不支持该检查，`Unknown` 原因未明。 |
+| `read_access` | 正文访问证据，使用同组状态值。未探测为 `Unknown`，不能从元数据成功推导可读，也不为填充此字段额外读取正文。 |
+| `size_bytes`、`modified_at`、`created_at` | 本次观测来源的字节数和 UTC Unix 时间（拟按毫秒展示），未知为 `null`，零长度为 0。内部保留来源时间精度，不用展示值比较版本。数值须能按 §3.1 安全传输，超出安全整数的可选值留空，不截断或舍入为精确字节数。 |
+| `capabilities` | 声明来源是否支持实时状态、固定快照、有界采样、对象身份、可靠内容版本。描述支持的能力，不代表本次已取得相应证据。 |
+| `change` | 相对基线的结论：`NoChangeObserved`、`Modified`、`Replaced`、`MetadataChanged` 或 `Indeterminate`。证据优先级见 [ADR-009 §3](adr/009-resource-status-and-content-version.md#comparison)。 |
+| `continuity_verified` | 仅当有可靠证据证明本次观察与基线对应相同内容、未发生已知对象替换时为真。弱证据一致、来源不可查、采样漂移均为假。即使为真，也须在复用时核对实际读取对象、配置和授权。 |
+
+对象身份 `object_identity` 与来源版本 `source_revision` 为引擎内部可选证据，仅在来源承诺的范围内比较。`file_id`、`canonical_key` 仍按现有身份流程维护。响应不暴露原生句柄、底层对象标识、路径、正文、凭证或原始系统错误。固定快照本身为唯一来源时报告该快照；gzip 等派生视图查询原件。
+
+**失败与隔离**：来源探测失败仍可返回结构化观察，缺少可比证据时变化为 `Indeterminate`。无效会话、调用未授权、取消、过载和超时走现有操作错误或取消通道，不伪造文件状态。引擎按文档和内容代次合并兼容检查，逐请求取消；提交与交付时拒绝失效结果。查询不改阅读基线、历史、授权或缓存归属，也不自行触发重载。
+
+实现前确认 DTO 字段编码、错误映射和并发预算，再按 [ADR-005](adr/005-rust-owned-ipc-contracts.md) 从 Rust 生成客户端类型并验证。常规查询不读正文，按需快速采样上限 128 KiB，不同步扫描整份大文件。
 
 ---
 
