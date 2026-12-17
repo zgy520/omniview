@@ -191,7 +191,13 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const row = await screen.findByTestId('log-line-0');
     expect(row.textContent!.length).toBeGreaterThan(8000);
     expect(await screen.findByTestId('log-bookmarks-panel')).toBeInTheDocument();
+    const first = row.querySelector('[data-source-content]')!;
+    const second = screen.getByTestId('log-line-1').querySelector('[data-source-content]')!;
+    document.getSelection()!.setBaseAndExtent(first, 0, second, second.childNodes.length);
+    fireEvent(document, new Event('selectionchange'));
+    await waitFor(() => expect(screen.getByTestId('text-source-position')).toHaveAccessibleName(/Visible part only · 2 lines · 8,171 characters selected/));
     assertNoLayoutViolations();
+    document.getSelection()!.removeAllRanges();
 
     fireEvent.contextMenu(row, { clientX: 40, clientY: 40 });
     fireEvent.click(await screen.findByTestId('ctx-inspect-line'));

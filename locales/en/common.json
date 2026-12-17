@@ -138,6 +138,13 @@
     "no_file": "No file open",
     "viewer_kind_label": "Type: {kind}",
     "line_pos": "Ln {line}",
+    "line_column": "Ln {line}, Col {column}",
+    "selection_chars": "{count, plural, one {# character selected} other {# characters selected}}",
+    "selection_short": "{count, plural, one {# char} other {# chars}}",
+    "selection_lines": "{count, plural, one {# line} other {# lines}}",
+    "selection_filtered": "Filtered",
+    "selection_partial": "Visible part only",
+    "selection_hint": "Columns and characters count Unicode code points. Tabs and line breaks count as one each. Soft wraps do not count.",
     "bar_label": "Status Bar"
   },
   "menu": {

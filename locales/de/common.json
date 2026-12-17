@@ -138,6 +138,13 @@
     "no_file": "Keine Datei geöffnet",
     "viewer_kind_label": "Typ: {kind}",
     "line_pos": "Zl. {line}",
+    "line_column": "Zl. {line}, Sp. {column}",
+    "selection_chars": "{count, number} Zeichen ausgewählt",
+    "selection_short": "{count, number} Zeichen",
+    "selection_lines": "{count, plural, one {# Zeile} other {# Zeilen}}",
+    "selection_filtered": "Gefiltert",
+    "selection_partial": "Nur sichtbarer Teil",
+    "selection_hint": "Spalten und Zeichen werden in Unicode-Codepunkten gezählt. Tabulatoren und Zeilenenden zählen je einmal, automatische Umbrüche nicht.",
     "bar_label": "Statusleiste"
   },
   "menu": {

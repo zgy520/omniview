@@ -138,6 +138,13 @@
     "no_file": "ファイル未選択",
     "viewer_kind_label": "形式: {kind}",
     "line_pos": "{line} 行目",
+    "line_column": "{line} 行目、{column} 列目",
+    "selection_chars": "{count, number} 文字を選択",
+    "selection_short": "{count, number} 文字",
+    "selection_lines": "{count, number} 行",
+    "selection_filtered": "絞り込み結果",
+    "selection_partial": "表示部分のみ",
+    "selection_hint": "列と文字数は Unicode コードポイント単位です。タブと改行は各 1 文字とし、自動折り返しは含みません。",
     "bar_label": "ステータスバー"
   },
   "menu": {

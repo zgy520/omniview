@@ -138,6 +138,13 @@
     "no_file": "未打开文件",
     "viewer_kind_label": "格式：{kind}",
     "line_pos": "第 {line} 行",
+    "line_column": "第 {line} 行，第 {column} 列",
+    "selection_chars": "已选 {count, number} 个字符",
+    "selection_short": "{count, number} 字符",
+    "selection_lines": "{count, number} 行",
+    "selection_filtered": "筛选结果",
+    "selection_partial": "仅可见部分",
+    "selection_hint": "列和字符按 Unicode 码点计算。Tab 和逻辑换行各计 1，自动折行不计。",
     "bar_label": "状态栏"
   },
   "menu": {

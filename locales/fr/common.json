@@ -138,6 +138,13 @@
     "no_file": "Aucun fichier ouvert",
     "viewer_kind_label": "Type : {kind}",
     "line_pos": "Lig. {line}",
+    "line_column": "Lig. {line}, col. {column}",
+    "selection_chars": "{count, plural, one {# caractère sélectionné} other {# caractères sélectionnés}}",
+    "selection_short": "{count, number} car.",
+    "selection_lines": "{count, plural, one {# ligne} other {# lignes}}",
+    "selection_filtered": "Résultats filtrés",
+    "selection_partial": "Partie visible seule",
+    "selection_hint": "Colonnes et caractères en points de code Unicode. Chaque tabulation ou fin de ligne compte pour un, les retours automatiques ne comptent pas.",
     "bar_label": "Barre d'état"
   },
   "menu": {

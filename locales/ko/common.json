@@ -138,6 +138,13 @@
     "no_file": "열린 파일 없음",
     "viewer_kind_label": "형식: {kind}",
     "line_pos": "{line}행",
+    "line_column": "{line}행 {column}열",
+    "selection_chars": "{count, number}자 선택",
+    "selection_short": "{count, number}자",
+    "selection_lines": "{count, number}줄",
+    "selection_filtered": "필터 결과",
+    "selection_partial": "표시된 부분만",
+    "selection_hint": "열과 글자 수는 유니코드 코드 포인트 단위입니다. 탭과 줄 바꿈은 각각 한 글자로 계산하며 자동 줄 바꿈은 제외합니다.",
     "bar_label": "상태 표시줄"
   },
   "menu": {

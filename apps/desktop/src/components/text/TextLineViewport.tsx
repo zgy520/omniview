@@ -435,6 +435,7 @@ export function TextLineViewport({
         const expandedLine = expandedLines?.[line.line_number];
         const effectiveText = expandedLine ? expandedLine.text : line.text;
         const effectiveTruncated = expandedLine ? expandedLine.truncated : line.truncated;
+        const clippedStart = expandedLine?.clippedStart ?? line.clipped_start;
         const activeTarget =
           activeHit && activeHit.lineNumber === line.line_number
             ? expandedLine?.highlightRange
@@ -590,7 +591,7 @@ export function TextLineViewport({
                   wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-all' : 'whitespace-pre'
                 }`}
               >
-                {expandedLine?.clippedStart && (
+                {clippedStart && (
                   <span
                     data-testid={`line-clipped-start-${line.line_number}`}
                     className="me-1 select-none font-mono text-[11px] text-[var(--ov-muted)]"
@@ -598,7 +599,14 @@ export function TextLineViewport({
                     …
                   </span>
                 )}
-                {segments
+                <span
+                  key={`${isFilterActive}:${clippedStart ? 'fragment' : 'prefix'}`}
+                  data-source-content={line.line_number}
+                  data-clipped-start={clippedStart || undefined}
+                  data-truncated={effectiveTruncated || undefined}
+                  data-gap-after={row.collapsed || !!expandedCtx || undefined}
+                >
+                  {segments
                   ? segments.map((seg, idx) =>
                       seg.kind === 'search' ? (
                         <mark
@@ -680,6 +688,7 @@ export function TextLineViewport({
                           bracketCtx,
                         );
                       })()}
+                </span>
                 {effectiveTruncated && (
                   <>
                     <button
@@ -706,7 +715,7 @@ export function TextLineViewport({
                       </span>
                     ) : (
                       onLoadMoreLine &&
-                      !expandedLine?.clippedStart && (
+                      !clippedStart && (
                         <button
                           type="button"
                           data-testid={`line-load-more-${line.line_number}`}

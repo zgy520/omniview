@@ -16,9 +16,55 @@ import type { MarkdownWidthMode, TextViewMode } from '../../types/text';
 import type { TextDocumentInfo } from '../../types/engine';
 import type { TextAdaptiveCapabilities } from './utils/textDocumentProfile';
 import type { EncodingGroup } from './utils/textViewerHelpers';
+import { useTextSelectionStats } from './useTextSelectionStats';
+
+function SourcePosition({ scroller, filtered, fallback }: {
+  scroller: RefObject<HTMLDivElement | null>;
+  filtered: boolean;
+  fallback: number;
+}) {
+  const { t, i18n } = useTranslation('common');
+  const stats = useTextSelectionStats(scroller, filtered);
+  const line = (stats?.line ?? fallback).toLocaleString(i18n.language);
+  const column = stats?.column?.toLocaleString(i18n.language);
+  const position = column ? t('status.line_column', { line, column }) : t('status.line_pos', { line });
+  const selection = stats?.characters ? t('status.selection_chars', { count: stats.characters }) : '';
+  const lines = stats && stats.lines > 1 ? t('status.selection_lines', { count: stats.lines }) : '';
+  const scope = selection && [
+    stats?.partial && t('status.selection_partial'),
+    filtered && t('status.selection_filtered'),
+  ].filter(Boolean).join(' · ');
+  const summary = [scope, lines, selection].filter(Boolean).join(' · ');
+  const label = [position, summary, t('status.selection_hint')].filter(Boolean).join(' · ');
+  const compactScope = stats?.partial ? t('status.selection_partial') : scope;
+
+  return (
+    <span
+      data-testid="text-source-position"
+      className="ov-num block min-w-0 max-w-full w-[24ch] truncate font-mono text-[11px] sm:w-[38ch] xl:w-[52ch]"
+      title={label}
+      aria-label={label}
+    >
+      <span className={column ? 'hidden xl:inline' : undefined}>{position}</span>
+      {column && <span className="xl:hidden">{line}:{column}</span>}
+      {selection && (
+        <>
+          <span className="hidden xl:inline"> · {summary}</span>
+          <span className="xl:hidden">
+            {compactScope && ` · ${compactScope}`}
+            {lines && <span className="hidden sm:inline"> · {lines}</span>}
+            {' · '}{t('status.selection_short', { count: stats?.characters })}
+          </span>
+        </>
+      )}
+    </span>
+  );
+}
 
 export interface TextViewerControlsProps {
   docId?: number;
+  sourceScroller?: RefObject<HTMLDivElement | null>;
+  filtered?: boolean;
   info: TextDocumentInfo | null;
   wrap: boolean;
   viewMode: TextViewMode;
@@ -69,6 +115,8 @@ export interface TextViewerControlsProps {
 
 export function TextViewerControls({
   docId,
+  sourceScroller,
+  filtered = false,
   info,
   wrap,
   viewMode,
@@ -438,7 +486,14 @@ export function TextViewerControls({
             ? t('text_viewer.indexing_badge')
             : t('text_viewer.line_count', { count: totalLines, formatted: formattedLineCount })}
         </span>
-        {(viewMode === 'source' || viewMode === 'csv_table') && (
+        {isSourceView && sourceScroller ? (
+          <SourcePosition
+            key={`${docId}:${info?.encoding}:${filtered}`}
+            scroller={sourceScroller}
+            filtered={filtered}
+            fallback={displayLineNumber ?? startLine + 1}
+          />
+        ) : (isSourceView || viewMode === 'csv_table') && (
           <span className="ov-num font-mono text-[11px]">
             {t('status.line_pos', { line: displayLineNumber ?? startLine + 1 })}
           </span>

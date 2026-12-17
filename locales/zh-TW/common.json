@@ -138,6 +138,13 @@
     "no_file": "未開啟檔案",
     "viewer_kind_label": "格式：{kind}",
     "line_pos": "第 {line} 行",
+    "line_column": "第 {line} 行，第 {column} 欄",
+    "selection_chars": "已選 {count, number} 個字元",
+    "selection_short": "{count, number} 字元",
+    "selection_lines": "{count, number} 行",
+    "selection_filtered": "篩選結果",
+    "selection_partial": "僅可見部分",
+    "selection_hint": "欄和字元依 Unicode 碼位計算。Tab 和邏輯換行各計 1，自動折行不計。",
     "bar_label": "狀態列"
   },
   "menu": {

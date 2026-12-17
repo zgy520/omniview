@@ -20,6 +20,7 @@ import { isIgnoreFile as detectIgnoreFile } from './text/utils/ignoreRules';
 import type { HighlightRule } from './text/utils/logHighlight';
 import { printMarkdownArticle } from './text/utils/markdownPrint';
 import { groupStackTraces } from './text/utils/stackTraceFold';
+import { readSourceSelection, restoreSourceSelection, type SourceSelection } from './text/utils/textSelectionStats';
 import { resolveSyntaxLanguage, type SyntaxLanguage } from './text/utils/syntaxHighlight';
 import { resolveTextAdaptiveCapabilities } from './text/utils/textDocumentProfile';
 import {
@@ -172,6 +173,13 @@ export function TextViewer({
   }, []);
   const [viewMode, setViewMode] = useState<TextViewMode>(savedView?.viewMode ?? 'source');
   const [selectedWord, setSelectedWord] = useState<string>('');
+  const pendingWordSelection = useRef<SourceSelection | null>(null);
+  useLayoutEffect(() => {
+    if (pendingWordSelection.current) {
+      restoreSourceSelection(pendingWordSelection.current);
+      pendingWordSelection.current = null;
+    }
+  }, [selectedWord]);
   const [viewportHeight, setViewportHeight] = useState<number>(600);
   const [viewportWidth, setViewportWidth] = useState<number>(0);
   const [focusedLine, setFocusedLine] = useState<TextLineSlice | null>(null);
@@ -2154,6 +2162,8 @@ export function TextViewer({
       {/* Document-Specific Toolbar & Status Bar Controls */}
       <TextViewerControls
         docId={tab.doc_id}
+        sourceScroller={viewMode === 'source' && !switchingEncoding ? scrollRef : undefined}
+        filtered={searchFilter.isFilterActive}
         info={info}
         wrap={wrap}
         viewMode={viewMode}
@@ -2440,12 +2450,16 @@ export function TextViewer({
               ref={scrollRef}
               tabIndex={-1}
               onScroll={handleScroll}
-              onMouseUp={() => {
-                const sel = window.getSelection()?.toString().trim() ?? '';
-                if (/^[A-Za-z_$][A-Za-z0-9_$]{1,63}$/.test(sel)) {
-                  setSelectedWord(sel);
-                } else if (selectedWord) {
-                  setSelectedWord('');
+              onMouseUp={(event) => {
+                if (viewMode !== 'source') return;
+                const selection = readSourceSelection(event.currentTarget);
+                const text = selection && selection.start.row === selection.end.row &&
+                  selection.end.offset - selection.start.offset <= 2048
+                  ? document.getSelection()?.toString().trim() ?? '' : '';
+                const word = /^[A-Za-z_$][A-Za-z0-9_$]{1,63}$/.test(text) ? text : '';
+                if (word !== selectedWord) {
+                  pendingWordSelection.current = selection;
+                  setSelectedWord(word);
                 }
               }}
               data-testid="text-virtual-scroller"
@@ -2502,6 +2516,7 @@ export function TextViewer({
                     />
                   ) : (
                     <TextLineViewport
+                      key={`${tab.doc_id}:${info?.encoding}`}
                       displayRows={displayRows}
                       isFilterActive={searchFilter.isFilterActive}
                       filterSummary={searchFilter.filterSummary}
