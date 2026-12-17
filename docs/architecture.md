@@ -532,6 +532,7 @@ pub struct AppError {
 
 ## 3. 无头引擎 API、IPC 与跨端桥接规范
 
+<a id="engine-dispatch"></a>
 ### 3.1 单一核心门面 + 双轨分发 + 多壳映射原则（ADR-001）
 
 **IPC 类型来源与回归（[ADR-005](adr/005-rust-owned-ipc-contracts.md)）**：`doc_open` / `text.read_viewport` 首批采用 Rust DTO 单一来源，经默认关闭的 `ipc-contract` 开发 feature 导出 TypeScript 与动作映射。生成结果入库，CI 只读检查漂移；真实客户端请求经开发用 Rust runner 执行实际引擎并序列化响应，覆盖运输边界而非 mock 业务方法。Tauri 外层 camelCase、格式 payload snake_case 与既有响应保持兼容。JSON 大整数仍为 `number`，精确往返限定 JavaScript 安全整数范围；不在本切片改用字符串或 bigint。
@@ -582,7 +583,7 @@ pub struct AppError {
       - **EPUB 章节路由**（[ADR-006](adr/006-epub-chapter-transport-and-iframe-isolation.md)）：`epub.read_chapter` 只返回章节元数据；正文与出版社 CSS 经 `omniview-epub://<doc_id>/<spine_href>?ov=body`（`text/html; charset=utf-8`）与 `?ov=css`（`text/css; charset=utf-8`）读取，路径必须是本书 spine 条目，带 `Cache-Control: no-store`；书内资源仍为 `omniview-epub://<doc_id>/<archive_path>`。桌面阅读器把每个显示中的章节文档放进独立的 `sandbox="allow-same-origin allow-modals"` iframe（无脚本，书专用 CSP），父页面同源操作其 DOM。
 - **各端零复制映射方式**：
   - **桌面端 Tauri 壳 (`apps/desktop`)**：将核心命令 + `doc_invoke` 透传为 Tauri Commands；大位图、瓦片与内嵌资源严禁走 JSON Base64，强制通过 Tauri Custom Protocol（`omniview-asset://<viewer_kind>/<doc_id>/<sub_path>?...`、`omniview-epub://<doc_id>/<archive_path>[?ov=body|css]`）或原始字节流传输。
-    - **前端状态订阅约定**（`store/appStore.ts`，Zustand）：组件只订阅自己显示的字段，禁止无选择器的 `useAppStore()`；外壳的标签列表用 `useAppStoreEq(s => s.tabs, sameShellTabs)`，只在 `doc_id` / `uri` / `viewer_kind` / `metadata` / `open_ms` 变化时更新，查看器保存阅读状态（`view_state`、`last_anchor`、`zoom_scale`）与后台哈希（`canonical_key`）不重绘外壳。写入值不变时 store 返回原状态（不通知订阅者）。工作区会话只在"打开的 URI 列表 + 当前 URI"变化时保存（关闭窗口/退出时照常保存）。当前查看器由 memo 的 `ActiveViewerHost`（`key=doc_id`）承载：回调稳定，`tab` 取挂载时 store 中的最新对象，之后的保存不再传入——查看器只在挂载或切换文档时读取 `tab` 的保存状态。外壳插槽 Context 值记忆化；视口适配注册表的变化合并到微任务，仅当当前文档的适配能力或当前模式变化时外壳才重绘；命令面板关闭时不构建条目。回归测试 `__tests__/shellRenders.test.tsx` 用 React Profiler 统计外壳与查看器的渲染次数。
+    - **前端状态订阅约定**（`store/appStore.ts`，Zustand）：组件只订阅自己显示的字段，禁止无选择器的 `useAppStore()`；外壳的标签列表用 `useAppStoreEq(s => s.tabs, sameShellTabs)`，只在 `doc_id` / `uri` / `viewer_kind` / `metadata` / `open_ms` 变化时更新，查看器保存阅读状态（`view_state`、`last_anchor`、`zoom_scale`）与后台哈希（`canonical_key`）不重绘外壳。写入值不变时 store 返回原状态（不通知订阅者）。现行工作区会话按打开的 URI 顺序、当前 URI 和固定 URI 集合的变化保存，另有关闭窗口及退出时的保存路径（见 [§3.3](#workspace-model)）。当前查看器由 memo 的 `ActiveViewerHost`（`key=doc_id`）承载：回调稳定，`tab` 取挂载时 store 中的最新对象，之后的保存不再传入——查看器只在挂载或切换文档时读取 `tab` 的保存状态。外壳插槽 Context 值记忆化；视口适配注册表的变化合并到微任务，仅当当前文档的适配能力或当前模式变化时外壳才重绘；命令面板关闭时不构建条目。回归测试 `__tests__/shellRenders.test.tsx` 用 React Profiler 统计外壳与查看器的渲染次数。
   - **未来原生壳（Apple SwiftUI / Android Compose / 其他系统）**：通过 `crates/omniview-ffi`（零三方依赖标准 C ABI，头文件 [`crates/omniview-ffi/include/omniview_ffi.h`](../crates/omniview-ffi/include/omniview_ffi.h)）直接调用同一套精简稳定核心接口（`omniview_engine_create` / `omniview_doc_open` / `omniview_doc_close` / `omniview_doc_invoke` / `omniview_provider_invoke` / `omniview_read_doc_asset` / `omniview_request_cancel`），所有入口强制空指针校验与 `catch_unwind`，直接接收 `OvBytes` 原始资产字节上屏，不经过 WebView，且不被桌面端 `apps/desktop` 链接。现状：共 11 个导出函数（另含 ABI 版本、内存释放与引擎销毁），尚未导出阅读状态、最近文件、书签、偏好、权益与插件命令，引擎创建复用桌面组装根 `create_desktop_engine`；接入原生壳前须补齐并经审批。
 
 ### 3.2 桌面壳平台命令：窗口、托盘与截图（ADR-002）
@@ -685,6 +686,24 @@ pub struct AppError {
 - 上次选中的工具不保存，每次截图开始时没有工具处于选中状态。水印不会自动出现：选中水印工具且 `text` 非空时才铺上。
 
 后续截图切片新增的命令、事件与偏好键，在各切片交付时补入本节。
+
+<a id="workspace-model"></a>
+### 3.3 桌面工作区与文档会话（ADR-008）
+
+**现行契约**（`38674c5`）：桌面 `AppState` 持有共享引擎。一个主工作区通过 `activeDocId` 选择一个主要查看器；PDF、EPUB 的文档内对照由查看器自行管理。`doc_set_active` 只报告一个活动会话或空值。`doc_close` 按整个会话取消任务并清理会话资源，不能用它单独撤销一个视图的工作。请求编号与关闭语义见 [§3.1](#engine-dispatch)，主窗口退出及托盘见 §3.2。
+
+现行 `workspace_session` 偏好保存 `open_uris`（有序 `ResourceUri` 列表）、`active_uri`（可空）及可选 `pinned_uris`。启动优先打开显式传入的文件；恢复时最多取 24 个不同 URI，其余未立即打开的有效候选按需唤醒。`restore_session` 和 `record_recent_files` 分别控制启动恢复与最近记录。清空最近记录与已保存会话不关闭现有标签。文件默认进度仍来自 §4.2 的 `reading_states`，主键为 `(file_id, device_id)`。
+
+**目标约束（Proposed）**：见 [ADR-008 工作区与文档会话](adr/008-workspace-and-document-session-model.md)。下列约束用于评审后续变更，尚未替换上述运行时契约。
+
+| 边界 | 目标约束 |
+| --- | --- |
+| 桌面工作区 | `window_id → pane_id → view_id` 表达窗口、独立标签组和阅读视图；活动视图派生文档目标。格式工具栏随窗格，状态栏随窗口内活动视图。UI 身份与布局不进入无头核心。 |
+| 会话与资源 | 视图绑定可替换的 `doc_id`，独立于地址 `ResourceUri` 及文件身份 `file_id` / `canonical_key`。普通打开按规范 URI 去重，显式副本保留独立现场。按版本、解析配置、权限与能力判定共享，最后一个使用者释放时才关闭会话。 |
+| 调度与事件 | 焦点、可见集合和会话存活分别判断。跨窗口非零请求编号仍须在引擎内唯一；操作结果归属发起视图与有效绑定，过期结果不得转投新焦点。 |
+| 保存与恢复 | 最近主动操作该文件的视图决定默认进度；版本化工作区快照分别恢复各视图。应用范围协调写入、清空与跨窗交接，不持久化运行时句柄。 |
+
+WS-01 只记录设计。可见集合、跨窗通信、编号分配、新快照序列化和容量均未定义新接口；涉及 IPC 时须先修订本契约并按 ADR-005 生成和校验类型。设计推演见 [ADR-008 §9](adr/008-workspace-and-document-session-model.md#scenarios)，实施与验收状态见[总表](phase1-roadmap.md#shell)。
 
 ---
 
