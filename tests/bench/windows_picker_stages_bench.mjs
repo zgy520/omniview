@@ -75,12 +75,19 @@ async function launchAndMeasure(exe) {
   };
 
   const child = spawn(exe, [], { stdio: ['ignore', 'ignore', 'pipe'], env });
-  const tracePromise = new Promise((resolveTrace) => {
-    const rl = createInterface({ input: child.stderr });
-    rl.on('line', (line) => {
-      if (line.includes('omniview_picker_trace')) resolveTrace(line);
-    });
+  const traceLines = [];
+  const traceWaiters = [];
+  const rl = createInterface({ input: child.stderr });
+  rl.on('line', (line) => {
+    if (line.includes('omniview_picker_trace')) {
+      if (traceWaiters.length) traceWaiters.shift()(line);
+      else traceLines.push(line);
+    }
   });
+  const nextTrace = () => {
+    if (traceLines.length) return Promise.resolve(traceLines.shift());
+    return new Promise((resolve) => traceWaiters.push(resolve));
+  };
 
   try {
     // Attach to the WebView2 DevTools target once it is published.
@@ -157,26 +164,29 @@ async function launchAndMeasure(exe) {
 
     // Send Ctrl+O through the DevTools input pipeline; record the key-down wall clock.
     const key = { key: 'o', code: 'KeyO', windowsVirtualKeyCode: 79, nativeVirtualKeyCode: 79, modifiers: 2 };
-    const keydownMs = Date.now();
-    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key });
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
 
-    const traceLine = await Promise.race([
-      tracePromise,
-      sleep(30000).then(() => null),
-    ]);
-    if (!traceLine) throw new Error('picker trace line did not arrive within 30 s');
+    const pickOnce = async () => {
+      const keydownMs = Date.now();
+      await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
+      const traceLine = await Promise.race([nextTrace(), sleep(30000).then(() => null)]);
+      if (!traceLine) throw new Error('picker trace line did not arrive within 30 s');
+      let trace;
+      try {
+        trace = JSON.parse(traceLine).omniview_picker_trace;
+      } catch {
+        throw new Error(`unparsable trace line: ${traceLine.slice(0, 200)}`);
+      }
+      const stages = { keydown_ms: keydownMs, started_unix_ms: trace.started_unix_ms };
+      stages.keydown_to_command_ms = round2(keydownMs - trace.started_unix_ms);
+      for (const [name, ms] of trace.stages_ms) stages[name] = ms;
+      return stages;
+    };
 
-    let trace;
-    try {
-      trace = JSON.parse(traceLine).omniview_picker_trace;
-    } catch {
-      throw new Error(`unparsable trace line: ${traceLine.slice(0, 200)}`);
-    }
-    const stages = { keydown_ms: keydownMs, started_unix_ms: trace.started_unix_ms };
-    stages.keydown_to_command_ms = round2(keydownMs - trace.started_unix_ms);
-    for (const [name, ms] of trace.stages_ms) stages[name] = ms;
-    return stages;
+    const first = await pickOnce();
+    await sleep(400);
+    const reopen = await pickOnce();
+    return { first, reopen };
   } finally {
     try {
       ws?.close();
@@ -200,11 +210,11 @@ async function main() {
   const samples = [];
   for (let i = 0; i < runs; i++) {
     try {
-      const sample = await launchAndMeasure(resolve(args.exe));
-      samples.push(sample);
+      const { first, reopen } = await launchAndMeasure(resolve(args.exe));
+      samples.push({ first, reopen });
       console.log(
-        `  Run ${i + 1}/${runs}: keydown->command=${sample.keydown_to_command_ms} ms | ` +
-          `visible=${sample.dialog_visible} ms | foreground=${sample.dialog_foreground} ms`,
+        `  Run ${i + 1}/${runs}: first visible=${first.dialog_visible} ms | ` +
+          `reopen visible=${reopen.dialog_visible} ms | first return=${first.command_done} ms`,
       );
     } catch (err) {
       console.log(`  Run ${i + 1}/${runs}: FAILED — ${err.message}`);
@@ -227,21 +237,23 @@ async function main() {
     'command_done',
   ];
   const summary = {};
-  for (const key of keys) {
-    const values = samples.map((s) => s[key]).filter((v) => typeof v === 'number');
-    if (values.length) {
-      summary[key] = {
-        p50: percentile(values, 50),
-        p95: percentile(values, 95),
-        min: round2(Math.min(...values)),
-        max: round2(Math.max(...values)),
-      };
+  for (const phase of ['first', 'reopen']) {
+    for (const key of keys) {
+      const values = samples.map((s) => s[phase][key]).filter((v) => typeof v === 'number');
+      if (values.length) {
+        summary[`${phase}_${key}`] = {
+          p50: percentile(values, 50),
+          p95: percentile(values, 95),
+          min: round2(Math.min(...values)),
+          max: round2(Math.max(...values)),
+        };
+      }
     }
   }
 
   console.log('\n=== Native Picker Stage Summary (P50/P95, ms) ===');
   for (const [key, stats] of Object.entries(summary)) {
-    console.log(`  ${key.padEnd(24)} P50 ${String(stats.p50).padStart(8)} | P95 ${String(stats.p95).padStart(8)}`);
+    console.log(`  ${key.padEnd(30)} P50 ${String(stats.p50).padStart(8)} | P95 ${String(stats.p95).padStart(8)}`);
   }
 
   if (args.out) {
