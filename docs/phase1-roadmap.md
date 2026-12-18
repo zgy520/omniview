@@ -393,6 +393,23 @@
 
 预初始化不得拖慢启动或抢占窗口焦点。若绝对目标不可达，如实记录瓶颈，不通过改默认入口规避。
 
+**P0 分段测量工具（2026-12-18 已提交）**：桌面壳新增 [picker_trace](../apps/desktop/src-tauri/src/picker_trace.rs)，仅在 `OMNIVIEW_PICKER_TRACE` 环境变量下记录命令进入、阻塞线程调度、插件调用边界与原生 `#32770` 对话框创建/可见/前台时间戳；watcher 观察到位后自动 `WM_CLOSE` 关闭对话框，使 `pick_file_uris` 返回并向 stderr 输出一行 JSON，不记录路径、URI 或正文。[驱动脚本](../tests/bench/windows_picker_stages_bench.mjs) 经 DevTools 协议发送 `Ctrl+O`，将按键时刻与壳内时间戳对齐，报告各段 P50/P95。QA 构建通过 `additionalBrowserArgs` 固化调试端口（`target/picker-p0-qa.conf.json`，不入库）。
+
+**P0 分段实测（2026-12-18）**：QA Release（`.qa` 标识，隔离配置，无调试端口对选择框的影响），新进程首开 5 次，从壳内命令进入起计，单位 ms，P50/P95。
+
+| 阶段 | P50 | P95 | 说明 |
+| --- | ---: | ---: | --- |
+| keydown → command_entry | −3.52 | −2.57 | 负值来自两进程时钟偏差，实际 ≈0；IPC 可忽略 |
+| command_entry | 0 | 0 | 锚点 |
+| blocking_start | 0.04 | 0.15 | tokio 阻塞线程调度，可忽略 |
+| plugin_call | 0.04 | 0.15 | 插件调用边界 |
+| dialog_created | 8.53 | 11.09 | STA 线程 + `CoCreateInstance` + 窗口创建 |
+| dialog_foreground | 45.26 | 47.77 | 对话框取得前台焦点 |
+| dialog_visible | 224.88 | 226.75 | `IsWindowVisible` 变真 |
+| plugin_return | 329.86 | 336.07 | 含自动关闭后的析构，非打开耗时 |
+
+**P0 结论**：快捷键、IPC、阻塞线程调度与插件调用链合计 ≈0–10 ms，**不是瓶颈**；主要耗时集中在 `dialog_created → dialog_visible` 的约 216 ms，即 `IFileOpenDialog::Show` 内部初始化（Shell/COM 初始化、目录枚举、历史位置恢复与 Shell 扩展）。据此，P1（直接 `IFileOpenDialog`）与 P2（复用 STA 线程）预期收益有限，**优先投入 P4（Shell 扩展/目录枚举/历史）与 P3（空闲预初始化）**。原始报告 `tests/.generated/bench/picker_stages.json` 不入库。计时口径与历史 815 ms / 103 ms 探针不同，仅用于归因，不作为绝对目标比对。
+
 **同机轻量选择框 A/B（历史对照，该方案已撤回）**：Windows 11 22631，i5-14500HX，原生 A 与轻量 B 使用相同独立 QA 标识、预置空白测试标记、独立 WebView2 配置和临时目录，无调试端口。每组 10 对新进程，AB/BA 各 5 对，启动后等待约 1.6 或 4.6 秒，首次输入后取消，间隔约 350 ms 重开。下表从发送 `Ctrl+O` 到收到测试字符，单位 ms。A 观察前台原生编辑框并确认字符长度，B 用 Windows UI Automation 找到可见筛选框并确认实际值。包含轮询耗时，不能等同于屏幕首帧时间或列完文件的时间。
 
 | 场景 | 原生 P50/P95/最大 | 轻量 P50/P95/最大 | 每对缩短中位数 | 轻量更快 |

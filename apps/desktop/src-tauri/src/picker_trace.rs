@@ -125,10 +125,14 @@ fn observe_dialog_window(
         fn IsWindowVisible(hwnd: Hwnd) -> i32;
         fn GetWindowThreadProcessId(hwnd: Hwnd, process_id: *mut u32) -> u32;
         fn GetForegroundWindow() -> Hwnd;
+        fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
     }
+
+    const WM_CLOSE: u32 = 0x0010;
 
     struct Scan {
         pid: u32,
+        hwnd: Hwnd,
         created: bool,
         visible: bool,
         foreground: bool,
@@ -148,6 +152,9 @@ fn observe_dialog_window(
         if win_pid != state.pid {
             return 1;
         }
+        if state.hwnd.is_null() {
+            state.hwnd = hwnd;
+        }
         state.created = true;
         if IsWindowVisible(hwnd) != 0 {
             state.visible = true;
@@ -158,19 +165,25 @@ fn observe_dialog_window(
         1
     }
 
-    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    let started = Instant::now();
+    let deadline = started + std::time::Duration::from_secs(30);
+    let mut dialog_hwnd: Hwnd = std::ptr::null_mut();
     let mut created_at = 0.0f64;
     let mut visible_at = 0.0f64;
     let mut foreground_at = 0.0f64;
     while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
         let mut state = Scan {
             pid: std::process::id(),
+            hwnd: std::ptr::null_mut(),
             created: false,
             visible: false,
             foreground: false,
         };
         unsafe {
             let _ = EnumWindows(visit, &mut state as *mut Scan as isize);
+        }
+        if !state.hwnd.is_null() {
+            dialog_hwnd = state.hwnd;
         }
         let now = origin.elapsed().as_secs_f64() * 1000.0;
         if state.created && created_at == 0.0 {
@@ -182,7 +195,18 @@ fn observe_dialog_window(
         if state.foreground && foreground_at == 0.0 {
             foreground_at = now;
         }
-        if created_at != 0.0 && visible_at != 0.0 && foreground_at != 0.0 {
+        // Close the dialog as soon as it has been observed visible (and foreground, when it
+        // reaches it) so `pick_file_uris` returns and the trace can be printed. This runs only
+        // under `OMNIVIEW_PICKER_TRACE`.
+        if visible_at != 0.0
+            && (foreground_at != 0.0
+                || Instant::now() - started >= std::time::Duration::from_secs(3))
+        {
+            if !dialog_hwnd.is_null() {
+                unsafe {
+                    let _ = PostMessageW(dialog_hwnd, WM_CLOSE, 0, 0);
+                }
+            }
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
