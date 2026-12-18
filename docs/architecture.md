@@ -557,11 +557,13 @@ pub struct AppError {
 
 **桌面保存摘录契约**：`text_save_excerpt_file` 的请求与响应归属 `apps/desktop/src-tauri`，由默认关闭的桌面 `ipc-contract` feature 导出到 `src/generated/desktop/`，与无头生成器通过 `ipc:generate` / `ipc:check` 顺序组合；wiring 不依赖桌面壳。命令继续接收扁平 camelCase 参数；`source` 与 `options` 在壳边界保持 JSON，由原有 `text.build_excerpt` 校验具体语义，`options` 可省略或 null，其余参数必传（客户端 `maxLines` 默认 10000）。保存对话框取消返回完整零值响应，保存成功返回实际统计，写入失败及拒绝覆盖源文件保留原错误行为。文件选择与写入仅在桌面壳处理，回归通过固定沙箱替换选择器，执行真实引擎与同一保存适配器。
 
-**通用文档管理契约**：`doc_close`、`doc_save_reading_state`、`doc_list_recent`、书签列表／增改／删除／清空及 `request_cancel` 的请求 DTO 和薄适配归属 `omniview-engine::engine::ipc`，复用原有引擎方法；`RecentFileSummary` 和 `DocBookmarkItem` 分别留在 core 存储端口与 engine。无头生成器导出 `CoreCommandMap`，前端低层 `coreContractClient` 直接调用运输层，避免与 `contractClient → docClient` 形成循环。命令保持 camelCase 参数：最近文件 limit 缺省／null 时为 12；阅读 anchor、viewState 缺省／null 保留原状态，zoomScale 必传，仍支持现有关闭后迟到保存兜底。UI 的宽松对象阅读状态在客户端按现有 JSON 运输语义序列化为 wire JSON（保留对象字段省略、数组空值及 toJSON 行为）；存储仍接受任意 JSON，打开响应仍由 UI 客户端归一化为对象或 null。书签 preview 为必返 nullable 字段，删除返回 bool，清空返回数量；空响应在 wire 为 null，客户端继续暴露 void。桌面关闭的附件清理仍归属壳，SQLite Schema 与墓碑语义沿用现状。
+**通用文档管理契约**：`doc_close`、`doc_save_reading_state`、`doc_list_recent`、书签列表／增改／删除／清空及 `request_cancel` 的请求 DTO 和薄适配归属 `omniview-engine::engine::ipc`，复用原有引擎方法；`RecentFileSummary` 和 `DocBookmarkItem` 分别留在 core 存储端口与 engine。无头生成器导出 `CoreCommandMap`，前端低层 `coreContractClient` 直接调用运输层，避免与 `contractClient → docClient` 形成循环。命令保持 camelCase 参数：最近文件 limit 缺省／null 时为 12。UI 的宽松对象阅读状态按 JSON 运输语义序列化（对象字段省略、数组空值及 toJSON）；存储接受任意 JSON，打开响应由 UI 客户端归一化为对象或 null。书签 preview 为必返 nullable 字段，删除返回 bool，清空返回数量；空响应在 wire 为 null，客户端继续暴露 void。桌面关闭的附件清理归属壳。
+
+**默认阅读进度（WS-06）**：单工作区首次写入按需调用 `doc_begin_reading_epoch() → number`，事务递增本设备代次。分配者重建后重新申请。`doc_save_reading_state({docId, order: {writeEpoch, actionSeq}, anchor?, zoomScale, viewState?}) → null`，两个顺序字段均为正的 JS 安全整数。主动操作发起时在内存取序，成功才产生可保存现场；自动布局、恢复、定时器和关闭不会取得更新的顺序。异步解析前固定顺序与现场，重试复用原值。部分更新在同一阅读现场内补齐；线上的缺省或 null 表示本次完整现场无该值，不从另一个现场继承。迟到保存仍可解析已关闭会话，但必须受同一仲裁规则约束。
 
 - 所有跨格式稳定业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
   - **轨道 A（跨格式稳定核心命令）**：
-    - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_remove_recent(uri)` / `doc_clear_recent()` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`（`doc_remove_recent` / `doc_clear_recent` 仅清理本地 `device_file_bindings`；偏好 `record_recent_files = false` 时开篇跳过记录）
+    - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_begin_reading_epoch()` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_remove_recent(uri)` / `doc_clear_recent()` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`（`doc_remove_recent` / `doc_clear_recent` 仅清理本地 `device_file_bindings`；偏好 `record_recent_files = false` 时开篇跳过记录）
     - 通用任务取消：`request_cancel(request_id)`。任务的 `CancelToken` 在最后一个克隆释放时由清理钩子自动注销。**`request_id` 在整个引擎实例内必须唯一**：登记表全局共享，重复编号会取消已持有该编号的任务；取消一个当前未运行的编号，会在 30 秒内取消随后以该编号登记的任务；`0` 表示不按编号登记。桌面前端一律经 `services/transport.ts` 的 `nextEngineRequestId()` 取号，原生壳同样须保证全局唯一。
     - 文档关闭即取消：绑定到已打开文档的调用（`doc_invoke` 与资源读取，带不带 `request_id` 都算）另按 `doc_id` 登记；`doc_close` 与引擎销毁时取消该文档全部在途任务并注销其请求编号。查找会话与登记令牌在同一把会话表锁内完成，因此与关闭并发的调用要么被拒绝，要么被取消。
     - 系统级能力：`plugin_status(plugin_id)` / `plugin_install(plugin_id, local_source_uri?)` / `entitlement_status()` / `entitlement_apply_token(token_json)` / `entitlement_clear_token()` / `ad_slot_config()` / `prefs_get(key)` / `prefs_set(key, value)`
@@ -696,7 +698,7 @@ pub struct AppError {
 
 **现行契约**（`38674c5`）：桌面 `AppState` 持有共享引擎。一个主工作区通过 `activeDocId` 选择一个主要查看器；PDF、EPUB 的文档内对照由查看器自行管理。`doc_set_active` 只报告一个活动会话或空值。`doc_close` 按整个会话取消任务并清理会话资源，不能用它单独撤销一个视图的工作。请求编号与关闭语义见 [§3.1](#engine-dispatch)，主窗口退出及托盘见 §3.2。
 
-现行 `workspace_session` 偏好保存 `open_uris`（有序 `ResourceUri` 列表）、`active_uri`（可空）及可选 `pinned_uris`。启动优先打开显式传入的文件；恢复时最多取 24 个不同 URI，其余未立即打开的有效候选按需唤醒。`restore_session` 和 `record_recent_files` 分别控制启动恢复与最近记录。清空最近记录与已保存会话不关闭现有标签。文件默认进度仍来自 §4.2 的 `reading_states`，主键为 `(file_id, device_id)`。
+现行 `workspace_session` 偏好保存 `open_uris`（有序 `ResourceUri` 列表）、`active_uri`（可空）及可选 `pinned_uris`。启动优先打开显式传入的文件；恢复时最多取 24 个不同 URI，其余未立即打开的有效候选按需唤醒。`restore_session` 和 `record_recent_files` 分别控制启动恢复与最近记录。清空最近记录与已保存会话不关闭现有标签。文件默认进度来自 §4.2 的 `reading_states`，主键为 `(file_id, device_id)`。普通重开优先本设备，其他设备只在本机无记录时作回退；设备间不比较动作序号。工作区内的各自现场不随文件身份归并。
 
 **目标约束（Accepted）**：见 [ADR-008 工作区与文档会话](adr/008-workspace-and-document-session-model.md)。下列约束用于评审后续变更，尚未替换上述运行时契约。
 
@@ -751,11 +753,13 @@ WS-01 只记录设计。可见集合、跨窗通信、编号分配、新快照�
   PRAGMA synchronous = NORMAL;
   PRAGMA busy_timeout = 5000;
   ```
-- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），并在 `db.rs` 的 `MIGRATIONS` 数组与 `LATEST_SCHEMA_VERSION` 中登记；现有 `V001__init`、`V002__reading_view_state`、`V003__identity_hardening`。
+- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），并在 `db.rs` 的 `MIGRATIONS` 数组与 `LATEST_SCHEMA_VERSION` 中登记；现有 `V001__init`、`V002__reading_view_state`、`V003__identity_hardening`、`V004__reading_order`。
 - 迁移器以 `schema_migrations` 中的 `MAX(version)` 判断进度，所有待执行迁移在同一个 `IMMEDIATE` 事务内执行；升级已有数据库前先做完整性检查并 `VACUUM INTO` 备份；遇到比当前构建更新的库版本拒绝打开。
 - **只增不改**：已发布的迁移文件**严禁修改或复用编号**。迁移器只执行编号大于库内 `MAX(version)` 的文件，也不校验已执行文件的内容，改写旧文件不会作用于已升级的用户库，只会让新装与升级用户的表结构分叉。新表或新列一律新增下一个编号的迁移。CI 中 `tests/scripts/check_architecture.py` 校验迁移文件命名与连续编号、`MIGRATIONS` 逐一登记且版本号与文件名一致、`LATEST_SCHEMA_VERSION` 等于最新编号；已执行文件的内容是否被改动目前不做校验。
 
-### 4.2 Phase 1 核心表结构（V001～V003 合并后的当前结构，已面向跨端同步解耦）
+### 4.2 Phase 1 核心表结构（V001～V004 合并后的当前结构，已面向跨端同步解耦）
+
+V004 的 `reading_epochs` 为设备本地分配器。普通写入与哈希归并在事务内解析存活身份，按同设备 `(write_epoch, action_seq)` 字典序整行取胜；旧值不覆盖、同序同值幂等、同序异值报冲突。未分配的代次不能提交。时间戳不参与新进度仲裁。存量行保留为 `(0,0)`，不推断用户动作或清库。
 
 ```sql
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -794,6 +798,11 @@ CREATE TABLE IF NOT EXISTS device_file_bindings (
 CREATE INDEX IF NOT EXISTS idx_bindings_uri ON device_file_bindings(device_id, local_uri);
 CREATE INDEX IF NOT EXISTS idx_bindings_scheme ON device_file_bindings(uri_scheme);
 
+CREATE TABLE IF NOT EXISTS reading_epochs (
+    device_id TEXT PRIMARY KEY NOT NULL,
+    write_epoch INTEGER NOT NULL CHECK (write_epoch BETWEEN 1 AND 9007199254740991)
+);
+
 -- 阅读进度与视图状态按 (file_id, device_id) 记录：既保留本机完整现场，又支持“接力自 Windows/iPad”
 CREATE TABLE IF NOT EXISTS reading_states (
     file_id          TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -803,6 +812,8 @@ CREATE TABLE IF NOT EXISTS reading_states (
     view_state_json  TEXT,                      -- V002__reading_view_state.sql 新增：完整阅读/排障视图快照 JSON
     hlc_ts           TEXT NOT NULL,
     last_opened_at   INTEGER NOT NULL,
+    write_epoch      INTEGER NOT NULL DEFAULT 0 CHECK (write_epoch BETWEEN 0 AND 9007199254740991),
+    action_seq       INTEGER NOT NULL DEFAULT 0 CHECK (action_seq BETWEEN 0 AND 9007199254740991),
     PRIMARY KEY (file_id, device_id)
 );
 
@@ -833,14 +844,14 @@ CREATE TABLE preferences (
 
 ### 4.3 Phase 3 & Phase 4 演进预留表（不提前建表，仅锁定关联语义）
 
-`V003` 已被 `identity_hardening` 占用，以下演进迁移从 `V004` 起顺延；实际编号以实施时的下一个空号为准。
+`V004` 已被 `reading_order` 占用，以下演进预留不占用编号；实际编号以实施时的下一个空号为准。
 
-- **Phase 3 (`V004__tags_notes_fts_sync.sql`)**：
+- **Phase 3（预留 `tags_notes_fts_sync`）**：
   - `tags(id, name, color, hlc_ts, deleted_at_hlc)`、`file_tags(file_id, tag_id, hlc_ts, deleted_at_hlc)`
   - `annotations(id, file_id, device_id, anchor_json, quote_text, note_markdown, hlc_ts, deleted_at_hlc, created_at, updated_at)`
   - `sync_peers(device_id, device_name, public_key_ed25519, last_sync_hlc, transport_kind)` 与 `sync_oplog(op_id, entity_kind, entity_id, payload_json, hlc_ts)`
   - `fts_documents`（`CREATE VIRTUAL TABLE fts_documents USING fts5(file_id UNINDEXED, title, content, tokenize='unicode61')` + CJK 分词预处理）
-- **Phase 4 (`V005__ai_knowledge_vec.sql`)**：
+- **Phase 4（预留 `ai_knowledge_vec`）**：
   - `document_chunks(id, file_id, anchor_json, chunk_text, token_count, model_id)`
   - `vec_chunks`（基于 `sqlite-vec` 虚拟表存储向量），查询采用 **70% 向量相似度 + 30% FTS5 BM25 混合检索（Hybrid Search）**，命中切片直接携带 `anchor_json` 回跳文档精确位置。
 

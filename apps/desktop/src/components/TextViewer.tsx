@@ -29,6 +29,7 @@ import {
   parsePersistedTextViewState,
 } from './text/utils/textViewerHelpers';
 import { registerViewerFlusher } from '../utils/viewerFlush';
+import { useReadingProgress } from '../utils/readingProgress';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { clearPendingFragment, peekPendingFragment } from '../utils/pendingFragments';
 import {
@@ -142,6 +143,7 @@ export function TextViewer({
       ? Math.max(0, tab.last_anchor.line_hint)
       : 0);
 
+  const progress = useReadingProgress(tab.doc_id);
   const [info, setInfo] = useState<TextDocumentInfo | null>(null);
   const [csvPrefix, setCsvPrefix] = useState<{
     docId: number; encoding: string; delimiter: CsvDelimiter;
@@ -162,15 +164,17 @@ export function TextViewer({
   fontSizeRef.current = fontSize;
   const adjustFontSize = useCallback((step: -1 | 1) => {
     const next = Math.max(11, Math.min(26, fontSizeRef.current + step));
+    if (next !== fontSizeRef.current) progress.accept();
     fontSizeRef.current = next;
     setFontSize(next);
     return next;
-  }, []);
+  }, [progress]);
   const resetFontSize = useCallback(() => {
+    if (fontSizeRef.current !== DEFAULT_FONT_SIZE) progress.accept();
     fontSizeRef.current = DEFAULT_FONT_SIZE;
     setFontSize(DEFAULT_FONT_SIZE);
     return DEFAULT_FONT_SIZE;
-  }, []);
+  }, [progress]);
   const [viewMode, setViewMode] = useState<TextViewMode>(savedView?.viewMode ?? 'source');
   const [selectedWord, setSelectedWord] = useState<string>('');
   const pendingWordSelection = useRef<SourceSelection | null>(null);
@@ -257,6 +261,7 @@ export function TextViewer({
   });
 
   const searchFilter = useTextSearchFilter({
+    progress,
     docId: tab.doc_id,
     maxCols: MAX_COLS,
     overscanRows: OVERSCAN_ROWS,
@@ -430,13 +435,16 @@ export function TextViewer({
     mdTocOpen: false,
     mdWidthMode: 'standard' as MarkdownWidthMode,
   });
+  // A filtered row index is not a source coordinate. Save the actual first match.
+  const firstMatch = viewMode === 'source' && searchFilter.isFilterActive
+    ? searchFilter.filteredLines[0] : undefined;
   latestStateRef.current = {
-    startLine: recordView ? csvTop?.line ?? startLine : startLine,
+    startLine: recordView ? csvTop?.line ?? startLine : firstMatch?.line_number ?? startLine,
     wrap,
     fontSize,
     viewMode,
     firstLine: recordView && csvTop ? { line_number: csvTop.line, byte_offset: csvTop.byte_offset,
-      text: '', truncated: false, total_line_bytes: 0 } : lines[0] ?? null,
+      text: '', truncated: false, total_line_bytes: 0 } : firstMatch ?? lines[0] ?? null,
     encodingOverride: currentEncodingOverride,
     foldAllStacks,
     collapsedStackHeads: Array.from(collapsedStackHeads).slice(0, 200),
@@ -565,7 +573,8 @@ export function TextViewer({
   );
 
   const jumpToLine = useCallback(
-    (lineNum: number) => {
+    (lineNum: number, action = progress.reserve()) => {
+      if (!progress.accept(action)) return;
       const effectiveTotal =
         info && !info.indexing_complete ? Math.max(totalLines, lineNum + 1) : totalLines;
       const targetMetrics = computeVirtualScrollMetrics({
@@ -593,7 +602,7 @@ export function TextViewer({
         programScrollTargetTopRef.current = appliedTop;
       }
     },
-    [info, totalLines, lineHeight, viewportHeight, wrap],
+    [info, totalLines, lineHeight, viewportHeight, wrap, progress],
   );
 
   const scrollToTailEnd = useCallback(
@@ -985,6 +994,7 @@ export function TextViewer({
 
   const persistCurrentState = useCallback(async () => {
     if (!initializedRef.current) return;
+    const action = progress.current();
     const docId = tab.doc_id;
     const snapshot = latestStateRef.current;
     const store = useAppStore.getState();
@@ -1032,19 +1042,22 @@ export function TextViewer({
       mdWidthMode: snapshot.mdWidthMode,
       mdReaderAnchor: readerAnchor ?? undefined,
     };
-    store.setViewerState(docId, fullViewState as unknown as Record<string, unknown>);
+    const state = fullViewState as unknown as Record<string, unknown>;
+    store.setViewerState(docId, state);
     store.updateTabViewState(
       docId,
-      fullViewState as unknown as Record<string, unknown>,
+      state,
       snapshot.fontSize / DEFAULT_FONT_SIZE,
     );
     let anchorLine = snapshot.firstLine;
-    if (snapshot.viewMode === 'markdown' && anchorLine?.line_number !== sharedStartLine) {
+    if ((snapshot.viewMode === 'markdown' || snapshot.viewMode === 'source') &&
+        anchorLine?.line_number !== sharedStartLine && action) {
       // The source viewport does not follow the reader; look up the exact byte offset instead.
       const [exact] = await engineClient
         .textReadLines(docId, [sharedStartLine], 0, 1)
         .catch(() => [] as TextLineSlice[]);
-      if (exact) anchorLine = exact;
+      if (progress.current() !== action || useAppStore.getState().viewerStates[docId] !== state) return;
+      anchorLine = exact ?? null;
     }
     const anchor: AnchorCoordinate | null = anchorLine
       ? {
@@ -1057,22 +1070,19 @@ export function TextViewer({
     if (anchor) {
       store.updateTabAnchor(docId, anchor);
     }
-    await engineClient.docSaveReadingState(
-      docId,
-      anchor,
-      snapshot.fontSize / DEFAULT_FONT_SIZE,
-      fullViewState as unknown as Record<string, unknown>,
-    );
+    await progress.save(action, {
+      anchor, zoom: snapshot.fontSize / DEFAULT_FONT_SIZE, state,
+    });
     // `richViews` is read through its stable ref only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.doc_id]);
+  }, [tab.doc_id, progress]);
 
   // Register flusher & persist full view state + anchor when switching tabs or closing
   useEffect(() => {
     const unregister = registerViewerFlusher(tab.doc_id, persistCurrentState);
     return () => {
       unregister();
-      void persistCurrentState();
+      void persistCurrentState().catch(() => {});
     };
   }, [tab.doc_id, persistCurrentState]);
 
@@ -1108,16 +1118,16 @@ export function TextViewer({
         ? {}
         : viewMode === 'markdown'
           ? {
-              fitWidth: () => shellCtrlRef.current.setMdWidthMode('full'),
-              actualSize: () => shellCtrlRef.current.setMdWidthMode('standard'),
+              fitWidth: () => { progress.accept(); shellCtrlRef.current.setMdWidthMode('full'); },
+              actualSize: () => { progress.accept(); shellCtrlRef.current.setMdWidthMode('standard'); },
               getActiveMode: () =>
                 (shellCtrlRef.current.mdWidthMode === 'full' ? 'fit_width' : 'actual_size') as
                   | 'fit_width'
                   | 'actual_size',
             }
           : {
-              fitWidth: () => setWrap(true),
-              actualSize: () => setWrap(false),
+              fitWidth: () => { progress.accept(); setWrap(true); },
+              actualSize: () => { progress.accept(); setWrap(false); },
               getActiveMode: () =>
                 (shellCtrlRef.current.wrap ? 'fit_width' : 'actual_size') as
                   | 'fit_width'
@@ -1218,6 +1228,7 @@ export function TextViewer({
         tail.setTailPaused(true);
       }
       if (nextRow === ws.activeStartRow) return;
+      progress.accept();
       pendingRestoreLineRef.current = null;
       ws.activeStartRow = nextRow;
       if (recordView) {
@@ -1236,7 +1247,7 @@ export function TextViewer({
         programScrollTargetTopRef.current = appliedTop;
       }
     },
-    [recordView, csv.setStart, searchFilter.setFilterStartIndex, tail.setTailPaused],
+    [recordView, csv.setStart, searchFilter.setFilterStartIndex, tail.setTailPaused, progress],
   );
 
   // Intercept vertical mouse wheel to scroll a predictable fixed number of lines regardless of file compression ratio.
@@ -1353,13 +1364,14 @@ export function TextViewer({
   useEffect(() => {
     if (!initializedRef.current) return;
     const timer = window.setTimeout(() => {
-      void persistCurrentState();
+      void persistCurrentState().catch(() => {});
     }, 500);
     return () => window.clearTimeout(timer);
   }, [
     tab.doc_id,
     persistCurrentState,
     csvTop?.line,
+    firstMatch?.line_number,
     lines,
     startLine,
     wrap,
@@ -1508,6 +1520,7 @@ export function TextViewer({
         const lower = e.key.toLowerCase();
         if (e.altKey && !ctx.mod && !e.shiftKey && lower === 'z' && viewMode === 'source') {
           e.preventDefault();
+          progress.accept();
           setWrap((w) => !w);
           return true;
         }
@@ -1520,6 +1533,7 @@ export function TextViewer({
           adaptiveCapsRef.current.showTail
         ) {
           e.preventDefault();
+          progress.accept();
           tail.handleToggleTail();
           return true;
         }
@@ -1532,6 +1546,7 @@ export function TextViewer({
           adaptiveCapsRef.current.showTimeline
         ) {
           e.preventDefault();
+          progress.accept();
           timeline.setHistogramOpen((open) => !open);
           return true;
         }
@@ -1671,6 +1686,7 @@ export function TextViewer({
     lastScrollTopRef.current = el.scrollTop;
     const ratio = Math.min(1, Math.max(0, el.scrollTop / maxScrollTop));
     const nextRow = Math.round(ratio * maxStartLine);
+    if (nextRow !== activeStartRow) progress.accept();
     if (tail.tailEnabled && (el.scrollTop < prevTop || nextRow + 1 < maxStartLine)) {
       tail.setTailPaused(true);
     }
@@ -1792,6 +1808,7 @@ export function TextViewer({
   );
 
   async function handleEncodingChange(nextEnc: string) {
+    const action = progress.reserve();
     const docId = tab.doc_id;
     const revision = ++encodingRevision.current;
     setSwitchingEncoding(true);
@@ -1802,6 +1819,7 @@ export function TextViewer({
       if (activeDocIdRef.current === docId && encodingRevision.current === revision) setSwitchingEncoding(false);
     }
     if (activeDocIdRef.current !== docId || encodingRevision.current !== revision) return;
+    progress.accept(action);
     setInfo(updated);
     setExpandedLines({});
     searchFilter.setDrawerCacheEpoch((e) => e + 1);
@@ -1825,6 +1843,7 @@ export function TextViewer({
   }
 
   function handleToggleStackHead(headLine: number, currentlyCollapsed: boolean) {
+    progress.accept();
     if (foldAllStacks) {
       setExpandedStackHeads((prev) => {
         const next = new Set(prev);
@@ -1843,6 +1862,7 @@ export function TextViewer({
   }
 
   function handleToggleFoldAllStacks() {
+    progress.accept();
     setFoldAllStacks((prev) => !prev);
     setCollapsedStackHeads(new Set());
     setExpandedStackHeads(new Set());
@@ -1853,7 +1873,9 @@ export function TextViewer({
     if (!q || totalLines === 0) return;
     setGotoError(null);
 
+    const action = progress.reserve();
     const jumpSource = (targetLine: number) => {
+      if (progress.current() > action || activeDocIdRef.current !== tab.doc_id) return;
       const clamped =
         info && !info.indexing_complete
           ? Math.max(0, targetLine)
@@ -1872,7 +1894,7 @@ export function TextViewer({
         truncated: false,
         total_line_bytes: 0,
       });
-      jumpToLine(clamped);
+      jumpToLine(clamped, action);
       setGotoOpen(false);
     };
 
@@ -1902,11 +1924,12 @@ export function TextViewer({
   }
 
   const handleSwitchToSource = useCallback(() => {
+    progress.accept();
     // Leaving the rendered Markdown view keeps its exact spot as the source position.
     richViews.syncPositionFromReader();
     needsScrollSyncRef.current = true;
     setViewMode('source');
-  }, [richViews.syncPositionFromReader]);
+  }, [richViews.syncPositionFromReader, progress]);
 
   /** Opens the find bar on `text` (e.g. "Find selection" in the reader's context menu). */
   const handleFindText = (text: string) => {
@@ -2080,7 +2103,7 @@ export function TextViewer({
         label: wrap ? t('text_viewer.wrap_on') : t('text_viewer.wrap_off'),
         shortcut: 'Alt+Z',
         keywords: 'wrap line word',
-        run: () => setWrap((w) => !w),
+        run: () => { progress.accept(); setWrap((w) => !w); },
       });
       if (adaptiveCaps.showTail) {
         cmds.push({
@@ -2088,7 +2111,7 @@ export function TextViewer({
           label: tail.tailEnabled ? t('text_viewer.tail_following') : t('text_viewer.tail_toggle'),
           shortcut: 'Alt+T',
           keywords: 'tail follow log live',
-          run: () => tail.handleToggleTail(),
+          run: () => { progress.accept(); tail.handleToggleTail(); },
         });
       }
       cmds.push({
@@ -2108,7 +2131,7 @@ export function TextViewer({
         label: t('text_viewer.histogram_toggle'),
         shortcut: 'Alt+H',
         keywords: 'histogram timeline chart',
-        run: () => timeline.setHistogramOpen((open) => !open),
+        run: () => { progress.accept(); timeline.setHistogramOpen((open) => !open); },
       });
     }
     return cmds;
@@ -2196,10 +2219,14 @@ export function TextViewer({
         encodingGroups={encodingGroups}
         encodingModified={encodingModified}
         detectedEncoding={detectedEncoding}
-        onToggleWrap={() => setWrap((w) => !w)}
-        onToggleMarkdown={() => void richViews.handleToggleMarkdown()}
-        onMdWidthChange={richViews.setMdWidthMode}
+        onToggleWrap={() => { progress.accept(); setWrap((w) => !w); }}
+        onToggleMarkdown={() => {
+          const action = progress.reserve();
+          void richViews.handleToggleMarkdown(() => progress.accept(action));
+        }}
+        onMdWidthChange={(mode) => { progress.accept(); richViews.setMdWidthMode(mode); }}
         onToggleCsvTable={() => {
+          progress.accept();
           if (viewMode === 'csv_table') {
             if (csvTop) setStartLine(csvTop.line);
             needsScrollSyncRef.current = true;
@@ -2209,13 +2236,13 @@ export function TextViewer({
             setViewMode('csv_table');
           }
         }}
-        onToggleJsonTree={() => void richViews.handleToggleJsonTree()}
-        onToggleIgnoreRules={() => void richViews.handleToggleIgnoreRules()}
-        onToggleConfigView={() => void richViews.handleToggleRichMode('config_view')}
-        onToggleXmlTree={() => void richViews.handleToggleRichMode('xml_tree')}
-        onToggleProseReader={() => void richViews.handleToggleRichMode('prose_reader')}
-        onToggleBookmarks={() => bookmarkSuite.setBookmarksOpen((open) => !open)}
-        onToggleTail={tail.handleToggleTail}
+        onToggleJsonTree={() => { progress.accept(); void richViews.handleToggleJsonTree(); }}
+        onToggleIgnoreRules={() => { progress.accept(); void richViews.handleToggleIgnoreRules(); }}
+        onToggleConfigView={() => { progress.accept(); void richViews.handleToggleRichMode('config_view'); }}
+        onToggleXmlTree={() => { progress.accept(); void richViews.handleToggleRichMode('xml_tree'); }}
+        onToggleProseReader={() => { progress.accept(); void richViews.handleToggleRichMode('prose_reader'); }}
+        onToggleBookmarks={() => { progress.accept(); bookmarkSuite.setBookmarksOpen((open) => !open); }}
+        onToggleTail={() => { progress.accept(); tail.handleToggleTail(); }}
         onToggleToolsMenu={() => setToolsMenuOpen((open) => !open)}
         onOpenGoTo={() => {
           setToolsMenuOpen(false);
@@ -2227,6 +2254,7 @@ export function TextViewer({
           handleToggleFoldAllStacks();
         }}
         onToggleHistogram={() => {
+          progress.accept();
           setToolsMenuOpen(false);
           timeline.setHistogramOpen((open) => !open);
         }}
@@ -2390,6 +2418,7 @@ export function TextViewer({
             mdRestoreKey={richViews.mdRestore?.key ?? 0}
             mdReaderProbeRef={richViews.readerProbeRef}
             onMdReaderAnchorChange={richViews.handleReaderAnchorChange}
+            onMdReaderScroll={progress.accept}
             docUri={tab.uri}
             onOpenUri={onOpenUri}
             onRevealUri={onRevealUri}
@@ -2412,7 +2441,7 @@ export function TextViewer({
             richRawText={richViews.richRawText}
             richLoading={richViews.richLoading}
             richTooLarge={richViews.richTooLarge}
-            onMdTocChange={richViews.setMdTocOpen}
+            onMdTocChange={(open) => { progress.accept(); richViews.setMdTocOpen(open); }}
             onAdjustFontSize={adjustFontSize}
             onMdReaderSearchCountChange={(count) => {
               richViews.setMdReaderHitCount(count);

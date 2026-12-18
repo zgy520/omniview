@@ -2679,6 +2679,7 @@ describe('EpubViewer component', () => {
         expect.anything(),
         expect.any(Number),
         expect.objectContaining({ fontFamily: 'serif', typographyVersion: 2, footnoteDisplay: 'popup' }),
+        expect.objectContaining({ actionSeq: expect.any(Number) }),
       );
     });
   });
@@ -2948,6 +2949,7 @@ describe('EpubViewer component', () => {
         expect.anything(),
         expect.any(Number),
         expect.objectContaining({ footnoteDisplay: 'inline' }),
+        expect.objectContaining({ actionSeq: expect.any(Number) }),
       );
     });
   });
@@ -3176,6 +3178,7 @@ describe('EpubViewer component', () => {
           orphanTighten: false,
           codeLineNumbers: true,
         }),
+        expect.objectContaining({ actionSeq: expect.any(Number) }),
       );
     });
     createRangeSpy.mockRestore();
@@ -3373,6 +3376,7 @@ describe('EpubViewer component', () => {
         expect.anything(),
         expect.any(Number),
         expect.objectContaining({ showRuby: false }),
+        expect.objectContaining({ actionSeq: expect.any(Number) }),
       );
     });
   });
@@ -3450,6 +3454,7 @@ describe('EpubViewer component', () => {
             expect.objectContaining({ spineIndex: 0, blockIndex: 0 }),
           ],
         }),
+        expect.objectContaining({ actionSeq: expect.any(Number) }),
       );
     });
 
@@ -4014,6 +4019,7 @@ describe('EpubViewer component', () => {
           fxlZoom: 1.25,
           fxlSpreadEnabled: true,
         }),
+        expect.objectContaining({ actionSeq: expect.any(Number) }),
       );
     });
   });

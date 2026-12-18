@@ -9,6 +9,7 @@ import { formatStandardEpubCfi } from './epubPagination';
 export type EpubBookmarkFeedback = 'added' | 'exists' | 'failed';
 
 interface EpubBookmarksOptions {
+  progress: import('../../utils/readingProgress').ReadingProgress;
   docId: number;
   book: EpubBookInfo | null;
   chapterTitle: string | undefined;
@@ -19,11 +20,13 @@ interface EpubBookmarksOptions {
     targetBlock?: number,
     targetFragment?: string | null,
     targetCharOffset?: number,
+    action?: number,
   ) => void;
 }
 
 /** Saved bookmarks of the book: listing, adding (whole block or selection), jumping, deleting. */
 export function useEpubBookmarks({
+  progress,
   docId,
   book,
   chapterTitle,
@@ -153,7 +156,9 @@ export function useEpubBookmarks({
   const handleSelectBookmark = useCallback(
     async (bm: DocBookmarkItem) => {
       if (bm.anchor.kind !== 'epub_cfi') return;
+      const action = progress.reserve();
       const resolved = await engineClient.epubResolveCfi(docId, bm.anchor.cfi);
+      if (!mountedRef.current || progress.current() > action) return;
       if (resolved.stale) {
         setStaleAnchorToast(true);
         return;
@@ -178,9 +183,10 @@ export function useEpubBookmarks({
         resolved.block_index,
         resolved.fragment ?? null,
         resolved.char_offset ?? 0,
+        action,
       );
     },
-    [docId, navigateWithHistory, setStaleAnchorToast],
+    [docId, navigateWithHistory, setStaleAnchorToast, progress],
   );
 
   const handleDeleteBookmark = useCallback(

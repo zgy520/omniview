@@ -8,16 +8,18 @@ const V002_READING_VIEW_STATE_SQL: &str =
     include_str!("../migrations/V002__reading_view_state.sql");
 const V003_IDENTITY_HARDENING_SQL: &str =
     include_str!("../migrations/V003__identity_hardening.sql");
+const V004_READING_ORDER_SQL: &str = include_str!("../migrations/V004__reading_order.sql");
 
 /// Highest schema version this build understands. A database stamped with a
 /// newer version is refused rather than silently opened (and possibly
 /// corrupted) by older code.
-pub const LATEST_SCHEMA_VERSION: i64 = 3;
+pub const LATEST_SCHEMA_VERSION: i64 = 4;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, V001_INIT_SQL),
     (2, V002_READING_VIEW_STATE_SQL),
     (3, V003_IDENTITY_HARDENING_SQL),
+    (4, V004_READING_ORDER_SQL),
 ];
 
 /// Opens the primary read-write SQLite connection, enforces mandatory PRAGMAs, and applies forward-only migrations.

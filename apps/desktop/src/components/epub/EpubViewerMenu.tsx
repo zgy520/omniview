@@ -255,28 +255,25 @@ export function EpubViewerMenu({
             writingMode={writingMode}
             verticalStepMode={verticalStepMode}
             onChangeLayout={handleLayoutChange}
-            onToggleFxlSpread={() => setFxlSpreadEnabled((s) => !s)}
-            onCycleLineHeight={() => setLineHeightIdx((i) => (i + 1) % LINE_HEIGHTS.length)}
-            onCycleMargin={() => setMarginLevel((m) => (m + 1) % MARGIN_VALUES.length)}
-            onChangeFontFamily={setFontFamily}
-            onChangeStyleMode={setStyleMode}
-            onChangeTextAlign={setTextAlign}
-            onToggleHyphens={() => setHyphens((h) => !h)}
-            onToggleOrphanTighten={() => setOrphanTighten((v) => !v)}
-            onChangeMeasureWidth={setMeasureWidth}
-            onChangeParagraphSpacing={setParagraphSpacing}
-            onChangeFontWeight={setFontWeight}
-            onToggleCodeLineNumbers={() => setCodeLineNumbers((v) => !v)}
-            onChangeFootnoteDisplay={isFixedLayout ? undefined : setFootnoteDisplay}
-            onToggleShowRuby={isFixedLayout ? undefined : () => setShowRuby((v) => !v)}
+            onToggleFxlSpread={() => { markUserTouched(); setFxlSpreadEnabled((s) => !s); }}
+            onCycleLineHeight={() => { markUserTouched(); setLineHeightIdx((i) => (i + 1) % LINE_HEIGHTS.length); }}
+            onCycleMargin={() => { markUserTouched(); setMarginLevel((m) => (m + 1) % MARGIN_VALUES.length); }}
+            onChangeFontFamily={(value) => { markUserTouched(); setFontFamily(value); }}
+            onChangeStyleMode={(value) => { markUserTouched(); setStyleMode(value); }}
+            onChangeTextAlign={(value) => { markUserTouched(); setTextAlign(value); }}
+            onToggleHyphens={() => { markUserTouched(); setHyphens((h) => !h); }}
+            onToggleOrphanTighten={() => { markUserTouched(); setOrphanTighten((v) => !v); }}
+            onChangeMeasureWidth={(value) => { markUserTouched(); setMeasureWidth(value); }}
+            onChangeParagraphSpacing={(value) => { markUserTouched(); setParagraphSpacing(value); }}
+            onChangeFontWeight={(value) => { markUserTouched(); setFontWeight(value); }}
+            onToggleCodeLineNumbers={() => { markUserTouched(); setCodeLineNumbers((v) => !v); }}
+            onChangeFootnoteDisplay={isFixedLayout ? undefined : (value) => { markUserTouched(); setFootnoteDisplay(value); }}
+            onToggleShowRuby={isFixedLayout ? undefined : () => { markUserTouched(); setShowRuby((v) => !v); }}
             onChangeWritingMode={handleWritingModeChange}
             onChangeVerticalStepMode={handleVerticalStepModeChange}
             defaultsSaved={defaultsSaved}
             onSaveAsDefault={saveTypographyAsDefault}
-            onResetTypography={() => {
-              markUserTouched();
-              resetTypographyDefaults();
-            }}
+            onResetTypography={resetTypographyDefaults}
           />
         )}
       </div>

@@ -76,6 +76,7 @@ import {
   registerViewerKeyHandler,
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
+import { useReadingProgress } from '../utils/readingProgress';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
 import {
@@ -417,14 +418,17 @@ export function PdfViewer({
     }, 1800);
   }, []);
 
+  const progress = useReadingProgress(tab.doc_id);
   const setSidebarTracked = useCallback((next: PdfSidebarMode) => {
+    progress.accept();
     if (next !== 'none') {
       lastOpenSidebarRef.current = next;
     }
     setSidebar(next);
-  }, []);
+  }, [progress]);
 
   const toggleSidebar = useCallback(() => {
+    progress.accept();
     setSidebar((cur) => {
       if (cur !== 'none') return 'none';
       const hasOutline = (info?.outline.length ?? 0) > 0;
@@ -434,7 +438,7 @@ export function PdfViewer({
       }
       return lastOpenSidebarRef.current;
     });
-  }, [info?.outline.length]);
+  }, [info?.outline.length, progress]);
 
   const closeSidebarPanel = useCallback(() => {
     setSidebar('none');
@@ -727,15 +731,18 @@ export function PdfViewer({
     ],
   );
 
+  const userScrollRef = useRef(0);
   const applyZoom = useCallback(
     (
       nextZoomRaw: number,
       anchor?: { clientX: number; clientY: number },
       nextFitMode: PdfFitMode = 'custom',
+      action = progress.reserve(),
     ) => {
       const nextZoom = clampPdfZoom(nextZoomRaw);
       const prevZoom = latestRef.current.zoom;
       const unchanged = Math.abs(nextZoom - prevZoom) < 0.001;
+      if (action && (!unchanged || nextFitMode !== latestRef.current.fitMode) && !progress.accept(action)) return;
       clearZoomPreview();
       setFitMode(nextFitMode);
       if (unchanged) return;
@@ -769,6 +776,7 @@ export function PdfViewer({
     },
     [
       clearZoomPreview,
+      progress,
       isContinuousLayout,
       continuousRowLayout.rowOffsets,
       continuousRowLayout.rowHeights,
@@ -777,6 +785,7 @@ export function PdfViewer({
 
   // Domain hooks: navigation + search + document actions (bookmarks, annotations, print, plugin, password)
   const nav = usePdfNavigation({
+    onNavigate: progress.accept,
     docId: tab.doc_id,
     stageRef,
     info,
@@ -793,6 +802,7 @@ export function PdfViewer({
   });
 
   const search = usePdfSearch({
+    progress,
     docId: tab.doc_id,
     isDocReady,
     initialSearchOpen: savedView?.searchOpen ?? false,
@@ -880,15 +890,15 @@ export function PdfViewer({
     };
     store.updateTabAnchor(docId, anchor);
     store.updateTabViewState(docId, viewSnapshot, s.zoom);
-    await engineClient.docSaveReadingState(docId, anchor, s.zoom, viewSnapshot);
-  }, [tab.doc_id, nav.captureSpotRef]);
+    await progress.save(progress.current(), { anchor, zoom: s.zoom, state: viewSnapshot });
+  }, [tab.doc_id, nav.captureSpotRef, progress]);
 
   // Register flusher & persist tab state on unmount
   useEffect(() => {
     const unregister = registerViewerFlusher(tab.doc_id, persistPdfState);
     return () => {
       unregister();
-      void persistPdfState();
+      void persistPdfState().catch(() => {});
     };
   }, [tab.doc_id, persistPdfState]);
 
@@ -978,13 +988,14 @@ export function PdfViewer({
   useEffect(() => {
     if (!isDocReady) return;
     const timer = window.setTimeout(() => {
-      void persistPdfState();
+      void persistPdfState().catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
   }, [
     tab.doc_id,
     isDocReady,
     currentPage,
+    viewportBox.scrollTop,
     zoom,
     rotation,
     layout,
@@ -1058,7 +1069,7 @@ export function PdfViewer({
       isContinuousLayout ? latestRef.current.currentPage : fitPageDep,
     );
     if (next !== null && Math.abs(next - latestRef.current.zoom) >= 0.01) {
-      applyZoom(next, undefined, fitMode);
+      applyZoom(next, undefined, fitMode, 0);
     }
   }, [isDocReady, fitMode, isContinuousLayout, fitPageDep, computeFitZoom, applyZoom]);
 
@@ -1087,6 +1098,7 @@ export function PdfViewer({
         (pending.prevScrollTop + pending.anchorY) * pending.ratio - pending.anchorY,
       );
     }
+    userScrollRef.current = 0;
     el.scrollLeft = nextLeft;
     el.scrollTop = nextTop;
     setViewportBox((prev) => ({
@@ -1144,6 +1156,7 @@ export function PdfViewer({
     const el = stageRef.current;
     if (!el || !isDocReady) return;
     const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) userScrollRef.current = progress.reserve();
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const factor = Math.exp(-e.deltaY * 0.0018);
@@ -1179,13 +1192,14 @@ export function PdfViewer({
         if (zp.timer !== null) {
           window.clearTimeout(zp.timer);
         }
+        const action = progress.reserve();
         zp.timer = window.setTimeout(() => {
           const committedTarget = zp.targetZoom;
           const committedAnchor = zp.anchor;
           const didChange = Math.abs(committedTarget - latestRef.current.zoom) >= 0.001;
           clearZoomPreview();
           if (didChange) {
-            applyZoom(committedTarget, committedAnchor);
+            applyZoom(committedTarget, committedAnchor, 'custom', action);
           }
         }, 120);
         return;
@@ -1353,6 +1367,7 @@ export function PdfViewer({
   ]);
 
   const rotateBy = useCallback((deltaDeg: number) => {
+    progress.accept();
     setRotation((prev) => normalizeRotation(prev + deltaDeg));
   }, []);
 
@@ -1545,6 +1560,7 @@ export function PdfViewer({
       if (e.key === 'PageDown') {
         e.preventDefault();
         if (isContinuousLayout && stageRef.current) {
+          userScrollRef.current = progress.reserve();
           stageRef.current.scrollTop += Math.max(
             200,
             Math.round(stageRef.current.clientHeight * 0.85),
@@ -1557,6 +1573,7 @@ export function PdfViewer({
       if (e.key === 'PageUp') {
         e.preventDefault();
         if (isContinuousLayout && stageRef.current) {
+          userScrollRef.current = progress.reserve();
           stageRef.current.scrollTop -= Math.max(
             200,
             Math.round(stageRef.current.clientHeight * 0.85),
@@ -1613,6 +1630,7 @@ export function PdfViewer({
           !isInteractiveControlTarget(e.target)
         ) {
           if (isContinuousLayout && stageRef.current) {
+            userScrollRef.current = progress.reserve();
             const delta = Math.max(200, Math.round(stageRef.current.clientHeight * 0.85));
             stageRef.current.scrollTop += e.shiftKey ? -delta : delta;
           } else {
@@ -1666,6 +1684,7 @@ export function PdfViewer({
   function handleStagePointerDown(e: ReactPointerEvent<HTMLDivElement>) {
     const el = stageRef.current;
     if (!el) return;
+    if (e.target === el || e.pointerType === 'touch') userScrollRef.current = progress.reserve();
     if (e.button === 3) {
       e.preventDefault();
       nav.goBack();
@@ -1706,6 +1725,7 @@ export function PdfViewer({
 
   function handleStagePointerMove(e: ReactPointerEvent<HTMLDivElement>) {
     const el = stageRef.current;
+    if (e.buttons && (e.target === el || e.pointerType === 'touch')) userScrollRef.current = progress.reserve();
     if (readingGuideOpen && el && Number.isFinite(e.clientY)) {
       const rect = el.getBoundingClientRect();
       const nextY = Math.max(0, Math.min(rect.height || 640, e.clientY - rect.top));
@@ -1724,6 +1744,7 @@ export function PdfViewer({
       spaceDraggedRef.current = true;
     }
     el.scrollLeft = drag.startScrollLeft - dx;
+    userScrollRef.current = progress.reserve();
     el.scrollTop = drag.startScrollTop - dy;
   }
 
@@ -1780,6 +1801,8 @@ export function PdfViewer({
   function handleStageScroll() {
     const el = stageRef.current;
     if (!el) return;
+    const action = userScrollRef.current;
+    userScrollRef.current = 0;
     const now = performance.now();
     lastScrollTsRef.current = now;
     recordPdfScrollSample(scrollMotionRef.current, el.scrollTop, now);
@@ -1806,8 +1829,6 @@ export function PdfViewer({
       flushViewportBox();
     }
 
-    if (!isContinuousLayout || continuousRowLayout.rowOffsets.length === 0) return;
-
     const atBottom =
       el.scrollHeight > el.clientHeight && el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
     const recentJump = nav.programmaticJumpRef.current;
@@ -1822,6 +1843,8 @@ export function PdfViewer({
       }
     }
     nav.programmaticJumpRef.current = null;
+    if (action) progress.accept(action);
+    if (!isContinuousLayout || continuousRowLayout.rowOffsets.length === 0) return;
 
     if (atBottom) {
       const lastRow = continuousRowLayout.rows[continuousRowLayout.rows.length - 1];
@@ -2106,16 +2129,16 @@ export function PdfViewer({
       <PdfViewerControls
         docId={tab.doc_id}
         interactionMode={interactionMode}
-        onSetInteractionMode={setInteractionMode}
+        onSetInteractionMode={(mode) => { progress.accept(); setInteractionMode(mode); }}
         layout={layout}
         isSpreadLayout={isSpreadLayout}
-        onSetLayout={setLayout}
+        onSetLayout={(next) => { progress.accept(); setLayout(next); }}
         coverPage={coverPage}
-        onToggleCoverPage={() => setCoverPage((v) => !v)}
+        onToggleCoverPage={() => { progress.accept(); setCoverPage((v) => !v); }}
         paperTone={paperTone}
-        onSetPaperTone={setPaperTone}
+        onSetPaperTone={(tone) => { progress.accept(); setPaperTone(tone); }}
         trimMargins={trimMargins}
-        onToggleTrimMargins={() => setTrimMargins((v) => !v)}
+        onToggleTrimMargins={() => { progress.accept(); setTrimMargins((v) => !v); }}
         losslessRender={pdfLosslessRender}
         onToggleLosslessRender={handleToggleLosslessRender}
         canGoBack={nav.canGoBack}
@@ -2148,7 +2171,7 @@ export function PdfViewer({
         onStepPage={nav.stepPage}
         onToggleGoto={() => setGotoOpen((open) => !open)}
         onOpenOutline={() => setSidebarTracked('outline')}
-        onResetRotation={() => setRotation(0)}
+        onResetRotation={() => { progress.accept(); setRotation(0); }}
         activeChapterTitle={activeChapterTitle}
         rotation={rotation}
       />

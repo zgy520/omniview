@@ -64,6 +64,7 @@ function clampSheetZoom(z: number): number {
 }
 
 export interface SpreadsheetCanvasViewProps {
+  progress?: import('../../utils/readingProgress').ReadingProgress;
   docId: number;
   info: OfficeDocumentInfo;
   initialSheetIndex: number;
@@ -72,6 +73,8 @@ export interface SpreadsheetCanvasViewProps {
   initialScrollRowStart?: number;
   initialScrollColStart?: number;
   initialFreezeHeader: boolean;
+  initialZoom?: number;
+  onZoomChange?: (zoom: number) => void;
   onInfoChange?: (info: OfficeDocumentInfo) => void;
   onStateChange: (patch: {
     sheetIndex?: number;
@@ -80,10 +83,11 @@ export interface SpreadsheetCanvasViewProps {
     scrollRowStart?: number;
     scrollColStart?: number;
     freezeHeader?: boolean;
-  }) => void;
+  }, action?: number) => void;
 }
 
 export function SpreadsheetCanvasView({
+  progress,
   docId,
   info,
   initialSheetIndex,
@@ -92,6 +96,8 @@ export function SpreadsheetCanvasView({
   initialScrollRowStart,
   initialScrollColStart,
   initialFreezeHeader,
+  initialZoom = 1,
+  onZoomChange,
   onInfoChange,
   onStateChange,
 }: SpreadsheetCanvasViewProps) {
@@ -120,7 +126,7 @@ export function SpreadsheetCanvasView({
   const [nativeRowHeights, setNativeRowHeights] = useState<Record<number, number>>({});
   const [hiddenCols, setHiddenCols] = useState<Set<number>>(() => new Set());
   const [hiddenRows, setHiddenRows] = useState<Set<number>>(() => new Set());
-  const [zoom, setZoom] = useState<number>(1);
+  const [zoom, setZoom] = useState(() => clampSheetZoom(initialZoom));
   const zoomRef = useRef<number>(1);
   zoomRef.current = zoom;
   const [nameBoxEditing, setNameBoxEditing] = useState<boolean>(false);
@@ -132,6 +138,7 @@ export function SpreadsheetCanvasView({
   );
   const [colStart, setColStart] = useState<number>(Math.max(0, initialScrollColStart ?? 0));
   const initialScrollSyncedRef = useRef<boolean>(false);
+  const restoredScroll = useRef<{ top: number; left: number } | null>(null);
   const [sheetMeta, setSheetMeta] = useState<{
     totalRows: number;
     totalCols: number;
@@ -658,7 +665,8 @@ export function SpreadsheetCanvasView({
   }, [normSel, totalRows, totalCols, fetchChunk]);
 
   const moveSelection = useCallback(
-    (nextR: number, nextC: number, extend: boolean) => {
+    (nextR: number, nextC: number, extend: boolean, action?: number) => {
+      if (action !== undefined && progress && progress.current() >= action) return;
       const r = Math.max(0, Math.min(Math.max(0, totalRows - 1), nextR));
       const c = Math.max(0, Math.min(Math.max(0, totalCols - 1), nextC));
       setSelection((prev) =>
@@ -666,23 +674,27 @@ export function SpreadsheetCanvasView({
           ? { startRow: prev.startRow, startCol: prev.startCol, endRow: r, endCol: c }
           : { startRow: r, startCol: c, endRow: r, endCol: c },
       );
-      if (!extend) {
-        onStateChange({ selectedRow: r, selectedCol: c });
-      }
+      let scrollRowStart = rowStart;
+      let scrollColStart = colStart;
       if (r < rowStart + freezeRows && r >= freezeRows) {
-        setRowStart(Math.max(0, r - freezeRows));
+        scrollRowStart = Math.max(0, r - freezeRows);
       } else if (r >= rowStart + visibleRowCapacity - 4) {
-        setRowStart(Math.max(0, r - visibleRowCapacity + 6));
+        scrollRowStart = Math.max(0, r - visibleRowCapacity + 6);
       }
       if (c < colStart + freezeCols && c >= freezeCols) {
-        setColStart(Math.max(0, c - freezeCols));
+        scrollColStart = Math.max(0, c - freezeCols);
       } else {
         const nonFrozenCols = visCols.filter((vc) => !vc.frozen);
         const lastVisCol = nonFrozenCols[nonFrozenCols.length - 1]?.col;
         if (lastVisCol !== undefined && c >= lastVisCol) {
-          setColStart(Math.max(freezeCols, c - Math.max(1, nonFrozenCols.length - 2)));
+          scrollColStart = Math.max(freezeCols, c - Math.max(1, nonFrozenCols.length - 2));
         }
       }
+      setRowStart(scrollRowStart);
+      setColStart(scrollColStart);
+      onStateChange({
+        ...(!extend ? { selectedRow: r, selectedCol: c } : {}), scrollRowStart, scrollColStart,
+      }, action);
     },
     [
       totalRows,
@@ -694,6 +706,7 @@ export function SpreadsheetCanvasView({
       visibleRowCapacity,
       visCols,
       onStateChange,
+      progress,
     ],
   );
 
@@ -709,12 +722,13 @@ export function SpreadsheetCanvasView({
 
   const applySheetZoom = useCallback((nextZoomRaw: number, notify = true) => {
     const next = clampSheetZoom(nextZoomRaw);
+    if (zoomRef.current !== next) onZoomChange?.(next);
     zoomRef.current = next;
     setZoom(next);
     if (notify) {
       emitZoomFeedback(`${Math.round(next * 100)}%`);
     }
-  }, []);
+  }, [onZoomChange]);
 
   // Register Find & Zoom actions for the shell common menu bar
   const shellCtrlRef = useRef({
@@ -785,6 +799,7 @@ export function SpreadsheetCanvasView({
         return;
       }
       const seq = ++edgeJumpSeqRef.current;
+      const action = progress?.reserve();
       if (edgeJumpReqIdRef.current !== null) {
         void engineClient.requestCancel(edgeJumpReqIdRef.current).catch(() => {});
       }
@@ -798,17 +813,17 @@ export function SpreadsheetCanvasView({
           if (unmountedRef.current || edgeJumpSeqRef.current !== seq || sheetKeyRef.current !== targetSheetKey) {
             return;
           }
-          moveSelectionRef.current(edge.row, edge.col, extend);
+          moveSelectionRef.current(edge.row, edge.col, extend, action);
         })
         .catch(() => {
           if (edgeJumpReqIdRef.current === reqId) edgeJumpReqIdRef.current = null;
           if (unmountedRef.current || edgeJumpSeqRef.current !== seq || sheetKeyRef.current !== targetSheetKey) {
             return;
           }
-          moveSelectionRef.current(local.row, local.col, extend);
+          moveSelectionRef.current(local.row, local.col, extend, action);
         });
     },
-    [docId, sheetIndex, sheetKey, isCellNonEmpty, totalRows, totalCols, hiddenRows, hiddenCols],
+    [docId, sheetIndex, sheetKey, isCellNonEmpty, totalRows, totalCols, hiddenRows, hiddenCols, progress],
   );
 
   // Keyboard navigation + Ctrl+C + Ctrl+F + F3/Shift+F3 + Ctrl++/-/0 zoom + Ctrl+Arrow data edge
@@ -930,6 +945,16 @@ export function SpreadsheetCanvasView({
     hiddenCols,
   ]);
 
+  const showSearchHit = useCallback((hit: SheetSearchHit, action?: number) => {
+    if (action !== undefined && progress && progress.current() >= action) return;
+    const scrollRowStart = Math.max(0, hit.row - 2);
+    const scrollColStart = Math.max(0, hit.col - 1);
+    setSelection({ startRow: hit.row, startCol: hit.col, endRow: hit.row, endCol: hit.col });
+    setRowStart(scrollRowStart);
+    setColStart(scrollColStart);
+    onStateChange({ selectedRow: hit.row, selectedCol: hit.col, scrollRowStart, scrollColStart }, action);
+  }, [onStateChange, progress]);
+
   // Execute search via Rust engine. Sequence-guarded so a slow earlier
   // query can never overwrite a newer one; failures surface in the bar.
   const runSearch = useCallback(
@@ -946,6 +971,7 @@ export function SpreadsheetCanvasView({
         return;
       }
       try {
+        const action = progress?.reserve();
         const res = await engineClient.officeSearchSheet(docId, sheetIndex, q, false, 500);
         if (searchSeqRef.current !== seq) return;
         searchedQueryRef.current = q;
@@ -954,17 +980,7 @@ export function SpreadsheetCanvasView({
         setSearchTotalHits(res.total_hits);
         setSearchTruncated(res.truncated);
         setActiveHitIdx(0);
-        if (res.hits.length > 0) {
-          const hit = res.hits[0];
-          setSelection({
-            startRow: hit.row,
-            startCol: hit.col,
-            endRow: hit.row,
-            endCol: hit.col,
-          });
-          setRowStart(Math.max(0, hit.row - 2));
-          setColStart(Math.max(0, hit.col - 1));
-        }
+        if (res.hits.length > 0) showSearchHit(res.hits[0], action);
       } catch {
         if (searchSeqRef.current !== seq) return;
         searchedQueryRef.current = '';
@@ -974,7 +990,7 @@ export function SpreadsheetCanvasView({
         setSearchError(true);
       }
     },
-    [docId, sheetIndex],
+    [docId, sheetIndex, showSearchHit, progress],
   );
 
   const jumpHit = useCallback(
@@ -982,17 +998,9 @@ export function SpreadsheetCanvasView({
       if (searchHits.length === 0) return;
       const wrapped = ((nextIdx % searchHits.length) + searchHits.length) % searchHits.length;
       setActiveHitIdx(wrapped);
-      const hit = searchHits[wrapped];
-      setSelection({
-        startRow: hit.row,
-        startCol: hit.col,
-        endRow: hit.row,
-        endCol: hit.col,
-      });
-      setRowStart(Math.max(0, hit.row - 2));
-      setColStart(Math.max(0, hit.col - 1));
+      showSearchHit(searchHits[wrapped]);
     },
-    [searchHits],
+    [searchHits, showSearchHit],
   );
 
   f3StepRef.current = (delta) => {
@@ -1430,6 +1438,7 @@ export function SpreadsheetCanvasView({
     if (clampedCol > 0) {
       el.scrollLeft = colGeometry.widthUpTo(clampedCol);
     }
+    restoredScroll.current = { top: el.scrollTop, left: el.scrollLeft };
   }, [totalRows, totalCols, virtualHeight, visibleRowCapacity, rowStart, colStart, colGeometry]);
 
   function autoFitColumn(colIdx: number) {
@@ -1487,6 +1496,9 @@ export function SpreadsheetCanvasView({
 
   function handleScroll(e: React.UIEvent<HTMLDivElement>) {
     const el = e.currentTarget;
+    const restored = restoredScroll.current;
+    restoredScroll.current = null;
+    if (restored && el.scrollTop === restored.top && el.scrollLeft === restored.left) return;
     let nextRow = 0;
     if (virtualHeight <= el.clientHeight) {
       setRowStart((prev) => (prev === 0 ? prev : 0));

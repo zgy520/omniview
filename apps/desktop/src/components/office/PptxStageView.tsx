@@ -37,9 +37,12 @@ export interface PptxStageViewProps {
   activeSlide: PptxSlideContent | null;
   slideLoadError?: boolean;
   onRetrySlide?: () => void;
-  onSelectSlide: (slideIndex: number) => void;
+  onSelectSlide: (slideIndex: number, action?: number) => void;
+  reserveAction?: () => number;
   onPrevSlide: () => void;
   onNextSlide: () => void;
+  initialZoom?: number;
+  onZoomChange?: (zoom: number) => void;
 }
 
 export function PptxStageView({
@@ -50,8 +53,11 @@ export function PptxStageView({
   slideLoadError,
   onRetrySlide,
   onSelectSlide,
+  reserveAction,
   onPrevSlide,
   onNextSlide,
+  initialZoom = 1,
+  onZoomChange,
 }: PptxStageViewProps) {
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
@@ -70,9 +76,15 @@ export function PptxStageView({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
     h: typeof window !== 'undefined' ? window.innerHeight : 720,
   });
-  const [zoomFactor, setZoomFactor] = useState<number>(1);
+  const [zoomFactor, setLocalZoom] = useState(() => Math.max(0.5, Math.min(2.5, initialZoom)));
   const zoomFactorRef = useRef<number>(zoomFactor);
   zoomFactorRef.current = zoomFactor;
+  const setZoomFactor = useCallback((next: number) => {
+    if (zoomFactorRef.current === next) return;
+    zoomFactorRef.current = next;
+    setLocalZoom(next);
+    onZoomChange?.(next);
+  }, [onZoomChange]);
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 800, h: 520 });
 
   // Search state
@@ -171,32 +183,27 @@ export function PptxStageView({
   useEffect(() => {
     return registerViewportFitController(docId, {
       fitPage: () => {
-        zoomFactorRef.current = 1;
         setZoomFactor(1);
       },
       actualSize: () => {
-        zoomFactorRef.current = 1;
         setZoomFactor(1);
       },
       getActiveMode: () => (Math.abs(zoomFactorRef.current - 1) < 0.01 ? 'fit_page' : 'custom'),
       zoomIn: () => {
         const next = Math.min(2.5, Math.round((zoomFactorRef.current + 0.15) * 100) / 100);
-        zoomFactorRef.current = next;
         setZoomFactor(next);
       },
       zoomOut: () => {
         const next = Math.max(0.5, Math.round((zoomFactorRef.current - 0.15) * 100) / 100);
-        zoomFactorRef.current = next;
         setZoomFactor(next);
       },
       resetZoom: () => {
-        zoomFactorRef.current = 1;
         setZoomFactor(1);
       },
       getZoomLabel: () => `${Math.round(zoomFactorRef.current * 100)}%`,
       toggleFind: () => shellCtrlRef.current.toggleFind(),
     });
-  }, [docId, isDefaultZoom]);
+  }, [docId, isDefaultZoom, setZoomFactor]);
 
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => [
@@ -236,7 +243,6 @@ export function PptxStageView({
         if (isZoomInShortcut(e)) {
           e.preventDefault();
           const next = Math.min(2.5, Math.round((zoomFactorRef.current + 0.15) * 100) / 100);
-          zoomFactorRef.current = next;
           setZoomFactor(next);
           emitZoomFeedback(`${Math.round(next * 100)}%`);
           return true;
@@ -244,14 +250,12 @@ export function PptxStageView({
         if (isZoomOutShortcut(e)) {
           e.preventDefault();
           const next = Math.max(0.5, Math.round((zoomFactorRef.current - 0.15) * 100) / 100);
-          zoomFactorRef.current = next;
           setZoomFactor(next);
           emitZoomFeedback(`${Math.round(next * 100)}%`);
           return true;
         }
         if (isZoomResetShortcut(e)) {
           e.preventDefault();
-          zoomFactorRef.current = 1;
           setZoomFactor(1);
           emitZoomFeedback('100%');
           return true;
@@ -276,7 +280,7 @@ export function PptxStageView({
       }
       return false;
     });
-  }, [presenting, onNextSlide, onSelectSlide, info.slide_count]);
+  }, [presenting, onNextSlide, onSelectSlide, info.slide_count, setZoomFactor]);
 
   const runSearch = useCallback(
     async (queryText: string) => {
@@ -293,6 +297,7 @@ export function PptxStageView({
         return;
       }
       try {
+        const action = reserveAction?.();
         const res = await engineClient.officeSearchPptx(docId, q, false, 200);
         if (searchSeqRef.current !== seq) return;
         searchedQueryRef.current = q;
@@ -303,7 +308,7 @@ export function PptxStageView({
         setSearchTruncated(res.truncated);
         setActiveHitIdx(0);
         if (res.hits.length > 0) {
-          onSelectSlide(res.hits[0].slide_index);
+          onSelectSlide(res.hits[0].slide_index, action);
         }
       } catch {
         if (searchSeqRef.current !== seq) return;
@@ -315,7 +320,7 @@ export function PptxStageView({
         setSearchError(true);
       }
     },
-    [docId, onSelectSlide],
+    [docId, onSelectSlide, reserveAction],
   );
 
   const jumpHit = useCallback(

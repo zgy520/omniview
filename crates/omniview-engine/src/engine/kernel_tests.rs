@@ -430,16 +430,21 @@ impl StoragePort for InMemoryStorage {
         Ok((file_id.to_string(), format!("blake3:{blake3_hex}")))
     }
 
+    fn begin_reading_epoch(&self, _device_id: &str) -> Result<u64, AppError> {
+        Ok(1)
+    }
+
     fn save_reading_state(
         &self,
-        _file_id: &str,
+        file_id: &str,
         _device_id: &str,
+        _order: omniview_core::ReadingOrder,
         _anchor: Option<&AnchorCoordinate>,
         _zoom_scale: f64,
         _view_state: Option<&serde_json::Value>,
         _hlc_ts: &str,
-    ) -> Result<(), AppError> {
-        Ok(())
+    ) -> Result<Option<String>, AppError> {
+        Ok(Some(file_id.to_owned()))
     }
 
     fn get_reading_state(

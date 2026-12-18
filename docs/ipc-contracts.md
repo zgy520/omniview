@@ -36,7 +36,8 @@
 | --- | --- |
 | `doc_open` | 通用 DTO；客户端显式归一化对象阅读状态 |
 | `doc_close` | camelCase docId；wire 返回 null，客户端返回 void；重复关闭幂等 |
-| `doc_save_reading_state` | anchor/viewState 可省略或 null，均保留旧值；zoomScale 必传；保留关闭后迟到保存 |
+| `doc_begin_reading_epoch` | 不带参数；每个工作区分配者首次保存时申请一次，返回持久递增的本设备写入代次 |
+| `doc_save_reading_state` | `order: { writeEpoch, actionSeq }`、`zoomScale` 必传；anchor/viewState 可省略或 null，整份替换；关闭后迟到保存须沿用原顺序 |
 | `doc_list_recent` / `doc_remove_recent` / `doc_clear_recent` | `limit` 可省略或 null（默认 12），`file_size` 必返 nullable；`doc_remove_recent` / `doc_clear_recent` 仅移除本机 `device_file_bindings` 最近历史 |
 | `doc_list_bookmarks` / `doc_upsert_bookmark` | bookmarkId 可省略或 null；anchor 必传；preview 必返 nullable，含 stale 及时间戳 |
 | `doc_delete_bookmark` / `doc_clear_bookmarks` | 返回删除是否发生／清空数量，继续使用存储软删除 |
@@ -79,7 +80,7 @@
 | 截图二进制 5 命令与捕获 / 贴图元数据（M11） | 经专用 `invokeDesktopBinaryCommand` 收发原始帧／位图／PNG 字节（无 JSON Base64）；`SnapshotMonitorMeta`、`SnapshotWindowMeta`（叶节点 `c` 真正可选）、`SnapshotCaptureMeta`、`SnapshotPinMenuLabels`、`SnapshotPinPlacement` 与 `SnapshotScrollPreviewArgs` 同源；`SnapshotFramePayload` 保留零拷贝 `Uint8ClampedArray` 视图 UI 模型 |
 | 错误消费、动态出口与资产边界收口（M12） | `AppError` / `ErrorCode` 同源收敛 `AppErrorPayload`；`utils/appError.ts` 统一区分 Rust `AppError` 与 JS/传输异常；仅 `docClient.{docInvoke,providerInvoke}` 保留插件动态 JSON 出口；`ipcMigrationClosure.test.ts` 补齐 Markdown／图片／PDF／Office／EPUB 资产协议边界回归 |
 
-全部 20 个无头引擎/领域命令（通用文档、`provider_invoke`、M7 偏好/权益/赞助及 M8 插件管理）、文本 `doc_invoke` 的 19 个动作（含 `text.csv_window`）、PDF `doc_invoke` 的全部 12 个动作（M1 + M2 及其后新增的 `pdf.get_initial_info`／`pdf.get_document_details`）、图片 `doc_invoke` 的 3 个动作（M4 的 2 个及其后新增的 `image.sibling_window`）与 `image.prefetch`（M4）、Office `doc_invoke` 的全部 5 个动作（M5 及其后新增的两个搜索动作）、EPUB `doc_invoke` 的全部 4 个动作（M6）、文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）、系统平台 16 个命令与 5 类壳事件（M9 及其后新增的 6 个命令）、Snapshot Studio 全部 15 个命令与 2 类事件（M10 + M11），以及 M12 错误消费归一化、动态出口审计与资产协议总回归现已全部收口完成。CSV 记录窗口、Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道；`TabViewState`、布局模式与组合阅读模型保持纯 UI 类型，不交给生成器。
+`CoreCommandMap` 覆盖 21 个通用命令（含 WS-06 写入代次）；`doc_invoke` 和 `provider_invoke` 分别由动作映射约束。文本 `doc_invoke` 的 19 个动作（含 `text.csv_window`）、PDF `doc_invoke` 的全部 12 个动作（M1 + M2 及其后新增的 `pdf.get_initial_info`／`pdf.get_document_details`）、图片 `doc_invoke` 的 3 个动作（M4 的 2 个及其后新增的 `image.sibling_window`）与 `image.prefetch`（M4）、Office `doc_invoke` 的全部 5 个动作（M5 及其后新增的两个搜索动作）、EPUB `doc_invoke` 的全部 4 个动作（M6）、文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）、系统平台 16 个命令与 5 类壳事件（M9 及其后新增的 6 个命令）、Snapshot Studio 全部 15 个命令与 2 类事件（M10 + M11），以及 M12 错误消费归一化、动态出口审计与资产协议总回归现已全部收口完成。CSV 记录窗口、Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道；`TabViewState`、布局模式与组合阅读模型保持纯 UI 类型，不交给生成器。
 
 ## 更新方式
 
@@ -114,7 +115,7 @@ cargo test -p omniview-desktop --features ipc-contract
   - 上下文读取的客户端默认前后各 5 行，Rust 请求仍要求 `before` / `after`。批量读行的客户端默认列宽是 320。`read_lines`、`read_full_line`、`find_next` 在非 Tauri 环境的短路行为保留。
   - 无参数动作的客户端以 `null` 表示无请求数据；Rust 处理函数继续容忍其既有的未使用 payload，不额外收紧服务器行为。
 - wire DTO 的 `view_state` 是任意 JSON。客户端显式将非对象（包括数组）归为无阅读状态，前端模型由生成类型派生；不通过修改 DTO 或断言伪装为对象。
-  - 保存时 UI 仍接收 `Record<string, unknown>`；客户端先将 `{ viewState }` 按标准 JSON 运输规则序列化／解析，再交给类型化请求。这样对象中的 undefined 被省略，数组 undefined／非有限数成为 null，Date／toJSON 生效，循环引用仍拒绝；处理的是小型阅读状态元数据，不是文档正文。省略和显式 null 在 Rust 都得到 None，保留旧 anchor/viewState，zoomScale 始终更新。
+  - 保存时 UI 仍接收 `Record<string, unknown>`；客户端先将 `{ viewState }` 按标准 JSON 运输规则序列化／解析，再交给类型化请求。这样对象中的 undefined 被省略，数组 undefined／非有限数成为 null，Date／toJSON 生效，循环引用仍拒绝；处理的是小型阅读状态元数据，不是文档正文。查看器在自己的现场补齐部分更新；省略和显式 null 在 Rust 都得到 None，不跨现场补值。旧顺序或同序同值为幂等空响应，同序异值报错。
   - `doc_close` 的桌面附件临时目录清理由壳继续执行；无头契约桥仅验证引擎关闭。迟到保存仍限于原有最近关闭会话缓存，未扩大其容量或生命周期。
 - 保存摘录请求的 `source`、`options` 如实导出壳的 JSON 边界；`TextExcerptSource` / `TextExcerptOptions` 仍约束前端业务方法，语义错误仍交给原有扩展校验。`options` 省略与 null 等价，其他参数没有壳级默认值；客户端 `maxLines` 默认 10000。返回的 `saved`、`line_count`、`redacted_count`、`truncated` 始终存在；取消返回 false/0/0/false，保存失败仍 reject，不伪装为取消。
 - `u64` 等保持现有 JSON number 协议。样例验证 `Number.MAX_SAFE_INTEGER`，另明确验证更大整数在 JS 中可能舍入；生成 TypeScript 类型不能消除该协议限制。

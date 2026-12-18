@@ -185,6 +185,7 @@ export function useEpubSearchState() {
 export type EpubSearchState = ReturnType<typeof useEpubSearchState>;
 
 interface EpubSearchSyncOptions {
+  progress: import('../../utils/readingProgress').ReadingProgress;
   tab: DocOpenResponse;
   search: EpubSearchState;
   spineIndex: number;
@@ -219,6 +220,7 @@ interface EpubSearchSyncOptions {
     targetBlock?: number,
     targetFragment?: string | null,
     targetCharOffset?: number,
+    action?: number,
   ) => void;
   pushNavLocation?: () => void;
   /** Changes when a book frame of the stage becomes ready (see EpubViewer). */
@@ -227,6 +229,7 @@ interface EpubSearchSyncOptions {
 
 /** Runs searches in the core (debounced, cancellable) and highlights hits in the chapter. */
 export function useEpubSearchSync({
+  progress,
   tab,
   search,
   spineIndex,
@@ -299,6 +302,7 @@ export function useEpubSearchSync({
     }
 
     let cancelled = false;
+    const action = progress.reserve();
     setSearching(true);
     const timer = window.setTimeout(() => {
       if (searchReqIdRef.current > 0) {
@@ -337,7 +341,7 @@ export function useEpubSearchSync({
           if (!res.regex_invalid) {
             recordSearchQuery(trimmed);
           }
-          if (res.hits.length > 0) {
+          if (res.hits.length > 0 && progress.current() < action) {
             const first = res.hits[0];
             pendingSearchTargetRef.current = {
               spineIndex: first.spine_index,
@@ -346,7 +350,7 @@ export function useEpubSearchSync({
             };
             if (first.spine_index !== spineIndex) {
               if (navigateWithHistory) {
-                navigateWithHistory(first.spine_index, first.block_index, null, first.char_offset);
+                navigateWithHistory(first.spine_index, first.block_index, null, first.char_offset, action);
               } else {
                 void loadChapter(
                   first.spine_index,
@@ -356,6 +360,8 @@ export function useEpubSearchSync({
                   first.char_offset,
                 );
               }
+            } else {
+              progress.accept(action);
             }
           }
         })
@@ -512,6 +518,7 @@ export function useEpubSearchSync({
         void loadChapter(hit.spine_index, hit.block_index, null, 'start', hit.char_offset);
       }
     } else {
+      progress.accept();
       pushNavLocation?.();
     }
   };

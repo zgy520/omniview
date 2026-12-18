@@ -238,6 +238,7 @@ export function DocxReaderView({
   const restoredHtmlRef = useRef<string | null>(null);
   const initialParagraphRef = useRef<number>(paragraphIndex);
   const initialScrollTopRef = useRef<number | undefined>(initialScrollTop);
+  const restoredTop = useRef<number | null>(null);
   const onScrollPositionChangeRef = useRef(onScrollPositionChange);
   onScrollPositionChangeRef.current = onScrollPositionChange;
 
@@ -250,12 +251,14 @@ export function DocxReaderView({
     const targetPara = initialParagraphRef.current;
     if (scroller && typeof targetScrollTop === 'number' && targetScrollTop > 0) {
       scroller.scrollTop = targetScrollTop;
+      restoredTop.current = scroller.scrollTop;
       return;
     }
     if (targetPara > 0) {
       const el = stageRef.current?.querySelector(`#ov-p-${targetPara}`);
       if (el && typeof el.scrollIntoView === 'function') {
         el.scrollIntoView();
+        restoredTop.current = scroller?.scrollTop ?? null;
       }
     }
   }, [rawHtml]);
@@ -296,6 +299,9 @@ export function DocxReaderView({
   // Ctrl+R / tab flush never loses the latest scrollTop) and coalesces any burst within a frame
   // to at most one binary-search measurement per animation frame.
   const handleArticleScroll = useCallback(() => {
+    const top = restoredTop.current;
+    restoredTop.current = null;
+    if (top !== null && scrollRef.current?.scrollTop === top) return;
     if (scrollRafRef.current !== null) {
       pendingTrailingScrollRef.current = true;
       return;

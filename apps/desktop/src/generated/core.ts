@@ -47,7 +47,9 @@ export type DocSetActiveArgs = { docId?: number | null, };
 
 export type DocCloseArgs = { docId: number, };
 
-export type DocSaveReadingStateArgs = { docId: number, anchor?: AnchorCoordinate | null, zoomScale: number, viewState?: JsonValue | null, };
+export type ReadingOrder = { writeEpoch: number, actionSeq: number, };
+
+export type DocSaveReadingStateArgs = { docId: number, order: ReadingOrder, anchor?: AnchorCoordinate | null, zoomScale: number, viewState?: JsonValue | null, };
 
 export type DocListRecentArgs = { limit?: number | null, };
 
@@ -77,6 +79,7 @@ export type CoreCommandMap = {
   "doc_open": { request: DocOpenArgs; response: DocOpenResponse };
   "doc_set_active": { request: DocSetActiveArgs; response: null };
   "doc_close": { request: DocCloseArgs; response: null };
+  "doc_begin_reading_epoch": { request: undefined; response: number };
   "doc_save_reading_state": { request: DocSaveReadingStateArgs; response: null };
   "doc_list_recent": { request: DocListRecentArgs; response: Array<RecentFileSummary> };
   "doc_remove_recent": { request: DocRemoveRecentArgs; response: null };
@@ -101,6 +104,7 @@ export const CORE_COMMANDS = {
   providerInvoke: "provider_invoke",
   docSetActive: "doc_set_active",
   docClose: "doc_close",
+  docBeginReadingEpoch: "doc_begin_reading_epoch",
   docSaveReadingState: "doc_save_reading_state",
   docListRecent: "doc_list_recent",
   docRemoveRecent: "doc_remove_recent",

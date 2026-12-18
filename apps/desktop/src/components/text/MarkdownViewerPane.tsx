@@ -141,6 +141,7 @@ interface MarkdownViewerPaneProps {
   restoreKey?: number;
   /** Called with the reading position after the user scrolls (debounced). */
   onReaderAnchorChange?: (anchor: MarkdownReaderAnchor) => void;
+  onReaderScroll?: () => void;
   /** Receives a function measuring the live position (`null` while a restore is pinned). */
   readerProbeRef?: MutableRefObject<(() => MarkdownReaderAnchor | null) | null>;
   /** Resource URI of this document; relative links resolve against it. */
@@ -170,6 +171,7 @@ export function MarkdownViewerPane({
   restoreTarget = null,
   restoreKey = 0,
   onReaderAnchorChange,
+  onReaderScroll,
   readerProbeRef,
   docUri = '',
   onOpenUri,
@@ -1186,6 +1188,7 @@ export function MarkdownViewerPane({
   const handleScroll = () => {
     // Scrolls caused by a pinned restore are not the user's position.
     if (!pinningRef.current && onReaderAnchorChangeRef.current) {
+      onReaderScroll?.();
       if (captureTimerRef.current !== null) window.clearTimeout(captureTimerRef.current);
       captureTimerRef.current = window.setTimeout(flushPendingCapture, POSITION_CAPTURE_DEBOUNCE_MS);
     }

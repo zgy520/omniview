@@ -41,7 +41,7 @@
 - **桌面外壳**：Tauri v2（复用 Windows 系统 WebView2；启用 `tray-icon` feature，插件为 `tauri-plugin-dialog` 与 `tauri-plugin-single-instance`）
 - **前端界面**：TypeScript（`strict: true`）、React 19、Vite、Tailwind CSS v4（仅使用逻辑属性）、Zustand；前端测试为 Vitest + jsdom + Testing Library
 - **包管理器**：前端 `pnpm`，Rust `cargo`
-- **IPC 类型生成（ADR-005）**：Rust DTO 为唯一来源；`ts-rs = 12.0.1` 仅在默认关闭的 `ipc-contract` 开发 feature 下启用（`default-features = false`，仅 `serde-compat` + `serde-json-impl`），不进入桌面默认发布依赖。已实现 M1–M12 全量收口：覆盖全部无头引擎/领域命令共 20 个（打开、关闭、阅读状态、最近文件 3 个、书签 4 个、取消、`provider_invoke`、M7 偏好/权益/赞助 6 个及 M8 `plugin_status`/`plugin_install` 2 个）、文本 `doc_invoke` 18 个动作、PDF `doc_invoke` 12 个动作（M1 基础只读 + M2 搜索与进度事件，及其后新增的 `pdf.get_initial_info`/`pdf.get_document_details`）、图片 `doc_invoke` 3 个动作（M4 的 2 个及其后新增的 `image.sibling_window`）及 `image.prefetch`（M4）、Office `doc_invoke` 5 个动作（M5 的 3 个及其后新增的 `office.search_sheet`/`office.search_pptx`）、EPUB `doc_invoke` 4 个动作（M6）、桌面 `text_save_excerpt_file`、PDF 附件／打印 3 个命令（M3）、系统平台 15 个命令与 5 类壳事件（M9 的 10 个，及其后新增的 `take_launch_file_uris`、`open_with_default_app`、`tray_destroy`、`remote_image_allow_host`、`remote_image_revoke_doc`）和 Snapshot Studio 全部 15 个命令与 2 类事件（M10 + M11），以及 `ErrorCode`/`AppError` 归一化（`utils/appError.ts`）、动态插件出口边界审计与资产路由边界回归（M12）；通用及领域命令由 `CoreCommandMap` / `CORE_COMMANDS` 约束，桌面契约由壳独立导出到 `generated/desktop/`，统一 pnpm 命令组合两端检查。生成类型、迁移进度与契约测试说明见 [`docs/ipc-contracts.md`](docs/ipc-contracts.md)。
+- **IPC 类型生成（ADR-005）**：Rust DTO 为唯一来源；`ts-rs = 12.0.1` 仅在默认关闭的 `ipc-contract` 开发 feature 下启用（`default-features = false`，仅 `serde-compat` + `serde-json-impl`），不进入桌面默认发布依赖。已实现 M1–M12 全量收口：`CoreCommandMap` 覆盖 21 个通用命令（含 WS-06 的 `doc_begin_reading_epoch` 及有序阅读状态保存），`doc_invoke` 和 `provider_invoke` 按格式生成动作映射。桌面契约由壳独立导出到 `generated/desktop/`，统一 pnpm 命令组合两端检查。命令与事件清单、`ErrorCode`/`AppError` 归一化、动态插件出口审计、资产路由和契约测试说明见 [`docs/ipc-contracts.md`](docs/ipc-contracts.md)。
 - **国际化引擎**：数据驱动多语种架构——`locales/manifest.json` + 单一词典源 `locales/{bcp47}/common.json`（ICU MessageFormat）；前端 `i18next` + `react-i18next` + `i18next-icu`；Rust 侧不读取词典，系统托盘与贴图菜单等原生文字由前端按当前语言渲染后经命令下发（`tray_set_labels`、`pin_snapshot`，见 ADR-002）；新增语种零代码改动
 - **本地存储**：SQLite（`rusqlite`，features 为 `bundled` + `modern_sqlite`；FTS5 随内置 SQLite 编入，由存储层测试断言；WAL 模式），严格顺序递增 SQL 迁移
 - **身份、校验与权益**：`blake3`（内容指纹）、`uuid`（v7 文件 ID、v4 设备 ID）、`sha2` + `flate2`（插件包校验与解包）、`ed25519-dalek`（离线权益凭证）
@@ -105,7 +105,7 @@ OmniView/
     ├── omniview-wiring/             # 组装根：把内置查看器与扩展注册进 EngineBuilder（ADR-001）
     ├── omniview-ffi/                # C ABI 桥接层（11 个导出函数，头文件 include/omniview_ffi.h）；尚无原生壳接入，接入移动端/原生壳仍须审批
     ├── omniview-vfs/                # 统一 URI 路由与本地 file:// 适配器；disk://、content://、https://、archive:// 为预留 scheme
-    ├── omniview-storage/            # SQLite WAL（1 写连接 + 只读连接池）、顺序迁移（现有 V001～V003，已发布迁移只增不改）、HLC 墓碑列；FTS5/向量表为后续演进
+    ├── omniview-storage/            # SQLite WAL（1 写连接 + 只读连接池）、顺序迁移（现有 V001～V004，已发布迁移只增不改）、HLC 墓碑列；FTS5/向量表为后续演进
     ├── omniview-sync/               # [预留，尚未创建] 跨设备同步引擎：HLC/OpLog 状态同步 + 内容寻址分块 + LAN/WAN 传输
     ├── omniview-plugin-host/        # 插件描述符与清单、SHA-256 校验、in_process_ffi / worker_process 隔离
     ├── omniview-entitlement/        # Ed25519 离线权益凭证与订阅等级（广告可见性判定在前端 policy/adSlot.ts，配置由引擎 ad_slot_config 提供）

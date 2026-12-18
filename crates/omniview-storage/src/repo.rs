@@ -1,6 +1,6 @@
 use crate::db::{open_and_migrate, open_readonly};
 pub use omniview_core::{
-    AnchorCoordinate, AppError, BookmarkRecord, OpenedFileRecord, PreferenceScope,
+    AnchorCoordinate, AppError, BookmarkRecord, OpenedFileRecord, PreferenceScope, ReadingOrder,
     RecentFileSummary, ResourceUri, StoragePort,
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -328,9 +328,9 @@ impl StorageRepo {
                 "SELECT anchor_json, zoom_scale, view_state_json
                  FROM reading_states
                  WHERE file_id = ?1
-                 ORDER BY last_opened_at DESC
+                 ORDER BY (device_id = ?2) DESC, last_opened_at DESC, device_id
                  LIMIT 1;",
-                params![file_id],
+                params![file_id, device_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
@@ -502,15 +502,31 @@ impl StorageRepo {
         Ok(effective)
     }
 
+    pub fn begin_reading_epoch(&self, device_id: &str) -> Result<u64, AppError> {
+        validate_id(device_id, "invalid_device_id")?;
+        self.lock_writer()
+            .query_row(
+                "INSERT INTO reading_epochs(device_id, write_epoch) VALUES (?1, 1)
+                 ON CONFLICT(device_id) DO UPDATE SET write_epoch = write_epoch + 1
+                 RETURNING write_epoch;",
+                [device_id],
+                |row| row.get(0),
+            )
+            .map_err(db_err)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn save_reading_state(
         &self,
         file_id: &str,
         device_id: &str,
+        order: ReadingOrder,
         anchor: Option<&AnchorCoordinate>,
         zoom_scale: f64,
         view_state: Option<&serde_json::Value>,
         hlc_ts: &str,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<String>, AppError> {
+        order.validate()?;
         validate_id(file_id, "invalid_file_id")?;
         validate_id(device_id, "invalid_device_id")?;
         validate_zoom(zoom_scale)?;
@@ -541,34 +557,48 @@ impl StorageRepo {
         // write reading state onto a tombstone row itself.
         let effective_file_id = resolve_live_file_id(&tx, file_id)?
             .ok_or_else(|| invalid_input("identity_not_live"))?;
-        let file_id = effective_file_id.as_str();
-        tx.execute(
+        let epoch: Option<u64> = tx
+            .query_row(
+                "SELECT write_epoch FROM reading_epochs WHERE device_id = ?1",
+                [device_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match epoch {
+            Some(value) if value > order.write_epoch => return Ok(None),
+            Some(value) if value == order.write_epoch => {}
+            _ => return Err(invalid_input("unallocated_reading_epoch")),
+        }
+        // The V004 trigger applies the same comparison when a merge moves this row.
+        let changed = tx.execute(
             "INSERT INTO reading_states (
-                file_id, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at
+                file_id, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at,
+                write_epoch, action_seq
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(file_id, device_id) DO UPDATE SET
-                 anchor_json = CASE
-                     WHEN excluded.anchor_json != '' THEN excluded.anchor_json
-                     ELSE reading_states.anchor_json
-                 END,
+                 anchor_json = excluded.anchor_json,
                  zoom_scale = excluded.zoom_scale,
-                 view_state_json = COALESCE(excluded.view_state_json, reading_states.view_state_json),
+                 view_state_json = excluded.view_state_json,
                  hlc_ts = excluded.hlc_ts,
-                 last_opened_at = excluded.last_opened_at;",
+                 last_opened_at = excluded.last_opened_at,
+                 write_epoch = excluded.write_epoch, action_seq = excluded.action_seq;",
             params![
-                file_id,
+                effective_file_id,
                 device_id,
                 anchor_json,
                 zoom_scale,
                 view_state_json,
                 hlc_ts,
-                now
+                now,
+                order.write_epoch,
+                order.action_seq
             ],
         )
         .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
-        Ok(())
+        Ok((changed != 0).then_some(effective_file_id))
     }
 
     pub fn get_reading_state(
@@ -1132,17 +1162,22 @@ impl StoragePort for StorageRepo {
         )
     }
 
+    fn begin_reading_epoch(&self, device_id: &str) -> Result<u64, AppError> {
+        StorageRepo::begin_reading_epoch(self, device_id)
+    }
+
     fn save_reading_state(
         &self,
         file_id: &str,
         device_id: &str,
+        order: ReadingOrder,
         anchor: Option<&AnchorCoordinate>,
         zoom_scale: f64,
         view_state: Option<&serde_json::Value>,
         hlc_ts: &str,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<String>, AppError> {
         StorageRepo::save_reading_state(
-            self, file_id, device_id, anchor, zoom_scale, view_state, hlc_ts,
+            self, file_id, device_id, order, anchor, zoom_scale, view_state, hlc_ts,
         )
     }
 
@@ -1286,16 +1321,15 @@ fn apply_full_hash_in_tx(
             .map_err(db_err)?;
 
             tx.execute(
-                "INSERT INTO reading_states (file_id, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at)
-                 SELECT ?1, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at
+                "INSERT INTO reading_states (file_id, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at, write_epoch, action_seq)
+                 SELECT ?1, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at, write_epoch, action_seq
                  FROM reading_states
                  WHERE file_id = ?2
                  ON CONFLICT(file_id, device_id) DO UPDATE SET
-                     anchor_json = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at AND excluded.anchor_json != '' THEN excluded.anchor_json ELSE reading_states.anchor_json END,
-                     zoom_scale = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN excluded.zoom_scale ELSE reading_states.zoom_scale END,
-                     view_state_json = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN COALESCE(excluded.view_state_json, reading_states.view_state_json) ELSE reading_states.view_state_json END,
-                     hlc_ts = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN excluded.hlc_ts ELSE reading_states.hlc_ts END,
-                     last_opened_at = MAX(reading_states.last_opened_at, excluded.last_opened_at);",
+                     anchor_json = excluded.anchor_json, zoom_scale = excluded.zoom_scale,
+                     view_state_json = excluded.view_state_json, hlc_ts = excluded.hlc_ts,
+                     last_opened_at = excluded.last_opened_at,
+                     write_epoch = excluded.write_epoch, action_seq = excluded.action_seq;",
                 params![owner_id, file_id],
             )
             .map_err(db_err)?;
@@ -1375,6 +1409,13 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn first_action(repo: &StorageRepo, device: &str) -> ReadingOrder {
+        ReadingOrder {
+            write_epoch: repo.begin_reading_epoch(device).unwrap(),
+            action_seq: 1,
+        }
+    }
+
     #[test]
     fn verifies_wal_idempotency_fts5_decoupling_and_preferences_scope() {
         let dir = std::env::temp_dir().join(format!("omniview_storage_test_{}", Uuid::new_v4()));
@@ -1414,6 +1455,7 @@ mod tests {
         repo.save_reading_state(
             &rec.file_id,
             "dev-win",
+            first_action(&repo, "dev-win"),
             Some(&anchor_win),
             1.25,
             None,
@@ -1449,6 +1491,7 @@ mod tests {
         repo.save_reading_state(
             &rec.file_id,
             "dev-ipad",
+            first_action(&repo, "dev-ipad"),
             Some(&anchor_ipad),
             1.0,
             None,
@@ -1459,7 +1502,7 @@ mod tests {
             repo.get_reading_state(&rec.file_id, "dev-win")
                 .expect("get win")
                 .map(|r| r.0),
-            Some(anchor_win)
+            Some(anchor_win.clone())
         );
         assert_eq!(
             repo.get_reading_state(&rec.file_id, "dev-ipad")
@@ -1467,6 +1510,26 @@ mod tests {
                 .map(|r| r.0),
             Some(anchor_ipad)
         );
+
+        repo.lock_writer()
+            .execute(
+                "UPDATE reading_states SET last_opened_at = 0 WHERE device_id = 'dev-win'",
+                [],
+            )
+            .unwrap();
+        let win = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri_win,
+                "fp_abc123",
+                Some("blake3_abc123"),
+                Some(2048),
+                "pdf",
+                "spec.pdf",
+                "h5",
+            )
+            .unwrap();
+        assert_eq!(win.last_anchor, Some(anchor_win));
 
         // Preferences scope constraint test
         repo.set_preference(
@@ -1683,9 +1746,11 @@ mod tests {
             "searchMode": "filter",
             "highlightRules": [{"id": "h1", "pattern": "timeout", "slot": 1, "enabled": true}]
         });
+        let first = first_action(&repo, "dev-win");
         repo.save_reading_state(
             &rec.file_id,
             "dev-win",
+            first,
             Some(&anchor),
             1.14,
             Some(&state_json),
@@ -1693,7 +1758,7 @@ mod tests {
         )
         .expect("save state with view_state");
 
-        // Saving anchor-only (view_state = None) preserves existing view_state_json
+        // The caller completes a partial edit from its own snapshot before writing.
         let anchor2 = AnchorCoordinate::TextByteRange {
             start_byte: 900,
             end_byte: 900,
@@ -1702,9 +1767,13 @@ mod tests {
         repo.save_reading_state(
             &rec.file_id,
             "dev-win",
+            ReadingOrder {
+                action_seq: 2,
+                ..first
+            },
             Some(&anchor2),
             1.14,
-            None,
+            Some(&state_json),
             "0000000000000300-00000-dev-win",
         )
         .expect("anchor-only update");
@@ -1715,7 +1784,7 @@ mod tests {
             Some(state_json.clone())
         );
 
-        // Saving view_state-only (anchor = None, e.g. ImageViewer) preserves existing anchor_json
+        // View-state-only edit with the current anchor.
         let state_json_2 = serde_json::json!({
             "wrap": false,
             "fontSize": 18
@@ -1723,7 +1792,11 @@ mod tests {
         repo.save_reading_state(
             &rec.file_id,
             "dev-win",
-            None,
+            ReadingOrder {
+                action_seq: 3,
+                ..first
+            },
+            Some(&anchor2),
             1.28,
             Some(&state_json_2),
             "0000000000000400-00000-dev-win",
@@ -1748,6 +1821,104 @@ mod tests {
 
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reading_order_survives_merge_direction_delayed_saves_and_restart() {
+        for reverse in [false, true] {
+            for delayed in [false, true] {
+                let dir = std::env::temp_dir().join(format!("ov-order-{}", Uuid::new_v4()));
+                let path = dir.join("test.db");
+                let repo = StorageRepo::open(&path).unwrap();
+                let a = open_test_file(&repo, "file:///D:/a.pdf", "edges").file_id;
+                let b = open_test_file(&repo, "file:///D:/b.pdf", "edges").file_id;
+                assert_ne!(a, b);
+                let first = first_action(&repo, "dev-win");
+                let second = ReadingOrder {
+                    action_seq: 2,
+                    ..first
+                };
+                let page = |page_index| AnchorCoordinate::PdfPageRect {
+                    page_index,
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                };
+                let early = || {
+                    repo.save_reading_state(
+                        &a,
+                        "dev-win",
+                        first,
+                        Some(&page(15)),
+                        1.25,
+                        Some(&serde_json::json!({"page":15})),
+                        "later-clock",
+                    )
+                };
+                let late = || {
+                    repo.save_reading_state(
+                        &b,
+                        "dev-win",
+                        second,
+                        Some(&page(85)),
+                        2.0,
+                        None,
+                        "earlier-clock",
+                    )
+                };
+                assert_eq!(late().unwrap(), Some(b.clone()));
+                if !delayed {
+                    assert_eq!(early().unwrap(), Some(a.clone()));
+                    // Reproduce ADR-008 #23 deterministically even across a second boundary.
+                    repo.lock_writer()
+                        .execute("UPDATE reading_states SET last_opened_at = 100", [])
+                        .unwrap();
+                }
+                let (owner, other) = if reverse { (&b, &a) } else { (&a, &b) };
+                repo.update_full_hash(owner, "same", "h1").unwrap();
+                repo.update_full_hash(other, "same", "h2").unwrap();
+                assert_eq!(early().unwrap(), None);
+                assert_eq!(late().unwrap(), None);
+                assert!(repo
+                    .save_reading_state(other, "dev-win", second, Some(&page(15)), 2.0, None, "h3")
+                    .is_err());
+                drop(repo);
+                let repo = StorageRepo::open(&path).unwrap();
+                assert_eq!(
+                    repo.get_reading_state(other, "dev-win").unwrap(),
+                    Some((page(85), 2.0))
+                );
+                assert_eq!(repo.get_reading_view_state(owner, "dev-win").unwrap(), None);
+                let next = first_action(&repo, "dev-win");
+                assert!(next > second);
+                assert_eq!(
+                    repo.save_reading_state(other, "dev-win", next, None, 1.0, None, "h4")
+                        .unwrap()
+                        .as_ref(),
+                    Some(owner)
+                );
+                assert_eq!(
+                    repo.save_reading_state(
+                        owner,
+                        "dev-win",
+                        ReadingOrder {
+                            action_seq: 99,
+                            ..first
+                        },
+                        Some(&page(15)),
+                        1.0,
+                        None,
+                        "h5"
+                    )
+                    .unwrap(),
+                    None
+                );
+                assert!(repo.get_reading_state(owner, "dev-win").unwrap().is_none());
+                drop(repo);
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -1815,6 +1986,7 @@ mod tests {
         repo.save_reading_state(
             &rec_b.file_id,
             "dev-ipad",
+            first_action(&repo, "dev-ipad"),
             Some(&anchor_b),
             1.5,
             None,
@@ -1982,6 +2154,7 @@ mod tests {
         repo.save_reading_state(
             &rec_v1.file_id,
             "dev-win",
+            first_action(&repo, "dev-win"),
             Some(&anchor_v1),
             1.25,
             None,
@@ -2419,12 +2592,21 @@ mod tests {
         // Zoom / view_state validation.
         let rec = open_test_file(&repo, "file:///D:/logs/z.log", "fp_z");
         assert!(repo
-            .save_reading_state(&rec.file_id, "dev-win", None, f64::NAN, None, "h7")
+            .save_reading_state(
+                &rec.file_id,
+                "dev-win",
+                first_action(&repo, "dev-win"),
+                None,
+                f64::NAN,
+                None,
+                "h7"
+            )
             .is_err());
         assert!(repo
             .save_reading_state(
                 &rec.file_id,
                 "dev-win",
+                first_action(&repo, "dev-win"),
                 None,
                 1.0,
                 Some(&serde_json::json!("x".repeat(MAX_VIEW_STATE_BYTES))),
@@ -2483,7 +2665,7 @@ mod tests {
             })
             .unwrap()
         };
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         drop(repo);
         // A pre-migration backup was taken.
         let backups: Vec<_> = fs::read_dir(&dir)
@@ -2609,6 +2791,7 @@ mod tests {
         repo.save_reading_state(
             "id-c",
             "dev-win",
+            first_action(&repo, "dev-win"),
             Some(&anchor),
             1.5,
             Some(&serde_json::json!({"wrap": true})),

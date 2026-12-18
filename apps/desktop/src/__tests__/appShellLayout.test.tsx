@@ -716,6 +716,9 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
 
     expect(await screen.findByText('line 121')).toBeInTheDocument();
 
+    // Only a real action can carry write authority through reload.
+    fireEvent.click(screen.getByTestId('text-wrap-toggle-btn'));
+    fireEvent.click(screen.getByTestId('text-wrap-toggle-btn'));
     // Trigger Ctrl+R reload
     fireEvent.keyDown(window, { key: 'r', ctrlKey: true });
 
@@ -737,6 +740,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
       expect.objectContaining({ kind: 'text_byte_range', line_hint: 120 }),
       expect.any(Number),
       expect.objectContaining({ startLine: 120, wrap: true, fontSize: 16 }),
+      saveStateSpy.mock.calls[0][4],
     );
   });
 

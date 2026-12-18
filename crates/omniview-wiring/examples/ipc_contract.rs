@@ -16,8 +16,9 @@ use omniview_engine::{
     DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs,
     DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs,
     OmniViewEngine, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
-    ProviderInvokeArgs, RequestCancelArgs, AD_SLOT_CONFIG_COMMAND, DOC_CLEAR_RECENT_COMMAND,
-    ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND, PDFIUM_PLUGIN_ID,
+    ProviderInvokeArgs, RequestCancelArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
+    DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
+    PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -866,6 +867,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<omniview_core::CollationKind>(&cfg),
         declaration::<DocSetActiveArgs>(&cfg),
         declaration::<DocCloseArgs>(&cfg),
+        declaration::<omniview_core::ReadingOrder>(&cfg),
         declaration::<DocSaveReadingStateArgs>(&cfg),
         declaration::<DocListRecentArgs>(&cfg),
         declaration::<DocRemoveRecentArgs>(&cfg),
@@ -889,6 +891,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
             OmniViewEngine::doc_set_active_args,
         ),
         core_command(&cfg, DocCloseArgs::COMMAND, OmniViewEngine::doc_close_args),
+        core_noarg(
+            &cfg,
+            DOC_BEGIN_READING_EPOCH_COMMAND,
+            OmniViewEngine::doc_begin_reading_epoch,
+        ),
         core_command(
             &cfg,
             DocSaveReadingStateArgs::COMMAND,
@@ -970,6 +977,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("providerInvoke", ProviderInvokeArgs::COMMAND),
         ("docSetActive", DocSetActiveArgs::COMMAND),
         ("docClose", DocCloseArgs::COMMAND),
+        ("docBeginReadingEpoch", DOC_BEGIN_READING_EPOCH_COMMAND),
         ("docSaveReadingState", DocSaveReadingStateArgs::COMMAND),
         ("docListRecent", DocListRecentArgs::COMMAND),
         ("docRemoveRecent", DocRemoveRecentArgs::COMMAND),
@@ -1626,6 +1634,7 @@ fn dispatch(
             engine.doc_close_args(serde_json::from_value(args).map_err(invalid)?)?;
             Ok(Value::Null)
         }
+        DOC_BEGIN_READING_EPOCH_COMMAND => Ok(serde_json::json!(engine.doc_begin_reading_epoch()?)),
         DocSaveReadingStateArgs::COMMAND => {
             engine.doc_save_reading_state_args(serde_json::from_value(args).map_err(invalid)?)?;
             Ok(Value::Null)

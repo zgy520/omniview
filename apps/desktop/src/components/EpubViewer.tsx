@@ -197,6 +197,7 @@ export function EpubViewer({
   const { navigateWithHistory } = nav;
 
   const searchApi = useEpubSearchSync({
+    progress: view.progress,
     tab,
     search,
     spineIndex,
@@ -234,6 +235,7 @@ export function EpubViewer({
     handleSelectBookmark,
     handleDeleteBookmark,
   } = useEpubBookmarks({
+      progress: view.progress,
       docId: tab.doc_id,
       book,
       chapterTitle: chapter?.title,
@@ -651,7 +653,7 @@ export function EpubViewer({
             aria-controls={tocOpen ? `epub-toc-${tab.doc_id}` : undefined}
             aria-label={t(tocOpen ? 'epub_viewer.toc_close' : 'epub_viewer.toc_open')}
             title={t(tocOpen ? 'epub_viewer.toc_close' : 'epub_viewer.toc_open')}
-            onClick={() => setTocOpen((o) => !o)}
+             onClick={() => { view.progress.accept(); setTocOpen((o) => !o); }}
           >
             {(tocSide === 'left') !== tocOpen ? <IconChevronRight /> : <IconChevronLeft />}
           </button>

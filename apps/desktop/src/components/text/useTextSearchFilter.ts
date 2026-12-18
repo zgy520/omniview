@@ -38,6 +38,7 @@ import type { TextSearchCompleted } from '../../generated/text';
 import type { TextTimeRange } from './useTextTimeline';
 
 export interface RunSearchOrFilterOptions {
+  readingAction?: number;
   mode: 'find' | 'filter';
   query: string;
   exclude: string;
@@ -54,7 +55,7 @@ export interface RunSearchOrFilterOptions {
 }
 
 export interface TextSearchFilterActions {
-  jumpToLine: (lineNum: number) => void;
+  jumpToLine: (lineNum: number, action?: number) => void;
   clearTimelineSelection: () => void;
   getSelectedTimeRange: () => TextTimeRange | null;
   getWheelFilterState: () => { isFilterActive: boolean; activeStartRow: number };
@@ -96,6 +97,7 @@ export interface PendingRevealTarget {
 }
 
 export interface UseTextSearchFilterParams {
+  progress: import('../../utils/readingProgress').ReadingProgress;
   docId: number;
   maxCols: number;
   overscanRows: number;
@@ -116,6 +118,7 @@ export interface UseTextSearchFilterParams {
 }
 
 export function useTextSearchFilter({
+  progress,
   docId,
   maxCols,
   overscanRows,
@@ -473,6 +476,7 @@ export function useTextSearchFilter({
 
   const runSearchOrFilter = useCallback(
     async (opts: RunSearchOrFilterOptions) => {
+      const action = opts.readingAction ?? progress.reserve();
       setSearchError(null);
       if (opts.mode === 'find') {
         if (activeSearchIdRef.current > 0) {
@@ -550,6 +554,7 @@ export function useTextSearchFilter({
             );
           }
           if (nextId === activeSearchIdRef.current) {
+            if (action) progress.accept(action);
             // The ack only means the job started; scanning ends on the
             // search_completed event (truncated/partial/scanned totals).
             if (opts.commitHistoryMode === 'immediate') {
@@ -633,6 +638,7 @@ export function useTextSearchFilter({
             maxCols,
           );
           if (nextFilterId !== activeFilterIdRef.current) return;
+          if (action) progress.accept(action);
           setFilteredLines(vp.lines);
           if (opts.commitHistoryMode === 'immediate') {
             commitHistoryEntry(opts);
@@ -640,6 +646,7 @@ export function useTextSearchFilter({
             scheduleHistoryCommit(opts);
           }
         } else {
+          if (action) progress.accept(action);
           setFilteredLines([]);
         }
       } catch {
@@ -656,6 +663,7 @@ export function useTextSearchFilter({
       includeMode,
       includeStackTraces,
       maxCols,
+      progress,
       needsScrollSyncRef,
       overscanRows,
       resultsDrawerOpen,
@@ -674,6 +682,7 @@ export function useTextSearchFilter({
     if (!engineFindDeferredRef.current || searchMode !== 'find') return;
     if (viewMode === 'markdown' && !resultsDrawerOpen) return;
     void runSearchOrFilterRef.current({
+      readingAction: 0,
       mode: 'find',
       query: searchQuery,
       exclude: excludeQuery,
@@ -695,15 +704,17 @@ export function useTextSearchFilter({
       levels: string[];
     }) => {
       cancelPendingSearchTimers();
+      const readingAction = progress.reserve();
       searchDebounceRef.current = window.setTimeout(() => {
         searchDebounceRef.current = null;
         void runSearchOrFilterRef.current({
           ...opts,
+          readingAction,
           commitHistoryMode: 'dwell',
         });
       }, 180);
     },
-    [cancelPendingSearchTimers],
+    [cancelPendingSearchTimers, progress],
   );
 
   const upsertChipList = useCallback(
@@ -1062,11 +1073,12 @@ export function useTextSearchFilter({
         void engineClient.requestCancel(findNextIdRef.current);
       }
       const findNextId = nextEngineRequestId();
+      const action = progress.reserve();
       findNextIdRef.current = findNextId;
       const targetLine = await engineClient
         .textFindNext(docId, rule.pattern, fromLine, backward, rule.caseSensitive, findNextId)
         .catch(() => null);
-      if (findNextId !== findNextIdRef.current) return;
+      if (findNextId !== findNextIdRef.current || progress.current() > action) return;
       if (targetLine === null) return;
       pendingRevealRef.current = { lineNumber: targetLine, slot: rule.slot };
       clearFilterViewState();
@@ -1079,12 +1091,13 @@ export function useTextSearchFilter({
         truncated: false,
         total_line_bytes: rule.pattern.length,
       });
-      actionsRef.current.jumpToLine(targetLine);
+      actionsRef.current.jumpToLine(targetLine, action);
     },
     [
       actionsRef,
       clearFilterViewState,
       docId,
+      progress,
       focusedLine?.line_number,
       pendingRevealRef,
       setFocusedLine,
@@ -1860,6 +1873,7 @@ export function useTextSearchFilter({
     );
     if (params.searchMode === 'filter' && hasActiveFilterCriteria) {
       void runSearchOrFilterRef.current({
+        readingAction: 0,
         mode: 'filter',
         query: params.searchQuery,
         exclude: params.excludeQuery,
@@ -1881,6 +1895,7 @@ export function useTextSearchFilter({
         params.includeChips.some((c) => c.enabled && c.term.trim().length > 0))
     ) {
       void runSearchOrFilterRef.current({
+        readingAction: 0,
         mode: 'find',
         query: params.searchQuery,
         exclude: params.excludeQuery,

@@ -209,13 +209,18 @@ describe('Full workspace session & per-file view state restoration', () => {
     expect(screen.getByTestId('log-histogram-panel')).toBeInTheDocument();
     expect(screen.queryByTestId('log-bookmarks-panel')).not.toBeInTheDocument();
 
-    // Flushing viewer state persists the full viewState payload
+    // Hydration alone never promotes a default; a user edit does.
+    await flushViewerState(701);
+    expect(saveSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('text-wrap-toggle-btn'));
+    fireEvent.click(screen.getByTestId('text-wrap-toggle-btn'));
     await flushViewerState(701);
     expect(saveSpy).toHaveBeenCalledWith(
       701,
-      expect.objectContaining({ kind: 'text_byte_range' }),
+      expect.objectContaining({ kind: 'text_byte_range', line_hint: 1, start_byte: 40 }),
       18 / 14,
       expect.objectContaining({
+        startLine: 1,
         wrap: true,
         fontSize: 18,
         encodingOverride: 'GB18030',
@@ -224,6 +229,7 @@ describe('Full workspace session & per-file view state restoration', () => {
         histogramOpen: true,
         bookmarksOpen: false,
       }),
+      expect.objectContaining({ actionSeq: expect.any(Number) }),
     );
   });
 
@@ -374,6 +380,7 @@ describe('Full workspace session & per-file view state restoration', () => {
     expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
 
     // Closing active tab a.log flushes save:801 BEFORE close:801 and lazily wakes b.png
+    fireEvent.click(screen.getByTestId('text-wrap-toggle-btn'));
     const closeTabBtns = within(tabBar).getAllByLabelText('Close Tab');
     fireEvent.click(closeTabBtns[0]);
     await waitFor(() => {

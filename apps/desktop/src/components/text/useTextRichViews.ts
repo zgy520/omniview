@@ -548,8 +548,9 @@ export function useTextRichViews({
     ],
   );
 
-  const handleToggleMarkdown = useCallback(async () => {
+  const handleToggleMarkdown = useCallback(async (accept: () => boolean) => {
     if (viewMode === 'markdown') {
+      if (!accept()) return;
       cancelMarkdownRequest();
       syncPositionFromReader();
       needsScrollSyncRef.current = true;
@@ -568,7 +569,7 @@ export function useTextRichViews({
     } catch {
       return;
     }
-    if (html === null) return;
+    if (html === null || !accept()) return;
     enterReaderAt(target);
     setMarkdownHtml(html);
     setViewMode('markdown');

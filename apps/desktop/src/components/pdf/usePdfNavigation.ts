@@ -49,6 +49,7 @@ export interface PdfContinuousRowLayout {
 }
 
 export interface UsePdfNavigationParams {
+  onNavigate: (action?: number) => boolean;
   docId: number;
   stageRef: RefObject<HTMLDivElement | null>;
   info: PdfDocumentInfo | null;
@@ -65,6 +66,7 @@ export interface UsePdfNavigationParams {
 }
 
 export function usePdfNavigation({
+  onNavigate,
   docId,
   stageRef,
   info,
@@ -148,9 +150,11 @@ export function usePdfNavigation({
       targetPage: number,
       targetNormY?: number,
       opts?: { alignTop?: boolean; targetNormX?: number; alreadyRotated?: boolean },
+      action?: number,
     ): number => {
       if (!info || info.page_count === 0) return 0;
       const clamped = Math.max(0, Math.min(targetPage, info.page_count - 1));
+      if ((currentPageRef.current !== clamped || targetNormY !== undefined) && !onNavigate(action)) return 0;
       setCurrentPage(clamped);
       let nextTop = 0;
       const el = stageRef.current;
@@ -213,6 +217,8 @@ export function usePdfNavigation({
     },
     [
       info,
+      onNavigate,
+      currentPageRef,
       stageRef,
       setCurrentPage,
       isContinuousLayout,
@@ -256,6 +262,7 @@ export function usePdfNavigation({
       flashLanding = false,
       targetNormX?: number | null,
       alreadyRotated = false,
+      action?: number,
     ) => {
       if (!info || info.page_count === 0) return;
       const clamped = Math.max(0, Math.min(targetPage, info.page_count - 1));
@@ -274,6 +281,7 @@ export function usePdfNavigation({
         normX !== undefined || alreadyRotated
           ? { ...(normX !== undefined ? { targetNormX: normX } : {}), alreadyRotated }
           : undefined,
+        action,
       );
       if (flashLanding && normY !== undefined) {
         triggerLandingFlash(clamped, normY);
@@ -365,17 +373,19 @@ export function usePdfNavigation({
       if (el && el.scrollHeight > el.clientHeight + 4) {
         const stepPx = Math.max(200, Math.round(el.clientHeight * 0.85));
         if (direction > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 4) {
+          onNavigate();
           el.scrollTop = Math.min(el.scrollHeight - el.clientHeight, el.scrollTop + stepPx);
           return;
         }
         if (direction < 0 && el.scrollTop > 4) {
+          onNavigate();
           el.scrollTop = Math.max(0, el.scrollTop - stepPx);
           return;
         }
       }
       stepPage(direction);
     },
-    [stageRef, stepPage],
+    [stageRef, stepPage, onNavigate],
   );
 
   const dismissLinkPeek = useCallback(() => {

@@ -22,6 +22,7 @@ export interface TextRichViewStageProps {
   mdRestoreKey: number;
   mdReaderProbeRef: MutableRefObject<(() => MarkdownReaderAnchor | null) | null>;
   onMdReaderAnchorChange: (anchor: MarkdownReaderAnchor) => void;
+  onMdReaderScroll: () => void;
   /** Resource URI of the document; relative Markdown links resolve against it. */
   docUri: string;
   onOpenUri?: (uri: string, options?: { fragment?: string | null }) => void;
@@ -98,6 +99,7 @@ function renderRichView({
   mdRestoreKey,
   mdReaderProbeRef,
   onMdReaderAnchorChange,
+  onMdReaderScroll,
   docUri,
   onOpenUri,
   onRevealUri,
@@ -136,6 +138,7 @@ function renderRichView({
           restoreKey={mdRestoreKey}
           readerProbeRef={mdReaderProbeRef}
           onReaderAnchorChange={onMdReaderAnchorChange}
+          onReaderScroll={onMdReaderScroll}
           docUri={docUri}
           onOpenUri={onOpenUri}
           onRevealUri={onRevealUri}

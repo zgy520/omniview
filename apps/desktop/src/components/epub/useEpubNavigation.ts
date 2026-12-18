@@ -166,11 +166,13 @@ export function useEpubNavigation({
       targetBlock = 0,
       targetFragment: string | null = null,
       targetCharOffset = 0,
+      action?: number,
     ) => {
+      if (action !== undefined && action <= view.progress.current()) return;
       history.pushLocation(currentNavLocation());
-      void loadChapter(targetSpine, targetBlock, targetFragment, 'start', targetCharOffset);
+      void loadChapter(targetSpine, targetBlock, targetFragment, 'start', targetCharOffset, action);
     },
-    [history, currentNavLocation, loadChapter],
+    [history, currentNavLocation, loadChapter, view.progress],
   );
 
   const handleGoBack = useCallback(() => {
@@ -203,6 +205,7 @@ export function useEpubNavigation({
         const nextPage = pageIndexRef.current + delta;
         if (nextPage >= 0 && nextPage < totalPages) {
           triggerPageTurnAnimation(visualDir);
+          view.progress.accept();
           scrollToPage(nextPage);
           return;
         }
@@ -237,6 +240,7 @@ export function useEpubNavigation({
         }
         const nextAbs = Math.max(0, Math.min(maxScroll, curAbs + delta * pageStride));
         triggerPageTurnAnimation(visualDir);
+        view.progress.accept();
         scrollToVerticalPixel(nextAbs, pageStride, Math.max(1, totalPages));
         if (!isPaginated) {
           setScrollRatio(maxScroll > 0 ? Math.min(1, nextAbs / maxScroll) : 0);
@@ -326,6 +330,7 @@ export function useEpubNavigation({
       }
       const linePx = Math.max(18, Math.round(fontSize * lineHeight));
       const nextAbs = Math.max(0, Math.min(maxScroll, curAbs + deltaLines * linePx));
+      view.progress.accept();
       scrollToVerticalPixel(nextAbs, pageStride, Math.max(1, totalPages));
       if (!isPaginated) {
         setScrollRatio(maxScroll > 0 ? Math.min(1, nextAbs / maxScroll) : 0);
@@ -349,6 +354,7 @@ export function useEpubNavigation({
   const handleVerticalStepModeChange = useCallback(
     (nextStepMode: EpubVerticalStepMode) => {
       if (nextStepMode === verticalStepMode) return;
+      view.markUserTouched();
       const stage = stageRef.current;
       const article = contentRef.current;
       if (stage && article && chapter) {
@@ -410,6 +416,7 @@ export function useEpubNavigation({
 
   function handleLayoutChange(nextLayout: EpubLayoutMode) {
     if (nextLayout === layout) return;
+    view.markUserTouched();
     const stage = stageRef.current;
     const article = contentRef.current;
     const liveBlock = captureAndLockLiveBlock();
@@ -436,6 +443,7 @@ export function useEpubNavigation({
 
   function handleWritingModeChange(nextMode: EpubWritingMode) {
     if (nextMode === writingMode) return;
+    view.markUserTouched();
     const stage = stageRef.current;
     captureAndLockLiveBlock();
     preservedVerticalAnchorRef.current = null;
@@ -572,9 +580,11 @@ export function useEpubNavigation({
             stageRef.current.scrollLeft = 0;
           }
         } else if (isPaginated) {
+          view.progress.accept();
           scrollToPage(0);
         } else if (writingMode === 'vertical' && stageRef.current) {
           const pageStride = Math.max(200, stageRef.current.clientWidth || stageSize.w);
+          view.progress.accept();
           scrollToVerticalPixel(0, pageStride, Math.max(1, totalPages));
           setScrollRatio(0);
         } else if (stageRef.current) {
@@ -604,12 +614,14 @@ export function useEpubNavigation({
             );
           }
         } else if (isPaginated) {
+          view.progress.accept();
           scrollToPage(Math.max(0, totalPages - 1));
         } else if (writingMode === 'vertical' && stageRef.current) {
           const stage = stageRef.current;
           const pageStride = Math.max(200, stage.clientWidth || stageSize.w);
           const contentW = Math.max(contentRef.current?.scrollWidth ?? 0, stage.scrollWidth);
           const maxScroll = Math.max(0, contentW - pageStride);
+          view.progress.accept();
           scrollToVerticalPixel(maxScroll, pageStride, Math.max(1, totalPages));
           setScrollRatio(maxScroll > 0 ? 1 : 0);
         } else if (stageRef.current) {

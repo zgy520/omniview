@@ -125,7 +125,9 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       targetFragment: string | null = null,
       targetPageEdge: 'start' | 'end' | null = null,
       targetCharOffset = 0,
+      action = view.progress.reserve(),
     ) => {
+      if (action && action <= view.progress.current()) return null;
       const seq = ++chapterLoadSeqRef.current;
       // True cancellation: superseding a load cancels the in-flight core
       // request, not just discards its result when it eventually returns.
@@ -160,6 +162,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
         (targetFragment || targetBlock >= 0 || safeCharOffset > 0)
       ) {
         // Same-chapter target jump
+        if (action) view.progress.accept(action);
         setBlockIndex(targetBlock);
         setCharOffset(safeCharOffset);
         setLayoutTick((n) => n + 1);
@@ -167,6 +170,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       }
       const cached = chapterCacheRef.current.map.get(targetSpine);
       if (cached) {
+        if (action) view.progress.accept(action);
         cacheChapter(cached);
         setSpineIndex(cached.spine_index);
         setBlockIndex(targetBlock);
@@ -181,6 +185,14 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       try {
         const nextChapter = await engineClient.epubReadChapter(tab.doc_id, targetSpine, requestId);
         if (seq !== chapterLoadSeqRef.current) return null;
+        if (action && !view.progress.accept(action)) {
+          pendingTargetSpineRef.current = null;
+          pendingBlockRef.current = null;
+          pendingCharOffsetRef.current = null;
+          pendingPageEdgeRef.current = null;
+          pendingFragmentRef.current = null;
+          return null;
+        }
         cacheChapter(nextChapter);
         setSpineIndex(nextChapter.spine_index);
         setBlockIndex(targetBlock);
@@ -211,7 +223,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
     },
     // Refs and state setters are stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tab.doc_id, spineIndex, chapter, cacheChapter, formatEpubLoadError],
+    [tab.doc_id, spineIndex, chapter, cacheChapter, formatEpubLoadError, view.progress],
   );
 
   // Background prefetch adjacent chapters/spreads into bounded LRU cache
@@ -340,21 +352,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
             startBlock = resolved.block_index;
             startCharOffset = resolved.char_offset ?? 0;
             startFragment = resolved.fragment ?? null;
-            if (resolved.migrated_cfi) {
-              // Persist the migrated standard CFI so the legacy anchor is
-              // upgraded once instead of re-migrated on every open.
-              void engineClient
-                .docSaveReadingState(
-                  tab.doc_id,
-                  {
-                    kind: 'epub_cfi',
-                    spine_index: resolved.spine_index,
-                    cfi: resolved.migrated_cfi,
-                  },
-                  1.0,
-                )
-                .catch(() => {});
-            }
+            // A new standard CFI is saved on the next active reading action.
           }
         } else if (curSaved && curSaved.charOffset === undefined && initialAnchor?.kind === 'epub_cfi') {
           const resolved = await engineClient.epubResolveCfi(tab.doc_id, initialAnchor.cfi);
@@ -375,7 +373,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
           startCharOffset = 0;
           startFragment = null;
         }
-        await loadChapter(startSpine, startBlock, startFragment, null, startCharOffset);
+        await loadChapter(startSpine, startBlock, startFragment, null, startCharOffset, 0);
       } catch (err) {
         if (cancelled) return;
         setLoadError({

@@ -88,6 +88,7 @@ import {
   type ParsedShortcut,
 } from './utils/shortcut';
 import { flushAllViewerStates, flushViewerState } from './utils/viewerFlush';
+import { carryReadingProgress } from './utils/readingProgress';
 import {
   markBootStage,
   markInteractiveAfterNextFrame,
@@ -1382,17 +1383,8 @@ export function App() {
       transferRemoteImageConsent(docId, reopened.doc_id);
       clearShellErrorsForUri(flushedTab.uri);
       clearShellErrorsForUri(reopened.uri);
-      if (shouldCarryOver && reopened.file_id !== flushedTab.file_id) {
-        // Persist carried position onto the new content identity so closing or
-        // hibernating shortly after reload also restores here.
-        void engineClient
-          .docSaveReadingState(
-            reopened.doc_id,
-            carriedTab.last_anchor,
-            carriedTab.zoom_scale,
-            carriedTab.view_state,
-          )
-          .catch(() => {});
+      if (shouldCarryOver && flushedViewerState && reopened.file_id !== flushedTab.file_id) {
+        void carryReadingProgress(reopened.doc_id, flushedViewerState).catch(() => {});
       }
       // Closing the superseded session is best-effort: the tab already shows
       // the fresh document either way.

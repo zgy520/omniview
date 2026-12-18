@@ -83,6 +83,7 @@ import {
   registerViewerKeyHandler,
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
+import { useReadingProgress } from '../utils/readingProgress';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import {
   registerViewerCommandProvider,
@@ -417,6 +418,7 @@ export function ImageViewer({
     }, 900);
   }, []);
 
+  const progress = useReadingProgress(tab.doc_id);
   const persistImageState = useCallback(async () => {
     const s = latestRef.current;
     if (!s.ready) return;
@@ -439,13 +441,10 @@ export function ImageViewer({
     };
     store.setViewerState(docId, viewSnapshot as unknown as Record<string, unknown>);
     store.updateTabViewState(docId, viewSnapshot as unknown as Record<string, unknown>, s.scale);
-    await engineClient.docSaveReadingState(
-      docId,
-      null,
-      s.scale,
-      viewSnapshot as unknown as Record<string, unknown>,
-    );
-  }, [tab.doc_id]);
+    await progress.save(progress.current(), {
+      anchor: null, zoom: s.scale, state: viewSnapshot as unknown as Record<string, unknown>,
+    });
+  }, [tab.doc_id, progress]);
 
   useEffect(() => {
     mountPerfRef.current = performance.now();
@@ -495,7 +494,7 @@ export function ImageViewer({
         hudTimerRef.current = null;
       }
       unregister();
-      void persistImageState();
+      void persistImageState().catch(() => {});
     };
   }, [tab.doc_id, stopInertia, clearDeferredTileCommit, persistImageState]);
 
@@ -513,7 +512,7 @@ export function ImageViewer({
   useEffect(() => {
     if (!info) return;
     const timer = window.setTimeout(() => {
-      void persistImageState();
+      void persistImageState().catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
   }, [
@@ -868,6 +867,7 @@ export function ImageViewer({
         minImageScaleFor(info, stageSize.w, stageSize.h, rotation),
       );
       const ratio = nextScale / Math.max(0.0005, curScale);
+      if (nextScale !== curScale) progress.accept();
       const rawTx = cx - (cx - curTx) * ratio;
       const rawTy = cy - (cy - curTy) * ratio;
       const clamped = clampImagePan(rawTx, rawTy, nextScale, info, rotation, stageSize.w, stageSize.h);
@@ -887,6 +887,7 @@ export function ImageViewer({
 
   const applyFit = useCallback(() => {
     if (!info) return;
+    progress.accept();
     stopInertia();
     clearDeferredTileCommit();
     const fit = computeImageFitTransform(info, rotation, stageSize.w, stageSize.h, 'window');
@@ -902,6 +903,7 @@ export function ImageViewer({
 
   const applyFitWidth = useCallback(() => {
     if (!info) return;
+    progress.accept();
     stopInertia();
     clearDeferredTileCommit();
     const fit = computeImageFitTransform(info, rotation, stageSize.w, stageSize.h, 'width');
@@ -916,6 +918,7 @@ export function ImageViewer({
   }, [info, rotation, stageSize.w, stageSize.h, stopInertia, clearDeferredTileCommit, flashHud, t]);
 
   const applyActualSize = useCallback(() => {
+    progress.accept();
     stopInertia();
     clearDeferredTileCommit();
     setFitKind('custom');
@@ -1000,6 +1003,7 @@ export function ImageViewer({
       stopInertia();
       clearDeferredTileCommit();
       const next = normalizeRotation(latestRef.current.rotation + deltaDeg);
+      progress.accept();
       latestRef.current.rotation = next;
       setRotation(next);
       if (info && fitKind !== 'custom') {
@@ -1284,6 +1288,7 @@ export function ImageViewer({
   const handleResetView = useCallback(() => {
     stopInertia();
     clearDeferredTileCommit();
+    progress.accept();
     setRotation(0);
     latestRef.current.rotation = 0;
     setFlipH(false);
@@ -1495,11 +1500,13 @@ export function ImageViewer({
       }
       if (e.key === 'h' || e.key === 'H') {
         e.preventDefault();
+        progress.accept();
         setFlipH((v) => !v);
         return true;
       }
       if (e.key === 'v' || e.key === 'V') {
         e.preventDefault();
+        progress.accept();
         setFlipV((v) => !v);
         return true;
       }
@@ -1589,6 +1596,7 @@ export function ImageViewer({
       if (info?.is_tiled) {
         scheduleDeferredTileTransform();
       }
+      if (clamped.tx !== latestRef.current.tx || clamped.ty !== latestRef.current.ty) progress.accept();
       latestRef.current.tx = clamped.tx;
       latestRef.current.ty = clamped.ty;
       setTx(clamped.tx);
@@ -1857,6 +1865,7 @@ export function ImageViewer({
       stageSize.w,
       stageSize.h,
     );
+    if (clamped.tx !== latestRef.current.tx || clamped.ty !== latestRef.current.ty) progress.accept();
     applyDomPan(clamped.tx, clamped.ty);
   }
 
@@ -2226,12 +2235,12 @@ export function ImageViewer({
           flipV={flipV}
           pixelated={pixelated}
           eyedropperActive={eyedropperActive}
-          onChangeStageBg={setStageBg}
-          onChangeCheckerMode={setCheckerMode}
+          onChangeStageBg={(next) => { progress.accept(); setStageBg(next); }}
+          onChangeCheckerMode={(next) => { progress.accept(); setCheckerMode(next); }}
           onChangeWheelAction={handleChangeWheelAction}
-          onToggleFlipH={() => setFlipH((v) => !v)}
-          onToggleFlipV={() => setFlipV((v) => !v)}
-          onTogglePixelated={() => setPixelated((v) => !v)}
+          onToggleFlipH={() => { progress.accept(); setFlipH((v) => !v); }}
+          onToggleFlipV={() => { progress.accept(); setFlipV((v) => !v); }}
+          onTogglePixelated={() => { progress.accept(); setPixelated((v) => !v); }}
           onToggleEyedropper={() => setEyedropperLocked((v) => !v)}
         />
 

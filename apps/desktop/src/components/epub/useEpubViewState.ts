@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { engineClient } from '../../services/engineClient';
 import { getViewerState } from '../../store/appStore';
+import { useReadingProgress } from '../../utils/readingProgress';
 import type {
   AnchorCoordinate,
   DocOpenResponse,
@@ -34,6 +35,7 @@ const EPUB_TYPOGRAPHY_DEFAULTS_KEY = 'epub_typography_defaults';
  * state they start from. State only; persistence lives in `useEpubPersistence`.
  */
 export function useEpubViewState(tab: DocOpenResponse) {
+  const progress = useReadingProgress(tab.doc_id);
   const initialMetaRef = useRef<{
     docId: number;
     anchor: AnchorCoordinate | null;
@@ -113,6 +115,7 @@ export function useEpubViewState(tab: DocOpenResponse) {
   const userTouchedTypographyRef = useRef<boolean>(false);
 
   const markUserTouched = () => {
+    progress.accept();
     userTouchedTypographyRef.current = true;
     setDefaultsSaved(false);
   };
@@ -192,12 +195,14 @@ export function useEpubViewState(tab: DocOpenResponse) {
 
   function stepFxlZoom(deltaDir: number): number {
     const next = computeNextFxlZoom(fxlZoomRef.current, deltaDir);
+    if (next !== fxlZoomRef.current) progress.accept();
     fxlZoomRef.current = next;
     setFxlZoom(next);
     return next;
   }
 
   function applyFxlZoom(next: 'fit' | number): 'fit' | number {
+    if (next !== fxlZoomRef.current) progress.accept();
     fxlZoomRef.current = next;
     setFxlZoom(next);
     return next;
@@ -205,6 +210,7 @@ export function useEpubViewState(tab: DocOpenResponse) {
 
   function stepFontSize(delta: number): number {
     const next = Math.min(30, Math.max(12, fontSizeRef.current + delta));
+    if (next !== fontSizeRef.current) progress.accept();
     fontSizeRef.current = next;
     setFontSize(next);
     return next;
@@ -212,6 +218,7 @@ export function useEpubViewState(tab: DocOpenResponse) {
 
   function applyFontSize(next: number): number {
     const clamped = Math.min(30, Math.max(12, next));
+    if (clamped !== fontSizeRef.current) progress.accept();
     fontSizeRef.current = clamped;
     setFontSize(clamped);
     return clamped;
@@ -271,6 +278,7 @@ export function useEpubViewState(tab: DocOpenResponse) {
   }
 
   return {
+    progress,
     initialMetaRef,
     savedView,
     initialAnchorSpine,

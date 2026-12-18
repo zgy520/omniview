@@ -13,6 +13,7 @@ import type {
 import { normalizeAppError } from '../utils/appError';
 import { registerViewerKeyHandler } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
+import { useReadingProgress } from '../utils/readingProgress';
 import { DocxReaderView } from './office/DocxReaderView';
 import { LegacyUnsupportedCard } from './office/LegacyUnsupportedCard';
 import { parsePersistedOfficeState } from './office/officeHelpers';
@@ -57,6 +58,13 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   const [docxScrollTop, setDocxScrollTop] = useState<number>(saved?.docxScrollTop ?? 0);
   const [slideIndex, setSlideIndex] = useState<number>(saved?.slideIndex ?? initialAnchorPara);
   const [activeSlide, setActiveSlide] = useState<PptxSlideContent | null>(null);
+  const progress = useReadingProgress(tab.doc_id);
+  const requestedSlide = useRef<{ index: number; action: number } | null>(null);
+  const selectSlide = useCallback((index: number, action = progress.reserve()) => {
+    if (index === slideIndex || progress.current() >= action || (requestedSlide.current?.action ?? 0) > action) return;
+    requestedSlide.current = { index, action };
+    setSlideIndex(index);
+  }, [progress, slideIndex]);
   const [sheetIndex, setSheetIndex] = useState<number>(saved?.sheetIndex ?? 0);
   const [selectedRow, setSelectedRow] = useState<number>(saved?.selectedRow ?? initialAnchorRow);
   const [selectedCol, setSelectedCol] = useState<number>(saved?.selectedCol ?? initialAnchorCol);
@@ -70,6 +78,11 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     return useAppStore.getState().defaultFitMode === 'fit_width' ? 'full' : 'standard';
   });
   const [docxZoom, setDocxZoom] = useState<number>(saved?.docxZoom ?? 1);
+  const [officeZoom, setOfficeZoom] = useState(tab.zoom_scale);
+  const changeOfficeZoom = useCallback((zoom: number) => {
+    progress.accept();
+    setOfficeZoom(zoom);
+  }, [progress]);
 
   const latestRef = useRef({
     sheetIndex,
@@ -84,6 +97,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     docxScrollTop,
     docxWidthMode,
     docxZoom,
+    officeZoom,
     info: null as OfficeDocumentInfo | null,
   });
   latestRef.current = {
@@ -93,12 +107,13 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     scrollRowStart,
     scrollColStart,
     freezeHeader,
-    slideIndex,
+    slideIndex: activeSlide?.slide_index ?? latestRef.current.slideIndex,
     outlineOpen,
     paragraphIndex,
     docxScrollTop,
     docxWidthMode,
     docxZoom,
+    officeZoom,
     info,
   };
 
@@ -183,21 +198,18 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     if (anchor) {
       store.updateTabAnchor(docId, anchor);
     }
-    store.updateTabViewState(docId, viewSnapshot as unknown as Record<string, unknown>, 1.0);
-    await engineClient.docSaveReadingState(
-      docId,
-      anchor,
-      1.0,
-      viewSnapshot as unknown as Record<string, unknown>,
-    );
-  }, [tab.doc_id]);
+    const zoom = s.info.kind === 'docx' ? s.docxZoom : s.officeZoom;
+    const state = viewSnapshot as unknown as Record<string, unknown>;
+    store.updateTabViewState(docId, state, zoom);
+    await progress.save(progress.current(), { anchor, zoom, state });
+  }, [tab.doc_id, progress]);
 
   // Register flusher & persist tab view state & anchor on unmount
   useEffect(() => {
     const unregister = registerViewerFlusher(tab.doc_id, persistOfficeState);
     return () => {
       unregister();
-      void persistOfficeState();
+      void persistOfficeState().catch(() => {});
     };
   }, [tab.doc_id, persistOfficeState]);
 
@@ -205,12 +217,13 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   useEffect(() => {
     if (!info) return;
     const timer = window.setTimeout(() => {
-      void persistOfficeState();
+      void persistOfficeState().catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
   }, [
     tab.doc_id,
     info,
+    activeSlide,
     sheetIndex,
     selectedRow,
     selectedCol,
@@ -223,6 +236,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     docxScrollTop,
     docxWidthMode,
     docxZoom,
+    officeZoom,
     persistOfficeState,
   ]);
 
@@ -249,12 +263,20 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   useEffect(() => {
     if (!info || info.kind !== 'pptx') return;
     const seq = ++slideSeqRef.current;
+    const requested = requestedSlide.current;
+    const show = (slide: PptxSlideContent) => {
+      if (requested && requested === requestedSlide.current && requested.index === slide.slide_index) {
+        progress.accept(requested.action);
+        requestedSlide.current = null;
+      }
+      setActiveSlide(slide);
+    };
     const cached = slideCacheRef.current.get(slideIndex);
     if (cached && slideRetryNonce === 0) {
       slideCacheRef.current.delete(slideIndex);
       slideCacheRef.current.set(slideIndex, cached);
       setSlideError(false);
-      setActiveSlide(cached);
+      show(cached);
       return;
     }
     setSlideError(false);
@@ -266,7 +288,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         if (activeDocIdRef.current !== tab.doc_id) return;
         cachePptxSlide(res);
         if (slideSeqRef.current === seq) {
-          setActiveSlide(res);
+          show(res);
         }
       })
       .catch(() => {
@@ -278,7 +300,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     return () => {
       slideSeqRef.current += 1;
     };
-  }, [tab.doc_id, info, slideIndex, slideRetryNonce, cachePptxSlide]);
+  }, [tab.doc_id, info, slideIndex, slideRetryNonce, cachePptxSlide, progress]);
 
   // Background prefetch of the next slide after a short settle delay so rapid stepping skips
   // intermediate pages while normal forward reading hits the cache instantaneously.
@@ -333,17 +355,17 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       if (ctx.isEditable || ctx.mod || e.altKey) return false;
       if (e.key === 'ArrowRight' || e.key === 'PageDown') {
         e.preventDefault();
-        setSlideIndex((prev) => Math.min(Math.max(0, info.slide_count - 1), prev + 1));
+        selectSlide(Math.min(Math.max(0, info.slide_count - 1), slideIndex + 1));
         return true;
       }
       if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
         e.preventDefault();
-        setSlideIndex((prev) => Math.max(0, prev - 1));
+        selectSlide(Math.max(0, slideIndex - 1));
         return true;
       }
       return false;
     });
-  }, [info]);
+  }, [info, selectSlide, slideIndex]);
 
   const handleOpenWithDefaultApp = useCallback(() => {
     void engineClient.openWithDefaultApp(tab.uri).catch((err) => {
@@ -394,6 +416,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     return (
       <SpreadsheetCanvasView
         docId={tab.doc_id}
+        progress={progress}
         info={info}
         initialSheetIndex={sheetIndex}
         initialRow={selectedRow}
@@ -401,8 +424,14 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         initialScrollRowStart={scrollRowStart}
         initialScrollColStart={scrollColStart}
         initialFreezeHeader={freezeHeader}
+        initialZoom={officeZoom}
+        onZoomChange={changeOfficeZoom}
         onInfoChange={handleSpreadsheetInfoChange}
-        onStateChange={(patch) => {
+        onStateChange={(patch, action) => {
+          if (Object.entries(patch).some(([key, value]) =>
+            value !== undefined && value !== latestRef.current[key as keyof typeof latestRef.current])) {
+            if (!progress.accept(action)) return;
+          }
           if (patch.sheetIndex !== undefined) setSheetIndex(patch.sheetIndex);
           if (patch.selectedRow !== undefined) setSelectedRow(patch.selectedRow);
           if (patch.selectedCol !== undefined) setSelectedCol(patch.selectedCol);
@@ -420,23 +449,25 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         docId={tab.doc_id}
         info={info}
         outlineOpen={outlineOpen}
-        onToggleOutline={(open) => setOutlineOpen((o) => (open !== undefined ? open : !o))}
+        onToggleOutline={(open) => { progress.accept(); setOutlineOpen((o) => (open !== undefined ? open : !o)); }}
         paragraphIndex={paragraphIndex}
-        onSelectParagraph={setParagraphIndex}
+        onSelectParagraph={(index) => { progress.accept(); setParagraphIndex(index); }}
         initialScrollTop={docxScrollTop}
         onScrollPositionChange={({ paragraphIndex: nextPara, scrollTop }) => {
+          if (scrollTop !== latestRef.current.docxScrollTop) progress.accept();
           setParagraphIndex(nextPara);
           setDocxScrollTop(scrollTop);
         }}
         docxWidthMode={docxWidthMode}
-        onSetWidthMode={setDocxWidthMode}
-        onCycleWidthMode={() =>
+        onSetWidthMode={(mode) => { progress.accept(); setDocxWidthMode(mode); }}
+        onCycleWidthMode={() => {
+          progress.accept();
           setDocxWidthMode((m) =>
             m === 'standard' ? 'wide' : m === 'wide' ? 'full' : 'standard',
-          )
-        }
+          );
+        }}
         docxZoom={docxZoom}
-        onZoomChange={setDocxZoom}
+        onZoomChange={(zoom) => { progress.accept(); setDocxZoom(zoom); }}
       />
     );
   }
@@ -444,14 +475,20 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   return (
     <PptxStageView
       docId={tab.doc_id}
+      reserveAction={progress.reserve}
       info={info}
       slideIndex={slideIndex}
       activeSlide={slideError ? null : activeSlide}
+      initialZoom={officeZoom}
+      onZoomChange={changeOfficeZoom}
       slideLoadError={slideError}
-      onRetrySlide={() => setSlideRetryNonce((n) => n + 1)}
-      onSelectSlide={setSlideIndex}
-      onPrevSlide={() => setSlideIndex((s) => Math.max(0, s - 1))}
-      onNextSlide={() => setSlideIndex((s) => Math.min(info.slide_count - 1, s + 1))}
+      onRetrySlide={() => {
+        requestedSlide.current = { index: slideIndex, action: progress.reserve() };
+        setSlideRetryNonce((n) => n + 1);
+      }}
+      onSelectSlide={selectSlide}
+      onPrevSlide={() => selectSlide(Math.max(0, slideIndex - 1))}
+      onNextSlide={() => selectSlide(Math.min(info.slide_count - 1, slideIndex + 1))}
     />
   );
 }

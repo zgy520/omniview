@@ -12,6 +12,7 @@ import { engineClient } from '../../services/engineClient';
 import type { PdfSearchMatch, PdfSearchProgress } from '../../types/pdf';
 
 export interface UsePdfSearchParams {
+  progress: import('../../utils/readingProgress').ReadingProgress;
   docId: number;
   isDocReady: boolean;
   initialSearchOpen: boolean;
@@ -24,10 +25,12 @@ export interface UsePdfSearchParams {
     flashLanding?: boolean,
     targetNormX?: number | null,
     alreadyRotated?: boolean,
+    action?: number,
   ) => void;
 }
 
 export function usePdfSearch({
+  progress,
   docId,
   isDocReady,
   initialSearchOpen,
@@ -109,7 +112,7 @@ export function usePdfSearch({
   );
 
   const focusSearchMatch = useCallback(
-    (matches: PdfSearchMatch[], idx: number, fromUser = true) => {
+    (matches: PdfSearchMatch[], idx: number, fromUser = true, action?: number) => {
       const target = matches[idx];
       if (!target) return;
       if (fromUser) {
@@ -121,7 +124,7 @@ export function usePdfSearch({
       const transformed = firstRect
         ? transformRectForRotation(firstRect, rotationRef.current)
         : null;
-      navigateWithHistory(target.page_index, transformed?.y, false, transformed?.x, true);
+      navigateWithHistory(target.page_index, transformed?.y, false, transformed?.x, true, action);
     },
     [rotationRef, navigateWithHistory],
   );
@@ -145,7 +148,7 @@ export function usePdfSearch({
   }, [nextReqId]);
 
   const executeDetailedSearch = useCallback(
-    async (q: string, caseSensitive: boolean, wholeWord: boolean, autoJump = true) => {
+    async (q: string, caseSensitive: boolean, wholeWord: boolean, autoJump = true, action = progress.reserve()) => {
       if (activeSearchIdRef.current > 0) {
         await engineClient.requestCancel(activeSearchIdRef.current);
       }
@@ -182,8 +185,8 @@ export function usePdfSearch({
           !userSelectedMatchRef.current || activeMatchIdxRef.current >= res.matches.length;
         if (shouldAutoSelectFirst) {
           setActiveMatchIdx(0);
-          if (autoJump && res.matches.length > 0) {
-            focusSearchMatch(res.matches, 0, false);
+          if (autoJump && res.matches.length > 0 && progress.current() < action) {
+            focusSearchMatch(res.matches, 0, false, action);
           }
         }
       } catch {
@@ -195,7 +198,7 @@ export function usePdfSearch({
         }
       }
     },
-    [docId, nextReqId, focusSearchMatch],
+    [docId, nextReqId, focusSearchMatch, progress],
   );
 
   // Re-run persisted search query once when restoring a tab with an active query
@@ -203,7 +206,7 @@ export function usePdfSearch({
     if (!isDocReady || restoredSearchTriggeredRef.current) return;
     restoredSearchTriggeredRef.current = true;
     if (searchOpen && searchQuery.trim()) {
-      void executeDetailedSearch(searchQuery, searchCaseSensitive, searchWholeWord, false);
+      void executeDetailedSearch(searchQuery, searchCaseSensitive, searchWholeWord, false, 0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDocReady]);
@@ -218,12 +221,13 @@ export function usePdfSearch({
         void executeDetailedSearch(q, caseSensitive, wholeWord);
         return;
       }
+      const action = progress.reserve();
       searchDebounceRef.current = window.setTimeout(() => {
         searchDebounceRef.current = null;
-        void executeDetailedSearch(q, caseSensitive, wholeWord);
+        void executeDetailedSearch(q, caseSensitive, wholeWord, true, action);
       }, 180);
     },
-    [executeDetailedSearch],
+    [executeDetailedSearch, progress],
   );
 
   const stopSearch = useCallback(() => {

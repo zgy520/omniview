@@ -399,7 +399,9 @@ export function useEpubScrollSync({
     const stageResizing =
       (stage.clientWidth > 0 && Math.abs(stage.clientWidth - stageSize.w) > 1) ||
       (stage.clientHeight > 0 && Math.abs(stage.clientHeight - stageSize.h) > 1);
-    syncVisibleBlock(stage, article, !stageResizing && Date.now() > resizeLockUntilRef.current);
+    const userScroll = !stageResizing && Date.now() > resizeLockUntilRef.current;
+    if (userScroll) view.progress.accept();
+    syncVisibleBlock(stage, article, userScroll);
   }
 
   function handleStageScroll() {

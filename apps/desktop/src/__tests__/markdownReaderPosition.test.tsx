@@ -270,6 +270,31 @@ describe('Markdown reading position', () => {
     expect(useAppStore.getState().viewerStates[902]).toMatchObject({ startLine: 55 });
   });
 
+  it('does not publish an older position when its exact source offset arrives last', async () => {
+    const { save } = mockMarkdownDocument();
+    const docId = 921;
+    presetView(docId, { viewMode: 'markdown' });
+    await renderViewer(docId);
+    await findReader();
+    const line = (n: number) => ({ line_number: n, byte_offset: n * 12, text: '', truncated: false, total_line_bytes: 10 });
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => { resume = resolve; });
+    const read = vi.spyOn(engineClient, 'textReadLines').mockImplementation(async (_, [n]) => {
+      if (n === 25) await paused;
+      return [line(n)];
+    });
+    userScrollTo(500);
+    const earlier = flushViewerState(docId);
+    expect(read).toHaveBeenCalledWith(docId, [25], 0, 1);
+    userScrollTo(1100);
+    await flushViewerState(docId);
+    resume();
+    await earlier;
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.lastCall?.[1]).toMatchObject({ line_hint: 55, start_byte: 660 });
+    expect(useAppStore.getState().viewerStates[docId]).toMatchObject({ startLine: 55 });
+  });
+
   it('opens the source view on the reader line, and the reader on the source line', async () => {
     const { viewport } = mockMarkdownDocument();
     presetView(903, { viewMode: 'markdown' });

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { engineClient } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
 import {
   EPUB_TYPOGRAPHY_VERSION,
@@ -150,21 +149,18 @@ export function useEpubPersistence({
       viewSnapshot as unknown as Record<string, unknown>,
       s.fontSize / 16,
     );
-    await engineClient.docSaveReadingState(
-      docId,
-      anchor,
-      s.fontSize / 16,
-      viewSnapshot as unknown as Record<string, unknown>,
-    );
+    await view.progress.save(view.progress.current(), {
+      anchor, zoom: s.fontSize / 16, state: viewSnapshot as unknown as Record<string, unknown>,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docId]);
+  }, [docId, view.progress]);
 
   // Register flusher & persist reading state and CFI on unmount
   useEffect(() => {
     const unregister = registerViewerFlusher(docId, persistEpubState);
     return () => {
       unregister();
-      void persistEpubState();
+      void persistEpubState().catch(() => {});
     };
   }, [docId, persistEpubState]);
 
@@ -172,7 +168,7 @@ export function useEpubPersistence({
   useEffect(() => {
     if (!book || !chapter) return;
     const timer = window.setTimeout(() => {
-      void persistEpubState();
+      void persistEpubState().catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
   }, [

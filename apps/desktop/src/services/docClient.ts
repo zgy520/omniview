@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { CORE_COMMANDS, type DocOpenArgs, type DocSaveReadingStateArgs } from '../generated/core';
+import { CORE_COMMANDS, type DocOpenArgs, type DocSaveReadingStateArgs, type ReadingOrder } from '../generated/core';
 import type {
   AnchorCoordinate,
   DocBookmarkItem,
@@ -75,15 +75,22 @@ export const docClient = {
     });
   },
 
+  async docBeginReadingEpoch(): Promise<number> {
+    if (!isTauriRuntime()) return 1;
+    return invokeCoreCommand(CORE_COMMANDS.docBeginReadingEpoch);
+  },
+
   async docSaveReadingState(
     docId: number,
     anchor: AnchorCoordinate | null,
-    zoomScale = 1.0,
-    viewState?: Record<string, unknown> | null,
+    zoomScale: number,
+    viewState: Record<string, unknown> | null,
+    order: ReadingOrder,
   ): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeCoreCommand(CORE_COMMANDS.docSaveReadingState, {
       docId,
+      order,
       anchor,
       zoomScale,
       ...(viewState !== undefined ? readingStatePayload(viewState) : {}),

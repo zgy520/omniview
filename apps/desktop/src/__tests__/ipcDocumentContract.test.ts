@@ -55,36 +55,45 @@ describe('document commands through the real client, engine and SQLite', () => {
   it('persists reading state and late unmount saves across actual engine restart', async () => {
     const doc = await docClient.docOpen(bridge.fixtures.unicode);
     const first = { viewMode: 'source', startLine: 1, wrap: true, selectedLevels: ['ERROR'], nested: { nullable: null } };
-    expect(await docClient.docSaveReadingState(doc.doc_id, textAnchor, 1.25, first)).toBeUndefined();
+    const order = { writeEpoch: await docClient.docBeginReadingEpoch(), actionSeq: 1 };
+    expect(await docClient.docSaveReadingState(doc.doc_id, textAnchor, 1.25, first, order)).toBeUndefined();
     expect(requests.at(-1)).toEqual({ command: 'doc_save_reading_state', args: {
-      docId: doc.doc_id, anchor: textAnchor, zoomScale: 1.25, viewState: first,
+      docId: doc.doc_id, anchor: textAnchor, zoomScale: 1.25, viewState: first, order,
     } });
     expect(await docClient.docClose(doc.doc_id)).toBeUndefined();
     expect(requests.at(-1)).toEqual({ command: 'doc_close', args: { docId: doc.doc_id } });
     const late = { ...first, fontSize: 18, bookmarksOpen: true };
-    await docClient.docSaveReadingState(doc.doc_id, textAnchor, 1.5, late);
+    await docClient.docSaveReadingState(doc.doc_id, textAnchor, 1.5, late, { ...order, actionSeq: 2 });
+    await docClient.docSaveReadingState(doc.doc_id, textAnchor, 1.25, first, order);
     await restart();
     const reopened = await docClient.docOpen(bridge.fixtures.unicode);
     expect(reopened).toMatchObject({ last_anchor: textAnchor, zoom_scale: 1.5, view_state: late });
     await docClient.docClose(reopened.doc_id);
   });
 
-  it('preserves old anchor/view state when omitted or null while applying zoom updates', async () => {
+  it('commits a complete snapshot, without taking missing fields from another view', async () => {
     const doc = await docClient.docOpen(bridge.fixtures.unicode);
     const state = { viewMode: 'source', startLine: 1 };
-    await docClient.docSaveReadingState(doc.doc_id, textAnchor, 1.3, state);
-    await docClient.docSaveReadingState(doc.doc_id, null);
-    expect(requests.at(-1)).toEqual({ command: 'doc_save_reading_state', args: { docId: doc.doc_id, anchor: null, zoomScale: 1 } });
+    const writeEpoch = await docClient.docBeginReadingEpoch();
+    await docClient.docSaveReadingState(doc.doc_id, textAnchor, 1.3, state, { writeEpoch, actionSeq: 1 });
+    await docClient.docSaveReadingState(doc.doc_id, textAnchor, 1, state, { writeEpoch, actionSeq: 2 });
+    expect(requests.at(-1)).toEqual({ command: 'doc_save_reading_state', args: { docId: doc.doc_id, anchor: textAnchor, zoomScale: 1, viewState: state, order: { writeEpoch, actionSeq: 2 } } });
     let reopened = await docClient.docOpen(bridge.fixtures.unicode);
     expect(reopened).toMatchObject({ last_anchor: textAnchor, zoom_scale: 1, view_state: state });
     await docClient.docClose(reopened.doc_id);
-    expect(await invokeCoreCommand('doc_save_reading_state', { docId: doc.doc_id, zoomScale: 1.4 })).toBeNull();
-    await docClient.docSaveReadingState(doc.doc_id, null, 1.6, null);
-    expect(requests.at(-1)).toEqual({ command: 'doc_save_reading_state', args: { docId: doc.doc_id, anchor: null, zoomScale: 1.6, viewState: null } });
+    expect(await invokeCoreCommand('doc_save_reading_state', { docId: doc.doc_id, zoomScale: 1.4, order: { writeEpoch, actionSeq: 3 } })).toBeNull();
+    const order = { writeEpoch, actionSeq: 4 };
+    await docClient.docSaveReadingState(doc.doc_id, null, 1.6, null, order);
+    expect(requests.at(-1)).toEqual({ command: 'doc_save_reading_state', args: { docId: doc.doc_id, anchor: null, zoomScale: 1.6, viewState: null, order } });
     await docClient.docClose(doc.doc_id);
     await restart();
     reopened = await docClient.docOpen(bridge.fixtures.unicode);
-    expect(reopened).toMatchObject({ last_anchor: textAnchor, zoom_scale: 1.6, view_state: state });
+    expect(reopened).toMatchObject({ last_anchor: null, zoom_scale: 1.6, view_state: null });
+    const nextEpoch = await docClient.docBeginReadingEpoch();
+    expect(nextEpoch).toBeGreaterThan(writeEpoch);
+    await docClient.docSaveReadingState(reopened.doc_id, textAnchor, 1.7, state, { writeEpoch: nextEpoch, actionSeq: 1 });
+    await docClient.docSaveReadingState(reopened.doc_id, null, 2, null, { writeEpoch, actionSeq: 100 });
+    expect(await docClient.docOpen(bridge.fixtures.unicode)).toMatchObject({ last_anchor: textAnchor, zoom_scale: 1.7, view_state: state });
     await docClient.docClose(reopened.doc_id);
   });
 
@@ -95,19 +104,21 @@ describe('document commands through the real client, engine and SQLite', () => {
       date: new Date('2026-12-11T10:00:00Z'), custom: { toJSON: () => ({ value: '中文🙂' }) },
     };
     const expected = JSON.parse(JSON.stringify(state));
-    await docClient.docSaveReadingState(doc.doc_id, textAnchor, 1, state);
+    const order = { writeEpoch: await docClient.docBeginReadingEpoch(), actionSeq: 1 };
+    await docClient.docSaveReadingState(doc.doc_id, textAnchor, 1, state, order);
     expect(requests.at(-1)).toMatchObject({ args: { viewState: expected } });
     await docClient.docClose(doc.doc_id);
     await restart();
     const reopened = await docClient.docOpen(bridge.fixtures.unicode);
     expect(reopened.view_state).toEqual(expected);
     // A root toJSON returning undefined omits viewState, like JSON.stringify of the original args.
-    await docClient.docSaveReadingState(reopened.doc_id, null, 1, { toJSON: () => undefined });
-    expect(requests.at(-1)).toEqual({ command: 'doc_save_reading_state', args: { docId: reopened.doc_id, anchor: null, zoomScale: 1 } });
+    const next = { writeEpoch: await docClient.docBeginReadingEpoch(), actionSeq: 1 };
+    await docClient.docSaveReadingState(reopened.doc_id, null, 1, { toJSON: () => undefined }, next);
+    expect(requests.at(-1)).toEqual({ command: 'doc_save_reading_state', args: { docId: reopened.doc_id, anchor: null, zoomScale: 1, order: next } });
     const before = requests.length;
     const circular: Record<string, unknown> = {};
     circular.self = circular;
-    await expect(docClient.docSaveReadingState(reopened.doc_id, null, 1, circular)).rejects.toBeInstanceOf(TypeError);
+    await expect(docClient.docSaveReadingState(reopened.doc_id, null, 1, circular, next)).rejects.toBeInstanceOf(TypeError);
     expect(requests).toHaveLength(before);
     await docClient.docClose(reopened.doc_id);
   });
@@ -115,8 +126,10 @@ describe('document commands through the real client, engine and SQLite', () => {
   it('keeps arbitrary wire JSON and cross-format anchors while narrowing the UI open response', async () => {
     const doc = await docClient.docOpen(bridge.fixtures.unicode);
     const anchor: AnchorCoordinate = { kind: 'pdf_page_rect', page_index: 3, x: 0, y: 0.5, w: 1, h: 0.5 };
+    const writeEpoch = await docClient.docBeginReadingEpoch();
+    let actionSeq = 0;
     for (const state of [false, 42, 'state', [1, null, { value: '中文' }]]) {
-      await invokeCoreCommand('doc_save_reading_state', { docId: doc.doc_id, anchor, zoomScale: 1.1, viewState: state });
+      await invokeCoreCommand('doc_save_reading_state', { docId: doc.doc_id, anchor, zoomScale: 1.1, viewState: state, order: { writeEpoch, actionSeq: ++actionSeq } });
       const wire = await invokeCoreCommand('doc_open', { uri: bridge.fixtures.unicode });
       expect(wire).toMatchObject({ last_anchor: anchor, view_state: state });
       await docClient.docClose(wire.doc_id);
@@ -185,7 +198,7 @@ describe('document commands through the real client, engine and SQLite', () => {
     expect(await docClient.docClose(999999)).toBeUndefined();
     await expect(textClient.textGetInfo(doc.doc_id)).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
     for (const operation of [
-      () => docClient.docSaveReadingState(999999, textAnchor), () => docClient.docListBookmarks(999999),
+      () => docClient.docSaveReadingState(999999, textAnchor, 1, null, { writeEpoch: 1, actionSeq: 1 }), () => docClient.docListBookmarks(999999),
       () => docClient.docUpsertBookmark(999999, null, 'x', textAnchor),
       () => docClient.docDeleteBookmark(999999, 'x'), () => docClient.docClearBookmarks(999999),
     ]) await expect(operation()).rejects.toMatchObject({ code: 'INTERNAL_ERROR', recoverable: false });
@@ -208,12 +221,26 @@ describe('document commands through the real client, engine and SQLite', () => {
     await bridge.request('contract.task_probe_release', null);
   });
 
+  it('rejects unsafe, zero and unallocated orders without changing the saved position', async () => {
+    const { doc_id: docId } = await docClient.docOpen(bridge.fixtures.unicode);
+    const writeEpoch = await docClient.docBeginReadingEpoch();
+    for (const order of [
+      { writeEpoch, actionSeq: 0 }, { writeEpoch: 0, actionSeq: 1 },
+      { writeEpoch: writeEpoch + 1, actionSeq: 1 }, { writeEpoch, actionSeq: 2 ** 53 },
+    ]) {
+      await expect(docClient.docSaveReadingState(docId, textAnchor, 2, null, order)).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    }
+    expect(await docClient.docOpen(bridge.fixtures.unicode)).toMatchObject({ last_anchor: null, zoom_scale: 1 });
+  });
+
   it('rejects malformed requests for all eight commands and keeps Rust-serialized nullable fixtures', async () => {
+    const order = { writeEpoch: 1, actionSeq: 1 };
     for (const [command, args] of [
       ['doc_close', { doc_id: 1 }], ['doc_close', { docId: -1 }],
-      ['doc_save_reading_state', { docId: 1, anchor: null }],
-      ['doc_save_reading_state', { docId: 1, zoomScale: '1' }],
-      ['doc_save_reading_state', { docId: 1, zoomScale: 1, anchor: { kind: 'bad' } }],
+      ['doc_save_reading_state', { docId: 1, zoomScale: 1 }],
+      ['doc_save_reading_state', { docId: 1, order, anchor: null }],
+      ['doc_save_reading_state', { docId: 1, order, zoomScale: '1' }],
+      ['doc_save_reading_state', { docId: 1, order, zoomScale: 1, anchor: { kind: 'bad' } }],
       ['doc_list_recent', { limit: -1 }], ['doc_list_recent', { limit: 0.5 }],
       ['doc_list_bookmarks', { docId: null }],
       ['doc_upsert_bookmark', { docId: 1, title: 'x', anchor: null }],
@@ -233,7 +260,7 @@ describe('document commands through the real client, engine and SQLite', () => {
     Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
     try {
       expect(await docClient.docClose(1)).toBeUndefined();
-      expect(await docClient.docSaveReadingState(1, textAnchor)).toBeUndefined();
+      expect(await docClient.docSaveReadingState(1, textAnchor, 1, null, { writeEpoch: 1, actionSeq: 1 })).toBeUndefined();
       expect(await docClient.docListRecent()).toEqual([]);
       expect(await docClient.docListBookmarks(1)).toEqual([]);
       expect(await docClient.docUpsertBookmark(1, null, 'local', textAnchor)).toMatchObject({

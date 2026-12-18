@@ -80,9 +80,15 @@ pub(crate) async fn provider_invoke(
 }
 
 #[tauri::command]
+pub(crate) async fn doc_begin_reading_epoch(state: State<'_, AppState>) -> Result<u64, AppError> {
+    spawn_engine(&state, |engine| engine.doc_begin_reading_epoch()).await
+}
+
+#[tauri::command]
 pub(crate) async fn doc_save_reading_state(
     state: State<'_, AppState>,
     doc_id: u64,
+    order: omniview_core::ReadingOrder,
     anchor: Option<AnchorCoordinate>,
     zoom_scale: f64,
     view_state: Option<serde_json::Value>,
@@ -90,6 +96,7 @@ pub(crate) async fn doc_save_reading_state(
     spawn_engine(&state, move |engine| {
         engine.doc_save_reading_state_args(DocSaveReadingStateArgs {
             doc_id,
+            order,
             anchor,
             zoom_scale,
             view_state,

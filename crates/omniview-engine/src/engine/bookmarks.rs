@@ -1,15 +1,23 @@
 use super::{DocBookmarkItem, OmniViewEngine};
-use omniview_core::{AnchorCoordinate, AppError, BookmarkRecord, DocumentSession, DomainEvent};
+use omniview_core::{
+    AnchorCoordinate, AppError, BookmarkRecord, DocumentSession, DomainEvent, ReadingOrder,
+};
 use std::sync::Arc;
 
 impl OmniViewEngine {
+    pub fn doc_begin_reading_epoch(&self) -> Result<u64, AppError> {
+        self.storage.begin_reading_epoch(self.host.device_id())
+    }
+
     pub fn doc_save_reading_state(
         &self,
         doc_id: u64,
+        order: ReadingOrder,
         anchor: Option<AnchorCoordinate>,
         zoom_scale: f64,
         view_state: Option<serde_json::Value>,
     ) -> Result<(), AppError> {
+        order.validate()?;
         let file_id = {
             let guard = self
                 .sessions
@@ -33,18 +41,20 @@ impl OmniViewEngine {
             }
         };
         let hlc_str = self.clock.now().to_canonical();
-        self.storage.save_reading_state(
+        if let Some(file_id) = self.storage.save_reading_state(
             &resolved_file_id,
             self.host.device_id(),
+            order,
             anchor.as_ref(),
             zoom_scale,
             view_state.as_ref(),
             &hlc_str,
-        )?;
-        self.event_bus.publish(&DomainEvent::ReadingStateSaved {
-            file_id: resolved_file_id,
-            device_id: self.host.device_id().to_string(),
-        });
+        )? {
+            self.event_bus.publish(&DomainEvent::ReadingStateSaved {
+                file_id,
+                device_id: self.host.device_id().to_string(),
+            });
+        }
         Ok(())
     }
 

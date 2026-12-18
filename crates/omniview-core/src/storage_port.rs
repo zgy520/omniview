@@ -48,6 +48,25 @@ pub struct BookmarkRecord {
     pub created_at: i64,
 }
 
+/// Ordered only within one device. Neither component is a wall-clock timestamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingOrder {
+    pub write_epoch: u64,
+    pub action_seq: u64,
+}
+
+impl ReadingOrder {
+    pub fn validate(self) -> Result<(), AppError> {
+        let safe = 1..=((1_u64 << 53) - 1);
+        if !safe.contains(&self.write_epoch) || !safe.contains(&self.action_seq) {
+            return Err(AppError::internal("invalid_reading_order"));
+        }
+        Ok(())
+    }
+}
+
 /// Hexagonal storage port decoupling `omniview-engine` from concrete SQLite/storage adapters.
 pub trait StoragePort: Send + Sync {
     #[allow(clippy::too_many_arguments)]
@@ -84,15 +103,20 @@ pub trait StoragePort: Send + Sync {
         hlc_ts: &str,
     ) -> Result<(String, String), AppError>;
 
+    fn begin_reading_epoch(&self, device_id: &str) -> Result<u64, AppError>;
+
+    /// Returns the effective identity only if a new snapshot was committed.
+    #[allow(clippy::too_many_arguments)]
     fn save_reading_state(
         &self,
         file_id: &str,
         device_id: &str,
+        order: ReadingOrder,
         anchor: Option<&AnchorCoordinate>,
         zoom_scale: f64,
         view_state: Option<&serde_json::Value>,
         hlc_ts: &str,
-    ) -> Result<(), AppError>;
+    ) -> Result<Option<String>, AppError>;
 
     fn get_reading_state(
         &self,

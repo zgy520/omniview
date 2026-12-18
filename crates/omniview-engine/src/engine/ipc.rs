@@ -26,11 +26,14 @@ impl DocCloseArgs {
     pub const COMMAND: &'static str = "doc_close";
 }
 
+pub const DOC_BEGIN_READING_EPOCH_COMMAND: &str = "doc_begin_reading_epoch";
+
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DocSaveReadingStateArgs {
     pub doc_id: u64,
+    pub order: omniview_core::ReadingOrder,
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub anchor: Option<AnchorCoordinate>,
     pub zoom_scale: f64,
@@ -189,7 +192,13 @@ impl OmniViewEngine {
         &self,
         args: DocSaveReadingStateArgs,
     ) -> Result<(), AppError> {
-        self.doc_save_reading_state(args.doc_id, args.anchor, args.zoom_scale, args.view_state)
+        self.doc_save_reading_state(
+            args.doc_id,
+            args.order,
+            args.anchor,
+            args.zoom_scale,
+            args.view_state,
+        )
     }
 
     pub fn doc_list_recent_args(

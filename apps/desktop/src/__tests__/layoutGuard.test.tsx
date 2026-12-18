@@ -19,6 +19,7 @@ import { TextViewer } from '../components/TextViewer';
 import { CsvTableView } from '../components/text/CsvTableView';
 import { resetRemoteImageConsent } from '../components/text/utils/remoteImages';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { flushViewerState } from '../utils/viewerFlush';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
@@ -213,6 +214,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
     fireEvent.click(screen.getByLabelText('Wrap Off'));
     expect(await screen.findByLabelText('Wrap On')).toBeInTheDocument();
+    await flushViewerState(501);
+    expect(vi.mocked(engineClient.docSaveReadingState).mock.lastCall?.[3]).toMatchObject({ wrap: true });
     assertNoLayoutViolations();
   });
 
@@ -777,11 +780,15 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       freeze_cols: 0,
     });
     vi.spyOn(engineClient, 'officeCellFormula').mockResolvedValue(`=SUM(${LONG_KEY})`);
+    const saveProgress = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
     const sheet = await renderWithI18n(<OfficeViewer tab={officeTab} />);
     await waitFor(() => {
       expect(screen.getByTestId('office-cell-value')).toHaveTextContent(LONG_VALUE);
     });
     expect(await screen.findByTestId('office-cell-formula')).toHaveTextContent(LONG_KEY);
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await flushViewerState(officeTab.doc_id);
+    expect(saveProgress.mock.lastCall?.[1]).toMatchObject({ kind: 'spreadsheet_cell', sheet: LONG_KEY, col: 1 });
     assertNoLayoutViolations();
     sheet.unmount();
 
@@ -802,6 +809,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(await screen.findByTestId('office-complex-notice')).toBeInTheDocument();
     fireEvent.click(await screen.findByTestId('docx-toc-toggle-btn'));
     expect(await screen.findByTestId('docx-outline-sidebar')).toHaveTextContent(LONG_KEY);
+    await flushViewerState(511);
+    expect(saveProgress.mock.lastCall?.[3]).toMatchObject({ outlineOpen: true });
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
     expect(await screen.findByTestId('office-search-bar')).toBeInTheDocument();
     assertNoLayoutViolations();
@@ -835,6 +844,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       expect(slide).toHaveTextContent(LONG_KEY);
     });
     expect(screen.getByText(`${LONG_KEY}${LONG_ID}`)).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => expect(screen.getByText(LONG_WORDS)).toBeInTheDocument());
+    await flushViewerState(512);
+    expect(saveProgress.mock.lastCall?.[3]).toMatchObject({ slideIndex: 1 });
     fireEvent.click(screen.getByTestId('pptx-notes-btn'));
     expect(await screen.findByTestId('pptx-speaker-notes')).toHaveTextContent(LONG_VALUE);
     assertNoLayoutViolations();
@@ -985,6 +998,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.click(screen.getByTestId('epub-typography-btn'));
     fireEvent.click(screen.getByText('Single Page'));
     expect(await frameScreen.findByTestId('epub-paginated-track')).toBeInTheDocument();
+    await flushViewerState(521);
+    expect(vi.mocked(engineClient.docSaveReadingState).mock.lastCall?.[3]).toMatchObject({ layout: 'single' });
     expect(frameScreen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
     assertNoLayoutViolations();
     fireEvent.click(screen.getByTestId('epub-toc-toggle-btn'));
@@ -1064,6 +1079,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.load(original);
     await waitFor(() => expect(original).not.toHaveClass('invisible'));
     expect(screen.getByTestId('image-transform-layer').querySelectorAll('img')).toHaveLength(1);
+    fireEvent.wheel(screen.getByTestId('image-stage'), { deltaY: -120, ctrlKey: true });
+    await flushViewerState(imageTab.doc_id);
+    expect(vi.mocked(engineClient.docSaveReadingState).mock.lastCall?.[3]).toMatchObject({ fitKind: 'custom' });
     assertNoLayoutViolations();
     image.unmount();
     imageDirectoryCache.clearImageDirectoryCache();
@@ -1119,6 +1137,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
     fireEvent.click(screen.getByTestId('pdf-outline-item-1'));
     expect(await screen.findByTestId('pdf-nav-pill')).toBeInTheDocument();
+    await flushViewerState(pdfTab.doc_id);
+    expect(vi.mocked(engineClient.docSaveReadingState).mock.lastCall?.[1])
+      .toMatchObject({ kind: 'pdf_page_rect', page_index: 1 });
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
     expect(await screen.findByTestId('pdf-search-bar')).toBeInTheDocument();
     assertNoLayoutViolations();

@@ -175,6 +175,7 @@ pub fn run() {
             commands::doc::doc_close,
             commands::doc::doc_invoke,
             commands::doc::provider_invoke,
+            commands::doc::doc_begin_reading_epoch,
             commands::doc::doc_save_reading_state,
             commands::doc::doc_list_recent,
             commands::doc::doc_remove_recent,

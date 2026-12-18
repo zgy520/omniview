@@ -32,6 +32,13 @@ fn new_engine(
     create_desktop_engine(host, sink)
 }
 
+fn first_action(engine: &OmniViewEngine) -> omniview_core::ReadingOrder {
+    omniview_core::ReadingOrder {
+        write_epoch: engine.doc_begin_reading_epoch().unwrap(),
+        action_seq: 1,
+    }
+}
+
 fn require_generated_dir(sub: Option<&str>) -> PathBuf {
     let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -570,7 +577,13 @@ fn opens_restores_anchor_emits_hash_and_sanitizes_logs() {
         line_hint: Some(2),
     };
     engine
-        .doc_save_reading_state(resp1.doc_id, Some(saved_anchor.clone()), 1.0, None)
+        .doc_save_reading_state(
+            resp1.doc_id,
+            first_action(&engine),
+            Some(saved_anchor.clone()),
+            1.0,
+            None,
+        )
         .expect("save anchor");
 
     // Wait for the background BLAKE3 event
@@ -1430,7 +1443,13 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
         cfi: search_hit.cfi.clone(),
     };
     engine
-        .doc_save_reading_state(std_doc.doc_id, Some(cfi.clone()), 1.0, None)
+        .doc_save_reading_state(
+            std_doc.doc_id,
+            first_action(&engine),
+            Some(cfi.clone()),
+            1.0,
+            None,
+        )
         .expect("save cfi");
     engine.doc_close(std_doc.doc_id).expect("close std");
 
@@ -1810,7 +1829,13 @@ fn validates_pdf_plugin_lifecycle_rejects_corrupted_pdfs_and_persists_anchor() {
         h: 1.0,
     };
     engine
-        .doc_save_reading_state(doc_5p.doc_id, Some(anchor.clone()), 1.25, None)
+        .doc_save_reading_state(
+            doc_5p.doc_id,
+            first_action(&engine),
+            Some(anchor.clone()),
+            1.25,
+            None,
+        )
         .expect("save pdf anchor");
     engine.doc_close(doc_5p.doc_id).expect("close 5p");
 
@@ -2260,7 +2285,13 @@ fn opens_python_generated_office_files_rejects_corrupted_and_persists_anchors() 
         col: 1,
     };
     engine
-        .doc_save_reading_state(xlsx_doc.doc_id, Some(cell_anchor.clone()), 1.0, None)
+        .doc_save_reading_state(
+            xlsx_doc.doc_id,
+            first_action(&engine),
+            Some(cell_anchor.clone()),
+            1.0,
+            None,
+        )
         .expect("save cell anchor");
     engine.doc_close(xlsx_doc.doc_id).expect("close xlsx");
 
@@ -2712,7 +2743,13 @@ fn isolates_large_files_with_same_head_tail_and_merges_renamed_large_file() {
         )
         .expect("bookmark a");
     engine
-        .doc_save_reading_state(open_a.doc_id, Some(anchor_a), 1.5, None)
+        .doc_save_reading_state(
+            open_a.doc_id,
+            first_action(&engine),
+            Some(anchor_a),
+            1.5,
+            None,
+        )
         .expect("save state a");
 
     // Wait for background full BLAKE3 hash of A
@@ -2841,8 +2878,15 @@ fn persists_full_view_state_across_restart_and_late_close_save() {
         let opened = engine.doc_open(uri.as_str()).expect("open 1");
         assert!(opened.view_state.is_none());
 
+        let order = first_action(&engine);
         engine
-            .doc_save_reading_state(opened.doc_id, Some(anchor.clone()), 1.14, Some(view_v1))
+            .doc_save_reading_state(
+                opened.doc_id,
+                order,
+                Some(anchor.clone()),
+                1.14,
+                Some(view_v1),
+            )
             .expect("initial save");
         engine.doc_close(opened.doc_id).expect("close doc");
 
@@ -2850,6 +2894,10 @@ fn persists_full_view_state_across_restart_and_late_close_save() {
         engine
             .doc_save_reading_state(
                 opened.doc_id,
+                omniview_core::ReadingOrder {
+                    action_seq: 2,
+                    ..order
+                },
                 Some(anchor.clone()),
                 1.28,
                 Some(view_v2.clone()),
