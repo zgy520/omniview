@@ -6,6 +6,10 @@
 
 ## 1. 架构总览与模块依赖图
 
+**长期方向（Accepted）**：[ADR-010 · 查看优先的个人信息工作台](adr/010-long-term-architecture.md) 定义六个业务领域、统一扩展平台和[十八条架构原则](adr/010-long-term-architecture.md#principles)。新增能力和既有实现的演进均受其约束。下图描述当前分层及已有预留；长期领域划分不代表现行接口或已实现模块。
+
+**读写边界**：查看与编辑独立维护，共享稳定契约和纯算法。`EditableDocument`、`ExportableDocument`、`VfsWriter` 是预留端口，不要求查看器持有编辑工作副本。阅读增强默认独立于原件。工作区与只读资源版本分别遵循 [§3.3](#workspace-model) 和 [§3.4](#resource-status)。
+
 OmniView 采用 **无头 Rust 核心引擎 + 各端最适外壳 + 垂直切片插件 + Local-First 单 SQLite 底座** 架构：
 
 ```mermaid
@@ -31,7 +35,7 @@ flowchart TD
     Snapshot["crates/omniview-snapshot (截图位图载荷 · 剪贴板位图编码 · 无平台依赖)"]
 
     subgraph Viewers["独立格式垂直切片与可插拔扩展 (纯无头 Rust · 仅依赖 core · 彼此零依赖)"]
-        V1["viewer-text (分层读取/编码/搜索 · Phase 2 起含编辑)"]
+        V1["viewer-text (只读 · 分层读取/编码/搜索)"]
         V1E["ext-text-insights (可插拔日志过滤/直方图/JSON 树/摘录扩展)"]
         V2["viewer-image (Tile + Rgba8 Buffer)"]
         V3["viewer-epub (zip + ammonia + CSS)"]
