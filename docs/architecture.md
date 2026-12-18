@@ -604,7 +604,6 @@ pub struct AppError {
 | 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭全部贴图、关闭主窗口 |
 | 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` / `tray_destroy()` | 开启托盘驻留后按需创建/更新托盘图标文案；关闭驻留时调用 `tray_destroy` 销毁图标 |
 | 文件入口 | `pick_file_uri()` / `pick_file_uris()` / `take_launch_file_uri()` / `open_external_url(url)` / `reveal_in_file_manager(uri)` / `open_with_default_app(uri)` | 原生选择器与启动参数一律转成 `ResourceUri` 返回；外部链接仅放行 `http`/`https`/`mailto`；“用默认程序打开”拒绝可执行文件 |
-| 轻量选择框 | `picker_list({ root, directory, requestId }) → { entries: [{ name, uri, directory }], truncated }` | 仅主窗。壳将 `desktop`、`documents`、`downloads` 或 `{ current: docId }` 映射到本地已知目录或打开文档的父目录。可空的 `directory` 仅接受该根下的本地目录 URI。后台经 VFS 单层扫描，跳过链接，最多检查 512 项，名称与 URI 合计上限 256 KiB，超限显式提示系统选择框。复用 `request_cancel`，不持久化浏览记录。 |
 | 启动/代理 | `take_launch_file_uris()` / `remote_image_allow_host` / `remote_image_revoke_doc` | 冷启动消费全部多选参数 URI；Markdown 远程图按 `(doc_id, host)` 登记/撤销白名单（走 `/remote-img` WinHTTP 代理） |
 | 截图 | `trigger_system_snapshot()` | 冻结桌面并打开遮罩窗口 `snapshot-overlay`，遮罩铺满被冻结的区域 |
 | 截图 | `take_pending_screen_snapshot() -> bytes` | 取走待处理的冻结帧（格式见下），取后即释放 |

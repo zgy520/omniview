@@ -4,25 +4,6 @@
     "tagline": "极小、极快、无干扰的万能文件查看器",
     "loading": "正在加载查看器..."
   },
-  "picker": {
-    "title": "快速打开",
-    "filter": "按名称筛选",
-    "recent": "最近",
-    "current": "当前文件夹",
-    "desktop": "桌面",
-    "documents": "文档",
-    "downloads": "下载",
-    "back": "返回上级",
-    "system": "系统选择框…",
-    "cancel": "取消",
-    "open": "打开",
-    "selected": "打开（{count, number}）",
-    "loading": "正在读取文件夹…",
-    "empty": "没有匹配的文件",
-    "error": "无法读取此文件夹，请使用系统选择框。",
-    "limited": "部分项目未显示，请使用系统选择框查看全部文件。",
-    "hint": "回车打开 · Ctrl + 空格多选"
-  },
   "app_shell": {
     "home_tooltip": "返回首页",
     "new_tab_tooltip": "打开多个文件 (Ctrl+O)",

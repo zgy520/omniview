@@ -166,8 +166,6 @@ describe('File tab and recent card right-click context menu', () => {
 
     const openBtn = await screen.findByText('Open Files');
     fireEvent.click(openBtn);
-    expect(multiSpy).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
 
     await waitFor(() => {
       expect(multiSpy).toHaveBeenCalledTimes(1);

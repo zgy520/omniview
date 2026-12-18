@@ -48,18 +48,6 @@ describe('desktop system platform commands & shell events through Rust sandbox b
     await bridge?.close();
   });
 
-  it('lists bounded local picker entries and rejects an unrelated root through the Rust bridge', async () => {
-    const args = { root: 'downloads' as const, directory: null, requestId: 221 };
-    const listing = await systemClient.pickerList(args);
-    expect(requests.at(-1)).toEqual({ command: 'picker_list', args });
-    expect(listing.entries).toContainEqual({ name: 'source.log', uri: bridge.fixtures.logs, directory: false });
-    expect(listing.entries).toContainEqual({ name: 'directory', uri: bridge.fixtures.directory, directory: true });
-    await expect(systemClient.pickerList({ ...args, directory: bridge.fixtures.directory, requestId: 222 }))
-      .resolves.toMatchObject({ truncated: false });
-    await expect(systemClient.pickerList({ ...args, directory: 'file:///unrelated/', requestId: 223 }))
-      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
-  });
-
   it('picks single or multiple file URIs, handles cancellation/errors, and consumes launch URI once', async () => {
     await invoke('contract.set_file_picker', { single: 'picked', multi: 'picked' });
     expect(await systemClient.pickFileUri()).toBe(bridge.fixtures.logs);

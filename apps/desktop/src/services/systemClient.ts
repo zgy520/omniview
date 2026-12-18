@@ -11,14 +11,8 @@ import type {
 import { invokeDesktopCommand, listenDesktopEvent } from './contractClient';
 import { invokeCoreCommand } from './coreContractClient';
 import { isTauriRuntime } from './transport';
-import type { PickerListArgs, PickerListing } from '../generated/desktop/system';
 
 export const systemClient = {
-  async pickerList(args: PickerListArgs): Promise<PickerListing> {
-    if (!isTauriRuntime()) return { entries: [], truncated: false };
-    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.pickerList, args);
-  },
-
   async takeLaunchFileUri(): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.takeLaunchFileUri);
