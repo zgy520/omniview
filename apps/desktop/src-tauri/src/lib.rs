@@ -6,6 +6,7 @@ mod host;
 mod hotkey;
 #[cfg(feature = "ipc-contract")]
 pub mod ipc_contract;
+mod picker_trace;
 mod print;
 mod protocols;
 mod remote_image;

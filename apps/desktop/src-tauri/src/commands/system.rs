@@ -1,3 +1,4 @@
+use crate::picker_trace::PickerTrace;
 use crate::shell::{
     launch_external_url, launch_open_with_default_app, launch_reveal_in_file_manager,
 };
@@ -248,17 +249,39 @@ pub(crate) async fn pick_file_uri(app: tauri::AppHandle) -> Result<Option<String
 /// Multi-file OS picker: returns normalized `ResourceUri`s without leaking OS paths.
 #[tauri::command]
 pub(crate) async fn pick_file_uris(app: tauri::AppHandle) -> Result<Vec<String>, AppError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let trace = crate::picker_trace::PickerTrace::start_if_requested();
+    if let Some(trace) = &trace {
+        trace.mark("command_entry");
+    }
+    let watcher = trace.as_ref().map(PickerTrace::spawn_watcher);
+    let trace_clone = trace.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(trace) = &trace_clone {
+            trace.mark("blocking_start");
+            trace.mark("plugin_call");
+        }
         let picked = app.dialog().file().blocking_pick_files().map(|files| {
             files
                 .into_iter()
                 .filter_map(|file_path| file_path.into_path().ok())
                 .collect::<Vec<_>>()
         });
-        Ok(picked_paths_to_uris(picked))
+        if let Some(trace) = &trace_clone {
+            trace.mark("plugin_return");
+        }
+        let uris = picked_paths_to_uris(picked);
+        if let Some(trace) = &trace_clone {
+            trace.mark("converted");
+        }
+        uris
     })
     .await
-    .map_err(|e| AppError::internal(format!("task join: {e}")))?
+    .map_err(|e| AppError::internal(format!("task join: {e}")))?;
+    if let Some(trace) = trace {
+        trace.mark("command_done");
+        trace.finish(watcher);
+    }
+    Ok(result)
 }
 
 /// Returns and consumes the initial file URI passed via CLI / OS "Open with", if any.
