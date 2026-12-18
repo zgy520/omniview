@@ -290,7 +290,7 @@
 1. **每次开工**：先读本表与 [AGENTS.md](../AGENTS.md)，按编号核对最新源码和前置条件。设计结论、范围、风险和验收用例回填本项；涉及接口、依赖或架构时按工程契约先确认。跨模块任务只登记一次，其他模块写前置编号。
 2. **每次交付**：更新对应行和「下一项」；完成项从批次移出，移至下方历史，保留编号，写明日期、提交、自动化结果、人工 QA、包体与未测项。若部分完成，保留剩余范围。不复用历史 `M1–M12`（IPC）、`S0–S4`（一致性）、`R/W/L` 等编号。旧批次的一次性授权不自动延续。
 3. **证据归属**：本表回答「做什么、先后顺序、做到哪了」。[架构契约](architecture.md)、[ADR](adr/)、[IPC 契约](ipc-contracts.md) 说明接口与决策；[操作指南](core-operations.md)、[Markdown](markdown-reader.md)、[截图](snapshot-studio.md) 说明现行行为。在这些文档里发现的优化回填本表，不维护第二套待办。
-4. **云端验证**（2026-12-18 调整）：[CI](../.github/workflows/ci.yml) 每周三、周日北京时间 03:17 检查默认分支，也可通过 Actions → CI → Run workflow 手动运行。普通推送和 PR 不触发 CI；本地交付仍按工程契约验证。推送 `v*.*.*` 标签单独触发 [Release](../.github/workflows/release.yml)。
+4. **云端验证**（2026-12-18 调整）：[CI](../.github/workflows/ci.yml) 仅通过 Actions → CI → Run workflow 手动运行；本地交付仍按工程契约验证。仅推送 `v*.*.*` 版本标签时自动触发 [Release](../.github/workflows/release.yml)，构建并发布 Windows 安装包。
 
 ### 全阶段验收标准
 
