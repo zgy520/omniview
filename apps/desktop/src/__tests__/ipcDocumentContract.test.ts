@@ -5,7 +5,7 @@ import { docClient } from '../services/docClient';
 import { textClient } from '../services/textClient';
 import { invokeCoreCommand } from '../services/coreContractClient';
 import { samples } from '../generated/fixtures';
-import type { AnchorCoordinate } from '../generated/core';
+import type { AnchorCoordinate, EngineEvent } from '../generated/core';
 import { startRustContractBridge, type RustContractBridge } from './support/rustContractBridge.mjs';
 
 describe('document commands through the real client, engine and SQLite', () => {
@@ -100,6 +100,42 @@ describe('document commands through the real client, engine and SQLite', () => {
     expect(await read()).toEqual({ open_uris: [], active_uri: null });
     await expect(invoke('doc_open', { uri })).rejects.toMatchObject({code: 'INTERNAL_ERROR'});
   });
+
+  it('recovers an already delivered merge from the live session with its bookmarks and progress', async () => {
+    async function takeHash(docId: number) {
+      const end = Date.now() + 10_000;
+      while (Date.now() < end) {
+        const { events } = await invoke<{events: EngineEvent[]}>('contract.take_events');
+        for (const event of events) {
+          if (event.event === 'hash_computed' && event.doc_id === docId) return event;
+        }
+      }
+      throw new Error('hash_computed timeout');
+    }
+    const uri = bridge.fixtures.progressive;
+    const first = await docClient.docOpen(uri);
+    const original = await takeHash(first.doc_id);
+    const bookmark = await docClient.docUpsertBookmark(first.doc_id, null, 'WS08', textAnchor);
+    await docClient.docSaveReadingState(first.doc_id, textAnchor, 1.25, { startLine: 1 }, {
+      writeEpoch: await docClient.docBeginReadingEpoch(), actionSeq: 1,
+    });
+    await docClient.docClose(first.doc_id);
+    await docClient.docClearRecent();
+    const opened = await docClient.docOpen(uri);
+    expect(opened.identity_verified).toBe(false);
+    expect(opened.file_id).not.toBe(original.file_id);
+    const merged = await takeHash(opened.doc_id);
+    expect(merged.previous_file_id).toBe(opened.file_id);
+    expect(await docClient.docGetIdentity(opened.doc_id)).toEqual({
+      doc_id: opened.doc_id, file_id: original.file_id, canonical_key: original.canonical_key,
+    });
+    expect(await docClient.docListBookmarks(opened.doc_id)).toMatchObject([{ id: bookmark.id }]);
+    await docClient.docClose(opened.doc_id);
+    const next = await docClient.docOpen(uri);
+    expect(next).toMatchObject({ identity_verified: false, canonical_key: original.canonical_key,
+      last_anchor: textAnchor, zoom_scale: 1.25, view_state: { startLine: 1 } });
+    await docClient.docClose(next.doc_id);
+  }, 30_000);
 
   it('lists empty and populated recent files with default, null, zero and explicit limits', async () => {
     expect(await docClient.docListRecent()).toEqual([]);

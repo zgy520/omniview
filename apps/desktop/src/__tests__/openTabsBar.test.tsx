@@ -32,6 +32,7 @@ function makeTab(id: number, title: string, dir = 'D:/docs'): DocOpenResponse {
     view_state: null,
     fast_fingerprint: `fp-${id}`,
     canonical_key: `key-${id}`,
+    identity_verified: true,
     open_ms: 1,
   };
 }

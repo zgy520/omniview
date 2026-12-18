@@ -51,6 +51,7 @@ const baseImageTab: DocOpenResponse = {
   metadata: { title: 'a.png', mime_or_ext: 'png', size_bytes: 102400 },
   fast_fingerprint: 'fp-img-1',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

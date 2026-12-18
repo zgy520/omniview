@@ -19,6 +19,7 @@ function makeDoc(docId: number, uri: string, title: string, viewerKind = 'text')
     file_id: `fid-${docId}`,
     fast_fingerprint: `fp-${docId}`,
     canonical_key: `key-${docId}`,
+    identity_verified: true,
     uri,
     viewer_kind: viewerKind,
     capabilities: {

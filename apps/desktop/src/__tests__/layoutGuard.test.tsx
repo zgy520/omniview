@@ -61,6 +61,7 @@ function textTab(docId: number, title: string, ext: string, sizeBytes = 4096): D
     metadata: { title, mime_or_ext: ext, size_bytes: sizeBytes },
     fast_fingerprint: `fp-layout-${docId}`,
     canonical_key: null,
+    identity_verified: false,
     last_anchor: null,
     zoom_scale: 1,
     view_state: null,
@@ -147,6 +148,30 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.queryByTestId('tail-toggle-btn')).toBeNull();
     fireEvent.click(screen.getByTestId('docbar-find-btn'));
     expect(screen.getByTestId('gzip-incomplete')).toBeVisible();
+    assertNoLayoutViolations();
+  });
+
+  it('keeps the verified long bookmark when the initial empty list arrives last', async () => {
+    const tab = textTab(530, LONG_FILE, 'log');
+    useAppStore.getState().openTab(tab);
+    presetTextView(tab.doc_id, { bookmarksOpen: true });
+    mockTextDocument([LONG_VALUE]);
+    let release!: () => void;
+    const stale = new Promise<void>(resolve => { release = resolve; });
+    const list = vi.spyOn(engineClient, 'docListBookmarks')
+      .mockImplementationOnce(async () => { await stale; return []; })
+      .mockResolvedValue([{ id: 'merged', title: LONG_ID, preview: LONG_VALUE, stale: false,
+        created_at: 1, anchor: { kind: 'text_byte_range', start_byte: 0, end_byte: 1, line_hint: 0 } }]);
+    await renderWithI18n(<TextViewer tab={tab} />);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    const identity = { doc_id: tab.doc_id, file_id: 'merged', canonical_key: 'blake3:verified' };
+    act(() => useAppStore.getState().confirmIdentity(identity));
+    expect(await screen.findByTestId('bookmark-jump-0')).toBeVisible();
+    await act(async () => { release(); useAppStore.getState().confirmIdentity(identity); });
+    expect(await screen.findByTestId('log-line-0')).toBeVisible();
+    expect(screen.getByTestId('bookmark-jump-0')).toBeVisible();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(engineClient.docSaveReadingState).not.toHaveBeenCalled();
     assertNoLayoutViolations();
   });
 

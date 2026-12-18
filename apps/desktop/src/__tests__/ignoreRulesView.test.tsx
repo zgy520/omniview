@@ -38,6 +38,7 @@ function makeIgnoreTab(docId: number, title = '.gitignore', mimeOrExt = 'gitigno
     view_state: null,
     fast_fingerprint: `fp-${docId}`,
     canonical_key: `key-${docId}`,
+    identity_verified: true,
     open_ms: 1,
   };
 }

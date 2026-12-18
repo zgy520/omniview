@@ -5,7 +5,6 @@ import { engineClient, nextEngineRequestId } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
 import type {
   AnchorCoordinate,
-  DocBookmarkItem,
   DocOpenResponse,
   FilterCombineMode,
   MarkdownWidthMode,
@@ -149,6 +148,8 @@ export function TextViewer({
     docId: number; encoding: string; delimiter: CsvDelimiter;
   } | null>(null);
   const encodingRevision = useRef(0);
+  const bookmarkRequest = useRef(0);
+  const bookmarkInitial = useRef<{ open?: boolean } | null>(null);
   const compressed = tab.metadata.mime_or_ext.toLowerCase() === 'gz';
   const innerName = compressed ? tab.metadata.title.replace(/\.gz$/i, '') : tab.metadata.title;
   const textExt = compressed ? /\.([^.]+)$/.exec(innerName)?.[1] ?? 'txt' : tab.metadata.mime_or_ext;
@@ -813,14 +814,12 @@ export function TextViewer({
     setExpandedStackHeads(new Set(restoredExpandedHeads));
     timeline.resetTimelineForDocSwitch(restoredHistogramOpen, restoredZoomStack, restoredTimeRange);
     bookmarkSuite.resetBookmarksForDocSwitch(restoredBookmarksOpenPref);
+    bookmarkInitial.current = { open: restoredBookmarksOpenPref };
     setFocusedLine(null);
     setToolsMenuOpen(false);
 
     async function initDoc() {
-      const [rawDocInfo, persistedBookmarks] = await Promise.all([
-        engineClient.textGetInfo(tab.doc_id),
-        engineClient.docListBookmarks(tab.doc_id).catch(() => [] as DocBookmarkItem[]),
-      ]);
+      const rawDocInfo = await engineClient.textGetInfo(tab.doc_id);
       if (cancelled) return;
       initialDetectedEncodingRef.current = rawDocInfo.detected_encoding ?? rawDocInfo.encoding;
 
@@ -938,7 +937,6 @@ export function TextViewer({
       if (pendingFragment) clearPendingFragment(tab.uri);
 
       void loadCsvPrefix(docInfo, revision, resp.lines);
-      bookmarkSuite.hydrateBookmarks(persistedBookmarks, restoredBookmarksOpenPref);
       if (restoredFocusedLineNum !== null) {
         const matched = resp.lines.find((l) => l.line_number === restoredFocusedLineNum);
         setFocusedLine(
@@ -971,26 +969,28 @@ export function TextViewer({
     };
   }, [tab.doc_id]);
 
-  // Background hashing merged/split this document's identity: reload
-  // bookmarks from the effective identity.
+  // Bookmark loading is independent of viewport initialization. A slow first viewport
+  // must never reapply an earlier list after an identity or encoding refresh.
+  const hydrateBookmarks = bookmarkSuite.hydrateBookmarks;
+  const loadBookmarks = useCallback(() => {
+    const docId = tab.doc_id;
+    // An encoding change may have awaited IPC across an identity change.
+    if ((useAppStore.getState().identityRevisions[docId] ?? 0) !== identityRevision) return;
+    const seq = ++bookmarkRequest.current;
+    void engineClient.docListBookmarks(docId).then(items => {
+      if (seq !== bookmarkRequest.current || activeDocIdRef.current !== docId ||
+          (useAppStore.getState().identityRevisions[docId] ?? 0) !== identityRevision) return;
+      const initial = bookmarkInitial.current;
+      bookmarkInitial.current = null;
+      hydrateBookmarks(items, initial?.open, !initial);
+    }).catch(() => {});
+  }, [tab.doc_id, identityRevision, hydrateBookmarks]);
+
   useEffect(() => {
-    if (identityRevision === 0) return;
-    let cancelled = false;
-    void engineClient
-      .docListBookmarks(tab.doc_id)
-      .then((refreshed) => {
-        if (!cancelled && activeDocIdRef.current === tab.doc_id) {
-          bookmarkSuite.hydrateBookmarks(refreshed, undefined, true);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-    // bookmarkSuite identity is stable enough for this refresh; tab.doc_id
-    // and identityRevision are the triggers.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.doc_id, identityRevision]);
+    if (identityRevision > 0) hydrateBookmarks([], undefined, true);
+    loadBookmarks();
+    return () => { bookmarkRequest.current++; };
+  }, [loadBookmarks, identityRevision, hydrateBookmarks]);
 
   const persistCurrentState = useCallback(async () => {
     if (!initializedRef.current) return;
@@ -1824,13 +1824,7 @@ export function TextViewer({
     setExpandedLines({});
     searchFilter.setDrawerCacheEpoch((e) => e + 1);
     if (bookmarkSuite.bookmarksRef.current.length > 0) {
-      void engineClient
-        .docListBookmarks(docId)
-        .then((refreshed) => {
-          if (activeDocIdRef.current !== docId) return;
-          bookmarkSuite.hydrateBookmarks(refreshed, undefined, true);
-        })
-        .catch(() => {});
+      loadBookmarks();
     }
     const handledByRichView = await richViews.reloadRichViewsOnEncodingChange(docId, updated);
     if (handledByRichView || activeDocIdRef.current !== docId || encodingRevision.current !== revision) return;

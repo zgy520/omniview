@@ -1,10 +1,11 @@
 use crate::state::{cleanup_attachment_temp_dirs, spawn_engine, AppState};
 use omniview_core::{AnchorCoordinate, AppError, RecentFileSummary};
 use omniview_engine::{
-    DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
-    DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs,
-    DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs, HistoryApplyArgs,
-    HistoryState, OpenHistory, ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs,
+    DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs,
+    DocGetIdentityArgs, DocIdentity, DocInvokeArgs, DocListBookmarksArgs, DocListRecentArgs,
+    DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs, DocSetActiveArgs,
+    DocUpsertBookmarkArgs, HistoryApplyArgs, HistoryState, OpenHistory, ProviderInvokeArgs,
+    RequestCancelArgs, WorkspaceSaveArgs,
 };
 use tauri::State;
 
@@ -55,6 +56,17 @@ pub(crate) async fn doc_open(
 ) -> Result<DocOpenResponse, AppError> {
     spawn_engine(&state, move |engine| {
         engine.doc_open_args(DocOpenArgs { uri, history })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn doc_get_identity(
+    state: State<'_, AppState>,
+    doc_id: u64,
+) -> Result<Option<DocIdentity>, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.doc_get_identity_args(DocGetIdentityArgs { doc_id })
     })
     .await
 }

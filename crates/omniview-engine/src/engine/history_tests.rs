@@ -127,6 +127,56 @@ fn clearing_during_open_invalidates_restore_but_manual_document_remains_readable
 }
 
 #[test]
+fn only_live_sessions_expose_the_identity_verified_for_this_open() {
+    sandbox(Arc::new(MockProvider), |engine, path, uri| {
+        let small = engine.doc_open(uri).unwrap();
+        assert!(small.identity_verified);
+        let confirmed = engine.doc_get_identity(small.doc_id).unwrap().unwrap();
+        assert_eq!(confirmed.doc_id, small.doc_id);
+        assert_eq!(confirmed.file_id, small.file_id);
+        assert_eq!(Some(confirmed.canonical_key), small.canonical_key);
+        engine.doc_close(small.doc_id).unwrap();
+        assert!(engine.doc_get_identity(small.doc_id).is_err());
+
+        let mut bytes = vec![b'x'; 2 * 1024 * 1024];
+        fs::write(path, &bytes).unwrap();
+        let first = engine.doc_open(uri).unwrap();
+        assert!(!first.identity_verified);
+        drain(engine);
+        let original = engine.doc_get_identity(first.doc_id).unwrap().unwrap();
+        assert_eq!(original.file_id, first.file_id);
+        engine.doc_close(first.doc_id).unwrap();
+
+        // Clearing only the address forces a provisional id, then a content merge.
+        engine.doc_clear_recent().unwrap();
+        let merged = engine.doc_open(uri).unwrap();
+        assert_ne!(merged.file_id, original.file_id);
+        drain(engine);
+        let effective = engine.doc_get_identity(merged.doc_id).unwrap().unwrap();
+        assert_eq!(effective.file_id, original.file_id);
+        assert_eq!(effective.canonical_key, original.canonical_key);
+        engine.doc_close(merged.doc_id).unwrap();
+
+        // A matching size and prefix/suffix can return a non-null *old* hash.
+        bytes[1024 * 1024] = b'y';
+        fs::write(path, bytes).unwrap();
+        let (ready, release) = pause(engine);
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        let split = engine.doc_open(uri).unwrap();
+        assert_eq!(split.canonical_key.as_ref(), Some(&original.canonical_key));
+        assert!(!split.identity_verified);
+        assert!(engine.doc_get_identity(split.doc_id).unwrap().is_none());
+        release.send(()).unwrap();
+        drain(engine);
+        let corrected = engine.doc_get_identity(split.doc_id).unwrap().unwrap();
+        assert_ne!(corrected.file_id, original.file_id);
+        assert_ne!(corrected.canonical_key, original.canonical_key);
+        engine.doc_close(split.doc_id).unwrap();
+        assert!(engine.doc_get_identity(split.doc_id).is_err());
+    });
+}
+
+#[test]
 fn hash_split_after_clear_cannot_restore_or_duplicate_a_binding() {
     for reopen in [false, true] {
         for opt_out in [false, true] {

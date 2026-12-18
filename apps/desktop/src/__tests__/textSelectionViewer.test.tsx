@@ -26,7 +26,7 @@ async function setup(rows: TextLineSlice[], ext = 'txt', ending: TextDocumentInf
     doc_id: 740, file_id: 'test-740', uri: `file:///sample.${ext}`, viewer_kind: 'text',
     capabilities: { read: true, search: true, outline: false, text_extract: true, edit: false, export: false },
     metadata: { title: `sample.${ext}`, mime_or_ext: ext, size_bytes: 104857600 },
-    fast_fingerprint: 'test', canonical_key: null, last_anchor: null, zoom_scale: 1, view_state: null, open_ms: 1,
+    fast_fingerprint: 'test', canonical_key: null, identity_verified: false, last_anchor: null, zoom_scale: 1, view_state: null, open_ms: 1,
   };
   const info: TextDocumentInfo = {
     encoding: 'UTF-8', detected_encoding: 'UTF-8', supported_encodings: ['UTF-8', 'GB18030'],

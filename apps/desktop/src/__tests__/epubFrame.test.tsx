@@ -40,6 +40,7 @@ const baseTab: DocOpenResponse = {
   metadata: { title: 'frame.epub', mime_or_ext: 'epub', size_bytes: 4096 },
   fast_fingerprint: 'fp-epub-frame',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

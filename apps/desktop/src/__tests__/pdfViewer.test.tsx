@@ -105,6 +105,7 @@ const basePdfTab: DocOpenResponse = {
   metadata: { title: 'standard_5p.pdf', mime_or_ext: 'pdf', size_bytes: 3366 },
   fast_fingerprint: 'fp-pdf-1',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

@@ -954,6 +954,10 @@ fn dispatch(
         omniview_engine::HISTORY_GET_COMMAND => {
             serde_json::to_value(engine.history_get()?).map_err(invalid)
         }
+        omniview_engine::DocGetIdentityArgs::COMMAND => serde_json::to_value(
+            engine.doc_get_identity_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
         DocOpenArgs::COMMAND => serde_json::to_value(
             engine.doc_open_args(serde_json::from_value(args).map_err(invalid)?)?,
         )

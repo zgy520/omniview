@@ -335,6 +335,7 @@ describe('JSON Power Suite (P0 Repair/Lossless/Folding/Copy + P1 JSONPath/Embedd
             view_state: null,
             fast_fingerprint: 'fp-904',
             canonical_key: 'key-904',
+            identity_verified: true,
             open_ms: 1,
           }}
         />

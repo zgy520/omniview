@@ -23,6 +23,7 @@ const p1LogTab: DocOpenResponse = {
   metadata: { title: 'trace.log', mime_or_ext: 'log', size_bytes: 4096 },
   fast_fingerprint: 'fp-p1',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

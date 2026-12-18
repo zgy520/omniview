@@ -36,6 +36,7 @@ function makeTab(docId: number, title: string, ext: string, sizeBytes = 512): Do
     view_state: null,
     fast_fingerprint: `fp-${docId}`,
     canonical_key: `key-${docId}`,
+    identity_verified: true,
     open_ms: 1,
   };
 }

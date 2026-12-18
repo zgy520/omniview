@@ -42,6 +42,7 @@ const baseOfficeTab: DocOpenResponse = {
   },
   fast_fingerprint: 'fp-office',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

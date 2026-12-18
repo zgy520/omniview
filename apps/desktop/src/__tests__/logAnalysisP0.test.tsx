@@ -23,6 +23,7 @@ const logTab: DocOpenResponse = {
   metadata: { title: 'service.log', mime_or_ext: 'log', size_bytes: 2048 },
   fast_fingerprint: 'fp-log-1',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

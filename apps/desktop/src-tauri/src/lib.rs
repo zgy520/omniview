@@ -174,6 +174,7 @@ pub fn run() {
             commands::doc::history_apply,
             commands::doc::workspace_save,
             commands::doc::doc_open,
+            commands::doc::doc_get_identity,
             commands::doc::doc_set_active,
             commands::doc::doc_close,
             commands::doc::doc_invoke,

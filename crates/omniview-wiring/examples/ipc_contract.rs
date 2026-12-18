@@ -12,14 +12,14 @@ use omniview_core::{
     VfsProvider,
 };
 use omniview_engine::{
-    DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
-    DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs,
-    DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs,
-    HistoryApplyArgs, HistoryState, OmniViewEngine, OpenHistory, PluginInstallArgs,
-    PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs,
-    WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
-    DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
-    HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
+    DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs,
+    DocGetIdentityArgs, DocIdentity, DocInvokeArgs, DocListBookmarksArgs, DocListRecentArgs,
+    DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs, DocSetActiveArgs,
+    DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, HistoryApplyArgs, HistoryState,
+    OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
+    ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND,
+    DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
+    ENTITLEMENT_STATUS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -299,6 +299,7 @@ fn samples() -> Value {
         },
         fast_fingerprint: "fixture".into(),
         canonical_key: None,
+        identity_verified: false,
         last_anchor: None,
         zoom_scale: 1.0,
         view_state: None,
@@ -306,6 +307,7 @@ fn samples() -> Value {
     };
     let empty = serde_json::to_value(&doc).unwrap();
     doc.canonical_key = Some("blake3:fixture".into());
+    doc.identity_verified = true;
     doc.last_anchor = Some(anchors[1].clone());
     doc.view_state = Some(json!({"viewMode": "source", "nullable": null}));
     doc.metadata.size_bytes = Some(9_007_199_254_740_991);
@@ -862,6 +864,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<DocInvokeArgs>(&cfg),
         declaration::<ProviderInvokeArgs>(&cfg),
         declaration::<DocOpenResponse>(&cfg),
+        declaration::<DocGetIdentityArgs>(&cfg),
+        declaration::<DocIdentity>(&cfg),
         declaration::<EngineEvent>(&cfg),
         declaration::<RecentFileSummary>(&cfg),
         declaration::<DocBookmarkItem>(&cfg),
@@ -902,6 +906,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
             OmniViewEngine::workspace_save,
         ),
         core_command(&cfg, DocOpenArgs::COMMAND, OmniViewEngine::doc_open_args),
+        core_command(
+            &cfg,
+            DocGetIdentityArgs::COMMAND,
+            OmniViewEngine::doc_get_identity_args,
+        ),
         core_notification(
             &cfg,
             DocSetActiveArgs::COMMAND,
@@ -993,6 +1002,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("historyApply", HistoryApplyArgs::COMMAND),
         ("workspaceSave", WorkspaceSaveArgs::COMMAND),
         ("docOpen", DocOpenArgs::COMMAND),
+        ("docGetIdentity", DocGetIdentityArgs::COMMAND),
         ("docInvoke", DocInvokeArgs::COMMAND),
         ("providerInvoke", ProviderInvokeArgs::COMMAND),
         ("docSetActive", DocSetActiveArgs::COMMAND),
@@ -1644,6 +1654,10 @@ fn dispatch(
         WorkspaceSaveArgs::COMMAND => Ok(Value::Bool(
             engine.workspace_save(serde_json::from_value(args).map_err(invalid)?)?,
         )),
+        DocGetIdentityArgs::COMMAND => serde_json::to_value(
+            engine.doc_get_identity_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
         DocOpenArgs::COMMAND => {
             let args: DocOpenArgs = serde_json::from_value(args).map_err(invalid)?;
             serde_json::to_value(engine.doc_open_args(args)?).map_err(invalid)

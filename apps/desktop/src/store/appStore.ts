@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { DocIdentity } from '../generated/core';
 import type {
   AdSlotConfig,
   AnchorCoordinate,
@@ -89,6 +90,7 @@ export function createDormantTabPlaceholder(uri: string, dormantDocId: number): 
     file_id: `dormant:${uri}`,
     fast_fingerprint: '',
     canonical_key: null,
+    identity_verified: false,
     uri,
     viewer_kind: inferViewerKindFromExt(ext),
     capabilities: {
@@ -213,13 +215,7 @@ export interface AppState {
     viewState: Record<string, unknown>,
     zoomScale?: number,
   ) => void;
-  updateCanonicalHash: (fileId: string, canonicalKey: string) => void;
-  applyHashComputed: (
-    docId: number,
-    fileId: string,
-    canonicalKey: string,
-    previousFileId?: string | null,
-  ) => void;
+  confirmIdentity: (identity: DocIdentity) => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -657,29 +653,16 @@ export const useAppStore = create<AppState>((set) => ({
       ),
     })),
 
-  updateCanonicalHash: (fileId, canonicalKey) =>
-    set((state) =>
-      state.tabs.some((tab) => tab.file_id === fileId && tab.canonical_key !== canonicalKey)
-        ? {
-            tabs: state.tabs.map((tab) =>
-              tab.file_id === fileId ? { ...tab, canonical_key: canonicalKey } : tab,
-            ),
-          }
-        : state,
-    ),
-
-  applyHashComputed: (docId, fileId, canonicalKey, previousFileId) =>
+  // A live doc_id has only one final identity. Events and snapshots may arrive in either order.
+  confirmIdentity: ({ doc_id: docId, file_id, canonical_key }) =>
     set((state) => {
       const tab = state.tabs.find((t) => t.doc_id === docId);
-      if (!tab) return state;
-      const identityChanged =
-        tab.file_id !== fileId || (previousFileId != null && previousFileId !== fileId);
-      if (!identityChanged && tab.canonical_key === canonicalKey) return state;
+      if (!tab || docId <= 0 || tab.identity_verified || state.hibernatedDocIds.includes(docId)) return state;
       return {
         tabs: state.tabs.map((t) =>
-          t.doc_id === docId ? { ...t, file_id: fileId, canonical_key: canonicalKey } : t,
+          t === tab ? { ...t, file_id, canonical_key, identity_verified: true } : t,
         ),
-        identityRevisions: identityChanged
+        identityRevisions: tab.file_id !== file_id
           ? {
               ...state.identityRevisions,
               [docId]: (state.identityRevisions[docId] ?? 0) + 1,

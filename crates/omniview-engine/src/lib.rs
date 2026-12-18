@@ -4,11 +4,11 @@ pub mod logger;
 pub mod sniff;
 
 pub use engine::ipc::{
-    DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocListBookmarksArgs,
-    DocListRecentArgs, DocRemoveRecentArgs, DocSaveReadingStateArgs, DocSetActiveArgs,
-    DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, HistoryApplyArgs, HistoryState, OpenHistory,
-    PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, RequestCancelArgs,
-    WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
+    DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocGetIdentityArgs, DocIdentity,
+    DocListBookmarksArgs, DocListRecentArgs, DocRemoveRecentArgs, DocSaveReadingStateArgs,
+    DocSetActiveArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, HistoryApplyArgs,
+    HistoryState, OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
+    RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
     DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
     HISTORY_GET_COMMAND,
 };

@@ -26,6 +26,7 @@ const baseTab: DocOpenResponse = {
   metadata: { title: 'demo.md', mime_or_ext: 'md', size_bytes: 128 },
   fast_fingerprint: 'fp123',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

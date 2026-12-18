@@ -132,6 +132,7 @@ export const samples = {
       "doc_id": 1,
       "fast_fingerprint": "fixture",
       "file_id": "contract-file",
+      "identity_verified": false,
       "last_anchor": null,
       "metadata": {
         "mime_or_ext": "txt",
@@ -157,6 +158,7 @@ export const samples = {
       "doc_id": 1,
       "fast_fingerprint": "fixture",
       "file_id": "contract-file",
+      "identity_verified": true,
       "last_anchor": {
         "end_byte": 4,
         "kind": "text_byte_range",

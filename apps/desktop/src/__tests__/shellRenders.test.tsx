@@ -48,6 +48,7 @@ function makeTab(docId: number, title: string): DocOpenResponse {
     metadata: { title, mime_or_ext: 'probe', size_bytes: 2048 },
     fast_fingerprint: `fp-${docId}`,
     canonical_key: null,
+    identity_verified: false,
     last_anchor: null,
     zoom_scale: 1,
     view_state: null,
@@ -201,7 +202,7 @@ describe('shell and viewer re-renders', () => {
       const store = useAppStore.getState();
       store.setZenMode(false);
       store.setLastError(null);
-      store.updateCanonicalHash('no-such-file', 'k');
+      store.confirmIdentity({ doc_id: 999, file_id: 'no-such-file', canonical_key: 'k' });
     });
     await settle();
     expect.soft(counts()).toEqual({ app: 0, viewer: 0, slots: 0, sessionWrites: 0 });

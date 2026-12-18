@@ -35,7 +35,7 @@ describe('Rust-owned IPC contracts through the real clients and headless engine'
     const history = { recentEpoch: 1 };
     const doc = await docClient.docOpen(fixtures.unicode, history);
     expect(requests[0]).toEqual({ command: 'doc_open', args: { uri: fixtures.unicode, history } });
-    expect(doc).toMatchObject({ viewer_kind: 'text', zoom_scale: 1, view_state: null, last_anchor: null });
+    expect(doc).toMatchObject({ viewer_kind: 'text', zoom_scale: 1, view_state: null, last_anchor: null, identity_verified: true });
     expect(doc.metadata.size_bytes).toBe(20);
     const viewport = await textClient.textReadViewport(doc.doc_id, 0, 3);
     expect(requests[1]).toEqual({ command: 'doc_invoke', args: {
@@ -46,7 +46,12 @@ describe('Rust-owned IPC contracts through the real clients and headless engine'
     expect(viewport.lines.map(l => l.byte_offset)).toEqual([0, 6, 17]);
     expect(viewport.lines.map(l => l.line_number)).toEqual([0, 1, 2]);
     expect(viewport.indexing_complete).toBe(true);
+    expect(await docClient.docGetIdentity(doc.doc_id)).toEqual({
+      doc_id: doc.doc_id, file_id: doc.file_id, canonical_key: doc.canonical_key,
+    });
+    expect(requests[2]).toEqual({ command: 'doc_get_identity', args: { docId: doc.doc_id } });
     await docClient.docClose(doc.doc_id);
+    await expect(docClient.docGetIdentity(doc.doc_id)).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
   });
 
   it('uses the generated action map with explicit column windows and request IDs', async () => {

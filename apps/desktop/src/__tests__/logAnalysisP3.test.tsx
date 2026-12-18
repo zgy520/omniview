@@ -24,6 +24,7 @@ const logTab: DocOpenResponse = {
   metadata: { title: 'p3_service.log', mime_or_ext: 'log', size_bytes: 8192 },
   fast_fingerprint: 'fp-log-p3',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

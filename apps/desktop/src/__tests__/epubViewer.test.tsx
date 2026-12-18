@@ -48,6 +48,7 @@ const baseEpubTab: DocOpenResponse = {
   metadata: { title: 'standard.epub', mime_or_ext: 'epub', size_bytes: 5562 },
   fast_fingerprint: 'fp-epub-1',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

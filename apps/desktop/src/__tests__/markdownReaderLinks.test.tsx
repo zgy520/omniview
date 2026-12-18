@@ -355,6 +355,7 @@ function makeTab(docId: number, uri = DOC_URI): DocOpenResponse {
     metadata: { title: 'guide.md', mime_or_ext: 'md', size_bytes: 2048 },
     fast_fingerprint: `fp-link-${docId}`,
     canonical_key: null,
+    identity_verified: false,
     last_anchor: null,
     zoom_scale: 1,
     view_state: null,

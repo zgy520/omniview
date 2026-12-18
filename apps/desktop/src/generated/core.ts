@@ -28,7 +28,11 @@ export type DocInvokeArgs = { docId: number, action: string, payload: JsonValue 
 
 export type ProviderInvokeArgs = { viewerKind: string, action: string, payload?: JsonValue | null, requestId?: number | null, };
 
-export type DocOpenResponse = { doc_id: number, file_id: string, uri: string, viewer_kind: string, capabilities: DocumentCapabilities, metadata: DocumentMetadata, fast_fingerprint: string, canonical_key: string | null, last_anchor: AnchorCoordinate | null, zoom_scale: number, view_state: JsonValue | null, open_ms: number, };
+export type DocOpenResponse = { doc_id: number, file_id: string, uri: string, viewer_kind: string, capabilities: DocumentCapabilities, metadata: DocumentMetadata, fast_fingerprint: string, canonical_key: string | null, identity_verified: boolean, last_anchor: AnchorCoordinate | null, zoom_scale: number, view_state: JsonValue | null, open_ms: number, };
+
+export type DocGetIdentityArgs = { docId: number, };
+
+export type DocIdentity = { doc_id: number, file_id: string, canonical_key: string, };
 
 export type EngineEvent = { "event": "search_hit_batch", request_id: number, doc_id: number, anchors: Array<AnchorCoordinate>, } | { "event": "plugin_download_progress", plugin_id: string, received_bytes: number, total_bytes: number | null, } | { "event": "hash_computed", doc_id: number, file_id: string, canonical_key: string,
 /**
@@ -90,6 +94,7 @@ export type CoreCommandMap = {
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
   "workspace_save": { request: WorkspaceSaveArgs; response: boolean };
   "doc_open": { request: DocOpenArgs; response: DocOpenResponse };
+  "doc_get_identity": { request: DocGetIdentityArgs; response: DocIdentity | null };
   "doc_set_active": { request: DocSetActiveArgs; response: null };
   "doc_close": { request: DocCloseArgs; response: null };
   "doc_begin_reading_epoch": { request: undefined; response: number };
@@ -116,6 +121,7 @@ export const CORE_COMMANDS = {
   historyApply: "history_apply",
   workspaceSave: "workspace_save",
   docOpen: "doc_open",
+  docGetIdentity: "doc_get_identity",
   docInvoke: "doc_invoke",
   providerInvoke: "provider_invoke",
   docSetActive: "doc_set_active",

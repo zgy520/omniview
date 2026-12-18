@@ -401,10 +401,8 @@ export function App() {
       await Promise.all([
         register(
           engineClient.onEngineEvent((evt) => {
-            if (evt.event === 'hash_computed') {
-              useAppStore
-                .getState()
-                .applyHashComputed(evt.doc_id, evt.file_id, evt.canonical_key, evt.previous_file_id);
+            if (!cancelled && evt.event === 'hash_computed') {
+              useAppStore.getState().confirmIdentity(evt);
             }
           }),
         ),
@@ -437,6 +435,24 @@ export function App() {
         ),
       ]);
       if (cancelled) return;
+
+      // Subscribe before taking snapshots: an early event is recoverable, a later one
+      // wins over a pending query. Only accepted live bindings need a lookup.
+      function checkBindings(state: ReturnType<typeof useAppStore.getState>, previous?: typeof state) {
+        if (previous && previous.hibernatedDocIds === state.hibernatedDocIds &&
+            sameShellTabs(previous.tabs, state.tabs)) return;
+        const existing = new Set(previous?.tabs.map(tab => tab.doc_id));
+        for (const id of previous?.hibernatedDocIds ?? []) existing.delete(id);
+        const dormant = new Set(state.hibernatedDocIds);
+        for (const {doc_id, identity_verified} of state.tabs) {
+          if (doc_id <= 0 || identity_verified || existing.has(doc_id) || dormant.has(doc_id)) continue;
+          void engineClient.docGetIdentity(doc_id).then(identity => {
+            if (!cancelled && identity?.doc_id === doc_id) useAppStore.getState().confirmIdentity(identity);
+          }).catch(() => {}); // HashComputed can still finish the confirmation.
+        }
+      }
+      unlisteners.push(useAppStore.subscribe(checkBindings));
+      checkBindings(useAppStore.getState());
 
       const readLaunchUris = () => {
         const useMulti =

@@ -102,6 +102,7 @@ const tabOne: DocOpenResponse = {
   metadata: { title: 'alpha.txt', mime_or_ext: 'txt', size_bytes: 512 },
   fast_fingerprint: 'fp-1',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

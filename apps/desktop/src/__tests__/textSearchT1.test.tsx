@@ -27,6 +27,7 @@ const baseTxtTab: DocOpenResponse = {
   metadata: { title: 'huge.json', mime_or_ext: 'json', size_bytes: 10_485_760 },
   fast_fingerprint: 'fp-t1',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

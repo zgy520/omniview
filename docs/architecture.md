@@ -563,7 +563,7 @@ pub struct AppError {
 
 - 所有跨格式稳定业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
   - **轨道 A（跨格式稳定核心命令）**：
-    - 文档生命周期与通用状态：`doc_open(uri)`（桌面 IPC 另带 `history`） / `doc_close(doc_id)` / `doc_begin_reading_epoch()` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_remove_recent(uri)` / `doc_clear_recent()` / `history_get()` / `history_apply(...)` / `workspace_save(...)` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`（见[历史命令](#history-contract)）
+    - 文档生命周期与通用状态：`doc_open(uri)`（桌面 IPC 另带 `history`） / `doc_get_identity(doc_id)` / `doc_close(doc_id)` / `doc_begin_reading_epoch()` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_remove_recent(uri)` / `doc_clear_recent()` / `history_get()` / `history_apply(...)` / `workspace_save(...)` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`（见[历史命令](#history-contract)）
     - 通用任务取消：`request_cancel(request_id)`。任务的 `CancelToken` 在最后一个克隆释放时由清理钩子自动注销。**`request_id` 在整个引擎实例内必须唯一**：登记表全局共享，重复编号会取消已持有该编号的任务；取消一个当前未运行的编号，会在 30 秒内取消随后以该编号登记的任务；`0` 表示不按编号登记。桌面前端一律经 `services/transport.ts` 的 `nextEngineRequestId()` 取号，原生壳同样须保证全局唯一。
     - 文档关闭即取消：绑定到已打开文档的调用（`doc_invoke` 与资源读取，带不带 `request_id` 都算）另按 `doc_id` 登记；`doc_close` 与引擎销毁时取消该文档全部在途任务并注销其请求编号。查找会话与登记令牌在同一把会话表锁内完成，因此与关闭并发的调用要么被拒绝，要么被取消。
     - 系统级能力：`plugin_status(plugin_id)` / `plugin_install(plugin_id, local_source_uri?)` / `entitlement_status()` / `entitlement_apply_token(token_json)` / `entitlement_clear_token()` / `ad_slot_config()` / `prefs_get(key)` / `prefs_set(key, value)`
@@ -692,6 +692,13 @@ pub struct AppError {
 - 上次选中的工具不保存，每次截图开始时没有工具处于选中状态。水印不会自动出现：选中水印工具且 `text` 非空时才铺上。
 
 后续截图切片新增的命令、事件与偏好键，在各切片交付时补入本节。
+
+<a id="identity-contract"></a>
+### 打开身份确认（§3.1 通用命令，WS-08）
+
+`DocOpenResponse.identity_verified` 仅在本次打开已同步确认响应中的内容身份时为真。快速指纹命中时可能沿用非空旧 `canonical_key`，仍需本次完整校验。每个 `doc_id` 至多一次最终确认；引擎在发送 `HashComputed` 之前将有效 `file_id` 和本次确认的 `canonical_key` 一起发布到活会话。`doc_get_identity({docId})` 仅读该快照，返回 `{doc_id, file_id, canonical_key}`，未确认返回 `null`，已关闭或不存在的会话报错。查询不读文件、不查历史、不使用关闭后的保存兜底。
+
+工作区先订阅，再对新接管的未确认活会话异步核对一次。事件与查询共用从未确认到已确认的单向提交，丢弃空结果、重复、已关闭、休眠及换绑后的旧结果。仅有效文件 ID 变化时刷新书签，异步列表提交时复核绑定、身份修订与请求顺序。身份确认不移动当前视图、不写阅读进度，也不证明资源在打开后没有变化。
 
 <a id="history-contract"></a>
 ### 历史写入与清空（§3.1 通用命令，WS-07）

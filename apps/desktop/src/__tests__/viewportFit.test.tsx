@@ -38,6 +38,7 @@ function makeDoc(
     metadata: { title, mime_or_ext: ext, size_bytes: 1024 },
     fast_fingerprint: `fp-${docId}`,
     canonical_key: null,
+    identity_verified: false,
     last_anchor: null,
     zoom_scale: 1,
     view_state: null,

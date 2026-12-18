@@ -261,6 +261,7 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
       },
       fast_fingerprint: `fp-${docId}`,
       canonical_key: null,
+      identity_verified: false,
       open_ms: 4,
       last_anchor: null,
       zoom_scale: 1,

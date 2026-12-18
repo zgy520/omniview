@@ -184,6 +184,11 @@ export function checkDesktopPdfContractTypes(printResult: PdfPrintResult): void 
 
 export function checkDocumentContractTypes(anchor: AnchorCoordinate, recent: RecentFileSummary, bookmark: DocBookmarkItem): void {
   invokeCoreCommand('doc_open', { uri: 'file:///test', history: { recentEpoch: 1, restoreEpoch: 1 } });
+  // @ts-expect-error identity can only be queried by a live session id
+  invokeCoreCommand('doc_get_identity', { uri: 'file:///test' });
+  // @ts-expect-error the session may not have a verified identity yet
+  const alwaysVerified: Promise<{ canonical_key: string }> = invokeCoreCommand('doc_get_identity', { docId: 1 });
+  void alwaysVerified;
   // @ts-expect-error opens cannot silently acquire the latest history generation
   invokeCoreCommand('doc_open', { uri: 'file:///test' });
   // @ts-expect-error the recording toggle requires an explicit decision

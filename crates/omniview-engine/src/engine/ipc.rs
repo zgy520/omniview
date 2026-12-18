@@ -7,6 +7,24 @@ use serde::{Deserialize, Serialize};
 
 pub const HISTORY_GET_COMMAND: &str = "history_get";
 
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocGetIdentityArgs {
+    pub doc_id: u64,
+}
+impl DocGetIdentityArgs {
+    pub const COMMAND: &'static str = "doc_get_identity";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct DocIdentity {
+    pub doc_id: u64,
+    pub file_id: String,
+    pub canonical_key: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct HistoryState {
@@ -226,6 +244,13 @@ impl PluginInstallArgs {
 }
 
 impl OmniViewEngine {
+    pub fn doc_get_identity_args(
+        &self,
+        args: DocGetIdentityArgs,
+    ) -> Result<Option<DocIdentity>, AppError> {
+        self.doc_get_identity(args.doc_id)
+    }
+
     pub fn doc_set_active_args(&self, args: DocSetActiveArgs) {
         self.doc_set_active(args.doc_id);
     }

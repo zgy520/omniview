@@ -48,6 +48,11 @@ export const docClient = {
     };
   },
 
+  async docGetIdentity(docId: number) {
+    if (!isTauriRuntime()) return null;
+    return invokeCoreCommand(CORE_COMMANDS.docGetIdentity, { docId });
+  },
+
   async docSetActive(docId: number | null): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeCoreCommand(CORE_COMMANDS.docSetActive, { docId });

@@ -30,6 +30,7 @@ function makeTextTab(docId: number, uri: string, title: string, ext = 'txt'): Do
     },
     fast_fingerprint: `fp-${docId}`,
     canonical_key: null,
+    identity_verified: false,
     last_anchor: null,
     zoom_scale: 1,
     view_state: null,

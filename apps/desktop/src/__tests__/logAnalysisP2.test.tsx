@@ -24,6 +24,7 @@ const p2LogTab: DocOpenResponse = {
   metadata: { title: 'ops.log', mime_or_ext: 'log', size_bytes: 2048 },
   fast_fingerprint: 'fp-p2',
   canonical_key: null,
+  identity_verified: false,
   last_anchor: null,
   zoom_scale: 1,
   view_state: null,

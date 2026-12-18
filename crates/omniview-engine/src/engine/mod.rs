@@ -54,6 +54,7 @@ pub struct DocOpenResponse {
     pub metadata: DocumentMetadata,
     pub fast_fingerprint: String,
     pub canonical_key: Option<String>,
+    pub identity_verified: bool,
     pub last_anchor: Option<AnchorCoordinate>,
     pub zoom_scale: f64,
     pub view_state: Option<serde_json::Value>,
@@ -117,6 +118,8 @@ pub struct DocBookmarkItem {
 
 pub(super) struct OpenDocSession {
     pub(super) file_id: String,
+    // Never seed this with a historical key matched only by size and edge bytes.
+    verified_key: Option<String>,
     pub(super) uri: ResourceUri,
     pub(super) cancel_hash: CancelToken,
     pub(super) cancel_index: CancelToken,
@@ -509,6 +512,18 @@ impl OmniViewEngine {
         self.open_with_history(&args.uri, args.history)
     }
 
+    pub fn doc_get_identity(&self, doc_id: u64) -> Result<Option<ipc::DocIdentity>, AppError> {
+        let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        let open = sessions
+            .get(&doc_id)
+            .ok_or_else(|| AppError::internal("unknown_doc_id"))?;
+        Ok(open.verified_key.as_ref().map(|key| ipc::DocIdentity {
+            doc_id,
+            file_id: open.file_id.clone(),
+            canonical_key: key.clone(),
+        }))
+    }
+
     pub fn doc_invoke_args(&self, args: DocInvokeArgs) -> Result<serde_json::Value, AppError> {
         self.doc_invoke(
             args.doc_id,
@@ -701,6 +716,7 @@ impl OmniViewEngine {
         let cancel_index = CancelToken::new();
         let capabilities = session.capabilities();
         let viewer_kind = session.viewer_kind();
+        let verified_key = sync_full_hash.as_ref().and(opened.canonical_key.as_ref());
 
         {
             let mut guard = self
@@ -711,6 +727,7 @@ impl OmniViewEngine {
                 doc_id,
                 OpenDocSession {
                     file_id: opened.file_id.clone(),
+                    verified_key: verified_key.cloned(),
                     uri: uri.clone(),
                     cancel_hash: cancel_hash.clone(),
                     cancel_index: cancel_index.clone(),
@@ -811,15 +828,16 @@ impl OmniViewEngine {
                         );
                         drop(gate);
                         if let Ok((effective_file_id, canonical)) = result {
-                            let merged_from = if effective_file_id != file_id_bg {
-                                {
-                                    let mut guard = sessions_ref
-                                        .lock()
-                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                    if let Some(open) = guard.get_mut(&doc_id) {
-                                        open.file_id = effective_file_id.clone();
-                                    }
+                            // Publish both fields before either notification, even without a merge.
+                            {
+                                let mut guard =
+                                    sessions_ref.lock().unwrap_or_else(|p| p.into_inner());
+                                if let Some(open) = guard.get_mut(&doc_id) {
+                                    open.file_id.clone_from(&effective_file_id);
+                                    open.verified_key = Some(canonical.clone());
                                 }
+                            }
+                            let merged_from = if effective_file_id != file_id_bg {
                                 // If the document already closed, point the
                                 // save-after-close fallback at the effective
                                 // identity, never the tombstone.
@@ -837,9 +855,7 @@ impl OmniViewEngine {
                             } else {
                                 None
                             };
-                            // Always notify: the shell refreshes bookmarks and
-                            // the reading anchor for this doc_id, which matters
-                            // most when the identity merged/split.
+                            // The shell refreshes bookmarks without moving the current view.
                             event_bus.publish(&DomainEvent::DocumentHashComputed {
                                 file_id: effective_file_id.clone(),
                                 canonical_key: canonical.clone(),
@@ -893,6 +909,7 @@ impl OmniViewEngine {
                 size_bytes: entry.size_bytes,
             },
             fast_fingerprint: fast_fp,
+            identity_verified: verified_key.is_some(),
             canonical_key: opened.canonical_key,
             last_anchor: opened.last_anchor,
             zoom_scale: opened.zoom_scale,

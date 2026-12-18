@@ -43,6 +43,7 @@ function tabOf(n: number, docId = n + 1): DocOpenResponse {
     metadata: { title: `IMG_${n}.jpg`, mime_or_ext: 'jpg', size_bytes: 1024 },
     fast_fingerprint: `fp-${n}`,
     canonical_key: null,
+    identity_verified: false,
     last_anchor: null,
     zoom_scale: 1,
     view_state: null,

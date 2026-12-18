@@ -24,6 +24,7 @@ function makeDoc(docId: number, uri: string, title: string): DocOpenResponse {
     file_id: `fid-${docId}`,
     fast_fingerprint: `fp-${docId}`,
     canonical_key: null,
+    identity_verified: false,
     uri,
     viewer_kind: 'shell-hardening-unknown',
     capabilities: {

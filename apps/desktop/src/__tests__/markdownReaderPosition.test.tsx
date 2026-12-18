@@ -144,6 +144,7 @@ function makeTab(docId: number): DocOpenResponse {
     metadata: { title: `position-${docId}.md`, mime_or_ext: 'md', size_bytes: 4096 },
     fast_fingerprint: `fp-pos-${docId}`,
     canonical_key: null,
+    identity_verified: false,
     last_anchor: null,
     zoom_scale: 1,
     view_state: null,
