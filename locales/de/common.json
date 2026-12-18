@@ -4,6 +4,25 @@
     "tagline": "Ultraleichter, blitzschneller und ablenkungsfreier Universal-Viewer",
     "loading": "Viewer wird geladen..."
   },
+  "picker": {
+    "title": "Schnell öffnen",
+    "filter": "Nach Namen filtern",
+    "recent": "Zuletzt",
+    "current": "Aktueller Ordner",
+    "desktop": "Desktop",
+    "documents": "Dokumente",
+    "downloads": "Downloads",
+    "back": "Zurück",
+    "system": "Systemdialog…",
+    "cancel": "Abbrechen",
+    "open": "Öffnen",
+    "selected": "Öffnen ({count, number})",
+    "loading": "Ordner wird geladen…",
+    "empty": "Keine passenden Dateien",
+    "error": "Ordner nicht lesbar. Bitte den Systemdialog verwenden.",
+    "limited": "Einige Einträge fehlen. Alle Dateien im Systemdialog anzeigen.",
+    "hint": "Eingabe zum Öffnen · Strg + Leertaste zur Mehrfachauswahl"
+  },
   "app_shell": {
     "home_tooltip": "Startseite",
     "new_tab_tooltip": "Dateien öffnen (Ctrl+O)",

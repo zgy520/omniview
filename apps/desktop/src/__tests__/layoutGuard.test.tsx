@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { QuickPicker } from '../components/QuickPicker';
 import { SettingsModal } from '../components/SettingsModal';
 import { WakeErrorPlaceholder } from '../components/ShellErrorBanner';
 import { EpubViewer } from '../components/EpubViewer';
@@ -148,6 +149,18 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.queryByTestId('tail-toggle-btn')).toBeNull();
     fireEvent.click(screen.getByTestId('docbar-find-btn'));
     expect(screen.getByTestId('gzip-incomplete')).toBeVisible();
+    assertNoLayoutViolations();
+  });
+
+  it('keeps long quick picker folders, selections and truncation notices inside the dialog', async () => {
+    vi.spyOn(engineClient, 'pickerList')
+      .mockResolvedValueOnce({ entries: [{ name: LONG_ID, uri: LONG_URI + '/', directory: true }], truncated: false })
+      .mockResolvedValueOnce({ entries: [{ name: LONG_FILE, uri: LONG_URI, directory: false }], truncated: true });
+    await renderWithI18n(<QuickPicker recent={[]} currentId={null} onOpen={vi.fn()} onSystem={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByText(LONG_ID));
+    fireEvent.click(await screen.findByText(LONG_FILE));
+    expect(screen.getByRole('option')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText(/Some items are hidden/)).toBeVisible();
     assertNoLayoutViolations();
   });
 

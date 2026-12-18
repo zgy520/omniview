@@ -172,24 +172,135 @@ describe('shell hardening (review item 9)', () => {
     await waitFor(() => expect(useAppStore.getState().tabs).toEqual([]));
   });
 
+  it('focuses quick open immediately, filters during I/O and cancels stale listings', async () => {
+    let finish!: (result: Awaited<ReturnType<typeof engineClient.pickerList>>) => void;
+    const scan = vi.spyOn(engineClient, 'pickerList')
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValue({ entries: [{ name: 'new.txt', uri: 'file:///docs/new.txt', directory: false }], truncated: false });
+    const cancel = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    const native = vi.spyOn(engineClient, 'pickFileUris').mockResolvedValue([]);
+    await renderApp();
+    const trigger = screen.getByRole('button', { name: 'Open File' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'o', ctrlKey: true });
+    const input = screen.getByRole('combobox', { name: 'Filter by name' });
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: 'report' } });
+    expect(input).toHaveValue('report');
+    fireEvent.click(screen.getByRole('button', { name: 'Documents' }));
+    expect(cancel).toHaveBeenCalledWith(scan.mock.calls[0][0].requestId);
+    expect(await screen.findByText('new.txt')).toBeVisible();
+    await act(async () => finish({ entries: [], truncated: false }));
+    expect(screen.getByText('new.txt')).toBeVisible();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByTestId('quick-picker')).toBeNull();
+    expect(trigger).toHaveFocus();
+    expect(native).not.toHaveBeenCalled();
+  });
+
+  it('navigates folders, orders by locale, and opens the selected files once', async () => {
+    const folder = { name: 'archive', uri: 'file:///docs/archive/', directory: true };
+    const files = [10, 2].map((n) => ({ name: n + '.txt', uri: folder.uri + n + '.txt', directory: false }));
+    const scan = vi.spyOn(engineClient, 'pickerList').mockResolvedValueOnce({ entries: [folder], truncated: false })
+      .mockResolvedValue({ entries: files, truncated: false });
+    const open = vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) =>
+      makeDoc(files.findIndex((f) => f.uri === uri) + 21, uri, 'test'));
+    await renderApp();
+    fireEvent.click(screen.getByText('Open Files'));
+    const input = screen.getByRole('combobox', { name: 'Filter by name' });
+    await screen.findByText('archive');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await screen.findByText('10.txt');
+    expect(scan.mock.calls[1][0].directory).toBe(folder.uri);
+    expect(screen.getAllByRole('option')[0]).toHaveTextContent('2.txt');
+    fireEvent.keyDown(input, { key: ' ', ctrlKey: true });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: ' ', ctrlKey: true });
+    expect(screen.getByRole('button', { name: 'Open (2)' })).toBeEnabled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+    expect(open.mock.calls.map(([uri]) => uri)).toEqual([files[1].uri, files[0].uri]);
+    expect(screen.queryByTestId('quick-picker')).toBeNull();
+  });
+
+  it('keeps the system picker available after a directory error', async () => {
+    vi.spyOn(engineClient, 'pickerList').mockRejectedValue(new Error('sensitive-path'));
+    const native = vi.spyOn(engineClient, 'pickFileUris').mockResolvedValue([]);
+    await renderApp();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'File' }));
+    fireEvent.click(within(await screen.findByTestId('file-menu-popover')).getByText('Open File'));
+    expect(await screen.findByText(/Cannot read this folder/)).toBeVisible();
+    expect(screen.queryByText(/sensitive-path/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
+    expect(native).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one pending file picker across shortcuts, home, toolbar and menu until cancellation', async () => {
+    let cancel!: (uris: string[]) => void;
+    const pending = new Promise<string[]>((resolve) => { cancel = resolve; });
+    const pick = vi.spyOn(engineClient, 'pickFileUris').mockResolvedValue([]).mockReturnValueOnce(pending);
+    const open = vi.spyOn(engineClient, 'docOpen');
+    await renderApp();
+
+    const shortcut = { key: 'o', ctrlKey: true };
+    fireEvent.keyDown(window, shortcut);
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
+    fireEvent.keyDown(window, shortcut);
+    fireEvent.click(screen.getByText('Open Files'));
+    fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'File' }));
+    const menu = await screen.findByTestId('file-menu-popover');
+    fireEvent.click(within(menu).getByText('Open File'));
+    expect(pick).toHaveBeenCalledTimes(1);
+
+    await act(async () => cancel([]));
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { ...shortcut, repeat: true });
+    expect(pick).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('Open Files'));
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
+    expect(pick).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows a fresh picker while the previous selection is still opening', async () => {
+    const uri = 'file:///docs/one.txt';
+    const pick = vi.spyOn(engineClient, 'pickFileUris').mockResolvedValue([]).mockResolvedValueOnce([uri]);
+    let finish!: (doc: DocOpenResponse) => void;
+    const open = vi.spyOn(engineClient, 'docOpen').mockReturnValue(
+      new Promise<DocOpenResponse>((resolve) => { finish = resolve; }),
+    );
+    await renderApp();
+    fireEvent.click(screen.getByText('Open Files'));
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(window, { key: 'o', ctrlKey: true });
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
+    expect(pick).toHaveBeenCalledTimes(2);
+    await act(async () => finish(makeDoc(51, uri, 'one.txt')));
+    expect(await screen.findByTestId('titlebar-filename')).toHaveTextContent('one.txt');
+  });
+
   it('pick failure is visible and retryable; multi-open refreshes recent once', async () => {
+    const uris = ['file:///D:/a.txt', `file:///D:/long%20${'b'.repeat(120)}.txt`, 'file:///D:/c.txt'];
     const pickSpy = vi
       .spyOn(engineClient, 'pickFileUris')
       .mockRejectedValueOnce(new Error('dialog exploded at C:\\secret\\path'))
-      .mockResolvedValue(['file:///D:/a.txt', 'file:///D:/b.txt', 'file:///D:/c.txt']);
+      .mockResolvedValue(uris);
     vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) =>
-      makeDoc(uri.charCodeAt(9), uri, uri.split('/').pop() ?? uri),
+      makeDoc(uris.indexOf(uri) + 1, uri, uri.split('/').pop() ?? uri),
     );
     const recentSpy = vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
 
     await renderApp();
     fireEvent.click(screen.getByText('Open Files'));
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
     const banner = await screen.findByTestId('shell-error-banner');
     expect(banner).not.toHaveTextContent('secret');
 
     recentSpy.mockClear();
     fireEvent.click(screen.getByTestId('shell-error-retry-btn'));
     await waitFor(() => expect(useAppStore.getState().tabs).toHaveLength(3));
+    await waitFor(() => expect(useAppStore.getState().tabs.map((tab) => tab.uri)).toEqual(uris));
     expect(pickSpy).toHaveBeenCalledTimes(2);
     expect(recentSpy).toHaveBeenCalledTimes(1);
   });
@@ -210,6 +321,7 @@ describe('shell hardening (review item 9)', () => {
     expect(screen.getByText(target.display_name)).toBeInTheDocument();
     expect(fireEvent.keyDown(input, { key: 'a', ctrlKey: true })).toBe(true);
     fireEvent.keyDown(input, { key: 'o', ctrlKey: true });
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
     await waitFor(() => expect(pick).toHaveBeenCalledTimes(1));
     fireEvent.keyDown(input, { key: 'k', ctrlKey: true });
     expect(await screen.findByTestId('command-palette')).toBeInTheDocument();
@@ -624,6 +736,7 @@ describe('shell hardening (review item 9)', () => {
 
     await renderApp();
     fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
 
     await waitFor(() => {
       expect(docCloseSpy).toHaveBeenCalledWith(62);
@@ -757,6 +870,7 @@ describe('shell hardening (review item 9)', () => {
 
     // User manually opens the same URI while restore is still pending
     fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
     await waitFor(() => expect(docOpenSpy).toHaveBeenCalledTimes(2));
 
     // Manual open returns first (321), then session restore returns second (320)
@@ -809,6 +923,7 @@ describe('shell hardening (review item 9)', () => {
     await waitFor(() => expect(docOpenSpy).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
     await waitFor(() => expect(docOpenSpy).toHaveBeenCalledTimes(2));
 
     // Session restore returns first (320), then manual open returns second (321)
@@ -955,6 +1070,7 @@ describe('shell hardening (review item 9)', () => {
 
     await renderApp();
     fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
 
     // ok2, ok4, ok5 become live and activeDocId promotes to ok2 while slow1 is still pending
     await waitFor(() => {
@@ -1004,6 +1120,7 @@ describe('shell hardening (review item 9)', () => {
 
     await renderApp();
     fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
+    fireEvent.click(screen.getByRole('button', { name: 'System dialog…' }));
 
     await waitFor(() => {
       const st = useAppStore.getState();

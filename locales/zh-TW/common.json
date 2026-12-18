@@ -4,6 +4,25 @@
     "tagline": "極小、極快、零干擾的萬能檔案檢視器",
     "loading": "正在載入檢視器..."
   },
+  "picker": {
+    "title": "快速開啟",
+    "filter": "依名稱篩選",
+    "recent": "最近",
+    "current": "目前資料夾",
+    "desktop": "桌面",
+    "documents": "文件",
+    "downloads": "下載",
+    "back": "回到上一層",
+    "system": "系統選擇器…",
+    "cancel": "取消",
+    "open": "開啟",
+    "selected": "開啟（{count, number}）",
+    "loading": "正在讀取資料夾…",
+    "empty": "沒有符合的檔案",
+    "error": "無法讀取此資料夾，請使用系統選擇器。",
+    "limited": "部分項目未顯示，請使用系統選擇器查看所有檔案。",
+    "hint": "Enter 開啟 · Ctrl + 空白鍵多選"
+  },
   "app_shell": {
     "home_tooltip": "返回首頁",
     "new_tab_tooltip": "開啟多個檔案 (Ctrl+O)",

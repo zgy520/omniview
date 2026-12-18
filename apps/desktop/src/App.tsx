@@ -11,6 +11,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { AboutModal } from './components/AboutModal';
 import { CommandPalette } from './components/CommandPalette';
+import { QuickPicker } from './components/QuickPicker';
 import { HomeRecentFiles } from './components/home/HomeRecentFiles';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutCheatsheetModal } from './components/ShortcutCheatsheetModal';
@@ -183,6 +184,7 @@ export function App() {
     defaultManifest.locales.find((l) => l.code === locale) ?? defaultManifest.locales[0];
 
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [entitlementOpen, setEntitlementOpen] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [aboutOpen, setAboutOpen] = useState<boolean>(false);
@@ -244,11 +246,12 @@ export function App() {
   const menubarReturnFocusRef = useRef<HTMLElement | null>(null);
   const menubarButtonsRef = useRef<Array<HTMLButtonElement | null>>([]);
   const modalBlockingRef = useRef<boolean>(false);
-  modalBlockingRef.current = paletteOpen || entitlementOpen || shortcutsOpen || aboutOpen;
+  modalBlockingRef.current = pickerOpen || paletteOpen || entitlementOpen || shortcutsOpen || aboutOpen;
   const mainWorkspaceRef = useRef<HTMLElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const openManyRef = useRef<(uris: string[], policy?: Promise<HistoryState>) => Promise<boolean>>(async () => false);
   const pickFilesRef = useRef<() => Promise<void>>(async () => {});
+  const pickerPendingRef = useRef(false);
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
   const reopenClosedTabRef = useRef<() => Promise<void>>(async () => {});
   const reloadTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
@@ -1368,14 +1371,23 @@ export function App() {
   openManyRef.current = handleOpenMany;
 
   async function handlePickFiles() {
+    if (!pickerPendingRef.current) setPickerOpen(true);
+  }
+
+  async function handleNativePicker() {
+    if (pickerPendingRef.current) return;
+    setPickerOpen(false);
+    pickerPendingRef.current = true;
     let uris: string[];
     try {
       uris = await engineClient.pickFileUris();
     } catch (err) {
       setLastError({ ...normalizeAppError(err), retryKind: 'pick' });
       return;
+    } finally {
+      pickerPendingRef.current = false;
     }
-    await handleOpenMany(uris);
+    if (uris.length > 0) await handleOpenMany(uris);
   }
 
   async function handleReloadTab(docId: number) {
@@ -1800,7 +1812,7 @@ export function App() {
         }
         if (ctx.mod && lower === 'o') {
           e.preventDefault();
-          void pickFilesRef.current();
+          if (!e.repeat) void pickFilesRef.current();
           return true;
         }
         if (ctx.mod && lower === 'w') {
@@ -2229,7 +2241,7 @@ export function App() {
     dismissShellError(error.id);
     switch (error.retryKind) {
       case 'pick':
-        void handlePickFiles();
+        void handleNativePicker();
         break;
       case 'close':
         if (error.docId !== undefined) void handleCloseTab(error.docId);
@@ -2766,6 +2778,20 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {pickerOpen && (
+        <QuickPicker
+          key={activeDocId ?? 'home'}
+          recent={recordRecentFiles ? recentFiles : []}
+          currentId={activeTab && activeTab.doc_id > 0 && activeTab.uri.startsWith('file:///') ? activeTab.doc_id : null}
+          onClose={() => setPickerOpen(false)}
+          onSystem={() => void handleNativePicker()}
+          onOpen={(uris) => {
+            setPickerOpen(false);
+            void handleOpenMany(uris);
+          }}
+        />
       )}
 
       <CommandPalette

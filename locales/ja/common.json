@@ -4,6 +4,25 @@
     "tagline": "超軽量・高速・集中できるユニバーサルビューア",
     "loading": "ビューアを読み込んでいます..."
   },
+  "picker": {
+    "title": "クイックオープン",
+    "filter": "名前で絞り込む",
+    "recent": "最近",
+    "current": "現在のフォルダー",
+    "desktop": "デスクトップ",
+    "documents": "ドキュメント",
+    "downloads": "ダウンロード",
+    "back": "上に戻る",
+    "system": "システムで選択…",
+    "cancel": "キャンセル",
+    "open": "開く",
+    "selected": "開く（{count, number}）",
+    "loading": "読み込み中…",
+    "empty": "一致するファイルがありません",
+    "error": "フォルダーを読み取れません。システムで選択してください。",
+    "limited": "一部の項目は非表示です。システムで選択するとすべて表示されます。",
+    "hint": "Enter で開く · Ctrl + Space で複数選択"
+  },
   "app_shell": {
     "home_tooltip": "ホームへ戻る",
     "new_tab_tooltip": "ファイルを開く (Ctrl+O)",

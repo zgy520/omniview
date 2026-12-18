@@ -4,6 +4,25 @@
     "tagline": "Ultra-light, blazing-fast, distraction-free universal viewer",
     "loading": "Loading viewer..."
   },
+  "picker": {
+    "title": "Quick open",
+    "filter": "Filter by name",
+    "recent": "Recent",
+    "current": "Current folder",
+    "desktop": "Desktop",
+    "documents": "Documents",
+    "downloads": "Downloads",
+    "back": "Back",
+    "system": "System dialog…",
+    "cancel": "Cancel",
+    "open": "Open",
+    "selected": "Open ({count, number})",
+    "loading": "Loading folder…",
+    "empty": "No matching files",
+    "error": "Cannot read this folder. Try the system dialog.",
+    "limited": "Some items are hidden. Use the system dialog to see all files.",
+    "hint": "Enter to open · Ctrl + Space to select"
+  },
   "app_shell": {
     "home_tooltip": "Home",
     "new_tab_tooltip": "Open Files (Ctrl+O)",

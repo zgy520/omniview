@@ -4,6 +4,25 @@
     "tagline": "Visionneuse universelle ultralégère, ultra-rapide et sans distraction",
     "loading": "Chargement de la visionneuse..."
   },
+  "picker": {
+    "title": "Ouverture rapide",
+    "filter": "Filtrer par nom",
+    "recent": "Récents",
+    "current": "Dossier actuel",
+    "desktop": "Bureau",
+    "documents": "Documents",
+    "downloads": "Téléchargements",
+    "back": "Retour",
+    "system": "Sélecteur système…",
+    "cancel": "Annuler",
+    "open": "Ouvrir",
+    "selected": "Ouvrir ({count, number})",
+    "loading": "Chargement du dossier…",
+    "empty": "Aucun fichier correspondant",
+    "error": "Dossier inaccessible. Utilisez le sélecteur système.",
+    "limited": "Certains éléments sont masqués. Utilisez le sélecteur système pour tout afficher.",
+    "hint": "Entrée pour ouvrir · Ctrl + Espace pour sélectionner"
+  },
   "app_shell": {
     "home_tooltip": "Accueil",
     "new_tab_tooltip": "Ouvrir des fichiers (Ctrl+O)",

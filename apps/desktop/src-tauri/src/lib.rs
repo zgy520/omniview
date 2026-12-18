@@ -203,6 +203,7 @@ pub fn run() {
             commands::system::ad_slot_config,
             commands::system::pick_file_uri,
             commands::system::pick_file_uris,
+            commands::picker::picker_list,
             commands::system::take_launch_file_uri,
             commands::system::take_launch_file_uris,
             commands::system::open_external_url,

@@ -2,6 +2,14 @@
 
 import type { EngineEvent } from '../core';
 
+export type PickerRoot = "desktop" | "documents" | "downloads" | { "current": number };
+
+export type PickerListArgs = { root: PickerRoot, directory: string | null, requestId: number, };
+
+export type PickerEntry = { name: string, uri: string, directory: boolean, };
+
+export type PickerListing = { entries: Array<PickerEntry>, truncated: boolean, };
+
 export type TrayLabels = { tooltip: string, open: string, snapshot: string, quit: string, };
 
 export type OpenExternalUrlArgs = { url: string, };
@@ -19,6 +27,7 @@ export type RemoteImageAllowHostArgs = { docId: number, host: string, };
 export type RemoteImageRevokeDocArgs = { docId: number, };
 
 export type DesktopSystemCommandMap = {
+  "picker_list": { request: PickerListArgs; response: PickerListing };
   "pick_file_uri": { request: undefined; response: string | null };
   "pick_file_uris": { request: undefined; response: Array<string> };
   "take_launch_file_uri": { request: undefined; response: string | null };
@@ -37,6 +46,7 @@ export type DesktopSystemCommandMap = {
   "remote_image_revoke_doc": { request: RemoteImageRevokeDocArgs; response: null };
 };
 export const DESKTOP_SYSTEM_COMMANDS = {
+  pickerList: "picker_list",
   pickFileUri: "pick_file_uri",
   pickFileUris: "pick_file_uris",
   takeLaunchFileUri: "take_launch_file_uri",
