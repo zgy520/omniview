@@ -12,7 +12,17 @@ export type ErrorCode = "FILE_NOT_FOUND" | "PERMISSION_DENIED" | "INVALID_RESOUR
 
 export type AppError = { code: ErrorCode, params: JsonValue, recoverable: boolean, };
 
-export type DocOpenArgs = { uri: string, };
+export type HistoryChange = { "kind": "clear_all" } | { "kind": "set_recording", enabled: boolean, } | { "kind": "set_restore", enabled: boolean, };
+
+export type HistoryState = { record_recent_files: boolean, restore_session: boolean, recent_epoch: number, restore_epoch: number, workspace_seq: number, };
+
+export type HistoryApplyArgs = { expectedRecentEpoch: number, expectedRestoreEpoch: number, change: HistoryChange, };
+
+export type OpenHistory = { recentEpoch: number, restoreEpoch?: number, };
+
+export type WorkspaceSaveArgs = { restoreEpoch: number, seq: number, snapshot: JsonValue, };
+
+export type DocOpenArgs = { uri: string, history: OpenHistory, };
 
 export type DocInvokeArgs = { docId: number, action: string, payload: JsonValue | null, requestId: number | null, };
 
@@ -76,6 +86,9 @@ export type PluginStatusArgs = { pluginId: string, };
 export type PluginInstallArgs = { pluginId: string, localSourceUri?: string | null, };
 
 export type CoreCommandMap = {
+  "history_get": { request: undefined; response: HistoryState };
+  "history_apply": { request: HistoryApplyArgs; response: HistoryState };
+  "workspace_save": { request: WorkspaceSaveArgs; response: boolean };
   "doc_open": { request: DocOpenArgs; response: DocOpenResponse };
   "doc_set_active": { request: DocSetActiveArgs; response: null };
   "doc_close": { request: DocCloseArgs; response: null };
@@ -99,6 +112,9 @@ export type CoreCommandMap = {
   "plugin_install": { request: PluginInstallArgs; response: PluginStatus };
 };
 export const CORE_COMMANDS = {
+  historyGet: "history_get",
+  historyApply: "history_apply",
+  workspaceSave: "workspace_save",
   docOpen: "doc_open",
   docInvoke: "doc_invoke",
   providerInvoke: "provider_invoke",

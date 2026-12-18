@@ -1,0 +1,208 @@
+use super::*;
+use omniview_core::HistoryChange;
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+struct PausedProvider {
+    entered: Sender<()>,
+    resume: Mutex<Receiver<()>>,
+}
+
+impl DocumentProvider for PausedProvider {
+    fn id(&self) -> &'static str {
+        "history-test"
+    }
+    fn viewer_kind(&self) -> &'static str {
+        "mock"
+    }
+    fn match_extension(&self, ext: &str) -> Option<String> {
+        MockProvider.match_extension(ext)
+    }
+    fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError> {
+        self.entered.send(()).unwrap();
+        self.resume
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        MockProvider.open(req)
+    }
+}
+
+fn sandbox(
+    provider: Arc<dyn DocumentProvider>,
+    run: impl FnOnce(&OmniViewEngine, &std::path::Path, &str),
+) {
+    let root = std::env::temp_dir().join(format!("omniview-history-{}", Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let sample = root.join("sample.mock");
+    fs::write(&sample, b"abc").unwrap();
+    let uri = uri_from_local_path(&sample).unwrap();
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let mut builder = OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .register_provider(provider);
+    builder.scheduler = Arc::new(WorkScheduler::new(1));
+    let engine = builder.build();
+    run(&engine, &sample, uri.as_str());
+    drop(engine);
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn change(engine: &OmniViewEngine, change: HistoryChange) {
+    let before = engine.history_get().unwrap();
+    engine
+        .history_apply(ipc::HistoryApplyArgs {
+            expected_recent_epoch: before.recent_epoch,
+            expected_restore_epoch: before.restore_epoch,
+            change,
+        })
+        .unwrap();
+}
+
+// FIFO barriers on the single background worker make each hash commit observable.
+fn pause(engine: &OmniViewEngine) -> (Receiver<()>, Sender<()>) {
+    let (started, ready) = channel();
+    let (release, resume) = channel();
+    engine
+        .scheduler
+        .submit(WorkPriority::Background, move || {
+            started.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(10)).unwrap();
+        })
+        .unwrap();
+    (ready, release)
+}
+
+fn drain(engine: &OmniViewEngine) {
+    let (ready, release) = pause(engine);
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    release.send(()).unwrap();
+}
+
+#[test]
+fn clearing_during_open_invalidates_restore_but_manual_document_remains_readable() {
+    for restore in [false, true] {
+        let (entered, ready) = channel();
+        let (release, resume) = channel();
+        sandbox(
+            Arc::new(PausedProvider {
+                entered,
+                resume: Mutex::new(resume),
+            }),
+            |engine, _, uri| {
+                std::thread::scope(|s| {
+                    let candidate = s.spawn(|| {
+                        if restore {
+                            engine.doc_open_args(DocOpenArgs {
+                                uri: uri.into(),
+                                history: ipc::OpenHistory {
+                                    recent_epoch: 1,
+                                    restore_epoch: Some(1),
+                                },
+                            })
+                        } else {
+                            engine.doc_open(uri)
+                        }
+                    });
+                    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+                    change(engine, HistoryChange::ClearAll);
+                    release.send(()).unwrap();
+                    let result = candidate.join().unwrap();
+                    if restore {
+                        assert!(result.is_err());
+                    } else {
+                        let manual = result.unwrap();
+                        assert_eq!(engine.doc_uri(manual.doc_id).unwrap().as_str(), uri);
+                        engine.doc_close(manual.doc_id).unwrap();
+                    }
+                    assert!(engine.doc_list_recent(10).unwrap().is_empty());
+                    assert!(engine.sessions.lock().unwrap().is_empty());
+                });
+            },
+        );
+    }
+}
+
+#[test]
+fn hash_split_after_clear_cannot_restore_or_duplicate_a_binding() {
+    for reopen in [false, true] {
+        for opt_out in [false, true] {
+            sandbox(Arc::new(MockProvider), |engine, path, uri| {
+                let mut bytes = vec![b'a'; 2 * 1024 * 1024];
+                fs::write(path, &bytes).unwrap();
+                let v1 = engine.doc_open(uri).unwrap();
+                drain(engine);
+                engine.doc_close(v1.doc_id).unwrap();
+                bytes[1024 * 1024] = b'b';
+                fs::write(path, &bytes).unwrap();
+                let (ready, release) = pause(engine);
+                ready.recv_timeout(Duration::from_secs(10)).unwrap();
+                let stale = engine.doc_open(uri).unwrap();
+                assert_eq!(stale.file_id, v1.file_id);
+                assert!(stale.canonical_key.is_some());
+                if opt_out {
+                    change(engine, HistoryChange::SetRecording { enabled: false });
+                } else {
+                    change(engine, HistoryChange::ClearAll);
+                }
+                assert!(engine.doc_list_recent(10).unwrap().is_empty());
+                let (between, finish) = pause(engine);
+                let manual = reopen.then(|| {
+                    if opt_out {
+                        change(engine, HistoryChange::SetRecording { enabled: true });
+                    }
+                    engine.doc_open(uri).unwrap()
+                });
+                release.send(()).unwrap();
+                between.recv_timeout(Duration::from_secs(10)).unwrap();
+                let rows = engine.doc_list_recent(10).unwrap();
+                assert_eq!(rows.len(), usize::from(reopen));
+                if let Some(new) = &manual {
+                    assert_eq!(rows[0].file_id, new.file_id);
+                }
+                let corrected = engine.sessions.lock().unwrap()[&stale.doc_id]
+                    .file_id
+                    .clone();
+                assert_ne!(corrected, v1.file_id, "identity correction must still run");
+                finish.send(()).unwrap();
+                drain(engine);
+                let after = engine.doc_list_recent(10).unwrap();
+                assert_eq!(after.len(), usize::from(reopen));
+                if let Some(new) = manual {
+                    assert_eq!(after[0].file_id, corrected);
+                    engine.doc_close(new.doc_id).unwrap();
+                }
+                engine.doc_close(stale.doc_id).unwrap();
+                assert!(engine.history.lock().unwrap().pending.is_empty());
+            });
+        }
+    }
+}
+
+#[test]
+fn opted_out_hash_cannot_delete_later_manual_open() {
+    sandbox(Arc::new(MockProvider), |engine, path, uri| {
+        fs::write(path, vec![b'x'; 2 * 1024 * 1024]).unwrap();
+        change(engine, HistoryChange::SetRecording { enabled: false });
+        let (ready, release) = pause(engine);
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        let old = engine.doc_open(uri).unwrap();
+        assert!(engine.doc_list_recent(10).unwrap().is_empty());
+        let (between, finish) = pause(engine);
+        change(engine, HistoryChange::SetRecording { enabled: true });
+        let new = engine.doc_open(uri).unwrap();
+        release.send(()).unwrap();
+        between.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(engine.doc_list_recent(10).unwrap()[0].file_id, new.file_id);
+        finish.send(()).unwrap();
+        drain(engine);
+        let rows = engine.doc_list_recent(10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].local_uri, uri);
+        engine.doc_close(old.doc_id).unwrap();
+        engine.doc_close(new.doc_id).unwrap();
+    });
+}

@@ -67,12 +67,23 @@ impl ReadingOrder {
     }
 }
 
+/// A single user decision. The preference and its associated erasure commit together.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HistoryChange {
+    ClearAll,
+    SetRecording { enabled: bool },
+    SetRestore { enabled: bool },
+}
+
 /// Hexagonal storage port decoupling `omniview-engine` from concrete SQLite/storage adapters.
 pub trait StoragePort: Send + Sync {
     #[allow(clippy::too_many_arguments)]
     fn upsert_opened_file(
         &self,
         device_id: &str,
+        allow_binding: bool,
         uri: &ResourceUri,
         fast_fingerprint: &str,
         full_blake3_hex: Option<&str>,
@@ -93,6 +104,7 @@ pub trait StoragePort: Send + Sync {
     fn reconcile_opened_file_hash(
         &self,
         device_id: &str,
+        owns_binding: bool,
         uri: &ResourceUri,
         file_id: &str,
         fast_fingerprint: &str,
@@ -139,6 +151,20 @@ pub trait StoragePort: Send + Sync {
     fn remove_recent_file(&self, device_id: &str, uri: &str) -> Result<(), AppError>;
 
     fn clear_recent_files(&self, device_id: &str) -> Result<(), AppError>;
+
+    fn apply_history_change(
+        &self,
+        device_id: &str,
+        change: HistoryChange,
+        hlc_ts: &str,
+    ) -> Result<(), AppError>;
+
+    fn save_workspace(
+        &self,
+        device_id: &str,
+        snapshot: &serde_json::Value,
+        hlc_ts: &str,
+    ) -> Result<bool, AppError>;
 
     fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError>;
 

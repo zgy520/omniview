@@ -468,7 +468,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     fireEvent.click(within(ctxMenu).getByTestId('ctx-reload-file-btn'));
 
     await waitFor(() => {
-      expect(docOpenSpy).toHaveBeenCalledWith(textTab.uri);
+      expect(docOpenSpy).toHaveBeenCalledWith(textTab.uri, { recentEpoch: 1 });
       expect(docCloseSpy).toHaveBeenCalledWith(textTab.doc_id);
       expect(screen.getByRole('heading', { level: 1, name: 'Updated From Disk' })).toBeInTheDocument();
     });

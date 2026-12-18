@@ -293,7 +293,7 @@ describe('Full workspace session & per-file view state restoration', () => {
       }
       return null;
     });
-    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    const workspaceSave = vi.spyOn(engineClient, 'workspaceSave').mockResolvedValue(true);
 
     const docOpenSpy = vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
       if (uri === tabA.uri) return tabA;
@@ -375,7 +375,7 @@ describe('Full workspace session & per-file view state restoration', () => {
     });
     expect(useAppStore.getState().activeDocId).toBe(801);
     expect(docOpenSpy).toHaveBeenCalledTimes(1);
-    expect(docOpenSpy).toHaveBeenCalledWith(tabA.uri);
+    expect(docOpenSpy).toHaveBeenCalledWith(tabA.uri, { recentEpoch: 1, restoreEpoch: 1 });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
 
@@ -385,7 +385,7 @@ describe('Full workspace session & per-file view state restoration', () => {
     fireEvent.click(closeTabBtns[0]);
     await waitFor(() => {
       expect(callOrder).toContain('close:801');
-      expect(docOpenSpy).toHaveBeenCalledWith(tabB.uri);
+      expect(docOpenSpy).toHaveBeenCalledWith(tabB.uri, { recentEpoch: 1 });
       expect(useAppStore.getState().activeDocId).toBe(802);
     });
     const saveIdx = callOrder.indexOf('save:801');
@@ -412,10 +412,9 @@ describe('Full workspace session & per-file view state restoration', () => {
     await waitFor(() => {
       expect(winCloseSpy).toHaveBeenCalledTimes(1);
     });
-    expect(prefsSetSpy).toHaveBeenCalledWith(
-      'workspace_session',
-      expect.objectContaining({ open_uris: [tabB.uri], active_uri: tabB.uri }),
-    );
+    expect(workspaceSave).toHaveBeenCalledWith({ restoreEpoch: 1, seq: expect.any(Number),
+      snapshot: expect.objectContaining({ open_uris: [tabB.uri], active_uri: tabB.uri }),
+    });
   });
 
   it('reordering tabs preserves active viewer without remounting, updates Ctrl+1..9 order, and persists workspace_session', async () => {
@@ -478,7 +477,7 @@ describe('Full workspace session & per-file view state restoration', () => {
       }
       return null;
     });
-    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    const workspaceSave = vi.spyOn(engineClient, 'workspaceSave').mockResolvedValue(true);
     const docOpenSpy = vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
       if (uri === tabA.uri) return tabA;
       return tabB;
@@ -586,19 +585,18 @@ describe('Full workspace session & per-file view state restoration', () => {
 
     // Persisted workspace_session reflects new tab order
     await waitFor(() => {
-      expect(prefsSetSpy).toHaveBeenCalledWith(
-        'workspace_session',
-        expect.objectContaining({
+      expect(workspaceSave).toHaveBeenCalledWith({ restoreEpoch: 1, seq: expect.any(Number),
+        snapshot: expect.objectContaining({
           open_uris: [tabB.uri, tabA.uri],
           active_uri: tabA.uri,
         }),
-      );
+      });
     });
 
     // Ctrl+1 selects the new first tab and lazily opens tab B (902)
     fireEvent.keyDown(window, { key: '1', ctrlKey: true });
     await waitFor(() => {
-      expect(docOpenSpy).toHaveBeenCalledWith(tabB.uri);
+      expect(docOpenSpy).toHaveBeenCalledWith(tabB.uri, { recentEpoch: 1 });
       expect(useAppStore.getState().activeDocId).toBe(902);
     });
   });
@@ -868,8 +866,9 @@ describe('Full workspace session & per-file view state restoration', () => {
     const docB = makeSimpleDoc(972, 'beta.txt');
 
     vi.spyOn(engineClient, 'takeLaunchFileUris').mockResolvedValue([docA.uri, docB.uri]);
+    vi.spyOn(engineClient, 'historyGet').mockResolvedValue({ record_recent_files: true, restore_session: false,
+      recent_epoch: 1, restore_epoch: 1, workspace_seq: 0 });
     vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
-      if (key === 'restore_session') return false;
       if (key === 'workspace_session') {
         return {
           open_uris: ['file:///D:/docs/stale-should-not-restore.txt'],
@@ -912,6 +911,6 @@ describe('Full workspace session & per-file view state restoration', () => {
       expect(useAppStore.getState().tabs.map((t) => t.uri)).toEqual([docA.uri, docB.uri]);
     });
     expect(openSpy).toHaveBeenCalledTimes(2);
-    expect(openSpy).not.toHaveBeenCalledWith('file:///D:/docs/stale-should-not-restore.txt');
+    expect(openSpy.mock.calls.map(([uri]) => uri)).not.toContain('file:///D:/docs/stale-should-not-restore.txt');
   });
 });

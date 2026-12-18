@@ -200,7 +200,7 @@ describe('Menu optimization (M1–M5)', () => {
     const recentSub = await screen.findByTestId('file-menu-recent-submenu');
     fireEvent.click(within(recentSub).getByText('notes.md'));
     await waitFor(() => {
-      expect(openSpy).toHaveBeenCalledWith('file:///D:/docs/notes.md');
+      expect(openSpy).toHaveBeenCalledWith('file:///D:/docs/notes.md', { recentEpoch: 1 });
     });
 
     // Ctrl+, opens Settings modal

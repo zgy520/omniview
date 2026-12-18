@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { CORE_COMMANDS, type DocOpenArgs, type DocSaveReadingStateArgs, type ReadingOrder } from '../generated/core';
+import type { HistoryApplyArgs, HistoryState, OpenHistory, WorkspaceSaveArgs } from '../generated/core';
 import type {
   AnchorCoordinate,
   DocBookmarkItem,
@@ -16,11 +17,29 @@ function readingStatePayload(viewState: Record<string, unknown> | null): Pick<Do
 }
 
 export const docClient = {
-  async docOpen(uri: string): Promise<DocOpenResponse> {
+  async historyGet(): Promise<HistoryState> {
+    if (!isTauriRuntime()) return {
+      recent_epoch: 1, restore_epoch: 1, workspace_seq: 0,
+      record_recent_files: true, restore_session: true,
+    };
+    return invokeCoreCommand(CORE_COMMANDS.historyGet);
+  },
+
+  async historyApply(args: HistoryApplyArgs): Promise<HistoryState> {
+    return invokeCoreCommand(CORE_COMMANDS.historyApply, args);
+  },
+
+  async workspaceSave(args: WorkspaceSaveArgs): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invokeCoreCommand(CORE_COMMANDS.workspaceSave, args);
+  },
+
+  async docOpen(uri: string, history?: OpenHistory): Promise<DocOpenResponse> {
     if (!isTauriRuntime()) {
       throw new Error('UNSUPPORTED_URI_SCHEME');
     }
-    const args: DocOpenArgs = { uri };
+    // The workspace supplies its captured ticket. Standalone clients have no workspace cache.
+    const args: DocOpenArgs = { uri, history: history ?? { recentEpoch: (await docClient.historyGet()).recent_epoch } };
     const response = await invokeCoreCommand(CORE_COMMANDS.docOpen, args);
     const state = response.view_state;
     return {

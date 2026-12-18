@@ -15,10 +15,11 @@ use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
     DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs,
     DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs,
-    OmniViewEngine, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
-    ProviderInvokeArgs, RequestCancelArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
+    HistoryApplyArgs, HistoryState, OmniViewEngine, OpenHistory, PluginInstallArgs,
+    PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs,
+    WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
     DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
-    PDFIUM_PLUGIN_ID,
+    HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -852,6 +853,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<DocumentMetadata>(&cfg),
         declaration::<ErrorCode>(&cfg),
         declaration::<AppError>(&cfg),
+        declaration::<omniview_core::HistoryChange>(&cfg),
+        declaration::<HistoryState>(&cfg),
+        declaration::<HistoryApplyArgs>(&cfg),
+        declaration::<OpenHistory>(&cfg),
+        declaration::<WorkspaceSaveArgs>(&cfg),
         declaration::<DocOpenArgs>(&cfg),
         declaration::<DocInvokeArgs>(&cfg),
         declaration::<ProviderInvokeArgs>(&cfg),
@@ -884,6 +890,17 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let core_commands = [
+        core_noarg(&cfg, HISTORY_GET_COMMAND, OmniViewEngine::history_get),
+        core_command(
+            &cfg,
+            HistoryApplyArgs::COMMAND,
+            OmniViewEngine::history_apply,
+        ),
+        core_command(
+            &cfg,
+            WorkspaceSaveArgs::COMMAND,
+            OmniViewEngine::workspace_save,
+        ),
         core_command(&cfg, DocOpenArgs::COMMAND, OmniViewEngine::doc_open_args),
         core_notification(
             &cfg,
@@ -972,6 +989,9 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let command_names = [
+        ("historyGet", HISTORY_GET_COMMAND),
+        ("historyApply", HistoryApplyArgs::COMMAND),
+        ("workspaceSave", WorkspaceSaveArgs::COMMAND),
         ("docOpen", DocOpenArgs::COMMAND),
         ("docInvoke", DocInvokeArgs::COMMAND),
         ("providerInvoke", ProviderInvokeArgs::COMMAND),
@@ -1616,6 +1636,14 @@ fn dispatch(
             }
             Ok(Value::Null)
         }
+        HISTORY_GET_COMMAND => serde_json::to_value(engine.history_get()?).map_err(invalid),
+        HistoryApplyArgs::COMMAND => serde_json::to_value(
+            engine.history_apply(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        WorkspaceSaveArgs::COMMAND => Ok(Value::Bool(
+            engine.workspace_save(serde_json::from_value(args).map_err(invalid)?)?,
+        )),
         DocOpenArgs::COMMAND => {
             let args: DocOpenArgs = serde_json::from_value(args).map_err(invalid)?;
             serde_json::to_value(engine.doc_open_args(args)?).map_err(invalid)

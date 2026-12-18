@@ -218,7 +218,7 @@ describe('shell hardening (review item 9)', () => {
     expect(open).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(useAppStore.getState().activeDocId).toBe(25));
-    expect(open).toHaveBeenCalledWith(target.local_uri);
+    expect(open).toHaveBeenCalledWith(target.local_uri, { recentEpoch: 1 });
   });
 
   it('turning off recent recording clears the UI, palette and backend immediately', async () => {
@@ -234,7 +234,9 @@ describe('shell hardening (review item 9)', () => {
         },
       ],
     });
-    const clearSpy = vi.spyOn(engineClient, 'docClearRecent').mockResolvedValue();
+    const clearSpy = vi.spyOn(engineClient, 'historyApply').mockResolvedValue({
+      record_recent_files: false, restore_session: true, recent_epoch: 2, restore_epoch: 1, workspace_seq: 0,
+    });
     vi.spyOn(engineClient, 'docListRecent').mockResolvedValue(
       useAppStore.getState().recentFiles,
     );
@@ -245,7 +247,9 @@ describe('shell hardening (review item 9)', () => {
 
     fireEvent.click(screen.getByLabelText('Settings'));
     fireEvent.click(await screen.findByTestId('record-recent-toggle'));
-    await waitFor(() => expect(clearSpy).toHaveBeenCalled());
+    await waitFor(() => expect(clearSpy).toHaveBeenCalledWith({
+      expectedRecentEpoch: 1, expectedRestoreEpoch: 1, change: { kind: 'set_recording', enabled: false },
+    }));
     fireEvent.click(within(screen.getByTestId('settings-modal')).getByText('Close'));
 
     await waitFor(() => expect(screen.queryByText('secret-plan.txt')).not.toBeInTheDocument());
@@ -272,8 +276,9 @@ describe('shell hardening (review item 9)', () => {
     const before = useAppStore.getState().recentFiles;
     let finish!: (files: typeof before) => void;
     const list = vi.spyOn(engineClient, 'docListRecent').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-    const clear = vi.spyOn(engineClient, 'docClearRecent').mockResolvedValue();
-    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    const clear = vi.spyOn(engineClient, 'historyApply').mockResolvedValue({
+      record_recent_files: true, restore_session: true, recent_epoch: 2, restore_epoch: 2, workspace_seq: 0,
+    });
 
     await renderApp();
     await waitFor(() => expect(list).toHaveBeenCalledWith(100));
@@ -282,9 +287,8 @@ describe('shell hardening (review item 9)', () => {
     expect(screen.getByTestId('recent-clear-btn')).toHaveTextContent('Clear All Recent Files & Saved Session');
     fireEvent.click(await screen.findByTestId('recent-clear-btn'));
     await waitFor(() => {
-      expect(prefsSetSpy).toHaveBeenCalledWith('workspace_session', {
-        open_uris: [],
-        active_uri: null,
+      expect(clear).toHaveBeenCalledWith({
+        expectedRecentEpoch: 1, expectedRestoreEpoch: 1, change: { kind: 'clear_all' },
       });
     });
     await act(async () => finish(before));
@@ -646,7 +650,7 @@ describe('shell hardening (review item 9)', () => {
     const docCloseSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue();
 
     await renderApp();
-    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledWith(dormant1.uri));
+    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledWith(dormant1.uri, { recentEpoch: 1 }));
 
     // Close the waking dormant tab before docOpen resolves
     fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
@@ -675,7 +679,7 @@ describe('shell hardening (review item 9)', () => {
     act(() => {
       useAppStore.getState().appendDormantTabs([dormant2], { activateDocId: dormant2.doc_id });
     });
-    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledWith(dormant2.uri));
+    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledWith(dormant2.uri, { recentEpoch: 1 }));
 
     fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
     await waitFor(() => expect(useAppStore.getState().tabs).toEqual([]));
@@ -705,7 +709,7 @@ describe('shell hardening (review item 9)', () => {
     await screen.findByTestId('titlebar-filename');
 
     fireEvent.keyDown(window, { key: 'r', ctrlKey: true });
-    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledWith(tab.uri));
+    await waitFor(() => expect(docOpenSpy).toHaveBeenCalledWith(tab.uri, { recentEpoch: 1 }));
 
     fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
     await waitFor(() => expect(docCloseSpy).toHaveBeenCalledWith(10));

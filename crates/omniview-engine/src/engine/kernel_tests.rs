@@ -8,6 +8,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
 
+#[path = "history_tests.rs"]
+mod history_tests;
+
 struct MockHost {
     root: PathBuf,
 }
@@ -380,6 +383,7 @@ impl StoragePort for InMemoryStorage {
     fn upsert_opened_file(
         &self,
         _device_id: &str,
+        allow_binding: bool,
         uri: &ResourceUri,
         _fast_fingerprint: &str,
         full_blake3_hex: Option<&str>,
@@ -389,14 +393,16 @@ impl StoragePort for InMemoryStorage {
         _hlc_ts: &str,
     ) -> Result<omniview_core::OpenedFileRecord, AppError> {
         let file_id = "mem-file-1".to_string();
-        self.files.lock().unwrap().push(RecentFileSummary {
-            file_id: file_id.clone(),
-            display_name: display_name.to_string(),
-            local_uri: uri.as_str().to_string(),
-            mime_or_ext: mime_or_ext.to_string(),
-            file_size,
-            last_opened_at: 1,
-        });
+        if allow_binding {
+            self.files.lock().unwrap().push(RecentFileSummary {
+                file_id: file_id.clone(),
+                display_name: display_name.to_string(),
+                local_uri: uri.as_str().to_string(),
+                mime_or_ext: mime_or_ext.to_string(),
+                file_size,
+                last_opened_at: 1,
+            });
+        }
         Ok(omniview_core::OpenedFileRecord {
             file_id,
             canonical_key: full_blake3_hex.map(|hex| format!("blake3:{hex}")),
@@ -418,6 +424,7 @@ impl StoragePort for InMemoryStorage {
     fn reconcile_opened_file_hash(
         &self,
         _device_id: &str,
+        _owns_binding: bool,
         _uri: &ResourceUri,
         file_id: &str,
         _fast_fingerprint: &str,
@@ -486,6 +493,19 @@ impl StoragePort for InMemoryStorage {
     fn clear_recent_files(&self, _device_id: &str) -> Result<(), AppError> {
         self.files.lock().unwrap().clear();
         Ok(())
+    }
+
+    fn apply_history_change(
+        &self,
+        _: &str,
+        _: omniview_core::HistoryChange,
+        _: &str,
+    ) -> Result<(), AppError> {
+        Err(AppError::internal("unsupported_test_operation"))
+    }
+
+    fn save_workspace(&self, _: &str, _: &serde_json::Value, _: &str) -> Result<bool, AppError> {
+        Err(AppError::internal("unsupported_test_operation"))
     }
 
     fn list_bookmarks(
@@ -728,8 +748,13 @@ fn recent_remove_clear_and_opt_out_work() {
     engine.doc_clear_recent().unwrap();
     assert!(engine.doc_list_recent(10).unwrap().is_empty());
 
+    let state = engine.history_get().unwrap();
     engine
-        .prefs_set("record_recent_files", serde_json::json!(false))
+        .history_apply(ipc::HistoryApplyArgs {
+            expected_recent_epoch: state.recent_epoch,
+            expected_restore_epoch: state.restore_epoch,
+            change: omniview_core::HistoryChange::SetRecording { enabled: false },
+        })
         .unwrap();
     let d3 = engine.doc_open(u3.as_str()).unwrap();
     assert!(engine.doc_list_recent(10).unwrap().is_empty());

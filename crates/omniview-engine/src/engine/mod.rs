@@ -1,6 +1,7 @@
 mod asset;
 mod bookmarks;
 mod event_bus;
+mod history;
 pub mod ipc;
 #[cfg(test)]
 mod kernel_tests;
@@ -64,6 +65,7 @@ pub struct DocOpenResponse {
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct DocOpenArgs {
     pub uri: String,
+    pub history: ipc::OpenHistory,
 }
 
 impl DocOpenArgs {
@@ -459,6 +461,7 @@ impl EngineBuilder {
             recent_closed_files: Arc::new(Mutex::new(VecDeque::with_capacity(32))),
             tasks: Arc::new(Mutex::new(TaskCancelRegistry::default())),
             active_budget: Mutex::new(ActiveDocBudgetState::default()),
+            history: Arc::new(Mutex::new(history::HistoryGate::default())),
         }
     }
 }
@@ -480,6 +483,7 @@ pub struct OmniViewEngine {
     recent_closed_files: Arc<Mutex<VecDeque<(u64, String)>>>,
     tasks: Arc<Mutex<TaskCancelRegistry>>,
     active_budget: Mutex<ActiveDocBudgetState>,
+    history: Arc<Mutex<history::HistoryGate>>,
 }
 
 impl Drop for OmniViewEngine {
@@ -502,7 +506,7 @@ impl Drop for OmniViewEngine {
 
 impl OmniViewEngine {
     pub fn doc_open_args(&self, args: DocOpenArgs) -> Result<DocOpenResponse, AppError> {
-        self.doc_open(&args.uri)
+        self.open_with_history(&args.uri, args.history)
     }
 
     pub fn doc_invoke_args(&self, args: DocInvokeArgs) -> Result<serde_json::Value, AppError> {
@@ -581,6 +585,34 @@ impl OmniViewEngine {
     }
 
     pub fn doc_open(&self, raw_uri: &str) -> Result<DocOpenResponse, AppError> {
+        let recent_epoch = self
+            .history
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .recent_epoch;
+        self.open_with_history(
+            raw_uri,
+            ipc::OpenHistory {
+                recent_epoch,
+                restore_epoch: None,
+            },
+        )
+    }
+
+    fn open_with_history(
+        &self,
+        raw_uri: &str,
+        history: ipc::OpenHistory,
+    ) -> Result<DocOpenResponse, AppError> {
+        if !(1..=(1_u64 << 53) - 1).contains(&history.recent_epoch) {
+            return Err(AppError::internal("invalid_history_epoch"));
+        }
+        if let Some(epoch) = history.restore_epoch {
+            let gate = self.history.lock().unwrap_or_else(|p| p.into_inner());
+            if epoch != gate.restore_epoch || !self.history_flag("restore_session")? {
+                return Err(AppError::internal("stale_restore"));
+            }
+        }
         let start = Instant::now();
         let uri = match ResourceUri::parse(raw_uri) {
             Ok(u) => u,
@@ -634,12 +666,20 @@ impl OmniViewEngine {
             );
         })?;
 
-        let record_recent = self.should_record_recent_files();
         let identity_stat = IdentityStat::capture(handle_arc.as_ref());
         let (fast_fp, sync_full_hash) = compute_initial_fingerprints(handle_arc.as_ref())?;
+        let mut gate = self.history.lock().unwrap_or_else(|p| p.into_inner());
+        if history
+            .restore_epoch
+            .is_some_and(|epoch| epoch != gate.restore_epoch)
+        {
+            return Err(AppError::internal("stale_restore"));
+        }
+        let record_recent = history.recent_epoch == gate.recent_epoch;
         let hlc_str = self.clock.now().to_canonical();
         let opened = self.storage.upsert_opened_file(
             self.host.device_id(),
+            record_recent,
             &uri,
             &fast_fp,
             sync_full_hash.as_deref(),
@@ -648,13 +688,15 @@ impl OmniViewEngine {
             &entry.name,
             &hlc_str,
         )?;
-        if !record_recent {
-            let _ = self
-                .storage
-                .remove_recent_file(self.host.device_id(), uri.as_str());
-        }
-
         let doc_id = self.next_doc_id.fetch_add(1, Ordering::Relaxed);
+        if record_recent {
+            if sync_full_hash.is_none() {
+                gate.pending.insert(uri.clone(), doc_id);
+            } else {
+                gate.pending.remove(&uri);
+            }
+        }
+        drop(gate);
         let cancel_hash = CancelToken::new();
         let cancel_index = CancelToken::new();
         let capabilities = session.capabilities();
@@ -715,6 +757,7 @@ impl OmniViewEngine {
                 });
             }
         } else {
+            let history_gate = Arc::clone(&self.history);
             let storage = Arc::clone(&self.storage);
             let clock = Arc::clone(&self.clock);
             let sink = Arc::clone(&self.sink);
@@ -746,24 +789,28 @@ impl OmniViewEngine {
                         &fast_fp_bg,
                         identity_stat,
                     );
+                    let mut gate = history_gate.lock().unwrap_or_else(|p| p.into_inner());
+                    let owns_binding =
+                        gate.release(&uri_bg, doc_id) && gate.recent_epoch == history.recent_epoch;
+                    if cancel_bg.is_cancelled() {
+                        return;
+                    }
                     if let Ok(Some(hex)) = verified {
                         let ts = clock.now().to_canonical();
-                        if let Ok((effective_file_id, canonical)) = storage
-                            .reconcile_opened_file_hash(
-                                &device_id,
-                                &uri_bg,
-                                &file_id_bg,
-                                &fast_fp_bg,
-                                size_bg,
-                                &mime_bg,
-                                &name_bg,
-                                &hex,
-                                &ts,
-                            )
-                        {
-                            if !record_recent {
-                                let _ = storage.remove_recent_file(&device_id, uri_bg.as_str());
-                            }
+                        let result = storage.reconcile_opened_file_hash(
+                            &device_id,
+                            owns_binding,
+                            &uri_bg,
+                            &file_id_bg,
+                            &fast_fp_bg,
+                            size_bg,
+                            &mime_bg,
+                            &name_bg,
+                            &hex,
+                            &ts,
+                        );
+                        drop(gate);
+                        if let Ok((effective_file_id, canonical)) = result {
                             let merged_from = if effective_file_id != file_id_bg {
                                 {
                                     let mut guard = sessions_ref
@@ -809,6 +856,10 @@ impl OmniViewEngine {
                 },
             );
             if submit_result.is_err() {
+                self.history
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .release(&uri, doc_id);
                 self.logger.log(
                     LogLevel::Warn,
                     "hash_job_rejected",
@@ -860,6 +911,10 @@ impl OmniViewEngine {
         };
         let closed = if let Some(session) = removed {
             session.cancel_hash.cancel();
+            self.history
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .release(&session.uri, doc_id);
             session.cancel_index.cancel();
             // Background work the closed document started (searches, filters, renders) must
             // not keep running or keep the session alive after the tab is gone.
@@ -970,22 +1025,11 @@ impl OmniViewEngine {
 
     pub fn doc_remove_recent(&self, raw_uri: &str) -> Result<(), AppError> {
         let uri = ResourceUri::parse(raw_uri)?;
+        let mut gate = self.history.lock().unwrap_or_else(|p| p.into_inner());
         self.storage
-            .remove_recent_file(self.host.device_id(), uri.as_str())
-    }
-
-    pub fn doc_clear_recent(&self) -> Result<(), AppError> {
-        self.storage.clear_recent_files(self.host.device_id())
-    }
-
-    pub fn should_record_recent_files(&self) -> bool {
-        !matches!(
-            self.prefs_get("record_recent_files"),
-            Ok(Some(serde_json::Value::Bool(false)))
-        ) && !matches!(
-            self.prefs_get("record_recent_files").as_ref(),
-            Ok(Some(serde_json::Value::String(s))) if s == "false"
-        )
+            .remove_recent_file(self.host.device_id(), uri.as_str())?;
+        gate.pending.remove(&uri);
+        Ok(())
     }
 
     pub fn register_cancellable_task(&self, request_id: u64) -> CancelToken {
@@ -1022,6 +1066,12 @@ impl OmniViewEngine {
     }
 
     pub fn prefs_set(&self, key: &str, value: serde_json::Value) -> Result<(), AppError> {
+        if matches!(
+            key,
+            "record_recent_files" | "restore_session" | "workspace_session"
+        ) {
+            return Err(AppError::internal("history_command_required"));
+        }
         // Scope is decided by the key registry, never by the caller: syncable
         // preferences go to GlobalSync, device-bound ones stay DeviceLocal.
         let scope = preference_scope_for_key(key)?;

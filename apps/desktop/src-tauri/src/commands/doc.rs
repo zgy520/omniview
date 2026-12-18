@@ -3,18 +3,58 @@ use omniview_core::{AnchorCoordinate, AppError, RecentFileSummary};
 use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
     DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs,
-    DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs, ProviderInvokeArgs,
-    RequestCancelArgs,
+    DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs, HistoryApplyArgs,
+    HistoryState, OpenHistory, ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs,
 };
 use tauri::State;
+
+#[tauri::command]
+pub(crate) async fn history_get(state: State<'_, AppState>) -> Result<HistoryState, AppError> {
+    spawn_engine(&state, |engine| engine.history_get()).await
+}
+
+#[tauri::command]
+pub(crate) async fn history_apply(
+    state: State<'_, AppState>,
+    expected_recent_epoch: u64,
+    expected_restore_epoch: u64,
+    change: omniview_core::HistoryChange,
+) -> Result<HistoryState, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.history_apply(HistoryApplyArgs {
+            expected_recent_epoch,
+            expected_restore_epoch,
+            change,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn workspace_save(
+    state: State<'_, AppState>,
+    restore_epoch: u64,
+    seq: u64,
+    snapshot: serde_json::Value,
+) -> Result<bool, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.workspace_save(WorkspaceSaveArgs {
+            restore_epoch,
+            seq,
+            snapshot,
+        })
+    })
+    .await
+}
 
 #[tauri::command]
 pub(crate) async fn doc_open(
     state: State<'_, AppState>,
     uri: String,
+    history: OpenHistory,
 ) -> Result<DocOpenResponse, AppError> {
     spawn_engine(&state, move |engine| {
-        engine.doc_open_args(DocOpenArgs { uri })
+        engine.doc_open_args(DocOpenArgs { uri, history })
     })
     .await
 }

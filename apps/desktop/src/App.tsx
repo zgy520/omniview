@@ -89,6 +89,8 @@ import {
 } from './utils/shortcut';
 import { flushAllViewerStates, flushViewerState } from './utils/viewerFlush';
 import { carryReadingProgress } from './utils/readingProgress';
+import { createWorkspaceHistory } from './services/workspaceHistory';
+import type { HistoryChange, HistoryState } from './generated/core';
 import {
   markBootStage,
   markInteractiveAfterNextFrame,
@@ -245,8 +247,7 @@ export function App() {
   modalBlockingRef.current = paletteOpen || entitlementOpen || shortcutsOpen || aboutOpen;
   const mainWorkspaceRef = useRef<HTMLElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
-  const openUriRef = useRef<(uri: string) => Promise<void>>(async () => {});
-  const openManyRef = useRef<(uris: string[]) => Promise<boolean>>(async () => false);
+  const openManyRef = useRef<(uris: string[], policy?: Promise<HistoryState>) => Promise<boolean>>(async () => false);
   const pickFilesRef = useRef<() => Promise<void>>(async () => {});
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
   const reopenClosedTabRef = useRef<() => Promise<void>>(async () => {});
@@ -267,10 +268,21 @@ export function App() {
   }
   const trayReadyRef = useRef<boolean>(false);
   const recordRecentRef = useRef<boolean>(true);
+  const history = useMemo(createWorkspaceHistory, []);
   const historyGeneration = useRef(0);
+  const restoreGeneration = useRef(0);
   /** Session key at the moment history was cleared; persisting that exact
    *  session again would resurrect what the user just cleared. */
   const clearedSessionKeyRef = useRef<string | null>(null);
+  const currentWorkspaceKey = useCallback(() => {
+    const { tabs, activeDocId, pinnedUris } = useAppStore.getState();
+    return JSON.stringify([tabs.map(tab => tab.uri), tabs.find(tab => tab.doc_id === activeDocId)?.uri ?? null, pinnedUris]);
+  }, []);
+  const suppressLateEdit = useCallback((policy: Promise<HistoryState>) => {
+    if (clearedSessionKeyRef.current !== null && !history.isCurrent(policy)) {
+      clearedSessionKeyRef.current = currentWorkspaceKey();
+    }
+  }, [currentWorkspaceKey, history]);
   const [wakingDocIds, setWakingDocIds] = useState<number[]>([]);
   const closingWindowRef = useRef<boolean>(false);
   const pinWindowRequest = useRef<Promise<void> | null>(null);
@@ -293,11 +305,22 @@ export function App() {
     const open_uris = state.tabs.map((tb) => tb.uri);
     const active_uri = state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null;
     const pinned_uris = state.pinnedUris;
-    const payload =
-      pinned_uris.length > 0 ? { open_uris, active_uri, pinned_uris } : { open_uris, active_uri };
+    const payload = { open_uris, active_uri, ...(pinned_uris.length > 0 ? { pinned_uris } : {}) };
     if (clearedSessionKeyRef.current === JSON.stringify([open_uris, active_uri, pinned_uris])) return;
-    await engineClient.prefsSet('workspace_session', payload);
-  }, []);
+    clearedSessionKeyRef.current = null;
+    await history.save(payload);
+  }, [history]);
+
+  const publishHistory = useCallback((state: HistoryState) => {
+    recordRecentRef.current = state.record_recent_files;
+    restoreSessionRef.current = state.restore_session;
+    setRecordRecentFiles(state.record_recent_files);
+    setRestoreSession(state.restore_session);
+    if (!state.record_recent_files) {
+      setRecentFiles([]);
+      clearClosedTabUris();
+    }
+  }, [clearClosedTabUris, setRecentFiles]);
 
   // Callbacks of the active viewer: stable, so the memoized host skips the viewer when only the
   // shell re-renders; they call the handlers of the latest render.
@@ -337,6 +360,7 @@ export function App() {
     let cancelled = false;
     let timerId: number | undefined;
     let externalUriBatch: string[] = [];
+    let externalPolicy: Promise<HistoryState> | undefined;
     let externalUriTimer: number | null = null;
     const unlisteners: Array<() => void> = [];
 
@@ -346,13 +370,11 @@ export function App() {
         externalUriTimer = null;
       }
       const batch = externalUriBatch;
+      const policy = externalPolicy;
+      externalPolicy = undefined;
       externalUriBatch = [];
       if (cancelled || batch.length === 0) return;
-      if (batch.length === 1) {
-        void openUriRef.current(batch[0]);
-      } else {
-        void openManyRef.current(batch);
-      }
+      void openManyRef.current(batch, policy);
     };
 
     // Startup order: (1) event listeners, so a second-instance open, drag-drop
@@ -363,6 +385,10 @@ export function App() {
     // entitlement, ads, hotkey status) whenever it lands. No step waits on a
     // slower, less important one.
     async function bootstrap() {
+      const startupRecent = historyGeneration.current;
+      const startupRestore = restoreGeneration.current;
+      const restoreExpired = () => cancelled || startupRestore !== restoreGeneration.current;
+      const launchPolicy = history.capture();
       const register = async (pending: Promise<() => void>) => {
         try {
           const unlisten = await pending;
@@ -385,6 +411,9 @@ export function App() {
         register(
           engineClient.onOpenExternalUri((uri) => {
             if (cancelled || !uri) return;
+            const policy = history.capture();
+            if (externalPolicy && externalPolicy !== policy) flushExternalUriBatch();
+            externalPolicy = policy;
             externalUriBatch.push(uri);
             if (externalUriTimer === null) {
               externalUriTimer = window.setTimeout(flushExternalUriBatch, EXTERNAL_URI_BATCH_MS);
@@ -458,26 +487,17 @@ export function App() {
         }
         closePrefReadyRef.current?.resolve();
       });
-      const recordRecentDone = pref('record_recent_files').then((saved) => {
-        const next = saved !== false;
-        recordRecentRef.current = next;
-        if (!cancelled) {
-          setRecordRecentFiles(next);
-          if (!next) {
-            // Privacy mode: history recorded before it was switched on (or by
-            // an older build) must not resurface in the UI or the palette.
+      const policyDone = settled(launchPolicy, null).then((policy) => {
+        if (!cancelled && startupRecent === historyGeneration.current && !restoreExpired()) {
+          if (policy) publishHistory(policy);
+          else {
+            recordRecentRef.current = restoreSessionRef.current = false;
+            setRecordRecentFiles(false);
+            setRestoreSession(false);
             setRecentFiles([]);
-            clearClosedTabUris();
-            void engineClient.docClearRecent().catch(() => {});
           }
         }
-        return next;
-      });
-      const restoreSessionDone = pref('restore_session').then((saved) => {
-        const next = saved !== false;
-        restoreSessionRef.current = next;
-        if (!cancelled) setRestoreSession(next);
-        return next;
+        return policy;
       });
       const sessionDone = pref('workspace_session');
       void pref('default_fit_mode').then((saved) => {
@@ -508,18 +528,17 @@ export function App() {
       markBootStage('launch_uris_known');
       let launchOpened = false;
       if (!cancelled && launchUris.length > 0) {
-        launchOpened = await openManyRef.current(launchUris);
+        launchOpened = await openManyRef.current(launchUris, launchPolicy);
       }
 
       // Session restore, bounded: a vanished or stalled file cannot hold the
       // shell hostage; whatever does not open in time stays a dormant tab.
-      const [nextRestoreSession, savedSession] = await Promise.all([
-        restoreSessionDone,
+      const [policy, savedSession] = await Promise.all([
+        policyDone,
         sessionDone,
       ]);
-      if (!cancelled) {
+      if (policy?.restore_session && !restoreExpired()) {
         const sessionObj =
-          nextRestoreSession &&
           savedSession &&
           typeof savedSession === 'object' &&
           !Array.isArray(savedSession)
@@ -562,12 +581,14 @@ export function App() {
               candidates,
               async (uri) => {
                 const startPerf = performance.now();
-                const opened = await engineClient.docOpen(uri);
-                markDocOpenReady(opened, startPerf);
+                const opened = await engineClient.docOpen(uri, {
+                  recentEpoch: policy.recent_epoch, restoreEpoch: policy.restore_epoch,
+                });
+                if (!restoreExpired()) markDocOpenReady(opened, startPerf);
                 return opened;
               },
               {
-                isCancelled: () => cancelled,
+                isCancelled: restoreExpired,
                 onLateOpened: (_uri, opened) => {
                   // Abandoned for exceeding its slice; close the orphan
                   // unless the user has since woken that tab for real.
@@ -577,7 +598,7 @@ export function App() {
                 },
               },
             );
-            if (cancelled) {
+            if (restoreExpired()) {
               if (
                 result.opened &&
                 !useAppStore.getState().tabs.some((tb) => tb.doc_id === result.opened!.doc_id)
@@ -668,7 +689,7 @@ export function App() {
           }
         }
         // Apply the saved pins after both launch and restored tabs exist. Never pin a missing file.
-        if (!cancelled && rawPinnedUris.length > 0) {
+        if (!restoreExpired() && rawPinnedUris.length > 0) {
           const state = useAppStore.getState();
           setPinnedUris([...state.pinnedUris, ...rawPinnedUris.filter((uri) => uniqueUris.includes(uri))]);
         }
@@ -678,12 +699,18 @@ export function App() {
         sessionHydratedRef.current = true;
         closedBeforeHydrationUrisRef.current.clear();
         // Tabs opened before hydration still need their session persisted.
-        void persistWorkspaceSession().catch(() => {});
+        if (!restoreExpired() || useAppStore.getState().tabs.length) {
+          void persistWorkspaceSession().catch(() => {});
+        } else {
+          // A failed clear can still leave a valid saved workspace on disk.
+          // Don't replace it with Home just because its restoration was cancelled.
+          clearedSessionKeyRef.current = currentWorkspaceKey();
+        }
       }
 
       // Non-core state, deferred until the shell is already usable.
-      void recordRecentDone.then(async (recordRecent) => {
-        if (!recordRecent || cancelled) return;
+      void policyDone.then(async (initial) => {
+        if (!initial?.record_recent_files || cancelled || startupRecent !== historyGeneration.current) return;
         const generation = historyGeneration.current;
         const recent = await settled(engineClient.docListRecent(100), null);
         if (!cancelled && recent && recordRecentRef.current && generation === historyGeneration.current) {
@@ -744,7 +771,7 @@ export function App() {
   ]);
   useEffect(() => {
     if (!sessionHydratedRef.current || closingWindowRef.current) return;
-    void persistWorkspaceSession();
+    void persistWorkspaceSession().catch(() => {});
   }, [sessionKey, persistWorkspaceSession]);
 
   // Keep the Rust work budget aligned with the foreground tab (purges switched-away prefetch/background jobs).
@@ -956,7 +983,7 @@ export function App() {
   }, [setAlwaysOnTop, setLastError]);
 
   const wakeTabIfHibernated = useCallback(
-    async (docId: number) => {
+    async (docId: number, policy = history.capture()) => {
       const state = useAppStore.getState();
       if (!state.hibernatedDocIds.includes(docId) || wakingDocIdsRef.current.has(docId)) {
         return;
@@ -967,7 +994,7 @@ export function App() {
       setWakingDocIds((ids) => [...ids, docId]);
       try {
         const startPerf = performance.now();
-        const reopened = await engineClient.docOpen(target.uri);
+        const reopened = await engineClient.docOpen(target.uri, { recentEpoch: (await policy).recent_epoch });
         if (useAppStore.getState().trayHibernated) {
           void engineClient.docClose(reopened.doc_id).catch(() => {});
           return;
@@ -998,7 +1025,7 @@ export function App() {
         setWakingDocIds((ids) => ids.filter((id) => id !== docId));
       }
     },
-    [replaceTab, setLastError, setWakeError, clearShellErrorsForUri],
+    [replaceTab, setLastError, setWakeError, clearShellErrorsForUri, history],
   );
 
   const wakeFromTray = useCallback(() => {
@@ -1031,11 +1058,13 @@ export function App() {
   const refreshRecentFiles = useCallback(async () => {
     if (!recordRecentRef.current) return;
     const generation = historyGeneration.current;
+    const policy = await history.capture().catch(() => null);
+    if (!policy?.record_recent_files || generation !== historyGeneration.current) return;
     const recent = await engineClient.docListRecent(100).catch(() => null);
     if (recent && recordRecentRef.current && generation === historyGeneration.current) {
       setRecentFiles(recent);
     }
-  }, [setRecentFiles]);
+  }, [setRecentFiles, history]);
 
   async function handleRemoveRecent(uri: string) {
     try {
@@ -1054,6 +1083,7 @@ export function App() {
   async function openUriInternal(
     uri: string,
     options: { fragment?: string | null; activate?: boolean } = {},
+    policy = history.capture(),
   ): Promise<boolean> {
     if (useAppStore.getState().trayHibernated) {
       setTrayHibernated(false);
@@ -1064,14 +1094,17 @@ export function App() {
       if (options.fragment) setPendingFragment(existing.uri, options.fragment);
       if (options.activate ?? true) selectTab(existing.doc_id);
       if (useAppStore.getState().hibernatedDocIds.includes(existing.doc_id)) {
-        await wakeTabIfHibernated(existing.doc_id);
+        await wakeTabIfHibernated(existing.doc_id, policy);
         return !useAppStore.getState().hibernatedDocIds.includes(existing.doc_id);
       }
       return true;
     }
     try {
       const startPerf = performance.now();
-      const opened = await engineClient.docOpen(uri);
+      const captured = await policy;
+      const opened = await engineClient.docOpen(uri, { recentEpoch: captured.recent_epoch });
+      // A manual open can finish after a clear. Keep it readable without
+      // mistaking its late tab insertion for a fresh workspace edit.
       clearShellErrorsForUri(uri);
       clearShellErrorsForUri(opened.uri);
       const duplicate = useAppStore
@@ -1103,10 +1136,12 @@ export function App() {
           void engineClient.docClose(opened.doc_id).catch(() => {});
           if (options.activate ?? true) selectTab(duplicate.doc_id);
         }
+        suppressLateEdit(policy);
         return true;
       }
       if (options.fragment) setPendingFragment(opened.uri, options.fragment);
       const inserted = openTab(opened, { activate: options.activate ?? true });
+      suppressLateEdit(policy);
       if (inserted) {
         markDocOpenReady(opened, startPerf);
       } else {
@@ -1130,11 +1165,11 @@ export function App() {
    * parallel, promotes each tab as soon as it finishes without waiting for
    * slower files, and refreshes the recent list once at the end.
    */
-  async function handleOpenMany(uris: string[]): Promise<boolean> {
+  async function handleOpenMany(uris: string[], batchHistory = history.capture()): Promise<boolean> {
     const unique = [...new Set(uris.filter((uri) => uri.length > 0))];
     if (unique.length === 0) return false;
     if (unique.length === 1) {
-      const opened = await openUriInternal(unique[0], { activate: true });
+      const opened = await openUriInternal(unique[0], { activate: true }, batchHistory);
       if (opened && mountedRef.current) await refreshRecentFiles();
       return opened;
     }
@@ -1183,6 +1218,7 @@ export function App() {
       selectTab(firstTargetId);
     }
 
+    suppressLateEdit(batchHistory);
     let batchPendingActiveId: number | null = !firstIsAlreadyLive ? firstTargetId : null;
 
     try {
@@ -1215,7 +1251,7 @@ export function App() {
 
         try {
           const startPerf = performance.now();
-          const opened = await engineClient.docOpen(task.uri);
+          const opened = await engineClient.docOpen(task.uri, { recentEpoch: (await batchHistory).recent_epoch });
           if (!mountedRef.current || useAppStore.getState().trayHibernated) {
             void engineClient.docClose(opened.doc_id).catch(() => {});
             return;
@@ -1299,6 +1335,7 @@ export function App() {
             setWakeError(task.placeholderId, normalizeAppError(err));
           }
         } finally {
+          suppressLateEdit(batchHistory);
           wakingDocIdsRef.current.delete(task.placeholderId);
           setWakingDocIds((ids) => ids.filter((id) => id !== task.placeholderId));
         }
@@ -1335,6 +1372,7 @@ export function App() {
     }
     reloadingDocIdRef.current = docId;
     try {
+      const { recent_epoch } = await history.capture();
       await flushViewerState(docId);
       const stateAfterFlush = useAppStore.getState();
       const flushedTab = stateAfterFlush.tabs.find((tb) => tb.doc_id === docId);
@@ -1350,7 +1388,7 @@ export function App() {
       const flushedZoom = flushedTab.zoom_scale;
 
       const startPerf = performance.now();
-      const reopened = await engineClient.docOpen(flushedTab.uri);
+      const reopened = await engineClient.docOpen(flushedTab.uri, { recentEpoch: recent_epoch });
       // When the file was edited on disk (new file_id) or recent history is disabled,
       // `docOpen` returns an empty reading state. Carry over the flushed position and
       // view settings for an explicit in-tab reload whenever the viewer kind matches.
@@ -1665,7 +1703,6 @@ export function App() {
     }
   }
 
-  openUriRef.current = handleOpenUri;
   pickFilesRef.current = handlePickFiles;
   closeTabRef.current = handleCloseTab;
   reopenClosedTabRef.current = handleReopenClosedTab;
@@ -2008,6 +2045,7 @@ export function App() {
     fallbackUris: string[] = [],
   ) {
     const candidates = [primaryUri, ...fallbackUris];
+    const replaceHistory = history.capture();
     const seq = (replaceTabSeqRef.current.get(oldDocId) ?? 0) + 1;
     replaceTabSeqRef.current.set(oldDocId, seq);
     let skippedErr: AppErrorPayload | null = null;
@@ -2031,7 +2069,7 @@ export function App() {
         }
         try {
           const startPerf = performance.now();
-          const opened = await engineClient.docOpen(nextUri);
+          const opened = await engineClient.docOpen(nextUri, { recentEpoch: (await replaceHistory).recent_epoch });
           const curState = useAppStore.getState();
           const stillPresent = curState.tabs.some((tb) => tb.doc_id === oldDocId);
           if (replaceTabSeqRef.current.get(oldDocId) !== seq || !stillPresent) {
@@ -2062,6 +2100,7 @@ export function App() {
             void engineClient.docClose(opened.doc_id).catch(() => {});
             return;
           }
+          suppressLateEdit(replaceHistory);
           clearEpubSpineCache(oldDocId);
           markDocOpenReady(opened, startPerf);
           clearShellErrorsForUri(nextUri);
@@ -2104,33 +2143,70 @@ export function App() {
   }
 
 
-  /**
-   * Clears history everywhere it lives: the recent list and the saved
-   * workspace session. Open tabs stay open, but that exact session is not
-   * re-persisted until it changes. Rolls the UI back on failure.
-   */
-  async function handleClearRecentFiles() {
-    historyGeneration.current++;
-    const prevRecent = useAppStore.getState().recentFiles;
-    const prevClosed = useAppStore.getState().closedTabUris;
+  // Invalidate work at the click, before IPC can be delayed. A failed write and
+  // a lost reply are distinguished by rereading the two committed epochs.
+  async function changeHistory(change: HistoryChange) {
     const state = useAppStore.getState();
-    const sessionKeyNow = JSON.stringify([
-      state.tabs.map((tb) => tb.uri),
-      state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null,
-      state.pinnedUris,
-    ]);
-    setRecentFiles([]);
-    clearClosedTabUris();
-    clearedSessionKeyRef.current = sessionKeyNow;
+    const previousKey = clearedSessionKeyRef.current;
+    if (change.kind !== 'set_recording') restoreGeneration.current++;
+    if (change.kind !== 'set_restore') {
+      historyGeneration.current++;
+      if (change.kind === 'clear_all' || !change.enabled) {
+        setRecentFiles([]);
+        clearClosedTabUris();
+      }
+    }
+    const generation = historyGeneration.current;
+    const restoration = restoreGeneration.current;
+    if (change.kind === 'clear_all') {
+      clearedSessionKeyRef.current = currentWorkspaceKey();
+    } else if (change.kind === 'set_recording') {
+      recordRecentRef.current = change.enabled;
+      setRecordRecentFiles(change.enabled);
+    } else {
+      restoreSessionRef.current = change.enabled;
+      setRestoreSession(change.enabled);
+    }
+    let result;
     try {
-      await engineClient.docClearRecent();
-      await engineClient.prefsSet('workspace_session', { open_uris: [], active_uri: null });
+      result = await history.apply(change);
     } catch (err) {
-      setRecentFiles(prevRecent);
-      for (const uri of prevClosed) pushClosedTabUri(uri);
-      clearedSessionKeyRef.current = null;
+      // Both the operation and the reconciliation failed. Fail closed until
+      // the authoritative state can be loaded again.
+      recordRecentRef.current = restoreSessionRef.current = false;
+      setRecordRecentFiles(false);
+      setRestoreSession(false);
+      setRecentFiles([]);
+      clearClosedTabUris();
       throw err;
     }
+    if (!mountedRef.current) return;
+    if (result.committed && change.kind === 'clear_all' && generation === historyGeneration.current) {
+      setRecentFiles([]);
+    }
+    if (generation === historyGeneration.current && restoration === restoreGeneration.current) {
+      publishHistory(result.state);
+    }
+    if (!result.committed) {
+      if (change.kind === 'clear_all' && restoration === restoreGeneration.current) {
+        if (state.tabs.length || !sessionHydratedRef.current) clearedSessionKeyRef.current = previousKey;
+      }
+      if (generation === historyGeneration.current && change.kind !== 'set_restore' && result.state.record_recent_files) {
+        for (const uri of state.closedTabUris) pushClosedTabUri(uri);
+      }
+    }
+    if (generation === historyGeneration.current && (result.recovered || (change.kind === 'set_recording' && change.enabled))) {
+      await refreshRecentFiles();
+    }
+    if (!result.committed) throw new Error('INTERNAL_ERROR');
+    if (change.kind === 'set_restore' && change.enabled && restoration === restoreGeneration.current) {
+      clearedSessionKeyRef.current = null;
+      await persistWorkspaceSession();
+    }
+  }
+
+  function handleClearRecentFiles() {
+    return changeHistory({ kind: 'clear_all' });
   }
 
   function retryShellError(error: (typeof shellErrors)[number]) {
@@ -2708,27 +2784,8 @@ export function App() {
         }}
         recordRecentFiles={recordRecentFiles}
         onToggleRecordRecentFiles={() => {
-          const next = !recordRecentFiles;
-          const prev = recordRecentFiles;
-          const prevRecent = useAppStore.getState().recentFiles;
-          setRecordRecentFiles(next);
-          recordRecentRef.current = next;
-          if (!next) {
-            historyGeneration.current++;
-            setRecentFiles([]);
-            clearClosedTabUris();
-          }
-          void (async () => {
-            try {
-              await engineClient.prefsSet('record_recent_files', next);
-              if (!next) await engineClient.docClearRecent();
-              if (next) await refreshRecentFiles();
-            } catch {
-              setRecordRecentFiles(prev);
-              recordRecentRef.current = prev;
-              setRecentFiles(prevRecent);
-            }
-          })();
+          void changeHistory({ kind: 'set_recording', enabled: !recordRecentFiles })
+            .catch((err) => setLastError(normalizeAppError(err)));
         }}
         onOpenAbout={() => setAboutOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -2814,49 +2871,9 @@ export function App() {
           }
         }}
         recordRecentFiles={recordRecentFiles}
-        onToggleRecordRecentFiles={async (enabled) => {
-          const prev = recordRecentFiles;
-          const prevRecent = useAppStore.getState().recentFiles;
-          setRecordRecentFiles(enabled);
-          recordRecentRef.current = enabled;
-          if (!enabled) {
-            historyGeneration.current++;
-            setRecentFiles([]);
-            clearClosedTabUris();
-          }
-          try {
-            await engineClient.prefsSet('record_recent_files', enabled);
-            if (!enabled) await engineClient.docClearRecent();
-            if (enabled) await refreshRecentFiles();
-          } catch (err) {
-            setRecordRecentFiles(prev);
-            recordRecentRef.current = prev;
-            setRecentFiles(prevRecent);
-            throw err;
-          }
-        }}
+        onToggleRecordRecentFiles={(enabled) => changeHistory({ kind: 'set_recording', enabled })}
         restoreSession={restoreSession}
-        onToggleRestoreSession={async (enabled) => {
-          const prev = restoreSession;
-          setRestoreSession(enabled);
-          restoreSessionRef.current = enabled;
-          try {
-            await engineClient.prefsSet('restore_session', enabled);
-            if (!enabled) {
-              await engineClient.prefsSet('workspace_session', {
-                open_uris: [],
-                active_uri: null,
-              });
-            } else {
-              clearedSessionKeyRef.current = null;
-              await persistWorkspaceSession();
-            }
-          } catch (err) {
-            setRestoreSession(prev);
-            restoreSessionRef.current = prev;
-            throw err;
-          }
-        }}
+        onToggleRestoreSession={(enabled) => changeHistory({ kind: 'set_restore', enabled })}
         onClearRecentFiles={handleClearRecentFiles}
         defaultFitMode={defaultFitMode}
         tocSide={tocSide}

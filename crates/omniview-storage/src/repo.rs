@@ -1,4 +1,5 @@
 use crate::db::{open_and_migrate, open_readonly};
+use omniview_core::HistoryChange;
 pub use omniview_core::{
     AnchorCoordinate, AppError, BookmarkRecord, OpenedFileRecord, PreferenceScope, ReadingOrder,
     RecentFileSummary, ResourceUri, StoragePort,
@@ -126,11 +127,38 @@ impl StorageRepo {
         display_name: &str,
         hlc_ts: &str,
     ) -> Result<OpenedFileRecord, AppError> {
+        self.upsert_with_history(
+            device_id,
+            true,
+            uri,
+            fast_fingerprint,
+            full_blake3_hex,
+            file_size,
+            mime_or_ext,
+            display_name,
+            hlc_ts,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upsert_with_history(
+        &self,
+        device_id: &str,
+        allow_binding: bool,
+        uri: &ResourceUri,
+        fast_fingerprint: &str,
+        full_blake3_hex: Option<&str>,
+        file_size: Option<u64>,
+        mime_or_ext: &str,
+        display_name: &str,
+        hlc_ts: &str,
+    ) -> Result<OpenedFileRecord, AppError> {
         let now = now_epoch_secs();
         let canonical_opt = full_blake3_hex.map(|h| format!("blake3:{h}"));
         let mut conn = self.lock_writer();
         let tx = conn.transaction().map_err(db_err)?;
 
+        let record = allow_binding && history_enabled(&tx, device_id, "record_recent_files")?;
         struct BoundFileRow {
             id: String,
             fast_fingerprint: Option<String>,
@@ -144,9 +172,9 @@ impl StorageRepo {
                 "SELECT f.id, f.fast_fingerprint, f.file_size, f.canonical_key
                  FROM device_file_bindings b
                  JOIN files f ON f.id = b.file_id
-                 WHERE b.device_id = ?1 AND b.local_uri = ?2 AND f.deleted_at_hlc IS NULL
+                 WHERE ?3 AND b.device_id = ?1 AND b.local_uri = ?2 AND f.deleted_at_hlc IS NULL
                  LIMIT 1;",
-                params![device_id, uri.as_str()],
+                params![device_id, uri.as_str(), record],
                 |row| {
                     Ok(BoundFileRow {
                         id: row.get(0)?,
@@ -242,6 +270,7 @@ impl StorageRepo {
                         .map_err(db_err)?;
 
                     match by_canonical {
+                        Some(existing_id) if !record => (existing_id, Some(canonical.clone())),
                         Some(existing_id) => {
                             tx.execute(
                                 "UPDATE files
@@ -312,16 +341,9 @@ impl StorageRepo {
             }
         };
 
-        tx.execute(
-            "INSERT INTO device_file_bindings (device_id, file_id, uri_scheme, local_uri, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(device_id, file_id) DO UPDATE SET
-                 uri_scheme = excluded.uri_scheme,
-                 local_uri = excluded.local_uri,
-                 last_seen_at = excluded.last_seen_at;",
-            params![device_id, file_id, uri.scheme(), uri.as_str(), now],
-        )
-        .map_err(db_err)?;
+        if record {
+            bind_recent(&tx, device_id, &file_id, uri, now)?;
+        }
 
         let reading_row: Option<(String, f64, Option<String>)> = tx
             .query_row(
@@ -397,11 +419,50 @@ impl StorageRepo {
         blake3_hex: &str,
         hlc_ts: &str,
     ) -> Result<(String, String), AppError> {
+        self.reconcile_with_history(
+            device_id,
+            true,
+            uri,
+            file_id,
+            fast_fingerprint,
+            file_size,
+            mime_or_ext,
+            display_name,
+            blake3_hex,
+            hlc_ts,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reconcile_with_history(
+        &self,
+        device_id: &str,
+        owns_binding: bool,
+        uri: &ResourceUri,
+        file_id: &str,
+        fast_fingerprint: &str,
+        file_size: Option<u64>,
+        mime_or_ext: &str,
+        display_name: &str,
+        blake3_hex: &str,
+        hlc_ts: &str,
+    ) -> Result<(String, String), AppError> {
         let canonical = format!("blake3:{blake3_hex}");
         let now = now_epoch_secs();
         let mut conn = self.lock_writer();
         let tx = conn.transaction().map_err(db_err)?;
 
+        let binding: Option<String> = tx
+            .query_row(
+                "SELECT local_uri FROM device_file_bindings WHERE device_id = ?1 AND file_id = ?2",
+                params![device_id, file_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let can_move = owns_binding
+            && binding.as_deref() == Some(uri.as_str())
+            && history_enabled(&tx, device_id, "record_recent_files")?;
         let current_canonical: Option<Option<String>> = tx
             .query_row(
                 "SELECT canonical_key FROM files WHERE id = ?1 LIMIT 1;",
@@ -412,16 +473,23 @@ impl StorageRepo {
             .map_err(db_err)?;
 
         let effective = match current_canonical {
+            // A newer open now owns this provisional row. Only its hash may reparent it.
+            Some(None) if binding.is_some() && !can_move => {
+                return Err(invalid_input("stale_binding"))
+            }
             Some(None) => apply_full_hash_in_tx(&tx, file_id, blake3_hex, hlc_ts, now)?,
             Some(Some(existing_ck)) if existing_ck == canonical => (file_id.to_string(), canonical),
             _ => {
                 // Content at this path changed relative to the bound `file_id`: detach only this
                 // device's local URI binding from `file_id` and resolve/create the true content row.
-                tx.execute(
-                    "DELETE FROM device_file_bindings WHERE device_id = ?1 AND file_id = ?2 AND local_uri = ?3;",
-                    params![device_id, file_id, uri.as_str()],
-                )
-                .map_err(db_err)?;
+                if can_move {
+                    tx.execute(
+                        "DELETE FROM device_file_bindings
+                         WHERE device_id = ?1 AND file_id = ?2 AND local_uri = ?3;",
+                        params![device_id, file_id, uri.as_str()],
+                    )
+                    .map_err(db_err)?;
+                }
 
                 let existing_owner: Option<String> = tx
                     .query_row(
@@ -433,6 +501,7 @@ impl StorageRepo {
                     .map_err(db_err)?;
 
                 let new_effective_id = match existing_owner {
+                    Some(owner_id) if !can_move => owner_id,
                     Some(owner_id) => {
                         tx.execute(
                             "UPDATE files
@@ -483,16 +552,9 @@ impl StorageRepo {
                     }
                 };
 
-                tx.execute(
-                    "INSERT INTO device_file_bindings (device_id, file_id, uri_scheme, local_uri, last_seen_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
-                     ON CONFLICT(device_id, file_id) DO UPDATE SET
-                         uri_scheme = excluded.uri_scheme,
-                         local_uri = excluded.local_uri,
-                         last_seen_at = excluded.last_seen_at;",
-                    params![device_id, new_effective_id, uri.scheme(), uri.as_str(), now],
-                )
-                .map_err(db_err)?;
+                if can_move {
+                    bind_recent(&tx, device_id, &new_effective_id, uri, now)?;
+                }
 
                 (new_effective_id, canonical)
             }
@@ -991,26 +1053,15 @@ impl StorageRepo {
         value: &serde_json::Value,
         hlc_ts: &str,
     ) -> Result<(), AppError> {
+        if matches!(
+            key,
+            "record_recent_files" | "restore_session" | "workspace_session"
+        ) {
+            return Err(invalid_input("history_command_required"));
+        }
         validate_preference_key(key)?;
         validate_id(device_id, "invalid_device_id")?;
-        let value_json =
-            serde_json::to_string(value).map_err(|e| AppError::internal(format!("json: {e}")))?;
-        if value_json.len() > MAX_PREFERENCE_VALUE_BYTES {
-            return Err(invalid_input("preference_value_too_large"));
-        }
-        let now = now_epoch_secs();
-        let conn = self.lock_writer();
-        conn.execute(
-            "INSERT INTO preferences (key, scope, device_id, value_json, hlc_ts, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(scope, device_id, key) DO UPDATE SET
-                 value_json = excluded.value_json,
-                 hlc_ts = excluded.hlc_ts,
-                 updated_at = excluded.updated_at;",
-            params![key, scope.as_str(), device_id, value_json, hlc_ts, now],
-        )
-        .map_err(db_err)?;
-        Ok(())
+        write_preference(&self.lock_writer(), key, scope, device_id, value, hlc_ts)
     }
 
     /// Reads a preference for `device_id`: a device-local value for this
@@ -1023,9 +1074,74 @@ impl StorageRepo {
     ) -> Result<Option<(String, serde_json::Value)>, AppError> {
         validate_preference_key(key)?;
         let conn = self.lock_reader();
-        let row: Option<(String, String)> = conn
-            .query_row(
-                "SELECT scope, value_json FROM preferences
+        read_preference(&conn, key, device_id)
+    }
+}
+
+fn bind_recent(
+    tx: &rusqlite::Transaction<'_>,
+    device_id: &str,
+    file_id: &str,
+    uri: &ResourceUri,
+    now: i64,
+) -> Result<(), AppError> {
+    tx.execute(
+        "INSERT INTO device_file_bindings (device_id, file_id, uri_scheme, local_uri, last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(device_id, file_id) DO UPDATE SET
+             uri_scheme = excluded.uri_scheme,
+             local_uri = excluded.local_uri,
+             last_seen_at = excluded.last_seen_at;",
+        params![device_id, file_id, uri.scheme(), uri.as_str(), now],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+fn history_enabled(conn: &Connection, device_id: &str, key: &str) -> Result<bool, AppError> {
+    Ok(match read_preference(conn, key, device_id)? {
+        None => true,
+        Some((_, serde_json::Value::Bool(value))) => value,
+        Some((_, serde_json::Value::String(value))) => value == "true",
+        _ => false,
+    })
+}
+
+fn write_preference(
+    conn: &Connection,
+    key: &str,
+    scope: PreferenceScope,
+    device_id: &str,
+    value: &serde_json::Value,
+    hlc_ts: &str,
+) -> Result<(), AppError> {
+    let value_json =
+        serde_json::to_string(value).map_err(|e| AppError::internal(format!("json: {e}")))?;
+    if value_json.len() > MAX_PREFERENCE_VALUE_BYTES {
+        return Err(invalid_input("preference_value_too_large"));
+    }
+    let now = now_epoch_secs();
+    conn.execute(
+        "INSERT INTO preferences (key, scope, device_id, value_json, hlc_ts, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(scope, device_id, key) DO UPDATE SET
+                 value_json = excluded.value_json,
+                 hlc_ts = excluded.hlc_ts,
+                 updated_at = excluded.updated_at;",
+        params![key, scope.as_str(), device_id, value_json, hlc_ts, now],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+fn read_preference(
+    conn: &Connection,
+    key: &str,
+    device_id: &str,
+) -> Result<Option<(String, serde_json::Value)>, AppError> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT scope, value_json FROM preferences
                  WHERE key = ?1
                    AND ((scope = 'device_local' AND device_id = ?2)
                         OR scope = 'global_sync')
@@ -1033,24 +1149,25 @@ impl StorageRepo {
                           hlc_ts DESC,
                           updated_at DESC
                  LIMIT 1;",
-                params![key, device_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(db_err)?;
-        match row {
-            Some((scope, raw)) => {
-                if raw.len() > MAX_PREFERENCE_VALUE_BYTES {
-                    return Err(invalid_input("preference_value_too_large"));
-                }
-                let val = serde_json::from_str(&raw)
-                    .map_err(|e| AppError::internal(format!("decode pref: {e}")))?;
-                Ok(Some((scope, val)))
+            params![key, device_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
+    match row {
+        Some((scope, raw)) => {
+            if raw.len() > MAX_PREFERENCE_VALUE_BYTES {
+                return Err(invalid_input("preference_value_too_large"));
             }
-            None => Ok(None),
+            let val = serde_json::from_str(&raw)
+                .map_err(|e| AppError::internal(format!("decode pref: {e}")))?;
+            Ok(Some((scope, val)))
         }
+        None => Ok(None),
     }
+}
 
+impl StorageRepo {
     /// Bounded cleanup of ephemeral local-only orphan placeholders: unhashed
     /// live rows (`deleted_at_hlc IS NULL`, no `canonical_key`, no `blake3_hash`)
     /// with no device binding, no bookmarks, no reading state, and no incoming
@@ -1103,9 +1220,80 @@ impl StorageRepo {
 }
 
 impl StoragePort for StorageRepo {
+    fn apply_history_change(
+        &self,
+        device_id: &str,
+        change: HistoryChange,
+        hlc_ts: &str,
+    ) -> Result<(), AppError> {
+        validate_id(device_id, "invalid_device_id")?;
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction().map_err(db_err)?;
+        let put = |key, value| {
+            write_preference(
+                &tx,
+                key,
+                PreferenceScope::DeviceLocal,
+                device_id,
+                &value,
+                hlc_ts,
+            )
+        };
+        match change {
+            HistoryChange::SetRecording { enabled } => put("record_recent_files", enabled.into())?,
+            HistoryChange::SetRestore { enabled } => put("restore_session", enabled.into())?,
+            HistoryChange::ClearAll => {}
+        }
+        if matches!(
+            change,
+            HistoryChange::ClearAll | HistoryChange::SetRecording { enabled: false }
+        ) {
+            tx.execute(
+                "DELETE FROM device_file_bindings WHERE device_id = ?1",
+                [device_id],
+            )
+            .map_err(db_err)?;
+        }
+        if matches!(
+            change,
+            HistoryChange::ClearAll | HistoryChange::SetRestore { enabled: false }
+        ) {
+            put(
+                "workspace_session",
+                serde_json::json!({"open_uris": [], "active_uri": null}),
+            )?;
+        }
+        tx.commit().map_err(db_err)
+    }
+
+    fn save_workspace(
+        &self,
+        device_id: &str,
+        snapshot: &serde_json::Value,
+        hlc_ts: &str,
+    ) -> Result<bool, AppError> {
+        validate_id(device_id, "invalid_device_id")?;
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction().map_err(db_err)?;
+        if !history_enabled(&tx, device_id, "restore_session")? {
+            return Ok(false);
+        }
+        write_preference(
+            &tx,
+            "workspace_session",
+            PreferenceScope::DeviceLocal,
+            device_id,
+            snapshot,
+            hlc_ts,
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(true)
+    }
+
     fn upsert_opened_file(
         &self,
         device_id: &str,
+        allow_binding: bool,
         uri: &ResourceUri,
         fast_fingerprint: &str,
         full_blake3_hex: Option<&str>,
@@ -1114,9 +1302,9 @@ impl StoragePort for StorageRepo {
         display_name: &str,
         hlc_ts: &str,
     ) -> Result<OpenedFileRecord, AppError> {
-        StorageRepo::upsert_opened_file(
-            self,
+        self.upsert_with_history(
             device_id,
+            allow_binding,
             uri,
             fast_fingerprint,
             full_blake3_hex,
@@ -1139,6 +1327,7 @@ impl StoragePort for StorageRepo {
     fn reconcile_opened_file_hash(
         &self,
         device_id: &str,
+        owns_binding: bool,
         uri: &ResourceUri,
         file_id: &str,
         fast_fingerprint: &str,
@@ -1148,9 +1337,9 @@ impl StoragePort for StorageRepo {
         blake3_hex: &str,
         hlc_ts: &str,
     ) -> Result<(String, String), AppError> {
-        StorageRepo::reconcile_opened_file_hash(
-            self,
+        self.reconcile_with_history(
             device_id,
+            owns_binding,
             uri,
             file_id,
             fast_fingerprint,
@@ -1821,6 +2010,60 @@ mod tests {
 
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_changes_roll_back_on_partial_failure() {
+        let root = std::env::temp_dir().join(format!("ov-history-{}", Uuid::new_v4()));
+        let repo = StorageRepo::open(&root.join("history.db")).unwrap();
+        let device = "dev-win";
+        let uri = "file:///samples/test.log";
+        let file = open_test_file(&repo, uri, "edges");
+        let snapshot = serde_json::json!({"open_uris":[uri], "active_uri":uri});
+        assert!(repo.save_workspace(device, &snapshot, "h1").unwrap());
+        repo.lock_writer()
+            .execute_batch(
+                "CREATE TEMP TRIGGER stop_snapshot BEFORE UPDATE ON preferences
+             WHEN NEW.key='workspace_session' BEGIN SELECT RAISE(ABORT,'injected'); END;",
+            )
+            .unwrap();
+        for action in [
+            HistoryChange::ClearAll,
+            HistoryChange::SetRestore { enabled: false },
+        ] {
+            assert!(repo.apply_history_change(device, action, "h2").is_err());
+            assert_eq!(
+                repo.list_recent_files(device, 10).unwrap()[0].file_id,
+                file.file_id
+            );
+            assert_eq!(
+                repo.get_preference("workspace_session", device)
+                    .unwrap()
+                    .unwrap()
+                    .1,
+                snapshot
+            );
+            assert!(repo
+                .get_preference("restore_session", device)
+                .unwrap()
+                .is_none());
+        }
+        repo.lock_writer()
+            .execute_batch(
+                "CREATE TEMP TRIGGER stop_recent BEFORE DELETE ON device_file_bindings
+             BEGIN SELECT RAISE(ABORT,'injected'); END;",
+            )
+            .unwrap();
+        assert!(repo
+            .apply_history_change(device, HistoryChange::SetRecording { enabled: false }, "h3")
+            .is_err());
+        assert!(repo
+            .get_preference("record_recent_files", device)
+            .unwrap()
+            .is_none());
+        assert_eq!(repo.list_recent_files(device, 10).unwrap().len(), 1);
+        drop(repo);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

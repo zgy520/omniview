@@ -32,6 +32,7 @@ pub use host::{
 pub use plugin_port::{IsolationMode, PluginHostPort, PluginStatus};
 pub use scheduler::{SubmitError, WorkBudgetStats, WorkPriority, WorkScheduler, MAX_QUEUED_JOBS};
 pub use storage_port::{
-    BookmarkRecord, OpenedFileRecord, PreferenceScope, ReadingOrder, RecentFileSummary, StoragePort,
+    BookmarkRecord, HistoryChange, OpenedFileRecord, PreferenceScope, ReadingOrder,
+    RecentFileSummary, StoragePort,
 };
 pub use uri::ResourceUri;

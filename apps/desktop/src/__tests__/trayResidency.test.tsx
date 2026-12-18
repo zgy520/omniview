@@ -111,8 +111,9 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
 
   it('saves state, hides to the tray instead of closing, and can do so again', async () => {
     const order: string[] = [];
-    vi.spyOn(engineClient, 'prefsSet').mockImplementation(async (key) => {
-      order.push(`prefs:${key}`);
+    vi.spyOn(engineClient, 'workspaceSave').mockImplementation(async () => {
+      order.push('prefs:workspace_session');
+      return true;
     });
     const hideSpy = vi.spyOn(engineClient, 'windowHideToTray').mockImplementation(async () => {
       order.push('hide');
@@ -157,7 +158,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
   });
 
   it('closes for real when the saved preference turns close-to-tray off', async () => {
-    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    const workspaceSave = vi.spyOn(engineClient, 'workspaceSave').mockResolvedValue(true);
     const hideSpy = vi.spyOn(engineClient, 'windowHideToTray').mockResolvedValue(true);
     const closeSpy = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
     await renderShell({ closeToTrayPref: false });
@@ -166,7 +167,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
     await waitFor(() => {
       expect(closeSpy).toHaveBeenCalledTimes(1);
     });
-    expect(prefsSetSpy).toHaveBeenCalledWith('workspace_session', expect.anything());
+    expect(workspaceSave).toHaveBeenCalledWith(expect.objectContaining({ snapshot: expect.anything() }));
     expect(hideSpy).not.toHaveBeenCalled();
   });
 
@@ -201,8 +202,9 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
       return () => {};
     });
     const order: string[] = [];
-    vi.spyOn(engineClient, 'prefsSet').mockImplementation(async (key) => {
-      order.push(`prefs:${key}`);
+    vi.spyOn(engineClient, 'workspaceSave').mockImplementation(async () => {
+      order.push('prefs:workspace_session');
+      return true;
     });
     const hideSpy = vi.spyOn(engineClient, 'windowHideToTray').mockResolvedValue(true);
     const closeSpy = vi.spyOn(engineClient, 'windowClose').mockImplementation(async () => {
@@ -265,7 +267,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
         if (uri === 'file:///D:/b.txt') return reopened2;
         throw new Error(`unexpected open ${uri}`);
       });
-    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    const workspaceSave = vi.spyOn(engineClient, 'workspaceSave').mockResolvedValue(true);
     const closeWinSpy = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
 
     let requestQuit: (() => void) | undefined;
@@ -295,7 +297,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
     await waitFor(() => {
       expect(openDocSpy).toHaveBeenCalledTimes(1);
     });
-    expect(openDocSpy).toHaveBeenCalledWith('file:///D:/a.txt');
+    expect(openDocSpy).toHaveBeenCalledWith('file:///D:/a.txt', { recentEpoch: 1 });
     await waitFor(() => {
       expect(useAppStore.getState().activeDocId).toBe(201);
     });
@@ -306,7 +308,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
       useAppStore.getState().selectTab(102);
     });
     await waitFor(() => {
-      expect(openDocSpy).toHaveBeenCalledWith('file:///D:/b.txt');
+      expect(openDocSpy).toHaveBeenCalledWith('file:///D:/b.txt', { recentEpoch: 1 });
     });
     await waitFor(() => {
       expect(useAppStore.getState().activeDocId).toBe(202);
@@ -324,10 +326,10 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
     await waitFor(() => {
       expect(closeWinSpy).toHaveBeenCalledTimes(1);
     });
-    expect(prefsSetSpy).toHaveBeenCalledWith('workspace_session', {
+    expect(workspaceSave).toHaveBeenCalledWith({ restoreEpoch: 1, seq: expect.any(Number), snapshot: {
       open_uris: ['file:///D:/a.txt', 'file:///D:/b.txt', 'file:///D:/secret.pdf'],
       active_uri: 'file:///D:/b.txt',
-    });
+    } });
   });
 
   it('S7: closes non-protected sessions and clears frontend caches before windowHideToTray', async () => {

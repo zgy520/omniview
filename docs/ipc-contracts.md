@@ -34,7 +34,9 @@
 
 | 已迁移动作 | 请求／响应要点 |
 | --- | --- |
-| `doc_open` | 通用 DTO；客户端显式归一化对象阅读状态 |
+| `doc_open` | `uri` 与 `history: {recentEpoch, restoreEpoch?}` 必传，恢复请求携带恢复代次；客户端显式归一化对象阅读状态 |
+| `history_get` / `history_apply` | 无参读取 / 按两个期望代次提交清空或单项开关操作，返回 `HistoryState`，详见[历史命令](architecture.md#history-contract) |
+| `workspace_save` | `restoreEpoch`、`seq`、`snapshot` 必传；返回是否提交。三个历史键禁止经 `prefs_set` 写入。 |
 | `doc_close` | camelCase docId；wire 返回 null，客户端返回 void；重复关闭幂等 |
 | `doc_begin_reading_epoch` | 不带参数；每个工作区分配者首次保存时申请一次，返回持久递增的本设备写入代次 |
 | `doc_save_reading_state` | `order: { writeEpoch, actionSeq }`、`zoomScale` 必传；anchor/viewState 可省略或 null，整份替换；关闭后迟到保存须沿用原顺序 |
@@ -80,7 +82,7 @@
 | 截图二进制 5 命令与捕获 / 贴图元数据（M11） | 经专用 `invokeDesktopBinaryCommand` 收发原始帧／位图／PNG 字节（无 JSON Base64）；`SnapshotMonitorMeta`、`SnapshotWindowMeta`（叶节点 `c` 真正可选）、`SnapshotCaptureMeta`、`SnapshotPinMenuLabels`、`SnapshotPinPlacement` 与 `SnapshotScrollPreviewArgs` 同源；`SnapshotFramePayload` 保留零拷贝 `Uint8ClampedArray` 视图 UI 模型 |
 | 错误消费、动态出口与资产边界收口（M12） | `AppError` / `ErrorCode` 同源收敛 `AppErrorPayload`；`utils/appError.ts` 统一区分 Rust `AppError` 与 JS/传输异常；仅 `docClient.{docInvoke,providerInvoke}` 保留插件动态 JSON 出口；`ipcMigrationClosure.test.ts` 补齐 Markdown／图片／PDF／Office／EPUB 资产协议边界回归 |
 
-`CoreCommandMap` 覆盖 21 个通用命令（含 WS-06 写入代次）；`doc_invoke` 和 `provider_invoke` 分别由动作映射约束。文本 `doc_invoke` 的 19 个动作（含 `text.csv_window`）、PDF `doc_invoke` 的全部 12 个动作（M1 + M2 及其后新增的 `pdf.get_initial_info`／`pdf.get_document_details`）、图片 `doc_invoke` 的 3 个动作（M4 的 2 个及其后新增的 `image.sibling_window`）与 `image.prefetch`（M4）、Office `doc_invoke` 的全部 5 个动作（M5 及其后新增的两个搜索动作）、EPUB `doc_invoke` 的全部 4 个动作（M6）、文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）、系统平台 16 个命令与 5 类壳事件（M9 及其后新增的 6 个命令）、Snapshot Studio 全部 15 个命令与 2 类事件（M10 + M11），以及 M12 错误消费归一化、动态出口审计与资产协议总回归现已全部收口完成。CSV 记录窗口、Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道；`TabViewState`、布局模式与组合阅读模型保持纯 UI 类型，不交给生成器。
+`CoreCommandMap` 覆盖 24 个通用命令（含 WS-06 写入代次和 WS-07 历史控制）；`doc_invoke` 和 `provider_invoke` 分别由动作映射约束。文本 `doc_invoke` 的 19 个动作（含 `text.csv_window`）、PDF `doc_invoke` 的全部 12 个动作（M1 + M2 及其后新增的 `pdf.get_initial_info`／`pdf.get_document_details`）、图片 `doc_invoke` 的 3 个动作（M4 的 2 个及其后新增的 `image.sibling_window`）与 `image.prefetch`（M4）、Office `doc_invoke` 的全部 5 个动作（M5 及其后新增的两个搜索动作）、EPUB `doc_invoke` 的全部 4 个动作（M6）、文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）、系统平台 16 个命令与 5 类壳事件（M9 及其后新增的 6 个命令）、Snapshot Studio 全部 15 个命令与 2 类事件（M10 + M11），以及 M12 错误消费归一化、动态出口审计与资产协议总回归现已全部收口完成。CSV 记录窗口、Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道；`TabViewState`、布局模式与组合阅读模型保持纯 UI 类型，不交给生成器。
 
 ## 更新方式
 

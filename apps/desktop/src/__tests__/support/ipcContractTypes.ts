@@ -183,6 +183,13 @@ export function checkDesktopPdfContractTypes(printResult: PdfPrintResult): void 
 }
 
 export function checkDocumentContractTypes(anchor: AnchorCoordinate, recent: RecentFileSummary, bookmark: DocBookmarkItem): void {
+  invokeCoreCommand('doc_open', { uri: 'file:///test', history: { recentEpoch: 1, restoreEpoch: 1 } });
+  // @ts-expect-error opens cannot silently acquire the latest history generation
+  invokeCoreCommand('doc_open', { uri: 'file:///test' });
+  // @ts-expect-error the recording toggle requires an explicit decision
+  invokeCoreCommand('history_apply', { expectedRecentEpoch: 1, expectedRestoreEpoch: 1, change: { kind: 'set_recording' } });
+  // @ts-expect-error a snapshot needs an ordering number
+  invokeCoreCommand('workspace_save', { restoreEpoch: 1, snapshot: {} });
   const closed: Promise<null> = invokeCoreCommand('doc_close', { docId: 1 });
   const items: Promise<RecentFileSummary[]> = invokeCoreCommand('doc_list_recent', {});
   invokeCoreCommand('doc_list_recent', { limit: null });

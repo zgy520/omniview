@@ -563,7 +563,7 @@ pub struct AppError {
 
 - 所有跨格式稳定业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
   - **轨道 A（跨格式稳定核心命令）**：
-    - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_begin_reading_epoch()` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_remove_recent(uri)` / `doc_clear_recent()` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`（`doc_remove_recent` / `doc_clear_recent` 仅清理本地 `device_file_bindings`；偏好 `record_recent_files = false` 时开篇跳过记录）
+    - 文档生命周期与通用状态：`doc_open(uri)`（桌面 IPC 另带 `history`） / `doc_close(doc_id)` / `doc_begin_reading_epoch()` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_remove_recent(uri)` / `doc_clear_recent()` / `history_get()` / `history_apply(...)` / `workspace_save(...)` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`（见[历史命令](#history-contract)）
     - 通用任务取消：`request_cancel(request_id)`。任务的 `CancelToken` 在最后一个克隆释放时由清理钩子自动注销。**`request_id` 在整个引擎实例内必须唯一**：登记表全局共享，重复编号会取消已持有该编号的任务；取消一个当前未运行的编号，会在 30 秒内取消随后以该编号登记的任务；`0` 表示不按编号登记。桌面前端一律经 `services/transport.ts` 的 `nextEngineRequestId()` 取号，原生壳同样须保证全局唯一。
     - 文档关闭即取消：绑定到已打开文档的调用（`doc_invoke` 与资源读取，带不带 `request_id` 都算）另按 `doc_id` 登记；`doc_close` 与引擎销毁时取消该文档全部在途任务并注销其请求编号。查找会话与登记令牌在同一把会话表锁内完成，因此与关闭并发的调用要么被拒绝，要么被取消。
     - 系统级能力：`plugin_status(plugin_id)` / `plugin_install(plugin_id, local_source_uri?)` / `entitlement_status()` / `entitlement_apply_token(token_json)` / `entitlement_clear_token()` / `ad_slot_config()` / `prefs_get(key)` / `prefs_set(key, value)`
@@ -693,8 +693,22 @@ pub struct AppError {
 
 后续截图切片新增的命令、事件与偏好键，在各切片交付时补入本节。
 
+<a id="history-contract"></a>
+### 历史写入与清空（§3.1 通用命令，WS-07）
+
+| 命令 | 传输与结果 |
+| --- | --- |
+| `history_get()` | 返回 `HistoryState { record_recent_files, restore_session, recent_epoch, restore_epoch, workspace_seq }`。开关持久化，计数属于当前引擎，两个代次从 1、序号从 0 开始。 |
+| `history_apply({expectedRecentEpoch, expectedRestoreEpoch, change})` | `change.kind` 为 `clear_all`、`set_recording` 或 `set_restore`，后两者必带 `enabled`。两个期望代次必须匹配；事务成功返回新的 `HistoryState`，失败不发布代次。 |
+| `doc_open({uri, history: {recentEpoch, restoreEpoch?}})` | IPC 必带发起时的凭据，只有启动恢复带 `restoreEpoch`。旧手动打开仍可查看，但不能写最近；恢复已失效则拒绝接管。Rust 和 C ABI 的普通打开保持入口签名，在解析前取最近代次。 |
+| `workspace_save({restoreEpoch, seq, snapshot})` | 复用本机 `workspace_session` JSON；仅代次相同、启用恢复且序号更大时提交并返回 true，过期或关闭返回 false。序号在发起时分配；计数均限 JS 安全整数。 |
+
+`doc_clear_recent` 仍只清最近并推进最近代次。`prefs_get` 可读上述本机偏好，`prefs_set` 禁止直接写 `record_recent_files`、`restore_session`、`workspace_session`。清空与写入在同一引擎串行提交；文件读取、解析和哈希在锁外。地址绑定与内容身份分开，哈希分拆需核对打开归属和现存绑定，不得按 URI 补偿删除。该机制与 WS-06 阅读顺序无关，不新增迁移。
+
 <a id="workspace-model"></a>
 ### 3.3 桌面工作区与文档会话（ADR-008）
+
+**历史边界（WS-07）**：见[历史命令](#history-contract)。清空同时失效两类写入，不改开关或关闭已接管文档；关闭记录只清最近及关闭栈，关闭恢复只清快照、撤销未接管恢复。重新启用不恢复旧请求的写入权。清理期间的新操作等待清理结果，旧恢复在接管前复核并回收失效会话。清空后的相同现场不会因退出或滚动重存。响应不明先重新核对状态与最近列表，不能盲目重放清空。
 
 **现行契约**（`38674c5`）：桌面 `AppState` 持有共享引擎。一个主工作区通过 `activeDocId` 选择一个主要查看器；PDF、EPUB 的文档内对照由查看器自行管理。`doc_set_active` 只报告一个活动会话或空值。`doc_close` 按整个会话取消任务并清理会话资源，不能用它单独撤销一个视图的工作。请求编号与关闭语义见 [§3.1](#engine-dispatch)，主窗口退出及托盘见 §3.2。
 

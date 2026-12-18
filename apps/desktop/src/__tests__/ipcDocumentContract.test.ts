@@ -28,6 +28,79 @@ describe('document commands through the real client, engine and SQLite', () => {
     await bridge?.close();
   });
 
+  it('fences stale IPC opens, saves and repeated clears while retaining progress and bookmarks', async () => {
+    const uri = bridge.fixtures.unicode;
+    const initial = await docClient.historyGet();
+    expect(initial).toEqual({ record_recent_files: true, restore_session: true, recent_epoch: 1, restore_epoch: 1, workspace_seq: 0 });
+    const doc = await docClient.docOpen(uri, { recentEpoch: 1 });
+    const order = { writeEpoch: await docClient.docBeginReadingEpoch(), actionSeq: 1 };
+    await docClient.docSaveReadingState(doc.doc_id, textAnchor, 1.25, null, order);
+    const bookmark = await docClient.docUpsertBookmark(doc.doc_id, null, 'WS07', textAnchor);
+    const snapshot = { open_uris: [uri], active_uri: uri };
+    const read = () => invokeCoreCommand('prefs_get', { key: 'workspace_session' });
+    await expect(docClient.workspaceSave({ restoreEpoch: 1, seq: 2, snapshot: { ...snapshot, body: 'private' } }))
+      .rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    await expect(docClient.workspaceSave({ restoreEpoch: 1, seq: 2, snapshot: { open_uris: ['D:/private.txt'] } }))
+      .rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    expect(await docClient.workspaceSave({ restoreEpoch: 1, seq: 2, snapshot })).toBe(true);
+    expect(await docClient.workspaceSave({ restoreEpoch: 1, seq: 1, snapshot: { open_uris: [], active_uri: null } })).toBe(false);
+    expect(await read()).toEqual(snapshot);
+    const clear = { expectedRecentEpoch: 1, expectedRestoreEpoch: 1, change: { kind: 'clear_all' } } as const;
+    expect(await docClient.historyApply(clear)).toEqual({ ...initial, recent_epoch: 2, restore_epoch: 2 });
+    expect(await docClient.workspaceSave({ restoreEpoch: 1, seq: 99, snapshot })).toBe(false);
+    await expect(docClient.docOpen(uri, { recentEpoch: 1, restoreEpoch: 1 })).rejects.toMatchObject({code:'INTERNAL_ERROR'});
+    const stale = await docClient.docOpen(uri, { recentEpoch: 1 });
+    expect(stale.last_anchor).toEqual(textAnchor);
+    expect(await docClient.docListRecent()).toEqual([]);
+    expect(await docClient.docListBookmarks(doc.doc_id)).toContainEqual(expect.objectContaining({ id: bookmark.id }));
+    const manual = await docClient.docOpen(uri, { recentEpoch: 2 });
+    await expect(docClient.historyApply(clear)).rejects.toMatchObject({code:'INTERNAL_ERROR'});
+    expect(await docClient.docListRecent()).toMatchObject([{ file_id: manual.file_id }]);
+    for (const key of ['workspace_session', 'record_recent_files', 'restore_session']) {
+      await expect(invokeCoreCommand('prefs_set', { key, value: false })).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    }
+    await restart();
+    expect(await read()).toEqual({ open_uris: [], active_uri: null });
+    expect(await docClient.docListRecent()).toMatchObject([{ file_id: manual.file_id }]);
+  });
+
+  it('keeps recording and restoration independent even across disable/enable and restart', async () => {
+    const uri = bridge.fixtures.unicode;
+    const snapshot = { open_uris: [uri], active_uri: uri };
+    const save = (restoreEpoch: number, seq: number) => docClient.workspaceSave({restoreEpoch, seq, snapshot});
+    const read = () => invokeCoreCommand('prefs_get', { key: 'workspace_session' });
+    const change = async (kind: 'set_recording' | 'set_restore', enabled: boolean) => {
+      const state = await docClient.historyGet();
+      return docClient.historyApply({ expectedRecentEpoch: state.recent_epoch, expectedRestoreEpoch: state.restore_epoch, change: { kind, enabled } });
+    };
+    await docClient.docOpen(uri, {recentEpoch: 1});
+    expect(await save(1, 1)).toBe(true);
+    await docClient.docClearRecent();
+    expect(await docClient.docListRecent()).toEqual([]);
+    expect(await read()).toEqual(snapshot);
+    expect(await change('set_recording', false)).toMatchObject({ recent_epoch: 3, restore_epoch: 1, workspace_seq: 1 });
+    await docClient.docOpen(uri, {recentEpoch: 3, restoreEpoch: 1});
+    expect(await docClient.docListRecent()).toEqual([]);
+    expect(await save(1, 2)).toBe(true);
+    await change('set_recording', true);
+    await docClient.docOpen(uri, {recentEpoch: 3});
+    expect(await docClient.docListRecent()).toEqual([]);
+    await docClient.docOpen(uri, {recentEpoch: 4});
+    expect(await change('set_restore', false)).toMatchObject({ recent_epoch: 4, restore_epoch: 2, restore_session: false });
+    expect(await save(2, 3)).toBe(false);
+    expect(await docClient.docListRecent()).toHaveLength(1);
+    await change('set_restore', true);
+    expect(await save(1, 4)).toBe(false);
+    expect(await read()).toEqual({ open_uris: [], active_uri: null });
+    expect(await save(3, 1)).toBe(true);
+    await change('set_restore', false);
+    await restart();
+    expect(await docClient.historyGet()).toMatchObject({ record_recent_files: true, restore_session: false });
+    expect(await docClient.docListRecent()).toHaveLength(1);
+    expect(await read()).toEqual({ open_uris: [], active_uri: null });
+    await expect(invoke('doc_open', { uri })).rejects.toMatchObject({code: 'INTERNAL_ERROR'});
+  });
+
   it('lists empty and populated recent files with default, null, zero and explicit limits', async () => {
     expect(await docClient.docListRecent()).toEqual([]);
     expect(requests.at(-1)).toEqual({ command: 'doc_list_recent', args: { limit: 12 } });
@@ -130,7 +203,7 @@ describe('document commands through the real client, engine and SQLite', () => {
     let actionSeq = 0;
     for (const state of [false, 42, 'state', [1, null, { value: '中文' }]]) {
       await invokeCoreCommand('doc_save_reading_state', { docId: doc.doc_id, anchor, zoomScale: 1.1, viewState: state, order: { writeEpoch, actionSeq: ++actionSeq } });
-      const wire = await invokeCoreCommand('doc_open', { uri: bridge.fixtures.unicode });
+      const wire = await invokeCoreCommand('doc_open', { uri: bridge.fixtures.unicode, history: { recentEpoch: 1 } });
       expect(wire).toMatchObject({ last_anchor: anchor, view_state: state });
       await docClient.docClose(wire.doc_id);
       const ui = await docClient.docOpen(bridge.fixtures.unicode);

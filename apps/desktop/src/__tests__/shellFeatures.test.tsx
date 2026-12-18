@@ -25,6 +25,13 @@ beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
   vi.spyOn(engineClient, 'prefsGet').mockResolvedValue(null);
   vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+  vi.spyOn(engineClient, 'workspaceSave').mockResolvedValue(true);
+  vi.spyOn(engineClient, 'historyApply').mockImplementation(async ({change, expectedRecentEpoch, expectedRestoreEpoch}) => ({
+    record_recent_files: change.kind !== 'set_recording' || change.enabled,
+    restore_session: change.kind !== 'set_restore' || change.enabled,
+    recent_epoch: expectedRecentEpoch + Number(change.kind !== 'set_restore'),
+    restore_epoch: expectedRestoreEpoch + Number(change.kind !== 'set_recording'), workspace_seq: 0,
+  }));
   vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
   vi.spyOn(engineClient, 'docClearRecent').mockResolvedValue();
   vi.spyOn(engineClient, 'takeLaunchFileUris').mockResolvedValue([]);
@@ -72,16 +79,16 @@ it('restores pins before a new launch tab, ignores stale pins and persists unpin
   await mount();
   expect(uris()).toEqual([docs[2].uri, docs[0].uri, docs[1].uri]);
   expect(state().pinnedUris).toEqual([docs[2].uri]);
-  expect(engineClient.prefsSet).toHaveBeenCalledWith('workspace_session', {
+  expect(engineClient.workspaceSave).toHaveBeenCalledWith({ restoreEpoch: 1, seq: expect.any(Number), snapshot: {
     open_uris: uris(), active_uri: docs[0].uri, pinned_uris: [docs[2].uri],
-  });
+  } });
   const [pin] = state().tabs;
   fireEvent.contextMenu(screen.getByTestId(`open-tab-${pin.doc_id}`));
   fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin Tab' }));
   expect(state().pinnedUris).toEqual([]);
-  await waitFor(() => expect(engineClient.prefsSet).toHaveBeenLastCalledWith('workspace_session', {
+  await waitFor(() => expect(engineClient.workspaceSave).toHaveBeenLastCalledWith({ restoreEpoch: 1, seq: expect.any(Number), snapshot: {
     open_uris: uris(), active_uri: docs[0].uri,
-  }));
+  } }));
 });
 
 it('bounds closed history, skips already-open URIs, and clears it on history removal or opt-out', async () => {

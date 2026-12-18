@@ -409,7 +409,7 @@ describe('File tab and recent card right-click context menu', () => {
 
     fireEvent.keyDown(window, { key: 'r', ctrlKey: true });
     await waitFor(() => {
-      expect(docOpenSpy).toHaveBeenCalledWith('file:///D:/docs/spec.docx');
+      expect(docOpenSpy).toHaveBeenCalledWith('file:///D:/docs/spec.docx', { recentEpoch: 1 });
     });
 
     // 5. Switch back to image tab (now index 1 -> Ctrl+2): image context menu exposes reload, open default, copy path, reveal, and close tab
@@ -433,7 +433,7 @@ describe('File tab and recent card right-click context menu', () => {
     fireEvent.contextMenu(stage, { clientX: 160, clientY: 160 });
     fireEvent.click(within(await screen.findByTestId('image-context-menu')).getByTestId('image-ctx-reload'));
     await waitFor(() => {
-      expect(docOpenSpy).toHaveBeenCalledWith('file:///D:/docs/photo.png');
+      expect(docOpenSpy).toHaveBeenCalledWith('file:///D:/docs/photo.png', { recentEpoch: 1 });
     });
 
     const reopenedStage = await screen.findByTestId('image-stage');

@@ -32,8 +32,9 @@ describe('Rust-owned IPC contracts through the real clients and headless engine'
   });
 
   it('opens a document and reads Unicode lines with the real request names and byte offsets', async () => {
-    const doc = await docClient.docOpen(fixtures.unicode);
-    expect(requests[0]).toEqual({ command: 'doc_open', args: { uri: fixtures.unicode } });
+    const history = { recentEpoch: 1 };
+    const doc = await docClient.docOpen(fixtures.unicode, history);
+    expect(requests[0]).toEqual({ command: 'doc_open', args: { uri: fixtures.unicode, history } });
     expect(doc).toMatchObject({ viewer_kind: 'text', zoom_scale: 1, view_state: null, last_anchor: null });
     expect(doc.metadata.size_bytes).toBe(20);
     const viewport = await textClient.textReadViewport(doc.doc_id, 0, 3);

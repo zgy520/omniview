@@ -951,6 +951,9 @@ fn dispatch(
             Ok(Value::Null)
         }
         "contract.inspect_print" => Ok(probe.print_dialog.clone()),
+        omniview_engine::HISTORY_GET_COMMAND => {
+            serde_json::to_value(engine.history_get()?).map_err(invalid)
+        }
         DocOpenArgs::COMMAND => serde_json::to_value(
             engine.doc_open_args(serde_json::from_value(args).map_err(invalid)?)?,
         )

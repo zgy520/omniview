@@ -72,7 +72,7 @@ async function settle() {
   });
 }
 
-let prefsSet: MockInstance<typeof engineClient.prefsSet>;
+let workspaceSave: MockInstance<typeof engineClient.workspaceSave>;
 
 async function renderApp() {
   const i18n = await initI18nWithManifest(undefined, undefined, 'en');
@@ -92,11 +92,11 @@ async function renderApp() {
   // The bootstrap reads its preferences, then marks the session as restored.
   await waitFor(() => expect(engineClient.prefsGet).toHaveBeenCalledWith('close_to_tray'));
   await settle();
-  prefsSet.mockClear();
+  workspaceSave.mockClear();
   resetCounters();
 }
 
-const sessionWrites = () => prefsSet.mock.calls.filter(([key]) => key === 'workspace_session').length;
+const sessionWrites = () => workspaceSave.mock.calls.length;
 
 /** Current counts, compared as one object so a failure shows all of them (the comparisons are
  *  `expect.soft`, so one run reports every scenario). */
@@ -121,7 +121,8 @@ describe('shell and viewer re-renders', () => {
     vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'prefsGet').mockResolvedValue(null);
-    prefsSet = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    workspaceSave = vi.spyOn(engineClient, 'workspaceSave').mockResolvedValue(true);
     useAppStore.setState({
       tabs: [first, second],
       activeDocId: first.doc_id,

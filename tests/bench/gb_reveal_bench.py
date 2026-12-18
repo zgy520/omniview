@@ -33,7 +33,8 @@ def measure(exe: Path, fixture: Path, raw: bytes, hit: int) -> dict:
                 assert reply['ok'], reply
                 return reply['value']
 
-            doc = request('doc_open', {'uri': fixture.as_uri()})['doc_id']
+            # This bridge is a fresh engine and never changes history policy.
+            doc = request('doc_open', {'uri': fixture.as_uri(), 'history': {'recentEpoch': 1}})['doc_id']
             def invoke(action, payload):
                 return request('doc_invoke', dict(docId=doc, action=action, payload=payload, requestId=seq+1))
 

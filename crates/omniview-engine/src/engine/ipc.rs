@@ -5,6 +5,52 @@ use omniview_core::{
 };
 use serde::{Deserialize, Serialize};
 
+pub const HISTORY_GET_COMMAND: &str = "history_get";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct HistoryState {
+    pub record_recent_files: bool,
+    pub restore_session: bool,
+    pub recent_epoch: u64,
+    pub restore_epoch: u64,
+    pub workspace_seq: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct OpenHistory {
+    pub recent_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub restore_epoch: Option<u64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryApplyArgs {
+    pub expected_recent_epoch: u64,
+    pub expected_restore_epoch: u64,
+    pub change: omniview_core::HistoryChange,
+}
+impl HistoryApplyArgs {
+    pub const COMMAND: &'static str = "history_apply";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSaveArgs {
+    pub restore_epoch: u64,
+    pub seq: u64,
+    pub snapshot: serde_json::Value,
+}
+impl WorkspaceSaveArgs {
+    pub const COMMAND: &'static str = "workspace_save";
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
