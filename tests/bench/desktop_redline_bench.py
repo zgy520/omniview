@@ -69,6 +69,21 @@ def _find_visible_windows_for_pid(pid: int) -> list[int]:
     return found
 
 
+def observe_qa_windows() -> None:
+    """Passively timestamp the isolated startup probe's own child PIDs. Never launch or kill."""
+    print("ready", flush=True)
+    for line in sys.stdin:
+        pid = int(line)
+        deadline = time.perf_counter() + 15
+        while time.perf_counter() < deadline:
+            if _find_visible_windows_for_pid(pid):
+                print(time.time_ns() / 1_000_000, flush=True)
+                break
+            time.sleep(0.002)
+        else:
+            print("timeout", flush=True)
+
+
 def _process_memory_mb(pid: int) -> tuple[float, float] | None:
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     PROCESS_VM_READ = 0x0010

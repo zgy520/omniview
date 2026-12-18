@@ -1,8 +1,9 @@
-// Windows / WebView2 startup probe. Node 22+ built-ins only; a dev and QA tool, never packaged.
+// Windows / WebView2 startup probe. Node 22+ and Python 3 stdlib; QA only, never packaged.
 //
 // Measures, for each launch of a Release build with an isolated QA identifier:
 //   - process creation -> start of the shell's `run()` and its setup stages (stderr trace,
 //     enabled by `OMNIVIEW_BOOT_TRACE`);
+//   - first visible top-level window of this launch's PID (Win32, separate from page paints);
 //   - process creation -> page navigation start, first paint and first contentful paint;
 //   - process creation -> each `ov:boot:*` stage, the last being `interactive`;
 //   - process creation -> a completed operation: Ctrl+K opens the command palette and a typed
@@ -26,14 +27,17 @@
 //
 // Requires an unused QA identifier. Cleanup only removes the directory created by this run.
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const BENCH = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(BENCH, '..', '..');
 const GENERATED = join(ROOT, 'tests', '.generated');
 const PORT = 19452;
 const ALL_SCENARIOS = [
@@ -62,6 +66,9 @@ if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.qa$/i.test(args.identifier ?? '')) {
 }
 if (!args.base) throw new Error('--base <exe> is required');
 if (!process.env.LOCALAPPDATA) throw new Error('LOCALAPPDATA is not set');
+if (existsSync(join(process.env.LOCALAPPDATA, 'com.omniview.app', 'data'))) {
+  throw new Error('QA startup requires a Windows profile without legacy OmniView data');
+}
 const variants = [{ label: 'base', exe: resolve(args.base) }];
 if (args.cand) variants.push({ label: 'cand', exe: resolve(args.cand) });
 for (const v of variants) if (!existsSync(v.exe)) throw new Error(`missing executable: ${v.exe}`);
@@ -87,7 +94,6 @@ const savedSession = {
 const emptySession = { open_uris: [], active_uri: null };
 
 const appDataDir = join(process.env.LOCALAPPDATA, args.identifier);
-const workDir = await mkdtemp(join(tmpdir(), 'omniview-startup-'));
 const round2 = (n) => Math.round(n * 100) / 100;
 
 /** Wall-clock milliseconds, re-anchored on every call site so a long run cannot drift. */
@@ -164,6 +170,10 @@ async function launch(variant, plan) {
   });
   let ws;
   try {
+    // Surface a denied launch through the normal QA cleanup path, before attaching.
+    await once(child, 'spawn');
+    observer.stdin.write(`${child.pid}\n`);
+    const visible = observations.next();
     let page;
     const attachUntil = Date.now() + 30000;
     while (!page && Date.now() < attachUntil) {
@@ -314,15 +324,29 @@ async function launch(variant, plan) {
       memory = processMemory(child.pid, profileDir);
     }
 
-    // Leave the saved session the next launch expects. The app saves its own session when its
-    // tabs change, so let those writes land before overwriting them.
-    await sleep(400);
-    await evaluate(`window.__TAURI_INTERNALS__.invoke('prefs_set', { key: 'restore_session', value: true })`);
-    await evaluate(`window.__TAURI_INTERNALS__.invoke('prefs_set', { key: 'workspace_session', value: ${JSON.stringify(plan.sessionAfter ?? emptySession)} })`);
+    // After measurement, fence pending autosaves from this launch before seeding the next one.
+    const saved = await evaluate(`(async () => {
+      const before = await window.__TAURI_INTERNALS__.invoke('history_get');
+      const next = await window.__TAURI_INTERNALS__.invoke('history_apply', {
+        expectedRecentEpoch: before.recent_epoch,
+        expectedRestoreEpoch: before.restore_epoch,
+        change: { kind: 'set_restore', enabled: true },
+      });
+      return window.__TAURI_INTERNALS__.invoke('workspace_save', {
+        restoreEpoch: next.restore_epoch, seq: next.workspace_seq + 1,
+        snapshot: ${JSON.stringify(plan.sessionAfter ?? emptySession)},
+      });
+    })()`);
+    if (saved !== true) throw new Error('QA workspace snapshot was not committed');
 
     const fromSpawn = (at) => round2(at - beforeSpawn);
+    const visibleAt = Number((await visible).value);
+    if (!Number.isFinite(visibleAt) || visibleAt < beforeSpawn) {
+      throw new Error('no visible QA window for the launched process');
+    }
     const row = {
       spawn_call_ms: round2(afterSpawn - beforeSpawn),
+      window_visible_ms: fromSpawn(visibleAt),
       page_clock_skew_ms: round2(timeline.skew),
       automation_round_trip_ms: round2(roundTripMs),
       navigation_start_ms: fromSpawn(timeline.origin),
@@ -331,6 +355,9 @@ async function launch(variant, plan) {
     };
     for (const [name, at] of timeline.paints) row[`${name.replaceAll('-', '_')}_ms`] = fromSpawn(timeline.origin + at);
     for (const [name, at] of timeline.marks) row[`stage_${name}_ms`] = fromSpawn(timeline.origin + at);
+    if (Number.isFinite(row.stage_interactive_ms)) {
+      row.navigation_to_interactive_ms = round2(row.stage_interactive_ms - row.navigation_start_ms);
+    }
     if (content) {
       row.doc_content_ms = fromSpawn(content.at);
       row.doc_open_ipc_ms = content.open_ipc_ms;
@@ -354,7 +381,7 @@ async function launch(variant, plan) {
     if (child.pid && child.exitCode === null) {
       spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
     }
-    for (let i = 0; i < 100 && child.exitCode === null; i += 1) await sleep(50);
+    for (let i = 0; i < 100 && child.pid && child.exitCode === null; i += 1) await sleep(50);
     // The port is released only after the browser process is gone.
     for (let i = 0; i < 100 && (await portInUse()); i += 1) await sleep(50);
     if (plan.freshProfile) {
@@ -423,13 +450,23 @@ const report = {
     'operation_done_ms includes sending the key through the DevTools protocol, bounded by automation_round_trip_ms. operation_latency_ms is key sent -> character in the input.',
     'home_new_config and home_first_run create their data from nothing and are not comparable with the other scenarios.',
     'Remote debugging is enabled in every launch, for both variants alike.',
+    'window_visible_ms is the first Win32 observation of a visible top-level window of the new PID; polling starts when spawn returns.',
   ],
   scenarios: {},
 };
 
 // Exclusive creation: an existing profile belongs to somebody else, even a QA profile.
 await mkdir(appDataDir);
+let observer, observations, workDir;
 try {
+  workDir = await mkdtemp(join(tmpdir(), 'omniview-startup-'));
+  // Keep one passive observer ready before timing, so Python startup is never charged to a run.
+  observer = spawn('python', ['-B', '-c', 'from desktop_redline_bench import observe_qa_windows; observe_qa_windows()'], {
+    cwd: BENCH, stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  await once(observer, 'spawn');
+  observations = createInterface({ input: observer.stdout })[Symbol.asyncIterator]();
+  if ((await observations.next()).value !== 'ready') throw new Error('window observer failed to start');
   for (const scenario of scenarios) {
     const plan = planFor(scenario);
     // One unmeasured launch per variant: it warms that variant's WebView2 profile, records the
@@ -478,18 +515,24 @@ try {
     report.scenarios[scenario] = entry;
   }
 } finally {
-  await rm(workDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 300 });
+  observer?.stdin.end();
+  if (workDir) await rm(workDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 300 });
   await rm(appDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 
 const headline = [
+  'window_visible_ms',
   'shell_run_start_ms',
+  'shell_window_and_webview_ms',
+  'shell_engine_ms',
   'navigation_start_ms',
+  'navigation_to_interactive_ms',
   'first_contentful_paint_ms',
   'stage_interactive_ms',
   'operation_done_ms',
   'doc_content_ms',
   'main_ws_mib',
+  'webview_ws_mib',
 ];
 for (const [scenario, entry] of Object.entries(report.scenarios)) {
   for (const [label, summary] of Object.entries(entry.summary)) {
@@ -499,6 +542,8 @@ for (const [scenario, entry] of Object.entries(report.scenarios)) {
   for (const [label, list] of Object.entries(entry.failures)) {
     for (const message of list) console.log(`  failure [${label}]: ${message}`);
   }
+  const paired = entry.paired_cand_minus_base?.stage_interactive_ms;
+  if (paired) console.log(`${scenario} interactive paired delta: ${paired.median} ms, candidate faster ${paired.cand_lower}/${paired.n}`);
 }
 if (args.out) {
   await mkdir(dirname(resolve(args.out)), { recursive: true });
