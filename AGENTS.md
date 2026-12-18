@@ -228,6 +228,8 @@ OmniView/
 
 ### 标准验证命令（Windows PowerShell）
 
+**云端 CI 触发策略**：默认分支每周三、周日北京时间 03:17 定时运行，也可在 GitHub Actions → CI → Run workflow 选择分支手动运行。普通推送和 PR 不自动运行 CI；每次交付仍须按改动范围完成本地验证。推送 `v*.*.*` 标签单独触发 Release。
+
 CI（`.github/workflows/ci.yml`）执行下列除 `tauri build` 与 `check_fitness.py` 之外的各项。发布工作流在 `tauri build` 后、上传安装包前运行 `check_fitness.py`，超出体积红线即阻断发布。两个工作流均以 `rustup toolchain install --no-self-update` 读取根 `rust-toolchain.toml`，不跟随浮动 stable。前两条是前置准备：缺少 `pdfium.dll` 或生成样本时，依赖它们的部分 Rust 测试会提前返回并计为通过。
 
 - `python scripts/fetch_pdfium.py`（下载并校验 `pdfium.dll`；`tauri build` 打包也需要它）
