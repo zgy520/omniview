@@ -336,6 +336,28 @@ pub struct LocalFileHandle {
 }
 
 impl LocalFileHandle {
+    fn identity_for_opened_file(&self, file: &File, meta: &fs::Metadata) -> Option<ObjectIdentity> {
+        if let Some(identity) = self.identity_probe.as_ref().and_then(|probe| probe(file)) {
+            return Some(identity);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mut key = Vec::with_capacity(16);
+            key.extend_from_slice(&meta.dev().to_le_bytes());
+            key.extend_from_slice(&meta.ino().to_le_bytes());
+            return Some(ObjectIdentity {
+                scope: "unix_dev_ino".to_string(),
+                key,
+            });
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
+    }
+
     fn observation_from_meta(
         &self,
         scope: ObservationScope,
@@ -344,6 +366,11 @@ impl LocalFileHandle {
         read_access: ResourceAvailability,
     ) -> ResourceObservation {
         let (modified_unix_nanos, created_unix_nanos) = metadata_timestamps(meta);
+        let mut capabilities = self.status_capabilities();
+        // Report identity capability for this observation only when identity
+        // evidence was actually captured from the opened object. A probe
+        // closure existing is not itself evidence.
+        capabilities.object_identity = object_identity.is_some();
         ResourceObservation {
             scope,
             availability: ResourceAvailability::Available,
@@ -353,7 +380,7 @@ impl LocalFileHandle {
             created_unix_nanos,
             object_identity,
             source_revision: None,
-            capabilities: self.status_capabilities(),
+            capabilities,
         }
     }
 }
@@ -396,7 +423,7 @@ impl ResourceHandle for LocalFileHandle {
             live_stat: true,
             immutable_snapshot: false,
             bounded_sampling: true,
-            object_identity: self.identity_probe.is_some(),
+            object_identity: self.identity_probe.is_some() || cfg!(unix),
             source_revision: false,
         }
     }
@@ -405,58 +432,79 @@ impl ResourceHandle for LocalFileHandle {
         if cancel.is_cancelled() {
             return Err(AppError::resource_status_error("cancelled", true));
         }
-        let caps = self.status_capabilities();
-        let meta = match fs::metadata(&self.path) {
-            Ok(meta) => meta,
-            Err(err) => {
-                let availability = classify_metadata_error(&self.path, &err);
-                return Ok(ResourceObservation::unavailable(
-                    availability,
-                    ResourceAvailability::Unknown,
-                    caps,
-                ));
-            }
-        };
-        if cancel.is_cancelled() {
-            return Err(AppError::resource_status_error("cancelled", true));
-        }
-        if let Some(probe) = &self.identity_probe {
-            match open_shared_readonly_file(&self.path) {
-                Ok(file) => {
-                    let opened_meta = file.metadata().unwrap_or(meta);
-                    let identity = probe(&file);
-                    // Drop the handle immediately; never retain OS handles for status queries.
-                    drop(file);
-                    return Ok(self.observation_from_meta(
-                        ObservationScope::OpenedObject,
-                        &opened_meta,
-                        identity,
-                        ResourceAvailability::Unknown,
-                    ));
+        let mut caps = self.status_capabilities();
+        // Open first, then take facts from the opened object. Taking path
+        // metadata first and falling back to it after a failed open can
+        // report a just-deleted/replaced file as the old available object.
+        match open_shared_readonly_file(&self.path) {
+            Ok(file) => {
+                if cancel.is_cancelled() {
+                    return Err(AppError::resource_status_error("cancelled", true));
                 }
-                Err(err) => {
-                    let read_access = if is_sharing_violation(&err) {
-                        ResourceAvailability::TemporarilyUnavailable
-                    } else if err.kind() == io::ErrorKind::PermissionDenied {
-                        ResourceAvailability::AccessDenied
-                    } else {
-                        ResourceAvailability::Unknown
-                    };
-                    return Ok(self.observation_from_meta(
+                match file.metadata() {
+                    Ok(meta) => {
+                        let identity = self.identity_for_opened_file(&file, &meta);
+                        drop(file);
+                        Ok(self.observation_from_meta(
+                            ObservationScope::OpenedObject,
+                            &meta,
+                            identity,
+                            ResourceAvailability::Available,
+                        ))
+                    }
+                    Err(_) => {
+                        caps.object_identity = false;
+                        Ok(ResourceObservation::unavailable(
+                            ResourceAvailability::Unknown,
+                            ResourceAvailability::Available,
+                            caps,
+                        ))
+                    }
+                }
+            }
+            Err(open_err) => {
+                if cancel.is_cancelled() {
+                    return Err(AppError::resource_status_error("cancelled", true));
+                }
+                let read_access = if is_sharing_violation(&open_err) {
+                    ResourceAvailability::TemporarilyUnavailable
+                } else if open_err.kind() == io::ErrorKind::PermissionDenied {
+                    ResourceAvailability::AccessDenied
+                } else {
+                    ResourceAvailability::Unknown
+                };
+                // Metadata is taken only after the failed open, so it
+                // describes the current address at observation time (for
+                // example a locked but present file), never stale facts
+                // captured before a deletion/replacement.
+                match fs::metadata(&self.path) {
+                    Ok(meta) => Ok(self.observation_from_meta(
                         ObservationScope::CurrentAddress,
                         &meta,
                         None,
                         read_access,
-                    ));
+                    )),
+                    Err(meta_err) => {
+                        let availability = classify_metadata_error(&self.path, &meta_err);
+                        let read_access = match availability {
+                            ResourceAvailability::AccessDenied => {
+                                ResourceAvailability::AccessDenied
+                            }
+                            ResourceAvailability::TemporarilyUnavailable => {
+                                ResourceAvailability::TemporarilyUnavailable
+                            }
+                            _ => read_access,
+                        };
+                        caps.object_identity = false;
+                        Ok(ResourceObservation::unavailable(
+                            availability,
+                            read_access,
+                            caps,
+                        ))
+                    }
                 }
             }
         }
-        Ok(self.observation_from_meta(
-            ObservationScope::CurrentAddress,
-            &meta,
-            None,
-            ResourceAvailability::Unknown,
-        ))
     }
 
     fn open_seekable_reader_observed(
@@ -469,12 +517,12 @@ impl ResourceHandle for LocalFileHandle {
         let file =
             open_shared_readonly_file(&self.path).map_err(|e| map_observed_open_error(&e))?;
         let meta = file.metadata().map_err(|e| map_observed_open_error(&e))?;
-        let identity = self.identity_probe.as_ref().and_then(|probe| probe(&file));
+        let identity = self.identity_for_opened_file(&file, &meta);
         let obs = self.observation_from_meta(
             ObservationScope::OpenedObject,
             &meta,
             identity,
-            ResourceAvailability::Unknown,
+            ResourceAvailability::Available,
         );
         Ok((Box::new(file), obs))
     }
@@ -1131,5 +1179,66 @@ mod tests {
         assert_eq!(uris[alias].as_ref(), Some(&real_uri));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn observe_status_uses_opened_object_and_never_revives_deleted_file() {
+        let dir = unique_temp_dir("observe");
+        let file = dir.join("doc.txt");
+        fs::write(&file, b"hello").unwrap();
+        let provider = LocalFsProvider::default();
+        let uri = uri_from_local_path(&file).unwrap();
+        let handle = provider.open_read(&uri).unwrap();
+
+        let obs = handle.observe_status(&CancelToken::new()).unwrap();
+        assert_eq!(obs.scope, ObservationScope::OpenedObject);
+        assert_eq!(obs.availability, ResourceAvailability::Available);
+        assert_eq!(obs.read_access, ResourceAvailability::Available);
+        assert_eq!(obs.size_bytes, Some(5));
+        #[cfg(unix)]
+        {
+            assert!(obs.object_identity.is_some());
+            assert!(obs.capabilities.object_identity);
+        }
+
+        // Deletion after open must be Missing with no stale size/time facts,
+        // not the previously observed available object.
+        fs::remove_file(&file).unwrap();
+        let obs = handle.observe_status(&CancelToken::new()).unwrap();
+        assert_eq!(obs.availability, ResourceAvailability::Missing);
+        assert_eq!(obs.size_bytes, None);
+        assert_eq!(obs.modified_unix_nanos, None);
+        assert!(obs.object_identity.is_none());
+        assert!(!obs.capabilities.object_identity);
+
+        // Recreating at the same address is a new observation of that address.
+        fs::write(&file, b"world!").unwrap();
+        let obs = handle.observe_status(&CancelToken::new()).unwrap();
+        assert_eq!(obs.availability, ResourceAvailability::Available);
+        assert_eq!(obs.size_bytes, Some(6));
+
+        // Removing the parent directory is Unknown, not confident Missing.
+        fs::remove_dir_all(&dir).unwrap();
+        let obs = handle.observe_status(&CancelToken::new()).unwrap();
+        assert_eq!(obs.availability, ResourceAvailability::Unknown);
+        assert_eq!(obs.size_bytes, None);
+    }
+
+    #[test]
+    fn access_denied_and_sharing_errors_map_without_leaking_os_text() {
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            classify_metadata_error(Path::new("/tmp/doc.txt"), &denied),
+            ResourceAvailability::AccessDenied
+        );
+        assert_eq!(
+            map_observed_open_error(&denied).params["reason"],
+            "access_denied"
+        );
+        let missing = io::Error::from(io::ErrorKind::NotFound);
+        assert_eq!(
+            map_observed_open_error(&missing).params["reason"],
+            "missing"
+        );
     }
 }

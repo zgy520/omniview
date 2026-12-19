@@ -3,8 +3,8 @@ use crate::encoding::{
     resolve_encoding,
 };
 use omniview_core::{
-    observation_is_live, verify_observation_matches_baseline, AppError, CancelToken, ReadSeek,
-    ResourceHandle, ResourceObservation,
+    observation_is_live, observation_is_unsupported_snapshot, verify_observation_matches_baseline,
+    AppError, CancelToken, ReadSeek, ResourceHandle, ResourceObservation,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -591,13 +591,21 @@ fn read_tail_from_reader(reader: &mut dyn ReadSeek, size: u64) -> Option<(u64, V
     Some((size, buf))
 }
 
+enum SourceBaseline {
+    /// Handle makes no live-source claim; readers are independent snapshots.
+    Snapshot,
+    Guarded(ResourceObservation),
+    /// Baseline capture failed or was not live; continuous reads fail closed.
+    Unverified,
+}
+
 pub struct LargeTextStorage {
     gb_boundaries: Mutex<GbBoundaries>,
     handle: Arc<dyn ResourceHandle>,
     file_size: AtomicU64,
     cache: Mutex<ChunkLruCache>,
     index: Mutex<SparseIndexState>,
-    baseline: Mutex<Option<ResourceObservation>>,
+    baseline: Mutex<SourceBaseline>,
     tail_snapshot: Mutex<Option<(u64, Vec<u8>)>>,
 }
 
@@ -620,7 +628,7 @@ impl LargeTextStorage {
                 scanned_bytes: 0,
                 generation: 0,
             }),
-            baseline: Mutex::new(None),
+            baseline: Mutex::new(SourceBaseline::Unverified),
             tail_snapshot: Mutex::new(None),
         };
         storage.capture_source_baseline(file_size);
@@ -630,11 +638,25 @@ impl LargeTextStorage {
 
     fn capture_source_baseline(&self, size: u64) {
         let cancel = CancelToken::new();
-        if let Ok((mut reader, obs)) = self.handle.open_seekable_reader_observed(&cancel) {
-            let tail = read_tail_from_reader(reader.as_mut(), size);
-            let live = observation_is_live(&obs).then_some(obs);
-            *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = live;
-            *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = tail;
+        match self.handle.open_seekable_reader_observed(&cancel) {
+            Ok((mut reader, obs)) => {
+                let tail = read_tail_from_reader(reader.as_mut(), size);
+                let baseline = if observation_is_unsupported_snapshot(&obs) {
+                    SourceBaseline::Snapshot
+                } else if observation_is_live(&obs) {
+                    SourceBaseline::Guarded(obs)
+                } else {
+                    SourceBaseline::Unverified
+                };
+                *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = baseline;
+                *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = tail;
+            }
+            Err(_) => {
+                // Never leave a previous (or empty) baseline authorizing
+                // continuous reads after a failed recapture.
+                *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) =
+                    SourceBaseline::Unverified;
+            }
         }
     }
 
@@ -642,12 +664,17 @@ impl LargeTextStorage {
     /// Prevents uncached reads and continuation scans from mixing bytes after a replacement.
     fn open_observed_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
         let cancel = CancelToken::new();
+        let baseline = {
+            let guard = self.baseline.lock().unwrap_or_else(|p| p.into_inner());
+            match &*guard {
+                SourceBaseline::Snapshot => None,
+                SourceBaseline::Guarded(obs) => Some(obs.clone()),
+                SourceBaseline::Unverified => {
+                    return Err(AppError::resource_status_error("source_changed", true));
+                }
+            }
+        };
         let (reader, obs) = self.handle.open_seekable_reader_observed(&cancel)?;
-        let baseline = self
-            .baseline
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
         if let Some(base) = baseline {
             verify_observation_matches_baseline(&base, &obs)?;
         }

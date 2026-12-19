@@ -1,7 +1,7 @@
 use omniview_core::{
-    nanos_to_safe_unix_ms, to_safe_size, AppError, CancelToken, ObjectIdentity, ObservationScope,
-    ResourceAvailability, ResourceChange, ResourceHandle, ResourceObservation, ResourceStatus,
-    SourceRevision,
+    nanos_to_safe_unix_ms, observation_is_live, observations_have_strong_binding, to_safe_size,
+    AppError, CancelToken, ObjectIdentity, ObservationScope, ResourceAvailability, ResourceChange,
+    ResourceHandle, ResourceObservation, ResourceStatus, SourceRevision,
 };
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, SeekFrom};
@@ -34,27 +34,39 @@ pub(super) struct ResourceBaseline {
 
 impl ResourceBaseline {
     /// Captures the first-generation baseline during `doc_open`.
-    /// If metadata or object identity drifted between pre-open and post-fingerprint observations,
-    /// marks the baseline unstable instead of stitching conflicting facts together.
+    ///
+    /// Stable only when the pre-open observation, the observation taken from
+    /// the fingerprint reader itself, and the post-open observation are all
+    /// live, strictly consistent, and strongly bound (same object identity or
+    /// same byte-proving source revision). One-sided or weak evidence (same
+    /// size/time with no comparable identity/revision) is unstable: status
+    /// classification then reports `Indeterminate` instead of pairing a
+    /// possibly-new baseline with the session the viewer adopted.
     pub(super) fn from_open(
         handle: Arc<dyn ResourceHandle>,
         pre_obs: Option<ResourceObservation>,
+        fingerprint_obs: Option<ResourceObservation>,
         post_obs: Option<ResourceObservation>,
         fallback_size: Option<u64>,
         fast_fingerprint: Option<String>,
         verified_full_hash: Option<String>,
     ) -> Self {
-        let (stable, primary) = match (&pre_obs, &post_obs) {
-            (Some(a), Some(b)) => {
-                let consistent = observations_consistent(a, b)
-                    && a.availability == ResourceAvailability::Available
-                    && b.availability == ResourceAvailability::Available;
-                (consistent, Some(b))
+        let stable = match (&pre_obs, &fingerprint_obs, &post_obs) {
+            (Some(pre), Some(fp), Some(post)) => {
+                observation_is_live(pre)
+                    && observation_is_live(fp)
+                    && observation_is_live(post)
+                    && observations_consistent(pre, fp)
+                    && observations_consistent(fp, post)
+                    && observations_have_strong_binding(pre, fp)
+                    && observations_have_strong_binding(fp, post)
             }
-            (Some(a), None) => (a.availability == ResourceAvailability::Available, Some(a)),
-            (None, Some(b)) => (b.availability == ResourceAvailability::Available, Some(b)),
-            (None, None) => (false, None),
+            _ => false,
         };
+        let primary = fingerprint_obs
+            .as_ref()
+            .or(post_obs.as_ref())
+            .or(pre_obs.as_ref());
         let (size_bytes, modified_unix_nanos, created_unix_nanos, object_identity, source_revision) =
             match primary {
                 Some(obs) => (
@@ -82,28 +94,24 @@ impl ResourceBaseline {
     }
 }
 
+/// Strict observation consistency: missing evidence is not agreement.
+/// Identity/revision present on either side must be comparable and equal;
+/// size must be known and equal; timestamps must agree in presence and value.
 fn observations_consistent(a: &ResourceObservation, b: &ResourceObservation) -> bool {
-    if let (Some(id_a), Some(id_b)) = (&a.object_identity, &b.object_identity) {
-        if id_a.same_object(id_b) == Some(false) {
-            return false;
-        }
+    match (&a.object_identity, &b.object_identity) {
+        (Some(id_a), Some(id_b)) if id_a.same_object(id_b) == Some(true) => {}
+        (None, None) => {}
+        _ => return false,
     }
-    if let (Some(rev_a), Some(rev_b)) = (&a.source_revision, &b.source_revision) {
-        if rev_a.same_content(rev_b) == Some(false) {
-            return false;
-        }
+    match (&a.source_revision, &b.source_revision) {
+        (Some(rev_a), Some(rev_b)) if rev_a.same_content(rev_b) == Some(true) => {}
+        (None, None) => {}
+        _ => return false,
     }
-    if let (Some(sa), Some(sb)) = (a.size_bytes, b.size_bytes) {
-        if sa != sb {
-            return false;
-        }
+    if !matches!((a.size_bytes, b.size_bytes), (Some(sa), Some(sb)) if sa == sb) {
+        return false;
     }
-    if let (Some(ma), Some(mb)) = (a.modified_unix_nanos, b.modified_unix_nanos) {
-        if ma != mb {
-            return false;
-        }
-    }
-    true
+    a.modified_unix_nanos == b.modified_unix_nanos && a.created_unix_nanos == b.created_unix_nanos
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1119,11 +1127,24 @@ mod tests {
     use omniview_core::ResourceStatusCapabilities;
 
     fn baseline_for(vh: &Arc<VirtualHandle>, size: u64, byte_fill: u8) -> ResourceBaseline {
+        // Stable baselines require strong binding; give the virtual source a
+        // comparable object identity unless a test already set one.
+        {
+            let mut st = vh.state.lock().unwrap();
+            if st.obs.object_identity.is_none() && st.obs.source_revision.is_none() {
+                st.obs.object_identity = Some(ObjectIdentity {
+                    scope: "win32_file_id".into(),
+                    key: vec![1, 2, 3],
+                });
+                st.obs.capabilities.object_identity = true;
+            }
+        }
         let obs = vh.state.lock().unwrap().obs.clone();
         let edge = size.min(EDGE_SAMPLE_BYTES as u64) as usize;
         let fp = VirtualHandle::fast_fp(size, &vec![byte_fill; edge], &vec![byte_fill; edge]);
         ResourceBaseline::from_open(
             Arc::new(ArcVirtualHandle(Arc::clone(vh))),
+            Some(obs.clone()),
             Some(obs.clone()),
             Some(obs),
             Some(size),
@@ -1296,6 +1317,49 @@ mod tests {
         entered.wait();
         // `allow_cancel_unblock` lets the worker exit on `cancel` without waiting on `release`.
         coord.shutdown();
+    }
+
+    #[test]
+    fn weak_or_one_sided_open_evidence_never_makes_stable_baseline() {
+        let vh = VirtualHandle::new(2048, Some(100), b'W');
+        let weak_obs = vh.state.lock().unwrap().obs.clone();
+        assert!(weak_obs.object_identity.is_none());
+        // Same size/time on all three observations, but no comparable
+        // identity/revision: a same-size/same-time replacement during open
+        // cannot be excluded, so the baseline must be unstable and status
+        // classification Indeterminate rather than NoChangeObserved.
+        let baseline = ResourceBaseline::from_open(
+            Arc::new(ArcVirtualHandle(Arc::clone(&vh))),
+            Some(weak_obs.clone()),
+            Some(weak_obs.clone()),
+            Some(weak_obs.clone()),
+            Some(2048),
+            Some("fp".into()),
+            Some("hash".into()),
+        );
+        assert!(!baseline.baseline_stable);
+        assert!(baseline.fast_fingerprint.is_none());
+        assert!(baseline.verified_full_hash.is_none());
+        let status = evaluate_status(1, &baseline, &CancelToken::new()).unwrap();
+        assert_eq!(status.change, ResourceChange::Indeterminate);
+        assert!(!status.continuity_verified);
+
+        // One-sided evidence is likewise unstable even with identity.
+        let mut strong_obs = weak_obs;
+        strong_obs.object_identity = Some(ObjectIdentity {
+            scope: "win32_file_id".into(),
+            key: vec![1, 2, 3],
+        });
+        let baseline = ResourceBaseline::from_open(
+            Arc::new(ArcVirtualHandle(Arc::clone(&vh))),
+            Some(strong_obs.clone()),
+            None,
+            Some(strong_obs),
+            Some(2048),
+            Some("fp".into()),
+            None,
+        );
+        assert!(!baseline.baseline_stable);
     }
 
     fn wait_until(mut condition: impl FnMut() -> bool) {

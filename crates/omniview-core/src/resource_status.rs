@@ -198,63 +198,116 @@ pub fn observation_is_live(obs: &ResourceObservation) -> bool {
     obs.availability == ResourceAvailability::Available && obs.scope != ObservationScope::Cached
 }
 
-/// Verifies that `current` still matches a live adopted `baseline`.
-/// Returns `Err(source_changed)` when object identity, strong revision, size, or mtime drifted.
+/// True only when two observations carry comparable strong binding evidence:
+/// the same underlying object identity, or the same source revision that
+/// guarantees identical bytes. Equal size/time or equal edge samples are not
+/// strong binding evidence.
+pub fn observations_have_strong_binding(
+    baseline: &ResourceObservation,
+    current: &ResourceObservation,
+) -> bool {
+    let identity_matches = match (&baseline.object_identity, &current.object_identity) {
+        (Some(a), Some(b)) => a.same_object(b) == Some(true),
+        _ => false,
+    };
+    let revision_matches = match (&baseline.source_revision, &current.source_revision) {
+        (Some(a), Some(b)) => a.same_content(b) == Some(true),
+        _ => false,
+    };
+    identity_matches || revision_matches
+}
+
+/// True for the conservative default observation of a handle that makes no
+/// live-source claim. Such handles are treated as independent snapshots by
+/// continuous-read guards; a live source must provide strong binding evidence.
+pub fn observation_is_unsupported_snapshot(obs: &ResourceObservation) -> bool {
+    obs.scope == ObservationScope::Cached
+        && obs.availability == ResourceAvailability::Unsupported
+        && !obs.capabilities.live_stat
+        && !obs.capabilities.immutable_snapshot
+}
+
+fn source_changed() -> AppError {
+    AppError::resource_status_error("source_changed", true)
+}
+
+/// Verifies that `current` can safely continue the adopted `baseline`.
+///
+/// This is a continuous-read permission check, not merely a difference
+/// report: weak evidence (same size/time, missing or incomparable identity /
+/// revision, missing size, or a non-live baseline) fails closed. Independent
+/// snapshots are handled by callers via
+/// [`observation_is_unsupported_snapshot`] or a strong immutable revision.
 pub fn verify_observation_matches_baseline(
     baseline: &ResourceObservation,
     current: &ResourceObservation,
 ) -> Result<(), AppError> {
-    if !observation_is_live(baseline) {
-        return Ok(());
-    }
-    if !observation_is_live(current) {
-        return Err(AppError::resource_status_error("source_changed", true));
+    if !observation_is_live(baseline) || !observation_is_live(current) {
+        return Err(source_changed());
     }
     if let (Some(base_id), Some(cur_id)) = (&baseline.object_identity, &current.object_identity) {
         if base_id.same_object(cur_id) == Some(false) {
-            return Err(AppError::resource_status_error("source_changed", true));
+            return Err(source_changed());
         }
     }
     if let (Some(base_rev), Some(cur_rev)) = (&baseline.source_revision, &current.source_revision) {
         if base_rev.same_content(cur_rev) == Some(false) {
-            return Err(AppError::resource_status_error("source_changed", true));
+            return Err(source_changed());
         }
     }
-    if let (Some(a), Some(b)) = (baseline.size_bytes, current.size_bytes) {
-        if a != b {
-            return Err(AppError::resource_status_error("source_changed", true));
-        }
+    if !observations_have_strong_binding(baseline, current) {
+        return Err(source_changed());
     }
-    if let (Some(a), Some(b)) = (baseline.modified_unix_nanos, current.modified_unix_nanos) {
-        if a != b {
-            return Err(AppError::resource_status_error("source_changed", true));
-        }
+    match (baseline.size_bytes, current.size_bytes) {
+        (Some(a), Some(b)) if a == b => {}
+        _ => return Err(source_changed()),
+    }
+    let identity_binding = match (&baseline.object_identity, &current.object_identity) {
+        (Some(a), Some(b)) => a.same_object(b) == Some(true),
+        _ => false,
+    };
+    match (baseline.modified_unix_nanos, current.modified_unix_nanos) {
+        (Some(a), Some(b)) if a == b => {}
+        (None, None) if !identity_binding => {}
+        _ => return Err(source_changed()),
+    }
+    match (baseline.created_unix_nanos, current.created_unix_nanos) {
+        (Some(a), Some(b)) if a == b => {}
+        (None, None) => {}
+        _ => return Err(source_changed()),
     }
     Ok(())
 }
 
+enum ObservedBaseline {
+    /// Handle makes no live-source claim; its readers are independent snapshots.
+    Snapshot,
+    Guarded(ResourceObservation),
+    /// Baseline could not be captured as live, strongly bound evidence.
+    Unverified,
+}
+
 /// Wraps a [`ResourceHandle`] and guards every subsequent reader reopen against the baseline
 /// captured when the wrapper was created. Retains no open OS file handles.
+///
+/// A live source without comparable object identity or a byte-proving source
+/// revision is not authorized for continuous reading: reopening fails closed
+/// with `source_changed` instead of mixing possibly-new bytes into an old
+/// session. Handles that only report a cached/unsupported observation are
+/// independent snapshots and remain readable.
 pub struct ObservedHandle {
     inner: Arc<dyn ResourceHandle>,
-    baseline: Option<ResourceObservation>,
+    baseline: ObservedBaseline,
 }
 
 impl ObservedHandle {
     pub fn wrap(inner: Arc<dyn ResourceHandle>) -> Arc<dyn ResourceHandle> {
-        let baseline = inner
-            .observe_status(&CancelToken::new())
-            .ok()
-            .filter(observation_is_live);
+        let baseline = match inner.observe_status(&CancelToken::new()) {
+            Ok(obs) if observation_is_unsupported_snapshot(&obs) => ObservedBaseline::Snapshot,
+            Ok(obs) if observation_is_live(&obs) => ObservedBaseline::Guarded(obs),
+            _ => ObservedBaseline::Unverified,
+        };
         Arc::new(Self { inner, baseline })
-    }
-
-    fn check_current(&self, cancel: &CancelToken) -> Result<(), AppError> {
-        if let Some(base) = &self.baseline {
-            let current = self.inner.observe_status(cancel)?;
-            verify_observation_matches_baseline(base, &current)?;
-        }
-        Ok(())
     }
 }
 
@@ -272,8 +325,17 @@ impl ResourceHandle for ObservedHandle {
     }
 
     fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
-        self.check_current(&CancelToken::new())?;
-        self.inner.open_reader()
+        match &self.baseline {
+            ObservedBaseline::Snapshot => self.inner.open_reader(),
+            ObservedBaseline::Guarded(_) => {
+                // Open first and verify facts from that opened object; a
+                // check-then-reopen-by-address sequence would leave a
+                // replacement window between the two operations.
+                let (reader, _) = self.open_seekable_reader_observed(&CancelToken::new())?;
+                Ok(reader)
+            }
+            ObservedBaseline::Unverified => Err(source_changed()),
+        }
     }
 
     fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
@@ -298,11 +360,15 @@ impl ResourceHandle for ObservedHandle {
         &self,
         cancel: &CancelToken,
     ) -> Result<(Box<dyn ReadSeek + Send>, ResourceObservation), AppError> {
-        let (reader, obs) = self.inner.open_seekable_reader_observed(cancel)?;
-        if let Some(base) = &self.baseline {
-            verify_observation_matches_baseline(base, &obs)?;
+        match &self.baseline {
+            ObservedBaseline::Snapshot => self.inner.open_seekable_reader_observed(cancel),
+            ObservedBaseline::Guarded(base) => {
+                let (reader, obs) = self.inner.open_seekable_reader_observed(cancel)?;
+                verify_observation_matches_baseline(base, &obs)?;
+                Ok((reader, obs))
+            }
+            ObservedBaseline::Unverified => Err(source_changed()),
         }
-        Ok((reader, obs))
     }
 }
 
@@ -448,5 +514,92 @@ mod tests {
             guarded.open_seekable_reader().err().unwrap().params["reason"],
             "source_changed"
         );
+    }
+
+    #[test]
+    fn observed_handle_fails_closed_on_weak_or_failed_baseline_but_keeps_snapshots() {
+        use std::io::Cursor;
+
+        #[derive(Clone, Copy)]
+        enum Mode {
+            WeakLive,
+            ObserveError,
+            Missing,
+            UnsupportedSnapshot,
+        }
+
+        struct ModeHandle {
+            uri: ResourceUri,
+            mode: Mode,
+        }
+
+        impl ResourceHandle for ModeHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(5)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(b"hello".to_vec())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(b"hello".to_vec())))
+            }
+            fn observe_status(
+                &self,
+                _cancel: &CancelToken,
+            ) -> Result<ResourceObservation, AppError> {
+                match self.mode {
+                    Mode::ObserveError => Err(AppError::resource_status_error("io_error", true)),
+                    Mode::UnsupportedSnapshot => Ok(ResourceObservation::cached_only(Some(5))),
+                    Mode::WeakLive | Mode::Missing => Ok(ResourceObservation {
+                        scope: ObservationScope::CurrentAddress,
+                        availability: if matches!(self.mode, Mode::Missing) {
+                            ResourceAvailability::Missing
+                        } else {
+                            ResourceAvailability::Available
+                        },
+                        read_access: ResourceAvailability::Unknown,
+                        size_bytes: Some(5),
+                        modified_unix_nanos: Some(1234),
+                        created_unix_nanos: Some(1000),
+                        object_identity: None,
+                        source_revision: None,
+                        capabilities: ResourceStatusCapabilities {
+                            live_stat: true,
+                            ..Default::default()
+                        },
+                    }),
+                }
+            }
+        }
+
+        for mode in [Mode::WeakLive, Mode::ObserveError, Mode::Missing] {
+            let guarded = ObservedHandle::wrap(Arc::new(ModeHandle {
+                uri: ResourceUri::parse("file:///virtual/doc.pdf").unwrap(),
+                mode,
+            }));
+            assert_eq!(
+                guarded.open_reader().err().unwrap().params["reason"],
+                "source_changed"
+            );
+            assert_eq!(
+                guarded.open_seekable_reader().err().unwrap().params["reason"],
+                "source_changed"
+            );
+        }
+
+        // A handle with no live-source claim is an independent snapshot and
+        // remains readable; it must not be broken by the weak-evidence gate.
+        let snapshot = ObservedHandle::wrap(Arc::new(ModeHandle {
+            uri: ResourceUri::parse("memory://ephemeral/doc").unwrap(),
+            mode: Mode::UnsupportedSnapshot,
+        }));
+        assert!(snapshot.open_reader().is_ok());
+        assert!(snapshot.open_seekable_reader().is_ok());
     }
 }

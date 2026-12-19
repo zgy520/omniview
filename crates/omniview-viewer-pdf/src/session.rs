@@ -3166,7 +3166,8 @@ mod tests {
     #[test]
     fn local_worker_wake_checks_replacement_before_and_during_open() {
         use omniview_core::{
-            ObservationScope, ObservedHandle, ResourceAvailability, ResourceObservation,
+            ObjectIdentity, ObservationScope, ObservedHandle, ResourceAvailability,
+            ResourceObservation,
         };
         struct ChangingFile(ResourceUri, Arc<AtomicU64>);
         impl ResourceHandle for ChangingFile {
@@ -3190,6 +3191,11 @@ mod tests {
                 obs.availability = ResourceAvailability::Available;
                 obs.scope = ObservationScope::OpenedObject;
                 obs.modified_unix_nanos = Some(self.1.load(Ordering::SeqCst) as u128);
+                obs.created_unix_nanos = Some(1);
+                obs.object_identity = Some(ObjectIdentity {
+                    scope: "win32_file_id".to_string(),
+                    key: vec![1, 2, 3],
+                });
                 Ok(obs)
             }
         }

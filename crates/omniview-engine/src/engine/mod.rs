@@ -751,11 +751,13 @@ impl OmniViewEngine {
         })?;
 
         let identity_stat = IdentityStat::capture(handle_arc.as_ref());
-        let (fast_fp, sync_full_hash) = compute_initial_fingerprints(handle_arc.as_ref())?;
+        let (fast_fp, sync_full_hash, fingerprint_obs) =
+            compute_initial_fingerprints(handle_arc.as_ref())?;
         let post_obs = handle_arc.observe_status(&CancelToken::new()).ok();
         let baseline = resource_status::ResourceBaseline::from_open(
             Arc::clone(&handle_arc),
             pre_obs,
+            Some(fingerprint_obs),
             post_obs,
             entry.size_bytes,
             Some(fast_fp.clone()),

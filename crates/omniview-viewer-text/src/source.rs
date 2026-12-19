@@ -1,7 +1,10 @@
 //! Seekable views of text bytes. Both adapters preserve the resource identity; offsets
 //! are always relative to the uncompressed stream, including its BOM.
 use crate::index::NewlineMode;
-use omniview_core::{AppError, LiveResourceStat, ReadSeek, ResourceHandle, ResourceUri};
+use omniview_core::{
+    AppError, CancelToken, LiveResourceStat, ObservationScope, ReadSeek, ResourceAvailability,
+    ResourceHandle, ResourceObservation, ResourceStatusCapabilities, ResourceUri, SourceRevision,
+};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -66,6 +69,40 @@ impl Seek for Pages {
     }
 }
 
+impl Expanded {
+    fn snapshot_observation(&self) -> ResourceObservation {
+        // The decompressed bytes are an immutable in-memory snapshot. The
+        // revision token identifies this snapshot instance (kept alive by
+        // the handle) and proves byte identity for continuous reads of the
+        // snapshot itself; the original compressed file is observed through
+        // the engine baseline handle, not through this adapter.
+        let mut token = Vec::with_capacity(16);
+        token.extend_from_slice(&(Arc::as_ptr(&self.1) as usize).to_le_bytes());
+        token.extend_from_slice(&(self.1.len as u64).to_le_bytes());
+        ResourceObservation {
+            scope: ObservationScope::ImmutableSnapshot,
+            availability: ResourceAvailability::Available,
+            read_access: ResourceAvailability::Available,
+            size_bytes: Some(self.1.len as u64),
+            modified_unix_nanos: None,
+            created_unix_nanos: None,
+            object_identity: None,
+            source_revision: Some(SourceRevision {
+                scope: "expanded_snapshot".to_string(),
+                token,
+                proves_bytes_unchanged: true,
+            }),
+            capabilities: ResourceStatusCapabilities {
+                live_stat: false,
+                immutable_snapshot: true,
+                bounded_sampling: false,
+                object_identity: false,
+                source_revision: true,
+            },
+        }
+    }
+}
+
 impl ResourceHandle for Expanded {
     fn uri(&self) -> &ResourceUri {
         &self.0
@@ -81,6 +118,24 @@ impl ResourceHandle for Expanded {
     }
     fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
         Ok(Box::new(Pages(self.1.clone(), 0)))
+    }
+    fn status_capabilities(&self) -> ResourceStatusCapabilities {
+        self.snapshot_observation().capabilities
+    }
+    fn observe_status(&self, cancel: &CancelToken) -> Result<ResourceObservation, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::resource_status_error("cancelled", true));
+        }
+        Ok(self.snapshot_observation())
+    }
+    fn open_seekable_reader_observed(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(Box<dyn ReadSeek + Send>, ResourceObservation), AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::resource_status_error("cancelled", true));
+        }
+        Ok((self.open_seekable_reader()?, self.snapshot_observation()))
     }
 }
 
@@ -190,6 +245,30 @@ impl ResourceHandle for CrSource {
             start: 0,
             block: Vec::new(),
         }))
+    }
+    fn status_capabilities(&self) -> ResourceStatusCapabilities {
+        self.0.status_capabilities()
+    }
+    fn observe_status(&self, cancel: &CancelToken) -> Result<ResourceObservation, AppError> {
+        // CR normalization preserves byte length and source identity, so the
+        // inner observation describes this view's source exactly.
+        self.0.observe_status(cancel)
+    }
+    fn open_seekable_reader_observed(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(Box<dyn ReadSeek + Send>, ResourceObservation), AppError> {
+        let (inner, obs) = self.0.open_seekable_reader_observed(cancel)?;
+        Ok((
+            Box::new(CrReader {
+                inner,
+                mode: self.1,
+                pos: 0,
+                start: 0,
+                block: Vec::new(),
+            }),
+            obs,
+        ))
     }
 }
 
