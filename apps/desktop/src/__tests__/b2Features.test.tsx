@@ -81,6 +81,7 @@ describe('B2 features (KEY-02, PPT-03)', () => {
   });
 
   it('PPT-03: toggles blackout (B), whiteout (W), laser pointer (L), and restores/clears on Esc', () => {
+    const nextSlide = vi.fn();
     render(
       <ShellSlotsProvider statusSlot={null}>
         <div className="flex h-[600px] w-[900px] flex-col">
@@ -118,7 +119,7 @@ describe('B2 features (KEY-02, PPT-03)', () => {
             onRetrySlide={vi.fn()}
             onSelectSlide={vi.fn()}
             onPrevSlide={vi.fn()}
-            onNextSlide={vi.fn()}
+            onNextSlide={nextSlide}
           />
         </div>
       </ShellSlotsProvider>,
@@ -150,5 +151,17 @@ describe('B2 features (KEY-02, PPT-03)', () => {
     fireEvent.keyDown(window, { key: 'Escape', cancelable: true });
     expect(screen.queryByTestId('pptx-presentation-overlay')).not.toBeInTheDocument();
     expect(screen.queryByTestId('pptx-laser-pointer')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('pptx-present-btn'));
+    expect(screen.getByTestId('pptx-present-laser-btn')).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(screen.getByTestId('pptx-present-black-btn'));
+    expect(screen.getByTestId('pptx-blank-black')).toBeVisible();
+    fireEvent.click(screen.getByTestId('pptx-present-white-btn'));
+    expect(screen.getByTestId('pptx-blank-white')).toBeVisible();
+    fireEvent.keyDown(window, { key: ' ' });
+    expect(screen.queryByTestId('pptx-blank-white')).toBeNull();
+    expect(nextSlide).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: ' ' });
+    expect(nextSlide).toHaveBeenCalledTimes(1);
   });
 });
