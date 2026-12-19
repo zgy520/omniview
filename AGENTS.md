@@ -42,7 +42,7 @@
 - **前端界面**：TypeScript（`strict: true`）、React 19、Vite、Tailwind CSS v4（仅使用逻辑属性）、Zustand；前端测试为 Vitest + jsdom + Testing Library
 - **包管理器**：前端 `pnpm`，Rust `cargo`
 - **IPC 类型生成（ADR-005）**：Rust DTO 为唯一来源；`ts-rs = 12.0.1` 仅在默认关闭的 `ipc-contract` 开发 feature 下启用（`default-features = false`，仅 `serde-compat` + `serde-json-impl`），不进入桌面默认发布依赖。已实现 M1–M12 全量收口：`CoreCommandMap` 覆盖 25 个通用命令（含 WS-06 有序阅读状态保存、WS-07 历史控制及 WS-08 的 `doc_get_identity`），`doc_invoke` 和 `provider_invoke` 按格式生成动作映射。桌面契约由壳独立导出到 `generated/desktop/`，统一 pnpm 命令组合两端检查。命令与事件清单、`ErrorCode`/`AppError` 归一化、动态插件出口审计、资产路由和契约测试说明见 [`docs/ipc-contracts.md`](docs/ipc-contracts.md)。
-- **国际化引擎**：数据驱动多语种架构——`locales/manifest.json` + 单一词典源 `locales/{bcp47}/common.json`（ICU MessageFormat）；前端 `i18next` + `react-i18next` + `i18next-icu`；Rust 侧不读取词典，系统托盘与贴图菜单等原生文字由前端按当前语言渲染后经命令下发（`tray_set_labels`、`pin_snapshot`，见 ADR-002）；新增语种零代码改动
+- **国际化引擎**：数据驱动多语种架构——`locales/manifest.json` + 单一词典源 `locales/{bcp47}/common.json`（ICU MessageFormat）；前端 `i18next` + `react-i18next` + `i18next-icu`；常规运行期由前端按当前语言渲染后经命令下发原生文字（`tray_set_labels`、`pin_snapshot`，见 ADR-002）；**例外（BOOT-02 原生首页）**：桌面壳在尚未创建 WebView2 前读取同源 `locales/` 词典渲染原生首页与初始托盘文案（无硬编码自然语言兜底），进入 React 后由前端继续接管；新增语种零代码改动
 - **本地存储**：SQLite（`rusqlite`，features 为 `bundled` + `modern_sqlite`；FTS5 随内置 SQLite 编入，由存储层测试断言；WAL 模式），严格顺序递增 SQL 迁移
 - **身份、校验与权益**：`blake3`（内容指纹）、`uuid`（v7 文件 ID、v4 设备 ID）、`sha2` + `flate2`（插件包校验与解包）、`ed25519-dalek`（离线权益凭证）
 - **QA 测试数据构造**：Python 3（仅用于开发/QA 测试脚本，**零运行时打包进安装包**；优先使用 Python 标准库确定性构造多编码/大文本、合法与畸形 PDF/EPUB/Office/图片样本，如需三方 Python 库仍须经依赖审批并隔离在开发依赖清单中）

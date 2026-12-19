@@ -6,6 +6,7 @@ mod host;
 mod hotkey;
 #[cfg(feature = "ipc-contract")]
 pub mod ipc_contract;
+mod native_home;
 mod picker_trace;
 mod print;
 mod protocols;
@@ -33,38 +34,53 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
+/// Starts the env-gated startup trace at process entry. No effect otherwise.
+pub fn boot_trace_process_entry() {
+    boot_trace::process_entry();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let mut boot = boot_trace::BootTrace::start_if_requested();
-    tauri::Builder::default()
-        .plugin(
-            tauri::plugin::Builder::<tauri::Wry, ()>::new("nav-guard")
-                .on_navigation(|_webview, url| {
-                    if is_allowed_webview_url(url) {
-                        return true;
-                    }
-                    if matches!(url.scheme(), "http" | "https" | "mailto") {
-                        let _ = launch_external_url(url.as_str());
-                    }
-                    false
-                })
-                .build(),
-        )
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            tray::show_main_window(app);
-            for arg in argv.iter().skip(1) {
-                if let Some(uri) = normalize_arg_to_uri(arg) {
-                    // During startup the frontend may not be listening yet;
-                    // the URI queues in the shell and is handed over with
-                    // the launch files instead of being lost.
-                    if queue_external_uri(uri.clone()) {
-                        let _ = app.emit(EVENT_OPEN_EXTERNAL_URI, uri);
-                    }
+    boot_trace::process_entry();
+    boot_trace::mark("run");
+    let mut builder = tauri::Builder::default().plugin(
+        tauri::plugin::Builder::<tauri::Wry, ()>::new("nav-guard")
+            .on_navigation(|_webview, url| {
+                if is_allowed_webview_url(url) {
+                    return true;
+                }
+                if matches!(url.scheme(), "http" | "https" | "mailto") {
+                    let _ = launch_external_url(url.as_str());
+                }
+                false
+            })
+            .build(),
+    );
+    boot_trace::mark("plugin_nav_guard");
+    builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        let mut queued_for_home = false;
+        for arg in argv.iter().skip(1) {
+            if let Some(uri) = normalize_arg_to_uri(arg) {
+                // During startup the frontend may not be listening yet;
+                // the URI queues in the shell and is handed over with
+                // the launch files instead of being lost.
+                if queue_external_uri(uri.clone()) {
+                    let _ = app.emit(EVENT_OPEN_EXTERNAL_URI, uri);
+                } else {
+                    queued_for_home = true;
                 }
             }
-        }))
-        .plugin(tauri_plugin_dialog::init())
-        .on_window_event(|window, event| match event {
+        }
+        if queued_for_home {
+            native_home::schedule_viewer(app);
+        } else {
+            tray::show_main_window(app);
+        }
+    }));
+    boot_trace::mark("plugin_single_instance");
+    builder = builder.plugin(tauri_plugin_dialog::init());
+    boot_trace::mark("plugin_dialog");
+    builder = builder.on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
                 if window.label() == SNAPSHOT_OVERLAY_LABEL {
@@ -107,20 +123,21 @@ pub fn run() {
             protocols::handle_asset_protocol,
         )
         .register_asynchronous_uri_scheme_protocol("omniview-epub", protocols::handle_epub_protocol)
-        .setup(move |app| {
-            // Tauri creates the configured window and its WebView before it calls this hook.
-            boot_trace::stage(&mut boot, "window_and_webview");
+        .setup(|app| {
+            // No configured window is created before this hook. A launch file builds the
+            // WebView here; otherwise the native home is the first screen.
+            boot_trace::mark("window_created");
             commands::pdf::sweep_stale_attachment_dirs(
                 &std::env::temp_dir().join("omniview-attachments"),
                 std::process::id(),
             );
-            boot_trace::stage(&mut boot, "attachment_sweep");
+            boot_trace::mark("attachment_sweep");
             let handle = app.handle().clone();
             let host = Arc::new(
                 WindowsDesktopHost::from_app(&handle)
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
-            boot_trace::stage(&mut boot, "host");
+            boot_trace::mark("host");
             let sink = Arc::new(TauriEventSink::new(handle.clone()));
             // PDF parsing must run out-of-process. If the executable path
             // cannot be resolved we degrade to in-process parsing, but never
@@ -138,7 +155,7 @@ pub fn run() {
                 create_desktop_engine_with_pdf_worker(host, sink, pdf_worker)
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
-            boot_trace::stage(&mut boot, "engine");
+            boot_trace::mark("engine");
             let initial_hotkey = engine
                 .prefs_get(SNAPSHOT_HOTKEY_PREF_KEY)
                 .ok()
@@ -149,8 +166,9 @@ pub fn run() {
             let hotkey_manager = Arc::new(GlobalHotkeyManager::start(&initial_hotkey, move || {
                 let _ = commands::snapshot::launch_system_snapshot_overlay(&hotkey_app);
             }));
-            boot_trace::stage(&mut boot, "hotkey");
+            boot_trace::mark("hotkey");
             let launch_uris = resolve_launch_uris();
+            let open_viewer_now = !launch_uris.is_empty();
             app.manage(AppState {
                 engine,
                 launch_uris: Mutex::new(launch_uris),
@@ -164,10 +182,14 @@ pub fn run() {
                 snapshot_scroll: Mutex::new(None),
                 hotkey_manager,
             });
-            boot_trace::stage(&mut boot, "state");
-            if let Some(trace) = boot.take() {
-                trace.finish();
+            boot_trace::mark("state");
+            if open_viewer_now {
+                boot_trace::mark("viewer");
+                native_home::present_viewer(&handle);
+            } else {
+                native_home::present_home(&handle);
             }
+            boot_trace::finish();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -233,7 +255,31 @@ pub fn run() {
             commands::snapshot::snapshot_scroll_run,
             commands::snapshot::snapshot_scroll_preview,
             commands::snapshot::snapshot_scroll_finish
-        ])
-        .run(tauri::generate_context!())
+        ]);
+    if boot_trace::enabled() {
+        // Registered only for a traced launch. The callback records the event name, never the URL.
+        builder = builder.on_page_load(|_webview, payload| {
+            let name = match payload.event() {
+                tauri::webview::PageLoadEvent::Started => "page_load_started",
+                tauri::webview::PageLoadEvent::Finished => "page_load_finished",
+            };
+            boot_trace::page(name);
+        });
+    }
+    boot_trace::mark("builder_ready");
+    // `Builder::run` is `build` followed by `run`. Splitting it records plugin and runtime
+    // initialization separately from the event loop and WebView creation that follow.
+    let app = builder
+        .build(tauri::generate_context!())
         .expect("error while running OmniView desktop shell");
+    boot_trace::mark("tauri_build");
+    app.run(|_, event| {
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            // A process with only the native home has no Tauri window. Keep it alive until
+            // the user quits; `app.exit` carries a code and still ends the process.
+            if code.is_none() && native_home::home_is_open() {
+                api.prevent_exit();
+            }
+        }
+    });
 }

@@ -66,9 +66,6 @@ if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.qa$/i.test(args.identifier ?? '')) {
 }
 if (!args.base) throw new Error('--base <exe> is required');
 if (!process.env.LOCALAPPDATA) throw new Error('LOCALAPPDATA is not set');
-if (existsSync(join(process.env.LOCALAPPDATA, 'com.omniview.app', 'data'))) {
-  throw new Error('QA startup requires a Windows profile without legacy OmniView data');
-}
 const variants = [{ label: 'base', exe: resolve(args.base) }];
 if (args.cand) variants.push({ label: 'cand', exe: resolve(args.cand) });
 for (const v of variants) if (!existsSync(v.exe)) throw new Error(`missing executable: ${v.exe}`);
@@ -77,14 +74,23 @@ if (!Number.isSafeInteger(pairs) || pairs < 1) throw new Error('--pairs must be 
 const scenarios = (args.scenarios ?? ALL_SCENARIOS.join(',')).split(',');
 for (const s of scenarios) if (!ALL_SCENARIOS.includes(s)) throw new Error(`unknown scenario: ${s}`);
 
+const noDebug = args['no-debug'] === 'true';
+let bootWorkDir;
+// A new identifier with an empty data dir copies files out of this legacy folder.
+// The no-debug path preseeds its own data dir so that copy does not run.
+if (!noDebug && existsSync(join(process.env.LOCALAPPDATA, 'com.omniview.app', 'data'))) {
+  throw new Error('QA startup requires a Windows profile without legacy OmniView data');
+}
 const samples = {
   text: join(GENERATED, 'utf8_sample.txt'),
   pdf: join(GENERATED, 'pdfs', 'large_500p.pdf'),
   table: join(GENERATED, 'table_1k.csv'),
   extra: join(GENERATED, 'gb18030_zh.txt'),
 };
-for (const file of Object.values(samples)) {
-  if (!existsSync(file)) throw new Error(`missing sample ${file}; run tests/generators/generate_all.py`);
+if (!noDebug) {
+  for (const file of Object.values(samples)) {
+    if (!existsSync(file)) throw new Error(`missing sample ${file}; run tests/generators/generate_all.py`);
+  }
 }
 const sessionFiles = [samples.text, samples.pdf, samples.table];
 const savedSession = {
@@ -437,6 +443,252 @@ function summarize(rows) {
     };
   }
   return out;
+}
+
+function machineInfo() {
+  const result = spawnSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-Command',
+      '(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption; (Get-CimInstance Win32_OperatingSystem).BuildNumber',
+    ],
+    { encoding: 'utf8' },
+  );
+  const lines = (result.stdout ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return { cpu: lines[0] ?? '', os: lines[1] ?? '', build: lines[2] ?? '' };
+}
+
+function parseBootStderr(stderr) {
+  let trace = null;
+  const pages = [];
+  for (const line of stderr.split(/\r?\n/)) {
+    if (line.includes('omniview_boot_trace')) trace = JSON.parse(line).omniview_boot_trace;
+    else if (line.includes('omniview_boot_page')) pages.push(JSON.parse(line).omniview_boot_page);
+  }
+  return { trace, pages };
+}
+
+// Homepage, existing config, no debug port. The previous 3.5 s figures are another PC.
+async function runBoot02() {
+  const runs = Number(args.runs ?? 10);
+  if (!Number.isSafeInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer');
+  const exe = resolve(args.base);
+  const machine = machineInfo();
+  const profileDir = join(bootWorkDir, 'wv-boot02');
+  await mkdir(profileDir, { recursive: true });
+  const observer = spawn(
+    'python',
+    ['-B', '-c', 'from desktop_redline_bench import observe_boot02; observe_boot02()'],
+    { cwd: BENCH, stdio: ['pipe', 'pipe', 'inherit'] },
+  );
+  const observed = createInterface({ input: observer.stdout })[Symbol.asyncIterator]();
+  if ((await observed.next()).value !== 'ready') throw new Error('boot observer failed to start');
+  const nextObserved = async () => (await observed.next()).value;
+
+  const launch = async (withKeys) => {
+    let stderr = '';
+    const env = { ...process.env, OMNIVIEW_BOOT_TRACE: '1', WEBVIEW2_USER_DATA_FOLDER: profileDir };
+    delete env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS;
+    const wall = anchoredClock();
+    const beforeSpawn = wall();
+    const child = spawn(exe, [], { stdio: ['ignore', 'ignore', 'pipe'], env });
+    const afterSpawn = wall();
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    try {
+      await once(child, 'spawn');
+      observer.stdin.write(`watch ${child.pid}\n`);
+      const events = {};
+      const windows = (async () => {
+        while (!events.visible || !events.webview) {
+          const line = await nextObserved();
+          if (!line) throw new Error('boot observer closed');
+          const [kind, value] = line.split(' ');
+          if (value === 'timeout') throw new Error(`${kind} did not appear`);
+          events[kind] = Number(value);
+        }
+      })();
+      const traced = (async () => {
+        const until = Date.now() + 30000;
+        for (;;) {
+          const parsed = parseBootStderr(stderr);
+          if (parsed.trace && parsed.pages.some((page) => page.name === 'page_load_finished')) return parsed;
+          if (child.exitCode !== null) throw new Error(`app exited early with code ${child.exitCode}`);
+          if (Date.now() > until) throw new Error('startup trace did not finish');
+          await sleep(15);
+        }
+      })();
+      const [, parsed] = await Promise.all([windows, traced]);
+      const fromSpawn = (at) => round2(at - beforeSpawn);
+      const row = {
+        spawn_call_ms: round2(afterSpawn - beforeSpawn),
+        window_visible_ms: fromSpawn(events.visible),
+        webview_process_ms: fromSpawn(events.webview),
+        main_ms: fromSpawn(parsed.trace.started_unix_ms),
+      };
+      let cursor = row.main_ms;
+      for (const [name, delta] of parsed.trace.stages_ms) {
+        cursor = round2(cursor + delta);
+        row[`at_${name}_ms`] = cursor;
+        row[`delta_${name}_ms`] = round2(delta);
+      }
+      for (const page of parsed.pages) {
+        const key = `page_${page.name}_ms`;
+        if (row[key] === undefined) row[key] = round2(row.main_ms + page.elapsed_ms);
+      }
+      if (withKeys) {
+        observer.stdin.write('keys\n');
+        for (;;) {
+          const line = await nextObserved();
+          if (!line) throw new Error('boot observer closed during keys');
+          const [kind, value] = line.split(' ');
+          if (kind === 'key_error') {
+            row.key_error = value;
+            break;
+          }
+          if (kind === 'shortcut') row.shortcut_sent_ms = fromSpawn(Number(value));
+          if (kind === 'char') {
+            row.char_accepted_ms = fromSpawn(Number(value));
+            row.shortcut_to_char_ms = round2(row.char_accepted_ms - row.shortcut_sent_ms);
+            break;
+          }
+        }
+        await sleep(3000);
+        Object.assign(row, processMemory(child.pid, profileDir) ?? {});
+      }
+      return row;
+    } finally {
+      if (child.pid && child.exitCode === null) {
+        spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      }
+      for (let i = 0; i < 100 && child.pid && child.exitCode === null; i += 1) await sleep(50);
+    }
+  };
+
+  const report = {
+    started_at: new Date().toISOString(),
+    machine,
+    identifier: args.identifier,
+    exe: exe,
+    debug_port: false,
+    runs,
+    notes: [
+      'Times are milliseconds from just before process creation.',
+      'This machine is not the BOOT-01 PC (Intel Core i5-13420H, Windows 11 build 26100). Do not compare these absolutes with that PC\'s 3510 ms homepage figure.',
+      'No WebView2 debug port. page_load_* comes from the shell. The in-page interactive mark is not readable on this path.',
+      'char_accepted_ms is a real Ctrl+K and the character "a" confirmed in the focused edit. shortcut_to_char_ms excludes the wait until a button was exposed.',
+      'delta_tauri_build_ms is Tauri runtime and plugin initialization. delta_window_created_ms is the event loop plus WebView2 window creation. Environment and controller stay inside that total.',
+      'One extra launch samples the main thread and is not part of the ten timed runs.',
+    ],
+    warmup: null,
+    measured: [],
+    failures: [],
+    key_errors: [],
+    stack: null,
+  };
+  try {
+    try {
+      report.warmup = await launch(false);
+      for (let i = 0; i < runs; i += 1) {
+        try {
+          const row = await launch(true);
+          report.measured.push(row);
+          if (row.key_error) report.key_errors.push(row.key_error);
+        } catch (err) {
+          report.failures.push(String(err.message ?? err).slice(0, 300));
+        }
+        process.stderr.write(`home: ${i + 1}/${runs}\n`);
+      }
+      report.summary = summarize(report.measured);
+    const sampler = spawn(
+      'python',
+      ['-B', '-c', 'from desktop_redline_bench import sample_main_thread_until_stop; sample_main_thread_until_stop()'],
+      { cwd: BENCH, stdio: ['pipe', 'pipe', 'inherit'] },
+    );
+    let stackOut = '';
+    sampler.stdout.on('data', (chunk) => {
+      stackOut += chunk;
+    });
+    const stackEnv = {
+      ...process.env,
+      OMNIVIEW_BOOT_TRACE: '1',
+      WEBVIEW2_USER_DATA_FOLDER: profileDir,
+    };
+    delete stackEnv.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS;
+    const stackChild = spawn(exe, [], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env: stackEnv,
+    });
+    let stackErr = '';
+    stackChild.stderr.setEncoding('utf8');
+    stackChild.stderr.on('data', (chunk) => {
+      stackErr += chunk;
+    });
+    try {
+      await once(stackChild, 'spawn');
+      sampler.stdin.write(`${stackChild.pid}\n`);
+      const until = Date.now() + 30000;
+      while (!stackErr.includes('omniview_boot_trace') && Date.now() < until) await sleep(15);
+      sampler.stdin.write('stop\n');
+      sampler.stdin.end();
+      if (sampler.exitCode === null) await once(sampler, 'exit');
+      const line = stackOut.split(/\r?\n/).find((item) => item.includes('samples'));
+      report.stack = line ? JSON.parse(line) : { error: 'no-stack-summary' };
+    } finally {
+      if (stackChild.pid && stackChild.exitCode === null) {
+        spawnSync('taskkill', ['/PID', String(stackChild.pid), '/T', '/F'], { stdio: 'ignore' });
+      }
+    }
+    } catch (err) {
+      report.failures.push(String(err.message ?? err).slice(0, 300));
+    }
+  } finally {
+    observer.stdin.write('stop\n');
+    observer.stdin.end();
+  }
+  const summary = report.summary ?? {};
+  const keys = [
+    'window_visible_ms',
+    'webview_process_ms',
+    'main_ms',
+    'delta_tauri_build_ms',
+    'delta_window_created_ms',
+    'page_page_load_started_ms',
+    'page_page_load_finished_ms',
+    'char_accepted_ms',
+    'main_ws_mib',
+  ];
+  const parts = keys.filter((key) => summary[key]).map((key) => `${key} ${summary[key].p50}/${summary[key].p95}`);
+  console.log(`home [no-debug] ok=${report.measured.length} failed=${report.failures.length} key_errors=${report.key_errors.length} (p50/p95): ${parts.join(' | ')}`);
+  for (const message of report.failures) console.log(`  failure: ${message}`);
+  if (report.key_errors.length) console.log(`  key_error: ${report.key_errors[0]} x${report.key_errors.length}`);
+  if (report.stack) console.log(`stack samples=${report.stack.samples ?? 0}`);
+  if (args.out) {
+    await mkdir(dirname(resolve(args.out)), { recursive: true });
+    await writeFile(resolve(args.out), JSON.stringify(report, null, 2));
+    console.log(`report: ${resolve(args.out)}`);
+  }
+  return report.failures.length;
+}
+
+if (noDebug) {
+  let failed = 1;
+  try {
+    await mkdir(appDataDir);
+    // Any file makes the shell skip the legacy-data copy. The warmup launch then creates the config.
+    const seededData = join(appDataDir, 'data');
+    await mkdir(seededData);
+    await writeFile(join(seededData, 'boot02-empty'), '');
+    bootWorkDir = await mkdtemp(join(tmpdir(), 'omniview-boot02-'));
+    failed = await runBoot02();
+  } finally {
+    if (bootWorkDir) await rm(bootWorkDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 300 });
+    await rm(appDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+  process.exit(failed ? 1 : 0);
 }
 
 const report = {

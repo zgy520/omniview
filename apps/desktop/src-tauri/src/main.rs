@@ -7,5 +7,7 @@ fn main() {
     {
         std::process::exit(omniview_wiring::run_pdf_worker_stdio());
     }
+    // Before `run`, so the loader-to-main gap is not folded into shell setup.
+    omniview_desktop::boot_trace_process_entry();
     omniview_desktop::run();
 }

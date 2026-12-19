@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -373,6 +374,454 @@ def main() -> int:
     )
     print(f"  Saved report -> {out_path}")
     return 0
+
+
+class _Variant(ctypes.Structure):
+    """16-byte VARIANT, enough for VT_I4 and VT_BSTR."""
+
+    _fields_ = [
+        ("vt", wintypes.USHORT),
+        ("r1", wintypes.USHORT),
+        ("r2", wintypes.USHORT),
+        ("r3", wintypes.USHORT),
+        ("ll", ctypes.c_ulonglong),
+    ]
+
+
+def _guid(text: str):
+    import uuid
+
+    return (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+
+
+def _com_method(obj: ctypes.c_void_p, slot: int, *types):
+    table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(table[slot])
+
+
+def _release(obj: ctypes.c_void_p | None) -> None:
+    if obj:
+        _com_method(obj, 2)(obj)
+
+
+def _uia_new() -> ctypes.c_void_p:
+    ole = ctypes.windll.ole32
+    obj = ctypes.c_void_p()
+    hr = ole.CoCreateInstance(
+        ctypes.byref(_guid("ff48dba4-60ef-4201-aa87-54103eef594e")),
+        None,
+        1,
+        ctypes.byref(_guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee")),
+        ctypes.byref(obj),
+    )
+    if hr < 0 or not obj:
+        raise OSError(f"UIAutomation {hr & 0xFFFFFFFF:#x}")
+    return obj
+
+
+def _variant_i4(value: int) -> _Variant:
+    variant = _Variant()
+    variant.vt = 3
+    variant.ll = value
+    return variant
+
+
+def _bstr(variant: _Variant) -> str | None:
+    if variant.vt != 8 or not variant.ll:
+        return None
+    text = ctypes.wstring_at(variant.ll)
+    ctypes.windll.oleaut32.SysFreeString(ctypes.c_void_p(variant.ll))
+    return text
+
+
+def _property(element: ctypes.c_void_p, property_id: int) -> _Variant:
+    variant = _Variant()
+    hr = _com_method(element, 10, ctypes.c_int, ctypes.POINTER(_Variant))(
+        element, property_id, ctypes.byref(variant)
+    )
+    if hr < 0:
+        raise OSError(f"UIA property {property_id} {hr & 0xFFFFFFFF:#x}")
+    return variant
+
+
+def _condition(uia: ctypes.c_void_p, control_type: int) -> ctypes.c_void_p:
+    found = ctypes.c_void_p()
+    hr = _com_method(uia, 23, ctypes.c_int, _Variant, ctypes.POINTER(ctypes.c_void_p))(
+        uia, 30003, _variant_i4(control_type), ctypes.byref(found)
+    )
+    if hr < 0 or not found:
+        raise OSError(f"UIA condition {hr & 0xFFFFFFFF:#x}")
+    return found
+
+
+def _find_control(uia: ctypes.c_void_p, hwnd: int, condition: ctypes.c_void_p) -> ctypes.c_void_p | None:
+    element = ctypes.c_void_p()
+    hr = _com_method(uia, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+        uia, ctypes.c_void_p(hwnd), ctypes.byref(element)
+    )
+    if hr < 0 or not element:
+        return None
+    found = ctypes.c_void_p()
+    try:
+        hr = _com_method(
+            element, 5, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
+        )(element, 4, condition, ctypes.byref(found))
+    finally:
+        _release(element)
+    if hr < 0 or not found:
+        return None
+    return found
+
+
+class _KeyInput(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _MouseInput(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _InputUnion(ctypes.Union):
+    _fields_ = [("ki", _KeyInput), ("mi", _MouseInput)]
+
+
+class _Input(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("u", _InputUnion)]
+
+
+def _send_input(key: _KeyInput) -> None:
+    item = _Input(type=1)
+    item.u.ki = key
+    ctypes.windll.user32.SendInput(1, ctypes.byref(item), ctypes.sizeof(item))
+
+
+def _send_vk(vk: int, up: bool) -> None:
+    _send_input(_KeyInput(vk, 0, 2 if up else 0, 0, 0))
+
+
+def _send_unicode(char: str) -> None:
+    for flags in (0x0004, 0x0004 | 0x0002):
+        _send_input(_KeyInput(0, ord(char), flags, 0, 0))
+
+
+def _focused_edit_value(uia: ctypes.c_void_p) -> str | None:
+    element = ctypes.c_void_p()
+    hr = _com_method(uia, 8, ctypes.POINTER(ctypes.c_void_p))(uia, ctypes.byref(element))
+    if hr < 0 or not element:
+        return None
+    try:
+        kind = _property(element, 30003)
+        if kind.ll != 50004:
+            return None
+        return _bstr(_property(element, 30045))
+    finally:
+        _release(element)
+
+
+def observe_boot02() -> None:
+    """One passive helper for the no-debug homepage probe.
+
+    Protocol on stdin, one command per line: ``watch <pid>``, ``keys``, ``stop``.
+    Prints ``visible``, ``webview``, ``shortcut`` and ``char`` wall-clock milliseconds,
+    or ``key_error``. No paths or window text.
+    """
+    print("ready", flush=True)
+    ctypes.windll.ole32.CoInitializeEx(None, 2)
+    uia = _uia_new()
+    button = _condition(uia, 50000)
+    pid: int | None = None
+    try:
+        for raw in sys.stdin:
+            cmd = raw.strip()
+            if cmd.startswith("watch "):
+                pid = int(cmd.split()[1])
+                deadline = time.perf_counter() + 30
+                saw_window = False
+                saw_webview = False
+                while time.perf_counter() < deadline and not (saw_window and saw_webview):
+                    if not saw_window and _find_visible_windows_for_pid(pid):
+                        print(f"visible {time.time_ns() / 1_000_000}", flush=True)
+                        saw_window = True
+                    if not saw_webview and any(
+                        name.lower() == "msedgewebview2.exe" for _, name in _descendant_pids(pid)
+                    ):
+                        print(f"webview {time.time_ns() / 1_000_000}", flush=True)
+                        saw_webview = True
+                    if not (saw_window and saw_webview):
+                        time.sleep(0.002)
+                if not saw_window:
+                    print("visible timeout", flush=True)
+                if not saw_webview:
+                    print("webview timeout", flush=True)
+            elif cmd == "keys":
+                if pid is None:
+                    print("key_error no-process", flush=True)
+                    continue
+                hwnds = _find_visible_windows_for_pid(pid)
+                if not hwnds:
+                    print("key_error no-window", flush=True)
+                    continue
+                user = ctypes.windll.user32
+                user.SetForegroundWindow(wintypes.HWND(hwnds[0]))
+                ready_deadline = time.perf_counter() + 8
+                ready = False
+                while time.perf_counter() < ready_deadline:
+                    found = _find_control(uia, hwnds[0], button)
+                    if found:
+                        _release(found)
+                        ready = True
+                        break
+                    time.sleep(0.02)
+                if not ready:
+                    print("key_error shell-not-exposed", flush=True)
+                    continue
+                _send_vk(0x11, False)
+                _send_vk(0x4B, False)
+                _send_vk(0x4B, True)
+                _send_vk(0x11, True)
+                print(f"shortcut {time.time_ns() / 1_000_000}", flush=True)
+                opened = False
+                open_deadline = time.perf_counter() + 2
+                while time.perf_counter() < open_deadline:
+                    if _focused_edit_value(uia) is not None:
+                        opened = True
+                        break
+                    time.sleep(0.015)
+                if not opened:
+                    print("key_error palette-not-focused", flush=True)
+                    continue
+                _send_unicode("a")
+                value_deadline = time.perf_counter() + 2
+                accepted = False
+                while time.perf_counter() < value_deadline:
+                    if _focused_edit_value(uia) == "a":
+                        print(f"char {time.time_ns() / 1_000_000}", flush=True)
+                        accepted = True
+                        break
+                    time.sleep(0.015)
+                if not accepted:
+                    print("key_error char-not-accepted", flush=True)
+                _send_vk(0x1B, False)
+                _send_vk(0x1B, True)
+            elif cmd == "stop":
+                break
+    finally:
+        _release(button)
+        _release(uia)
+
+
+def _prepare_sampler_api(kernel, psapi) -> None:
+    """Give handle-returning Win32 calls pointer-sized results. The default truncates them."""
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenThread.restype = wintypes.HANDLE
+    kernel.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel.SuspendThread.restype = wintypes.DWORD
+    kernel.SuspendThread.argtypes = [wintypes.HANDLE]
+    kernel.ResumeThread.restype = wintypes.DWORD
+    kernel.ResumeThread.argtypes = [wintypes.HANDLE]
+    kernel.GetThreadContext.restype = wintypes.BOOL
+    kernel.GetThreadContext.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    kernel.ReadProcessMemory.restype = wintypes.BOOL
+    kernel.ReadProcessMemory.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    psapi.EnumProcessModules.restype = wintypes.BOOL
+    psapi.EnumProcessModules.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(ctypes.c_void_p),
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    psapi.GetModuleInformation.restype = wintypes.BOOL
+    psapi.GetModuleInformation.argtypes = [
+        wintypes.HANDLE,
+        wintypes.HMODULE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    psapi.GetModuleBaseNameW.restype = wintypes.DWORD
+    psapi.GetModuleBaseNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.HMODULE,
+        ctypes.c_wchar_p,
+        wintypes.DWORD,
+    ]
+
+
+def sample_main_thread_until_stop() -> None:
+    """Sample the lowest thread id of a pid until stdin says ``stop``.
+
+    Prints one JSON object: sample count and module-name counts. No paths.
+    """
+    pid = int(sys.stdin.readline())
+    kernel = ctypes.windll.kernel32
+    psapi = ctypes.windll.psapi
+    _prepare_sampler_api(kernel, psapi)
+    process = kernel.OpenProcess(0x0410, False, pid)
+    if not process:
+        print(json.dumps({"error": "open-process"}), flush=True)
+        return
+
+    def modules() -> list[tuple[int, int, str]]:
+        handles = (ctypes.c_void_p * 256)()
+        needed = wintypes.DWORD()
+        if not psapi.EnumProcessModules(process, handles, ctypes.sizeof(handles), ctypes.byref(needed)):
+            return []
+        count = min(needed.value // ctypes.sizeof(ctypes.c_void_p), 256)
+
+        class _Info(ctypes.Structure):
+            _fields_ = [
+                ("base", ctypes.c_void_p),
+                ("size", wintypes.DWORD),
+                ("entry", ctypes.c_void_p),
+            ]
+
+        found = []
+        for i in range(count):
+            module = handles[i]
+            if not module:
+                continue
+            info = _Info()
+            if not psapi.GetModuleInformation(process, module, ctypes.byref(info), ctypes.sizeof(info)):
+                continue
+            name = ctypes.create_unicode_buffer(260)
+            if not psapi.GetModuleBaseNameW(process, handles[i], name, 260):
+                continue
+            base = info.base or 0
+            found.append((int(base), int(base) + int(info.size), name.value))
+        return found
+
+    def module_at(ranges: list[tuple[int, int, str]], address: int) -> str | None:
+        for base, end, name in ranges:
+            if base <= address < end:
+                return name
+        return None
+
+    stop = threading.Event()
+
+    def wait_stop() -> None:
+        for line in sys.stdin:
+            if line.strip() == "stop":
+                break
+        stop.set()
+
+    threading.Thread(target=wait_stop, daemon=True).start()
+    counts: dict[str, int] = {}
+    samples = 0
+    open_thread_failures = 0
+    suspend_failures = 0
+    context_failures = 0
+    try:
+        while not stop.is_set():
+            try:
+                ranges = modules()
+            except (OSError, ctypes.ArgumentError) as exc:
+                print(json.dumps({"error": type(exc).__name__, "samples": samples}), flush=True)
+                return
+            snap = kernel.CreateToolhelp32Snapshot(0x00000004, 0)
+            thread_id = None
+            if snap != wintypes.HANDLE(-1).value:
+
+                class _Thread(ctypes.Structure):
+                    _fields_ = [
+                        ("size", wintypes.DWORD),
+                        ("usage", wintypes.DWORD),
+                        ("thread_id", wintypes.DWORD),
+                        ("owner", wintypes.DWORD),
+                        ("base_pri", wintypes.LONG),
+                        ("delta_pri", wintypes.LONG),
+                        ("flags", wintypes.DWORD),
+                    ]
+
+                entry = _Thread()
+                entry.size = ctypes.sizeof(_Thread)
+                if kernel.Thread32First(snap, ctypes.byref(entry)):
+                    while True:
+                        if entry.owner == pid and (thread_id is None or entry.thread_id < thread_id):
+                            thread_id = int(entry.thread_id)
+                        if not kernel.Thread32Next(snap, ctypes.byref(entry)):
+                            break
+                kernel.CloseHandle(snap)
+            if thread_id is not None:
+                thread = kernel.OpenThread(0x005A, False, thread_id)
+                if not thread:
+                    open_thread_failures += 1
+                else:
+                    try:
+                        if kernel.SuspendThread(thread) == 0xFFFFFFFF:
+                            suspend_failures += 1
+                        else:
+                            buf = ctypes.create_string_buffer(1232 + 16)
+                            addr = ctypes.addressof(buf) + 16
+                            addr -= addr % 16
+                            ctypes.c_uint32.from_address(addr + 0x30).value = 0x100001
+                            if not kernel.GetThreadContext(thread, ctypes.c_void_p(addr)):
+                                context_failures += 1
+                            else:
+                                rip = ctypes.c_uint64.from_address(addr + 0xF8).value
+                                rsp = ctypes.c_uint64.from_address(addr + 0x98).value
+                                names = []
+                                top = module_at(ranges, rip)
+                                if top:
+                                    names.append(top)
+                                raw = ctypes.create_string_buffer(24 * 8)
+                                read = ctypes.c_size_t()
+                                if kernel.ReadProcessMemory(
+                                    process, ctypes.c_void_p(rsp), raw, ctypes.sizeof(raw), ctypes.byref(read)
+                                ):
+                                    for i in range(read.value // 8):
+                                        slot = ctypes.c_uint64.from_buffer(raw, i * 8).value
+                                        name = module_at(ranges, slot)
+                                        if name and (not names or names[-1] != name):
+                                            names.append(name)
+                                interesting = next(
+                                    (n for n in names if n.lower() not in {"ntdll.dll", "kernel32.dll", "kernelbase.dll"}),
+                                    names[0] if names else None,
+                                )
+                                if interesting:
+                                    counts[interesting] = counts.get(interesting, 0) + 1
+                                    samples += 1
+                            kernel.ResumeThread(thread)
+                    finally:
+                        kernel.CloseHandle(thread)
+            time.sleep(0.015)
+    finally:
+        kernel.CloseHandle(process)
+    print(
+        json.dumps(
+            {
+                "samples": samples,
+                "modules": counts,
+                "open_thread_failures": open_thread_failures,
+                "suspend_failures": suspend_failures,
+                "context_failures": context_failures,
+            },
+            sort_keys=True,
+        ),
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

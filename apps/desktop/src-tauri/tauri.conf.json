@@ -10,18 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "title": "OmniView",
-        "width": 1180,
-        "height": 780,
-        "minWidth": 760,
-        "minHeight": 520,
-        "resizable": true,
-        "decorations": false,
-        "shadow": true
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self' omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; font-src 'self' data: blob: omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; img-src 'self' data: blob: omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none';"
     }
@@ -29,7 +18,10 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "resources": ["resources/pdfium.dll"],
+    "resources": {
+      "resources/pdfium.dll": "resources/pdfium.dll",
+      "../../../locales": "locales"
+    },
     "fileAssociations": [
       {
         "ext": ["pdf"],

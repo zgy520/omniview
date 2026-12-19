@@ -1,7 +1,7 @@
 //! System tray residency: the icon, its localized menu and the quit handshake.
 //!
-//! The shell keeps no dictionaries. The frontend renders the texts in the active language and
-//! hands them over through `tray_set_labels`; the first call creates the icon.
+//! The native home creates the icon from the same dictionary keys the frontend later replaces
+//! through `tray_set_labels`. The shell does not keep its own translations.
 
 use crate::commands::snapshot::launch_system_snapshot_overlay;
 use crate::state::{release_shell_resources, EVENT_QUIT_REQUESTED, MAIN_WINDOW_LABEL};
@@ -42,7 +42,9 @@ pub(crate) fn show_main_window(app: &AppHandle) {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
+        return;
     }
+    crate::native_home::show_home();
 }
 
 /// Creates the tray icon on first use; later calls only replace its texts.
@@ -133,6 +135,11 @@ fn capture_from_tray(app: AppHandle) {
 /// Asks the frontend to save reading state and call `window_close`. The watchdog covers a
 /// WebView that can no longer answer, so "Quit" always ends the process.
 fn request_quit(app: &AppHandle) {
+    if app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
+        release_shell_resources(app);
+        app.exit(0);
+        return;
+    }
     let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_QUIT_REQUESTED, ());
     let app = app.clone();
     let _ = std::thread::Builder::new()
