@@ -580,6 +580,7 @@
     "md_large_notice": "大 Markdown 文档已触达分段索引上限，请切换源码视图查看完整内容。",
     "md_chunked_mode": "分段浏览",
     "md_preview_mode": "返回预览",
+    "md_chunk_load_failed": "无法加载文档的这一部分。",
     "print_button": "打印",
     "print_title": "打印文本与源码",
     "print_scope_doc": "全文（自第 1 行起）",

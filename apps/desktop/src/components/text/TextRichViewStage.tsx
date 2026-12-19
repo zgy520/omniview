@@ -16,6 +16,7 @@ export interface TextRichViewStageProps {
   fileSize: number;
   fontSize: number;
   markdownHtml: string;
+  markdownRevision?: number;
   mdWidthMode: MarkdownWidthMode;
   mdTocOpen: boolean;
   mdRestoreTarget: MarkdownReaderTarget | null;
@@ -93,6 +94,7 @@ function renderRichView({
   fileSize,
   fontSize,
   markdownHtml,
+  markdownRevision,
   mdWidthMode,
   mdTocOpen,
   mdRestoreTarget,
@@ -131,6 +133,7 @@ function renderRichView({
         <MarkdownViewerPane
           docId={docId}
           html={markdownHtml}
+          contentRevision={markdownRevision}
           fontSize={fontSize}
           widthMode={mdWidthMode}
           tocOpen={mdTocOpen}

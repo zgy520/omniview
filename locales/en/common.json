@@ -580,6 +580,7 @@
     "md_large_notice": "Large Markdown document truncated at index limit; switch to source view to inspect the full file.",
     "md_chunked_mode": "Chunked view",
     "md_preview_mode": "Preview",
+    "md_chunk_load_failed": "Could not load this part of the document.",
     "print_button": "Print",
     "print_title": "Print text document",
     "print_scope_doc": "Document (from line 1)",

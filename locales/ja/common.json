@@ -580,6 +580,7 @@
     "md_large_notice": "大きな Markdown 文書はインデックス上限で切り詰められました。全文はソース表示で確認してください。",
     "md_chunked_mode": "分割表示",
     "md_preview_mode": "プレビューに戻る",
+    "md_chunk_load_failed": "ドキュメントのこの部分を読み込めませんでした。",
     "print_button": "印刷",
     "print_title": "テキストとソースを印刷",
     "print_scope_doc": "文書全体（1行目から）",

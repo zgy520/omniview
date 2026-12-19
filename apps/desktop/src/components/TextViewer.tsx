@@ -2486,6 +2486,7 @@ export function TextViewer({
             fileSize={info?.file_size ?? tab.metadata.size_bytes ?? 0}
             fontSize={fontSize}
             markdownHtml={richViews.markdownHtml}
+            markdownRevision={richViews.markdownRevision}
             mdWidthMode={richViews.mdWidthMode}
             mdTocOpen={richViews.mdTocOpen}
             mdRestoreTarget={richViews.mdRestore?.target ?? null}

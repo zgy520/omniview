@@ -71,6 +71,29 @@ describe('C1 core utilities (MD-02, DOC-01, XLS-02, XLS-03)', () => {
     expect(cache.get(0, 2)).toBe('fresh');
   });
 
+  it('pins the visible window against LRU eviction and keeps oversize blocks resident', () => {
+    const cache = new EpochChunkCache(1, 2048);
+    const chunk = (ch: string) => ch.repeat(500); // 1000 bytes each
+    cache.pin([0, 1]);
+    expect(cache.set(0, chunk('a'), 1)).toBe(true);
+    expect(cache.set(1, chunk('b'), 1)).toBe(true);
+    // Over budget, but both entries are pinned (visible): neither is evicted.
+    expect(cache.set(2, chunk('c'), 1)).toBe(true);
+    expect(cache.get(0, 1)).toBe(chunk('a'));
+    expect(cache.get(1, 1)).toBe(chunk('b'));
+    // Once the window moves on, trim releases the unpinned entries.
+    cache.pin([2]);
+    cache.trim();
+    expect(cache.get(0, 1)).toBeNull();
+    expect(cache.get(2, 1)).toBe(chunk('c'));
+
+    // A single block larger than the whole budget is resident, not rejected:
+    // rejecting it would blank the window and refetch in a loop.
+    const oversize = 'z'.repeat(5000);
+    expect(cache.set(3, oversize, 1)).toBe(true);
+    expect(cache.get(3, 1)).toBe(oversize);
+  });
+
   it('projects spreadsheet physical_row <-> view_row with frozen header, stable sort, filters, merge guard, and reset', () => {
     const rows = [
       ['Team', 'City', 'Score'], // frozen header row 0

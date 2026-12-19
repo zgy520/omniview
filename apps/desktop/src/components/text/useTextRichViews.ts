@@ -103,6 +103,13 @@ export function useTextRichViews({
   const [markdownHtml, setMarkdownHtml] = useState<string>('');
   const markdownHtmlRef = useRef(markdownHtml);
   markdownHtmlRef.current = markdownHtml;
+  // Bumped whenever the document content may have changed (external edit, encoding
+  // switch, re-entry), even when the capped preview HTML is byte-identical: the
+  // chunked reader re-indexes on this signal instead of serving a stale index.
+  const [markdownRevision, setMarkdownRevision] = useState(0);
+  const bumpMarkdownRevision = useCallback(() => {
+    setMarkdownRevision((n) => n + 1);
+  }, []);
   const [mdTocOpen, setMdTocOpen] = useState<boolean>(initialMdTocOpen ?? false);
   const [mdWidthMode, setMdWidthMode] = useState<MarkdownWidthMode>(() => {
     if (initialMdWidthMode) {
@@ -456,6 +463,7 @@ export function useTextRichViews({
         if (html === null || isCancelled()) return;
         enterReaderAt(target);
         setMarkdownHtml(html);
+        bumpMarkdownRevision();
         setViewMode('markdown');
       }
       if (effectiveMode === 'ignore_rules' && isIgnoreTab) {
@@ -498,6 +506,7 @@ export function useTextRichViews({
       }
     },
     [
+      bumpMarkdownRevision,
       enterReaderAt,
       fetchMarkdownHtml,
       loadFullIgnoreText,
@@ -519,6 +528,7 @@ export function useTextRichViews({
         if (html === null) return true;
         if (anchor) requestMdRestore({ kind: 'anchor', anchor });
         setMarkdownHtml(html);
+        bumpMarkdownRevision();
         return true;
       }
       if (viewMode === 'json_tree') {
@@ -543,6 +553,7 @@ export function useTextRichViews({
       return false;
     },
     [
+      bumpMarkdownRevision,
       codeOutlineOpen,
       fetchMarkdownHtml,
       loadFullIgnoreText,
@@ -577,8 +588,10 @@ export function useTextRichViews({
     if (html === null || !accept()) return;
     enterReaderAt(target);
     setMarkdownHtml(html);
+    bumpMarkdownRevision();
     setViewMode('markdown');
   }, [
+    bumpMarkdownRevision,
     cancelMarkdownRequest,
     docId,
     enterReaderAt,
@@ -613,13 +626,19 @@ export function useTextRichViews({
         return;
       }
       pendingRefresh = false;
-      // Saved again without a visible change: keep the rendered page as it is.
-      if (html === markdownHtmlRef.current) return;
+      // Saved again without a visible change: keep the rendered page as it is, but
+      // still signal the revision — the change may sit beyond the preview cap,
+      // where only the chunked reader would otherwise keep serving stale blocks.
+      if (html === markdownHtmlRef.current) {
+        bumpMarkdownRevision();
+        return;
+      }
       // Edited content may shift blocks: an anchor that no longer matches falls back to its line.
       requestMdRestore(
         anchor ? { kind: 'anchor', anchor } : { kind: 'line', line: startLineRef.current },
       );
       setMarkdownHtml(html);
+      bumpMarkdownRevision();
     };
     const unsubscribePoll = subscribeTextTailPoll((pollDocId, resp, pollOrigin) => {
       if (!active || pollDocId !== docId || pollOrigin === origin || resp.kind === 'unchanged') {
@@ -661,7 +680,7 @@ export function useTextRichViews({
       unsubscribePoll();
       unregisterOwner();
     };
-  }, [docId, fetchMarkdownHtml, requestMdRestore, viewMode, canPollMarkdown]);
+  }, [bumpMarkdownRevision, docId, fetchMarkdownHtml, requestMdRestore, viewMode, canPollMarkdown]);
 
   const handleToggleJsonTree = useCallback(async () => {
     if (viewMode === 'json_tree') {
@@ -707,6 +726,7 @@ export function useTextRichViews({
 
   return {
     markdownHtml,
+    markdownRevision,
     mdTocOpen,
     setMdTocOpen,
     mdWidthMode,

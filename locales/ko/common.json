@@ -580,6 +580,7 @@
     "md_large_notice": "대용량 Markdown 문서가 인덱스 한도에서 잘렸습니다. 전체 내용은 소스 보기에서 확인하세요.",
     "md_chunked_mode": "분할 보기",
     "md_preview_mode": "미리보기로 돌아가기",
+    "md_chunk_load_failed": "문서의 이 부분을 불러올 수 없습니다。",
     "print_button": "인쇄",
     "print_title": "텍스트 및 소스 인쇄",
     "print_scope_doc": "전체 문서(1행부터)",

@@ -28,6 +28,7 @@ import {
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { MarkdownTocPanel, type MarkdownTocItem } from './MarkdownTocPanel';
+import { useCtrlWheelZoom } from '../../hooks/useCtrlWheelZoom';
 import { MarkdownChunkedView } from './MarkdownChunkedView';
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import { resolveMarkdownAnchor } from './utils/markdownAnchors';
@@ -134,6 +135,11 @@ interface ArticleIndex {
 interface MarkdownViewerPaneProps {
   docId: number;
   html: string;
+  /**
+   * Content revision signal (external edit / encoding switch), forwarded to the
+   * chunked reader so it re-indexes even when the capped preview HTML is unchanged.
+   */
+  contentRevision?: number;
   fontSize: number;
   widthMode: MarkdownWidthMode;
   tocOpen: boolean;
@@ -166,6 +172,7 @@ interface MarkdownViewerPaneProps {
 export function MarkdownViewerPane({
   docId,
   html,
+  contentRevision = 0,
   fontSize,
   widthMode,
   tocOpen,
@@ -223,10 +230,16 @@ export function MarkdownViewerPane({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [isTruncatedLarge, setIsTruncatedLarge] = useState(false);
   const [chunkedMode, setChunkedMode] = useState(false);
+  // Preview position captured when entering the chunked reader, restored on return
+  // (the preview article unmounts while chunked, so its scroll offset is lost).
+  const chunkReturnRef = useRef<{ anchor: MarkdownReaderAnchor | null; scrollTop: number } | null>(
+    null,
+  );
   const [previewLineCount, setPreviewLineCount] = useState(2000);
 
   useEffect(() => {
     setChunkedMode(false);
+    chunkReturnRef.current = null;
   }, [docId]);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt: string } | null>(null);
   const lightboxRef = useRef<HTMLDivElement | null>(null);
@@ -384,32 +397,9 @@ export function MarkdownViewerPane({
     selection.addRange(range);
   }, []);
 
-  useEffect(() => {
-    const viewport = scrollRef.current;
-    if (!viewport) return;
-    let pixels = 0;
-    let lastTime = 0;
-    const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey || event.shiftKey || event.altKey || event.metaKey ||
-          Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
-        pixels = 0;
-        return;
-      }
-      // Handle zoom here, including at the size limits, before WebView2 can zoom the shell.
-      event.preventDefault();
-      if (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL) {
-        // Smooth wheels may send a burst of tiny deltas for a single notch.
-        if (pixels * event.deltaY < 0 || event.timeStamp - lastTime > 250) pixels = 0;
-        pixels += event.deltaY;
-        lastTime = event.timeStamp;
-        if (Math.abs(pixels) < 24) return;
-      }
-      pixels = 0;
-      onAdjustFontSize(event.deltaY < 0 ? 1 : -1);
-    };
-    viewport.addEventListener('wheel', onWheel, { passive: false });
-    return () => viewport.removeEventListener('wheel', onWheel);
-  }, [docId, onAdjustFontSize]);
+  // Ctrl+wheel zoom; re-attached whenever the preview viewport remounts
+  // (returning from the chunked reader replaces the scroll element).
+  useCtrlWheelZoom(scrollRef, onAdjustFontSize, [docId, onAdjustFontSize, chunkedMode]);
 
   // Dismiss image lightbox on Escape
   useEffect(() => {
@@ -421,6 +411,10 @@ export function MarkdownViewerPane({
   }, [lightboxImg]);
 
   useEffect(() => {
+    // The preview article is unmounted in chunked mode: keep the outline and banner
+    // state as they are (an external edit must not clear them, and the banner is the
+    // way back). Returning to the preview re-runs this hydration from scratch.
+    if (chunkedMode) return;
     const article = articleRef.current;
     if (!article) {
       setTocItems([]);
@@ -718,6 +712,7 @@ export function MarkdownViewerPane({
     rememberPosition,
     scrollToElement,
     setProgress,
+    chunkedMode,
   ]);
 
   // Consent is recorded only after the Rust proxy confirms the allowlist entry; a failed
@@ -742,6 +737,9 @@ export function MarkdownViewerPane({
 
   // Remote images: a placeholder each until the reader opts in, then `https:` images load.
   useEffect(() => {
+    // Chunked mode unmounts the preview article; keep the remote-image banner state
+    // until the preview returns and this effect recounts on the fresh article.
+    if (chunkedMode) return;
     const article = articleRef.current;
     if (!article) {
       setRemoteImageCount(0);
@@ -846,7 +844,7 @@ export function MarkdownViewerPane({
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [allowHostsForDoc, docId, html, remoteConsentTick, t]);
+  }, [allowHostsForDoc, docId, html, remoteConsentTick, t, chunkedMode]);
 
   const handleLoadRemoteImages = useCallback(() => {
     if (blockedRemoteHosts.length > 0) {
@@ -890,7 +888,7 @@ export function MarkdownViewerPane({
     }
     const timer = window.setTimeout(run, READER_SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [html, searchQuery, caseSensitive, useRegex, activateHit]);
+  }, [html, searchQuery, caseSensitive, useRegex, activateHit, chunkedMode]);
 
   // Highlights are registered for the whole page: they go with the reader, as do the corrections
   // of a jump still settling.
@@ -935,8 +933,19 @@ export function MarkdownViewerPane({
   useEffect(() => {
     const scroller = scrollRef.current;
     const article = articleRef.current;
-    const target = restoreTargetRef.current;
-    if (!scroller || !article || !target || !html) return;
+    if (!scroller || !article || !html) return;
+    // Returning from the chunked reader restores the spot the preview was left at,
+    // ahead of the (older) restore target from when the reader was entered.
+    const chunkReturn = chunkedMode ? null : chunkReturnRef.current;
+    if (chunkReturn) chunkReturnRef.current = null;
+    if (chunkReturn && !chunkReturn.anchor) {
+      if (chunkReturn.scrollTop > 0) scroller.scrollTop = chunkReturn.scrollTop;
+      return;
+    }
+    const target: MarkdownReaderTarget | null = chunkReturn?.anchor
+      ? { kind: 'anchor', anchor: chunkReturn.anchor }
+      : restoreTargetRef.current;
+    if (!target) return;
 
     let active = true;
     let appliedTop: number | null = null;
@@ -1035,7 +1044,7 @@ export function MarkdownViewerPane({
     window.addEventListener('keydown', stop, true);
     timer = window.setTimeout(stop, RESTORE_PIN_MS);
     return stop;
-  }, [html, restoreKey, getArticleIndex]);
+  }, [html, restoreKey, getArticleIndex, chunkedMode]);
 
   // Reader shortcuts: Alt+Left / Alt+Right step through jumps, Ctrl+A selects the article only
   // and Ctrl+P prints it. The mouse back / forward buttons step too. All of them are kept from
@@ -1205,6 +1214,10 @@ export function MarkdownViewerPane({
     });
   };
 
+  useEffect(() => {
+    if (!chunkedMode) updateScrollIndicators();
+  }, [chunkedMode, updateScrollIndicators]);
+
   const onTocChangeRef = useRef(onTocChange);
   onTocChangeRef.current = onTocChange;
 
@@ -1245,7 +1258,15 @@ export function MarkdownViewerPane({
               type="button"
               data-testid="md-open-chunked-btn"
               aria-pressed={chunkedMode}
-              onClick={() => setChunkedMode((prev) => !prev)}
+              onClick={() => {
+                if (!chunkedMode) {
+                  chunkReturnRef.current = {
+                    anchor: measureAnchor(),
+                    scrollTop: scrollRef.current?.scrollTop ?? 0,
+                  };
+                }
+                setChunkedMode((prev) => !prev);
+              }}
               className={`ov-btn-ghost border border-[var(--ov-border)] px-2 text-[11px] ${chunkedMode ? 'ov-btn-ghost-active' : ''}`}
             >
               {chunkedMode ? t('text_viewer.md_preview_mode') : t('text_viewer.md_chunked_mode')}
@@ -1355,7 +1376,17 @@ export function MarkdownViewerPane({
           />
         )}
         {chunkedMode ? (
-          <MarkdownChunkedView docId={docId} />
+          <MarkdownChunkedView
+            docId={docId}
+            contentRevision={contentRevision}
+            fontSize={fontSize}
+            widthMode={widthMode}
+            alertTitles={alertTitles}
+            docUri={docUri}
+            onOpenUri={onOpenUri}
+            onRevealUri={onRevealUri}
+            onAdjustFontSize={onAdjustFontSize}
+          />
         ) : (
           <div
             ref={scrollRef}

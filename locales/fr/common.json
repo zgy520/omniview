@@ -580,6 +580,7 @@
     "md_large_notice": "Document Markdown volumineux tronqué à la limite d’index ; passez en vue source pour tout consulter.",
     "md_chunked_mode": "Vue par blocs",
     "md_preview_mode": "Aperçu",
+    "md_chunk_load_failed": "Impossible de charger cette partie du document.",
     "print_button": "Imprimer",
     "print_title": "Imprimer le texte / code",
     "print_scope_doc": "Document (à partir de la ligne 1)",

@@ -72,6 +72,8 @@ export class EpochChunkCache {
   private epoch: number;
   private totalBytes = 0;
   private entries = new Map<number, EpochChunkCacheEntry>();
+  /** Blocks in the mounted window: never evicted, so a visible block cannot go blank. */
+  private pinned = new Set<number>();
 
   constructor(initialEpoch = 0, maxBytes = MAX_CHUNK_CACHE_BYTES) {
     this.epoch = initialEpoch;
@@ -97,6 +99,28 @@ export class EpochChunkCache {
     this.totalBytes = 0;
   }
 
+  /** Replaces the pinned (mounted-window) set; pinned entries survive eviction and trim. */
+  pin(blockIds: Iterable<number>): void {
+    this.pinned = new Set(blockIds);
+  }
+
+  /** Evicts least-recently-used unpinned entries until the cache fits its byte budget. */
+  trim(): void {
+    while (this.totalBytes > this.maxBytes) {
+      if (!this.evictOldestUnpinned()) break;
+    }
+  }
+
+  private evictOldestUnpinned(except?: number): boolean {
+    for (const [key, entry] of this.entries) {
+      if (key === except || this.pinned.has(key)) continue;
+      this.entries.delete(key);
+      this.totalBytes -= entry.bytes;
+      return true;
+    }
+    return false;
+  }
+
   get(blockId: number, epoch = this.epoch): string | null {
     if (epoch !== this.epoch) return null;
     const hit = this.entries.get(blockId);
@@ -114,13 +138,11 @@ export class EpochChunkCache {
       this.totalBytes -= prev.bytes;
       this.entries.delete(blockId);
     }
-    if (bytes > this.maxBytes) return false;
-    while (this.totalBytes + bytes > this.maxBytes && this.entries.size > 0) {
-      const oldestKey = this.entries.keys().next().value;
-      if (oldestKey === undefined) break;
-      const oldest = this.entries.get(oldestKey);
-      this.entries.delete(oldestKey);
-      if (oldest) this.totalBytes -= oldest.bytes;
+    // A single block larger than the whole budget still stays resident: rejecting it
+    // would leave the mounted window blank and refetching it would loop forever.
+    // The budget bounds everything else; pinned (visible) entries are kept as well.
+    while (this.totalBytes + bytes > this.maxBytes) {
+      if (!this.evictOldestUnpinned(blockId)) break;
     }
     this.entries.set(blockId, { epoch, html, bytes });
     this.totalBytes += bytes;

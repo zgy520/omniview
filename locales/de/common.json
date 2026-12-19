@@ -580,6 +580,7 @@
     "md_large_notice": "Großes Markdown-Dokument am Indexlimit gekürzt; für die vollständige Datei zur Quellansicht wechseln.",
     "md_chunked_mode": "Abschnittsansicht",
     "md_preview_mode": "Vorschau",
+    "md_chunk_load_failed": "Dieser Teil des Dokuments konnte nicht geladen werden.",
     "print_button": "Drucken",
     "print_title": "Text und Quellcode drucken",
     "print_scope_doc": "Dokument (ab Zeile 1)",
