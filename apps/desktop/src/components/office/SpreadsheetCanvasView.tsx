@@ -1080,16 +1080,18 @@ export function SpreadsheetCanvasView({
         // Ensure scroll sync effect repositions the DOM scroller after the new sheet bounds load.
         initialScrollSyncedRef.current = false;
       }
-      onStateChange(
-        {
-          sheetIndex: nextSheetIndex,
-          selectedRow: target.row,
-          selectedCol: target.col,
-          scrollRowStart: target.scrollRowStart,
-          scrollColStart: target.scrollColStart,
-        },
-        target.action,
-      );
+      const nextState = {
+        sheetIndex: nextSheetIndex,
+        selectedRow: target.row,
+        selectedCol: target.col,
+        scrollRowStart: target.scrollRowStart,
+        scrollColStart: target.scrollColStart,
+      };
+      if (target.action !== undefined) {
+        onStateChange(nextState, target.action);
+      } else {
+        onStateChange(nextState);
+      }
     },
     [onStateChange],
   );
