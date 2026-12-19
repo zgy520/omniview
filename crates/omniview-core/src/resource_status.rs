@@ -231,6 +231,31 @@ fn source_changed() -> AppError {
     AppError::resource_status_error("source_changed", true)
 }
 
+/// Structured reasons meaning an on-demand read was blocked because the
+/// adopted source could not be verified as the same readable object. These
+/// are the only resource-status reasons the asset protocol may expose to the
+/// frontend; arbitrary error params must never cross that boundary.
+pub const BLOCKED_SOURCE_REASONS: [&str; 4] = [
+    "source_changed",
+    "missing",
+    "sharing_violation",
+    "access_denied",
+];
+
+/// Returns the allow-listed blocked-source reason carried by `err`, if any.
+pub fn blocked_source_reason(err: &AppError) -> Option<&'static str> {
+    let reason = err.params.get("reason").and_then(|v| v.as_str())?;
+    BLOCKED_SOURCE_REASONS
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == reason)
+}
+
+/// True when `err` is a blocked-source error (see [`BLOCKED_SOURCE_REASONS`]).
+pub fn is_blocked_source_error(err: &AppError) -> bool {
+    blocked_source_reason(err).is_some()
+}
+
 /// Verifies that `current` can safely continue the adopted `baseline`.
 ///
 /// This is a continuous-read permission check, not merely a difference
@@ -601,5 +626,18 @@ mod tests {
         }));
         assert!(snapshot.open_reader().is_ok());
         assert!(snapshot.open_seekable_reader().is_ok());
+    }
+    #[test]
+    fn blocked_source_reason_is_allow_listed() {
+        for reason in BLOCKED_SOURCE_REASONS {
+            let err = AppError::resource_status_error(reason, true);
+            assert_eq!(blocked_source_reason(&err), Some(reason));
+            assert!(is_blocked_source_error(&err));
+        }
+        for reason in ["io_error", "cancelled", "plugin_worker_crashed"] {
+            let err = AppError::resource_status_error(reason, true);
+            assert_eq!(blocked_source_reason(&err), None);
+            assert!(!is_blocked_source_error(&err));
+        }
     }
 }

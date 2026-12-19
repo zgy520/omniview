@@ -1,11 +1,29 @@
 use crate::remote_image::{ensure_remote_image_doc, fetch_allowed_remote_image};
 use crate::state::AppState;
+use omniview_core::{blocked_source_reason, AppError};
 use std::sync::Arc;
 use tauri::{http::Response, Manager, UriSchemeContext, UriSchemeResponder};
 
 fn empty_404() -> Response<Vec<u8>> {
     Response::builder()
         .status(404)
+        .body(Vec::<u8>::new())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+/// Asset reads cannot return the structured AppError envelope. Preserve only
+/// the allow-listed blocked-source reason so fetch-based viewers can notify
+/// the external-change registry; all other failures remain an opaque 404.
+fn asset_error_response(err: &AppError) -> Response<Vec<u8>> {
+    let Some(reason) = blocked_source_reason(err) else {
+        return empty_404();
+    };
+    Response::builder()
+        .status(409)
+        .header("X-Omniview-Error-Reason", reason)
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Expose-Headers", "X-Omniview-Error-Reason")
+        .header("Cache-Control", "no-store")
         .body(Vec::<u8>::new())
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
@@ -114,7 +132,8 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
                 .header("Cache-Control", cache_control)
                 .body(asset.bytes.to_vec())
                 .unwrap_or_else(|_| Response::new(Vec::new())),
-            Some(Err(_)) | None => empty_404(),
+            Some(Err(err)) => asset_error_response(&err),
+            None => empty_404(),
         };
         responder.respond(resp);
     });
@@ -223,7 +242,8 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
                         .unwrap_or_else(|_| Response::new(Vec::new()))
                 }
             }
-            Some(Err(_)) | None => empty_404(),
+            Some(Err(err)) => asset_error_response(&err),
+            None => empty_404(),
         };
         responder.respond(resp);
     });
@@ -232,9 +252,10 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::{
-        asset_cache_control, epub_cache_control, is_internal_only_asset_path, parse_byte_range,
-        parse_remote_image_query,
+        asset_cache_control, asset_error_response, epub_cache_control, is_internal_only_asset_path,
+        parse_byte_range, parse_remote_image_query,
     };
+    use omniview_core::AppError;
 
     #[test]
     fn blocks_internal_pdf_print_and_attachment_protocol_routes() {
@@ -245,6 +266,34 @@ mod tests {
         assert!(!is_internal_only_asset_path("/pdf/1/page/0"));
         assert!(!is_internal_only_asset_path("/image/1/full"));
         assert!(!is_internal_only_asset_path("/pdf//attachment/0"));
+    }
+
+    #[test]
+    fn asset_errors_expose_only_blocked_source_reasons() {
+        for reason in [
+            "source_changed",
+            "missing",
+            "sharing_violation",
+            "access_denied",
+        ] {
+            let resp = asset_error_response(&AppError::resource_status_error(reason, true));
+            assert_eq!(resp.status(), 409);
+            assert_eq!(
+                resp.headers()
+                    .get("x-omniview-error-reason")
+                    .and_then(|v| v.to_str().ok()),
+                Some(reason)
+            );
+            assert_eq!(
+                resp.headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+        }
+        let resp = asset_error_response(&AppError::resource_status_error("io_error", true));
+        assert_eq!(resp.status(), 404);
+        assert!(resp.headers().get("x-omniview-error-reason").is_none());
     }
 
     #[test]

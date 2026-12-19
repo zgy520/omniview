@@ -21,6 +21,7 @@ import type {
   MdChunkRenderResult,
 } from '../types/text';
 import { buildCsvWindowUrl, buildMarkdownHtmlUrl } from './assets';
+import { notifyBlockedSourceFromResponse } from './externalChangeRegistry';
 import type { CsvWindowArgs, CsvWindowBody } from '../generated/text';
 import { invokeDesktopCommand, invokeDocumentAction } from './contractClient';
 import { DESKTOP_COMMANDS } from '../generated/desktop/text';
@@ -76,7 +77,10 @@ export const textClient = {
   async textCsvWindow(docId: number, args: CsvWindowArgs, requestId: number, signal: AbortSignal) {
     const meta = await invokeDocumentAction(docId, 'text.csv_window', args, requestId);
     const response = await fetch(buildCsvWindowUrl(docId, meta.asset_id), { cache: 'no-store', signal });
-    if (!response.ok) throw new Error(`csv-window ${response.status}`);
+    if (!response.ok) {
+      notifyBlockedSourceFromResponse(docId, response);
+      throw new Error(`csv-window ${response.status}`);
+    }
     const body: CsvWindowBody = await response.json();
     return { ...meta, ...body };
   },
@@ -119,6 +123,7 @@ export const textClient = {
       signal: opts.signal,
     });
     if (!resp.ok) {
+      notifyBlockedSourceFromResponse(docId, resp);
       throw new MarkdownRenderUnavailableError(resp.status);
     }
     return resp.text();

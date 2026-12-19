@@ -11,6 +11,7 @@ import type {
   SheetSearchResponse,
 } from '../types/office';
 import { buildOfficeDocxHtmlUrl } from './assets';
+import { notifyBlockedSourceFromResponse } from './externalChangeRegistry';
 import { invokeDocumentAction } from './contractClient';
 
 export class OfficeRenderUnavailableError extends Error {
@@ -37,6 +38,7 @@ export const officeClient = {
       signal: opts.signal,
     });
     if (!resp.ok) {
+      notifyBlockedSourceFromResponse(docId, resp);
       throw new OfficeRenderUnavailableError(resp.status);
     }
     return resp.text();

@@ -8,8 +8,7 @@ import type {
   RecentFileSummary,
 } from '../types/core';
 import { encodeEphemeralPayload } from '../utils/clipboardPreview';
-import { isAppError } from '../utils/appError';
-import { notifySourceChangedBlocked } from './externalChangeRegistry';
+import { notifyBlockedSourceFromError } from './externalChangeRegistry';
 import { isTauriRuntime } from './transport';
 import { invokeCoreCommand } from './coreContractClient';
 
@@ -114,14 +113,7 @@ export const docClient = {
         requestId,
       });
     } catch (err) {
-      if (
-        isAppError(err) &&
-        err.params !== null &&
-        typeof err.params === 'object' &&
-        (err.params as Record<string, unknown>).reason === 'source_changed'
-      ) {
-        notifySourceChangedBlocked(docId);
-      }
+      notifyBlockedSourceFromError(docId, err);
       throw err;
     }
   },

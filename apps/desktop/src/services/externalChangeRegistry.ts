@@ -1,5 +1,29 @@
 export type ExternalChangeOwner = 'tail' | 'markdown_refresh';
 
+/** Allow-listed reasons for a blocked on-demand source read (FILE-04). */
+export const BLOCKED_SOURCE_REASONS = [
+  'source_changed',
+  'missing',
+  'sharing_violation',
+  'access_denied',
+] as const;
+export type BlockedSourceReason = (typeof BLOCKED_SOURCE_REASONS)[number];
+export const ASSET_ERROR_REASON_HEADER = 'x-omniview-error-reason';
+
+export function blockedSourceReason(value: unknown): BlockedSourceReason | null {
+  return typeof value === 'string' &&
+    (BLOCKED_SOURCE_REASONS as readonly string[]).includes(value)
+    ? (value as BlockedSourceReason)
+    : null;
+}
+
+export function blockedSourceReasonFromError(err: unknown): BlockedSourceReason | null {
+  if (!err || typeof err !== 'object') return null;
+  const params = (err as { params?: unknown }).params;
+  if (!params || typeof params !== 'object') return null;
+  return blockedSourceReason((params as Record<string, unknown>).reason);
+}
+
 const ownerMap = new Map<number, { owner: ExternalChangeOwner; token: symbol }>();
 const blockedListeners = new Set<(docId: number) => void>();
 
@@ -29,12 +53,28 @@ export function getExternalChangeOwner(docId: number): ExternalChangeOwner | nul
 
 /**
  * Notifies subscribers that a document read/action was rejected because the
- * underlying source could no longer be verified as unchanged (`source_changed`).
+ * adopted source could not be verified as the same readable object.
  */
 export function notifySourceChangedBlocked(docId: number): void {
   for (const listener of blockedListeners) {
     listener(docId);
   }
+}
+
+/** Notify from a structured invoke error; returns whether it was blocked-source. */
+export function notifyBlockedSourceFromError(docId: number, err: unknown): boolean {
+  if (!blockedSourceReasonFromError(err)) return false;
+  notifySourceChangedBlocked(docId);
+  return true;
+}
+
+/** Notify from an asset-protocol response carrying the allow-listed reason header. */
+export function notifyBlockedSourceFromResponse(docId: number, resp: Response): boolean {
+  if (resp.ok || !blockedSourceReason(resp.headers.get(ASSET_ERROR_REASON_HEADER))) {
+    return false;
+  }
+  notifySourceChangedBlocked(docId);
+  return true;
 }
 
 export function subscribeSourceChangedBlocked(

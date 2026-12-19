@@ -9,9 +9,12 @@ import {
 } from '../hooks/useExternalChangeMonitor';
 import { docClient } from '../services/docClient';
 import {
+  ASSET_ERROR_REASON_HEADER,
+  notifyBlockedSourceFromResponse,
   notifySourceChangedBlocked,
   registerExternalChangeOwner,
   resetExternalChangeRegistryForTests,
+  subscribeSourceChangedBlocked,
 } from '../services/externalChangeRegistry';
 import type { DocOpenResponse } from '../types/core';
 
@@ -338,6 +341,58 @@ describe('externalChangeMonitor (FILE-02)', () => {
       );
     });
     unmount();
+  });
+
+  it('emits blocked-source signal for missing, sharing, and access errors', async () => {
+    const blocked: number[] = [];
+    const unsubscribe = subscribeSourceChangedBlocked((docId) => blocked.push(docId));
+    for (const [index, reason] of ['missing', 'sharing_violation', 'access_denied'].entries()) {
+      const appError = {
+        code: 'INTERNAL_ERROR',
+        recoverable: true,
+        params: { reason },
+      };
+      vi.mocked(invoke).mockRejectedValueOnce(appError);
+      await expect(docClient.docInvoke(20 + index, 'pdf.get_page_text', {})).rejects.toBe(appError);
+    }
+    const ioError = {
+      code: 'INTERNAL_ERROR',
+      recoverable: true,
+      params: { reason: 'io_error' },
+    };
+    vi.mocked(invoke).mockRejectedValueOnce(ioError);
+    await expect(docClient.docInvoke(99, 'pdf.get_page_text', {})).rejects.toBe(ioError);
+    expect(blocked).toEqual([20, 21, 22]);
+    unsubscribe();
+  });
+
+  it('emits blocked-source signal only for allow-listed asset response reasons', () => {
+    const blocked: number[] = [];
+    const unsubscribe = subscribeSourceChangedBlocked((docId) => blocked.push(docId));
+    for (const [index, reason] of [
+      'source_changed',
+      'missing',
+      'sharing_violation',
+      'access_denied',
+    ].entries()) {
+      const resp = new Response(null, {
+        status: 409,
+        headers: { [ASSET_ERROR_REASON_HEADER]: reason },
+      });
+      expect(notifyBlockedSourceFromResponse(30 + index, resp)).toBe(true);
+    }
+    expect(
+      notifyBlockedSourceFromResponse(
+        99,
+        new Response(null, {
+          status: 409,
+          headers: { [ASSET_ERROR_REASON_HEADER]: 'io_error' },
+        }),
+      ),
+    ).toBe(false);
+    expect(notifyBlockedSourceFromResponse(100, new Response('ok', { status: 200 }))).toBe(false);
+    expect(blocked).toEqual([30, 31, 32, 33]);
+    unsubscribe();
   });
 
   it('renders only the leaf filename and passes layout guard with very long names', () => {

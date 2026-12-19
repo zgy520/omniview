@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildPdfPageAssetUrl, engineClient, nextEngineRequestId } from '../../services/engineClient';
+import { notifyBlockedSourceFromResponse } from '../../services/externalChangeRegistry';
 import type { PdfContentBox, PdfPageMetric } from '../../types/pdf';
 import { DISMISS_PRIORITY, registerDismissible, registerDocumentKeyHandler } from '../../utils/shortcut';
 import { IconClose, IconMinus, IconPlus } from '../Icons';
@@ -8,7 +9,7 @@ import { transformRectForRotation, type PdfRotation } from './pdfGeometry';
 
 const LIMIT = 16 * 1024 * 1024;
 const WIDTHS = [108, 156, 220];
-type Tile = { page: number; key: string; url: (id: number) => string };
+type Tile = { docId: number; page: number; key: string; url: (id: number) => string };
 
 // One queue for the lifetime of the grid. An aborted request occupies its slot until
 // the promise settles, even if a new viewport has already finished scrolling.
@@ -64,7 +65,11 @@ class Thumbnails {
   private async load(tile: Tile, id: number, signal: AbortSignal) {
     try {
       const response = await fetch(tile.url(id), { signal });
-      if (!response.ok || signal.aborted) return;
+      if (!response.ok) {
+        if (!signal.aborted) notifyBlockedSourceFromResponse(tile.docId, response);
+        return;
+      }
+      if (signal.aborted) return;
       const blob = await response.blob();
       if (signal.aborted || !blob.size || blob.size > LIMIT) return;
       while (this.cache.size >= 400 || this.bytes + blob.size > LIMIT) {
@@ -118,7 +123,7 @@ export function PdfPageOverview({ docId, pages, current, rotation, boxes, onJump
     const crop = boxes[page] ? transformRectForRotation(boxes[page], rotation) : null;
     const scale = [0.18, 0.25, 0.35][size];
     const url = (id: number) => buildPdfPageAssetUrl(docId, page, scale, id, { rotation, crop, priority: 'low' });
-    return { page, key: url(0), url };
+    return { docId, page, key: url(0), url };
   }), [pages, first, end, boxes, rotation, size, docId]);
 
   useLayoutEffect(() => {

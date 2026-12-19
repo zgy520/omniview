@@ -5,6 +5,7 @@ import type {
   EpubSearchResponse,
 } from '../types/epub';
 import { buildEpubChapterPartUrl, type EpubChapterPart } from './assets';
+import { notifyBlockedSourceFromResponse } from './externalChangeRegistry';
 import { invokeDocumentAction } from './contractClient';
 
 /** A chapter part could not be read from the `omniview-epub` protocol. */
@@ -26,6 +27,7 @@ async function fetchChapterPart(
 ): Promise<string> {
   const resp = await fetch(buildEpubChapterPartUrl(docId, href, part), { cache: 'no-store', signal });
   if (!resp.ok) {
+    notifyBlockedSourceFromResponse(docId, resp);
     throw new EpubChapterPartUnavailableError(part, resp.status);
   }
   return resp.text();

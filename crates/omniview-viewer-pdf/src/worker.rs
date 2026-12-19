@@ -1868,6 +1868,18 @@ impl WorkerPool {
     }
 }
 
+fn map_local_open_error(err: &io::Error) -> AppError {
+    #[cfg(windows)]
+    if matches!(err.raw_os_error(), Some(32 | 33)) {
+        return AppError::resource_status_error("sharing_violation", true);
+    }
+    match err.kind() {
+        io::ErrorKind::PermissionDenied => AppError::resource_status_error("access_denied", true),
+        io::ErrorKind::NotFound => AppError::resource_status_error("missing", true),
+        _ => AppError::resource_status_error("io_error", true),
+    }
+}
+
 fn open_doc_from_local(
     library_path: &Path,
     file_path: &Path,
@@ -1875,10 +1887,10 @@ fn open_doc_from_local(
     password: Option<&str>,
 ) -> Result<(PdfiumDoc, bool), OpenPdfError> {
     let mut file =
-        File::open(file_path).map_err(|_| OpenPdfError::App(AppError::file_not_found("pdf")))?;
+        File::open(file_path).map_err(|e| OpenPdfError::App(map_local_open_error(&e)))?;
     let total_len = file
         .metadata()
-        .map_err(|_| OpenPdfError::App(AppError::file_not_found("pdf")))?
+        .map_err(|e| OpenPdfError::App(map_local_open_error(&e)))?
         .len();
     if total_len > stream_threshold_bytes {
         let doc = PdfiumDoc::open_stream(library_path, Box::new(file), total_len, password)?;
@@ -1888,7 +1900,7 @@ fn open_doc_from_local(
         Read::by_ref(&mut file)
             .take(total_len + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| OpenPdfError::App(AppError::file_not_found("pdf")))?;
+            .map_err(|e| OpenPdfError::App(map_local_open_error(&e)))?;
         if bytes.len() as u64 != total_len {
             return Err(OpenPdfError::App(AppError::resource_status_error(
                 "source_changed",
@@ -2667,6 +2679,25 @@ pub(crate) mod tests {
             hard,
             "progress must not extend past the total cap"
         );
+    }
+
+    #[test]
+    fn local_open_errors_keep_blocked_source_reasons() {
+        let missing = io::Error::from(io::ErrorKind::NotFound);
+        assert_eq!(map_local_open_error(&missing).params["reason"], "missing");
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            map_local_open_error(&denied).params["reason"],
+            "access_denied"
+        );
+        #[cfg(windows)]
+        {
+            let sharing = io::Error::from_raw_os_error(32);
+            assert_eq!(
+                map_local_open_error(&sharing).params["reason"],
+                "sharing_violation"
+            );
+        }
     }
 
     #[test]

@@ -31,6 +31,10 @@ const MAX_LINKS_CACHE_PAGES: usize = 128;
 const MAX_ANNOTATIONS_CACHE_PAGES: usize = 128;
 const STREAMING_THRESHOLD_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PDF_STREAM_BYTES: u64 = 2 * 1024 * 1024 * 1024 - 1;
+/// Worker binary frames are capped at 128 MiB; a non-local PDF sent to the
+/// worker from memory must stay within that bound instead of being read
+/// without limit first.
+const MAX_PDF_MEMORY_TRANSFER_BYTES: u64 = 128 * 1024 * 1024;
 
 static NEXT_PDF_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -1399,14 +1403,12 @@ impl PdfViewerSession {
         stream_threshold_bytes: u64,
         cfg: &PdfWorkerConfig,
         password: Option<&str>,
-        cached_small_bytes: Option<Vec<u8>>,
+        cached_small_bytes: Option<&[u8]>,
     ) -> Result<PdfBackend, OpenPdfError> {
         // Send an already validated small snapshot directly. A local streaming worker
         // must reopen by path, so fence both sides of that open (including wake/retry).
         if let Some(local_path) = handle.try_local_path().filter(|_| {
-            !cached_small_bytes
-                .as_ref()
-                .is_some_and(|bytes| bytes.len() as u64 <= STREAMING_THRESHOLD_BYTES)
+            !cached_small_bytes.is_some_and(|bytes| bytes.len() as u64 <= stream_threshold_bytes)
         }) {
             let (client, outcome) = guarded_worker_open(handle.as_ref(), || {
                 PdfWorkerClient::spawn_and_open_local(
@@ -1426,19 +1428,33 @@ impl PdfViewerSession {
                 }
             };
         }
-        let bytes = match cached_small_bytes {
+        // A retained snapshot is borrowed across a worker-death retry, so
+        // the retry reuses the verified bytes instead of reopening by path.
+        let owned_bytes;
+        let bytes: &[u8] = match cached_small_bytes {
             Some(b) => b,
-            None => read_all_bytes(handle.as_ref(), resolve_stream_size(handle.as_ref()))
-                .map_err(OpenPdfError::App)?,
-        };
-        let (client, outcome) =
-            PdfWorkerClient::spawn_and_open_memory(cfg, entry, &bytes, password)
+            None => {
+                owned_bytes = read_all_bytes(
+                    handle.as_ref(),
+                    resolve_stream_size(handle.as_ref()),
+                    MAX_PDF_MEMORY_TRANSFER_BYTES,
+                )
                 .map_err(OpenPdfError::App)?;
+                &owned_bytes
+            }
+        };
+        if bytes.len() as u64 > MAX_PDF_MEMORY_TRANSFER_BYTES {
+            return Err(OpenPdfError::App(AppError::corrupted_document(
+                "PDF exceeds in-memory worker transfer limit",
+            )));
+        }
+        let (client, outcome) = PdfWorkerClient::spawn_and_open_memory(cfg, entry, bytes, password)
+            .map_err(OpenPdfError::App)?;
         match outcome {
             WorkerOpenOutcome::Ready => Ok(PdfBackend::OutOfProcess(client)),
             WorkerOpenOutcome::PasswordRequired => {
                 client.shutdown();
-                Err(OpenPdfError::PasswordRequiredMemory(bytes))
+                Err(OpenPdfError::PasswordRequiredMemory(bytes.to_vec()))
             }
         }
     }
@@ -1457,7 +1473,6 @@ impl PdfViewerSession {
             // failures (handshake mismatch, password, corrupt file) are not
             // retried.
             let mut attempt = 0;
-            let mut cached_small_bytes = cached_small_bytes;
             loop {
                 attempt += 1;
                 let result = Self::open_worker_once(
@@ -1466,7 +1481,7 @@ impl PdfViewerSession {
                     stream_threshold_bytes,
                     cfg,
                     password,
-                    cached_small_bytes.take(),
+                    cached_small_bytes.as_deref(),
                 );
                 match result {
                     Err(OpenPdfError::App(ref err))
@@ -1489,7 +1504,8 @@ impl PdfViewerSession {
         } else {
             let bytes = match cached_small_bytes {
                 Some(b) => b,
-                None => read_all_bytes(handle.as_ref(), size_hint).map_err(OpenPdfError::App)?,
+                None => read_all_bytes(handle.as_ref(), size_hint, stream_threshold_bytes)
+                    .map_err(OpenPdfError::App)?,
             };
             let doc = PdfiumDoc::open_memory(entry, bytes, password)?;
             Ok(PdfBackend::InProcess(Arc::new(doc)))
@@ -1546,7 +1562,7 @@ impl PdfViewerSession {
                 None => PdfState::PendingPlugin,
             }
         } else {
-            let bytes = read_all_bytes(handle.as_ref(), size_hint)?;
+            let bytes = read_all_bytes(handle.as_ref(), size_hint, stream_threshold_bytes)?;
             // Immediately validates PDF header, EOF, and startxref before touching FFI;
             // also releases Windows file handle right after reading.
             validate_pdf_structure(&bytes)?;
@@ -1656,6 +1672,30 @@ impl PdfViewerSession {
         )
     }
 
+    /// A backend transition (plugin attach / password unlock) must not keep
+    /// page-derived data from the previous backend generation.
+    fn clear_backend_caches(&self) {
+        *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.link_context.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.text_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.content_box_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.links_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.annotations_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.render_cache.evict_session(self.session_id);
+    }
+
     fn attach_pdfium_state(&self, library_path: &Path) -> Result<(), AppError> {
         let _activity = self.controller.begin_activity();
         let needs_load = {
@@ -1675,7 +1715,8 @@ impl PdfViewerSession {
                 validate_pdf_stream(reader.as_mut(), total_len)?;
                 None
             } else {
-                let bytes = read_all_bytes(self.handle.as_ref(), size_hint)?;
+                let bytes =
+                    read_all_bytes(self.handle.as_ref(), size_hint, self.stream_threshold_bytes)?;
                 validate_pdf_structure(&bytes)?;
                 Some(bytes)
             };
@@ -1724,7 +1765,8 @@ impl PdfViewerSession {
                         }
                     );
                     *guard = next_state;
-                    *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                    drop(guard);
+                    self.clear_backend_caches();
                 }
             }
             if touched_oop {
@@ -1803,7 +1845,8 @@ impl PdfViewerSession {
                         backend,
                         library_path: lib_path,
                     };
-                    *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                    drop(guard);
+                    self.clear_backend_caches();
                 }
                 if is_oop {
                     self.controller.touch_if_out_of_process();
@@ -2060,6 +2103,16 @@ impl PdfViewerSession {
         })
     }
 
+    /// Streaming backends keep reading the live source after open, so an
+    /// uncached operation must re-verify the adopted object before and after
+    /// it runs; otherwise an in-place rewrite mixes new bytes into the old
+    /// session. Memory-snapshot backends need no check and keep serving the
+    /// adopted bytes after replacement/deletion. Cached pages/text bypass
+    /// this path entirely and remain available as the old snapshot.
+    fn verify_streaming_source(&self, backend: &PdfBackend) -> Result<(), AppError> {
+        verify_streaming_source(self.handle.as_ref(), backend.is_streaming())
+    }
+
     fn get_ready_backend(&self) -> Result<PdfBackend, AppError> {
         let respawn_lib = {
             let mut guard = self
@@ -2200,7 +2253,12 @@ impl PdfViewerSession {
                     return Err(err);
                 }
             };
+            self.verify_streaming_source(&backend)?;
             let res = f(&backend);
+            // Discard a result produced while the source was being replaced
+            // or rewritten in place; it may contain torn/new-generation bytes
+            // and must not be delivered or cached.
+            self.verify_streaming_source(&backend)?;
             if let Err(ref err) = res {
                 if let PdfBackend::OutOfProcess(ref client) = backend {
                     let crashed_reason = err
@@ -2369,10 +2427,16 @@ impl PdfViewerSession {
         lossless: bool,
         cancel: &CancelToken,
     ) {
+        if cancel.is_cancelled() {
+            return;
+        }
         let _activity = self.controller.begin_activity();
         let Ok(backend) = self.get_ready_backend() else {
             return;
         };
+        if self.verify_streaming_source(&backend).is_err() {
+            return;
+        }
         for &page_index in page_indices.iter().take(4) {
             if cancel.is_cancelled() || backend.has_high_priority_waiter() {
                 break;
@@ -2390,7 +2454,8 @@ impl PdfViewerSession {
                 continue;
             }
             let _ = self.render_cache.get_or_render_with(key, true, cancel, || {
-                backend.render_page_encoded(
+                self.verify_streaming_source(&backend)?;
+                let rendered = backend.render_page_encoded(
                     req.page_index,
                     req.scale,
                     req.rotation_deg,
@@ -2398,7 +2463,9 @@ impl PdfViewerSession {
                     RenderPriority::Normal,
                     req.lossless,
                     cancel,
-                )
+                )?;
+                self.verify_streaming_source(&backend)?;
+                Ok(rendered)
             });
         }
     }
@@ -2761,6 +2828,16 @@ impl EventSink for CountingSink<'_> {
     }
 }
 
+fn verify_streaming_source(
+    handle: &dyn ResourceHandle,
+    is_streaming: bool,
+) -> Result<(), AppError> {
+    if is_streaming {
+        drop(handle.open_seekable_reader()?);
+    }
+    Ok(())
+}
+
 fn guarded_worker_open<T>(
     handle: &dyn ResourceHandle,
     open: impl FnOnce() -> Result<T, AppError>,
@@ -2783,16 +2860,42 @@ fn resolve_stream_size(handle: &dyn ResourceHandle) -> Option<u64> {
 fn read_all_bytes(
     handle: &dyn ResourceHandle,
     size_hint: Option<u64>,
+    max_bytes: u64,
 ) -> Result<Vec<u8>, AppError> {
-    let mut reader = if handle.try_local_path().is_some() {
-        handle.open_seekable_reader()? as Box<dyn Read + Send>
-    } else {
-        handle.open_reader()?
-    };
-    let mut bytes = Vec::with_capacity(size_hint.unwrap_or(8192).min(16 * 1024 * 1024) as usize);
-    reader
+    if size_hint.is_some_and(|size| size > max_bytes) {
+        return Err(AppError::corrupted_document(
+            "PDF exceeds in-memory safety limit",
+        ));
+    }
+    // Open through the observed handle so the bytes come from the adopted
+    // object, read at most max_bytes + 1, then re-verify: a replacement or
+    // in-place rewrite during the read must not become the snapshot.
+    let (mut reader, observation) = handle.open_seekable_reader_observed(&CancelToken::new())?;
+    let expected_size = observation.size_bytes.or(size_hint);
+    if expected_size.is_some_and(|size| size > max_bytes) {
+        return Err(AppError::corrupted_document(
+            "PDF exceeds in-memory safety limit",
+        ));
+    }
+    let capacity = expected_size
+        .unwrap_or(8192)
+        .min(max_bytes)
+        .min(16 * 1024 * 1024) as usize;
+    let mut bytes = Vec::with_capacity(capacity);
+    Read::by_ref(&mut reader)
+        .take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| AppError::internal(format!("read pdf: {e}")))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(AppError::corrupted_document(
+            "PDF exceeds in-memory safety limit",
+        ));
+    }
+    if expected_size.is_some_and(|size| size != bytes.len() as u64) {
+        return Err(AppError::resource_status_error("source_changed", true));
+    }
+    drop(reader);
+    drop(handle.open_seekable_reader()?);
     Ok(bytes)
 }
 
@@ -3214,6 +3317,164 @@ mod tests {
         let err = guarded_worker_open::<()>(handle.as_ref(), || panic!("stale worker started"))
             .unwrap_err();
         assert_eq!(err.params["reason"], "source_changed");
+    }
+
+    #[test]
+    fn streaming_source_verification_rejects_replacement_but_snapshot_continues() {
+        use omniview_core::{
+            ObjectIdentity, ObservationScope, ObservedHandle, ResourceAvailability,
+            ResourceObservation,
+        };
+        struct ChangingFile(ResourceUri, Arc<AtomicU64>);
+        impl ResourceHandle for ChangingFile {
+            fn uri(&self) -> &ResourceUri {
+                &self.0
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(16)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new([0u8; 16])))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new([0u8; 16])))
+            }
+            fn observe_status(&self, _: &CancelToken) -> Result<ResourceObservation, AppError> {
+                let mut obs = ResourceObservation::cached_only(Some(16));
+                obs.availability = ResourceAvailability::Available;
+                obs.scope = ObservationScope::OpenedObject;
+                obs.modified_unix_nanos = Some(10);
+                obs.created_unix_nanos = Some(1);
+                obs.object_identity = Some(ObjectIdentity {
+                    scope: "win32_file_id".to_string(),
+                    key: vec![self.1.load(Ordering::SeqCst) as u8],
+                });
+                Ok(obs)
+            }
+        }
+        let identity = Arc::new(AtomicU64::new(1));
+        let handle = ObservedHandle::wrap(Arc::new(ChangingFile(
+            ResourceUri::parse("file:///D:/streaming.pdf").unwrap(),
+            identity.clone(),
+        )));
+        verify_streaming_source(handle.as_ref(), true).unwrap();
+        identity.store(2, Ordering::SeqCst);
+        // Same size and mtime rename-over: streaming reads fail closed,
+        // while an independent memory snapshot keeps serving adopted bytes.
+        let err = verify_streaming_source(handle.as_ref(), true).unwrap_err();
+        assert_eq!(err.params["reason"], "source_changed");
+        verify_streaming_source(handle.as_ref(), false).unwrap();
+    }
+
+    #[test]
+    fn small_snapshot_read_is_bounded_and_reverified_after_read() {
+        use omniview_core::{
+            ObjectIdentity, ObservationScope, ObservedHandle, ResourceAvailability,
+            ResourceObservation,
+        };
+        use std::io::{Seek, SeekFrom};
+
+        struct FlipOnEof {
+            inner: Cursor<Vec<u8>>,
+            identity: Arc<AtomicU64>,
+        }
+        impl Read for FlipOnEof {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                if n == 0 {
+                    self.identity.store(2, Ordering::SeqCst);
+                }
+                Ok(n)
+            }
+        }
+        impl Seek for FlipOnEof {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.inner.seek(pos)
+            }
+        }
+        struct ChangingFile {
+            uri: ResourceUri,
+            identity: Arc<AtomicU64>,
+        }
+        impl ResourceHandle for ChangingFile {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(16)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(vec![0u8; 16])))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(FlipOnEof {
+                    inner: Cursor::new(vec![0u8; 16]),
+                    identity: self.identity.clone(),
+                }))
+            }
+            fn observe_status(&self, _: &CancelToken) -> Result<ResourceObservation, AppError> {
+                let mut obs = ResourceObservation::cached_only(Some(16));
+                obs.availability = ResourceAvailability::Available;
+                obs.scope = ObservationScope::OpenedObject;
+                obs.modified_unix_nanos = Some(10);
+                obs.created_unix_nanos = Some(1);
+                obs.object_identity = Some(ObjectIdentity {
+                    scope: "win32_file_id".to_string(),
+                    key: vec![self.identity.load(Ordering::SeqCst) as u8],
+                });
+                Ok(obs)
+            }
+        }
+
+        let identity = Arc::new(AtomicU64::new(1));
+        let handle = ObservedHandle::wrap(Arc::new(ChangingFile {
+            uri: ResourceUri::parse("file:///D:/small.pdf").unwrap(),
+            identity,
+        }));
+        // Unknown/stale size hints cannot make the snapshot read unbounded.
+        let err = read_all_bytes(handle.as_ref(), None, 8).unwrap_err();
+        assert_eq!(err.code, ErrorCode::CorruptedDocument);
+        // Replacement during the read is caught by the post-read verification
+        // instead of becoming the adopted snapshot.
+        let err = read_all_bytes(handle.as_ref(), Some(16), 16).unwrap_err();
+        assert_eq!(err.params["reason"], "source_changed");
+    }
+
+    #[test]
+    fn backend_transition_clears_page_derived_caches() {
+        let session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/valid.pdf").unwrap(),
+                bytes: b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n10\n%%EOF\n"
+                    .to_vec(),
+            }),
+            "valid.pdf".to_string(),
+            None,
+        )
+        .expect("pending plugin session");
+        *session.info_cache.lock().unwrap() = Some(PdfDocumentInfo {
+            plugin_installed: true,
+            password_required: false,
+            page_count: 1,
+            title: "stale".to_string(),
+            pages: Vec::new(),
+            outline: Vec::new(),
+            metadata: PdfDocumentMetadata::default(),
+            attachments: Vec::new(),
+        });
+        session.text_cache.lock().unwrap().insert(0, Vec::new(), 64);
+        session.links_cache.lock().unwrap().insert(0, Vec::new());
+        session.clear_backend_caches();
+        assert!(session.info_cache.lock().unwrap().is_none());
+        assert!(session.link_context.lock().unwrap().is_none());
+        assert!(session.text_cache.lock().unwrap().get(0).is_none());
+        assert!(session.links_cache.lock().unwrap().get(0).is_none());
     }
 
     #[test]
