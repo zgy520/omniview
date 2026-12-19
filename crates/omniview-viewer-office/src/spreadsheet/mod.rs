@@ -11,7 +11,8 @@ use crate::{
     SheetRangeResponse, SheetSearchHit, SheetSearchResponse,
 };
 use calamine::{
-    open_workbook_auto_from_rs, Data, DataRef, ExcelDateTime, ExcelDateTimeType, Reader, Sheets,
+    open_workbook_auto_from_rs, Data, DataRef, ExcelDateTime, ExcelDateTimeType, Reader,
+    SheetVisible, Sheets,
 };
 use omniview_core::{AppError, CancelToken, ReadSeek, ResourceHandle, TextChunk};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -637,6 +638,13 @@ impl SpreadsheetDoc {
             .map_err(|_| AppError::corrupted_document("failed to open spreadsheet workbook"))?;
 
         let sheet_names = workbook.sheet_names();
+        // Calamine metadata carries visibility for XLS/XLSB/ODS as well as
+        // XLSX; the OOXML workbook.xml parse below is only a fallback.
+        let sheet_visibility: Vec<bool> = workbook
+            .sheets_metadata()
+            .iter()
+            .map(|sheet| sheet.visible != SheetVisible::Visible)
+            .collect();
         if sheet_names.is_empty() {
             return Err(AppError::corrupted_document("workbook has no sheets"));
         }
@@ -686,7 +694,8 @@ impl SpreadsheetDoc {
             .iter()
             .enumerate()
             .map(|(idx, name)| {
-                let hidden = wb_meta.sheets.get(name).is_some_and(|s| s.hidden);
+                let hidden = sheet_visibility.get(idx).copied().unwrap_or(false)
+                    || wb_meta.sheets.get(name).is_some_and(|s| s.hidden);
                 if idx == 0 {
                     SheetMeta {
                         index: 0,
@@ -1405,6 +1414,12 @@ impl SpreadsheetDoc {
         if cancel.is_cancelled() {
             return Err(AppError::internal("sheet search cancelled"));
         }
+        // Verify the adopted source before searching even a cached sheet:
+        // otherwise hits from the old generation would be presented as
+        // current after an external replacement that no read has hit yet.
+        // The observed open also surfaces missing/lock/permission reasons
+        // instead of letting calamine flatten them to corrupted_document.
+        drop(self.resource.open_seekable_reader_observed(cancel)?);
         let mut guard = self
             .state
             .lock()
@@ -1425,18 +1440,29 @@ impl SpreadsheetDoc {
             let xf_idx = cached.meta.cell_xf.get(&(r, c)).copied().unwrap_or(0) as usize;
             let num_fmt = self.wb_meta.xf_numfmts.get(xf_idx);
             let (text, _) = cell.format(num_fmt, self.wb_meta.is_date_1904);
-            let hay = if case_sensitive {
-                text.clone()
+            let matched = if case_sensitive {
+                text.contains(&needle)
             } else {
-                text.to_lowercase()
+                text.to_lowercase().contains(&needle)
             };
-            if hay.contains(&needle) {
+            if matched {
                 total_hits = total_hits.saturating_add(1);
                 if hits.len() < cap {
+                    // Bound the IPC/DOM payload: matching uses the full
+                    // display value, the returned preview is capped.
+                    const MAX_HIT_VALUE_CHARS: usize = 512;
+                    let value = if text.chars().count() > MAX_HIT_VALUE_CHARS {
+                        let mut preview: String =
+                            text.chars().take(MAX_HIT_VALUE_CHARS).collect();
+                        preview.push('…');
+                        preview
+                    } else {
+                        text
+                    };
                     hits.push(SheetSearchHit {
                         row: r,
                         col: c,
-                        value: text,
+                        value,
                     });
                 } else {
                     truncated = true;
@@ -1641,7 +1667,7 @@ fn format_cell_with_meta(
             (txt, 4)
         }
         Data::DateTimeIso(s) | Data::DurationIso(s) => (s.clone(), 4),
-        Data::Error(e) => (format!("#{e:?}"), 5),
+        Data::Error(e) => (e.to_string(), 5),
     }
 }
 
@@ -2833,5 +2859,79 @@ mod tests {
             .expect("uncancelled cold sheet search");
         assert_eq!(res.hits.len(), 1);
         assert_eq!((res.hits[0].row, res.hits[0].col), (1, 0));
+    }
+
+    #[test]
+    fn search_sheet_cap_truncation_error_value_and_preview_bound() {
+        let long = format!("Needle{}", "x".repeat(600));
+        let sheet = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>Needle one</t></is></c></row>
+<row r="2"><c r="A2" t="inlineStr"><is><t>needle two</t></is></c></row>
+<row r="3"><c r="A3" t="e"><v>#DIV/0!</v></c></row>
+<row r="4"><c r="A4" t="inlineStr"><is><t>{long}</t></is></c></row>
+</sheetData></worksheet>"#
+        );
+        let doc = SpreadsheetDoc::open(build_xlsx_with_sheets(&[&sheet], &[])).expect("open");
+
+        let capped = doc
+            .search_sheet(0, "NEEDLE", false, 2, &CancelToken::new())
+            .expect("capped search");
+        assert_eq!(capped.hits.len(), 2);
+        assert_eq!(capped.total_hits, 3);
+        assert!(capped.truncated);
+
+        let exact = doc
+            .search_sheet(0, "needle", false, 3, &CancelToken::new())
+            .expect("exact search");
+        assert_eq!(exact.hits.len(), 3);
+        assert_eq!(exact.total_hits, 3);
+        assert!(!exact.truncated);
+        assert_eq!(exact.hits[2].value.chars().count(), 513);
+        assert!(exact.hits[2].value.ends_with('…'));
+
+        let zero_cap = doc
+            .search_sheet(0, "needle", false, 0, &CancelToken::new())
+            .expect("zero cap clamps to one");
+        assert_eq!(zero_cap.hits.len(), 1);
+        assert!(zero_cap.truncated);
+
+        let error = doc
+            .search_sheet(0, "#DIV/0!", false, 10, &CancelToken::new())
+            .expect("error search");
+        assert_eq!(error.total_hits, 1);
+        assert_eq!(error.hits[0].value, "#DIV/0!");
+    }
+
+    #[test]
+    fn ods_hidden_sheet_metadata_is_reported() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let stored = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            let deflated = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("mimetype", stored).expect("mimetype");
+            zw.write_all(b"application/vnd.oasis.opendocument.spreadsheet")
+                .expect("write mimetype");
+            zw.start_file("META-INF/manifest.xml", deflated)
+                .expect("manifest");
+            zw.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/></manifest:manifest>"#)
+                .expect("write manifest");
+            zw.start_file("content.xml", deflated).expect("content");
+            zw.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:automatic-styles><style:style style:name="hidden-table" style:family="table"><style:table-properties table:display="false"/></style:style></office:automatic-styles><office:body><office:spreadsheet><table:table table:name="Visible"><table:table-row><table:table-cell office:value-type="string"><text:p>shown</text:p></table:table-cell></table:table-row></table:table><table:table table:name="Secret" table:style-name="hidden-table"><table:table-row><table:table-cell office:value-type="string"><text:p>hidden</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#)
+                .expect("write content");
+            zw.finish().expect("finish");
+        }
+        let handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/hidden.ods").expect("uri"),
+            bytes: cursor.into_inner(),
+        });
+        let doc = SpreadsheetDoc::open(handle).expect("open ods");
+        assert_eq!(doc.initial_sheets().len(), 2);
+        assert!(!doc.initial_sheets()[0].hidden);
+        assert!(doc.initial_sheets()[1].hidden);
     }
 }

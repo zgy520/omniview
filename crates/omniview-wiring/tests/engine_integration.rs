@@ -2380,12 +2380,12 @@ fn opens_python_generated_office_files_rejects_corrupted_and_persists_anchors() 
             .doc_invoke(
                 r_doc.doc_id,
                 "office.search_sheet",
-                serde_json::json!({ "sheet_index": 0, "query": "APAC", "limit": 10 }),
+                serde_json::json!({ "sheet_index": 0, "query": "APAC", "max_hits": 1 }),
                 0,
             )
             .expect("search_sheet");
         let hits = search_val["hits"].as_array().expect("hits array");
-        assert!(!hits.is_empty());
+        assert_eq!(hits.len(), 1, "max_hits must bound returned hits");
         engine.doc_close(r_doc.doc_id).expect("close rich xlsx");
     }
 
