@@ -109,6 +109,7 @@ mod win32 {
     const VK_RWIN: i32 = 0x5C;
 
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const CLSCTX_INPROC_SERVER: u32 = 0x1;
     const CLSCTX_LOCAL_SERVER: u32 = 0x4;
     const DISPATCH_METHOD: u16 = 0x1;
     const DISPATCH_PROPERTYGET: u16 = 0x2;
@@ -546,7 +547,7 @@ mod win32 {
             CoCreateInstance(
                 &CLSID_SHELL_APPLICATION,
                 null_mut(),
-                CLSCTX_LOCAL_SERVER,
+                CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
                 &IID_IDISPATCH,
                 &mut raw,
             )
@@ -612,6 +613,31 @@ mod win32 {
             return path.is_file().then_some(path);
         }
         None
+    }
+
+    /// Verifies `Shell.Application` instantiates via COM and enumerates Explorer windows cleanly.
+    #[cfg(test)]
+    pub(super) fn test_shell_windows_count() -> Result<i64, i32> {
+        let _com = ComGuard::init_sta();
+        let mut raw: *mut c_void = null_mut();
+        let hr = unsafe {
+            CoCreateInstance(
+                &CLSID_SHELL_APPLICATION,
+                null_mut(),
+                CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
+                &IID_IDISPATCH,
+                &mut raw,
+            )
+        };
+        if hr < 0 || raw.is_null() {
+            return Err(hr);
+        }
+        let shell = DispatchPtr::from_owned(raw as *mut IDispatch).ok_or(-1)?;
+        let windows = shell.take_dispatch_prop("Windows").ok_or(-2)?;
+        windows
+            .invoke("Count", DISPATCH_PROPERTYGET | DISPATCH_METHOD, &mut [])
+            .and_then(|v| v.as_i64())
+            .ok_or(-3)
     }
 
     pub(super) struct HookHandle {
@@ -851,6 +877,9 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn shell_com_probe_returns_none_safely_for_invalid_hwnd() {
+        let count = win32::test_shell_windows_count()
+            .expect("Shell.Application COM must instantiate and expose Windows().Count");
+        assert!(count >= 0);
         assert!(win32::query_explorer_single_selected_path(0).is_none());
     }
 }
