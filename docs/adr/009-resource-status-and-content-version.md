@@ -97,6 +97,8 @@ Windows 首版允许缺少对象身份。仓库锁定的 Rust 1.100.1 上，`vol
 
 **接入与回退**：先验证 Core、VFS 和 Engine 的比较规则，再按 [ADR-005](005-rust-owned-ipc-contracts.md) 接入命令与客户端，最后由各消费方分别迁移。新来源可先提供最小能力。异常时可停用可选采样或单个消费方，保持未知或隔离，保留现有专用读取与手动重载入口。不得降级为默认内容相同。无新增依赖、数据迁移或安装资源，具体实现另行确认。
 
+**FILE-04 实施记录（2026-12-19，待 Windows 实机复验）**：大文本、图片、EPUB、Office、PDF 已逐格式审计并修复真实混代路径，独立快照/已缓存内容继续显示，活来源未缓存读取弱证据 fail-closed。受阻理由统一为 `source_changed`、`missing`、`sharing_violation`、`access_denied`，资产协议以 409 + `X-Omniview-Error-Reason` 传递。场景 06 在有强身份/revision 时可阻断同大小同时间 rename-over；无强证据时以暂停未缓存读取为降级。场景 07 的同大小同时间原地改写与换入又换回仍不可靠现有证据排除，完整哈希分类延期不变。
+
 <a id="scenarios"></a>
 ## 6. 设计验收的 20 个场景
 

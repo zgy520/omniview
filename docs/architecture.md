@@ -760,6 +760,8 @@ WS-01 只记录设计。可见集合、跨窗通信、编号分配、新快照�
 
 DTO 已按 [ADR-005](adr/005-rust-owned-ipc-contracts.md) 从 Rust 生成客户端类型。常规查询不读正文，按需快速采样上限 128 KiB，不同步扫描整份大文件。完整哈希分类（以已绑定完整摘要判定中段改写）延期：查询不得发起全量哈希、观察不携带当前完整摘要，现行保守返回 `Indeterminate`。
 
+**连续读取（FILE-04，修复待 Windows 实机复验）**：已接管的独立快照与已缓存内容可继续显示；仍依赖活来源的未缓存读取必须核对实际打开对象与基线强绑定，弱证据 fail-closed。受阻理由统一为 `source_changed`、`missing`、`sharing_violation`、`access_denied`；资产协议以 409 + `X-Omniview-Error-Reason` 保留该理由，其他错误仍为不透明 404。同大小同 mtime 原地改写、换入又换回不可由现有身份/时间证据排除，弱证据活来源可能无法连续深滚；这些是明确支持范围与残差，不以弱证据放行。
+
 ---
 
 ## 4. 本地 SQLite 数据底座与四阶段 Schema 演进 (`omniview-storage`)

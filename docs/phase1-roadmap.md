@@ -11,7 +11,7 @@
 
 1. **FILE-01 · 统一文件状态读取（P0，无前置）**。按 [ADR-009 场景](adr/009-resource-status-and-content-version.md#scenarios) 和[验收分工](#file-01-runtime)，先核对引擎、桌面 IPC 和客户端已有用例。重点验证同路径替换、缺失或无法判断、取消与迟到响应，确认只读查询不会改变已打开内容的基线。桌面命令按文档归属授权（拥有文档的副窗可查、非所有者拒绝），`request_cancel` 按窗口分段。FILE-01 已完成最小修复批次，状态为修复待复验/待 Windows 实机，不得写成已验收。
 2. **FILE-03 · 通用属性（已同分支先行核查，待实机）**。2026-12-19 按用户要求不触发 Windows CI、在 `fix/file-01-acceptance` 继续核查：文本与 Office `Alt+Enter`/文档栏/命令面板入口、IME 与编辑框边界、双栏焦点、刷新/关闭/切换取消、迟到与错配响应、缺失/权限/锁/临时资源状态、七语种与长路径布局、PDF/EPUB/EXIF 专有属性保留均已审计并补自动化证据；修复后台哈希确认后仍显示未知、文本编码未知时整行消失、文本/Office 快捷键绑定未随 `doc_id` 更新。状态为修复/证据待 Windows 实机复验，未验收；实机时与 FILE-01 合并核对当前大小、修改时间和打开时格式，切换文档或关闭面板确认旧结果不覆盖、在途请求能取消。
-3. **A2 · 读取与外部变更**。KEY-01 设计已验收。按格式先核对 FILE-04 持续阅读时替换来源不会混用新旧内容，再验 FILE-02 的切回提醒和刷新失败处理。之后复核 XLS-01 跨表定位与取消。
+3. **A2 · 读取与外部变更**。KEY-01 设计已验收。FILE-04 已完成逐格式审计、最小修复与自动化证据，状态为修复/证据待 Windows 实机复验，未验收；实机与 FILE-01/03 合并后，再验 FILE-02 的切回提醒和刷新失败处理。之后复核 XLS-01 跨表定位与取消。
 
 **所有切片的架构约束**：用户已确认 [ADR-010 · 长期架构方向](adr/010-long-term-architecture.md)。需求取舍、方案、实施和验收按其[审阅规则](adr/010-long-term-architecture.md#review)核对适用原则。尤其注意视图与会话分离、来源版本与原文坐标、输入焦点、资源回收和纯查看成本。长期方向不新增排期或实施授权。
 
@@ -56,9 +56,9 @@
 | --- | --- | --- | --- | --- |
 | HOME-02 | P1 / 中 | 待验收 | **常用文件收藏与置顶**。与固定标签分开；跨重启保留，移除、文件失效、清空历史与隐私模式行为明确。已基于 `prefs_get`/`prefs_set`（`home.favorites`，上限 50，零新依赖/零迁移）实现 `favorites.ts`、`HomeFavorites`、`HomeRecentFiles` 星标、右键收藏与 7 语种文案；清空历史不删主动收藏，隐私模式仅展示叶子名且不自动写入，待实机复测。 | [HOME-01](#home-01) |
 | FILE-01 | P0 / 中 | 修复待复验/待实机 | **统一文件状态读取**。复用 VFS，按文档和已接管内容版本提供大小、时间、身份依据和可用性。异步、有界、可取消，兼容临时及无时间戳来源，不向 UI 传裸路径。已按[设计](#file-01)与[运行时方案](#file-01-runtime)实现（`CoreCommandMap` 25 → 26，`doc_get_resource_status`）；2026-12-19 验收核查发现阻断项后已做最小修复（协调器生命周期、基线强绑定、本地观察一致性、弱证据连续读取 fail-closed、交付围栏与窗口归属），待复验与 Windows 实机确认，未验收。完整哈希分类（ADR-009 场景 07 的完整摘要分支）延期：查询不得发起全量哈希且观察不携带当前完整摘要，现行保守返回 `Indeterminate`，验收范围相应缩小；不同权限合并且已按内部 `ProbePolicy` 分离。 | — |
-| FILE-02 | P0 / 中 | 待验收 | **外部变更感知**。聚焦、切回标签和读取受阻时合并提醒，覆盖改写、替换、删除和权限变化；忽略、刷新失败不换基线。重载按原文坐标恢复，越界校正，失效时明确回退。与 Tail、Markdown 刷新和 gzip 快照协调，同一变化只接管一次。已实现 `externalChangeRegistry`、`useExternalChangeMonitor`、`ExternalChangeBanner`、`docClient.docInvoke` 的 `source_changed` 信号与 7 语种文案（零新增依赖/零 Rust 改动），待实机复测。 | FILE-01；受阻联动须相应 FILE-04 路径通过 |
+| FILE-02 | P0 / 中 | 待验收 | **外部变更感知**。聚焦、切回标签和读取受阻时合并提醒，覆盖改写、替换、删除和权限变化；忽略、刷新失败不换基线。重载按原文坐标恢复，越界校正，失效时明确回退。与 Tail、Markdown 刷新和 gzip 快照协调，同一变化只接管一次。已实现 `externalChangeRegistry`、`useExternalChangeMonitor`、`ExternalChangeBanner` 与 7 语种文案；FILE-04 已把受阻信号接口统一为 `source_changed`、`missing`、`sharing_violation`、`access_denied`，invoke 错误与 fetch 型资产协议（409 + `X-Omniview-Error-Reason`）均可通知注册表。提醒/刷新语义本身仍待 FILE-02 实机复测，未因接口补齐写成已验收。 | FILE-01；受阻联动须相应 FILE-04 路径通过 |
 | FILE-03 | P1 / 小 | 修复/证据待复验/待实机 | **通用属性**。作为首个可见消费者，`Alt+Enter` 补齐文本与 Office；从规范 URI 展示位置，区分本次观察的大小、时间与打开时的格式、编码、已知指纹。未知不伪造，关闭面板取消请求，切换文档不串结果。保留 PDF、EPUB、EXIF 专有属性，不为显示指纹阻塞打开。已实现 `DocumentPropertiesModal`（7 语种词典 + 文本/Office `Alt+Enter` 与 `openProperties`）；2026-12-19 验收核查已补入口/状态/取消/布局证据并做最小修复（后台确认的 canonical hash 实时显示、文本编码未知显式显示未知、快捷键绑定随文档更新），待 Windows 实机复验，未验收。文件菜单/右键不设属性入口为既有分层：文档级属性在文档栏、命令面板与 `Alt+Enter`；模态打开时以 `Esc`/关闭按钮退出，与 PDF/EPUB 一致。 | FILE-01 |
-| FILE-04 | P0 / 大 | 待验收（五类已接入） | **按需读取的版本核对**。大文本已接入 `open_seekable_reader_observed` + 64 B `tail_snapshot`；图片 `build_cache_stamp` 已纳入 `object_identity`/`source_revision`；`omniview-core::ObservedHandle` 已统一接入图片、EPUB、Office 与 PDF 会话（保留 PDFium worker 打开后的进程内句柄语义说明）。PDF 已验证的小快照直接交给 worker，按路径重开前后核对来源。已测模拟重开前和重开期间来源变化，仍需实测 worker 休眠唤醒、同大小同时间替换与 `FILE-02` 联动。前后两次观察无法完全排除期间换入又换回。 | FILE-01 |
+| FILE-04 | P0 / 大 | 修复/证据待复验/待实机 | **按需读取的版本核对**。2026-12-19 已逐格式审计并做最小修复：大文本 Tail 增长重绑、搜索/insights 与在途块/索引核对、身份轮转识别；图片弱证据缓存标记不再共享复用，sibling 缩略图改强标记；EPUB 大文件与 Office 冷表不再常驻 reader 绕过核对，搜索/meta/公式受阻理由透传；PDF 流式后端未缓存操作前后复核、小快照有界读后复核、worker 重试保留已验证快照、锁/删除理由分类；资产协议保留受阻理由供 FILE-02 接口识别。状态为修复/证据待 Windows 实机复验，未验收。残差：同大小同 mtime 原地改写、换入又换回不可靠现有证据排除；弱证据活来源连续读取 fail-closed，未变文件也可能无法深滚；PDFium/Windows 共享与身份语义未实测。 | FILE-01 |
 | WS-05 | P1 / 大 | 待验收（基础换绑已落地） | **单栏视图身份迁移**。按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `appStore` 落地 `viewBindings`（稳定 `viewId` + `bindingGeneration`）与 `viewportFitRegistry`/`commandRegistry` 的 `ByView` 寻址；重载/唤醒只换绑定与递增代次，关闭即清理。待实机复测与快照恢复联测。 | WS-01、KEY-01 |
 | WS-02 | P1 / 大 | 待验收（跨文档双栏已落地） | **跨文档双栏分屏**。先并排两个不同的已打开文档，支持调宽、切焦点、交换和退出。已通过 ADR-005 在 `doc_set_active` 扩展可选 `visibleDocIds`（同步 `PERF-01` 可见集合），落地 `appStore` 双栏不变量（异文档、换绑、关栏升格、比例夹紧 `[0.25, 0.75]`）、`SplitPaneContainer`（拖拽/键盘调宽、交换、退出）与 7 语种文案；状态栏跟随目标栏，待实机复测。 | WS-01、KEY-01、PERF-01、WS-05 |
 | WS-03 | P1 / 大 | 已完成（用户实测通过） | **多窗口与标签拆出**。已按 [ADR-016](adr/016-multi-window-and-tab-detach.md) 实现 `window_registry.rs`、`windowHandoff.ts`，完成 `window_claim_tab`、`window_detach_tab`（带 `payload_json` 创建副窗 + 失败回滚）、`window_accept_handoff`（定向向源窗发送 `omniview://window-handoff-committed`）、`window_take_handoff_payload`、`window_rollback_handoff`、`window_check_write_guard`、`window_update_demand`（聚合 `SessionDemand` 下推引擎）的 IPC/契约接线及副窗独立关闭/销毁回收；前端已在标签右键菜单接入“移至新窗口”、副窗启动接收（不抢占启动队列/会话恢复）与跨窗需求同步；请求号按窗分段，拆出沿用原视图 ID。副窗先挂载再确认，重复交接被拒绝，源窗 15 秒超时回滚。桌面壳合并各窗 URI 和固定项，已测同序号交错写入与 SQLite 重启恢复。 | WS-01、WS-02、WS-06 |
@@ -227,13 +227,22 @@
 **验收分工**：对照 [ADR-009 的 20 个场景](adr/009-resource-status-and-content-version.md#scenarios)，FILE-01 验 01–14、17–20 的查询、错误和并发部分。`kernel_tests.rs` 加入打开中漂移、共享池满载、单个探测挂起、排队取消、换代迟到和 10 GB 计数读取器；`ipcContract.test.ts` 验真实请求、空值、精度及错误，桌面另验调用窗口。未使用查询时对照冷启动、100 MB 文本打开、滚动、关闭及 RSS；启用后量排队、超时后实际占用和安装包。按 ADR-005 生成类型并执行[标准检查](../AGENTS.md)。FILE-03 补属性实机验证；06 的读取结果归 FILE-04，15–16 的接管联动归 FILE-02，09、19 的跨窗及共享视图部分归 WS-03 / WS-04，13 的真实临时来源归 OPEN-01。
 
 <a id="file-read-guard"></a>
-#### FILE-04 读取边界 · 五类已接入，以下为原设计与验收依据
+#### FILE-04 读取边界 · 修复/证据待 Windows 实机复验（未验收）
 
 **为什么另列**：切焦检查不能覆盖持续滚动。[大文本](../crates/omniview-viewer-text/src/index.rs) 在块缓存未命中时重新打开读取器；`read_cached_tail` 也走 `read_range`，未命中时可能把新来源当成旧尾部。[图片缓存标记](../crates/omniview-viewer-image/src/tile_pyramid.rs) 仅使用 URI、大小和修改时间。按 ADR-010 **01、08、11、16**，先用可控替换验证旧索引、旧缓存和在途结果，再按格式接入。
 
 - 核对实际读取对象，提交前再查内容代次。可靠身份不同可判替换；相同身份不能排除原地改写。Tail 先留存旧代证据，验证覆盖旧前缀后再增长、尾部未缓存、轮转和正常追加；不能把两次读取新来源当作连续性证明。
 - 首轮对比“按地址重开并核对实际对象”和“复用查看器已持有的读取器或固定快照”。同一读取器可能隔离重命名替换，但不隔离原地改写。分测无对象身份、同大小同时间替换、中段改写、外部编辑器保存、关文档后句柄释放及滚动 P95；不能靠全量复制、每块算全文件哈希或常驻额外查询句柄达标。
 - 可独立使用的旧快照继续显示；要求连续性却无法证明的读取暂停并交 FILE-02 提示，禁止新旧混用。首个设计验证须同时通过“未变的大文件可连续深滚”和“同大小同时间替换不污染旧索引”。若来源无法两者兼得，须明确支持范围、成本和降级方式并回审；不以弱证据放行，也不把所有未缓存读取一律暂停当作通过。逐格式记录实际结果，单个格式通过不代表五类全部通过。
+
+**2026-12-19 审计与最小修复结论（待 Windows 实机复验）**：
+
+- **大文本**：修复索引未完成时 Tail 增长后基线未重绑导致的确定性卡死；Tail 接管核对对象身份、旧尾证据与实际打开对象，增长型 rename-over 不再洗白；搜索、find-next 与 insights 改走已验证句柄；块缓存/索引提交带内容代次围栏，短读与扫描中改写不提交；小文件与 gzip 快照读取有界。未变大文件在强身份/revision 下可连续深滚；弱证据活来源未缓存读取 fail-closed，深滚不可用是明确降级，不以大小/时间放行。
+- **图片**：强身份/revision 标记纳入创建时间；无强证据时缓存标记每次唯一，禁止共享预览、tile、解码池、缩略图与预取复用旧内容；sibling 缩略图先打开实际对象并以强标记为键、经 `ObservedHandle` 读取。弱证据下牺牲共享缓存命中，不混代。
+- **EPUB / Office**：EPUB ≥4 MiB 不再常驻 `ZipArchive` reader，每次按需经观察句柄重开并校验 entry 名；小 EPUB 快照有界读取。Office 冷表加载丢弃常驻 workbook 后重开，calamine 克隆 reader 的受阻理由不再压成损坏文档，sheet meta/公式扫描的删除、锁、权限与换源理由向上透传。已缓存章节/表格仍可作为旧快照显示，未缓存读取受阻不降级伪造。
+- **PDF**：小快照有界读取并在读后复核，worker 死亡重试保留已验证快照；本地流式 worker 按路径重开前后核对；Ready 流式后端每次未缓存操作（渲染、文本、链接、注释、搜索、附件、打印、预取）前后复核，期间换源的结果丢弃且不入缓存；缓存页/文本可继续显示；attach/unlock 清理页级缓存与链接上下文；worker 打开的删除、权限、共享冲突分别报告。PDFium 真实流式读取、休眠唤醒与 Windows 锁/身份语义仍待实机。
+- **通用接口**：受阻理由统一为 `source_changed`、`missing`、`sharing_violation`、`access_denied`。invoke 路径由 `docClient` 通知外部变更注册表；资产协议对受阻错误返回 409 与 `X-Omniview-Error-Reason`，fetch 型 Office/EPUB/文本/PDF 总览路径据此通知。`<img>` 型页面/瓦片无法读取响应头，仍依赖后续 invoke/fetch 或切焦状态检查触发 FILE-02；本项只补接口，不宣称 FILE-02 已验收。
+- **不可排除的残差**：同大小、同 mtime 且身份不变的原地改写，读取期间换入又换回，以及文件系统时间粒度/回拨造成的不可见改写，现有证据无法可靠区分；不靠全量复制、每块全哈希或常驻额外句柄掩盖。完整哈希分类仍按 FILE-01 记录延期。
 
 <a id="text"></a>
 ## 3. 文本、代码与历史日志
