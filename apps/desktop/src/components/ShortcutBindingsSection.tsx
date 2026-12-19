@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   CUSTOM_SHORTCUT_DEFS,
@@ -27,6 +27,35 @@ export function ShortcutBindingsSection({
   const [recordingId, setRecordingId] = useState<CustomShortcutActionId | null>(null);
   const [conflictMsg, setConflictMsg] = useState<string | null>(null);
 
+  const applyCombo = useCallback((actionId: CustomShortcutActionId, combo: string) => {
+    const conflict = detectShortcutConflict(actionId, combo, overrides);
+    if (conflict?.kind === 'reserved') {
+      setConflictMsg(t('key_bindings.conflict_reserved', { combo }));
+      return;
+    }
+    if (conflict?.kind === 'duplicate') {
+      const otherDef = CUSTOM_SHORTCUT_DEFS.find((d) => d.id === conflict.actionId);
+      setConflictMsg(
+        t('key_bindings.conflict_duplicate', {
+          combo,
+          action: otherDef ? t(otherDef.labelKey) : conflict.actionId,
+        }),
+      );
+      return;
+    }
+
+    const def = CUSTOM_SHORTCUT_DEFS.find((d) => d.id === actionId);
+    const next: ShortcutOverrides = { ...overrides };
+    if (def && combo.toLowerCase() === def.defaultCombo.toLowerCase()) {
+      delete next[actionId];
+    } else {
+      next[actionId] = combo;
+    }
+    setConflictMsg(null);
+    setRecordingId(null);
+    onChangeOverrides(next);
+  }, [overrides, onChangeOverrides, t]);
+
   useEffect(() => {
     if (!recordingId) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -40,36 +69,11 @@ export function ShortcutBindingsSection({
       const combo = formatShortcutFromEvent(event);
       if (!combo) return;
 
-      const conflict = detectShortcutConflict(recordingId, combo, overrides);
-      if (conflict?.kind === 'reserved') {
-        setConflictMsg(t('key_bindings.conflict_reserved', { combo }));
-        return;
-      }
-      if (conflict?.kind === 'duplicate') {
-        const otherDef = CUSTOM_SHORTCUT_DEFS.find((d) => d.id === conflict.actionId);
-        setConflictMsg(
-          t('key_bindings.conflict_duplicate', {
-            combo,
-            action: otherDef ? t(otherDef.labelKey) : conflict.actionId,
-          }),
-        );
-        return;
-      }
-
-      const def = CUSTOM_SHORTCUT_DEFS.find((d) => d.id === recordingId);
-      const next: ShortcutOverrides = { ...overrides };
-      if (def && combo.toLowerCase() === def.defaultCombo.toLowerCase()) {
-        delete next[recordingId];
-      } else {
-        next[recordingId] = combo;
-      }
-      setConflictMsg(null);
-      setRecordingId(null);
-      onChangeOverrides(next);
+      applyCombo(recordingId, combo);
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [recordingId, overrides, onChangeOverrides, t]);
+  }, [recordingId, applyCombo]);
 
   const hasOverrides = Object.keys(overrides).length > 0;
 
@@ -143,12 +147,7 @@ export function ShortcutBindingsSection({
                   <button
                     type="button"
                     data-testid={`shortcut-reset-${def.id}`}
-                    onClick={() => {
-                      const next = { ...overrides };
-                      delete next[def.id];
-                      setConflictMsg(null);
-                      onChangeOverrides(next);
-                    }}
+                    onClick={() => applyCombo(def.id, def.defaultCombo)}
                     className="cursor-pointer rounded px-1 py-0.5 text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
                   >
                     {t('key_bindings.reset_one')}

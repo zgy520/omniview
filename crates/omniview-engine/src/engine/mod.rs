@@ -1474,6 +1474,7 @@ fn preference_scope_for_key(key: &str) -> Result<PreferenceScope, AppError> {
         // Device-bound state: paths/session, consent, hotkeys, tool settings.
         "workspace_session"
         | "home.favorites"
+        | "shortcuts.overrides"
         | "ad_privacy_consent"
         | "close_to_tray"
         | "record_recent_files"
@@ -1616,6 +1617,10 @@ mod registry_tests {
             PreferenceScope::DeviceLocal
         );
         assert!(preference_scope_for_key("home.unknown").is_err());
+        assert_eq!(
+            preference_scope_for_key("shortcuts.overrides").unwrap(),
+            PreferenceScope::DeviceLocal
+        );
         // Viewer-level behaviour toggles the desktop shell persists must stay registered,
         // otherwise prefs_get/prefs_set reject them and the choice is silently lost.
         for key in ["pdf.lossless_render", "image.wheel_action"] {

@@ -2458,6 +2458,29 @@ fn opens_python_generated_office_files_rejects_corrupted_and_persists_anchors() 
 }
 
 #[test]
+fn shortcut_overrides_survive_restart_and_reset() {
+    let root = std::env::temp_dir().join(format!("omniview_shortcuts_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let key = "shortcuts.overrides";
+    let saved = serde_json::json!({"open_file": "Ctrl+Shift+O"});
+    let engine = new_engine(host.clone(), sink.clone()).unwrap();
+    engine.prefs_set(key, saved.clone()).unwrap();
+    drop(engine);
+    let engine = new_engine(host.clone(), sink.clone()).unwrap();
+    assert_eq!(engine.prefs_get(key).unwrap(), Some(saved));
+    engine.prefs_set(key, serde_json::json!({})).unwrap();
+    drop(engine);
+    let engine = new_engine(host, sink).unwrap();
+    assert_eq!(engine.prefs_get(key).unwrap(), Some(serde_json::json!({})));
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn home_favorites_survive_history_clear_and_restart() {
     let root = std::env::temp_dir().join(format!("omniview_favorites_{}", Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();

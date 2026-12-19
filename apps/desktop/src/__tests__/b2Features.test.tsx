@@ -80,6 +80,21 @@ describe('B2 features (KEY-02, PPT-03)', () => {
     expect(onChange).toHaveBeenLastCalledWith({});
   });
 
+  it('KEY-02: rejects a single reset when another action now owns the default key', () => {
+    const onChange = vi.fn();
+    render(
+      <ShortcutBindingsSection
+        overrides={{ open_file: 'Ctrl+Shift+O', reload_tab: 'Ctrl+O' }}
+        onChangeOverrides={onChange}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('shortcut-reset-open_file'));
+    expect(screen.getByTestId('shortcut-conflict-alert')).toBeVisible();
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('shortcut-reset-all-btn'));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({});
+  });
+
   it('PPT-03: toggles blackout (B), whiteout (W), laser pointer (L), and restores/clears on Esc', () => {
     const nextSlide = vi.fn();
     render(

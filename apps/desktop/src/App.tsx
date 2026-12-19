@@ -160,6 +160,7 @@ export function App() {
   const focusedPane = useAppStore((s) => s.focusedPane);
   const recentFiles = useAppStore((s) => s.recentFiles);
   const shortcutOverrides = useAppStore((s) => s.shortcutOverrides);
+  const shortcutWrites = useRef(Promise.resolve());
   const favorites = useAppStore((s) => s.favorites);
   const unavailableFavoriteUris = useAppStore((s) => s.unavailableFavoriteUris);
   const favoriteUriSet = useMemo(() => new Set(favorites.map((f) => f.uri)), [favorites]);
@@ -641,8 +642,9 @@ export function App() {
         window.addEventListener('focus', refreshFavorites);
         unlisteners.push(() => window.removeEventListener('focus', refreshFavorites));
       }
+      const initialWrites = shortcutWrites.current;
       void pref(CUSTOM_SHORTCUTS_PREF_KEY).then((saved) => {
-        if (!cancelled && saved !== null) {
+        if (!cancelled && saved !== null && shortcutWrites.current === initialWrites) {
           setShortcutOverrides(parseShortcutOverrides(saved));
         }
       });
@@ -3390,8 +3392,10 @@ export function App() {
         onChangeLocale={handleLocaleChange}
         shortcutOverrides={shortcutOverrides}
         onChangeShortcutOverrides={(next: ShortcutOverrides) => {
-          setShortcutOverrides(next);
-          void engineClient.prefsSet(CUSTOM_SHORTCUTS_PREF_KEY, next).catch(() => {});
+          shortcutWrites.current = shortcutWrites.current
+            .then(() => engineClient.prefsSet(CUSTOM_SHORTCUTS_PREF_KEY, next))
+            .then(() => setShortcutOverrides(next))
+            .catch((err) => setLastError(normalizeAppError(err)));
         }}
       />
 

@@ -7,7 +7,7 @@
 <a id="order"></a>
 ## 1. 先做什么
 
-**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，B1 其余各项已自测提交，待集中人工 QA。IMG-01 非提权复测待补，下一项为 KEY-02。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
+**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，B1 其余各项已自测提交，待集中人工 QA。B2 的 QA-03、PDF-02、PPT-03、KEY-02 已自测，IMG-01 非提权复测待补，下一项为 MD-01。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
 
 **所有切片的架构约束**：用户已确认 [ADR-010 · 长期架构方向](adr/010-long-term-architecture.md)。需求取舍、方案、实施和验收按其[审阅规则](adr/010-long-term-architecture.md#review)核对适用原则。尤其注意视图与会话分离、来源版本与原文坐标、输入焦点、资源回收和纯查看成本。长期方向不新增排期或实施授权。
 
@@ -58,7 +58,7 @@
 | WS-03 | P1 / 大 | 已完成（用户实测通过） | **多窗口与标签拆出**。已按 [ADR-016](adr/016-multi-window-and-tab-detach.md) 实现 `window_registry.rs`、`windowHandoff.ts`，完成 `window_claim_tab`、`window_detach_tab`（带 `payload_json` 创建副窗 + 失败回滚）、`window_accept_handoff`（定向向源窗发送 `omniview://window-handoff-committed`）、`window_take_handoff_payload`、`window_rollback_handoff`、`window_check_write_guard`、`window_update_demand`（聚合 `SessionDemand` 下推引擎）的 IPC/契约接线及副窗独立关闭/销毁回收；前端已在标签右键菜单接入“移至新窗口”、副窗启动接收（不抢占启动队列/会话恢复）与跨窗需求同步；请求号按窗分段，拆出沿用原视图 ID。副窗先挂载再确认，重复交接被拒绝，源窗 15 秒超时回滚。桌面壳合并各窗 URI 和固定项，已测同序号交错写入与 SQLite 重启恢复。 | WS-01、WS-02、WS-06 |
 | WS-04 | P2 / 大 | 设计已提议（ADR-019） | **同文件双开**。已起草 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md)（默认独立会话、四项复用准入条件与引用计数释放），待用户审阅确认。 | WS-01、WS-02、WS-06；复用须相应 FILE-04 路径通过 |
 | KEY-01 | P0 / 中 | 设计已验收（ADR-011） | **快捷键与命令作用域 ADR**。复用命令注册表和 `shortcut.ts`；确定全局、当前窗格、弹层、编辑框、IME、键盘布局和冲突规则，速查表与命令面板同源。已验收 [ADR-011](adr/011-shortcuts-and-command-scope.md)。 | WS-01 |
-| KEY-02 | P1 / 中 | 待验收 | **自定义快捷键**。已按 [ADR-011](adr/011-shortcuts-and-command-scope.md) 实现 `customShortcuts.ts`、`ShortcutBindingsSection`（设置内录入/重绑定/冲突提示/恢复默认/`shortcuts.overrides` 持久化，保护系统保留键、排除 `AltGraph`）；`Ctrl+W`/`Ctrl+R` 已在 `WS-02` 下定向到 `focusedDocId`。待实机复测。 | KEY-01 |
+| KEY-02 | P1 / 中 | 自测通过，待人工 QA | **自定义快捷键**。已按 [ADR-011](adr/011-shortcuts-and-command-scope.md) 实现 `customShortcuts.ts`、`ShortcutBindingsSection`（设置内录入/重绑定/冲突提示/恢复默认/`shortcuts.overrides` 持久化，保护系统保留键、排除 `AltGraph`）；`Ctrl+W`/`Ctrl+R` 已在 `WS-02` 下定向到 `focusedDocId`。 2026-12-20 修复引擎拒绝快捷键偏好、写入失败未反馈和单项重置冲突。SQLite 重启恢复与重置已验证。本轮全量 Rust 709 通过、21 忽略，IPC 106 通过、6 忽略，前端 928、Python 27 通过。格式、Clippy、类型、架构检查通过；未重测安装包、RSS。 | KEY-01 |
 | OPEN-01 | P0 / 中 | 自测通过，待人工 QA | **临时只读资源与快速预览入口**。已按 [ADR-013](adr/013-ephemeral-memory-resources-and-quick-preview.md) 实现 `MemoryVfsProvider`（`memory://ephemeral/`，8/16/32 MiB 硬限、不可变快照无时间戳无裸路径、关闭即释放）、引擎历史/SQLite/快照隔离及二进制 IPC `doc_open_ephemeral`（零新依赖/零迁移）。Explorer 空格入口另见 `OPEN-03`。 2026-12-20 修复临时资源的文件菜单、右键菜单和命令面板仍提供磁盘操作的问题。Rust 内存相关 4 项、前端 5 文件 100 项及类型检查通过。 | WS-01、KEY-01 |
 | OPEN-02 | P1 / 中 | 自测通过，待人工 QA | **首页 `Ctrl+V` 临时查看**。已实现 `clipboardPreview.ts` 与首页 `paste` 监听（支持 PNG/JPEG/WebP/BMP 与 JSON/XML/日志/纯文本自动嗅探，8/16 MiB 超限与不支持类型提示，不拦截输入框/弹层粘贴，关闭即释放且不写入历史/快照/收藏）。2026-12-20 限制 UTF-8 编码缓冲，补齐空粘贴反馈及可编辑区保护。原生剪贴板测试 1 项、前端全量 925 项、类型及架构检查通过。 | OPEN-01 |
 | OPEN-03 | P1 / 大 | 部分实现（触发与投递） | **Explorer 空格预览**。已按 [ADR-017](adr/017-explorer-spacebar-quick-preview.md) 实现 `explorer_preview.rs`（默认关闭、零 `windows` crate 依赖；开启后启动 `WH_KEYBOARD_LL` 轻量钩子线程，经前台类/编辑框/修饰键/长按快速守卫后在 STA 线程通过 `Shell.Application` `IDispatch` COM 读取单选文件路径并转规范化 `ResourceUri` 投递；关闭或退出即卸载钩子并回收线程），COM 与重试已移出钩子消息线程，只投递最新有效请求。去除路径日志，多标签选区有歧义时放弃投递。当前仍走正式打开流程，独立临时预览、历史隔离、焦点恢复和实机 RSS 待验收。 | OPEN-01、BOOT-02 |
@@ -304,7 +304,7 @@
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
 | PDF-01 | P1 / 中 | 待验收 | **矩形区域高清复制**。已按 [ADR-018](adr/018-cross-format-navigation-and-large-content.md) 在 `pdfGeometry.ts`、`PdfViewerControls.tsx`、`PdfPageSurface.tsx` 与 `PdfViewer.tsx` 复用 `omniview-asset://` 局部无损光栅化（300 DPI 默认、`canCopyPdfDocument` 复制权限校验、16 MP/64 MiB 硬预算、`inverseTransformRectForRotation` 逆变换与 `Esc` 退出，零 Base64 IPC，七语齐全），待实机复测。 | — |
-| PDF-02 | P1 / 小 | 自测通过，待人工 QA | **中键自动平滑滚动**。已在 `PdfViewer.tsx` 区分中键按住拖拽与单击自动平滑滚动（>5px 判拖拽，12px 死区按距离调速，支持锚点指示、Esc/再次点击/切标签停止） 。2026-12-20 修复其他指针抬起误触发中键自动滚动，按发起指针绑定拖动与结束。类型检查及 PDF 组件和 IPC 45 项通过。 | KEY-01 |
+| PDF-02 | P1 / 小 | 自测通过，待人工 QA | **中键自动平滑滚动**。已在 `PdfViewer.tsx` 区分中键按住拖拽与单击自动平滑滚动（>5px 判拖拽，12px 死区按距离调速，支持锚点指示、Esc/再次点击/切标签停止）。2026-12-20 修复其他指针抬起误触发中键自动滚动，按发起指针绑定拖动与结束。类型检查及 PDF 组件和 IPC 45 项通过。 | KEY-01 |
 | PDF-03 | P2 / 中 | 已评估（分期只读） | **签名与签章只读信息**。评估结论：现行 `pdfium.dll` FFI 已暴露签名计数与基础元数据读取潜力，但完整 X.509 链验签依赖系统信任库或额外加密依赖。Phase 1 若推进，**仅展示只读签名存在性/签署人/时间并显式标注「未验签」**，严禁把展示冒充为有效验证。 | — |
 | PDF-04 | P1 / 大 | 待评估（架构已核查） | **PDFium 锁粒度与多 worker**。已核查现状：PDFium 运行在独立 `--pdf-worker` 子进程内，由 `WorkerPool(4)` + 优先级调度器（`High` LIFO > `Normal` 老化 > `Low`/`Prefetch`）串行协调。未证实并发瓶颈前不改进程/锁模型，[QA-02](#qa-02) 已测快滑与跳页，尚未单独测量并发排队耗时，后续据此评估是否立 ADR。 | QA-02、PERF-01 |
 | PDF-05 | P2 / 中 | 待评估 | **DPI 自适应缓存**。同一工程图在 DPR 1/2、跨屏、600% 和低内存下测命中、清晰度、回收；低清总览不挤掉正文。 | QA-02 |
@@ -358,7 +358,7 @@
 | --- | --- | --- | --- | --- |
 | PPT-01 | P1 / 中 | 待验收 | **标题扫描移出首屏**。已改为 `PptxDoc::open()` 仅扫描第 1 页前缀（保留零解压中央目录复杂元素检测），其余页面经新增 `office.scan_pptx_titles`（`CancelToken` + 256 KB/页、8 MB 总量上限）在首屏呈现后异步分批补齐；搜索命中在扫描前可即时回退提取标题，双缓冲不变。已更新 IPC 契约并补单测，待实机复测。 | — |
 | PPT-02 | P1 / 中 | 待验收 | **缩略图导航与网格总览**。已新增 `PptxOverviewModal.tsx` 并在 `PptxStageView.tsx` 接入入口（响应式网格、标题筛选、键盘方向键/Enter/Esc 导航与当前页高亮，七语齐全），待实机复测。 | PPT-01 |
-| PPT-03 | P1 / 小 | 自测通过，待人工 QA | **演示黑屏、白屏、激光笔**。已在 `PptxStageView.tsx` 演示态支持 `B`/`W` 黑白屏、`L` 激光笔跟随与 HUD 按钮；`Esc` 逐层退出并彻底清除遮罩与指示 。2026-12-20 补演示重入、按钮切换和空格先解除遮罩再翻页，B2 与 Office 相关 34 项通过。 | KEY-01 |
+| PPT-03 | P1 / 小 | 自测通过，待人工 QA | **演示黑屏、白屏、激光笔**。已在 `PptxStageView.tsx` 演示态支持 `B`/`W` 黑白屏、`L` 激光笔跟随与 HUD 按钮；`Esc` 逐层退出并彻底清除遮罩与指示。2026-12-20 补演示重入、按钮切换和空格先解除遮罩再翻页，B2 与 Office 相关 34 项通过。 | KEY-01 |
 | PPT-04 | P2 / 大 | 设计已提议（ADR-020） | **演示者视图**。已起草 [ADR-020](adr/020-epub-local-tts-and-pptx-presenter.md)（复用 `ADR-016` 双窗、仅轻量事件同步页码/黑白屏/激光笔、备注不泄露至放映窗），待用户审阅确认。 | WS-03、PPT-01 |
 | PPT-05 | P2 / 中 | 待验收 | **讲义打印**。已新增 `PptxHandoutPrintModal.tsx` 并在 `PptxStageView.tsx` 接入入口（支持 2/4/6 张/页、备注开关、60 页上限提示，复用 `readerPrint.ts`，七语齐全），待实机复测。 | PPT-02 |
 | PPT-06 | P2 / 小 | 待验证 | **长演示稿回归**。核对大媒体、备注、页内高亮、连续切页和演示退出；低成本验证当前页优先、预取有界。 | PPT-02、PPT-03 |
