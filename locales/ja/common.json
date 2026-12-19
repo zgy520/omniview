@@ -1040,7 +1040,13 @@
     "copy_failed": "コピーに失敗しました",
     "copy_truncated": "選択範囲が大きすぎるため、切り詰めてコピーしました",
     "reason_large_media": "大きな埋め込みメディア",
-    "reason_styles_truncated": "切り詰められたスタイル"
+    "reason_styles_truncated": "切り詰められたスタイル",
+    "search_scope_current": "現在のシート",
+    "search_scope_all_visible": "すべての表示シート",
+    "search_progress": "検索中 {done}/{total}",
+    "search_no_results": "一致する項目はありません",
+    "search_partial_failure": "{count} 個のシートで検索に失敗しました",
+    "search_stale": "ソースが変更されたため結果を無効化しました"
   },
   "palette": {
     "button_label": "コマンド (Ctrl+K)",

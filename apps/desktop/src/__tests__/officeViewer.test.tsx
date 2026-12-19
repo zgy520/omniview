@@ -16,6 +16,10 @@ import {
 } from '../components/office/spreadsheetCache';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
+import {
+  notifySourceChangedBlocked,
+  resetExternalChangeRegistryForTests,
+} from '../services/externalChangeRegistry';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import type { OfficeDocumentInfo, SheetRangeResponse } from '../types/office';
@@ -218,7 +222,7 @@ describe('OfficeViewer component', () => {
     fireEvent.change(searchInput, { target: { value: '1280' } });
     fireEvent.keyDown(searchInput, { key: 'Enter' });
     await waitFor(() => {
-      expect(searchSpy).toHaveBeenCalledWith(40, 0, '1280', false, 500);
+      expect(searchSpy).toHaveBeenCalledWith(40, 0, '1280', false, 500, expect.any(Number));
     });
     expect(searchBar).toHaveTextContent('1 / 1');
     expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('C2');
@@ -644,11 +648,15 @@ describe('OfficeViewer component', () => {
     const input = bar.querySelector('input')!;
     fireEvent.change(input, { target: { value: 'first' } });
     fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(63, 0, 'first', false, 500));
+    await waitFor(() =>
+      expect(searchSpy).toHaveBeenCalledWith(63, 0, 'first', false, 500, expect.any(Number)),
+    );
     // Edit query and press Enter: must run a new search, not jump old hits.
     fireEvent.change(input, { target: { value: 'second' } });
     fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(63, 0, 'second', false, 500));
+    await waitFor(() =>
+      expect(searchSpy).toHaveBeenCalledWith(63, 0, 'second', false, 500, expect.any(Number)),
+    );
     await waitFor(() => expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('B4'));
     // Late first response must not overwrite the second query's result.
     await act(async () => {
@@ -1920,6 +1928,187 @@ describe('OfficeViewer component', () => {
     expect(await screen.findByText('Prefetched Slide Body')).toBeInTheDocument();
     expect(getSlideSpy).toHaveBeenCalledTimes(2);
 
+    unmount();
+  });
+
+  it('XLS-01: supports cross-sheet search across visible sheets, preserves results on tab switch, handles partial failures, cancellation, truncation, and source_changed', async () => {
+    resetExternalChangeRegistryForTests();
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const longSheetName = 'Metrics_' + 'LongSegment'.repeat(8);
+    const longValue = 'ColdStartMs_' + 'v'.repeat(160);
+
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
+      kind: 'spreadsheet',
+      title: 'workbook_sample.xlsx',
+      format_ext: 'xlsx',
+      has_complex_elements: false,
+      complex_element_reasons: [],
+      sheets: [
+        { index: 0, name: 'Summary', row_count: 10, col_count: 4, hidden: false },
+        { index: 1, name: 'HiddenSecret', row_count: 10, col_count: 4, hidden: true },
+        { index: 2, name: longSheetName, row_count: 20, col_count: 4, hidden: false },
+        { index: 3, name: 'BrokenSheet', row_count: 10, col_count: 4, hidden: false },
+      ],
+      docx_outline: [],
+      docx_page_layout: null,
+      slide_count: 0,
+      slides: [],
+      aspect_ratio: 16 / 9,
+      canvas_width: 0,
+      canvas_height: 0,
+    });
+    vi.spyOn(engineClient, 'officeSheetRange').mockImplementation(
+      async (_docId, sheetIndex, rowStart, _rowCount, colStart) => ({
+        sheet_index: sheetIndex,
+        sheet_name: sheetIndex === 0 ? 'Summary' : longSheetName,
+        total_rows: 20,
+        total_cols: 4,
+        row_start: rowStart,
+        col_start: colStart,
+        rows: [['Header', 'Val']],
+        cell_types: [[1, 1]],
+        cell_styles: [[0, 0]],
+        styles: [],
+        formulas: [],
+        merges: [],
+        col_widths: [],
+        row_heights: [],
+        hidden_cols: [],
+        hidden_rows: [],
+        freeze_rows: 0,
+        freeze_cols: 0,
+      }),
+    );
+
+    const searchSpy = vi
+      .spyOn(engineClient, 'officeSearchSheet')
+      .mockImplementation(async (_docId, sheetIndex, query) => {
+        if (query === 'ColdStartMs') {
+          if (sheetIndex === 0) return { hits: [], total_hits: 0, truncated: false };
+          if (sheetIndex === 2) {
+            return {
+              hits: [{ row: 1, col: 0, value: longValue }],
+              total_hits: 1,
+              truncated: false,
+            };
+          }
+          if (sheetIndex === 3) {
+            throw new Error('corrupted sheet');
+          }
+        }
+        return { hits: [], total_hits: 0, truncated: false };
+      });
+    const cancelSpy = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue(undefined);
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <ShellSlotsProvider statusSlot={null}>
+          <OfficeViewer
+            tab={{
+              ...baseOfficeTab,
+              doc_id: 95,
+              file_id: 'f-xls01',
+              uri: 'file:///D:/samples/workbook_sample.xlsx',
+              last_anchor: null,
+              view_state: null,
+            }}
+          />
+        </ShellSlotsProvider>
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByTestId('office-sheet-canvas')).toBeInTheDocument();
+
+    // Default scope is Current sheet: Summary has 0 matches.
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchBar = await screen.findByTestId('office-search-bar');
+    const searchInput = searchBar.querySelector('input')!;
+    fireEvent.change(searchInput, { target: { value: 'ColdStartMs' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('office-search-empty')).toBeInTheDocument();
+    });
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(searchSpy.mock.calls[0][1]).toBe(0);
+
+    // Switch scope to All visible sheets: skips hidden sheet (index 1), finds Metrics!A2, reports partial failure on BrokenSheet.
+    fireEvent.click(screen.getByTestId('office-search-scope-all'));
+    await waitFor(() => {
+      expect(screen.getByTestId('office-search-results')).toBeInTheDocument();
+      expect(screen.getByTestId('office-search-partial-failure')).toBeInTheDocument();
+    });
+    const scannedSheets = searchSpy.mock.calls.slice(1).map((c) => c[1]);
+    expect(scannedSheets).toEqual([0, 2, 3]);
+    expect(screen.getByTestId('office-search-result-item')).toHaveTextContent(
+      `${longSheetName}!A2`,
+    );
+    expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A2');
+
+    // Manual tab switch back to Summary preserves workbook search results.
+    fireEvent.click(screen.getByRole('button', { name: 'Summary' }));
+    expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A1');
+    expect(screen.getByTestId('office-search-results')).toBeInTheDocument();
+
+    // F3 jumps cross-sheet back to A2 on the target sheet.
+    fireEvent.keyDown(window, { key: 'F3' });
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A2');
+    });
+
+    // source_changed invalidates cached hits immediately.
+    act(() => {
+      notifySourceChangedBlocked(95);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('office-search-stale')).toBeInTheDocument();
+      expect(screen.queryByTestId('office-search-results')).not.toBeInTheDocument();
+    });
+
+    // Editing query cancels an in-flight request via requestCancel and drops late reply.
+    let resolveSlow: ((v: { hits: { row: number; col: number; value: string }[]; total_hits: number; truncated: boolean }) => void) | null = null;
+    searchSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSlow = resolve;
+        }),
+    );
+    fireEvent.change(searchInput, { target: { value: 'SlowNeedle' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('office-search-progress')).toBeInTheDocument();
+    });
+    fireEvent.change(searchInput, { target: { value: 'NewNeedle' } });
+    expect(cancelSpy).toHaveBeenCalled();
+    await act(async () => {
+      resolveSlow?.({ hits: [{ row: 5, col: 2, value: 'StaleHit' }], total_hits: 1, truncated: false });
+    });
+    expect(screen.queryByText('StaleHit')).not.toBeInTheDocument();
+
+    // Truncation at 500 hits stops scanning remaining sheets.
+    searchSpy.mockReset();
+    searchSpy.mockImplementation(async (_docId, sheetIndex) => {
+      if (sheetIndex === 0) {
+        return {
+          hits: Array.from({ length: 500 }, (_, i) => ({
+            row: i,
+            col: 0,
+            value: `Hit-${i}`,
+          })),
+          total_hits: 650,
+          truncated: true,
+        };
+      }
+      return { hits: [{ row: 0, col: 0, value: 'ShouldNotScan' }], total_hits: 1, truncated: false };
+    });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('office-search-truncated')).toBeInTheDocument();
+    });
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByTestId('office-search-result-item')).toHaveLength(500);
+
+    resetExternalChangeRegistryForTests();
     unmount();
   });
 

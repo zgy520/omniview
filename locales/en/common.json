@@ -1040,7 +1040,13 @@
     "copy_failed": "Copy failed",
     "copy_truncated": "Selection too large; copied a truncated range",
     "reason_large_media": "large embedded media",
-    "reason_styles_truncated": "truncated styles"
+    "reason_styles_truncated": "truncated styles",
+    "search_scope_current": "Current sheet",
+    "search_scope_all_visible": "All visible sheets",
+    "search_progress": "Scanning {done}/{total}",
+    "search_no_results": "No matches found",
+    "search_partial_failure": "{count} sheet(s) failed to search",
+    "search_stale": "Source changed; results cleared"
   },
   "palette": {
     "button_label": "Commands (Ctrl+K)",

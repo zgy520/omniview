@@ -407,9 +407,14 @@ fn sheet_too_large() -> AppError {
 fn load_sheet_cells(
     wb: &mut Sheets<ResourceReadSeek>,
     name: &str,
+    cancel: Option<&CancelToken>,
 ) -> Result<SparseCells, AppError> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(AppError::internal("sheet search cancelled"));
+    }
     let mut cells: Vec<SparseEntry> = Vec::new();
     let mut est_bytes = 0usize;
+    let mut visited = 0usize;
     let mut push = |pos, val: StoredCell| {
         est_bytes = est_bytes.saturating_add(val.budget_bytes());
         cells.push((pos, val));
@@ -421,6 +426,10 @@ fn load_sheet_cells(
                 .worksheet_cells_reader(name)
                 .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?;
             loop {
+                if visited.is_multiple_of(1024) && cancel.is_some_and(CancelToken::is_cancelled) {
+                    return Err(AppError::internal("sheet search cancelled"));
+                }
+                visited = visited.saturating_add(1);
                 match reader.next_cell() {
                     Ok(Some(cell)) => {
                         let Some(val) = StoredCell::from_ref(cell.get_value()) else {
@@ -442,6 +451,10 @@ fn load_sheet_cells(
                 .worksheet_cells_reader(name)
                 .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?;
             loop {
+                if visited.is_multiple_of(1024) && cancel.is_some_and(CancelToken::is_cancelled) {
+                    return Err(AppError::internal("sheet search cancelled"));
+                }
+                visited = visited.saturating_add(1);
                 match reader.next_cell() {
                     Ok(Some(cell)) => {
                         let Some(val) = StoredCell::from_ref(cell.get_value()) else {
@@ -464,6 +477,10 @@ fn load_sheet_cells(
                 .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?;
             let (start_r, start_c) = range.start().unwrap_or((0, 0));
             for (rel_r, rel_c, cell) in range.used_cells() {
+                if visited.is_multiple_of(1024) && cancel.is_some_and(CancelToken::is_cancelled) {
+                    return Err(AppError::internal("sheet search cancelled"));
+                }
+                visited = visited.saturating_add(1);
                 if matches!(cell, Data::Empty) {
                     continue;
                 }
@@ -609,7 +626,7 @@ impl SpreadsheetDoc {
                 return Err(sheet_too_large());
             }
         }
-        let first_cells = load_sheet_cells(&mut workbook, &sheet_names[0])?;
+        let first_cells = load_sheet_cells(&mut workbook, &sheet_names[0], None)?;
         let first_meta = wb_meta.load_sheet_meta(resource.as_ref(), &sheet_names[0]);
         let (first_rows, first_cols) = first_cells.total_bounds();
 
@@ -725,6 +742,7 @@ impl SpreadsheetDoc {
         &self,
         guard: &mut WorkbookState,
         sheet_index: usize,
+        cancel: Option<&CancelToken>,
     ) -> Result<(String, Arc<CachedSheetData>), AppError> {
         let name = guard.sheet_names.get(sheet_index).cloned().ok_or_else(|| {
             AppError::internal(format!("sheet index {sheet_index} out of bounds"))
@@ -736,6 +754,10 @@ impl SpreadsheetDoc {
             return Ok((name, cached));
         }
 
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(AppError::internal("sheet search cancelled"));
+        }
+
         if let Some(size) = self.wb_meta.sheet_entry_size(self.resource.as_ref(), &name) {
             if size > MAX_SHEET_XML_BYTES {
                 return Err(sheet_too_large());
@@ -743,7 +765,7 @@ impl SpreadsheetDoc {
         }
         let cells = {
             let wb = guard.ensure_workbook(&self.resource)?;
-            load_sheet_cells(wb, &name)?
+            load_sheet_cells(wb, &name, cancel)?
         };
         let meta = self.wb_meta.load_sheet_meta(self.resource.as_ref(), &name);
         self.note_sheet_complexity(&meta);
@@ -901,7 +923,7 @@ impl SpreadsheetDoc {
         check_range_cancel(cancel)?;
         let (sheet_name, cached, epoch) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let (name, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+            let (name, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index, None)?;
             (name, cached, guard.epoch)
         };
         let sheet_formulas = if include_formulas {
@@ -1066,7 +1088,7 @@ impl SpreadsheetDoc {
         check_range_cancel(cancel)?;
         let cached = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let (_, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+            let (_, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index, None)?;
             cached
         };
         let (total_rows, total_cols) = cached.cells.total_bounds();
@@ -1244,11 +1266,14 @@ impl SpreadsheetDoc {
         };
         let cap = max_hits.clamp(1, 2000);
 
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("sheet search cancelled"));
+        }
         let mut guard = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (_, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+        let (_, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index, Some(cancel))?;
         drop(guard);
 
         let mut hits = Vec::new();
@@ -1304,7 +1329,7 @@ impl SpreadsheetDoc {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let (sheet_name, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+            let (sheet_name, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index, None)?;
             drop(guard);
 
             if !buf.is_empty() {
@@ -2598,5 +2623,42 @@ mod tests {
 
         // Invalid direction fails explicitly.
         assert!(doc.find_data_edge(0, 0, 0, 1, 1, &cancel).is_err());
+    }
+
+    #[test]
+    fn search_sheet_honors_cancel_before_loading_cold_sheet() {
+        let sheet0 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Summary</t></is></c></row></sheetData>
+</worksheet>"#;
+        let sheet1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="2"><c r="A2" t="inlineStr"><is><t>ColdStartMs</t></is></c></row></sheetData>
+</worksheet>"#;
+        let doc = SpreadsheetDoc::open(build_xlsx_with_sheets(&[sheet0, sheet1], &[]))
+            .expect("open 2-sheet xlsx");
+
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let err = doc
+            .search_sheet(1, "ColdStartMs", false, 500, &cancelled)
+            .expect_err("cancelled cold sheet search must fail");
+        assert!(err.params["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("cancel"));
+
+        // Confirm sheet 1 was not loaded into cache by the cancelled search.
+        {
+            let guard = doc.state.lock().unwrap();
+            assert!(!guard.cached_sheets.contains_key(&1));
+        }
+
+        // Subsequent uncancelled search loads sheet 1 and finds A2 (row 1, col 0).
+        let res = doc
+            .search_sheet(1, "ColdStartMs", false, 500, &CancelToken::new())
+            .expect("uncancelled cold sheet search");
+        assert_eq!(res.hits.len(), 1);
+        assert_eq!((res.hits[0].row, res.hits[0].col), (1, 0));
     }
 }

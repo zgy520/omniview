@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
+import { subscribeSourceChangedBlocked } from '../../services/externalChangeRegistry';
+import { isAppError } from '../../utils/appError';
 import {
   DISMISS_PRIORITY,
   isZoomInShortcut,
@@ -19,7 +21,6 @@ import type {
   OfficeDocumentInfo,
   SheetMergeRange,
   SheetRangeResponse,
-  SheetSearchHit,
 } from '../../types/engine';
 import { IconClose, IconCopy, IconSearch } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
@@ -58,6 +59,28 @@ const MAX_VIRTUAL_PX = 1_400_000;
 const MIN_SHEET_ZOOM = 0.5;
 const MAX_SHEET_ZOOM = 2.0;
 const SHEET_ZOOM_STEP = 0.1;
+const MAX_WORKBOOK_HITS = 500;
+
+type SheetSearchScope = 'current' | 'all_visible';
+
+interface WorkbookSearchHit {
+  docId: number;
+  sheetIndex: number;
+  sheetName: string;
+  row: number;
+  col: number;
+  value: string;
+  address: string;
+}
+
+function isSourceChangedError(err: unknown): boolean {
+  return (
+    isAppError(err) &&
+    err.params !== null &&
+    typeof err.params === 'object' &&
+    (err.params as Record<string, unknown>).reason === 'source_changed'
+  );
+}
 
 function clampSheetZoom(z: number): number {
   return Math.max(MIN_SHEET_ZOOM, Math.min(MAX_SHEET_ZOOM, Math.round(z * 100) / 100));
@@ -158,16 +181,28 @@ export function SpreadsheetCanvasView({
   const sheetKeyRef = useRef<string>('');
   const unmountedRef = useRef<boolean>(false);
   const searchSeqRef = useRef<number>(0);
+  const activeSearchReqIdRef = useRef<number | null>(null);
   const searchedQueryRef = useRef<string>('');
+  const searchedScopeRef = useRef<SheetSearchScope>('current');
   const infoRefreshedSheetRef = useRef<number>(initialSheetIndex);
   const [paintTick, setPaintTick] = useState<number>(0);
 
   // Search state
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [searchHits, setSearchHits] = useState<SheetSearchHit[]>([]);
+  const [searchScope, setSearchScope] = useState<SheetSearchScope>('current');
+  const searchScopeRef = useRef<SheetSearchScope>('current');
+  searchScopeRef.current = searchScope;
+  const [searchHits, setSearchHits] = useState<WorkbookSearchHit[]>([]);
   const [searchTotalHits, setSearchTotalHits] = useState<number>(0);
   const [searchTruncated, setSearchTruncated] = useState<boolean>(false);
+  const [searchSearching, setSearchSearching] = useState<boolean>(false);
+  const [searchProgress, setSearchProgress] = useState<{ done: number; total: number } | null>(
+    null,
+  );
+  const [searchFailedSheets, setSearchFailedSheets] = useState<string[]>([]);
+  const [searchStale, setSearchStale] = useState<boolean>(false);
+  const [searchCompleted, setSearchCompleted] = useState<boolean>(false);
   const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
 
   const dragResizeRef = useRef<{ col: number; startX: number; startW: number } | null>(null);
@@ -190,6 +225,12 @@ export function SpreadsheetCanvasView({
     return () => {
       unmountedRef.current = true;
       inFlightRef.current.clear();
+      searchSeqRef.current += 1;
+      const activeReq = activeSearchReqIdRef.current;
+      activeSearchReqIdRef.current = null;
+      if (activeReq !== null) {
+        void engineClient.requestCancel(activeReq).catch(() => {});
+      }
       if (copyNoticeTimerRef.current !== null) {
         window.clearTimeout(copyNoticeTimerRef.current);
         copyNoticeTimerRef.current = null;
@@ -732,6 +773,54 @@ export function SpreadsheetCanvasView({
     }
   }, [onZoomChange]);
 
+  const cancelActiveSearch = useCallback(() => {
+    searchSeqRef.current += 1;
+    const reqId = activeSearchReqIdRef.current;
+    activeSearchReqIdRef.current = null;
+    if (reqId !== null) {
+      void engineClient.requestCancel(reqId).catch(() => {});
+    }
+    setSearchSearching(false);
+    setSearchProgress(null);
+  }, []);
+
+  const clearSearchResults = useCallback(() => {
+    searchedQueryRef.current = '';
+    setSearchHits([]);
+    setSearchTotalHits(0);
+    setSearchTruncated(false);
+    setSearchError(false);
+    setSearchFailedSheets([]);
+    setSearchCompleted(false);
+    setSearchStale(false);
+    setActiveHitIdx(0);
+  }, []);
+
+  const closeSearchBar = useCallback(() => {
+    cancelActiveSearch();
+    setSearchOpen(false);
+  }, [cancelActiveSearch]);
+
+  // Invalidate cached hits when the underlying workbook source changes.
+  useEffect(() => {
+    return subscribeSourceChangedBlocked((blockedDocId) => {
+      if (blockedDocId !== docId) return;
+      cancelActiveSearch();
+      setSearchHits([]);
+      setSearchTotalHits(0);
+      setSearchTruncated(false);
+      setSearchCompleted(false);
+      setSearchStale(true);
+    });
+  }, [docId, cancelActiveSearch]);
+
+  // Cancel any in-flight search if docId switches.
+  useEffect(() => {
+    return () => {
+      cancelActiveSearch();
+    };
+  }, [docId, cancelActiveSearch]);
+
   // Register Find & Zoom actions for the shell common menu bar
   const shellCtrlRef = useRef({
     toggleFind: () => {},
@@ -740,7 +829,11 @@ export function SpreadsheetCanvasView({
     toggleFind: () => {
       setSearchOpen((prev) => {
         const next = !prev;
-        if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        if (next) {
+          window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        } else {
+          cancelActiveSearch();
+        }
         return next;
       });
     },
@@ -953,62 +1046,214 @@ export function SpreadsheetCanvasView({
     hiddenCols,
   ]);
 
-  const showSearchHit = useCallback((hit: SheetSearchHit, action?: number) => {
-    if (action !== undefined && progress && progress.current() >= action) return;
-    const scrollRowStart = Math.max(0, hit.row - 2);
-    const scrollColStart = Math.max(0, hit.col - 1);
-    setSelection({ startRow: hit.row, startCol: hit.col, endRow: hit.row, endCol: hit.col });
-    setRowStart(scrollRowStart);
-    setColStart(scrollColStart);
-    onStateChange({ selectedRow: hit.row, selectedCol: hit.col, scrollRowStart, scrollColStart }, action);
-  }, [onStateChange, progress]);
+  const applySheetSwitch = useCallback(
+    (
+      nextSheetIndex: number,
+      target: {
+        row: number;
+        col: number;
+        scrollRowStart: number;
+        scrollColStart: number;
+        action?: number;
+      },
+    ) => {
+      setSheetMeta(null);
+      setRangeError(false);
+      setSheetIndex(nextSheetIndex);
+      setFreezeOverride(null);
+      setRowStart(target.scrollRowStart);
+      setColStart(target.scrollColStart);
+      setNativeColWidths({});
+      setNativeRowHeights({});
+      setHiddenCols(new Set());
+      setHiddenRows(new Set());
+      setSelection({
+        startRow: target.row,
+        startCol: target.col,
+        endRow: target.row,
+        endCol: target.col,
+      });
+      if (target.scrollRowStart === 0 && target.scrollColStart === 0 && scrollerRef.current) {
+        scrollerRef.current.scrollTop = 0;
+        scrollerRef.current.scrollLeft = 0;
+      } else {
+        // Ensure scroll sync effect repositions the DOM scroller after the new sheet bounds load.
+        initialScrollSyncedRef.current = false;
+      }
+      onStateChange(
+        {
+          sheetIndex: nextSheetIndex,
+          selectedRow: target.row,
+          selectedCol: target.col,
+          scrollRowStart: target.scrollRowStart,
+          scrollColStart: target.scrollColStart,
+        },
+        target.action,
+      );
+    },
+    [onStateChange],
+  );
 
-  // Execute search via Rust engine. Sequence-guarded so a slow earlier
-  // query can never overwrite a newer one; failures surface in the bar.
-  const runSearch = useCallback(
-    async (queryText: string) => {
-      const q = queryText.trim();
-      const seq = ++searchSeqRef.current;
-      if (!q) {
-        searchedQueryRef.current = '';
-        setSearchHits([]);
-        setSearchTotalHits(0);
-        setSearchTruncated(false);
-        setSearchError(false);
-        setActiveHitIdx(0);
+  const showSearchHit = useCallback(
+    (hit: WorkbookSearchHit, action?: number) => {
+      if (hit.docId !== docId) return;
+      if (action !== undefined && progress && progress.current() >= action) return;
+      const scrollRowStart = Math.max(0, hit.row - 2);
+      const scrollColStart = Math.max(0, hit.col - 1);
+      if (hit.sheetIndex !== sheetIndex) {
+        applySheetSwitch(hit.sheetIndex, {
+          row: hit.row,
+          col: hit.col,
+          scrollRowStart,
+          scrollColStart,
+          action,
+        });
         return;
       }
-      try {
-        const action = progress?.reserve();
-        const res = await engineClient.officeSearchSheet(docId, sheetIndex, q, false, 500);
-        if (searchSeqRef.current !== seq) return;
+      setSelection({ startRow: hit.row, startCol: hit.col, endRow: hit.row, endCol: hit.col });
+      setRowStart(scrollRowStart);
+      setColStart(scrollColStart);
+      onStateChange(
+        { selectedRow: hit.row, selectedCol: hit.col, scrollRowStart, scrollColStart },
+        action,
+      );
+    },
+    [applySheetSwitch, docId, onStateChange, progress, sheetIndex],
+  );
+
+  // Execute search via Rust engine (serial & progressive across visible sheets).
+  // Sequence- and requestId-guarded so stale replies never overwrite newer results.
+  const runSearch = useCallback(
+    async (queryText: string, scopeOverride?: SheetSearchScope) => {
+      const q = queryText.trim();
+      const scope = scopeOverride ?? searchScopeRef.current;
+      cancelActiveSearch();
+      const seq = searchSeqRef.current;
+      if (!q) {
+        clearSearchResults();
+        return;
+      }
+
+      setSearchError(false);
+      setSearchFailedSheets([]);
+      setSearchStale(false);
+      setSearchCompleted(false);
+      setSearchTruncated(false);
+      setSearchHits([]);
+      setSearchTotalHits(0);
+      setActiveHitIdx(0);
+
+      const targets =
+        scope === 'all_visible'
+          ? info.sheets.filter((sh) => !sh.hidden)
+          : info.sheets.filter((sh) => sh.index === sheetIndex);
+
+      if (targets.length === 0) {
         searchedQueryRef.current = q;
-        setSearchError(false);
-        setSearchHits(res.hits);
-        setSearchTotalHits(res.total_hits);
-        setSearchTruncated(res.truncated);
-        setActiveHitIdx(0);
-        if (res.hits.length > 0) showSearchHit(res.hits[0], action);
-      } catch {
+        searchedScopeRef.current = scope;
+        setSearchCompleted(true);
+        return;
+      }
+
+      setSearchSearching(true);
+      setSearchProgress({ done: 0, total: targets.length });
+      const action = progress?.reserve();
+      const collected: WorkbookSearchHit[] = [];
+      const failedSheets: string[] = [];
+      let totalHits = 0;
+      let truncated = false;
+      let autoJumped = false;
+
+      for (let i = 0; i < targets.length; i += 1) {
         if (searchSeqRef.current !== seq) return;
-        searchedQueryRef.current = '';
-        setSearchHits([]);
-        setSearchTotalHits(0);
-        setSearchTruncated(false);
+        const sh = targets[i];
+        const remaining = MAX_WORKBOOK_HITS - collected.length;
+        if (remaining <= 0) {
+          truncated = true;
+          break;
+        }
+        const reqId = nextEngineRequestId();
+        activeSearchReqIdRef.current = reqId;
+        try {
+          const res = await engineClient.officeSearchSheet(
+            docId,
+            sh.index,
+            q,
+            false,
+            remaining,
+            reqId,
+          );
+          if (activeSearchReqIdRef.current === reqId) {
+            activeSearchReqIdRef.current = null;
+          }
+          if (searchSeqRef.current !== seq) return;
+          totalHits += res.total_hits;
+          if (res.truncated) truncated = true;
+          const mapped: WorkbookSearchHit[] = res.hits.map((hit) => ({
+            docId,
+            sheetIndex: sh.index,
+            sheetName: sh.name,
+            row: hit.row,
+            col: hit.col,
+            value: hit.value,
+            address: `${colIndexToLetters(hit.col)}${hit.row + 1}`,
+          }));
+          if (mapped.length > 0) {
+            collected.push(...mapped);
+            setSearchHits([...collected]);
+            if (!autoJumped) {
+              autoJumped = true;
+              setActiveHitIdx(0);
+              showSearchHit(collected[0], action);
+            }
+          }
+          setSearchTotalHits(totalHits);
+          setSearchTruncated(truncated);
+          setSearchProgress({ done: i + 1, total: targets.length });
+        } catch (err) {
+          if (activeSearchReqIdRef.current === reqId) {
+            activeSearchReqIdRef.current = null;
+          }
+          if (searchSeqRef.current !== seq) return;
+          if (isSourceChangedError(err)) {
+            setSearchHits([]);
+            setSearchTotalHits(0);
+            setSearchTruncated(false);
+            setSearchSearching(false);
+            setSearchProgress(null);
+            setSearchStale(true);
+            setSearchCompleted(false);
+            return;
+          }
+          failedSheets.push(sh.name);
+          setSearchFailedSheets([...failedSheets]);
+          setSearchProgress({ done: i + 1, total: targets.length });
+        }
+      }
+
+      if (searchSeqRef.current !== seq) return;
+      searchedQueryRef.current = q;
+      searchedScopeRef.current = scope;
+      setSearchSearching(false);
+      setSearchProgress(null);
+      setSearchCompleted(true);
+      if (scope === 'current' && failedSheets.length > 0 && collected.length === 0) {
         setSearchError(true);
+      } else {
+        setSearchError(false);
       }
     },
-    [docId, sheetIndex, showSearchHit, progress],
+    [cancelActiveSearch, clearSearchResults, docId, info.sheets, progress, sheetIndex, showSearchHit],
   );
 
   const jumpHit = useCallback(
     (nextIdx: number) => {
-      if (searchHits.length === 0) return;
+      if (searchHits.length === 0 || searchStale) return;
       const wrapped = ((nextIdx % searchHits.length) + searchHits.length) % searchHits.length;
       setActiveHitIdx(wrapped);
       showSearchHit(searchHits[wrapped]);
     },
-    [searchHits, showSearchHit],
+    [searchHits, searchStale, showSearchHit],
   );
 
   f3StepRef.current = (delta) => {
@@ -1016,7 +1261,12 @@ export function SpreadsheetCanvasView({
       if (!searchOpen) {
         setSearchOpen(true);
       }
-      if (searchHits.length > 0 && searchedQueryRef.current === searchQuery.trim()) {
+      if (
+        !searchStale &&
+        searchHits.length > 0 &&
+        searchedQueryRef.current === searchQuery.trim() &&
+        searchedScopeRef.current === searchScopeRef.current
+      ) {
         jumpHit(activeHitIdx + delta);
       } else {
         void runSearch(searchQuery);
@@ -1559,36 +1809,19 @@ export function SpreadsheetCanvasView({
 
   const switchSheet = useCallback(
     (nextSheetIndex: number) => {
-      searchSeqRef.current += 1;
-      searchedQueryRef.current = '';
-      setSearchHits([]);
-      setSearchTotalHits(0);
-      setSearchTruncated(false);
-      setSearchError(false);
-      setSheetMeta(null);
-      setRangeError(false);
-      setSheetIndex(nextSheetIndex);
-      setFreezeOverride(null);
-      setRowStart(0);
-      setColStart(0);
-      setNativeColWidths({});
-      setNativeRowHeights({});
-      setHiddenCols(new Set());
-      setHiddenRows(new Set());
-      setSelection({ startRow: 0, startCol: 0, endRow: 0, endCol: 0 });
-      if (scrollerRef.current) {
-        scrollerRef.current.scrollTop = 0;
-        scrollerRef.current.scrollLeft = 0;
+      // Preserve workbook-scoped results across manual tab switches; clear only current-sheet results.
+      if (searchScopeRef.current === 'current') {
+        cancelActiveSearch();
+        clearSearchResults();
       }
-      onStateChange({
-        sheetIndex: nextSheetIndex,
-        selectedRow: 0,
-        selectedCol: 0,
+      applySheetSwitch(nextSheetIndex, {
+        row: 0,
+        col: 0,
         scrollRowStart: 0,
         scrollColStart: 0,
       });
     },
-    [onStateChange],
+    [applySheetSwitch, cancelActiveSearch, clearSearchResults],
   );
 
   const sheetCmdRef = useRef({
@@ -1753,86 +1986,211 @@ export function SpreadsheetCanvasView({
       </ViewerDocumentBar>
 
       {searchOpen && (
-        <div
-          data-testid="office-search-bar"
-          className="flex shrink-0 items-center gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1.5 text-xs"
-        >
-          <IconSearch size={13} className="shrink-0 text-[var(--ov-muted)]" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                if (
-                  searchHits.length > 0 &&
-                  searchedQueryRef.current === searchQuery.trim() &&
-                  searchQuery.trim() !== ''
-                ) {
-                  jumpHit(e.shiftKey ? activeHitIdx - 1 : activeHitIdx + 1);
-                } else {
-                  void runSearch(searchQuery);
+        <div className="flex min-w-0 shrink-0 flex-col border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] text-xs">
+          <div
+            data-testid="office-search-bar"
+            className="flex min-w-0 flex-wrap items-center gap-1.5 px-3 py-1.5"
+          >
+            <IconSearch size={13} className="shrink-0 text-[var(--ov-muted)]" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                const nextQuery = e.target.value;
+                cancelActiveSearch();
+                setSearchQuery(nextQuery);
+                setSearchStale(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (
+                    !searchStale &&
+                    searchHits.length > 0 &&
+                    searchedQueryRef.current === searchQuery.trim() &&
+                    searchedScopeRef.current === searchScopeRef.current &&
+                    searchQuery.trim() !== ''
+                  ) {
+                    jumpHit(e.shiftKey ? activeHitIdx - 1 : activeHitIdx + 1);
+                  } else {
+                    void runSearch(searchQuery);
+                  }
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  closeSearchBar();
                 }
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                setSearchOpen(false);
-              }
-            }}
-            placeholder={t('text_viewer.search_placeholder')}
-            className="ov-input min-w-0 flex-1 rounded px-2 py-1 text-xs"
-          />
-          <button
-            type="button"
-            onClick={() => void runSearch(searchQuery)}
-            className="ov-btn-ghost"
-          >
-            {t('text_viewer.search_toggle')}
-          </button>
-          <span className="ov-num shrink-0 text-[11px] text-[var(--ov-muted)]">
-            {searchHits.length > 0 ? `${activeHitIdx + 1} / ${searchHits.length}` : '0'}
-          </span>
-          {searchTruncated && searchHits.length > 0 && (
-            <span
-              data-testid="office-search-truncated"
-              className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-600"
+              }}
+              placeholder={t('text_viewer.search_placeholder')}
+              className="ov-input min-w-0 flex-1 rounded px-2 py-1 text-xs"
+            />
+            <div
+              role="group"
+              data-testid="office-search-scope"
+              className="flex shrink-0 items-center rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-0.5 text-[11px]"
             >
-              {t('office_viewer.search_truncated', {
-                shown: searchHits.length,
-                total: searchTotalHits,
-              })}
+              <button
+                type="button"
+                data-testid="office-search-scope-current"
+                aria-pressed={searchScope === 'current'}
+                onClick={() => {
+                  if (searchScope === 'current') return;
+                  setSearchScope('current');
+                  searchScopeRef.current = 'current';
+                  cancelActiveSearch();
+                  clearSearchResults();
+                  if (searchQuery.trim()) void runSearch(searchQuery, 'current');
+                }}
+                className={`cursor-pointer rounded px-1.5 py-0.5 ${
+                  searchScope === 'current'
+                    ? 'bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-fg)]'
+                    : 'text-[var(--ov-muted)] hover:text-[var(--ov-fg)]'
+                }`}
+              >
+                {t('office_viewer.search_scope_current')}
+              </button>
+              <button
+                type="button"
+                data-testid="office-search-scope-all"
+                aria-pressed={searchScope === 'all_visible'}
+                onClick={() => {
+                  if (searchScope === 'all_visible') return;
+                  setSearchScope('all_visible');
+                  searchScopeRef.current = 'all_visible';
+                  cancelActiveSearch();
+                  clearSearchResults();
+                  if (searchQuery.trim()) void runSearch(searchQuery, 'all_visible');
+                }}
+                className={`cursor-pointer rounded px-1.5 py-0.5 ${
+                  searchScope === 'all_visible'
+                    ? 'bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-fg)]'
+                    : 'text-[var(--ov-muted)] hover:text-[var(--ov-fg)]'
+                }`}
+              >
+                {t('office_viewer.search_scope_all_visible')}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => void runSearch(searchQuery)}
+              className="ov-btn-ghost shrink-0"
+            >
+              {t('text_viewer.search_toggle')}
+            </button>
+            <span className="ov-num shrink-0 text-[11px] text-[var(--ov-muted)]">
+              {searchHits.length > 0 ? `${activeHitIdx + 1} / ${searchHits.length}` : '0'}
             </span>
+            {searchSearching && searchProgress && (
+              <span
+                data-testid="office-search-progress"
+                className="ov-num shrink-0 text-[11px] text-[var(--ov-muted)]"
+              >
+                {t('office_viewer.search_progress', {
+                  done: searchProgress.done,
+                  total: searchProgress.total,
+                })}
+              </span>
+            )}
+            {searchCompleted &&
+              !searchSearching &&
+              !searchStale &&
+              !searchError &&
+              searchFailedSheets.length === 0 &&
+              searchHits.length === 0 &&
+              searchedQueryRef.current !== '' && (
+                <span
+                  data-testid="office-search-empty"
+                  className="shrink-0 text-[11px] text-[var(--ov-muted)]"
+                >
+                  {t('office_viewer.search_no_results')}
+                </span>
+              )}
+            {searchTruncated && searchHits.length > 0 && (
+              <span
+                data-testid="office-search-truncated"
+                className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-600"
+              >
+                {t('office_viewer.search_truncated', {
+                  shown: searchHits.length,
+                  total: searchTotalHits,
+                })}
+              </span>
+            )}
+            {searchFailedSheets.length > 0 && !searchError && (
+              <span
+                data-testid="office-search-partial-failure"
+                className="min-w-0 max-w-xs truncate rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300"
+                title={searchFailedSheets.join(', ')}
+              >
+                {t('office_viewer.search_partial_failure', {
+                  count: searchFailedSheets.length,
+                })}
+              </span>
+            )}
+            {searchStale && (
+              <span
+                data-testid="office-search-stale"
+                className="shrink-0 text-[11px] text-amber-700 dark:text-amber-300"
+              >
+                {t('office_viewer.search_stale')}
+              </span>
+            )}
+            {searchError && (
+              <span data-testid="office-search-error" className="shrink-0 text-[11px] text-red-600">
+                {t('office_viewer.search_failed')}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={searchHits.length === 0 || searchStale}
+              onClick={() => jumpHit(activeHitIdx - 1)}
+              className="ov-btn-ghost shrink-0 disabled:opacity-40"
+            >
+              {t('text_viewer.search_prev')}
+            </button>
+            <button
+              type="button"
+              disabled={searchHits.length === 0 || searchStale}
+              onClick={() => jumpHit(activeHitIdx + 1)}
+              className="ov-btn-ghost shrink-0 disabled:opacity-40"
+            >
+              {t('text_viewer.search_next')}
+            </button>
+            <button
+              type="button"
+              aria-label={t('text_viewer.search_close')}
+              onClick={closeSearchBar}
+              className="ov-btn-ghost shrink-0"
+            >
+              <IconClose size={12} />
+            </button>
+          </div>
+          {searchScope === 'all_visible' && searchHits.length > 0 && !searchStale && (
+            <div
+              role="listbox"
+              data-testid="office-search-results"
+              className="flex max-h-40 min-w-0 shrink-0 flex-col overflow-y-auto border-t border-[var(--ov-border-subtle)] bg-[var(--ov-bg)]"
+            >
+              {searchHits.map((hit, idx) => (
+                <button
+                  key={`${hit.sheetIndex}:${hit.row}:${hit.col}`}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === activeHitIdx}
+                  data-testid="office-search-result-item"
+                  onClick={() => jumpHit(idx)}
+                  className={`flex w-full min-w-0 shrink-0 cursor-pointer items-center gap-2 border-b border-[var(--ov-border-subtle)]/50 px-3 py-1 text-start text-xs hover:bg-[var(--ov-surface-hover)] ${
+                    idx === activeHitIdx ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''
+                  }`}
+                >
+                  <span className="max-w-[45%] min-w-0 shrink-0 truncate font-mono text-[11px] font-medium text-[var(--ov-accent)]">
+                    {`${hit.sheetName}!${hit.address}`}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[var(--ov-fg)]">{hit.value}</span>
+                </button>
+              ))}
+            </div>
           )}
-          {searchError && (
-            <span data-testid="office-search-error" className="shrink-0 text-[11px] text-red-600">
-              {t('office_viewer.search_failed')}
-            </span>
-          )}
-          <button
-            type="button"
-            disabled={searchHits.length === 0}
-            onClick={() => jumpHit(activeHitIdx - 1)}
-            className="ov-btn-ghost disabled:opacity-40"
-          >
-            {t('text_viewer.search_prev')}
-          </button>
-          <button
-            type="button"
-            disabled={searchHits.length === 0}
-            onClick={() => jumpHit(activeHitIdx + 1)}
-            className="ov-btn-ghost disabled:opacity-40"
-          >
-            {t('text_viewer.search_next')}
-          </button>
-          <button
-            type="button"
-            aria-label={t('text_viewer.search_close')}
-            onClick={() => setSearchOpen(false)}
-            className="ov-btn-ghost"
-          >
-            <IconClose size={12} />
-          </button>
         </div>
       )}
 

@@ -1040,7 +1040,13 @@
     "copy_failed": "복사에 실패했습니다",
     "copy_truncated": "선택 영역이 너무 커서 잘린 범위를 복사했습니다",
     "reason_large_media": "대용량 포함 미디어",
-    "reason_styles_truncated": "잘린 스타일"
+    "reason_styles_truncated": "잘린 스타일",
+    "search_scope_current": "현재 시트",
+    "search_scope_all_visible": "표시된 모든 시트",
+    "search_progress": "검색 중 {done}/{total}",
+    "search_no_results": "일치하는 항목 없음",
+    "search_partial_failure": "{count}개 시트 검색 실패",
+    "search_stale": "원본이 변경되어 이전 결과가 무효화되었습니다"
   },
   "palette": {
     "button_label": "명령 팔레트 (Ctrl+K)",

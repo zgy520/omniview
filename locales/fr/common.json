@@ -1040,7 +1040,13 @@
     "copy_failed": "Échec de la copie",
     "copy_truncated": "Sélection trop grande ; plage tronquée copiée",
     "reason_large_media": "médias incorporés volumineux",
-    "reason_styles_truncated": "styles tronqués"
+    "reason_styles_truncated": "styles tronqués",
+    "search_scope_current": "Feuille actuelle",
+    "search_scope_all_visible": "Toutes les feuilles visibles",
+    "search_progress": "Recherche {done}/{total}",
+    "search_no_results": "Aucun résultat",
+    "search_partial_failure": "Échec de la recherche dans {count} feuille(s)",
+    "search_stale": "Source modifiée ; résultats invalidés"
   },
   "palette": {
     "button_label": "Commandes (Ctrl+K)",

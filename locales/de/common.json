@@ -1040,7 +1040,13 @@
     "copy_failed": "Kopieren fehlgeschlagen",
     "copy_truncated": "Auswahl zu groß; gekürzter Bereich kopiert",
     "reason_large_media": "große eingebettete Medien",
-    "reason_styles_truncated": "gekürzte Formatvorlagen"
+    "reason_styles_truncated": "gekürzte Formatvorlagen",
+    "search_scope_current": "Aktuelles Blatt",
+    "search_scope_all_visible": "Alle sichtbaren Blätter",
+    "search_progress": "Suche {done}/{total}",
+    "search_no_results": "Keine Treffer",
+    "search_partial_failure": "Suche in {count} Blatt/Blättern fehlgeschlagen",
+    "search_stale": "Quelle geändert; Ergebnisse verworfen"
   },
   "palette": {
     "button_label": "Befehle (Ctrl+K)",

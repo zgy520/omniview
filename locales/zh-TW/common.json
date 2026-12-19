@@ -1040,7 +1040,13 @@
     "copy_failed": "複製失敗",
     "copy_truncated": "選取範圍過大，已複製截斷範圍",
     "reason_large_media": "大型內嵌媒體",
-    "reason_styles_truncated": "樣式已截斷"
+    "reason_styles_truncated": "樣式已截斷",
+    "search_scope_current": "目前工作表",
+    "search_scope_all_visible": "全部可見工作表",
+    "search_progress": "正在搜尋 {done}/{total}",
+    "search_no_results": "找不到相符項目",
+    "search_partial_failure": "{count} 個工作表搜尋失敗",
+    "search_stale": "來源檔案已變更，舊結果已失效"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",
