@@ -165,6 +165,7 @@ export function SpreadsheetCanvasView({
   );
   const [colStart, setColStart] = useState<number>(Math.max(0, initialScrollColStart ?? 0));
   const initialScrollSyncedRef = useRef<boolean>(false);
+  const restoreClampedRef = useRef<boolean>(false);
   const restoredScroll = useRef<{ top: number; left: number } | null>(null);
   const [sheetMeta, setSheetMeta] = useState<{
     totalRows: number;
@@ -472,6 +473,21 @@ export function SpreadsheetCanvasView({
   const ingestChunk = useCallback(
     (cr: number, cc: number, res: SheetRangeResponse, expectedSheetKey: string) => {
       chunkCacheRef.current.putChunk(cr, cc, res);
+      if (!restoreClampedRef.current) {
+        // External reload may shrink the sheet: clamp restored coordinates
+        // once totals are known instead of stranding selection/scroll past end.
+        restoreClampedRef.current = true;
+        const maxRow = Math.max(0, res.total_rows - 1);
+        const maxCol = Math.max(0, res.total_cols - 1);
+        setSelection((prev) => ({
+          startRow: Math.min(prev.startRow, maxRow),
+          startCol: Math.min(prev.startCol, maxCol),
+          endRow: Math.min(prev.endRow, maxRow),
+          endCol: Math.min(prev.endCol, maxCol),
+        }));
+        setRowStart((prev) => Math.min(prev, maxRow));
+        setColStart((prev) => Math.min(prev, maxCol));
+      }
       setSheetMeta((prev) => {
         if (
           prev &&
@@ -1150,6 +1166,7 @@ export function SpreadsheetCanvasView({
         action?: number;
       },
     ) => {
+      restoreClampedRef.current = false;
       setSheetMeta(null);
       setRangeError(false);
       setSheetIndex(nextSheetIndex);

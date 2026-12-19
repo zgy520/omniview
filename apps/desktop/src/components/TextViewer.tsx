@@ -318,6 +318,15 @@ export function TextViewer({
   const lineHeight = Math.round(fontSize * 1.6);
   const totalLines = info?.total_lines ?? 0;
 
+  // External reload may shrink the file: clamp restored line coordinates
+  // once indexing is complete instead of showing an empty viewport past EOF.
+  useEffect(() => {
+    if (!info?.indexing_complete) return;
+    const maxLine = Math.max(0, info.total_lines - 1);
+    if (startLine > maxLine) setStartLine(maxLine);
+    if (focusedLine && focusedLine.line_number > maxLine) setFocusedLine(null);
+  }, [info?.indexing_complete, info?.total_lines, startLine, focusedLine]);
+
   useEffect(() => {
     if (!info) return;
     if (lines.length === 0 && info.total_lines > 0) return;
