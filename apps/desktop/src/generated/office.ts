@@ -20,6 +20,12 @@ export type SheetDataEdgeResponse = { row: number, col: number, };
 
 export type DocxOutlineItem = { title: string, level: number, paragraph_index: number, };
 
+export type DocxBlockDescriptor = { block_id: number, elem_start: number, elem_end: number, para_start: number, para_end: number, estimated_height_px: number, };
+
+export type DocxChunkRenderResult = { block_start: number, block_count: number, html: string, };
+
+export type DocxRenderChunkArgs = { block_start: number, block_count: number, };
+
 export type DocxPageLayout = { width_px: number, height_px: number, margin_top_px: number, margin_right_px: number, margin_bottom_px: number, margin_left_px: number, landscape: boolean, };
 
 export type PptxSlideSummary = { slide_index: number, title: string, };
@@ -48,6 +54,8 @@ export type SheetDataEdgeArgs = { sheet_index: number, row: number, col: number,
 
 export type OfficeActionMap = {
   "office.get_info": { request: null; response: OfficeDocumentInfo };
+  "office.docx_blocks": { request: null; response: Array<DocxBlockDescriptor> };
+  "office.docx_render_chunk": { request: DocxRenderChunkArgs; response: DocxChunkRenderResult };
   "office.sheet_range": { request: SheetRangeArgs; response: SheetRangeResponse };
   "office.get_slide": { request: GetSlideArgs; response: PptxSlideContent };
   "office.search_sheet": { request: SheetSearchArgs; response: SheetSearchResponse };

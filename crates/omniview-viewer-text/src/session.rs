@@ -147,6 +147,7 @@ pub struct TextViewerSession {
     /// Bumped (under the storage write lock) on every change of the decoded content.
     content_rev: AtomicU64,
     markdown_html: Mutex<Option<CachedMarkdownHtml>>,
+    md_chunk_index: Mutex<Option<Arc<crate::markdown::chunk::MdDocumentIndex>>>,
     csv: Mutex<Option<Box<CsvIndex>>>,
     detected_encoding: String,
     is_markdown: bool,
@@ -502,6 +503,7 @@ impl TextViewerSession {
                 storage: RwLock::new(TextStorage::Small(small)),
                 content_rev: AtomicU64::new(0),
                 markdown_html: Mutex::new(None),
+                md_chunk_index: Mutex::new(None),
                 csv: Mutex::new(None),
                 detected_encoding,
                 is_markdown,
@@ -531,6 +533,7 @@ impl TextViewerSession {
             storage: RwLock::new(TextStorage::Large(Arc::new(large))),
             content_rev: AtomicU64::new(0),
             markdown_html: Mutex::new(None),
+            md_chunk_index: Mutex::new(None),
             csv: Mutex::new(None),
             detected_encoding,
             is_markdown,
@@ -928,6 +931,98 @@ impl TextViewerSession {
 
     /// Reads up to `limit` leading lines in viewport-sized pages (the viewport is clamped to
     /// `MAX_VIEWPORT_LINES`), restoring over-long lines so the preview is a faithful prefix.
+    fn load_markdown_source_for_chunk(&self) -> Result<(u64, String), AppError> {
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        let rev = self.content_rev.load(Ordering::Acquire);
+        match &*storage {
+            TextStorage::Small(small) => Ok((rev, small.full_decoded_text())),
+            TextStorage::Large(_) => {
+                drop(storage);
+                let preview = self.read_markdown_preview_lines(LARGE_MD_PREVIEW_LINES)?;
+                Ok((rev, preview.text))
+            }
+        }
+    }
+
+    pub fn md_index_args(
+        &self,
+        args: MdIndexArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<crate::markdown::chunk::MdDocumentIndexResponse, AppError> {
+        let (rev, source) = self.load_markdown_source_for_chunk()?;
+        let target = args
+            .target_chunk_bytes
+            .unwrap_or(crate::markdown::chunk::DEFAULT_MD_CHUNK_TARGET_BYTES);
+        if let Some(existing) = self
+            .md_chunk_index
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|i| i.render_epoch == rev)
+        {
+            return Ok(existing.to_response());
+        }
+        let built = Arc::new(
+            crate::markdown::chunk::build_markdown_index(&source, target, rev, &ctx.cancel)
+                .ok_or_else(|| AppError::internal("markdown index cancelled"))?,
+        );
+        let resp = built.to_response();
+        if self.content_rev.load(Ordering::Acquire) == rev {
+            *self
+                .md_chunk_index
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(built);
+        }
+        Ok(resp)
+    }
+
+    pub fn md_render_chunk_args(
+        &self,
+        args: MdRenderChunkArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<crate::markdown::chunk::MdChunkRenderResult, AppError> {
+        let (rev, source) = self.load_markdown_source_for_chunk()?;
+        if args.render_epoch != rev {
+            return Err(AppError::internal("stale markdown render_epoch"));
+        }
+        let index = {
+            let existing = self
+                .md_chunk_index
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .filter(|i| i.render_epoch == rev)
+                .cloned();
+            match existing {
+                Some(idx) => idx,
+                None => {
+                    let built = Arc::new(
+                        crate::markdown::chunk::build_markdown_index(
+                            &source,
+                            crate::markdown::chunk::DEFAULT_MD_CHUNK_TARGET_BYTES,
+                            rev,
+                            &ctx.cancel,
+                        )
+                        .ok_or_else(|| AppError::internal("markdown index cancelled"))?,
+                    );
+                    *self
+                        .md_chunk_index
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&built));
+                    built
+                }
+            }
+        };
+        crate::markdown::chunk::render_markdown_chunk(
+            &source,
+            &index,
+            args.block_start,
+            args.block_count,
+            &ctx.cancel,
+        )
+        .ok_or_else(|| AppError::internal("markdown chunk render cancelled"))
+    }
+
     fn read_markdown_preview_lines(&self, limit: usize) -> Result<MarkdownPreview, AppError> {
         let mut parts: Vec<String> = Vec::with_capacity(limit.min(4096));
         let mut next: u64 = 0;
@@ -1694,6 +1789,28 @@ impl FindNextArgs {
     pub const ACTION: &'static str = "text.find_next";
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct MdIndexArgs {
+    pub target_chunk_bytes: Option<usize>,
+}
+
+impl MdIndexArgs {
+    pub const ACTION: &'static str = "text.md_index";
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct MdRenderChunkArgs {
+    pub block_start: usize,
+    pub block_count: usize,
+    pub render_epoch: u64,
+}
+
+impl MdRenderChunkArgs {
+    pub const ACTION: &'static str = "text.md_render_chunk";
+}
+
 impl TextSessionBridge for TextViewerSession {
     fn handle(&self) -> Arc<dyn ResourceHandle> {
         Arc::clone(&self.handle)
@@ -2054,6 +2171,17 @@ impl DocumentSession for TextViewerSession {
                 to_json(serde_json::to_value(
                     self.find_next_args_cancellable(args, &ctx.cancel)?,
                 ))
+            }
+            MdIndexArgs::ACTION => {
+                let args: MdIndexArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.md_index: {e}")))?;
+                to_json(serde_json::to_value(self.md_index_args(args, ctx)?))
+            }
+            MdRenderChunkArgs::ACTION => {
+                let args: MdRenderChunkArgs = serde_json::from_value(payload).map_err(|e| {
+                    AppError::internal(format!("invalid text.md_render_chunk: {e}"))
+                })?;
+                to_json(serde_json::to_value(self.md_render_chunk_args(args, ctx)?))
             }
             _ => {
                 if let Some(ext) = self.insights.as_ref().map(Arc::clone) {

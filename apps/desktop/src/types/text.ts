@@ -1,5 +1,15 @@
 import type { ContentWidthMode } from './core';
-export type { TextDocumentInfo, TailPollKind, TextTailPollResponse, TextLineSlice, TextViewportResponse } from '../generated/text';
+export type {
+  TextDocumentInfo,
+  TailPollKind,
+  TextTailPollResponse,
+  TextLineSlice,
+  TextViewportResponse,
+  MdBlockDescriptor,
+  MdHeadingIndex,
+  MdDocumentIndexResponse,
+  MdChunkRenderResult,
+} from '../generated/text';
 export type { FilterCombineMode } from '../generated/text';
 export type {
   LogLevelCounts, TextFilterQuery, TextFilterSummary, TextFilteredViewportResponse,

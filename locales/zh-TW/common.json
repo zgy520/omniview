@@ -575,7 +575,8 @@
     "csv_stats_pending": "正在統計整欄…",
     "csv_sort_fallback": "未依語言規則排序",
     "csv_sort_fallback_tooltip": "目前系統沒有介面語言的排序規則。文字依字元編碼排序（忽略大小寫，連續數字依數值）。",
-    "whitespace_toggle": "顯示空白字元"
+    "whitespace_toggle": "顯示空白字元",
+    "md_large_notice": "大 Markdown 文件已觸達分段索引上限，請切換原始碼檢視查看完整內容。"
   },
   "image_viewer": {
     "prev": "上一張",
@@ -1056,7 +1057,13 @@
     "search_progress": "正在搜尋 {done}/{total}",
     "search_no_results": "找不到相符項目",
     "search_partial_failure": "{count} 個工作表搜尋失敗",
-    "search_stale": "來源檔案已變更，舊結果已失效"
+    "search_stale": "來源檔案已變更，舊結果已失效",
+    "sort_asc": "升冪",
+    "sort_desc": "降冪",
+    "sort_reset": "恢復原序",
+    "filter_placeholder": "篩選目前欄...",
+    "filter_visible_count": "{visible}/{total} 列",
+    "sort_blocked_merge": "無法排序：資料區包含跨列合併儲存格。"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",

@@ -252,7 +252,7 @@
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
 | MD-01 | P0 / 大 | 核心已实现，待验收 | **分段模型与稳定定位**。已验收 [ADR-014](adr/014-chunked-document-blocks-and-positioning.md) 并实现 `crates/omniview-viewer-text/src/markdown/chunk.rs`（顶层块边界不拆围栏/表格/列表/公式、全篇标题/slug 索引、跨块引用/脚注/宏注入且保持 `data-source-line` 精确一致、`CancelToken` 取消与硬上限）。 | — |
-| MD-02 | P1 / 大 | 窗口与缓存已实现，待接入视图 | **分段懒渲染到文末**。已实现 `apps/desktop/src/utils/docChunkWindow.ts`（`computeChunkWindow` 视口+overscan 占位、`EpochChunkCache` 8 MiB LRU + `render_epoch` 防串页）；待后续接通异步分段 IPC 至 `MarkdownViewerPane`。 | MD-01 |
+| MD-02 | P1 / 大 | 核心与组件已实现，待验收 | **分段懒渲染到文末**。已接通 `text.md_index` / `text.md_render_chunk` IPC、契约类型、`textClient` 及独立 `MarkdownChunkedView.tsx`（视口+overscan 懒加载、8 MiB LRU、`render_epoch` 防串页、超限说明）；`MarkdownChunkedView` 与 `docChunkWindow.ts` 均已通过单测，待后续在 `MarkdownViewerPane` 中按阈值自动切换并做实机验收。 | MD-01 |
 | MD-03 | P1 / 中 | 待开发 | **跨段导航、查找与恢复**。目录、页内链接、查找能加载未挂载段并高亮，返回、重排和重启落回原段；打印不静默漏掉未挂载部分。 | MD-02 |
 
 <a id="data"></a>
@@ -316,8 +316,8 @@
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
 | XLS-01 | P1 / 中 | 待验收 | **整本工作簿跨表查找与跳转（原 R2-B3）**。默认当前表，可选全部可见表；结果含表名、地址、显示值。按原表及物理单元格定位，绑定发起会话与内容版本；切表导航保留结果，换源后旧命中失效。点击或 `F3` / `Shift+F3` 跨表跳转。已复用 `office.search_sheet` 实现逐表串行渐进查找（500 条上限）、冷表加载取消、部分失败与失效状态、以及 7 语种文案（零新增依赖/零新命令），待实机复测。 | — |
-| XLS-02 | P0 / 大 | 核心已实现，待接入视图 | **大工作簿渐进读取与行坐标模型**。已验收 [ADR-015](adr/015-spreadsheet-coordinate-model-and-sort-filter.md) 并实现 `crates/omniview-viewer-office/src/spreadsheet/view_transform.rs` 与前端 `spreadsheetViewTransform.ts`（恒等零分配、冻结首行、隐藏行、`physical_row ↔ view_row` 投影及单测）；待接入 `SpreadsheetCanvasView` 与冷表投影 IPC。 | XLS-01 |
-| XLS-03 | P1 / 大 | 核心已实现，待接入视图 | **按列排序与自动筛选**。已在 `view_transform.rs` 与 `spreadsheetViewTransform.ts` 实现稳定排序（数值→布尔→文本、空值置底）、多条件 AND 筛选、合并单元格防撕裂护栏与一键恢复原序（不改原文件、不重算公式）；待接入表格表头/筛选 UI。 | XLS-02 |
+| XLS-02 | P0 / 大 | 已接入视图，待验收 | **大工作簿渐进读取与行坐标模型**。已验收 [ADR-015](adr/015-spreadsheet-coordinate-model-and-sort-filter.md)，实现 `view_transform.rs` 与 `spreadsheetViewTransform.ts` 并接入 `SpreadsheetCanvasView.tsx` 的 `visRows` 投影（冻结首行、隐藏行、`physical_row ↔ view_row`）；待实机大数据量压测与冷表服务端投影增强。 | XLS-01 |
+| XLS-03 | P1 / 大 | 已接入视图，待验收 | **按列排序与自动筛选**。已在 `SpreadsheetCanvasView.tsx` 接入升序/降序、当前列包含筛选、可见行数提示、跨行合并单元格防撕裂提示与一键恢复原序（不改原文件、不重算公式、七语词典齐全）；待实机复测。 | XLS-02 |
 | XLS-04 | P1 / 中 | 待开发 | **打印当前工作表**。按可见行列分页，使用已保存的值；核对冻结表头、宽表、隐藏项和大表打印范围。 | XLS-03 |
 | XLS-05 | P2 / 中 | 待验证 | **大表深化回归**。十万行和更大稀疏表、公式位于表尾/每行/无公式、乱序与重复坐标；对照首窗、尾窗、切表和峰值，避免把打开等待挪到首次操作。 | XLS-02 |
 
@@ -327,7 +327,7 @@
 
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
-| DOC-01 | P0 / 大 | 核心已实现，待接入视图 | **DOCX 单次解析、分块挂载**。已验收 [ADR-014](adr/014-chunked-document-blocks-and-positioning.md) 并在 `docx/mod.rs` 实现单遍 `DocxDoc::blocks` 索引与可取消 `read_html_chunk`（不撕裂表格与合并单元格，保持 `para_idx` 与目录锚点一致，复用 `docChunkWindow.ts`）；待接入 `DocxReaderView` 滚动挂载。 | MD-01 的定位约定 |
+| DOC-01 | P0 / 大 | 已接入视图，待验收 | **DOCX 单次解析、分块挂载**。已接通 `office.docx_blocks` / `office.docx_render_chunk` IPC、契约类型、`officeClient` 与 `DocxChunkedView.tsx`，并接入 `DocxReaderView.tsx`（多块文档自动分块懒挂载与目录跳块，单块小文档及兜底保留直读路径）；已通过单测与布局守卫，待实机复测。 | MD-01 的定位约定 |
 | DOC-02 | P1 / 中 | 待开发 | **批注和修订只读展示**。从当前复杂元素提示深入原段落，作者、范围与插入/删除可辨识；搜索、复制和打印采用明确的展示口径。 | DOC-01 |
 | DOC-03 | P1 / 中 | 待评估 | **局部降级与高保真预览边界**。将复杂对象提示关联到具体位置；以浮动文本框、SmartArt、旧 `.doc`/`.ppt` 样本核对降级和默认软件回退。仅评估按需只读路径，不将重型引擎打入核心。 | DOC-01 |
 

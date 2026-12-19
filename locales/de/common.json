@@ -575,7 +575,8 @@
     "csv_stats_pending": "Spalte wird berechnet…",
     "csv_sort_fallback": "Nicht in Sprachreihenfolge",
     "csv_sort_fallback_tooltip": "Auf diesem System gibt es keine Sortierregeln für die Sprache der Oberfläche. Text wird nach Zeichencode sortiert, ohne Unterschied zwischen Groß- und Kleinschreibung, Ziffernfolgen nach ihrem Wert.",
-    "whitespace_toggle": "Leerzeichen anzeigen"
+    "whitespace_toggle": "Leerzeichen anzeigen",
+    "md_large_notice": "Großes Markdown-Dokument am Indexlimit gekürzt; für die vollständige Datei zur Quellansicht wechseln."
   },
   "image_viewer": {
     "prev": "Zurück",
@@ -1056,7 +1057,13 @@
     "search_progress": "Suche {done}/{total}",
     "search_no_results": "Keine Treffer",
     "search_partial_failure": "Suche in {count} Blatt/Blättern fehlgeschlagen",
-    "search_stale": "Quelle geändert; Ergebnisse verworfen"
+    "search_stale": "Quelle geändert; Ergebnisse verworfen",
+    "sort_asc": "Aufst.",
+    "sort_desc": "Abst.",
+    "sort_reset": "Zurücksetzen",
+    "filter_placeholder": "Spalte filtern...",
+    "filter_visible_count": "{visible}/{total} Zeilen",
+    "sort_blocked_merge": "Sortieren nicht möglich: verbundene Zellen über Datenzeilen."
   },
   "palette": {
     "button_label": "Befehle (Ctrl+K)",

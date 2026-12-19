@@ -35,11 +35,12 @@ use omniview_viewer_image::{
     LIST_SIBLINGS_ACTION as IMAGE_LIST_SIBLINGS_ACTION,
 };
 use omniview_viewer_office::{
-    DocxOutlineItem, DocxPageLayout, GetSlideArgs, OfficeDocumentInfo, OfficeKind,
-    OfficeViewerSession, PptxScanTitlesArgs, PptxSearchArgs, PptxSearchHit, PptxSearchResponse,
-    PptxSlideContent, PptxSlideSummary, PptxTitleScanResponse, SheetCellStyle, SheetDataEdgeArgs,
+    DocxBlockDescriptor, DocxChunkRenderResult, DocxOutlineItem, DocxPageLayout,
+    DocxRenderChunkArgs, GetSlideArgs, OfficeDocumentInfo, OfficeKind, OfficeViewerSession,
+    PptxScanTitlesArgs, PptxSearchArgs, PptxSearchHit, PptxSearchResponse, PptxSlideContent,
+    PptxSlideSummary, PptxTitleScanResponse, SheetCellStyle, SheetDataEdgeArgs,
     SheetDataEdgeResponse, SheetFormulaCell, SheetMergeRange, SheetMeta, SheetRangeArgs,
-    SheetRangeResponse, SheetSearchArgs, SheetSearchHit, SheetSearchResponse,
+    SheetRangeResponse, SheetSearchArgs, SheetSearchHit, SheetSearchResponse, DOCX_BLOCKS_ACTION,
     GET_INFO_ACTION as OFFICE_GET_INFO_ACTION,
 };
 use omniview_viewer_pdf::{
@@ -53,10 +54,12 @@ use omniview_viewer_pdf::{
     LIST_ALL_ANNOTATIONS_ACTION,
 };
 use omniview_viewer_text::{
-    FilterCombineMode, FindNextArgs, ReadContextLinesArgs, ReadFullLineArgs, ReadLinesArgs,
-    ReadViewportArgs, SetEncodingArgs, TailPollKind, TextDocumentInfo, TextIndexCompleted,
-    TextLineSlice, TextSearchArgs, TextSearchCompleted, TextSessionBridge, TextTailPollResponse,
-    TextViewerSession, TextViewportResponse, GET_INFO_ACTION, POLL_TAIL_ACTION,
+    FilterCombineMode, FindNextArgs, MdBlockDescriptor, MdChunkRenderResult,
+    MdDocumentIndexResponse, MdHeadingIndex, MdIndexArgs, MdRenderChunkArgs, ReadContextLinesArgs,
+    ReadFullLineArgs, ReadLinesArgs, ReadViewportArgs, SetEncodingArgs, TailPollKind,
+    TextDocumentInfo, TextIndexCompleted, TextLineSlice, TextSearchArgs, TextSearchCompleted,
+    TextSessionBridge, TextTailPollResponse, TextViewerSession, TextViewportResponse,
+    GET_INFO_ACTION, POLL_TAIL_ACTION,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -1071,6 +1074,12 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<FindNextArgs>(&cfg),
         declaration::<FilterCombineMode>(&cfg),
         declaration::<TextSearchArgs>(&cfg),
+        declaration::<MdBlockDescriptor>(&cfg),
+        declaration::<MdHeadingIndex>(&cfg),
+        declaration::<MdDocumentIndexResponse>(&cfg),
+        declaration::<MdChunkRenderResult>(&cfg),
+        declaration::<MdIndexArgs>(&cfg),
+        declaration::<MdRenderChunkArgs>(&cfg),
         declaration::<TextIndexCompleted>(&cfg),
         declaration::<TextSearchCompleted>(&cfg),
     ]
@@ -1110,6 +1119,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
             FindNextArgs::ACTION,
             TextViewerSession::find_next_args,
         ),
+        action_entry::<MdIndexArgs, MdDocumentIndexResponse>(&cfg, MdIndexArgs::ACTION),
+        action_entry::<MdRenderChunkArgs, MdChunkRenderResult>(&cfg, MdRenderChunkArgs::ACTION),
     ]
     .concat();
     let text = format!("{HEADER}import type {{ CollationKind }} from './core';\n\n{text_types}export type TextActionMap = {{\n{text_actions}}};\nexport const TEXT_EVENT_TOPICS = {{ indexCompleted: {:?}, searchCompleted: {:?} }} as const;\n", TextIndexCompleted::TOPIC, TextSearchCompleted::TOPIC);
@@ -1327,6 +1338,9 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<SheetSearchResponse>(&cfg),
         declaration::<SheetDataEdgeResponse>(&cfg),
         declaration::<DocxOutlineItem>(&cfg),
+        declaration::<DocxBlockDescriptor>(&cfg),
+        declaration::<DocxChunkRenderResult>(&cfg),
+        declaration::<DocxRenderChunkArgs>(&cfg),
         declaration::<DocxPageLayout>(&cfg),
         declaration::<PptxSlideSummary>(&cfg),
         declaration::<PptxTitleScanResponse>(&cfg),
@@ -1344,6 +1358,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
     .concat();
     let office_actions = [
         action_entry::<(), OfficeDocumentInfo>(&cfg, OFFICE_GET_INFO_ACTION),
+        action_entry::<(), Vec<DocxBlockDescriptor>>(&cfg, DOCX_BLOCKS_ACTION),
+        action_entry::<DocxRenderChunkArgs, DocxChunkRenderResult>(
+            &cfg,
+            DocxRenderChunkArgs::ACTION,
+        ),
         office_action_ctx(
             &cfg,
             SheetRangeArgs::ACTION,

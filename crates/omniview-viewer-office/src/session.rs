@@ -259,6 +259,29 @@ impl OfficeViewerSession {
         self.search_pptx(args, &ctx.cancel)
     }
 
+    pub fn docx_blocks_args(&self) -> Result<Vec<crate::docx::DocxBlockDescriptor>, AppError> {
+        match &self.backend {
+            OfficeBackend::Docx(d) => Ok(d.blocks.clone()),
+            _ => Err(AppError::unsupported_action("office", DOCX_BLOCKS_ACTION)),
+        }
+    }
+
+    pub fn docx_render_chunk_args(
+        &self,
+        args: DocxRenderChunkArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<crate::docx::DocxChunkRenderResult, AppError> {
+        match &self.backend {
+            OfficeBackend::Docx(d) => {
+                d.read_html_chunk(args.block_start, args.block_count, &ctx.cancel)
+            }
+            _ => Err(AppError::unsupported_action(
+                "office",
+                DocxRenderChunkArgs::ACTION,
+            )),
+        }
+    }
+
     pub fn scan_pptx_titles_args(
         &self,
         args: PptxScanTitlesArgs,
@@ -334,6 +357,18 @@ impl AssetProvider for OfficeViewerSession {
 }
 
 pub const GET_INFO_ACTION: &str = "office.get_info";
+pub const DOCX_BLOCKS_ACTION: &str = "office.docx_blocks";
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct DocxRenderChunkArgs {
+    pub block_start: usize,
+    pub block_count: usize,
+}
+
+impl DocxRenderChunkArgs {
+    pub const ACTION: &'static str = "office.docx_render_chunk";
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -484,6 +519,15 @@ impl DocumentSession for OfficeViewerSession {
         };
         match action {
             GET_INFO_ACTION => to_json(serde_json::to_value(self.info())),
+            DOCX_BLOCKS_ACTION => to_json(serde_json::to_value(self.docx_blocks_args()?)),
+            DocxRenderChunkArgs::ACTION => {
+                let args: DocxRenderChunkArgs = serde_json::from_value(payload).map_err(|e| {
+                    AppError::internal(format!("invalid office.docx_render_chunk: {e}"))
+                })?;
+                to_json(serde_json::to_value(
+                    self.docx_render_chunk_args(args, ctx)?,
+                ))
+            }
             SheetRangeArgs::ACTION => {
                 let args: SheetRangeArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid office.sheet_range: {e}")))?;

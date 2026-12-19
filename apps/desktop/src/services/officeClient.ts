@@ -1,4 +1,6 @@
 import type {
+  DocxBlockDescriptor,
+  DocxChunkRenderResult,
   OfficeDocumentInfo,
   PptxSearchResponse,
   PptxSlideContent,
@@ -145,6 +147,27 @@ export const officeClient = {
       {
         start_slide: startSlide,
         max_slides: maxSlides,
+      },
+      requestId,
+    );
+  },
+
+  async officeGetDocxBlocks(docId: number, requestId = 0): Promise<DocxBlockDescriptor[]> {
+    return invokeDocumentAction(docId, 'office.docx_blocks', null, requestId);
+  },
+
+  async officeRenderDocxChunk(
+    docId: number,
+    blockStart: number,
+    blockCount: number,
+    requestId = 0,
+  ): Promise<DocxChunkRenderResult> {
+    return invokeDocumentAction(
+      docId,
+      'office.docx_render_chunk',
+      {
+        block_start: blockStart,
+        block_count: blockCount,
       },
       requestId,
     );

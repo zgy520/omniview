@@ -575,7 +575,8 @@
     "csv_stats_pending": "列を集計中…",
     "csv_sort_fallback": "言語の並び順ではありません",
     "csv_sort_fallback_tooltip": "このシステムには表示言語の並べ替え規則がありません。文字は文字コード順（大文字と小文字は区別せず、数字の並びは数値順）で並べています。",
-    "whitespace_toggle": "空白文字を表示"
+    "whitespace_toggle": "空白文字を表示",
+    "md_large_notice": "大きな Markdown 文書はインデックス上限で切り詰められました。全文はソース表示で確認してください。"
   },
   "image_viewer": {
     "prev": "前へ",
@@ -1056,7 +1057,13 @@
     "search_progress": "検索中 {done}/{total}",
     "search_no_results": "一致する項目はありません",
     "search_partial_failure": "{count} 個のシートで検索に失敗しました",
-    "search_stale": "ソースが変更されたため結果を無効化しました"
+    "search_stale": "ソースが変更されたため結果を無効化しました",
+    "sort_asc": "昇順",
+    "sort_desc": "降順",
+    "sort_reset": "元の順",
+    "filter_placeholder": "列を絞り込む...",
+    "filter_visible_count": "{visible}/{total} 行",
+    "sort_blocked_merge": "並べ替えできません：データ行に結合セルがあります。"
   },
   "palette": {
     "button_label": "コマンド (Ctrl+K)",

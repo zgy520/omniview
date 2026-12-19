@@ -575,7 +575,8 @@
     "csv_stats_pending": "Calcul de la colonne…",
     "csv_sort_fallback": "Hors ordre linguistique",
     "csv_sort_fallback_tooltip": "Ce système ne fournit pas de règles de tri pour la langue de l'interface. Le texte est trié par code de caractère, sans distinction de casse, et les suites de chiffres par valeur.",
-    "whitespace_toggle": "Afficher les espaces"
+    "whitespace_toggle": "Afficher les espaces",
+    "md_large_notice": "Document Markdown volumineux tronqué à la limite d’index ; passez en vue source pour tout consulter."
   },
   "image_viewer": {
     "prev": "Précédent",
@@ -1056,7 +1057,13 @@
     "search_progress": "Recherche {done}/{total}",
     "search_no_results": "Aucun résultat",
     "search_partial_failure": "Échec de la recherche dans {count} feuille(s)",
-    "search_stale": "Source modifiée ; résultats invalidés"
+    "search_stale": "Source modifiée ; résultats invalidés",
+    "sort_asc": "Croiss.",
+    "sort_desc": "Décroiss.",
+    "sort_reset": "Réinitialiser",
+    "filter_placeholder": "Filtrer colonne...",
+    "filter_visible_count": "{visible}/{total} lignes",
+    "sort_blocked_merge": "Tri impossible : des cellules fusionnées couvrent plusieurs lignes."
   },
   "palette": {
     "button_label": "Commandes (Ctrl+K)",

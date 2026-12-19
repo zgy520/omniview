@@ -25,6 +25,7 @@ const MAX_CACHED_HTML_BYTES: usize = 16 * 1024 * 1024;
 const DOCX_BLOCK_TARGET_ELEMS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct DocxBlockDescriptor {
     pub block_id: u32,
     pub elem_start: usize,
@@ -35,6 +36,7 @@ pub struct DocxBlockDescriptor {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct DocxChunkRenderResult {
     pub block_start: usize,
     pub block_count: usize,

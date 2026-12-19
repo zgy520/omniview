@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
-import type { ContentWidthMode, OfficeDocumentInfo } from '../../types/engine';
+import type { ContentWidthMode } from '../../types/core';
+import type { DocxBlockDescriptor, OfficeDocumentInfo } from '../../types/office';
+import { DocxChunkedView } from './DocxChunkedView';
 import { printReaderArticle } from '../../utils/readerPrint';
 import {
   DISMISS_PRIORITY,
@@ -144,6 +146,8 @@ export function DocxReaderView({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [rawHtml, setRawHtml] = useState<string | null>(null);
+  const [docxBlocks, setDocxBlocks] = useState<DocxBlockDescriptor[] | null>(null);
+  const [jumpToPara, setJumpToPara] = useState<number | null>(null);
 
   useEffect(() => {
     if (rawHtml === null) return;
@@ -212,19 +216,37 @@ export function DocxReaderView({
   useEffect(() => {
     const controller = new AbortController();
     setRawHtml(null);
+    setDocxBlocks(null);
+    setJumpToPara(null);
     setLoadFailed(false);
-    void engineClient
-      .officeFetchDocxHtml(docId, { signal: controller.signal })
-      .then((html) => {
-        if (!controller.signal.aborted) {
-          setRawHtml(html);
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setLoadFailed(true);
-        }
-      });
+    // DOC-01: try single-pass block index first; multi-block docs render chunked lazily,
+    // while small single-block docs (or fallback) reuse the direct full-HTML path.
+    const fallbackFull = () =>
+      engineClient
+        .officeFetchDocxHtml(docId, { signal: controller.signal })
+        .then((html) => {
+          if (!controller.signal.aborted) {
+            setDocxBlocks(null);
+            setRawHtml(html);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setLoadFailed(true);
+          }
+        });
+    const blocksPromise =
+      typeof engineClient.officeGetDocxBlocks === 'function'
+        ? engineClient.officeGetDocxBlocks(docId).catch(() => null)
+        : Promise.resolve(null);
+    void blocksPromise.then((blocks) => {
+      if (controller.signal.aborted) return;
+      if (Array.isArray(blocks) && blocks.length > 1) {
+        setDocxBlocks(blocks);
+      } else {
+        void fallbackFull();
+      }
+    });
     return () => {
       controller.abort();
     };
@@ -734,10 +756,14 @@ export function DocxReaderView({
                       onClick={() => {
                         setActivePara(item.paragraph_index);
                         onSelectParagraph(item.paragraph_index);
-                        const target = scrollRef.current?.querySelector(
-                          `#ov-p-${item.paragraph_index}`,
-                        );
-                        target?.scrollIntoView?.({ behavior: 'smooth' });
+                        if (docxBlocks && docxBlocks.length > 1) {
+                          setJumpToPara(item.paragraph_index);
+                        } else {
+                          const target = scrollRef.current?.querySelector(
+                            `#ov-p-${item.paragraph_index}`,
+                          );
+                          target?.scrollIntoView?.({ behavior: 'smooth' });
+                        }
                       }}
                       style={{ paddingInlineStart: `${Math.max(1, item.level) * 8}px` }}
                       className="ov-md-toc-entry w-full rounded py-1 pe-2 text-start transition-colors"
@@ -771,6 +797,13 @@ export function DocxReaderView({
                 {t('office_viewer.retry')}
               </button>
             </div>
+          ) : docxBlocks && docxBlocks.length > 1 ? (
+            <DocxChunkedView
+              docId={docId}
+              blocks={docxBlocks}
+              jumpToParagraph={jumpToPara}
+              className={`ov-office-doc mx-auto ${docxWidthClass} rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 shadow-sm`}
+            />
           ) : rawHtml === null ? (
             <div className="flex min-h-full items-center-safe justify-center-safe p-6 text-sm text-[var(--ov-muted)]">
               {t('office_viewer.loading')}

@@ -575,7 +575,8 @@
     "csv_stats_pending": "Calculating column…",
     "csv_sort_fallback": "Not in language order",
     "csv_sort_fallback_tooltip": "No sorting rules for the interface language are available on this system. Text is ordered by character code, ignoring letter case, with digit runs by value.",
-    "whitespace_toggle": "Show Whitespace"
+    "whitespace_toggle": "Show Whitespace",
+    "md_large_notice": "Large Markdown document truncated at index limit; switch to source view to inspect the full file."
   },
   "image_viewer": {
     "prev": "Prev",
@@ -1056,7 +1057,13 @@
     "search_progress": "Scanning {done}/{total}",
     "search_no_results": "No matches found",
     "search_partial_failure": "{count} sheet(s) failed to search",
-    "search_stale": "Source changed; results cleared"
+    "search_stale": "Source changed; results cleared",
+    "sort_asc": "Sort ↑",
+    "sort_desc": "Sort ↓",
+    "sort_reset": "Reset",
+    "filter_placeholder": "Filter col...",
+    "filter_visible_count": "{visible}/{total} rows",
+    "sort_blocked_merge": "Cannot sort: merged cells span data rows."
   },
   "palette": {
     "button_label": "Commands (Ctrl+K)",

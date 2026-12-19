@@ -575,7 +575,8 @@
     "csv_stats_pending": "열 집계 중…",
     "csv_sort_fallback": "언어 순서가 아님",
     "csv_sort_fallback_tooltip": "이 시스템에는 표시 언어의 정렬 규칙이 없습니다. 텍스트는 문자 코드 순서(대소문자 무시, 연속된 숫자는 값 기준)로 정렬됩니다.",
-    "whitespace_toggle": "공백 문자 표시"
+    "whitespace_toggle": "공백 문자 표시",
+    "md_large_notice": "대용량 Markdown 문서가 인덱스 한도에서 잘렸습니다. 전체 내용은 소스 보기에서 확인하세요."
   },
   "image_viewer": {
     "prev": "이전",
@@ -1056,7 +1057,13 @@
     "search_progress": "검색 중 {done}/{total}",
     "search_no_results": "일치하는 항목 없음",
     "search_partial_failure": "{count}개 시트 검색 실패",
-    "search_stale": "원본이 변경되어 이전 결과가 무효화되었습니다"
+    "search_stale": "원본이 변경되어 이전 결과가 무효화되었습니다",
+    "sort_asc": "오름차순",
+    "sort_desc": "내림차순",
+    "sort_reset": "원래 순서",
+    "filter_placeholder": "열 필터...",
+    "filter_visible_count": "{visible}/{total} 행",
+    "sort_blocked_merge": "정렬할 수 없습니다: 데이터 행에 병합된 셀이 있습니다."
   },
   "palette": {
     "button_label": "명령 팔레트 (Ctrl+K)",

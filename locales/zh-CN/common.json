@@ -575,7 +575,8 @@
     "csv_stats_pending": "正在统计整列…",
     "csv_sort_fallback": "未按语言规则排序",
     "csv_sort_fallback_tooltip": "当前系统没有界面语言的排序规则。文本按字符编码排序（忽略大小写，连续数字按数值）。",
-    "whitespace_toggle": "显示空白字符"
+    "whitespace_toggle": "显示空白字符",
+    "md_large_notice": "大 Markdown 文档已触达分段索引上限，请切换源码视图查看完整内容。"
   },
   "image_viewer": {
     "prev": "上一张",
@@ -1056,7 +1057,13 @@
     "search_progress": "正在查找 {done}/{total}",
     "search_no_results": "未找到匹配项",
     "search_partial_failure": "{count} 个工作表查找失败",
-    "search_stale": "源文件已变更，旧结果已失效"
+    "search_stale": "源文件已变更，旧结果已失效",
+    "sort_asc": "升序",
+    "sort_desc": "降序",
+    "sort_reset": "恢复原序",
+    "filter_placeholder": "筛选当前列...",
+    "filter_visible_count": "{visible}/{total} 行",
+    "sort_blocked_merge": "无法排序：数据区包含跨行合并单元格。"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",

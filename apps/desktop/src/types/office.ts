@@ -16,6 +16,8 @@ export interface OfficeTabViewState {
 }
 
 export type {
+  DocxBlockDescriptor,
+  DocxChunkRenderResult,
   DocxOutlineItem,
   DocxPageLayout,
   OfficeDocumentInfo,

@@ -16,6 +16,7 @@ pub const DEFAULT_MD_CHUNK_TARGET_BYTES: usize = 32 * 1024;
 pub const MAX_MD_INDEX_BLOCKS: usize = 2_048;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct MdBlockDescriptor {
     pub block_id: u32,
     pub byte_start: usize,
@@ -27,6 +28,7 @@ pub struct MdBlockDescriptor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct MdHeadingIndex {
     pub heading_index: usize,
     pub level: u16,
@@ -56,6 +58,31 @@ pub struct MdDocumentIndex {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct MdDocumentIndexResponse {
+    pub blocks: Vec<MdBlockDescriptor>,
+    pub headings: Vec<MdHeadingIndex>,
+    pub total_lines: usize,
+    pub total_bytes: usize,
+    pub truncated: bool,
+    pub render_epoch: u64,
+}
+
+impl MdDocumentIndex {
+    pub fn to_response(&self) -> MdDocumentIndexResponse {
+        MdDocumentIndexResponse {
+            blocks: self.blocks.clone(),
+            headings: self.headings.clone(),
+            total_lines: self.total_lines,
+            total_bytes: self.total_bytes,
+            truncated: self.truncated,
+            render_epoch: self.render_epoch,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct MdChunkRenderResult {
     pub block_start: usize,
     pub block_count: usize,

@@ -48,6 +48,11 @@ import {
   type ChunkCoord,
   type NormalizedSelection,
 } from './spreadsheetCache';
+import {
+  projectSheetRows,
+  type ColumnFilter,
+  type SortDirection,
+} from './spreadsheetViewTransform';
 
 const DEFAULT_ROW_H = 26;
 const HEADER_H = 26;
@@ -187,6 +192,11 @@ export function SpreadsheetCanvasView({
   const infoRefreshedSheetRef = useRef<number>(initialSheetIndex);
   const [paintTick, setPaintTick] = useState<number>(0);
 
+  // XLS-02 / XLS-03: non-mutating column sort & autofilter view projection.
+  const [sortCol, setSortCol] = useState<number | null>(null);
+  const [sortDir, setSortDir] = useState<SortDirection>('none');
+  const [colFilterTexts, setColFilterTexts] = useState<Record<number, string>>({});
+
   // Search state
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -218,6 +228,13 @@ export function SpreadsheetCanvasView({
     sheetKeyRef.current = sheetKey;
     inFlightRef.current.clear();
     copySeqRef.current += 1;
+    if (sortCol !== null || sortDir !== 'none') {
+      setSortCol(null);
+      setSortDir('none');
+    }
+    if (Object.keys(colFilterTexts).length > 0) {
+      setColFilterTexts({});
+    }
   }
 
   useEffect(() => {
@@ -320,9 +337,64 @@ export function SpreadsheetCanvasView({
     return out;
   }, [colStart, freezeCols, totalCols, viewportSize.w, rowGutter, getColWidth]);
 
+  const hasActiveTransform = useMemo(
+    () =>
+      (sortCol !== null && sortDir !== 'none') ||
+      Object.values(colFilterTexts).some((v) => v.trim().length > 0),
+    [sortCol, sortDir, colFilterTexts],
+  );
+
+  const projectedRows = useMemo(() => {
+    if (!hasActiveTransform || totalRows === 0) return null;
+    const filters: Record<number, ColumnFilter> = {};
+    for (const [colKey, rawText] of Object.entries(colFilterTexts)) {
+      const trimmed = rawText.trim();
+      if (trimmed.length > 0) {
+        filters[Number(colKey)] = { contains: trimmed };
+      }
+    }
+    const baseChunk = chunkCacheRef.current.getChunk(0, 0);
+    const merges: readonly SheetMergeRange[] = baseChunk?.merges ?? [];
+    const getCell = (r: number, c: number): string => {
+      const chunk = chunkCacheRef.current.getChunk(
+        Math.floor(r / CHUNK_ROWS),
+        Math.floor(c / CHUNK_COLS),
+      );
+      return chunk ? readCellFromRange(chunk, r, c).text : '';
+    };
+    void paintTick;
+    return projectSheetRows(
+      totalRows,
+      { sortCol, sortDir, filters, freezeRows },
+      hiddenRows,
+      merges,
+      getCell,
+    );
+  }, [hasActiveTransform, totalRows, colFilterTexts, sortCol, sortDir, freezeRows, hiddenRows, paintTick]);
+
   const visRows = useMemo(() => {
     const out: { row: number; y: number; h: number; frozen: boolean }[] = [];
     let curY = headerH;
+    if (projectedRows && !projectedRows.blockedByMerge) {
+      const map = projectedRows.rowMap;
+      const frozenCount = Math.min(freezeRows, map.length);
+      for (let i = 0; i < frozenCount && curY < viewportSize.h; i += 1) {
+        const phys = map[i];
+        const rh = getRowHeight(phys);
+        if (rh <= 0) continue;
+        out.push({ row: phys, y: curY, h: rh, frozen: true });
+        curY += rh;
+      }
+      const bodyStart = Math.max(rowStart, frozenCount);
+      for (let i = bodyStart; i < map.length && curY < viewportSize.h; i += 1) {
+        const phys = map[i];
+        const rh = getRowHeight(phys);
+        if (rh <= 0) continue;
+        out.push({ row: phys, y: curY, h: rh, frozen: false });
+        curY += rh;
+      }
+      return out;
+    }
     for (let r = 0; r < Math.min(freezeRows, totalRows || freezeRows) && curY < viewportSize.h; r += 1) {
       const rh = getRowHeight(r);
       if (rh <= 0) continue;
@@ -337,7 +409,7 @@ export function SpreadsheetCanvasView({
       curY += rh;
     }
     return out;
-  }, [rowStart, freezeRows, totalRows, viewportSize.h, headerH, getRowHeight]);
+  }, [projectedRows, rowStart, freezeRows, totalRows, viewportSize.h, headerH, getRowHeight]);
 
   const visibleRowsForFetch = Math.max(
     visibleRowCapacity,
@@ -1976,6 +2048,86 @@ export function SpreadsheetCanvasView({
         >
           {t('office_viewer.freeze_header')}
         </button>
+        <button
+          type="button"
+          data-testid="office-sort-asc-btn"
+          aria-pressed={sortCol === selectedCol && sortDir === 'asc'}
+          onClick={() => {
+            setSortCol(selectedCol);
+            setSortDir('asc');
+          }}
+          className={`ov-btn-ghost shrink-0 ${sortCol === selectedCol && sortDir === 'asc' ? 'ov-btn-ghost-active' : ''}`}
+        >
+          {t('office_viewer.sort_asc')}
+        </button>
+        <button
+          type="button"
+          data-testid="office-sort-desc-btn"
+          aria-pressed={sortCol === selectedCol && sortDir === 'desc'}
+          onClick={() => {
+            setSortCol(selectedCol);
+            setSortDir('desc');
+          }}
+          className={`ov-btn-ghost shrink-0 ${sortCol === selectedCol && sortDir === 'desc' ? 'ov-btn-ghost-active' : ''}`}
+        >
+          {t('office_viewer.sort_desc')}
+        </button>
+        <input
+          type="text"
+          data-testid="office-filter-input"
+          aria-label={t('office_viewer.filter_placeholder')}
+          placeholder={t('office_viewer.filter_placeholder')}
+          value={colFilterTexts[selectedCol] ?? ''}
+          onChange={(e) => {
+            const val = e.target.value;
+            setColFilterTexts((prev) => {
+              const next = { ...prev };
+              if (val.length === 0) {
+                delete next[selectedCol];
+              } else {
+                next[selectedCol] = val;
+              }
+              return next;
+            });
+          }}
+          className="ov-input w-24 shrink-0 rounded px-1.5 py-0.5 text-[11px]"
+        />
+        {hasActiveTransform && (
+          <>
+            {projectedRows && !projectedRows.blockedByMerge && (
+              <span
+                data-testid="office-filter-visible-count"
+                className="ov-num shrink-0 text-[11px] text-[var(--ov-muted)]"
+              >
+                {t('office_viewer.filter_visible_count', {
+                  visible: projectedRows.rowMap.length,
+                  total: totalRows,
+                })}
+              </span>
+            )}
+            <button
+              type="button"
+              data-testid="office-sort-reset-btn"
+              onClick={() => {
+                setSortCol(null);
+                setSortDir('none');
+                setColFilterTexts({});
+              }}
+              className="ov-btn-ghost shrink-0"
+            >
+              {t('office_viewer.sort_reset')}
+            </button>
+          </>
+        )}
+        {projectedRows?.blockedByMerge && (
+          <span
+            data-testid="office-sort-blocked-merge"
+            role="alert"
+            className="shrink-0 text-[11px] text-[var(--ov-danger)]"
+          >
+            {t('office_viewer.sort_blocked_merge')}
+          </span>
+        )}
         <button
           type="button"
           data-testid="xlsx-copy-cell-btn"

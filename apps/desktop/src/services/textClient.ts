@@ -16,6 +16,8 @@ import type {
   TextTimeHistogramResponse,
   TextTimestampJumpResponse,
   TextViewportResponse,
+  MdDocumentIndexResponse,
+  MdChunkRenderResult,
 } from '../types/text';
 import { buildCsvWindowUrl, buildMarkdownHtmlUrl } from './assets';
 import type { CsvWindowArgs, CsvWindowBody } from '../generated/text';
@@ -407,5 +409,37 @@ export const textClient = {
       defaultName,
       ...(options ? { options } : {}),
     });
+  },
+
+  async textMdIndex(
+    docId: number,
+    targetChunkBytes?: number,
+    requestId = 0,
+  ): Promise<MdDocumentIndexResponse> {
+    return invokeDocumentAction(
+      docId,
+      'text.md_index',
+      { target_chunk_bytes: targetChunkBytes ?? null },
+      requestId,
+    );
+  },
+
+  async textMdRenderChunk(
+    docId: number,
+    blockStart: number,
+    blockCount: number,
+    renderEpoch: number,
+    requestId = 0,
+  ): Promise<MdChunkRenderResult> {
+    return invokeDocumentAction(
+      docId,
+      'text.md_render_chunk',
+      {
+        block_start: blockStart,
+        block_count: blockCount,
+        render_epoch: renderEpoch,
+      },
+      requestId,
+    );
   },
 };
