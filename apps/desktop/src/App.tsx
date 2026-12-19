@@ -73,8 +73,8 @@ import {
   type ShortcutOverrides,
 } from './utils/customShortcuts';
 import {
-  HOME_FAVORITES_PREF_KEY,
-  parseHomeFavorites,
+  syncHomeFavorites,
+  type FavoriteChange,
 } from './utils/favorites';
 import { setPendingFragment } from './utils/pendingFragments';
 import { toTopClientPoint, topLevelHost } from './utils/frameGeometry';
@@ -629,11 +629,18 @@ export function App() {
       void pref('pdf.lossless_render').then((saved) => {
         if (!cancelled && typeof saved === 'boolean') setPdfLosslessRender(saved);
       });
-      void pref(HOME_FAVORITES_PREF_KEY).then((saved) => {
-        if (!cancelled && saved !== null) {
-          setFavorites(parseHomeFavorites(saved));
-        }
-      });
+      if (isTauriRuntime()) {
+        const refreshFavorites = () => {
+          void syncHomeFavorites(engineClient, (items) => {
+            if (!cancelled) setFavorites(items);
+          }).catch((err) => {
+            if (!cancelled) setLastError(normalizeAppError(err));
+          });
+        };
+        refreshFavorites();
+        window.addEventListener('focus', refreshFavorites);
+        unlisteners.push(() => window.removeEventListener('focus', refreshFavorites));
+      }
       void pref(CUSTOM_SHORTCUTS_PREF_KEY).then((saved) => {
         if (!cancelled && saved !== null) {
           setShortcutOverrides(parseShortcutOverrides(saved));
@@ -1420,19 +1427,23 @@ export function App() {
     }
   }
 
-  const persistFavorites = useCallback((next: typeof favorites) => {
-    void engineClient.prefsSet(HOME_FAVORITES_PREF_KEY, next).catch(() => {
-      // Keep in-memory state responsive; persistence failures do not block reading.
-    });
-  }, []);
+  const persistFavorites = useCallback((change: FavoriteChange) => {
+    void syncHomeFavorites(engineClient, setFavorites, change)
+      .catch((err) => setLastError(normalizeAppError(err)));
+  }, [setFavorites, setLastError]);
 
   const handleToggleFavoriteByInput = useCallback(
     (input: { uri: string; displayName?: string; ext?: string }) => {
       if (isEphemeralUri(input.uri)) return;
-      const next = toggleFavorite(input);
-      persistFavorites(next);
+      if (!isTauriRuntime()) {
+        toggleFavorite(input);
+        return;
+      }
+      persistFavorites(favoriteUriSet.has(input.uri)
+        ? { kind: 'remove', uri: input.uri }
+        : { kind: 'add', ...input });
     },
-    [toggleFavorite, persistFavorites],
+    [favoriteUriSet, toggleFavorite, persistFavorites],
   );
 
   const handleToggleFavoriteByUri = useCallback(
@@ -1450,16 +1461,23 @@ export function App() {
 
   const handleToggleFavoritePin = useCallback(
     (uri: string) => {
-      const next = toggleFavoritePinned(uri);
-      persistFavorites(next);
+      if (!isTauriRuntime()) {
+        toggleFavoritePinned(uri);
+        return;
+      }
+      const item = favorites.find((f) => f.uri === uri);
+      if (item) persistFavorites({ kind: 'pin', uri, pinned: !item.pinned });
     },
-    [toggleFavoritePinned, persistFavorites],
+    [favorites, toggleFavoritePinned, persistFavorites],
   );
 
   const handleRemoveFavorite = useCallback(
     (uri: string) => {
-      const next = removeFavorite(uri);
-      persistFavorites(next);
+      if (!isTauriRuntime()) {
+        removeFavorite(uri);
+        return;
+      }
+      persistFavorites({ kind: 'remove', uri });
     },
     [removeFavorite, persistFavorites],
   );

@@ -4,9 +4,12 @@ import { HomeFavorites } from '../components/home/HomeFavorites';
 import { HomeRecentFiles } from '../components/home/HomeRecentFiles';
 import { useAppStore } from '../store/appStore';
 import {
+  HOME_FAVORITES_PREF_KEY,
   MAX_HOME_FAVORITES,
+  type HomeFavoriteEntry,
   parseHomeFavorites,
   removeHomeFavorite,
+  syncHomeFavorites,
   toggleHomeFavorite,
   toggleHomeFavoritePinned,
 } from '../utils/favorites';
@@ -74,6 +77,66 @@ describe('homeFavorites (HOME-02)', () => {
 
     list = removeHomeFavorite(list, 'file:///D:/a.txt');
     expect(list.some((f) => f.uri === 'file:///D:/a.txt')).toBe(false);
+  });
+
+  it('keeps directory names out of favorite labels on add and restore', () => {
+    const input = { uri: 'file:///D:/docs/a.txt', displayName: 'D:\\docs\\a.txt' };
+    expect(toggleHomeFavorite([], input)[0].displayName).toBe('a.txt');
+    expect(parseHomeFavorites([input])[0].displayName).toBe('a.txt');
+    expect(parseHomeFavorites([{ uri: 'file:///D:/b.txt' }])[0].displayName).toBe('b.txt');
+  });
+
+  it('serializes windows and applies explicit actions to the latest saved list', async () => {
+    let saved: HomeFavoriteEntry[] = [];
+    const prefs = {
+      prefsGet: vi.fn(async () => saved),
+      prefsSet: vi.fn(async (_key: string, items: HomeFavoriteEntry[]) => { saved = items; }),
+    };
+    let tail = Promise.resolve();
+    const request = vi.fn((_key: string, run: () => Promise<void>) => {
+      tail = tail.then(run);
+      return tail;
+    });
+    const main = vi.fn();
+    const other = vi.fn();
+    const a = 'file:///D:/a.txt';
+    const b = 'file:///D:/b.txt';
+    vi.stubGlobal('navigator', { locks: { request } });
+    try {
+      await Promise.all([
+        syncHomeFavorites(prefs, main, { kind: 'add', uri: a }),
+        syncHomeFavorites(prefs, other, { kind: 'add', uri: b }),
+      ]);
+      expect(saved.map((f) => f.uri).sort()).toEqual([a, b]);
+      await syncHomeFavorites(prefs, main, { kind: 'add', uri: b });
+      await syncHomeFavorites(prefs, other, { kind: 'pin', uri: a, pinned: true });
+      await syncHomeFavorites(prefs, main, { kind: 'pin', uri: a, pinned: true });
+      expect(saved[0]).toMatchObject({ uri: a, pinned: true });
+      await syncHomeFavorites(prefs, other, { kind: 'remove', uri: b });
+      await syncHomeFavorites(prefs, main);
+      expect(main).toHaveBeenLastCalledWith([expect.objectContaining({ uri: a, pinned: true })]);
+      expect(prefs.prefsSet).toHaveBeenCalledTimes(4);
+      expect(request).toHaveBeenCalledTimes(7);
+      expect(request.mock.calls.every(([key]) => key === HOME_FAVORITES_PREF_KEY)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not publish failed writes or overwrite after failed reads, and can retry', async () => {
+    const failure = new Error('storage');
+    const prefs = {
+      prefsGet: vi.fn().mockRejectedValueOnce(failure).mockResolvedValue([]),
+      prefsSet: vi.fn().mockRejectedValueOnce(failure).mockResolvedValue(undefined),
+    };
+    const apply = vi.fn();
+    const add = () => syncHomeFavorites(prefs, apply, { kind: 'add', uri: 'file:///D:/a.txt' });
+    await expect(add()).rejects.toBe(failure);
+    expect(prefs.prefsSet).not.toHaveBeenCalled();
+    await expect(add()).rejects.toBe(failure);
+    expect(apply).not.toHaveBeenCalled();
+    await add();
+    expect(apply).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ displayName: 'a.txt' })]);
   });
 
   it('keeps favorites independent from pinnedUris and recentFiles clearing', () => {

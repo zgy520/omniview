@@ -390,7 +390,12 @@ export const useAppStore = create<AppState>((set) => ({
   requestSnapshot: () => set((s) => ({ snapshotTriggerSeq: s.snapshotTriggerSeq + 1 })),
   setShortcutOverrides: (shortcutOverrides) => set({ shortcutOverrides }),
   setRecentFiles: (recentFiles) => set({ recentFiles }),
-  setFavorites: (favorites) => set({ favorites }),
+  setFavorites: (favorites) => set((s) => ({
+    favorites,
+    unavailableFavoriteUris: s.unavailableFavoriteUris.filter((uri) =>
+      favorites.some((f) => f.uri === uri),
+    ),
+  })),
   toggleFavorite: (input) => {
     let updated: HomeFavoriteEntry[] = [];
     set((s) => {

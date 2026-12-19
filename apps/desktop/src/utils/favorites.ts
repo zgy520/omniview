@@ -29,6 +29,11 @@ function inferExtFromName(name: string): string {
   return name.slice(dot + 1).toLowerCase().slice(0, 16);
 }
 
+function favoriteDisplayName(uri: string, title?: string): string {
+  const leaf = (name: string) => name.split(/[\\/]/).pop()?.trim() ?? '';
+  return (leaf(title ?? '') || leaf(formatResourceUriLocation(uri).fileName)).slice(0, 260);
+}
+
 /**
  * Defensively parses persisted `home.favorites` preferences. Rejects bare OS
  * paths and malformed records so corrupt storage safely falls back to `[]`.
@@ -43,11 +48,9 @@ export function parseHomeFavorites(raw: unknown): HomeFavoriteEntry[] {
     if (typeof item.uri !== 'string' || !item.uri.includes('://')) continue;
     if (seen.has(item.uri)) continue;
     seen.add(item.uri);
-    const leaf = formatResourceUriLocation(item.uri).fileName;
-    const displayName =
-      typeof item.displayName === 'string' && item.displayName.trim()
-        ? item.displayName.trim().slice(0, 260)
-        : leaf;
+    const displayName = favoriteDisplayName(
+      item.uri, typeof item.displayName === 'string' ? item.displayName : undefined,
+    );
     const ext =
       typeof item.ext === 'string' && item.ext.trim()
         ? item.ext.trim().toLowerCase().slice(0, 16)
@@ -76,8 +79,7 @@ export function toggleHomeFavorite(
   if (current.some((f) => f.uri === input.uri)) {
     return current.filter((f) => f.uri !== input.uri);
   }
-  const leaf = formatResourceUriLocation(input.uri).fileName;
-  const displayName = input.displayName?.trim() ? input.displayName.trim().slice(0, 260) : leaf;
+  const displayName = favoriteDisplayName(input.uri, input.displayName);
   const ext = input.ext?.trim()
     ? input.ext.trim().toLowerCase().slice(0, 16)
     : inferExtFromName(displayName);
@@ -107,4 +109,48 @@ export function removeHomeFavorite(
 ): HomeFavoriteEntry[] {
   if (!current.some((f) => f.uri === uri)) return current;
   return current.filter((f) => f.uri !== uri);
+}
+
+export type FavoriteChange =
+  | { kind: 'add'; uri: string; displayName?: string; ext?: string }
+  | { kind: 'remove'; uri: string }
+  | { kind: 'pin'; uri: string; pinned: boolean };
+
+interface FavoritePreferences {
+  prefsGet(key: string): Promise<unknown>;
+  prefsSet(key: string, value: HomeFavoriteEntry[]): Promise<void>;
+}
+
+let localQueue = Promise.resolve();
+
+/** Serialize the entire read/modify/write across same-origin desktop windows. */
+export async function syncHomeFavorites(
+  prefs: FavoritePreferences,
+  apply: (items: HomeFavoriteEntry[]) => void,
+  change?: FavoriteChange,
+): Promise<void> {
+  const run = async () => {
+    const current = parseHomeFavorites(await prefs.prefsGet(HOME_FAVORITES_PREF_KEY));
+    let next = current;
+    if (change) {
+      // Apply the explicit action shown in the originating window. A stale
+      // "add" must never toggle off an entry another window just added.
+      const item = current.find((f) => f.uri === change.uri);
+      if (change.kind === 'add' && !item) next = toggleHomeFavorite(current, change);
+      if (change.kind === 'remove') next = removeHomeFavorite(current, change.uri);
+      if (change.kind === 'pin' && item && item.pinned !== change.pinned) {
+        next = toggleHomeFavoritePinned(current, change.uri);
+      }
+      if (next !== current) await prefs.prefsSet(HOME_FAVORITES_PREF_KEY, next);
+    }
+    apply(next);
+  };
+  if (navigator.locks) {
+    await navigator.locks.request(HOME_FAVORITES_PREF_KEY, run);
+    return;
+  }
+  // Hosts without Web Locks can still serialize requests within this window.
+  const pending = localQueue.then(run);
+  localQueue = pending.catch(() => {});
+  return pending;
 }
