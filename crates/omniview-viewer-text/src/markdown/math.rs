@@ -7,7 +7,7 @@
 //! each formula on its own, as before.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
@@ -63,23 +63,73 @@ pub(super) fn is_prose(tex: &str) -> bool {
 
 /// The HTML of every formula of a document, in document order (see [`formula_html`]); `None`
 /// once `cancel` is set.
+/// Whole-document math context for one chunk (`MD-02`): macro-defining formulas before the
+/// chunk (converted first, results discarded), the equation counter offset, and label numbers
+/// so cross-chunk `\eqref` resolves even when its target is in another chunk.
+#[derive(Debug, Clone, Default)]
+pub(super) struct MathContext {
+    pub prefix: Vec<String>,
+    pub equation_offset: usize,
+    pub labels: HashMap<String, usize>,
+}
+
 pub(super) fn render_formulas(
     formulas: &[(String, FormulaKind)],
     cancel: Option<&CancelToken>,
 ) -> Option<Vec<String>> {
-    let sources: Vec<(&str, FormulaKind)> = formulas
-        .iter()
-        .map(|(tex, kind)| (formula_source(tex, *kind), *kind))
-        .collect();
-    let mathml = if sources.iter().any(|(tex, _)| uses_document_state(tex)) {
-        convert_together(&sources, cancel)?
+    render_formulas_ctx(formulas, cancel, None)
+}
+
+pub(super) fn render_formulas_ctx(
+    formulas: &[(String, FormulaKind)],
+    cancel: Option<&CancelToken>,
+    ctx: Option<&MathContext>,
+) -> Option<Vec<String>> {
+    // Dummy numbered rows advance the converter counter to the chunk offset; their
+    // results are discarded with the macro prefix. Grouped align rows keep this O(offset/500)
+    // formulas instead of one per prior equation.
+    let mut dummies: Vec<String> = Vec::new();
+    if let Some(ctx) = ctx {
+        let mut remaining = ctx.equation_offset;
+        while remaining > 0 {
+            let rows = remaining.min(500);
+            dummies.push(format!(
+                "\\begin{{align}}{}\\end{{align}}",
+                format!("x{}", "\\\\x".repeat(rows - 1))
+            ));
+            remaining -= rows;
+        }
+    }
+    let prefix_len = ctx.map_or(0, |c| c.prefix.len()) + dummies.len();
+    let mut sources: Vec<(&str, FormulaKind)> = Vec::with_capacity(prefix_len + formulas.len());
+    if let Some(ctx) = ctx {
+        sources.extend(
+            ctx.prefix
+                .iter()
+                .map(|tex| (tex.trim(), FormulaKind::Display)),
+        );
+        sources.extend(
+            dummies
+                .iter()
+                .map(|tex| (tex.as_str(), FormulaKind::Display)),
+        );
+    }
+    sources.extend(
+        formulas
+            .iter()
+            .map(|(tex, kind)| (formula_source(tex, *kind), *kind)),
+    );
+    let mathml = if ctx.is_some() || sources.iter().any(|(tex, _)| uses_document_state(tex)) {
+        convert_together(&sources, cancel, ctx)?
     } else {
         convert_each(&sources, cancel)?
     };
+    let sources = &sources[prefix_len..];
+    let mathml = &mathml[prefix_len..];
     Some(
         sources
             .iter()
-            .zip(mathml)
+            .zip(mathml.iter())
             .map(|(&(tex, kind), mathml)| formula_html(kind, tex, mathml.as_deref()))
             .collect(),
     )
@@ -135,6 +185,7 @@ fn convert_alone(tex: &str, kind: FormulaKind) -> Option<String> {
 fn convert_together(
     sources: &[(&str, FormulaKind)],
     cancel: Option<&CancelToken>,
+    ctx: Option<&MathContext>,
 ) -> Option<Vec<Option<String>>> {
     if is_cancelled(cancel) {
         return None;
@@ -146,7 +197,7 @@ fn convert_together(
     for &(tex, kind) in sources {
         if convertible(tex) {
             slots.push(Some(batch.len()));
-            batch.push((prepare(tex, kind, Some(&mut defined)), kind.display()));
+            batch.push((prepare(tex, kind, Some(&mut defined), ctx), kind.display()));
         } else {
             slots.push(None);
         }
@@ -168,7 +219,7 @@ fn convert_together(
                 // A formula that only fails together with the others still renders on its own,
                 // as it did before documents were converted as a whole.
                 converted.or_else(|| {
-                    let alone = prepare(tex, kind, None);
+                    let alone = prepare(tex, kind, None, ctx);
                     convert_alone(&alone, kind)
                 })
             })
@@ -184,7 +235,12 @@ fn convert_together(
 ///   same name becomes `\renewcommand`: the later definition wins, as in MathJax.
 /// - A display formula with `\tag` or `\label` outside a numbered environment is wrapped in
 ///   `equation`, where they are allowed: `\tag{A}` shows `(A)`, `\label` gets the next number.
-fn prepare(tex: &str, kind: FormulaKind, mut defined: Option<&mut HashSet<String>>) -> String {
+fn prepare(
+    tex: &str,
+    kind: FormulaKind,
+    mut defined: Option<&mut HashSet<String>>,
+    ctx: Option<&MathContext>,
+) -> String {
     let mut edits: Vec<(usize, usize, Cow<'_, str>)> = Vec::new();
     let mut tagged = false;
     let mut in_numbered_env = false;
@@ -193,13 +249,27 @@ fn prepare(tex: &str, kind: FormulaKind, mut defined: Option<&mut HashSet<String
         match name {
             "label" | "eqref" | "ref" => {
                 tagged |= name == "label";
-                if name == "ref" {
-                    edits.push((start, end, Cow::Borrowed("\\eqref")));
-                }
-                if let Some((arg_start, arg_end)) = braced_arg(tex, end) {
-                    let label = &tex[arg_start..arg_end];
-                    if !label.is_ascii() {
-                        edits.push((arg_start, arg_end, Cow::Owned(ascii_label(label))));
+                let resolved = (name != "label")
+                    .then(|| braced_arg(tex, end))
+                    .flatten()
+                    .and_then(|(a, b)| ctx?.labels.get(&tex[a..b]).map(|n| (b, *n)));
+                if let Some((arg_end, number)) = resolved {
+                    // Target equation lives in another chunk: emit its global number.
+                    let text = if name == "eqref" {
+                        format!("\\text{{({number})}}")
+                    } else {
+                        format!("\\text{{{number}}}")
+                    };
+                    edits.push((start, arg_end + 1, Cow::Owned(text)));
+                } else {
+                    if name == "ref" {
+                        edits.push((start, end, Cow::Borrowed("\\eqref")));
+                    }
+                    if let Some((arg_start, arg_end)) = braced_arg(tex, end) {
+                        let label = &tex[arg_start..arg_end];
+                        if !label.is_ascii() {
+                            edits.push((arg_start, arg_end, Cow::Owned(ascii_label(label))));
+                        }
                     }
                 }
             }
@@ -210,7 +280,7 @@ fn prepare(tex: &str, kind: FormulaKind, mut defined: Option<&mut HashSet<String
                     NUMBERED_ENVS.contains(&env.strip_suffix('*').unwrap_or(env))
                 });
             }
-            "newcommand" | "renewcommand" | "def" => {
+            "newcommand" | "renewcommand" | "providecommand" | "def" => {
                 if let (Some(defined), Some(macro_name)) =
                     (defined.as_deref_mut(), defined_macro(tex, end))
                 {
@@ -241,15 +311,73 @@ fn prepare(tex: &str, kind: FormulaKind, mut defined: Option<&mut HashSet<String
     out
 }
 
+/// Whether the formula consumes an equation number (numbered environment, or a display
+/// formula with `\label`/`\tag` that `prepare` wraps in `equation`).
+pub(super) fn is_numbered(tex: &str, kind: FormulaKind) -> bool {
+    let mut tagged = false;
+    for (start, end) in commands(tex) {
+        match &tex[start + 1..end] {
+            "label" | "tag" => tagged = true,
+            "begin" => {
+                if braced_arg(tex, end).is_some_and(|(a, b)| {
+                    NUMBERED_ENVS.contains(&tex[a..b].strip_suffix('*').unwrap_or(&tex[a..b]))
+                        && !tex[a..b].ends_with('*')
+                }) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    tagged && kind != FormulaKind::Inline
+}
+
+/// Labels defined by a formula, in order.
+pub(super) fn formula_labels(tex: &str) -> Vec<String> {
+    commands(tex)
+        .into_iter()
+        .filter(|(start, end)| &tex[*start + 1..*end] == "label")
+        .filter_map(|(_, end)| braced_arg(tex, end).map(|(a, b)| tex[a..b].to_string()))
+        .collect()
+}
+
+/// Whether a formula defines macros that later formulas rely on.
+pub(super) fn defines_macros(tex: &str) -> bool {
+    commands(tex).into_iter().any(|(start, end)| {
+        matches!(
+            &tex[start + 1..end],
+            "newcommand"
+                | "renewcommand"
+                | "providecommand"
+                | "def"
+                | "let"
+                | "gdef"
+                | "edef"
+                | "DeclareMathOperator"
+                | "NewDocumentCommand"
+        )
+    })
+}
+
 /// Whether the formula takes part in document-wide state: numbering, labels, references or
 /// macro definitions.
 fn uses_document_state(tex: &str) -> bool {
     commands(tex)
         .into_iter()
         .any(|(start, end)| match &tex[start + 1..end] {
-            "label" | "eqref" | "ref" | "tag" | "newcommand" | "renewcommand" | "def" | "let" => {
-                true
-            }
+            "label"
+            | "eqref"
+            | "ref"
+            | "tag"
+            | "newcommand"
+            | "renewcommand"
+            | "providecommand"
+            | "def"
+            | "let"
+            | "gdef"
+            | "edef"
+            | "DeclareMathOperator"
+            | "NewDocumentCommand" => true,
             "begin" => braced_arg(tex, end).is_some_and(|(arg_start, arg_end)| {
                 NUMBERED_ENVS.contains(&&tex[arg_start..arg_end])
             }),
@@ -603,21 +731,25 @@ mod tests {
             r"\newcommand{\a}{x} \newcommand{\a}{y}",
             INLINE,
             Some(&mut HashSet::new()),
+            None,
         );
         assert_eq!(prepared, r"\newcommand{\a}{x} \renewcommand{\a}{y}");
     }
 
     #[test]
     fn prepares_references_labels_and_wrapping_without_touching_control_symbols() {
-        assert_eq!(prepare(r"\ref{a}", INLINE, None), r"\eqref{a}");
-        assert_eq!(prepare(r"a \\label{x}", INLINE, None), r"a \\label{x}");
+        assert_eq!(prepare(r"\ref{a}", INLINE, None, None), r"\eqref{a}");
         assert_eq!(
-            prepare(r"x \tag{1}", DISPLAY, None),
+            prepare(r"a \\label{x}", INLINE, None, None),
+            r"a \\label{x}"
+        );
+        assert_eq!(
+            prepare(r"x \tag{1}", DISPLAY, None, None),
             r"\begin{equation}x \tag{1}\end{equation}"
         );
-        assert_eq!(prepare(r"x \tag{1}", INLINE, None), r"x \tag{1}");
+        assert_eq!(prepare(r"x \tag{1}", INLINE, None, None), r"x \tag{1}");
         let in_env = r"\begin{align*} x \tag{1} \end{align*}";
-        assert_eq!(prepare(in_env, DISPLAY, None), in_env);
+        assert_eq!(prepare(in_env, DISPLAY, None, None), in_env);
         assert!(!uses_document_state(
             r"\begin{aligned} a \end{aligned} \\ \refx"
         ));

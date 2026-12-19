@@ -62,13 +62,22 @@ fn render(
     render_at_line(source, cancel, force_whole_sanitize, 0, None)
 }
 
+/// Whole-document context for rendering one indexed chunk (`MD-02`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ChunkRenderContext {
+    headings: Vec<chunk::MdHeadingIndex>,
+    footnotes: footnotes::FootnoteContext,
+    math: math::MathContext,
+}
+
 fn render_at_line(
     source: &str,
     cancel: Option<&CancelToken>,
     force_whole_sanitize: bool,
     first_line: usize,
-    indexed_headings: Option<&[chunk::MdHeadingIndex]>,
+    chunk_ctx: Option<&ChunkRenderContext>,
 ) -> Option<String> {
+    let indexed_headings = chunk_ctx.map(|c| c.headings.as_slice());
     let clean_source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
     let (frontmatter_html, body) = if first_line == 0 {
         extract_yaml_frontmatter(clean_source)
@@ -385,7 +394,7 @@ fn render_at_line(
         transformed.push(unterminated.into_event());
     }
     // Filling the placeholders keeps every index, so region bounds stay valid.
-    let rendered = math::render_formulas(&formulas, cancel)?;
+    let rendered = math::render_formulas_ctx(&formulas, cancel, chunk_ctx.map(|c| &c.math))?;
     for (slot, html) in formula_slots.into_iter().zip(rendered) {
         if let Some(event) = transformed.get_mut(slot) {
             *event = match event {
@@ -408,7 +417,8 @@ fn render_at_line(
         _ => transformed,
     };
 
-    let (transformed, footnotes_html) = footnotes::relocate_footnotes(transformed);
+    let (transformed, footnotes_html) =
+        footnotes::relocate_footnotes_ctx(transformed, chunk_ctx.map(|c| &c.footnotes));
 
     let mut html_out = String::with_capacity(
         frontmatter_html.len()

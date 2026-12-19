@@ -1,5 +1,5 @@
 use pulldown_cmark::{html, CowStr, Event, Tag, TagEnd};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 /// Moves footnote definitions out of the document flow into a GitHub-style list at the end.
@@ -13,10 +13,59 @@ use std::fmt::Write as _;
 /// - References to undefined labels stay literal text (`[^label]`).
 ///
 /// Returns the remaining events and the rendered footnote section (empty when there is none).
-pub(super) fn relocate_footnotes<'a>(events: Vec<Event<'a>>) -> (Vec<Event<'a>>, String) {
+/// Whole-document footnote context for rendering one chunk (`MD-02`): global numbers,
+/// reference-occurrence offsets before the chunk, and the labels this chunk may emit
+/// (referenced here, or never referenced anywhere). Without it a chunk renumbers from 1
+/// and repeats every definition in the document.
+#[derive(Debug, Clone, Default)]
+pub(super) struct FootnoteContext {
+    pub numbers: HashMap<String, usize>,
+    pub ref_offsets: HashMap<String, usize>,
+    pub allowed: HashSet<String>,
+}
+
+pub(super) fn relocate_footnotes_ctx<'a>(
+    events: Vec<Event<'a>>,
+    ctx: Option<&FootnoteContext>,
+) -> (Vec<Event<'a>>, String) {
     let (main, defs, def_index) = split_definitions(events);
+    // In chunk mode drop definitions this chunk neither references nor owns as
+    // globally-unreferenced, so mounted chunks do not repeat the whole footnote list.
+    let (defs, def_index) = match ctx {
+        Some(ctx) => {
+            let mut kept = Vec::new();
+            let mut index = HashMap::new();
+            for (key, &old) in &def_index {
+                if ctx.allowed.contains(key) {
+                    index.insert(key.clone(), kept.len());
+                    kept.push((old, key.clone()));
+                }
+            }
+            kept.sort_by_key(|(old, _)| *old);
+            let index: HashMap<String, usize> = kept
+                .iter()
+                .enumerate()
+                .map(|(new, (_, key))| (key.clone(), new))
+                .collect();
+            let mut defs: Vec<Option<Vec<Event<'a>>>> = defs.into_iter().map(Some).collect();
+            let kept_defs = kept
+                .into_iter()
+                .map(|(old, _)| defs[old].take().unwrap_or_default())
+                .collect();
+            (kept_defs, index)
+        }
+        None => (defs, def_index),
+    };
 
     let mut numbering = Numbering::new(defs.len());
+    if let Some(ctx) = ctx {
+        for (key, &def) in &def_index {
+            if let Some(&number) = ctx.numbers.get(key) {
+                numbering.preset(def, number);
+            }
+            numbering.ref_counts[def] = ctx.ref_offsets.get(key).copied().unwrap_or(0);
+        }
+    }
     let main = rewrite_references(main, &def_index, &mut numbering);
 
     let mut bodies: Vec<Option<Vec<Event<'a>>>> = defs.into_iter().map(Some).collect();
@@ -43,13 +92,14 @@ pub(super) fn relocate_footnotes<'a>(events: Vec<Event<'a>>) -> (Vec<Event<'a>>,
         return (main, String::new());
     }
 
+    processed.sort_by_key(|(def, _)| numbering.number_of[*def]);
     let mut section =
         String::from(r#"<section class="ov-md-footnotes" data-testid="md-footnotes"><ol>"#);
     for (def, body) in processed {
         let number = numbering.number_of[def];
         let mut body_html = String::new();
         html::push_html(&mut body_html, body.into_iter());
-        let backrefs = backref_html(number, numbering.ref_counts[def]);
+        let backrefs = backref_html(number, &numbering.chunk_refs[def]);
         // Like GitHub, keep the back-links inside the last paragraph when there is one.
         let content_len = body_html.trim_end().len();
         if !backrefs.is_empty() && body_html[..content_len].ends_with("</p>") {
@@ -121,6 +171,8 @@ struct Numbering {
     /// Definitions in footnote-number order.
     order: Vec<usize>,
     ref_counts: Vec<usize>,
+    /// Reference occurrence numbers emitted by this render, per definition (back-links).
+    chunk_refs: Vec<Vec<usize>>,
 }
 
 impl Numbering {
@@ -129,13 +181,20 @@ impl Numbering {
             number_of: vec![0; len],
             order: Vec::new(),
             ref_counts: vec![0; len],
+            chunk_refs: vec![Vec::new(); len],
         }
+    }
+
+    fn preset(&mut self, def: usize, number: usize) {
+        self.number_of[def] = number;
     }
 
     fn assign(&mut self, def: usize) -> usize {
         if self.number_of[def] == 0 {
+            self.number_of[def] = self.order.len() + 1;
+        }
+        if !self.order.contains(&def) {
             self.order.push(def);
-            self.number_of[def] = self.order.len();
         }
         self.number_of[def]
     }
@@ -153,6 +212,7 @@ fn rewrite_references<'a>(
                 Some(&def) => {
                     let number = numbering.assign(def);
                     numbering.ref_counts[def] += 1;
+                    numbering.chunk_refs[def].push(numbering.ref_counts[def]);
                     let ref_id = reference_id(number, numbering.ref_counts[def]);
                     Event::InlineHtml(CowStr::from(format!(
                         r##"<sup class="ov-md-fnref"><a href="#ov-md-fn-{number}" id="{ref_id}" data-md-fnref="{number}">{number}</a></sup>"##
@@ -173,9 +233,9 @@ fn reference_id(number: usize, nth: usize) -> String {
     }
 }
 
-fn backref_html(number: usize, ref_count: usize) -> String {
+fn backref_html(number: usize, refs: &[usize]) -> String {
     let mut out = String::new();
-    for nth in 1..=ref_count {
+    for &nth in refs {
         let ref_id = reference_id(number, nth);
         // U+FE0E keeps the arrow in text presentation instead of an emoji glyph.
         let _ = write!(
@@ -191,7 +251,7 @@ fn backref_html(number: usize, ref_count: usize) -> String {
 }
 
 /// Footnote labels match case-insensitively with collapsed whitespace, as in GFM.
-fn footnote_key(label: &str) -> String {
+pub(super) fn footnote_key(label: &str) -> String {
     label
         .split_whitespace()
         .collect::<Vec<_>>()

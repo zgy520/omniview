@@ -135,6 +135,15 @@ struct MarkdownPreview {
 const MAX_MD_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MD_SOURCE_LINES: usize = 250_000;
 
+/// Byte end retaining at most `MAX_MD_SOURCE_LINES` lines: the newline ending the last
+/// retained line is included, a further line clips the source.
+fn md_source_line_limit_end(source: &str, limit: usize) -> usize {
+    match memchr::memchr_iter(b'\n', &source.as_bytes()[..limit]).nth(MAX_MD_SOURCE_LINES - 1) {
+        Some(pos) if pos + 1 < limit => pos + 1,
+        _ => limit,
+    }
+}
+
 struct IndexedMarkdown {
     index: MdDocumentIndex,
     target: usize,
@@ -985,22 +994,33 @@ impl TextViewerSession {
         requested: Option<usize>,
         cancel: &CancelToken,
     ) -> Result<Arc<IndexedMarkdown>, AppError> {
-        let cancelled = || AppError::internal("markdown_index_cancelled");
+        if !self.is_markdown {
+            return Err(AppError::unsupported_format());
+        }
+        let cancelled = || {
+            AppError::new(
+                ErrorCode::InternalError,
+                serde_json::json!({"detail": "markdown_index_cancelled", "reason": "cancelled"}),
+                true,
+            )
+        };
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
         let rev = self.content_rev.load(Ordering::Acquire);
+        let target = requested
+            .unwrap_or(chunk::DEFAULT_MD_CHUNK_TARGET_BYTES)
+            .clamp(1, chunk::MAX_CHUNK_SOURCE_BYTES);
         if let Some(cached) = self
             .md_chunk_index
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
-            .filter(|c| c.index.render_epoch == rev && requested.is_none_or(|n| n == c.target))
+            .filter(|c| c.index.render_epoch == rev && (requested.is_none() || c.target == target))
         {
             return Ok(Arc::clone(cached));
         }
-        let target = requested.unwrap_or(chunk::DEFAULT_MD_CHUNK_TARGET_BYTES);
         let mut clipped = false;
         let mut original = None;
         let mut source = match &*storage {
@@ -1044,16 +1064,20 @@ impl TextViewerSession {
             }
         };
         let limit = source.floor_char_boundary(MAX_MD_SOURCE_BYTES.min(source.len()));
-        let end = memchr::memchr_iter(b'\n', &source.as_bytes()[..limit])
-            .nth(MAX_MD_SOURCE_LINES)
-            .unwrap_or(limit);
+        let end = md_source_line_limit_end(&source, limit);
         clipped |= end < source.len();
         source.truncate(end);
         let mut index =
             chunk::build_markdown_index(&source, target, rev, cancel).ok_or_else(cancelled)?;
         if clipped {
-            // The last group might end inside an open fence, list or table.
-            if !index.truncated {
+            // The last group might end inside an open fence, list or table only when it
+            // touches the clip point; a group ending at a clean boundary stays readable.
+            if !index.truncated
+                && index
+                    .blocks
+                    .last()
+                    .is_some_and(|b| b.byte_end >= source.len())
+            {
                 index.blocks.pop();
             }
             index.truncated = true;
@@ -1099,7 +1123,13 @@ impl TextViewerSession {
         args: MdRenderChunkArgs,
         ctx: &InvokeContext<'_>,
     ) -> Result<chunk::MdChunkRenderResult, AppError> {
-        let stale = || AppError::internal("markdown_stale_epoch");
+        let stale = || {
+            AppError::new(
+                ErrorCode::InternalError,
+                serde_json::json!({"detail": "markdown_stale_epoch", "reason": "stale_epoch"}),
+                true,
+            )
+        };
         if args.render_epoch != self.content_rev.load(Ordering::Acquire) {
             return Err(stale());
         }
@@ -1879,6 +1909,7 @@ impl FindNextArgs {
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct MdIndexArgs {
+    #[serde(default)]
     pub target_chunk_bytes: Option<usize>,
 }
 
@@ -3224,6 +3255,96 @@ mod tests {
                 &ctx
             )
             .is_err());
+    }
+
+    #[test]
+    fn md_chunk_index_truncates_at_line_limit_and_rejects_stale_epoch_and_non_markdown() {
+        // Exactly at the line cap: no clip. One line over: clipped to the cap.
+        let at_cap = "x\n".repeat(MAX_MD_SOURCE_LINES);
+        assert_eq!(
+            md_source_line_limit_end(&at_cap, at_cap.len()),
+            at_cap.len()
+        );
+        let over = format!("{at_cap}overflow\n");
+        assert_eq!(md_source_line_limit_end(&over, over.len()), at_cap.len());
+
+        let session = small_markdown_session("# A\n\nbody\n");
+        let uri = ResourceUri::parse("file:///D:/large.md").unwrap();
+        let ctx = InvokeContext {
+            doc_id: 1,
+            doc_uri: &uri,
+            request_id: 1,
+            cancel: CancelToken::new(),
+            sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+        };
+        let index = session
+            .md_index_args(
+                MdIndexArgs {
+                    target_chunk_bytes: None,
+                },
+                &ctx,
+            )
+            .unwrap();
+        let stale = session.md_render_chunk_args(
+            MdRenderChunkArgs {
+                block_start: 0,
+                block_count: 1,
+                render_epoch: index.render_epoch + 99,
+            },
+            &ctx,
+        );
+        let err = stale.expect_err("stale epoch rejected");
+        assert!(err.recoverable);
+        assert_eq!(err.params["reason"], "stale_epoch");
+
+        let text_session = log_session(b"hello\n".to_vec(), "txt").unwrap();
+        assert!(text_session
+            .md_index_args(
+                MdIndexArgs {
+                    target_chunk_bytes: None
+                },
+                &ctx
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn md_chunk_index_reports_truncation_past_source_line_limit() {
+        let mut text = String::new();
+        for i in 0..(MAX_MD_SOURCE_LINES + 10) {
+            text.push_str(&format!("line {i}\n\n"));
+        }
+        text.push_str("BEYOND_LIMIT_SENTINEL\n");
+        let session = small_markdown_session(&text);
+        let uri = ResourceUri::parse("file:///D:/large.md").unwrap();
+        let ctx = InvokeContext {
+            doc_id: 1,
+            doc_uri: &uri,
+            request_id: 1,
+            cancel: CancelToken::new(),
+            sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+        };
+        let index = session
+            .md_index_args(
+                MdIndexArgs {
+                    target_chunk_bytes: None,
+                },
+                &ctx,
+            )
+            .unwrap();
+        assert!(index.truncated);
+        assert!(index.total_lines <= MAX_MD_SOURCE_LINES);
+        let last = session
+            .md_render_chunk_args(
+                MdRenderChunkArgs {
+                    block_start: index.blocks.len() - 1,
+                    block_count: 1,
+                    render_epoch: index.render_epoch,
+                },
+                &ctx,
+            )
+            .unwrap();
+        assert!(!last.html.contains("BEYOND_LIMIT_SENTINEL"));
     }
 
     #[test]
