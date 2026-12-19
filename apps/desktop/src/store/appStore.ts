@@ -564,7 +564,7 @@ export const useAppStore = create<AppState>((set) => ({
     }),
 
   restoreSessionTabs: (orderedTabs, activeDocId, dormantIds) => {
-    const discardedLiveDocIds: number[] = [];
+    const discardedLiveDocIds = new Set<number>();
     set((state) => {
       const dormantSet = new Set(dormantIds);
       const existingByUri = new Map<string, DocOpenResponse>();
@@ -578,7 +578,7 @@ export const useAppStore = create<AppState>((set) => ({
       for (const restored of orderedTabs) {
         if (addedUris.has(restored.uri)) {
           if (!dormantSet.has(restored.doc_id)) {
-            discardedLiveDocIds.push(restored.doc_id);
+            discardedLiveDocIds.add(restored.doc_id);
           }
           continue;
         }
@@ -587,7 +587,7 @@ export const useAppStore = create<AppState>((set) => ({
           nextTabs.push(existing);
           addedUris.add(existing.uri);
           if (!dormantSet.has(restored.doc_id) && restored.doc_id !== existing.doc_id) {
-            discardedLiveDocIds.push(restored.doc_id);
+            discardedLiveDocIds.add(restored.doc_id);
           }
         } else {
           nextTabs.push(restored);
@@ -606,6 +606,8 @@ export const useAppStore = create<AppState>((set) => ({
       }
 
       const nextTabIds = new Set(nextTabs.map((tb) => tb.doc_id));
+      // A repeated snapshot entry may refer to the very session we retained.
+      for (const id of nextTabIds) discardedLiveDocIds.delete(id);
       const nextHibernated = Array.from(
         new Set([...state.hibernatedDocIds, ...acceptedDormantIds]),
       ).filter((id) => nextTabIds.has(id));
@@ -634,7 +636,7 @@ export const useAppStore = create<AppState>((set) => ({
         activeViewId: nextActive !== null ? (nextBindings[nextActive]?.viewId ?? null) : null,
       };
     });
-    return discardedLiveDocIds;
+    return [...discardedLiveDocIds];
   },
 
   selectTab: (activeDocId) =>

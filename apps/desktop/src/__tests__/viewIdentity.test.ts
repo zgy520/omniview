@@ -90,6 +90,26 @@ describe('viewIdentity (WS-05 / ADR-012)', () => {
     expect(resolveDocIdForView(useAppStore.getState().viewBindings, initial.viewId)).toBeNull();
   });
 
+  it('never discards a retained session or closes a duplicate restore candidate twice', () => {
+    const store = useAppStore.getState();
+    const live = makeDoc(10, 'file:///D:/docs/live.txt');
+    const extra = makeDoc(11, live.uri);
+    const dormant = makeDoc(-1, 'file:///D:/docs/sleep.txt');
+    store.openTab(live);
+    const originalView = useAppStore.getState().activeViewId;
+    const discard = store.restoreSessionTabs([live, live, extra, extra, dormant], 11, [-1]);
+    expect(discard).toEqual([11]);
+    expect(useAppStore.getState().activeViewId).toBe(originalView);
+    const sleeping = useAppStore.getState().viewBindings[-1];
+    expect(store.replaceTab(-1, makeDoc(12, dormant.uri))).toBe(true);
+    expect(store.replaceTab(-1, makeDoc(13, dormant.uri))).toBe(false);
+    expect(useAppStore.getState().viewBindings[12]).toEqual({
+      viewId: sleeping.viewId, bindingGeneration: 2, docId: 12,
+    });
+    expect(useAppStore.getState().hibernatedDocIds).toEqual([]);
+    expect(useAppStore.getState().activeViewId).toBe(originalView);
+  });
+
   it('resolves viewport-fit controller and commands by stable viewId across reloads', () => {
     useAppStore.getState().openTab(makeDoc(30, 'file:///D:/docs/a.txt'));
     const viewId = useAppStore.getState().activeViewId!;
