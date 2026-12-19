@@ -80,6 +80,9 @@ export { originalTargetOf };
 /** Links the app hands to the system browser (the same allow-list as the app's own links). */
 const EXTERNAL_HREF_RE = /^(https?:|mailto:)/i;
 
+/** Custom event dispatched on the parent window when a user scrolls the wheel inside a book frame (`EPUB-02`). */
+export const EPUB_FRAME_WHEEL_EVENT = 'omniview:epub-frame-wheel';
+
 export interface EpubFrameBridgeOptions {
   onExternalLink: (href: string) => void;
 }
@@ -195,6 +198,10 @@ export function bridgeEpubFrameEvents(
     }
   };
 
+  const forwardWheelSignal = () => {
+    parentView.dispatchEvent(new parentView.CustomEvent(EPUB_FRAME_WHEEL_EVENT));
+  };
+
   doc.addEventListener('keydown', forwardKey);
   doc.addEventListener('keyup', forwardKey);
   doc.addEventListener('mousedown', forwardPress, true);
@@ -202,6 +209,7 @@ export function bridgeEpubFrameEvents(
   doc.addEventListener('pointermove', forwardPointer, true);
   doc.addEventListener('pointerup', forwardPointer, true);
   doc.addEventListener('pointercancel', forwardPointer, true);
+  doc.addEventListener('wheel', forwardWheelSignal, { passive: true, capture: true });
   doc.addEventListener('click', interceptLink, true);
   doc.addEventListener('auxclick', interceptLink, true);
   return () => {
@@ -212,6 +220,7 @@ export function bridgeEpubFrameEvents(
     doc.removeEventListener('pointermove', forwardPointer, true);
     doc.removeEventListener('pointerup', forwardPointer, true);
     doc.removeEventListener('pointercancel', forwardPointer, true);
+    doc.removeEventListener('wheel', forwardWheelSignal, true);
     doc.removeEventListener('click', interceptLink, true);
     doc.removeEventListener('auxclick', interceptLink, true);
   };

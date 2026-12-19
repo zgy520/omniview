@@ -576,7 +576,6 @@ export function PptxStageView({
           type="button"
           data-testid="pptx-overview-btn"
           aria-label={t('office_viewer.pptx_overview_title')}
-          title={t('office_viewer.pptx_overview_title')}
           onClick={() => setOverviewOpen(true)}
           className="ov-btn-ghost ov-md-tool px-1.5 text-[11px]"
         >
@@ -587,7 +586,6 @@ export function PptxStageView({
           type="button"
           data-testid="pptx-handout-print-btn"
           aria-label={t('office_viewer.pptx_handout_title')}
-          title={t('office_viewer.pptx_handout_title')}
           onClick={() => setHandoutPrintOpen(true)}
           className="ov-btn-ghost ov-md-tool px-1.5 text-[11px]"
         >
@@ -971,6 +969,7 @@ export function PptxStageView({
       <PptxOverviewModal
         open={overviewOpen}
         info={info}
+        scannedTitles={scannedTitles}
         activeSlideIndex={slideIndex}
         onSelectSlide={(idx) => onSelectSlide(idx)}
         onClose={() => setOverviewOpen(false)}

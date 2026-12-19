@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { OfficeDocumentInfo } from '../../types/engine';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
@@ -6,6 +6,7 @@ import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 interface PptxOverviewModalProps {
   open: boolean;
   info: OfficeDocumentInfo;
+  scannedTitles?: Record<number, string>;
   activeSlideIndex: number;
   onSelectSlide: (slideIndex: number) => void;
   onClose: () => void;
@@ -18,6 +19,7 @@ interface PptxOverviewModalProps {
 export function PptxOverviewModal({
   open,
   info,
+  scannedTitles,
   activeSlideIndex,
   onSelectSlide,
   onClose,
@@ -25,9 +27,15 @@ export function PptxOverviewModal({
   const { t } = useTranslation('common');
   const [filterText, setFilterText] = useState('');
   const [focusedIndex, setFocusedIndex] = useState(activeSlideIndex);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open) {
+      wasOpenRef.current = false;
+      return undefined;
+    }
     setFocusedIndex(activeSlideIndex);
     setFilterText('');
     return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
@@ -41,7 +49,7 @@ export function PptxOverviewModal({
     const titleByIdx = new Map(info.slides.map((s) => [s.slide_index, s.title]));
     const list: { index: number; title: string }[] = [];
     for (let i = 0; i < info.slide_count; i += 1) {
-      const rawTitle = titleByIdx.get(i)?.trim() ?? '';
+      const rawTitle = titleByIdx.get(i)?.trim() || scannedTitles?.[i]?.trim() || '';
       const label =
         rawTitle ||
         t('office_viewer.slide_counter', { current: i + 1, total: info.slide_count });
@@ -50,33 +58,52 @@ export function PptxOverviewModal({
       }
     }
     return list;
-  }, [filterText, info.slide_count, info.slides, t]);
+  }, [filterText, info.slide_count, info.slides, scannedTitles, t]);
+
+  useEffect(() => {
+    if (!open || wasOpenRef.current) return;
+    wasOpenRef.current = true;
+    const targetCard = cardRefs.current.get(activeSlideIndex) ?? (slides[0] ? cardRefs.current.get(slides[0].index) : null);
+    if (targetCard) {
+      targetCard.focus();
+    } else {
+      dialogRef.current?.focus();
+    }
+  }, [open, activeSlideIndex, slides]);
 
   if (!open) return null;
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       data-testid="pptx-overview-modal"
       role="dialog"
       aria-modal="true"
       aria-label={t('office_viewer.pptx_overview_title')}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-6 outline-none"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       onKeyDown={(e) => {
         if (slides.length === 0) return;
+        const inInput = e.target instanceof HTMLInputElement;
+        if (inInput && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
         const pos = Math.max(
           0,
           slides.findIndex((s) => s.index === focusedIndex),
         );
         if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
           e.preventDefault();
-          setFocusedIndex(slides[(pos + 1) % slides.length].index);
+          const next = slides[(pos + 1) % slides.length].index;
+          setFocusedIndex(next);
+          if (!inInput) cardRefs.current.get(next)?.focus();
         } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
           e.preventDefault();
-          setFocusedIndex(slides[(pos - 1 + slides.length) % slides.length].index);
-        } else if (e.key === 'Enter' && !(e.target instanceof HTMLInputElement)) {
+          const prev = slides[(pos - 1 + slides.length) % slides.length].index;
+          setFocusedIndex(prev);
+          if (!inInput) cardRefs.current.get(prev)?.focus();
+        } else if (e.key === 'Enter' && !inInput) {
           e.preventDefault();
           onSelectSlide(slides[pos].index);
           onClose();
@@ -126,6 +153,10 @@ export function PptxOverviewModal({
                 return (
                   <button
                     key={slide.index}
+                    ref={(el) => {
+                      if (el) cardRefs.current.set(slide.index, el);
+                      else cardRefs.current.delete(slide.index);
+                    }}
                     type="button"
                     data-testid={`pptx-overview-card-${slide.index}`}
                     aria-current={isActive ? 'page' : undefined}

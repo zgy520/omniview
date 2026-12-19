@@ -8,8 +8,11 @@ use std::sync::Arc;
 
 pub const EXPLORER_PREVIEW_PREF_KEY: &str = "explorer_space_preview_enabled";
 
+// Pure guard constants/helpers tested in unit tests; awaiting Win32 Shell COM hook wiring (ADR-017).
+#[cfg_attr(not(test), allow(dead_code))]
 const EXPLORER_WINDOW_CLASSES: &[&str] = &["CabinetWClass", "ExploreWClass", "Progman", "WorkerW"];
 
+#[cfg_attr(not(test), allow(dead_code))]
 const BLOCKED_FOCUS_CLASSES: &[&str] = &[
     "Edit",
     "ComboBox",
@@ -23,6 +26,7 @@ const BLOCKED_FOCUS_CLASSES: &[&str] = &[
     "ToolbarWindow32",
 ];
 
+#[cfg_attr(not(test), allow(dead_code))]
 const SUPPORTED_EXTENSIONS: &[&str] = &[
     "txt", "md", "markdown", "log", "json", "jsonl", "jsonc", "csv", "tsv", "xml", "yaml", "yml",
     "toml", "ini", "cfg", "rs", "ts", "tsx", "js", "jsx", "py", "go", "java", "c", "cpp", "h",
@@ -30,6 +34,7 @@ const SUPPORTED_EXTENSIONS: &[&str] = &[
     "tif", "tiff", "pdf", "epub", "docx", "xlsx", "xls", "ods", "pptx",
 ];
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExplorerKeyContext<'a> {
     pub enabled: bool,
@@ -43,6 +48,7 @@ pub struct ExplorerKeyContext<'a> {
     pub selected_extensions: &'a [&'a str],
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn is_explorer_class(class_name: &str) -> bool {
     let trimmed = class_name.trim();
     EXPLORER_WINDOW_CLASSES
@@ -50,6 +56,7 @@ pub fn is_explorer_class(class_name: &str) -> bool {
         .any(|cls| cls.eq_ignore_ascii_case(trimmed))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn is_editable_focus_class(class_name: &str) -> bool {
     let trimmed = class_name.trim();
     if trimmed.is_empty() {
@@ -61,12 +68,14 @@ pub fn is_editable_focus_class(class_name: &str) -> bool {
         || trimmed.to_ascii_lowercase().contains("edit")
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn is_supported_preview_extension(ext: &str) -> bool {
     let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
     SUPPORTED_EXTENSIONS.contains(&clean.as_str())
 }
 
 /// Evaluates all ADR-017 trigger guards before ever intercepting `Space`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn should_trigger_explorer_space(ctx: &ExplorerKeyContext<'_>) -> bool {
     if !ctx.enabled || !ctx.is_space_key || ctx.is_repeat || ctx.ctrl || ctx.alt || ctx.win {
         return false;
@@ -103,6 +112,7 @@ impl ExplorerPreviewManager {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::SeqCst)
     }
@@ -146,10 +156,19 @@ mod tests {
         assert!(!should_trigger_explorer_space(&disabled));
 
         // Rename / address bar / search input boxes never trigger.
-        for focus in ["Edit", "ComboBox", "SearchEditBox", "RichEdit20W", "ToolbarWindow32"] {
+        for focus in [
+            "Edit",
+            "ComboBox",
+            "SearchEditBox",
+            "RichEdit20W",
+            "ToolbarWindow32",
+        ] {
             let mut c = valid_ctx(&["pdf"]);
             c.focus_class = focus;
-            assert!(!should_trigger_explorer_space(&c), "must block focus {focus}");
+            assert!(
+                !should_trigger_explorer_space(&c),
+                "must block focus {focus}"
+            );
         }
 
         // Non-Explorer windows never trigger.

@@ -99,7 +99,9 @@ describe('CommandPalette and SettingsModal components', () => {
       screen.getByText('Offline grace window active — paid features remain unlocked'),
     ).toBeInTheDocument();
 
-    const checkbox = screen.getByRole('checkbox');
+    const checkbox = screen.getByRole('checkbox', {
+      name: i18n.t('entitlement.privacy_toggle'),
+    });
     fireEvent.click(checkbox);
     expect(onToggleAdPrivacy).toHaveBeenCalledWith(false);
   });

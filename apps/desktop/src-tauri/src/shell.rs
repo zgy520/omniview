@@ -78,6 +78,10 @@ pub(crate) fn is_allowed_webview_url(url: &tauri::Url) -> bool {
 
 pub(crate) fn validate_external_url(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim();
+    #[cfg(target_os = "windows")]
+    if trimmed.eq_ignore_ascii_case("ms-settings:defaultapps") {
+        return Ok("ms-settings:defaultapps".to_string());
+    }
     let parsed = tauri::Url::parse(trimmed).map_err(|_| AppError::invalid_uri("external"))?;
     match parsed.scheme() {
         "http" | "https" | "mailto" => Ok(parsed.as_str().to_string()),
@@ -557,7 +561,13 @@ mod tests {
 
         assert!(validate_external_url("file:///C:/test.txt").is_err());
         assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("ms-settings:privacy").is_err());
         assert!(validate_external_url("not a url").is_err());
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            validate_external_url("ms-settings:defaultapps").unwrap(),
+            "ms-settings:defaultapps"
+        );
     }
 
     #[test]

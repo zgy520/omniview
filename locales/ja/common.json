@@ -591,7 +591,7 @@
     "json_search_placeholder": "キーまたは値を検索…",
     "json_search_btn": "検索",
     "json_search_no_results": "一致するキーまたは値はありません",
-    "json_search_count": "{{count}} 件一致",
+    "json_search_count": "{count} 件一致",
     "json_search_truncated": "最初の 500 件を表示",
     "json_search_in_key": "キー",
     "json_search_in_value": "値"
@@ -685,7 +685,7 @@
     "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 距離 {dist} px",
     "tiff_prev_page": "前のページ",
     "tiff_next_page": "次のページ",
-    "tiff_page_error": "TIFF {{page}} ページをデコードできません（他のページは閲覧可能）。"
+    "tiff_page_error": "TIFF {page} ページをデコードできません（他のページは閲覧可能）。"
   },
   "epub_viewer": {
     "toc_toggle": "目次",
@@ -857,7 +857,7 @@
     "autoscroll_resume": "再開",
     "autoscroll_speed": "速度",
     "continuous_chapters_toggle": "連続",
-    "chapter_frame_title": "第 {{index}} 章"
+    "chapter_frame_title": "第 {index} 章"
   },
   "plugin": {
     "pdf_title": "組み込み PDF エンジンを修復",
@@ -1040,7 +1040,7 @@
     "region_copy_tool": "高解像度範囲コピー",
     "region_copy_denied": "この PDF の権限によりコピーが制限されています。",
     "region_copy_over_budget": "選択範囲が 16 MP 上限を超えています。範囲を狭めてください。",
-    "region_copy_done": "範囲をコピーしました（{{width}} × {{height}} px）",
+    "region_copy_done": "範囲をコピーしました（{width} × {height} px）",
     "region_copy_failed": "選択範囲をコピーできませんでした。"
   },
   "office_viewer": {
@@ -1106,13 +1106,13 @@
     "pptx_handout_title": "配布資料を印刷",
     "pptx_handout_layout": "枚/ページ",
     "pptx_handout_notes": "ノートを含める",
-    "pptx_handout_truncated": "最初の {{max}} 枚を印刷します。",
+    "pptx_handout_truncated": "最初の {max} 枚を印刷します。",
     "sheet_print_title": "シートを印刷",
     "sheet_print_scope_all": "現在のシート",
     "sheet_print_scope_selection": "選択範囲",
     "sheet_print_repeat_header": "見出し行を繰り返す",
     "sheet_print_gridlines": "枠線を表示",
-    "sheet_print_truncated": "{{rows}} 行 × {{cols}} 列に制限されています。",
+    "sheet_print_truncated": "{rows} 行 × {cols} 列に制限されています。",
     "print_action": "印刷"
   },
   "palette": {

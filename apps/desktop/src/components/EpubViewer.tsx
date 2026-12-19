@@ -25,6 +25,7 @@ import { EpubSelectionMenu } from './epub/EpubSelectionMenu';
 import { EpubSplitPane } from './epub/EpubSplitPane';
 import { EpubTocSidebar } from './epub/EpubTocSidebar';
 import { EpubViewerMenu } from './epub/EpubViewerMenu';
+import { EPUB_FRAME_WHEEL_EVENT } from './epub/epubFrameDocument';
 import { formatInteger, formatPercent } from './epub/epubFormat';
 import {
   DEFAULT_EPUB_FONT_SIZE,
@@ -197,7 +198,8 @@ export function EpubViewer({
     onToggleProperties: () => navActionsRef.current.onToggleProperties?.(),
     onAddBookmark: () => navActionsRef.current.onAddBookmark?.(),
   });
-  const { navigateWithHistory } = nav;
+  const { navigateWithHistory, seekToChapterRatio } = nav;
+  const lastScrubHistoryTsRef = useRef<number>(0);
 
   const searchApi = useEpubSearchSync({
     progress: view.progress,
@@ -562,6 +564,7 @@ export function EpubViewer({
       stopAutoScroll();
     };
     window.addEventListener('wheel', stopOnUser, { passive: true, capture: true });
+    window.addEventListener(EPUB_FRAME_WHEEL_EVENT, stopOnUser);
     window.addEventListener('pointerdown', stopOnUser, { passive: true, capture: true });
     window.addEventListener('keydown', stopOnUser, true);
     const speedPxPerSec = 24 * autoScrollSpeed;
@@ -585,6 +588,7 @@ export function EpubViewer({
     autoScrollRafRef.current = window.requestAnimationFrame(step);
     return () => {
       window.removeEventListener('wheel', stopOnUser, true);
+      window.removeEventListener(EPUB_FRAME_WHEEL_EVENT, stopOnUser);
       window.removeEventListener('pointerdown', stopOnUser, true);
       window.removeEventListener('keydown', stopOnUser, true);
       if (autoScrollRafRef.current !== null) {
@@ -599,9 +603,12 @@ export function EpubViewer({
       if (!book) return;
       stopAutoScroll();
       const target = resolveLinearBookRatio(book.spine, percent / 100);
-      navigateWithHistory(target.spineIndex, target.intraRatio, null);
+      const now = Date.now();
+      const shouldPushHistory = now - lastScrubHistoryTsRef.current > 800;
+      lastScrubHistoryTsRef.current = now;
+      seekToChapterRatio(target.spineIndex, target.intraRatio, shouldPushHistory);
     },
-    [book, navigateWithHistory, stopAutoScroll],
+    [book, seekToChapterRatio, stopAutoScroll],
   );
 
   return (

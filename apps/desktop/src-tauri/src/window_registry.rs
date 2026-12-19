@@ -27,6 +27,8 @@ struct WindowEntry {
 
 /// Desktop-shell unique-ownership coordinator for multi-window & tab detach (ADR-016).
 /// Pure state machine with zero Tauri/UI dependencies so every invariant is unit-testable.
+// Pure multi-window state machine tested in unit tests; detach/handoff wiring pending (ADR-016).
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug)]
 pub struct WindowRegistry {
     next_window_seq: u64,
@@ -46,6 +48,7 @@ impl Default for WindowRegistry {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl WindowRegistry {
     pub fn new() -> Self {
         let mut reg = Self {
@@ -77,10 +80,7 @@ impl WindowRegistry {
     pub fn mark_active(&mut self, window_id: &str) {
         self.next_active_seq = self.next_active_seq.wrapping_add(1);
         let seq = self.next_active_seq;
-        let entry = self
-            .windows
-            .entry(window_id.to_string())
-            .or_default();
+        let entry = self.windows.entry(window_id.to_string()).or_default();
         entry.last_active_seq = seq;
     }
 
@@ -93,11 +93,6 @@ impl WindowRegistry {
 
     pub fn is_last_window(&self) -> bool {
         self.windows.len() <= 1
-    }
-
-    #[cfg(test)]
-    pub fn window_count(&self) -> usize {
-        self.windows.len()
     }
 
     pub fn claim_tab(&mut self, window_id: &str, tab_key: &str) -> u64 {
@@ -285,7 +280,10 @@ mod tests {
         let accepted = reg
             .accept_handoff(&handoff.token, &handoff.target_window_id)
             .expect("accept handoff");
-        assert_eq!(reg.tab_owner("view-1"), Some(accepted.target_window_id.as_str()));
+        assert_eq!(
+            reg.tab_owner("view-1"),
+            Some(accepted.target_window_id.as_str())
+        );
 
         // Duplicate accept rejected.
         assert_eq!(
@@ -295,12 +293,7 @@ mod tests {
 
         // Late write from old window is rejected; write from new owner succeeds.
         assert!(!reg.check_write_guard(MAIN_WINDOW_ID, "view-1", epoch0, 99));
-        assert!(reg.check_write_guard(
-            &accepted.target_window_id,
-            "view-1",
-            accepted.epoch,
-            1
-        ));
+        assert!(reg.check_write_guard(&accepted.target_window_id, "view-1", accepted.epoch, 1));
 
         // Single-instance routes to most recently active window.
         assert_eq!(

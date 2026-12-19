@@ -102,17 +102,19 @@ export function SettingsModal({
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   useModalFocusTrap(open, dialogRef, closeBtnRef);
 
-  /** Runs a settings change; a failure is shown (sanitized) and the caller
-   *  has already rolled the optimistic value back. */
-  async function runSetting(action: () => Promise<void>) {
+  /** Runs a settings change; a failure is shown (sanitized) and returns false
+   *  so callers can roll optimistic values back. */
+  async function runSetting(action: () => Promise<void>): Promise<boolean> {
     setErrorMessage(null);
     try {
       await action();
+      return true;
     } catch (err) {
       const normalized = normalizeAppError(err);
       setErrorMessage(
         t(appErrorI18nKey(normalized), sanitizeErrorParamsForDisplay(normalized.params)),
       );
+      return false;
     }
   }
 
@@ -136,13 +138,17 @@ export function SettingsModal({
           setExplorerPreviewEnabled(val);
         }
       })
-      .catch(() => {
-        // Leave default OFF when unavailable.
+      .catch((err) => {
+        if (!active) return;
+        const normalized = normalizeAppError(err);
+        setErrorMessage(
+          t(appErrorI18nKey(normalized), sanitizeErrorParamsForDisplay(normalized.params)),
+        );
       });
     return () => {
       active = false;
     };
-  }, [open]);
+  }, [open, t]);
 
   if (!open) return null;
 
@@ -463,11 +469,14 @@ export function SettingsModal({
               data-testid="explorer-preview-toggle"
               checked={explorerPreviewEnabled}
               onChange={(e) => {
+                const prev = explorerPreviewEnabled;
                 const next = e.target.checked;
                 setExplorerPreviewEnabled(next);
                 void runSetting(() =>
                   engineClient.prefsSet('explorer_space_preview_enabled', next),
-                );
+                ).then((ok) => {
+                  if (!ok) setExplorerPreviewEnabled(prev);
+                });
               }}
               className="mt-0.5 shrink-0"
             />

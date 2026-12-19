@@ -591,7 +591,7 @@
     "json_search_placeholder": "키 또는 값 검색…",
     "json_search_btn": "찾기",
     "json_search_no_results": "일치하는 키 또는 값이 없습니다",
-    "json_search_count": "{{count}}건 일치",
+    "json_search_count": "{count}건 일치",
     "json_search_truncated": "처음 500건만 표시",
     "json_search_in_key": "키",
     "json_search_in_value": "값"
@@ -685,7 +685,7 @@
     "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 거리 {dist} px",
     "tiff_prev_page": "이전 페이지",
     "tiff_next_page": "다음 페이지",
-    "tiff_page_error": "TIFF {{page}} 페이지를 디코딩할 수 없습니다(다른 페이지는 정상)."
+    "tiff_page_error": "TIFF {page} 페이지를 디코딩할 수 없습니다(다른 페이지는 정상)."
   },
   "epub_viewer": {
     "toc_toggle": "목차",
@@ -857,7 +857,7 @@
     "autoscroll_resume": "스크롤 계속",
     "autoscroll_speed": "스크롤 속도",
     "continuous_chapters_toggle": "연속",
-    "chapter_frame_title": "{{index}}장"
+    "chapter_frame_title": "{index}장"
   },
   "plugin": {
     "pdf_title": "내장 PDF 엔진 복구",
@@ -1040,7 +1040,7 @@
     "region_copy_tool": "고해상도 영역 복사",
     "region_copy_denied": "이 PDF 권한에서는 복사가 제한됩니다.",
     "region_copy_over_budget": "선택 영역이 16 MP 한도를 초과했습니다. 더 작게 선택하세요.",
-    "region_copy_done": "영역을 복사했습니다 ({{width}} × {{height}} px)",
+    "region_copy_done": "영역을 복사했습니다 ({width} × {height} px)",
     "region_copy_failed": "선택 영역을 복사하지 못했습니다."
   },
   "office_viewer": {
@@ -1106,13 +1106,13 @@
     "pptx_handout_title": "유인물 인쇄",
     "pptx_handout_layout": "장/페이지",
     "pptx_handout_notes": "노트 포함",
-    "pptx_handout_truncated": "처음 {{max}}장만 인쇄합니다.",
+    "pptx_handout_truncated": "처음 {max}장만 인쇄합니다.",
     "sheet_print_title": "시트 인쇄",
     "sheet_print_scope_all": "현재 시트",
     "sheet_print_scope_selection": "선택 영역",
     "sheet_print_repeat_header": "머리글 행 반복",
     "sheet_print_gridlines": "눈금선 표시",
-    "sheet_print_truncated": "{{rows}}행 × {{cols}}열로 제한됩니다.",
+    "sheet_print_truncated": "{rows}행 × {cols}열로 제한됩니다.",
     "print_action": "인쇄"
   },
   "palette": {

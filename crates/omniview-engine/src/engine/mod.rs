@@ -1438,7 +1438,8 @@ fn preference_scope_for_key(key: &str) -> Result<PreferenceScope, AppError> {
         | "record_recent_files"
         | "restore_session"
         | "snapshot_global_hotkey"
-        | "snapshot_tool_settings" => PreferenceScope::DeviceLocal,
+        | "snapshot_tool_settings"
+        | "explorer_space_preview_enabled" => PreferenceScope::DeviceLocal,
         _ if key.starts_with("ext.")
             && key.len() <= 128
             && key[4..].bytes().all(|b| {

@@ -63,6 +63,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
     pendingCharOffsetRef,
     pendingFragmentRef,
     pendingPageEdgeRef,
+    pendingRatioRef,
     preservedVerticalAnchorRef,
     pendingVerticalRestoreRef,
     scrollAtBottomSinceRef,
@@ -126,6 +127,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       targetPageEdge: 'start' | 'end' | null = null,
       targetCharOffset = 0,
       action = view.progress.reserve(),
+      targetRatio: number | null = null,
     ) => {
       if (action && action <= view.progress.current()) return null;
       const seq = ++chapterLoadSeqRef.current;
@@ -139,11 +141,16 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
         typeof targetCharOffset === 'number' && Number.isFinite(targetCharOffset)
           ? Math.max(0, Math.floor(targetCharOffset))
           : 0;
+      const clampedRatio =
+        typeof targetRatio === 'number' && Number.isFinite(targetRatio)
+          ? Math.min(1, Math.max(0, targetRatio))
+          : null;
       pendingTargetSpineRef.current = targetSpine;
-      pendingBlockRef.current = targetBlock;
-      pendingCharOffsetRef.current = safeCharOffset > 0 ? safeCharOffset : null;
-      pendingFragmentRef.current = targetFragment;
-      pendingPageEdgeRef.current = targetPageEdge;
+      pendingBlockRef.current = clampedRatio !== null ? null : targetBlock;
+      pendingCharOffsetRef.current = clampedRatio !== null ? null : safeCharOffset > 0 ? safeCharOffset : null;
+      pendingFragmentRef.current = clampedRatio !== null ? null : targetFragment;
+      pendingPageEdgeRef.current = clampedRatio !== null ? null : targetPageEdge;
+      pendingRatioRef.current = clampedRatio;
       preservedVerticalAnchorRef.current = null;
       pendingVerticalRestoreRef.current = null;
       scrollAtBottomSinceRef.current = null;
@@ -159,7 +166,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       if (
         targetSpine === spineIndex &&
         chapter &&
-        (targetFragment || targetBlock >= 0 || safeCharOffset > 0)
+        (targetFragment || targetBlock >= 0 || safeCharOffset > 0 || clampedRatio !== null)
       ) {
         // Same-chapter target jump
         if (action) view.progress.accept(action);
@@ -190,6 +197,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
           pendingBlockRef.current = null;
           pendingCharOffsetRef.current = null;
           pendingPageEdgeRef.current = null;
+          pendingRatioRef.current = null;
           pendingFragmentRef.current = null;
           return null;
         }
@@ -206,6 +214,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
         pendingTargetSpineRef.current = null;
         pendingCharOffsetRef.current = null;
         pendingPageEdgeRef.current = null;
+        pendingRatioRef.current = null;
         setLoadError({
           message: formatEpubLoadError(err),
           retry: () => {

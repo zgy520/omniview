@@ -149,6 +149,33 @@ export function TextViewer({
   const [propertiesOpen, setPropertiesOpen] = useState<boolean>(false);
   const [printOpen, setPrintOpen] = useState<boolean>(false);
   const [printSelectedText, setPrintSelectedText] = useState<string>('');
+  const lastSelectionRef = useRef<string>('');
+
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+      const root = scrollRef.current;
+      if (!sel || !root) return;
+      const text = sel.toString();
+      if (text.trim().length > 0 && sel.anchorNode && root.contains(sel.anchorNode)) {
+        lastSelectionRef.current = text;
+      } else if (
+        text.length === 0 &&
+        document.activeElement &&
+        root.contains(document.activeElement)
+      ) {
+        lastSelectionRef.current = '';
+      }
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, []);
+
+  const openTextPrintModal = useCallback(() => {
+    const live = typeof window !== 'undefined' ? window.getSelection?.()?.toString() ?? '' : '';
+    setPrintSelectedText(live.trim().length > 0 ? live : lastSelectionRef.current);
+    setPrintOpen(true);
+  }, []);
   const [csvPrefix, setCsvPrefix] = useState<{
     docId: number; encoding: string; delimiter: CsvDelimiter;
   } | null>(null);
@@ -1105,6 +1132,7 @@ export function TextViewer({
     resetFontSize,
     toggleFind: () => {},
     openProperties: () => {},
+    openPrint: () => {},
   });
   shellCtrlRef.current = {
     setMdWidthMode: richViews.setMdWidthMode,
@@ -1121,6 +1149,7 @@ export function TextViewer({
       }
     },
     openProperties: () => setPropertiesOpen(true),
+    openPrint: openTextPrintModal,
   };
 
   const isMarkdownDoc = Boolean(info?.is_markdown);
@@ -1154,7 +1183,9 @@ export function TextViewer({
       toggleFind: () => shellCtrlRef.current.toggleFind(),
       openProperties: () => shellCtrlRef.current.openProperties(),
       propertiesLabelKey: 'menu.document_properties',
-      ...(isMarkdownDoc && viewMode === 'markdown' ? { print: () => printMarkdownArticle(window, tab.doc_id) } : {}),
+      ...(isMarkdownDoc && viewMode === 'markdown'
+        ? { print: () => printMarkdownArticle(window, tab.doc_id) }
+        : { print: () => shellCtrlRef.current.openPrint() }),
     });
   }, [tab.doc_id, viewMode, richViews.mdWidthMode, wrap, isMarkdownDoc]);
 
@@ -2149,8 +2180,7 @@ export function TextViewer({
         label: t('text_viewer.print_button'),
         keywords: 'print hardcopy export pdf',
         run: () => {
-          setPrintSelectedText(typeof window !== 'undefined' ? window.getSelection?.()?.toString() ?? '' : '');
-          setPrintOpen(true);
+          openTextPrintModal();
         },
       });
     }

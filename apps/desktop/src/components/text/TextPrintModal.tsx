@@ -38,6 +38,7 @@ export function TextPrintModal({
   const [busy, setBusy] = useState(false);
   const [printLines, setPrintLines] = useState<string[] | null>(null);
   const [truncated, setTruncated] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -48,6 +49,7 @@ export function TextPrintModal({
     setScope(hasSelection ? 'selection' : 'doc');
     setPrintLines(null);
     setTruncated(false);
+    setErrorMessage(null);
   }, [open, hasSelection]);
 
   useEffect(() => {
@@ -62,6 +64,7 @@ export function TextPrintModal({
 
   const handlePrint = async () => {
     setBusy(true);
+    setErrorMessage(null);
     try {
       let lines: string[];
       let wasTruncated = false;
@@ -90,7 +93,8 @@ export function TextPrintModal({
         printReaderArticle('text');
         setBusy(false);
       }, 0);
-    } catch {
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
       setBusy(false);
     }
   };
@@ -161,6 +165,16 @@ export function TextPrintModal({
             className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ov-muted)]"
           >
             {t('text_viewer.print_truncated_note', { count: MAX_TEXT_PRINT_LINES })}
+          </div>
+        )}
+
+        {errorMessage && (
+          <div
+            role="alert"
+            data-testid="text-print-error"
+            className="rounded border border-[var(--ov-danger)] bg-[var(--ov-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ov-danger)]"
+          >
+            {errorMessage}
           </div>
         )}
 

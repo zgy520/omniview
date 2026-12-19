@@ -17,6 +17,7 @@ export function useEpubPositionState(
   const pendingCharOffsetRef = useRef<number | null>(null);
   const pendingFragmentRef = useRef<string | null>(null);
   const pendingPageEdgeRef = useRef<'start' | 'end' | null>(null);
+  const pendingRatioRef = useRef<number | null>(null);
   // Spine the pending block/fragment/page-edge intents belong to; a re-layout of the
   // outgoing chapter (asset load, resize) must not consume them mid-load.
   const pendingTargetSpineRef = useRef<number | null>(null);
@@ -69,6 +70,7 @@ export function useEpubPositionState(
     pendingCharOffsetRef,
     pendingFragmentRef,
     pendingPageEdgeRef,
+    pendingRatioRef,
     pendingTargetSpineRef,
     spineIndex,
     setSpineIndex,

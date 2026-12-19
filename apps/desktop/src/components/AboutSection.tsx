@@ -11,9 +11,11 @@ interface AboutSectionProps {
  * Never modifies system file associations automatically; surfaces PDFium bundled status,
  * open-source component summary, and local-only redacted log policy.
  */
-export function AboutSection({ version = '0.2.0' }: AboutSectionProps) {
+export function AboutSection({ version }: AboutSectionProps) {
   const { t } = useTranslation('common');
   const [noteVisible, setNoteVisible] = useState(false);
+  const resolvedVersion =
+    version ?? (typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0');
 
   const handleOpenDefaultApps = () => {
     setNoteVisible(true);
@@ -30,7 +32,7 @@ export function AboutSection({ version = '0.2.0' }: AboutSectionProps) {
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold text-[var(--ov-fg)]">{t('about.title')}</span>
         <span className="ov-num font-mono text-[11px] text-[var(--ov-muted)]">
-          {t('about.version_label')} {version}
+          {t('about.version_label')} {resolvedVersion}
         </span>
       </div>
       <p className="text-[var(--ov-fg)]">{t('about.pdfium_bundled')}</p>

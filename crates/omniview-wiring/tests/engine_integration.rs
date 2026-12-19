@@ -268,6 +268,7 @@ impl TestEngineExt for OmniViewEngine {
             ImageAssetKind::Preview => "preview".to_string(),
             ImageAssetKind::Thumb => "thumb".to_string(),
             ImageAssetKind::Tile { z, x, y } => format!("tile/{z}/{x}/{y}"),
+            ImageAssetKind::Page { index } => format!("page/{index}"),
         };
         let asset = self.read_doc_asset(doc_id, &sub, None, 0)?;
         Ok((asset.bytes.to_vec(), asset.mime))

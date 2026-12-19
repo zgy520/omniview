@@ -177,6 +177,14 @@ export function useEpubNavigation({
     [history, currentNavLocation, loadChapter, view.progress],
   );
 
+  const seekToChapterRatio = useCallback(
+    (targetSpine: number, intraRatio: number, pushHistory = false) => {
+      if (pushHistory) history.pushLocation(currentNavLocation());
+      void loadChapter(targetSpine, 0, null, null, 0, undefined, intraRatio);
+    },
+    [history, currentNavLocation, loadChapter],
+  );
+
   const handleGoBack = useCallback(() => {
     const dest = history.popBack(currentNavLocation());
     if (!dest) return;
@@ -855,6 +863,7 @@ export function useEpubNavigation({
     history,
     pushCurrentNavLocation,
     navigateWithHistory,
+    seekToChapterRatio,
     handleGoBack,
     handleGoForward,
     stepPageOrChapter,

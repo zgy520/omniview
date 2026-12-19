@@ -591,7 +591,7 @@
     "json_search_placeholder": "搜尋鍵名或值…",
     "json_search_btn": "尋找",
     "json_search_no_results": "找不到符合的鍵或值",
-    "json_search_count": "共 {{count}} 筆符合",
+    "json_search_count": "共 {count} 筆符合",
     "json_search_truncated": "僅顯示前 500 筆結果",
     "json_search_in_key": "鍵",
     "json_search_in_value": "值"
@@ -685,7 +685,7 @@
     "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 距離 {dist} px",
     "tiff_prev_page": "上一頁",
     "tiff_next_page": "下一頁",
-    "tiff_page_error": "無法解碼 TIFF 第 {{page}} 頁（其他頁仍可正常瀏覽）。"
+    "tiff_page_error": "無法解碼 TIFF 第 {page} 頁（其他頁仍可正常瀏覽）。"
   },
   "epub_viewer": {
     "toc_toggle": "目錄",
@@ -857,7 +857,7 @@
     "autoscroll_resume": "繼續捲動",
     "autoscroll_speed": "捲動速度",
     "continuous_chapters_toggle": "連捲",
-    "chapter_frame_title": "第 {{index}} 章"
+    "chapter_frame_title": "第 {index} 章"
   },
   "plugin": {
     "pdf_title": "修復內建 PDF 算繪引擎",
@@ -1040,7 +1040,7 @@
     "region_copy_tool": "高畫質框選複製",
     "region_copy_denied": "此 PDF 權限禁止複製內容。",
     "region_copy_over_budget": "選取區域超過 1600 萬像素上限，請縮小範圍。",
-    "region_copy_done": "已複製選區（{{width}} × {{height}} px）",
+    "region_copy_done": "已複製選區（{width} × {height} px）",
     "region_copy_failed": "複製選取區域失敗。"
   },
   "office_viewer": {
@@ -1106,13 +1106,13 @@
     "pptx_handout_title": "列印講義",
     "pptx_handout_layout": "每頁張數",
     "pptx_handout_notes": "包含備忘稿",
-    "pptx_handout_truncated": "僅列印前 {{max}} 張投影片。",
+    "pptx_handout_truncated": "僅列印前 {max} 張投影片。",
     "sheet_print_title": "列印工作表",
     "sheet_print_scope_all": "目前工作表",
     "sheet_print_scope_selection": "選取範圍",
     "sheet_print_repeat_header": "重複首列標題",
     "sheet_print_gridlines": "顯示格線",
-    "sheet_print_truncated": "已限制在 {{rows}} 列 × {{cols}} 欄範圍內。",
+    "sheet_print_truncated": "已限制在 {rows} 列 × {cols} 欄範圍內。",
     "print_action": "列印"
   },
   "palette": {

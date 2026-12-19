@@ -59,9 +59,11 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     pendingCharOffsetRef,
     pendingFragmentRef,
     pendingPageEdgeRef,
+    pendingRatioRef,
     pendingTargetSpineRef,
     setTotalPages,
     setTrackWidth,
+    setScrollRatio,
     stageSize,
     setStageSize,
     layoutTick,
@@ -229,6 +231,13 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       return edge;
     };
 
+    const takePendingRatio = (): number | null => {
+      if (!ownsPending) return null;
+      const ratio = pendingRatioRef.current;
+      pendingRatioRef.current = null;
+      return ratio;
+    };
+
     // A pending block/fragment/char-offset target, or `'start'` for an explicit jump to the top
     // of the chapter (block 0 without char offset, TOC entry, or missing fragment).
     const findPendingTarget = (): { el: HTMLElement; charOffset: number | null } | 'start' | null => {
@@ -295,10 +304,14 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       setTrackWidth(count * pageStride - COLUMN_GAP);
 
       const pageEdge = takePageEdge();
+      const pendingRatio = takePendingRatio();
       const pendingTarget = findPendingTarget();
       const reflowAnchor =
-        !pendingTarget && !pageEdge && reflowChanged ? resolveReflowAnchor() : null;
-      if (pendingTarget !== null && pendingTarget !== 'start') {
+        !pendingTarget && !pageEdge && pendingRatio === null && reflowChanged ? resolveReflowAnchor() : null;
+      if (pendingRatio !== null) {
+        const targetPage = Math.max(0, Math.min(count - 1, Math.round(pendingRatio * Math.max(0, count - 1))));
+        scrollToPage(targetPage, pageStride, false);
+      } else if (pendingTarget !== null && pendingTarget !== 'start') {
         focusElementInStage(pendingTarget.el, count, pageStride, false, pendingTarget.charOffset);
       } else if (pageEdge === 'end') {
         scrollToPage(count - 1, pageStride, false);
@@ -327,10 +340,19 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       pendingVerticalRestoreRef.current = null;
 
       const pageEdge = takePageEdge();
+      const pendingRatio = takePendingRatio();
       const pendingTarget = findPendingTarget();
       const reflowAnchor =
-        !pendingTarget && !pageEdge && reflowChanged ? resolveReflowAnchor() : null;
-      if (pendingTarget !== null && pendingTarget !== 'start') {
+        !pendingTarget && !pageEdge && pendingRatio === null && reflowChanged ? resolveReflowAnchor() : null;
+      if (pendingRatio !== null) {
+        if (verticalStepMode === 'page') {
+          const targetPage = Math.max(0, Math.min(count - 1, Math.round(pendingRatio * Math.max(0, count - 1))));
+          scrollToPage(targetPage, pageStride);
+        } else {
+          const maxScroll = Math.max(0, contentW - pageStride);
+          scrollToVerticalPixel(Math.round(pendingRatio * maxScroll), pageStride, count);
+        }
+      } else if (pendingTarget !== null && pendingTarget !== 'start') {
         focusElementInStage(pendingTarget.el, count, pageStride, false, pendingTarget.charOffset);
       } else if (pageEdge === 'end') {
         scrollToPage(count - 1, pageStride);
@@ -384,13 +406,24 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       setTrackWidth(null);
       setTotalPages(1);
       const pageEdge = takePageEdge();
+      const pendingRatio = takePendingRatio();
       const pendingRestore =
         pendingVerticalRestoreRef.current?.spineIndex === chapter.spine_index
           ? pendingVerticalRestoreRef.current
           : null;
       pendingVerticalRestoreRef.current = null;
       const pendingTarget = findPendingTarget();
-      if (pendingTarget !== null && pendingTarget !== 'start') {
+      if (pendingRatio !== null) {
+        if (writingMode === 'vertical') {
+          const maxScroll = Math.max(0, Math.max(article.scrollWidth, stage.scrollWidth) - stage.clientWidth);
+          scrollToVerticalPixel(Math.round(pendingRatio * maxScroll), Math.max(200, stage.clientWidth || stageSize.w), 1);
+        } else {
+          const maxTop = Math.max(0, stage.scrollHeight - stage.clientHeight);
+          stage.scrollTop = Math.round(pendingRatio * maxTop);
+          stage.scrollLeft = 0;
+        }
+        setScrollRatio(pendingRatio);
+      } else if (pendingTarget !== null && pendingTarget !== 'start') {
         if (typeof pendingTarget.charOffset === 'number' && pendingTarget.charOffset > 0) {
           focusElementInStage(
             pendingTarget.el,

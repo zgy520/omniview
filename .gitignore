@@ -15,7 +15,11 @@ tests/.generated/
 *.db
 *.db-wal
 *.db-shm
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 *.log
+data/
 
 # Bundled native binaries fetched by scripts/fetch_pdfium.py
 apps/desktop/src-tauri/resources/*.dll

@@ -25,7 +25,6 @@ use hotkey::{GlobalHotkeyManager, DEFAULT_SNAPSHOT_HOTKEY};
 use omniview_vfs::uri_from_local_path;
 use omniview_wiring::{create_desktop_engine_with_pdf_worker, PdfWorkerConfig};
 use remote_image::RemoteImageAllowlist;
-use window_registry::WindowRegistry;
 use shell::{
     is_allowed_webview_url, launch_external_url, normalize_arg_to_uri, queue_external_uri,
     resolve_launch_uris,
@@ -38,6 +37,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
+use window_registry::WindowRegistry;
 
 /// Starts the env-gated startup trace at process entry. No effect otherwise.
 pub fn boot_trace_process_entry() {

@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 FORBIDDEN_CRATE_DEPS = ("tauri", "tokio", "windows", "objc2", "jni")
 ICU_VAR_RE = re.compile(r"\{([a-zA-Z0-9_]+)(?:\s*,|\s*\})")
+DOUBLE_BRACE_VAR_RE = re.compile(r"\{\{[a-zA-Z0-9_]+\}\}")
 
 
 def flatten_dict(obj: dict, prefix: str = "") -> dict[str, str]:
@@ -261,6 +262,10 @@ def check_locales() -> list[str]:
             errors.append(f"Locale {code} has extra keys: {extra}")
         for key, base_val in baseline.items():
             if key in mapping:
+                if DOUBLE_BRACE_VAR_RE.search(mapping[key]):
+                    errors.append(
+                        f"Locale {code} key '{key}' uses invalid double-brace placeholder '{{{{...}}}}'; use single-brace ICU syntax"
+                    )
                 base_vars = extract_vars(base_val)
                 cur_vars = extract_vars(mapping[key])
                 if base_vars != cur_vars:

@@ -217,10 +217,16 @@ pub(crate) async fn prefs_set(
     key: String,
     value: serde_json::Value,
 ) -> Result<(), AppError> {
+    let is_explorer_preview = key == crate::explorer_preview::EXPLORER_PREVIEW_PREF_KEY;
+    let enabled = is_explorer_preview.then(|| value.as_bool()).flatten();
     spawn_engine(&state, move |engine| {
         engine.prefs_set_args(PrefsSetArgs { key, value })
     })
-    .await
+    .await?;
+    if let Some(flag) = enabled {
+        state.explorer_preview.set_enabled(flag);
+    }
+    Ok(())
 }
 
 #[tauri::command]

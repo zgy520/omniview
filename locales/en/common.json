@@ -591,7 +591,7 @@
     "json_search_placeholder": "Search keys or values…",
     "json_search_btn": "Find",
     "json_search_no_results": "No matching keys or values",
-    "json_search_count": "{{count}} match(es)",
+    "json_search_count": "{count} match(es)",
     "json_search_truncated": "Showing first 500 hits",
     "json_search_in_key": "Key",
     "json_search_in_value": "Val"
@@ -685,7 +685,7 @@
     "ruler_summary": "ΔX {dx} px · ΔY {dy} px · D {dist} px",
     "tiff_prev_page": "Previous page",
     "tiff_next_page": "Next page",
-    "tiff_page_error": "Could not decode TIFF page {{page}} (other pages remain available)."
+    "tiff_page_error": "Could not decode TIFF page {page} (other pages remain available)."
   },
   "epub_viewer": {
     "toc_toggle": "Contents",
@@ -857,7 +857,7 @@
     "autoscroll_resume": "Resume scroll",
     "autoscroll_speed": "Scroll speed",
     "continuous_chapters_toggle": "Continuous",
-    "chapter_frame_title": "Chapter {{index}}"
+    "chapter_frame_title": "Chapter {index}"
   },
   "plugin": {
     "pdf_title": "Restore Bundled PDF Engine",
@@ -1040,7 +1040,7 @@
     "region_copy_tool": "Copy HD region",
     "region_copy_denied": "Copying is restricted by this PDF’s permissions.",
     "region_copy_over_budget": "Selection exceeds the 16 MP limit; drag a smaller area.",
-    "region_copy_done": "Copied region ({{width}} × {{height}} px)",
+    "region_copy_done": "Copied region ({width} × {height} px)",
     "region_copy_failed": "Could not copy the selected region."
   },
   "office_viewer": {
@@ -1106,13 +1106,13 @@
     "pptx_handout_title": "Print handouts",
     "pptx_handout_layout": "Slides/page",
     "pptx_handout_notes": "Include notes",
-    "pptx_handout_truncated": "Printing first {{max}} slides.",
+    "pptx_handout_truncated": "Printing first {max} slides.",
     "sheet_print_title": "Print sheet",
     "sheet_print_scope_all": "Active sheet",
     "sheet_print_scope_selection": "Selection",
     "sheet_print_repeat_header": "Repeat header row",
     "sheet_print_gridlines": "Gridlines",
-    "sheet_print_truncated": "Bounded to {{rows}} rows × {{cols}} columns.",
+    "sheet_print_truncated": "Bounded to {rows} rows × {cols} columns.",
     "print_action": "Print"
   },
   "palette": {

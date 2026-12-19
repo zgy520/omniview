@@ -2161,7 +2161,6 @@ export function SpreadsheetCanvasView({
           type="button"
           data-testid="xlsx-print-sheet-btn"
           aria-label={t('office_viewer.sheet_print_title')}
-          title={t('office_viewer.sheet_print_title')}
           onClick={() => setSheetPrintOpen(true)}
           className="ov-btn-ghost ov-md-tool px-1.5 text-[11px]"
         >
