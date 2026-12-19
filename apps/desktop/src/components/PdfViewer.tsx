@@ -1862,6 +1862,7 @@ export function PdfViewer({
     const isMiddle = e.button === 1;
     const isPrimaryHand = e.button === 0 && (effectiveHandMode || spaceHeldRef.current);
     if (!isMiddle && !isPrimaryHand) return;
+    if (panDragRef.current.active && panDragRef.current.pointerId !== e.pointerId) return;
     if (isMiddle && autoScrollRef.current.active) {
       e.preventDefault();
       stopAutoScroll();
@@ -1908,7 +1909,7 @@ export function PdfViewer({
       }
     }
     const drag = panDragRef.current;
-    if (!drag.active || !el) return;
+    if (!drag.active || !el || drag.pointerId !== e.pointerId) return;
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
     if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
@@ -1924,7 +1925,7 @@ export function PdfViewer({
 
   function endStagePan(e: ReactPointerEvent<HTMLDivElement>) {
     const drag = panDragRef.current;
-    if (!drag.active) return;
+    if (!drag.active || drag.pointerId !== e.pointerId) return;
     panDragRef.current.active = false;
     setIsDraggingPan(false);
     try {

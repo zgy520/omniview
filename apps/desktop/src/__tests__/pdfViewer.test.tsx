@@ -207,6 +207,40 @@ describe('PdfViewer component', () => {
     useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
   });
 
+  it('distinguishes middle click, drag, cancellation and unrelated pointers', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(makePdfInfo({
+      plugin_installed: true, page_count: 2, title: 'scroll.pdf', pages: makePdfPages(2),
+    }));
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    render(<I18nextProvider i18n={i18n}><PdfViewer tab={basePdfTab} /></I18nextProvider>);
+    const stage = await screen.findByTestId('pdf-viewport-stage');
+    const pointer = (type: string, y = 100, pointerId = 1) => {
+      const event = new MouseEvent(type, { bubbles: true, button: 1, clientY: y });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      fireEvent(stage, event);
+    };
+    const anchor = () => screen.queryByTestId('pdf-autoscroll-anchor');
+    pointer('pointerdown');
+    pointer('pointerup', 100, 2);
+    expect(anchor()).toBeNull();
+    pointer('pointerup');
+    expect(anchor()).toBeVisible();
+    pointer('pointerdown');
+    pointer('pointerup');
+    expect(anchor()).toBeNull();
+    pointer('pointerdown');
+    pointer('pointermove', 90);
+    pointer('pointerup', 90);
+    expect(anchor()).toBeNull();
+    pointer('pointerdown');
+    pointer('pointercancel');
+    expect(anchor()).toBeNull();
+  });
+
   it('opens the 500-page overview from all entries and preserves the reading spot and history', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
