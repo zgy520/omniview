@@ -3,23 +3,41 @@ export const MAX_MOUNTED_EPUB_FRAMES = 3;
 
 export const DEFAULT_CHAPTER_PLACEHOLDER_HEIGHT = 640;
 
+/** Slot padding-bottom (16) + border-bottom (1); placeholder must include it to avoid 17px jumps. */
+export const CONTINUOUS_SLOT_EXTRA_HEIGHT = 17;
+
+/** Initial placeholder estimate from spine byte length, before a chapter is measured. */
+export function estimateChapterPlaceholderHeight(byteLen: number | undefined): number {
+  if (!byteLen || !Number.isFinite(byteLen) || byteLen <= 0) {
+    return DEFAULT_CHAPTER_PLACEHOLDER_HEIGHT;
+  }
+  return Math.round(Math.min(6000, Math.max(320, 240 + byteLen / 8)));
+}
+
 /**
- * Computes the sorted slice of at most 3 adjacent chapter spine indices (`active - 1 ..= active + 1`)
- * clamped to `[0, chapterCount - 1]`.
+ * Sorted slice of at most 3 adjacent chapters around the active one.
+ * `sequence` is either a chapter count (legacy) or the explicit spine sequence
+ * (linear chapters for EPUB-04, so non-linear chapters are not scrolled into).
  */
 export function computeMountedChapterWindow(
-  chapterCount: number,
+  sequence: number | number[],
   activeIndex: number,
 ): number[] {
-  if (chapterCount <= 0) return [];
-  const clamped = Math.min(chapterCount - 1, Math.max(0, activeIndex));
-  const start = Math.max(0, clamped - 1);
-  const end = Math.min(chapterCount - 1, clamped + 1);
-  const result: number[] = [];
-  for (let i = start; i <= end; i += 1) {
-    result.push(i);
+  const seq = typeof sequence === 'number'
+    ? Array.from({ length: Math.max(0, sequence) }, (_, i) => i)
+    : sequence;
+  if (seq.length === 0) return [];
+  let pos = seq.indexOf(activeIndex);
+  if (pos < 0) {
+    // Active chapter outside the sequence (explicit non-linear target): mount nearest neighbours.
+    pos = seq.findIndex((idx) => idx > activeIndex);
+    if (pos < 0) pos = seq.length - 1;
+    const start = Math.max(0, pos - 1);
+    return seq.slice(start, start + MAX_MOUNTED_EPUB_FRAMES);
   }
-  return result;
+  const start = Math.max(0, pos - 1);
+  const end = Math.min(seq.length, pos + 2);
+  return seq.slice(start, end);
 }
 
 export interface ChapterBandOffset {
@@ -29,8 +47,8 @@ export interface ChapterBandOffset {
 }
 
 /**
- * Resolves which mounted chapter owns the current reading line (`scrollTop + viewportHeight * 0.25`)
- * so scrolling forward and backward transitions cleanly without flickering.
+ * Resolves which chapter owns the current reading line (`scrollTop + viewportHeight * 0.25`).
+ * Bands should cover the whole sequence so a scrollbar drag lands in one step.
  */
 export function resolveActiveChapterFromOffsets(
   bands: ChapterBandOffset[],

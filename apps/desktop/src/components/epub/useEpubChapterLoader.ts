@@ -212,7 +212,9 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       } catch (err) {
         if (seq !== chapterLoadSeqRef.current) return null;
         pendingTargetSpineRef.current = null;
+        pendingBlockRef.current = null;
         pendingCharOffsetRef.current = null;
+        pendingFragmentRef.current = null;
         pendingPageEdgeRef.current = null;
         pendingRatioRef.current = null;
         setLoadError({
@@ -237,7 +239,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
 
   // Background prefetch adjacent chapters/spreads into bounded LRU cache
   useEffect(() => {
-    if (!chapter || !book) return;
+    if (!chapter || !book || view.continuousChapters) return;
     const rawTargets = isFixedLayout && fxlSpreadSlot
       ? [
           fxlSpreadSlot.nextSpreadIndex,
@@ -268,7 +270,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [tab.doc_id, book, chapter, isFixedLayout, fxlSpreadSlot, fxlSpreadEnabled, cacheChapter]);
+  }, [tab.doc_id, book, chapter, isFixedLayout, fxlSpreadSlot, fxlSpreadEnabled, cacheChapter, view.continuousChapters]);
 
   // Load FXL partner page honoring page progression & spine `page-spread-*` properties
   useEffect(() => {
@@ -421,9 +423,17 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
     [tab.doc_id, cacheChapter],
   );
 
+  // Continuous mode: the stage owns chapter bodies; passive cross-chapter scrolling only
+  // syncs metadata here (no reload, no request cancellation, no position reset).
+  const syncContinuousChapter = useCallback((ch: EpubChapterContent) => {
+    cacheChapter(ch);
+    setChapter((prev) => (prev?.spine_index === ch.spine_index ? prev : ch));
+  }, [cacheChapter]);
+
   return {
     book,
     chapter,
+    syncContinuousChapter,
     loadError,
     setLoadError,
     fxlPartnerChapter,

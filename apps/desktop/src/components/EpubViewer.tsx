@@ -16,7 +16,11 @@ import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { ViewerStatusItems } from './ShellSlots';
 import { ViewerStepper } from './ViewerStepper';
 import { EpubChapterStage } from './epub/EpubChapterStage';
-import { EpubContinuousStage } from './epub/EpubContinuousStage';
+import {
+  EpubContinuousStage,
+  type EpubContinuousLocate,
+  type EpubContinuousPosition,
+} from './epub/EpubContinuousStage';
 import { EpubFootnotePopover } from './epub/EpubFootnotePopover';
 import { EpubImageLightbox } from './epub/EpubImageLightbox';
 import { EpubPropertiesModal } from './epub/EpubPropertiesModal';
@@ -533,7 +537,86 @@ export function EpubViewer({
 
   // EPUB-02: auto-scroll reading (stops immediately on manual input, chapter end, or tab switch).
   const [autoScrollActive, setAutoScrollActive] = useState(false);
-  const [continuousChapters, setContinuousChapters] = useState(false);
+  const continuousChapters = view.continuousChapters;
+  const bookHasFixedSpine = Boolean(
+    book && (book.rendition_layout === 'pre-paginated'
+      || book.spine.some((s) => s.properties.split(/\s+/).includes('rendition:layout-pre-paginated'))),
+  );
+  const canContinuous = Boolean(
+    book && layout === 'scroll' && writingMode === 'horizontal' && !bookHasFixedSpine && !isFixedLayout,
+  );
+  const continuousActive = continuousChapters && canContinuous;
+  const continuousSequence = useMemo(() => {
+    if (!book) return [];
+    const linear = book.spine.filter((s) => s.linear !== false).map((s) => s.index);
+    const seq = linear.length > 0 ? linear : book.spine.map((s) => s.index);
+    if (!seq.includes(spineIndex)) {
+      // Explicitly targeted non-linear chapter: include it so it can be shown, without
+      // letting ordinary scrolling enter other non-linear chapters.
+      return [...seq, spineIndex].sort((a, b) => a - b);
+    }
+    return seq;
+  }, [book, spineIndex]);
+  const [continuousLocate, setContinuousLocate] = useState<EpubContinuousLocate | null>(null);
+  const continuousLocateSeqRef = useRef(0);
+  const passiveSpineRef = useRef<number | null>(null);
+  const wasContinuousActiveRef = useRef(false);
+  const requestContinuousLocate = useCallback((ratio?: number | null) => {
+    continuousLocateSeqRef.current += 1;
+    setContinuousLocate({
+      seq: continuousLocateSeqRef.current,
+      spineIndex: pos.spineIndex,
+      ratio: ratio ?? pos.pendingRatioRef.current,
+      blockIndex: pos.pendingBlockRef.current ?? pos.blockIndex,
+      fragment: pos.pendingFragmentRef.current ?? pos.activeFragment,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pos.spineIndex, pos.blockIndex, pos.activeFragment]);
+  // Entering continuous mode (toggle, restore, mode re-entry) lands on the current anchor.
+  useEffect(() => {
+    if (continuousActive && !wasContinuousActiveRef.current) {
+      requestContinuousLocate(pos.scrollRatio);
+    }
+    wasContinuousActiveRef.current = continuousActive;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [continuousActive]);
+  // External jumps (TOC/search/scrub/history/bookmark) reposition the stage; passive
+  // scroll-driven chapter changes do not.
+  const prevSpineForLocateRef = useRef(spineIndex);
+  useEffect(() => {
+    const prev = prevSpineForLocateRef.current;
+    prevSpineForLocateRef.current = spineIndex;
+    if (!continuousActive || prev === spineIndex) return;
+    if (passiveSpineRef.current === spineIndex) {
+      passiveSpineRef.current = null;
+      return;
+    }
+    requestContinuousLocate();
+  }, [spineIndex, continuousActive, requestContinuousLocate]);
+  // Same-chapter jumps surface as layout ticks from the loader.
+  const prevLayoutTickRef = useRef(pos.layoutTick);
+  useEffect(() => {
+    const prev = prevLayoutTickRef.current;
+    prevLayoutTickRef.current = pos.layoutTick;
+    if (continuousActive && pos.layoutTick !== prev) requestContinuousLocate();
+  }, [pos.layoutTick, continuousActive, requestContinuousLocate]);
+  const handleContinuousPosition = useCallback((p: EpubContinuousPosition) => {
+    view.progress.accept();
+    if (p.spineIndex !== pos.spineIndex) {
+      passiveSpineRef.current = p.spineIndex;
+      pos.setSpineIndex(p.spineIndex);
+      pos.setActiveFragment(null);
+    }
+    if (p.blockIndex !== pos.blockIndex) pos.setBlockIndex(p.blockIndex);
+    if (p.charOffset !== pos.charOffset) pos.setCharOffset(p.charOffset);
+    pos.setScrollRatio(p.intraRatio);
+    pos.stableAnchorRef.current = {
+      spineIndex: p.spineIndex,
+      blockIndex: p.blockIndex,
+      charOffset: p.charOffset,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pos.spineIndex, pos.blockIndex, pos.charOffset, view.progress]);
   const [autoScrollSpeed, setAutoScrollSpeed] = useState<number>(2); // 1..5
   const autoScrollRafRef = useRef<number | null>(null);
   const autoScrollLastTsRef = useRef<number>(0);
@@ -855,17 +938,24 @@ export function EpubViewer({
             </div>
           )}
 
-          {continuousChapters && book && !isFixedLayout && !isPaginated ? (
+          {continuousActive && book ? (
             <EpubContinuousStage
               docId={tab.doc_id}
               book={book}
               activeSpineIndex={spineIndex}
               view={view}
-              onActiveChapterChange={(nextIdx) => {
-                if (nextIdx !== spineIndex) {
-                  void loadChapter(nextIdx, 0, null, 'start');
-                }
+              sequence={continuousSequence}
+              locate={continuousLocate}
+              onActiveChapterChange={() => {}}
+              onReadingPosition={handleContinuousPosition}
+              onChapterContent={(ch) => {
+                if (ch.spine_index === pos.spineIndex) loader.syncContinuousChapter(ch);
               }}
+              contentHandlers={content.contentHandlers}
+              bookLanguage={book.language}
+              onFrameReady={bumpFrameEpoch}
+              stageRef={pos.stageRef}
+              contentRef={pos.contentRef}
             />
           ) : (
             <EpubChapterStage
@@ -901,7 +991,7 @@ export function EpubViewer({
             />
           )}
         </div>
-        {view.splitOpen && book && !isFixedLayout && (
+        {view.splitOpen && book && !isFixedLayout && !continuousActive && (
           <EpubSplitPane
             docId={tab.doc_id}
             book={book}
@@ -1004,6 +1094,7 @@ export function EpubViewer({
           <span className="ov-num shrink-0 font-mono text-[10px]">{bookProgressLabel}</span>
           {!isPaginated && (
             <div className="flex shrink-0 items-center gap-1">
+              {!continuousActive && (<>
               <button
                 type="button"
                 data-testid="epub-autoscroll-toggle"
@@ -1027,7 +1118,8 @@ export function EpubViewer({
                   <option key={sp} value={sp}>{sp}×</option>
                 ))}
               </select>
-              {!isFixedLayout && (
+              </>)}
+              {canContinuous && (
                 <button
                   type="button"
                   data-testid="epub-continuous-toggle"
@@ -1035,7 +1127,9 @@ export function EpubViewer({
                   onClick={(e) => {
                     e.stopPropagation();
                     stopAutoScroll();
-                    setContinuousChapters((prev) => !prev);
+                    view.progress.accept();
+                    if (!continuousChapters) view.setSplitOpen(false);
+                    view.setContinuousChapters(!continuousChapters);
                   }}
                   className={`ov-btn-ghost px-1.5 py-0.5 text-[10px] ${continuousChapters ? 'ov-btn-ghost-active' : ''}`}
                 >

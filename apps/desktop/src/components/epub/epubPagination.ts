@@ -304,6 +304,8 @@ export function parsePersistedEpubState(
         : undefined;
   const fxlSpreadEnabled =
     typeof raw.fxlSpreadEnabled === 'boolean' ? raw.fxlSpreadEnabled : undefined;
+  const continuousChapters =
+    typeof raw.continuousChapters === 'boolean' ? raw.continuousChapters : undefined;
   return {
     spineIndex,
     blockIndex,
@@ -332,6 +334,7 @@ export function parsePersistedEpubState(
     pageIndex,
     ...(fxlZoom !== undefined ? { fxlZoom } : {}),
     ...(fxlSpreadEnabled !== undefined ? { fxlSpreadEnabled } : {}),
+    ...(continuousChapters !== undefined ? { continuousChapters } : {}),
     ...(navBackStack.length > 0 ? { navBackStack } : {}),
     ...(navForwardStack.length > 0 ? { navForwardStack } : {}),
   };

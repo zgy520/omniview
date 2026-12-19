@@ -58,6 +58,7 @@ export interface EpubTabViewState {
   pageIndex: number;
   fxlZoom?: 'fit' | number;
   fxlSpreadEnabled?: boolean;
+  continuousChapters?: boolean;
   navBackStack?: EpubNavLocation[];
   navForwardStack?: EpubNavLocation[];
 }

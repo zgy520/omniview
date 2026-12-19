@@ -109,6 +109,9 @@ export function useEpubViewState(tab: DocOpenResponse) {
   const [fxlSpreadEnabled, setFxlSpreadEnabled] = useState<boolean>(
     savedView?.fxlSpreadEnabled ?? false,
   );
+  const [continuousChapters, setContinuousChapters] = useState<boolean>(
+    savedView?.continuousChapters ?? false,
+  );
   const [defaultsSaved, setDefaultsSaved] = useState<boolean>(false);
   const savedFeedbackTimerRef = useRef<number | null>(null);
   const initialHasSavedViewRef = useRef<boolean>(Boolean(savedView));
@@ -336,6 +339,8 @@ export function useEpubViewState(tab: DocOpenResponse) {
     stepFxlZoom,
     fxlSpreadEnabled,
     setFxlSpreadEnabled,
+    continuousChapters,
+    setContinuousChapters,
     writingModeSourceRef,
     textDirection,
     setTextDirection,
