@@ -1284,20 +1284,30 @@ impl TextViewerSession {
                 let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
                 match &*storage {
                     TextStorage::Small(small) => {
-                        small.raw_bytes()[check_start as usize..prev_size as usize].to_vec()
+                        Some(small.raw_bytes()[check_start as usize..prev_size as usize].to_vec())
                     }
                     TextStorage::Large(large) => {
                         large.read_cached_tail(check_start, check_len as usize)?
                     }
                 }
             };
-            let actual_tail = read_range_from_handle(self.handle.as_ref(), check_start, check_len)?;
-            if actual_tail != expected_tail {
-                kind = TailPollKind::Rotated;
-            } else if new_stat.size_bytes == prev_size {
-                // Same size and tail but a newer mtime: rewritten in place (e.g. an editor saving a
-                // same-length fix in the middle). Reload the content instead of assuming no change.
-                kind = TailPollKind::Rotated;
+            match expected_tail {
+                Some(expected) => {
+                    let actual_tail =
+                        read_range_from_handle(self.handle.as_ref(), check_start, check_len)?;
+                    if actual_tail != expected {
+                        kind = TailPollKind::Rotated;
+                    } else if new_stat.size_bytes == prev_size {
+                        // Same size and tail but a newer mtime: rewritten in place (e.g. an editor saving a
+                        // same-length fix in the middle). Reload the content instead of assuming no change.
+                        kind = TailPollKind::Rotated;
+                    }
+                }
+                None => {
+                    // Tail bytes were neither cached nor snapshotted: never reopen by address to
+                    // compare the new file against itself.
+                    kind = TailPollKind::Rotated;
+                }
             }
         }
 

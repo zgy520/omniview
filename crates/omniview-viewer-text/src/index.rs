@@ -2,7 +2,10 @@ use crate::encoding::{
     decode_bytes, decode_bytes_cow_with_errors, gb_floor, gb_highlight, is_gb_multibyte,
     resolve_encoding,
 };
-use omniview_core::{AppError, CancelToken, ResourceHandle};
+use omniview_core::{
+    AppError, CancelToken, ObservationScope, ReadSeek, ResourceAvailability, ResourceHandle,
+    ResourceObservation,
+};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -567,12 +570,72 @@ pub struct SparseIndexState {
     pub generation: u64,
 }
 
+const TAIL_SNAPSHOT_BYTES: usize = 64;
+
+fn observation_is_live(obs: &ResourceObservation) -> bool {
+    obs.availability == ResourceAvailability::Available && obs.scope != ObservationScope::Cached
+}
+
+fn verify_observation_matches_baseline(
+    baseline: &ResourceObservation,
+    current: &ResourceObservation,
+) -> Result<(), AppError> {
+    if !observation_is_live(baseline) {
+        return Ok(());
+    }
+    if !observation_is_live(current) {
+        return Err(AppError::resource_status_error("source_changed", true));
+    }
+    if let (Some(base_id), Some(cur_id)) = (&baseline.object_identity, &current.object_identity) {
+        if base_id.same_object(cur_id) == Some(false) {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+    }
+    if let (Some(base_rev), Some(cur_rev)) = (&baseline.source_revision, &current.source_revision) {
+        if base_rev.same_content(cur_rev) == Some(false) {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+    }
+    if let (Some(a), Some(b)) = (baseline.size_bytes, current.size_bytes) {
+        if a != b {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+    }
+    if let (Some(a), Some(b)) = (baseline.modified_unix_nanos, current.modified_unix_nanos) {
+        if a != b {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+    }
+    Ok(())
+}
+
+fn read_tail_from_reader(reader: &mut dyn ReadSeek, size: u64) -> Option<(u64, Vec<u8>)> {
+    let take = size.min(TAIL_SNAPSHOT_BYTES as u64) as usize;
+    if take == 0 {
+        return Some((0, Vec::new()));
+    }
+    let start = size - take as u64;
+    reader.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = vec![0u8; take];
+    let mut total = 0usize;
+    while total < take {
+        match reader.read(&mut buf[total..]) {
+            Ok(0) => return None,
+            Ok(n) => total += n,
+            Err(_) => return None,
+        }
+    }
+    Some((size, buf))
+}
+
 pub struct LargeTextStorage {
     gb_boundaries: Mutex<GbBoundaries>,
     handle: Arc<dyn ResourceHandle>,
     file_size: AtomicU64,
     cache: Mutex<ChunkLruCache>,
     index: Mutex<SparseIndexState>,
+    baseline: Mutex<Option<ResourceObservation>>,
+    tail_snapshot: Mutex<Option<(u64, Vec<u8>)>>,
 }
 
 impl LargeTextStorage {
@@ -594,9 +657,38 @@ impl LargeTextStorage {
                 scanned_bytes: 0,
                 generation: 0,
             }),
+            baseline: Mutex::new(None),
+            tail_snapshot: Mutex::new(None),
         };
+        storage.capture_source_baseline(file_size);
         storage.scan_initial_window()?;
         Ok(storage)
+    }
+
+    fn capture_source_baseline(&self, size: u64) {
+        let cancel = CancelToken::new();
+        if let Ok((mut reader, obs)) = self.handle.open_seekable_reader_observed(&cancel) {
+            let tail = read_tail_from_reader(reader.as_mut(), size);
+            let live = observation_is_live(&obs).then_some(obs);
+            *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = live;
+            *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = tail;
+        }
+    }
+
+    /// Opens a seekable reader and verifies its source observation matches the adopted baseline.
+    /// Prevents uncached reads and continuation scans from mixing bytes after a replacement.
+    fn open_observed_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+        let cancel = CancelToken::new();
+        let (reader, obs) = self.handle.open_seekable_reader_observed(&cancel)?;
+        let baseline = self
+            .baseline
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(base) = baseline {
+            verify_observation_matches_baseline(&base, &obs)?;
+        }
+        Ok(reader)
     }
 
     fn read_chunk(&self, chunk_idx: u64) -> Result<Arc<Vec<u8>>, AppError> {
@@ -613,7 +705,7 @@ impl LargeTextStorage {
             return Ok(Arc::new(Vec::new()));
         }
 
-        let mut reader = self.handle.open_seekable_reader()?;
+        let mut reader = self.open_observed_reader()?;
         reader
             .seek(SeekFrom::Start(offset))
             .map_err(|e| AppError::internal(format!("chunk seek: {e}")))?;
@@ -700,7 +792,7 @@ impl LargeTextStorage {
             }
             (guard.scanned_bytes, guard.generation)
         };
-        let mut reader = self.handle.open_seekable_reader()?;
+        let mut reader = self.open_observed_reader()?;
         reader
             .seek(SeekFrom::Start(start_pos))
             .map_err(|e| AppError::internal(format!("index scan seek: {e}")))?;
@@ -866,14 +958,18 @@ impl LargeTextStorage {
         }
 
         let mode = NewlineMode::from_encoding(&encoding);
-        let old_ends_with_nl = if mode.is_utf16() && old_size >= 2 {
-            ends_with_newline(&self.read_range(old_size - 2, 2)?, mode)
-        } else if !mode.is_utf16() && old_size >= 1 {
-            ends_with_newline(&self.read_range(old_size - 1, 1)?, mode)
+        let tail_need = if mode.is_utf16() { 2 } else { 1 };
+        let old_ends_with_nl = if old_size >= tail_need as u64 {
+            let tail_bytes = self
+                .read_cached_tail(old_size - tail_need as u64, tail_need)?
+                .ok_or_else(|| AppError::resource_status_error("source_changed", true))?;
+            ends_with_newline(&tail_bytes, mode)
         } else {
             false
         };
+        // Caller (`poll_tail`) has already verified prefix continuity before invoking append sync.
         self.file_size.store(new_size, Ordering::Release);
+        self.capture_source_baseline(new_size);
 
         if old_size > 0 && old_ends_with_nl {
             line_count += 1;
@@ -908,6 +1004,7 @@ impl LargeTextStorage {
             cache_guard.clear();
         }
         self.file_size.store(new_size, Ordering::Release);
+        self.capture_source_baseline(new_size);
         {
             let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
             guard.checkpoints = vec![(0, 0)];
@@ -1252,7 +1349,7 @@ impl LargeTextStorage {
             .clamp(hit_start, current_size);
         if is_gb_multibyte(resolve_encoding(&encoding)) {
             // One seekable reader per call, no displacement of the viewport's chunk LRU.
-            let mut reader = self.handle.open_seekable_reader()?;
+            let mut reader = self.open_observed_reader()?;
             return GbReveal {
                 line: line_number,
                 line_start,
@@ -1482,8 +1579,47 @@ impl LargeTextStorage {
         self.file_size.load(Ordering::Acquire)
     }
 
-    pub fn read_cached_tail(&self, start: u64, len: usize) -> Result<Vec<u8>, AppError> {
-        self.read_range(start, len)
+    /// Reads tail bytes strictly from in-memory state (`tail_snapshot` or cached LRU chunks).
+    /// Returns `Ok(None)` on cache miss instead of reopening the file by address, preventing
+    /// a rotated/replaced file from being compared against itself.
+    pub fn read_cached_tail(&self, start: u64, len: usize) -> Result<Option<Vec<u8>>, AppError> {
+        if len == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let end = start.saturating_add(len as u64);
+        {
+            let snap = self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some((snap_end, ref bytes)) = *snap {
+                let snap_start = snap_end.saturating_sub(bytes.len() as u64);
+                if start >= snap_start && end <= snap_end {
+                    let s = (start - snap_start) as usize;
+                    let e = (end - snap_start) as usize;
+                    return Ok(Some(bytes[s..e].to_vec()));
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(len);
+        let mut cursor = start;
+        let mut remaining = len;
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        while remaining > 0 {
+            let chunk_idx = cursor / (CHUNK_SIZE as u64);
+            let in_chunk = (cursor % (CHUNK_SIZE as u64)) as usize;
+            let Some(chunk) = cache.get(chunk_idx) else {
+                return Ok(None);
+            };
+            if in_chunk >= chunk.len() {
+                break;
+            }
+            let take = remaining.min(chunk.len() - in_chunk);
+            out.extend_from_slice(&chunk[in_chunk..in_chunk + take]);
+            cursor += take as u64;
+            remaining -= take;
+        }
+        if out.len() != len {
+            return Ok(None);
+        }
+        Ok(Some(out))
     }
 
     pub fn handle(&self) -> &Arc<dyn ResourceHandle> {
@@ -2488,5 +2624,131 @@ mod tests {
             assert_eq!(slice.text.len(), 8 * 1024);
             assert_eq!(slice.highlight_range, Some([4 * 1024, 4 * 1024 + 10]));
         }
+    }
+
+    #[test]
+    fn large_storage_guards_uncached_reads_index_continuation_and_tail_snapshot() {
+        use omniview_core::{ObjectIdentity, ResourceStatusCapabilities, ResourceUri};
+        use std::io::Cursor;
+        use std::path::Path;
+
+        struct ObservedState {
+            data: Vec<u8>,
+            identity: Vec<u8>,
+            mtime: u128,
+        }
+
+        struct ObservedHandle {
+            uri: ResourceUri,
+            inner: Mutex<ObservedState>,
+        }
+
+        impl ResourceHandle for ObservedHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.inner.lock().unwrap().data.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(
+                    self.inner.lock().unwrap().data.clone(),
+                )))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(
+                    self.inner.lock().unwrap().data.clone(),
+                )))
+            }
+            fn status_capabilities(&self) -> ResourceStatusCapabilities {
+                ResourceStatusCapabilities {
+                    live_stat: true,
+                    immutable_snapshot: false,
+                    bounded_sampling: true,
+                    object_identity: true,
+                    source_revision: false,
+                }
+            }
+            fn open_seekable_reader_observed(
+                &self,
+                _cancel: &CancelToken,
+            ) -> Result<(Box<dyn ReadSeek + Send>, ResourceObservation), AppError> {
+                let st = self.inner.lock().unwrap();
+                let obs = ResourceObservation {
+                    scope: ObservationScope::OpenedObject,
+                    availability: ResourceAvailability::Available,
+                    read_access: ResourceAvailability::Unknown,
+                    size_bytes: Some(st.data.len() as u64),
+                    modified_unix_nanos: Some(st.mtime),
+                    created_unix_nanos: Some(100),
+                    object_identity: Some(ObjectIdentity {
+                        scope: "win32_file_id".to_string(),
+                        key: st.identity.clone(),
+                    }),
+                    source_revision: None,
+                    capabilities: self.status_capabilities(),
+                };
+                Ok((Box::new(Cursor::new(st.data.clone())), obs))
+            }
+        }
+
+        let mut original = vec![b'A'; 6 * 1024 * 1024];
+        for (i, b) in original.iter_mut().enumerate() {
+            if i % 1024 == 1023 {
+                *b = b'\n';
+            }
+        }
+        let expected_tail = original[original.len() - 64..].to_vec();
+        let size = original.len() as u64;
+        let handle = Arc::new(ObservedHandle {
+            uri: ResourceUri::parse("file:///virtual/big.log").unwrap(),
+            inner: Mutex::new(ObservedState {
+                data: original,
+                identity: vec![1, 2, 3],
+                mtime: 5000,
+            }),
+        });
+
+        let storage = LargeTextStorage::open(handle.clone(), size, "UTF-8".to_string()).unwrap();
+
+        // Unchanged large file: continuous deep read and bounded index advance succeed.
+        let deep = storage.read_range(5 * 1024 * 1024, 128).unwrap();
+        assert!(deep.iter().all(|&b| b == b'A'));
+        let (lines_before, _, _) = storage.snapshot_stats();
+        let (scanned_lines, _) = storage
+            .advance_index(&CancelToken::new(), Some(512 * 1024), None)
+            .unwrap();
+        assert!(scanned_lines >= lines_before);
+
+        // Tail snapshot survives LRU cache eviction without reopening disk.
+        storage.trim_caches();
+        let tail = storage.read_cached_tail(size - 64, 64).unwrap();
+        assert_eq!(tail, Some(expected_tail));
+        // An uncached range outside the 64-byte snapshot must return None (never reopen disk).
+        assert_eq!(storage.read_cached_tail(1024 * 1024, 64).unwrap(), None);
+
+        // Same-size, same-mtime atomic replacement (different object_identity).
+        {
+            let mut st = handle.inner.lock().unwrap();
+            st.data.fill(b'B');
+            st.identity = vec![9, 9, 9];
+            // Keep size and mtime identical!
+        }
+
+        // Uncached chunk read must reject the replaced source and leave LRU cache unpolluted.
+        storage.trim_caches();
+        let err = storage.read_range(4 * 1024 * 1024, 64).unwrap_err();
+        assert_eq!(err.params["reason"], "source_changed");
+
+        // Index continuation scan must also reject the replaced source without advancing.
+        let before_index = storage.snapshot_stats();
+        let err = storage
+            .advance_index(&CancelToken::new(), Some(512 * 1024), None)
+            .unwrap_err();
+        assert_eq!(err.params["reason"], "source_changed");
+        assert_eq!(storage.snapshot_stats(), before_index);
     }
 }
