@@ -22,6 +22,8 @@ interface DocumentPropertiesModalProps {
   tab: DocOpenResponse;
   encoding?: string | null;
   extraRows?: DocumentPropertyRow[];
+  /** Content generation this panel is bound to; mismatched replies are dropped. */
+  expectedContentGeneration?: number;
   onClose: () => void;
 }
 
@@ -70,6 +72,7 @@ export function DocumentPropertiesModal({
   tab,
   encoding = null,
   extraRows = [],
+  expectedContentGeneration = 1,
   onClose,
 }: DocumentPropertiesModalProps) {
   const { t, i18n } = useTranslation('common');
@@ -129,6 +132,11 @@ export function DocumentPropertiesModal({
           return;
         }
         activeReqRef.current = null;
+        // Never display another document's or generation's observation.
+        if (!res || res.doc_id !== docId || res.content_generation !== expectedContentGeneration) {
+          setObserved({ docId, status: null, loading: false, failed: true });
+          return;
+        }
         setObserved({
           docId,
           status: res,
@@ -153,7 +161,7 @@ export function DocumentPropertiesModal({
       }
       void docClient.requestCancel(requestId).catch(() => {});
     };
-  }, [open, tab.doc_id, refreshNonce]);
+  }, [open, tab.doc_id, refreshNonce, expectedContentGeneration]);
 
   if (!open) return null;
 
@@ -162,7 +170,13 @@ export function DocumentPropertiesModal({
   const location = formatResourceUriLocation(tab.uri, tab.metadata.title);
   // Guard against rendering a previous document's observation during the same tick a tab switches.
   const currentObserved = observed.docId === tab.doc_id ? observed : null;
-  const status = currentObserved?.status ?? null;
+  const rawStatus = currentObserved?.status ?? null;
+  const status =
+    rawStatus &&
+    rawStatus.doc_id === tab.doc_id &&
+    rawStatus.content_generation === expectedContentGeneration
+      ? rawStatus
+      : null;
 
   const liveRows: DocumentPropertyRow[] = [
     { label: t('properties.location'), value: location.fullPath || unknown },
@@ -203,7 +217,7 @@ export function DocumentPropertiesModal({
   const baselineRows: DocumentPropertyRow[] = [
     {
       label: t('properties.format'),
-      value: tab.metadata.mime_or_ext || tab.viewer_kind || unknown,
+      value: tab.metadata.mime_or_ext || unknown,
     },
     {
       label: t('properties.open_size'),
@@ -217,7 +231,7 @@ export function DocumentPropertiesModal({
     },
     {
       label: t('properties.canonical_hash'),
-      value: tab.canonical_key || t('properties.canonical_pending'),
+      value: tab.canonical_key || unknown,
     },
   ];
 

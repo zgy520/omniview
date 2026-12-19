@@ -114,10 +114,20 @@ fn observations_consistent(a: &ResourceObservation, b: &ResourceObservation) -> 
     a.modified_unix_nanos == b.modified_unix_nanos && a.created_unix_nanos == b.created_unix_nanos
 }
 
+/// Permission/validation scope of a probe. Probes coalesce only within the
+/// same scope: a restricted caller must never receive a result produced for
+/// a differently-authorized caller (ADR-009 scenario 19).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum ProbePolicy {
+    DocumentOwner,
+    Restricted,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ProbeKey {
     doc_id: u64,
     content_generation: u64,
+    policy: ProbePolicy,
 }
 
 struct ProbeTask {
@@ -225,12 +235,23 @@ impl ResourceProbeCoordinator {
         baseline: ResourceBaseline,
         caller_cancel: &CancelToken,
     ) -> Result<(u64, ResourceStatus), AppError> {
+        self.check_with_policy(doc_id, baseline, caller_cancel, ProbePolicy::DocumentOwner)
+    }
+
+    pub(super) fn check_with_policy(
+        &self,
+        doc_id: u64,
+        baseline: ResourceBaseline,
+        caller_cancel: &CancelToken,
+        policy: ProbePolicy,
+    ) -> Result<(u64, ResourceStatus), AppError> {
         if caller_cancel.is_cancelled() {
             return Err(AppError::resource_status_error("cancelled", true));
         }
         let key = ProbeKey {
             doc_id,
             content_generation: baseline.content_generation,
+            policy,
         };
         let (slot, obs_seq, spawn_worker) = {
             let (lock, cv) = &*self.inner;
@@ -1362,6 +1383,47 @@ mod tests {
         assert!(!baseline.baseline_stable);
     }
 
+    #[test]
+    fn different_permission_scopes_do_not_coalesce() {
+        let coord = Arc::new(ResourceProbeCoordinator::with_timeout(Duration::from_secs(
+            5,
+        )));
+        let vh = VirtualHandle::new(1024, Some(100), b'R');
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        *vh.block_gate.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
+        let baseline = baseline_for(&vh, 1024, b'R');
+
+        let owner_coord = Arc::clone(&coord);
+        let owner_baseline = baseline.clone();
+        let owner = thread::spawn(move || {
+            owner_coord.check_with_policy(
+                3,
+                owner_baseline,
+                &CancelToken::new(),
+                ProbePolicy::DocumentOwner,
+            )
+        });
+        entered.wait();
+        let restricted_coord = Arc::clone(&coord);
+        let restricted = thread::spawn(move || {
+            restricted_coord.check_with_policy(
+                3,
+                baseline,
+                &CancelToken::new(),
+                ProbePolicy::Restricted,
+            )
+        });
+        // The restricted probe queues separately instead of joining the
+        // owner's flight.
+        wait_until(|| coord.inner.0.lock().unwrap().queue.len() == 1);
+        release.wait();
+        owner.join().unwrap().unwrap();
+        restricted.join().unwrap().unwrap();
+        assert_eq!(vh.obs_calls.load(Ordering::SeqCst), 2);
+        coord.shutdown();
+    }
+
     fn wait_until(mut condition: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(2);
         while !condition() {
@@ -1448,6 +1510,7 @@ mod tests {
         let key = ProbeKey {
             doc_id: 42,
             content_generation: 1,
+            policy: ProbePolicy::DocumentOwner,
         };
         let make_slot = |obs_seq| {
             Arc::new(Mutex::new(FlightSlot {

@@ -151,6 +151,36 @@ describe('DocumentPropertiesModal (FILE-03)', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('drops mismatched doc/generation replies and does not fabricate unknowns', async () => {
+    vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue(
+      makeStatus({ doc_id: 999, content_generation: 7, size_bytes: 8192 }),
+    );
+    vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
+    render(
+      <DocumentPropertiesModal
+        open
+        tab={makeTab({
+          uri: 'https://example.com/docs/report.pdf?token=secret#page=2',
+          metadata: { title: 'report.pdf', mime_or_ext: '', size_bytes: null },
+          canonical_key: null,
+          fast_fingerprint: '',
+        })}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('doc-properties-error')).toBeInTheDocument(),
+    );
+    const live = screen.getByTestId('doc-properties-live');
+    expect(within(live).queryByText('8 KB')).not.toBeInTheDocument();
+    expect(screen.queryByText(/secret/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/token=/)).not.toBeInTheDocument();
+    // Empty format/fingerprint/canonical render unknown, never viewer kind or pending.
+    expect(screen.queryByText('text')).not.toBeInTheDocument();
+    expect(screen.queryByText('properties.canonical_pending')).not.toBeInTheDocument();
+    expect(screen.getAllByText('properties.unknown').length).toBeGreaterThan(0);
+  });
+
   it('cancels on close while still loading and keeps long URI text layout-safe', async () => {
     vi.spyOn(docClient, 'docGetResourceStatus').mockImplementation(() => new Promise(() => {}));
     const cancelSpy = vi.spyOn(docClient, 'requestCancel').mockResolvedValue();

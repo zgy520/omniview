@@ -105,15 +105,16 @@ export function formatResourceUriLocation(
     return {
       fileName: parsedName || fallbackTitle || trimmed,
       directory: dir,
-      fullPath: normalizeDisplayPath(trimmed),
+      // Location display never exposes query/fragment (may carry tokens).
+      fullPath: decodedNonFile,
       isLocalFile: false,
     };
   }
 
   return {
-    fileName: fallbackTitle || normalizeDisplayPath(trimmed),
+    fileName: fallbackTitle || decodedNonFile,
     directory: decodedNonFile,
-    fullPath: normalizeDisplayPath(trimmed),
+    fullPath: decodedNonFile,
     isLocalFile: false,
   };
 }

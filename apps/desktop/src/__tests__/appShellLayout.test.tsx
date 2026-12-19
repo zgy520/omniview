@@ -87,7 +87,7 @@ describe('formatResourceUriLocation', () => {
     expect(formatResourceUriLocation('https://example.com/library/guide.epub?dl=1')).toEqual({
       fileName: 'guide.epub',
       directory: 'https://example.com/library',
-      fullPath: 'https://example.com/library/guide.epub?dl=1',
+      fullPath: 'https://example.com/library/guide.epub',
       isLocalFile: false,
     });
 

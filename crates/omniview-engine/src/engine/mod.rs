@@ -563,14 +563,18 @@ impl OmniViewEngine {
         if request_id == 0 || request_id > omniview_core::JS_MAX_SAFE_INTEGER {
             return Err(AppError::resource_status_error("invalid_request_id", false));
         }
-        let baseline = {
+        // Baseline lookup and cancel registration happen under the session
+        // lock, so a concurrent doc_close either rejects this call or
+        // cancels its token; it cannot slip between lookup and registration.
+        let (baseline, cancel) = {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let open = sessions
                 .get(&doc_id)
                 .ok_or_else(|| AppError::resource_status_error("unknown_doc_id", false))?;
-            open.baseline.clone()
+            let baseline = open.baseline.clone();
+            let cancel = TaskCancelRegistry::register_scoped(&self.tasks, request_id, Some(doc_id));
+            (baseline, cancel)
         };
-        let cancel = TaskCancelRegistry::register_scoped(&self.tasks, request_id, Some(doc_id));
         if cancel.is_cancelled() {
             return Err(AppError::resource_status_error("cancelled", true));
         }
@@ -586,9 +590,13 @@ impl OmniViewEngine {
         if open.baseline.content_generation != baseline_gen {
             return Err(AppError::resource_status_error("stale_generation", true));
         }
-        if obs_seq > open.baseline.last_obs_seq {
-            open.baseline.last_obs_seq = obs_seq;
+        // Delivery fence: an older observation must never be delivered after
+        // a newer one for the same baseline. Equal sequence is the same
+        // coalesced probe delivered to another subscriber.
+        if obs_seq < open.baseline.last_obs_seq {
+            return Err(AppError::resource_status_error("stale_observation", true));
         }
+        open.baseline.last_obs_seq = obs_seq;
         Ok(status)
     }
 

@@ -9,6 +9,29 @@ use omniview_engine::{
 };
 use tauri::{Manager, State};
 
+/// Request IDs are window-segmented by the frontend transport: the main
+/// window owns the low 32-bit segment, secondary window `win-N` owns segment
+/// N, and local sequence numbers start above 100. A window may cancel only
+/// request IDs from its own segment.
+pub(crate) fn request_id_belongs_to_window(window_label: &str, request_id: u64) -> bool {
+    const STRIDE: u64 = 1 << 32;
+    let segment = request_id / STRIDE;
+    let local = request_id % STRIDE;
+    if local <= 100 {
+        return false;
+    }
+    if window_label == MAIN_WINDOW_LABEL {
+        return segment == 0;
+    }
+    let Some(seq) = window_label
+        .strip_prefix("win-")
+        .and_then(|rest| rest.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    seq > 0 && segment == seq
+}
+
 #[tauri::command]
 pub(crate) async fn history_get(state: State<'_, AppState>) -> Result<HistoryState, AppError> {
     spawn_engine(&state, |engine| engine.history_get()).await
@@ -142,8 +165,17 @@ pub(crate) async fn doc_get_resource_status(
     doc_id: u64,
     request_id: u64,
 ) -> Result<ResourceStatus, AppError> {
-    // Admission check: only the main workspace window may observe bound document status.
-    if window.label() != MAIN_WINDOW_LABEL {
+    // Admission check: only the window that owns the document may observe
+    // its status. This supports the owning secondary window and rejects a
+    // main window querying a document it does not own.
+    let owns_doc = |state: &State<'_, AppState>| {
+        state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .owns_doc(window.label(), doc_id)
+    };
+    if !owns_doc(&state) {
         return Err(AppError::resource_status_error(
             "unauthorized_window",
             false,
@@ -153,12 +185,13 @@ pub(crate) async fn doc_get_resource_status(
         engine.doc_get_resource_status_args(DocGetResourceStatusArgs { doc_id, request_id })
     })
     .await?;
-    // Delivery check: ensure the calling main window still exists before delivering status.
+    // Delivery check: ownership must still hold when the result is delivered
+    // (tab handoff/close during the probe revokes delivery).
     if window
         .app_handle()
-        .get_webview_window(MAIN_WINDOW_LABEL)
+        .get_webview_window(window.label())
         .is_none()
-        || window.label() != MAIN_WINDOW_LABEL
+        || !owns_doc(&state)
     {
         return Err(AppError::resource_status_error(
             "unauthorized_window",
@@ -363,8 +396,42 @@ pub(crate) async fn doc_clear_bookmarks(
 }
 
 #[tauri::command]
-pub(crate) fn request_cancel(state: State<'_, AppState>, request_id: u64) {
+pub(crate) fn request_cancel(window: tauri::Window, state: State<'_, AppState>, request_id: u64) {
+    // Window-scoped cancellation: knowing another window's predictable
+    // request ID is not authority to cancel its work.
+    if !request_id_belongs_to_window(window.label(), request_id) {
+        return;
+    }
     state
         .engine
         .request_cancel_args(RequestCancelArgs { request_id });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::request_id_belongs_to_window;
+    use crate::window_registry::WindowRegistry;
+
+    #[test]
+    fn request_cancel_is_scoped_to_the_owning_window_segment() {
+        const STRIDE: u64 = 1 << 32;
+        assert!(request_id_belongs_to_window("main", 101));
+        assert!(!request_id_belongs_to_window("main", STRIDE + 101));
+        assert!(request_id_belongs_to_window("win-1", STRIDE + 101));
+        assert!(!request_id_belongs_to_window("win-1", 101));
+        assert!(!request_id_belongs_to_window("win-2", STRIDE + 101));
+        assert!(!request_id_belongs_to_window("win-1", STRIDE + 100));
+        assert!(!request_id_belongs_to_window("other", 101));
+    }
+
+    #[test]
+    fn resource_status_authorization_follows_document_ownership() {
+        let mut registry = WindowRegistry::new();
+        registry.register_window("win-1");
+        assert!(registry.track_doc("win-1", 42));
+        // Owning secondary window is authorized; non-owning main is not.
+        assert!(registry.owns_doc("win-1", 42));
+        assert!(!registry.owns_doc("main", 42));
+        assert!(!registry.owns_doc("win-1", 43));
+    }
 }
