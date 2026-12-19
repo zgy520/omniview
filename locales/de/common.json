@@ -565,7 +565,8 @@
     "csv_numbers_mixed": "Diese Spalte mischt 1,234.56 und 1.234,56. {count, number} Wert(e) nicht gezählt. Zahlenformat wählen.",
     "csv_stats_pending": "Spalte wird berechnet…",
     "csv_sort_fallback": "Nicht in Sprachreihenfolge",
-    "csv_sort_fallback_tooltip": "Auf diesem System gibt es keine Sortierregeln für die Sprache der Oberfläche. Text wird nach Zeichencode sortiert, ohne Unterschied zwischen Groß- und Kleinschreibung, Ziffernfolgen nach ihrem Wert."
+    "csv_sort_fallback_tooltip": "Auf diesem System gibt es keine Sortierregeln für die Sprache der Oberfläche. Text wird nach Zeichencode sortiert, ohne Unterschied zwischen Groß- und Kleinschreibung, Ziffernfolgen nach ihrem Wert.",
+    "whitespace_toggle": "Leerzeichen anzeigen"
   },
   "image_viewer": {
     "prev": "Zurück",

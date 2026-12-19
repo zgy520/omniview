@@ -565,7 +565,8 @@
     "csv_numbers_mixed": "この列には 1,234.56 と 1.234,56 の両方の書き方があります。{count, number} 件は集計していません。数値の書式を選んでください。",
     "csv_stats_pending": "列を集計中…",
     "csv_sort_fallback": "言語の並び順ではありません",
-    "csv_sort_fallback_tooltip": "このシステムには表示言語の並べ替え規則がありません。文字は文字コード順（大文字と小文字は区別せず、数字の並びは数値順）で並べています。"
+    "csv_sort_fallback_tooltip": "このシステムには表示言語の並べ替え規則がありません。文字は文字コード順（大文字と小文字は区別せず、数字の並びは数値順）で並べています。",
+    "whitespace_toggle": "空白文字を表示"
   },
   "image_viewer": {
     "prev": "前へ",

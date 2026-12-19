@@ -565,7 +565,8 @@
     "csv_numbers_mixed": "This column mixes 1,234.56 and 1.234,56. {count, number} value(s) not counted. Choose a number format.",
     "csv_stats_pending": "Calculating column…",
     "csv_sort_fallback": "Not in language order",
-    "csv_sort_fallback_tooltip": "No sorting rules for the interface language are available on this system. Text is ordered by character code, ignoring letter case, with digit runs by value."
+    "csv_sort_fallback_tooltip": "No sorting rules for the interface language are available on this system. Text is ordered by character code, ignoring letter case, with digit runs by value.",
+    "whitespace_toggle": "Show Whitespace"
   },
   "image_viewer": {
     "prev": "Prev",

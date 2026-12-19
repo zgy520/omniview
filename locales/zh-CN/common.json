@@ -565,7 +565,8 @@
     "csv_numbers_mixed": "此列同时出现 1,234.56 与 1.234,56 两种写法，{count, number} 个值未计入。请选择数字格式。",
     "csv_stats_pending": "正在统计整列…",
     "csv_sort_fallback": "未按语言规则排序",
-    "csv_sort_fallback_tooltip": "当前系统没有界面语言的排序规则。文本按字符编码排序（忽略大小写，连续数字按数值）。"
+    "csv_sort_fallback_tooltip": "当前系统没有界面语言的排序规则。文本按字符编码排序（忽略大小写，连续数字按数值）。",
+    "whitespace_toggle": "显示空白字符"
   },
   "image_viewer": {
     "prev": "上一张",

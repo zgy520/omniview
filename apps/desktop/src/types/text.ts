@@ -25,6 +25,7 @@ export interface TabViewState {
   startLine: number;
   colStart: number;
   wrap: boolean;
+  showWhitespace?: boolean;
   fontSize: number;
   viewMode: TextViewMode;
   encodingOverride?: string | null;

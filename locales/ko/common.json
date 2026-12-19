@@ -565,7 +565,8 @@
     "csv_numbers_mixed": "이 열에는 1,234.56과 1.234,56 두 가지 표기가 섞여 있습니다. {count, number}개는 집계하지 않았습니다. 숫자 형식을 선택하세요.",
     "csv_stats_pending": "열 집계 중…",
     "csv_sort_fallback": "언어 순서가 아님",
-    "csv_sort_fallback_tooltip": "이 시스템에는 표시 언어의 정렬 규칙이 없습니다. 텍스트는 문자 코드 순서(대소문자 무시, 연속된 숫자는 값 기준)로 정렬됩니다."
+    "csv_sort_fallback_tooltip": "이 시스템에는 표시 언어의 정렬 규칙이 없습니다. 텍스트는 문자 코드 순서(대소문자 무시, 연속된 숫자는 값 기준)로 정렬됩니다.",
+    "whitespace_toggle": "공백 문자 표시"
   },
   "image_viewer": {
     "prev": "이전",

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { LogBookmarkItem } from './LogBookmarksPanel';
 import type { CsvDelimiter } from './utils/csv';
 import type { TextFilterSummary, TextLineSlice } from '../../types/engine';
+import type { TextLineEnding } from '../../generated/text';
 import {
   findMatchingBracketInLines,
   type BracketPairMatch,
@@ -66,6 +67,8 @@ export interface TextLineViewportProps {
   >;
   bookmarks: LogBookmarkItem[];
   wrap: boolean;
+  showWhitespace?: boolean;
+  lineEnding?: TextLineEnding;
   onFocusLine: (line: TextLineSlice) => void;
   onInspectLine: (line: TextLineSlice) => void;
   onLoadMoreLine?: (line: TextLineSlice) => void;
@@ -86,8 +89,68 @@ const RAINBOW_CSV_COLORS = [
   'var(--ov-syn-attr)',
 ];
 
-function renderRainbowCsvLine(line: string, delimiter: string, keyPrefix: string) {
-  if (!line || line.length > 2048) return line;
+const MAX_WHITESPACE_DECORATE_CHARS = 4096;
+
+/**
+ * Wraps spaces and tabs in CSS pseudo-element marker spans (`::before`) without
+ * inserting replacement characters into DOM textContent, preserving exact copy,
+ * search highlights, and byte coordinates.
+ */
+function renderWhitespaceText(text: string, keyPrefix: string, enabled: boolean) {
+  if (!enabled || !text || text.length > MAX_WHITESPACE_DECORATE_CHARS) return text;
+  if (!/[ \t]/.test(text)) return text;
+  const parts: Array<string | { ch: ' ' | '\t'; idx: number }> = [];
+  let buf = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t') {
+      if (buf) {
+        parts.push(buf);
+        buf = '';
+      }
+      parts.push({ ch, idx: i });
+    } else {
+      buf += ch;
+    }
+  }
+  if (buf) parts.push(buf);
+  return parts.map((p, idx) =>
+    typeof p === 'string' ? (
+      p
+    ) : (
+      <span
+        key={`${keyPrefix}-ws-${p.idx}-${idx}`}
+        className={p.ch === '\t' ? 'ov-ws-tab' : 'ov-ws-space'}
+        data-ws={p.ch === '\t' ? 'tab' : 'space'}
+      >
+        {p.ch}
+      </span>
+    ),
+  );
+}
+
+function lineEndingBadgeLabel(lineEnding: TextLineEnding | undefined): string | null {
+  switch (lineEnding) {
+    case 'lf':
+      return 'LF';
+    case 'crlf':
+      return 'CRLF';
+    case 'cr':
+      return 'CR';
+    case 'mixed':
+      return 'EOL';
+    default:
+      return null;
+  }
+}
+
+function renderRainbowCsvLine(
+  line: string,
+  delimiter: string,
+  keyPrefix: string,
+  showWhitespace = false,
+) {
+  if (!line || line.length > 2048) return renderWhitespaceText(line, keyPrefix, showWhitespace);
   const parts: Array<{ text: string; col: number; isDelim?: boolean }> = [];
   let inQuotes = false;
   let col = 0;
@@ -106,11 +169,11 @@ function renderRainbowCsvLine(line: string, delimiter: string, keyPrefix: string
   if (start < line.length) {
     parts.push({ text: line.slice(start), col });
   }
-  if (parts.length <= 1) return line;
+  if (parts.length <= 1) return renderWhitespaceText(line, keyPrefix, showWhitespace);
   return parts.map((p, idx) =>
     p.isDelim ? (
       <span key={`${keyPrefix}-d-${idx}`} className="opacity-45">
-        {p.text}
+        {renderWhitespaceText(p.text, `${keyPrefix}-dt-${idx}`, showWhitespace)}
       </span>
     ) : (
       <span
@@ -118,7 +181,7 @@ function renderRainbowCsvLine(line: string, delimiter: string, keyPrefix: string
         data-csv-col={p.col % RAINBOW_CSV_COLORS.length}
         style={{ color: RAINBOW_CSV_COLORS[p.col % RAINBOW_CSV_COLORS.length] }}
       >
-        {p.text}
+        {renderWhitespaceText(p.text, `${keyPrefix}-ct-${idx}`, showWhitespace)}
       </span>
     ),
   );
@@ -147,9 +210,10 @@ function renderWithWordOccurrences(
   lang: SyntaxLanguage | null,
   keyPrefix: string,
   bracketCtx?: BracketRenderContext,
+  showWhitespace = false,
 ) {
   if (!word || word.length < 2 || !text || text.length > 2048) {
-    return renderSyntaxTokens(text, lang, keyPrefix, bracketCtx);
+    return renderSyntaxTokens(text, lang, keyPrefix, bracketCtx, showWhitespace);
   }
   const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`(?<![A-Za-z0-9_$])${escaped}(?![A-Za-z0-9_$])`, 'g');
@@ -162,7 +226,7 @@ function renderWithWordOccurrences(
     last = m.index + m[0].length;
   }
   if (pieces.length === 0) {
-    return renderSyntaxTokens(text, lang, keyPrefix, bracketCtx);
+    return renderSyntaxTokens(text, lang, keyPrefix, bracketCtx, showWhitespace);
   }
   if (last < text.length) pieces.push({ text: text.slice(last), hit: false, offset: last });
   return pieces.map((p, idx) => {
@@ -175,17 +239,17 @@ function renderWithWordOccurrences(
         data-testid="word-occurrence-hit"
         className="ov-word-occ rounded-xs"
       >
-        {renderSyntaxTokens(p.text, lang, `${keyPrefix}-wi-${idx}`, subCtx)}
+        {renderSyntaxTokens(p.text, lang, `${keyPrefix}-wi-${idx}`, subCtx, showWhitespace)}
       </span>
     ) : (
       <span key={`${keyPrefix}-p-${idx}`}>
-        {renderSyntaxTokens(p.text, lang, `${keyPrefix}-pi-${idx}`, subCtx)}
+        {renderSyntaxTokens(p.text, lang, `${keyPrefix}-pi-${idx}`, subCtx, showWhitespace)}
       </span>
     );
   });
 }
 
-function renderIndentGuidesPrefix(line: string, keyPrefix: string) {
+function renderIndentGuidesPrefix(line: string, keyPrefix: string, showWhitespace = false) {
   let i = 0;
   while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
   if (i < 2) return null;
@@ -210,7 +274,7 @@ function renderIndentGuidesPrefix(line: string, keyPrefix: string) {
         data-indent-guide={idx}
         className={idx > 0 || ch === '\t' ? 'ov-indent-guide' : undefined}
       >
-        {ch}
+        {renderWhitespaceText(ch, `${keyPrefix}-igws-${idx}`, showWhitespace)}
       </span>
     )),
     leadLen: i,
@@ -223,8 +287,9 @@ function renderPlainWithBrackets(
   tokStartOffset: number,
   keyPrefix: string,
   bracketCtx: BracketRenderContext,
+  showWhitespace = false,
 ) {
-  if (!/[{}[\]]/.test(tokText)) return tokText;
+  if (!/[{}[\]]/.test(tokText)) return renderWhitespaceText(tokText, keyPrefix, showWhitespace);
   const parts: Array<string | { ch: string; absOffset: number }> = [];
   let buf = '';
   for (let c = 0; c < tokText.length; c += 1) {
@@ -241,7 +306,13 @@ function renderPlainWithBrackets(
   }
   if (buf) parts.push(buf);
   return parts.map((p, idx) => {
-    if (typeof p === 'string') return <span key={`${keyPrefix}-t-${idx}`}>{p}</span>;
+    if (typeof p === 'string') {
+      return (
+        <span key={`${keyPrefix}-t-${idx}`}>
+          {renderWhitespaceText(p, `${keyPrefix}-tws-${idx}`, showWhitespace)}
+        </span>
+      );
+    }
     const m = bracketCtx.matched;
     const isMatched =
       m !== null &&
@@ -269,11 +340,15 @@ function renderSyntaxTokens(
   lang: SyntaxLanguage | null,
   keyPrefix: string,
   bracketCtx?: BracketRenderContext,
+  showWhitespace = false,
 ) {
-  if (!lang || !text) return text;
+  if (!text) return text;
+  if (!lang) return renderWhitespaceText(text, keyPrefix, showWhitespace);
   const tokens = tokenizeSyntaxLine(text, lang);
   const enableBrackets = Boolean(bracketCtx && BRACKET_LANGS.has(lang));
-  if (!enableBrackets && tokens.length === 1 && tokens[0].kind === 'plain') return text;
+  if (!enableBrackets && tokens.length === 1 && tokens[0].kind === 'plain') {
+    return renderWhitespaceText(text, keyPrefix, showWhitespace);
+  }
   let offset = 0;
   return tokens.map((tok, idx) => {
     const tokStart = (bracketCtx?.baseOffset ?? 0) + offset;
@@ -282,16 +357,24 @@ function renderSyntaxTokens(
     if (enableBrackets && bracketCtx && tok.kind === 'plain' && /[{}[\]]/.test(tok.text)) {
       return (
         <span key={`${keyPrefix}-${idx}`}>
-          {renderPlainWithBrackets(tok.text, tokStart, `${keyPrefix}-${idx}`, bracketCtx)}
+          {renderPlainWithBrackets(
+            tok.text,
+            tokStart,
+            `${keyPrefix}-${idx}`,
+            bracketCtx,
+            showWhitespace,
+          )}
         </span>
       );
     }
     return st ? (
       <span key={`${keyPrefix}-${idx}`} data-syn={tok.kind} style={st}>
-        {tok.text}
+        {renderWhitespaceText(tok.text, `${keyPrefix}-s-${idx}`, showWhitespace)}
       </span>
     ) : (
-      <span key={`${keyPrefix}-${idx}`}>{tok.text}</span>
+      <span key={`${keyPrefix}-${idx}`}>
+        {renderWhitespaceText(tok.text, `${keyPrefix}-p-${idx}`, showWhitespace)}
+      </span>
     );
   });
 }
@@ -317,6 +400,8 @@ export function TextLineViewport({
   expandedLines,
   bookmarks,
   wrap,
+  showWhitespace = false,
+  lineEnding,
   onFocusLine,
   onInspectLine,
   onLoadMoreLine,
@@ -624,7 +709,7 @@ export function TextLineViewport({
                           }
                           className="rounded-xs text-inherit"
                         >
-                          {seg.text}
+                          {renderWhitespaceText(seg.text, `m-${idx}`, showWhitespace)}
                         </mark>
                       ) : seg.kind === 'rule' && seg.slot !== undefined ? (
                         <mark
@@ -636,16 +721,28 @@ export function TextLineViewport({
                           }}
                           className="rounded-xs px-0.5"
                         >
-                          {seg.text}
+                          {renderWhitespaceText(seg.text, `r-${idx}`, showWhitespace)}
                         </mark>
                       ) : (
                         <span key={idx}>
-                          {renderWithWordOccurrences(seg.text, selectedWord, syntaxLang, `s-${idx}`)}
+                          {renderWithWordOccurrences(
+                            seg.text,
+                            selectedWord,
+                            syntaxLang,
+                            `s-${idx}`,
+                            undefined,
+                            showWhitespace,
+                          )}
                         </span>
                       ),
                     )
                   : csvDelimiter
-                    ? renderRainbowCsvLine(effectiveText, csvDelimiter, `csv-${line.line_number}`)
+                    ? renderRainbowCsvLine(
+                        effectiveText,
+                        csvDelimiter,
+                        `csv-${line.line_number}`,
+                        showWhitespace,
+                      )
                     : (() => {
                         const showGuides =
                           syntaxLang !== null &&
@@ -653,7 +750,11 @@ export function TextLineViewport({
                           syntaxLang !== 'diff' &&
                           syntaxLang !== 'ignore';
                         const guided = showGuides
-                          ? renderIndentGuidesPrefix(effectiveText, `l-${line.line_number}`)
+                          ? renderIndentGuidesPrefix(
+                              effectiveText,
+                              `l-${line.line_number}`,
+                              showWhitespace,
+                            )
                           : null;
                         const bracketCtx: BracketRenderContext | undefined =
                           syntaxLang && BRACKET_LANGS.has(syntaxLang)
@@ -676,6 +777,7 @@ export function TextLineViewport({
                                 bracketCtx
                                   ? { ...bracketCtx, baseOffset: guided.leadLen }
                                   : undefined,
+                                showWhitespace,
                               )}
                             </>
                           );
@@ -686,9 +788,19 @@ export function TextLineViewport({
                           syntaxLang,
                           `l-${line.line_number}`,
                           bracketCtx,
+                          showWhitespace,
                         );
                       })()}
                 </span>
+                {showWhitespace && !effectiveTruncated && lineEndingBadgeLabel(lineEnding) && (
+                  <span
+                    aria-hidden="true"
+                    data-testid="ws-eol-marker"
+                    className="ov-ws-eol font-mono"
+                  >
+                    {lineEndingBadgeLabel(lineEnding)}
+                  </span>
+                )}
                 {effectiveTruncated && (
                   <>
                     <button

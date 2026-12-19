@@ -449,6 +449,47 @@ body,
   border-inline-start: 1px solid var(--ov-border-subtle);
 }
 
+.ov-ws-space,
+.ov-ws-tab {
+  position: relative;
+}
+
+.ov-ws-space::before {
+  content: '·';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  text-align: center;
+  color: var(--ov-muted);
+  opacity: 0.55;
+}
+
+.ov-ws-tab::before {
+  content: '→';
+  position: absolute;
+  inset-inline-start: 0;
+  pointer-events: none;
+  user-select: none;
+  color: var(--ov-muted);
+  opacity: 0.55;
+}
+
+.ov-ws-eol {
+  display: inline-block;
+  margin-inline-start: 0.35em;
+  padding-inline: 0.25em;
+  border-radius: 2px;
+  font-size: 0.72em;
+  line-height: 1.25;
+  vertical-align: middle;
+  color: var(--ov-muted);
+  border: 1px solid var(--ov-border-subtle);
+  opacity: 0.75;
+  pointer-events: none;
+  user-select: none;
+}
+
 .ov-word-occ {
   background: var(--ov-accent-soft);
   box-shadow: inset 0 0 0 1px var(--ov-border);

@@ -67,6 +67,7 @@ export interface TextViewerControlsProps {
   filtered?: boolean;
   info: TextDocumentInfo | null;
   wrap: boolean;
+  showWhitespace?: boolean;
   viewMode: TextViewMode;
   mdWidthMode: MarkdownWidthMode;
   isJsonFile: boolean;
@@ -94,6 +95,7 @@ export interface TextViewerControlsProps {
   encodingModified: boolean;
   detectedEncoding: string | null;
   onToggleWrap: () => void;
+  onToggleWhitespace?: () => void;
   onToggleMarkdown: () => void;
   onMdWidthChange: (mode: MarkdownWidthMode) => void;
   onToggleCsvTable: () => void;
@@ -119,6 +121,7 @@ export function TextViewerControls({
   filtered = false,
   info,
   wrap,
+  showWhitespace = false,
   viewMode,
   mdWidthMode,
   isJsonFile,
@@ -146,6 +149,7 @@ export function TextViewerControls({
   encodingModified,
   detectedEncoding,
   onToggleWrap,
+  onToggleWhitespace,
   onToggleMarkdown,
   onMdWidthChange,
   onToggleCsvTable,
@@ -416,6 +420,19 @@ export function TextViewerControls({
               <span>{t('text_viewer.goto_toggle')}</span>
               <kbd className="ov-kbd">Ctrl+G</kbd>
             </button>
+            {isSourceView && onToggleWhitespace && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={showWhitespace}
+                data-testid="whitespace-toggle-btn"
+                onClick={() => runMenuAction(onToggleWhitespace)}
+                className={`ov-menu-item justify-between gap-3 ${showWhitespace ? 'ov-menu-item-active' : ''}`}
+              >
+                <span>{t('text_viewer.whitespace_toggle')}</span>
+                {showWhitespace && <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>}
+              </button>
+            )}
             {adaptiveCaps.showFoldStacks && (
               <button
                 type="button"

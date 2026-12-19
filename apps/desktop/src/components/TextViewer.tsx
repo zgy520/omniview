@@ -162,6 +162,7 @@ export function TextViewer({
   const [lines, setLines] = useState<TextLineSlice[]>([]);
   const [startLine, setStartLine] = useState<number>(initialLine);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
+  const [showWhitespace, setShowWhitespace] = useState<boolean>(savedView?.showWhitespace ?? false);
   const [fontSize, setFontSize] = useState<number>(savedView?.fontSize ?? DEFAULT_FONT_SIZE);
   const fontSizeRef = useRef<number>(fontSize);
   fontSizeRef.current = fontSize;
@@ -407,6 +408,7 @@ export function TextViewer({
   const latestStateRef = useRef({
     startLine,
     wrap,
+    showWhitespace,
     fontSize,
     viewMode,
     firstLine: lines[0] ?? null,
@@ -444,6 +446,7 @@ export function TextViewer({
   latestStateRef.current = {
     startLine: recordView ? csvTop?.line ?? startLine : firstMatch?.line_number ?? startLine,
     wrap,
+    showWhitespace,
     fontSize,
     viewMode,
     firstLine: recordView && csvTop ? { line_number: csvTop.line, byte_offset: csvTop.byte_offset,
@@ -796,6 +799,7 @@ export function TextViewer({
 
     setStartLine(restoredLine);
     setWrap(restoredWrap);
+    setShowWhitespace(Boolean(currentSavedView?.showWhitespace));
     setFontSize(restoredFontSize);
     setViewMode(restoredMode);
     setSelectedWord('');
@@ -1013,6 +1017,7 @@ export function TextViewer({
       startLine: sharedStartLine,
       colStart: 0,
       wrap: snapshot.wrap,
+      showWhitespace: snapshot.showWhitespace,
       fontSize: snapshot.fontSize,
       viewMode: snapshot.viewMode,
       encodingOverride: snapshot.encodingOverride,
@@ -1408,6 +1413,7 @@ export function TextViewer({
     focusedLine,
     tail.tailEnabled,
     forceLogMode,
+    showWhitespace,
     richViews.mdTocOpen,
     richViews.mdWidthMode,
     richViews.mdReaderAnchor,
@@ -2110,6 +2116,12 @@ export function TextViewer({
         keywords: 'wrap line word',
         run: () => { progress.accept(); setWrap((w) => !w); },
       });
+      cmds.push({
+        id: 'text-toggle-whitespace',
+        label: t('text_viewer.whitespace_toggle'),
+        keywords: 'whitespace invisible space tab eol crlf lf',
+        run: () => { progress.accept(); setShowWhitespace((v) => !v); },
+      });
       if (adaptiveCaps.showTail) {
         cmds.push({
           id: 'text-tail',
@@ -2194,6 +2206,7 @@ export function TextViewer({
         filtered={searchFilter.isFilterActive}
         info={info}
         wrap={wrap}
+        showWhitespace={showWhitespace}
         viewMode={viewMode}
         mdWidthMode={richViews.mdWidthMode}
         isJsonFile={richViews.isJsonFile}
@@ -2225,6 +2238,7 @@ export function TextViewer({
         encodingModified={encodingModified}
         detectedEncoding={detectedEncoding}
         onToggleWrap={() => { progress.accept(); setWrap((w) => !w); }}
+        onToggleWhitespace={() => { progress.accept(); setShowWhitespace((v) => !v); }}
         onToggleMarkdown={() => {
           const action = progress.reserve();
           void richViews.handleToggleMarkdown(() => progress.accept(action));
@@ -2571,6 +2585,8 @@ export function TextViewer({
                       expandedLines={expandedLines}
                       bookmarks={bookmarkSuite.bookmarks}
                       wrap={wrap}
+                      showWhitespace={showWhitespace}
+                      lineEnding={info?.line_ending}
                       onFocusLine={setFocusedLine}
                       onInspectLine={setInspectedLine}
                       onLoadMoreLine={(line) => void handleLoadMoreLine(line)}

@@ -565,7 +565,8 @@
     "csv_numbers_mixed": "Cette colonne mélange 1,234.56 et 1.234,56. {count, number} valeur(s) non comptée(s). Choisissez un format de nombre.",
     "csv_stats_pending": "Calcul de la colonne…",
     "csv_sort_fallback": "Hors ordre linguistique",
-    "csv_sort_fallback_tooltip": "Ce système ne fournit pas de règles de tri pour la langue de l'interface. Le texte est trié par code de caractère, sans distinction de casse, et les suites de chiffres par valeur."
+    "csv_sort_fallback_tooltip": "Ce système ne fournit pas de règles de tri pour la langue de l'interface. Le texte est trié par code de caractère, sans distinction de casse, et les suites de chiffres par valeur.",
+    "whitespace_toggle": "Afficher les espaces"
   },
   "image_viewer": {
     "prev": "Précédent",
