@@ -740,25 +740,25 @@ WS-01 只记录设计。可见集合、跨窗通信、编号分配、新快照�
 <a id="resource-status"></a>
 ### 3.4 统一资源状态与内容版本（ADR-009）
 
-**目标契约（Accepted）**，详见 [ADR-009](adr/009-resource-status-and-content-version.md)。当前 `doc_open` 返回打开时的元数据和已知身份，`LiveResourceStat` 提供大小及可选的创建、修改时间。以下查询尚未注册，现行 `doc_open`、`doc_invoke`、事件、FFI 和存储格式均不变。
+**契约（Accepted）**，详见 [ADR-009](adr/009-resource-status-and-content-version.md)。`doc_get_resource_status` 已注册并实现；FILE-01 于 2026-12-19 验收核查未通过后完成最小修复，待复验与 Windows 实机确认，未验收。
 
-拟由无头引擎提供通用只读命令 `doc_get_resource_status(doc_id, request_id) → Result<ResourceStatus, AppError>`。只接受调用方有权访问的活动会话和引擎内唯一的非零请求号，适用 [§3.1](#engine-dispatch) 的取消规则。不得接受 URI、路径或客户端提供的基线。前端按请求上下文关联响应；授权在准入与交付时均须有效。
+无头引擎提供通用只读命令 `doc_get_resource_status(doc_id, request_id) → Result<ResourceStatus, AppError>`。只接受调用方有权访问的活动会话和引擎内唯一的非零请求号，适用 [§3.1](#engine-dispatch) 的取消规则。不得接受 URI、路径或客户端提供的基线。前端按请求上下文关联响应；授权在准入与交付时均须有效。
 
 | 目标响应字段 | 语义及约束 |
 | --- | --- |
 | `doc_id`、`content_generation` | 本次比较所针对的已接管会话和内容代次，合起来标识基线。查询本身不推进代次。不能用来证明外部文件仍未变化。 |
 | `availability` | 本次来源元数据的可用性。`Available` 观察成功，`Missing` 明确不存在，`AccessDenied` 明确拒绝，`TemporarilyUnavailable` 已知暂时不可用，`Unsupported` 来源不支持该检查，`Unknown` 原因未明。 |
 | `read_access` | 正文访问证据，使用同组状态值。未探测为 `Unknown`，不能从元数据成功推导可读，也不为填充此字段额外读取正文。 |
-| `size_bytes`、`modified_at`、`created_at` | 本次观测来源的字节数和 UTC Unix 时间（拟按毫秒展示），未知为 `null`，零长度为 0。内部保留来源时间精度，不用展示值比较版本。数值须能按 §3.1 安全传输，超出安全整数的可选值留空，不截断或舍入为精确字节数。 |
+| `size_bytes`、`modified_at`、`created_at` | 本次观测来源的字节数和 UTC Unix 时间（毫秒），未知为 `null`，零长度为 0。内部保留来源时间精度，不用展示值比较版本。数值须能按 §3.1 安全传输，超出安全整数的可选值留空，不截断或舍入为精确字节数。 |
 | `capabilities` | 声明来源是否支持实时状态、固定快照、有界采样、对象身份、可靠内容版本。描述支持的能力，不代表本次已取得相应证据。 |
 | `change` | 相对基线的结论：`NoChangeObserved`、`Modified`、`Replaced`、`MetadataChanged` 或 `Indeterminate`。证据优先级见 [ADR-009 §3](adr/009-resource-status-and-content-version.md#comparison)。 |
 | `continuity_verified` | 仅当有可靠证据证明本次观察与基线对应相同内容、未发生已知对象替换时为真。弱证据一致、来源不可查、采样漂移均为假。即使为真，也须在复用时核对实际读取对象、配置和授权。 |
 
 对象身份 `object_identity` 与来源版本 `source_revision` 为引擎内部可选证据，仅在来源承诺的范围内比较。`file_id`、`canonical_key` 仍按现有身份流程维护。响应不暴露原生句柄、底层对象标识、路径、正文、凭证或原始系统错误。固定快照本身为唯一来源时报告该快照；gzip 等派生视图查询原件。
 
-**失败与隔离**：来源探测失败仍可返回结构化观察，缺少可比证据时变化为 `Indeterminate`。无效会话、调用未授权、取消、过载和超时走现有操作错误或取消通道，不伪造文件状态。引擎按文档和内容代次合并兼容检查，逐请求取消；提交与交付时拒绝失效结果。查询不改阅读基线、历史、授权或缓存归属，也不自行触发重载。
+**失败与隔离**：来源探测失败仍可返回结构化观察，缺少可比证据时变化为 `Indeterminate`；cached-only 大小/时间不冒充实时观察，对外为 `null`。无效会话、调用未授权、取消、过载和超时走现有操作错误或取消通道，不伪造文件状态。引擎按文档、内容代次与权限/校验策略合并兼容检查，逐请求取消；关闭登记与会话查找原子化，交付时拒绝旧观察序号与失效结果。桌面壳按文档归属授权（拥有文档的副窗可查），`request_cancel` 仅限调用窗口的请求号分段。查询不改阅读基线、历史、授权或缓存归属，也不自行触发重载。打开基线仅在打开前、指纹读取器、打开后三方观察强绑定（同对象身份或同字节证明版本）时稳定；弱证据不授权连续读取，独立快照仍可读。
 
-实现前确认 DTO 字段编码、错误映射和并发预算，再按 [ADR-005](adr/005-rust-owned-ipc-contracts.md) 从 Rust 生成客户端类型并验证。常规查询不读正文，按需快速采样上限 128 KiB，不同步扫描整份大文件。
+DTO 已按 [ADR-005](adr/005-rust-owned-ipc-contracts.md) 从 Rust 生成客户端类型。常规查询不读正文，按需快速采样上限 128 KiB，不同步扫描整份大文件。完整哈希分类（以已绑定完整摘要判定中段改写）延期：查询不得发起全量哈希、观察不携带当前完整摘要，现行保守返回 `Indeterminate`。
 
 ---
 

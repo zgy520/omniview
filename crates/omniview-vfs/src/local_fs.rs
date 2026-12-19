@@ -346,10 +346,10 @@ impl LocalFileHandle {
             let mut key = Vec::with_capacity(16);
             key.extend_from_slice(&meta.dev().to_le_bytes());
             key.extend_from_slice(&meta.ino().to_le_bytes());
-            return Some(ObjectIdentity {
+            Some(ObjectIdentity {
                 scope: "unix_dev_ino".to_string(),
                 key,
-            });
+            })
         }
         #[cfg(not(unix))]
         {

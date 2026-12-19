@@ -370,7 +370,7 @@ describe('document commands through the real client, engine and SQLite', () => {
       doc_id: doc.doc_id,
       content_generation: 1,
       availability: 'available',
-      read_access: 'unknown',
+      read_access: 'available',
       change: 'no_change_observed',
       continuity_verified: false,
     });

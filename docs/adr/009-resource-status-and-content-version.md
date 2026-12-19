@@ -1,7 +1,7 @@
 # 009. 统一资源状态与内容版本
 
 - **状态**：Accepted（2026-12-17，用户验收统一资源状态与内容版本设计。20 个场景作为实现验收依据，运行时方案另行确认）。
-- **范围**：[FILE-01](../phase1-roadmap.md#file-01)，核对基线 `ff71435`。本文定义只读查询及版本边界。字段与错误语义见[架构契约 §3.4](../architecture.md#resource-status)，未发布新命令。
+- **范围**：[FILE-01](../phase1-roadmap.md#file-01)，核对基线 `ff71435`。本文定义只读查询及版本边界。字段与错误语义见[架构契约 §3.4](../architecture.md#resource-status)；`doc_get_resource_status` 已发布实现，2026-12-19 验收核查未通过后完成最小修复，待复验/待实机。
 - **前置决策**：[ADR-008](008-workspace-and-document-session-model.md#scenarios) 场景 13、21、25、31、32。接口落地遵守 [ADR-005](005-rust-owned-ipc-contracts.md)。
 
 ## 1. 决策与取舍

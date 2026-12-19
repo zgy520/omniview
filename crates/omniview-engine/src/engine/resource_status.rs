@@ -118,6 +118,9 @@ fn observations_consistent(a: &ResourceObservation, b: &ResourceObservation) -> 
 /// same scope: a restricted caller must never receive a result produced for
 /// a differently-authorized caller (ADR-009 scenario 19).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+// `Restricted` is exercised by tests and reserved for a future
+// differently-authorized caller; coalescing separation is already enforced.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) enum ProbePolicy {
     DocumentOwner,
     Restricted,
