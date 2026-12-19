@@ -576,7 +576,9 @@
     "csv_sort_fallback": "Hors ordre linguistique",
     "csv_sort_fallback_tooltip": "Ce système ne fournit pas de règles de tri pour la langue de l'interface. Le texte est trié par code de caractère, sans distinction de casse, et les suites de chiffres par valeur.",
     "whitespace_toggle": "Afficher les espaces",
-    "md_large_notice": "Document Markdown volumineux tronqué à la limite d’index ; passez en vue source pour tout consulter."
+    "md_large_notice": "Document Markdown volumineux tronqué à la limite d’index ; passez en vue source pour tout consulter.",
+    "md_chunked_mode": "Vue par blocs",
+    "md_preview_mode": "Aperçu"
   },
   "image_viewer": {
     "prev": "Précédent",

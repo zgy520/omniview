@@ -252,7 +252,7 @@
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
 | MD-01 | P0 / 大 | 核心已实现，待验收 | **分段模型与稳定定位**。已验收 [ADR-014](adr/014-chunked-document-blocks-and-positioning.md) 并实现 `crates/omniview-viewer-text/src/markdown/chunk.rs`（顶层块边界不拆围栏/表格/列表/公式、全篇标题/slug 索引、跨块引用/脚注/宏注入且保持 `data-source-line` 精确一致、`CancelToken` 取消与硬上限）。 | — |
-| MD-02 | P1 / 大 | 核心与组件已实现，待验收 | **分段懒渲染到文末**。已接通 `text.md_index` / `text.md_render_chunk` IPC、契约类型、`textClient` 及独立 `MarkdownChunkedView.tsx`（视口+overscan 懒加载、8 MiB LRU、`render_epoch` 防串页、超限说明）；`MarkdownChunkedView` 与 `docChunkWindow.ts` 均已通过单测，待后续在 `MarkdownViewerPane` 中按阈值自动切换并做实机验收。 | MD-01 |
+| MD-02 | P1 / 大 | 已接入视图，待验收 | **分段懒渲染到文末**。已接通 `text.md_index` / `text.md_render_chunk` IPC、`textClient`、`MarkdownChunkedView.tsx` 并在 `MarkdownViewerPane` 截断横幅内提供一键切换分段浏览/返回预览（保留小文档直读与源码切换，视口+overscan 懒加载、8 MiB LRU、`render_epoch` 防串页、七语齐全）；待实机复测。 | MD-01 |
 | MD-03 | P1 / 中 | 待开发 | **跨段导航、查找与恢复**。目录、页内链接、查找能加载未挂载段并高亮，返回、重排和重启落回原段；打印不静默漏掉未挂载部分。 | MD-02 |
 
 <a id="data"></a>

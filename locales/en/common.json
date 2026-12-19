@@ -576,7 +576,9 @@
     "csv_sort_fallback": "Not in language order",
     "csv_sort_fallback_tooltip": "No sorting rules for the interface language are available on this system. Text is ordered by character code, ignoring letter case, with digit runs by value.",
     "whitespace_toggle": "Show Whitespace",
-    "md_large_notice": "Large Markdown document truncated at index limit; switch to source view to inspect the full file."
+    "md_large_notice": "Large Markdown document truncated at index limit; switch to source view to inspect the full file.",
+    "md_chunked_mode": "Chunked view",
+    "md_preview_mode": "Preview"
   },
   "image_viewer": {
     "prev": "Prev",

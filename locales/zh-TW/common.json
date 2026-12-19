@@ -576,7 +576,9 @@
     "csv_sort_fallback": "未依語言規則排序",
     "csv_sort_fallback_tooltip": "目前系統沒有介面語言的排序規則。文字依字元編碼排序（忽略大小寫，連續數字依數值）。",
     "whitespace_toggle": "顯示空白字元",
-    "md_large_notice": "大 Markdown 文件已觸達分段索引上限，請切換原始碼檢視查看完整內容。"
+    "md_large_notice": "大 Markdown 文件已觸達分段索引上限，請切換原始碼檢視查看完整內容。",
+    "md_chunked_mode": "分段瀏覽",
+    "md_preview_mode": "返回預覽"
   },
   "image_viewer": {
     "prev": "上一張",

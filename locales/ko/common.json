@@ -576,7 +576,9 @@
     "csv_sort_fallback": "언어 순서가 아님",
     "csv_sort_fallback_tooltip": "이 시스템에는 표시 언어의 정렬 규칙이 없습니다. 텍스트는 문자 코드 순서(대소문자 무시, 연속된 숫자는 값 기준)로 정렬됩니다.",
     "whitespace_toggle": "공백 문자 표시",
-    "md_large_notice": "대용량 Markdown 문서가 인덱스 한도에서 잘렸습니다. 전체 내용은 소스 보기에서 확인하세요."
+    "md_large_notice": "대용량 Markdown 문서가 인덱스 한도에서 잘렸습니다. 전체 내용은 소스 보기에서 확인하세요.",
+    "md_chunked_mode": "분할 보기",
+    "md_preview_mode": "미리보기로 돌아가기"
   },
   "image_viewer": {
     "prev": "이전",

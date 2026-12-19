@@ -28,6 +28,7 @@ import {
   registerViewerKeyHandler,
 } from '../../utils/shortcut';
 import { MarkdownTocPanel, type MarkdownTocItem } from './MarkdownTocPanel';
+import { MarkdownChunkedView } from './MarkdownChunkedView';
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import { resolveMarkdownAnchor } from './utils/markdownAnchors';
 import {
@@ -221,7 +222,12 @@ export function MarkdownViewerPane({
   const [tocFilter, setTocFilter] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
   const [isTruncatedLarge, setIsTruncatedLarge] = useState(false);
+  const [chunkedMode, setChunkedMode] = useState(false);
   const [previewLineCount, setPreviewLineCount] = useState(2000);
+
+  useEffect(() => {
+    setChunkedMode(false);
+  }, [docId]);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt: string } | null>(null);
   const lightboxRef = useRef<HTMLDivElement | null>(null);
   const lightboxCloseRef = useRef<HTMLButtonElement | null>(null);
@@ -1234,16 +1240,27 @@ export function MarkdownViewerPane({
           className="flex items-center justify-between gap-2 border-b border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
         >
           <span>{t('text_viewer.md_large_truncated_hint', { count: previewLineCount })}</span>
-          {onSwitchToSource && (
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
-              data-testid="md-truncated-switch-source-btn"
-              onClick={onSwitchToSource}
-              className="ov-btn-ghost border border-[var(--ov-border)] px-2 text-[11px]"
+              data-testid="md-open-chunked-btn"
+              aria-pressed={chunkedMode}
+              onClick={() => setChunkedMode((prev) => !prev)}
+              className={`ov-btn-ghost border border-[var(--ov-border)] px-2 text-[11px] ${chunkedMode ? 'ov-btn-ghost-active' : ''}`}
             >
-              {t('text_viewer.mode_source')}
+              {chunkedMode ? t('text_viewer.md_preview_mode') : t('text_viewer.md_chunked_mode')}
             </button>
-          )}
+            {onSwitchToSource && (
+              <button
+                type="button"
+                data-testid="md-truncated-switch-source-btn"
+                onClick={onSwitchToSource}
+                className="ov-btn-ghost border border-[var(--ov-border)] px-2 text-[11px]"
+              >
+                {t('text_viewer.mode_source')}
+              </button>
+            )}
+          </div>
         </div>
       )}
       {remoteImageCount > 0 && blockedRemoteCount > 0 && (
@@ -1337,23 +1354,27 @@ export function MarkdownViewerPane({
             onJump={handleJumpHeading}
           />
         )}
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          onContextMenu={handleReaderContextMenu}
-          className="min-h-0 min-w-0 flex-1 overflow-auto px-9 py-6"
-        >
-          <article
-            ref={articleRef}
-            data-testid="md-article"
-            data-ov-print-root=""
-            className={`ov-markdown mx-auto ${widthClass}${longDocument ? ' ov-md-long' : ''}`}
-            style={{ fontSize: `${fontSize}px` }}
-            onMouseOver={handleArticleMouseOver}
-            onMouseLeave={() => setHoverHref(null)}
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
-        </div>
+        {chunkedMode ? (
+          <MarkdownChunkedView docId={docId} />
+        ) : (
+          <div
+            ref={scrollRef}
+            onScroll={handleScroll}
+            onContextMenu={handleReaderContextMenu}
+            className="min-h-0 min-w-0 flex-1 overflow-auto px-9 py-6"
+          >
+            <article
+              ref={articleRef}
+              data-testid="md-article"
+              data-ov-print-root=""
+              className={`ov-markdown mx-auto ${widthClass}${longDocument ? ' ov-md-long' : ''}`}
+              style={{ fontSize: `${fontSize}px` }}
+              onMouseOver={handleArticleMouseOver}
+              onMouseLeave={() => setHoverHref(null)}
+              dangerouslySetInnerHTML={{ __html: html }}
+            />
+          </div>
+        )}
       </div>
 
       {/* Bottom 2px reading progress bar; written directly on scroll (see setProgress). */}

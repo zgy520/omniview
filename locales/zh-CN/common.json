@@ -576,7 +576,9 @@
     "csv_sort_fallback": "未按语言规则排序",
     "csv_sort_fallback_tooltip": "当前系统没有界面语言的排序规则。文本按字符编码排序（忽略大小写，连续数字按数值）。",
     "whitespace_toggle": "显示空白字符",
-    "md_large_notice": "大 Markdown 文档已触达分段索引上限，请切换源码视图查看完整内容。"
+    "md_large_notice": "大 Markdown 文档已触达分段索引上限，请切换源码视图查看完整内容。",
+    "md_chunked_mode": "分段浏览",
+    "md_preview_mode": "返回预览"
   },
   "image_viewer": {
     "prev": "上一张",

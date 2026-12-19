@@ -576,7 +576,9 @@
     "csv_sort_fallback": "言語の並び順ではありません",
     "csv_sort_fallback_tooltip": "このシステムには表示言語の並べ替え規則がありません。文字は文字コード順（大文字と小文字は区別せず、数字の並びは数値順）で並べています。",
     "whitespace_toggle": "空白文字を表示",
-    "md_large_notice": "大きな Markdown 文書はインデックス上限で切り詰められました。全文はソース表示で確認してください。"
+    "md_large_notice": "大きな Markdown 文書はインデックス上限で切り詰められました。全文はソース表示で確認してください。",
+    "md_chunked_mode": "分割表示",
+    "md_preview_mode": "プレビューに戻る"
   },
   "image_viewer": {
     "prev": "前へ",
