@@ -1489,3 +1489,107 @@ fn ephemeral_memory_resource_is_isolated_from_history_and_released_on_close() {
     drop(engine);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn resource_status_observes_original_file_through_modify_delete_recreate() {
+    let root = std::env::temp_dir().join(format!("omniview_status_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    // Gzip-magic original: the engine baseline observes this original file
+    // handle, not any decompressed snapshot a viewer may hold.
+    let sample = root.join("history.mock");
+    let mut original = vec![0x1f, 0x8b, 0x08];
+    original.resize(2048, b'a');
+    fs::write(&sample, &original).unwrap();
+    let uri = uri_from_local_path(&sample).unwrap();
+
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .register_provider(Arc::new(MockProvider))
+        .build();
+    let opened = engine.doc_open(uri.as_str()).expect("open mock doc");
+
+    let status = engine
+        .doc_get_resource_status(opened.doc_id, 101)
+        .expect("unchanged status");
+    assert_eq!(
+        status.availability,
+        omniview_core::ResourceAvailability::Available
+    );
+    assert_eq!(status.size_bytes, Some(2048));
+
+    // Modify the original (growth): reported Modified, baseline unchanged on
+    // a second query.
+    let mut grown = original.clone();
+    grown.resize(4096, b'b');
+    fs::write(&sample, &grown).unwrap();
+    for request_id in [102, 103] {
+        let status = engine
+            .doc_get_resource_status(opened.doc_id, request_id)
+            .expect("modified status");
+        assert_eq!(status.change, omniview_core::ResourceChange::Modified);
+        assert_eq!(status.size_bytes, Some(4096));
+    }
+
+    // Delete: Missing availability, indeterminate change, no stale size.
+    fs::remove_file(&sample).unwrap();
+    let status = engine
+        .doc_get_resource_status(opened.doc_id, 104)
+        .expect("missing status");
+    assert_eq!(
+        status.availability,
+        omniview_core::ResourceAvailability::Missing
+    );
+    assert_eq!(status.change, omniview_core::ResourceChange::Indeterminate);
+    assert_eq!(status.size_bytes, None);
+
+    // Recreate different content at the same path: never NoChangeObserved.
+    fs::write(&sample, vec![b'z'; 512]).unwrap();
+    let status = engine
+        .doc_get_resource_status(opened.doc_id, 105)
+        .expect("recreated status");
+    assert_eq!(
+        status.availability,
+        omniview_core::ResourceAvailability::Available
+    );
+    assert_ne!(
+        status.change,
+        omniview_core::ResourceChange::NoChangeObserved
+    );
+
+    // IPC boundary errors: invalid request id and unknown doc are structured.
+    let err = engine
+        .doc_get_resource_status(opened.doc_id, 0)
+        .unwrap_err();
+    assert_eq!(err.params["reason"], "invalid_request_id");
+    let err = engine.doc_get_resource_status(999_999, 106).unwrap_err();
+    assert_eq!(err.params["reason"], "unknown_doc_id");
+
+    // Delivery fence: an observation older than the last delivered sequence
+    // is rejected instead of overwriting newer state.
+    {
+        let mut sessions = engine.sessions.lock().unwrap();
+        sessions
+            .get_mut(&opened.doc_id)
+            .unwrap()
+            .baseline
+            .last_obs_seq = u64::MAX;
+    }
+    let err = engine
+        .doc_get_resource_status(opened.doc_id, 107)
+        .unwrap_err();
+    assert_eq!(err.params["reason"], "stale_observation");
+
+    engine.doc_close(opened.doc_id).expect("close");
+    // Closed document rejects status queries.
+    let err = engine
+        .doc_get_resource_status(opened.doc_id, 108)
+        .unwrap_err();
+    assert_eq!(err.params["reason"], "unknown_doc_id");
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}

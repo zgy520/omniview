@@ -607,14 +607,29 @@ pub(super) fn evaluate_status(
 
     let (change, continuity_verified) = classify_change(baseline, &mut obs, cancel)?;
 
+    // Cached-only facts are not live observations and must not be presented
+    // as current size/time; unknown stays null.
+    let cached_only = obs.scope == ObservationScope::Cached;
     Ok(ResourceStatus {
         doc_id,
         content_generation: baseline.content_generation,
         availability: obs.availability,
         read_access: obs.read_access,
-        size_bytes: to_safe_size(obs.size_bytes),
-        modified_at: nanos_to_safe_unix_ms(obs.modified_unix_nanos),
-        created_at: nanos_to_safe_unix_ms(obs.created_unix_nanos),
+        size_bytes: if cached_only {
+            None
+        } else {
+            to_safe_size(obs.size_bytes)
+        },
+        modified_at: if cached_only {
+            None
+        } else {
+            nanos_to_safe_unix_ms(obs.modified_unix_nanos)
+        },
+        created_at: if cached_only {
+            None
+        } else {
+            nanos_to_safe_unix_ms(obs.created_unix_nanos)
+        },
         capabilities: obs.capabilities,
         change,
         continuity_verified,
@@ -1422,6 +1437,76 @@ mod tests {
         restricted.join().unwrap().unwrap();
         assert_eq!(vh.obs_calls.load(Ordering::SeqCst), 2);
         coord.shutdown();
+    }
+
+    #[test]
+    fn growth_truncation_cached_only_no_timestamp_and_access_denied_evidence() {
+        // Growth and truncation to zero are Modified (never safe-append proof).
+        let vh = VirtualHandle::new(2048, Some(100), b'G');
+        let baseline = baseline_for(&vh, 2048, b'G');
+        vh.state.lock().unwrap().obs.size_bytes = Some(4096);
+        let status = evaluate_status(1, &baseline, &CancelToken::new()).unwrap();
+        assert_eq!(status.change, ResourceChange::Modified);
+        assert_eq!(status.size_bytes, Some(4096));
+        vh.state.lock().unwrap().obs.size_bytes = Some(0);
+        let status = evaluate_status(1, &baseline, &CancelToken::new()).unwrap();
+        assert_eq!(status.change, ResourceChange::Modified);
+        assert_eq!(status.size_bytes, Some(0));
+
+        // Access denied is reported as such, never as missing/modified.
+        {
+            let mut st = vh.state.lock().unwrap();
+            st.obs.size_bytes = Some(2048);
+            st.obs.availability = ResourceAvailability::AccessDenied;
+            st.obs.read_access = ResourceAvailability::AccessDenied;
+        }
+        let status = evaluate_status(1, &baseline, &CancelToken::new()).unwrap();
+        assert_eq!(status.availability, ResourceAvailability::AccessDenied);
+        assert_eq!(status.read_access, ResourceAvailability::AccessDenied);
+        assert_eq!(status.change, ResourceChange::Indeterminate);
+
+        // Cached-only size is not a live observation: size/time stay null.
+        {
+            let mut st = vh.state.lock().unwrap();
+            st.obs.scope = ObservationScope::Cached;
+            st.obs.availability = ResourceAvailability::Unsupported;
+            st.obs.read_access = ResourceAvailability::Unknown;
+            st.obs.size_bytes = Some(2048);
+        }
+        let status = evaluate_status(1, &baseline, &CancelToken::new()).unwrap();
+        assert_eq!(status.change, ResourceChange::Indeterminate);
+        assert_eq!(status.size_bytes, None);
+        assert_eq!(status.modified_at, None);
+        assert_eq!(status.created_at, None);
+
+        // Live size with no timestamp: time stays null, size still compares.
+        let vh = VirtualHandle::new(1024, None, b'N');
+        vh.state.lock().unwrap().obs.created_unix_nanos = None;
+        let baseline = baseline_for(&vh, 1024, b'N');
+        let status = evaluate_status(2, &baseline, &CancelToken::new()).unwrap();
+        assert_eq!(status.change, ResourceChange::NoChangeObserved);
+        assert_eq!(status.size_bytes, Some(1024));
+        assert_eq!(status.modified_at, None);
+        assert_eq!(status.created_at, None);
+
+        // Oversized size/time drop to null instead of losing JS precision,
+        // and the serialized status leaks no path/identity/error text.
+        let vh = VirtualHandle::new(
+            omniview_core::JS_MAX_SAFE_INTEGER + 1,
+            Some(u128::MAX),
+            b'J',
+        );
+        let baseline = baseline_for(&vh, omniview_core::JS_MAX_SAFE_INTEGER + 1, b'J');
+        let status = evaluate_status(3, &baseline, &CancelToken::new()).unwrap();
+        assert_eq!(status.size_bytes, None);
+        assert_eq!(status.modified_at, None);
+        let json = serde_json::to_value(&status).unwrap();
+        let text = json.to_string();
+        assert!(json.get("size_bytes").is_some_and(|v| v.is_null()));
+        assert!(!text.contains("virtual"));
+        assert!(!text.contains("win32_file_id"));
+        assert!(json.get("uri").is_none());
+        assert!(json.get("object_identity").is_none());
     }
 
     fn wait_until(mut condition: impl FnMut() -> bool) {
