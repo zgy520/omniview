@@ -1222,5 +1222,16 @@
     "extra_lines": "行数",
     "extra_sheets": "シート",
     "extra_slides": "スライド"
+  },
+  "external_change": {
+    "modified": "このファイルは外部で変更されました。",
+    "replaced": "このファイルは別のファイルに置き換えられました。",
+    "missing": "元の場所にこのファイルが見つかりません。",
+    "access_denied": "このファイルの読み取り権限がありません。",
+    "temporarily_unavailable": "このファイルは一時的にロックまたは利用不可です。",
+    "blocked": "読み込み中にソースが変更されました。安全に続行するには再読み込みしてください。",
+    "reload_failed": "再読み込みに失敗しました。現在の表示を保持します。",
+    "reload": "再読み込み",
+    "ignore": "無視"
   }
 }

@@ -1222,5 +1222,16 @@
     "extra_lines": "줄 수",
     "extra_sheets": "시트",
     "extra_slides": "슬라이드"
+  },
+  "external_change": {
+    "modified": "이 파일이 외부에서 수정되었습니다.",
+    "replaced": "이 파일이 다른 파일로 교체되었습니다.",
+    "missing": "원래 위치에서 이 파일을 찾을 수 없습니다.",
+    "access_denied": "이 파일을 읽을 권한이 없습니다.",
+    "temporarily_unavailable": "이 파일이 일시적으로 잠겨 있거나 사용할 수 없습니다.",
+    "blocked": "읽는 동안 원본 파일이 변경되었습니다. 안전하게 계속하려면 다시 로드하세요.",
+    "reload_failed": "다시 로드하지 못했습니다. 현재 보기를 유지합니다.",
+    "reload": "다시 로드",
+    "ignore": "무시"
   }
 }

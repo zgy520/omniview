@@ -1222,5 +1222,16 @@
     "extra_lines": "行數",
     "extra_sheets": "工作表",
     "extra_slides": "投影片"
+  },
+  "external_change": {
+    "modified": "此檔案已在外部被修改。",
+    "replaced": "此檔案已被其他檔案取代。",
+    "missing": "此檔案在原位置已不存在。",
+    "access_denied": "無權讀取此檔案，權限已變更。",
+    "temporarily_unavailable": "此檔案目前被佔用或暫時無法存取。",
+    "blocked": "讀取時偵測到來源檔案變更，請重新載入以安全繼續。",
+    "reload_failed": "重新載入失敗，保留目前檢視。",
+    "reload": "重新載入",
+    "ignore": "忽略"
   }
 }

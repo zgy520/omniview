@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { engineClient } from '../../services/engineClient';
+import { registerExternalChangeOwner } from '../../services/externalChangeRegistry';
 import type { TextViewMode } from '../../types/text';
 import type { TextDocumentInfo, TextFilterSummary, TextTailPollResponse } from '../../types/engine';
 
@@ -149,6 +150,7 @@ export function useTextTail({
 
   useEffect(() => {
     if (!tailEnabled) return;
+    const unregisterOwner = registerExternalChangeOwner(docId, 'tail');
     let active = true;
     let inFlight = false;
     const timer = window.setInterval(() => {
@@ -169,6 +171,7 @@ export function useTextTail({
     return () => {
       active = false;
       window.clearInterval(timer);
+      unregisterOwner();
     };
   }, [docId, tailEnabled]);
 

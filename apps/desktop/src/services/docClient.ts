@@ -7,6 +7,8 @@ import type {
   DocOpenResponse,
   RecentFileSummary,
 } from '../types/core';
+import { isAppError } from '../utils/appError';
+import { notifySourceChangedBlocked } from './externalChangeRegistry';
 import { isTauriRuntime } from './transport';
 import { invokeCoreCommand } from './coreContractClient';
 
@@ -78,12 +80,24 @@ export const docClient = {
     payload: unknown = null,
     requestId = 0,
   ): Promise<T> {
-    return invoke<T>(CORE_COMMANDS.docInvoke, {
-      docId,
-      action,
-      payload,
-      requestId,
-    });
+    try {
+      return await invoke<T>(CORE_COMMANDS.docInvoke, {
+        docId,
+        action,
+        payload,
+        requestId,
+      });
+    } catch (err) {
+      if (
+        isAppError(err) &&
+        err.params !== null &&
+        typeof err.params === 'object' &&
+        (err.params as Record<string, unknown>).reason === 'source_changed'
+      ) {
+        notifySourceChangedBlocked(docId);
+      }
+      throw err;
+    }
   },
 
   /**

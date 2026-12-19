@@ -11,6 +11,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { AboutModal } from './components/AboutModal';
 import { CommandPalette } from './components/CommandPalette';
+import { ExternalChangeBanner } from './components/ExternalChangeBanner';
 import { HomeRecentFiles } from './components/home/HomeRecentFiles';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutCheatsheetModal } from './components/ShortcutCheatsheetModal';
@@ -34,6 +35,7 @@ import {
 } from './components/Icons';
 import { OpenTabsBar } from './components/OpenTabsBar';
 import { ShellSlotsProvider } from './components/ShellSlots';
+import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
 import { shouldShowAdSlot } from './policy/adSlot';
 import { engineClient } from './services/engineClient';
@@ -252,7 +254,7 @@ export function App() {
   const pickerPendingRef = useRef(false);
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
   const reopenClosedTabRef = useRef<() => Promise<void>>(async () => {});
-  const reloadTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
+  const reloadTabRef = useRef<(docId: number) => Promise<boolean>>(async () => false);
   const reloadingDocIdRef = useRef<number | null>(null);
   const handleWindowCloseRef = useRef<() => Promise<void>>(async () => {});
   const handleAppQuitRef = useRef<() => Promise<void>>(async () => {});
@@ -311,6 +313,24 @@ export function App() {
     clearedSessionKeyRef.current = null;
     await history.save(payload);
   }, [history]);
+
+  const reloadTabForMonitor = useCallback(
+    (docId: number) => reloadTabRef.current(docId),
+    [],
+  );
+  const {
+    activeNotice: externalChangeNotice,
+    isActiveReloading: externalChangeReloading,
+    ignoreNotice: ignoreExternalChange,
+    reloadFromNotice: reloadExternalChange,
+  } = useExternalChangeMonitor({
+    activeDocId,
+    activeTab,
+    tabs,
+    trayHibernated,
+    hibernatedDocIds,
+    onReloadTab: reloadTabForMonitor,
+  });
 
   const publishHistory = useCallback((state: HistoryState) => {
     recordRecentRef.current = state.record_recent_files;
@@ -1383,13 +1403,13 @@ export function App() {
     if (uris.length > 0) await handleOpenMany(uris);
   }
 
-  async function handleReloadTab(docId: number) {
+  async function handleReloadTab(docId: number): Promise<boolean> {
     setFileContextMenu(null);
     const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
-    if (!target || reloadingDocIdRef.current === docId) return;
+    if (!target || reloadingDocIdRef.current === docId) return false;
     if (useAppStore.getState().hibernatedDocIds.includes(docId)) {
       await wakeTabIfHibernated(docId);
-      return;
+      return false;
     }
     reloadingDocIdRef.current = docId;
     try {
@@ -1398,7 +1418,7 @@ export function App() {
       const stateAfterFlush = useAppStore.getState();
       const flushedTab = stateAfterFlush.tabs.find((tb) => tb.doc_id === docId);
       if (!flushedTab) {
-        return;
+        return false;
       }
       const flushedViewerState =
         stateAfterFlush.viewerStates[docId] ??
@@ -1434,7 +1454,7 @@ export function App() {
       );
       if (!replaced) {
         void engineClient.docClose(reopened.doc_id).catch(() => {});
-        return;
+        return false;
       }
       clearEpubSpineCache(docId);
       markDocOpenReady(reopened, startPerf);
@@ -1449,11 +1469,13 @@ export function App() {
       // the fresh document either way.
       await engineClient.docClose(docId).catch(() => {});
       await refreshRecentFiles();
+      return true;
     } catch (err) {
       if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === docId)) {
-        return;
+        return false;
       }
       setLastError({ ...normalizeAppError(err), uri: target.uri, docId, retryKind: 'reload' });
+      return false;
     } finally {
       if (reloadingDocIdRef.current === docId) {
         reloadingDocIdRef.current = null;
@@ -2623,6 +2645,17 @@ export function App() {
         onReveal={(uri) => void handleRevealInFolder(uri)}
         onOpenWithDefaultApp={(uri) => void handleOpenWithDefaultApp(uri)}
       />
+
+      {!trayHibernated &&
+        activeTab &&
+        !(hibernatedDocIds.includes(activeTab.doc_id) && wakeErrors[activeTab.doc_id]) && (
+          <ExternalChangeBanner
+            notice={externalChangeNotice}
+            reloading={externalChangeReloading}
+            onReload={(docId) => void reloadExternalChange(docId)}
+            onIgnore={ignoreExternalChange}
+          />
+        )}
 
       {/* Main Content Workspace */}
       <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">

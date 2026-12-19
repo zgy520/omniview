@@ -9,6 +9,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
+import { registerExternalChangeOwner } from '../../services/externalChangeRegistry';
 import { useAppStore } from '../../store/appStore';
 import type {
   MarkdownWidthMode,
@@ -594,6 +595,7 @@ export function useTextRichViews({
   // periodically and whenever the window regains focus; the reading position is kept.
   useEffect(() => {
     if (viewMode !== 'markdown' || info?.gzip) return;
+    const unregisterOwner = registerExternalChangeOwner(docId, 'markdown_refresh');
     let active = true;
     let polling = false;
     const poll = async () => {
@@ -629,6 +631,7 @@ export function useTextRichViews({
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
+      unregisterOwner();
     };
   }, [docId, fetchMarkdownHtml, requestMdRestore, viewMode, info?.gzip]);
 

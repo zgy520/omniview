@@ -1222,5 +1222,16 @@
     "extra_lines": "Zeilen",
     "extra_sheets": "Blätter",
     "extra_slides": "Folien"
+  },
+  "external_change": {
+    "modified": "Diese Datei wurde extern geändert.",
+    "replaced": "Diese Datei wurde durch eine andere Datei ersetzt.",
+    "missing": "Diese Datei befindet sich nicht mehr am ursprünglichen Ort.",
+    "access_denied": "Die Leseberechtigung für diese Datei wurde verweigert.",
+    "temporarily_unavailable": "Diese Datei ist vorübergehend gesperrt oder nicht verfügbar.",
+    "blocked": "Die Quelle wurde beim Lesen geändert. Zum sicheren Fortfahren neu laden.",
+    "reload_failed": "Neuladen fehlgeschlagen; aktuelle Ansicht bleibt erhalten.",
+    "reload": "Neu laden",
+    "ignore": "Ignorieren"
   }
 }

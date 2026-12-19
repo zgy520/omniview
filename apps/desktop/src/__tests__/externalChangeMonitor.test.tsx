@@ -1,0 +1,375 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ResourceStatus } from '../generated/core';
+import { ExternalChangeBanner } from '../components/ExternalChangeBanner';
+import {
+  classifyExternalChange,
+  useExternalChangeMonitor,
+  type ExternalChangeNotice,
+} from '../hooks/useExternalChangeMonitor';
+import { docClient } from '../services/docClient';
+import {
+  notifySourceChangedBlocked,
+  registerExternalChangeOwner,
+  resetExternalChangeRegistryForTests,
+} from '../services/externalChangeRegistry';
+import type { DocOpenResponse } from '../types/core';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string) => key,
+  }),
+}));
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(),
+}));
+
+import { invoke } from '@tauri-apps/api/core';
+
+function makeTab(docId: number, uri = `file:///C:/docs/file-${docId}.txt`): DocOpenResponse {
+  return {
+    doc_id: docId,
+    file_id: `fid-${docId}`,
+    uri,
+    viewer_kind: 'text',
+    capabilities: {
+      read: true,
+      search: true,
+      outline: false,
+      text_extract: true,
+      edit: false,
+      export: false,
+    },
+    metadata: {
+      title: `file-${docId}.txt`,
+      mime_or_ext: 'txt',
+      size_bytes: 1024,
+    },
+    fast_fingerprint: 'a'.repeat(64),
+    canonical_key: null,
+    identity_verified: false,
+    last_anchor: null,
+    zoom_scale: 1,
+    view_state: null,
+    open_ms: 4,
+  };
+}
+
+function makeStatus(overrides: Partial<ResourceStatus> = {}): ResourceStatus {
+  return {
+    doc_id: 1,
+    content_generation: 1,
+    availability: 'available',
+    read_access: 'available',
+    size_bytes: 1024,
+    modified_at: 1_700_000_000_000,
+    created_at: 1_699_000_000_000,
+    capabilities: {
+      live_stat: true,
+      immutable_snapshot: false,
+      bounded_sampling: true,
+      object_identity: true,
+      source_revision: false,
+    },
+    change: 'no_change_observed',
+    continuity_verified: false,
+    ...overrides,
+  };
+}
+
+function MonitorHarness({
+  activeDocId,
+  tabs,
+  trayHibernated = false,
+  hibernatedDocIds = [],
+  onReloadTab,
+}: {
+  activeDocId: number | null;
+  tabs: DocOpenResponse[];
+  trayHibernated?: boolean;
+  hibernatedDocIds?: number[];
+  onReloadTab: (docId: number) => Promise<boolean>;
+}) {
+  const activeTab = tabs.find((tb) => tb.doc_id === activeDocId) ?? null;
+  const { activeNotice, isActiveReloading, ignoreNotice, reloadFromNotice } =
+    useExternalChangeMonitor({
+      activeDocId,
+      activeTab,
+      tabs,
+      trayHibernated,
+      hibernatedDocIds,
+      onReloadTab,
+    });
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <ExternalChangeBanner
+        notice={activeNotice}
+        reloading={isActiveReloading}
+        onReload={(docId) => void reloadFromNotice(docId)}
+        onIgnore={ignoreNotice}
+      />
+      <div data-testid="notice-state">{activeNotice ? activeNotice.kind : 'none'}</div>
+    </div>
+  );
+}
+
+describe('externalChangeMonitor (FILE-02)', () => {
+  beforeEach(() => {
+    resetExternalChangeRegistryForTests();
+    vi.clearAllMocks();
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
+  });
+
+  afterEach(() => {
+    resetExternalChangeRegistryForTests();
+    vi.restoreAllMocks();
+  });
+
+  it('classifies availability, replacement, modification, ownership, and read-blocked states', () => {
+    expect(classifyExternalChange(makeStatus({ availability: 'missing' }), false, 'tail')).toBe(
+      'missing',
+    );
+    expect(
+      classifyExternalChange(
+        makeStatus({ availability: 'available', read_access: 'access_denied' }),
+        false,
+        'markdown_refresh',
+      ),
+    ).toBe('access_denied');
+    expect(
+      classifyExternalChange(
+        makeStatus({ availability: 'temporarily_unavailable' }),
+        false,
+        'tail',
+      ),
+    ).toBe('temporarily_unavailable');
+    expect(
+      classifyExternalChange(makeStatus({ change: 'replaced' }), false, 'markdown_refresh'),
+    ).toBe('replaced');
+
+    // Ordinary modification defers to active Tail or Markdown refresh to prevent double-handling.
+    expect(classifyExternalChange(makeStatus({ change: 'modified' }), false, 'tail')).toBeNull();
+    expect(
+      classifyExternalChange(makeStatus({ change: 'modified' }), false, 'markdown_refresh'),
+    ).toBeNull();
+    // Without an active owner (e.g. plain text, Office, PDF, EPUB, gzip snapshot), surface alert.
+    expect(classifyExternalChange(makeStatus({ change: 'modified' }), false, null)).toBe(
+      'modified',
+    );
+    // Blocked read always surfaces even if owner is active or probe could not prove a diff.
+    expect(classifyExternalChange(makeStatus({ change: 'modified' }), true, 'tail')).toBe(
+      'modified',
+    );
+    expect(
+      classifyExternalChange(makeStatus({ change: 'indeterminate' }), true, 'markdown_refresh'),
+    ).toBe('blocked');
+    expect(
+      classifyExternalChange(makeStatus({ change: 'metadata_changed' }), false, null),
+    ).toBeNull();
+    expect(
+      classifyExternalChange(makeStatus({ change: 'no_change_observed' }), false, null),
+    ).toBeNull();
+  });
+
+  it('coalesces overlapping triggers and keeps baseline intact on ignore and failed reload', async () => {
+    const tab1 = makeTab(1, 'file:///C:/logs/sample.log');
+    let currentStatus = makeStatus({ doc_id: 1, change: 'modified', size_bytes: 2048 });
+    let resolveProbe: ((value: ResourceStatus) => void) | null = null;
+    const probeSpy = vi
+      .spyOn(docClient, 'docGetResourceStatus')
+      .mockImplementation(
+        () =>
+          new Promise<ResourceStatus>((resolve) => {
+            resolveProbe = resolve;
+          }),
+      );
+    const onReloadTab = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
+
+    render(<MonitorHarness activeDocId={1} tabs={[tab1]} onReloadTab={onReloadTab} />);
+
+    // Initial tab check + rapid focus + visibilitychange must coalesce to one in-flight request.
+    fireEvent.focus(window);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveProbe?.(currentStatus);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('external-change-banner')).toHaveAttribute(
+        'data-change-kind',
+        'modified',
+      );
+    });
+
+    // Reload failure keeps the banner visible and marks reload failed.
+    fireEvent.click(screen.getByTestId('external-change-reload-btn'));
+    await waitFor(() => {
+      expect(onReloadTab).toHaveBeenCalledWith(1);
+      expect(screen.getByTestId('external-change-reload-failed')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('external-change-banner')).toBeInTheDocument();
+
+    // Ignore suppresses the exact same signature without calling reload again.
+    fireEvent.click(screen.getByTestId('external-change-ignore-btn'));
+    expect(screen.queryByTestId('external-change-banner')).not.toBeInTheDocument();
+
+    probeSpy.mockImplementation(async () => currentStatus);
+    await act(async () => {
+      fireEvent.focus(window);
+    });
+    expect(screen.queryByTestId('external-change-banner')).not.toBeInTheDocument();
+
+    // A newer external modification (different size) re-alerts because baseline was never changed.
+    currentStatus = makeStatus({ doc_id: 1, change: 'modified', size_bytes: 4096 });
+    await act(async () => {
+      fireEvent.focus(window);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('external-change-banner')).toHaveAttribute(
+        'data-change-kind',
+        'modified',
+      );
+    });
+  });
+
+  it('cancels stale in-flight probe on tab switch and drops late response', async () => {
+    const tab1 = makeTab(1);
+    const tab2 = makeTab(2);
+    const pendingByDoc = new Map<number, (status: ResourceStatus) => void>();
+
+    vi.spyOn(docClient, 'docGetResourceStatus').mockImplementation(
+      (docId) =>
+        new Promise<ResourceStatus>((resolve) => {
+          pendingByDoc.set(docId, resolve);
+        }),
+    );
+    const cancelSpy = vi.spyOn(docClient, 'requestCancel').mockResolvedValue(undefined);
+    const onReloadTab = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+
+    const { rerender } = render(
+      <MonitorHarness activeDocId={1} tabs={[tab1, tab2]} onReloadTab={onReloadTab} />,
+    );
+    rerender(<MonitorHarness activeDocId={2} tabs={[tab1, tab2]} onReloadTab={onReloadTab} />);
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+    // Late response for tab 1 arrives while tab 2 is active — must be discarded.
+    await act(async () => {
+      pendingByDoc.get(1)?.(makeStatus({ doc_id: 1, change: 'replaced' }));
+      pendingByDoc.get(2)?.(makeStatus({ doc_id: 2, change: 'no_change_observed' }));
+    });
+    expect(screen.getByTestId('notice-state')).toHaveTextContent('none');
+  });
+
+  it('defers ordinary edits to active Tail/Markdown owners and handles background source_changed', async () => {
+    const tab1 = makeTab(1, 'file:///C:/notes/readme.md');
+    const tab2 = makeTab(2, 'file:///C:/notes/archive.log.gz');
+    const unregisterMd = registerExternalChangeOwner(1, 'markdown_refresh');
+
+    vi.spyOn(docClient, 'docGetResourceStatus').mockImplementation(async (docId) => {
+      if (docId === 1) return makeStatus({ doc_id: 1, change: 'modified' });
+      return makeStatus({ doc_id: 2, change: 'indeterminate' });
+    });
+    const onReloadTab = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+
+    const { rerender } = render(
+      <MonitorHarness activeDocId={1} tabs={[tab1, tab2]} onReloadTab={onReloadTab} />,
+    );
+
+    await waitFor(() => {
+      expect(docClient.docGetResourceStatus).toHaveBeenCalledTimes(1);
+    });
+    // Deferred to markdown_refresh — no duplicate banner.
+    expect(screen.queryByTestId('external-change-banner')).not.toBeInTheDocument();
+
+    // Background tab 2 hits `source_changed`; switching to it surfaces `blocked` notice.
+    act(() => {
+      notifySourceChangedBlocked(2);
+    });
+    rerender(<MonitorHarness activeDocId={2} tabs={[tab1, tab2]} onReloadTab={onReloadTab} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('external-change-banner')).toHaveAttribute(
+        'data-change-kind',
+        'blocked',
+      );
+    });
+
+    // Successful reload clears the banner.
+    fireEvent.click(screen.getByTestId('external-change-reload-btn'));
+    await waitFor(() => {
+      expect(onReloadTab).toHaveBeenCalledWith(2);
+      expect(screen.queryByTestId('external-change-banner')).not.toBeInTheDocument();
+    });
+
+    unregisterMd();
+  });
+
+  it('emits source_changed signal from docClient.docInvoke and rethrows original error', async () => {
+    const appError = {
+      code: 'INTERNAL_ERROR',
+      recoverable: true,
+      params: { reason: 'source_changed' },
+    };
+    vi.mocked(invoke).mockRejectedValueOnce(appError);
+
+    const tab1 = makeTab(7);
+    vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue(
+      makeStatus({ doc_id: 7, change: 'indeterminate' }),
+    );
+    const { unmount } = render(
+      <MonitorHarness
+        activeDocId={7}
+        tabs={[tab1]}
+        onReloadTab={vi.fn(async () => true)}
+      />,
+    );
+
+    await expect(docClient.docInvoke(7, 'text_read_range', {})).rejects.toBe(appError);
+    await waitFor(() => {
+      expect(screen.getByTestId('external-change-banner')).toHaveAttribute(
+        'data-change-kind',
+        'blocked',
+      );
+    });
+    unmount();
+  });
+
+  it('renders only the leaf filename and passes layout guard with very long names', () => {
+    const longLeaf = 'a'.repeat(180) + '.log';
+    const notice: ExternalChangeNotice = {
+      docId: 42,
+      uri: `file:///C:/very/secret/folder/${longLeaf}`,
+      contentGeneration: 3,
+      kind: 'access_denied',
+      availability: 'access_denied',
+      readAccess: 'access_denied',
+      sizeBytes: null,
+      modifiedAt: null,
+      blockedRead: true,
+      signature: 'sig-1',
+      reloadFailed: true,
+    };
+
+    render(
+      <div className="flex min-h-0 flex-1 flex-col">
+        <ExternalChangeBanner
+          notice={notice}
+          reloading={false}
+          onReload={vi.fn()}
+          onIgnore={vi.fn()}
+        />
+      </div>,
+    );
+
+    const banner = screen.getByTestId('external-change-banner');
+    expect(banner.textContent).toContain(longLeaf);
+    expect(banner.textContent).not.toContain('secret');
+    expect(screen.getByTestId('external-change-reload-failed')).toBeInTheDocument();
+  });
+});

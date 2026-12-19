@@ -1222,5 +1222,16 @@
     "extra_lines": "Lignes",
     "extra_sheets": "Feuilles",
     "extra_slides": "Diapositives"
+  },
+  "external_change": {
+    "modified": "Ce fichier a été modifié en externe.",
+    "replaced": "Ce fichier a été remplacé par un autre fichier.",
+    "missing": "Ce fichier n'est plus disponible à son emplacement d'origine.",
+    "access_denied": "L'autorisation de lecture de ce fichier a été refusée.",
+    "temporarily_unavailable": "Ce fichier est temporairement verrouillé ou indisponible.",
+    "blocked": "La source a changé pendant la lecture. Rechargez pour continuer en toute sécurité.",
+    "reload_failed": "Échec du rechargement ; la vue actuelle est conservée.",
+    "reload": "Recharger",
+    "ignore": "Ignorer"
   }
 }
