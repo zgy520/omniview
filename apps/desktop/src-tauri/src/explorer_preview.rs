@@ -513,7 +513,10 @@ mod win32 {
                     SPACE_DOWN.store(false, Ordering::Relaxed);
                 } else if w_param == WM_KEYDOWN || w_param == WM_SYSKEYDOWN {
                     let was_down = SPACE_DOWN.swap(true, Ordering::Relaxed);
-                    if !was_down
+                    // Only treat as repeat if Space is physically still held; prevents a missed
+                    // WM_KEYUP from silently swallowing the user's next single tap.
+                    let is_repeat = was_down && key_down(VK_SPACE as i32);
+                    if !is_repeat
                         && !key_down(VK_CONTROL)
                         && !key_down(VK_MENU)
                         && !key_down(VK_LWIN)
@@ -590,6 +593,10 @@ mod win32 {
             let sel_count = items
                 .invoke("Count", DISPATCH_PROPERTYGET | DISPATCH_METHOD, &mut [])?
                 .as_i64()?;
+            if sel_count == 0 {
+                // On Windows 11 tabbed Explorer, multiple tabs share one frame HWND; keep scanning.
+                continue;
+            }
             if sel_count != 1 {
                 return None;
             }
@@ -671,7 +678,18 @@ mod win32 {
                         if msg.message == WM_APP_PROBE_SPACE {
                             let fg_hwnd = msg.w_param as isize;
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                if let Some(path) = query_explorer_single_selected_path(fg_hwnd) {
+                                let trace = std::env::var_os("OMNIVIEW_EXPLORER_TRACE").is_some();
+                                let mut path = query_explorer_single_selected_path(fg_hwnd);
+                                if path.is_none() {
+                                    // Give Explorer a brief moment to commit selection if Space was
+                                    // pressed on a focused-but-unselected item.
+                                    std::thread::sleep(std::time::Duration::from_millis(35));
+                                    path = query_explorer_single_selected_path(fg_hwnd);
+                                }
+                                if trace {
+                                    eprintln!("omniview_explorer_probe hwnd={fg_hwnd} path={path:?}");
+                                }
+                                if let Some(path) = path {
                                     let ext =
                                         path.extension().and_then(|e| e.to_str()).unwrap_or("");
                                     let exts = [ext];
@@ -692,6 +710,10 @@ mod win32 {
                                         if let Ok(uri) = omniview_vfs::uri_from_local_path(&path) {
                                             on_preview(uri.as_str().to_string());
                                         }
+                                    } else if trace {
+                                        eprintln!(
+                                            "omniview_explorer_guard_blocked fg={fg_cls:?} focus={focus_cls:?} ext={ext:?}"
+                                        );
                                     }
                                 }
                             }));
