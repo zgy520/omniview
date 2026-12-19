@@ -1,6 +1,6 @@
 use crate::link_repair::RawExtractedLink;
 use crate::pdfium_ffi::{sanitize_attachment_filename, OpenPdfError, PdfiumDoc};
-use crate::scheduler::RenderPriority;
+use crate::scheduler::{RenderPriority, MAX_CONSECUTIVE_HIGH, MAX_CONSECUTIVE_NORMAL};
 use crate::session::{
     PdfAttachmentItem, PdfContentBox, PdfDocumentMetadata, PdfOutlineItem, PdfPageAnnotation,
     PdfPageMetric, PdfRenderCrop, PdfRenderedPrintPage, PdfSearchResponse, PdfTextSpan,
@@ -1812,59 +1812,171 @@ fn send_binary_reply(stdout: &Arc<Mutex<io::Stdout>>, req_id: u64, bytes: &[u8])
 }
 
 struct WorkerJob {
-    high_priority: bool,
+    priority: RenderPriority,
+    cancel: Option<CancelToken>,
     task: Box<dyn FnOnce() + Send>,
+    /// Always run exactly once: after `task`, or instead of it when the job
+    /// is purged from the queue as cancelled (frees the cancel-map entry).
+    cleanup: Box<dyn FnOnce() + Send>,
+}
+
+impl WorkerJob {
+    fn is_cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+    }
+}
+
+#[derive(Default)]
+struct WorkerPoolState {
+    queue: VecDeque<WorkerJob>,
+    consecutive_high: u32,
+    consecutive_normal: u32,
+}
+
+impl WorkerPoolState {
+    /// Remove cancelled jobs, returning their cleanups to run outside the lock.
+    fn purge_cancelled(&mut self) -> Vec<Box<dyn FnOnce() + Send>> {
+        let mut cleanups = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.queue.len());
+        for job in self.queue.drain(..) {
+            if job.is_cancelled() {
+                cleanups.push(job.cleanup);
+            } else {
+                kept.push_back(job);
+            }
+        }
+        self.queue = kept;
+        cleanups
+    }
+
+    /// Mirror the FFI scheduler's ordering at the pool layer (PDF-04):
+    /// High LIFO, then Normal FIFO, then Low FIFO, with the same bounded
+    /// aging caps. Without this, Normal and Low were indistinguishable in
+    /// the pool queue and stale High viewports ran FIFO.
+    fn select_index(&self, high_only: bool) -> Option<usize> {
+        let high_last = self
+            .queue
+            .iter()
+            .rposition(|j| j.priority == RenderPriority::High);
+        if high_only {
+            return high_last;
+        }
+        let normal_first = self
+            .queue
+            .iter()
+            .position(|j| j.priority == RenderPriority::Normal);
+        let low_first = self
+            .queue
+            .iter()
+            .position(|j| j.priority == RenderPriority::Low);
+        if high_last.is_some()
+            && (self.consecutive_high < MAX_CONSECUTIVE_HIGH
+                || (normal_first.is_none() && low_first.is_none()))
+        {
+            return high_last;
+        }
+        if low_first.is_some() && self.consecutive_normal >= MAX_CONSECUTIVE_NORMAL {
+            return low_first;
+        }
+        normal_first.or(low_first).or(high_last)
+    }
+
+    fn note_picked(&mut self, priority: RenderPriority) {
+        match priority {
+            RenderPriority::High => self.consecutive_high = self.consecutive_high.saturating_add(1),
+            RenderPriority::Normal => {
+                self.consecutive_high = 0;
+                self.consecutive_normal = self.consecutive_normal.saturating_add(1);
+            }
+            RenderPriority::Low => {
+                self.consecutive_high = 0;
+                self.consecutive_normal = 0;
+            }
+        }
+    }
 }
 
 struct WorkerPool {
-    state: Arc<(Mutex<VecDeque<WorkerJob>>, Condvar)>,
+    state: Arc<(Mutex<WorkerPoolState>, Condvar)>,
 }
 
 impl WorkerPool {
     fn new(threads: usize) -> Self {
-        let state = Arc::new((Mutex::new(VecDeque::<WorkerJob>::new()), Condvar::new()));
-        for _ in 0..threads.max(1) {
+        let state = Arc::new((Mutex::new(WorkerPoolState::default()), Condvar::new()));
+        for idx in 0..threads.max(1) {
+            // PDF-04: reserve one thread for High work when the pool has
+            // more than one. FFI execution is serialized by the scheduler
+            // permit, so non-High jobs picked by every pool thread block on
+            // the permit and a later High job cannot even enter the
+            // scheduler queue until they drain (pool-layer priority
+            // inversion). The reserved thread lets High reach the scheduler
+            // and preempt queued lower tiers immediately.
+            let high_only = idx == 0 && threads > 1;
             let st = Arc::clone(&state);
             std::thread::spawn(move || loop {
                 let job = {
                     let (lock, cv) = &*st;
-                    let mut queue = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
                     loop {
-                        if let Some(j) = queue.pop_front() {
-                            break j;
+                        let cleanups = guard.purge_cancelled();
+                        if !cleanups.is_empty() {
+                            drop(guard);
+                            for cleanup in cleanups {
+                                cleanup();
+                            }
+                            guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                            continue;
                         }
-                        queue = cv.wait(queue).unwrap_or_else(|p| p.into_inner());
+                        if let Some(pos) = guard.select_index(high_only) {
+                            let job = guard.queue.remove(pos).expect("selected index");
+                            guard.note_picked(job.priority);
+                            break job;
+                        }
+                        guard = cv.wait(guard).unwrap_or_else(|p| p.into_inner());
                     }
                 };
                 (job.task)();
+                (job.cleanup)();
             });
         }
         Self { state }
     }
 
     /// Returns false when the bounded queue is full; the caller must reply
-    /// with an explicit error instead of queueing without limit.
-    fn spawn(&self, high_priority: bool, task: impl FnOnce() + Send + 'static) -> bool {
+    /// with an explicit error instead of queueing without limit. Cancelled
+    /// queued jobs are purged first so they never hold queue slots (or a
+    /// pool thread) hostage.
+    fn spawn(
+        &self,
+        priority: RenderPriority,
+        cancel: Option<CancelToken>,
+        task: impl FnOnce() + Send + 'static,
+        cleanup: impl FnOnce() + Send + 'static,
+    ) -> bool {
         let (lock, cv) = &*self.state;
-        let mut queue = lock.lock().unwrap_or_else(|p| p.into_inner());
-        if queue.len() >= MAX_PDF_WORKER_QUEUED_JOBS {
-            return false;
-        }
-        let job = WorkerJob {
-            high_priority,
-            task: Box::new(task),
-        };
-        if high_priority {
-            let insert_pos = queue
-                .iter()
-                .position(|j| !j.high_priority)
-                .unwrap_or(queue.len());
-            queue.insert(insert_pos, job);
+        let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let cleanups = guard.purge_cancelled();
+        let accepted = if guard.queue.len() >= MAX_PDF_WORKER_QUEUED_JOBS {
+            false
         } else {
-            queue.push_back(job);
+            guard.queue.push_back(WorkerJob {
+                priority,
+                cancel,
+                task: Box::new(task),
+                cleanup: Box::new(cleanup),
+            });
+            true
+        };
+        drop(guard);
+        for cleanup in cleanups {
+            cleanup();
         }
-        cv.notify_one();
-        true
+        if accepted {
+            // notify_all: the reserved High-only thread must not consume
+            // the sole wakeup for a non-High job.
+            cv.notify_all();
+        }
+        accepted
     }
 }
 
@@ -1932,6 +2044,16 @@ fn handle_worker_request(
     cancel: &CancelToken,
     stdout: &Arc<Mutex<io::Stdout>>,
 ) {
+    if cancel.is_cancelled() {
+        send_json_reply(
+            stdout,
+            req_id,
+            &PdfWorkerJsonReply::Err {
+                error: AppError::internal("cancelled"),
+            },
+        );
+        return;
+    }
     let Some(doc) = doc else {
         send_json_reply(
             stdout,
@@ -2372,16 +2494,21 @@ pub fn run_pdf_worker_stdio() -> i32 {
                     continue;
                 }
 
-                let high_priority = matches!(
-                    &req,
-                    PdfWorkerRequest::RenderPage {
-                        priority: RenderPriority::High,
-                        ..
-                    } | PdfWorkerRequest::GetSummary
-                        | PdfWorkerRequest::GetInitialInfo { .. }
-                        | PdfWorkerRequest::PageMetrics
-                        | PdfWorkerRequest::OutlineWithMetrics { .. }
-                );
+                // Pool priority mirrors the FFI priority each request uses
+                // inside the worker (PDF-04): renders keep their tier,
+                // first-paint metadata and print are High, search is Low,
+                // everything else Normal.
+                let pool_priority = match &req {
+                    PdfWorkerRequest::RenderPage { priority, .. } => *priority,
+                    PdfWorkerRequest::GetSummary
+                    | PdfWorkerRequest::GetInitialInfo { .. }
+                    | PdfWorkerRequest::PageMetrics
+                    | PdfWorkerRequest::OutlineWithMetrics { .. }
+                    | PdfWorkerRequest::RenderPrintBgra { .. } => RenderPriority::High,
+                    PdfWorkerRequest::SearchDetailed { .. }
+                    | PdfWorkerRequest::SearchLegacy { .. } => RenderPriority::Low,
+                    _ => RenderPriority::Normal,
+                };
                 let cancel = CancelToken::new();
                 {
                     let mut map = cancels.lock().unwrap_or_else(|p| p.into_inner());
@@ -2407,13 +2534,20 @@ pub fn run_pdf_worker_stdio() -> i32 {
                     .map(Arc::clone);
                 let stdout_clone = Arc::clone(&stdout);
                 let cancels_clone = Arc::clone(&cancels);
-                let accepted = pool.spawn(high_priority, move || {
-                    handle_worker_request(req_id, req, doc, &cancel, &stdout_clone);
-                    cancels_clone
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .remove(&req_id);
-                });
+                let job_cancel = cancel.clone();
+                let accepted = pool.spawn(
+                    pool_priority,
+                    Some(cancel.clone()),
+                    move || {
+                        handle_worker_request(req_id, req, doc, &job_cancel, &stdout_clone);
+                    },
+                    move || {
+                        cancels_clone
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .remove(&req_id);
+                    },
+                );
                 if !accepted {
                     cancels
                         .lock()
@@ -2799,22 +2933,178 @@ pub(crate) mod tests {
         // Occupy the single thread.
         let rx = Arc::clone(&release_rx);
         let (started_tx, started_rx) = mpsc::channel::<()>();
-        assert!(pool.spawn(false, move || {
-            let _ = started_tx.send(());
-            let _ = rx.lock().unwrap().recv();
-        }));
+        assert!(pool.spawn(
+            RenderPriority::Normal,
+            None,
+            move || {
+                let _ = started_tx.send(());
+                let _ = rx.lock().unwrap().recv();
+            },
+            || {},
+        ));
         started_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("pool thread started");
         let mut accepted = 0;
         for _ in 0..(MAX_PDF_WORKER_QUEUED_JOBS + 8) {
-            if pool.spawn(false, || {}) {
+            if pool.spawn(RenderPriority::Normal, None, || {}, || {}) {
                 accepted += 1;
             }
         }
         assert_eq!(accepted, MAX_PDF_WORKER_QUEUED_JOBS);
         let _ = release_tx.send(());
     }
+    #[test]
+    fn pool_high_not_blocked_by_low_jobs_occupying_threads() {
+        // PDF-04 synthetic pool+scheduler measurement (no pdfium.dll):
+        // 20 ms FFI sections. Four Low jobs arrive first, then one High
+        // viewport job. Before the reserved High thread, every pool thread
+        // blocked on the FFI permit behind Low work and High waited for all
+        // four Low sections (~80 ms); now High must run right after the
+        // already-running section.
+        use crate::scheduler::PdfiumScheduler;
+        let pool = WorkerPool::new(PDF_WORKER_POOL_THREADS);
+        let sched = Arc::new(PdfiumScheduler::new());
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        for _ in 0..4 {
+            let (sc, o) = (Arc::clone(&sched), Arc::clone(&order));
+            assert!(pool.spawn(
+                RenderPriority::Low,
+                None,
+                move || {
+                    let _permit = sc.acquire(RenderPriority::Low, None).unwrap();
+                    std::thread::sleep(Duration::from_millis(20));
+                    o.lock().unwrap().push("low");
+                },
+                || {},
+            ));
+        }
+        // Wait until the three general threads hold/wait on the permit and
+        // the fourth Low is still queued in the pool.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while pool.state.0.lock().unwrap().queue.len() != 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(pool.state.0.lock().unwrap().queue.len(), 1);
+        let (sc, o) = (Arc::clone(&sched), Arc::clone(&order));
+        let started = Instant::now();
+        let (done_tx, done_rx) = mpsc::channel::<Duration>();
+        assert!(pool.spawn(
+            RenderPriority::High,
+            None,
+            move || {
+                let _permit = sc.acquire(RenderPriority::High, None).unwrap();
+                o.lock().unwrap().push("high");
+                let _ = done_tx.send(started.elapsed());
+            },
+            || {},
+        ));
+        let high_wait = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("high job completes");
+        eprintln!(
+            "PDF-04 synthetic pool: high wait behind 4 low jobs (20 ms sections) = {high_wait:?}"
+        );
+        assert!(
+            high_wait < Duration::from_millis(60),
+            "high waited {high_wait:?}; pool-layer priority inversion not fixed"
+        );
+        // Drain remaining Low jobs before asserting final order shape.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while order.lock().unwrap().len() < 5 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let recorded = order.lock().unwrap().clone();
+        let high_pos = recorded.iter().position(|&k| k == "high").unwrap();
+        assert!(
+            high_pos <= 1,
+            "high should run after at most the running low section, got {recorded:?}"
+        );
+    }
+
+    #[test]
+    fn pool_purges_cancelled_queued_jobs_and_runs_cleanup() {
+        let pool = WorkerPool::new(1);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let rx = Arc::clone(&release_rx);
+        assert!(pool.spawn(
+            RenderPriority::Normal,
+            None,
+            move || {
+                let _ = started_tx.send(());
+                let _ = rx.lock().unwrap().recv();
+            },
+            || {},
+        ));
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let cancel = CancelToken::new();
+        let ran = Arc::new(AtomicBool::new(false));
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let (r, c) = (Arc::clone(&ran), Arc::clone(&cleaned));
+        assert!(pool.spawn(
+            RenderPriority::Low,
+            Some(cancel.clone()),
+            move || r.store(true, Ordering::SeqCst),
+            move || c.store(true, Ordering::SeqCst),
+        ));
+        cancel.cancel();
+        // Next spawn purges the cancelled job: cleanup runs, task does not,
+        // and its queue slot is freed before the capacity check.
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        assert!(pool.spawn(
+            RenderPriority::Normal,
+            None,
+            move || {
+                let _ = done_tx.send(());
+            },
+            || {},
+        ));
+        assert!(cleaned.load(Ordering::SeqCst), "cleanup must run on purge");
+        assert!(!ran.load(Ordering::SeqCst), "cancelled task must not run");
+        let _ = release_tx.send(());
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn pool_orders_high_lifo_then_normal_then_low() {
+        let pool = WorkerPool::new(1);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let rx = Arc::clone(&release_rx);
+        assert!(pool.spawn(
+            RenderPriority::Normal,
+            None,
+            move || {
+                let _ = started_tx.send(());
+                let _ = rx.lock().unwrap().recv();
+            },
+            || {},
+        ));
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        for (prio, label) in [
+            (RenderPriority::Low, "low"),
+            (RenderPriority::Normal, "normal"),
+            (RenderPriority::High, "high1"),
+            (RenderPriority::High, "high2"),
+        ] {
+            let o = Arc::clone(&order);
+            assert!(pool.spawn(prio, None, move || o.lock().unwrap().push(label), || {},));
+        }
+        let _ = release_tx.send(());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while order.lock().unwrap().len() < 4 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            *order.lock().unwrap(),
+            vec!["high2", "high1", "normal", "low"]
+        );
+    }
+
     pub(crate) fn find_python_for_tests() -> PathBuf {
         let names: &[&str] = if cfg!(windows) {
             &["python.exe", "python3.exe", "python", "python3"]
