@@ -7,7 +7,7 @@
 <a id="order"></a>
 ## 1. 先做什么
 
-**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，B1 其余各项已自测提交，待集中人工 QA。IMG-01 非提权复测待补，下一项为 QA-03。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
+**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，B1 其余各项已自测提交，待集中人工 QA。IMG-01 非提权复测待补，下一项为 PDF-02。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
 
 **所有切片的架构约束**：用户已确认 [ADR-010 · 长期架构方向](adr/010-long-term-architecture.md)。需求取舍、方案、实施和验收按其[审阅规则](adr/010-long-term-architecture.md#review)核对适用原则。尤其注意视图与会话分离、来源版本与原文坐标、输入焦点、资源回收和纯查看成本。长期方向不新增排期或实施授权。
 
@@ -250,7 +250,7 @@
 
 - **FILE-01 / 04 / 02**：Windows NTFS、隔离样本、调试版无头引擎。独占锁下元数据可用、正文暂不可用，解锁恢复。等内容、等修改时间的同路径替换连续两查均报 `Replaced`，代次仍为 1；移走文件后报 `Missing`，无旧大小。大文本、PNG 瓦片、流式 PDFium worker、EPUB 章节和 XLSX 缓存表搜索在换源后均返回 `source_changed`。改写旧前缀再追加触发 Tail 轮转，接管后代次 2，复查无新变化。
 - **XLS-01**：三表样本确认隐藏标志及两张可见表的物理命中 B2、C3。将 `large_100k.xlsx` 的 10 万行放入第二张表，每次重开后查未加载的第二表，任务注册 10 ms 后取消。10 次均终止并释放任务，取消至线程返回 P50 1.16 ms、P95 2.47 ms（最近秩），未取消对照 1 次 1494 ms。仅计引擎，未覆盖 WebView2 按键延迟、XLS/ODS 或元数据解析各阶段。
-- **自动化**：按工程契约 §8 本地复验，复用 smoke 样本和已校验 PDFium。Rust 工作区 707 通过、21 忽略；IPC 契约 wiring 9 通过，桌面 97 通过、6 忽略。格式、Clippy、类型、IPC 生成一致性、架构及 Python 27 项通过。前端首次 916/917，FILE-02 的 `externalChangeMonitor.test.tsx` 刷新后横幅断言失败；单文件 12/12，全量复跑 917/917。模拟源刷新后仍返回 `indeterminate`，复查可再次显示横幅，断言依赖时序，待分别验证无变化与仍不确定两种结果。
+- **自动化**：按工程契约 §8 本地复验，复用 smoke 样本和已校验 PDFium。Rust 工作区 707 通过、21 忽略；IPC 契约 wiring 9 通过，桌面 97 通过、6 忽略。格式、Clippy、类型、IPC 生成一致性、架构及 Python 27 项通过。前端首次 916/917，FILE-02 的 `externalChangeMonitor.test.tsx` 刷新后横幅断言失败；单文件 12/12，全量复跑 917/917。模拟源刷新后仍返回 `indeterminate`，复查可再次显示横幅，断言依赖时序，后续已由 QA-03 补测两种结果。
 - **人工复核**：FILE-01/03 在文本和 Office 用 `Alt+Enter` 对比当前大小、修改时间与打开时格式，切换及关闭不串结果。FILE-04/02 持续阅读时换源、切回、忽略、刷新失败再重试，确认不混读且成功后位置合理，补测真实权限与双栏焦点。XLS-01 选全部可见表，核对隐藏表排除、F3/Shift+F3 往返、Esc 取消与换源失效。未重打包，沿用上方 Release 记录。
 
 <a id="text"></a>
@@ -373,7 +373,7 @@
 | PERF-01 | P0 / 中 | 自测通过，待人工 QA | **统一任务与内存预算深化**。已按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `omniview-engine` 实现 `SessionDemand` / `apply_session_demand`（不接收布局树，保护全部 `visible_doc_ids` 免受 `BackgroundDoc`/`Moderate` 回收并仅取消离开可见集合的 `Prefetch`）；`doc_set_active` 保持单栏兼容。桌面只经 `window_update_demand` 提交跨窗并集，切换焦点时重新计算，关窗后忽略迟到需求。 2026-12-20 补测切焦保留预取、不可见取消、重复及已关闭会话过滤。core、engine、desktop 库测试 160 通过，4 忽略，格式与引擎 Clippy 通过。 | WS-01 |
 | QA-01 | P0 / 中 | 用户免测放行 | **真实 WebView2 端到端验证**。2026-12-19 已重建 Release（NSIS **8.47 MiB** / LZMA **8.26 MB** < 15 MB），冷启动红线 P50 **33.18 ms** / 主进程空载 **19.41 MiB**（0 WebView2 进程）；`reader_bench.py`（smoke, 3 runs, pdfium=True）跨格式切换 P50 **10.22 ms**、`peak_rss` **306.33 MB**。L1–L5、Office B1/B2、IPC 实机与 CDP DOM 交互未补测，按用户决定暂缓，不阻塞 QA-02。 | 可运行 QA 构建 |
 | QA-02 | P0 / 中 | 本轮待验收，长测暂缓 | **PDF 渲染与资源占用**。2026-12-19 Release 已用 500 页扫描(24MP)/矢量/旋转/CropBox 混合样本 `mixed_500p.pdf` 实测进程树：`pdf_worker` 稳态 **18.0 MiB**（私有 **5.3 MiB**、峰值 **46.5 MiB**）、`main` **32.1 MiB**、`renderer` **94.6 MiB**、`gpu` **81.6 MiB**、整树稳态 **389.7 / 峰值 446.8 MiB**。[本轮非提权 WebView2 实测](#qa-02)覆盖总览、快滑取消、跳页高清与关闭回收。 | QA-01 |
-| QA-03 | P1 / 小 | 待验收（另有 FILE-02 测试时序待处理） | **测试稳定性与清理**。已定位并解耦 `PdfWorkerConfig::handshake_timeout`（假 worker 冷启动 Python 握手不再被 250ms 请求超时夹紧至 1s），为临时假 worker 脚本补齐 `Drop` 自动清理，并修复 `officeViewer.test.tsx:607` 的 60ms PPTX 预取竞态；缺 PDFium/样本仍可见且未放宽任何超时断言。 补查 [FILE-02 刷新后复查](#a1-a2-recheck)，分别验证无变化与仍不确定时的最终横幅状态。 | — |
+| QA-03 | P1 / 小 | 自测通过（测试稳定性） | **测试稳定性与清理**。已定位并解耦 `PdfWorkerConfig::handshake_timeout`（假 worker 冷启动 Python 握手不再被 250ms 请求超时夹紧至 1s），为临时假 worker 脚本补齐 `Drop` 自动清理，并修复 `officeViewer.test.tsx:607` 的 60ms PPTX 预取竞态；缺 PDFium/样本仍可见且未放宽任何超时断言。2026-12-20 [FILE-02](#a1-a2-recheck) 改用受控复查响应，分别断言刷新后清除旧提示、复查后无变化或重新提示不确定。监控 13 项连续三轮通过，Office 28 项、PDF worker 19 项及类型检查通过。 | — |
 | QA-04 | P1 / 中 | 待验证 | **截图、贴图与托盘实机**。100%/150% 多屏、负坐标、选区像素、标注、滚动接缝、焦点和托盘退出；热键到遮罩 10 次目标 ≤400 ms、贴图 ≤150 ms，记录峰值和每张贴图增量。 | QA-01 |
 | QA-05 | P1 / 中 | 待验证 | **桌面兼容复核**。Windows 10/11、WebView2 版本、七语和 RTL、键盘/触摸、讲述人及高对比度；就现有桌面能力核对 macOS/Linux WebKit 的滚动、焦点、字体、iframe 与打印差异。 | — |
 | QA-06 | P0 / 中 | 待验证 | **跨格式回归与发布体积**。五类文档的打开、首屏、搜索、取消、恢复和峰值均和基线比较；检查格式关联、PDFium 随包可用、托盘、离线权益、隐私和赞助位折叠。 | QA-05 |

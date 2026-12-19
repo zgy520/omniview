@@ -334,48 +334,69 @@ describe('externalChangeMonitor (FILE-02)', () => {
     expect(screen.getByTestId('notice-state')).toHaveTextContent('none');
   });
 
-  it('defers ordinary edits to active Tail/Markdown owners and handles background source_changed', async () => {
-    const tab1 = makeTab(1, 'file:///C:/notes/readme.md');
-    const tab2 = makeTab(2, 'file:///C:/notes/archive.log.gz');
-    const unregisterMd = registerExternalChangeOwner(1, 'markdown_refresh');
+  it.each(['no_change_observed', 'indeterminate'] as const)(
+    'defers Markdown edits and handles background source_changed with %s after reload',
+    async (afterReload) => {
+      const tab1 = makeTab(1, 'file:///C:/notes/readme.md');
+      const tab2 = makeTab(2, 'file:///C:/notes/archive.log.gz');
+      const unregisterMd = registerExternalChangeOwner(1, 'markdown_refresh');
 
-    vi.spyOn(docClient, 'docGetResourceStatus').mockImplementation(async (docId) => {
-      if (docId === 1) return makeStatus({ doc_id: 1, change: 'modified' });
-      return makeStatus({ doc_id: 2, change: 'indeterminate' });
-    });
-    const onReloadTab = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+      let resolveRecheck!: (value: ResourceStatus) => void;
+      const recheck = new Promise<ResourceStatus>((resolve) => { resolveRecheck = resolve; });
+      let reloading = false;
+      const probe = vi.spyOn(docClient, 'docGetResourceStatus').mockImplementation(async (docId) => {
+        if (docId === 1) return makeStatus({ doc_id: 1, change: 'modified' });
+        if (reloading) return recheck;
+        return makeStatus({ doc_id: 2, change: 'indeterminate' });
+      });
+      const onReloadTab = vi.fn(async () => {
+        reloading = true;
+        return true;
+      });
 
-    const { rerender } = render(
-      <MonitorHarness activeDocId={1} tabs={[tab1, tab2]} onReloadTab={onReloadTab} />,
-    );
-
-    await waitFor(() => {
-      expect(docClient.docGetResourceStatus).toHaveBeenCalledTimes(1);
-    });
-    // Deferred to markdown_refresh — no duplicate banner.
-    expect(screen.queryByTestId('external-change-banner')).not.toBeInTheDocument();
-
-    // Background tab 2 hits `source_changed`; switching to it surfaces `blocked` notice.
-    act(() => {
-      notifySourceChangedBlocked(2);
-    });
-    rerender(<MonitorHarness activeDocId={2} tabs={[tab1, tab2]} onReloadTab={onReloadTab} />);
-    await waitFor(() => {
-      expect(screen.getByTestId('external-change-banner')).toHaveAttribute(
-        'data-change-kind',
-        'blocked',
+      const { rerender } = render(
+        <MonitorHarness activeDocId={1} tabs={[tab1, tab2]} onReloadTab={onReloadTab} />,
       );
-    });
 
-    // Successful reload clears the banner.
-    fireEvent.click(screen.getByTestId('external-change-reload-btn'));
-    await waitFor(() => {
-      expect(onReloadTab).toHaveBeenCalledWith(2);
+      await waitFor(() => {
+        expect(docClient.docGetResourceStatus).toHaveBeenCalledTimes(1);
+      });
+      // Deferred to markdown_refresh — no duplicate banner.
       expect(screen.queryByTestId('external-change-banner')).not.toBeInTheDocument();
-    });
 
-    unregisterMd();
-  });
+      // Background tab 2 hits `source_changed`; switching to it surfaces `blocked` notice.
+      act(() => {
+        notifySourceChangedBlocked(2);
+      });
+      rerender(<MonitorHarness activeDocId={2} tabs={[tab1, tab2]} onReloadTab={onReloadTab} />);
+      await waitFor(() => {
+        expect(screen.getByTestId('external-change-banner')).toHaveAttribute(
+          'data-change-kind',
+          'blocked',
+        );
+      });
+
+      // Observe the cleared banner while the post-reload probe is still pending.
+      fireEvent.click(screen.getByTestId('external-change-reload-btn'));
+      await waitFor(() => {
+        expect(onReloadTab).toHaveBeenCalledWith(2);
+        expect(probe).toHaveBeenCalledTimes(3);
+        expect(screen.queryByTestId('external-change-banner')).not.toBeInTheDocument();
+      });
+      await act(async () => {
+        resolveRecheck(makeStatus({ doc_id: 2, change: afterReload, content_generation: 2 }));
+      });
+      if (afterReload === 'indeterminate') {
+        expect(screen.getByTestId('external-change-banner')).toHaveAttribute(
+          'data-change-kind', 'indeterminate',
+        );
+      } else {
+        expect(screen.queryByTestId('external-change-banner')).not.toBeInTheDocument();
+      }
+
+      unregisterMd();
+    },
+  );
 
   it('emits source_changed signal from docClient.docInvoke and rethrows original error', async () => {
     const appError = {
