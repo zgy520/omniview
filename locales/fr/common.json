@@ -116,7 +116,13 @@
       "csv": "CSV / TSV",
       "text": "Texte et code",
       "other": "Autres"
-    }
+    },
+    "favorites_heading": "Favoris",
+    "favorite_add": "Ajouter aux favoris",
+    "favorite_remove": "Retirer des favoris",
+    "favorite_pin": "Épingler en haut",
+    "favorite_unpin": "Désépingler",
+    "favorite_unavailable": "Indisponible"
   },
   "viewer": {
     "phase0_notice": "Micro-noyau Phase 0 actif (les moteurs de format arrivent aux tranches 1–5)",

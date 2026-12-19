@@ -116,7 +116,13 @@
       "csv": "CSV / TSV",
       "text": "文字與程式碼",
       "other": "其他"
-    }
+    },
+    "favorites_heading": "常用收藏",
+    "favorite_add": "加入收藏",
+    "favorite_remove": "取消收藏",
+    "favorite_pin": "置頂",
+    "favorite_unpin": "取消置頂",
+    "favorite_unavailable": "無法開啟"
   },
   "viewer": {
     "phase0_notice": "Phase 0 微核心骨架已就緒（具體格式渲染器將於 Slice 1~5 接入）",

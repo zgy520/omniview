@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { AboutModal } from './components/AboutModal';
 import { CommandPalette } from './components/CommandPalette';
 import { ExternalChangeBanner } from './components/ExternalChangeBanner';
+import { HomeFavorites } from './components/home/HomeFavorites';
 import { HomeRecentFiles } from './components/home/HomeRecentFiles';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutCheatsheetModal } from './components/ShortcutCheatsheetModal';
@@ -56,6 +57,10 @@ import type {
   DocOpenResponse,
   GlobalHotkeyStatus,
 } from './types/engine';
+import {
+  HOME_FAVORITES_PREF_KEY,
+  parseHomeFavorites,
+} from './utils/favorites';
 import { setPendingFragment } from './utils/pendingFragments';
 import { toTopClientPoint, topLevelHost } from './utils/frameGeometry';
 import {
@@ -125,6 +130,13 @@ export function App() {
   const tabs = useAppStoreEq((s) => s.tabs, sameShellTabs);
   const activeDocId = useAppStore((s) => s.activeDocId);
   const recentFiles = useAppStore((s) => s.recentFiles);
+  const favorites = useAppStore((s) => s.favorites);
+  const unavailableFavoriteUris = useAppStore((s) => s.unavailableFavoriteUris);
+  const favoriteUriSet = useMemo(() => new Set(favorites.map((f) => f.uri)), [favorites]);
+  const unavailableFavoriteSet = useMemo(
+    () => new Set(unavailableFavoriteUris),
+    [unavailableFavoriteUris],
+  );
   const recentFilesMenu = useMemo(() => recentFiles.slice(0, RECENT_PREVIEW_LIMIT), [recentFiles]);
   const [menubarActiveIndex, setMenubarActiveIndex] = useState<number>(0);
   const theme = useAppStore((s) => s.theme);
@@ -161,6 +173,11 @@ export function App() {
     setTrayHibernated,
     markDocHibernated,
     setRecentFiles,
+    setFavorites,
+    toggleFavorite,
+    toggleFavoritePinned,
+    removeFavorite,
+    markFavoriteUnavailable,
     setEntitlement,
     setAdConfig,
     setAdDelayElapsed,
@@ -547,6 +564,11 @@ export function App() {
       });
       void pref('pdf.lossless_render').then((saved) => {
         if (!cancelled && typeof saved === 'boolean') setPdfLosslessRender(saved);
+      });
+      void pref(HOME_FAVORITES_PREF_KEY).then((saved) => {
+        if (!cancelled && saved !== null) {
+          setFavorites(parseHomeFavorites(saved));
+        }
       });
       void pref('reader_toc_side').then((saved) => {
         if (!cancelled) setTocSide(saved === 'right' ? 'right' : 'left');
@@ -1184,12 +1206,57 @@ export function App() {
       } else {
         void engineClient.docClose(opened.doc_id).catch(() => {});
       }
+      markFavoriteUnavailable(opened.uri, false);
       return true;
     } catch (err) {
+      markFavoriteUnavailable(uri, true);
       setLastError({ ...normalizeAppError(err), uri, retryKind: 'open' });
       return false;
     }
   }
+
+  const persistFavorites = useCallback((next: typeof favorites) => {
+    void engineClient.prefsSet(HOME_FAVORITES_PREF_KEY, next).catch(() => {
+      // Keep in-memory state responsive; persistence failures do not block reading.
+    });
+  }, []);
+
+  const handleToggleFavoriteByInput = useCallback(
+    (input: { uri: string; displayName?: string; ext?: string }) => {
+      const next = toggleFavorite(input);
+      persistFavorites(next);
+    },
+    [toggleFavorite, persistFavorites],
+  );
+
+  const handleToggleFavoriteByUri = useCallback(
+    (uri: string) => {
+      const tab = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
+      const recent = useAppStore.getState().recentFiles.find((r) => r.local_uri === uri);
+      handleToggleFavoriteByInput({
+        uri,
+        displayName: tab?.metadata.title ?? recent?.display_name,
+        ext: tab?.metadata.mime_or_ext ?? recent?.mime_or_ext,
+      });
+    },
+    [handleToggleFavoriteByInput],
+  );
+
+  const handleToggleFavoritePin = useCallback(
+    (uri: string) => {
+      const next = toggleFavoritePinned(uri);
+      persistFavorites(next);
+    },
+    [toggleFavoritePinned, persistFavorites],
+  );
+
+  const handleRemoveFavorite = useCallback(
+    (uri: string) => {
+      const next = removeFavorite(uri);
+      persistFavorites(next);
+    },
+    [removeFavorite, persistFavorites],
+  );
 
   async function handleOpenUri(uri: string, fragment?: string | null) {
     const opened = await openUriInternal(uri, { fragment });
@@ -2747,12 +2814,32 @@ export function App() {
                 </div>
               </div>
 
+              {favorites.length > 0 && (
+                <HomeFavorites
+                  favorites={favorites}
+                  unavailableUris={unavailableFavoriteSet}
+                  onOpen={handleOpenUri}
+                  onTogglePin={handleToggleFavoritePin}
+                  onReveal={handleRevealInFolder}
+                  onRemove={handleRemoveFavorite}
+                  onContextMenu={(event, uri) => openFileContextMenu(event, uri, null)}
+                />
+              )}
+
               {recordRecentFiles && recentFiles.length > 0 && (
                 <HomeRecentFiles
                   files={recentFiles}
+                  favoriteUris={favoriteUriSet}
                   locale={locale}
                   onOpen={handleOpenUri}
                   onReveal={handleRevealInFolder}
+                  onToggleFavorite={(file) =>
+                    handleToggleFavoriteByInput({
+                      uri: file.local_uri,
+                      displayName: file.display_name,
+                      ext: file.mime_or_ext,
+                    })
+                  }
                   onContextMenu={(event, uri) => openFileContextMenu(event, uri, null)}
                   onRemove={handleRemoveRecent}
                   onClear={() => void handleClearRecentFiles().catch((err) => setLastError(normalizeAppError(err)))}
@@ -2968,12 +3055,14 @@ export function App() {
         menuRef={contextMenuRef}
         tabs={tabs}
         pinnedUris={pinnedUris}
+        favoriteUris={favoriteUriSet}
         onCloseMenu={() => setFileContextMenu(null)}
         onReloadTab={(docId) => void handleReloadTab(docId)}
         onRevealInFolder={(uri) => void handleRevealInFolder(uri)}
         onOpenWithDefaultApp={(uri) => void handleOpenWithDefaultApp(uri)}
         onCopyFilePath={(fullPath) => void handleCopyFilePath(fullPath)}
         onTogglePinTab={togglePinTab}
+        onToggleFavorite={handleToggleFavoriteByUri}
         onCloseTab={(docId) => void handleCloseTab(docId)}
         onCloseTabsToRight={(docId) => void handleCloseTabsToRight(docId)}
         onCloseOtherTabs={(docId) => void handleCloseOtherTabs(docId)}

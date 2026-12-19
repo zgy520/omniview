@@ -116,7 +116,13 @@
       "csv": "CSV / TSV",
       "text": "テキストとコード",
       "other": "その他"
-    }
+    },
+    "favorites_heading": "お気に入り",
+    "favorite_add": "お気に入りに追加",
+    "favorite_remove": "お気に入りから削除",
+    "favorite_pin": "先頭に固定",
+    "favorite_unpin": "固定解除",
+    "favorite_unavailable": "開けません"
   },
   "viewer": {
     "phase0_notice": "Phase 0 マイクロカーネル稼働中（各形式ビューアは Slice 1〜5 で順次追加）",

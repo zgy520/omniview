@@ -116,7 +116,13 @@
       "csv": "CSV / TSV",
       "text": "Text and code",
       "other": "Other"
-    }
+    },
+    "favorites_heading": "Favorites",
+    "favorite_add": "Add to Favorites",
+    "favorite_remove": "Remove from Favorites",
+    "favorite_pin": "Pin to Top",
+    "favorite_unpin": "Unpin",
+    "favorite_unavailable": "Unavailable"
   },
   "viewer": {
     "phase0_notice": "Phase 0 microkernel shell is active (format renderers arrive in Slices 1–5)",

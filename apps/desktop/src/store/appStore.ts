@@ -9,6 +9,12 @@ import type {
   RecentFileSummary,
 } from '../types/core';
 import { formatResourceUriLocation } from '../utils/resourceUri';
+import {
+  removeHomeFavorite,
+  toggleHomeFavorite,
+  toggleHomeFavoritePinned,
+  type HomeFavoriteEntry,
+} from '../utils/favorites';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
 export type ThemePreference = 'system' | ThemeId;
@@ -141,6 +147,10 @@ export interface AppState {
   identityRevisions: Record<number, number>;
   docStartPerf: Record<number, number>;
   recentFiles: RecentFileSummary[];
+  /** Long-lived home favorites & pinned files (independent from session `pinnedUris`). */
+  favorites: HomeFavoriteEntry[];
+  /** Favorite URIs whose most recent explicit open attempt failed. */
+  unavailableFavoriteUris: string[];
   /** Effective rendered theme (`light | paper | sepia | dark`). */
   theme: ThemeId;
   /** User preference (`system` follows OS light/dark automatically). */
@@ -187,6 +197,11 @@ export interface AppState {
   markDocProtected: (docId: number) => void;
   requestSnapshot: () => void;
   setRecentFiles: (items: RecentFileSummary[]) => void;
+  setFavorites: (items: HomeFavoriteEntry[]) => void;
+  toggleFavorite: (input: { uri: string; displayName?: string; ext?: string }) => HomeFavoriteEntry[];
+  toggleFavoritePinned: (uri: string) => HomeFavoriteEntry[];
+  removeFavorite: (uri: string) => HomeFavoriteEntry[];
+  markFavoriteUnavailable: (uri: string, unavailable: boolean) => void;
   setEntitlement: (status: EntitlementStatus) => void;
   setAdConfig: (cfg: AdSlotConfig) => void;
   setAdDelayElapsed: (ready: boolean) => void;
@@ -225,6 +240,8 @@ export const useAppStore = create<AppState>((set) => ({
   identityRevisions: {},
   docStartPerf: {},
   recentFiles: [],
+  favorites: [],
+  unavailableFavoriteUris: [],
   theme: 'light',
   themePreference: 'light',
   locale: 'en',
@@ -348,6 +365,51 @@ export const useAppStore = create<AppState>((set) => ({
     ),
   requestSnapshot: () => set((s) => ({ snapshotTriggerSeq: s.snapshotTriggerSeq + 1 })),
   setRecentFiles: (recentFiles) => set({ recentFiles }),
+  setFavorites: (favorites) => set({ favorites }),
+  toggleFavorite: (input) => {
+    let updated: HomeFavoriteEntry[] = [];
+    set((s) => {
+      updated = toggleHomeFavorite(s.favorites, input);
+      const removed = !updated.some((f) => f.uri === input.uri);
+      return {
+        favorites: updated,
+        unavailableFavoriteUris: removed
+          ? s.unavailableFavoriteUris.filter((u) => u !== input.uri)
+          : s.unavailableFavoriteUris,
+      };
+    });
+    return updated;
+  },
+  toggleFavoritePinned: (uri) => {
+    let updated: HomeFavoriteEntry[] = [];
+    set((s) => {
+      updated = toggleHomeFavoritePinned(s.favorites, uri);
+      return { favorites: updated };
+    });
+    return updated;
+  },
+  removeFavorite: (uri) => {
+    let updated: HomeFavoriteEntry[] = [];
+    set((s) => {
+      updated = removeHomeFavorite(s.favorites, uri);
+      return {
+        favorites: updated,
+        unavailableFavoriteUris: s.unavailableFavoriteUris.filter((u) => u !== uri),
+      };
+    });
+    return updated;
+  },
+  markFavoriteUnavailable: (uri, unavailable) =>
+    set((s) => {
+      const exists = s.unavailableFavoriteUris.includes(uri);
+      if (unavailable && !exists && s.favorites.some((f) => f.uri === uri)) {
+        return { unavailableFavoriteUris: [...s.unavailableFavoriteUris, uri] };
+      }
+      if (!unavailable && exists) {
+        return { unavailableFavoriteUris: s.unavailableFavoriteUris.filter((u) => u !== uri) };
+      }
+      return s;
+    }),
   setEntitlement: (entitlement) => set({ entitlement }),
   setAdConfig: (adConfig) => set({ adConfig }),
   setAdDelayElapsed: (adDelayElapsed) =>

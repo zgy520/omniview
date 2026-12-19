@@ -116,7 +116,13 @@
       "csv": "CSV / TSV",
       "text": "텍스트 및 코드",
       "other": "기타"
-    }
+    },
+    "favorites_heading": "즐겨찾기",
+    "favorite_add": "즐겨찾기에 추가",
+    "favorite_remove": "즐겨찾기에서 제거",
+    "favorite_pin": "상단에 고정",
+    "favorite_unpin": "고정 해제",
+    "favorite_unavailable": "열 수 없음"
   },
   "viewer": {
     "phase0_notice": "Phase 0 마이크로커널 활성화됨 (형식별 뷰어는 Slice 1~5에서 추가)",

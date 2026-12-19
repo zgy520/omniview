@@ -51,7 +51,7 @@
 
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
-| HOME-02 | P1 / 中 | 待设计 | **常用文件收藏与置顶**。与固定标签分开；跨重启保留，移除、文件失效、清空历史与隐私模式行为明确。 | [HOME-01](#home-01) |
+| HOME-02 | P1 / 中 | 待验收 | **常用文件收藏与置顶**。与固定标签分开；跨重启保留，移除、文件失效、清空历史与隐私模式行为明确。已基于 `prefs_get`/`prefs_set`（`home.favorites`，上限 50，零新依赖/零迁移）实现 `favorites.ts`、`HomeFavorites`、`HomeRecentFiles` 星标、右键收藏与 7 语种文案；清空历史不删主动收藏，隐私模式仅展示叶子名且不自动写入，待实机复测。 | [HOME-01](#home-01) |
 | FILE-01 | P0 / 中 | 待验收 | **统一文件状态读取**。复用 VFS，按文档和已接管内容版本提供大小、时间、身份依据和可用性。异步、有界、可取消，兼容临时及无时间戳来源，不向 UI 传裸路径。已按[设计](#file-01)与[运行时方案](#file-01-runtime)实现（`CoreCommandMap` 25 → 26，`doc_get_resource_status`），待验收。 | — |
 | FILE-02 | P0 / 中 | 待验收 | **外部变更感知**。聚焦、切回标签和读取受阻时合并提醒，覆盖改写、替换、删除和权限变化；忽略、刷新失败不换基线。重载按原文坐标恢复，越界校正，失效时明确回退。与 Tail、Markdown 刷新和 gzip 快照协调，同一变化只接管一次。已实现 `externalChangeRegistry`、`useExternalChangeMonitor`、`ExternalChangeBanner`、`docClient.docInvoke` 的 `source_changed` 信号与 7 语种文案（零新增依赖/零 Rust 改动），待实机复测。 | FILE-01；受阻联动须相应 FILE-04 路径通过 |
 | FILE-03 | P1 / 小 | 待验收 | **通用属性**。作为首个可见消费者，`Alt+Enter` 补齐文本与 Office；从规范 URI 展示位置，区分本次观察的大小、时间与打开时的格式、编码、已知指纹。未知不伪造，关闭面板取消请求，切换文档不串结果。保留 PDF、EPUB、EXIF 专有属性，不为显示指纹阻塞打开。已实现 `DocumentPropertiesModal`（7 语种词典 + 文本/Office `Alt+Enter` 与 `openProperties`），待验收。 | FILE-01 |

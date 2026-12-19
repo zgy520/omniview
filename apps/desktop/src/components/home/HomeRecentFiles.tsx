@@ -8,13 +8,15 @@ import {
   recentFormats,
   type RecentFormat,
 } from '../../utils/recentFiles';
-import { FileTypeBadgeIcon, IconClose, IconFolderOpen, IconSearch } from '../Icons';
+import { FileTypeBadgeIcon, IconClose, IconFolderOpen, IconSearch, IconStar } from '../Icons';
 
 interface Props {
   files: RecentFileSummary[];
+  favoriteUris?: ReadonlySet<string>;
   locale: string;
   onOpen: (uri: string) => void;
   onReveal: (uri: string) => void;
+  onToggleFavorite?: (file: RecentFileSummary) => void;
   onContextMenu: (event: MouseEvent, uri: string) => void;
   onRemove: (uri: string) => void;
   onClear: () => void;
@@ -34,7 +36,17 @@ function formatHumanFileSize(bytes: number | null, whole: Intl.NumberFormat, dec
 const actionClass = 'min-w-0 cursor-pointer rounded px-1.5 py-0.5 text-[11px] wrap-anywhere text-[var(--ov-muted)] hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]';
 const rowActionClass = 'shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100';
 
-export function HomeRecentFiles({ files, locale, onOpen, onReveal, onContextMenu, onRemove, onClear }: Props) {
+export function HomeRecentFiles({
+  files,
+  favoriteUris,
+  locale,
+  onOpen,
+  onReveal,
+  onToggleFavorite,
+  onContextMenu,
+  onRemove,
+  onClear,
+}: Props) {
   const { t } = useTranslation('common');
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -186,6 +198,31 @@ export function HomeRecentFiles({ files, locale, onOpen, onReveal, onContextMenu
               </span>
               {size && <span className="ov-num shrink-0 text-[11px] text-[var(--ov-muted)]">{size}</span>}
             </button>
+            {onToggleFavorite && (
+              <button
+                type="button"
+                data-testid="recent-favorite-btn"
+                aria-pressed={favoriteUris?.has(file.local_uri) ?? false}
+                title={t(
+                  favoriteUris?.has(file.local_uri)
+                    ? 'home.favorite_remove'
+                    : 'home.favorite_add',
+                )}
+                aria-label={t(
+                  favoriteUris?.has(file.local_uri)
+                    ? 'home.favorite_remove'
+                    : 'home.favorite_add',
+                )}
+                onClick={() => onToggleFavorite(file)}
+                className={`${rowActionClass} ${
+                  favoriteUris?.has(file.local_uri)
+                    ? 'text-amber-500 opacity-100'
+                    : ''
+                }`}
+              >
+                <IconStar size={12} />
+              </button>
+            )}
             <button
               type="button" className={rowActionClass}
               title={t('app_shell.reveal_in_folder')} aria-label={t('app_shell.reveal_in_folder')}

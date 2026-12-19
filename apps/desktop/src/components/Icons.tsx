@@ -534,6 +534,14 @@ export function IconPin({ size = 13, className = '' }: IconProps) {
   );
 }
 
+export function IconStar({ size = 13, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M8 1.9l1.85 3.75 4.15.6-3 2.93.71 4.12L8 11.35 4.29 13.3 5 9.18l-3-2.93 4.15-.6L8 1.9Z" />
+    </svg>
+  );
+}
+
 export function IconKeyboard({ size = 13, className = '' }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">

@@ -22,12 +22,14 @@ export interface ShellFileContextMenuProps {
   menuRef: RefObject<HTMLDivElement | null>;
   tabs: DocOpenResponse[];
   pinnedUris: string[];
+  favoriteUris?: ReadonlySet<string>;
   onCloseMenu: () => void;
   onReloadTab: (docId: number) => void;
   onRevealInFolder: (uri: string) => void;
   onOpenWithDefaultApp: (uri: string) => void;
   onCopyFilePath: (fullPath: string) => void;
   onTogglePinTab: (uri: string) => void;
+  onToggleFavorite?: (uri: string) => void;
   onCloseTab: (docId: number) => void;
   onCloseTabsToRight: (docId: number) => void;
   onCloseOtherTabs: (docId: number) => void;
@@ -39,12 +41,14 @@ export function ShellFileContextMenu({
   menuRef,
   tabs,
   pinnedUris,
+  favoriteUris,
   onCloseMenu,
   onReloadTab,
   onRevealInFolder,
   onOpenWithDefaultApp,
   onCopyFilePath,
   onTogglePinTab,
+  onToggleFavorite,
   onCloseTab,
   onCloseTabsToRight,
   onCloseOtherTabs,
@@ -137,6 +141,27 @@ export function ShellFileContextMenu({
           closeTabsToRight: 'ctx-close-right-tabs-btn',
         }}
       />
+      {onToggleFavorite && (
+        <>
+          <div className="ov-menu-separator" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="ctx-toggle-favorite"
+            onClick={() => {
+              onCloseMenu();
+              onToggleFavorite(menu.uri);
+            }}
+            className="ov-menu-item min-w-0 wrap-anywhere"
+          >
+            {t(
+              favoriteUris?.has(menu.uri)
+                ? 'home.favorite_remove'
+                : 'home.favorite_add',
+            )}
+          </button>
+        </>
+      )}
     </div>
   );
 }

@@ -116,7 +116,13 @@
       "csv": "CSV / TSV",
       "text": "Text und Code",
       "other": "Sonstige"
-    }
+    },
+    "favorites_heading": "Favoriten",
+    "favorite_add": "Zu Favoriten hinzufügen",
+    "favorite_remove": "Aus Favoriten entfernen",
+    "favorite_pin": "Oben anheften",
+    "favorite_unpin": "Lösen",
+    "favorite_unavailable": "Nicht verfügbar"
   },
   "viewer": {
     "phase0_notice": "Phase-0-Mikrokernel aktiv (Format-Viewer folgen in Slice 1–5)",
