@@ -115,6 +115,7 @@ export interface DocxReaderViewProps {
   onCycleWidthMode: () => void;
   docxZoom: number;
   onZoomChange: (zoom: number) => void;
+  onOpenProperties?: () => void;
 }
 
 export function DocxReaderView({
@@ -131,6 +132,7 @@ export function DocxReaderView({
   onCycleWidthMode,
   docxZoom,
   onZoomChange,
+  onOpenProperties,
 }: DocxReaderViewProps) {
   const { t } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
@@ -481,9 +483,15 @@ export function DocxReaderView({
       },
       getZoomLabel: () => `${Math.round(zoomRef.current * 100)}%`,
       toggleFind: () => shellCtrlRef.current.toggleFind(),
+      ...(onOpenProperties
+        ? {
+            openProperties: onOpenProperties,
+            propertiesLabelKey: 'menu.document_properties',
+          }
+        : {}),
       print: () => printReaderArticle('office'),
     });
-  }, [docId, docxWidthMode]);
+  }, [docId, docxWidthMode, onOpenProperties]);
 
   const docxCmdRef = useRef({
     outlineOpen,

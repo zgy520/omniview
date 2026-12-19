@@ -43,6 +43,7 @@ export interface PptxStageViewProps {
   onNextSlide: () => void;
   initialZoom?: number;
   onZoomChange?: (zoom: number) => void;
+  onOpenProperties?: () => void;
 }
 
 export function PptxStageView({
@@ -58,6 +59,7 @@ export function PptxStageView({
   onNextSlide,
   initialZoom = 1,
   onZoomChange,
+  onOpenProperties,
 }: PptxStageViewProps) {
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
@@ -202,8 +204,14 @@ export function PptxStageView({
       },
       getZoomLabel: () => `${Math.round(zoomFactorRef.current * 100)}%`,
       toggleFind: () => shellCtrlRef.current.toggleFind(),
+      ...(onOpenProperties
+        ? {
+            openProperties: onOpenProperties,
+            propertiesLabelKey: 'menu.document_properties',
+          }
+        : {}),
     });
-  }, [docId, isDefaultZoom, setZoomFactor]);
+  }, [docId, isDefaultZoom, setZoomFactor, onOpenProperties]);
 
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => [

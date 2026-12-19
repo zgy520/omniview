@@ -75,6 +75,7 @@ export interface SpreadsheetCanvasViewProps {
   initialFreezeHeader: boolean;
   initialZoom?: number;
   onZoomChange?: (zoom: number) => void;
+  onOpenProperties?: () => void;
   onInfoChange?: (info: OfficeDocumentInfo) => void;
   onStateChange: (patch: {
     sheetIndex?: number;
@@ -98,6 +99,7 @@ export function SpreadsheetCanvasView({
   initialFreezeHeader,
   initialZoom = 1,
   onZoomChange,
+  onOpenProperties,
   onInfoChange,
   onStateChange,
 }: SpreadsheetCanvasViewProps) {
@@ -751,8 +753,14 @@ export function SpreadsheetCanvasView({
       resetZoom: () => applySheetZoom(1, false),
       getZoomLabel: () => `${Math.round(zoomRef.current * 100)}%`,
       toggleFind: () => shellCtrlRef.current.toggleFind(),
+      ...(onOpenProperties
+        ? {
+            openProperties: onOpenProperties,
+            propertiesLabelKey: 'menu.document_properties',
+          }
+        : {}),
     });
-  }, [docId, applySheetZoom]);
+  }, [docId, applySheetZoom, onOpenProperties]);
 
   const isCellNonEmpty = useCallback((r: number, c: number): boolean | null => {
     const chunk = chunkCacheRef.current.getChunk(

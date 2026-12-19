@@ -49,6 +49,7 @@ import { CodeOutlinePanel } from './text/CodeOutlinePanel';
 import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { CsvTableView } from './text/CsvTableView';
 import { useCsvWindow } from './text/useCsvWindow';
+import { DocumentPropertiesModal } from './DocumentPropertiesModal';
 import { ExportExcerptDialog } from './text/ExportExcerptDialog';
 import { GoToDialog } from './text/GoToDialog';
 import { LogBookmarksPanel } from './text/LogBookmarksPanel';
@@ -144,6 +145,7 @@ export function TextViewer({
 
   const progress = useReadingProgress(tab.doc_id);
   const [info, setInfo] = useState<TextDocumentInfo | null>(null);
+  const [propertiesOpen, setPropertiesOpen] = useState<boolean>(false);
   const [csvPrefix, setCsvPrefix] = useState<{
     docId: number; encoding: string; delimiter: CsvDelimiter;
   } | null>(null);
@@ -1094,6 +1096,7 @@ export function TextViewer({
     adjustFontSize,
     resetFontSize,
     toggleFind: () => {},
+    openProperties: () => {},
   });
   shellCtrlRef.current = {
     setMdWidthMode: richViews.setMdWidthMode,
@@ -1109,6 +1112,7 @@ export function TextViewer({
         window.setTimeout(() => searchFilter.searchInputRef.current?.focus(), 0);
       }
     },
+    openProperties: () => setPropertiesOpen(true),
   };
 
   const isMarkdownDoc = Boolean(info?.is_markdown);
@@ -1140,6 +1144,8 @@ export function TextViewer({
       resetZoom: () => shellCtrlRef.current.resetFontSize(),
       getZoomLabel: () => `${Math.round((fontSizeRef.current / DEFAULT_FONT_SIZE) * 100)}%`,
       toggleFind: () => shellCtrlRef.current.toggleFind(),
+      openProperties: () => shellCtrlRef.current.openProperties(),
+      propertiesLabelKey: 'menu.document_properties',
       ...(isMarkdownDoc && viewMode === 'markdown' ? { print: () => printMarkdownArticle() } : {}),
     });
   }, [tab.doc_id, viewMode, richViews.mdWidthMode, wrap, isMarkdownDoc]);
@@ -1472,6 +1478,11 @@ export function TextViewer({
   // Keyboard shortcuts: Ctrl+F, Ctrl+G, F2 / Shift+F2 bookmarks, Alt+Z/T/H, font zoom, source scrolling
   useEffect(() => {
     return registerViewerKeyHandler((e, ctx) => {
+      if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter' && !ctx.isEditable) {
+        e.preventDefault();
+        setPropertiesOpen((v) => !v);
+        return true;
+      }
       if (ctx.mod && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         searchFilter.setSearchOpen(true);
@@ -2761,6 +2772,18 @@ export function TextViewer({
         onCopy={(req) => void bookmarkSuite.handleCopyExcerpt(req)}
         onSave={(req) => void bookmarkSuite.handleSaveExcerpt(req)}
         onClose={() => bookmarkSuite.setExportOpen(false)}
+      />
+
+      <DocumentPropertiesModal
+        open={propertiesOpen}
+        tab={tab}
+        encoding={info?.encoding ?? null}
+        extraRows={
+          info?.total_lines !== undefined
+            ? [{ label: t('properties.extra_lines'), value: info.total_lines.toLocaleString() }]
+            : []
+        }
+        onClose={() => setPropertiesOpen(false)}
       />
     </div>
   );

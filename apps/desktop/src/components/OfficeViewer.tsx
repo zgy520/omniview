@@ -14,6 +14,7 @@ import { normalizeAppError } from '../utils/appError';
 import { registerViewerKeyHandler } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
+import { DocumentPropertiesModal, type DocumentPropertyRow } from './DocumentPropertiesModal';
 import { DocxReaderView } from './office/DocxReaderView';
 import { LegacyUnsupportedCard } from './office/LegacyUnsupportedCard';
 import { parsePersistedOfficeState } from './office/officeHelpers';
@@ -52,6 +53,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   const activeDocIdRef = useRef<number>(tab.doc_id);
   activeDocIdRef.current = tab.doc_id;
   const [outlineOpen, setOutlineOpen] = useState<boolean>(saved?.outlineOpen ?? false);
+  const [propertiesOpen, setPropertiesOpen] = useState<boolean>(false);
   const [paragraphIndex, setParagraphIndex] = useState<number>(
     saved?.paragraphIndex ?? initialAnchorPara,
   );
@@ -348,6 +350,20 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     };
   }, [tab.doc_id, info, slideIndex, activeSlide, slideError, cachePptxSlide]);
 
+  // Global Alt+Enter properties shortcut across all Office document kinds.
+  useEffect(() => {
+    return registerViewerKeyHandler((e, ctx) => {
+      if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter' && !ctx.isEditable) {
+        e.preventDefault();
+        setPropertiesOpen((v) => !v);
+        return true;
+      }
+      return false;
+    });
+  }, []);
+
+  const openProperties = useCallback(() => setPropertiesOpen(true), []);
+
   // PPTX keyboard navigation
   useEffect(() => {
     if (!info || info.kind !== 'pptx') return;
@@ -377,6 +393,22 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     if (nextInfo.kind === 'spreadsheet') setInfo(nextInfo);
   }, []);
 
+  const extraPropertyRows: DocumentPropertyRow[] =
+    info?.kind === 'spreadsheet'
+      ? [{ label: t('properties.extra_sheets'), value: info.sheets.length.toLocaleString() }]
+      : info?.kind === 'pptx'
+        ? [{ label: t('properties.extra_slides'), value: info.slide_count.toLocaleString() }]
+        : [];
+
+  const propertiesModal = (
+    <DocumentPropertiesModal
+      open={propertiesOpen}
+      tab={tab}
+      extraRows={extraPropertyRows}
+      onClose={() => setPropertiesOpen(false)}
+    />
+  );
+
   if (!info) {
     if (infoError) {
       return (
@@ -405,90 +437,105 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
 
   if (info.kind === 'legacy_unsupported') {
     return (
-      <LegacyUnsupportedCard
-        formatExt={info.format_ext}
-        onOpenWithDefaultApp={handleOpenWithDefaultApp}
-      />
+      <>
+        <LegacyUnsupportedCard
+          formatExt={info.format_ext}
+          onOpenWithDefaultApp={handleOpenWithDefaultApp}
+        />
+        {propertiesModal}
+      </>
     );
   }
 
   if (info.kind === 'spreadsheet') {
     return (
-      <SpreadsheetCanvasView
-        docId={tab.doc_id}
-        progress={progress}
-        info={info}
-        initialSheetIndex={sheetIndex}
-        initialRow={selectedRow}
-        initialCol={selectedCol}
-        initialScrollRowStart={scrollRowStart}
-        initialScrollColStart={scrollColStart}
-        initialFreezeHeader={freezeHeader}
-        initialZoom={officeZoom}
-        onZoomChange={changeOfficeZoom}
-        onInfoChange={handleSpreadsheetInfoChange}
-        onStateChange={(patch, action) => {
-          if (Object.entries(patch).some(([key, value]) =>
-            value !== undefined && value !== latestRef.current[key as keyof typeof latestRef.current])) {
-            if (!progress.accept(action)) return;
-          }
-          if (patch.sheetIndex !== undefined) setSheetIndex(patch.sheetIndex);
-          if (patch.selectedRow !== undefined) setSelectedRow(patch.selectedRow);
-          if (patch.selectedCol !== undefined) setSelectedCol(patch.selectedCol);
-          if (patch.scrollRowStart !== undefined) setScrollRowStart(patch.scrollRowStart);
-          if (patch.scrollColStart !== undefined) setScrollColStart(patch.scrollColStart);
-          if (patch.freezeHeader !== undefined) setFreezeHeader(patch.freezeHeader);
-        }}
-      />
+      <>
+        <SpreadsheetCanvasView
+          docId={tab.doc_id}
+          progress={progress}
+          info={info}
+          initialSheetIndex={sheetIndex}
+          initialRow={selectedRow}
+          initialCol={selectedCol}
+          initialScrollRowStart={scrollRowStart}
+          initialScrollColStart={scrollColStart}
+          initialFreezeHeader={freezeHeader}
+          initialZoom={officeZoom}
+          onZoomChange={changeOfficeZoom}
+          onOpenProperties={openProperties}
+          onInfoChange={handleSpreadsheetInfoChange}
+          onStateChange={(patch, action) => {
+            if (Object.entries(patch).some(([key, value]) =>
+              value !== undefined && value !== latestRef.current[key as keyof typeof latestRef.current])) {
+              if (!progress.accept(action)) return;
+            }
+            if (patch.sheetIndex !== undefined) setSheetIndex(patch.sheetIndex);
+            if (patch.selectedRow !== undefined) setSelectedRow(patch.selectedRow);
+            if (patch.selectedCol !== undefined) setSelectedCol(patch.selectedCol);
+            if (patch.scrollRowStart !== undefined) setScrollRowStart(patch.scrollRowStart);
+            if (patch.scrollColStart !== undefined) setScrollColStart(patch.scrollColStart);
+            if (patch.freezeHeader !== undefined) setFreezeHeader(patch.freezeHeader);
+          }}
+        />
+        {propertiesModal}
+      </>
     );
   }
 
   if (info.kind === 'docx') {
     return (
-      <DocxReaderView
-        docId={tab.doc_id}
-        info={info}
-        outlineOpen={outlineOpen}
-        onToggleOutline={(open) => { progress.accept(); setOutlineOpen((o) => (open !== undefined ? open : !o)); }}
-        paragraphIndex={paragraphIndex}
-        onSelectParagraph={(index) => { progress.accept(); setParagraphIndex(index); }}
-        initialScrollTop={docxScrollTop}
-        onScrollPositionChange={({ paragraphIndex: nextPara, scrollTop }) => {
-          if (scrollTop !== latestRef.current.docxScrollTop) progress.accept();
-          setParagraphIndex(nextPara);
-          setDocxScrollTop(scrollTop);
-        }}
-        docxWidthMode={docxWidthMode}
-        onSetWidthMode={(mode) => { progress.accept(); setDocxWidthMode(mode); }}
-        onCycleWidthMode={() => {
-          progress.accept();
-          setDocxWidthMode((m) =>
-            m === 'standard' ? 'wide' : m === 'wide' ? 'full' : 'standard',
-          );
-        }}
-        docxZoom={docxZoom}
-        onZoomChange={(zoom) => { progress.accept(); setDocxZoom(zoom); }}
-      />
+      <>
+        <DocxReaderView
+          docId={tab.doc_id}
+          info={info}
+          outlineOpen={outlineOpen}
+          onToggleOutline={(open) => { progress.accept(); setOutlineOpen((o) => (open !== undefined ? open : !o)); }}
+          paragraphIndex={paragraphIndex}
+          onSelectParagraph={(index) => { progress.accept(); setParagraphIndex(index); }}
+          initialScrollTop={docxScrollTop}
+          onScrollPositionChange={({ paragraphIndex: nextPara, scrollTop }) => {
+            if (scrollTop !== latestRef.current.docxScrollTop) progress.accept();
+            setParagraphIndex(nextPara);
+            setDocxScrollTop(scrollTop);
+          }}
+          docxWidthMode={docxWidthMode}
+          onSetWidthMode={(mode) => { progress.accept(); setDocxWidthMode(mode); }}
+          onCycleWidthMode={() => {
+            progress.accept();
+            setDocxWidthMode((m) =>
+              m === 'standard' ? 'wide' : m === 'wide' ? 'full' : 'standard',
+            );
+          }}
+          docxZoom={docxZoom}
+          onZoomChange={(zoom) => { progress.accept(); setDocxZoom(zoom); }}
+          onOpenProperties={openProperties}
+        />
+        {propertiesModal}
+      </>
     );
   }
 
   return (
-    <PptxStageView
-      docId={tab.doc_id}
-      reserveAction={progress.reserve}
-      info={info}
-      slideIndex={slideIndex}
-      activeSlide={slideError ? null : activeSlide}
-      initialZoom={officeZoom}
-      onZoomChange={changeOfficeZoom}
-      slideLoadError={slideError}
-      onRetrySlide={() => {
-        requestedSlide.current = { index: slideIndex, action: progress.reserve() };
-        setSlideRetryNonce((n) => n + 1);
-      }}
-      onSelectSlide={selectSlide}
-      onPrevSlide={() => selectSlide(Math.max(0, slideIndex - 1))}
-      onNextSlide={() => selectSlide(Math.min(info.slide_count - 1, slideIndex + 1))}
-    />
+    <>
+      <PptxStageView
+        docId={tab.doc_id}
+        reserveAction={progress.reserve}
+        info={info}
+        slideIndex={slideIndex}
+        activeSlide={slideError ? null : activeSlide}
+        initialZoom={officeZoom}
+        onZoomChange={changeOfficeZoom}
+        onOpenProperties={openProperties}
+        slideLoadError={slideError}
+        onRetrySlide={() => {
+          requestedSlide.current = { index: slideIndex, action: progress.reserve() };
+          setSlideRetryNonce((n) => n + 1);
+        }}
+        onSelectSlide={selectSlide}
+        onPrevSlide={() => selectSlide(Math.max(0, slideIndex - 1))}
+        onNextSlide={() => selectSlide(Math.min(info.slide_count - 1, slideIndex + 1))}
+      />
+      {propertiesModal}
+    </>
   );
 }
