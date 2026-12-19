@@ -19,7 +19,7 @@ use omniview_core::{
     AnchorCoordinate, AppError, AssetPayload, AssetProvider, BookmarkPreview, CancelToken,
     CollationService, DocumentCapabilities, DocumentMetadata, DocumentSession, EngineEvent,
     ErrorCode, EventSink, InvokeContext, LiveResourceStat, ObjectIdentity, OutlineNode,
-    ResourceHandle, TextChunk, VfsAccessor, WorkPriority, WorkScheduler,
+    ResourceHandle, ResourceObservation, TextChunk, VfsAccessor, WorkPriority, WorkScheduler,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{Read, SeekFrom};
@@ -182,6 +182,9 @@ pub struct TextViewerSession {
     poll_lock: Mutex<()>,
     /// Object identity at last adoption, for rename-over detection in Tail.
     last_identity: Mutex<Option<ObjectIdentity>>,
+    /// Observation of the latest in-place adopted source version, taken once
+    /// by the engine to advance its resource baseline/generation.
+    adopted_observation: Mutex<Option<ResourceObservation>>,
 }
 
 impl TextViewerSession {
@@ -545,6 +548,7 @@ impl TextViewerSession {
                 index_cancel: Mutex::new(None),
                 poll_lock: Mutex::new(()),
                 last_identity: Mutex::new(initial_identity.clone()),
+                adopted_observation: Mutex::new(None),
             });
         }
 
@@ -577,6 +581,7 @@ impl TextViewerSession {
             index_cancel: Mutex::new(None),
             poll_lock: Mutex::new(()),
             last_identity: Mutex::new(initial_identity.clone()),
+            adopted_observation: Mutex::new(None),
         })
     }
 
@@ -1442,6 +1447,31 @@ impl TextViewerSession {
         }
     }
 
+    fn record_adopted_observation(
+        &self,
+        adopted_stat: LiveResourceStat,
+        adopted_identity: &Option<ObjectIdentity>,
+    ) {
+        let Ok(obs) = self.handle.observe_status(&CancelToken::new()) else {
+            return;
+        };
+        let identity_matches = match (&obs.object_identity, adopted_identity) {
+            (Some(a), Some(b)) => a.same_object(b) == Some(true),
+            (None, None) => true,
+            _ => false,
+        };
+        if obs.size_bytes == Some(adopted_stat.size_bytes)
+            && obs.modified_unix_nanos == adopted_stat.modified_unix_nanos
+            && obs.created_unix_nanos == adopted_stat.created_unix_nanos
+            && identity_matches
+        {
+            *self
+                .adopted_observation
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(obs);
+        }
+    }
+
     pub fn poll_tail(&self) -> Result<TextTailPollResponse, AppError> {
         let _poll_guard = self.poll_lock.lock().unwrap_or_else(|p| p.into_inner());
         if self.gzip.is_some() {
@@ -1594,6 +1624,7 @@ impl TextViewerSession {
                 current_identity.clone();
             *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) =
                 current_identity.clone();
+            self.record_adopted_observation(new_stat, &current_identity);
 
             if let Some(ext) = &self.insights {
                 ext.on_tail_reset(self)?;
@@ -1647,6 +1678,7 @@ impl TextViewerSession {
 
         *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_stat);
         *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) = current_identity.clone();
+        self.record_adopted_observation(new_stat, &current_identity);
         if let Some(ext) = &self.insights {
             ext.on_tail_appended(self, old_total_lines)?;
         }
@@ -2183,6 +2215,13 @@ fn markdown_image_parent_levels(query: Option<&str>) -> Result<usize, AppError> 
 impl DocumentSession for TextViewerSession {
     fn viewer_kind(&self) -> &'static str {
         "text"
+    }
+
+    fn take_adopted_observation(&self) -> Option<ResourceObservation> {
+        self.adopted_observation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
     }
 
     fn capabilities(&self) -> DocumentCapabilities {

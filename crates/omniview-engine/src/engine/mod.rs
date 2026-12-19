@@ -1148,7 +1148,22 @@ impl OmniViewEngine {
     ) -> Result<serde_json::Value, AppError> {
         let call = self.begin_doc_call(doc_id, request_id, None)?;
         let ctx = self.invoke_context(doc_id, &call.uri, request_id, call.cancel);
-        call.session.invoke(action, payload, &ctx)
+        let result = Arc::clone(&call.session).invoke(action, payload, &ctx);
+        // A session may adopt a verified new source version in-place
+        // (Tail/Markdown poll). Advance the engine baseline exactly once so
+        // later status checks compare against the adopted version, not the
+        // version originally opened. A pending observation is only produced
+        // after adoption commits, so it is consumed even if a later
+        // post-adoption step in the same invoke reports an error.
+        {
+            if let Some(obs) = call.session.take_adopted_observation() {
+                let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(open) = sessions.get_mut(&doc_id) {
+                    open.baseline.adopt(obs);
+                }
+            }
+        }
+        result
     }
 
     /// Provider-level command dispatch for format actions not bound to an open `doc_id` (e.g. `image.prefetch`).

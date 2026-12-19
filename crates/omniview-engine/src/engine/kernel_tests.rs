@@ -66,6 +66,8 @@ impl EventSink for CaptureSink {
 
 struct MockSession {
     title: String,
+    handle: Arc<dyn ResourceHandle>,
+    adopted: Mutex<Option<omniview_core::ResourceObservation>>,
 }
 
 impl AssetProvider for MockSession {
@@ -108,6 +110,9 @@ impl DocumentSession for MockSession {
     ) -> Result<(), AppError> {
         Ok(())
     }
+    fn take_adopted_observation(&self) -> Option<omniview_core::ResourceObservation> {
+        self.adopted.lock().unwrap().take()
+    }
     fn invoke(
         self: Arc<Self>,
         action: &str,
@@ -115,6 +120,15 @@ impl DocumentSession for MockSession {
         ctx: &InvokeContext<'_>,
     ) -> Result<serde_json::Value, AppError> {
         match action {
+            "mock.adopt_current" | "mock.adopt_then_fail" => {
+                let obs = self.handle.observe_status(&CancelToken::new())?;
+                *self.adopted.lock().unwrap() = Some(obs);
+                if action == "mock.adopt_then_fail" {
+                    Err(AppError::internal("post_adoption_failure"))
+                } else {
+                    Ok(serde_json::Value::Null)
+                }
+            }
             "mock.echo" => Ok(serde_json::json!({
                 "title": self.title,
                 "doc_id": ctx.doc_id,
@@ -196,6 +210,8 @@ impl DocumentProvider for MockProvider {
     fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError> {
         Ok(Arc::new(MockSession {
             title: req.display_name.to_string(),
+            handle: Arc::clone(&req.handle),
+            adopted: Mutex::new(None),
         }))
     }
     fn invoke_provider(
@@ -787,6 +803,8 @@ fn doc_close_last_session_trims_providers_while_non_empty_close_does_not() {
         fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError> {
             Ok(Arc::new(MockSession {
                 title: req.display_name.to_string(),
+                handle: Arc::clone(&req.handle),
+                adopted: Mutex::new(None),
             }))
         }
         fn trim_memory(&self) {
@@ -1533,6 +1551,46 @@ fn resource_status_observes_original_file_through_modify_delete_recreate() {
         assert_eq!(status.change, omniview_core::ResourceChange::Modified);
         assert_eq!(status.size_bytes, Some(4096));
     }
+
+    // In-place adoption (Tail/Markdown) advances baseline+generation once:
+    // the same grown file is no longer reported modified against V1.
+    engine
+        .doc_invoke(
+            opened.doc_id,
+            "mock.adopt_current",
+            serde_json::Value::Null,
+            150,
+        )
+        .expect("adopt grown version");
+    let status = engine
+        .doc_get_resource_status(opened.doc_id, 151)
+        .expect("adopted status");
+    assert_eq!(status.content_generation, 2);
+    assert_ne!(status.change, omniview_core::ResourceChange::Modified);
+    // A plain invoke without adoption does not advance again.
+    engine
+        .doc_invoke(opened.doc_id, "mock.echo", serde_json::Value::Null, 152)
+        .expect("echo");
+    let status = engine
+        .doc_get_resource_status(opened.doc_id, 153)
+        .expect("still generation 2");
+    assert_eq!(status.content_generation, 2);
+    // Adoption committed before a post-adoption error still advances.
+    grown.resize(8192, b'c');
+    fs::write(&sample, &grown).unwrap();
+    assert!(engine
+        .doc_invoke(
+            opened.doc_id,
+            "mock.adopt_then_fail",
+            serde_json::Value::Null,
+            154
+        )
+        .is_err());
+    let status = engine
+        .doc_get_resource_status(opened.doc_id, 155)
+        .expect("adopted despite post error");
+    assert_eq!(status.content_generation, 3);
+    assert_ne!(status.change, omniview_core::ResourceChange::Modified);
 
     // Delete: Missing availability, indeterminate change, no stale size.
     fs::remove_file(&sample).unwrap();

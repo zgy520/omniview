@@ -409,6 +409,13 @@ pub trait DocumentSession: Send + Sync {
     fn as_exportable(&self) -> Option<&dyn ExportableDocument> {
         None
     }
+    /// Observation of a source version this session has already adopted in-place
+    /// (for example a verified Tail append/rotation). The engine takes it once
+    /// after an invoke and advances the resource baseline/generation; returning
+    /// `None` leaves the baseline untouched.
+    fn take_adopted_observation(&self) -> Option<crate::ResourceObservation> {
+        None
+    }
     /// Best-effort session cache trim hook invoked under memory pressure or backgrounding.
     fn trim_memory(&self) {}
     /// Tiered memory pressure hook; defaults to delegating to `trim_memory`.

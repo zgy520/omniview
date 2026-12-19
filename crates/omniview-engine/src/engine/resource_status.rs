@@ -92,6 +92,31 @@ impl ResourceBaseline {
             last_obs_seq: 0,
         }
     }
+
+    /// Advances the baseline after the session itself adopted a verified new
+    /// source version in-place (Tail/Markdown). Only a live observation with
+    /// a known size may replace the baseline; weak evidence stays unstable
+    /// rather than becoming a continuity proof.
+    pub(super) fn adopt(&mut self, obs: ResourceObservation) -> bool {
+        if !observation_is_live(&obs) || obs.size_bytes.is_none() {
+            return false;
+        }
+        self.content_generation = self.content_generation.saturating_add(1);
+        self.size_bytes = obs.size_bytes;
+        self.modified_unix_nanos = obs.modified_unix_nanos;
+        self.created_unix_nanos = obs.created_unix_nanos;
+        self.baseline_stable = obs.object_identity.is_some()
+            || obs
+                .source_revision
+                .as_ref()
+                .is_some_and(|r| r.proves_bytes_unchanged);
+        self.object_identity = obs.object_identity;
+        self.source_revision = obs.source_revision;
+        self.fast_fingerprint = None;
+        self.verified_full_hash = None;
+        self.last_obs_seq = 0;
+        true
+    }
 }
 
 /// Strict observation consistency: missing evidence is not agreement.
