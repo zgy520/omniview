@@ -49,6 +49,15 @@ pub(crate) fn queue_external_uri(uri: String) -> bool {
         .push(uri)
 }
 
+/// True once the frontend listener is registered. Preview requests use this
+/// instead of the queue: a preview must never be replayed as a formal open.
+pub(crate) fn frontend_ready() -> bool {
+    external_uri_queue()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .ready
+}
+
 /// Called when the frontend takes the launch files (its listener is already
 /// registered by then): returns the queued external URIs and switches to
 /// direct emission.

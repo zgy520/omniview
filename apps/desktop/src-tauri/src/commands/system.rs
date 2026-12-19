@@ -38,6 +38,8 @@ pub(crate) const WINDOW_CLOSE_COMMAND: &str = "window_close";
 pub(crate) const WINDOW_HIDE_TO_TRAY_COMMAND: &str = "window_hide_to_tray";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const TRAY_DESTROY_COMMAND: &str = "tray_destroy";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND: &str = "explorer_preview_restore_focus";
 
 #[cfg(feature = "ipc-contract")]
 #[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
@@ -326,6 +328,13 @@ pub(crate) async fn prefs_set(
         state.explorer_preview.set_enabled(flag);
     }
     Ok(())
+}
+
+/// Restores focus to the Explorer window that triggered the spacebar
+/// preview (OPEN-03). False when no live target exists.
+#[tauri::command]
+pub(crate) fn explorer_preview_restore_focus(state: State<'_, AppState>) -> bool {
+    state.explorer_preview.restore_explorer_focus()
 }
 
 #[tauri::command]

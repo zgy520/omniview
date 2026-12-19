@@ -16,6 +16,7 @@ pub(crate) const SNAPSHOT_OVERLAY_LABEL: &str = "snapshot-overlay";
 pub(crate) const SNAPSHOT_HOTKEY_PREF_KEY: &str = "snapshot_global_hotkey";
 pub(crate) const EVENT_ENGINE_EVENT: &str = "omniview://engine-event";
 pub(crate) const EVENT_OPEN_EXTERNAL_URI: &str = "omniview://open-external-uri";
+pub(crate) const EVENT_EXPLORER_PREVIEW_URI: &str = "omniview://explorer-preview-uri";
 pub(crate) const EVENT_DRAG_STATE: &str = "omniview://drag-state";
 pub(crate) const EVENT_CLOSE_REQUESTED: &str = "omniview://close-requested";
 pub(crate) const EVENT_QUIT_REQUESTED: &str = "omniview://quit-requested";

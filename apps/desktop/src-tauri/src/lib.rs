@@ -26,12 +26,12 @@ use omniview_vfs::uri_from_local_path;
 use omniview_wiring::{create_desktop_engine_with_pdf_worker, PdfWorkerConfig};
 use remote_image::RemoteImageAllowlist;
 use shell::{
-    is_allowed_webview_url, launch_external_url, normalize_arg_to_uri, queue_external_uri,
-    resolve_launch_uris,
+    frontend_ready, is_allowed_webview_url, launch_external_url, normalize_arg_to_uri,
+    queue_external_uri, resolve_launch_uris,
 };
 use state::{
-    AppState, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_OPEN_EXTERNAL_URI, MAIN_WINDOW_LABEL,
-    SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL,
+    AppState, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_EXPLORER_PREVIEW_URI,
+    EVENT_OPEN_EXTERNAL_URI, MAIN_WINDOW_LABEL, SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -250,8 +250,12 @@ pub fn run() {
                 .unwrap_or(false);
             let explorer_preview = Arc::new(ExplorerPreviewManager::new());
             let preview_app = handle.clone();
-            explorer_preview.set_callback(Arc::new(move |uri: String| {
-                if queue_external_uri(uri.clone()) {
+            let preview_manager = Arc::clone(&explorer_preview);
+            explorer_preview.set_callback(Arc::new(move |uri: String, explorer_hwnd: isize| {
+                preview_manager.note_explorer_hwnd(explorer_hwnd);
+                // A preview is never queued as a formal open: if the frontend
+                // is not listening yet, drop it instead of replaying later.
+                if frontend_ready() {
                     let target_label = preview_app
                         .try_state::<AppState>()
                         .and_then(|st| {
@@ -262,17 +266,15 @@ pub fn run() {
                         });
                     if let Some(label) = target_label.as_deref() {
                         if let Some(win) = preview_app.get_webview_window(label) {
-                            let _ = win.emit_to(label, EVENT_OPEN_EXTERNAL_URI, uri);
+                            let _ = win.emit_to(label, EVENT_EXPLORER_PREVIEW_URI, uri);
                             let _ = win.show();
                             let _ = win.unminimize();
                             let _ = win.set_focus();
                             return;
                         }
                     }
-                    let _ = preview_app.emit_to(MAIN_WINDOW_LABEL, EVENT_OPEN_EXTERNAL_URI, uri);
+                    let _ = preview_app.emit_to(MAIN_WINDOW_LABEL, EVENT_EXPLORER_PREVIEW_URI, uri);
                     tray::show_main_window(&preview_app);
-                } else {
-                    native_home::schedule_viewer(&preview_app);
                 }
             }));
             explorer_preview.set_enabled(explorer_preview_enabled);
@@ -362,6 +364,7 @@ pub fn run() {
             commands::system::tray_destroy,
             commands::system::remote_image_allow_host,
             commands::system::remote_image_revoke_doc,
+            commands::system::explorer_preview_restore_focus,
             commands::snapshot::trigger_system_snapshot,
             commands::snapshot::take_pending_screen_snapshot,
             commands::snapshot::show_snapshot_overlay,

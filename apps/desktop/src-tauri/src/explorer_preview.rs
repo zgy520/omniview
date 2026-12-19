@@ -82,7 +82,8 @@ pub fn should_trigger_explorer_space(ctx: &ExplorerKeyContext<'_>) -> bool {
     is_supported_preview_extension(ctx.selected_extensions[0])
 }
 
-pub type PreviewCallback = Arc<dyn Fn(String) + Send + Sync>;
+/// Delivers the preview URI plus the Explorer window handle to restore focus to.
+pub type PreviewCallback = Arc<dyn Fn(String, isize) + Send + Sync>;
 
 #[cfg(target_os = "windows")]
 mod win32 {
@@ -437,6 +438,43 @@ mod win32 {
             w_msg_filter_max: u32,
         ) -> i32;
         fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
+        fn IsWindow(hwnd: *mut c_void) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+        fn BringWindowToTop(hwnd: *mut c_void) -> i32;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+    }
+
+    /// Best-effort focus restore to the Explorer window that triggered the
+    /// preview. AttachThreadInput lifts the foreground lock for this call.
+    pub(super) fn restore_foreground(hwnd: isize) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        let target = hwnd as *mut c_void;
+        unsafe {
+            if IsWindow(target) == 0 {
+                return false;
+            }
+            let fg = GetForegroundWindow();
+            let fg_tid = if fg.is_null() {
+                0
+            } else {
+                GetWindowThreadProcessId(fg, null_mut())
+            };
+            let target_tid = GetWindowThreadProcessId(target, null_mut());
+            let attached = fg_tid != 0
+                && target_tid != 0
+                && fg_tid != target_tid
+                && AttachThreadInput(fg_tid, target_tid, 1) != 0;
+            let ok = SetForegroundWindow(target) != 0;
+            if ok {
+                let _ = BringWindowToTop(target);
+            }
+            if attached {
+                let _ = AttachThreadInput(fg_tid, target_tid, 0);
+            }
+            ok
+        }
     }
 
     #[link(name = "kernel32")]
@@ -740,7 +778,7 @@ mod win32 {
                                         if queue.current(seq)
                                             && unsafe { GetForegroundWindow() } as isize == fg_hwnd
                                         {
-                                            on_preview(uri.as_str().to_string());
+                                            on_preview(uri.as_str().to_string(), fg_hwnd);
                                         }
                                     }
                                 }
@@ -809,6 +847,7 @@ mod win32 {
 #[derive(Clone)]
 pub struct ExplorerPreviewManager {
     inner: Arc<Mutex<ExplorerPreviewInner>>,
+    last_explorer_hwnd: Arc<std::sync::atomic::AtomicIsize>,
 }
 
 struct ExplorerPreviewInner {
@@ -833,6 +872,7 @@ impl ExplorerPreviewManager {
                 #[cfg(target_os = "windows")]
                 hook: None,
             })),
+            last_explorer_hwnd: Arc::new(std::sync::atomic::AtomicIsize::new(0)),
         }
     }
 
@@ -876,6 +916,29 @@ impl ExplorerPreviewManager {
 
     pub fn shutdown(&self) {
         self.set_enabled(false);
+    }
+
+    /// Records the Explorer window a preview came from (focus restore target).
+    pub fn note_explorer_hwnd(&self, hwnd: isize) {
+        self.last_explorer_hwnd
+            .store(hwnd, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Restores focus to the recorded Explorer window. False when there is
+    /// no live target (non-Windows, window gone, or foreground lock held).
+    pub fn restore_explorer_focus(&self) -> bool {
+        let hwnd = self
+            .last_explorer_hwnd
+            .load(std::sync::atomic::Ordering::Acquire);
+        #[cfg(target_os = "windows")]
+        {
+            win32::restore_foreground(hwnd)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = hwnd;
+            false
+        }
     }
 }
 
@@ -951,6 +1014,8 @@ mod tests {
         assert!(mgr.is_enabled());
         mgr.shutdown();
         assert!(!mgr.is_enabled());
+        mgr.note_explorer_hwnd(0);
+        assert!(!mgr.restore_explorer_focus());
     }
 
     #[cfg(target_os = "windows")]

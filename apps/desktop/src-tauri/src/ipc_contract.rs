@@ -17,9 +17,10 @@ use crate::commands::system::{
     RemoteImageRevokeDocArgs, RevealInFileManagerArgs, TraySetLabelsArgs, WindowAcceptHandoffArgs,
     WindowCheckWriteGuardArgs, WindowClaimTabArgs, WindowDetachTabArgs, WindowRollbackHandoffArgs,
     WindowSetAlwaysOnTopArgs, WindowTakeHandoffPayloadArgs, WindowUpdateDemandArgs,
-    PICK_FILE_URIS_COMMAND, PICK_FILE_URI_COMMAND, TAKE_LAUNCH_FILE_URIS_COMMAND,
-    TAKE_LAUNCH_FILE_URI_COMMAND, TRAY_DESTROY_COMMAND, WINDOW_CLOSE_COMMAND,
-    WINDOW_HIDE_TO_TRAY_COMMAND, WINDOW_MINIMIZE_COMMAND, WINDOW_TOGGLE_MAXIMIZE_COMMAND,
+    EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND, PICK_FILE_URIS_COMMAND, PICK_FILE_URI_COMMAND,
+    TAKE_LAUNCH_FILE_URIS_COMMAND, TAKE_LAUNCH_FILE_URI_COMMAND, TRAY_DESTROY_COMMAND,
+    WINDOW_CLOSE_COMMAND, WINDOW_HIDE_TO_TRAY_COMMAND, WINDOW_MINIMIZE_COMMAND,
+    WINDOW_TOGGLE_MAXIMIZE_COMMAND,
 };
 use crate::commands::text_excerpt::{
     prepare_excerpt, PreparedExcerpt, TextSaveExcerptArgs, TextSaveExcerptResponse,
@@ -36,8 +37,8 @@ use crate::snapshot::{
 };
 use crate::state::{
     remove_attachment_temp_dirs, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_ENGINE_EVENT,
-    EVENT_HANDOFF_COMMITTED, EVENT_OPEN_EXTERNAL_URI, EVENT_QUIT_REQUESTED,
-    EVENT_SCREEN_SNAPSHOT_READY, SNAPSHOT_HOTKEY_PREF_KEY,
+    EVENT_EXPLORER_PREVIEW_URI, EVENT_HANDOFF_COMMITTED, EVENT_OPEN_EXTERNAL_URI,
+    EVENT_QUIT_REQUESTED, EVENT_SCREEN_SNAPSHOT_READY, SNAPSHOT_HOTKEY_PREF_KEY,
 };
 use crate::tray::TrayLabels;
 use crate::window_registry::{AggregatedDemand, PendingHandoff, WindowRegistry};
@@ -287,6 +288,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
             <()>::name(&cfg)
         ),
         format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
+            EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND,
+            bool::name(&cfg)
+        ),
+        format!(
             "  {:?}: {{ request: {}; response: {} }};\n",
             RemoteImageRevokeDocArgs::COMMAND,
             RemoteImageRevokeDocArgs::name(&cfg),
@@ -295,7 +301,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let system_commands = format!(
-        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n}} as const;\n",
+        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n  explorerPreviewRestoreFocus: {:?},\n}} as const;\n",
         PICK_FILE_URI_COMMAND,
         PICK_FILE_URIS_COMMAND,
         TAKE_LAUNCH_FILE_URI_COMMAND,
@@ -319,11 +325,13 @@ fn outputs() -> BTreeMap<&'static str, String> {
         TRAY_DESTROY_COMMAND,
         RemoteImageAllowHostArgs::COMMAND,
         RemoteImageRevokeDocArgs::COMMAND,
+        EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND,
     );
     let system_events = format!(
-        "export const DESKTOP_EVENTS = {{\n  engineEvent: {:?},\n  openExternalUri: {:?},\n  dragState: {:?},\n  closeRequested: {:?},\n  quitRequested: {:?},\n  handoffCommitted: {:?},\n}} as const;\n\nexport type DesktopEventPayloadMap = {{\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n}};\n",
+        "export const DESKTOP_EVENTS = {{\n  engineEvent: {:?},\n  openExternalUri: {:?},\n  explorerPreviewUri: {:?},\n  dragState: {:?},\n  closeRequested: {:?},\n  quitRequested: {:?},\n  handoffCommitted: {:?},\n}} as const;\n\nexport type DesktopEventPayloadMap = {{\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n}};\n",
         EVENT_ENGINE_EVENT,
         EVENT_OPEN_EXTERNAL_URI,
+        EVENT_EXPLORER_PREVIEW_URI,
         EVENT_DRAG_STATE,
         EVENT_CLOSE_REQUESTED,
         EVENT_QUIT_REQUESTED,
@@ -331,6 +339,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         EVENT_ENGINE_EVENT,
         "EngineEvent",
         EVENT_OPEN_EXTERNAL_URI,
+        String::name(&cfg),
+        EVENT_EXPLORER_PREVIEW_URI,
         String::name(&cfg),
         EVENT_DRAG_STATE,
         bool::name(&cfg),

@@ -59,6 +59,7 @@ export type DesktopSystemCommandMap = {
   "tray_set_labels": { request: TraySetLabelsArgs; response: null };
   "tray_destroy": { request: undefined; response: null };
   "remote_image_allow_host": { request: RemoteImageAllowHostArgs; response: null };
+  "explorer_preview_restore_focus": { request: undefined; response: boolean };
   "remote_image_revoke_doc": { request: RemoteImageRevokeDocArgs; response: null };
 };
 export const DESKTOP_SYSTEM_COMMANDS = {
@@ -85,11 +86,13 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   trayDestroy: "tray_destroy",
   remoteImageAllowHost: "remote_image_allow_host",
   remoteImageRevokeDoc: "remote_image_revoke_doc",
+  explorerPreviewRestoreFocus: "explorer_preview_restore_focus",
 } as const;
 
 export const DESKTOP_EVENTS = {
   engineEvent: "omniview://engine-event",
   openExternalUri: "omniview://open-external-uri",
+  explorerPreviewUri: "omniview://explorer-preview-uri",
   dragState: "omniview://drag-state",
   closeRequested: "omniview://close-requested",
   quitRequested: "omniview://quit-requested",
@@ -99,6 +102,7 @@ export const DESKTOP_EVENTS = {
 export type DesktopEventPayloadMap = {
   "omniview://engine-event": EngineEvent;
   "omniview://open-external-uri": string;
+  "omniview://explorer-preview-uri": string;
   "omniview://drag-state": boolean;
   "omniview://close-requested": null;
   "omniview://quit-requested": null;
