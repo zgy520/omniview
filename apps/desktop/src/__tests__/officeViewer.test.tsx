@@ -581,11 +581,10 @@ describe('OfficeViewer component', () => {
         ],
       }),
     );
-    let secondAttempts = 0;
+    let allowSecondSuccess = false;
     vi.spyOn(engineClient, 'officeGetSlide').mockImplementation(async (_docId, idx) => {
-      if (idx === 1) {
-        secondAttempts += 1;
-        if (secondAttempts === 1) throw new Error('slide failed');
+      if (idx === 1 && !allowSecondSuccess) {
+        throw new Error('slide failed');
       }
       return {
         slide_index: idx,
@@ -606,6 +605,7 @@ describe('OfficeViewer component', () => {
     fireEvent.click(screen.getByText('Second'));
     expect(await screen.findByTestId('office-slide-error')).toBeInTheDocument();
     expect(screen.queryByText('FirstBody')).not.toBeInTheDocument();
+    allowSecondSuccess = true;
     fireEvent.click(screen.getByTestId('office-slide-retry'));
     expect(await screen.findByText('SecondBody')).toBeInTheDocument();
   });

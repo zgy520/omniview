@@ -1255,5 +1255,20 @@
     "swap": "교체",
     "exit": "분할 닫기",
     "resize": "분할 너비 조정"
+  },
+  "key_bindings": {
+    "title": "사용자 지정 단축키",
+    "recording": "키 입력…",
+    "reset_one": "복원",
+    "reset_all": "모두 기본값 복원",
+    "conflict_reserved": "{combo} 키는 시스템 예약 키라 변경할 수 없습니다.",
+    "conflict_duplicate": "{combo} 키는 이미 '{action}'에 할당되었습니다.",
+    "action_palette": "명령 팔레트",
+    "action_open_file": "파일 열기",
+    "action_reload_tab": "탭 새로 고침",
+    "action_close_tab": "탭 닫기",
+    "action_reopen_closed": "닫은 탭 다시 열기",
+    "action_shortcuts_help": "단축키 안내",
+    "action_open_settings": "설정"
   }
 }

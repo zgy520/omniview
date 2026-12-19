@@ -74,6 +74,11 @@ export function PptxStageView({
   const [navOpen, setNavOpen] = useState<boolean>(info.slide_count > 1);
   const [notesOpen, setNotesOpen] = useState<boolean>(false);
   const [presenting, setPresenting] = useState<boolean>(false);
+  const [screenBlank, setScreenBlank] = useState<'none' | 'black' | 'white'>('none');
+  const [laserActive, setLaserActive] = useState<boolean>(false);
+  const [laserPos, setLaserPos] = useState<{ x: number; y: number } | null>(null);
+  const screenBlankRef = useRef(screenBlank);
+  screenBlankRef.current = screenBlank;
   const [presentViewport, setPresentViewport] = useState<{ w: number; h: number }>({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
     h: typeof window !== 'undefined' ? window.innerHeight : 720,
@@ -154,12 +159,19 @@ export function PptxStageView({
     window.addEventListener('resize', syncViewport);
     document.addEventListener('fullscreenchange', onFsChange);
     const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.MODE, () => {
+      if (screenBlankRef.current !== 'none') {
+        setScreenBlank('none');
+        return true;
+      }
       setPresenting(false);
       return true;
     });
     return () => {
       active = false;
       unregisterDismiss();
+      setScreenBlank('none');
+      setLaserActive(false);
+      setLaserPos(null);
       window.removeEventListener('resize', syncViewport);
       document.removeEventListener('fullscreenchange', onFsChange);
       if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
@@ -270,9 +282,32 @@ export function PptxStageView({
         }
       }
       if (presenting && !ctx.isEditable && !ctx.mod && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'b') {
+          e.preventDefault();
+          setScreenBlank((cur) => (cur === 'black' ? 'none' : 'black'));
+          return true;
+        }
+        if (lower === 'w') {
+          e.preventDefault();
+          setScreenBlank((cur) => (cur === 'white' ? 'none' : 'white'));
+          return true;
+        }
+        if (lower === 'l') {
+          e.preventDefault();
+          setLaserActive((on) => {
+            if (on) setLaserPos(null);
+            return !on;
+          });
+          return true;
+        }
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault();
-          onNextSlide();
+          if (screenBlankRef.current !== 'none') {
+            setScreenBlank('none');
+          } else {
+            onNextSlide();
+          }
           return true;
         }
         if (e.key === 'Home') {
@@ -707,8 +742,24 @@ export function PptxStageView({
         <div
           ref={presentationOverlayRef}
           data-testid="pptx-presentation-overlay"
-          onClick={onNextSlide}
-          className="fixed inset-0 z-50 flex items-center-safe justify-center-safe overflow-auto bg-black p-4"
+          onClick={() => {
+            if (screenBlank !== 'none') {
+              setScreenBlank('none');
+            } else {
+              onNextSlide();
+            }
+          }}
+          onPointerMove={(e) => {
+            if (laserActive) {
+              setLaserPos({ x: e.clientX, y: e.clientY });
+            }
+          }}
+          onPointerLeave={() => {
+            if (laserActive) setLaserPos(null);
+          }}
+          className={`fixed inset-0 z-50 flex items-center-safe justify-center-safe overflow-auto bg-black p-4 ${
+            laserActive && screenBlank === 'none' ? 'cursor-none' : ''
+          }`}
         >
           <div
             style={{
@@ -729,13 +780,75 @@ export function PptxStageView({
               dangerouslySetInnerHTML={{ __html: slideHtmlWithMedia }}
             />
           </div>
+          {screenBlank !== 'none' && (
+            <div
+              data-testid={`pptx-blank-${screenBlank}`}
+              aria-hidden="true"
+              className={`pointer-events-none fixed inset-0 z-[51] ${
+                screenBlank === 'white' ? 'bg-white' : 'bg-black'
+              }`}
+            />
+          )}
+          {laserActive && laserPos && screenBlank === 'none' && (
+            <div
+              data-testid="pptx-laser-pointer"
+              aria-hidden="true"
+              style={{
+                left: `${laserPos.x}px`,
+                top: `${laserPos.y}px`,
+                transform: 'translate(-50%, -50%)',
+              }}
+              className="pointer-events-none fixed z-[52] h-3.5 w-3.5 rounded-full bg-red-500 shadow-[0_0_12px_4px_rgba(239,68,68,0.85)]"
+            />
+          )}
           <div
             onClick={(e) => e.stopPropagation()}
-            className="fixed bottom-4 end-4 flex items-center gap-2 rounded-full bg-black/70 px-3 py-1 text-xs text-white"
+            className="fixed bottom-4 end-4 z-[53] flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1 text-xs text-white"
           >
             <span className="ov-num font-mono">
               {currentSlideFmt} / {totalSlidesFmt}
             </span>
+            <button
+              type="button"
+              data-testid="pptx-present-black-btn"
+              aria-pressed={screenBlank === 'black'}
+              title="B"
+              onClick={() => setScreenBlank((c) => (c === 'black' ? 'none' : 'black'))}
+              className={`rounded px-1.5 py-0.5 font-mono text-[11px] hover:bg-white/20 ${
+                screenBlank === 'black' ? 'bg-white/25' : ''
+              }`}
+            >
+              B
+            </button>
+            <button
+              type="button"
+              data-testid="pptx-present-white-btn"
+              aria-pressed={screenBlank === 'white'}
+              title="W"
+              onClick={() => setScreenBlank((c) => (c === 'white' ? 'none' : 'white'))}
+              className={`rounded px-1.5 py-0.5 font-mono text-[11px] hover:bg-white/20 ${
+                screenBlank === 'white' ? 'bg-white/25' : ''
+              }`}
+            >
+              W
+            </button>
+            <button
+              type="button"
+              data-testid="pptx-present-laser-btn"
+              aria-pressed={laserActive}
+              title="L"
+              onClick={() =>
+                setLaserActive((on) => {
+                  if (on) setLaserPos(null);
+                  return !on;
+                })
+              }
+              className={`rounded px-1.5 py-0.5 font-mono text-[11px] hover:bg-white/20 ${
+                laserActive ? 'bg-red-500/80 text-white' : ''
+              }`}
+            >
+              L
+            </button>
             <button
               type="button"
               onClick={() => setPresenting(false)}

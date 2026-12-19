@@ -67,6 +67,12 @@ import {
   MAX_EPHEMERAL_TEXT_BYTES,
 } from './utils/clipboardPreview';
 import {
+  CUSTOM_SHORTCUTS_PREF_KEY,
+  matchesActionShortcut,
+  parseShortcutOverrides,
+  type ShortcutOverrides,
+} from './utils/customShortcuts';
+import {
   HOME_FAVORITES_PREF_KEY,
   parseHomeFavorites,
 } from './utils/favorites';
@@ -142,6 +148,7 @@ export function App() {
   const splitRatio = useAppStore((s) => s.splitRatio);
   const focusedPane = useAppStore((s) => s.focusedPane);
   const recentFiles = useAppStore((s) => s.recentFiles);
+  const shortcutOverrides = useAppStore((s) => s.shortcutOverrides);
   const favorites = useAppStore((s) => s.favorites);
   const unavailableFavoriteUris = useAppStore((s) => s.unavailableFavoriteUris);
   const favoriteUriSet = useMemo(() => new Set(favorites.map((f) => f.uri)), [favorites]);
@@ -185,6 +192,7 @@ export function App() {
     setTrayHibernated,
     markDocHibernated,
     setRecentFiles,
+    setShortcutOverrides,
     setFavorites,
     toggleFavorite,
     toggleFavoritePinned,
@@ -595,6 +603,11 @@ export function App() {
       void pref(HOME_FAVORITES_PREF_KEY).then((saved) => {
         if (!cancelled && saved !== null) {
           setFavorites(parseHomeFavorites(saved));
+        }
+      });
+      void pref(CUSTOM_SHORTCUTS_PREF_KEY).then((saved) => {
+        if (!cancelled && saved !== null) {
+          setShortcutOverrides(parseShortcutOverrides(saved));
         }
       });
       void pref('reader_toc_side').then((saved) => {
@@ -1985,8 +1998,14 @@ export function App() {
           void triggerSnapshotRef.current();
           return true;
         }
-        const lower = e.key.toLowerCase();
-        if (ctx.mod && lower === 'k') {
+        const overrides = useAppStore.getState().shortcutOverrides;
+        const getFocusedDocId = () => {
+          const st = useAppStore.getState();
+          return st.focusedPane === 'secondary' && st.secondaryDocId !== null
+            ? st.secondaryDocId
+            : st.activeDocId;
+        };
+        if (matchesActionShortcut(e, 'command_palette', overrides)) {
           e.preventDefault();
           setFileMenuOpen(false);
           setRecentSubmenuOpen(false);
@@ -1996,7 +2015,7 @@ export function App() {
           setPaletteOpen((prev) => !prev);
           return true;
         }
-        if (ctx.mod && !e.altKey && !e.shiftKey && (e.key === ',' || e.code === 'Comma')) {
+        if (matchesActionShortcut(e, 'open_settings', overrides)) {
           e.preventDefault();
           setFileMenuOpen(false);
           setRecentSubmenuOpen(false);
@@ -2006,26 +2025,26 @@ export function App() {
           setEntitlementOpen((prev) => !prev);
           return true;
         }
-        if (ctx.mod && lower === 'o') {
+        if (matchesActionShortcut(e, 'open_file', overrides)) {
           e.preventDefault();
           if (!e.repeat) void pickFilesRef.current();
           return true;
         }
-        if (ctx.mod && lower === 'w') {
-          const curActive = useAppStore.getState().activeDocId;
-          if (curActive !== null) {
+        if (matchesActionShortcut(e, 'close_tab', overrides)) {
+          const curTarget = getFocusedDocId();
+          if (curTarget !== null) {
             e.preventDefault();
-            void closeTabRef.current(curActive);
+            void closeTabRef.current(curTarget);
             return true;
           }
           return false;
         }
-        if (ctx.mod && e.shiftKey && !e.altKey && lower === 't') {
+        if (matchesActionShortcut(e, 'reopen_closed_tab', overrides)) {
           e.preventDefault();
           void reopenClosedTabRef.current();
           return true;
         }
-        if (ctx.mod && !e.altKey && !e.shiftKey && (e.key === '/' || e.code === 'Slash')) {
+        if (matchesActionShortcut(e, 'shortcuts_help', overrides)) {
           e.preventDefault();
           setFileMenuOpen(false);
           setRecentSubmenuOpen(false);
@@ -2047,15 +2066,15 @@ export function App() {
           }
           return false;
         }
-        if (ctx.mod && !e.altKey && lower === 'r') {
+        if (matchesActionShortcut(e, 'reload_tab', overrides)) {
           e.preventDefault();
-          const curActive = useAppStore.getState().activeDocId;
-          if (curActive !== null) {
-            void reloadTabRef.current(curActive);
+          const curTarget = getFocusedDocId();
+          if (curTarget !== null) {
+            void reloadTabRef.current(curTarget);
           }
           return true;
         }
-        if (ctx.mod && !e.altKey && !e.shiftKey && e.key >= '1' && e.key <= '9') {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key >= '1' && e.key <= '9') {
           const idx = Number(e.key) - 1;
           const list = useAppStore.getState().tabs;
           if (idx < list.length) {
@@ -3202,6 +3221,11 @@ export function App() {
         onChangeTheme={handleThemeChange}
         locale={locale}
         onChangeLocale={handleLocaleChange}
+        shortcutOverrides={shortcutOverrides}
+        onChangeShortcutOverrides={(next: ShortcutOverrides) => {
+          setShortcutOverrides(next);
+          void engineClient.prefsSet(CUSTOM_SHORTCUTS_PREF_KEY, next).catch(() => {});
+        }}
       />
 
       <AboutModal

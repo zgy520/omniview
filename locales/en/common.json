@@ -1255,5 +1255,20 @@
     "swap": "Swap",
     "exit": "Close Split",
     "resize": "Resize Split Panes"
+  },
+  "key_bindings": {
+    "title": "Keyboard Shortcuts",
+    "recording": "Press keys…",
+    "reset_one": "Reset",
+    "reset_all": "Reset all",
+    "conflict_reserved": "{combo} is reserved by the system and cannot be reassigned.",
+    "conflict_duplicate": "{combo} is already assigned to {action}.",
+    "action_palette": "Command Palette",
+    "action_open_file": "Open File",
+    "action_reload_tab": "Reload Tab",
+    "action_close_tab": "Close Tab",
+    "action_reopen_closed": "Reopen Closed Tab",
+    "action_shortcuts_help": "Shortcut Cheatsheet",
+    "action_open_settings": "Settings"
   }
 }

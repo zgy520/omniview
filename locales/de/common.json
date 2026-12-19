@@ -1255,5 +1255,20 @@
     "swap": "Tauschen",
     "exit": "Teilung schließen",
     "resize": "Teilung anpassen"
+  },
+  "key_bindings": {
+    "title": "Tastenkürzel",
+    "recording": "Taste drücken…",
+    "reset_one": "Zurück",
+    "reset_all": "Alle zurücksetzen",
+    "conflict_reserved": "{combo} ist systemreserviert und kann nicht neu belegt werden.",
+    "conflict_duplicate": "{combo} ist bereits {action} zugewiesen.",
+    "action_palette": "Befehlspalette",
+    "action_open_file": "Datei öffnen",
+    "action_reload_tab": "Tab neu laden",
+    "action_close_tab": "Tab schließen",
+    "action_reopen_closed": "Geschlossenen Tab öffnen",
+    "action_shortcuts_help": "Tastenkürzel-Übersicht",
+    "action_open_settings": "Einstellungen"
   }
 }

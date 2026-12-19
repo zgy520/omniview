@@ -15,6 +15,7 @@ import {
   toggleHomeFavoritePinned,
   type HomeFavoriteEntry,
 } from '../utils/favorites';
+import type { ShortcutOverrides } from '../utils/customShortcuts';
 import { allocateViewId, type ViewBinding } from '../utils/viewIdentity';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
@@ -204,6 +205,9 @@ export interface AppState {
   clearDocHibernated: (docId: number) => void;
   markDocProtected: (docId: number) => void;
   requestSnapshot: () => void;
+  /** Custom remapped shell shortcuts persisted under `shortcuts.overrides` (KEY-02). */
+  shortcutOverrides: ShortcutOverrides;
+  setShortcutOverrides: (next: ShortcutOverrides) => void;
   setRecentFiles: (items: RecentFileSummary[]) => void;
   setFavorites: (items: HomeFavoriteEntry[]) => void;
   toggleFavorite: (input: { uri: string; displayName?: string; ext?: string }) => HomeFavoriteEntry[];
@@ -261,6 +265,7 @@ export const useAppStore = create<AppState>((set) => ({
   recentFiles: [],
   favorites: [],
   unavailableFavoriteUris: [],
+  shortcutOverrides: {},
   theme: 'light',
   themePreference: 'light',
   locale: 'en',
@@ -383,6 +388,7 @@ export const useAppStore = create<AppState>((set) => ({
       s.protectedDocIds.includes(docId) ? s : { protectedDocIds: [...s.protectedDocIds, docId] },
     ),
   requestSnapshot: () => set((s) => ({ snapshotTriggerSeq: s.snapshotTriggerSeq + 1 })),
+  setShortcutOverrides: (shortcutOverrides) => set({ shortcutOverrides }),
   setRecentFiles: (recentFiles) => set({ recentFiles }),
   setFavorites: (favorites) => set({ favorites }),
   toggleFavorite: (input) => {

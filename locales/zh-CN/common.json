@@ -1255,5 +1255,20 @@
     "swap": "交换",
     "exit": "退出分屏",
     "resize": "调整分屏宽度"
+  },
+  "key_bindings": {
+    "title": "自定义快捷键",
+    "recording": "请按键…",
+    "reset_one": "恢复",
+    "reset_all": "全部恢复默认",
+    "conflict_reserved": "{combo} 为系统保留按键，无法重新绑定。",
+    "conflict_duplicate": "{combo} 已被「{action}」占用。",
+    "action_palette": "命令面板",
+    "action_open_file": "打开文件",
+    "action_reload_tab": "刷新标签",
+    "action_close_tab": "关闭标签",
+    "action_reopen_closed": "恢复关闭标签",
+    "action_shortcuts_help": "快捷键速查",
+    "action_open_settings": "设置"
   }
 }

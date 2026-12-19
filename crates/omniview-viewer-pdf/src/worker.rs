@@ -61,6 +61,7 @@ pub struct PdfWorkerConfig {
     pub max_active_workers: usize,
     pub request_timeout: Duration,
     pub total_request_timeout: Duration,
+    pub handshake_timeout: Option<Duration>,
     pub idle_ttl: Option<Duration>,
 }
 
@@ -73,6 +74,7 @@ impl PdfWorkerConfig {
             max_active_workers: DEFAULT_MAX_ACTIVE_PDF_WORKERS,
             request_timeout: DEFAULT_PDF_WORKER_REQUEST_TIMEOUT,
             total_request_timeout: DEFAULT_PDF_WORKER_TOTAL_REQUEST_TIMEOUT,
+            handshake_timeout: None,
             idle_ttl: Some(DEFAULT_PDF_WORKER_IDLE_TTL),
         }
     }
@@ -94,6 +96,12 @@ impl PdfWorkerConfig {
 
     pub fn with_total_request_timeout(mut self, timeout: Duration) -> Self {
         self.total_request_timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    pub fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
+        self.handshake_timeout =
+            Some(timeout.clamp(Duration::from_secs(1), Duration::from_secs(30)));
         self
     }
 
@@ -764,9 +772,11 @@ impl PdfWorkerClient {
             protocol_version: PDF_WORKER_PROTOCOL_VERSION,
         })
         .expect("serialize hello");
-        let handshake_timeout = config
-            .request_timeout
-            .clamp(Duration::from_secs(1), Duration::from_secs(10));
+        let handshake_timeout = config.handshake_timeout.unwrap_or_else(|| {
+            config
+                .request_timeout
+                .clamp(Duration::from_secs(1), Duration::from_secs(10))
+        });
         let handshake = write_pdf_frame(&mut stdin, 0, PdfFrameKind::Hello, &hello_payload)
             .map_err(|e| format!("pdf worker handshake write failed: {e}"))
             .and_then(|()| {
@@ -2803,7 +2813,14 @@ pub(crate) mod tests {
         panic!("working Python interpreter not found on PATH for fake worker tests");
     }
 
-    fn fake_worker_config(mode: &str) -> PdfWorkerConfig {
+    struct TempScriptGuard(std::path::PathBuf);
+    impl Drop for TempScriptGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn fake_worker_config(mode: &str) -> (PdfWorkerConfig, TempScriptGuard) {
         let script = r#"
 import json, struct, sys, time
 mode = sys.argv[1]
@@ -2869,12 +2886,14 @@ while True:
             path.to_string_lossy().into_owned(),
             mode.to_string(),
         ];
-        config
+        // Decouple cold Python spawn handshake from short per-request timeout assertions (QA-03).
+        config.handshake_timeout = Some(Duration::from_secs(10));
+        (config, TempScriptGuard(path))
     }
 
     #[test]
     fn handshake_version_mismatch_is_explicit_spawn_error() {
-        let config = fake_worker_config("bad_version");
+        let (config, _script_guard) = fake_worker_config("bad_version");
         let err = match PdfWorkerClient::spawn(&config) {
             Ok(_) => panic!("mismatch must fail spawn"),
             Err(err) => err,
@@ -2888,7 +2907,8 @@ while True:
 
     #[test]
     fn invalid_progress_flood_shuts_worker_down_without_extending_deadline() {
-        let config = fake_worker_config("invalid_progress")
+        let (config, _script_guard) = fake_worker_config("invalid_progress");
+        let config = config
             .with_request_timeout(Duration::from_secs(5))
             .with_total_request_timeout(Duration::from_secs(5));
         let client = PdfWorkerClient::spawn(&config).expect("spawn fake worker");
@@ -2908,7 +2928,8 @@ while True:
         impl EventSink for NullSink {
             fn emit(&self, _event: EngineEvent) {}
         }
-        let config = fake_worker_config("valid_progress_forever")
+        let (config, _script_guard) = fake_worker_config("valid_progress_forever");
+        let config = config
             .with_request_timeout(Duration::from_millis(250))
             .with_total_request_timeout(Duration::from_millis(700));
         let client = PdfWorkerClient::spawn(&config).expect("spawn fake worker");
@@ -2934,7 +2955,7 @@ while True:
 
     #[test]
     fn parent_in_flight_map_is_bounded_with_explicit_error() {
-        let config = fake_worker_config("idle");
+        let (config, _script_guard) = fake_worker_config("idle");
         let client = PdfWorkerClient::spawn(&config).expect("spawn fake worker");
         {
             let mut map = client.in_flight.lock().unwrap();
@@ -2959,7 +2980,8 @@ while True:
 
     #[test]
     fn progress_flood_followed_by_malformed_frame_shuts_down_without_deadlock() {
-        let config = fake_worker_config("flood_then_malformed")
+        let (config, _script_guard) = fake_worker_config("flood_then_malformed");
+        let config = config
             .with_request_timeout(Duration::from_secs(3))
             .with_total_request_timeout(Duration::from_secs(3));
         let client = PdfWorkerClient::spawn(&config).expect("spawn fake worker");

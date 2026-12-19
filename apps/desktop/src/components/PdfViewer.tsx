@@ -271,6 +271,8 @@ export function PdfViewer({
   // Hand-panning pointer state
   const panDragRef = useRef<{
     active: boolean;
+    isMiddle: boolean;
+    moved: boolean;
     pointerId: number;
     startX: number;
     startY: number;
@@ -278,12 +280,105 @@ export function PdfViewer({
     startScrollTop: number;
   }>({
     active: false,
+    isMiddle: false,
+    moved: false,
     pointerId: -1,
     startX: 0,
     startY: 0,
     startScrollLeft: 0,
     startScrollTop: 0,
   });
+  // Middle-click auto-scroll state (PDF-02).
+  const [autoScrollAnchor, setAutoScrollAnchor] = useState<{ x: number; y: number } | null>(null);
+  const autoScrollRef = useRef<{
+    active: boolean;
+    anchorX: number;
+    anchorY: number;
+    curX: number;
+    curY: number;
+    rafId: number | null;
+    lastTs: number;
+  }>({
+    active: false,
+    anchorX: 0,
+    anchorY: 0,
+    curX: 0,
+    curY: 0,
+    rafId: null,
+    lastTs: 0,
+  });
+  const stopAutoScroll = useCallback(() => {
+    const state = autoScrollRef.current;
+    if (!state.active && state.rafId === null) return;
+    state.active = false;
+    if (state.rafId !== null) {
+      window.cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+    }
+    setAutoScrollAnchor(null);
+  }, []);
+  useEffect(() => {
+    return () => {
+      stopAutoScroll();
+    };
+  }, [tab.doc_id, stopAutoScroll]);
+  useEffect(() => {
+    if (!autoScrollAnchor) return;
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.MODE, () => {
+      stopAutoScroll();
+      return true;
+    });
+    const onGlobalPointerMove = (e: PointerEvent) => {
+      if (!autoScrollRef.current.active) return;
+      autoScrollRef.current.curX = e.clientX;
+      autoScrollRef.current.curY = e.clientY;
+    };
+    const onGlobalPointerDown = (e: PointerEvent) => {
+      if (!autoScrollRef.current.active) return;
+      if (e.button === 1) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      stopAutoScroll();
+    };
+    const step = (ts: number) => {
+      const state = autoScrollRef.current;
+      const el = stageRef.current;
+      if (!state.active || !el) {
+        state.rafId = null;
+        return;
+      }
+      const dt = state.lastTs > 0 ? Math.min(64, ts - state.lastTs) : 16;
+      state.lastTs = ts;
+      const dx = state.curX - state.anchorX;
+      const dy = state.curY - state.anchorY;
+      const deadzone = 12;
+      const vel = (delta: number) => {
+        const abs = Math.abs(delta);
+        if (abs <= deadzone) return 0;
+        const speed = Math.min(2400, (abs - deadzone) * 6);
+        return Math.sign(delta) * speed * (dt / 1000);
+      };
+      const sx = vel(dx);
+      const sy = vel(dy);
+      if (sx !== 0) el.scrollLeft += sx;
+      if (sy !== 0) el.scrollTop += sy;
+      state.rafId = window.requestAnimationFrame(step);
+    };
+    autoScrollRef.current.lastTs = 0;
+    autoScrollRef.current.rafId = window.requestAnimationFrame(step);
+    window.addEventListener('pointermove', onGlobalPointerMove);
+    window.addEventListener('pointerdown', onGlobalPointerDown, true);
+    return () => {
+      unregisterDismiss();
+      window.removeEventListener('pointermove', onGlobalPointerMove);
+      window.removeEventListener('pointerdown', onGlobalPointerDown, true);
+      if (autoScrollRef.current.rafId !== null) {
+        window.cancelAnimationFrame(autoScrollRef.current.rafId);
+        autoScrollRef.current.rafId = null;
+      }
+    };
+  }, [autoScrollAnchor, stopAutoScroll]);
   const spaceHeldRef = useRef<boolean>(false);
   const spaceDraggedRef = useRef<boolean>(false);
   const spaceHoldTimerRef = useRef<number | null>(null);
@@ -1698,6 +1793,11 @@ export function PdfViewer({
     const isMiddle = e.button === 1;
     const isPrimaryHand = e.button === 0 && (effectiveHandMode || spaceHeldRef.current);
     if (!isMiddle && !isPrimaryHand) return;
+    if (isMiddle && autoScrollRef.current.active) {
+      e.preventDefault();
+      stopAutoScroll();
+      return;
+    }
     if (spaceHeldRef.current && !spaceHandActive) {
       if (spaceHoldTimerRef.current !== null) {
         window.clearTimeout(spaceHoldTimerRef.current);
@@ -1709,6 +1809,8 @@ export function PdfViewer({
     e.preventDefault();
     panDragRef.current = {
       active: true,
+      isMiddle,
+      moved: false,
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
@@ -1740,6 +1842,9 @@ export function PdfViewer({
     if (!drag.active || !el) return;
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
+    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
+      drag.moved = true;
+    }
     if (spaceHeldRef.current && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) {
       spaceDraggedRef.current = true;
     }
@@ -1757,6 +1862,19 @@ export function PdfViewer({
       stageRef.current?.releasePointerCapture(e.pointerId);
     } catch {
       // ignore if not captured
+    }
+    // Middle-click without dragging toggles smooth auto-scroll anchored at the click point (PDF-02).
+    if (drag.isMiddle && !drag.moved && e.type === 'pointerup') {
+      autoScrollRef.current = {
+        active: true,
+        anchorX: drag.startX,
+        anchorY: drag.startY,
+        curX: drag.startX,
+        curY: drag.startY,
+        rafId: null,
+        lastTs: 0,
+      };
+      setAutoScrollAnchor({ x: drag.startX, y: drag.startY });
     }
   }
 
@@ -2333,6 +2451,20 @@ export function PdfViewer({
               bandHeightPx={readingGuideBandPx}
               isDarkSurface={resolvePdfPaperVisual(paperTone, theme).isDarkSurface}
             />
+          )}
+          {autoScrollAnchor && (
+            <div
+              data-testid="pdf-autoscroll-anchor"
+              aria-hidden="true"
+              style={{
+                left: `${autoScrollAnchor.x}px`,
+                top: `${autoScrollAnchor.y}px`,
+                transform: 'translate(-50%, -50%)',
+              }}
+              className="pointer-events-none fixed z-40 flex h-7 w-7 items-center justify-center rounded-full border border-[var(--ov-accent)] bg-[var(--ov-bg)]/90 text-[10px] font-bold text-[var(--ov-accent)] shadow-md"
+            >
+              ↕
+            </div>
           )}
           <div
             ref={stageRef}

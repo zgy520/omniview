@@ -11,6 +11,8 @@ import {
   registerDismissible,
 } from '../utils/shortcut';
 import { THEME_SWATCHES } from '../utils/themeSwatches';
+import type { ShortcutOverrides } from '../utils/customShortcuts';
+import { ShortcutBindingsSection } from './ShortcutBindingsSection';
 
 // F1 and Alt+A are deliberately not offered: they collide with help and
 // menu mnemonics in other apps. A previously saved one still appears as the
@@ -54,6 +56,8 @@ interface SettingsModalProps {
   onChangeTheme?: (pref: ThemePreference) => void;
   locale?: string;
   onChangeLocale?: (code: string) => Promise<void>;
+  shortcutOverrides?: ShortcutOverrides;
+  onChangeShortcutOverrides?: (next: ShortcutOverrides) => void;
   allowOfflineToken?: boolean;
 }
 
@@ -82,6 +86,8 @@ export function SettingsModal({
   onChangeTheme,
   locale,
   onChangeLocale,
+  shortcutOverrides,
+  onChangeShortcutOverrides,
   allowOfflineToken = false,
 }: SettingsModalProps) {
   const { t } = useTranslation('common');
@@ -423,6 +429,13 @@ export function SettingsModal({
             </label>
             <p className="text-xs text-[var(--ov-muted)]">{t('tray.close_to_tray_desc')}</p>
           </div>
+        )}
+
+        {shortcutOverrides && onChangeShortcutOverrides && (
+          <ShortcutBindingsSection
+            overrides={shortcutOverrides}
+            onChangeOverrides={onChangeShortcutOverrides}
+          />
         )}
 
         {(onToggleRecordRecentFiles || onToggleRestoreSession || onClearRecentFiles) && (

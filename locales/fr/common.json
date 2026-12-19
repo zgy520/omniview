@@ -1255,5 +1255,20 @@
     "swap": "Inverser",
     "exit": "Fermer la scission",
     "resize": "Redimensionner les volets"
+  },
+  "key_bindings": {
+    "title": "Raccourcis clavier",
+    "recording": "Appuyez…",
+    "reset_one": "Réinit.",
+    "reset_all": "Tout réinitialiser",
+    "conflict_reserved": "{combo} est réservé par le système et ne peut être réassigné.",
+    "conflict_duplicate": "{combo} est déjà assigné à {action}.",
+    "action_palette": "Palette de commandes",
+    "action_open_file": "Ouvrir un fichier",
+    "action_reload_tab": "Recharger l'onglet",
+    "action_close_tab": "Fermer l'onglet",
+    "action_reopen_closed": "Rouvrir l'onglet fermé",
+    "action_shortcuts_help": "Aide des raccourcis",
+    "action_open_settings": "Paramètres"
   }
 }

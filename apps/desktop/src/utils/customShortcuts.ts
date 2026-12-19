@@ -1,0 +1,151 @@
+export const CUSTOM_SHORTCUTS_PREF_KEY = 'shortcuts.overrides';
+
+export type CustomShortcutActionId =
+  | 'command_palette'
+  | 'open_file'
+  | 'reload_tab'
+  | 'close_tab'
+  | 'reopen_closed_tab'
+  | 'shortcuts_help'
+  | 'open_settings';
+
+export interface CustomShortcutDef {
+  id: CustomShortcutActionId;
+  defaultCombo: string;
+  labelKey: string;
+}
+
+export const CUSTOM_SHORTCUT_DEFS: CustomShortcutDef[] = [
+  { id: 'command_palette', defaultCombo: 'Ctrl+K', labelKey: 'key_bindings.action_palette' },
+  { id: 'open_file', defaultCombo: 'Ctrl+O', labelKey: 'key_bindings.action_open_file' },
+  { id: 'reload_tab', defaultCombo: 'Ctrl+R', labelKey: 'key_bindings.action_reload_tab' },
+  { id: 'close_tab', defaultCombo: 'Ctrl+W', labelKey: 'key_bindings.action_close_tab' },
+  {
+    id: 'reopen_closed_tab',
+    defaultCombo: 'Ctrl+Shift+T',
+    labelKey: 'key_bindings.action_reopen_closed',
+  },
+  { id: 'shortcuts_help', defaultCombo: 'Ctrl+/', labelKey: 'key_bindings.action_shortcuts_help' },
+  { id: 'open_settings', defaultCombo: 'Ctrl+,', labelKey: 'key_bindings.action_open_settings' },
+];
+
+export type ShortcutOverrides = Partial<Record<CustomShortcutActionId, string>>;
+
+const VALID_ACTION_IDS = new Set<string>(CUSTOM_SHORTCUT_DEFS.map((d) => d.id));
+
+/** System & navigation keys that may never be overridden (ADR-011 Hard Reserved). */
+const HARD_RESERVED = new Set<string>([
+  'Alt+F4',
+  'Ctrl+Alt+Delete',
+  'Tab',
+  'Shift+Tab',
+  'Escape',
+  'Enter',
+]);
+
+const MODIFIER_ONLY_KEYS = new Set(['Control', 'Alt', 'Shift', 'Meta', 'AltGraph']);
+
+const KEY_CODE_ALIASES: Record<string, string> = {
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Semicolon: ';',
+  Quote: "'",
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Minus: '-',
+  Equal: '=',
+  Backquote: '`',
+  Space: 'Space',
+};
+
+/**
+ * Formats a `KeyboardEvent` into a canonical shortcut string (e.g. `Ctrl+Shift+K`).
+ * Returns `null` for modifier-only presses, IME composing keys, or `AltGraph` (ADR-011).
+ */
+export function formatShortcutFromEvent(
+  event: Pick<
+    KeyboardEvent,
+    'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey' | 'key' | 'code' | 'isComposing' | 'getModifierState'
+  >,
+): string | null {
+  if (event.isComposing || event.key === 'Process') return null;
+  if (MODIFIER_ONLY_KEYS.has(event.key)) return null;
+  // Exclude AltGraph (Ctrl+Alt on non-US keyboards) so printable symbols are never hijacked.
+  if (event.getModifierState?.('AltGraph')) return null;
+
+  const mods: string[] = [];
+  if (event.ctrlKey || event.metaKey) mods.push('Ctrl');
+  if (event.altKey) mods.push('Alt');
+  if (event.shiftKey) mods.push('Shift');
+
+  let key = event.key;
+  if (KEY_CODE_ALIASES[event.code]) {
+    key = KEY_CODE_ALIASES[event.code];
+  } else if (/^Key([A-Z])$/.test(event.code)) {
+    key = event.code.slice(3);
+  } else if (/^Digit([0-9])$/.test(event.code)) {
+    key = event.code.slice(5);
+  } else if (/^F([1-9]|1[0-2])$/i.test(event.key)) {
+    key = event.key.toUpperCase();
+  } else if (key.length === 1) {
+    key = key.toUpperCase();
+  }
+
+  if (!key) return null;
+  return [...mods, key].join('+');
+}
+
+export function getEffectiveShortcut(
+  actionId: CustomShortcutActionId,
+  overrides: ShortcutOverrides,
+): string {
+  const def = CUSTOM_SHORTCUT_DEFS.find((d) => d.id === actionId);
+  return overrides[actionId] ?? def?.defaultCombo ?? '';
+}
+
+export type ShortcutConflict =
+  | { kind: 'reserved' }
+  | { kind: 'duplicate'; actionId: CustomShortcutActionId };
+
+export function detectShortcutConflict(
+  actionId: CustomShortcutActionId,
+  combo: string,
+  overrides: ShortcutOverrides,
+): ShortcutConflict | null {
+  if (HARD_RESERVED.has(combo)) {
+    return { kind: 'reserved' };
+  }
+  const normalized = combo.toLowerCase();
+  for (const def of CUSTOM_SHORTCUT_DEFS) {
+    if (def.id === actionId) continue;
+    const other = getEffectiveShortcut(def.id, overrides);
+    if (other.toLowerCase() === normalized) {
+      return { kind: 'duplicate', actionId: def.id };
+    }
+  }
+  return null;
+}
+
+export function parseShortcutOverrides(raw: unknown): ShortcutOverrides {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: ShortcutOverrides = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_ACTION_IDS.has(k) || typeof v !== 'string') continue;
+    const trimmed = v.trim();
+    if (!trimmed || trimmed.length > 40 || HARD_RESERVED.has(trimmed)) continue;
+    out[k as CustomShortcutActionId] = trimmed;
+  }
+  return out;
+}
+
+export function matchesActionShortcut(
+  event: KeyboardEvent,
+  actionId: CustomShortcutActionId,
+  overrides: ShortcutOverrides,
+): boolean {
+  const pressed = formatShortcutFromEvent(event);
+  if (!pressed) return false;
+  return pressed.toLowerCase() === getEffectiveShortcut(actionId, overrides).toLowerCase();
+}
