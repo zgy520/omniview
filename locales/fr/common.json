@@ -1096,6 +1096,8 @@
     "search_no_results": "Aucun résultat",
     "search_partial_failure": "Échec de la recherche dans {count} feuille(s)",
     "search_stale": "Source modifiée ; résultats invalidés",
+    "search_truncated_at_least": "{shown} sur au moins {total} affichés",
+    "search_results_cleared": "Résultats de recherche invalidés.",
     "sort_asc": "Croiss.",
     "sort_desc": "Décroiss.",
     "sort_reset": "Réinitialiser",

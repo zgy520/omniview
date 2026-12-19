@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
-import { subscribeSourceChangedBlocked } from '../../services/externalChangeRegistry';
-import { isAppError } from '../../utils/appError';
+import {
+  blockedSourceReasonFromError,
+  subscribeResourceStatus,
+  subscribeSourceChangedBlocked,
+  type BlockedSourceReason,
+} from '../../services/externalChangeRegistry';
 import {
   DISMISS_PRIORITY,
   isZoomInShortcut,
@@ -75,14 +79,6 @@ interface WorkbookSearchHit {
   address: string;
 }
 
-function isSourceChangedError(err: unknown): boolean {
-  return (
-    isAppError(err) &&
-    err.params !== null &&
-    typeof err.params === 'object' &&
-    (err.params as Record<string, unknown>).reason === 'source_changed'
-  );
-}
 
 function clampSheetZoom(z: number): number {
   return Math.max(MIN_SHEET_ZOOM, Math.min(MAX_SHEET_ZOOM, Math.round(z * 100) / 100));
@@ -211,6 +207,12 @@ export function SpreadsheetCanvasView({
   );
   const [searchFailedSheets, setSearchFailedSheets] = useState<string[]>([]);
   const [searchStale, setSearchStale] = useState<boolean>(false);
+  const [searchStaleReason, setSearchStaleReason] = useState<BlockedSourceReason | null>(null);
+  const [searchTotalAtLeast, setSearchTotalAtLeast] = useState<boolean>(false);
+  const pendingSearchJumpRef = useRef<{
+    targetSheet: number;
+    origin: { sheetIndex: number; row: number; col: number; scrollRowStart: number; scrollColStart: number };
+  } | null>(null);
   const [searchCompleted, setSearchCompleted] = useState<boolean>(false);
   const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
 
@@ -864,14 +866,6 @@ export function SpreadsheetCanvasView({
 
   const f3StepRef = useRef<(delta: -1 | 1) => void>(() => {});
 
-  useEffect(() => {
-    if (!searchOpen) return;
-    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
-      setSearchOpen(false);
-      return true;
-    });
-  }, [searchOpen]);
-
   const applySheetZoom = useCallback((nextZoomRaw: number, notify = true) => {
     const next = clampSheetZoom(nextZoomRaw);
     if (zoomRef.current !== next) onZoomChange?.(next);
@@ -902,6 +896,8 @@ export function SpreadsheetCanvasView({
     setSearchFailedSheets([]);
     setSearchCompleted(false);
     setSearchStale(false);
+    setSearchStaleReason(null);
+    setSearchTotalAtLeast(false);
     setActiveHitIdx(0);
   }, []);
 
@@ -910,17 +906,56 @@ export function SpreadsheetCanvasView({
     setSearchOpen(false);
   }, [cancelActiveSearch]);
 
+  // Global Esc (focus outside the input) must cancel like the input Esc.
+  useEffect(() => {
+    if (!searchOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      closeSearchBar();
+      return true;
+    });
+  }, [searchOpen, closeSearchBar]);
+
   // Invalidate cached hits when the underlying workbook source changes.
   useEffect(() => {
-    return subscribeSourceChangedBlocked((blockedDocId) => {
-      if (blockedDocId !== docId) return;
+    const invalidate = (reason: BlockedSourceReason | null) => {
       cancelActiveSearch();
       setSearchHits([]);
       setSearchTotalHits(0);
       setSearchTruncated(false);
+      setSearchTotalAtLeast(false);
       setSearchCompleted(false);
       setSearchStale(true);
+      setSearchStaleReason(reason);
+    };
+    const offBlocked = subscribeSourceChangedBlocked((blockedDocId, reason) => {
+      if (blockedDocId === docId) invalidate(reason);
     });
+    const offStatus = subscribeResourceStatus((status) => {
+      if (status.doc_id !== docId) return;
+      if (status.availability === 'missing' || status.read_access === 'missing') {
+        invalidate('missing');
+      } else if (
+        status.availability === 'access_denied' ||
+        status.read_access === 'access_denied'
+      ) {
+        invalidate('access_denied');
+      } else if (
+        status.availability === 'temporarily_unavailable' ||
+        status.read_access === 'temporarily_unavailable'
+      ) {
+        invalidate('sharing_violation');
+      } else if (
+        status.change === 'modified' ||
+        status.change === 'replaced' ||
+        status.change === 'indeterminate'
+      ) {
+        invalidate('source_changed');
+      }
+    });
+    return () => {
+      offBlocked();
+      offStatus();
+    };
   }, [docId, cancelActiveSearch]);
 
   // Cancel any in-flight search if docId switches.
@@ -1210,9 +1245,22 @@ export function SpreadsheetCanvasView({
     (hit: WorkbookSearchHit, action?: number) => {
       if (hit.docId !== docId) return;
       if (action !== undefined && progress && progress.current() >= action) return;
-      const scrollRowStart = Math.max(0, hit.row - 2);
-      const scrollColStart = Math.max(0, hit.col - 1);
+      const scrollRowStart = Math.max(0, hit.row - Math.max(2, freezeRows));
+      const scrollColStart = Math.max(0, hit.col - Math.max(1, freezeCols));
       if (hit.sheetIndex !== sheetIndex) {
+        // Remember the origin so a failed target-sheet load can roll back
+        // instead of stranding the user on a broken sheet.
+        pendingSearchJumpRef.current = {
+          targetSheet: hit.sheetIndex,
+          origin: {
+            sheetIndex,
+            row: physicalRow(selectedRow),
+            col: selectedCol,
+            scrollRowStart: physicalRow(rowStart),
+            scrollColStart: colStart,
+          },
+        };
+        setHiddenHit(false);
         applySheetSwitch(hit.sheetIndex, {
           row: hit.row,
           col: hit.col,
@@ -1223,18 +1271,59 @@ export function SpreadsheetCanvasView({
         return;
       }
       const row = viewRow(hit.row);
-      setHiddenHit(row < 0);
-      if (row < 0) return;
+      const hidden = row < 0 || hiddenRows.has(hit.row) || hiddenCols.has(hit.col);
+      setHiddenHit(hidden);
+      if (hidden) return;
       setSelection({ startRow: row, startCol: hit.col, endRow: row, endCol: hit.col });
-      setRowStart(Math.max(0, row - 2));
+      setRowStart(Math.max(0, row - Math.max(2, freezeRows)));
       setColStart(scrollColStart);
+      // Re-sync the DOM scrollbar to the jump target; otherwise the next
+      // native scroll recomputes from the old position and jumps back.
+      initialScrollSyncedRef.current = false;
       onStateChange(
         { selectedRow: hit.row, selectedCol: hit.col, scrollRowStart, scrollColStart },
         action,
       );
     },
-    [applySheetSwitch, docId, onStateChange, progress, sheetIndex, viewRow],
+    [
+      applySheetSwitch,
+      colStart,
+      docId,
+      freezeCols,
+      freezeRows,
+      hiddenCols,
+      hiddenRows,
+      onStateChange,
+      physicalRow,
+      progress,
+      rowStart,
+      selectedCol,
+      selectedRow,
+      sheetIndex,
+      viewRow,
+    ],
   );
+
+  // Cross-sheet search jump rollback / completion.
+  useEffect(() => {
+    const pending = pendingSearchJumpRef.current;
+    if (!pending || pending.targetSheet !== sheetIndex) return;
+    if (rangeError) {
+      pendingSearchJumpRef.current = null;
+      setSearchError(true);
+      applySheetSwitch(pending.origin.sheetIndex, {
+        row: pending.origin.row,
+        col: pending.origin.col,
+        scrollRowStart: pending.origin.scrollRowStart,
+        scrollColStart: pending.origin.scrollColStart,
+      });
+    } else if (sheetMeta) {
+      pendingSearchJumpRef.current = null;
+      if (hiddenRows.has(selectedRow) || hiddenCols.has(selectedCol)) {
+        setHiddenHit(true);
+      }
+    }
+  }, [applySheetSwitch, hiddenCols, hiddenRows, rangeError, selectedCol, selectedRow, sheetIndex, sheetMeta]);
 
   // Execute search via Rust engine (serial & progressive across visible sheets).
   // Sequence- and requestId-guarded so stale replies never overwrite newer results.
@@ -1252,6 +1341,8 @@ export function SpreadsheetCanvasView({
       setSearchError(false);
       setSearchFailedSheets([]);
       setSearchStale(false);
+      setSearchStaleReason(null);
+      setSearchTotalAtLeast(false);
       setSearchCompleted(false);
       setSearchTruncated(false);
       setSearchHits([]);
@@ -1267,6 +1358,7 @@ export function SpreadsheetCanvasView({
         searchedQueryRef.current = q;
         searchedScopeRef.current = scope;
         setSearchCompleted(true);
+        setSearchError(true);
         return;
       }
 
@@ -1285,6 +1377,9 @@ export function SpreadsheetCanvasView({
         const remaining = MAX_WORKBOOK_HITS - collected.length;
         if (remaining <= 0) {
           truncated = true;
+          setSearchTruncated(true);
+          // Unscanned sheets remain: the total is only a lower bound.
+          setSearchTotalAtLeast(true);
           break;
         }
         const reqId = nextEngineRequestId();
@@ -1330,13 +1425,16 @@ export function SpreadsheetCanvasView({
             activeSearchReqIdRef.current = null;
           }
           if (searchSeqRef.current !== seq) return;
-          if (isSourceChangedError(err)) {
+          const blockedReason = blockedSourceReasonFromError(err);
+          if (blockedReason) {
             setSearchHits([]);
             setSearchTotalHits(0);
             setSearchTruncated(false);
+            setSearchTotalAtLeast(false);
             setSearchSearching(false);
             setSearchProgress(null);
             setSearchStale(true);
+            setSearchStaleReason(blockedReason);
             setSearchCompleted(false);
             return;
           }
@@ -1352,10 +1450,14 @@ export function SpreadsheetCanvasView({
       setSearchSearching(false);
       setSearchProgress(null);
       setSearchCompleted(true);
-      if (scope === 'current' && failedSheets.length > 0 && collected.length === 0) {
+      if (failedSheets.length > 0 && collected.length === 0) {
         setSearchError(true);
       } else {
         setSearchError(false);
+      }
+      if (failedSheets.length > 0) {
+        // Failed sheets may hold more hits: total is a lower bound.
+        setSearchTotalAtLeast(true);
       }
     },
     [cancelActiveSearch, clearSearchResults, docId, info.sheets, progress, sheetIndex, showSearchHit],
@@ -1928,6 +2030,7 @@ export function SpreadsheetCanvasView({
 
   const switchSheet = useCallback(
     (nextSheetIndex: number) => {
+      pendingSearchJumpRef.current = null;
       // Preserve workbook-scoped results across manual tab switches; clear only current-sheet results.
       if (searchScopeRef.current === 'current') {
         cancelActiveSearch();
@@ -2208,8 +2311,8 @@ export function SpreadsheetCanvasView({
               onChange={(e) => {
                 const nextQuery = e.target.value;
                 cancelActiveSearch();
+                clearSearchResults();
                 setSearchQuery(nextQuery);
-                setSearchStale(false);
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
@@ -2319,10 +2422,15 @@ export function SpreadsheetCanvasView({
                 data-testid="office-search-truncated"
                 className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-600"
               >
-                {t('office_viewer.search_truncated', {
-                  shown: searchHits.length,
-                  total: searchTotalHits,
-                })}
+                {t(
+                  searchTotalAtLeast
+                    ? 'office_viewer.search_truncated_at_least'
+                    : 'office_viewer.search_truncated',
+                  {
+                    shown: searchHits.length,
+                    total: searchTotalHits,
+                  },
+                )}
               </span>
             )}
             {searchFailedSheets.length > 0 && !searchError && (
@@ -2341,7 +2449,13 @@ export function SpreadsheetCanvasView({
                 data-testid="office-search-stale"
                 className="shrink-0 text-[11px] text-amber-700 dark:text-amber-300"
               >
-                {t('office_viewer.search_stale')}
+                {searchStaleReason === 'missing'
+                  ? `${t('external_change.missing')} ${t('office_viewer.search_results_cleared')}`
+                  : searchStaleReason === 'access_denied'
+                    ? `${t('external_change.access_denied')} ${t('office_viewer.search_results_cleared')}`
+                    : searchStaleReason === 'sharing_violation'
+                      ? `${t('external_change.temporarily_unavailable')} ${t('office_viewer.search_results_cleared')}`
+                      : t('office_viewer.search_stale')}
               </span>
             )}
             {searchError && (

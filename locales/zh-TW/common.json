@@ -1096,6 +1096,8 @@
     "search_no_results": "找不到相符項目",
     "search_partial_failure": "{count} 個工作表搜尋失敗",
     "search_stale": "來源檔案已變更，舊結果已失效",
+    "search_truncated_at_least": "已顯示 {shown} / 至少 {total} 項",
+    "search_results_cleared": "舊查找結果已失效。",
     "sort_asc": "升冪",
     "sort_desc": "降冪",
     "sort_reset": "恢復原序",

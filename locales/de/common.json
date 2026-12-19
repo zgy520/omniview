@@ -1096,6 +1096,8 @@
     "search_no_results": "Keine Treffer",
     "search_partial_failure": "Suche in {count} Blatt/Blättern fehlgeschlagen",
     "search_stale": "Quelle geändert; Ergebnisse verworfen",
+    "search_truncated_at_least": "{shown} von mindestens {total} angezeigt",
+    "search_results_cleared": "Suchergebnisse verworfen.",
     "sort_asc": "Aufst.",
     "sort_desc": "Abst.",
     "sort_reset": "Zurücksetzen",

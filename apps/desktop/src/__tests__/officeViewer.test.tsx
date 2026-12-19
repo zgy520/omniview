@@ -2235,4 +2235,111 @@ describe('OfficeViewer component', () => {
     unmount();
   });
 
+  it('XLS-01: rolls back failed cross-sheet jump, clears edited results, distinguishes blocked reasons, and Esc cancels', async () => {
+    resetExternalChangeRegistryForTests();
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'spreadsheet',
+        sheets: [
+          { index: 0, name: 'Summary', row_count: 10, col_count: 4, hidden: false },
+          { index: 1, name: 'Metrics', row_count: 10, col_count: 4, hidden: false },
+          { index: 2, name: 'Tail', row_count: 10, col_count: 4, hidden: false },
+        ],
+      }),
+    );
+    vi.spyOn(engineClient, 'officeSheetRange').mockImplementation(
+      async (_docId, sheetIndex, rowStart, _rowCount, colStart) => {
+        if (sheetIndex === 1) throw new Error('target sheet unreadable');
+        return makeSheetRange({
+          sheet_index: sheetIndex,
+          sheet_name: sheetIndex === 0 ? 'Summary' : 'Tail',
+          total_rows: 10,
+          total_cols: 4,
+          row_start: rowStart,
+          col_start: colStart,
+          rows: [['Header', 'Val']],
+        });
+      },
+    );
+    const searchSpy = vi
+      .spyOn(engineClient, 'officeSearchSheet')
+      .mockImplementation(async (_docId, sheetIndex, query) => {
+        if (query === 'ColdStartMs' && sheetIndex === 1) {
+          return { hits: [{ row: 1, col: 0, value: 'ColdStartMs' }], total_hits: 1, truncated: false };
+        }
+        if (query === 'Many') {
+          return {
+            hits: Array.from({ length: sheetIndex === 0 ? 500 : 1 }, (_, i) => ({
+              row: i,
+              col: 0,
+              value: `Many-${i}`,
+            })),
+            total_hits: sheetIndex === 0 ? 500 : 1,
+            truncated: false,
+          };
+        }
+        return { hits: [], total_hits: 0, truncated: false };
+      });
+    const cancelSpy = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue(undefined);
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <ShellSlotsProvider statusSlot={null}>
+          <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 96 }} />
+        </ShellSlotsProvider>
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('office-sheet-canvas');
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const input = (await screen.findByTestId('office-search-bar')).querySelector('input')!;
+    fireEvent.click(screen.getByTestId('office-search-scope-all'));
+    fireEvent.change(input, { target: { value: 'ColdStartMs' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    // Auto-jump to Metrics fails to load: roll back to Summary A1, keep error visible.
+    await waitFor(() => expect(screen.getByTestId('office-search-error')).toBeInTheDocument());
+    expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A1');
+    expect(screen.getByTestId('office-search-results')).toBeInTheDocument();
+
+    // Editing the query invalidates old hits immediately (not navigable).
+    fireEvent.change(input, { target: { value: 'Other' } });
+    expect(screen.queryByTestId('office-search-results')).not.toBeInTheDocument();
+
+    // Blocked reason is distinguished, not flattened to "source changed".
+    fireEvent.change(input, { target: { value: 'ColdStartMs' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(screen.getByTestId('office-search-results')).toBeInTheDocument());
+    act(() => notifySourceChangedBlocked(96, 'missing'));
+    await waitFor(() =>
+      expect(screen.getByTestId('office-search-stale')).toHaveTextContent('no longer available'),
+    );
+
+    // Exactly 500 on the first sheet with unscanned sheets left: total is a lower bound.
+    fireEvent.change(input, { target: { value: 'Many' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(screen.getByTestId('office-search-truncated')).toHaveTextContent('at least 500'),
+    );
+    expect(searchSpy.mock.calls.filter((c) => c[2] === 'Many')).toHaveLength(1);
+
+    // Global Esc (focus outside input) cancels the in-flight search.
+    let resolveSlow: ((v: { hits: never[]; total_hits: number; truncated: boolean }) => void) | null = null;
+    searchSpy.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSlow = resolve; }),
+    );
+    fireEvent.change(input, { target: { value: 'Slow' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(screen.getByTestId('office-search-progress')).toBeInTheDocument());
+    const cancelsBefore = cancelSpy.mock.calls.length;
+    input.blur();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('office-search-bar')).not.toBeInTheDocument());
+    expect(cancelSpy.mock.calls.length).toBeGreaterThan(cancelsBefore);
+    await act(async () => resolveSlow?.({ hits: [], total_hits: 0, truncated: false }));
+
+    resetExternalChangeRegistryForTests();
+    unmount();
+  });
+
 });

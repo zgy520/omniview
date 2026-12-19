@@ -1096,6 +1096,8 @@
     "search_no_results": "未找到匹配项",
     "search_partial_failure": "{count} 个工作表查找失败",
     "search_stale": "源文件已变更，旧结果已失效",
+    "search_truncated_at_least": "已显示 {shown} / 至少 {total} 项",
+    "search_results_cleared": "旧查找结果已失效。",
     "sort_asc": "升序",
     "sort_desc": "降序",
     "sort_reset": "恢复原序",

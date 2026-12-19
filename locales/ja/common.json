@@ -1096,6 +1096,8 @@
     "search_no_results": "一致する項目はありません",
     "search_partial_failure": "{count} 個のシートで検索に失敗しました",
     "search_stale": "ソースが変更されたため結果を無効化しました",
+    "search_truncated_at_least": "少なくとも {total} 件中 {shown} 件を表示",
+    "search_results_cleared": "検索結果を無効化しました。",
     "sort_asc": "昇順",
     "sort_desc": "降順",
     "sort_reset": "元の順",

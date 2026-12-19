@@ -1096,6 +1096,8 @@
     "search_no_results": "No matches found",
     "search_partial_failure": "{count} sheet(s) failed to search",
     "search_stale": "Source changed; results cleared",
+    "search_truncated_at_least": "Showing {shown} of at least {total}",
+    "search_results_cleared": "Search results cleared.",
     "sort_asc": "Sort ↑",
     "sort_desc": "Sort ↓",
     "sort_reset": "Reset",
