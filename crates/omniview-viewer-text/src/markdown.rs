@@ -59,7 +59,7 @@ fn render(
     cancel: Option<&CancelToken>,
     force_whole_sanitize: bool,
 ) -> Option<String> {
-    render_at_line(source, cancel, force_whole_sanitize, 0)
+    render_at_line(source, cancel, force_whole_sanitize, 0, None)
 }
 
 fn render_at_line(
@@ -67,6 +67,7 @@ fn render_at_line(
     cancel: Option<&CancelToken>,
     force_whole_sanitize: bool,
     first_line: usize,
+    indexed_headings: Option<&[chunk::MdHeadingIndex]>,
 ) -> Option<String> {
     let clean_source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
     let (frontmatter_html, body) = if first_line == 0 {
@@ -253,8 +254,12 @@ fn render_at_line(
                 mut attrs,
                 ..
             }) => {
-                let assigned_id = format!("ov-md-h-{heading_idx}");
-                heading_idx += 1;
+                // Appended shared definitions must not claim another chunk's anchors.
+                let number = match indexed_headings {
+                    Some(headings) => headings.get(heading_idx).map(|h| h.heading_index),
+                    None => Some(heading_idx),
+                };
+                let id = number.map(|n| CowStr::from(format!("ov-md-h-{n}")));
                 if let Some(line) = source_line {
                     attrs.push((
                         CowStr::from("data-source-line"),
@@ -264,16 +269,20 @@ fn render_at_line(
                 open_heading = Some((transformed.len(), String::new()));
                 transformed.push(Event::Start(Tag::Heading {
                     level,
-                    id: Some(CowStr::from(assigned_id)),
+                    id,
                     classes,
                     attrs,
                 }));
             }
             Event::End(TagEnd::Heading(level)) => {
                 if let Some((start_idx, heading_text)) = open_heading.take() {
-                    let slug = slugs.unique(&heading_text);
-                    if let Some(Event::Start(Tag::Heading { attrs, .. })) =
-                        transformed.get_mut(start_idx)
+                    let slug = match indexed_headings {
+                        Some(headings) => headings.get(heading_idx).map(|h| h.slug.clone()),
+                        None => Some(slugs.unique(&heading_text)),
+                    };
+                    heading_idx += 1;
+                    if let (Some(slug), Some(Event::Start(Tag::Heading { attrs, .. }))) =
+                        (slug, transformed.get_mut(start_idx))
                     {
                         attrs.push((CowStr::from("data-md-slug"), Some(CowStr::from(slug))));
                     }

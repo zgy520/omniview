@@ -7,7 +7,7 @@
 <a id="order"></a>
 ## 1. 先做什么
 
-**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，B1 其余各项已自测提交，待集中人工 QA。B2 的 QA-03、PDF-02、PPT-03、KEY-02 已自测，IMG-01 非提权复测待补，下一项为 MD-01。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
+**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，B1 其余各项已自测提交，待集中人工 QA。B2 的 QA-03、PDF-02、PPT-03、KEY-02 已自测，IMG-01 非提权复测待补，C1 的 MD-01 已自测，下一项为 DOC-01。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
 
 **所有切片的架构约束**：用户已确认 [ADR-010 · 长期架构方向](adr/010-long-term-architecture.md)。需求取舍、方案、实施和验收按其[审阅规则](adr/010-long-term-architecture.md#review)核对适用原则。尤其注意视图与会话分离、来源版本与原文坐标、输入焦点、资源回收和纯查看成本。长期方向不新增排期或实施授权。
 
@@ -272,7 +272,7 @@
 
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
-| MD-01 | P0 / 大 | 核心已实现，待验收 | **分段模型与稳定定位**。已验收 [ADR-014](adr/014-chunked-document-blocks-and-positioning.md) 并实现 `crates/omniview-viewer-text/src/markdown/chunk.rs`（顶层块边界不拆围栏/表格/列表/公式、全篇标题/slug 索引、跨块引用/脚注/宏注入且保持 `data-source-line` 精确一致、`CancelToken` 取消与硬上限）。 | — |
+| MD-01 | P0 / 大 | 自测通过，待人工 QA | **分段模型与稳定定位**。已验收 [ADR-014](adr/014-chunked-document-blocks-and-positioning.md) 并实现 `crates/omniview-viewer-text/src/markdown/chunk.rs`（顶层块边界不拆围栏/表格/列表/公式、全篇标题/slug 索引、跨块引用/脚注/宏注入且保持 `data-source-line` 精确一致、`CancelToken` 取消与硬上限）。 修复独立渲染后续块时标题编号和重复锚点重置，文本库测试 138 通过、1 忽略。 | — |
 | MD-02 | P1 / 大 | 已接入视图，待验收 | **分段懒渲染到文末**。已接通 `text.md_index` / `text.md_render_chunk` IPC、`textClient`、`MarkdownChunkedView.tsx` 并在 `MarkdownViewerPane` 截断横幅内提供一键切换分段浏览/返回预览（保留小文档直读与源码切换，视口+overscan 懒加载、8 MiB LRU、`render_epoch` 防串页、七语齐全）；待实机复测。 分段索引独立于预览行数，源上限 16 MiB 或 25 万行，最多 2,048 块，单块源上限 1 MiB。触限显示截断提示。索引在 256 KiB 预算内缓存共享脚注和宏，跨段引用样本渲染只调用一次源读取。 | MD-01 |
 | MD-03 | P1 / 中 | 待开发 | **跨段导航、查找与恢复**。目录、页内链接、查找能加载未挂载段并高亮，返回、重排和重启落回原段；打印不静默漏掉未挂载部分。 | MD-02 |
 

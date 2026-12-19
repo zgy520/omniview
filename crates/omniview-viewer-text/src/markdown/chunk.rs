@@ -400,11 +400,17 @@ pub(crate) fn render_range(
         input.push_str("\n\n");
         input.push_str(&index.ref_link_defs);
     }
+    let heading_start = index.blocks[block_start].heading_offset;
+    let heading_end = index
+        .blocks
+        .get(end_idx)
+        .map_or(index.headings.len(), |b| b.heading_offset);
     let html = super::render_at_line(
         &input,
         Some(cancel),
         false,
         index.blocks[block_start].line_start,
+        Some(index.headings.get(heading_start..heading_end)?),
     )?;
     Some(MdChunkRenderResult {
         block_start,
@@ -418,6 +424,24 @@ pub(crate) fn render_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_chunk_keeps_document_heading_ids_slugs_and_lines() {
+        let md = "# Top\n\n***\n\n# Top\n\n# Top\n";
+        let cancel = CancelToken::new();
+        let idx = build_markdown_index(md, 1, 7, &cancel).unwrap();
+        let start = idx.headings[1].block_id as usize;
+        let rendered = render_markdown_chunk(md, &idx, start, 2, &cancel).unwrap();
+        for (id, line) in [(1, 4), (2, 6)] {
+            assert!(
+                rendered.html.contains(&format!(
+                    r#"id="ov-md-h-{id}" data-source-line="{line}" data-md-slug="top-{id}""#
+                )),
+                "{}",
+                rendered.html
+            );
+        }
+    }
 
     #[test]
     fn groups_top_level_blocks_without_splitting_fences_tables_or_math() {
