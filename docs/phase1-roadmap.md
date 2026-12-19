@@ -7,7 +7,7 @@
 <a id="order"></a>
 ## 1. 先做什么
 
-**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，HOME-02 自测通过，下一项为 OPEN-01。FILE-02 的测试时序问题归入 QA-03。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
+**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，HOME-02 自测通过，下一项为 OPEN-02。FILE-02 的测试时序问题归入 QA-03。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
 
 **所有切片的架构约束**：用户已确认 [ADR-010 · 长期架构方向](adr/010-long-term-architecture.md)。需求取舍、方案、实施和验收按其[审阅规则](adr/010-long-term-architecture.md#review)核对适用原则。尤其注意视图与会话分离、来源版本与原文坐标、输入焦点、资源回收和纯查看成本。长期方向不新增排期或实施授权。
 
@@ -59,7 +59,7 @@
 | WS-04 | P2 / 大 | 设计已提议（ADR-019） | **同文件双开**。已起草 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md)（默认独立会话、四项复用准入条件与引用计数释放），待用户审阅确认。 | WS-01、WS-02、WS-06；复用须相应 FILE-04 路径通过 |
 | KEY-01 | P0 / 中 | 设计已验收（ADR-011） | **快捷键与命令作用域 ADR**。复用命令注册表和 `shortcut.ts`；确定全局、当前窗格、弹层、编辑框、IME、键盘布局和冲突规则，速查表与命令面板同源。已验收 [ADR-011](adr/011-shortcuts-and-command-scope.md)。 | WS-01 |
 | KEY-02 | P1 / 中 | 待验收 | **自定义快捷键**。已按 [ADR-011](adr/011-shortcuts-and-command-scope.md) 实现 `customShortcuts.ts`、`ShortcutBindingsSection`（设置内录入/重绑定/冲突提示/恢复默认/`shortcuts.overrides` 持久化，保护系统保留键、排除 `AltGraph`）；`Ctrl+W`/`Ctrl+R` 已在 `WS-02` 下定向到 `focusedDocId`。待实机复测。 | KEY-01 |
-| OPEN-01 | P0 / 中 | 待验收（核心与壳已落地） | **临时只读资源与快速预览入口**。已按 [ADR-013](adr/013-ephemeral-memory-resources-and-quick-preview.md) 实现 `MemoryVfsProvider`（`memory://ephemeral/`，8/16/32 MiB 硬限、不可变快照无时间戳无裸路径、关闭即释放）、引擎历史/SQLite/快照隔离及二进制 IPC `doc_open_ephemeral`（零新依赖/零迁移）。Explorer 空格入口另见 `OPEN-03`。 | WS-01、KEY-01 |
+| OPEN-01 | P0 / 中 | 自测通过，待人工 QA | **临时只读资源与快速预览入口**。已按 [ADR-013](adr/013-ephemeral-memory-resources-and-quick-preview.md) 实现 `MemoryVfsProvider`（`memory://ephemeral/`，8/16/32 MiB 硬限、不可变快照无时间戳无裸路径、关闭即释放）、引擎历史/SQLite/快照隔离及二进制 IPC `doc_open_ephemeral`（零新依赖/零迁移）。Explorer 空格入口另见 `OPEN-03`。 2026-12-20 修复临时资源的文件菜单、右键菜单和命令面板仍提供磁盘操作的问题。Rust 内存相关 4 项、前端 5 文件 100 项及类型检查通过。 | WS-01、KEY-01 |
 | OPEN-02 | P1 / 中 | 待验收 | **首页 `Ctrl+V` 临时查看**。已实现 `clipboardPreview.ts` 与首页 `paste` 监听（支持 PNG/JPEG/WebP/BMP 与 JSON/XML/日志/纯文本自动嗅探，8/16 MiB 超限与不支持类型提示，不拦截输入框/弹层粘贴，关闭即释放且不写入历史/快照/收藏），待实机复测。 | OPEN-01 |
 | OPEN-03 | P1 / 大 | 部分实现（触发与投递） | **Explorer 空格预览**。已按 [ADR-017](adr/017-explorer-spacebar-quick-preview.md) 实现 `explorer_preview.rs`（默认关闭、零 `windows` crate 依赖；开启后启动 `WH_KEYBOARD_LL` 轻量钩子线程，经前台类/编辑框/修饰键/长按快速守卫后在 STA 线程通过 `Shell.Application` `IDispatch` COM 读取单选文件路径并转规范化 `ResourceUri` 投递；关闭或退出即卸载钩子并回收线程），COM 与重试已移出钩子消息线程，只投递最新有效请求。去除路径日志，多标签选区有歧义时放弃投递。当前仍走正式打开流程，独立临时预览、历史隔离、焦点恢复和实机 RSS 待验收。 | OPEN-01、BOOT-02 |
 | UI-01 | P1 / 中 | 待验证 | **一致性与无障碍补差**。查长篇 TXT/源码大纲的按需入口、左右停靠、空/加载/超限、PDF 无大纲时其他页签可达；目录位置为应用偏好、开合随文档。窄屏用浮层，Tab 可达、Esc 单层退出，七语长文案、RTL、触控和打印不溢出。 | KEY-01 |

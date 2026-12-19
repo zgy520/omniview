@@ -3287,7 +3287,8 @@ export function App() {
         onOpenAbout={() => setAboutOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenWithDefaultApp={
-          focusedTab ? () => void handleOpenWithDefaultApp(focusedTab.uri) : undefined
+          focusedTab && !isEphemeralUri(focusedTab.uri)
+            ? () => void handleOpenWithDefaultApp(focusedTab.uri) : undefined
         }
         onOpenRecent={(uri) => void handleOpenUri(uri)}
         onSetTheme={handleThemeChange}

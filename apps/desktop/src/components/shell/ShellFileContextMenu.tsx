@@ -96,6 +96,7 @@ export function ShellFileContextMenu({
         </>
       )}
       <FileContextMenuActions
+        resourceUri={menu.uri}
         onReload={targetDocId !== null ? () => onReloadTab(targetDocId) : undefined}
         onRevealInFolder={() => onRevealInFolder(menu.uri)}
         onOpenWithDefaultApp={() => onOpenWithDefaultApp(menu.uri)}

@@ -1464,6 +1464,7 @@ export function TextViewer({
 
   const fileContextActions = useMemo<ViewerFileContextActions>(
     () => ({
+      resourceUri: tab.uri,
       onReload: onReloadTab ? () => onReloadTab(tab.doc_id) : undefined,
       onRevealInFolder: () => {
         if (onRevealUri) {

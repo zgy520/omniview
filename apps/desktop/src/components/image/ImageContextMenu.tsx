@@ -21,6 +21,7 @@ interface ImageContextMenuProps {
   onActualSize: () => void;
   onRotateCcw: () => void;
   onRotateCw: () => void;
+  resourceUri?: string;
   onReload?: () => void;
   onOpenWithDefaultApp?: () => void;
   onCopyPath: () => void;
@@ -38,6 +39,7 @@ export function ImageContextMenu({
   onActualSize,
   onRotateCcw,
   onRotateCw,
+  resourceUri,
   onReload,
   onOpenWithDefaultApp,
   onCopyPath,
@@ -185,6 +187,7 @@ export function ImageContextMenu({
       <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
 
       <FileContextMenuActions
+        resourceUri={resourceUri}
         onReload={onReload}
         onRevealInFolder={onRevealInFolder}
         onOpenWithDefaultApp={onOpenWithDefaultApp}

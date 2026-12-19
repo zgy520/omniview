@@ -343,6 +343,7 @@ export function ShellTopMenubar({
                   );
                   return (
                     <FileContextMenuActions
+                      resourceUri={activeTab.uri}
                       onReload={() => {
                         setTopMenu(null);
                         onReloadTab(activeTab.doc_id);

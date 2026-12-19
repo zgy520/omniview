@@ -1,3 +1,4 @@
+import { isEphemeralUri } from '../utils/clipboardPreview';
 import { useTranslation } from 'react-i18next';
 import {
   IconCopy,
@@ -46,6 +47,7 @@ export function computeTabCloseAvailability(
 }
 
 export interface ViewerFileContextActions {
+  resourceUri?: string;
   onReload?: () => void;
   onRevealInFolder: () => void;
   onOpenWithDefaultApp?: () => void;
@@ -81,6 +83,7 @@ export interface FileContextMenuActionsProps extends ViewerFileContextActions {
  * Keeps no store subscriptions so Portal/ActiveViewerHost isolation stays intact.
  */
 export function FileContextMenuActions({
+  resourceUri,
   onReload,
   onRevealInFolder,
   onOpenWithDefaultApp,
@@ -103,6 +106,7 @@ export function FileContextMenuActions({
     fn();
   };
 
+  const ephemeral = resourceUri !== undefined && isEphemeralUri(resourceUri);
   const hasTabSection = Boolean(
     onTogglePin ||
       (onCloseTab && !isPinned) ||
@@ -113,7 +117,7 @@ export function FileContextMenuActions({
 
   return (
     <>
-      {onReload && (
+      {!ephemeral && onReload && (
         <button
           type="button"
           role="menuitem"
@@ -128,17 +132,19 @@ export function FileContextMenuActions({
           <kbd className="ov-kbd shrink-0">Ctrl+R</kbd>
         </button>
       )}
-      <button
-        type="button"
-        role="menuitem"
-        data-testid={testIds?.reveal}
-        onClick={() => invoke(onRevealInFolder)}
-        className="ov-menu-item"
-      >
-        <IconFolderOpen size={14} className="shrink-0 text-[var(--ov-accent)]" />
-        <span className="truncate">{t('app_shell.reveal_in_folder')}</span>
-      </button>
-      {onOpenWithDefaultApp && (
+      {!ephemeral && (
+        <button
+          type="button"
+          role="menuitem"
+          data-testid={testIds?.reveal}
+          onClick={() => invoke(onRevealInFolder)}
+          className="ov-menu-item"
+        >
+          <IconFolderOpen size={14} className="shrink-0 text-[var(--ov-accent)]" />
+          <span className="truncate">{t('app_shell.reveal_in_folder')}</span>
+        </button>
+      )}
+      {!ephemeral && onOpenWithDefaultApp && (
         <button
           type="button"
           role="menuitem"
@@ -150,7 +156,7 @@ export function FileContextMenuActions({
           <span className="truncate">{t('app_shell.open_with_default_app')}</span>
         </button>
       )}
-      {onCopyPath && (
+      {!ephemeral && onCopyPath && (
         <button
           type="button"
           role="menuitem"
@@ -167,7 +173,7 @@ export function FileContextMenuActions({
 
       {hasTabSection && (
         <>
-          <div className="ov-menu-separator" />
+          {!ephemeral && <div className="ov-menu-separator" />}
           {onTogglePin && (
             <button
               type="button"

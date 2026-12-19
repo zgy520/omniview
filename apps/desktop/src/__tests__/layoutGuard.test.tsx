@@ -137,6 +137,17 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     vi.restoreAllMocks();
   });
 
+  it('keeps clipboard text actions local even with long names and content', async () => {
+    const tab = { ...textTab(529, LONG_FILE, 'log'), uri: 'memory://ephemeral/qa/clipboard.log' };
+    mockTextDocument([LONG_WORDS]);
+    await renderWithI18n(<TextViewer tab={tab} onReloadTab={vi.fn()} onCloseTab={vi.fn()} />);
+    fireEvent.contextMenu(await screen.findByTestId('log-line-0'));
+    expect(await screen.findByTestId('text-ctx-close-tab')).toBeVisible();
+    for (const action of ['reload', 'reveal-folder', 'copy-path', 'open-default-app']) {
+      expect(screen.queryByTestId(`text-ctx-${action}`)).not.toBeInTheDocument();
+    }
+  });
+
   it('keeps long document locations and verified hashes within the properties dialog', async () => {
     const tab = { ...textTab(528, LONG_FILE, 'txt'), uri: LONG_URI, identity_verified: true, canonical_key: LONG_VALUE };
     await renderWithI18n(<DocumentPropertiesModal open tab={tab} encoding={null} onClose={vi.fn()} />);

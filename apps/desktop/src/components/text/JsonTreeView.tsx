@@ -1498,6 +1498,7 @@ export function JsonTreeView({
             <>
               <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
               <FileContextMenuActions
+                resourceUri={fileActions.resourceUri}
                 onReload={fileActions.onReload}
                 onRevealInFolder={fileActions.onRevealInFolder}
                 onOpenWithDefaultApp={fileActions.onOpenWithDefaultApp}

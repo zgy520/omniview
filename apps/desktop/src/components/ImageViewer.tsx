@@ -2916,6 +2916,7 @@ export function ImageViewer({
 
       {contextMenuPos && info && (
         <ImageContextMenu
+          resourceUri={tab.uri}
           x={contextMenuPos.x}
           y={contextMenuPos.y}
           onClose={() => setContextMenuPos(null)}
