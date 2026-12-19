@@ -1,8 +1,10 @@
+use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 
 pub const MAIN_WINDOW_ID: &str = "main";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PendingHandoff {
     pub token: String,
     pub tab_key: String,
@@ -12,7 +14,8 @@ pub struct PendingHandoff {
     pub epoch: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct AggregatedDemand {
     pub focused_doc_id: Option<u64>,
     pub visible_doc_ids: Vec<u64>,
@@ -27,8 +30,6 @@ struct WindowEntry {
 
 /// Desktop-shell unique-ownership coordinator for multi-window & tab detach (ADR-016).
 /// Pure state machine with zero Tauri/UI dependencies so every invariant is unit-testable.
-// Pure multi-window state machine tested in unit tests; detach/handoff wiring pending (ADR-016).
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug)]
 pub struct WindowRegistry {
     next_window_seq: u64,
@@ -48,7 +49,6 @@ impl Default for WindowRegistry {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl WindowRegistry {
     pub fn new() -> Self {
         let mut reg = Self {
@@ -91,6 +91,7 @@ impl WindowRegistry {
             .map(|(id, _)| id.clone())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_last_window(&self) -> bool {
         self.windows.len() <= 1
     }
@@ -105,6 +106,7 @@ impl WindowRegistry {
         next_epoch
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn tab_owner(&self, tab_key: &str) -> Option<&str> {
         self.tab_owners.get(tab_key).map(String::as_str)
     }

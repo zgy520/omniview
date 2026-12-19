@@ -1,6 +1,11 @@
 import { type UnlistenFn } from '@tauri-apps/api/event';
 import { CORE_COMMANDS, type JsonValue } from '../generated/core';
-import { DESKTOP_EVENTS, DESKTOP_SYSTEM_COMMANDS } from '../generated/desktop/system';
+import {
+  DESKTOP_EVENTS,
+  DESKTOP_SYSTEM_COMMANDS,
+  type AggregatedDemand,
+  type PendingHandoff,
+} from '../generated/desktop/system';
 import type {
   AdSlotConfig,
   EngineEventPayload,
@@ -72,6 +77,69 @@ export const systemClient = {
   async windowHideToTray(): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowHideToTray);
+  },
+
+  async windowClaimTab(windowId: string, tabKey: string): Promise<number> {
+    if (!isTauriRuntime()) return 1;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowClaimTab, { windowId, tabKey });
+  },
+
+  async windowDetachTab(
+    sourceWindowId: string,
+    tabKey: string,
+    docId: number,
+    screenX: number | null = null,
+    screenY: number | null = null,
+  ): Promise<PendingHandoff> {
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowDetachTab, {
+      sourceWindowId,
+      tabKey,
+      docId,
+      screenX,
+      screenY,
+    });
+  },
+
+  async windowAcceptHandoff(token: string, targetWindowId: string): Promise<PendingHandoff> {
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowAcceptHandoff, {
+      token,
+      targetWindowId,
+    });
+  },
+
+  async windowRollbackHandoff(token: string): Promise<PendingHandoff | null> {
+    if (!isTauriRuntime()) return null;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowRollbackHandoff, { token });
+  },
+
+  async windowCheckWriteGuard(
+    windowId: string,
+    tabKey: string,
+    epoch: number,
+    seq: number,
+  ): Promise<boolean> {
+    if (!isTauriRuntime()) return true;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowCheckWriteGuard, {
+      windowId,
+      tabKey,
+      epoch,
+      seq,
+    });
+  },
+
+  async windowUpdateDemand(
+    windowId: string,
+    focusedDocId: number | null,
+    visibleDocIds: number[],
+  ): Promise<AggregatedDemand> {
+    if (!isTauriRuntime()) {
+      return { focused_doc_id: focusedDocId, visible_doc_ids: visibleDocIds };
+    }
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowUpdateDemand, {
+      windowId,
+      focusedDocId,
+      visibleDocIds,
+    });
   },
 
   /** Creates the tray icon on the first call and sets its texts on every call. */

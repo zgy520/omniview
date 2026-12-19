@@ -30,7 +30,7 @@ use shell::{
     resolve_launch_uris,
 };
 use state::{
-    AppState, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_OPEN_EXTERNAL_URI,
+    AppState, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_OPEN_EXTERNAL_URI, MAIN_WINDOW_LABEL,
     SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL,
 };
 use std::collections::HashMap;
@@ -113,11 +113,19 @@ pub fn run() {
             tauri::WindowEvent::Destroyed => {
                 if window.label() != SNAPSHOT_OVERLAY_LABEL {
                     let state = window.state::<AppState>();
-                    let mut reg = state
-                        .window_registry
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    let _ = reg.unregister_window(window.label());
+                    let demand = {
+                        let mut reg = state
+                            .window_registry
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        reg.unregister_window(window.label())
+                    };
+                    state
+                        .engine
+                        .apply_session_demand(omniview_engine::SessionDemand {
+                            focused_doc_id: demand.focused_doc_id,
+                            visible_doc_ids: demand.visible_doc_ids,
+                        });
                 }
             }
             tauri::WindowEvent::CloseRequested { api, .. } => {
@@ -127,6 +135,10 @@ pub fn run() {
                     commands::snapshot::release_snapshot(&state);
                     let _ = window.set_always_on_top(false);
                     let _ = window.hide();
+                    return;
+                }
+                if window.label() != MAIN_WINDOW_LABEL {
+                    // Secondary detached windows close independently without exiting the process (ADR-016).
                     return;
                 }
                 if !state.allow_close.load(Ordering::SeqCst) {
@@ -288,6 +300,12 @@ pub fn run() {
             commands::system::window_set_always_on_top,
             commands::system::window_close,
             commands::system::window_hide_to_tray,
+            commands::system::window_claim_tab,
+            commands::system::window_detach_tab,
+            commands::system::window_accept_handoff,
+            commands::system::window_rollback_handoff,
+            commands::system::window_check_write_guard,
+            commands::system::window_update_demand,
             commands::system::tray_set_labels,
             commands::system::tray_destroy,
             commands::system::remote_image_allow_host,

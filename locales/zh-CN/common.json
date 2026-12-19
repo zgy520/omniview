@@ -594,7 +594,8 @@
     "json_search_count": "共 {count} 处匹配",
     "json_search_truncated": "仅显示前 500 条结果",
     "json_search_in_key": "键",
-    "json_search_in_value": "值"
+    "json_search_in_value": "值",
+    "print_line_truncated_note": "检测到超长单行，打印内容已按每行最多 {count} 个字符截断。"
   },
   "image_viewer": {
     "prev": "上一张",
@@ -1263,7 +1264,10 @@
     "licenses_note": "开源组件：Rust 核心、Tauri v2、React、pulldown-cmark、ammonia、calamine、image、kamadak-exif、roxmltree。",
     "diagnostics_note": "诊断日志仅存本地且自动脱敏，无任何遥测或后台跟踪。",
     "default_apps_btn": "打开系统默认应用设置",
-    "default_apps_note": "OmniView 绝不会自动修改您的系统文件关联。"
+    "default_apps_note": "OmniView 绝不会自动修改您的系统文件关联。",
+    "pdfium_checking": "PDF 引擎：正在探测 PDFium 状态…",
+    "pdfium_ready": "PDF 引擎：PDFium 已就绪（版本 {version}，离线可用）",
+    "pdfium_missing": "PDF 引擎：未检测到 PDFium 组件，打开 PDF 时可修复安装。"
   },
   "properties": {
     "title": "属性",

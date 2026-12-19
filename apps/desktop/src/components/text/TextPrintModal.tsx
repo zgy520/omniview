@@ -6,6 +6,7 @@ import { printReaderArticle } from '../../utils/readerPrint';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 
 export const MAX_TEXT_PRINT_LINES = 5_000;
+export const MAX_TEXT_PRINT_LINE_CHARS = 4_096;
 
 export interface TextPrintModalProps {
   open: boolean;
@@ -38,6 +39,7 @@ export function TextPrintModal({
   const [busy, setBusy] = useState(false);
   const [printLines, setPrintLines] = useState<string[] | null>(null);
   const [truncated, setTruncated] = useState(false);
+  const [lineTruncated, setLineTruncated] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -49,6 +51,7 @@ export function TextPrintModal({
     setScope(hasSelection ? 'selection' : 'doc');
     setPrintLines(null);
     setTruncated(false);
+    setLineTruncated(false);
     setErrorMessage(null);
   }, [open, hasSelection]);
 
@@ -64,10 +67,12 @@ export function TextPrintModal({
 
   const handlePrint = async () => {
     setBusy(true);
+    setLineTruncated(false);
     setErrorMessage(null);
     try {
       let lines: string[];
       let wasTruncated = false;
+      let anyLineTruncated = false;
       if (scope === 'selection' && hasSelection) {
         const split = selectedText.replace(/\r\n/g, '\n').split('\n');
         wasTruncated = split.length > MAX_TEXT_PRINT_LINES;
@@ -78,9 +83,18 @@ export function TextPrintModal({
         let cursor = 0;
         while (collected.length < targetCount) {
           const batchSize = Math.min(500, targetCount - collected.length);
-          const vp = await engineClient.textReadViewport(docId, cursor, batchSize, 0, 4096);
+          const vp = await engineClient.textReadViewport(
+            docId,
+            cursor,
+            batchSize,
+            0,
+            MAX_TEXT_PRINT_LINE_CHARS,
+          );
           if (vp.lines.length === 0) break;
-          for (const l of vp.lines) collected.push(l.text);
+          for (const l of vp.lines) {
+            if (l.truncated) anyLineTruncated = true;
+            collected.push(l.text);
+          }
           cursor += vp.lines.length;
           if (vp.lines.length < batchSize) break;
         }
@@ -89,8 +103,9 @@ export function TextPrintModal({
       }
       setPrintLines(lines);
       setTruncated(wasTruncated);
+      setLineTruncated(anyLineTruncated);
       window.setTimeout(() => {
-        printReaderArticle('text');
+        printReaderArticle('text', window, undefined, onClose);
         setBusy(false);
       }, 0);
     } catch (err) {
@@ -165,6 +180,15 @@ export function TextPrintModal({
             className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ov-muted)]"
           >
             {t('text_viewer.print_truncated_note', { count: MAX_TEXT_PRINT_LINES })}
+          </div>
+        )}
+
+        {lineTruncated && (
+          <div
+            data-testid="text-print-line-truncated-note"
+            className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ov-muted)]"
+          >
+            {t('text_viewer.print_line_truncated_note', { count: MAX_TEXT_PRINT_LINE_CHARS })}
           </div>
         )}
 

@@ -594,7 +594,8 @@
     "json_search_count": "{count} 件一致",
     "json_search_truncated": "最初の 500 件を表示",
     "json_search_in_key": "キー",
-    "json_search_in_value": "値"
+    "json_search_in_value": "値",
+    "print_line_truncated_note": "非常に長い行は印刷のため 1 行あたり {count} 文字で切り詰められました。"
   },
   "image_viewer": {
     "prev": "前へ",
@@ -1263,7 +1264,10 @@
     "licenses_note": "主な OSS: Rust コア、Tauri v2、React、pulldown-cmark、ammonia、calamine、image、kamadak-exif、roxmltree。",
     "diagnostics_note": "診断ログはローカルのみに匿名保存され、テレメトリはありません。",
     "default_apps_btn": "既定のアプリ設定を開く",
-    "default_apps_note": "OmniView がファイルの関連付けを自動変更することはありません。"
+    "default_apps_note": "OmniView がファイルの関連付けを自動変更することはありません。",
+    "pdfium_checking": "PDF エンジン: PDFium の状態を確認中…",
+    "pdfium_ready": "PDF エンジン: PDFium 利用可能（バージョン {version}、オフライン対応）",
+    "pdfium_missing": "PDF エンジン: PDFium が検出されませんでした。PDF を開くと修復できます。"
   },
   "properties": {
     "title": "プロパティ",

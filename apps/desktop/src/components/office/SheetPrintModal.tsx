@@ -173,7 +173,7 @@ export function SheetPrintModal({
               type="button"
               data-testid="sheet-print-confirm"
               disabled={loading || rows.length === 0}
-              onClick={() => printReaderArticle('office', window, docId)}
+              onClick={() => printReaderArticle('office', window, docId, onClose)}
               className="rounded bg-[var(--ov-accent)] px-3 py-1 font-medium text-white disabled:opacity-50"
             >
               {t('office_viewer.print_action')}

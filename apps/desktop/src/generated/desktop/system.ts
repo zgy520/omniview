@@ -12,6 +12,22 @@ export type OpenWithDefaultAppArgs = { uri: string, };
 
 export type WindowSetAlwaysOnTopArgs = { enabled: boolean, };
 
+export type WindowClaimTabArgs = { windowId: string, tabKey: string, };
+
+export type WindowDetachTabArgs = { sourceWindowId: string, tabKey: string, docId: number, screenX: number | null, screenY: number | null, };
+
+export type WindowAcceptHandoffArgs = { token: string, targetWindowId: string, };
+
+export type WindowRollbackHandoffArgs = { token: string, };
+
+export type WindowCheckWriteGuardArgs = { windowId: string, tabKey: string, epoch: number, seq: number, };
+
+export type WindowUpdateDemandArgs = { windowId: string, focusedDocId: number | null, visibleDocIds: Array<number>, };
+
+export type PendingHandoff = { token: string, tab_key: string, doc_id: number, source_window_id: string, target_window_id: string, epoch: number, };
+
+export type AggregatedDemand = { focused_doc_id: number | null, visible_doc_ids: Array<number>, };
+
 export type TraySetLabelsArgs = { labels: TrayLabels, };
 
 export type RemoteImageAllowHostArgs = { docId: number, host: string, };
@@ -31,6 +47,12 @@ export type DesktopSystemCommandMap = {
   "window_set_always_on_top": { request: WindowSetAlwaysOnTopArgs; response: boolean };
   "window_close": { request: undefined; response: null };
   "window_hide_to_tray": { request: undefined; response: boolean };
+  "window_claim_tab": { request: WindowClaimTabArgs; response: number };
+  "window_detach_tab": { request: WindowDetachTabArgs; response: PendingHandoff };
+  "window_accept_handoff": { request: WindowAcceptHandoffArgs; response: PendingHandoff };
+  "window_rollback_handoff": { request: WindowRollbackHandoffArgs; response: PendingHandoff | null };
+  "window_check_write_guard": { request: WindowCheckWriteGuardArgs; response: boolean };
+  "window_update_demand": { request: WindowUpdateDemandArgs; response: AggregatedDemand };
   "tray_set_labels": { request: TraySetLabelsArgs; response: null };
   "tray_destroy": { request: undefined; response: null };
   "remote_image_allow_host": { request: RemoteImageAllowHostArgs; response: null };
@@ -49,6 +71,12 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   windowSetAlwaysOnTop: "window_set_always_on_top",
   windowClose: "window_close",
   windowHideToTray: "window_hide_to_tray",
+  windowClaimTab: "window_claim_tab",
+  windowDetachTab: "window_detach_tab",
+  windowAcceptHandoff: "window_accept_handoff",
+  windowRollbackHandoff: "window_rollback_handoff",
+  windowCheckWriteGuard: "window_check_write_guard",
+  windowUpdateDemand: "window_update_demand",
   traySetLabels: "tray_set_labels",
   trayDestroy: "tray_destroy",
   remoteImageAllowHost: "remote_image_allow_host",

@@ -594,7 +594,8 @@
     "json_search_count": "共 {count} 筆符合",
     "json_search_truncated": "僅顯示前 500 筆結果",
     "json_search_in_key": "鍵",
-    "json_search_in_value": "值"
+    "json_search_in_value": "值",
+    "print_line_truncated_note": "偵測到超長單行，列印內容已依每行最多 {count} 個字元截斷。"
   },
   "image_viewer": {
     "prev": "上一張",
@@ -1263,7 +1264,10 @@
     "licenses_note": "開源元件：Rust 核心、Tauri v2、React、pulldown-cmark、ammonia、calamine、image、kamadak-exif、roxmltree。",
     "diagnostics_note": "診斷記錄僅存本機且自動去識別，無任何遙測或背景追蹤。",
     "default_apps_btn": "開啟系統預設應用程式設定",
-    "default_apps_note": "OmniView 絕不會自動修改您的系統檔案關聯。"
+    "default_apps_note": "OmniView 絕不會自動修改您的系統檔案關聯。",
+    "pdfium_checking": "PDF 引擎：正在偵測 PDFium 狀態…",
+    "pdfium_ready": "PDF 引擎：PDFium 已就緒（版本 {version}，離線可用）",
+    "pdfium_missing": "PDF 引擎：未偵測到 PDFium 元件，開啟 PDF 時可修復安裝。"
   },
   "properties": {
     "title": "屬性",

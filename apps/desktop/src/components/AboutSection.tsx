@@ -1,21 +1,53 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../services/engineClient';
+import { isTauriRuntime } from '../services/transport';
+
+const PDFIUM_PLUGIN_ID = 'omniview.viewer.pdfium';
 
 interface AboutSectionProps {
   version?: string;
 }
 
+type PdfiumProbeState =
+  | { kind: 'checking' }
+  | { kind: 'ready'; version: string }
+  | { kind: 'missing' }
+  | { kind: 'unknown' };
+
 /**
  * Compact About & Default Apps guidance section (`UI-02`).
- * Never modifies system file associations automatically; surfaces PDFium bundled status,
- * open-source component summary, and local-only redacted log policy.
+ * Never modifies system file associations automatically; probes PDFium availability live,
+ * surfaces open-source component summary, and local-only redacted log policy.
  */
 export function AboutSection({ version }: AboutSectionProps) {
   const { t } = useTranslation('common');
   const [noteVisible, setNoteVisible] = useState(false);
+  const [pdfiumState, setPdfiumState] = useState<PdfiumProbeState>(() =>
+    isTauriRuntime() ? { kind: 'checking' } : { kind: 'unknown' },
+  );
   const resolvedVersion =
     version ?? (typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0');
+
+  useEffect(() => {
+    let active = true;
+    void engineClient
+      .pluginStatus(PDFIUM_PLUGIN_ID)
+      .then((status) => {
+        if (!active || !status) return;
+        if (status.installed) {
+          setPdfiumState({ kind: 'ready', version: status.version?.trim() || '-' });
+        } else {
+          setPdfiumState({ kind: 'missing' });
+        }
+      })
+      .catch(() => {
+        if (active) setPdfiumState({ kind: 'unknown' });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleOpenDefaultApps = () => {
     setNoteVisible(true);
@@ -23,6 +55,15 @@ export function AboutSection({ version }: AboutSectionProps) {
       // Strictly keep allowlist error non-fatal; user still sees the safe guidance note.
     });
   };
+
+  const pdfiumText =
+    pdfiumState.kind === 'ready'
+      ? t('about.pdfium_ready', { version: pdfiumState.version })
+      : pdfiumState.kind === 'missing'
+        ? t('about.pdfium_missing')
+        : pdfiumState.kind === 'checking'
+          ? t('about.pdfium_checking')
+          : t('about.pdfium_bundled');
 
   return (
     <div
@@ -35,7 +76,9 @@ export function AboutSection({ version }: AboutSectionProps) {
           {t('about.version_label')} {resolvedVersion}
         </span>
       </div>
-      <p className="text-[var(--ov-fg)]">{t('about.pdfium_bundled')}</p>
+      <p data-testid="about-pdfium-status" className="text-[var(--ov-fg)]">
+        {pdfiumText}
+      </p>
       <p className="text-[11px] text-[var(--ov-muted)]">{t('about.licenses_note')}</p>
       <p className="text-[11px] text-[var(--ov-muted)]">{t('about.diagnostics_note')}</p>
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

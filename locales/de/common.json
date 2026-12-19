@@ -594,7 +594,8 @@
     "json_search_count": "{count} Treffer",
     "json_search_truncated": "Erste 500 Treffer angezeigt",
     "json_search_in_key": "Key",
-    "json_search_in_value": "Wert"
+    "json_search_in_value": "Wert",
+    "print_line_truncated_note": "Sehr lange Zeilen wurden für den Druck auf {count} Zeichen pro Zeile gekürzt."
   },
   "image_viewer": {
     "prev": "Zurück",
@@ -1263,7 +1264,10 @@
     "licenses_note": "Open-Source-Komponenten: Rust-Kern, Tauri v2, React, pulldown-cmark, ammonia, calamine, image, kamadak-exif, roxmltree.",
     "diagnostics_note": "Diagnoseprotokolle bleiben lokal und anonymisiert. Keine Telemetrie.",
     "default_apps_btn": "Windows-Standard-Apps öffnen",
-    "default_apps_note": "OmniView ändert Dateizuordnungen niemals automatisch."
+    "default_apps_note": "OmniView ändert Dateizuordnungen niemals automatisch.",
+    "pdfium_checking": "PDF-Engine: PDFium-Status wird geprüft…",
+    "pdfium_ready": "PDF-Engine: PDFium bereit (Version {version}, offline verfügbar)",
+    "pdfium_missing": "PDF-Engine: PDFium nicht gefunden. Öffnen Sie ein PDF zum Reparieren."
   },
   "properties": {
     "title": "Eigenschaften",

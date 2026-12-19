@@ -594,7 +594,8 @@
     "json_search_count": "{count} résultat(s)",
     "json_search_truncated": "500 premiers résultats affichés",
     "json_search_in_key": "Clé",
-    "json_search_in_value": "Val."
+    "json_search_in_value": "Val.",
+    "print_line_truncated_note": "Les lignes très longues ont été tronquées à {count} caractères par ligne pour l’impression."
   },
   "image_viewer": {
     "prev": "Précédent",
@@ -1263,7 +1264,10 @@
     "licenses_note": "Composants open source : noyau Rust, Tauri v2, React, pulldown-cmark, ammonia, calamine, image, kamadak-exif, roxmltree.",
     "diagnostics_note": "Les journaux restent strictement locaux et anonymisés. Aucune télémétrie.",
     "default_apps_btn": "Ouvrir les applications par défaut",
-    "default_apps_note": "OmniView ne modifie jamais automatiquement les associations de fichiers."
+    "default_apps_note": "OmniView ne modifie jamais automatiquement les associations de fichiers.",
+    "pdfium_checking": "Moteur PDF : vérification de PDFium…",
+    "pdfium_ready": "Moteur PDF : PDFium prêt (version {version}, hors ligne)",
+    "pdfium_missing": "Moteur PDF : PDFium introuvable. Ouvrez un PDF pour le réparer."
   },
   "properties": {
     "title": "Propriétés",

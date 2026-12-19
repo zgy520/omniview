@@ -6,10 +6,11 @@ use crate::state::{
     release_shell_resources, spawn_engine, AppState, MAIN_WINDOW_LABEL, SNAPSHOT_OVERLAY_LABEL,
 };
 use crate::tray::{self, TrayLabels};
+use crate::window_registry::{AggregatedDemand, PendingHandoff};
 use omniview_core::{AdSlotConfig, AppError, EntitlementStatus};
 use omniview_engine::{
     EntitlementApplyTokenArgs, PluginInstallArgs, PluginStatus, PluginStatusArgs, PrefsGetArgs,
-    PrefsSetArgs,
+    PrefsSetArgs, SessionDemand,
 };
 use omniview_vfs::uri_from_local_path;
 use std::path::PathBuf;
@@ -47,6 +48,89 @@ pub(crate) struct WindowSetAlwaysOnTopArgs {
 #[cfg(feature = "ipc-contract")]
 impl WindowSetAlwaysOnTopArgs {
     pub const COMMAND: &'static str = "window_set_always_on_top";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowClaimTabArgs {
+    pub window_id: String,
+    pub tab_key: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl WindowClaimTabArgs {
+    pub const COMMAND: &'static str = "window_claim_tab";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowDetachTabArgs {
+    pub source_window_id: String,
+    pub tab_key: String,
+    pub doc_id: u64,
+    pub screen_x: Option<f64>,
+    pub screen_y: Option<f64>,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl WindowDetachTabArgs {
+    pub const COMMAND: &'static str = "window_detach_tab";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowAcceptHandoffArgs {
+    pub token: String,
+    pub target_window_id: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl WindowAcceptHandoffArgs {
+    pub const COMMAND: &'static str = "window_accept_handoff";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowRollbackHandoffArgs {
+    pub token: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl WindowRollbackHandoffArgs {
+    pub const COMMAND: &'static str = "window_rollback_handoff";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowCheckWriteGuardArgs {
+    pub window_id: String,
+    pub tab_key: String,
+    pub epoch: u64,
+    pub seq: u64,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl WindowCheckWriteGuardArgs {
+    pub const COMMAND: &'static str = "window_check_write_guard";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowUpdateDemandArgs {
+    pub window_id: String,
+    pub focused_doc_id: Option<u64>,
+    pub visible_doc_ids: Vec<u64>,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl WindowUpdateDemandArgs {
+    pub const COMMAND: &'static str = "window_update_demand";
 }
 
 #[cfg(feature = "ipc-contract")]
@@ -384,6 +468,146 @@ pub(crate) fn window_close(window: tauri::Window) -> Result<(), AppError> {
     window
         .close()
         .map_err(|e| AppError::internal(format!("window close: {e}")))
+}
+
+/// Claims tab ownership for `window_id` and returns its monotonic epoch (`WS-03`, ADR-016).
+#[tauri::command]
+pub(crate) fn window_claim_tab(
+    state: State<'_, AppState>,
+    window_id: String,
+    tab_key: String,
+) -> u64 {
+    let mut reg = state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    reg.claim_tab(&window_id, &tab_key)
+}
+
+/// Phase 1 of ADR-016 atomic tab detach: allocates a secondary window and handoff token,
+/// then opens the detached WebView window. Rolls back automatically if window creation fails.
+#[tauri::command]
+pub(crate) fn window_detach_tab(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    source_window_id: String,
+    tab_key: String,
+    doc_id: u64,
+    screen_x: Option<f64>,
+    screen_y: Option<f64>,
+) -> Result<PendingHandoff, AppError> {
+    let handoff = {
+        let mut reg = state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reg.begin_detach(&source_window_id, &tab_key, doc_id)
+            .map_err(AppError::internal)?
+    };
+
+    let target_url = format!(
+        "index.html?windowId={}&handoffToken={}",
+        handoff.target_window_id, handoff.token
+    );
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        &handoff.target_window_id,
+        tauri::WebviewUrl::App(target_url.into()),
+    )
+    .title("OmniView")
+    .inner_size(1100.0, 760.0)
+    .min_inner_size(640.0, 420.0)
+    .decorations(false)
+    .center();
+    if let (Some(x), Some(y)) = (screen_x, screen_y) {
+        if x.is_finite() && y.is_finite() {
+            builder = builder.position(x, y);
+        }
+    }
+    if let Err(err) = builder.build() {
+        let mut reg = state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _ = reg.rollback_handoff(&handoff.token);
+        return Err(AppError::internal(format!("detach window build: {err}")));
+    }
+    Ok(handoff)
+}
+
+/// Phase 2 of ADR-016 atomic tab detach: confirms target window mount exclusively once.
+#[tauri::command]
+pub(crate) fn window_accept_handoff(
+    state: State<'_, AppState>,
+    token: String,
+    target_window_id: String,
+) -> Result<PendingHandoff, AppError> {
+    let mut reg = state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    reg.accept_handoff(&token, &target_window_id)
+        .map_err(AppError::internal)
+}
+
+/// Rolls back an unconfirmed handoff and destroys the detached window if it still exists.
+#[tauri::command]
+pub(crate) fn window_rollback_handoff(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<Option<PendingHandoff>, AppError> {
+    let rolled_back = {
+        let mut reg = state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reg.rollback_handoff(&token)
+    };
+    if let Some(ref handoff) = rolled_back {
+        if let Some(win) = app.get_webview_window(&handoff.target_window_id) {
+            let _ = win.destroy();
+        }
+    }
+    Ok(rolled_back)
+}
+
+/// Rejects late, stale-epoch, or wrong-window state writes after ownership transfers (`WS-03`).
+#[tauri::command]
+pub(crate) fn window_check_write_guard(
+    state: State<'_, AppState>,
+    window_id: String,
+    tab_key: String,
+    epoch: u64,
+    seq: u64,
+) -> bool {
+    let mut reg = state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    reg.check_write_guard(&window_id, &tab_key, epoch, seq)
+}
+
+/// Updates one window's visible document contribution and applies the cross-window union to engine.
+#[tauri::command]
+pub(crate) fn window_update_demand(
+    state: State<'_, AppState>,
+    window_id: String,
+    focused_doc_id: Option<u64>,
+    visible_doc_ids: Vec<u64>,
+) -> Result<AggregatedDemand, AppError> {
+    let demand = {
+        let mut reg = state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reg.update_window_demand(&window_id, focused_doc_id, visible_doc_ids)
+    };
+    state.engine.apply_session_demand(SessionDemand {
+        focused_doc_id: demand.focused_doc_id,
+        visible_doc_ids: demand.visible_doc_ids.clone(),
+    });
+    Ok(demand)
 }
 
 #[cfg(target_os = "windows")]

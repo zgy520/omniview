@@ -594,7 +594,8 @@
     "json_search_count": "{count}건 일치",
     "json_search_truncated": "처음 500건만 표시",
     "json_search_in_key": "키",
-    "json_search_in_value": "값"
+    "json_search_in_value": "값",
+    "print_line_truncated_note": "매우 긴 줄은 인쇄를 위해 한 줄당 {count}자에서 잘렸습니다."
   },
   "image_viewer": {
     "prev": "이전",
@@ -1263,7 +1264,10 @@
     "licenses_note": "오픈소스: Rust 코어, Tauri v2, React, pulldown-cmark, ammonia, calamine, image, kamadak-exif, roxmltree.",
     "diagnostics_note": "진단 로그는 로컬에만 익명 저장되며 원격 추적이 없습니다.",
     "default_apps_btn": "시스템 기본 앱 설정 열기",
-    "default_apps_note": "OmniView는 파일 연결을 자동으로 변경하지 않습니다."
+    "default_apps_note": "OmniView는 파일 연결을 자동으로 변경하지 않습니다.",
+    "pdfium_checking": "PDF 엔진: PDFium 상태 확인 중…",
+    "pdfium_ready": "PDF 엔진: PDFium 준비됨 (버전 {version}, 오프라인 사용 가능)",
+    "pdfium_missing": "PDF 엔진: PDFium이 감지되지 않았습니다. PDF를 열면 복구할 수 있습니다."
   },
   "properties": {
     "title": "속성",

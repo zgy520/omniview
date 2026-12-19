@@ -594,7 +594,8 @@
     "json_search_count": "{count} match(es)",
     "json_search_truncated": "Showing first 500 hits",
     "json_search_in_key": "Key",
-    "json_search_in_value": "Val"
+    "json_search_in_value": "Val",
+    "print_line_truncated_note": "Very long lines were truncated at {count} characters per line for printing."
   },
   "image_viewer": {
     "prev": "Prev",
@@ -1263,7 +1264,10 @@
     "licenses_note": "Open-source runtime components: Rust core, Tauri v2, React, pulldown-cmark, ammonia, calamine, image, kamadak-exif, roxmltree.",
     "diagnostics_note": "Logs stay strictly local and redacted. No telemetry or background tracking.",
     "default_apps_btn": "Open Windows Default Apps",
-    "default_apps_note": "OmniView never alters system file associations automatically."
+    "default_apps_note": "OmniView never alters system file associations automatically.",
+    "pdfium_checking": "PDF engine: Checking PDFium availability…",
+    "pdfium_ready": "PDF engine: PDFium ready (version {version}, offline)",
+    "pdfium_missing": "PDF engine: PDFium not detected. Open a PDF to repair or install it."
   },
   "properties": {
     "title": "Properties",

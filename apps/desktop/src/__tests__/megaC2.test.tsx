@@ -33,22 +33,25 @@ describe('Mega C2 features (EPUB-01, TXT-03, IMG-02, UI-02)', () => {
     expect(resolveLinearBookRatio([{}, {}], 0.75)).toEqual({ spineIndex: 1, intraRatio: 0.5 });
   });
 
-  it('TXT-03: TextPrintModal prints from line 1 via paged textReadViewport, shows cap warning on huge files, and disables empty selection scope', async () => {
+  it('TXT-03: TextPrintModal prints from line 1 via paged textReadViewport, shows cap/line-truncation warnings, auto-closes after print, and disables empty selection scope', async () => {
     const readSpy = vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
       start_line: 0,
       total_lines: MAX_TEXT_PRINT_LINES + 100,
       indexing_complete: true,
       lines: [
-        { line_number: 0, byte_offset: 0, byte_len: 6, text: 'line-1', ending: 'lf' },
-        { line_number: 1, byte_offset: 7, byte_len: 6, text: 'line-2', ending: 'lf' },
+        { line_number: 0, byte_offset: 0, byte_len: 6, text: 'line-1', ending: 'lf', truncated: true },
+        { line_number: 1, byte_offset: 7, byte_len: 6, text: 'line-2', ending: 'lf', truncated: false },
       ],
     } as never);
-    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
+    const onClose = vi.fn();
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {
+      window.dispatchEvent(new Event('afterprint'));
+    });
 
     render(
       <TextPrintModal
         open
-        onClose={vi.fn()}
+        onClose={onClose}
         docId={55}
         title="big.log"
         totalLines={MAX_TEXT_PRINT_LINES + 100}
@@ -62,8 +65,10 @@ describe('Mega C2 features (EPUB-01, TXT-03, IMG-02, UI-02)', () => {
 
     await waitFor(() => expect(readSpy).toHaveBeenCalledWith(55, 0, 500, 0, 4096));
     await waitFor(() => expect(printSpy).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('text-print-line-truncated-note')).toBeInTheDocument();
     expect(screen.getByTestId('text-print-surface').textContent).toContain('line-1');
     expect(screen.getByTestId('text-print-surface').textContent).toContain('1  line-1');
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
   it('IMG-02: computeRulerMetrics reports exact original pixel distance across rotated/flipped coordinates', () => {
@@ -77,7 +82,14 @@ describe('Mega C2 features (EPUB-01, TXT-03, IMG-02, UI-02)', () => {
     expect(m.distance).toBeCloseTo(100, 1);
   });
 
-  it('UI-02: AboutSection shows version, bundled PDFium, licenses, diagnostics, and opens default apps guidance safely', () => {
+  it('UI-02: AboutSection shows version, live PDFium status, licenses, diagnostics, and opens default apps guidance safely', async () => {
+    const pluginSpy = vi.spyOn(engineClient, 'pluginStatus').mockResolvedValue({
+      plugin_id: 'omniview.viewer.pdfium',
+      installed: true,
+      version: 'chromium/7000',
+      abi_version: 1,
+      policy: 'dynamic_download',
+    } as never);
     const openSpy = vi.spyOn(engineClient, 'openExternalUrl').mockRejectedValue(new Error('blocked scheme'));
     render(
       <div className="flex flex-col">
@@ -85,6 +97,10 @@ describe('Mega C2 features (EPUB-01, TXT-03, IMG-02, UI-02)', () => {
       </div>,
     );
     expect(screen.getByTestId('about-section')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(pluginSpy).toHaveBeenCalledWith('omniview.viewer.pdfium');
+      expect(screen.getByTestId('about-pdfium-status')).toHaveTextContent('chromium/7000');
+    });
     fireEvent.click(screen.getByTestId('about-default-apps-btn'));
     expect(openSpy).toHaveBeenCalledWith('ms-settings:defaultapps');
     expect(screen.getByTestId('about-default-apps-hint')).toHaveTextContent('ms-settings:defaultapps');
