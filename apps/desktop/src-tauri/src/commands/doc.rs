@@ -33,31 +33,58 @@ pub(crate) async fn history_apply(
 
 #[tauri::command]
 pub(crate) async fn workspace_save(
+    window: tauri::Window,
     state: State<'_, AppState>,
     restore_epoch: u64,
     seq: u64,
     snapshot: serde_json::Value,
 ) -> Result<bool, AppError> {
-    spawn_engine(&state, move |engine| {
-        engine.workspace_save(WorkspaceSaveArgs {
-            restore_epoch,
-            seq,
-            snapshot,
-        })
-    })
-    .await
+    let next = state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .save_window(
+            window.label(),
+            WorkspaceSaveArgs {
+                restore_epoch,
+                seq,
+                snapshot,
+            },
+        )?;
+    let Some(next) = next else { return Ok(false) };
+    spawn_engine(&state, move |engine| engine.workspace_save(next)).await
 }
 
 #[tauri::command]
 pub(crate) async fn doc_open(
+    window: tauri::Window,
     state: State<'_, AppState>,
     uri: String,
     history: OpenHistory,
 ) -> Result<DocOpenResponse, AppError> {
-    spawn_engine(&state, move |engine| {
+    let opened = spawn_engine(&state, move |engine| {
         engine.doc_open_args(DocOpenArgs { uri, history })
     })
-    .await
+    .await?;
+    bind_opened(&state, window.label(), opened).await
+}
+
+async fn bind_opened(
+    state: &State<'_, AppState>,
+    window: &str,
+    opened: DocOpenResponse,
+) -> Result<DocOpenResponse, AppError> {
+    let doc = opened.doc_id;
+    if state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .track_doc(window, doc)
+    {
+        return Ok(opened);
+    }
+    spawn_engine(state, move |engine| engine.doc_close(doc)).await?;
+    Err(AppError::internal("window_closed"))
 }
 
 /// Opens an ephemeral read-only in-memory snapshot from raw binary frame:
@@ -90,10 +117,11 @@ pub(crate) async fn doc_open_ephemeral(
     let header: EphemeralHeader = serde_json::from_slice(&frame[4..payload_start])
         .map_err(|_| AppError::internal("invalid_ephemeral_header"))?;
     let bytes = frame[payload_start..].to_vec();
-    spawn_engine(&state, move |engine| {
+    let opened = spawn_engine(&state, move |engine| {
         engine.doc_open_ephemeral(&header.name, bytes, header.is_image)
     })
-    .await
+    .await?;
+    bind_opened(&state, window.label(), opened).await
 }
 
 #[tauri::command]
@@ -157,7 +185,19 @@ pub(crate) async fn doc_set_active(
 }
 
 #[tauri::command]
-pub(crate) async fn doc_close(state: State<'_, AppState>, doc_id: u64) -> Result<(), AppError> {
+pub(crate) async fn doc_close(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    doc_id: u64,
+) -> Result<(), AppError> {
+    if !state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .release_doc(window.label(), doc_id)
+    {
+        return Ok(());
+    }
     cleanup_attachment_temp_dirs(&state, Some(doc_id));
     state.remote_image_allowlist.revoke_doc(doc_id);
     spawn_engine(&state, move |engine| {
@@ -211,6 +251,7 @@ pub(crate) async fn doc_begin_reading_epoch(state: State<'_, AppState>) -> Resul
 
 #[tauri::command]
 pub(crate) async fn doc_save_reading_state(
+    window: tauri::Window,
     state: State<'_, AppState>,
     doc_id: u64,
     order: omniview_core::ReadingOrder,
@@ -218,6 +259,14 @@ pub(crate) async fn doc_save_reading_state(
     zoom_scale: f64,
     view_state: Option<serde_json::Value>,
 ) -> Result<(), AppError> {
+    if !state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .owns_doc(window.label(), doc_id)
+    {
+        return Err(AppError::internal("stale_document_owner"));
+    }
     spawn_engine(&state, move |engine| {
         engine.doc_save_reading_state_args(DocSaveReadingStateArgs {
             doc_id,

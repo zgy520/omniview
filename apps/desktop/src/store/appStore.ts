@@ -221,7 +221,7 @@ export interface AppState {
   dismissShellError: (id: number) => void;
   clearShellErrorsForUri: (uri: string) => void;
   setWakeError: (docId: number, err: AppErrorPayload | null) => void;
-  openTab: (doc: DocOpenResponse, options?: { activate?: boolean }) => boolean;
+  openTab: (doc: DocOpenResponse, options?: { activate?: boolean; viewId?: string }) => boolean;
   appendDormantTabs: (dormantTabs: DocOpenResponse[], options?: { activateDocId?: number | null }) => void;
   restoreSessionTabs: (orderedTabs: DocOpenResponse[], activeDocId: number | null, dormantIds: number[]) => number[];
   replaceTab: (
@@ -499,7 +499,7 @@ export const useAppStore = create<AppState>((set) => ({
       }
       inserted = true;
       const binding: ViewBinding = {
-        viewId: allocateViewId(),
+        viewId: options?.viewId ?? allocateViewId(),
         docId: doc.doc_id,
         bindingGeneration: 1,
       };

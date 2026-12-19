@@ -1874,29 +1874,27 @@ fn open_doc_from_local(
     stream_threshold_bytes: u64,
     password: Option<&str>,
 ) -> Result<(PdfiumDoc, bool), OpenPdfError> {
-    let meta = std::fs::metadata(file_path).map_err(|e| {
-        OpenPdfError::App(AppError::file_not_found(&format!(
-            "{}: {e}",
-            file_path.display()
-        )))
-    })?;
-    let total_len = meta.len();
+    let mut file =
+        File::open(file_path).map_err(|_| OpenPdfError::App(AppError::file_not_found("pdf")))?;
+    let total_len = file
+        .metadata()
+        .map_err(|_| OpenPdfError::App(AppError::file_not_found("pdf")))?
+        .len();
     if total_len > stream_threshold_bytes {
-        let file = File::open(file_path).map_err(|e| {
-            OpenPdfError::App(AppError::file_not_found(&format!(
-                "{}: {e}",
-                file_path.display()
-            )))
-        })?;
         let doc = PdfiumDoc::open_stream(library_path, Box::new(file), total_len, password)?;
         Ok((doc, true))
     } else {
-        let bytes = std::fs::read(file_path).map_err(|e| {
-            OpenPdfError::App(AppError::file_not_found(&format!(
-                "{}: {e}",
-                file_path.display()
-            )))
-        })?;
+        let mut bytes = Vec::with_capacity(total_len as usize);
+        Read::by_ref(&mut file)
+            .take(total_len + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| OpenPdfError::App(AppError::file_not_found("pdf")))?;
+        if bytes.len() as u64 != total_len {
+            return Err(OpenPdfError::App(AppError::resource_status_error(
+                "source_changed",
+                true,
+            )));
+        }
         let doc = PdfiumDoc::open_memory(library_path, bytes, password)?;
         Ok((doc, false))
     }

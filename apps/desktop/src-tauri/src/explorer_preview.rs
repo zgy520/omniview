@@ -563,6 +563,7 @@ mod win32 {
         let count = windows
             .invoke("Count", DISPATCH_PROPERTYGET | DISPATCH_METHOD, &mut [])?
             .as_i64()?;
+        let mut selected = None;
         for idx in 0..count {
             let win_var = windows.invoke(
                 "Item",
@@ -617,9 +618,13 @@ mod win32 {
                 .invoke("Path", DISPATCH_PROPERTYGET, &mut [])?
                 .take_bstr_string()?;
             let path = PathBuf::from(path_str);
-            return path.is_file().then_some(path);
+            // Two selected tabs sharing a frame cannot be distinguished by HWND.
+            // Do not open the first (possibly background) selection in that case.
+            if selected.replace(path).is_some() {
+                return None;
+            }
         }
-        None
+        selected.filter(|path| path.is_file())
     }
 
     /// Verifies `Shell.Application` instantiates via COM and enumerates Explorer windows cleanly.
@@ -647,6 +652,36 @@ mod win32 {
             .ok_or(-3)
     }
 
+    #[derive(Default)]
+    struct ProbeQueue {
+        // One pending slot, with a generation fence for work already inside Shell COM.
+        pending: Mutex<Option<(u64, isize)>>,
+        generation: std::sync::atomic::AtomicU64,
+        stopped: AtomicBool,
+    }
+
+    impl ProbeQueue {
+        fn push(&self, hwnd: isize) {
+            let seq = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+            *self.pending.lock().unwrap_or_else(|p| p.into_inner()) = Some((seq, hwnd));
+        }
+        fn current(&self, seq: u64) -> bool {
+            !self.stopped.load(Ordering::Acquire) && self.generation.load(Ordering::Acquire) == seq
+        }
+    }
+
+    #[test]
+    fn newer_selection_and_stop_invalidate_inflight_probes() {
+        let queue = ProbeQueue::default();
+        queue.push(1);
+        queue.push(2);
+        assert!(!queue.current(1));
+        assert!(queue.current(2));
+        assert_eq!(queue.pending.lock().unwrap().take(), Some((2, 2)));
+        queue.stopped.store(true, Ordering::Release);
+        assert!(!queue.current(2));
+    }
+
     pub(super) struct HookHandle {
         thread_id: u32,
         join: std::thread::JoinHandle<()>,
@@ -655,6 +690,65 @@ mod win32 {
     impl HookHandle {
         pub(super) fn spawn(on_preview: PreviewCallback) -> Option<Self> {
             let (ready_tx, ready_rx) = mpsc::sync_channel::<u32>(1);
+            let (signal, events) = mpsc::sync_channel::<()>(1);
+            let probes = Arc::new(ProbeQueue::default());
+            let queue = Arc::clone(&probes);
+            // Never run COM, retry sleeps or filesystem queries on the low-level hook loop.
+            std::thread::Builder::new()
+                .name("ov-explorer-probe".into())
+                .spawn(move || {
+                    while events.recv().is_ok() {
+                        let Some((seq, fg_hwnd)) = queue
+                            .pending
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .take()
+                        else {
+                            continue;
+                        };
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            if !queue.current(seq)
+                                || unsafe { GetForegroundWindow() } as isize != fg_hwnd
+                            {
+                                return;
+                            }
+                            let mut path = query_explorer_single_selected_path(fg_hwnd);
+                            if path.is_none() {
+                                // Give Explorer a brief moment to commit selection if Space was
+                                // pressed on a focused-but-unselected item.
+                                std::thread::sleep(std::time::Duration::from_millis(35));
+                                path = query_explorer_single_selected_path(fg_hwnd);
+                            }
+                            if let Some(path) = path {
+                                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                                let exts = [ext];
+                                let fg_cls = window_class_name(fg_hwnd as *mut c_void);
+                                let focus_cls = focused_control_class(fg_hwnd as *mut c_void);
+                                let ctx = ExplorerKeyContext {
+                                    enabled: true,
+                                    is_space_key: true,
+                                    is_repeat: false,
+                                    ctrl: key_down(VK_CONTROL),
+                                    alt: key_down(VK_MENU),
+                                    win: key_down(VK_LWIN) || key_down(VK_RWIN),
+                                    foreground_class: &fg_cls,
+                                    focus_class: &focus_cls,
+                                    selected_extensions: &exts,
+                                };
+                                if should_trigger_explorer_space(&ctx) {
+                                    if let Ok(uri) = omniview_vfs::uri_from_local_path(&path) {
+                                        if queue.current(seq)
+                                            && unsafe { GetForegroundWindow() } as isize == fg_hwnd
+                                        {
+                                            on_preview(uri.as_str().to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }));
+                    }
+                })
+                .ok()?;
             let join = std::thread::Builder::new()
                 .name("ov-explorer-preview".to_string())
                 .spawn(move || {
@@ -677,48 +771,11 @@ mod win32 {
                         }
                         if msg.message == WM_APP_PROBE_SPACE {
                             let fg_hwnd = msg.w_param as isize;
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                let trace = std::env::var_os("OMNIVIEW_EXPLORER_TRACE").is_some();
-                                let mut path = query_explorer_single_selected_path(fg_hwnd);
-                                if path.is_none() {
-                                    // Give Explorer a brief moment to commit selection if Space was
-                                    // pressed on a focused-but-unselected item.
-                                    std::thread::sleep(std::time::Duration::from_millis(35));
-                                    path = query_explorer_single_selected_path(fg_hwnd);
-                                }
-                                if trace {
-                                    eprintln!("omniview_explorer_probe hwnd={fg_hwnd} path={path:?}");
-                                }
-                                if let Some(path) = path {
-                                    let ext =
-                                        path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                                    let exts = [ext];
-                                    let fg_cls = window_class_name(fg_hwnd as *mut c_void);
-                                    let focus_cls = focused_control_class(fg_hwnd as *mut c_void);
-                                    let ctx = ExplorerKeyContext {
-                                        enabled: true,
-                                        is_space_key: true,
-                                        is_repeat: false,
-                                        ctrl: key_down(VK_CONTROL),
-                                        alt: key_down(VK_MENU),
-                                        win: key_down(VK_LWIN) || key_down(VK_RWIN),
-                                        foreground_class: &fg_cls,
-                                        focus_class: &focus_cls,
-                                        selected_extensions: &exts,
-                                    };
-                                    if should_trigger_explorer_space(&ctx) {
-                                        if let Ok(uri) = omniview_vfs::uri_from_local_path(&path) {
-                                            on_preview(uri.as_str().to_string());
-                                        }
-                                    } else if trace {
-                                        eprintln!(
-                                            "omniview_explorer_guard_blocked fg={fg_cls:?} focus={focus_cls:?} ext={ext:?}"
-                                        );
-                                    }
-                                }
-                            }));
+                            probes.push(fg_hwnd);
+                            let _ = signal.try_send(());
                         }
                     }
+                    probes.stopped.store(true, Ordering::Release);
                     unsafe {
                         let _ = UnhookWindowsHookEx(hook);
                     }

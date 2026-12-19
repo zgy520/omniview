@@ -466,11 +466,10 @@ pub(crate) fn window_toggle_maximize(window: tauri::Window) -> Result<bool, AppE
 
 #[tauri::command]
 pub(crate) fn window_set_always_on_top(
-    app: tauri::AppHandle,
+    window: tauri::Window,
     enabled: bool,
 ) -> Result<bool, AppError> {
-    app.get_webview_window(MAIN_WINDOW_LABEL)
-        .ok_or_else(|| AppError::internal("main_window_unavailable"))?
+    window
         .set_always_on_top(enabled)
         .map_err(|e| AppError::internal(format!("window always on top: {e}")))?;
     Ok(enabled)
@@ -480,17 +479,25 @@ pub(crate) fn window_set_always_on_top(
 /// independently without releasing global shell resources or exiting the process (ADR-016).
 #[tauri::command]
 pub(crate) fn window_close(window: tauri::Window) -> Result<(), AppError> {
-    if window.label() == MAIN_WINDOW_LABEL {
+    let last = window
+        .state::<AppState>()
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_last_window();
+    if last {
         release_shell_resources(window.app_handle());
     }
+    // The frontend has already flushed this window. Do not emit another CloseRequested.
     window
-        .close()
+        .destroy()
         .map_err(|e| AppError::internal(format!("window close: {e}")))
 }
 
 /// Claims tab ownership for `window_id` and returns its monotonic epoch (`WS-03`, ADR-016).
 #[tauri::command]
 pub(crate) fn window_claim_tab(
+    window: tauri::Window,
     state: State<'_, AppState>,
     window_id: String,
     tab_key: String,
@@ -499,6 +506,9 @@ pub(crate) fn window_claim_tab(
         .window_registry
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    if window.label() != window_id {
+        return 0;
+    }
     reg.claim_tab(&window_id, &tab_key)
 }
 
@@ -506,7 +516,8 @@ pub(crate) fn window_claim_tab(
 /// then opens the detached WebView window. Rolls back automatically if window creation fails.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn window_detach_tab(
+pub(crate) async fn window_detach_tab(
+    window: tauri::Window,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     source_window_id: String,
@@ -521,6 +532,9 @@ pub(crate) fn window_detach_tab(
             .window_registry
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        if window.label() != source_window_id || !reg.owns_doc(&source_window_id, doc_id) {
+            return Err(AppError::internal("stale_document_owner"));
+        }
         reg.begin_detach(&source_window_id, &tab_key, doc_id)
             .map_err(AppError::internal)?
     };
@@ -572,6 +586,7 @@ pub(crate) fn window_detach_tab(
 /// and notifies the source window so it can remove the transferred tab without closing `doc_id`.
 #[tauri::command]
 pub(crate) fn window_accept_handoff(
+    window: tauri::Window,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     token: String,
@@ -582,11 +597,18 @@ pub(crate) fn window_accept_handoff(
             .window_registry
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        if window.label() != target_window_id
+            || !reg
+                .pending(&token)
+                .is_some_and(|h| reg.owns_doc(&h.source_window_id, h.doc_id))
+        {
+            return Err(AppError::internal("stale_document_owner"));
+        }
         reg.accept_handoff(&token, &target_window_id)
             .map_err(AppError::internal)?
     };
     if let Some(src) = app.get_webview_window(&handoff.source_window_id) {
-        let _ = src.emit(EVENT_HANDOFF_COMMITTED, &handoff);
+        let _ = src.emit_to(src.label(), EVENT_HANDOFF_COMMITTED, &handoff);
     }
     Ok(handoff)
 }
@@ -594,9 +616,17 @@ pub(crate) fn window_accept_handoff(
 /// Takes and removes the serialized tab snapshot associated with a detach handoff token.
 #[tauri::command]
 pub(crate) fn window_take_handoff_payload(
+    window: tauri::Window,
     state: State<'_, AppState>,
     token: String,
 ) -> Option<String> {
+    let reg = state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if reg.pending(&token)?.target_window_id != window.label() {
+        return None;
+    }
     let mut payloads = state
         .handoff_payloads
         .lock()
@@ -607,21 +637,26 @@ pub(crate) fn window_take_handoff_payload(
 /// Rolls back an unconfirmed handoff and destroys the detached window if it still exists.
 #[tauri::command]
 pub(crate) fn window_rollback_handoff(
+    window: tauri::Window,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     token: String,
 ) -> Result<Option<PendingHandoff>, AppError> {
     let rolled_back = {
-        let mut payloads = state
-            .handoff_payloads
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        payloads.remove(&token);
-        drop(payloads);
         let mut reg = state
             .window_registry
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        if !reg.pending(&token).is_some_and(|h| {
+            window.label() == h.source_window_id || window.label() == h.target_window_id
+        }) {
+            return Ok(None);
+        }
+        state
+            .handoff_payloads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&token);
         reg.rollback_handoff(&token)
     };
     if let Some(ref handoff) = rolled_back {
@@ -635,6 +670,7 @@ pub(crate) fn window_rollback_handoff(
 /// Rejects late, stale-epoch, or wrong-window state writes after ownership transfers (`WS-03`).
 #[tauri::command]
 pub(crate) fn window_check_write_guard(
+    window: tauri::Window,
     state: State<'_, AppState>,
     window_id: String,
     tab_key: String,
@@ -645,17 +681,21 @@ pub(crate) fn window_check_write_guard(
         .window_registry
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    reg.check_write_guard(&window_id, &tab_key, epoch, seq)
+    window.label() == window_id && reg.check_write_guard(&window_id, &tab_key, epoch, seq)
 }
 
 /// Updates one window's visible document contribution and applies the cross-window union to engine.
 #[tauri::command]
 pub(crate) fn window_update_demand(
+    window: tauri::Window,
     state: State<'_, AppState>,
     window_id: String,
     focused_doc_id: Option<u64>,
     visible_doc_ids: Vec<u64>,
 ) -> Result<AggregatedDemand, AppError> {
+    if window.label() != window_id {
+        return Err(AppError::internal("window_mismatch"));
+    }
     let demand = {
         let mut reg = state
             .window_registry
@@ -707,6 +747,20 @@ pub(crate) fn window_hide_to_tray(app: tauri::AppHandle) -> Result<bool, AppErro
             if let Some(overlay) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {
                 let _ = overlay.destroy();
             }
+        }
+        let mut registry = state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let demand = registry.update_window_demand(MAIN_WINDOW_LABEL, None, Vec::new());
+        let last = registry.is_last_window();
+        drop(registry);
+        state.engine.apply_session_demand(SessionDemand {
+            focused_doc_id: demand.focused_doc_id,
+            visible_doc_ids: demand.visible_doc_ids,
+        });
+        if !last {
+            return Ok(true);
         }
         let engine = Arc::clone(&state.engine);
         std::thread::spawn(move || {

@@ -15,6 +15,8 @@ import type { DesktopEventPayloadMap, DesktopSystemCommandMap } from '../generat
 import type { DesktopTextCommandMap } from '../generated/desktop/text';
 import type { TextInsightsActionMap } from '../generated/insights';
 import { docClient } from './docClient';
+import { getLocalWindowId } from '../utils/windowHandoff';
+import { DESKTOP_EVENTS } from '../generated/desktop/system';
 
 type DesktopCommandMap = DesktopTextCommandMap &
   DesktopPdfCommandMap &
@@ -63,9 +65,11 @@ export function listenDesktopEvent<K extends keyof DesktopEventMap>(
   event: K,
   handler: (payload: DesktopEventMap[K]) => void,
 ): Promise<UnlistenFn> {
+  // Tauri's default Any listener also receives events addressed to other labels.
+  const scoped = Object.values<string>(DESKTOP_EVENTS).includes(event);
   return listen<DesktopEventMap[K]>(event, (e) => {
     handler(e.payload);
-  });
+  }, scoped ? { target: getLocalWindowId() } : undefined);
 }
 
 /** Actions migrated to the Rust-owned contract. The action selects both payload and result. */

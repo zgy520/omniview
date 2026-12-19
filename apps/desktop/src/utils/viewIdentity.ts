@@ -1,3 +1,5 @@
+import { getLocalWindowId } from './windowHandoff';
+
 export interface ViewBinding {
   viewId: string;
   docId: number;
@@ -8,7 +10,7 @@ let nextViewSeq = 1;
 
 /** Allocates a stable pane/tab view identity preserved across reloads and wakes. */
 export function allocateViewId(): string {
-  const id = `view-${nextViewSeq}`;
+  const id = `${getLocalWindowId()}-view-${nextViewSeq}`;
   nextViewSeq += 1;
   return id;
 }

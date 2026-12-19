@@ -1647,6 +1647,58 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn detached_workspace_survives_reordered_commits_and_restart() {
+        use omniview_engine::WorkspaceSaveArgs;
+        let sandbox = Sandbox::new().unwrap();
+        for dir in ["data", "cache", "plugins", "logs"] {
+            fs::create_dir(sandbox.0.join(dir)).unwrap();
+        }
+        let start = || {
+            omniview_wiring::create_desktop_engine(
+                Arc::new(Host {
+                    root: sandbox.0.clone(),
+                    secrets: Mutex::new(HashMap::new()),
+                }),
+                Arc::new(Sink),
+            )
+            .unwrap()
+        };
+        let engine = start();
+        let mut registry = WindowRegistry::new();
+        let epoch = engine.history_get().unwrap().restore_epoch;
+        let a = "file:///D:/first.txt";
+        let b = "file:///D:/second.txt";
+        let save = |seq, uris: &[&str]| WorkspaceSaveArgs {
+            restore_epoch: epoch,
+            seq,
+            snapshot: json!({"open_uris":uris,"active_uri":uris.first(),"pinned_uris":[uris[0]]}),
+        };
+        let initial = registry
+            .save_window("main", save(1, &[a, b]))
+            .unwrap()
+            .unwrap();
+        assert!(engine.workspace_save(initial).unwrap());
+        registry.register_window("win-1");
+        let stale = registry
+            .save_window("win-1", save(2, &[b]))
+            .unwrap()
+            .unwrap();
+        let current = registry
+            .save_window("main", save(2, &[a]))
+            .unwrap()
+            .unwrap();
+        assert!(engine.workspace_save(current).unwrap());
+        assert!(!engine.workspace_save(stale).unwrap());
+        drop(engine);
+        let reopened = start();
+        let actual = reopened.prefs_get("workspace_session").unwrap().unwrap();
+        assert_eq!(
+            actual,
+            json!({"open_uris":[a,b],"active_uri":b,"pinned_uris":[a,b]})
+        );
+    }
+
     /// The collation of the operating system reaches the table sort through the host port.
     #[cfg(target_os = "windows")]
     #[test]

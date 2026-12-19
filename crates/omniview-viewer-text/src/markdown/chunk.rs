@@ -51,6 +51,8 @@ pub struct MdDocumentIndex {
     pub blocks: Vec<MdBlockDescriptor>,
     pub headings: Vec<MdHeadingIndex>,
     pub shared_defs: Vec<MdSharedDefSpan>,
+    // Cache a bounded prefix of shared definitions to avoid reopening the source per footnote.
+    cached_defs: Vec<Box<str>>,
     pub ref_link_defs: String,
     pub total_lines: usize,
     pub total_bytes: usize,
@@ -307,7 +309,22 @@ pub fn build_markdown_index(
             .unwrap_or_else(|| blocks.len().saturating_sub(1) as u32);
     }
 
+    let mut remaining = 256 * 1024usize;
+    let mut cached_defs = Vec::new();
+    for def in &shared_defs {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let text = source.get(def.byte_start..def.byte_end)?;
+        let cost = text.len() + std::mem::size_of::<Box<str>>();
+        if cost > remaining {
+            break;
+        }
+        remaining -= cost;
+        cached_defs.push(Box::from(text));
+    }
     Some(MdDocumentIndex {
+        cached_defs,
         blocks,
         headings,
         shared_defs,
@@ -363,7 +380,7 @@ pub(crate) fn render_range(
         return None;
     }
     let mut input = read(byte_start, byte_end)?;
-    for def in &index.shared_defs {
+    for (i, def) in index.shared_defs.iter().enumerate() {
         if def.byte_start >= byte_start && def.byte_end <= byte_end {
             continue;
         }
@@ -373,7 +390,11 @@ pub(crate) fn render_range(
             return None;
         }
         input.push_str("\n\n");
-        input.push_str(&read(def.byte_start, def.byte_end)?);
+        if let Some(text) = index.cached_defs.get(i) {
+            input.push_str(text);
+        } else {
+            input.push_str(&read(def.byte_start, def.byte_end)?);
+        }
     }
     if !index.ref_link_defs.is_empty() {
         input.push_str("\n\n");
@@ -456,6 +477,15 @@ Use [docs][ref] and note[^1] and $\\vv$.
         assert!(rendered.html.contains("https://example.com/docs"));
         assert!(rendered.html.contains("Footnote body."));
         assert!(rendered.html.contains("<math"));
+        let mut reads = 0;
+        let again = render_range(&idx, use_block, 1, &cancel, |a, b| {
+            reads += 1;
+            Some(md[a..b].to_owned())
+        })
+        .unwrap();
+        assert_eq!(again.html, rendered.html);
+        assert_eq!(reads, 1);
+        assert!(!idx.cached_defs.is_empty());
     }
 
     #[test]

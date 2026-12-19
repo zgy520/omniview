@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient as client } from '../services/engineClient';
+import { setLocalWindowId } from '../utils/windowHandoff';
 import { createWorkspaceHistory } from '../services/workspaceHistory';
 import { createDormantTabPlaceholder, useAppStore } from '../store/appStore';
 import type { HistoryState } from '../generated/core';
@@ -170,4 +171,41 @@ it('pins requests before the barrier and queues new requests behind the pending 
   await save;
   expect(client.workspaceSave).toHaveBeenCalledWith({ restoreEpoch: 8, seq: 13, snapshot: existing });
   expect(client.historyGet).toHaveBeenCalledTimes(1);
+});
+
+it.each(['ok', 'empty', 'invalid', 'rejected'])('commits a detached tab only after mounting a valid payload (%s)', async outcome => {
+  const token = 'handoff-1-1';
+  const viewId = 'main-view-42';
+  const target = 'win-1';
+  const tab = { ...doc, doc_id: 42, identity_verified: true };
+  const payload = JSON.stringify({ tab, viewId, pinned: true });
+  const rollback = vi.spyOn(client, 'windowRollbackHandoff').mockResolvedValue(null);
+  vi.spyOn(client, 'windowTakeHandoffPayload').mockResolvedValue(
+    outcome === 'empty' ? null : outcome === 'invalid' ? '{' : payload,
+  );
+  const accept = vi.spyOn(client, 'windowAcceptHandoff').mockImplementation(async () => {
+    expect(state().viewBindings[42]?.viewId).toBe(viewId);
+    if (outcome === 'rejected') throw new Error('stale');
+    return { token, tab_key: viewId, doc_id: 42, source_window_id: 'main', target_window_id: target, epoch: 2 };
+  });
+  window.history.replaceState(null, '', '/?windowId=win-1&handoffToken=' + token);
+  try {
+    await mount();
+    if (outcome === 'ok') {
+      await waitFor(() => expect(state().pinnedUris).toContain(uri));
+      expect(accept).toHaveBeenCalledWith(token, target);
+      expect(rollback).not.toHaveBeenCalled();
+      expect(state().activeViewId).toBe(viewId);
+    } else {
+      await waitFor(() => expect(rollback).toHaveBeenCalledWith(token));
+      expect(accept).toHaveBeenCalledTimes(outcome === 'rejected' ? 1 : 0);
+      expect(state().tabs).toHaveLength(0);
+      expect(client.workspaceSave).not.toHaveBeenCalled();
+    }
+    expect(client.takeLaunchFileUris).not.toHaveBeenCalled();
+    expect(client.docClose).not.toHaveBeenCalled();
+  } finally {
+    window.history.replaceState(null, '', '/');
+    setLocalWindowId('main');
+  }
 });

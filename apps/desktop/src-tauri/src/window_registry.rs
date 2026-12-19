@@ -1,5 +1,7 @@
-use serde::Serialize;
-use std::collections::{BTreeSet, HashMap};
+use omniview_core::{AppError, ResourceUri};
+use omniview_engine::WorkspaceSaveArgs;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const MAIN_WINDOW_ID: &str = "main";
 
@@ -21,8 +23,20 @@ pub struct AggregatedDemand {
     pub visible_doc_ids: Vec<u64>,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Workspace {
+    open_uris: Vec<ResourceUri>,
+    active_uri: Option<ResourceUri>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pinned_uris: Vec<ResourceUri>,
+}
+
 #[derive(Debug, Default)]
 struct WindowEntry {
+    workspace: Option<Workspace>,
+    local_seq: u64,
+    accepted_token: Option<String>,
     focused_doc_id: Option<u64>,
     visible_doc_ids: Vec<u64>,
     last_active_seq: u64,
@@ -39,7 +53,9 @@ pub struct WindowRegistry {
     tab_owners: HashMap<String, String>,
     tab_epochs: HashMap<String, u64>,
     pending_handoffs: HashMap<String, PendingHandoff>,
-    accepted_tokens: BTreeSet<String>,
+    docs: HashMap<u64, String>,
+    workspace_seq: u64,
+    restore_epoch: u64,
     write_seqs: HashMap<(String, String), u64>,
 }
 
@@ -59,11 +75,117 @@ impl WindowRegistry {
             tab_owners: HashMap::new(),
             tab_epochs: HashMap::new(),
             pending_handoffs: HashMap::new(),
-            accepted_tokens: BTreeSet::new(),
+            docs: HashMap::new(),
+            workspace_seq: 0,
+            restore_epoch: 0,
             write_seqs: HashMap::new(),
         };
         reg.register_window(MAIN_WINDOW_ID);
         reg
+    }
+
+    // Only the desktop knows about windows. The engine still sees one ordered URI snapshot.
+    pub fn save_window(
+        &mut self,
+        id: &str,
+        args: WorkspaceSaveArgs,
+    ) -> Result<Option<WorkspaceSaveArgs>, AppError> {
+        let snapshot: Workspace = serde_json::from_value(args.snapshot)
+            .map_err(|_| AppError::internal("invalid_workspace_snapshot"))?;
+        if args.restore_epoch < self.restore_epoch || !self.windows.contains_key(id) {
+            return Ok(None);
+        }
+        if !(1..=omniview_core::JS_MAX_SAFE_INTEGER).contains(&args.seq)
+            || !(1..=omniview_core::JS_MAX_SAFE_INTEGER).contains(&args.restore_epoch)
+        {
+            return Err(AppError::internal("invalid_workspace_order"));
+        }
+        if args.restore_epoch > self.restore_epoch {
+            self.restore_epoch = args.restore_epoch;
+            for entry in self.windows.values_mut() {
+                entry.workspace = None;
+                entry.local_seq = 0;
+            }
+        }
+        let entry = self.windows.get_mut(id).expect("checked window");
+        if args.seq <= entry.local_seq {
+            return Ok(None);
+        }
+        entry.local_seq = args.seq;
+        entry.workspace = Some(snapshot);
+        self.workspace_seq = self.workspace_seq.max(args.seq - 1);
+        self.merged_workspace()
+    }
+
+    pub fn merged_workspace(&mut self) -> Result<Option<WorkspaceSaveArgs>, AppError> {
+        let mut entries: Vec<_> = self
+            .windows
+            .iter()
+            .filter(|(_, e)| e.workspace.is_some())
+            .collect();
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        entries.sort_by_key(|(id, _)| (id.as_str() != MAIN_WINDOW_ID, id.as_str()));
+        let mut merged = Workspace::default();
+        let mut latest = 0;
+        let mut open = HashSet::new();
+        let mut pinned = HashSet::new();
+        for (_, entry) in entries {
+            let Some(w) = &entry.workspace else { continue };
+            for uri in &w.open_uris {
+                if open.insert(uri) {
+                    merged.open_uris.push(uri.clone());
+                }
+            }
+            for uri in &w.pinned_uris {
+                if open.contains(uri) && pinned.insert(uri) {
+                    merged.pinned_uris.push(uri.clone());
+                }
+            }
+            if entry.last_active_seq > latest && w.active_uri.is_some() {
+                latest = entry.last_active_seq;
+                merged.active_uri.clone_from(&w.active_uri);
+            }
+        }
+        self.workspace_seq += 1;
+        Ok(Some(WorkspaceSaveArgs {
+            restore_epoch: self.restore_epoch,
+            seq: self.workspace_seq,
+            snapshot: serde_json::to_value(merged)
+                .map_err(|_| AppError::internal("invalid_workspace_snapshot"))?,
+        }))
+    }
+
+    pub fn track_doc(&mut self, id: &str, doc: u64) -> bool {
+        if !self.windows.contains_key(id) {
+            return false;
+        }
+        self.docs.insert(doc, id.to_owned());
+        true
+    }
+
+    pub fn owns_doc(&self, id: &str, doc: u64) -> bool {
+        self.docs.get(&doc).is_some_and(|owner| owner == id)
+    }
+
+    pub fn release_doc(&mut self, id: &str, doc: u64) -> bool {
+        if !self.owns_doc(id, doc) {
+            return false;
+        }
+        self.docs.remove(&doc);
+        true
+    }
+
+    pub fn docs_for_window(&self, id: &str) -> Vec<u64> {
+        self.docs
+            .iter()
+            .filter_map(|(&doc, owner)| (owner == id).then_some(doc))
+            .collect()
+    }
+
+    pub fn pending(&self, token: &str) -> Option<&PendingHandoff> {
+        self.pending_handoffs.get(token)
     }
 
     pub fn register_window(&mut self, window_id: &str) {
@@ -80,13 +202,20 @@ impl WindowRegistry {
     pub fn mark_active(&mut self, window_id: &str) {
         self.next_active_seq = self.next_active_seq.wrapping_add(1);
         let seq = self.next_active_seq;
-        let entry = self.windows.entry(window_id.to_string()).or_default();
-        entry.last_active_seq = seq;
+        if let Some(entry) = self.windows.get_mut(window_id) {
+            entry.last_active_seq = seq;
+        }
     }
 
     pub fn last_active_window(&self) -> Option<String> {
         self.windows
             .iter()
+            .filter(|(id, _)| {
+                !self
+                    .pending_handoffs
+                    .values()
+                    .any(|h| h.target_window_id == **id)
+            })
             .max_by_key(|(_, entry)| entry.last_active_seq)
             .map(|(id, _)| id.clone())
     }
@@ -97,6 +226,13 @@ impl WindowRegistry {
     }
 
     pub fn claim_tab(&mut self, window_id: &str, tab_key: &str) -> u64 {
+        if self
+            .tab_owner(tab_key)
+            .is_some_and(|owner| owner != window_id)
+            || self.pending_handoffs.values().any(|h| h.tab_key == tab_key)
+        {
+            return 0;
+        }
         self.register_window(window_id);
         let epoch = self.tab_epochs.entry(tab_key.to_string()).or_insert(0);
         *epoch = epoch.wrapping_add(1);
@@ -121,6 +257,16 @@ impl WindowRegistry {
     ) -> Result<PendingHandoff, &'static str> {
         if !self.windows.contains_key(source_window_id) {
             return Err("source_window_not_found");
+        }
+        if self
+            .pending_handoffs
+            .values()
+            .any(|h| h.tab_key == tab_key || h.doc_id == doc_id)
+        {
+            return Err("handoff_in_progress");
+        }
+        if self.next_window_seq >= (1 << 21) {
+            return Err("window_limit");
         }
         if let Some(owner) = self.tab_owners.get(tab_key) {
             if owner != source_window_id {
@@ -156,7 +302,12 @@ impl WindowRegistry {
         token: &str,
         target_window_id: &str,
     ) -> Result<PendingHandoff, &'static str> {
-        if self.accepted_tokens.contains(token) {
+        if self
+            .windows
+            .get(target_window_id)
+            .and_then(|e| e.accepted_token.as_deref())
+            == Some(token)
+        {
             return Err("handoff_already_accepted");
         }
         let Some(handoff) = self.pending_handoffs.remove(token) else {
@@ -170,7 +321,10 @@ impl WindowRegistry {
             .insert(handoff.tab_key.clone(), handoff.target_window_id.clone());
         self.tab_epochs
             .insert(handoff.tab_key.clone(), handoff.epoch);
-        self.accepted_tokens.insert(token.to_string());
+        if let Some(entry) = self.windows.get_mut(target_window_id) {
+            entry.accepted_token = Some(token.to_string());
+        }
+        self.track_doc(target_window_id, handoff.doc_id);
         self.mark_active(target_window_id);
         Ok(handoff)
     }
@@ -197,7 +351,7 @@ impl WindowRegistry {
             return false;
         }
         let current_epoch = self.tab_epochs.get(tab_key).copied().unwrap_or(0);
-        if epoch < current_epoch {
+        if epoch != current_epoch {
             return false;
         }
         let key = (window_id.to_string(), tab_key.to_string());
@@ -216,7 +370,6 @@ impl WindowRegistry {
         focused_doc_id: Option<u64>,
         visible_doc_ids: Vec<u64>,
     ) -> AggregatedDemand {
-        self.register_window(window_id);
         if let Some(entry) = self.windows.get_mut(window_id) {
             entry.focused_doc_id = focused_doc_id;
             entry.visible_doc_ids = visible_doc_ids;
@@ -227,7 +380,10 @@ impl WindowRegistry {
     /// Reclaims a closed or crashed window, returning aggregated demand of surviving windows.
     pub fn unregister_window(&mut self, window_id: &str) -> AggregatedDemand {
         self.windows.remove(window_id);
+        self.docs.retain(|_, owner| owner != window_id);
         self.tab_owners.retain(|_, owner| owner != window_id);
+        self.tab_epochs
+            .retain(|key, _| self.tab_owners.contains_key(key));
         self.pending_handoffs
             .retain(|_, h| h.target_window_id != window_id && h.source_window_id != window_id);
         self.write_seqs.retain(|(wid, _), _| wid != window_id);
@@ -242,10 +398,8 @@ impl WindowRegistry {
             }
         }
         let focused_doc_id = self
-            .windows
-            .values()
-            .max_by_key(|entry| entry.last_active_seq)
-            .and_then(|entry| entry.focused_doc_id);
+            .last_active_window()
+            .and_then(|id| self.windows.get(&id)?.focused_doc_id);
         AggregatedDemand {
             focused_doc_id,
             visible_doc_ids: union.into_iter().collect(),
@@ -272,6 +426,8 @@ mod tests {
         assert_eq!(reg.tab_owner("view-1"), Some(MAIN_WINDOW_ID));
         assert!(!reg.is_last_window());
 
+        reg.mark_active(&handoff.target_window_id);
+        assert_eq!(reg.last_active_window().as_deref(), Some(MAIN_WINDOW_ID));
         // Wrong target rejected.
         assert_eq!(
             reg.accept_handoff(&handoff.token, "win-wrong"),
@@ -306,12 +462,49 @@ mod tests {
         // Unregistering target reclaims its demand and leaves main intact.
         reg.update_window_demand(MAIN_WINDOW_ID, Some(10), vec![10]);
         reg.update_window_demand(&accepted.target_window_id, Some(42), vec![42]);
+        assert!(!reg.release_doc("main", 42));
+        assert_eq!(reg.docs_for_window(&accepted.target_window_id), vec![42]);
         let union = reg.aggregated_demand();
         assert_eq!(union.visible_doc_ids, vec![10, 42]);
 
         let after_close = reg.unregister_window(&accepted.target_window_id);
         assert_eq!(after_close.visible_doc_ids, vec![10]);
+        assert!(!reg.owns_doc(&accepted.target_window_id, 42));
+        assert_eq!(
+            reg.update_window_demand(&accepted.target_window_id, Some(42), vec![42]),
+            after_close
+        );
         assert!(reg.is_last_window());
+    }
+
+    #[test]
+    fn equal_sequences_merge_without_losing_tabs_or_resurrecting_cleared_history() {
+        let mut reg = WindowRegistry::new();
+        reg.register_window("win-1");
+        let save = |seq, restore_epoch, uri| WorkspaceSaveArgs {
+            seq,
+            restore_epoch,
+            snapshot: serde_json::json!({"open_uris":[uri],"active_uri":uri,"pinned_uris":[uri]}),
+        };
+        let a = "file:///D:/a.txt";
+        let b = "file:///D:/b.txt";
+        reg.save_window("win-1", save(2, 1, b)).unwrap().unwrap();
+        let merged = reg.save_window("main", save(2, 1, a)).unwrap().unwrap();
+        assert_eq!(merged.seq, 3);
+        assert_eq!(merged.snapshot["open_uris"], serde_json::json!([a, b]));
+        assert_eq!(merged.snapshot["pinned_uris"], serde_json::json!([a, b]));
+        assert_eq!(merged.snapshot["active_uri"], b);
+        assert!(reg.save_window("main", save(1, 1, b)).unwrap().is_none());
+        let fresh = reg.save_window("main", save(3, 2, a)).unwrap().unwrap();
+        assert_eq!(fresh.snapshot["open_uris"], serde_json::json!([a]));
+        assert!(reg.save_window("win-1", save(999, 1, b)).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_tab_cannot_be_transferred_to_two_windows_at_once() {
+        let mut reg = WindowRegistry::new();
+        reg.begin_detach("main", "v", 42).unwrap();
+        assert!(reg.begin_detach("main", "v", 42).is_err());
     }
 
     #[test]

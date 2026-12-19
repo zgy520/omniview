@@ -953,6 +953,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     });
     const epubTab: DocOpenResponse = { ...textTab(520, `${LONG_KEY}.epub`, 'epub'), viewer_kind: 'epub' };
     const epub = await renderWithI18n(<EpubViewer tab={epubTab} />);
+    fireEvent.click(await screen.findByTestId('epub-continuous-toggle'));
+    expect(await screen.findByTestId('epub-continuous-frame-0')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Body')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('epub-continuous-toggle'));
     // Book content renders in its own frame (ADR-006); the guard audits frame documents too.
     expect(await frameScreen.findByText('Body')).toBeInTheDocument();
     assertNoLayoutViolations();

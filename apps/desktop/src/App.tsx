@@ -520,11 +520,11 @@ export function App() {
         register(
           engineClient.onHandoffCommitted((handoff) => {
             if (cancelled || handoff.source_window_id !== windowLaunchCtx.windowId) return;
-            defaultWindowHandoffGuard.acceptRemoteHandoff(
+            if (!defaultWindowHandoffGuard.acceptRemoteHandoff(
               handoff.tab_key,
               handoff.target_window_id,
               handoff.epoch,
-            );
+            )) return;
             // Ownership transferred to the target window; drop local tab without closing doc_id.
             useAppStore.getState().closeTab(handoff.doc_id);
           }),
@@ -652,25 +652,25 @@ export function App() {
       let launchOpened = false;
       if (windowLaunchCtx.handoffToken) {
         const token = windowLaunchCtx.handoffToken;
+        let provisionalId: number | undefined;
         try {
-          const accepted = await engineClient.windowAcceptHandoff(
-            token,
-            windowLaunchCtx.windowId,
-          );
-          defaultWindowHandoffGuard.claim(
-            accepted.tab_key,
-            windowLaunchCtx.windowId,
-            accepted.epoch,
-          );
-          const payloadJson = await engineClient.windowTakeHandoffPayload(token);
-          if (!cancelled && payloadJson) {
-            const detachedTab = JSON.parse(payloadJson) as DocOpenResponse;
-            if (detachedTab && typeof detachedTab.doc_id === 'number') {
-              launchOpened = openTab(detachedTab, { activate: true });
-            }
-          }
+          const raw = await engineClient.windowTakeHandoffPayload(token);
+          if (!raw || cancelled) throw new Error('handoff_unavailable');
+          const { tab, viewId, pinned } = JSON.parse(raw) as {
+            tab: DocOpenResponse; viewId: string; pinned: boolean;
+          };
+          if (!Number.isSafeInteger(tab?.doc_id) || tab.doc_id <= 0 || !tab.uri || !viewId ||
+              !openTab(tab, { activate: true, viewId })) throw new Error('invalid_handoff');
+          provisionalId = tab.doc_id;
+          const accepted = await engineClient.windowAcceptHandoff(token, windowLaunchCtx.windowId);
+          provisionalId = undefined;
+          defaultWindowHandoffGuard.claim(accepted.tab_key, windowLaunchCtx.windowId, accepted.epoch);
+          if (pinned && !useAppStore.getState().pinnedUris.includes(tab.uri)) togglePinTab(tab.uri);
+          launchOpened = true;
         } catch {
+          if (provisionalId !== undefined) useAppStore.getState().closeTab(provisionalId);
           await engineClient.windowRollbackHandoff(token).catch(() => {});
+          return;
         }
       }
       const launchUris = isSecondaryWindow ? [] : await launchUrisPromise;
@@ -958,8 +958,9 @@ export function App() {
         : activeDocId !== null && activeDocId > 0
           ? activeDocId
           : null;
-    void engineClient.docSetActive?.(targetFocus, visible)?.catch(() => {});
-    if (isTauriRuntime()) {
+    if (!isTauriRuntime()) {
+      void engineClient.docSetActive?.(targetFocus, visible)?.catch(() => {});
+    } else {
       void engineClient
         .windowUpdateDemand?.(windowLaunchCtx.windowId, targetFocus, visible)
         ?.catch(() => {});
@@ -1877,21 +1878,30 @@ export function App() {
 
   const handleDetachTab = useCallback(
     async (docId: number) => {
+      if (docId <= 0 || useAppStore.getState().hibernatedDocIds.includes(docId)) return;
+      await flushViewerState(docId);
       const state = useAppStore.getState();
       const targetTab = state.tabs.find((tb) => tb.doc_id === docId);
-      if (!targetTab) return;
+      if (!targetTab || state.hibernatedDocIds.includes(docId)) return;
       const tabKey = state.viewBindings[docId]?.viewId ?? `tab-${docId}`;
       try {
         const epoch = await engineClient.windowClaimTab(windowLaunchCtx.windowId, tabKey);
+        if (!epoch) return;
         defaultWindowHandoffGuard.claim(tabKey, windowLaunchCtx.windowId, epoch);
-        await engineClient.windowDetachTab(
+        const pending = await engineClient.windowDetachTab(
           windowLaunchCtx.windowId,
           tabKey,
           docId,
           null,
           null,
-          JSON.stringify(targetTab),
+          JSON.stringify({
+            tab: { ...targetTab, view_state: state.viewerStates[docId] ?? targetTab.view_state },
+            viewId: tabKey, pinned: state.pinnedUris.includes(targetTab.uri),
+          }),
         );
+        window.setTimeout(() => {
+          void engineClient.windowRollbackHandoff(pending.token).catch(() => {});
+        }, 15000);
       } catch {
         // Detach failure leaves source tab intact and open.
       }
@@ -1904,6 +1914,7 @@ export function App() {
     if (closingWindowRef.current) return;
     if (isSecondaryWindow) {
       closingWindowRef.current = true;
+      await saveStateBeforeLeaving();
       await engineClient.windowClose().catch(() => {
         closingWindowRef.current = false;
       });

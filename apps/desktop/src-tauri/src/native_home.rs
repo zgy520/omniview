@@ -547,7 +547,7 @@ fn read_home_model(app: &AppHandle) -> HomeModel {
 fn deliver_uris(app: &AppHandle, uris: Vec<String>) {
     for uri in uris {
         if crate::shell::queue_external_uri(uri.clone()) {
-            let _ = app.emit(EVENT_OPEN_EXTERNAL_URI, uri);
+            let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_OPEN_EXTERNAL_URI, uri);
         }
     }
 }

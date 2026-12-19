@@ -64,6 +64,7 @@ pub fn run() {
     boot_trace::mark("plugin_nav_guard");
     builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
         let mut queued_for_home = false;
+        let mut delivered = false;
         let target_label = {
             let state = app.state::<AppState>();
             let reg = state
@@ -80,11 +81,15 @@ pub fn run() {
                 if queue_external_uri(uri.clone()) {
                     if let Some(label) = target_label.as_deref() {
                         if let Some(win) = app.get_webview_window(label) {
-                            let _ = win.emit(EVENT_OPEN_EXTERNAL_URI, uri);
+                            let _ = win.emit_to(label, EVENT_OPEN_EXTERNAL_URI, uri);
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                            delivered = true;
                             continue;
                         }
                     }
-                    let _ = app.emit(EVENT_OPEN_EXTERNAL_URI, uri);
+                    let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_OPEN_EXTERNAL_URI, uri);
                 } else {
                     queued_for_home = true;
                 }
@@ -92,7 +97,7 @@ pub fn run() {
         }
         if queued_for_home {
             native_home::schedule_viewer(app);
-        } else {
+        } else if !delivered {
             tray::show_main_window(app);
         }
     }));
@@ -108,18 +113,41 @@ pub fn run() {
                         .lock()
                         .unwrap_or_else(|p| p.into_inner());
                     reg.mark_active(window.label());
+                    let demand = reg.aggregated_demand();
+                    drop(reg);
+                    state.engine.apply_session_demand(omniview_engine::SessionDemand {
+                        focused_doc_id: demand.focused_doc_id,
+                        visible_doc_ids: demand.visible_doc_ids,
+                    });
                 }
             }
             tauri::WindowEvent::Destroyed => {
                 if window.label() != SNAPSHOT_OVERLAY_LABEL {
                     let state = window.state::<AppState>();
-                    let demand = {
+                    let (demand, docs, workspace) = {
                         let mut reg = state
                             .window_registry
                             .lock()
                             .unwrap_or_else(|p| p.into_inner());
-                        reg.unregister_window(window.label())
+                        let docs = reg.docs_for_window(window.label());
+                        let demand = reg.unregister_window(window.label());
+                        state.handoff_payloads.lock().unwrap_or_else(|p| p.into_inner())
+                            .retain(|token, _| reg.pending(token).is_some());
+                        let workspace = if state.allow_close.load(Ordering::SeqCst) { None } else { reg.merged_workspace().ok().flatten() };
+                        (demand, docs, workspace)
                     };
+                    let app = window.app_handle().clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let state = app.state::<AppState>();
+                        for id in docs {
+                            state::cleanup_attachment_temp_dirs(&state, Some(id));
+                            state.remote_image_allowlist.revoke_doc(id);
+                            let _ = state.engine.doc_close(id);
+                        }
+                        if let Some(snapshot) = workspace {
+                            let _ = state.engine.workspace_save(snapshot);
+                        }
+                    });
                     state
                         .engine
                         .apply_session_demand(omniview_engine::SessionDemand {
@@ -137,29 +165,25 @@ pub fn run() {
                     let _ = window.hide();
                     return;
                 }
-                if window.label() != MAIN_WINDOW_LABEL {
-                    // Secondary detached windows close independently without exiting the process (ADR-016).
-                    return;
-                }
                 if !state.allow_close.load(Ordering::SeqCst) {
                     api.prevent_close();
-                    let _ = window.emit(EVENT_CLOSE_REQUESTED, ());
+                    let _ = window.emit_to(window.label(), EVENT_CLOSE_REQUESTED, ());
                 }
             }
             tauri::WindowEvent::DragDrop(dd_event) => match dd_event {
                 tauri::DragDropEvent::Enter { .. } | tauri::DragDropEvent::Over { .. } => {
-                    let _ = window.emit(EVENT_DRAG_STATE, true);
+                    let _ = window.emit_to(window.label(), EVENT_DRAG_STATE, true);
                 }
                 tauri::DragDropEvent::Leave => {
-                    let _ = window.emit(EVENT_DRAG_STATE, false);
+                    let _ = window.emit_to(window.label(), EVENT_DRAG_STATE, false);
                 }
                 tauri::DragDropEvent::Drop { paths, .. } => {
-                    let _ = window.emit(EVENT_DRAG_STATE, false);
+                    let _ = window.emit_to(window.label(), EVENT_DRAG_STATE, false);
                     for path in paths {
                         if path.is_file() {
                             if let Ok(uri) = uri_from_local_path(path) {
                                 if queue_external_uri(uri.as_str().to_string()) {
-                                    let _ = window.emit(EVENT_OPEN_EXTERNAL_URI, uri.as_str());
+                                    let _ = window.emit_to(window.label(), EVENT_OPEN_EXTERNAL_URI, uri.as_str());
                                 }
                             }
                         }
@@ -238,12 +262,14 @@ pub fn run() {
                         });
                     if let Some(label) = target_label.as_deref() {
                         if let Some(win) = preview_app.get_webview_window(label) {
-                            let _ = win.emit(EVENT_OPEN_EXTERNAL_URI, uri);
-                            tray::show_main_window(&preview_app);
+                            let _ = win.emit_to(label, EVENT_OPEN_EXTERNAL_URI, uri);
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
                             return;
                         }
                     }
-                    let _ = preview_app.emit(EVENT_OPEN_EXTERNAL_URI, uri);
+                    let _ = preview_app.emit_to(MAIN_WINDOW_LABEL, EVENT_OPEN_EXTERNAL_URI, uri);
                     tray::show_main_window(&preview_app);
                 } else {
                     native_home::schedule_viewer(&preview_app);

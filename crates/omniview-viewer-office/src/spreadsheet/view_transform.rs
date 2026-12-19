@@ -241,11 +241,10 @@ impl SheetViewTransform {
                     if i.is_multiple_of(1024) {
                         super::check_range_cancel(cancel)?;
                     }
-                    keys.push((row, get_cell(row as usize, sort_col)));
+                    keys.push(SortKey::new(get_cell(row as usize, sort_col)));
                 }
                 let mut order: Vec<usize> = (0..keys.len()).collect();
-                let compare =
-                    |&a: &usize, &b: &usize| compare_cell_values(&keys[a].1, &keys[b].1, desc);
+                let compare = |&a: &usize, &b: &usize| keys[a].compare(&keys[b], desc);
                 let mut width = 4096;
                 for run in order.chunks_mut(width) {
                     super::check_range_cancel(cancel)?;
@@ -277,8 +276,8 @@ impl SheetViewTransform {
                     }
                     width *= 2;
                 }
+                projected.extend(order.into_iter().map(|idx| data_rows[idx]));
                 data_rows.clear();
-                data_rows.extend(order.into_iter().map(|idx| keys[idx].0));
             }
         }
 
@@ -290,43 +289,70 @@ impl SheetViewTransform {
     }
 }
 
-/// Stable spreadsheet cell comparator:
-/// - Empty values are always pinned to the bottom (regardless of Asc/Desc).
-/// - Numbers compare numerically before booleans and text.
-/// - Text compares case-insensitively with exact tie-break.
-fn compare_cell_values(a: &str, b: &str, desc: bool) -> Ordering {
-    let ta = a.trim();
-    let tb = b.trim();
-    match (ta.is_empty(), tb.is_empty()) {
-        (true, true) => return Ordering::Equal,
-        (true, false) => return Ordering::Greater,
-        (false, true) => return Ordering::Less,
-        (false, false) => {}
-    }
-    let ord = match (parse_number_like(ta), parse_number_like(tb)) {
-        (Some(na), Some(nb)) => na.partial_cmp(&nb).unwrap_or(Ordering::Equal),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => match (parse_bool_like(ta), parse_bool_like(tb)) {
-            (Some(ba), Some(bb)) => ba.cmp(&bb),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => ta
-                .to_lowercase()
-                .cmp(&tb.to_lowercase())
-                .then_with(|| ta.cmp(tb)),
-        },
-    };
-    if desc {
-        ord.reverse()
-    } else {
-        ord
-    }
+// Parse once per row. Only text requiring case folding needs a second string.
+#[derive(Debug, PartialEq, PartialOrd)]
+enum SortKey {
+    Number(f64),
+    Boolean(bool),
+    Text {
+        folded: String,
+        original: Option<String>,
+    },
+    Empty,
 }
 
-fn parse_number_like(s: &str) -> Option<f64> {
-    let cleaned = s.replace(',', "");
-    cleaned.parse::<f64>().ok().filter(|n| n.is_finite())
+impl SortKey {
+    fn new(value: String) -> Self {
+        let text = value.trim();
+        if text.is_empty() {
+            return Self::Empty;
+        }
+        let parsed = if text.contains(',') {
+            text.replace(',', "").parse::<f64>()
+        } else {
+            text.parse::<f64>()
+        };
+        if let Ok(n) = parsed {
+            if n.is_finite() {
+                return Self::Number(n);
+            }
+        }
+        if let Some(b) = parse_bool_like(text) {
+            return Self::Boolean(b);
+        }
+        let folded = text.to_lowercase();
+        let original = (text != folded).then_some(value);
+        Self::Text { folded, original }
+    }
+
+    fn compare(&self, other: &Self, desc: bool) -> Ordering {
+        let order = match (self, other) {
+            (Self::Empty, Self::Empty) => return Ordering::Equal,
+            (Self::Empty, _) => return Ordering::Greater,
+            (_, Self::Empty) => return Ordering::Less,
+            (
+                Self::Text {
+                    folded: a,
+                    original: oa,
+                },
+                Self::Text {
+                    folded: b,
+                    original: ob,
+                },
+            ) => a.cmp(b).then_with(|| {
+                oa.as_deref()
+                    .unwrap_or(a)
+                    .trim()
+                    .cmp(ob.as_deref().unwrap_or(b).trim())
+            }),
+            _ => self.partial_cmp(other).unwrap_or(Ordering::Equal),
+        };
+        if desc {
+            order.reverse()
+        } else {
+            order
+        }
+    }
 }
 
 fn parse_bool_like(s: &str) -> Option<bool> {
@@ -342,6 +368,21 @@ fn parse_bool_like(s: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_keys_preserve_numeric_boolean_case_and_empty_order() {
+        let ordered = ["-4", "3", "1,234", "FALSE", "true", " A ", "a", "NaN", " "]
+            .map(|v| SortKey::new(v.into()));
+        for pair in ordered.windows(2) {
+            assert_eq!(pair[0].compare(&pair[1], false), Ordering::Less);
+            let expected = if matches!(pair[1], SortKey::Empty) {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+            assert_eq!(pair[0].compare(&pair[1], true), expected);
+        }
+    }
 
     #[test]
     fn identity_mapping_allocates_nothing_and_round_trips() {

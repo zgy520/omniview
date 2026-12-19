@@ -45,6 +45,28 @@ describe('WS-03 window handoff & detach UI', () => {
     });
   });
 
+  it('isolates request and view identifiers between independent WebViews', async () => {
+    const start = async (query: string) => {
+      window.history.replaceState(null, '', '/' + query);
+      vi.resetModules();
+      const { nextEngineRequestId } = await import('../services/transport');
+      const { allocateViewId } = await import('../utils/viewIdentity');
+      return { ids: [nextEngineRequestId(), nextEngineRequestId()], view: allocateViewId() };
+    };
+    try {
+      const windows = [
+        await start(''), await start('?windowId=win-1'), await start('?windowId=win-2'),
+      ];
+      const ids = windows.flatMap(w => w.ids);
+      expect(ids.every(Number.isSafeInteger)).toBe(true);
+      expect(new Set(ids).size).toBe(6);
+      expect(new Set(windows.map(w => w.view)).size).toBe(3);
+    } finally {
+      window.history.replaceState(null, '', '/');
+      vi.resetModules();
+    }
+  });
+
   it('rejects stale-window and stale-epoch writes after remote handoff', () => {
     const guard = new WindowHandoffGuard('main');
     const epoch1 = guard.claim('view-77', 'main', 1);

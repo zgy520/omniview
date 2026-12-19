@@ -1,3 +1,10 @@
+import { getLocalWindowId } from '../utils/windowHandoff';
+
+// Rust allocates win-N labels monotonically. Keep the low 32 bits local to this WebView.
+const stride = 2 ** 32;
+const windowId = getLocalWindowId();
+const windowSeq = windowId === 'main' ? 0 : Number(/^win-([1-9]\d*)$/.exec(windowId)?.[1]);
+if (!Number.isSafeInteger(windowSeq) || windowSeq >= 2 ** 21) throw new RangeError('window_id');
 let globalRequestSeq = 100;
 
 /**
@@ -7,8 +14,8 @@ let globalRequestSeq = 100;
  * therefore take its ID from here, never from a separate counter.
  */
 export function nextEngineRequestId(): number {
-  globalRequestSeq += 1;
-  return globalRequestSeq;
+  if (++globalRequestSeq >= stride) throw new RangeError('request_id');
+  return windowSeq * stride + globalRequestSeq;
 }
 
 export function isTauriRuntime(): boolean {

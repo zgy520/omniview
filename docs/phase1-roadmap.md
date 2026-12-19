@@ -55,16 +55,16 @@
 | FILE-01 | P0 / 中 | 待验收 | **统一文件状态读取**。复用 VFS，按文档和已接管内容版本提供大小、时间、身份依据和可用性。异步、有界、可取消，兼容临时及无时间戳来源，不向 UI 传裸路径。已按[设计](#file-01)与[运行时方案](#file-01-runtime)实现（`CoreCommandMap` 25 → 26，`doc_get_resource_status`），待验收。 | — |
 | FILE-02 | P0 / 中 | 待验收 | **外部变更感知**。聚焦、切回标签和读取受阻时合并提醒，覆盖改写、替换、删除和权限变化；忽略、刷新失败不换基线。重载按原文坐标恢复，越界校正，失效时明确回退。与 Tail、Markdown 刷新和 gzip 快照协调，同一变化只接管一次。已实现 `externalChangeRegistry`、`useExternalChangeMonitor`、`ExternalChangeBanner`、`docClient.docInvoke` 的 `source_changed` 信号与 7 语种文案（零新增依赖/零 Rust 改动），待实机复测。 | FILE-01；受阻联动须相应 FILE-04 路径通过 |
 | FILE-03 | P1 / 小 | 待验收 | **通用属性**。作为首个可见消费者，`Alt+Enter` 补齐文本与 Office；从规范 URI 展示位置，区分本次观察的大小、时间与打开时的格式、编码、已知指纹。未知不伪造，关闭面板取消请求，切换文档不串结果。保留 PDF、EPUB、EXIF 专有属性，不为显示指纹阻塞打开。已实现 `DocumentPropertiesModal`（7 语种词典 + 文本/Office `Alt+Enter` 与 `openProperties`），待验收。 | FILE-01 |
-| FILE-04 | P0 / 大 | 待验收（五类已接入） | **按需读取的版本核对**。大文本已接入 `open_seekable_reader_observed` + 64 B `tail_snapshot`；图片 `build_cache_stamp` 已纳入 `object_identity`/`source_revision`；`omniview-core::ObservedHandle` 已统一接入图片、EPUB、Office 与 PDF 会话（保留 PDFium worker 打开后的进程内句柄语义说明）。五类均已通过单测与 Clippy，待实机复测与 `FILE-02` 提醒联动。 | FILE-01 |
+| FILE-04 | P0 / 大 | 待验收（五类已接入） | **按需读取的版本核对**。大文本已接入 `open_seekable_reader_observed` + 64 B `tail_snapshot`；图片 `build_cache_stamp` 已纳入 `object_identity`/`source_revision`；`omniview-core::ObservedHandle` 已统一接入图片、EPUB、Office 与 PDF 会话（保留 PDFium worker 打开后的进程内句柄语义说明）。PDF 已验证的小快照直接交给 worker，按路径重开前后核对来源。已测模拟重开前和重开期间来源变化，仍需实测 worker 休眠唤醒、同大小同时间替换与 `FILE-02` 联动。前后两次观察无法完全排除期间换入又换回。 | FILE-01 |
 | WS-05 | P1 / 大 | 待验收（基础换绑已落地） | **单栏视图身份迁移**。按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `appStore` 落地 `viewBindings`（稳定 `viewId` + `bindingGeneration`）与 `viewportFitRegistry`/`commandRegistry` 的 `ByView` 寻址；重载/唤醒只换绑定与递增代次，关闭即清理。待实机复测与快照恢复联测。 | WS-01、KEY-01 |
 | WS-02 | P1 / 大 | 待验收（跨文档双栏已落地） | **跨文档双栏分屏**。先并排两个不同的已打开文档，支持调宽、切焦点、交换和退出。已通过 ADR-005 在 `doc_set_active` 扩展可选 `visibleDocIds`（同步 `PERF-01` 可见集合），落地 `appStore` 双栏不变量（异文档、换绑、关栏升格、比例夹紧 `[0.25, 0.75]`）、`SplitPaneContainer`（拖拽/键盘调宽、交换、退出）与 7 语种文案；状态栏跟随目标栏，待实机复测。 | WS-01、KEY-01、PERF-01、WS-05 |
-| WS-03 | P1 / 大 | 待验收（前后端拆窗与交接闭环已接线） | **多窗口与标签拆出**。已按 [ADR-016](adr/016-multi-window-and-tab-detach.md) 实现 `window_registry.rs`、`windowHandoff.ts`，完成 `window_claim_tab`、`window_detach_tab`（带 `payload_json` 创建副窗 + 失败回滚）、`window_accept_handoff`（定向向源窗发送 `omniview://window-handoff-committed`）、`window_take_handoff_payload`、`window_rollback_handoff`、`window_check_write_guard`、`window_update_demand`（聚合 `SessionDemand` 下推引擎）的 IPC/契约接线及副窗独立关闭/销毁回收；前端已在标签右键菜单接入“移至新窗口”、副窗启动接收（不抢占启动队列/会话恢复）与跨窗需求同步；待非提权终端实机多屏复测。 | WS-01、WS-02、WS-06 |
+| WS-03 | P1 / 大 | 待验收（前后端拆窗与交接闭环已接线） | **多窗口与标签拆出**。已按 [ADR-016](adr/016-multi-window-and-tab-detach.md) 实现 `window_registry.rs`、`windowHandoff.ts`，完成 `window_claim_tab`、`window_detach_tab`（带 `payload_json` 创建副窗 + 失败回滚）、`window_accept_handoff`（定向向源窗发送 `omniview://window-handoff-committed`）、`window_take_handoff_payload`、`window_rollback_handoff`、`window_check_write_guard`、`window_update_demand`（聚合 `SessionDemand` 下推引擎）的 IPC/契约接线及副窗独立关闭/销毁回收；前端已在标签右键菜单接入“移至新窗口”、副窗启动接收（不抢占启动队列/会话恢复）与跨窗需求同步；请求号按窗分段，拆出沿用原视图 ID。副窗先挂载再确认，重复交接被拒绝，源窗 15 秒超时回滚。桌面壳合并各窗 URI 和固定项，已测同序号交错写入与 SQLite 重启恢复。下一项是非提权实机多屏拆窗、并发查找、外部投递与关窗回收。 | WS-01、WS-02、WS-06 |
 | WS-04 | P2 / 大 | 设计已提议（ADR-019） | **同文件双开**。已起草 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md)（默认独立会话、四项复用准入条件与引用计数释放），待用户审阅确认。 | WS-01、WS-02、WS-06；复用须相应 FILE-04 路径通过 |
 | KEY-01 | P0 / 中 | 设计已验收（ADR-011） | **快捷键与命令作用域 ADR**。复用命令注册表和 `shortcut.ts`；确定全局、当前窗格、弹层、编辑框、IME、键盘布局和冲突规则，速查表与命令面板同源。已验收 [ADR-011](adr/011-shortcuts-and-command-scope.md)。 | WS-01 |
 | KEY-02 | P1 / 中 | 待验收 | **自定义快捷键**。已按 [ADR-011](adr/011-shortcuts-and-command-scope.md) 实现 `customShortcuts.ts`、`ShortcutBindingsSection`（设置内录入/重绑定/冲突提示/恢复默认/`shortcuts.overrides` 持久化，保护系统保留键、排除 `AltGraph`）；`Ctrl+W`/`Ctrl+R` 已在 `WS-02` 下定向到 `focusedDocId`。待实机复测。 | KEY-01 |
 | OPEN-01 | P0 / 中 | 待验收（核心与壳已落地） | **临时只读资源与快速预览入口**。已按 [ADR-013](adr/013-ephemeral-memory-resources-and-quick-preview.md) 实现 `MemoryVfsProvider`（`memory://ephemeral/`，8/16/32 MiB 硬限、不可变快照无时间戳无裸路径、关闭即释放）、引擎历史/SQLite/快照隔离及二进制 IPC `doc_open_ephemeral`（零新依赖/零迁移）。Explorer 空格入口另见 `OPEN-03`。 | WS-01、KEY-01 |
 | OPEN-02 | P1 / 中 | 待验收 | **首页 `Ctrl+V` 临时查看**。已实现 `clipboardPreview.ts` 与首页 `paste` 监听（支持 PNG/JPEG/WebP/BMP 与 JSON/XML/日志/纯文本自动嗅探，8/16 MiB 超限与不支持类型提示，不拦截输入框/弹层粘贴，关闭即释放且不写入历史/快照/收藏），待实机复测。 | OPEN-01 |
-| OPEN-03 | P1 / 大 | 待验收（Win32 钩子与 Shell COM 探测已接线） | **Explorer 空格预览**。已按 [ADR-017](adr/017-explorer-spacebar-quick-preview.md) 实现 `explorer_preview.rs`（默认关闭、零 `windows` crate 依赖；开启后启动 `WH_KEYBOARD_LL` 轻量钩子线程，经前台类/编辑框/修饰键/长按快速守卫后在 STA 线程通过 `Shell.Application` `IDispatch` COM 读取单选文件路径并转规范化 `ResourceUri` 投递；关闭或退出即卸载钩子并回收线程），待非提权实机复测焦点恢复、换选取消与常驻 RSS。 | OPEN-01、BOOT-02 |
+| OPEN-03 | P1 / 大 | 部分实现（触发与投递） | **Explorer 空格预览**。已按 [ADR-017](adr/017-explorer-spacebar-quick-preview.md) 实现 `explorer_preview.rs`（默认关闭、零 `windows` crate 依赖；开启后启动 `WH_KEYBOARD_LL` 轻量钩子线程，经前台类/编辑框/修饰键/长按快速守卫后在 STA 线程通过 `Shell.Application` `IDispatch` COM 读取单选文件路径并转规范化 `ResourceUri` 投递；关闭或退出即卸载钩子并回收线程），COM 与重试已移出钩子消息线程，只投递最新有效请求。去除路径日志，多标签选区有歧义时放弃投递。当前仍走正式打开流程，独立临时预览、历史隔离、焦点恢复和实机 RSS 待验收。 | OPEN-01、BOOT-02 |
 | UI-01 | P1 / 中 | 待验证 | **一致性与无障碍补差**。查长篇 TXT/源码大纲的按需入口、左右停靠、空/加载/超限、PDF 无大纲时其他页签可达；目录位置为应用偏好、开合随文档。窄屏用浮层，Tab 可达、Esc 单层退出，七语长文案、RTL、触控和打印不溢出。 | KEY-01 |
 | UI-02 | P2 / 小 | 待验收 | **关于与默认应用引导**。已在 `SettingsModal` 新增 `AboutSection.tsx`（版本、PDFium 随包状态、开源组件清单、本地脱敏日志说明及默认应用设置引导入口，绝不自动修改文件关联，七语齐全），待实机复测。 | — |
 
@@ -252,7 +252,7 @@
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
 | MD-01 | P0 / 大 | 核心已实现，待验收 | **分段模型与稳定定位**。已验收 [ADR-014](adr/014-chunked-document-blocks-and-positioning.md) 并实现 `crates/omniview-viewer-text/src/markdown/chunk.rs`（顶层块边界不拆围栏/表格/列表/公式、全篇标题/slug 索引、跨块引用/脚注/宏注入且保持 `data-source-line` 精确一致、`CancelToken` 取消与硬上限）。 | — |
-| MD-02 | P1 / 大 | 已接入视图，待验收 | **分段懒渲染到文末**。已接通 `text.md_index` / `text.md_render_chunk` IPC、`textClient`、`MarkdownChunkedView.tsx` 并在 `MarkdownViewerPane` 截断横幅内提供一键切换分段浏览/返回预览（保留小文档直读与源码切换，视口+overscan 懒加载、8 MiB LRU、`render_epoch` 防串页、七语齐全）；待实机复测。 分段索引独立于预览行数，源上限 16 MiB 或 25 万行，最多 2,048 块，单块源上限 1 MiB。触限显示截断提示。 | MD-01 |
+| MD-02 | P1 / 大 | 已接入视图，待验收 | **分段懒渲染到文末**。已接通 `text.md_index` / `text.md_render_chunk` IPC、`textClient`、`MarkdownChunkedView.tsx` 并在 `MarkdownViewerPane` 截断横幅内提供一键切换分段浏览/返回预览（保留小文档直读与源码切换，视口+overscan 懒加载、8 MiB LRU、`render_epoch` 防串页、七语齐全）；待实机复测。 分段索引独立于预览行数，源上限 16 MiB 或 25 万行，最多 2,048 块，单块源上限 1 MiB。触限显示截断提示。索引在 256 KiB 预算内缓存共享脚注和宏，跨段引用样本渲染只调用一次源读取。 | MD-01 |
 | MD-03 | P1 / 中 | 待开发 | **跨段导航、查找与恢复**。目录、页内链接、查找能加载未挂载段并高亮，返回、重排和重启落回原段；打印不静默漏掉未挂载部分。 | MD-02 |
 
 <a id="data"></a>
@@ -271,7 +271,7 @@
 | IMG-01 | P0 / 中 | 部分实测，待非提权 CDP 复测 | **连续翻图的内存及原图呈现**。2026-12-19 Release 已完成两项优化并复测：修复 `ImageViewer` 打开 24MP 分块图时首帧以默认 `scale=1` 误发 `tile/0/*` 导致全图常驻的问题（`transformReadyDocId` 门控 + 同步提交初始 `tileTransform`），并将无 EXIF 大图缩略图回退解码接入 `heavy_decode_gate(Prefetch)`。实机 `IMG_0001.jpg`（48 张 6000×4000 相册）：`main` 稳态 WS **122.0 → 45.7 MiB（-62.5%）**、Private **101.4 → 24.4 MiB（-75.9%）**、Peak **263.2 → 185.9 MiB（-29.4%）**，整树 Peak **702.7 → 618.6 MiB**（单张 solo `main` 稳态 WS **107.8 → 37.0 MiB**、Private **89.4 → 16.2 MiB**）。瞬峰 ~175 MiB 来自单次全图 JPEG 预览解码（如需继续压降须评估缩尺 DCT 解码或 EXIF 预览）。2,600 图相册引擎 90 步前进 **133.25 ms** / 后退 **125.13 ms**、`peak_rss` **12.54 MiB**。待在非提权终端补跑 `image_step_bench.mjs` 的 90 次真实 WebView2 翻图、关标签回落与预解码命中。 | QA-01 |
 | IMG-02 | P1 / 中 | 待验收 | **像素标尺与测距**。已在 `ImageViewer.tsx` 与 `imageGeometry.ts` 新增 `image-ruler-toggle` / `computeRulerMetrics`（复用 `screenPointToImagePixel`，旋转/翻转/缩放/高 DPI 后仍按原图坐标准确读取 `ΔX` / `ΔY` / 直线距离，支持清除与 `Esc` 退出，七语齐全），待实机复测。 | — |
 | IMG-03 | P1 / 大 | 设计已提议（ADR-019） | **多图并排选片**。已起草 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md)（联动缩放/平移、共享 `DecodedImagePool` 预算、EXIF 并列对比且零写回/删源），待用户审阅确认。 | WS-02、IMG-01 |
-| IMG-04 | P1 / 大 | 待验收 | **多页 TIFF 与渐进加载**。已按 [ADR-018](adr/018-cross-format-navigation-and-large-content.md) 新增纯 Rust `tiff_pages.rs`（IFD 链表扫描 + 零拷贝 `SingleIfdTiffReader`，零新依赖），在 `session.rs` 暴露 `page_count` 与 `page/{index}` 原始流路由（首帧先出、逐页方向/ICC、取消与损坏页隔离），并在 `ImageViewer.tsx` 接入翻页栏与单页错误提示（七语齐全），待实机复测。 | IMG-01 |
+| IMG-04 | P1 / 大 | 待验收 | **多页 TIFF 与渐进加载**。已按 [ADR-018](adr/018-cross-format-navigation-and-large-content.md) 新增纯 Rust `tiff_pages.rs`（IFD 链表扫描 + 零拷贝 `SingleIfdTiffReader`，零新依赖），在 `session.rs` 暴露 `page_count` 与 `page/{index}` 原始流路由（首帧先出、逐页方向/ICC、取消与损坏页隔离），目录每批读取最多 128 个标签，129 标签测试含头部与后继指针共 5 次读取。已在 `ImageViewer.tsx` 接入翻页栏与单页错误提示（七语齐全），待实机复测。 | IMG-01 |
 | IMG-05 | P1 / 中 | 已评估（暂不内置） | **HEIC / HEIF 只读查看**。评估结论：现行 `image` crate 不含 HEVC 解码，内置 libheif 会突破 `< 15 MB` 红线并牵涉专利风险。推荐后续以 **Windows WIC 系统解码器** 桥接（桌面壳侧按需探测，无解码器时明确降级引导安装微软 HEIF/HEVC 扩展，保持核心包零增量）。 | — |
 | IMG-06 | P1 / 中 | 待评估 | **相机 RAW 快速预览**。优先提取内嵌 JPEG，标明预览分辨率；没有预览时明确降级，验证方向和相册切换。 | — |
 | IMG-07 | P1 / 中 | 已评估（维持受限策略） | **Illustrator SVG 兼容**。评估结论：现有 `svg_sanitize.rs` 已支持无实体的 DOCTYPE；含实体声明/外部引用的 Illustrator 样本存在 XXE 与亿笑（billion laughs）DoS 风险，**维持禁止实体展开、外部资源与脚本的安全边界**，后续仅在明确脱敏样本出现时评估受限实体白名单。 | — |
@@ -299,7 +299,7 @@
 | EPUB-01 | P1 / 中 | 待验收 | **全书进度条拖动快跳**。已在 `epubProgress.ts` 新增 `resolveLinearBookRatio`（与 `computeLinearBookProgress` 精确互逆，跳过非线性章节）并将 `EpubViewer.tsx` 底部指示条升级为可拖动/键盘可调 `epub-progress-slider`（复用 `navigateWithHistory` 记录返回历史，七语齐全），待实机复测。 | — |
 | EPUB-02 | P1 / 中 | 待验收 | **自动滚屏阅读**。已在 `EpubViewer.tsx` 滚动模式新增 `epub-autoscroll-toggle` 与 `1×–5×` 调速；人工滚轮/点击/按键、切章节、切文档或到章末立即停，并尊重 `prefers-reduced-motion`（七语齐全），待实机复测。 | EPUB-01 |
 | EPUB-03 | P1 / 大 | 设计已提议（ADR-020） | **本地语音朗读（原 H 的剩余部分）**。已起草 [ADR-020](adr/020-epub-local-tts-and-pptx-presenter.md)（仅限本地语音引擎、零正文外发、无本地声音明确降级与切标签即停），待用户审阅确认。 | EPUB-01 |
-| EPUB-04 | P1 / 大 | 待验收 | **跨章节连续滚动**。已按 [ADR-018](adr/018-cross-format-navigation-and-large-content.md) 新增 `epubContinuousWindow.ts` 与 `EpubContinuousStage.tsx` 并在 `EpubViewer.tsx` 滚动模式接入切换开关（最多同时挂载 3 个隔离 sandbox `iframe`，卸载章保留实测占位高度防跳位，七语齐全），待实机复测。 | EPUB-01、PERF-01 |
+| EPUB-04 | P1 / 大 | 待验收 | **跨章节连续滚动**。已按 [ADR-018](adr/018-cross-format-navigation-and-large-content.md) 新增 `epubContinuousWindow.ts` 与 `EpubContinuousStage.tsx` 并在 `EpubViewer.tsx` 滚动模式接入切换开关（最多同时挂载 3 个隔离 sandbox `iframe`，离窗时释放章节正文、取消元数据与正文请求，保留实测占位高度防跳位，七语齐全），待实机复测。 | EPUB-01、PERF-01 |
 | EPUB-05 | P2 / 大 | 待评估 | **SMIL 媒体叠加**。以书内音轨和时间轴驱动正文高亮、跳转及暂停，区分书内录音与 TTS；媒体缺失可继续阅读。 | EPUB-03 |
 | EPUB-06 | P2 / 中 | 待验证 | **排版细项与辅助阅读**。复核字词距、缩进、行高/边距连续调节、上下边距、页眉页脚、色温/亮度、分屏与脚注字号一致性；字体导入另核文件访问与 CSP。 | — |
 | EPUB-07 | P2 / 中 | 待验证 | **书内搜索深化**。核对渐进结果与进度、假名/变音符号折叠、图片替代文本、长结果列表和超过 500 处命中的准确跳转；保留总数、截断、取消和已有 CJK 行为。 | — |
@@ -317,7 +317,7 @@
 | --- | --- | --- | --- | --- |
 | XLS-01 | P1 / 中 | 待验收 | **整本工作簿跨表查找与跳转（原 R2-B3）**。默认当前表，可选全部可见表；结果含表名、地址、显示值。按原表及物理单元格定位，绑定发起会话与内容版本；切表导航保留结果，换源后旧命中失效。点击或 `F3` / `Shift+F3` 跨表跳转。已复用 `office.search_sheet` 实现逐表串行渐进查找（500 条上限）、冷表加载取消、部分失败与失效状态、以及 7 语种文案（零新增依赖/零新命令），待实机复测。 | — |
 | XLS-02 | P0 / 大 | 已接入视图，待验收 | **大工作簿渐进读取与行坐标模型**。已验收 [ADR-015](adr/015-spreadsheet-coordinate-model-and-sort-filter.md)，实现 `view_transform.rs` 与 `spreadsheetViewTransform.ts` 并接入 `SpreadsheetCanvasView.tsx` 的 `visRows` 投影（冻结首行、隐藏行、`physical_row ↔ view_row`）；待实机大数据量压测与冷表服务端投影增强。 | XLS-01 |
-| XLS-03 | P1 / 大 | 已接入视图，待验收 | **按列排序与自动筛选**。已在 `SpreadsheetCanvasView.tsx` 接入升序/降序、当前列包含筛选、可见行数提示、跨行合并单元格防撕裂提示与一键恢复原序（不改原文件、不重算公式、七语词典齐全）；待实机复测。 在完整工作表上计算行映射，按显示顺序复制、统计，按原行号查找和恢复位置。 | XLS-02 |
+| XLS-03 | P1 / 大 | 已接入视图，待验收 | **按列排序与自动筛选**。已在 `SpreadsheetCanvasView.tsx` 接入升序/降序、当前列包含筛选、可见行数提示、跨行合并单元格防撕裂提示与一键恢复原序（不改原文件、不重算公式、七语词典齐全）；待实机复测。 在完整工作表上计算行映射，按显示顺序复制、统计，按原行号查找和恢复位置。排序键每行预处理一次。2026-12-19 本机 `rustc -O` 混合 10 万行、5 轮升序对照，含键准备的中位数 210.29 → 17.27 ms，按原比较器校验顺序。仅测排序算法，未计工作簿读取、IPC 和绘制。 | XLS-02 |
 | XLS-04 | P1 / 中 | 待验收 | **打印当前工作表**。已新增 `SheetPrintModal.tsx` 并在 `SpreadsheetCanvasView.tsx` 接入入口（支持当前表/所选区域、重复首行表头、网格线开关、500 行 × 32 列硬边界提示，复用 `readerPrint.ts`，七语齐全），待实机复测。 | XLS-03 |
 | XLS-05 | P2 / 中 | 待验证 | **大表深化回归**。十万行和更大稀疏表、公式位于表尾/每行/无公式、乱序与重复坐标；对照首窗、尾窗、切表和峰值，避免把打开等待挪到首次操作。 | XLS-02 |
 
@@ -349,7 +349,7 @@
 | --- | --- | --- | --- | --- |
 | BOOT-03 | P0 / 中 | 定位中，方案待确认 | **原生文件选择框响应慢**。已撤回轻量选择框，`Ctrl+O`、首页、顶栏、菜单和重试恢复为直接打开系统选择框并保留防重复弹框。按 P0–P4 逐项定位并验证原生框提速，见[定位与验收](#boot-03)。 | [BOOT-01](#boot-01) |
 | BOOT-02 | P0 / 大 | 本机原生首页已落地，待验收 | **每次新进程都要在 300 ms 内可操作。** 本机无文件参数的 Release，原生首页收键墙钟 P50/P95 为 46.07/57.29 ms（进程内 38.99/50.82）。只测了这一台电脑。见[实测](#boot-02)。 | [BOOT-01](#boot-01) |
-| PERF-01 | P0 / 中 | 待验收（核心需求模型已落地） | **统一任务与内存预算深化**。已按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `omniview-engine` 实现 `SessionDemand` / `apply_session_demand`（不接收布局树，保护全部 `visible_doc_ids` 免受 `BackgroundDoc`/`Moderate` 回收并仅取消离开可见集合的 `Prefetch`）；`doc_set_active` 保持单栏兼容。双栏 IPC 接口在 `WS-02` 启用前按 ADR-005 暴露。 | WS-01 |
+| PERF-01 | P0 / 中 | 待验收（核心需求模型已落地） | **统一任务与内存预算深化**。已按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `omniview-engine` 实现 `SessionDemand` / `apply_session_demand`（不接收布局树，保护全部 `visible_doc_ids` 免受 `BackgroundDoc`/`Moderate` 回收并仅取消离开可见集合的 `Prefetch`）；`doc_set_active` 保持单栏兼容。桌面只经 `window_update_demand` 提交跨窗并集，切换焦点时重新计算，关窗后忽略迟到需求。 | WS-01 |
 | QA-01 | P0 / 中 | 部分实测，待非提权 CDP 复测 | **真实 WebView2 端到端验证**。2026-12-19 已重建 Release（NSIS **8.47 MiB** / LZMA **8.26 MB** < 15 MB），冷启动红线 P50 **33.18 ms** / 主进程空载 **19.41 MiB**（0 WebView2 进程）；`reader_bench.py`（smoke, 3 runs, pdfium=True）跨格式切换 P50 **10.22 ms**、`peak_rss` **306.33 MB**。L1–L5、Office B1/B2、IPC 实机与 CDP DOM 交互待在非提权终端执行。 | 可运行 QA 构建 |
 | QA-02 | P0 / 中 | 部分实测，待非提权 CDP 复测 | **PDF 渲染与资源占用**。2026-12-19 Release 已用 500 页扫描(24MP)/矢量/旋转/CropBox 混合样本 `mixed_500p.pdf` 实测进程树：`pdf_worker` 稳态 **18.0 MiB**（私有 **5.3 MiB**、峰值 **46.5 MiB**）、`main` **32.1 MiB**、`renderer` **94.6 MiB**、`gpu` **81.6 MiB**、整树稳态 **389.7 / 峰值 446.8 MiB**。已补齐 `tests/bench/qa02_pdf_bench.mjs`（首批缩略图、快滑撤销、目标高清、关标签回落），待在非提权终端复测。 | QA-01 |
 | QA-03 | P1 / 小 | 待验收（根因已修复） | **测试稳定性与清理**。已定位并解耦 `PdfWorkerConfig::handshake_timeout`（假 worker 冷启动 Python 握手不再被 250ms 请求超时夹紧至 1s），为临时假 worker 脚本补齐 `Drop` 自动清理，并修复 `officeViewer.test.tsx:607` 的 60ms PPTX 预取竞态；缺 PDFium/样本仍可见且未放宽任何超时断言。 | — |
@@ -562,6 +562,13 @@
 2. **每次交付**：更新对应行和「下一项」；完成项从批次移出，移至下方历史，保留编号，写明日期、提交、自动化结果、人工 QA、包体与未测项。若部分完成，保留剩余范围。不复用历史 `M1–M12`（IPC）、`S0–S4`（一致性）、`R/W/L` 等编号。旧批次的一次性授权不自动延续。
 3. **证据归属**：本表回答「做什么、先后顺序、做到哪了」。[架构契约](architecture.md)、[ADR](adr/)、[IPC 契约](ipc-contracts.md) 说明接口与决策；[操作指南](core-operations.md)、[Markdown](markdown-reader.md)、[截图](snapshot-studio.md) 说明现行行为。在这些文档里发现的优化回填本表，不维护第二套待办。
 4. **云端验证**（2026-12-18 调整）：[CI](../.github/workflows/ci.yml) 仅通过 Actions → CI → Run workflow 手动运行；本地交付仍按工程契约验证。仅推送 `v*.*.*` 版本标签时自动触发 [Release](../.github/workflows/release.yml)，构建并发布 Windows 安装包。
+
+### 2026-12-19 · 跨窗与查看器复测（基于 `15cab11` 工作区，待人工验收）
+
+- 修复前，3 个独立 WebView 模块实例生成的 6 个请求号仅 2 个不同，同一标签可发起两次交接。修复后 6 个编号均唯一，重复交接被拒绝。已测副窗空载荷、错误载荷、拒绝确认和正常确认，以及乱序写入后的真实 SQLite 重启恢复。
+- `cargo test --workspace --locked --offline` 682 通过、21 忽略。开启 `ipc-contract` 后 wiring 示例 9 通过，桌面 94 通过、6 忽略。前端 100 文件共 893 通过，Python 27 通过，格式、两组 Clippy、类型、IPC 生成一致性和架构检查通过。
+- 独立 Release 构建的 NSIS 为 9,073,528 字节（8.65 MiB）。确认 EXE 内含首页和 25 个构建资源。真实 PDFium worker 使用 5 页、500 页样本分别走内存、本地整读和流式三条路径，六次页数正确，同一样本的末页 PNG 字节一致。
+- 现有单实例正在运行，未打断。下一项是非提权多屏拆窗、跨窗取消、焦点和托盘实测，补测空载 RSS 和冷启动。jsdom 无真实画布，不能代替 WebView2 验收。OPEN-03 仍按上表保留未完成范围。
 
 ### 全阶段验收标准
 

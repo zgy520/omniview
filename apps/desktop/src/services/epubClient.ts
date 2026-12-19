@@ -22,8 +22,9 @@ async function fetchChapterPart(
   docId: number,
   href: string,
   part: EpubChapterPart,
+  signal?: AbortSignal,
 ): Promise<string> {
-  const resp = await fetch(buildEpubChapterPartUrl(docId, href, part), { cache: 'no-store' });
+  const resp = await fetch(buildEpubChapterPartUrl(docId, href, part), { cache: 'no-store', signal });
   if (!resp.ok) {
     throw new EpubChapterPartUnavailableError(part, resp.status);
   }
@@ -63,6 +64,7 @@ export const epubClient = {
     docId: number,
     spineIndex: number,
     requestId = 0,
+    signal?: AbortSignal,
   ): Promise<EpubChapterContent> {
     const metaPromise = invokeDocumentAction(
       docId,
@@ -73,7 +75,7 @@ export const epubClient = {
       requestId,
     );
     const partsFor = (path: string) =>
-      Promise.all([fetchChapterPart(docId, path, 'body'), fetchChapterPart(docId, path, 'css')]);
+      Promise.all([fetchChapterPart(docId, path, 'body', signal), fetchChapterPart(docId, path, 'css', signal)]);
     const knownHref = spineHrefsByDoc.get(docId)?.[spineIndex];
     if (knownHref) {
       const [meta, [html, css]] = await Promise.all([metaPromise, partsFor(knownHref)]);

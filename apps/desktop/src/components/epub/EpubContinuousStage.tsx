@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { engineClient, rewriteEpubResourceUrls } from '../../services/engineClient';
+import { engineClient, nextEngineRequestId, rewriteEpubResourceUrls } from '../../services/engineClient';
 import type { EpubBookInfo, EpubChapterContent } from '../../types/engine';
 import { EpubFrame } from './EpubFrame';
 import {
@@ -26,7 +26,11 @@ interface EpubContinuousStageProps {
  * - Mounts at most 3 adjacent chapter iframes (`active - 1`, `active`, `active + 1`).
  * - Unmounted chapters collapse to their last measured placeholder height to prevent scroll jumps.
  */
-export function EpubContinuousStage({
+export function EpubContinuousStage(props: EpubContinuousStageProps) {
+  return <ContinuousBook key={props.docId} {...props} />;
+}
+
+function ContinuousBook({
   docId,
   book,
   activeSpineIndex,
@@ -37,7 +41,7 @@ export function EpubContinuousStage({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const slotRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const heightsRef = useRef<Map<number, number>>(new Map());
-  const inFlightRef = useRef<Set<number>>(new Set());
+  const pending = useMemo(() => new Map<number, { id: number; controller: AbortController }>(), []);
   const [heightsVersion, setHeightsVersion] = useState(0);
   const [chaptersByIndex, setChaptersByIndex] = useState<Map<number, EpubChapterContent>>(
     () => new Map(),
@@ -45,8 +49,7 @@ export function EpubContinuousStage({
   const [frameDocs, setFrameDocs] = useState<Map<number, Document>>(() => new Map());
   const activeRef = useRef(activeSpineIndex);
   activeRef.current = activeSpineIndex;
-  const docIdRef = useRef(docId);
-  docIdRef.current = docId;
+
 
   const spineCount = book.spine.length;
   const mountedWindow = useMemo(
@@ -55,41 +58,44 @@ export function EpubContinuousStage({
   );
   const mountedSet = useMemo(() => new Set(mountedWindow), [mountedWindow]);
 
-  // Drop stale chapter caches when switching books.
-  useEffect(() => {
-    inFlightRef.current.clear();
-    setChaptersByIndex(new Map());
-    setFrameDocs(new Map());
-    heightsRef.current = new Map();
-    setHeightsVersion((v) => v + 1);
-  }, [docId]);
+  // Bound chapter bodies as well as frames. Retain overlapping requests across scrolls.
+  useEffect(() => () => {
+    for (const request of pending.values()) {
+      request.controller.abort();
+      void engineClient.requestCancel(request.id).catch(() => {});
+    }
+    pending.clear();
+  }, [pending]);
 
-  // Load only chapters inside the active ≤3 window; deduplicate in-flight requests.
   useEffect(() => {
-    const reqDocId = docId;
+    for (const [idx, request] of pending) {
+      if (mountedSet.has(idx)) continue;
+      pending.delete(idx);
+      request.controller.abort();
+      void engineClient.requestCancel(request.id).catch(() => {});
+    }
+    setChaptersByIndex(prev => {
+      if ([...prev.keys()].every(idx => mountedSet.has(idx))) return prev;
+      return new Map([...prev].filter(([idx]) => mountedSet.has(idx)));
+    });
+  }, [mountedSet, pending]);
+
+  useEffect(() => {
     for (const idx of mountedWindow) {
-      if (chaptersByIndex.has(idx) || inFlightRef.current.has(idx)) continue;
-      inFlightRef.current.add(idx);
-      void engineClient
-        .epubReadChapter(reqDocId, idx)
-        .then((ch) => {
-          if (docIdRef.current !== reqDocId) return;
-          inFlightRef.current.delete(idx);
-          setChaptersByIndex((prev) => {
-            if (prev.has(idx)) return prev;
-            const next = new Map(prev);
-            next.set(idx, ch);
-            return next;
-          });
+      if (chaptersByIndex.has(idx) || pending.has(idx)) continue;
+      const request = { id: nextEngineRequestId(), controller: new AbortController() };
+      pending.set(idx, request);
+      void engineClient.epubReadChapter(docId, idx, request.id, request.controller.signal)
+        .then(ch => {
+          if (pending.get(idx) !== request) return;
+          setChaptersByIndex(prev => new Map(prev).set(idx, ch));
         })
-        .catch(() => {
-          if (docIdRef.current === reqDocId) {
-            inFlightRef.current.delete(idx);
-          }
-          // Chapter load error is surfaced in single-chapter mode if the user jumps directly.
+        .catch(() => request.controller.abort())
+        .finally(() => {
+          if (pending.get(idx) === request) pending.delete(idx);
         });
     }
-  }, [chaptersByIndex, docId, mountedWindow]);
+  }, [chaptersByIndex, docId, mountedWindow, pending]);
 
   // Evict detached frameDoc references so GC can reclaim unmounted chapter iframes promptly.
   useEffect(() => {
@@ -162,7 +168,7 @@ export function EpubContinuousStage({
         const placeholderStyle = {
           minHeight: `${heightsVersion >= 0 ? heightPx : DEFAULT_CHAPTER_PLACEHOLDER_HEIGHT}px`,
         };
-        const html = ch ? rewriteEpubResourceUrls(ch.html, docId) : '';
+        const html = isMounted && ch ? rewriteEpubResourceUrls(ch.html, docId) : '';
         return (
           <div
             key={item.href || idx}
@@ -187,6 +193,7 @@ export function EpubContinuousStage({
                 style={{ height: `${heightPx}px` }}
                 onDocument={(fdoc) => {
                   setFrameDocs((prev) => {
+                    if (prev.get(idx) === fdoc) return prev;
                     const next = new Map(prev);
                     next.set(idx, fdoc);
                     return next;

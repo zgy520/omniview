@@ -1401,14 +1401,22 @@ impl PdfViewerSession {
         password: Option<&str>,
         cached_small_bytes: Option<Vec<u8>>,
     ) -> Result<PdfBackend, OpenPdfError> {
-        if let Some(local_path) = handle.try_local_path() {
-            let (client, outcome) = PdfWorkerClient::spawn_and_open_local(
-                cfg,
-                entry,
-                local_path,
-                stream_threshold_bytes,
-                password,
-            )
+        // Send an already validated small snapshot directly. A local streaming worker
+        // must reopen by path, so fence both sides of that open (including wake/retry).
+        if let Some(local_path) = handle.try_local_path().filter(|_| {
+            !cached_small_bytes
+                .as_ref()
+                .is_some_and(|bytes| bytes.len() as u64 <= STREAMING_THRESHOLD_BYTES)
+        }) {
+            let (client, outcome) = guarded_worker_open(handle.as_ref(), || {
+                PdfWorkerClient::spawn_and_open_local(
+                    cfg,
+                    entry,
+                    local_path,
+                    stream_threshold_bytes,
+                    password,
+                )
+            })
             .map_err(OpenPdfError::App)?;
             return match outcome {
                 WorkerOpenOutcome::Ready => Ok(PdfBackend::OutOfProcess(client)),
@@ -2753,6 +2761,17 @@ impl EventSink for CountingSink<'_> {
     }
 }
 
+fn guarded_worker_open<T>(
+    handle: &dyn ResourceHandle,
+    open: impl FnOnce() -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    drop(handle.open_seekable_reader()?);
+    let worker = open()?;
+    // PdfWorkerClient shuts down on Drop if the second observation rejects it.
+    drop(handle.open_seekable_reader()?);
+    Ok(worker)
+}
+
 fn resolve_stream_size(handle: &dyn ResourceHandle) -> Option<u64> {
     if let Some(sz) = handle.size_bytes() {
         return Some(sz);
@@ -2765,7 +2784,11 @@ fn read_all_bytes(
     handle: &dyn ResourceHandle,
     size_hint: Option<u64>,
 ) -> Result<Vec<u8>, AppError> {
-    let mut reader = handle.open_reader()?;
+    let mut reader = if handle.try_local_path().is_some() {
+        handle.open_seekable_reader()? as Box<dyn Read + Send>
+    } else {
+        handle.open_reader()?
+    };
     let mut bytes = Vec::with_capacity(size_hint.unwrap_or(8192).min(16 * 1024 * 1024) as usize);
     reader
         .read_to_end(&mut bytes)
@@ -3138,6 +3161,53 @@ mod tests {
         fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
             Ok(Box::new(Cursor::new(self.bytes.clone())))
         }
+    }
+
+    #[test]
+    fn local_worker_wake_checks_replacement_before_and_during_open() {
+        use omniview_core::{
+            ObservationScope, ObservedHandle, ResourceAvailability, ResourceObservation,
+        };
+        struct ChangingFile(ResourceUri, Arc<AtomicU64>);
+        impl ResourceHandle for ChangingFile {
+            fn uri(&self) -> &ResourceUri {
+                &self.0
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(16)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                unreachable!()
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new([0u8; 16])))
+            }
+            fn observe_status(&self, _: &CancelToken) -> Result<ResourceObservation, AppError> {
+                let mut obs = ResourceObservation::cached_only(Some(16));
+                obs.availability = ResourceAvailability::Available;
+                obs.scope = ObservationScope::OpenedObject;
+                obs.modified_unix_nanos = Some(self.1.load(Ordering::SeqCst) as u128);
+                Ok(obs)
+            }
+        }
+        let rev = Arc::new(AtomicU64::new(1));
+        let handle = ObservedHandle::wrap(Arc::new(ChangingFile(
+            ResourceUri::try_from("file:///D:/test.pdf".to_string()).unwrap(),
+            rev.clone(),
+        )));
+        guarded_worker_open(handle.as_ref(), || Ok(())).unwrap();
+        let err = guarded_worker_open(handle.as_ref(), || {
+            rev.store(2, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.params["reason"], "source_changed");
+        let err = guarded_worker_open::<()>(handle.as_ref(), || panic!("stale worker started"))
+            .unwrap_err();
+        assert_eq!(err.params["reason"], "source_changed");
     }
 
     #[test]

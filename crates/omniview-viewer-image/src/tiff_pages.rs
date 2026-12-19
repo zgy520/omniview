@@ -93,25 +93,30 @@ pub fn scan_classic_tiff_directory<R: Read + Seek>(reader: &mut R) -> Option<Tif
         }
 
         let mut orientation: u16 = 1;
-        let mut entry_buf = [0u8; 12];
-        for _ in 0..entry_count {
-            if reader.read_exact(&mut entry_buf).is_err() {
-                break;
-            }
-            let tag = endian.read_u16([entry_buf[0], entry_buf[1]]);
-            if tag == 0x0112 {
-                let field_type = endian.read_u16([entry_buf[2], entry_buf[3]]);
-                let val_count =
-                    endian.read_u32([entry_buf[4], entry_buf[5], entry_buf[6], entry_buf[7]]);
-                if field_type == 3 && val_count >= 1 {
-                    let raw = endian.read_u16([entry_buf[8], entry_buf[9]]);
-                    if (1..=8).contains(&raw) {
-                        orientation = raw;
+        // Batch directory reads, especially for seekable files with many tags.
+        let mut batch = [0u8; 12 * 128];
+        let mut remaining = entry_count;
+        'tags: while remaining > 0 {
+            let count = remaining.min(128);
+            remaining -= count;
+            let data = &mut batch[..count as usize * 12];
+            reader.read_exact(data).ok()?;
+            for entry_buf in data.as_chunks::<12>().0 {
+                let tag = endian.read_u16([entry_buf[0], entry_buf[1]]);
+                if tag == 0x0112 {
+                    let field_type = endian.read_u16([entry_buf[2], entry_buf[3]]);
+                    let val_count =
+                        endian.read_u32([entry_buf[4], entry_buf[5], entry_buf[6], entry_buf[7]]);
+                    if field_type == 3 && val_count >= 1 {
+                        let raw = endian.read_u16([entry_buf[8], entry_buf[9]]);
+                        if (1..=8).contains(&raw) {
+                            orientation = raw;
+                            break 'tags;
+                        }
                     }
                 }
             }
         }
-
         let mut next_buf = [0u8; 4];
         if reader.seek(SeekFrom::Start(next_ptr_offset)).is_err()
             || reader.read_exact(&mut next_buf).is_err()
@@ -241,6 +246,31 @@ mod tests {
         *next_ifd_patch_out = buf.len();
         buf.extend_from_slice(&0u32.to_le_bytes());
         ifd_offset
+    }
+
+    #[test]
+    fn batches_large_directories_and_reads_orientation_after_a_batch_boundary() {
+        struct Counted(Cursor<Vec<u8>>, usize);
+        impl Read for Counted {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.1 += 1;
+                self.0.read(buf)
+            }
+        }
+        impl Seek for Counted {
+            fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+                self.0.seek(pos)
+            }
+        }
+        let mut bytes = vec![73, 73, 42, 0, 8, 0, 0, 0, 129, 0];
+        bytes.resize(10 + 128 * 12, 0);
+        bytes.extend_from_slice(&[18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+        let mut file = Counted(Cursor::new(bytes), 0);
+        assert_eq!(
+            scan_classic_tiff_directory(&mut file).unwrap().pages[0].orientation,
+            6
+        );
+        assert_eq!(file.1, 5);
     }
 
     #[test]

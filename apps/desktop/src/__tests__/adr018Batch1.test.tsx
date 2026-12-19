@@ -234,15 +234,16 @@ describe('ADR-018 Batch 1 (JSON-01, PDF-01, EPUB-04)', () => {
       }),
     );
 
-    render(
+    const stage = (active: number) => (
       <EpubContinuousStage
         docId={42}
         book={book}
-        activeSpineIndex={2}
+        activeSpineIndex={active}
         view={TEST_EPUB_VIEW}
         onActiveChapterChange={() => {}}
-      />,
+      />
     );
+    const { rerender } = render(stage(2));
 
     await waitFor(() => {
       expect(screen.getAllByTestId(/^epub-continuous-frame-/).length).toBe(3);
@@ -254,5 +255,19 @@ describe('ADR-018 Batch 1 (JSON-01, PDF-01, EPUB-04)', () => {
     expect(screen.getByTestId('epub-continuous-slot-0').getAttribute('data-mounted')).toBe('false');
     expect(screen.getByTestId('epub-continuous-slot-2').getAttribute('data-mounted')).toBe('true');
     expect(screen.getByTestId('epub-continuous-slot-5').getAttribute('data-mounted')).toBe('false');
+    rerender(stage(4));
+    await screen.findByTestId('epub-continuous-frame-5');
+    expect(readSpy).toHaveBeenCalledTimes(5);
+    rerender(stage(2));
+    await screen.findByTestId('epub-continuous-frame-1');
+    expect(readSpy).toHaveBeenCalledTimes(7);
+    expect(readSpy.mock.calls.filter(([, idx]) => idx === 3)).toHaveLength(1);
+    const cancel = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    readSpy.mockImplementation(() => new Promise(() => {}));
+    rerender(stage(4));
+    const [, , requestId, signal] = readSpy.mock.calls.at(-1)!;
+    rerender(stage(2));
+    expect(signal?.aborted).toBe(true);
+    expect(cancel).toHaveBeenCalledWith(requestId);
   });
 });
