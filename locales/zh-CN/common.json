@@ -1099,6 +1099,7 @@
     "sort_reset": "恢复原序",
     "filter_placeholder": "筛选当前列...",
     "filter_visible_count": "{visible}/{total} 行",
+    "filtered_hit": "目标行已被筛选隐藏",
     "sort_blocked_merge": "无法排序：数据区包含跨行合并单元格。",
     "pptx_overview_title": "幻灯片总览",
     "pptx_overview_filter": "筛选幻灯片…",

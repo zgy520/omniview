@@ -573,6 +573,8 @@ pub struct AppError {
     - 跨设备同步（Phase 3/4）：`sync_status()` / `sync_pair_device(...)` / `sync_trigger()` / `sync_pull_blob(file_id)`
   - **轨道 B（高易变格式与扩展动作统一分发）**：
     - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`，其动作沿用 `text.*` 前缀），覆盖 `text.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作，**外壳层与 `omniview-ffi` 零样板扩张**。
+    - `office.project_sheet` 接受工作表序号、冻结行数、排序列与方向、各列包含条件，基于完整只读工作表快照返回可见行到物理行的映射及跨行合并阻断标记。映射只属于当前视图，不持久化。搜索、公式和保存位置使用物理行。
+    - `office.projected_range` 接受 `{ window, physical_rows }`，窗口起始行为视图坐标，物理行列表不超过 500 行。返回与普通窗口相同的结构，单元格、行高、公式与合并信息按视图顺序排列。
     - `office.sheet_range` 接受可省略的布尔字段 `include_formulas`（默认 `true`，不接受 `null`）。传 `false` 返回相同的缓存值、样式、尺寸和合并信息，`formulas` 为空数组，且不启动或等待公式扫描。桌面 XLSX/XLSM 的视口走此路径；公式栏按选区另发带 `request_id` 的单格请求。取消或扫描失败均不落入公式缓存（失败显式返回错误并允许重试）；两条路径均不重算或写回公式。这条"失败即报错"的规则只适用于 XLSX/XLSM：XLSB/XLS/ODS 没有只取值的请求，公式读取失败（读取库不支持的公式记号、超出预算）时窗口照常返回值、`formulas` 为空，并在该工作表的缓存期内不再重扫。
     - `office.sheet_data_edge` 接受 `{ sheet_index, row, col, dr, dc }`（四方向单位步进），在已加载的稀疏工作表内存结构中跳过隐藏行列并按 Excel `Ctrl+方向键` 规则返回 `{ row, col }`，避免前端仅在 `64×24` 已加载块内截断。
     - `pdf.prefetch_pages` 接受 `{ page_indices, scale, rotation_deg?, lossless? }`（`rotation_deg` 默认 `0`，`lossless` 默认 `false`），经引擎共享 `WorkScheduler` 的 `WorkPriority::Prefetch` 队列派发（切走标签随 `Prefetch` 单层清理自动出队，存在高优可见页时让行；清理按任务提交时的优先级匹配，防饥饿老化只移动任务所在队列而不改变其归属，因此老化进 `Prefetch` 队列的 `Background` 哈希/索引不会被这次清理带走）；前台快滚临时低清占位（`RenderPriority::Low` 且 `scale <= 0.55`）仅单飞去重而不写入 64 MiB 高清渲染缓存。引擎共享 `WorkScheduler` 当前覆盖：文本视口/后台稀疏索引、文本洞察过滤、图片邻图预取、PDF 邻页预取与引擎后台 `BLAKE3` 哈希（`WorkPriority::FirstPaint` 与 `MemoryPressure::Moderate` 当前为预留分级；EPUB/Office 预取在前端轻量控频）。
@@ -603,6 +605,7 @@ pub struct AppError {
 | 窗口 | `window_hide_to_tray() -> bool` | 把主窗口隐藏到托盘。没有托盘时返回 `false`，调用方须改为真正关闭 |
 | 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭全部贴图、关闭主窗口 |
 | 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` / `tray_destroy()` | 开启托盘驻留后按需创建/更新托盘图标文案；关闭驻留时调用 `tray_destroy` 销毁图标 |
+| 原生首页粘贴 | `take_home_paste() -> Response` | Windows 主窗口凭一次性按键记录读取同一剪贴板版本，返回[二进制帧](ipc-contracts.md)，复用内存预览，不落盘。 |
 | 文件入口 | `pick_file_uri()` / `pick_file_uris()` / `take_launch_file_uri()` / `open_external_url(url)` / `reveal_in_file_manager(uri)` / `open_with_default_app(uri)` | 原生选择器与启动参数一律转成 `ResourceUri` 返回；外部链接仅放行 `http`/`https`/`mailto`；“用默认程序打开”拒绝可执行文件 |
 | 启动/代理 | `take_launch_file_uris()` / `remote_image_allow_host` / `remote_image_revoke_doc` | 冷启动消费全部多选参数 URI；Markdown 远程图按 `(doc_id, host)` 登记/撤销白名单（走 `/remote-img` WinHTTP 代理） |
 | 截图 | `trigger_system_snapshot()` | 冻结桌面并打开遮罩窗口 `snapshot-overlay`，遮罩铺满被冻结的区域 |

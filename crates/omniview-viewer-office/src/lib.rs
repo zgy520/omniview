@@ -13,7 +13,8 @@ pub use docx::{DocxBlockDescriptor, DocxChunkRenderResult};
 pub use provider::OfficeViewerProvider;
 pub use session::{
     DocxRenderChunkArgs, GetSlideArgs, OfficeViewerSession, PptxScanTitlesArgs, PptxSearchArgs,
-    SheetDataEdgeArgs, SheetRangeArgs, SheetSearchArgs, DOCX_BLOCKS_ACTION, GET_INFO_ACTION,
+    ProjectSheetArgs, ProjectedRangeArgs, SheetDataEdgeArgs, SheetProjection, SheetRangeArgs,
+    SheetSearchArgs, DOCX_BLOCKS_ACTION, GET_INFO_ACTION,
 };
 
 pub(crate) struct BoxedReadSeek(pub(crate) Box<dyn ReadSeek + Send>);

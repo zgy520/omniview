@@ -37,7 +37,7 @@ import {
   isZoomOutShortcut,
   isZoomResetShortcut,
   registerDismissible,
-  registerViewerKeyHandler,
+  registerDocumentKeyHandler,
 } from '../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
 import {
@@ -1154,7 +1154,7 @@ export function TextViewer({
       toggleFind: () => shellCtrlRef.current.toggleFind(),
       openProperties: () => shellCtrlRef.current.openProperties(),
       propertiesLabelKey: 'menu.document_properties',
-      ...(isMarkdownDoc && viewMode === 'markdown' ? { print: () => printMarkdownArticle() } : {}),
+      ...(isMarkdownDoc && viewMode === 'markdown' ? { print: () => printMarkdownArticle(window, tab.doc_id) } : {}),
     });
   }, [tab.doc_id, viewMode, richViews.mdWidthMode, wrap, isMarkdownDoc]);
 
@@ -1486,7 +1486,7 @@ export function TextViewer({
 
   // Keyboard shortcuts: Ctrl+F, Ctrl+G, F2 / Shift+F2 bookmarks, Alt+Z/T/H, font zoom, source scrolling
   useEffect(() => {
-    return registerViewerKeyHandler((e, ctx) => {
+    return registerDocumentKeyHandler(tab.doc_id, (e, ctx) => {
       if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter' && !ctx.isEditable) {
         e.preventDefault();
         setPropertiesOpen((v) => !v);

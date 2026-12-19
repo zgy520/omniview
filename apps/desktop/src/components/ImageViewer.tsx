@@ -81,7 +81,7 @@ import {
   isZoomOutShortcut,
   isZoomResetShortcut,
   registerDismissible,
-  registerViewerKeyHandler,
+  registerDocumentKeyHandler,
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
@@ -1376,7 +1376,7 @@ export function ImageViewer({
       }
     };
     const onBlur = () => setAltHeld(false);
-    const unregisterKeys = registerViewerKeyHandler((e, ctx) => {
+    const unregisterKeys = registerDocumentKeyHandler(tab.doc_id, (e, ctx) => {
       if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter' && !ctx.isEditable) {
         e.preventDefault();
         setAltHeld(false);

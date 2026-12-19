@@ -11,7 +11,7 @@ import type {
   PptxSlideContent,
 } from '../types/engine';
 import { normalizeAppError } from '../utils/appError';
-import { registerViewerKeyHandler } from '../utils/shortcut';
+import { registerDocumentKeyHandler } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
 import { DocumentPropertiesModal, type DocumentPropertyRow } from './DocumentPropertiesModal';
@@ -352,7 +352,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
 
   // Global Alt+Enter properties shortcut across all Office document kinds.
   useEffect(() => {
-    return registerViewerKeyHandler((e, ctx) => {
+    return registerDocumentKeyHandler(tab.doc_id, (e, ctx) => {
       if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter' && !ctx.isEditable) {
         e.preventDefault();
         setPropertiesOpen((v) => !v);
@@ -367,7 +367,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   // PPTX keyboard navigation
   useEffect(() => {
     if (!info || info.kind !== 'pptx') return;
-    return registerViewerKeyHandler((e, ctx) => {
+    return registerDocumentKeyHandler(tab.doc_id, (e, ctx) => {
       if (ctx.isEditable || ctx.mod || e.altKey) return false;
       if (e.key === 'ArrowRight' || e.key === 'PageDown') {
         e.preventDefault();

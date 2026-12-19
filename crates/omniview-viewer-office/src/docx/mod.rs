@@ -43,7 +43,29 @@ pub struct DocxChunkRenderResult {
     pub html: String,
 }
 
+struct ChunkSource {
+    xml: String,
+    styles: StyleRegistry,
+    numbering: NumberingRegistry,
+    rels: HashMap<String, String>,
+    footnotes: HashMap<String, String>,
+    endnotes: HashMap<String, String>,
+    header: String,
+    footer: String,
+}
+
+struct BodyIndex {
+    blocks: Vec<DocxBlockDescriptor>,
+    ranges: Vec<std::ops::Range<usize>>,
+    outline: Vec<DocxOutlineItem>,
+    wrapper: String,
+}
+
 pub struct DocxDoc {
+    chunk_source: Mutex<Option<Arc<ChunkSource>>>,
+    ranges: Vec<std::ops::Range<usize>>,
+    wrapper: String,
+    parts: (Option<String>, Option<String>),
     resource: Arc<dyn ResourceHandle>,
     html_cache: Mutex<Option<Arc<[u8]>>>,
     /// Single-flight gate: concurrent read_html callers share one render.
@@ -135,12 +157,23 @@ impl DocxDoc {
         let has_complex_elements = !complex_element_reasons.is_empty();
 
         let page_layout = find_sect_pr(body).and_then(parse_page_layout);
-        let outline = scan_docx_outline(body, &styles);
-        let blocks = build_body_block_index(body);
+        let BodyIndex {
+            blocks,
+            ranges,
+            outline,
+            wrapper,
+        } = build_body_block_index(body, &styles, &doc_xml)?;
+        let parts = find_sect_pr(body)
+            .map(extract_header_footer_refs)
+            .unwrap_or_default();
         let media = LazyMediaStore::new(Arc::clone(&resource), HashMap::new());
 
         Ok(Self {
             resource,
+            chunk_source: Mutex::new(None),
+            ranges,
+            wrapper,
+            parts,
             html_cache: Mutex::new(None),
             render_gate: Mutex::new(()),
             outline,
@@ -177,6 +210,47 @@ impl DocxDoc {
         Ok(html)
     }
 
+    // Keep the bounded source and shared parts only during segmented reading.
+    // Concurrent first-window requests share the unzip, and memory pressure can evict it.
+    fn chunk_source(&self) -> Result<Arc<ChunkSource>, AppError> {
+        let mut slot = self.chunk_source.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(source) = slot.as_ref() {
+            return Ok(Arc::clone(source));
+        }
+        let reader = self.resource.open_seekable_reader()?;
+        let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
+            .map_err(|_| AppError::corrupted_document("invalid docx zip archive"))?;
+        validate_zip_archive(&mut archive)?;
+        let xml = read_zip_text_limited(&mut archive, "word/document.xml", MAX_TEXT_ENTRY_BYTES)?;
+        let rels = read_rels_map(&mut archive, "word/_rels/document.xml.rels", "word");
+        let styles = StyleRegistry::load(&mut archive);
+        let numbering = NumberingRegistry::load(&mut archive);
+        let mut media = HashMap::new();
+        let mut part = |id: &Option<String>| {
+            id.as_ref()
+                .and_then(|id| rels.get(id))
+                .and_then(|path| {
+                    render_header_footer_part(&mut archive, path, &styles, &numbering, &mut media)
+                })
+                .unwrap_or_default()
+        };
+        let header = part(&self.parts.0);
+        let footer = part(&self.parts.1);
+        self.media.register_media_paths(media);
+        let source = Arc::new(ChunkSource {
+            xml,
+            styles,
+            numbering,
+            rels,
+            header,
+            footer,
+            footnotes: read_notes_map(&mut archive, "word/footnotes.xml", "footnote"),
+            endnotes: read_notes_map(&mut archive, "word/endnotes.xml", "endnote"),
+        });
+        *slot = Some(Arc::clone(&source));
+        Ok(source)
+    }
+
     /// Renders a contiguous range of top-level DOCX body blocks (`DOC-01` / ADR-014) without
     /// splitting tables or merged cells, preserving exact `para_idx` numbering for outline jumps.
     pub fn read_html_chunk(
@@ -198,46 +272,36 @@ impl DocxDoc {
         let end_idx = block_start
             .saturating_add(block_count)
             .min(self.blocks.len());
-        let elem_start = self.blocks[block_start].elem_start;
-        let elem_end = self.blocks[end_idx - 1].elem_end;
-        let para_start = self.blocks[block_start].para_start;
-
-        let reader = self.resource.open_seekable_reader()?;
-        let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
-            .map_err(|_| AppError::corrupted_document("invalid docx zip archive"))?;
-        validate_zip_archive(&mut archive)?;
-
-        let doc_xml =
-            read_zip_text_limited(&mut archive, "word/document.xml", MAX_TEXT_ENTRY_BYTES)?;
+        let source = self.chunk_source()?;
         if cancel.is_cancelled() {
-            return Err(AppError::internal("docx chunk render cancelled"));
+            return Err(AppError::internal("docx_cancelled"));
         }
-        let rels_map = read_rels_map(&mut archive, "word/_rels/document.xml.rels", "word");
-        let styles = StyleRegistry::load(&mut archive);
-        let numbering = NumberingRegistry::load(&mut archive);
-        let footnotes = read_notes_map(&mut archive, "word/footnotes.xml", "footnote");
-        let endnotes = read_notes_map(&mut archive, "word/endnotes.xml", "endnote");
-
-        let parsed = Document::parse(&doc_xml)
-            .map_err(|_| AppError::corrupted_document("malformed word/document.xml"))?;
-        let Some(body) = parsed
-            .descendants()
-            .find(|n| n.is_element() && n.tag_name().name() == "body")
-        else {
-            return Err(AppError::corrupted_document("missing word/body"));
-        };
-
+        let range = self.ranges[block_start].start..self.ranges[end_idx - 1].end;
+        let body_xml = source
+            .xml
+            .get(range)
+            .ok_or_else(|| AppError::corrupted_document("docx_block_range"))?;
+        let fragment = format!("{}{body_xml}</body>", self.wrapper);
+        let parsed = Document::parse(&fragment)
+            .map_err(|_| AppError::corrupted_document("docx_block_xml"))?;
+        let para_start = self.blocks[block_start].para_start;
         let mut used_media_ids: HashMap<String, String> = HashMap::new();
         let mut used_footnotes: Vec<(String, String)> = Vec::new();
         let mut outline = Vec::new();
         let mut raw_html = String::new();
+        if block_start == 0 && !source.header.is_empty() {
+            raw_html.push_str(&format!(
+                r#"<header class="ov-docx-header">{}</header>"#,
+                source.header
+            ));
+        }
         let mut ctx = DocxRenderCtx {
-            styles: &styles,
-            numbering: &numbering,
-            rels_map: &rels_map,
+            styles: &source.styles,
+            numbering: &source.numbering,
+            rels_map: &source.rels,
             used_media_ids: &mut used_media_ids,
-            footnotes: &footnotes,
-            endnotes: &endnotes,
+            footnotes: &source.footnotes,
+            endnotes: &source.endnotes,
             used_footnotes: &mut used_footnotes,
             para_idx: para_start,
             emit_empty_paragraphs: true,
@@ -245,13 +309,7 @@ impl DocxDoc {
             next_grad_id: 1,
         };
         let mut list_stack = ListStack::default();
-        for (idx, child) in body.children().filter(|n| n.is_element()).enumerate() {
-            if idx < elem_start {
-                continue;
-            }
-            if idx >= elem_end {
-                break;
-            }
+        for child in parsed.root_element().children().filter(|n| n.is_element()) {
             if cancel.is_cancelled() {
                 return Err(AppError::internal("docx chunk render cancelled"));
             }
@@ -264,6 +322,13 @@ impl DocxDoc {
             );
         }
         list_stack.close_all(&mut raw_html);
+        append_notes(&mut raw_html, ctx.used_footnotes);
+        if end_idx == self.blocks.len() && !source.footer.is_empty() {
+            raw_html.push_str(&format!(
+                r#"<footer class="ov-docx-footer">{}</footer>"#,
+                source.footer
+            ));
+        }
         self.media.register_media_paths(used_media_ids);
         let clean_html = sanitize_office_html(&raw_html);
         Ok(DocxChunkRenderResult {
@@ -274,6 +339,7 @@ impl DocxDoc {
     }
 
     pub fn trim_caches(&self) {
+        *self.chunk_source.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.html_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.media.trim_caches();
     }
@@ -379,9 +445,98 @@ impl DocxDoc {
 
 type RenderedDocxHtml = (Arc<[u8]>, HashMap<String, String>);
 
-fn build_body_block_index(body: Node<'_, '_>) -> Vec<DocxBlockDescriptor> {
+// roxmltree validates the XML first. Its positions feature is disabled for all
+// formats, so collect only body-child offsets instead of retaining every node.
+fn body_child_ranges(xml: &str, body_depth: usize) -> Option<Vec<std::ops::Range<usize>>> {
+    let mut ranges = Vec::new();
+    let mut depth = 0usize;
+    let mut inside = false;
+    let mut start = 0;
+    let mut cursor = 0;
+    while let Some(offset) = xml[cursor..].find('<') {
+        let pos = cursor + offset;
+        let tag = &xml[pos..];
+        let terminator = if tag.starts_with("<!--") {
+            Some("-->")
+        } else if tag.starts_with("<![CDATA[") {
+            Some("]]>")
+        } else if tag.starts_with("<?") {
+            Some("?>")
+        } else {
+            None
+        };
+        if let Some(end) = terminator {
+            cursor = pos + tag.find(end)? + end.len();
+            continue;
+        }
+        let mut quote = None;
+        let end = tag.bytes().position(|b| {
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else if matches!(b, b'"' | b'\'') {
+                quote = Some(b);
+            } else if b == b'>' {
+                return true;
+            }
+            false
+        })?;
+        cursor = pos + end + 1;
+        if tag.starts_with("</") {
+            depth = depth.checked_sub(1)?;
+            if inside && depth < body_depth {
+                return Some(ranges);
+            }
+        } else {
+            if inside && depth == body_depth {
+                start = pos;
+            }
+            if !tag[..end].ends_with('/') {
+                depth += 1;
+                if !inside && depth == body_depth {
+                    let name = tag[1..end].split_whitespace().next()?;
+                    inside = name.rsplit(':').next() == Some("body");
+                    continue;
+                }
+            }
+        }
+        if inside && depth == body_depth {
+            ranges.push(start..cursor);
+        }
+    }
+    None
+}
+
+fn build_body_block_index(
+    body: Node<'_, '_>,
+    styles: &StyleRegistry,
+    xml: &str,
+) -> Result<BodyIndex, AppError> {
+    let mut outline = Vec::new();
+    let mut ranges = Vec::new();
+    // Retain inherited namespace bindings so each byte range parses independently.
+    let mut wrapper = String::from("<body");
+    for ns in body.namespaces() {
+        wrapper.push_str(" xmlns");
+        if let Some(prefix) = ns.name() {
+            wrapper.push(':');
+            wrapper.push_str(prefix);
+        }
+        wrapper.push_str("=\"");
+        wrapper.push_str(&escape_html_text(ns.uri()).replace('"', "&quot;"));
+        wrapper.push('"');
+    }
+    wrapper.push('>');
     let mut blocks = Vec::new();
     let children: Vec<_> = body.children().filter(|n| n.is_element()).collect();
+    let offsets = if children.is_empty() {
+        Vec::new()
+    } else {
+        body_child_ranges(xml, body.ancestors().filter(Node::is_element).count())
+            .filter(|v| v.len() == children.len())
+            .ok_or_else(|| AppError::corrupted_document("docx_body_index"))?
+    };
     let mut idx = 0usize;
     let mut para_cursor: u32 = 0;
 
@@ -391,9 +546,9 @@ fn build_body_block_index(body: Node<'_, '_>) -> Vec<DocxBlockDescriptor> {
         let mut est_height: u32 = 0;
         while idx < children.len() && idx - elem_start < DOCX_BLOCK_TARGET_ELEMS {
             let child = children[idx];
+            scan_body_element_outline(child, styles, &mut para_cursor, &mut outline);
             match child.tag_name().name() {
                 "p" => {
-                    para_cursor = para_cursor.saturating_add(1);
                     est_height = est_height.saturating_add(28);
                 }
                 "tbl" => {
@@ -401,12 +556,6 @@ fn build_body_block_index(body: Node<'_, '_>) -> Vec<DocxBlockDescriptor> {
                         .children()
                         .filter(|n| n.is_element() && n.tag_name().name() == "tr")
                         .count();
-                    para_cursor = para_cursor.saturating_add(
-                        child
-                            .descendants()
-                            .filter(|n| n.is_element() && n.tag_name().name() == "p")
-                            .count() as u32,
-                    );
                     est_height = est_height.saturating_add((rows.max(1) as u32).saturating_mul(32));
                 }
                 _ => {
@@ -415,6 +564,7 @@ fn build_body_block_index(body: Node<'_, '_>) -> Vec<DocxBlockDescriptor> {
             }
             idx += 1;
         }
+        ranges.push(offsets[elem_start].start..offsets[idx - 1].end);
         blocks.push(DocxBlockDescriptor {
             block_id: blocks.len() as u32,
             elem_start,
@@ -424,7 +574,12 @@ fn build_body_block_index(body: Node<'_, '_>) -> Vec<DocxBlockDescriptor> {
             estimated_height_px: est_height.max(48),
         });
     }
-    blocks
+    Ok(BodyIndex {
+        blocks,
+        ranges,
+        outline,
+        wrapper,
+    })
 }
 
 fn render_docx_html(resource: &Arc<dyn ResourceHandle>) -> Result<RenderedDocxHtml, AppError> {
@@ -504,17 +659,7 @@ fn render_docx_html(resource: &Arc<dyn ResourceHandle>) -> Result<RenderedDocxHt
     }
     list_stack.close_all(&mut raw_html);
 
-    if !ctx.used_footnotes.is_empty() {
-        raw_html.push_str("<section class=\"ov-docx-footnotes\"><hr/><ol>");
-        for (note_id, note_text) in ctx.used_footnotes.iter() {
-            raw_html.push_str(&format!(
-                "<li id=\"ov-fn-{}\">{}</li>",
-                escape_html_text(note_id),
-                escape_html_text(note_text)
-            ));
-        }
-        raw_html.push_str("</ol></section>");
-    }
+    append_notes(&mut raw_html, ctx.used_footnotes);
 
     // Optional footer
     if let Some(ftr_rid) = footer_rel_id {
@@ -540,13 +685,18 @@ fn render_docx_html(resource: &Arc<dyn ResourceHandle>) -> Result<RenderedDocxHt
     ))
 }
 
-fn scan_docx_outline(body: Node<'_, '_>, styles: &StyleRegistry) -> Vec<DocxOutlineItem> {
-    let mut outline = Vec::new();
-    let mut para_idx: u32 = 0;
-    for child in body.children().filter(|n| n.is_element()) {
-        scan_body_element_outline(child, styles, &mut para_idx, &mut outline);
+fn append_notes(raw_html: &mut String, notes: &[(String, String)]) {
+    if !notes.is_empty() {
+        raw_html.push_str("<section class=\"ov-docx-footnotes\"><hr/><ol>");
+        for (note_id, note_text) in notes.iter() {
+            raw_html.push_str(&format!(
+                "<li id=\"ov-fn-{}\">{}</li>",
+                escape_html_text(note_id),
+                escape_html_text(note_text)
+            ));
+        }
+        raw_html.push_str("</ol></section>");
     }
-    outline
 }
 
 fn scan_body_element_outline(
@@ -1859,6 +2009,11 @@ mod tests {
             ("word/footnotes.xml", footnotes_xml),
         ]);
         let doc = DocxDoc::open(handle).expect("open rich docx");
+        let chunk = doc
+            .read_html_chunk(0, 1, &omniview_core::CancelToken::new())
+            .unwrap();
+        assert!(chunk.html.contains("Footnote explanation"));
+        assert!(chunk.html.contains("InsideSDT"));
         let html_bytes = doc.read_html().expect("docx html");
         let html = std::str::from_utf8(&html_bytes).expect("utf8");
 

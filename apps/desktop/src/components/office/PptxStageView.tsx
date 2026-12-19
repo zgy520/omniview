@@ -9,7 +9,7 @@ import {
   isZoomOutShortcut,
   isZoomResetShortcut,
   registerDismissible,
-  registerViewerKeyHandler,
+  registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
 import {
@@ -318,7 +318,7 @@ export function PptxStageView({
 
   // Keyboard shortcuts: F5 presentation mode, Ctrl+F search, F3/Shift+F3 find step, Ctrl++/-/0 zoom, presentation navigation
   useEffect(() => {
-    return registerViewerKeyHandler((e, ctx) => {
+    return registerDocumentKeyHandler(docId, (e, ctx) => {
       if (ctx.mod && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSearchOpen(true);

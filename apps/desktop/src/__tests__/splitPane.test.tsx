@@ -1,5 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { registerDocumentKeyHandler } from '../utils/shortcut';
+import { printReaderArticle } from '../utils/readerPrint';
 import { SplitPaneContainer } from '../components/SplitPaneContainer';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/core';
@@ -55,6 +57,47 @@ describe('splitPane (WS-02)', () => {
       wakeErrors: {},
       viewerStates: {},
     });
+  });
+
+  it('routes keys to the selected pane even when the other handler registered last', () => {
+    const state = useAppStore.getState();
+    state.openTab(makeDoc(1, 'a.txt'));
+    state.openTab(makeDoc(2, 'b.txt'));
+    state.selectTab(1);
+    state.toggleSplit();
+    const seen: number[] = [];
+    const remove = [1, 2].map((id) => registerDocumentKeyHandler(id, () => {
+      seen.push(id);
+      return true;
+    }));
+    try {
+      for (const id of [1, 2, 1]) {
+        state.selectTab(id);
+        fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+      }
+      expect(seen).toEqual([1, 2, 1]);
+      expect(useAppStore.getState()).toMatchObject({ activeDocId: 1, secondaryDocId: 2, focusedPane: 'primary' });
+    } finally {
+      remove.forEach((fn) => fn());
+    }
+  });
+
+  it('exposes only the requested article to the print stylesheet and restores both', () => {
+    render(<><article data-ov-print-root="" data-ov-print-doc="1" />
+      <article data-ov-print-root="" data-ov-print-doc="2" /></>);
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {
+      const nodes = document.querySelectorAll('[data-ov-print-root]');
+      expect(nodes).toHaveLength(1);
+      expect(nodes[0]).toHaveAttribute('data-ov-print-doc', '2');
+    });
+    try {
+      printReaderArticle('office', window, 2);
+      expect(print).toHaveBeenCalledOnce();
+      window.dispatchEvent(new Event('afterprint'));
+      expect(document.querySelectorAll('[data-ov-print-root]')).toHaveLength(2);
+    } finally {
+      print.mockRestore();
+    }
   });
 
   it('enforces distinct-document split invariants, swap, clamp, reload rebind, and close promotion', () => {

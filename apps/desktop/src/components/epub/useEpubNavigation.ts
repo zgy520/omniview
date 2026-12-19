@@ -20,7 +20,7 @@ import {
   isZoomInShortcut,
   isZoomOutShortcut,
   isZoomResetShortcut,
-  registerViewerKeyHandler,
+  registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { emitZoomFeedback } from '../../utils/viewportFitRegistry';
 import { isElementNode, ownerDocumentOf } from './epubDom';
@@ -37,6 +37,7 @@ import type { EpubPositionState } from './useEpubPositionState';
 import type { EpubViewState } from './useEpubViewState';
 
 interface EpubNavigationOptions {
+  docId: number;
   view: EpubViewState;
   pos: EpubPositionState;
   book: EpubBookInfo | null;
@@ -61,6 +62,7 @@ interface EpubNavigationOptions {
  * wheel and click-zone bindings.
  */
 export function useEpubNavigation({
+  docId,
   view,
   pos,
   book,
@@ -463,7 +465,7 @@ export function useEpubNavigation({
 
   // Keyboard shortcuts: Ctrl+F search, Alt+ArrowLeft/Right history, Ctrl++/-/0 zoom/reset, Arrow page/line turns
   useEffect(() => {
-    return registerViewerKeyHandler((e, ctx) => {
+    return registerDocumentKeyHandler(docId, (e, ctx) => {
       if (ctx.mod && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSearchOpen(true);

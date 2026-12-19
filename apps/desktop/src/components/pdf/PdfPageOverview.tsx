@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } fro
 import { useTranslation } from 'react-i18next';
 import { buildPdfPageAssetUrl, engineClient, nextEngineRequestId } from '../../services/engineClient';
 import type { PdfContentBox, PdfPageMetric } from '../../types/pdf';
-import { DISMISS_PRIORITY, registerDismissible, registerViewerKeyHandler } from '../../utils/shortcut';
+import { DISMISS_PRIORITY, registerDismissible, registerDocumentKeyHandler } from '../../utils/shortcut';
 import { IconClose, IconMinus, IconPlus } from '../Icons';
 import { transformRectForRotation, type PdfRotation } from './pdfGeometry';
 
@@ -147,7 +147,7 @@ export function PdfPageOverview({ docId, pages, current, rotation, boxes, onJump
 
   useEffect(() => { thumbs.settle(tiles); }, [thumbs, tiles, top]);
   useEffect(() => registerDismissible(DISMISS_PRIORITY.POPOVER, () => { onClose(); return true; }), [onClose]);
-  useEffect(() => registerViewerKeyHandler((e, ctx) => {
+  useEffect(() => registerDocumentKeyHandler(docId, (e, ctx) => {
     if (ctx.mod || ctx.isEditable || e.altKey) return false;
     const stride = columns * Math.max(1, Math.floor(bounds.height / height));
     const right = i18n.dir() === 'rtl' ? -1 : 1;

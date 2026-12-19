@@ -1,3 +1,4 @@
+import type { ProjectSheetArgs, ProjectedRangeArgs, SheetProjection } from '../generated/office';
 import type {
   DocxBlockDescriptor,
   DocxChunkRenderResult,
@@ -39,6 +40,14 @@ export const officeClient = {
       throw new OfficeRenderUnavailableError(resp.status);
     }
     return resp.text();
+  },
+
+  async officeProjectSheet(docId: number, args: ProjectSheetArgs, requestId: number): Promise<SheetProjection> {
+    return invokeDocumentAction(docId, 'office.project_sheet', args, requestId);
+  },
+
+  async officeProjectedRange(docId: number, args: ProjectedRangeArgs): Promise<SheetRangeResponse> {
+    return invokeDocumentAction(docId, 'office.projected_range', args);
   },
 
   async officeSheetRange(

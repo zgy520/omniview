@@ -5,9 +5,14 @@
  * containers around `[data-ov-print-root]`; EPUB passes the window of the chapter's book frame,
  * which carries its own print rules (`styles/epubReader.css`).
  */
-export function printReaderArticle(kind: 'markdown' | 'epub' | 'office' | 'text', win: Window = window): void {
+export function printReaderArticle(kind: 'markdown' | 'epub' | 'office' | 'text', win: Window = window, docId?: number): void {
   const root = win.document.documentElement;
+  const articles = Array.from(win.document.querySelectorAll<HTMLElement>('[data-ov-print-root]'));
+  if (docId !== undefined && !articles.some((el) => el.dataset.ovPrintDoc === String(docId))) return;
+  const hidden = docId === undefined ? [] : articles.filter((el) => el.dataset.ovPrintDoc !== String(docId));
+  for (const el of hidden) el.removeAttribute('data-ov-print-root');
   const cleanup = () => {
+    for (const el of hidden) el.setAttribute('data-ov-print-root', '');
     delete root.dataset.ovPrint;
     win.removeEventListener('afterprint', cleanup);
   };

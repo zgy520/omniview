@@ -1099,6 +1099,7 @@
     "sort_reset": "Reset",
     "filter_placeholder": "Filter col...",
     "filter_visible_count": "{visible}/{total} rows",
+    "filtered_hit": "The target row is hidden by the filter.",
     "sort_blocked_merge": "Cannot sort: merged cells span data rows.",
     "pptx_overview_title": "Slide overview",
     "pptx_overview_filter": "Filter slides…",

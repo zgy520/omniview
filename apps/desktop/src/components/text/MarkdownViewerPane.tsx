@@ -25,7 +25,7 @@ import {
 import {
   DISMISS_PRIORITY,
   registerDismissible,
-  registerViewerKeyHandler,
+  registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { MarkdownTocPanel, type MarkdownTocItem } from './MarkdownTocPanel';
 import { MarkdownChunkedView } from './MarkdownChunkedView';
@@ -1041,7 +1041,7 @@ export function MarkdownViewerPane({
   // and Ctrl+P prints it. The mouse back / forward buttons step too. All of them are kept from
   // the WebView, whose defaults would navigate, select or print the whole app.
   useEffect(() => {
-    const unregisterKeys = registerViewerKeyHandler((e, ctx) => {
+    const unregisterKeys = registerDocumentKeyHandler(docId, (e, ctx) => {
       if (ctx.isEditable) return false;
       if (e.altKey && !ctx.mod && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault();
@@ -1055,7 +1055,7 @@ export function MarkdownViewerPane({
       }
       if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
-        printMarkdownArticle();
+        printMarkdownArticle(window, docId);
         return true;
       }
       return false;
@@ -1367,6 +1367,7 @@ export function MarkdownViewerPane({
               ref={articleRef}
               data-testid="md-article"
               data-ov-print-root=""
+              data-ov-print-doc={docId}
               className={`ov-markdown mx-auto ${widthClass}${longDocument ? ' ov-md-long' : ''}`}
               style={{ fontSize: `${fontSize}px` }}
               onMouseOver={handleArticleMouseOver}

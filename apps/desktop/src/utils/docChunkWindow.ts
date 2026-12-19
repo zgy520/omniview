@@ -23,42 +23,38 @@ export function computeChunkWindow(
   viewportHeight: number,
   overscanBlocks = 2,
 ): ChunkWindowRange {
-  const count = items.length;
-  if (count === 0) {
-    return { start: 0, end: 0, topSpacerPx: 0, bottomSpacerPx: 0 };
-  }
-  const safeTop = Math.max(0, scrollTop);
-  const safeBottom = safeTop + Math.max(0, viewportHeight);
+  return chunkWindowAt(chunkOffsets(items), scrollTop, viewportHeight, overscanBlocks);
+}
 
-  let y = 0;
-  let firstVisible = count - 1;
-  let lastVisible = 0;
-  let foundStart = false;
-  for (let i = 0; i < count; i++) {
-    const h = Math.max(1, items[i].estimated_height_px);
-    const nextY = y + h;
-    if (!foundStart && nextY > safeTop) {
-      firstVisible = i;
-      foundStart = true;
+export function chunkOffsets(items: readonly ChunkLayoutItem[], measured?: ReadonlyMap<number, number>) {
+  const offsets = [0];
+  for (const item of items) {
+    const height = measured?.get(item.block_id) ?? item.estimated_height_px;
+    offsets.push(offsets[offsets.length - 1] + Math.max(1, height));
+  }
+  return offsets;
+}
+
+export function chunkWindowAt(
+  offsets: readonly number[], scrollTop: number, viewportHeight: number, overscanBlocks = 2,
+): ChunkWindowRange {
+  const count = offsets.length - 1;
+  if (count <= 0) return { start: 0, end: 0, topSpacerPx: 0, bottomSpacerPx: 0 };
+  const blockAt = (y: number) => {
+    let low = 0;
+    let high = count - 1;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (offsets[mid + 1] <= y) low = mid + 1;
+      else high = mid;
     }
-    if (y <= safeBottom) {
-      lastVisible = i;
-    }
-    y = nextY;
-  }
-
-  const start = Math.max(0, (foundStart ? firstVisible : count - 1) - Math.max(0, overscanBlocks));
-  const end = Math.min(count, Math.max(start, lastVisible) + 1 + Math.max(0, overscanBlocks));
-
-  let topSpacerPx = 0;
-  for (let i = 0; i < start; i++) {
-    topSpacerPx += Math.max(1, items[i].estimated_height_px);
-  }
-  let bottomSpacerPx = 0;
-  for (let i = end; i < count; i++) {
-    bottomSpacerPx += Math.max(1, items[i].estimated_height_px);
-  }
-  return { start, end, topSpacerPx, bottomSpacerPx };
+    return low;
+  };
+  const top = Math.max(0, scrollTop);
+  const extra = Math.max(0, overscanBlocks);
+  const start = Math.max(0, blockAt(top) - extra);
+  const end = Math.min(count, blockAt(top + Math.max(0, viewportHeight)) + 1 + extra);
+  return { start, end, topSpacerPx: offsets[start], bottomSpacerPx: offsets[count] - offsets[end] };
 }
 
 export interface EpochChunkCacheEntry {

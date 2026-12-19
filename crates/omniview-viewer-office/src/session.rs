@@ -228,6 +228,30 @@ impl OfficeViewerSession {
         }
     }
 
+    pub fn project_sheet_args(
+        &self,
+        args: ProjectSheetArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<SheetProjection, AppError> {
+        match &self.backend {
+            OfficeBackend::Spreadsheet(s) => s.project_sheet(args, &ctx.cancel),
+            _ => Err(AppError::unsupported_format()),
+        }
+    }
+
+    pub fn projected_range_args(
+        &self,
+        args: ProjectedRangeArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<SheetRangeResponse, AppError> {
+        match &self.backend {
+            OfficeBackend::Spreadsheet(s) => {
+                s.read_projected_window(&args.window, Some(&args.physical_rows), &ctx.cancel)
+            }
+            _ => Err(AppError::unsupported_format()),
+        }
+    }
+
     pub fn read_sheet_range_args(
         &self,
         args: SheetRangeArgs,
@@ -383,6 +407,36 @@ pub struct SheetRangeArgs {
     pub include_formulas: bool,
 }
 
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ProjectSheetArgs {
+    pub sheet_index: usize,
+    pub freeze_rows: usize,
+    pub sort_col: Option<usize>,
+    pub descending: bool,
+    pub filters: Vec<(usize, String)>,
+}
+impl ProjectSheetArgs {
+    pub const ACTION: &'static str = "office.project_sheet";
+}
+
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SheetProjection {
+    pub row_map: Vec<u32>,
+    pub blocked_by_merge: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ProjectedRangeArgs {
+    pub window: SheetRangeArgs,
+    pub physical_rows: Vec<u32>,
+}
+impl ProjectedRangeArgs {
+    pub const ACTION: &'static str = "office.projected_range";
+}
+
 fn default_include_formulas() -> bool {
     true
 }
@@ -527,6 +581,16 @@ impl DocumentSession for OfficeViewerSession {
                 to_json(serde_json::to_value(
                     self.docx_render_chunk_args(args, ctx)?,
                 ))
+            }
+            ProjectSheetArgs::ACTION => {
+                let args = serde_json::from_value(payload)
+                    .map_err(|_| AppError::internal("invalid_sheet_projection"))?;
+                to_json(serde_json::to_value(self.project_sheet_args(args, ctx)?))
+            }
+            ProjectedRangeArgs::ACTION => {
+                let args = serde_json::from_value(payload)
+                    .map_err(|_| AppError::internal("invalid_projected_range"))?;
+                to_json(serde_json::to_value(self.projected_range_args(args, ctx)?))
             }
             SheetRangeArgs::ACTION => {
                 let args: SheetRangeArgs = serde_json::from_value(payload)

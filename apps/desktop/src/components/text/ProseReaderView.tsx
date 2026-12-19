@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { registerViewerKeyHandler } from '../../utils/shortcut';
+import { registerDocumentKeyHandler } from '../../utils/shortcut';
 import { parseProseDocument } from './utils/proseChapters';
 import type { MarkdownWidthMode } from '../../types/text';
 
 interface ProseReaderViewProps {
+  docId?: number;
   rawText: string | null;
   loading: boolean;
   tooLarge: boolean;
@@ -70,6 +71,7 @@ function highlightProseText(text: string, re: RegExp | null) {
 }
 
 export function ProseReaderView({
+  docId,
   rawText,
   loading,
   tooLarge,
@@ -92,7 +94,7 @@ export function ProseReaderView({
 
   // Allow immediate PageDown/PageUp/Arrow scrolling in Prose Reader even before clicking inside the article
   useEffect(() => {
-    return registerViewerKeyHandler((e, ctx) => {
+    return registerDocumentKeyHandler(docId, (e, ctx) => {
       if (e.defaultPrevented || e.altKey || ctx.isEditable) return false;
       const el = scrollRef.current;
       if (!el) return false;

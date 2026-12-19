@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { engineClient } from '../../services/engineClient';
+import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
 import type { ContentWidthMode } from '../../types/core';
 import type { DocxBlockDescriptor, OfficeDocumentInfo } from '../../types/office';
@@ -12,7 +12,7 @@ import {
   isZoomOutShortcut,
   isZoomResetShortcut,
   registerDismissible,
-  registerViewerKeyHandler,
+  registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
 import {
@@ -148,6 +148,12 @@ export function DocxReaderView({
   const [rawHtml, setRawHtml] = useState<string | null>(null);
   const [docxBlocks, setDocxBlocks] = useState<DocxBlockDescriptor[] | null>(null);
   const [jumpToPara, setJumpToPara] = useState<number | null>(null);
+  const [jumpSequence, setJumpSequence] = useState(0);
+  const [printPending, setPrintPending] = useState(false);
+  const requestPrint = useCallback(() => {
+    if (articleRef.current) printReaderArticle('office', window, docId);
+    else setPrintPending(true);
+  }, [docId]);
 
   useEffect(() => {
     if (rawHtml === null) return;
@@ -217,7 +223,7 @@ export function DocxReaderView({
     const controller = new AbortController();
     setRawHtml(null);
     setDocxBlocks(null);
-    setJumpToPara(null);
+    setJumpToPara(paragraphIndex > 0 ? paragraphIndex : null);
     setLoadFailed(false);
     // DOC-01: try single-pass block index first; multi-block docs render chunked lazily,
     // while small single-block docs (or fallback) reuse the direct full-HTML path.
@@ -235,9 +241,10 @@ export function DocxReaderView({
             setLoadFailed(true);
           }
         });
+    const requestId = nextEngineRequestId();
     const blocksPromise =
       typeof engineClient.officeGetDocxBlocks === 'function'
-        ? engineClient.officeGetDocxBlocks(docId).catch(() => null)
+        ? engineClient.officeGetDocxBlocks(docId, requestId).catch(() => null)
         : Promise.resolve(null);
     void blocksPromise.then((blocks) => {
       if (controller.signal.aborted) return;
@@ -249,8 +256,35 @@ export function DocxReaderView({
     });
     return () => {
       controller.abort();
+      void engineClient.requestCancel(requestId).catch(() => {});
     };
   }, [docId, loadRetryNonce]);
+
+  // Search and print require all paragraphs. Use the existing sanitized asset
+  // only on explicit demand, never the partial DOM of the scrolling window.
+  useEffect(() => {
+    if (!docxBlocks || (!searchOpen && !printPending)) return;
+    const controller = new AbortController();
+    void engineClient.officeFetchDocxHtml(docId, { signal: controller.signal }).then((html) => {
+      if (controller.signal.aborted) return;
+      initialParagraphRef.current = activeParaRef.current;
+      initialScrollTopRef.current = undefined;
+      setRawHtml(html);
+      setDocxBlocks(null);
+    }).catch(() => {
+      if (!controller.signal.aborted) {
+        setPrintPending(false);
+        setLoadFailed(true);
+      }
+    });
+    return () => controller.abort();
+  }, [docId, docxBlocks, searchOpen, printPending]);
+
+  useEffect(() => {
+    if (!printPending || !articleRef.current || rawHtml === null) return;
+    setPrintPending(false);
+    printReaderArticle('office', window, docId);
+  }, [docId, printPending, rawHtml]);
 
   const docxHtmlWithMedia = useMemo(() => {
     if (!rawHtml) return '';
@@ -511,7 +545,7 @@ export function DocxReaderView({
             propertiesLabelKey: 'menu.document_properties',
           }
         : {}),
-      print: () => printReaderArticle('office'),
+      print: requestPrint,
     });
   }, [docId, docxWidthMode, onOpenProperties]);
 
@@ -556,7 +590,7 @@ export function DocxReaderView({
 
   // Keyboard shortcuts: Ctrl+F search, F3/Shift+F3 find step, Ctrl+P print, Ctrl++/-/0 zoom
   useEffect(() => {
-    return registerViewerKeyHandler((e, ctx) => {
+    return registerDocumentKeyHandler(docId, (e, ctx) => {
       if (ctx.mod && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSearchOpen(true);
@@ -570,7 +604,7 @@ export function DocxReaderView({
       }
       if (ctx.mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
-        printReaderArticle('office');
+        requestPrint();
         return true;
       }
       if (ctx.isEditable) return false;
@@ -599,7 +633,7 @@ export function DocxReaderView({
       }
       return false;
     });
-  }, [onZoomChange]);
+  }, [onZoomChange, requestPrint]);
 
   const closeToc = useCallback(() => {
     onToggleOutline(false);
@@ -758,6 +792,7 @@ export function DocxReaderView({
                         onSelectParagraph(item.paragraph_index);
                         if (docxBlocks && docxBlocks.length > 1) {
                           setJumpToPara(item.paragraph_index);
+                          setJumpSequence((n) => n + 1);
                         } else {
                           const target = scrollRef.current?.querySelector(
                             `#ov-p-${item.paragraph_index}`,
@@ -780,7 +815,7 @@ export function DocxReaderView({
         <div
           ref={scrollRef}
           onScroll={handleArticleScroll}
-          className="min-h-0 min-w-0 flex-1 overflow-auto bg-[var(--ov-surface)] p-6"
+          className={'min-h-0 min-w-0 flex-1 bg-[var(--ov-surface)] p-6 ' + (docxBlocks ? 'flex flex-col overflow-hidden' : 'overflow-auto')}
         >
           {loadFailed ? (
             <div
@@ -802,6 +837,16 @@ export function DocxReaderView({
               docId={docId}
               blocks={docxBlocks}
               jumpToParagraph={jumpToPara}
+              jumpSequence={jumpSequence}
+              articleStyle={articleStyle}
+              initialScrollTop={initialScrollTopRef.current}
+              onPosition={(el, article) => {
+                const para = findTopVisibleParagraph(collectParagraphNodes(article), el.getBoundingClientRect().top);
+                if (para != null) setActivePara(para);
+                onScrollPositionChangeRef.current?.({
+                  paragraphIndex: para ?? activeParaRef.current, scrollTop: Math.max(0, Math.round(el.scrollTop)),
+                });
+              }}
               className={`ov-office-doc mx-auto ${docxWidthClass} rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 shadow-sm`}
             />
           ) : rawHtml === null ? (
@@ -813,6 +858,7 @@ export function DocxReaderView({
               ref={articleRef}
               data-testid="docx-content-article"
               data-ov-print-root=""
+              data-ov-print-doc={docId}
               style={articleStyle}
               className={`ov-office-doc mx-auto ${docxWidthClass}${isLongDoc ? ' ov-office-long' : ''} overflow-x-auto rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 shadow-sm`}
               dangerouslySetInnerHTML={{ __html: docxHtmlWithMedia }}

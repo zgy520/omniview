@@ -8,6 +8,8 @@ import { WakeErrorPlaceholder } from '../components/ShellErrorBanner';
 import { EpubViewer } from '../components/EpubViewer';
 import { ImageViewer } from '../components/ImageViewer';
 import * as imageDirectoryCache from '../components/image/imageDirectoryCache';
+import { MarkdownChunkedView } from '../components/text/MarkdownChunkedView';
+import { DocxChunkedView } from '../components/office/DocxChunkedView';
 import { OfficeViewer } from '../components/OfficeViewer';
 import { PdfViewer } from '../components/PdfViewer';
 import { PdfPropertiesModal } from '../components/pdf/PdfPropertiesModal';
@@ -345,6 +347,26 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.getByTestId(`lazy-json-size-${recordsPath}`)).toHaveTextContent('8.6 MB');
     expect(screen.getByTestId('lazy-json-size-$.cut_string')).toHaveTextContent('391 KB');
     expect(screen.getByTestId('inline-limit-control')).toBeInTheDocument();
+    assertNoLayoutViolations();
+  });
+
+  it('keeps long content within both segmented readers', async () => {
+    const blocks = [{ block_id: 0, estimated_height_px: 500, line_start: 0, line_end: 1,
+      byte_start: 0, byte_end: 420, heading_offset: 0, elem_start: 0, elem_end: 1,
+      para_start: 0, para_end: 1 }];
+    const chunk = { block_start: 0, block_count: 1, render_epoch: 1, truncated: false,
+      html: '<pre>' + LONG_VALUE + '</pre>' };
+    vi.spyOn(engineClient, 'textMdIndex').mockResolvedValue({
+      blocks, headings: [], total_bytes: 420, total_lines: 1, render_epoch: 1, truncated: false,
+    });
+    vi.spyOn(engineClient, 'textMdRenderChunk').mockResolvedValue(chunk);
+    vi.spyOn(engineClient, 'officeRenderDocxChunk').mockResolvedValue(chunk);
+    await renderWithI18n(<div className="flex min-w-0">
+      <MarkdownChunkedView docId={1} />
+      <DocxChunkedView docId={2} blocks={blocks} />
+    </div>);
+    expect(await screen.findByTestId('md-chunk-0')).toHaveTextContent(LONG_VALUE);
+    expect(await screen.findByTestId('docx-chunk-0')).toHaveTextContent(LONG_VALUE);
     assertNoLayoutViolations();
   });
 

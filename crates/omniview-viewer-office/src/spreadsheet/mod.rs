@@ -913,6 +913,82 @@ impl SpreadsheetDoc {
         args: &SheetRangeArgs,
         cancel: &CancelToken,
     ) -> Result<SheetRangeResponse, AppError> {
+        self.read_projected_window(args, None, cancel)
+    }
+
+    pub(crate) fn project_sheet(
+        &self,
+        args: crate::ProjectSheetArgs,
+        cancel: &CancelToken,
+    ) -> Result<crate::SheetProjection, AppError> {
+        use view_transform::{ColumnFilter, SheetViewTransform, SortDirection};
+        check_range_cancel(cancel)?;
+        let cached = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_sheet_loaded(&mut guard, args.sheet_index, Some(cancel))?
+                .1
+        };
+        let (rows, _) = cached.cells.total_bounds();
+        if rows > 1_048_576 {
+            return Err(sheet_too_large());
+        }
+        let mut view = SheetViewTransform::identity(rows, args.freeze_rows);
+        let blocked_by_merge = args.sort_col.is_some()
+            && cached
+                .meta
+                .merges
+                .iter()
+                .any(|m| m.end_row > m.start_row && m.end_row >= args.freeze_rows);
+        if !blocked_by_merge {
+            view.sort_col = args.sort_col;
+            view.sort_dir = if args.descending {
+                SortDirection::Desc
+            } else {
+                SortDirection::Asc
+            };
+        }
+        for (col, needle) in args.filters {
+            view.filters.insert(
+                col,
+                ColumnFilter {
+                    contains: Some(needle),
+                    ..ColumnFilter::default()
+                },
+            );
+        }
+        view.rebuild_cancellable(
+            rows,
+            args.freeze_rows,
+            &cached.meta.hidden_rows,
+            &cached.meta.merges,
+            |r, c| {
+                let pos = (r as u32, c as u32);
+                let Some((_, cell)) = cached
+                    .cells
+                    .entries_from(pos.0, pos.1)
+                    .first()
+                    .filter(|(key, _)| *key == pos)
+                else {
+                    return String::new();
+                };
+                let xf = cached.meta.cell_xf.get(&(r, c)).copied().unwrap_or(0) as usize;
+                cell.format(self.wb_meta.xf_numfmts.get(xf), self.wb_meta.is_date_1904)
+                    .0
+            },
+            cancel,
+        )?;
+        Ok(crate::SheetProjection {
+            row_map: view.into_rows(),
+            blocked_by_merge,
+        })
+    }
+
+    pub(crate) fn read_projected_window(
+        &self,
+        args: &SheetRangeArgs,
+        projection: Option<&[u32]>,
+        cancel: &CancelToken,
+    ) -> Result<SheetRangeResponse, AppError> {
         let SheetRangeArgs {
             sheet_index,
             row_start,
@@ -924,7 +1000,7 @@ impl SpreadsheetDoc {
         check_range_cancel(cancel)?;
         let (sheet_name, cached, epoch) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let (name, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index, None)?;
+            let (name, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index, Some(cancel))?;
             (name, cached, guard.epoch)
         };
         let sheet_formulas = if include_formulas {
@@ -954,6 +1030,17 @@ impl SpreadsheetDoc {
         };
 
         let (total_rows, total_cols) = cached.cells.total_bounds();
+        if let Some(map) = projection {
+            if map.len() > MAX_READ_RANGE_ROWS
+                || map.len() > row_count
+                || row_start.saturating_add(map.len()) > total_rows
+                || map.iter().any(|&r| r as usize >= total_rows)
+            {
+                return Err(AppError::internal("invalid_projected_rows"));
+            }
+        }
+        let physical = |v: usize| projection.map_or(v, |map| map[v - row_start] as usize);
+        let row_count = projection.map_or(row_count, <[u32]>::len);
         let row_end =
             (row_start.saturating_add(row_count.min(MAX_READ_RANGE_ROWS))).min(total_rows);
         let col_end =
@@ -967,7 +1054,8 @@ impl SpreadsheetDoc {
         let mut local_styles: Vec<SheetCellStyle> =
             vec![self.wb_meta.styles.first().cloned().unwrap_or_default()];
 
-        for r in row_start..row_end {
+        for view_row in row_start..row_end {
+            let r = physical(view_row);
             check_range_cancel(cancel)?;
             let mut used = cached
                 .cells
@@ -1008,7 +1096,7 @@ impl SpreadsheetDoc {
                     if let Some(f_str) = f_range.get(r as u32, c as u32) {
                         if !f_str.is_empty() {
                             formulas.push(SheetFormulaCell {
-                                row: r,
+                                row: view_row,
                                 col: c,
                                 formula: if f_str.starts_with('=') {
                                     f_str.to_string()
@@ -1029,27 +1117,44 @@ impl SpreadsheetDoc {
             .map(|c| cached.meta.col_widths.get(&c).copied().unwrap_or(0))
             .collect();
         let row_heights: Vec<u16> = (row_start..row_end)
-            .map(|r| cached.meta.row_heights.get(&r).copied().unwrap_or(0))
+            .map(|r| {
+                cached
+                    .meta
+                    .row_heights
+                    .get(&physical(r))
+                    .copied()
+                    .unwrap_or(0)
+            })
             .collect();
         let hidden_cols: Vec<usize> = (col_start..col_end)
             .filter(|c| cached.meta.hidden_cols.contains(c))
             .collect();
         let hidden_rows: Vec<usize> = (row_start..row_end)
-            .filter(|r| cached.meta.hidden_rows.contains(r))
+            .filter(|r| cached.meta.hidden_rows.contains(&physical(*r)))
             .collect();
 
+        let positions = projection.map(|map| {
+            map.iter()
+                .enumerate()
+                .map(|(i, &row)| (row as usize, row_start + i))
+                .collect::<HashMap<_, _>>()
+        });
         let merges = cached
             .meta
             .merges
             .iter()
-            .filter(|m| {
+            .filter_map(|m| {
+                let mut m = m.clone();
+                if let Some(pos) = &positions {
+                    m.start_row = *pos.get(&m.start_row)?;
+                    m.end_row = *pos.get(&m.end_row)?;
+                }
                 let in_win_row = m.end_row >= row_start && m.start_row < row_end;
                 let in_win_col = m.end_col >= col_start && m.start_col < col_end;
                 let in_frozen_row = m.start_row < cached.meta.freeze_rows.max(1);
                 let in_frozen_col = m.start_col < cached.meta.freeze_cols;
-                (in_win_row || in_frozen_row) && (in_win_col || in_frozen_col)
+                ((in_win_row || in_frozen_row) && (in_win_col || in_frozen_col)).then_some(m)
             })
-            .cloned()
             .collect();
 
         Ok(SheetRangeResponse {
@@ -2076,6 +2181,43 @@ mod tests {
             uri: ResourceUri::parse("file:///D:/offices/sparse2.xlsx").expect("uri"),
             bytes: cursor.into_inner(),
         })
+    }
+
+    #[test]
+    fn projection_reads_cold_rows_and_returns_view_order_without_mutating_cells() {
+        let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="1"><c r="A1"><v>20</v></c></row>
+        <row r="2"><c r="A2"><v>30</v></c></row>
+        <row r="402"><c r="A402"><v>10</v></c></row></sheetData></worksheet>"#;
+        let doc = SpreadsheetDoc::open(build_xlsx_with_sheets(&[sheet], &[])).unwrap();
+        let cancel = CancelToken::new();
+        let args = || crate::ProjectSheetArgs {
+            sheet_index: 0,
+            freeze_rows: 0,
+            sort_col: Some(0),
+            descending: false,
+            filters: vec![(0, "0".into())],
+        };
+        let projection = doc.project_sheet(args(), &cancel).unwrap();
+        assert_eq!(projection.row_map, [401, 0, 1]);
+        let window = SheetRangeArgs {
+            sheet_index: 0,
+            row_start: 0,
+            row_count: 3,
+            col_start: 0,
+            col_count: 1,
+            include_formulas: false,
+        };
+        let view = doc
+            .read_projected_window(&window, Some(&projection.row_map), &cancel)
+            .unwrap();
+        assert_eq!(view.rows, [["10"], ["20"], ["30"]]);
+        assert_eq!(doc.read_window(&window, &cancel).unwrap().rows[0][0], "20");
+        assert!(doc
+            .read_projected_window(&window, Some(&[402]), &cancel)
+            .is_err());
+        cancel.cancel();
+        assert!(doc.project_sheet(args(), &cancel).is_err());
     }
 
     #[test]

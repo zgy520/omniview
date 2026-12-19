@@ -1099,6 +1099,7 @@
     "sort_reset": "Zurücksetzen",
     "filter_placeholder": "Spalte filtern...",
     "filter_visible_count": "{visible}/{total} Zeilen",
+    "filtered_hit": "Die Zielzeile ist durch den Filter ausgeblendet.",
     "sort_blocked_merge": "Sortieren nicht möglich: verbundene Zellen über Datenzeilen.",
     "pptx_overview_title": "Folienübersicht",
     "pptx_overview_filter": "Folien filtern…",

@@ -43,6 +43,12 @@ const HARD_RESERVED = new Set<string>([
   'Enter',
 ]);
 
+function isReserved(combo: string): boolean {
+  return HARD_RESERVED.has(combo) ||
+    (!/^(Ctrl|Alt)\+/.test(combo) && !/^F([1-9]|12)$/.test(combo)) ||
+    /^(Ctrl\+(Shift\+)?(Tab|[1-9]|[ACVXYZ]|Arrow\w+)|Alt\+Arrow\w+|F10|F11)$/i.test(combo);
+}
+
 const MODIFIER_ONLY_KEYS = new Set(['Control', 'Alt', 'Shift', 'Meta', 'AltGraph']);
 
 const KEY_CODE_ALIASES: Record<string, string> = {
@@ -114,7 +120,7 @@ export function detectShortcutConflict(
   combo: string,
   overrides: ShortcutOverrides,
 ): ShortcutConflict | null {
-  if (HARD_RESERVED.has(combo)) {
+  if (isReserved(combo)) {
     return { kind: 'reserved' };
   }
   const normalized = combo.toLowerCase();
@@ -134,7 +140,7 @@ export function parseShortcutOverrides(raw: unknown): ShortcutOverrides {
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (!VALID_ACTION_IDS.has(k) || typeof v !== 'string') continue;
     const trimmed = v.trim();
-    if (!trimmed || trimmed.length > 40 || HARD_RESERVED.has(trimmed)) continue;
+    if (!trimmed || trimmed.length > 40 || isReserved(trimmed)) continue;
     out[k as CustomShortcutActionId] = trimmed;
   }
   return out;
@@ -146,6 +152,6 @@ export function matchesActionShortcut(
   overrides: ShortcutOverrides,
 ): boolean {
   const pressed = formatShortcutFromEvent(event);
-  if (!pressed) return false;
+  if (!pressed || isReserved(pressed)) return false;
   return pressed.toLowerCase() === getEffectiveShortcut(actionId, overrides).toLowerCase();
 }

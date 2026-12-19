@@ -1099,6 +1099,7 @@
     "sort_reset": "元の順",
     "filter_placeholder": "列を絞り込む...",
     "filter_visible_count": "{visible}/{total} 行",
+    "filtered_hit": "対象の行はフィルターで非表示になっています。",
     "sort_blocked_merge": "並べ替えできません：データ行に結合セルがあります。",
     "pptx_overview_title": "スライド一覧",
     "pptx_overview_filter": "スライドを絞り込み…",

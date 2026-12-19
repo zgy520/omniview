@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  chunkOffsets,
+  chunkWindowAt,
   computeChunkWindow,
   EpochChunkCache,
 } from '../utils/docChunkWindow';
@@ -31,6 +33,18 @@ describe('C1 core utilities (MD-02, DOC-01, XLS-02, XLS-03)', () => {
     const end = computeChunkWindow(items, 950, 200, 1);
     expect(end.end).toBe(10);
     expect(end.bottomSpacerPx).toBe(0);
+  });
+
+  it('uses measured heights at exact block boundaries and clamps after the end', () => {
+    const items = [5, 9, 16].map((block_id) => ({ block_id, estimated_height_px: 100 }));
+    const offsets = chunkOffsets(items, new Map([[5, 330], [9, 40]]));
+    expect(chunkWindowAt(offsets, 330, 39, 0)).toEqual({
+      start: 1, end: 2, topSpacerPx: 330, bottomSpacerPx: 100,
+    });
+    expect(chunkWindowAt(offsets, 900, 10, 0)).toEqual({
+      start: 2, end: 3, topSpacerPx: 370, bottomSpacerPx: 0,
+    });
+    expect(computeChunkWindow([], 10, 10).end).toBe(0);
   });
 
   it('evicts oldest chunks under LRU byte budget and fences stale render_epoch writes', () => {

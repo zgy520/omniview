@@ -179,6 +179,7 @@ export function EpubViewer({
   }>({});
 
   const nav = useEpubNavigation({
+    docId: tab.doc_id,
     view,
     pos,
     book,

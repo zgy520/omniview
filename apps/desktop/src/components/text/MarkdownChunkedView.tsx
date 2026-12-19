@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { engineClient } from '../../services/engineClient';
+import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import type { MdDocumentIndexResponse } from '../../types/text';
-import { computeChunkWindow, EpochChunkCache } from '../../utils/docChunkWindow';
+import { useChunkLayout, useChunkWindow } from '../../hooks/useChunkWindow';
 
 export interface MarkdownChunkedViewProps {
   docId: number;
@@ -28,23 +28,22 @@ export function MarkdownChunkedView({
   const [index, setIndex] = useState<MdDocumentIndexResponse | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(720);
-  const [cacheVersion, setCacheVersion] = useState(0);
+
   const [loadError, setLoadError] = useState(false);
-  const cacheRef = useRef<EpochChunkCache>(new EpochChunkCache(0));
-  const inFlightRef = useRef<Set<number>>(new Set());
+  const blocks = useMemo(() => index?.blocks ?? [], [index]);
 
   useEffect(() => {
     let cancelled = false;
     setIndex(null);
     setLoadError(false);
-    inFlightRef.current.clear();
+    const id = nextEngineRequestId();
+    let done = false;
     void engineClient
-      .textMdIndex(docId, targetChunkBytes)
+      .textMdIndex(docId, targetChunkBytes, id)
       .then((res) => {
         if (cancelled) return;
-        cacheRef.current.resetEpoch(Number(res.render_epoch));
+        done = true;
         setIndex(res);
-        setCacheVersion((v) => v + 1);
         onIndexReady?.(res);
       })
       .catch(() => {
@@ -52,6 +51,7 @@ export function MarkdownChunkedView({
       });
     return () => {
       cancelled = true;
+      if (!done) void engineClient.requestCancel(id).catch(() => {});
     };
   }, [docId, targetChunkBytes, onIndexReady]);
 
@@ -70,55 +70,32 @@ export function MarkdownChunkedView({
     return undefined;
   }, []);
 
+  const { offsets, measure, windowRange } = useChunkLayout(blocks, scrollTop, viewportH);
+
   useEffect(() => {
     if (jumpToBlockId === null || jumpToBlockId === undefined || !index) return;
     const el = scrollerRef.current;
     if (!el) return;
-    let offset = 0;
     for (let i = 0; i < index.blocks.length; i++) {
       if (index.blocks[i].block_id === jumpToBlockId) {
-        el.scrollTop = offset;
-        setScrollTop(offset);
+        el.scrollTop = offsets[i];
+        setScrollTop(offsets[i]);
         break;
       }
-      offset += Math.max(1, index.blocks[i].estimated_height_px);
     }
   }, [jumpToBlockId, index]);
 
-  const windowRange = useMemo(
-    () =>
-      index
-        ? computeChunkWindow(index.blocks, scrollTop, viewportH, 2)
-        : { start: 0, end: 0, topSpacerPx: 0, bottomSpacerPx: 0 },
-    [index, scrollTop, viewportH],
-  );
-
-  useEffect(() => {
-    if (!index || windowRange.end <= windowRange.start) return;
-    const epoch = Number(index.render_epoch);
-    let cancelled = false;
-    for (let i = windowRange.start; i < windowRange.end; i++) {
-      const blockId = index.blocks[i].block_id;
-      if (cacheRef.current.get(blockId, epoch) !== null) continue;
-      if (inFlightRef.current.has(i)) continue;
-      inFlightRef.current.add(i);
-      void engineClient
-        .textMdRenderChunk(docId, i, 1, epoch)
-        .then((res) => {
-          inFlightRef.current.delete(i);
-          if (cancelled || Number(res.render_epoch) !== epoch) return;
-          if (cacheRef.current.set(blockId, res.html, epoch)) {
-            setCacheVersion((v) => v + 1);
-          }
-        })
-        .catch(() => {
-          inFlightRef.current.delete(i);
-        });
+  const epoch = Number(index?.render_epoch ?? 0);
+  const fetchBlock = useCallback(async (i: number, id: number) => {
+    const res = await engineClient.textMdRenderChunk(docId, i, 1, epoch, id);
+    if (Number(res.render_epoch) !== epoch || res.block_start !== i || res.block_count !== 1) {
+      throw new Error('md_chunk_mismatch');
     }
-    return () => {
-      cancelled = true;
-    };
-  }, [docId, index, windowRange.start, windowRange.end]);
+    return res.html;
+  }, [docId, epoch]);
+  const { cache, version, failed, retry } = useChunkWindow(
+    blocks, epoch, windowRange.start, windowRange.end, fetchBlock,
+  );
 
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     setScrollTop(e.currentTarget.scrollTop);
@@ -153,14 +130,21 @@ export function MarkdownChunkedView({
       {index && (
         <div
           role="article"
-          data-cache-version={cacheVersion}
+          data-cache-version={version}
           className="ov-md-body min-w-0"
         >
           {windowRange.topSpacerPx > 0 && (
             <div style={{ height: `${windowRange.topSpacerPx}px` }} aria-hidden="true" />
           )}
           {index.blocks.slice(windowRange.start, windowRange.end).map((block) => {
-            const html = cacheRef.current.get(block.block_id, Number(index.render_epoch));
+            const html = cache.get(block.block_id);
+            if (failed.has(block.block_id)) {
+              return (
+                <button key={block.block_id} type="button" className="ov-btn-ghost" onClick={() => retry(block.block_id)}>
+                  {t('office_viewer.retry')}
+                </button>
+              );
+            }
             if (html === null) {
               return (
                 <div
@@ -174,9 +158,11 @@ export function MarkdownChunkedView({
             return (
               <div
                 key={block.block_id}
+                ref={measure}
+                data-chunk-id={block.block_id}
                 data-testid={`md-chunk-${block.block_id}`}
                 data-source-line={block.line_start}
-                className="min-w-0"
+                className="flow-root min-w-0"
                 dangerouslySetInnerHTML={{ __html: html }}
               />
             );

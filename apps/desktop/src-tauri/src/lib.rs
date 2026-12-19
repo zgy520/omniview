@@ -3,6 +3,7 @@ mod collation;
 mod commands;
 mod dpapi;
 mod explorer_preview;
+mod home_paste;
 mod host;
 mod hotkey;
 #[cfg(feature = "ipc-contract")]
@@ -246,6 +247,7 @@ pub fn run() {
             commands::doc::workspace_save,
             commands::doc::doc_open,
             commands::doc::doc_open_ephemeral,
+            home_paste::take_home_paste,
             commands::doc::doc_get_identity,
             commands::doc::doc_get_resource_status,
             commands::doc::doc_set_active,

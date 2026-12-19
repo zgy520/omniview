@@ -40,6 +40,12 @@ export type PptxSearchResponse = { hits: Array<PptxSearchHit>, total_hits: numbe
 
 export type OfficeDocumentInfo = { kind: OfficeKind, title: string, format_ext: string, has_complex_elements: boolean, complex_element_reasons: Array<string>, sheets: Array<SheetMeta>, docx_outline: Array<DocxOutlineItem>, docx_page_layout: DocxPageLayout | null, slide_count: number, slides: Array<PptxSlideSummary>, aspect_ratio: number, canvas_width: number, canvas_height: number, };
 
+export type ProjectSheetArgs = { sheet_index: number, freeze_rows: number, sort_col: number | null, descending: boolean, filters: Array<[number, string]>, };
+
+export type ProjectedRangeArgs = { window: SheetRangeArgs, physical_rows: Array<number>, };
+
+export type SheetProjection = { row_map: Array<number>, blocked_by_merge: boolean, };
+
 export type SheetRangeArgs = { sheet_index: number, row_start: number, row_count: number, col_start: number, col_count: number, include_formulas?: boolean, };
 
 export type GetSlideArgs = { slide_index: number, };
@@ -56,6 +62,8 @@ export type OfficeActionMap = {
   "office.get_info": { request: null; response: OfficeDocumentInfo };
   "office.docx_blocks": { request: null; response: Array<DocxBlockDescriptor> };
   "office.docx_render_chunk": { request: DocxRenderChunkArgs; response: DocxChunkRenderResult };
+  "office.project_sheet": { request: ProjectSheetArgs; response: SheetProjection };
+  "office.projected_range": { request: ProjectedRangeArgs; response: SheetRangeResponse };
   "office.sheet_range": { request: SheetRangeArgs; response: SheetRangeResponse };
   "office.get_slide": { request: GetSlideArgs; response: PptxSlideContent };
   "office.search_sheet": { request: SheetSearchArgs; response: SheetSearchResponse };

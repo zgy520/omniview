@@ -147,7 +147,7 @@ export function projectSheetRows(
     decorated.sort((a, b) => compareCellValues(a.val, b.val, desc) || a.idx - b.idx);
     for (const item of decorated) rowMap.push(item.physRow);
   } else {
-    rowMap.push(...dataRows);
+    for (const row of dataRows) rowMap.push(row);
   }
 
   const physicalToView = new Map<number, number>();

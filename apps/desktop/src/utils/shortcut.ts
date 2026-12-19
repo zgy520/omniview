@@ -1,3 +1,5 @@
+import { useAppStore } from '../store/appStore';
+
 /** Default snapshot shortcut; the desktop shell holds the same value as its hotkey default. */
 export const DEFAULT_SNAPSHOT_SHORTCUT = 'Alt+Shift+S';
 
@@ -285,6 +287,19 @@ export function registerShellKeyHandlers(handlers: ShellKeyHandlers): () => void
       syncDispatcherListeners();
     }
   };
+}
+
+// Sections within a viewer retain their LIFO order. Only the focused
+// document may consume a viewer command when two panes are mounted.
+export function registerDocumentKeyHandler(docId: number | undefined, handler: KeyHandler): () => void {
+  return registerViewerKeyHandler((event, ctx) => {
+    const state = useAppStore.getState();
+    if (state.secondaryDocId !== null && docId !== undefined) {
+      const focused = state.focusedPane === 'secondary' ? state.secondaryDocId : state.activeDocId;
+      if (docId !== focused) return false;
+    }
+    return handler(event, ctx);
+  });
 }
 
 /**

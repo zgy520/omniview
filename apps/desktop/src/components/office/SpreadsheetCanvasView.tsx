@@ -9,7 +9,7 @@ import {
   isZoomOutShortcut,
   isZoomResetShortcut,
   registerDismissible,
-  registerViewerKeyHandler,
+  registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
 import {
@@ -48,11 +48,7 @@ import {
   type ChunkCoord,
   type NormalizedSelection,
 } from './spreadsheetCache';
-import {
-  projectSheetRows,
-  type ColumnFilter,
-  type SortDirection,
-} from './spreadsheetViewTransform';
+import type { SortDirection } from './spreadsheetViewTransform';
 import { SheetPrintModal } from './SheetPrintModal';
 
 const DEFAULT_ROW_H = 26;
@@ -225,16 +221,27 @@ export function SpreadsheetCanvasView({
   const deferredFormulas = info.format_ext === 'xlsx' || info.format_ext === 'xlsm';
   const normSel = useMemo(() => normalizeSelection(selection), [selection]);
 
-  const sheetKey = `${docId}:${sheetIndex}`;
-  if (chunkCacheRef.current.reset(docId, sheetIndex) || sheetKeyRef.current !== sheetKey) {
+  const [projection, setProjection] = useState<{
+    sheet: number; id: number; rowMap: number[]; blockedByMerge: boolean;
+  } | null>(null);
+  const [projectionError, setProjectionError] = useState(false);
+  const [hiddenHit, setHiddenHit] = useState(false);
+  const projectedRows = projection?.sheet === sheetIndex ? projection : null;
+  const physicalRow = useCallback((row: number) => projectedRows?.rowMap[row] ?? row, [projectedRows]);
+  const viewRow = useCallback((row: number) => projectedRows ? projectedRows.rowMap.indexOf(row) : row, [projectedRows]);
+  const sheetKey = [docId, sheetIndex, projectedRows?.id ?? 0].join(':');
+  const switchedSheet = chunkCacheRef.current.reset(docId, sheetIndex);
+  if (switchedSheet || sheetKeyRef.current !== sheetKey) {
+    chunkCacheRef.current.clear();
     sheetKeyRef.current = sheetKey;
     inFlightRef.current.clear();
     copySeqRef.current += 1;
-    if (sortCol !== null || sortDir !== 'none') {
+    if (switchedSheet && projection) setProjection(null);
+    if (switchedSheet && (sortCol !== null || sortDir !== 'none')) {
       setSortCol(null);
       setSortDir('none');
     }
-    if (Object.keys(colFilterTexts).length > 0) {
+    if (switchedSheet && Object.keys(colFilterTexts).length > 0) {
       setColFilterTexts({});
     }
   }
@@ -280,7 +287,7 @@ export function SpreadsheetCanvasView({
     [nativeRowHeights, hiddenRows, zoom],
   );
 
-  const freezeRows =
+  const sourceFreezeRows =
     freezeOverride === false
       ? 0
       : freezeOverride === true
@@ -290,9 +297,16 @@ export function SpreadsheetCanvasView({
           : initialFreezeHeader
             ? 1
             : 0;
+  const freezeRows = useMemo(() => {
+    if (!projectedRows) return sourceFreezeRows;
+    let count = 0;
+    while (count < projectedRows.rowMap.length && projectedRows.rowMap[count] < sourceFreezeRows) count++;
+    return count;
+  }, [sourceFreezeRows, projectedRows]);
   const freezeCols = freezeOverride === false ? 0 : (sheetMeta?.freezeCols ?? 0);
   const freezeActive = freezeRows > 0 || freezeCols > 0;
-  const totalRows = sheetMeta?.totalRows ?? info.sheets[sheetIndex]?.row_count ?? 0;
+  const sourceRows = sheetMeta?.totalRows ?? info.sheets[sheetIndex]?.row_count ?? 0;
+  const totalRows = projectedRows?.rowMap.length ?? sourceRows;
   const totalCols = sheetMeta?.totalCols ?? info.sheets[sheetIndex]?.col_count ?? 0;
 
   // Measure outer stage container
@@ -346,57 +360,54 @@ export function SpreadsheetCanvasView({
     [sortCol, sortDir, colFilterTexts],
   );
 
-  const projectedRows = useMemo(() => {
-    if (!hasActiveTransform || totalRows === 0) return null;
-    const filters: Record<number, ColumnFilter> = {};
-    for (const [colKey, rawText] of Object.entries(colFilterTexts)) {
-      const trimmed = rawText.trim();
-      if (trimmed.length > 0) {
-        filters[Number(colKey)] = { contains: trimmed };
-      }
-    }
-    const baseChunk = chunkCacheRef.current.getChunk(0, 0);
-    const merges: readonly SheetMergeRange[] = baseChunk?.merges ?? [];
-    const getCell = (r: number, c: number): string => {
-      const chunk = chunkCacheRef.current.getChunk(
-        Math.floor(r / CHUNK_ROWS),
-        Math.floor(c / CHUNK_COLS),
-      );
-      return chunk ? readCellFromRange(chunk, r, c).text : '';
+  // All cached windows and selections use view coordinates. Convert to file
+  // coordinates only at formula, search, address and persistence boundaries.
+  const projectionRef = useRef(projectedRows);
+  projectionRef.current = projectedRows;
+  useEffect(() => {
+    setProjectionError(false);
+    setHiddenHit(false);
+    const apply = (next: typeof projectedRows) => {
+      const previous = projectionRef.current;
+      setProjection(next);
+      setSelection((old) => {
+        const physical = previous?.rowMap[old.startRow] ?? old.startRow;
+        const row = next ? Math.max(0, next.rowMap.indexOf(physical)) : physical;
+        return { ...old, startRow: row, endRow: row };
+      });
+      setHiddenRows(new Set());
+      setNativeRowHeights({});
+      setRowStart(0);
+      if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
     };
-    void paintTick;
-    return projectSheetRows(
-      totalRows,
-      { sortCol, sortDir, filters, freezeRows },
-      hiddenRows,
-      merges,
-      getCell,
-    );
-  }, [hasActiveTransform, totalRows, colFilterTexts, sortCol, sortDir, freezeRows, hiddenRows, paintTick]);
+    if (!hasActiveTransform) {
+      if (projectionRef.current) apply(null);
+      return;
+    }
+    if (!sourceRows) return;
+    let live = true;
+    const requestId = nextEngineRequestId();
+    const timer = window.setTimeout(() => {
+      void engineClient.officeProjectSheet(docId, {
+        sheet_index: sheetIndex, freeze_rows: sourceFreezeRows,
+        sort_col: sortDir === 'none' ? null : sortCol, descending: sortDir === 'desc',
+        filters: Object.entries(colFilterTexts).filter(([, v]) => v.trim())
+          .map(([col, v]) => [Number(col), v.trim()] as [number, string]),
+      }, requestId).then((result) => {
+        if (live) apply({ sheet: sheetIndex, id: requestId, rowMap: result.row_map, blockedByMerge: result.blocked_by_merge });
+      }).catch(() => { if (live) setProjectionError(true); });
+    }, 100);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+      void engineClient.requestCancel(requestId).catch(() => {});
+    };
+  }, [docId, sheetIndex, hasActiveTransform, sortCol, sortDir, colFilterTexts, sourceFreezeRows, sourceRows, rangeRetryNonce]);
 
   const visRows = useMemo(() => {
     const out: { row: number; y: number; h: number; frozen: boolean }[] = [];
     let curY = headerH;
-    if (projectedRows && !projectedRows.blockedByMerge) {
-      const map = projectedRows.rowMap;
-      const frozenCount = Math.min(freezeRows, map.length);
-      for (let i = 0; i < frozenCount && curY < viewportSize.h; i += 1) {
-        const phys = map[i];
-        const rh = getRowHeight(phys);
-        if (rh <= 0) continue;
-        out.push({ row: phys, y: curY, h: rh, frozen: true });
-        curY += rh;
-      }
-      const bodyStart = Math.max(rowStart, frozenCount);
-      for (let i = bodyStart; i < map.length && curY < viewportSize.h; i += 1) {
-        const phys = map[i];
-        const rh = getRowHeight(phys);
-        if (rh <= 0) continue;
-        out.push({ row: phys, y: curY, h: rh, frozen: false });
-        curY += rh;
-      }
-      return out;
-    }
+    if (projectedRows && totalRows === 0) return out;
     for (let r = 0; r < Math.min(freezeRows, totalRows || freezeRows) && curY < viewportSize.h; r += 1) {
       const rh = getRowHeight(r);
       if (rh <= 0) continue;
@@ -560,14 +571,19 @@ export function SpreadsheetCanvasView({
       if (cached) {
         return Promise.resolve(cached);
       }
-      const expectedSheetKey = `${docId}:${sheetIndex}`;
+      const expectedSheetKey = sheetKey;
       const k = `${expectedSheetKey}:${cr}:${cc}`;
       const existing = inFlightRef.current.get(k);
       if (existing) {
         return existing;
       }
-      const req = engineClient
-        .officeSheetRange(
+      const request = projectedRows
+        ? engineClient.officeProjectedRange(docId, {
+            window: { sheet_index: sheetIndex, row_start: cr * CHUNK_ROWS, row_count: CHUNK_ROWS,
+              col_start: cc * CHUNK_COLS, col_count: CHUNK_COLS, include_formulas: !deferredFormulas },
+            physical_rows: projectedRows.rowMap.slice(cr * CHUNK_ROWS, (cr + 1) * CHUNK_ROWS),
+          })
+        : engineClient.officeSheetRange(
           docId,
           sheetIndex,
           cr * CHUNK_ROWS,
@@ -575,7 +591,8 @@ export function SpreadsheetCanvasView({
           cc * CHUNK_COLS,
           CHUNK_COLS,
           deferredFormulas ? false : undefined,
-        )
+        );
+      const req = request
         .then((res) => {
           if (inFlightRef.current.get(k) === req) {
             inFlightRef.current.delete(k);
@@ -594,7 +611,7 @@ export function SpreadsheetCanvasView({
       inFlightRef.current.set(k, req);
       return req;
     },
-    [docId, sheetIndex, ingestChunk, deferredFormulas],
+    [docId, sheetIndex, ingestChunk, deferredFormulas, projectedRows, sheetKey],
   );
 
   // Fetch missing fixed chunks covering the active viewport, frozen panes,
@@ -645,7 +662,7 @@ export function SpreadsheetCanvasView({
     // Let the value paint first and coalesce arrow-key repeats before scanning a cold sheet.
     const timer = window.setTimeout(() => {
       pendingId = nextEngineRequestId();
-      void engineClient.officeCellFormula(docId, sheetIndex, selectedRow, selectedCol, pendingId)
+      void engineClient.officeCellFormula(docId, sheetIndex, physicalRow(selectedRow), selectedCol, pendingId)
         .then((text) => {
           pendingId = undefined;
           if (!live || sheetKeyRef.current !== sheetKey) return;
@@ -696,6 +713,7 @@ export function SpreadsheetCanvasView({
       return;
     }
 
+    if (projectedRows && totalRows === 0) return;
     const rowCap = Math.min(normSel.r1, normSel.r0 + 2000);
     const colCap = Math.min(normSel.c1, normSel.c0 + 200);
     const truncated = normSel.r1 - normSel.r0 > 2000 || normSel.c1 - normSel.c0 > 200;
@@ -810,12 +828,13 @@ export function SpreadsheetCanvasView({
       setRowStart(scrollRowStart);
       setColStart(scrollColStart);
       onStateChange({
-        ...(!extend ? { selectedRow: r, selectedCol: c } : {}), scrollRowStart, scrollColStart,
+        ...(!extend ? { selectedRow: physicalRow(r), selectedCol: c } : {}), scrollRowStart: physicalRow(scrollRowStart), scrollColStart,
       }, action);
     },
     [
       totalRows,
       totalCols,
+      physicalRow,
       rowStart,
       colStart,
       freezeRows,
@@ -968,7 +987,7 @@ export function SpreadsheetCanvasView({
         hiddenRows,
         hiddenCols,
       );
-      if (!local.uncertain) {
+      if (!local.uncertain || projectedRows) {
         edgeJumpSeqRef.current += 1;
         moveSelectionRef.current(local.row, local.col, extend);
         return;
@@ -1003,7 +1022,7 @@ export function SpreadsheetCanvasView({
 
   // Keyboard navigation + Ctrl+C + Ctrl+F + F3/Shift+F3 + Ctrl++/-/0 zoom + Ctrl+Arrow data edge
   useEffect(() => {
-    return registerViewerKeyHandler((e, ctx) => {
+    return registerDocumentKeyHandler(docId, (e, ctx) => {
       if (ctx.mod && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSearchOpen(true);
@@ -1186,15 +1205,18 @@ export function SpreadsheetCanvasView({
         });
         return;
       }
-      setSelection({ startRow: hit.row, startCol: hit.col, endRow: hit.row, endCol: hit.col });
-      setRowStart(scrollRowStart);
+      const row = viewRow(hit.row);
+      setHiddenHit(row < 0);
+      if (row < 0) return;
+      setSelection({ startRow: row, startCol: hit.col, endRow: row, endCol: hit.col });
+      setRowStart(Math.max(0, row - 2));
       setColStart(scrollColStart);
       onStateChange(
         { selectedRow: hit.row, selectedCol: hit.col, scrollRowStart, scrollColStart },
         action,
       );
     },
-    [applySheetSwitch, docId, onStateChange, progress, sheetIndex],
+    [applySheetSwitch, docId, onStateChange, progress, sheetIndex, viewRow],
   );
 
   // Execute search via Rust engine (serial & progressive across visible sheets).
@@ -1448,7 +1470,7 @@ export function SpreadsheetCanvasView({
         ctx.fillRect(0, vr.y, rowGutter, vr.h);
         ctx.fillStyle = muted;
         ctx.textAlign = 'center';
-        ctx.fillText(String(vr.row + 1), rowGutter / 2, vr.y + vr.h / 2);
+        ctx.fillText(String(physicalRow(vr.row) + 1), rowGutter / 2, vr.y + vr.h / 2);
       }
 
       // Batched gridlines
@@ -1552,7 +1574,7 @@ export function SpreadsheetCanvasView({
             ctx.fillStyle = 'rgba(37, 99, 235, 0.14)';
             ctx.fillRect(vc.x, vr.y, cellW, cellH);
           }
-          if (activeHit && activeHit.row === vr.row && activeHit.col === vc.col) {
+          if (activeHit && activeHit.row === physicalRow(vr.row) && activeHit.col === vc.col) {
             ctx.fillStyle = 'rgba(250, 204, 21, 0.35)';
             ctx.fillRect(vc.x, vr.y, cellW, cellH);
           }
@@ -1823,7 +1845,7 @@ export function SpreadsheetCanvasView({
           : { startRow: hit.row, startCol: hit.col, endRow: hit.row, endCol: hit.col },
       );
       if (!e.shiftKey) {
-        onStateChange({ selectedRow: hit.row, selectedCol: hit.col });
+        onStateChange({ selectedRow: physicalRow(hit.row), selectedCol: hit.col });
       }
     }
   }
@@ -1846,7 +1868,7 @@ export function SpreadsheetCanvasView({
 
     const nextCol = totalCols > 0 ? colGeometry.colAtOffset(el.scrollLeft) : 0;
     setColStart((prev) => (prev === nextCol ? prev : nextCol));
-    onStateChange({ scrollRowStart: nextRow, scrollColStart: nextCol });
+    onStateChange({ scrollRowStart: physicalRow(nextRow), scrollColStart: nextCol });
   }
 
   function handleGridWheel(e: React.WheelEvent<HTMLDivElement>) {
@@ -1867,18 +1889,22 @@ export function SpreadsheetCanvasView({
   }
 
   function commitNameBox() {
-    const parsed = parseA1Reference(nameBoxInput, totalRows, totalCols);
+    const parsed = parseA1Reference(nameBoxInput, sourceRows, totalCols);
     setNameBoxEditing(false);
     if (!parsed) return;
-    setSelection(parsed);
-    const nextRowStart = Math.max(0, parsed.startRow - Math.max(freezeRows, 2));
+    const startRow = viewRow(parsed.startRow);
+    const endRow = viewRow(parsed.endRow);
+    setHiddenHit(startRow < 0 || endRow < 0);
+    if (startRow < 0 || endRow < 0) return;
+    setSelection({ ...parsed, startRow, endRow });
+    const nextRowStart = Math.max(0, startRow - Math.max(freezeRows, 2));
     const nextColStart = Math.max(0, parsed.startCol - Math.max(freezeCols, 1));
     setRowStart(nextRowStart);
     setColStart(nextColStart);
     onStateChange({
       selectedRow: parsed.startRow,
       selectedCol: parsed.startCol,
-      scrollRowStart: nextRowStart,
+      scrollRowStart: physicalRow(nextRowStart),
       scrollColStart: nextColStart,
     });
   }
@@ -1965,7 +1991,7 @@ export function SpreadsheetCanvasView({
 
   const fmtRows = new Intl.NumberFormat(i18n.language).format(totalRows);
   const fmtCols = new Intl.NumberFormat(i18n.language).format(totalCols);
-  const cellRefLabel = `${colIndexToLetters(selectedCol)}${selectedRow + 1}`;
+  const cellRefLabel = `${colIndexToLetters(selectedCol)}${physicalRow(selectedRow) + 1}`;
   const isMultiSelected = normSel.r0 !== normSel.r1 || normSel.c0 !== normSel.c1;
 
   return (
@@ -2103,7 +2129,7 @@ export function SpreadsheetCanvasView({
               >
                 {t('office_viewer.filter_visible_count', {
                   visible: projectedRows.rowMap.length,
-                  total: totalRows,
+                  total: sourceRows,
                 })}
               </span>
             )}
@@ -2121,6 +2147,7 @@ export function SpreadsheetCanvasView({
             </button>
           </>
         )}
+        {hiddenHit && <span role="status">{t('office_viewer.filtered_hit')}</span>}
         {projectedRows?.blockedByMerge && (
           <span
             data-testid="office-sort-blocked-merge"
@@ -2389,7 +2416,7 @@ export function SpreadsheetCanvasView({
         </span>
       </ViewerStatusItems>
 
-      {rangeError && (
+      {(rangeError || projectionError) && (
         <div
           data-testid="office-range-error"
           className="flex shrink-0 items-center gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1.5 text-xs"

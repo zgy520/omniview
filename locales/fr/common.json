@@ -1099,6 +1099,7 @@
     "sort_reset": "Réinitialiser",
     "filter_placeholder": "Filtrer colonne...",
     "filter_visible_count": "{visible}/{total} lignes",
+    "filtered_hit": "La ligne recherchée est masquée par le filtre.",
     "sort_blocked_merge": "Tri impossible : des cellules fusionnées couvrent plusieurs lignes.",
     "pptx_overview_title": "Aperçu des diapositives",
     "pptx_overview_filter": "Filtrer les diapositives…",

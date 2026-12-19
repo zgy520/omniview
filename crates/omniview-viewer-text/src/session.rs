@@ -7,6 +7,7 @@ use crate::index::{
     LargeTextStorage, SmallTextStorage, TextLineEnding, TextLineSlice, SMALL_FILE_THRESHOLD,
 };
 use crate::insights_port::{TextInsightsPort, TextSessionBridge};
+use crate::markdown::chunk::{self, MdDocumentIndex};
 use crate::markdown::{render_markdown_cancellable, MAX_IMAGE_PARENT_LEVELS};
 use crate::matcher::{FilterCombineMode, SearchMatcher};
 use crate::search::{
@@ -129,6 +130,22 @@ struct MarkdownPreview {
     has_more: bool,
 }
 
+// The parser needs a contiguous input, but only on explicit entry into segmented mode.
+// UTF-8 blocks are subsequently fetched from the existing random-access reader.
+const MAX_MD_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MD_SOURCE_LINES: usize = 250_000;
+
+struct IndexedMarkdown {
+    index: MdDocumentIndex,
+    target: usize,
+    source: MarkdownSource,
+}
+
+enum MarkdownSource {
+    Original(Arc<LargeTextStorage>, u64),
+    Decoded(String),
+}
+
 /// Rendered Markdown HTML for one content revision, served as raw bytes via `md-html`.
 struct CachedMarkdownHtml {
     content_rev: u64,
@@ -147,7 +164,7 @@ pub struct TextViewerSession {
     /// Bumped (under the storage write lock) on every change of the decoded content.
     content_rev: AtomicU64,
     markdown_html: Mutex<Option<CachedMarkdownHtml>>,
-    md_chunk_index: Mutex<Option<Arc<crate::markdown::chunk::MdDocumentIndex>>>,
+    md_chunk_index: Mutex<Option<Arc<IndexedMarkdown>>>,
     csv: Mutex<Option<Box<CsvIndex>>>,
     detected_encoding: String,
     is_markdown: bool,
@@ -865,6 +882,10 @@ impl TextViewerSession {
         self.content_rev.fetch_add(1, Ordering::AcqRel);
         *self.csv.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.markdown_html.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .md_chunk_index
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     fn content_appended(&self, old_size: u64) {
@@ -873,6 +894,10 @@ impl TextViewerSession {
             index.appended(rev, old_size);
         }
         *self.markdown_html.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .md_chunk_index
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// Rendered Markdown HTML of the current content, rendered once per content revision.
@@ -929,98 +954,159 @@ impl TextViewerSession {
         Ok(html)
     }
 
-    /// Reads up to `limit` leading lines in viewport-sized pages (the viewport is clamped to
-    /// `MAX_VIEWPORT_LINES`), restoring over-long lines so the preview is a faithful prefix.
-    fn load_markdown_source_for_chunk(&self) -> Result<(u64, String), AppError> {
+    fn indexed_markdown(
+        &self,
+        requested: Option<usize>,
+        cancel: &CancelToken,
+    ) -> Result<Arc<IndexedMarkdown>, AppError> {
+        let cancelled = || AppError::internal("markdown_index_cancelled");
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
         let rev = self.content_rev.load(Ordering::Acquire);
-        match &*storage {
-            TextStorage::Small(small) => Ok((rev, small.full_decoded_text())),
-            TextStorage::Large(_) => {
-                drop(storage);
-                let preview = self.read_markdown_preview_lines(LARGE_MD_PREVIEW_LINES)?;
-                Ok((rev, preview.text))
-            }
+        if let Some(cached) = self
+            .md_chunk_index
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|c| c.index.render_epoch == rev && requested.is_none_or(|n| n == c.target))
+        {
+            return Ok(Arc::clone(cached));
         }
+        let target = requested.unwrap_or(chunk::DEFAULT_MD_CHUNK_TARGET_BYTES);
+        let mut clipped = false;
+        let mut original = None;
+        let mut source = match &*storage {
+            TextStorage::Small(small) => {
+                let text = small.full_decoded_text();
+                drop(storage);
+                text
+            }
+            TextStorage::Large(large) => {
+                let large = Arc::clone(large);
+                let encoding = large.snapshot_stats().2;
+                let size = large.file_size();
+                drop(storage);
+                let limit = size.min(MAX_MD_SOURCE_BYTES as u64) as usize;
+                clipped = size > limit as u64;
+                let mut raw = Vec::with_capacity(limit);
+                while raw.len() < limit {
+                    if cancel.is_cancelled() {
+                        return Err(cancelled());
+                    }
+                    let n = (limit - raw.len()).min(64 * 1024);
+                    let page = large.read_range(raw.len() as u64, n)?;
+                    if page.len() != n {
+                        return Err(AppError::internal("markdown_short_read"));
+                    }
+                    raw.extend_from_slice(&page);
+                }
+                if encoding == "UTF-8" && std::str::from_utf8(&raw).is_ok() {
+                    let bom = if raw.starts_with(&[0xef, 0xbb, 0xbf]) {
+                        3
+                    } else {
+                        0
+                    };
+                    original = Some(MarkdownSource::Original(large, bom));
+                    let mut text = String::from_utf8(raw).map_err(|_| cancelled())?;
+                    text.drain(..bom as usize);
+                    text
+                } else {
+                    crate::encoding::decode_bytes(&raw, &encoding, true)
+                }
+            }
+        };
+        let limit = source.floor_char_boundary(MAX_MD_SOURCE_BYTES.min(source.len()));
+        let end = memchr::memchr_iter(b'\n', &source.as_bytes()[..limit])
+            .nth(MAX_MD_SOURCE_LINES)
+            .unwrap_or(limit);
+        clipped |= end < source.len();
+        source.truncate(end);
+        let mut index =
+            chunk::build_markdown_index(&source, target, rev, cancel).ok_or_else(cancelled)?;
+        if clipped {
+            // The last group might end inside an open fence, list or table.
+            if !index.truncated {
+                index.blocks.pop();
+            }
+            index.truncated = true;
+            index
+                .headings
+                .retain(|h| (h.block_id as usize) < index.blocks.len());
+        }
+        let entry = Arc::new(IndexedMarkdown {
+            index,
+            target,
+            source: original.unwrap_or(MarkdownSource::Decoded(source)),
+        });
+        let mut slot = self
+            .md_chunk_index
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if cancel.is_cancelled() || self.content_rev.load(Ordering::Acquire) != rev {
+            return Err(cancelled());
+        }
+        *slot = Some(Arc::clone(&entry));
+        Ok(entry)
     }
 
     pub fn md_index_args(
         &self,
         args: MdIndexArgs,
         ctx: &InvokeContext<'_>,
-    ) -> Result<crate::markdown::chunk::MdDocumentIndexResponse, AppError> {
-        let (rev, source) = self.load_markdown_source_for_chunk()?;
-        let target = args
-            .target_chunk_bytes
-            .unwrap_or(crate::markdown::chunk::DEFAULT_MD_CHUNK_TARGET_BYTES);
-        if let Some(existing) = self
-            .md_chunk_index
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .filter(|i| i.render_epoch == rev)
-        {
-            return Ok(existing.to_response());
-        }
-        let built = Arc::new(
-            crate::markdown::chunk::build_markdown_index(&source, target, rev, &ctx.cancel)
-                .ok_or_else(|| AppError::internal("markdown index cancelled"))?,
-        );
-        let resp = built.to_response();
-        if self.content_rev.load(Ordering::Acquire) == rev {
-            *self
-                .md_chunk_index
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = Some(built);
-        }
-        Ok(resp)
+    ) -> Result<chunk::MdDocumentIndexResponse, AppError> {
+        Ok(self
+            .indexed_markdown(
+                Some(
+                    args.target_chunk_bytes
+                        .unwrap_or(chunk::DEFAULT_MD_CHUNK_TARGET_BYTES),
+                ),
+                &ctx.cancel,
+            )?
+            .index
+            .to_response())
     }
 
     pub fn md_render_chunk_args(
         &self,
         args: MdRenderChunkArgs,
         ctx: &InvokeContext<'_>,
-    ) -> Result<crate::markdown::chunk::MdChunkRenderResult, AppError> {
-        let (rev, source) = self.load_markdown_source_for_chunk()?;
-        if args.render_epoch != rev {
-            return Err(AppError::internal("stale markdown render_epoch"));
+    ) -> Result<chunk::MdChunkRenderResult, AppError> {
+        let stale = || AppError::internal("markdown_stale_epoch");
+        if args.render_epoch != self.content_rev.load(Ordering::Acquire) {
+            return Err(stale());
         }
-        let index = {
-            let existing = self
-                .md_chunk_index
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-                .filter(|i| i.render_epoch == rev)
-                .cloned();
-            match existing {
-                Some(idx) => idx,
-                None => {
-                    let built = Arc::new(
-                        crate::markdown::chunk::build_markdown_index(
-                            &source,
-                            crate::markdown::chunk::DEFAULT_MD_CHUNK_TARGET_BYTES,
-                            rev,
-                            &ctx.cancel,
-                        )
-                        .ok_or_else(|| AppError::internal("markdown index cancelled"))?,
-                    );
-                    *self
-                        .md_chunk_index
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&built));
-                    built
-                }
-            }
-        };
-        crate::markdown::chunk::render_markdown_chunk(
-            &source,
-            &index,
+        let entry = self.indexed_markdown(None, &ctx.cancel)?;
+        if entry.index.render_epoch != args.render_epoch {
+            return Err(stale());
+        }
+        let mut error = None;
+        let result = chunk::render_range(
+            &entry.index,
             args.block_start,
             args.block_count,
             &ctx.cancel,
-        )
-        .ok_or_else(|| AppError::internal("markdown chunk render cancelled"))
+            |a, b| match &entry.source {
+                MarkdownSource::Decoded(source) => source.get(a..b).map(str::to_owned),
+                MarkdownSource::Original(reader, bom) => {
+                    match reader.read_range(*bom + a as u64, b - a) {
+                        Ok(bytes) if bytes.len() == b - a => String::from_utf8(bytes).ok(),
+                        Err(e) => {
+                            error = Some(e);
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+            },
+        );
+        if args.render_epoch != self.content_rev.load(Ordering::Acquire) {
+            return Err(stale());
+        }
+        result.ok_or_else(|| {
+            error.unwrap_or_else(|| AppError::internal("markdown_chunk_unavailable"))
+        })
     }
 
     fn read_markdown_preview_lines(&self, limit: usize) -> Result<MarkdownPreview, AppError> {
@@ -2238,6 +2324,10 @@ impl DocumentSession for TextViewerSession {
     fn trim_memory(&self) {
         *self.csv.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.markdown_html.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .md_chunk_index
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
         if let TextStorage::Large(large) = &*storage {
             large.trim_caches();
@@ -3041,6 +3131,50 @@ mod tests {
             .markdown_html(&CancelToken::new())
             .expect("render markdown");
         String::from_utf8(html.to_vec()).expect("utf-8 html")
+    }
+
+    #[test]
+    fn chunked_markdown_reaches_end_past_both_preview_limits() {
+        let mut lines: Vec<String> = (0..3000)
+            .flat_map(|_| ["a".repeat(2300), String::new()])
+            .collect();
+        lines.push("# END_SENTINEL".into());
+        let session = large_markdown_session(&lines);
+        let uri = ResourceUri::parse("file:///D:/large.md").unwrap();
+        let ctx = InvokeContext {
+            doc_id: 1,
+            doc_uri: &uri,
+            request_id: 1,
+            cancel: CancelToken::new(),
+            sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+        };
+        let index = session
+            .md_index_args(
+                MdIndexArgs {
+                    target_chunk_bytes: None,
+                },
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(index.total_lines, lines.len());
+        assert!(!index.truncated);
+        let args = MdRenderChunkArgs {
+            block_start: index.blocks.len() - 1,
+            block_count: 1,
+            render_epoch: index.render_epoch,
+        };
+        let result = session.md_render_chunk_args(args, &ctx).unwrap();
+        assert!(result.html.contains("END_SENTINEL"));
+        assert!(result.html.contains(r#"data-source-line="6000""#));
+        ctx.cancel.cancel();
+        assert!(session
+            .md_index_args(
+                MdIndexArgs {
+                    target_chunk_bytes: None
+                },
+                &ctx
+            )
+            .is_err());
     }
 
     #[test]

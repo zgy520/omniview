@@ -1099,6 +1099,7 @@
     "sort_reset": "恢復原序",
     "filter_placeholder": "篩選目前欄...",
     "filter_visible_count": "{visible}/{total} 列",
+    "filtered_hit": "目標列已被篩選隱藏",
     "sort_blocked_merge": "無法排序：資料區包含跨列合併儲存格。",
     "pptx_overview_title": "投影片總覽",
     "pptx_overview_filter": "篩選投影片…",

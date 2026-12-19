@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
 import type { DocxBlockDescriptor } from '../../types/office';
-import { computeChunkWindow, EpochChunkCache } from '../../utils/docChunkWindow';
+import { useChunkLayout, useChunkWindow } from '../../hooks/useChunkWindow';
 import { rewriteOfficeMediaHtml } from './officeHelpers';
 
 export interface DocxChunkedViewProps {
@@ -9,6 +10,10 @@ export interface DocxChunkedViewProps {
   blocks: readonly DocxBlockDescriptor[];
   jumpToParagraph?: number | null;
   className?: string;
+  articleStyle?: React.CSSProperties;
+  initialScrollTop?: number;
+  jumpSequence?: number;
+  onPosition?: (scroller: HTMLElement, article: HTMLElement) => void;
 }
 
 /**
@@ -20,20 +25,18 @@ export function DocxChunkedView({
   docId,
   blocks,
   jumpToParagraph,
-  className = '',
+  className = '', articleStyle, initialScrollTop, jumpSequence, onPosition,
 }: DocxChunkedViewProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewportH, setViewportH] = useState(720);
-  const [cacheVersion, setCacheVersion] = useState(0);
-  const cacheRef = useRef<EpochChunkCache>(new EpochChunkCache(0));
-  const inFlightRef = useRef<Set<number>>(new Set());
-
+  const article = useRef<HTMLDivElement | null>(null);
+  const pendingPara = useRef<number | null>(null);
+  const [scrollTop, setScrollTop] = useState(initialScrollTop ?? 0);
   useEffect(() => {
-    cacheRef.current.resetEpoch(docId);
-    inFlightRef.current.clear();
-    setCacheVersion((v) => v + 1);
-  }, [docId]);
+    if (initialScrollTop && scrollerRef.current) scrollerRef.current.scrollTop = initialScrollTop;
+  }, [initialScrollTop]);
+  const [viewportH, setViewportH] = useState(720);
+
+  const { t } = useTranslation('common');
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -50,70 +53,66 @@ export function DocxChunkedView({
     return undefined;
   }, []);
 
+  const { offsets, measure, windowRange } = useChunkLayout(blocks, scrollTop, viewportH);
+
   useEffect(() => {
     if (jumpToParagraph === null || jumpToParagraph === undefined || blocks.length === 0) return;
     const el = scrollerRef.current;
     if (!el) return;
-    let offset = 0;
     for (let i = 0; i < blocks.length; i++) {
       if (jumpToParagraph >= blocks[i].para_start && jumpToParagraph < blocks[i].para_end) {
-        el.scrollTop = offset;
-        setScrollTop(offset);
+        pendingPara.current = jumpToParagraph;
+        el.scrollTop = offsets[i];
+        setScrollTop(offsets[i]);
         break;
       }
-      offset += Math.max(1, blocks[i].estimated_height_px);
     }
-  }, [jumpToParagraph, blocks]);
+  }, [jumpToParagraph, blocks, jumpSequence]);
 
-  const windowRange = useMemo(
-    () => computeChunkWindow(blocks, scrollTop, viewportH, 2),
-    [blocks, scrollTop, viewportH],
+  const epoch = docId;
+  const fetchBlock = useCallback(async (i: number, id: number) => {
+    const res = await engineClient.officeRenderDocxChunk(docId, i, 1, id);
+    if (res.block_start !== i || res.block_count !== 1) throw new Error('docx_chunk_mismatch');
+    return rewriteOfficeMediaHtml(res.html, docId);
+  }, [docId]);
+  const { cache, version, failed, retry } = useChunkWindow(
+    blocks, epoch, windowRange.start, windowRange.end, fetchBlock,
   );
 
   useEffect(() => {
-    if (windowRange.end <= windowRange.start) return;
-    let cancelled = false;
-    for (let i = windowRange.start; i < windowRange.end; i++) {
-      const blockId = blocks[i].block_id;
-      if (cacheRef.current.get(blockId, docId) !== null) continue;
-      if (inFlightRef.current.has(i)) continue;
-      inFlightRef.current.add(i);
-      void engineClient
-        .officeRenderDocxChunk(docId, i, 1)
-        .then((res) => {
-          inFlightRef.current.delete(i);
-          if (cancelled) return;
-          const rewritten = rewriteOfficeMediaHtml(res.html, docId);
-          if (cacheRef.current.set(blockId, rewritten, docId)) {
-            setCacheVersion((v) => v + 1);
-          }
-        })
-        .catch(() => {
-          inFlightRef.current.delete(i);
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [docId, blocks, windowRange.start, windowRange.end]);
+    const para = pendingPara.current;
+    if (para == null) return;
+    const target = article.current?.querySelector<HTMLElement>('#ov-p-' + para);
+    if (!target) return;
+    pendingPara.current = null;
+    target.scrollIntoView?.({ block: 'start' });
+  }, [version, jumpSequence, windowRange.start, windowRange.end]);
 
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     setScrollTop(e.currentTarget.scrollTop);
-  }, []);
+    if (article.current) onPosition?.(e.currentTarget, article.current);
+  }, [onPosition]);
 
   return (
     <div
       ref={scrollerRef}
       data-testid="docx-chunked-scroller"
       onScroll={handleScroll}
-      className={`min-h-0 min-w-0 flex-1 overflow-auto ${className}`}
+      className="min-h-0 min-w-0 flex-1 overflow-auto"
     >
-      <div role="article" data-cache-version={cacheVersion} className="ov-docx-article min-w-0">
+      <div ref={article} role="article" style={articleStyle} data-cache-version={version} className={'ov-docx-article min-w-0 ' + className}>
         {windowRange.topSpacerPx > 0 && (
           <div style={{ height: `${windowRange.topSpacerPx}px` }} aria-hidden="true" />
         )}
         {blocks.slice(windowRange.start, windowRange.end).map((block) => {
-          const html = cacheRef.current.get(block.block_id, docId);
+          const html = cache.get(block.block_id);
+          if (failed.has(block.block_id)) {
+            return (
+              <button key={block.block_id} type="button" className="ov-btn-ghost" onClick={() => retry(block.block_id)}>
+                {t('office_viewer.retry')}
+              </button>
+            );
+          }
           if (html === null) {
             return (
               <div
@@ -127,8 +126,10 @@ export function DocxChunkedView({
           return (
             <div
               key={block.block_id}
+              ref={measure}
+              data-chunk-id={block.block_id}
               data-testid={`docx-chunk-${block.block_id}`}
-              className="min-w-0"
+              className="flow-root min-w-0"
               dangerouslySetInnerHTML={{ __html: html }}
             />
           );

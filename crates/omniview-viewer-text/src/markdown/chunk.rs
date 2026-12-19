@@ -11,6 +11,7 @@ use omniview_core::CancelToken;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 
+pub(crate) const MAX_CHUNK_SOURCE_BYTES: usize = 1024 * 1024;
 const CANCEL_CHECK_INTERVAL: usize = 1024;
 pub const DEFAULT_MD_CHUNK_TARGET_BYTES: usize = 32 * 1024;
 pub const MAX_MD_INDEX_BLOCKS: usize = 2_048;
@@ -122,7 +123,10 @@ pub fn build_markdown_index(
     render_epoch: u64,
     cancel: &CancelToken,
 ) -> Option<MdDocumentIndex> {
-    let target = target_chunk_bytes.max(1);
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let target = target_chunk_bytes.clamp(1, MAX_CHUNK_SOURCE_BYTES);
     let line_index = LineIndex::new(source);
     let total_bytes = source.len();
     let total_lines = if source.is_empty() {
@@ -163,12 +167,8 @@ pub fn build_markdown_index(
         }
         defs.join("\n")
     };
-    drop(parser);
 
-    for (ev_idx, (event, range)) in Parser::new_ext(body, md_options())
-        .into_offset_iter()
-        .enumerate()
-    {
+    for (ev_idx, (event, range)) in parser.into_offset_iter().enumerate() {
         if ev_idx.is_multiple_of(CANCEL_CHECK_INTERVAL) && cancel.is_cancelled() {
             return None;
         }
@@ -268,8 +268,15 @@ pub fn build_markdown_index(
         let mut chunk_end = top_blocks[i].1;
         i += 1;
         while i < top_blocks.len() && chunk_end.saturating_sub(chunk_start) < target {
+            if top_blocks[i].1 - chunk_start > MAX_CHUNK_SOURCE_BYTES {
+                break;
+            }
             chunk_end = top_blocks[i].1;
             i += 1;
+        }
+        if chunk_end - chunk_start > MAX_CHUNK_SOURCE_BYTES {
+            truncated = true;
+            break;
         }
         let line_start = line_index.line_of(chunk_start);
         let line_end = line_index.line_of(chunk_end.saturating_sub(1).max(chunk_start));
@@ -288,6 +295,9 @@ pub fn build_markdown_index(
         });
     }
 
+    if truncated {
+        headings.retain(|h| blocks.last().is_some_and(|b| h.line <= b.line_end));
+    }
     // Assign owning chunk `block_id` to every heading.
     for h in &mut headings {
         let pos = blocks.partition_point(|b| b.line_end < h.line);
@@ -319,6 +329,18 @@ pub fn render_markdown_chunk(
     block_count: usize,
     cancel: &CancelToken,
 ) -> Option<MdChunkRenderResult> {
+    render_range(index, block_start, block_count, cancel, |a, b| {
+        source.get(a..b).map(str::to_owned)
+    })
+}
+
+pub(crate) fn render_range(
+    index: &MdDocumentIndex,
+    block_start: usize,
+    block_count: usize,
+    cancel: &CancelToken,
+    mut read: impl FnMut(usize, usize) -> Option<String>,
+) -> Option<MdChunkRenderResult> {
     if cancel.is_cancelled() {
         return None;
     }
@@ -337,59 +359,32 @@ pub fn render_markdown_chunk(
     let byte_start = index.blocks[block_start].byte_start;
     let byte_end = index.blocks[end_idx - 1].byte_end;
 
-    // Leading blank lines preserve exact 0-based `data-source-line` values if we shift, or
-    // we prepend the missing shared context after the slice so source lines inside the slice
-    // match `byte_start` cleanly.
-    let mut chunk_src = String::with_capacity(
-        byte_end.saturating_sub(byte_start) + index.ref_link_defs.len() + 256,
-    );
-    let prefix_line = index.blocks[block_start].line_start;
-    if prefix_line > 0 {
-        chunk_src.extend(std::iter::repeat_n('\n', prefix_line));
+    if byte_end - byte_start > MAX_CHUNK_SOURCE_BYTES {
+        return None;
     }
-    chunk_src.push_str(&source[byte_start..byte_end]);
-
-    // Append any shared LaTeX macro blocks or footnote definitions that live outside this slice.
-    let mut extra_macros = Vec::new();
-    let mut extra_footnotes = Vec::new();
+    let mut input = read(byte_start, byte_end)?;
     for def in &index.shared_defs {
-        let inside = def.byte_start >= byte_start && def.byte_end <= byte_end;
-        if inside {
+        if def.byte_start >= byte_start && def.byte_end <= byte_end {
             continue;
         }
-        let snippet = &source[def.byte_start..def.byte_end];
-        if def.is_footnote {
-            extra_footnotes.push(snippet);
-        } else {
-            extra_macros.push(snippet);
+        if cancel.is_cancelled()
+            || input.len() + def.byte_end - def.byte_start > 2 * MAX_CHUNK_SOURCE_BYTES
+        {
+            return None;
         }
-    }
-
-    // Put shared macros, ref link definitions, and footnote definitions AFTER `chunk_src`
-    // so `data-source-line` numbers inside the chunk remain exact 0-based source lines while
-    // document-wide macro collection, ref resolution, and footnotes match full rendering.
-    let mut render_input = String::with_capacity(chunk_src.len() + index.ref_link_defs.len() + 256);
-    render_input.push_str(&chunk_src);
-    if !extra_macros.is_empty() {
-        render_input.push_str("\n\n");
-        for m in extra_macros {
-            render_input.push_str(m);
-            render_input.push_str("\n\n");
-        }
+        input.push_str("\n\n");
+        input.push_str(&read(def.byte_start, def.byte_end)?);
     }
     if !index.ref_link_defs.is_empty() {
-        render_input.push_str("\n\n");
-        render_input.push_str(&index.ref_link_defs);
+        input.push_str("\n\n");
+        input.push_str(&index.ref_link_defs);
     }
-    if !extra_footnotes.is_empty() {
-        render_input.push_str("\n\n");
-        for fn_def in extra_footnotes {
-            render_input.push_str(fn_def);
-            render_input.push_str("\n\n");
-        }
-    }
-
-    let html = super::render_markdown_cancellable(&render_input, cancel)?;
+    let html = super::render_at_line(
+        &input,
+        Some(cancel),
+        false,
+        index.blocks[block_start].line_start,
+    )?;
     Some(MdChunkRenderResult {
         block_start,
         block_count: end_idx - block_start,

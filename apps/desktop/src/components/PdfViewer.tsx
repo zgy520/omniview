@@ -75,7 +75,7 @@ import {
   isZoomOutShortcut,
   isZoomResetShortcut,
   registerDismissible,
-  registerViewerKeyHandler,
+  registerDocumentKeyHandler,
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
@@ -1579,7 +1579,7 @@ export function PdfViewer({
 
   // Keyboard shortcuts (Ctrl+F, F3, Ctrl+P, Ctrl+G, Ctrl+D, Alt+Left/Right, Ctrl+=/-/0, [/], H/V, G, F5, F11, Home/End, PageUp/Down, Space, Arrows)
   useEffect(() => {
-    const unregisterKeys = registerViewerKeyHandler((e, ctx) => {
+    const unregisterKeys = registerDocumentKeyHandler(tab.doc_id, (e, ctx) => {
       const lower = e.key.toLowerCase();
       if (overviewOpen) return false;
       if (lower === 'o' && !ctx.mod && !e.altKey && !e.shiftKey && !ctx.isEditable && latestRef.current.ready) {

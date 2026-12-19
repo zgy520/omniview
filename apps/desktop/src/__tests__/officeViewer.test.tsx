@@ -137,6 +137,40 @@ describe('OfficeViewer component', () => {
     await act(async () => pending[3]('=CLOSED'));
   });
 
+  it('copies and summarizes projected rows beyond the initial sheet cache in display order', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(makeOfficeInfo({
+      sheets: [{ name: 'Sheet1', index: 0, row_count: 402, col_count: 1, hidden: false }],
+    }));
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'officeSheetRange').mockResolvedValue(makeSheetRange({
+      total_rows: 402, rows: [['20'], ['30']],
+    }));
+    const project = vi.spyOn(engineClient, 'officeProjectSheet').mockResolvedValue({
+      row_map: [401, 0, 1], blocked_by_merge: false,
+    });
+    const range = vi.spyOn(engineClient, 'officeProjectedRange').mockResolvedValue(makeSheetRange({
+      total_rows: 402, rows: [['10'], ['20'], ['30']],
+    }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<I18nextProvider i18n={i18n}><OfficeViewer tab={baseOfficeTab} /></I18nextProvider>);
+    await waitFor(() => expect(screen.getByTestId('office-cell-value')).toHaveTextContent('20'));
+    fireEvent.click(screen.getByTestId('office-sort-asc-btn'));
+    await waitFor(() => expect(range).toHaveBeenCalled());
+    expect(project.mock.calls[0][1]).toMatchObject({ sort_col: 0, descending: false });
+    expect(range.mock.calls[0][1].physical_rows).toEqual([401, 0, 1]);
+    fireEvent.keyDown(window, { key: 'ArrowUp' });
+    expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A402');
+    expect(screen.getByTestId('office-cell-value')).toHaveTextContent('10');
+    fireEvent.keyDown(window, { key: 'ArrowDown', shiftKey: true });
+    expect(await screen.findByTestId('office-selection-stats')).toHaveTextContent('30');
+    fireEvent.click(screen.getByTestId('xlsx-copy-cell-btn'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('10\n20'));
+    fireEvent.click(screen.getByTestId('office-sort-reset-btn'));
+    await waitFor(() => expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('A402'));
+  });
+
   it('renders spreadsheet Canvas grid, multi-sheet switching, formulas, sheet search, selection stats, and copy', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
@@ -248,6 +282,42 @@ describe('OfficeViewer component', () => {
     unmount();
     document.body.removeChild(slotMenu);
     document.body.removeChild(slotStatus);
+  });
+
+  it.each(['search', 'print'])('loads offscreen DOCX paragraphs on demand for %s', async (action) => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(makeOfficeInfo({
+      kind: 'docx', format_ext: 'docx', title: 'large.docx',
+    }));
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'officeGetDocxBlocks').mockResolvedValue(
+      Array.from({ length: 10 }, (_, i) => ({
+        block_id: i, elem_start: i, elem_end: i + 1, para_start: i, para_end: i + 1, estimated_height_px: 800,
+      })),
+    );
+    vi.spyOn(engineClient, 'officeRenderDocxChunk').mockImplementation(async (_, i) => ({
+      block_start: i, block_count: 1, html: '<p>First window</p>',
+    }));
+    const fetchFull = vi.spyOn(engineClient, 'officeFetchDocxHtml').mockResolvedValue(
+      '<p id="ov-p-0">First window</p><p id="ov-p-9">LastParagraph</p>',
+    );
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {
+      expect(document.querySelector('[data-ov-print-root]')).toHaveTextContent('LastParagraph');
+    });
+    render(<I18nextProvider i18n={i18n}><OfficeViewer tab={{ ...baseOfficeTab, doc_id: 41 }} /></I18nextProvider>);
+    expect(await screen.findByTestId('docx-chunk-0')).toHaveTextContent('First window');
+    expect(screen.queryByTestId('docx-chunk-9')).toBeNull();
+    expect(fetchFull).not.toHaveBeenCalled();
+    if (action === 'search') {
+      fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+      const bar = await screen.findByTestId('office-search-bar');
+      fireEvent.change(bar.querySelector('input')!, { target: { value: 'LastParagraph' } });
+      await waitFor(() => expect(bar).toHaveTextContent('1 / 1'));
+    } else {
+      act(() => getViewportFitController(41)?.print?.());
+      await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+    }
+    expect(fetchFull).toHaveBeenCalledTimes(1);
   });
 
   it('renders DOCX with collapsed edge-arrow TOC toggle, search, zoom, print button, and default app', async () => {

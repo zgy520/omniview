@@ -147,6 +147,34 @@ impl SheetViewTransform {
     where
         F: Fn(usize, usize) -> String,
     {
+        self.rebuild_cancellable(
+            total_rows,
+            freeze_rows,
+            hidden_rows,
+            merges,
+            get_cell,
+            &omniview_core::CancelToken::new(),
+        )
+    }
+
+    pub(super) fn into_rows(self) -> Vec<u32> {
+        self.row_map
+            .unwrap_or_else(|| (0..self.total_rows as u32).collect())
+    }
+
+    pub(super) fn rebuild_cancellable<F>(
+        &mut self,
+        total_rows: usize,
+        freeze_rows: usize,
+        hidden_rows: &HashSet<usize>,
+        merges: &[SheetMergeRange],
+        get_cell: F,
+        cancel: &omniview_core::CancelToken,
+    ) -> Result<(), AppError>
+    where
+        F: Fn(usize, usize) -> String,
+    {
+        super::check_range_cancel(cancel)?;
         self.total_rows = total_rows;
         self.freeze_rows = freeze_rows.min(total_rows);
 
@@ -182,6 +210,9 @@ impl SheetViewTransform {
         let mut data_rows: Vec<u32> =
             Vec::with_capacity(total_rows.saturating_sub(self.freeze_rows));
         for r in self.freeze_rows..total_rows {
+            if r.is_multiple_of(1024) {
+                super::check_range_cancel(cancel)?;
+            }
             if hidden_rows.contains(&r) {
                 continue;
             }
@@ -203,22 +234,58 @@ impl SheetViewTransform {
         if let Some(sort_col) = self.sort_col {
             if self.sort_dir != SortDirection::None {
                 let desc = self.sort_dir == SortDirection::Desc;
-                // Rust's `sort_by` is stable: ties keep original `physical_row` relative order.
-                data_rows.sort_by(|&a, &b| {
-                    let va = get_cell(a as usize, sort_col);
-                    let vb = get_cell(b as usize, sort_col);
-                    compare_cell_values(&va, &vb, desc)
-                });
+                // Format each key once. Sorting runs are bounded so a superseding
+                // query can interrupt even a large sparse sheet.
+                let mut keys = Vec::with_capacity(data_rows.len());
+                for (i, &row) in data_rows.iter().enumerate() {
+                    if i.is_multiple_of(1024) {
+                        super::check_range_cancel(cancel)?;
+                    }
+                    keys.push((row, get_cell(row as usize, sort_col)));
+                }
+                let mut order: Vec<usize> = (0..keys.len()).collect();
+                let compare =
+                    |&a: &usize, &b: &usize| compare_cell_values(&keys[a].1, &keys[b].1, desc);
+                let mut width = 4096;
+                for run in order.chunks_mut(width) {
+                    super::check_range_cancel(cancel)?;
+                    run.sort_by(compare);
+                }
+                let mut scratch = Vec::new();
+                while width < order.len() {
+                    for pair in order.chunks_mut(2 * width) {
+                        if pair.len() <= width {
+                            continue;
+                        }
+                        scratch.clear();
+                        let (mut a, mut b) = (0, width);
+                        while a < width && b < pair.len() {
+                            if scratch.len().is_multiple_of(1024) {
+                                super::check_range_cancel(cancel)?;
+                            }
+                            let next = if compare(&pair[a], &pair[b]).is_gt() {
+                                &mut b
+                            } else {
+                                &mut a
+                            };
+                            scratch.push(pair[*next]);
+                            *next += 1;
+                        }
+                        scratch.extend_from_slice(&pair[a..width]);
+                        scratch.extend_from_slice(&pair[b..]);
+                        pair.copy_from_slice(&scratch);
+                    }
+                    width *= 2;
+                }
+                data_rows.clear();
+                data_rows.extend(order.into_iter().map(|idx| keys[idx].0));
             }
         }
 
+        super::check_range_cancel(cancel)?;
         projected.extend(data_rows);
-        let mut reverse = HashMap::with_capacity(projected.len());
-        for (view_idx, &phys) in projected.iter().enumerate() {
-            reverse.insert(phys, view_idx as u32);
-        }
         self.row_map = Some(projected);
-        self.physical_to_view_cache = Some(reverse);
+        self.physical_to_view_cache = None;
         Ok(())
     }
 }
@@ -284,6 +351,39 @@ mod tests {
         assert_eq!(vt.view_to_physical(3), Some(3));
         assert_eq!(vt.physical_to_view(3), Some(3));
         assert_eq!(vt.view_to_physical(5), None);
+    }
+
+    #[test]
+    fn stable_order_across_sort_runs_and_cancellation_before_publication() {
+        let rows = 10_003;
+        let mut view = SheetViewTransform::identity(rows, 0);
+        view.sort_col = Some(0);
+        view.sort_dir = SortDirection::Asc;
+        let hidden = HashSet::new();
+        view.rebuild(rows, 0, &hidden, &[], |row, _| (row % 3).to_string())
+            .unwrap();
+        let expected: Vec<u32> = (0..3)
+            .flat_map(|start| (start..rows).step_by(3))
+            .map(|row| row as u32)
+            .collect();
+        assert_eq!(view.row_map.as_ref(), Some(&expected));
+
+        let cancel = omniview_core::CancelToken::new();
+        let result = view.rebuild_cancellable(
+            rows,
+            0,
+            &hidden,
+            &[],
+            |row, _| {
+                if row == 4096 {
+                    cancel.cancel();
+                }
+                row.to_string()
+            },
+            &cancel,
+        );
+        assert!(result.is_err());
+        assert_eq!(view.row_map.as_ref(), Some(&expected));
     }
 
     #[test]

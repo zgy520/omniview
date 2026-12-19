@@ -59,8 +59,21 @@ fn render(
     cancel: Option<&CancelToken>,
     force_whole_sanitize: bool,
 ) -> Option<String> {
+    render_at_line(source, cancel, force_whole_sanitize, 0)
+}
+
+fn render_at_line(
+    source: &str,
+    cancel: Option<&CancelToken>,
+    force_whole_sanitize: bool,
+    first_line: usize,
+) -> Option<String> {
     let clean_source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
-    let (frontmatter_html, body) = extract_yaml_frontmatter(clean_source);
+    let (frontmatter_html, body) = if first_line == 0 {
+        extract_yaml_frontmatter(clean_source)
+    } else {
+        (String::new(), source)
+    };
     // `body` is a suffix of `source`, so its offsets shift by a constant into source lines.
     let line_index = source_map::LineIndex::new(source);
     let body_offset = source.len() - body.len();
@@ -148,8 +161,8 @@ fn render(
         if !matches!(event, Event::Text(_)) {
             flush_text(&mut pending_text, &mut transformed);
         }
-        let source_line =
-            (footnote_depth == 0).then(|| line_index.line_of(body_offset + range.start));
+        let source_line = (footnote_depth == 0)
+            .then(|| first_line + line_index.line_of(body_offset + range.start));
         match event {
             Event::Html(raw) => {
                 regions.raw_html(&raw, footnote_depth > 0);

@@ -205,6 +205,7 @@ function renderRichView({
     case 'prose_reader':
       return (
         <ProseReaderView
+          docId={docId}
           rawText={richRawText}
           loading={richLoading}
           tooLarge={richTooLarge}

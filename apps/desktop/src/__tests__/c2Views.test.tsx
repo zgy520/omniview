@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarkdownChunkedView } from '../components/text/MarkdownChunkedView';
 import { DocxChunkedView } from '../components/office/DocxChunkedView';
@@ -14,6 +14,33 @@ vi.mock('react-i18next', () => ({
 describe('C2 chunked views (MD-02, DOC-01)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it.each(['md', 'docx'])('keeps overlapping %s requests alive while scrolling', async (kind) => {
+    const blocks = Array.from({ length: 12 }, (_, i) => ({
+      block_id: i, estimated_height_px: 500, line_start: i, line_end: i,
+      byte_start: i, byte_end: i + 1, heading_offset: 0, elem_start: i, elem_end: i + 1,
+      para_start: i, para_end: i + 1,
+    }));
+    const pending: Array<() => void> = [];
+    const load = (_docId: number, i: number) => new Promise<{
+      block_start: number; block_count: number; render_epoch: number; html: string; truncated: boolean;
+    }>((resolve) => pending.push(() => resolve({
+      block_start: i, block_count: 1, render_epoch: 1, html: '<p>Loaded</p>', truncated: false,
+    })));
+    vi.spyOn(engineClient, 'textMdIndex').mockResolvedValue({
+      blocks, headings: [], total_bytes: 12, total_lines: 12, render_epoch: 1, truncated: false,
+    });
+    vi.spyOn(engineClient, 'textMdRenderChunk').mockImplementation(load);
+    vi.spyOn(engineClient, 'officeRenderDocxChunk').mockImplementation(load);
+    render(kind === 'md' ? <MarkdownChunkedView docId={1} /> : <DocxChunkedView docId={1} blocks={blocks} />);
+    await waitFor(() => expect(pending).toHaveLength(4));
+    fireEvent.scroll(screen.getByTestId(`${kind}-chunked-scroller`), { target: { scrollTop: 1700 } });
+    await act(async () => { pending.forEach((finish) => finish()); });
+    for (let i = 1; i <= 6; i++) {
+      expect(screen.getByTestId(`${kind}-chunk-${i}`)).toHaveTextContent('Loaded');
+    }
+    expect(pending).toHaveLength(7);
   });
 
   it('MD-02: lazily loads visible Markdown chunks, ignores stale epoch responses, and shows truncation notice', async () => {
@@ -48,7 +75,7 @@ describe('C2 chunked views (MD-02, DOC-01)', () => {
       </div>,
     );
 
-    await waitFor(() => expect(indexSpy).toHaveBeenCalledWith(7, undefined));
+    await waitFor(() => expect(indexSpy).toHaveBeenCalledWith(7, undefined, expect.any(Number)));
     expect(await screen.findByTestId('md-chunk-truncated')).toBeInTheDocument();
     expect(await screen.findByTestId('md-chunk-0')).toHaveTextContent('Chunk 0');
     // Block 4 is beyond initial viewport + overscan -> not requested yet.

@@ -69,6 +69,7 @@ pub(crate) enum HomeKey {
     Accept,
     OpenFile,
     OpenRecent,
+    Paste,
     ToggleFocus,
     Ignore,
 }
@@ -124,6 +125,9 @@ pub(crate) fn home_key_for_source(
     }
     if !ctrl && vk == 0x09 {
         return HomeKey::ToggleFocus;
+    }
+    if ctrl && vk == 0x56 {
+        return HomeKey::Paste;
     }
     if ctrl && vk == 0x4F {
         return HomeKey::OpenFile;
@@ -565,7 +569,7 @@ pub(crate) fn present_viewer(app: &AppHandle) {
         saved_locale.as_deref(),
         &system_locale_candidates(),
     );
-    let built = tauri::WebviewWindowBuilder::new(
+    let builder = tauri::WebviewWindowBuilder::new(
         app,
         MAIN_WINDOW_LABEL,
         tauri::WebviewUrl::App("index.html".into()),
@@ -578,8 +582,14 @@ pub(crate) fn present_viewer(app: &AppHandle) {
     .shadow(true)
     .visible(true)
     .focused(true)
-    .center()
-    .build();
+    .center();
+    #[cfg(windows)]
+    let builder = if crate::home_paste::pending() {
+        builder.initialization_script("window.__OV_HOME_PASTE__ = true;")
+    } else {
+        builder
+    };
+    let built = builder.build();
     match built {
         Ok(_) => {
             #[cfg(windows)]
@@ -588,7 +598,10 @@ pub(crate) fn present_viewer(app: &AppHandle) {
         Err(_) => {
             eprintln!("omniview: main_window_unavailable");
             #[cfg(windows)]
-            win32::set_opening(false);
+            {
+                crate::home_paste::clear();
+                win32::set_opening(false);
+            }
         }
     }
 }
@@ -1355,6 +1368,21 @@ mod win32 {
             note_key(cell);
         }
         match home_key_for_source(wparam as u32, repeat, ctrl, from_list, from_button) {
+            HomeKey::Paste => {
+                let app = {
+                    let Ok(mut state) = cell.try_borrow_mut() else {
+                        return Some(0);
+                    };
+                    if state.opening {
+                        return Some(0);
+                    }
+                    state.opening = true;
+                    state.app.clone()
+                };
+                crate::home_paste::remember_gesture();
+                super::schedule_viewer(&app);
+                Some(0)
+            }
             HomeKey::OpenFile => {
                 begin_open(cell);
                 Some(0)
@@ -1963,6 +1991,18 @@ mod tests {
 
     #[test]
     fn ctrl_o_and_enter_are_distinct_from_a_probe_key() {
+        assert_eq!(
+            home_key_for_source(0x56, false, true, false, true),
+            HomeKey::Paste
+        );
+        assert_eq!(
+            home_key_for_source(0x56, true, true, true, false),
+            HomeKey::Ignore
+        );
+        assert_eq!(
+            home_key_for_source(0x56, false, false, true, false),
+            HomeKey::Accept
+        );
         assert_eq!(
             home_key_for_source(0x41, false, false, false, false),
             HomeKey::Accept

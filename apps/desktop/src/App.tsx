@@ -226,8 +226,8 @@ export function App() {
       : null;
   const focusedTab = focusedPane === 'secondary' && secondaryTab ? secondaryTab : activeTab;
   const focusedDocId = focusedTab?.doc_id ?? activeDocId;
-  const activeLocation = activeTab
-    ? formatResourceUriLocation(activeTab.uri, activeTab.metadata.title)
+  const activeLocation = focusedTab
+    ? formatResourceUriLocation(focusedTab.uri, focusedTab.metadata.title)
     : null;
   const activeLocaleEntry =
     defaultManifest.locales.find((l) => l.code === locale) ?? defaultManifest.locales[0];
@@ -376,8 +376,8 @@ export function App() {
     ignoreNotice: ignoreExternalChange,
     reloadFromNotice: reloadExternalChange,
   } = useExternalChangeMonitor({
-    activeDocId,
-    activeTab,
+    activeDocId: focusedDocId,
+    activeTab: focusedTab,
     tabs,
     trayHibernated,
     hibernatedDocIds,
@@ -626,8 +626,31 @@ export function App() {
       const launchUris = await launchUrisPromise;
       markBootStage('launch_uris_known');
       let launchOpened = false;
+      if (!cancelled && '__OV_HOME_PASTE__' in window) {
+        const start = performance.now();
+        try {
+          const frame = await engineClient.takeHomePaste();
+          const type = frame[0];
+          const bytes = frame.subarray(1);
+          if (type === 1 || type === 2 || type === 3) {
+            const name = type === 1 ? detectTextPreviewFilename(new TextDecoder().decode(bytes))
+              : type === 2 ? 'clipboard.png' : 'clipboard.bmp';
+            const opened = await engineClient.docOpenEphemeral(name, bytes, type !== 1);
+            if (!cancelled && openTab(opened, { activate: true })) {
+              markDocOpenReady(opened, start);
+              launchOpened = true;
+            } else {
+              void engineClient.docClose(opened.doc_id).catch(() => {});
+            }
+          } else if (!cancelled) {
+            setPasteNotice(type === 4 ? 'too_large' : type === 5 ? 'unsupported' : 'failed');
+          }
+        } catch {
+          if (!cancelled) setPasteNotice('failed');
+        }
+      }
       if (!cancelled && launchUris.length > 0) {
-        launchOpened = await openManyRef.current(launchUris, launchPolicy);
+        launchOpened = (await openManyRef.current(launchUris, launchPolicy)) || launchOpened;
       }
 
       // Session restore, bounded: a vanished or stalled file cannot hold the
@@ -991,8 +1014,8 @@ export function App() {
 
   // Viewers register fit actions for the Command Palette. Track only fit capability changes
   // so the shell never re-renders on live zoom or viewport changes.
-  const activeDocIdRef = useRef(activeDocId);
-  activeDocIdRef.current = activeDocId;
+  const focusedDocIdRef = useRef(focusedDocId);
+  focusedDocIdRef.current = focusedDocId;
   const fitSignatureRef = useRef('');
   useEffect(() => {
     let cancelled = false;
@@ -1000,7 +1023,7 @@ export function App() {
     const check = () => {
       scheduled = false;
       if (cancelled) return;
-      const ctrl = getViewportFitController(activeDocIdRef.current);
+      const ctrl = getViewportFitController(focusedDocIdRef.current);
       const signature = ctrl
         ? `${Boolean(ctrl.fitWidth)}|${Boolean(ctrl.fitPage)}|${Boolean(ctrl.actualSize)}`
         : '';
@@ -1019,7 +1042,7 @@ export function App() {
       cancelled = true;
       unsubscribe();
     };
-  }, [activeDocId]);
+  }, [focusedDocId]);
 
   useEffect(() => {
     const unsubscribe = subscribeZoomFeedback((label) => {
@@ -1057,18 +1080,18 @@ export function App() {
 
   const handleViewportFitAction = useCallback(
     (action: ViewportFitAction) => {
-      invokeViewportFitAction(activeDocId, action);
+      invokeViewportFitAction(focusedDocId, action);
       setViewMenuOpen(false);
     },
-    [activeDocId],
+    [focusedDocId],
   );
 
   const activeFitCtrl = useMemo(
     () => {
       void fitRegistryVersion;
-      return getViewportFitController(activeDocId);
+      return getViewportFitController(focusedDocId);
     },
-    [activeDocId, fitRegistryVersion],
+    [focusedDocId, fitRegistryVersion],
   );
 
   const handleThemeChange = useCallback(
@@ -1230,10 +1253,11 @@ export function App() {
   }, [wakeFromTray]);
 
   useEffect(() => {
-    if (!trayHibernated && activeDocId !== null && hibernatedDocIds.includes(activeDocId)) {
-      void wakeTabIfHibernated(activeDocId);
+    if (trayHibernated) return;
+    for (const id of [activeDocId, secondaryDocId]) {
+      if (id !== null && hibernatedDocIds.includes(id) && !wakeErrors[id]) void wakeTabIfHibernated(id);
     }
-  }, [trayHibernated, activeDocId, hibernatedDocIds, wakeTabIfHibernated]);
+  }, [trayHibernated, activeDocId, secondaryDocId, hibernatedDocIds, wakeErrors, wakeTabIfHibernated]);
 
   /** Refreshes the recent list once; a failure here never fails the open. */
   const refreshRecentFiles = useCallback(async () => {
@@ -1596,7 +1620,7 @@ export function App() {
   async function handleReloadTab(docId: number): Promise<boolean> {
     setFileContextMenu(null);
     const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
-    if (!target || reloadingDocIdRef.current === docId) return false;
+    if (!target || isEphemeralUri(target.uri) || reloadingDocIdRef.current === docId) return false;
     if (useAppStore.getState().hibernatedDocIds.includes(docId)) {
       await wakeTabIfHibernated(docId);
       return false;
@@ -1826,6 +1850,8 @@ export function App() {
     } = useAppStore.getState();
     const toCloseDocIds: number[] = [];
     for (const tb of openTabs) {
+      // A memory URI cannot reopen after docClose releases the only snapshot.
+      if (isEphemeralUri(tb.uri)) continue;
       if (!alreadyHibernated.includes(tb.doc_id) && !protectedDocIds.includes(tb.doc_id)) {
         markDocHibernated(tb.doc_id);
         toCloseDocIds.push(tb.doc_id);
@@ -1893,14 +1919,14 @@ export function App() {
     // Always suppress WebView2's native browser context menu (which exposes page Reload).
     e.preventDefault();
     if (
-      activeTab &&
+      focusedTab &&
       !paletteOpen &&
       !entitlementOpen &&
       target &&
       // Content of a document frame belongs to the workspace that shows the frame.
       mainWorkspaceRef.current?.contains(topLevelHost(target))
     ) {
-      openFileContextMenu(e, activeTab.uri, activeTab.doc_id, viewerItems);
+      openFileContextMenu(e, focusedTab.uri, focusedTab.doc_id, viewerItems);
     } else {
       setFileContextMenu(null);
     }
@@ -1998,6 +2024,8 @@ export function App() {
           void triggerSnapshotRef.current();
           return true;
         }
+        if (ctx.isEditable && ((!ctx.mod && !e.altKey && !/^F\d+$/.test(e.key)) ||
+          (ctx.mod && /^[acvxyz]$/i.test(e.key)) || e.key.startsWith('Arrow'))) return false;
         const overrides = useAppStore.getState().shortcutOverrides;
         const getFocusedDocId = () => {
           const st = useAppStore.getState();
@@ -2058,7 +2086,7 @@ export function App() {
           const state = useAppStore.getState();
           if (state.tabs.length > 1) {
             e.preventDefault();
-            const curIdx = state.tabs.findIndex((tb) => tb.doc_id === state.activeDocId);
+            const curIdx = state.tabs.findIndex((tb) => tb.doc_id === getFocusedDocId());
             const step = e.shiftKey ? -1 : 1;
             const nextIdx = (Math.max(0, curIdx) + step + state.tabs.length) % state.tabs.length;
             selectTab(state.tabs[nextIdx].doc_id);
@@ -2612,7 +2640,7 @@ export function App() {
               recentFiles={recentFilesMenu}
               closedTabUrisCount={closedTabUris.length}
               tabs={tabs}
-              activeTab={activeTab}
+              activeTab={focusedTab}
               activeLocationFullPath={activeLocation?.fullPath ?? null}
               pinnedUris={pinnedUris}
               pathCopied={pathCopied}
@@ -2648,17 +2676,17 @@ export function App() {
 
           {/* Center: Active File Path (shrinks gracefully) + Window Drag Region */}
           <div className="flex h-full min-w-0 flex-1 items-center gap-1.5">
-            {activeTab && activeLocation && (
+            {focusedTab && activeLocation && (
               <div
-                onContextMenu={(e) => openFileContextMenu(e, activeTab.uri, activeTab.doc_id)}
+                onContextMenu={(e) => openFileContextMenu(e, focusedTab.uri, focusedTab.doc_id)}
                 className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs"
               >
                 <span className="shrink-0 text-[var(--ov-muted)]/60" aria-hidden="true">
                   /
                 </span>
                 <FileTypeBadgeIcon
-                  ext={activeTab.metadata.mime_or_ext}
-                  viewerKind={activeTab.viewer_kind}
+                  ext={focusedTab.metadata.mime_or_ext}
+                  viewerKind={focusedTab.viewer_kind}
                   size={13}
                 />
                 <span
@@ -2703,7 +2731,7 @@ export function App() {
                   title={t('app_shell.home_tooltip')}
                   aria-label={t('app_shell.home_tooltip')}
                   onClick={() => selectTab(null)}
-                  className={`ov-btn-ghost ${activeTab === null ? 'ov-btn-ghost-active' : ''}`}
+                  className={`ov-btn-ghost ${focusedTab === null ? 'ov-btn-ghost-active' : ''}`}
                 >
                   <IconHome size={13} />
                 </button>
@@ -2834,7 +2862,7 @@ export function App() {
         {tabs.length > 0 && !zenMode && (
           <OpenTabsBar
             tabs={tabs}
-            activeDocId={activeDocId}
+            activeDocId={focusedDocId}
             tabMenuOpen={tabMenuOpen}
             tabMenuWrapRef={tabMenuWrapRef}
             onSelectTab={selectTab}
@@ -2863,8 +2891,8 @@ export function App() {
       />
 
       {!trayHibernated &&
-        activeTab &&
-        !(hibernatedDocIds.includes(activeTab.doc_id) && wakeErrors[activeTab.doc_id]) && (
+        focusedTab &&
+        !(hibernatedDocIds.includes(focusedTab.doc_id) && wakeErrors[focusedTab.doc_id]) && (
           <ExternalChangeBanner
             notice={externalChangeNotice}
             reloading={externalChangeReloading}
@@ -2903,6 +2931,17 @@ export function App() {
           >
             {(() => {
               const renderTabViewer = (tabItem: DocOpenResponse) => {
+                if (hibernatedDocIds.includes(tabItem.doc_id)) {
+                  const id = tabItem.doc_id;
+                  const error = wakeErrors[id];
+                  return error && !wakingDocIds.includes(id) ? (
+                    <WakeErrorPlaceholder fileName={tabItem.metadata.title} error={error}
+                      onRetry={() => void wakeTabIfHibernated(id)}
+                      onReveal={() => void handleRevealInFolder(tabItem.uri)}
+                      onOpenWithDefaultApp={() => void handleOpenWithDefaultApp(tabItem.uri)}
+                      onRemove={() => void handleCloseTab(id)} />
+                  ) : <div className="p-4">{t('app.loading')}</div>;
+                }
                 const ViewerComp = getViewerComponent(tabItem.viewer_kind);
                 if (!ViewerComp) {
                   return (
@@ -3085,21 +3124,21 @@ export function App() {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         tabs={tabs}
-        activeDocId={activeDocId}
+        activeDocId={focusedDocId}
         recentFiles={recordRecentFiles ? recentFiles : []}
         themeIds={THEME_PREFS}
         onPickFile={() => void handlePickFiles()}
         onSelectTab={selectTab}
-        onCloseActiveTab={activeTab && !pinnedUris.includes(activeTab.uri)
-          ? () => void handleCloseTab(activeTab.doc_id) : undefined}
-        isActiveTabPinned={activeTab ? pinnedUris.includes(activeTab.uri) : false}
-        onTogglePinActiveTab={activeTab ? () => togglePinTab(activeTab.uri) : undefined}
+        onCloseActiveTab={focusedTab && !pinnedUris.includes(focusedTab.uri)
+          ? () => void handleCloseTab(focusedTab.doc_id) : undefined}
+        isActiveTabPinned={focusedTab ? pinnedUris.includes(focusedTab.uri) : false}
+        onTogglePinActiveTab={focusedTab ? () => togglePinTab(focusedTab.uri) : undefined}
         canReopenClosedTab={closedTabUris.length > 0}
         onReopenClosedTab={() => void handleReopenClosedTab()}
         alwaysOnTop={alwaysOnTop}
         onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
         zenMode={zenMode}
-        onToggleZenMode={activeTab ? () => setZenMode(!zenMode) : undefined}
+        onToggleZenMode={focusedTab ? () => setZenMode(!zenMode) : undefined}
         closeToTray={closeToTray}
         onToggleCloseToTray={() => {
           const next = !closeToTray;
@@ -3119,7 +3158,7 @@ export function App() {
         onOpenAbout={() => setAboutOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenWithDefaultApp={
-          activeTab ? () => void handleOpenWithDefaultApp(activeTab.uri) : undefined
+          focusedTab ? () => void handleOpenWithDefaultApp(focusedTab.uri) : undefined
         }
         onOpenRecent={(uri) => void handleOpenUri(uri)}
         onSetTheme={handleThemeChange}
@@ -3237,8 +3276,8 @@ export function App() {
       <ShortcutCheatsheetModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
-        activeViewerKind={activeTab?.viewer_kind ?? null}
-        format={activeTab?.metadata.mime_or_ext.toLowerCase()}
+        activeViewerKind={focusedTab?.viewer_kind ?? null}
+        format={focusedTab?.metadata.mime_or_ext.toLowerCase()}
         controller={shortcutsOpen ? getViewportFitController(focusedDocId) : null}
         snapshotShortcut={snapshotShortcut}
       />

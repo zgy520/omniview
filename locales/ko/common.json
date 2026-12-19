@@ -1099,6 +1099,7 @@
     "sort_reset": "원래 순서",
     "filter_placeholder": "열 필터...",
     "filter_visible_count": "{visible}/{total} 행",
+    "filtered_hit": "필터로 인해 대상 행이 숨겨져 있습니다.",
     "sort_blocked_merge": "정렬할 수 없습니다: 데이터 행에 병합된 셀이 있습니다.",
     "pptx_overview_title": "슬라이드 개요",
     "pptx_overview_filter": "슬라이드 필터…",

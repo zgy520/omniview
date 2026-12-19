@@ -121,6 +121,7 @@ export function SplitPaneContainer({
         data-testid="split-pane-primary"
         data-focused={focusedPane === 'primary' ? 'true' : 'false'}
         onMouseDownCapture={() => onFocusPane('primary')}
+        onFocusCapture={() => onFocusPane('primary')}
         style={{ flexBasis: `${Math.round(splitRatio * 1000) / 10}%` }}
         className={`flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden ${
           focusedPane === 'primary' ? 'ring-1 ring-inset ring-[var(--ov-accent)]/40' : ''
@@ -151,6 +152,7 @@ export function SplitPaneContainer({
         data-testid="split-pane-secondary"
         data-focused={focusedPane === 'secondary' ? 'true' : 'false'}
         onMouseDownCapture={() => onFocusPane('secondary')}
+        onFocusCapture={() => onFocusPane('secondary')}
         className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
           focusedPane === 'secondary' ? 'ring-1 ring-inset ring-[var(--ov-accent)]/40' : ''
         }`}

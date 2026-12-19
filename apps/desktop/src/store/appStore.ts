@@ -488,9 +488,14 @@ export const useAppStore = create<AppState>((set) => ({
       const existing = state.tabs.find((t) => t.uri === doc.uri);
       if (existing) {
         if (!activate) return state;
+        if (state.secondaryDocId !== null) {
+          if (existing.doc_id === state.activeDocId) return { focusedPane: 'primary' };
+          if (existing.doc_id === state.secondaryDocId) return { focusedPane: 'secondary' };
+          if (state.focusedPane === 'secondary') return { secondaryDocId: existing.doc_id };
+        }
         return state.activeDocId === existing.doc_id
           ? state
-          : { activeDocId: existing.doc_id };
+          : { activeDocId: existing.doc_id, activeViewId: state.viewBindings[existing.doc_id]?.viewId ?? null };
       }
       inserted = true;
       const binding: ViewBinding = {
@@ -499,9 +504,11 @@ export const useAppStore = create<AppState>((set) => ({
         bindingGeneration: 1,
       };
       const nextBindings = { ...state.viewBindings, [doc.doc_id]: binding };
-      const nextActive = activate ? doc.doc_id : (state.activeDocId ?? doc.doc_id);
+      const openSecondary = activate && state.secondaryDocId !== null && state.focusedPane === 'secondary';
+      const nextActive = activate && !openSecondary ? doc.doc_id : (state.activeDocId ?? doc.doc_id);
       return {
         tabs: partitionPinnedTabs([...state.tabs, doc], state.pinnedUris),
+        secondaryDocId: openSecondary ? doc.doc_id : state.secondaryDocId,
         activeDocId: nextActive,
         viewBindings: nextBindings,
         activeViewId: nextActive !== null ? (nextBindings[nextActive]?.viewId ?? null) : null,
@@ -632,6 +639,9 @@ export const useAppStore = create<AppState>((set) => ({
       }
       if (state.secondaryDocId !== null) {
         // Clicking the document already open in the secondary pane focuses it without duplicating.
+        if (activeDocId === state.activeDocId && activeDocId !== null) {
+          return state.focusedPane === 'primary' ? state : { focusedPane: 'primary' };
+        }
         if (activeDocId === state.secondaryDocId) {
           return state.focusedPane === 'secondary' ? state : { focusedPane: 'secondary' };
         }
