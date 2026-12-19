@@ -1497,6 +1497,7 @@ impl PdfViewerSession {
         worker_config: Option<PdfWorkerConfig>,
         worker_registry: Option<Arc<PdfWorkerRegistry>>,
     ) -> Result<Self, AppError> {
+        let handle = omniview_core::ObservedHandle::wrap(handle);
         let size_hint = resolve_stream_size(handle.as_ref());
         if let Some(sz) = size_hint {
             if sz > MAX_PDF_STREAM_BYTES {

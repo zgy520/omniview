@@ -32,9 +32,10 @@ pub use host::{
 };
 pub use plugin_port::{IsolationMode, PluginHostPort, PluginStatus};
 pub use resource_status::{
-    nanos_to_safe_unix_ms, to_safe_size, ObjectIdentity, ObservationScope, ResourceAvailability,
-    ResourceChange, ResourceObservation, ResourceStatus, ResourceStatusCapabilities,
-    SourceRevision, JS_MAX_SAFE_INTEGER,
+    nanos_to_safe_unix_ms, observation_is_live, to_safe_size, verify_observation_matches_baseline,
+    ObjectIdentity, ObservationScope, ObservedHandle, ResourceAvailability, ResourceChange,
+    ResourceObservation, ResourceStatus, ResourceStatusCapabilities, SourceRevision,
+    JS_MAX_SAFE_INTEGER,
 };
 pub use scheduler::{SubmitError, WorkBudgetStats, WorkPriority, WorkScheduler, MAX_QUEUED_JOBS};
 pub use storage_port::{

@@ -100,6 +100,7 @@ impl EntryLruCache {
 
 impl EpubArchive {
     pub fn open(handle: Arc<dyn ResourceHandle>) -> Result<Self, AppError> {
+        let handle = omniview_core::ObservedHandle::wrap(handle);
         let size_hint = handle.size_bytes();
         let is_small = size_hint
             .map(|sz| sz < SMALL_EPUB_THRESHOLD)

@@ -38,13 +38,58 @@ pub type SharedPreviewCache = Arc<Mutex<ByteLruCache<String>>>;
 pub type SharedTileCache = Arc<Mutex<ByteLruCache<(String, u32, u32, u32)>>>;
 
 pub fn build_cache_stamp(handle: &dyn ResourceHandle) -> String {
-    let stat = handle.live_stat().ok().flatten();
+    let obs = handle
+        .observe_status(&CancelToken::new())
+        .ok()
+        .filter(omniview_core::observation_is_live);
+    let stat = obs
+        .as_ref()
+        .map(|o| (o.size_bytes, o.modified_unix_nanos))
+        .or_else(|| {
+            handle
+                .live_stat()
+                .ok()
+                .flatten()
+                .map(|s| (Some(s.size_bytes), s.modified_unix_nanos))
+        });
     let sz = stat
-        .map(|s| s.size_bytes)
+        .and_then(|(s, _)| s)
         .or_else(|| handle.size_bytes())
         .unwrap_or(0);
-    let mtime = stat.and_then(|s| s.modified_unix_nanos).unwrap_or(0);
-    format!("{}|{sz}|{mtime}", handle.uri().as_str())
+    let mtime = stat.and_then(|(_, m)| m).unwrap_or(0);
+    let identity = obs
+        .as_ref()
+        .and_then(|o| o.object_identity.as_ref())
+        .map(|id| {
+            let mut hex = String::with_capacity(id.key.len() * 2);
+            for b in &id.key {
+                use std::fmt::Write;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            format!("{}:{hex}", id.scope)
+        })
+        .unwrap_or_default();
+    let revision = obs
+        .as_ref()
+        .and_then(|o| o.source_revision.as_ref())
+        .filter(|r| r.proves_bytes_unchanged)
+        .map(|rev| {
+            let mut hex = String::with_capacity(rev.token.len() * 2);
+            for b in &rev.token {
+                use std::fmt::Write;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            format!("{}:{hex}", rev.scope)
+        })
+        .unwrap_or_default();
+    if identity.is_empty() && revision.is_empty() {
+        format!("{}|{sz}|{mtime}", handle.uri().as_str())
+    } else {
+        format!(
+            "{}|{sz}|{mtime}|{identity}|{revision}",
+            handle.uri().as_str()
+        )
+    }
 }
 
 static NEXT_PYRAMID_ID: AtomicU64 = AtomicU64::new(1);
@@ -2931,5 +2976,74 @@ mod tests {
         fg_handle.join().unwrap();
         pf_handle.join().unwrap();
         assert_eq!(*order.lock().unwrap(), vec!["foreground", "prefetch"]);
+    }
+
+    #[test]
+    fn cache_stamp_distinguishes_same_size_same_mtime_object_identity() {
+        use omniview_core::{
+            ObjectIdentity, ObservationScope, ResourceAvailability, ResourceObservation,
+            ResourceStatusCapabilities, ResourceUri,
+        };
+        use std::path::Path;
+
+        struct StampHandle {
+            uri: ResourceUri,
+            key: Vec<u8>,
+        }
+
+        impl ResourceHandle for StampHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(4096)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Err(AppError::internal("unused"))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+                Err(AppError::internal("unused"))
+            }
+            fn observe_status(
+                &self,
+                _cancel: &CancelToken,
+            ) -> Result<ResourceObservation, AppError> {
+                Ok(ResourceObservation {
+                    scope: ObservationScope::OpenedObject,
+                    availability: ResourceAvailability::Available,
+                    read_access: ResourceAvailability::Unknown,
+                    size_bytes: Some(4096),
+                    modified_unix_nanos: Some(1_000_000),
+                    created_unix_nanos: Some(900_000),
+                    object_identity: Some(ObjectIdentity {
+                        scope: "win32_file_id".into(),
+                        key: self.key.clone(),
+                    }),
+                    source_revision: None,
+                    capabilities: ResourceStatusCapabilities {
+                        live_stat: true,
+                        object_identity: true,
+                        ..Default::default()
+                    },
+                })
+            }
+        }
+
+        let uri = ResourceUri::parse("file:///virtual/photo.png").unwrap();
+        let a = StampHandle {
+            uri: uri.clone(),
+            key: vec![1, 2, 3, 4],
+        };
+        let b = StampHandle {
+            uri,
+            key: vec![5, 6, 7, 8],
+        };
+        assert_ne!(build_cache_stamp(&a), build_cache_stamp(&b));
+        assert_eq!(build_cache_stamp(&a), build_cache_stamp(&a));
     }
 }

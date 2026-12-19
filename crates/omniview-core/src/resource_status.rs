@@ -1,4 +1,11 @@
+use crate::document::{LiveResourceStat, ReadSeek, ResourceHandle};
+use crate::error::AppError;
+use crate::event::CancelToken;
+use crate::uri::ResourceUri;
 use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::Path;
+use std::sync::Arc;
 
 /// Largest integer represented exactly as an IEEE-754 double (`2^53 - 1`).
 pub const JS_MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
@@ -186,6 +193,119 @@ pub fn nanos_to_safe_unix_ms(nanos: Option<u128>) -> Option<i64> {
     Some(ms as i64)
 }
 
+/// True when `obs` carries a live observation (not unavailable and not a cached-only fallback).
+pub fn observation_is_live(obs: &ResourceObservation) -> bool {
+    obs.availability == ResourceAvailability::Available && obs.scope != ObservationScope::Cached
+}
+
+/// Verifies that `current` still matches a live adopted `baseline`.
+/// Returns `Err(source_changed)` when object identity, strong revision, size, or mtime drifted.
+pub fn verify_observation_matches_baseline(
+    baseline: &ResourceObservation,
+    current: &ResourceObservation,
+) -> Result<(), AppError> {
+    if !observation_is_live(baseline) {
+        return Ok(());
+    }
+    if !observation_is_live(current) {
+        return Err(AppError::resource_status_error("source_changed", true));
+    }
+    if let (Some(base_id), Some(cur_id)) = (&baseline.object_identity, &current.object_identity) {
+        if base_id.same_object(cur_id) == Some(false) {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+    }
+    if let (Some(base_rev), Some(cur_rev)) = (&baseline.source_revision, &current.source_revision) {
+        if base_rev.same_content(cur_rev) == Some(false) {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+    }
+    if let (Some(a), Some(b)) = (baseline.size_bytes, current.size_bytes) {
+        if a != b {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+    }
+    if let (Some(a), Some(b)) = (baseline.modified_unix_nanos, current.modified_unix_nanos) {
+        if a != b {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+    }
+    Ok(())
+}
+
+/// Wraps a [`ResourceHandle`] and guards every subsequent reader reopen against the baseline
+/// captured when the wrapper was created. Retains no open OS file handles.
+pub struct ObservedHandle {
+    inner: Arc<dyn ResourceHandle>,
+    baseline: Option<ResourceObservation>,
+}
+
+impl ObservedHandle {
+    pub fn wrap(inner: Arc<dyn ResourceHandle>) -> Arc<dyn ResourceHandle> {
+        let baseline = inner
+            .observe_status(&CancelToken::new())
+            .ok()
+            .filter(observation_is_live);
+        Arc::new(Self { inner, baseline })
+    }
+
+    fn check_current(&self, cancel: &CancelToken) -> Result<(), AppError> {
+        if let Some(base) = &self.baseline {
+            let current = self.inner.observe_status(cancel)?;
+            verify_observation_matches_baseline(base, &current)?;
+        }
+        Ok(())
+    }
+}
+
+impl ResourceHandle for ObservedHandle {
+    fn uri(&self) -> &ResourceUri {
+        self.inner.uri()
+    }
+
+    fn try_local_path(&self) -> Option<&Path> {
+        self.inner.try_local_path()
+    }
+
+    fn size_bytes(&self) -> Option<u64> {
+        self.inner.size_bytes()
+    }
+
+    fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+        self.check_current(&CancelToken::new())?;
+        self.inner.open_reader()
+    }
+
+    fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+        let (reader, obs) = self.open_seekable_reader_observed(&CancelToken::new())?;
+        let _ = obs;
+        Ok(reader)
+    }
+
+    fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> {
+        self.inner.live_stat()
+    }
+
+    fn status_capabilities(&self) -> ResourceStatusCapabilities {
+        self.inner.status_capabilities()
+    }
+
+    fn observe_status(&self, cancel: &CancelToken) -> Result<ResourceObservation, AppError> {
+        self.inner.observe_status(cancel)
+    }
+
+    fn open_seekable_reader_observed(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(Box<dyn ReadSeek + Send>, ResourceObservation), AppError> {
+        let (reader, obs) = self.inner.open_seekable_reader_observed(cancel)?;
+        if let Some(base) = &self.baseline {
+            verify_observation_matches_baseline(base, &obs)?;
+        }
+        Ok((reader, obs))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +366,87 @@ mod tests {
         assert_eq!(r_weak.same_content(&r_strong_1), None);
         assert_eq!(r_strong_1.same_content(&r_strong_1), Some(true));
         assert_eq!(r_strong_1.same_content(&r_strong_2), Some(false));
+    }
+
+    #[test]
+    fn observed_handle_allows_unchanged_and_rejects_same_size_replacement() {
+        use std::io::Cursor;
+        use std::sync::Mutex;
+
+        struct FakeHandle {
+            uri: ResourceUri,
+            identity: Mutex<Vec<u8>>,
+            bytes: Mutex<Vec<u8>>,
+        }
+
+        impl ResourceHandle for FakeHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.lock().unwrap().len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.lock().unwrap().clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.lock().unwrap().clone())))
+            }
+            fn observe_status(
+                &self,
+                _cancel: &CancelToken,
+            ) -> Result<ResourceObservation, AppError> {
+                Ok(ResourceObservation {
+                    scope: ObservationScope::OpenedObject,
+                    availability: ResourceAvailability::Available,
+                    read_access: ResourceAvailability::Unknown,
+                    size_bytes: Some(self.bytes.lock().unwrap().len() as u64),
+                    modified_unix_nanos: Some(1234),
+                    created_unix_nanos: Some(1000),
+                    object_identity: Some(ObjectIdentity {
+                        scope: "win32_file_id".into(),
+                        key: self.identity.lock().unwrap().clone(),
+                    }),
+                    source_revision: None,
+                    capabilities: ResourceStatusCapabilities {
+                        live_stat: true,
+                        object_identity: true,
+                        ..Default::default()
+                    },
+                })
+            }
+            fn open_seekable_reader_observed(
+                &self,
+                cancel: &CancelToken,
+            ) -> Result<(Box<dyn ReadSeek + Send>, ResourceObservation), AppError> {
+                let reader = self.open_seekable_reader()?;
+                let obs = self.observe_status(cancel)?;
+                Ok((reader, obs))
+            }
+        }
+
+        let inner = Arc::new(FakeHandle {
+            uri: ResourceUri::parse("file:///virtual/doc.pdf").unwrap(),
+            identity: Mutex::new(vec![1, 2, 3]),
+            bytes: Mutex::new(b"hello".to_vec()),
+        });
+        let guarded = ObservedHandle::wrap(inner.clone());
+        assert!(guarded.open_reader().is_ok());
+        assert!(guarded.open_seekable_reader().is_ok());
+
+        // Same size and mtime, replaced object identity -> must fail closed.
+        *inner.identity.lock().unwrap() = vec![4, 5, 6];
+        *inner.bytes.lock().unwrap() = b"world".to_vec();
+        assert_eq!(
+            guarded.open_reader().err().unwrap().params["reason"],
+            "source_changed"
+        );
+        assert_eq!(
+            guarded.open_seekable_reader().err().unwrap().params["reason"],
+            "source_changed"
+        );
     }
 }

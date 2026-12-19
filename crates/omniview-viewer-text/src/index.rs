@@ -3,8 +3,8 @@ use crate::encoding::{
     resolve_encoding,
 };
 use omniview_core::{
-    AppError, CancelToken, ObservationScope, ReadSeek, ResourceAvailability, ResourceHandle,
-    ResourceObservation,
+    observation_is_live, verify_observation_matches_baseline, AppError, CancelToken, ReadSeek,
+    ResourceHandle, ResourceObservation,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -571,43 +571,6 @@ pub struct SparseIndexState {
 }
 
 const TAIL_SNAPSHOT_BYTES: usize = 64;
-
-fn observation_is_live(obs: &ResourceObservation) -> bool {
-    obs.availability == ResourceAvailability::Available && obs.scope != ObservationScope::Cached
-}
-
-fn verify_observation_matches_baseline(
-    baseline: &ResourceObservation,
-    current: &ResourceObservation,
-) -> Result<(), AppError> {
-    if !observation_is_live(baseline) {
-        return Ok(());
-    }
-    if !observation_is_live(current) {
-        return Err(AppError::resource_status_error("source_changed", true));
-    }
-    if let (Some(base_id), Some(cur_id)) = (&baseline.object_identity, &current.object_identity) {
-        if base_id.same_object(cur_id) == Some(false) {
-            return Err(AppError::resource_status_error("source_changed", true));
-        }
-    }
-    if let (Some(base_rev), Some(cur_rev)) = (&baseline.source_revision, &current.source_revision) {
-        if base_rev.same_content(cur_rev) == Some(false) {
-            return Err(AppError::resource_status_error("source_changed", true));
-        }
-    }
-    if let (Some(a), Some(b)) = (baseline.size_bytes, current.size_bytes) {
-        if a != b {
-            return Err(AppError::resource_status_error("source_changed", true));
-        }
-    }
-    if let (Some(a), Some(b)) = (baseline.modified_unix_nanos, current.modified_unix_nanos) {
-        if a != b {
-            return Err(AppError::resource_status_error("source_changed", true));
-        }
-    }
-    Ok(())
-}
 
 fn read_tail_from_reader(reader: &mut dyn ReadSeek, size: u64) -> Option<(u64, Vec<u8>)> {
     let take = size.min(TAIL_SNAPSHOT_BYTES as u64) as usize;
@@ -2628,7 +2591,10 @@ mod tests {
 
     #[test]
     fn large_storage_guards_uncached_reads_index_continuation_and_tail_snapshot() {
-        use omniview_core::{ObjectIdentity, ResourceStatusCapabilities, ResourceUri};
+        use omniview_core::{
+            ObjectIdentity, ObservationScope, ResourceAvailability, ResourceStatusCapabilities,
+            ResourceUri,
+        };
         use std::io::Cursor;
         use std::path::Path;
 

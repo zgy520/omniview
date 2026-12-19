@@ -30,6 +30,7 @@ pub struct OfficeViewerSession {
 
 impl OfficeViewerSession {
     pub fn open(resource: Arc<dyn ResourceHandle>, mime_or_ext: &str) -> Result<Self, AppError> {
+        let resource = omniview_core::ObservedHandle::wrap(resource);
         let ext = mime_or_ext.to_ascii_lowercase();
         let title = resource
             .uri()

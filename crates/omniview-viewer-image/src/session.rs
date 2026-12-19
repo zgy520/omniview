@@ -169,6 +169,7 @@ impl ImageViewerSession {
     }
 
     pub fn open(handle: Arc<dyn ResourceHandle>, mime_or_ext: &str) -> Result<Self, AppError> {
+        let handle = omniview_core::ObservedHandle::wrap(handle);
         let ext_lower = mime_or_ext.to_ascii_lowercase();
         let title = handle
             .uri()
