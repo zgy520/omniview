@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DocumentPropertiesModal } from '../components/DocumentPropertiesModal';
-import type { ResourceStatus } from '../generated/core';
+import type { ResourceAvailability, ResourceStatus } from '../generated/core';
 import type { DocOpenResponse } from '../types/core';
 import { docClient } from '../services/docClient';
+import { useAppStore } from '../store/appStore';
 
 function makeTab(overrides: Partial<DocOpenResponse> = {}): DocOpenResponse {
   return {
@@ -59,6 +60,7 @@ function makeStatus(overrides: Partial<ResourceStatus> = {}): ResourceStatus {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  useAppStore.setState({ tabs: [] });
 });
 
 describe('DocumentPropertiesModal (FILE-03)', () => {
@@ -192,5 +194,198 @@ describe('DocumentPropertiesModal (FILE-03)', () => {
 
     rerender(<DocumentPropertiesModal open={false} tab={makeTab({ doc_id: 77 })} onClose={vi.fn()} />);
     await waitFor(() => expect(cancelSpy).toHaveBeenCalledTimes(1));
+  });
+
+  it('shows a canonical hash confirmed after the viewer mounted and unknown text encoding', async () => {
+    const tab = makeTab({ doc_id: 88, canonical_key: null });
+    useAppStore.setState({ tabs: [tab] });
+    vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue(makeStatus({ doc_id: 88 }));
+    vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
+
+    render(<DocumentPropertiesModal open tab={tab} encoding={null} onClose={vi.fn()} />);
+    const baseline = screen.getByTestId('doc-properties-baseline');
+    expect(within(baseline).getByText('properties.encoding')).toBeInTheDocument();
+    expect(within(baseline).queryByText('blake3:confirmed')).not.toBeInTheDocument();
+
+    act(() => {
+      useAppStore.getState().confirmIdentity({
+        doc_id: 88,
+        file_id: 'confirmed-file',
+        canonical_key: 'blake3:confirmed',
+      });
+    });
+
+    expect(await within(baseline).findByText('blake3:confirmed')).toBeInTheDocument();
+  });
+
+  it('omits the encoding row when encoding does not apply (Office)', async () => {
+    vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue(makeStatus({ doc_id: 89 }));
+    vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
+
+    render(
+      <DocumentPropertiesModal
+        open
+        tab={makeTab({
+          doc_id: 89,
+          viewer_kind: 'office',
+          metadata: { title: 'book.xlsx', mime_or_ext: 'xlsx', size_bytes: 2048 },
+        })}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId('doc-properties-live')).getByText('8 KB'),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByText('properties.encoding')).not.toBeInTheDocument();
+  });
+
+  it.each<ResourceAvailability>([
+    'missing',
+    'access_denied',
+    'temporarily_unavailable',
+    'unsupported',
+    'unknown',
+  ])('renders %s without inventing size or timestamps', async (availability) => {
+    vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue(
+      makeStatus({
+        doc_id: 90,
+        availability,
+        read_access: availability,
+        size_bytes: null,
+        modified_at: null,
+        created_at: null,
+        change: 'indeterminate',
+        continuity_verified: false,
+      }),
+    );
+    vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
+
+    render(<DocumentPropertiesModal open tab={makeTab({ doc_id: 90 })} onClose={vi.fn()} />);
+
+    const live = screen.getByTestId('doc-properties-live');
+    await waitFor(() =>
+      expect(within(live).getAllByText(`properties.avail_${availability}`)).toHaveLength(2),
+    );
+    expect(within(live).getByText('properties.change_indeterminate')).toBeInTheDocument();
+    expect(within(live).getByText('properties.continuity_unverified')).toBeInTheDocument();
+    // Current size + modified + created are all unknown placeholders.
+    expect(within(live).getAllByText('properties.unknown')).toHaveLength(3);
+  });
+
+  it('renders a temporary memory resource with no timestamps', async () => {
+    vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue(
+      makeStatus({
+        doc_id: 91,
+        availability: 'available',
+        read_access: 'available',
+        size_bytes: 12,
+        modified_at: null,
+        created_at: null,
+        change: 'no_change_observed',
+        continuity_verified: true,
+      }),
+    );
+    vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
+
+    render(
+      <DocumentPropertiesModal
+        open
+        tab={makeTab({
+          doc_id: 91,
+          uri: 'memory://ephemeral/clipboard-1/pasted.txt',
+          metadata: { title: 'pasted.txt', mime_or_ext: 'txt', size_bytes: 12 },
+        })}
+        encoding="UTF-8"
+        onClose={vi.fn()}
+      />,
+    );
+
+    const live = screen.getByTestId('doc-properties-live');
+    await waitFor(() => expect(within(live).getByText('12 B')).toBeInTheDocument());
+    expect(within(live).getByText(/memory:\/\/ephemeral\/clipboard-1\/pasted\.txt/)).toBeInTheDocument();
+    expect(within(live).getAllByText('properties.unknown')).toHaveLength(2);
+  });
+
+  it('refresh while loading cancels the old probe and ignores its late result', async () => {
+    let resolveFirst!: (v: ResourceStatus) => void;
+    let resolveSecond!: (v: ResourceStatus) => void;
+    const statusSpy = vi
+      .spyOn(docClient, 'docGetResourceStatus')
+      .mockImplementationOnce(
+        () =>
+          new Promise<ResourceStatus>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ResourceStatus>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    const cancelSpy = vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
+
+    render(<DocumentPropertiesModal open tab={makeTab({ doc_id: 92 })} onClose={vi.fn()} />);
+    await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(1));
+    const firstReqId = statusSpy.mock.calls[0][1];
+
+    fireEvent.click(screen.getByTestId('doc-properties-refresh'));
+    await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(2));
+    expect(cancelSpy).toHaveBeenCalledWith(firstReqId);
+    expect(statusSpy.mock.calls[1][1]).not.toBe(firstReqId);
+
+    resolveFirst(makeStatus({ doc_id: 92, size_bytes: 111_111 }));
+    await Promise.resolve();
+    expect(screen.queryByText(/109 KB/)).not.toBeInTheDocument();
+
+    resolveSecond(makeStatus({ doc_id: 92, size_bytes: 2048 }));
+    await waitFor(() =>
+      expect(within(screen.getByTestId('doc-properties-live')).getByText('2 KB')).toBeInTheDocument(),
+    );
+  });
+
+  it('recovers on refresh after a failed status check', async () => {
+    const statusSpy = vi
+      .spyOn(docClient, 'docGetResourceStatus')
+      .mockRejectedValueOnce(new Error('probe failed'))
+      .mockResolvedValueOnce(makeStatus({ doc_id: 93, size_bytes: 3072 }));
+    vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
+
+    render(<DocumentPropertiesModal open tab={makeTab({ doc_id: 93 })} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('doc-properties-error')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('doc-properties-refresh'));
+    await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(within(screen.getByTestId('doc-properties-live')).getByText('3 KB')).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('doc-properties-error')).not.toBeInTheDocument();
+  });
+
+  it('keeps a long unbroken filename and path wrappable', async () => {
+    const longName = `${'verylongfilename'.repeat(8)}.log`;
+    vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue(makeStatus({ doc_id: 94 }));
+    vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
+
+    render(
+      <DocumentPropertiesModal
+        open
+        tab={makeTab({
+          doc_id: 94,
+          uri: `file:///D:/${'segment'.repeat(20)}/${longName}`,
+          metadata: { title: longName, mime_or_ext: 'log', size_bytes: 4096 },
+        })}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const heading = screen.getByRole('heading', { name: longName });
+    expect(heading.parentElement?.className).toContain('wrap-anywhere');
+    await waitFor(() =>
+      expect(within(screen.getByTestId('doc-properties-live')).getByText('8 KB')).toBeInTheDocument(),
+    );
   });
 });

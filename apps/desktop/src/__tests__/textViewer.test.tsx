@@ -5,6 +5,7 @@ import { TextViewer } from '../components/TextViewer';
 import { computeVirtualScrollMetrics } from '../components/text/utils/textViewerHelpers';
 import { createLatestTaskCoalescer } from '../components/text/utils/viewportCoalescer';
 import { initI18nWithManifest } from '../i18n';
+import { docClient } from '../services/docClient';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload } from '../types/engine';
@@ -37,6 +38,76 @@ describe('TextViewer component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
+  });
+
+  it('FILE-03: Alt+Enter and document bar open generic properties, respecting IME/editable', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 1,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 128,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 1,
+      indexing_complete: true,
+      lines: [
+        { line_number: 0, byte_offset: 0, text: 'hello', truncated: false, total_line_bytes: 5 },
+      ],
+    });
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    const statusSpy = vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue({
+      doc_id: 1,
+      content_generation: 1,
+      availability: 'available',
+      read_access: 'available',
+      size_bytes: 128,
+      modified_at: null,
+      created_at: null,
+      capabilities: {
+        live_stat: true,
+        immutable_snapshot: false,
+        bounded_sampling: true,
+        object_identity: true,
+        source_revision: false,
+      },
+      change: 'no_change_observed',
+      continuity_verified: true,
+    });
+    vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={baseTab} />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText('hello')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Enter', altKey: true, isComposing: true });
+    expect(screen.queryByTestId('doc-properties-modal')).not.toBeInTheDocument();
+
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    fireEvent.keyDown(input, { key: 'Enter', altKey: true, bubbles: true });
+    expect(screen.queryByTestId('doc-properties-modal')).not.toBeInTheDocument();
+    input.remove();
+
+    fireEvent.keyDown(window, { key: 'Enter', altKey: true });
+    expect(await screen.findByTestId('doc-properties-modal')).toBeInTheDocument();
+    await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() =>
+      expect(screen.queryByTestId('doc-properties-modal')).not.toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByTestId('docbar-properties-btn'));
+    expect(await screen.findByTestId('doc-properties-modal')).toBeInTheDocument();
   });
 
   it('renders decoded viewport lines, switches encoding, and toggles markdown reader view', async () => {

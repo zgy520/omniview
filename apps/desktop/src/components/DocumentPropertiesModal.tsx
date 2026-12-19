@@ -7,6 +7,7 @@ import type {
 } from '../generated/core';
 import type { DocOpenResponse } from '../types/core';
 import { docClient } from '../services/docClient';
+import { useAppStore } from '../store/appStore';
 import { nextEngineRequestId } from '../services/engineClient';
 import { trapModalFocusKeyDown } from '../utils/focusTrap';
 import { formatResourceUriLocation } from '../utils/resourceUri';
@@ -70,12 +71,18 @@ function changeKey(value: ResourceChange): string {
 export function DocumentPropertiesModal({
   open,
   tab,
-  encoding = null,
+  encoding,
   extraRows = [],
   expectedContentGeneration = 1,
   onClose,
 }: DocumentPropertiesModalProps) {
   const { t, i18n } = useTranslation('common');
+  // The viewer keeps its mount-time tab snapshot, while the background hash
+  // confirms the canonical key in the store afterwards. Read that one field
+  // live so a known hash is not still shown as unknown.
+  const confirmedCanonicalKey = useAppStore(
+    (s) => s.tabs.find((candidate) => candidate.doc_id === tab.doc_id)?.canonical_key ?? null,
+  );
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const activeReqRef = useRef<{ docId: number; requestId: number } | null>(null);
@@ -223,7 +230,11 @@ export function DocumentPropertiesModal({
       label: t('properties.open_size'),
       value: formatBytes(tab.metadata.size_bytes, locale, unknown),
     },
-    ...(encoding ? [{ label: t('properties.encoding'), value: encoding }] : []),
+    // Text passes `null` while its encoding is still unknown; Office omits
+    // the prop entirely because encoding does not apply there.
+    ...(encoding !== undefined
+      ? [{ label: t('properties.encoding'), value: encoding || unknown }]
+      : []),
     ...extraRows,
     {
       label: t('properties.fast_fingerprint'),
@@ -231,7 +242,7 @@ export function DocumentPropertiesModal({
     },
     {
       label: t('properties.canonical_hash'),
-      value: tab.canonical_key || unknown,
+      value: confirmedCanonicalKey || tab.canonical_key || unknown,
     },
   ];
 

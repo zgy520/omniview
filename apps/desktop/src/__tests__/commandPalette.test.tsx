@@ -76,6 +76,41 @@ describe('CommandPalette and SettingsModal components', () => {
     expect(onOpenWithDefaultApp).toHaveBeenCalledTimes(1);
   });
 
+  it('FILE-03: exposes the focused document properties command', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const onOpenProperties = vi.fn();
+    const unregister = registerViewportFitController(43, {
+      openProperties: onOpenProperties,
+    });
+    try {
+      render(
+        <I18nextProvider i18n={i18n}>
+          <CommandPalette
+            open
+            onClose={vi.fn()}
+            tabs={[]}
+            activeDocId={43}
+            recentFiles={[]}
+            themeIds={['light', 'dark']}
+            onPickFile={vi.fn()}
+            onSelectTab={vi.fn()}
+            onCloseActiveTab={vi.fn()}
+            onOpenRecent={vi.fn()}
+            onSetTheme={vi.fn()}
+            onChangeLocale={vi.fn()}
+            onOpenEntitlement={vi.fn()}
+          />
+        </I18nextProvider>,
+      );
+      const item = await screen.findByText('Document Properties');
+      expect(item.closest('button')?.textContent).toContain('Alt+Enter');
+      fireEvent.click(item);
+      expect(onOpenProperties).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
+    }
+  });
+
   it('toggles GDPR/CCPA ad privacy consent and displays offline grace banner', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const onToggleAdPrivacy = vi.fn(async () => {});

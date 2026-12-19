@@ -360,7 +360,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       }
       return false;
     });
-  }, []);
+  }, [tab.doc_id]);
 
   const openProperties = useCallback(() => setPropertiesOpen(true), []);
 

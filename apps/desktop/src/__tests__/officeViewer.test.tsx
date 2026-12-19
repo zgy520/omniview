@@ -15,6 +15,7 @@ import {
   computeRequiredSpreadsheetChunks,
 } from '../components/office/spreadsheetCache';
 import { initI18nWithManifest } from '../i18n';
+import { docClient } from '../services/docClient';
 import { engineClient } from '../services/engineClient';
 import {
   notifySourceChangedBlocked,
@@ -104,6 +105,58 @@ describe('OfficeViewer component', () => {
       activeDocId: null,
       viewerStates: {},
     });
+  });
+
+  it('FILE-03: Alt+Enter opens generic properties for Office, respecting editable targets', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'legacy_unsupported',
+        title: 'legacy_sample.doc',
+        format_ext: 'doc',
+        has_complex_elements: true,
+      }),
+    );
+    const statusSpy = vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue({
+      doc_id: 40,
+      content_generation: 1,
+      availability: 'available',
+      read_access: 'available',
+      size_bytes: 2093,
+      modified_at: null,
+      created_at: null,
+      capabilities: {
+        live_stat: true,
+        immutable_snapshot: false,
+        bounded_sampling: true,
+        object_identity: true,
+        source_revision: false,
+      },
+      change: 'no_change_observed',
+      continuity_verified: true,
+    });
+    vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OfficeViewer tab={baseOfficeTab} />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByTestId('office-legacy-card')).toBeInTheDocument();
+
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    fireEvent.keyDown(input, { key: 'Enter', altKey: true, bubbles: true });
+    expect(screen.queryByTestId('doc-properties-modal')).not.toBeInTheDocument();
+    input.remove();
+
+    fireEvent.keyDown(window, { key: 'Enter', altKey: true });
+    expect(await screen.findByTestId('doc-properties-modal')).toBeInTheDocument();
+    await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() =>
+      expect(screen.queryByTestId('doc-properties-modal')).not.toBeInTheDocument(),
+    );
   });
 
   it('shows values while formulas are pending and cancels stale cell, sheet and unmount requests', async () => {

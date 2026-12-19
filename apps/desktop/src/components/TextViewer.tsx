@@ -1657,6 +1657,7 @@ export function TextViewer({
       return false;
     });
   }, [
+    tab.doc_id,
     searchFilter.searchOpen,
     searchFilter.isFilterActive,
     searchFilter.filteredLines,
