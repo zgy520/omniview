@@ -73,13 +73,6 @@ pub(super) struct MathContext {
     pub labels: HashMap<String, usize>,
 }
 
-pub(super) fn render_formulas(
-    formulas: &[(String, FormulaKind)],
-    cancel: Option<&CancelToken>,
-) -> Option<Vec<String>> {
-    render_formulas_ctx(formulas, cancel, None)
-}
-
 pub(super) fn render_formulas_ctx(
     formulas: &[(String, FormulaKind)],
     cancel: Option<&CancelToken>,
@@ -93,10 +86,8 @@ pub(super) fn render_formulas_ctx(
         let mut remaining = ctx.equation_offset;
         while remaining > 0 {
             let rows = remaining.min(500);
-            dummies.push(format!(
-                "\\begin{{align}}{}\\end{{align}}",
-                format!("x{}", "\\\\x".repeat(rows - 1))
-            ));
+            let body = format!("x{}", "\\\\x".repeat(rows - 1));
+            dummies.push(format!("\\begin{{align}}{body}\\end{{align}}"));
             remaining -= rows;
         }
     }
@@ -318,13 +309,12 @@ pub(super) fn is_numbered(tex: &str, kind: FormulaKind) -> bool {
     for (start, end) in commands(tex) {
         match &tex[start + 1..end] {
             "label" | "tag" => tagged = true,
-            "begin" => {
+            "begin"
                 if braced_arg(tex, end).is_some_and(|(a, b)| {
-                    NUMBERED_ENVS.contains(&tex[a..b].strip_suffix('*').unwrap_or(&tex[a..b]))
-                        && !tex[a..b].ends_with('*')
-                }) {
-                    return true;
-                }
+                    NUMBERED_ENVS.contains(&&tex[a..b]) && !tex[a..b].ends_with('*')
+                }) =>
+            {
+                return true;
             }
             _ => {}
         }
@@ -533,7 +523,7 @@ mod tests {
             .iter()
             .map(|&(tex, kind)| (tex.to_string(), kind))
             .collect();
-        render_formulas(&owned, None).expect("not cancelled")
+        render_formulas_ctx(&owned, None, None).expect("not cancelled")
     }
 
     fn render_one(tex: &str, kind: FormulaKind) -> String {
