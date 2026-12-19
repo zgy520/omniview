@@ -202,7 +202,7 @@ export function useExternalChangeMonitor({
       const tab = visibleTabsRef.current.find((tb) => tb.doc_id === docId);
       if (!tab) return;
       if (status.change === 'no_change_observed' || status.change === 'metadata_changed') {
-        for (const key of [...ignoredRef.current]) {
+        for (const key of [...ignoredRef.current.keys()]) {
           if (key.startsWith(`${docId}:`)) ignoredRef.current.delete(key);
         }
       }
@@ -409,12 +409,14 @@ export function useExternalChangeMonitor({
   useEffect(() => {
     return subscribeResourceStatus((status) => {
       if (!visibleTabsRef.current.some((tb) => tb.doc_id === status.doc_id)) return;
+      // A fresher properties observation supersedes any in-flight probe.
+      cancelProbe(status.doc_id);
       const hasBlocked = pendingBlockedRef.current.has(status.doc_id);
       const reason = pendingBlockedRef.current.get(status.doc_id) ?? null;
       pendingBlockedRef.current.delete(status.doc_id);
       applyStatus(status, reason, hasBlocked);
     });
-  }, [applyStatus]);
+  }, [applyStatus, cancelProbe]);
 
   useEffect(() => {
     mountedRef.current = true;
