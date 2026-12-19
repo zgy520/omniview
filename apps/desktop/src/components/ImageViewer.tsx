@@ -259,6 +259,11 @@ export function ImageViewer({
     tx: savedView?.tx ?? 450,
     ty: savedView?.ty ?? 310,
   }));
+  // Prevent a spurious scale=1 tile/0/* burst on the commit where imageGetInfo
+  // sets `info` before the initial fit transform is committed.
+  const [transformReadyDocId, setTransformReadyDocId] = useState<number | null>(() =>
+    savedView ? tab.doc_id : null,
+  );
   const [rotation, setRotation] = useState<number>(normalizeRotation(savedView?.rotation ?? 0));
   const [flipH, setFlipH] = useState<boolean>(savedView?.flipH ?? false);
   const [flipV, setFlipV] = useState<boolean>(savedView?.flipV ?? false);
@@ -598,6 +603,7 @@ export function ImageViewer({
             setScale(1);
             setTx(w / 2);
             setTy(h / 2);
+            setTileTransform({ scale: 1, tx: w / 2, ty: h / 2 });
             setFitKind('custom');
           } else {
             const targetKind: 'window' | 'width' =
@@ -606,9 +612,11 @@ export function ImageViewer({
             setScale(fit.scale);
             setTx(fit.tx);
             setTy(fit.ty);
+            setTileTransform({ scale: fit.scale, tx: fit.tx, ty: fit.ty });
             setFitKind(targetKind);
           }
         }
+        setTransformReadyDocId(tab.doc_id);
       })
       .catch(() => {
         if (!cancelled) setInfoError(true);
@@ -1937,21 +1945,25 @@ export function ImageViewer({
 
   const visibleTiles = useMemo(
     () =>
-      computeVisibleImageTiles(
-        info,
-        tileTransform.scale,
-        tileTransform.tx,
-        tileTransform.ty,
-        rotation,
-        stageSize.w,
-        stageSize.h,
-        {
-          dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-          flipH,
-          flipV,
-        },
-      ),
+      transformReadyDocId !== tab.doc_id
+        ? []
+        : computeVisibleImageTiles(
+            info,
+            tileTransform.scale,
+            tileTransform.tx,
+            tileTransform.ty,
+            rotation,
+            stageSize.w,
+            stageSize.h,
+            {
+              dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+              flipH,
+              flipV,
+            },
+          ),
     [
+      transformReadyDocId,
+      tab.doc_id,
       info,
       tileTransform.scale,
       tileTransform.tx,

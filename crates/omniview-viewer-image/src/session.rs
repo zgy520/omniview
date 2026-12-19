@@ -697,12 +697,25 @@ impl ImageViewerSession {
                 let encoded = if let Some(fast) = fast_thumb {
                     embed_icc_in_png(fast, self.icc_profile.as_deref())
                 } else {
+                    let is_large = self.info.width.max(self.info.height) > TILE_THRESHOLD;
+                    let _heavy_permit = if is_large {
+                        match &self.decoded_pool {
+                            Some(pool) => Some(
+                                pool.acquire_heavy_decode(DecodeGatePriority::Prefetch, cancel)?,
+                            ),
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
                     let (decoded, icc) = decode_with_limits_and_icc(handle.as_ref(), None)?;
                     if cancel.is_cancelled() {
                         return Err(AppError::internal("thumbnail decode cancelled"));
                     }
                     let oriented = apply_exif_orientation(decoded, self.info.exif.orientation);
                     let thumb = resize_thumb_fast(&oriented);
+                    drop(oriented);
+                    drop(_heavy_permit);
                     let icc = icc.or_else(|| self.icc_profile.clone());
                     encode_png_with_icc_arc(&thumb, icc.as_deref())?
                 };
@@ -832,11 +845,10 @@ impl ImageViewerSession {
                 }
                 let exif = extract_exif(&header);
                 let format_hint = format_from_ext(&ext_lower);
+                let primary_dims = probe_dimensions_from_header(&header, format_hint);
                 let is_jpeg =
                     format_hint == Some(ImageFormat::Jpeg) || header.starts_with(&[0xFF, 0xD8]);
                 let fast_thumb = if is_jpeg {
-                    let primary_dims =
-                        probe_dimensions_from_header(&header, Some(ImageFormat::Jpeg));
                     try_extract_exif_thumbnail(&header, exif.orientation, primary_dims)
                         .map(|v| Arc::from(v.into_boxed_slice()))
                 } else {
@@ -846,12 +858,25 @@ impl ImageViewerSession {
                     let icc = extract_icc_profile_bytes(&header);
                     (embed_icc_in_png(png_bytes, icc.as_deref()), "image/png")
                 } else {
+                    let is_large = primary_dims.is_none_or(|(w, h)| w.max(h) > TILE_THRESHOLD);
+                    let _heavy_permit = if is_large {
+                        match &self.decoded_pool {
+                            Some(pool) => Some(
+                                pool.acquire_heavy_decode(DecodeGatePriority::Prefetch, cancel)?,
+                            ),
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
                     let (decoded, icc) = decode_with_limits_and_icc(handle.as_ref(), format_hint)?;
                     if cancel.is_cancelled() {
                         return Err(AppError::internal("thumbnail decode cancelled"));
                     }
                     let oriented = apply_exif_orientation(decoded, exif.orientation);
                     let thumb = resize_thumb_fast(&oriented);
+                    drop(oriented);
+                    drop(_heavy_permit);
                     let icc = icc.or_else(|| {
                         extract_icc_profile_bytes(&header).map(|v| Arc::from(v.into_boxed_slice()))
                     });

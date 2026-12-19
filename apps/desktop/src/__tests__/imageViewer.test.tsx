@@ -420,6 +420,78 @@ describe('ImageViewer component', () => {
     expect(tile.getAttribute('src')).toContain('/image/11/tile/0/7/7');
   });
 
+  it('does not mount any full-res tile during initial fit-to-window open of a 24MP tiled JPEG', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const seenTileSrcs: string[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const rec of records) {
+        for (const node of rec.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          const imgs = node.matches('img')
+            ? [node]
+            : Array.from(node.querySelectorAll('img'));
+          for (const img of imgs) {
+            const src = img.getAttribute('src') ?? '';
+            if (src.includes('/tile/')) seenTileSrcs.push(src);
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    try {
+      vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+        width: 6000,
+        height: 4000,
+        format: 'JPEG',
+        color_space: 'Rgb8',
+        color_profile: null,
+        bit_depth: 8,
+        has_alpha: false,
+        file_size: 281400,
+        is_animated: false,
+        is_svg: false,
+        is_tiled: true,
+        tile_size: 512,
+        tile_cols: 12,
+        tile_rows: 8,
+        preview_width: 1600,
+        preview_height: 1067,
+        exif: {
+          orientation: 1,
+          camera_make: null,
+          camera_model: null,
+          lens_model: null,
+          date_time: null,
+          exposure_time: null,
+          f_number: null,
+          iso: null,
+          focal_length: null,
+          gps_coords: null,
+        },
+      });
+      mockImageSiblings(
+        [{ uri: 'file:///D:/images/cam.jpg', display_name: 'cam.jpg', size_bytes: 281400, modified_at: null }],
+        'file:///D:/images/cam.jpg',
+      );
+
+      render(
+        <I18nextProvider i18n={i18n}>
+          <ImageViewer
+            tab={{ ...baseImageTab, doc_id: 29, uri: 'file:///D:/images/cam.jpg' }}
+            onNavigateUri={vi.fn()}
+          />
+        </I18nextProvider>,
+      );
+
+      expect(await screen.findByText('Tiled')).toBeInTheDocument();
+      expect(seenTileSrcs).toEqual([]);
+      expect(screen.queryAllByTestId(/^image-tile-/)).toHaveLength(0);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it('normalizes rotation, applies screen-space flip before rotate, shows HUD, context menu, shortcuts & windowed filmstrip', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const onNavigate = vi.fn();
