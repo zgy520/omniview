@@ -56,6 +56,7 @@ export function DocxChunkedView({
   const { offsets, measure, windowRange } = useChunkLayout(blocks, scrollTop, viewportH);
 
   useEffect(() => {
+    pendingPara.current = null;
     if (jumpToParagraph === null || jumpToParagraph === undefined || blocks.length === 0) return;
     const el = scrollerRef.current;
     if (!el) return;
@@ -86,7 +87,7 @@ export function DocxChunkedView({
     if (!target) return;
     pendingPara.current = null;
     target.scrollIntoView?.({ block: 'start' });
-  }, [version, jumpSequence, windowRange.start, windowRange.end]);
+  }, [version, jumpToParagraph, jumpSequence, blocks, windowRange.start, windowRange.end]);
 
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     setScrollTop(e.currentTarget.scrollTop);

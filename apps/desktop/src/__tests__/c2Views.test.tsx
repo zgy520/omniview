@@ -100,7 +100,7 @@ describe('C2 chunked views (MD-02, DOC-01)', () => {
       async (_docId, blockStart) => ({
         block_start: blockStart,
         block_count: 1,
-        html: `<p id="ov-p-${blockStart * 32}">DOCX Block ${blockStart}</p>`,
+        html: `<p id="ov-p-${blockStart * 32}">DOCX Block ${blockStart}</p><p id="ov-p-${blockStart * 32 + 12}"></p>`,
       }),
     );
 
@@ -119,5 +119,13 @@ describe('C2 chunked views (MD-02, DOC-01)', () => {
       </div>,
     );
     expect(await screen.findByTestId('docx-chunk-4')).toHaveTextContent('DOCX Block 4');
+    const paragraph = screen.getByText('DOCX Block 4');
+    paragraph.scrollIntoView = vi.fn();
+    rerender(
+      <div className="flex h-[600px] w-[800px] flex-col">
+        <DocxChunkedView docId={9} blocks={blocks} jumpToParagraph={128} />
+      </div>,
+    );
+    expect(paragraph.scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
   });
 });
