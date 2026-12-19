@@ -1249,5 +1249,11 @@
     "reload_failed": "Échec du rechargement ; la vue actuelle est conservée.",
     "reload": "Recharger",
     "ignore": "Ignorer"
+  },
+  "split": {
+    "toggle": "Vue scindée",
+    "swap": "Inverser",
+    "exit": "Fermer la scission",
+    "resize": "Redimensionner les volets"
   }
 }

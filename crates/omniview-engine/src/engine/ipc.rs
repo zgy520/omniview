@@ -1,5 +1,5 @@
 //! Shared document command arguments. The shell and contract runner use the same thin adapters.
-use super::{DocBookmarkItem, OmniViewEngine, ProviderInvokeArgs};
+use super::{DocBookmarkItem, OmniViewEngine, ProviderInvokeArgs, SessionDemand};
 use omniview_core::{
     AnchorCoordinate, AppError, EntitlementStatus, PluginStatus, RecentFileSummary, ResourceStatus,
 };
@@ -86,6 +86,9 @@ impl WorkspaceSaveArgs {
 pub struct DocSetActiveArgs {
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub doc_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub visible_doc_ids: Option<Vec<u64>>,
 }
 impl DocSetActiveArgs {
     pub const COMMAND: &'static str = "doc_set_active";
@@ -270,7 +273,13 @@ impl OmniViewEngine {
     }
 
     pub fn doc_set_active_args(&self, args: DocSetActiveArgs) {
-        self.doc_set_active(args.doc_id);
+        let visible_doc_ids = args
+            .visible_doc_ids
+            .unwrap_or_else(|| args.doc_id.into_iter().collect());
+        self.apply_session_demand(SessionDemand {
+            focused_doc_id: args.doc_id,
+            visible_doc_ids,
+        });
     }
 
     pub fn doc_close_args(&self, args: DocCloseArgs) -> Result<(), AppError> {

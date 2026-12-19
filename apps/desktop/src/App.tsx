@@ -17,6 +17,7 @@ import { HomeRecentFiles } from './components/home/HomeRecentFiles';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutCheatsheetModal } from './components/ShortcutCheatsheetModal';
 import { ShellErrorBanner, WakeErrorPlaceholder } from './components/ShellErrorBanner';
+import { SplitPaneContainer } from './components/SplitPaneContainer';
 import { ShellTopMenubar } from './components/shell/ShellTopMenubar';
 import { ShellStatusBar } from './components/shell/ShellStatusBar';
 import { ShellFileContextMenu } from './components/shell/ShellFileContextMenu';
@@ -137,6 +138,9 @@ export function App() {
   // when a shown field does (see sameShellTabs). Actions never change and are not subscribed.
   const tabs = useAppStoreEq((s) => s.tabs, sameShellTabs);
   const activeDocId = useAppStore((s) => s.activeDocId);
+  const secondaryDocId = useAppStore((s) => s.secondaryDocId);
+  const splitRatio = useAppStore((s) => s.splitRatio);
+  const focusedPane = useAppStore((s) => s.focusedPane);
   const recentFiles = useAppStore((s) => s.recentFiles);
   const favorites = useAppStore((s) => s.favorites);
   const unavailableFavoriteUris = useAppStore((s) => s.unavailableFavoriteUris);
@@ -198,11 +202,22 @@ export function App() {
     restoreSessionTabs,
     replaceTab,
     selectTab,
+    toggleSplit,
+    focusPane,
+    swapSplitPanes,
+    setSplitRatio,
+    exitSplit,
     closeTab,
     reorderTab,
   } = useAppStore.getState();
 
   const activeTab = tabs.find((tab) => tab.doc_id === activeDocId) ?? null;
+  const secondaryTab =
+    secondaryDocId !== null && secondaryDocId !== activeDocId
+      ? (tabs.find((tab) => tab.doc_id === secondaryDocId) ?? null)
+      : null;
+  const focusedTab = focusedPane === 'secondary' && secondaryTab ? secondaryTab : activeTab;
+  const focusedDocId = focusedTab?.doc_id ?? activeDocId;
   const activeLocation = activeTab
     ? formatResourceUriLocation(activeTab.uri, activeTab.metadata.title)
     : null;
@@ -847,9 +862,19 @@ export function App() {
 
   // Keep the Rust work budget aligned with the foreground tab (purges switched-away prefetch/background jobs).
   useEffect(() => {
-    const liveDocId = activeDocId !== null && activeDocId > 0 ? activeDocId : null;
-    void engineClient.docSetActive?.(liveDocId)?.catch(() => {});
-  }, [activeDocId]);
+    const visible: number[] = [];
+    if (activeDocId !== null && activeDocId > 0) visible.push(activeDocId);
+    if (secondaryDocId !== null && secondaryDocId > 0 && secondaryDocId !== activeDocId) {
+      visible.push(secondaryDocId);
+    }
+    const targetFocus =
+      focusedPane === 'secondary' && secondaryDocId !== null && secondaryDocId > 0
+        ? secondaryDocId
+        : activeDocId !== null && activeDocId > 0
+          ? activeDocId
+          : null;
+    void engineClient.docSetActive?.(targetFocus, visible)?.catch(() => {});
+  }, [activeDocId, secondaryDocId, focusedPane]);
 
   // Follow OS light/dark changes live when `themePreference === 'system'`.
   useEffect(() => {
@@ -2694,6 +2719,22 @@ export function App() {
                 <IconSnapshot size={13} />
               </button>
 
+              {tabs.length >= 2 && activeTab && (
+                <button
+                  type="button"
+                  data-testid="shell-split-toggle-btn"
+                  title={t(secondaryTab ? 'split.exit' : 'split.toggle')}
+                  aria-label={t(secondaryTab ? 'split.exit' : 'split.toggle')}
+                  aria-pressed={Boolean(secondaryTab)}
+                  onClick={toggleSplit}
+                  className={`ov-btn-ghost ${secondaryTab ? 'ov-btn-ghost-active' : ''}`}
+                >
+                  <span aria-hidden="true" className="font-mono text-[11px] leading-none">
+                    ◫
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 data-testid="shell-command-palette-btn"
@@ -2842,32 +2883,53 @@ export function App() {
             }
           >
             {(() => {
-              const ActiveViewer = getViewerComponent(activeTab.viewer_kind);
-              if (!ActiveViewer) {
-                return (
-                  <div className="flex min-w-0 flex-1 items-center justify-center p-6">
-                    <div
-                      data-testid="viewer-unavailable-card"
-                      className="min-w-0 max-w-full rounded-xl border border-[var(--ov-border)] bg-[var(--ov-surface)] p-6 text-center text-sm text-[var(--ov-muted)] wrap-anywhere"
-                    >
-                      {activeTab.metadata.title}
+              const renderTabViewer = (tabItem: DocOpenResponse) => {
+                const ViewerComp = getViewerComponent(tabItem.viewer_kind);
+                if (!ViewerComp) {
+                  return (
+                    <div className="flex min-w-0 flex-1 items-center justify-center p-6">
+                      <div
+                        data-testid="viewer-unavailable-card"
+                        className="min-w-0 max-w-full rounded-xl border border-[var(--ov-border)] bg-[var(--ov-surface)] p-6 text-center text-sm text-[var(--ov-muted)] wrap-anywhere"
+                      >
+                        {tabItem.metadata.title}
+                      </div>
                     </div>
-                  </div>
+                  );
+                }
+                return (
+                  <ActiveViewerHost
+                    key={tabItem.doc_id}
+                    viewer={ViewerComp}
+                    tab={tabItem}
+                    onOpenUri={viewerCallbacks.onOpenUri}
+                    onRevealUri={viewerCallbacks.onRevealUri}
+                    onReplaceTabUri={viewerCallbacks.onReplaceTabUri}
+                    onReloadTab={viewerCallbacks.onReloadTab}
+                    onCloseTab={viewerCallbacks.onCloseTab}
+                    onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
+                  />
+                );
+              };
+
+              if (secondaryTab) {
+                return (
+                  <SplitPaneContainer
+                    primaryTitle={activeTab.metadata.title}
+                    secondaryTitle={secondaryTab.metadata.title}
+                    splitRatio={splitRatio}
+                    focusedPane={focusedPane}
+                    onFocusPane={focusPane}
+                    onChangeRatio={setSplitRatio}
+                    onSwap={swapSplitPanes}
+                    onExit={exitSplit}
+                    primaryContent={renderTabViewer(activeTab)}
+                    secondaryContent={renderTabViewer(secondaryTab)}
+                  />
                 );
               }
-              return (
-                <ActiveViewerHost
-                  key={activeTab.doc_id}
-                  viewer={ActiveViewer}
-                  tab={activeTab}
-                  onOpenUri={viewerCallbacks.onOpenUri}
-                  onRevealUri={viewerCallbacks.onRevealUri}
-                  onReplaceTabUri={viewerCallbacks.onReplaceTabUri}
-                  onReloadTab={viewerCallbacks.onReloadTab}
-                  onCloseTab={viewerCallbacks.onCloseTab}
-                  onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
-                />
-              );
+
+              return renderTabViewer(activeTab);
             })()}
           </Suspense>
         ) : (
@@ -2970,7 +3032,7 @@ export function App() {
       {/* Part 3: Persistent Bottom Status Bar & Zen Exit Pill */}
       <ShellStatusBar
         zenMode={zenMode}
-        activeTab={activeTab}
+        activeTab={focusedTab}
         recentCount={recentFiles.length}
         locale={locale}
         activeLocaleNativeName={activeLocaleEntry.native_name}
@@ -3153,7 +3215,7 @@ export function App() {
         onClose={() => setShortcutsOpen(false)}
         activeViewerKind={activeTab?.viewer_kind ?? null}
         format={activeTab?.metadata.mime_or_ext.toLowerCase()}
-        controller={shortcutsOpen ? getViewportFitController(activeDocId) : null}
+        controller={shortcutsOpen ? getViewportFitController(focusedDocId) : null}
         snapshotShortcut={snapshotShortcut}
       />
 

@@ -1249,5 +1249,11 @@
     "reload_failed": "重新載入失敗，保留目前檢視。",
     "reload": "重新載入",
     "ignore": "忽略"
+  },
+  "split": {
+    "toggle": "雙欄分割",
+    "swap": "交換",
+    "exit": "結束分割",
+    "resize": "調整分割寬度"
   }
 }

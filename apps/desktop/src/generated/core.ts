@@ -79,7 +79,7 @@ export type PluginStatus = { plugin_id: string, installed: boolean, version: str
 
 export type CollationKind = "platform" | "fallback";
 
-export type DocSetActiveArgs = { docId?: number | null, };
+export type DocSetActiveArgs = { docId?: number | null, visibleDocIds?: Array<number> | null, };
 
 export type DocCloseArgs = { docId: number, };
 

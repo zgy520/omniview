@@ -1249,5 +1249,11 @@
     "reload_failed": "Reload failed; keeping current view.",
     "reload": "Reload",
     "ignore": "Ignore"
+  },
+  "split": {
+    "toggle": "Split View",
+    "swap": "Swap",
+    "exit": "Close Split",
+    "resize": "Resize Split Panes"
   }
 }

@@ -145,6 +145,10 @@ export interface AppState {
   /** Stable view identity & generation per currently bound `doc_id` (WS-05 / ADR-012). */
   viewBindings: Record<number, ViewBinding>;
   activeViewId: string | null;
+  /** Cross-document split-pane layout (WS-02): always two distinct open documents when active. */
+  secondaryDocId: number | null;
+  splitRatio: number;
+  focusedPane: 'primary' | 'secondary';
   viewerStates: Record<number, Record<string, unknown>>;
   /** Bumped when background hashing merges/splits a document identity;
    * bookmark/anchor consumers reload when their doc's revision changes. */
@@ -222,6 +226,12 @@ export interface AppState {
     options?: { viewerState?: Record<string, unknown> },
   ) => boolean;
   selectTab: (docId: number | null) => void;
+  toggleSplit: () => void;
+  setSecondaryDoc: (docId: number | null) => void;
+  focusPane: (pane: 'primary' | 'secondary') => void;
+  swapSplitPanes: () => void;
+  setSplitRatio: (ratio: number) => void;
+  exitSplit: () => void;
   closeTab: (docId: number) => void;
   reorderTab: (fromDocId: number, toIndex: number) => void;
   setViewerState: (docId: number, viewState: Record<string, unknown>) => void;
@@ -242,6 +252,9 @@ export const useAppStore = create<AppState>((set) => ({
   activeDocId: null,
   viewBindings: {},
   activeViewId: null,
+  secondaryDocId: null,
+  splitRatio: 0.5,
+  focusedPane: 'primary',
   viewerStates: {},
   identityRevisions: {},
   docStartPerf: {},
@@ -611,6 +624,18 @@ export const useAppStore = create<AppState>((set) => ({
       if (activeDocId !== null && !state.tabs.some((tb) => tb.doc_id === activeDocId)) {
         return state;
       }
+      if (state.secondaryDocId !== null) {
+        // Clicking the document already open in the secondary pane focuses it without duplicating.
+        if (activeDocId === state.secondaryDocId) {
+          return state.focusedPane === 'secondary' ? state : { focusedPane: 'secondary' };
+        }
+        if (activeDocId === null) {
+          return { activeDocId: null, activeViewId: null, secondaryDocId: null, focusedPane: 'primary' };
+        }
+        if (state.focusedPane === 'secondary') {
+          return { secondaryDocId: activeDocId };
+        }
+      }
       if (state.activeDocId === activeDocId) return state;
       return {
         activeDocId,
@@ -618,6 +643,65 @@ export const useAppStore = create<AppState>((set) => ({
           activeDocId !== null ? (state.viewBindings[activeDocId]?.viewId ?? null) : null,
       };
     }),
+
+  toggleSplit: () =>
+    set((state) => {
+      if (state.secondaryDocId !== null) {
+        return { secondaryDocId: null, focusedPane: 'primary' };
+      }
+      if (state.activeDocId === null || state.tabs.length < 2) {
+        return state;
+      }
+      const candidate = state.tabs.find((tb) => tb.doc_id !== state.activeDocId);
+      if (!candidate) return state;
+      return { secondaryDocId: candidate.doc_id, focusedPane: 'primary' };
+    }),
+
+  setSecondaryDoc: (docId) =>
+    set((state) => {
+      if (docId === null) {
+        return state.secondaryDocId === null
+          ? state
+          : { secondaryDocId: null, focusedPane: 'primary' };
+      }
+      if (docId === state.activeDocId || !state.tabs.some((tb) => tb.doc_id === docId)) {
+        return state;
+      }
+      return state.secondaryDocId === docId ? state : { secondaryDocId: docId };
+    }),
+
+  focusPane: (pane) =>
+    set((state) => {
+      if (pane === 'secondary' && state.secondaryDocId === null) return state;
+      return state.focusedPane === pane ? state : { focusedPane: pane };
+    }),
+
+  swapSplitPanes: () =>
+    set((state) => {
+      if (state.activeDocId === null || state.secondaryDocId === null) return state;
+      const nextPrimary = state.secondaryDocId;
+      const nextSecondary = state.activeDocId;
+      return {
+        activeDocId: nextPrimary,
+        secondaryDocId: nextSecondary,
+        activeViewId: state.viewBindings[nextPrimary]?.viewId ?? null,
+        focusedPane: state.focusedPane === 'primary' ? 'secondary' : 'primary',
+      };
+    }),
+
+  setSplitRatio: (ratio) =>
+    set((state) => {
+      const clamped = Math.max(0.25, Math.min(0.75, ratio));
+      if (!Number.isFinite(clamped) || state.splitRatio === clamped) return state;
+      return { splitRatio: clamped };
+    }),
+
+  exitSplit: () =>
+    set((state) =>
+      state.secondaryDocId === null && state.focusedPane === 'primary'
+        ? state
+        : { secondaryDocId: null, focusedPane: 'primary' },
+    ),
 
   replaceTab: (oldDocId, newDoc, options) => {
     let replaced = false;
@@ -647,9 +731,12 @@ export const useAppStore = create<AppState>((set) => ({
       };
       const nextBindings = { ...restBindings, [newDoc.doc_id]: rebound };
       const nextActive = state.activeDocId === oldDocId ? newDoc.doc_id : state.activeDocId;
+      const nextSecondary =
+        state.secondaryDocId === oldDocId ? newDoc.doc_id : state.secondaryDocId;
       return {
         tabs: nextTabs,
         activeDocId: nextActive,
+        secondaryDocId: nextSecondary,
         viewBindings: nextBindings,
         activeViewId: nextActive !== null ? (nextBindings[nextActive]?.viewId ?? null) : null,
         pinnedUris,
@@ -670,12 +757,26 @@ export const useAppStore = create<AppState>((set) => ({
     set((state) => {
       const closing = state.tabs.find((t) => t.doc_id === docId);
       const next = state.tabs.filter((t) => t.doc_id !== docId);
-      const nextActive =
-        state.activeDocId === docId
-          ? next.length > 0
-            ? next[next.length - 1].doc_id
-            : null
-          : state.activeDocId;
+      const closedPrimary = state.activeDocId === docId;
+      const closedSecondary = state.secondaryDocId === docId;
+      let nextActive = state.activeDocId;
+      let nextSecondary = state.secondaryDocId;
+      let nextFocusedPane = state.focusedPane;
+      if (closedSecondary) {
+        nextSecondary = null;
+        nextFocusedPane = 'primary';
+      } else if (closedPrimary) {
+        if (state.secondaryDocId !== null && next.some((t) => t.doc_id === state.secondaryDocId)) {
+          // Promote surviving secondary pane to primary cleanly.
+          nextActive = state.secondaryDocId;
+          nextSecondary = null;
+          nextFocusedPane = 'primary';
+        } else {
+          nextActive = next.length > 0 ? next[next.length - 1].doc_id : null;
+          nextSecondary = null;
+          nextFocusedPane = 'primary';
+        }
+      }
       const { [docId]: _removed, ...restViewerStates } = state.viewerStates;
       const { [docId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
       const { [docId]: _removedIdRev, ...restIdentityRevisions } = state.identityRevisions;
@@ -686,6 +787,8 @@ export const useAppStore = create<AppState>((set) => ({
       return {
         tabs: next,
         activeDocId: nextActive,
+        secondaryDocId: nextSecondary,
+        focusedPane: nextFocusedPane,
         viewBindings: restBindings,
         activeViewId: nextActive !== null ? (restBindings[nextActive]?.viewId ?? null) : null,
         pinnedUris: nextPinned,

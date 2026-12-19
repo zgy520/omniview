@@ -79,9 +79,12 @@ export const docClient = {
     return invokeCoreCommand(CORE_COMMANDS.docGetResourceStatus, { docId, requestId });
   },
 
-  async docSetActive(docId: number | null): Promise<void> {
+  async docSetActive(docId: number | null, visibleDocIds?: number[]): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invokeCoreCommand(CORE_COMMANDS.docSetActive, { docId });
+    await invokeCoreCommand(CORE_COMMANDS.docSetActive, {
+      docId,
+      ...(visibleDocIds ? { visibleDocIds } : {}),
+    });
   },
 
   async docClose(docId: number): Promise<void> {

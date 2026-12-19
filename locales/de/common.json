@@ -1249,5 +1249,11 @@
     "reload_failed": "Neuladen fehlgeschlagen; aktuelle Ansicht bleibt erhalten.",
     "reload": "Neu laden",
     "ignore": "Ignorieren"
+  },
+  "split": {
+    "toggle": "Geteilte Ansicht",
+    "swap": "Tauschen",
+    "exit": "Teilung schließen",
+    "resize": "Teilung anpassen"
   }
 }

@@ -1249,5 +1249,11 @@
     "reload_failed": "重新加载失败，保留当前视图。",
     "reload": "重新加载",
     "ignore": "忽略"
+  },
+  "split": {
+    "toggle": "双栏分屏",
+    "swap": "交换",
+    "exit": "退出分屏",
+    "resize": "调整分屏宽度"
   }
 }

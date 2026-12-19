@@ -144,9 +144,13 @@ pub(crate) async fn doc_get_resource_status(
 pub(crate) async fn doc_set_active(
     state: State<'_, AppState>,
     doc_id: Option<u64>,
+    visible_doc_ids: Option<Vec<u64>>,
 ) -> Result<(), AppError> {
     spawn_engine(&state, move |engine| {
-        engine.doc_set_active_args(DocSetActiveArgs { doc_id });
+        engine.doc_set_active_args(DocSetActiveArgs {
+            doc_id,
+            visible_doc_ids,
+        });
         Ok(())
     })
     .await
