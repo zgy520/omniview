@@ -578,7 +578,16 @@
     "whitespace_toggle": "Afficher les espaces",
     "md_large_notice": "Document Markdown volumineux tronqué à la limite d’index ; passez en vue source pour tout consulter.",
     "md_chunked_mode": "Vue par blocs",
-    "md_preview_mode": "Aperçu"
+    "md_preview_mode": "Aperçu",
+    "print_button": "Imprimer",
+    "print_title": "Imprimer le texte / code",
+    "print_scope_doc": "Document (à partir de la ligne 1)",
+    "print_scope_selection": "Sélection actuelle",
+    "print_line_numbers": "Inclure les numéros de ligne",
+    "print_wrap": "Retour à la ligne",
+    "print_truncated_note": "Limité à {count} lignes pour une pagination sûre.",
+    "print_cancel": "Annuler",
+    "print_confirm": "Imprimer"
   },
   "image_viewer": {
     "prev": "Précédent",
@@ -663,7 +672,10 @@
     "sort_fallback": "Hors ordre linguistique",
     "sort_fallback_tooltip": "Ce système ne fournit pas de règles de tri pour la langue de l'interface. Les noms sont triés par code de caractère, sans distinction de casse, et les suites de chiffres par valeur.",
     "filmstrip_more_before": "{count, plural, one {# autre image avant} other {# autres images avant}}",
-    "filmstrip_more_after": "{count, plural, one {# autre image après} other {# autres images après}}"
+    "filmstrip_more_after": "{count, plural, one {# autre image après} other {# autres images après}}",
+    "ruler_toggle": "Règle",
+    "ruler_clear": "Effacer",
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · D {dist} px"
   },
   "epub_viewer": {
     "toc_toggle": "Sommaire",
@@ -828,7 +840,12 @@
     "reset_typography": "Réinitialiser",
     "font_select_label": "Police de lecture",
     "font_group_presets": "Préréglages",
-    "font_group_system": "Polices système"
+    "font_group_system": "Polices système",
+    "progress_slider_label": "Progression du livre",
+    "autoscroll_toggle": "Défilement auto",
+    "autoscroll_pause": "Mettre en pause",
+    "autoscroll_resume": "Reprendre",
+    "autoscroll_speed": "Vitesse"
   },
   "plugin": {
     "pdf_title": "Restaurer le moteur PDF intégré",
@@ -1206,7 +1223,14 @@
   },
   "about": {
     "version": "Version {version}",
-    "edition_label": "Licence"
+    "edition_label": "Licence",
+    "title": "À propos d'OmniView",
+    "version_label": "Version",
+    "pdfium_bundled": "Moteur PDF : PDFium (BSD-3-Clause, intégré pour une lecture hors ligne immédiate)",
+    "licenses_note": "Composants open source : noyau Rust, Tauri v2, React, pulldown-cmark, ammonia, calamine, image, kamadak-exif, roxmltree.",
+    "diagnostics_note": "Les journaux restent strictement locaux et anonymisés. Aucune télémétrie.",
+    "default_apps_btn": "Ouvrir les applications par défaut",
+    "default_apps_note": "OmniView ne modifie jamais automatiquement les associations de fichiers."
   },
   "properties": {
     "title": "Propriétés",

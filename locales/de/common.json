@@ -578,7 +578,16 @@
     "whitespace_toggle": "Leerzeichen anzeigen",
     "md_large_notice": "Großes Markdown-Dokument am Indexlimit gekürzt; für die vollständige Datei zur Quellansicht wechseln.",
     "md_chunked_mode": "Abschnittsansicht",
-    "md_preview_mode": "Vorschau"
+    "md_preview_mode": "Vorschau",
+    "print_button": "Drucken",
+    "print_title": "Text und Quellcode drucken",
+    "print_scope_doc": "Dokument (ab Zeile 1)",
+    "print_scope_selection": "Aktuelle Auswahl",
+    "print_line_numbers": "Zeilennummern anzeigen",
+    "print_wrap": "Lange Zeilen umbrechen",
+    "print_truncated_note": "Aus Stabilitätsgründen auf {count} Zeilen begrenzt.",
+    "print_cancel": "Abbrechen",
+    "print_confirm": "Drucken"
   },
   "image_viewer": {
     "prev": "Zurück",
@@ -663,7 +672,10 @@
     "sort_fallback": "Nicht in Sprachreihenfolge",
     "sort_fallback_tooltip": "Auf diesem System gibt es keine Sortierregeln für die Sprache der Oberfläche. Namen werden nach Zeichencode sortiert, ohne Unterschied zwischen Groß- und Kleinschreibung, Ziffernfolgen nach ihrem Wert.",
     "filmstrip_more_before": "{count, plural, one {# weiteres Bild davor} other {# weitere Bilder davor}}",
-    "filmstrip_more_after": "{count, plural, one {# weiteres Bild danach} other {# weitere Bilder danach}}"
+    "filmstrip_more_after": "{count, plural, one {# weiteres Bild danach} other {# weitere Bilder danach}}",
+    "ruler_toggle": "Lineal",
+    "ruler_clear": "Löschen",
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · D {dist} px"
   },
   "epub_viewer": {
     "toc_toggle": "Inhalt",
@@ -828,7 +840,12 @@
     "reset_typography": "Zurücksetzen",
     "font_select_label": "Leseschriftart",
     "font_group_presets": "Voreinstellungen",
-    "font_group_system": "Systemschriften"
+    "font_group_system": "Systemschriften",
+    "progress_slider_label": "Lesefortschritt im Buch",
+    "autoscroll_toggle": "Auto-Scroll",
+    "autoscroll_pause": "Scrollen pausieren",
+    "autoscroll_resume": "Scrollen fortsetzen",
+    "autoscroll_speed": "Geschwindigkeit"
   },
   "plugin": {
     "pdf_title": "Integrierte PDF-Engine wiederherstellen",
@@ -1206,7 +1223,14 @@
   },
   "about": {
     "version": "Version {version}",
-    "edition_label": "Lizenz"
+    "edition_label": "Lizenz",
+    "title": "Über OmniView",
+    "version_label": "Version",
+    "pdfium_bundled": "PDF-Engine: PDFium (BSD-3-Clause, integriert für sofortiges Offline-Lesen)",
+    "licenses_note": "Open-Source-Komponenten: Rust-Kern, Tauri v2, React, pulldown-cmark, ammonia, calamine, image, kamadak-exif, roxmltree.",
+    "diagnostics_note": "Diagnoseprotokolle bleiben lokal und anonymisiert. Keine Telemetrie.",
+    "default_apps_btn": "Windows-Standard-Apps öffnen",
+    "default_apps_note": "OmniView ändert Dateizuordnungen niemals automatisch."
   },
   "properties": {
     "title": "Eigenschaften",

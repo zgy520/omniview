@@ -35,6 +35,7 @@ import {
   estimateBookLocation,
   estimateRemainingMinutes,
   resolveCurrentPrintPage,
+  resolveLinearBookRatio,
 } from './epub/epubProgress';
 import { wrapEpubChapterHtml } from './epub/epubRoot';
 import { useEpubBookmarks } from './epub/useEpubBookmarks';
@@ -520,6 +521,86 @@ export function EpubViewer({
     ? t('epub_viewer.live_location', { progress: chapterProgressLabel, title: chapter.title })
     : '';
 
+  // EPUB-02: auto-scroll reading (stops immediately on manual input, chapter end, or tab switch).
+  const [autoScrollActive, setAutoScrollActive] = useState(false);
+  const [autoScrollSpeed, setAutoScrollSpeed] = useState<number>(2); // 1..5
+  const autoScrollRafRef = useRef<number | null>(null);
+  const autoScrollLastTsRef = useRef<number>(0);
+
+  const stopAutoScroll = useCallback(() => {
+    setAutoScrollActive(false);
+    if (autoScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    stopAutoScroll();
+  }, [tab.doc_id, spineIndex, isPaginated, stopAutoScroll]);
+
+  useEffect(() => {
+    if (!autoScrollActive || isPaginated) return;
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      stopAutoScroll();
+      return;
+    }
+    const stopOnUser = (e: Event) => {
+      if (
+        e.target instanceof Element &&
+        e.target.closest('[data-testid="epub-autoscroll-toggle"],[data-testid="epub-autoscroll-speed"]')
+      ) {
+        return;
+      }
+      stopAutoScroll();
+    };
+    window.addEventListener('wheel', stopOnUser, { passive: true, capture: true });
+    window.addEventListener('pointerdown', stopOnUser, { passive: true, capture: true });
+    window.addEventListener('keydown', stopOnUser, true);
+    const speedPxPerSec = 24 * autoScrollSpeed;
+    const step = (ts: number) => {
+      const stage = pos.stageRef.current;
+      if (!stage) {
+        autoScrollRafRef.current = null;
+        return;
+      }
+      const dt = autoScrollLastTsRef.current > 0 ? Math.min(64, ts - autoScrollLastTsRef.current) : 16;
+      autoScrollLastTsRef.current = ts;
+      const maxTop = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      if (maxTop <= 0 || stage.scrollTop >= maxTop - 1) {
+        stopAutoScroll();
+        return;
+      }
+      stage.scrollTop = Math.min(maxTop, stage.scrollTop + speedPxPerSec * (dt / 1000));
+      autoScrollRafRef.current = window.requestAnimationFrame(step);
+    };
+    autoScrollLastTsRef.current = 0;
+    autoScrollRafRef.current = window.requestAnimationFrame(step);
+    return () => {
+      window.removeEventListener('wheel', stopOnUser, true);
+      window.removeEventListener('pointerdown', stopOnUser, true);
+      window.removeEventListener('keydown', stopOnUser, true);
+      if (autoScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(autoScrollRafRef.current);
+        autoScrollRafRef.current = null;
+      }
+    };
+  }, [autoScrollActive, autoScrollSpeed, isPaginated, pos.stageRef, stopAutoScroll]);
+
+  const handleScrubProgress = useCallback(
+    (percent: number) => {
+      if (!book) return;
+      stopAutoScroll();
+      const target = resolveLinearBookRatio(book.spine, percent / 100);
+      navigateWithHistory(target.spineIndex, target.intraRatio, null);
+    },
+    [book, navigateWithHistory, stopAutoScroll],
+  );
+
   return (
     <div
       ref={viewerRootRef}
@@ -822,18 +903,63 @@ export function EpubViewer({
         )}
       </div>
 
-      {/* Bottom 2px Reading Progress Bar */}
+      {/* Bottom Interactive Book Progress Scrubber (EPUB-01) & Auto-Scroll Controls (EPUB-02) */}
       {book && (
         <div
           data-testid="epub-progress-bar"
-          className="h-[2px] w-full shrink-0 bg-[var(--ov-border-subtle)]/40"
           title={bookProgressLabel}
-          aria-hidden="true"
+          className="flex shrink-0 items-center gap-2 border-t border-[var(--ov-border-subtle)]/50 bg-[var(--ov-chrome)] px-3 py-1 text-[11px] text-[var(--ov-muted)]"
         >
-          <div
-            className="h-full bg-[var(--ov-log-info)] transition-[width] duration-100"
-            style={{ width: `${bookProgressPct}%` }}
-          />
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <div
+              className="pointer-events-none absolute inset-x-0 h-[3px] rounded-full bg-[var(--ov-border-subtle)]/60"
+              aria-hidden="true"
+            >
+              <div
+                className="h-full rounded-full bg-[var(--ov-log-info)] transition-[width] duration-100"
+                style={{ width: `${bookProgressPct}%` }}
+              />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={bookProgressPct}
+              data-testid="epub-progress-slider"
+              aria-label={t('epub_viewer.progress_slider_label')}
+              onChange={(e) => handleScrubProgress(Number(e.target.value))}
+              className="relative z-10 h-3 w-full cursor-pointer opacity-0 focus-visible:opacity-100"
+            />
+          </div>
+          <span className="ov-num shrink-0 font-mono text-[10px]">{bookProgressLabel}</span>
+          {!isPaginated && (
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-testid="epub-autoscroll-toggle"
+                aria-pressed={autoScrollActive}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAutoScrollActive((prev) => !prev);
+                }}
+                className={`ov-btn-ghost px-1.5 py-0.5 text-[10px] ${autoScrollActive ? 'ov-btn-ghost-active' : ''}`}
+              >
+                {autoScrollActive ? t('epub_viewer.autoscroll_pause') : t('epub_viewer.autoscroll_toggle')}
+              </button>
+              <select
+                data-testid="epub-autoscroll-speed"
+                aria-label={t('epub_viewer.autoscroll_speed')}
+                value={autoScrollSpeed}
+                onChange={(e) => setAutoScrollSpeed(Number(e.target.value))}
+                className="rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-1 py-0.5 font-mono text-[10px] text-[var(--ov-fg)]"
+              >
+                {[1, 2, 3, 4, 5].map((sp) => (
+                  <option key={sp} value={sp}>{sp}×</option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       )}
 

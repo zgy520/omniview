@@ -1,0 +1,202 @@
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { engineClient } from '../../services/engineClient';
+import { useModalFocusTrap } from '../../utils/focusTrap';
+import { printReaderArticle } from '../../utils/readerPrint';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
+
+export const MAX_TEXT_PRINT_LINES = 5_000;
+
+export interface TextPrintModalProps {
+  open: boolean;
+  onClose: () => void;
+  docId: number;
+  title: string;
+  totalLines: number;
+  selectedText?: string;
+}
+
+/**
+ * Plain-text and source print dialog (`TXT-03`).
+ * Loads lines starting from line 1 via `textReadLines` (up to `MAX_TEXT_PRINT_LINES`)
+ * instead of printing only the virtualized viewport, and honors selection, line-number,
+ * and wrap options.
+ */
+export function TextPrintModal({
+  open,
+  onClose,
+  docId,
+  title,
+  totalLines,
+  selectedText = '',
+}: TextPrintModalProps) {
+  const { t } = useTranslation('common');
+  const hasSelection = selectedText.trim().length > 0;
+  const [scope, setScope] = useState<'doc' | 'selection'>(hasSelection ? 'selection' : 'doc');
+  const [includeLineNumbers, setIncludeLineNumbers] = useState(true);
+  const [wrapLines, setWrapLines] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [printLines, setPrintLines] = useState<string[] | null>(null);
+  const [truncated, setTruncated] = useState(false);
+
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusTrap(open, dialogRef, closeBtnRef);
+
+  useEffect(() => {
+    if (!open) return;
+    setScope(hasSelection ? 'selection' : 'doc');
+    setPrintLines(null);
+    setTruncated(false);
+  }, [open, hasSelection]);
+
+  useEffect(() => {
+    if (!open) return;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      onClose();
+      return true;
+    });
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const handlePrint = async () => {
+    setBusy(true);
+    try {
+      let lines: string[];
+      let wasTruncated = false;
+      if (scope === 'selection' && hasSelection) {
+        const split = selectedText.replace(/\r\n/g, '\n').split('\n');
+        wasTruncated = split.length > MAX_TEXT_PRINT_LINES;
+        lines = split.slice(0, MAX_TEXT_PRINT_LINES);
+      } else {
+        const targetCount = Math.min(MAX_TEXT_PRINT_LINES, Math.max(1, totalLines || MAX_TEXT_PRINT_LINES));
+        const collected: string[] = [];
+        let cursor = 0;
+        while (collected.length < targetCount) {
+          const batchSize = Math.min(500, targetCount - collected.length);
+          const vp = await engineClient.textReadViewport(docId, cursor, batchSize, 0, 4096);
+          if (vp.lines.length === 0) break;
+          for (const l of vp.lines) collected.push(l.text);
+          cursor += vp.lines.length;
+          if (vp.lines.length < batchSize) break;
+        }
+        lines = collected;
+        wasTruncated = totalLines > MAX_TEXT_PRINT_LINES;
+      }
+      setPrintLines(lines);
+      setTruncated(wasTruncated);
+      window.setTimeout(() => {
+        printReaderArticle('text');
+        setBusy(false);
+      }, 0);
+    } catch {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="text-print-backdrop"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onClick={onClose}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        data-testid="text-print-modal"
+        onClick={(e) => e.stopPropagation()}
+        className="flex w-full max-w-md flex-col gap-3 rounded-lg border border-[var(--ov-border)] bg-[var(--ov-bg)] p-4 text-xs text-[var(--ov-fg)] shadow-xl"
+      >
+        <div className="text-sm font-semibold">{t('text_viewer.print_title')}</div>
+        <div className="truncate font-mono text-[11px] text-[var(--ov-muted)]">{title}</div>
+
+        <fieldset className="flex flex-col gap-1.5 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-2.5">
+          <label className="flex items-center gap-2">
+            <input
+              type="radio"
+              data-testid="text-print-scope-doc"
+              checked={scope === 'doc'}
+              onChange={() => setScope('doc')}
+            />
+            <span>{t('text_viewer.print_scope_doc')}</span>
+          </label>
+          <label className={`flex items-center gap-2 ${hasSelection ? '' : 'opacity-50'}`}>
+            <input
+              type="radio"
+              data-testid="text-print-scope-selection"
+              disabled={!hasSelection}
+              checked={scope === 'selection'}
+              onChange={() => setScope('selection')}
+            />
+            <span>{t('text_viewer.print_scope_selection')}</span>
+          </label>
+        </fieldset>
+
+        <div className="flex flex-col gap-1.5">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              data-testid="text-print-line-numbers"
+              checked={includeLineNumbers}
+              onChange={(e) => setIncludeLineNumbers(e.target.checked)}
+            />
+            <span>{t('text_viewer.print_line_numbers')}</span>
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              data-testid="text-print-wrap"
+              checked={wrapLines}
+              onChange={(e) => setWrapLines(e.target.checked)}
+            />
+            <span>{t('text_viewer.print_wrap')}</span>
+          </label>
+        </div>
+
+        {(totalLines > MAX_TEXT_PRINT_LINES || truncated) && (
+          <div
+            data-testid="text-print-truncated-note"
+            className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ov-muted)]"
+          >
+            {t('text_viewer.print_truncated_note', { count: MAX_TEXT_PRINT_LINES })}
+          </div>
+        )}
+
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <button
+            ref={closeBtnRef}
+            type="button"
+            data-testid="text-print-cancel"
+            onClick={onClose}
+            className="rounded border border-[var(--ov-border)] px-3 py-1.5 text-xs hover:bg-[var(--ov-surface)]"
+          >
+            {t('text_viewer.print_cancel')}
+          </button>
+          <button
+            type="button"
+            data-testid="text-print-confirm"
+            disabled={busy}
+            onClick={() => void handlePrint()}
+            className="rounded bg-[var(--ov-fg)] px-3 py-1.5 text-xs font-medium text-[var(--ov-bg)] hover:opacity-90 disabled:opacity-50"
+          >
+            {t('text_viewer.print_confirm')}
+          </button>
+        </div>
+      </div>
+
+      {printLines && (
+        <pre
+          data-ov-print-root=""
+          data-testid="text-print-surface"
+          className={`hidden font-mono text-[10px] leading-snug text-black print:block ${wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'}`}
+        >
+          {printLines
+            .map((line, i) => (includeLineNumbers ? `${String(i + 1).padStart(5, ' ')}  ${line}` : line))
+            .join('\n')}
+        </pre>
+      )}
+    </div>
+  );
+}

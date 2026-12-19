@@ -578,7 +578,16 @@
     "whitespace_toggle": "顯示空白字元",
     "md_large_notice": "大 Markdown 文件已觸達分段索引上限，請切換原始碼檢視查看完整內容。",
     "md_chunked_mode": "分段瀏覽",
-    "md_preview_mode": "返回預覽"
+    "md_preview_mode": "返回預覽",
+    "print_button": "列印",
+    "print_title": "列印文字與原始碼",
+    "print_scope_doc": "全文（自第 1 行起）",
+    "print_scope_selection": "目前選取",
+    "print_line_numbers": "包含行號",
+    "print_wrap": "長行自動換行",
+    "print_truncated_note": "為避免瀏覽器卡頓，已限制最多列印 {count} 行。",
+    "print_cancel": "取消",
+    "print_confirm": "列印"
   },
   "image_viewer": {
     "prev": "上一張",
@@ -663,7 +672,10 @@
     "sort_fallback": "未依語言規則排序",
     "sort_fallback_tooltip": "目前系統沒有介面語言的排序規則。名稱依字元編碼排序（忽略大小寫，連續數字依數值）。",
     "filmstrip_more_before": "前面還有 {count, number} 張圖片",
-    "filmstrip_more_after": "後面還有 {count, number} 張圖片"
+    "filmstrip_more_after": "後面還有 {count, number} 張圖片",
+    "ruler_toggle": "測距",
+    "ruler_clear": "清除尺規",
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 距離 {dist} px"
   },
   "epub_viewer": {
     "toc_toggle": "目錄",
@@ -828,7 +840,12 @@
     "reset_typography": "重設排版",
     "font_select_label": "閱讀字體",
     "font_group_presets": "預設字體",
-    "font_group_system": "系統字體"
+    "font_group_system": "系統字體",
+    "progress_slider_label": "全書閱讀進度",
+    "autoscroll_toggle": "自動捲動",
+    "autoscroll_pause": "暫停捲動",
+    "autoscroll_resume": "繼續捲動",
+    "autoscroll_speed": "捲動速度"
   },
   "plugin": {
     "pdf_title": "修復內建 PDF 算繪引擎",
@@ -1206,7 +1223,14 @@
   },
   "about": {
     "version": "版本 {version}",
-    "edition_label": "目前授權"
+    "edition_label": "目前授權",
+    "title": "關於 OmniView",
+    "version_label": "版本",
+    "pdfium_bundled": "PDF 引擎：PDFium（BSD-3-Clause，隨包內建，離線即開即用）",
+    "licenses_note": "開源元件：Rust 核心、Tauri v2、React、pulldown-cmark、ammonia、calamine、image、kamadak-exif、roxmltree。",
+    "diagnostics_note": "診斷記錄僅存本機且自動去識別，無任何遙測或背景追蹤。",
+    "default_apps_btn": "開啟系統預設應用程式設定",
+    "default_apps_note": "OmniView 絕不會自動修改您的系統檔案關聯。"
   },
   "properties": {
     "title": "屬性",

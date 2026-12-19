@@ -578,7 +578,16 @@
     "whitespace_toggle": "공백 문자 표시",
     "md_large_notice": "대용량 Markdown 문서가 인덱스 한도에서 잘렸습니다. 전체 내용은 소스 보기에서 확인하세요.",
     "md_chunked_mode": "분할 보기",
-    "md_preview_mode": "미리보기로 돌아가기"
+    "md_preview_mode": "미리보기로 돌아가기",
+    "print_button": "인쇄",
+    "print_title": "텍스트 및 소스 인쇄",
+    "print_scope_doc": "전체 문서(1행부터)",
+    "print_scope_selection": "현재 선택 영역",
+    "print_line_numbers": "줄 번호 포함",
+    "print_wrap": "긴 줄 줄바꿈",
+    "print_truncated_note": "안전한 페이지 분할을 위해 최대 {count}행으로 제한됩니다.",
+    "print_cancel": "취소",
+    "print_confirm": "인쇄"
   },
   "image_viewer": {
     "prev": "이전",
@@ -663,7 +672,10 @@
     "sort_fallback": "언어 순서가 아님",
     "sort_fallback_tooltip": "이 시스템에는 표시 언어의 정렬 규칙이 없습니다. 이름은 문자 코드 순서(대소문자 무시, 연속된 숫자는 값 기준)로 정렬됩니다.",
     "filmstrip_more_before": "앞에 이미지 {count, number}개 더 있음",
-    "filmstrip_more_after": "뒤에 이미지 {count, number}개 더 있음"
+    "filmstrip_more_after": "뒤에 이미지 {count, number}개 더 있음",
+    "ruler_toggle": "자/측정",
+    "ruler_clear": "지우기",
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 거리 {dist} px"
   },
   "epub_viewer": {
     "toc_toggle": "목차",
@@ -828,7 +840,12 @@
     "reset_typography": "모두 초기화",
     "font_select_label": "읽기 글꼴",
     "font_group_presets": "프리셋",
-    "font_group_system": "시스템 글꼴"
+    "font_group_system": "시스템 글꼴",
+    "progress_slider_label": "전체 읽기 진행률",
+    "autoscroll_toggle": "자동 스크롤",
+    "autoscroll_pause": "스크롤 일시정지",
+    "autoscroll_resume": "스크롤 계속",
+    "autoscroll_speed": "스크롤 속도"
   },
   "plugin": {
     "pdf_title": "내장 PDF 엔진 복구",
@@ -1206,7 +1223,14 @@
   },
   "about": {
     "version": "버전 {version}",
-    "edition_label": "에디션"
+    "edition_label": "에디션",
+    "title": "OmniView 정보",
+    "version_label": "버전",
+    "pdfium_bundled": "PDF 엔진: PDFium(BSD-3-Clause, 기본 내장·오프라인 즉시 사용)",
+    "licenses_note": "오픈소스: Rust 코어, Tauri v2, React, pulldown-cmark, ammonia, calamine, image, kamadak-exif, roxmltree.",
+    "diagnostics_note": "진단 로그는 로컬에만 익명 저장되며 원격 추적이 없습니다.",
+    "default_apps_btn": "시스템 기본 앱 설정 열기",
+    "default_apps_note": "OmniView는 파일 연결을 자동으로 변경하지 않습니다."
   },
   "properties": {
     "title": "속성",

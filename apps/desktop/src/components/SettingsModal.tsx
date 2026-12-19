@@ -13,6 +13,7 @@ import {
 import { THEME_SWATCHES } from '../utils/themeSwatches';
 import type { ShortcutOverrides } from '../utils/customShortcuts';
 import { ShortcutBindingsSection } from './ShortcutBindingsSection';
+import { AboutSection } from './AboutSection';
 
 // F1 and Alt+A are deliberately not offered: they collide with help and
 // menu mnemonics in other apps. A previously saved one still appears as the
@@ -549,6 +550,8 @@ export function SettingsModal({
             </div>
           </div>
         )}
+
+        <AboutSection />
       </div>
     </div>
   );

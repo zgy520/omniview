@@ -51,6 +51,7 @@ import { CsvTableView } from './text/CsvTableView';
 import { useCsvWindow } from './text/useCsvWindow';
 import { DocumentPropertiesModal } from './DocumentPropertiesModal';
 import { ExportExcerptDialog } from './text/ExportExcerptDialog';
+import { TextPrintModal } from './text/TextPrintModal';
 import { GoToDialog } from './text/GoToDialog';
 import { LogBookmarksPanel } from './text/LogBookmarksPanel';
 import { LogHistogramPanel } from './text/LogHistogramPanel';
@@ -146,6 +147,8 @@ export function TextViewer({
   const progress = useReadingProgress(tab.doc_id);
   const [info, setInfo] = useState<TextDocumentInfo | null>(null);
   const [propertiesOpen, setPropertiesOpen] = useState<boolean>(false);
+  const [printOpen, setPrintOpen] = useState<boolean>(false);
+  const [printSelectedText, setPrintSelectedText] = useState<string>('');
   const [csvPrefix, setCsvPrefix] = useState<{
     docId: number; encoding: string; delimiter: CsvDelimiter;
   } | null>(null);
@@ -2141,6 +2144,15 @@ export function TextViewer({
           setGotoOpen((open) => !open);
         },
       });
+      cmds.push({
+        id: 'text-print',
+        label: t('text_viewer.print_button'),
+        keywords: 'print hardcopy export pdf',
+        run: () => {
+          setPrintSelectedText(typeof window !== 'undefined' ? window.getSelection?.()?.toString() ?? '' : '');
+          setPrintOpen(true);
+        },
+      });
     }
     if (viewMode !== 'markdown' && adaptiveCaps.showTimeline) {
       cmds.push({
@@ -2800,6 +2812,15 @@ export function TextViewer({
             : []
         }
         onClose={() => setPropertiesOpen(false)}
+      />
+
+      <TextPrintModal
+        open={printOpen}
+        onClose={() => setPrintOpen(false)}
+        docId={tab.doc_id}
+        title={tab.metadata.title}
+        totalLines={totalLines}
+        selectedText={printSelectedText}
       />
     </div>
   );

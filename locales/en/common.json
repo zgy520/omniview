@@ -578,7 +578,16 @@
     "whitespace_toggle": "Show Whitespace",
     "md_large_notice": "Large Markdown document truncated at index limit; switch to source view to inspect the full file.",
     "md_chunked_mode": "Chunked view",
-    "md_preview_mode": "Preview"
+    "md_preview_mode": "Preview",
+    "print_button": "Print",
+    "print_title": "Print text document",
+    "print_scope_doc": "Document (from line 1)",
+    "print_scope_selection": "Current selection",
+    "print_line_numbers": "Include line numbers",
+    "print_wrap": "Wrap long lines",
+    "print_truncated_note": "Capped at {count} lines for safe browser pagination.",
+    "print_cancel": "Cancel",
+    "print_confirm": "Print"
   },
   "image_viewer": {
     "prev": "Prev",
@@ -663,7 +672,10 @@
     "sort_fallback": "Not in language order",
     "sort_fallback_tooltip": "No sorting rules for the interface language are available on this system. Names are ordered by character code, ignoring letter case, with digit runs by value.",
     "filmstrip_more_before": "{count, plural, one {# more image before these} other {# more images before these}}",
-    "filmstrip_more_after": "{count, plural, one {# more image after these} other {# more images after these}}"
+    "filmstrip_more_after": "{count, plural, one {# more image after these} other {# more images after these}}",
+    "ruler_toggle": "Ruler",
+    "ruler_clear": "Clear ruler",
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · D {dist} px"
   },
   "epub_viewer": {
     "toc_toggle": "Contents",
@@ -828,7 +840,12 @@
     "reset_typography": "Reset All",
     "font_select_label": "Reading font",
     "font_group_presets": "Presets",
-    "font_group_system": "System fonts"
+    "font_group_system": "System fonts",
+    "progress_slider_label": "Book reading progress",
+    "autoscroll_toggle": "Auto-scroll",
+    "autoscroll_pause": "Pause scroll",
+    "autoscroll_resume": "Resume scroll",
+    "autoscroll_speed": "Scroll speed"
   },
   "plugin": {
     "pdf_title": "Restore Bundled PDF Engine",
@@ -1206,7 +1223,14 @@
   },
   "about": {
     "version": "Version {version}",
-    "edition_label": "Edition"
+    "edition_label": "Edition",
+    "title": "About OmniView",
+    "version_label": "Version",
+    "pdfium_bundled": "PDF engine: PDFium (BSD-3-Clause, bundled for instant offline reading)",
+    "licenses_note": "Open-source runtime components: Rust core, Tauri v2, React, pulldown-cmark, ammonia, calamine, image, kamadak-exif, roxmltree.",
+    "diagnostics_note": "Logs stay strictly local and redacted. No telemetry or background tracking.",
+    "default_apps_btn": "Open Windows Default Apps",
+    "default_apps_note": "OmniView never alters system file associations automatically."
   },
   "properties": {
     "title": "Properties",

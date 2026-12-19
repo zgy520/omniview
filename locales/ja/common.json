@@ -578,7 +578,16 @@
     "whitespace_toggle": "空白文字を表示",
     "md_large_notice": "大きな Markdown 文書はインデックス上限で切り詰められました。全文はソース表示で確認してください。",
     "md_chunked_mode": "分割表示",
-    "md_preview_mode": "プレビューに戻る"
+    "md_preview_mode": "プレビューに戻る",
+    "print_button": "印刷",
+    "print_title": "テキストとソースを印刷",
+    "print_scope_doc": "文書全体（1行目から）",
+    "print_scope_selection": "選択範囲",
+    "print_line_numbers": "行番号を含める",
+    "print_wrap": "長い行を折り返す",
+    "print_truncated_note": "安全な改ページのため最大 {count} 行までに制限しました。",
+    "print_cancel": "キャンセル",
+    "print_confirm": "印刷"
   },
   "image_viewer": {
     "prev": "前へ",
@@ -663,7 +672,10 @@
     "sort_fallback": "言語の並び順ではありません",
     "sort_fallback_tooltip": "このシステムには表示言語の並べ替え規則がありません。名前は文字コード順（大文字と小文字は区別せず、数字の並びは数値順）で並べています。",
     "filmstrip_more_before": "この前にさらに {count, number} 枚の画像",
-    "filmstrip_more_after": "この後にさらに {count, number} 枚の画像"
+    "filmstrip_more_after": "この後にさらに {count, number} 枚の画像",
+    "ruler_toggle": "定規",
+    "ruler_clear": "クリア",
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 距離 {dist} px"
   },
   "epub_viewer": {
     "toc_toggle": "目次",
@@ -828,7 +840,12 @@
     "reset_typography": "設定を戻す",
     "font_select_label": "閲覧フォント",
     "font_group_presets": "プリセット",
-    "font_group_system": "システムフォント"
+    "font_group_system": "システムフォント",
+    "progress_slider_label": "本の読書進捗",
+    "autoscroll_toggle": "自動スクロール",
+    "autoscroll_pause": "一時停止",
+    "autoscroll_resume": "再開",
+    "autoscroll_speed": "速度"
   },
   "plugin": {
     "pdf_title": "組み込み PDF エンジンを修復",
@@ -1206,7 +1223,14 @@
   },
   "about": {
     "version": "バージョン {version}",
-    "edition_label": "ライセンス"
+    "edition_label": "ライセンス",
+    "title": "OmniView について",
+    "version_label": "バージョン",
+    "pdfium_bundled": "PDF エンジン: PDFium (BSD-3-Clause、同梱済み・オフライン即利用可)",
+    "licenses_note": "主な OSS: Rust コア、Tauri v2、React、pulldown-cmark、ammonia、calamine、image、kamadak-exif、roxmltree。",
+    "diagnostics_note": "診断ログはローカルのみに匿名保存され、テレメトリはありません。",
+    "default_apps_btn": "既定のアプリ設定を開く",
+    "default_apps_note": "OmniView がファイルの関連付けを自動変更することはありません。"
   },
   "properties": {
     "title": "プロパティ",

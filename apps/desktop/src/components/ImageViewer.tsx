@@ -66,6 +66,7 @@ import {
   pinchGeometry,
   parsePersistedImageState,
   resolveStageBackdropStyle,
+  computeRulerMetrics,
   screenPointToImagePixel,
   shouldRenderCheckerboard,
   type TileCoord,
@@ -305,6 +306,21 @@ export function ImageViewer({
   animFrameIndexRef.current = animFrameIndex;
   animFrameCountRef.current = animFrameCount;
   const [eyedropperLocked, setEyedropperLocked] = useState<boolean>(false);
+  // IMG-02: non-mutating pixel ruler & distance measuring overlay (original image coords).
+  const [rulerActive, setRulerActive] = useState<boolean>(false);
+  const [rulerStart, setRulerStart] = useState<{ x: number; y: number } | null>(null);
+  const [rulerEnd, setRulerEnd] = useState<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    setRulerStart(null);
+    setRulerEnd(null);
+  }, [tab.doc_id]);
+  useEffect(() => {
+    if (!rulerActive) return;
+    return registerDismissible(DISMISS_PRIORITY.MODE, () => {
+      setRulerActive(false);
+      return true;
+    });
+  }, [rulerActive]);
   const [altHeld, setAltHeld] = useState<boolean>(false);
   const [probeSample, setProbeSample] = useState<{
     x: number;
@@ -1734,6 +1750,32 @@ export function ImageViewer({
       if (pointersRef.current.size > 2) return;
     }
     if (e.button !== 0) return;
+    if (rulerActive && info) {
+      const rect = stageRef.current?.getBoundingClientRect();
+      if (rect) {
+        const cur = latestRef.current;
+        const px = screenPointToImagePixel(
+          e.clientX - rect.left,
+          e.clientY - rect.top,
+          cur.tx,
+          cur.ty,
+          cur.scale,
+          rotation,
+          flipH,
+          flipV,
+          info,
+        );
+        if (px) {
+          if (!rulerStart || (rulerStart && rulerEnd)) {
+            setRulerStart(px);
+            setRulerEnd(null);
+          } else {
+            setRulerEnd(px);
+          }
+        }
+      }
+      return;
+    }
     if (eyedropperActive) {
       const sample = samplePixelAtClient(e.clientX, e.clientY);
       const copyVal = sample?.hex ?? (sample ? `${sample.x}, ${sample.y}` : null);
@@ -2208,6 +2250,16 @@ export function ImageViewer({
           </>
         )}
 
+        <button
+          type="button"
+          data-testid="image-ruler-toggle"
+          aria-pressed={rulerActive}
+          onClick={() => setRulerActive((v) => !v)}
+          className={`ov-btn-ghost shrink-0 px-2 text-[11px] ${rulerActive ? 'ov-btn-ghost-active' : ''}`}
+        >
+          {t('image_viewer.ruler_toggle')}
+        </button>
+
         {/* High-frequency 1-click actions: Rotate CCW/CW & Copy Image (single-source .ov-md-tool tooltips via aria-label) */}
         <button
           type="button"
@@ -2515,6 +2567,36 @@ export function ImageViewer({
               </span>
             </div>
           )}
+
+          {rulerActive && rulerStart && rulerEnd && (() => {
+            const metrics = computeRulerMetrics(rulerStart, rulerEnd);
+            return (
+              <div
+                data-testid="image-ruler-readout"
+                className="pointer-events-auto absolute end-3 top-3 z-30 flex items-center gap-2 rounded-full border border-white/15 bg-black/75 px-3 py-1 font-mono text-[11px] text-white shadow-lg backdrop-blur-md"
+              >
+                <span className="ov-num">
+                  {t('image_viewer.ruler_summary', {
+                    dx: metrics.dx,
+                    dy: metrics.dy,
+                    dist: metrics.distance,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  data-testid="image-ruler-clear"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setRulerStart(null);
+                    setRulerEnd(null);
+                  }}
+                  className="text-[10px] text-white/80 underline hover:text-white"
+                >
+                  {t('image_viewer.ruler_clear')}
+                </button>
+              </div>
+            );
+          })()}
 
           {eyedropperActive && (
             <div

@@ -388,3 +388,14 @@ export function pinchGeometry(
     cy: (a.y + b.y) / 2,
   };
 }
+
+/** Computes exact pixel delta and Euclidean distance in original image coordinates (`IMG-02`). */
+export function computeRulerMetrics(
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+): { dx: number; dy: number; distance: number } {
+  const dx = Math.round(Math.abs(end.x - start.x) * 10) / 10;
+  const dy = Math.round(Math.abs(end.y - start.y) * 10) / 10;
+  const distance = Math.round(Math.hypot(end.x - start.x, end.y - start.y) * 10) / 10;
+  return { dx, dy, distance };
+}

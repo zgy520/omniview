@@ -1144,11 +1144,11 @@ body,
      <html>): hide everything outside the article, then un-clip the ancestor chain so the whole
      document flows across pages instead of printing only the visible part of the scroll
      container. EPUB prints its book frame instead; those rules live in styles/epubReader.css. */
-  html:is([data-ov-print="markdown"], [data-ov-print="office"]) body :not(:has([data-ov-print-root])):not([data-ov-print-root]):not([data-ov-print-root] *) {
+  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"]) body :not(:has([data-ov-print-root])):not([data-ov-print-root]):not([data-ov-print-root] *) {
     display: none !important;
   }
-  html:is([data-ov-print="markdown"], [data-ov-print="office"]),
-  html:is([data-ov-print="markdown"], [data-ov-print="office"]) :has([data-ov-print-root]) {
+  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"]),
+  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"]) :has([data-ov-print-root]) {
     display: block !important;
     position: static !important;
     overflow: visible !important;
@@ -1177,7 +1177,7 @@ body,
     height: 0 !important;
   }
   /* Paper is white: print with the light palette whatever the screen theme is. */
-  html:is([data-ov-print="markdown"], [data-ov-print="office"]) [data-ov-print-root] {
+  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"]) [data-ov-print-root] {
     color-scheme: light;
     --ov-bg: #ffffff;
     --ov-chrome: #f4f5f7;

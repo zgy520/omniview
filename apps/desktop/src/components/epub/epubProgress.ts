@@ -210,3 +210,46 @@ export function resolveCurrentPrintPage(
 
   return onChapter[0].title;
 }
+
+/**
+ * Exact inverse of `computeLinearBookProgress`: maps a whole-book target ratio `[0, 1]`
+ * back to `{ spineIndex, intraRatio }`, skipping non-linear spine entries when linear
+ * chapters exist (and falling back to uniform chapter weights when byte lengths are absent).
+ */
+export function resolveLinearBookRatio(
+  spine: ReadonlyArray<{ byte_len?: number; linear?: boolean }>,
+  targetRatio: number,
+): { spineIndex: number; intraRatio: number } {
+  if (spine.length === 0) return { spineIndex: 0, intraRatio: 0 };
+  const clamped = Math.min(1, Math.max(0, targetRatio));
+  const rawLinear: number[] = [];
+  for (let i = 0; i < spine.length; i += 1) {
+    if (spine[i].linear !== false) rawLinear.push(i);
+  }
+  const linearIndices = rawLinear.length > 0 ? rawLinear : spine.map((_, i) => i);
+  const weights = linearIndices.map((idx) => {
+    const b = spine[idx]?.byte_len;
+    return typeof b === 'number' && Number.isFinite(b) && b > 0 ? b : 0;
+  });
+  const totalBytes = weights.reduce((acc, w) => acc + w, 0);
+  if (totalBytes <= 0) {
+    const scaled = clamped * linearIndices.length;
+    const rank = Math.min(linearIndices.length - 1, Math.floor(scaled));
+    const intra = clamped >= 1 ? 1 : Math.min(1, Math.max(0, scaled - rank));
+    return { spineIndex: linearIndices[rank], intraRatio: intra };
+  }
+  const targetByte = clamped * totalBytes;
+  let acc = 0;
+  for (let i = 0; i < linearIndices.length; i += 1) {
+    const w = weights[i];
+    if (w <= 0) continue;
+    if (targetByte <= acc + w || i === linearIndices.length - 1) {
+      return {
+        spineIndex: linearIndices[i],
+        intraRatio: Math.min(1, Math.max(0, (targetByte - acc) / w)),
+      };
+    }
+    acc += w;
+  }
+  return { spineIndex: linearIndices[linearIndices.length - 1], intraRatio: 1 };
+}
