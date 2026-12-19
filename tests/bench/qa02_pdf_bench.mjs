@@ -4,13 +4,15 @@
 // terminal so WebView2 exposes `--remote-debugging-port`):
 //   1. Process start -> first rendered page (`pdf-page-hi-0` / `pdf-page-low-0`).
 //   2. Press `o` to open page overview (`pdf-overview`) -> time until first thumbnail image
-//      finishes loading, and visible thumbnail count.
-//   3. Rapid scroll through `pdf-overview-scroll` -> peak process-tree RSS, resource fetch counts,
-//      and abort/cancel ratio (via resource entries that finish with transferSize === 0 / duration).
+//      finishes loading.
+//   3. Rapid scroll through `pdf-overview-scroll` -> loaded thumbnails, canceled thumbnail
+//      requests and process-tree snapshots. Summed per-process peaks are not simultaneous.
 //   4. Dismiss overview (`Escape`), jump to `--target-page` (1-based) via `Ctrl+G` -> time until
 //      `pdf-page-hi-<idx>` finishes loading.
 //   5. Close the PDF tab (`Ctrl+W`) -> wait settle window and sample process-tree memory drop.
 //
+// Use a fresh QA directory per run with an empty marker file in its data subfolder
+// to prevent legacy import. A fresh WebView profile alone still restores the saved page.
 // Build an isolated QA exe first:
 //   pnpm --dir apps/desktop tauri build --no-bundle --config <qa-config.json>
 // Usage:
@@ -21,7 +23,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 function parseArgs(argv) {
@@ -79,9 +81,13 @@ function sampleProcessTree(rootPid, profileDir) {
     `}) | ConvertTo-Json -Compress`,
   ].join(' ');
   const res = spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], { encoding: 'utf8' });
-  if (res.status !== 0 || !res.stdout.trim()) return [];
+  if (res.status !== 0 || !res.stdout.trim()) throw new Error('Process sampling failed');
   const parsed = JSON.parse(res.stdout);
-  return Array.isArray(parsed) ? parsed : [parsed];
+  const processes = Array.isArray(parsed) ? parsed : [parsed];
+  if (!processes.some(p => p.kind === 'main') || !processes.some(p => p.kind === 'renderer')) {
+    throw new Error('Incomplete QA process tree');
+  }
+  return processes;
 }
 
 function summarizeTree(procs) {
@@ -148,6 +154,8 @@ class CdpClient {
   async key(key, code, windowsVirtualKeyCode, modifiers = 0) {
     await this.send('Input.dispatchKeyEvent', {
       type: 'keyDown',
+      // WebView2 needs the carriage return to submit the focused Go To form.
+      ...(key === 'Enter' ? { text: '\r' } : {}),
       key,
       code,
       windowsVirtualKeyCode,
@@ -252,11 +260,20 @@ async function main() {
     cdp = new CdpClient(wsUrl);
     await cdp.send('Runtime.enable');
     await cdp.send('Network.enable');
-    let failedRequests = 0;
+    const thumbnails = new Set();
+    let canceledThumbnails = 0;
+    let measuringOverview = false;
     cdp.ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(String(ev.data));
-      if (msg.method === 'Network.loadingFailed' && msg.params?.canceled) {
-        failedRequests += 1;
+      if (!measuringOverview) return;
+      const { method, params } = JSON.parse(String(ev.data));
+      if (method === 'Network.requestWillBeSent') {
+        const url = new URL(params.request.url);
+        if (url.hostname === 'omniview-asset.localhost' && url.pathname.startsWith('/pdf/')
+            && url.searchParams.get('pri') === 'low' && url.searchParams.get('scale') === '0.25') {
+          thumbnails.add(params.requestId);
+        }
+      } else if (method === 'Network.loadingFailed' && params.canceled && thumbnails.has(params.requestId)) {
+        canceledThumbnails += 1;
       }
     });
 
@@ -270,7 +287,7 @@ async function main() {
     // 1. First page render latency.
     await waitForExpr(
       cdp,
-      `Boolean(document.querySelector('[data-testid="pdf-page-low-0"], [data-testid="pdf-page-hi-0"]'))`,
+      `Array.from(document.querySelectorAll('[data-testid="pdf-page-low-0"], [data-testid="pdf-page-hi-0"]')).some(i => i.complete && i.naturalWidth > 0)`,
       25000,
     );
     const firstLowMs = Number((performance.now() - startMs).toFixed(2));
@@ -284,6 +301,7 @@ async function main() {
     const steadyMem = summarizeTree(sampleProcessTree(child.pid, profileDir));
 
     // 2. Open overview (`o`) and measure first thumbnail batch.
+    measuringOverview = true;
     const overviewStart = performance.now();
     await cdp.key('o', 'KeyO', 79);
     await waitForExpr(cdp, `Boolean(document.querySelector('[data-testid="pdf-overview-scroll"]'))`, 8000);
@@ -293,7 +311,7 @@ async function main() {
       15000,
     );
     const overviewFirstThumbMs = Number((performance.now() - overviewStart).toFixed(2));
-    const cancelsBeforeScroll = failedRequests;
+    const cancelsBeforeScroll = canceledThumbnails;
 
     // 3. Rapid scroll through overview to exercise cancellation and bounded buffering.
     const scrollInfo = await cdp.eval(`(async () => {
@@ -309,8 +327,12 @@ async function main() {
       const loaded = Array.from(scroller.querySelectorAll('img')).filter((i) => i.complete && i.naturalWidth > 0).length;
       return { maxScroll, steps, loadedThumbsAfterScroll: loaded };
     })()`);
-    const scrollPeakMem = summarizeTree(sampleProcessTree(child.pid, profileDir));
-    const canceledDuringScroll = failedRequests - cancelsBeforeScroll;
+    measuringOverview = false;
+    if (!scrollInfo.maxScroll || !scrollInfo.loadedThumbsAfterScroll || !thumbnails.size) {
+      throw new Error('Overview scroll or thumbnail measurement failed');
+    }
+    const afterScrollMem = summarizeTree(sampleProcessTree(child.pid, profileDir));
+    const canceledDuringScroll = canceledThumbnails - cancelsBeforeScroll;
 
     // 4. Dismiss overview (`Escape`), jump to target page via `Ctrl+G`, measure hi-res landing.
     await cdp.key('Escape', 'Escape', 27);
@@ -319,7 +341,7 @@ async function main() {
     const targetIdx = targetPage - 1;
     const jumpStart = performance.now();
     await cdp.key('g', 'KeyG', 71, 2);
-    await waitForExpr(cdp, `Boolean(document.querySelector('[data-testid="pdf-goto-input"]'))`, 5000);
+    await waitForExpr(cdp, `document.activeElement?.dataset.testid === 'pdf-goto-input'`, 5000);
     await cdp.eval(`(() => {
       const inp = document.querySelector('[data-testid="pdf-goto-input"]');
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -327,6 +349,7 @@ async function main() {
       inp.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await cdp.key('Enter', 'Enter', 13);
+    await waitForExpr(cdp, `!document.querySelector('[data-testid="pdf-goto-input"]')`, 5000);
     await waitForExpr(
       cdp,
       `(() => { const img = document.querySelector('[data-testid="pdf-page-hi-${targetIdx}"]'); return Boolean(img && img.complete && img.naturalWidth > 0); })()`,
@@ -337,12 +360,13 @@ async function main() {
 
     // 5. Close tab (`Ctrl+W`) and measure memory recovery.
     await cdp.key('w', 'KeyW', 87, 2);
+    await waitForExpr(cdp, `!document.querySelector('[data-testid="pdf-viewport-stage"]')`, 5000);
     await sleep(settleMs);
     const afterCloseMem = summarizeTree(sampleProcessTree(child.pid, profileDir));
 
     const report = {
       generated_at: new Date().toISOString(),
-      pdf,
+      pdf: basename(pdf),
       target_page: targetPage,
       timings_ms: {
         first_low_page0_ms: firstLowMs,
@@ -352,11 +376,12 @@ async function main() {
       },
       overview_scroll: {
         ...scrollInfo,
+        thumbnail_requests_in_overview: thumbnails.size,
         canceled_requests_during_scroll: canceledDuringScroll,
       },
       memory: {
         steady_after_open: steadyMem,
-        after_overview_scroll: scrollPeakMem,
+        after_overview_scroll: afterScrollMem,
         after_target_jump: afterJumpMem,
         after_tab_close: afterCloseMem,
         ws_drop_mb: Number((afterJumpMem.total_ws_mb - afterCloseMem.total_ws_mb).toFixed(2)),

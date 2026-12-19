@@ -1,13 +1,17 @@
 # OmniView · Phase 1 只读查看器开发与优化总表
 
-> **唯一排期入口** · 2026-12-18 · 架构复审基线 `9912266`（ADR-010，运行时代码同 `38674c5`）。所有新增需求、优化、缺陷、技术决策待办和验收结果都在本文件维护。**当前优先解决启动和选文件延迟，原排期暂缓。** 只规划当前只读阶段；完成并验收后再讨论下一阶段。
+> **唯一排期入口** · 2026-12-19 · 架构复审基线 `9912266`（ADR-010，运行时代码同 `38674c5`）。所有新增需求、优化、缺陷、技术决策待办和验收结果都在本文件维护。**QA-02 长时间测试暂缓，下一项建议验收 A1 文件状态查询。** 只规划当前只读阶段；完成并验收后再讨论下一阶段。
 
 [先做什么](#order) · [工作区与桌面](#shell) · [文本与日志](#text) · [Markdown](#markdown) · [JSON 与 CSV](#data) · [图片](#image) · [PDF](#pdf) · [EPUB](#epub) · [Office](#office) · [性能、截图与质量](#quality) · [验收标准](#acceptance) · [历史与实测](#baseline)
 
 <a id="order"></a>
 ## 1. 先做什么
 
-**当前最高优先级：[P0 · 选文件与冷启动延迟](#boot-priority)。** 2026-12-18 用户确认暂缓原计划，优先解决严重影响日常打开文件的等待。先查 `Ctrl+O` 原生对话框，再处理应用冷启动。两项分别验证、分别验收；用户确认恢复排期前，A1–F 暂缓，保留其余任务的相对顺序。实机受阻时只在本专项内推进可验证部分。
+**下一步建议（待确认）** · 2026-12-19 用户确认 BOOT-03 保留现状，BOOT-02 与 WS-03 验收通过，QA-01 免测放行。[QA-02](#qa-02) 保留已测结果，暂缓追加长时间测试。按原批次顺序回到 A1，先验收已有实现，逐项确认后推进。
+
+1. **FILE-01 · 统一文件状态读取（P0，无前置）**。按 [ADR-009 场景](adr/009-resource-status-and-content-version.md#scenarios) 和[验收分工](#file-01-runtime)，先核对引擎、桌面 IPC 和客户端已有用例。重点验证同路径替换、缺失或无法判断、取消与迟到响应，确认只读查询不会改变已打开内容的基线。当前[桌面命令](../apps/desktop/src-tauri/src/commands/doc.rs)仅允许主窗口查询，副窗权限另行评审。
+2. **FILE-03 · 通用属性（FILE-01 通过后）**。在主窗口分别打开文本和 Office 文件，按 `Alt+Enter` 核对当前大小、修改时间和打开时的格式。切换文档或关闭面板，确认旧结果不会覆盖新文档、在途请求能取消。
+3. **A2 · 读取与外部变更**。KEY-01 设计已验收。按格式先核对 FILE-04 持续阅读时替换来源不会混用新旧内容，再验 FILE-02 的切回提醒和刷新失败处理。之后复核 XLS-01 跨表定位与取消。
 
 **所有切片的架构约束**：用户已确认 [ADR-010 · 长期架构方向](adr/010-long-term-architecture.md)。需求取舍、方案、实施和验收按其[审阅规则](adr/010-long-term-architecture.md#review)核对适用原则。尤其注意视图与会话分离、来源版本与原文坐标、输入焦点、资源回收和纯查看成本。长期方向不新增排期或实施授权。
 
@@ -17,13 +21,12 @@
 
 | 批次 | 依次推进的任务编号 | 这批结束时应能看到什么 |
 | --- | --- | --- |
-| A0 · P0 优先处理 | [BOOT-03 → BOOT-02](#boot-priority) | 缩短首次及再次选文件的等待，缩短从启动到能够实际操作的时间。用 [BOOT-01](#boot-01) 同机对照。 |
 | A1 · 首批：单窗与文件状态 | [FILE-01](#file-01-runtime) → FILE-03 | 以属性面板验证状态查询。 |
-| A2 · 首批：读取与交互 | [KEY-01](#shell) → FILE-04 → FILE-02 → [XLS-01](#office) → [QA-01](#quality) | 分开验证持续阅读中的换源和切回时的提醒；命令目标明确，跨表能找到并跳转。 |
+| A2 · 首批：读取与交互 | [KEY-01](#shell) → FILE-04 → FILE-02 → [XLS-01](#office) | 分开验证持续阅读中的换源和切回时的提醒；命令目标明确，跨表能找到并跳转。 |
 | B1 · 共用基础 | TXT-02 → HOME-02 → PERF-01 → WS-05 → WS-02 → OPEN-01 → OPEN-02 | 先验证单栏换绑和可见会话预算，再并排阅读两个不同文档；交付空白字符、收藏和剪贴板临时预览。 |
-| B2 · 交互与实测 | QA-02 → IMG-01 → QA-03 → PDF-02 → PPT-03 → KEY-02 | 确定资源预算，解决测试不稳定；交付滚屏、演示工具和改键。 |
+| B2 · 交互与实测 | [QA-02](#qa-02)（长测暂缓） → IMG-01 → QA-03 → PDF-02 → PPT-03 → KEY-02 | 复核资源占用与测试稳定性；交付滚屏、演示工具和改键。 |
 | C1 · 大文件骨架 | MD-01 → DOC-01 → XLS-02 → PPT-01 → MD-02 → XLS-03 → PDF-04 | 先统一定位与取消规则，再做分段阅读、表格排序筛选；尽早决定 PDF 是否需要改并发架构。 |
-| C2 · 多视图与导航 | WS-03 → OPEN-03 → EPUB-01 → EPUB-04 → PDF-01 → IMG-04 → JSON-01 | 多窗口、快速预览、全书定位、高清选区复制、多页 TIFF 和大 JSON 搜索有明确的首版边界。 |
+| C2 · 多视图与导航 | OPEN-03 → EPUB-01 → EPUB-04 → PDF-01 → IMG-04 → JSON-01 | 快速预览、全书定位、高清选区复制、多页 TIFF 和大 JSON 搜索有明确的首版边界。 |
 | D1 · 对照与定位 | TXT-03 → TXT-04 → MD-03 → DOC-02 → IMG-02 → IMG-03 → WS-04 → UI-01 | 正文可打印，文本与图片可对照；跨段跳转、修订和独立视图位置正确。 |
 | D2 · 格式常用操作 | PPT-02 → EPUB-02 → EPUB-03 → LOG-01 → CSV-01 → XLS-04 → UI-02 | 演示稿可总览、书籍能自动滚屏和朗读；查表、打印、日志分析与应用信息更易用。 |
 | E1 · Office 与图片深化 | XLS-05 → DOC-03 → PPT-04 → PPT-05 → PPT-06 → IMG-05 → IMG-06 → IMG-07 → IMG-08 | 补齐 Office 展示与打印，按样本确定新增图片格式的可行范围。 |
@@ -58,7 +61,7 @@
 | FILE-04 | P0 / 大 | 待验收（五类已接入） | **按需读取的版本核对**。大文本已接入 `open_seekable_reader_observed` + 64 B `tail_snapshot`；图片 `build_cache_stamp` 已纳入 `object_identity`/`source_revision`；`omniview-core::ObservedHandle` 已统一接入图片、EPUB、Office 与 PDF 会话（保留 PDFium worker 打开后的进程内句柄语义说明）。PDF 已验证的小快照直接交给 worker，按路径重开前后核对来源。已测模拟重开前和重开期间来源变化，仍需实测 worker 休眠唤醒、同大小同时间替换与 `FILE-02` 联动。前后两次观察无法完全排除期间换入又换回。 | FILE-01 |
 | WS-05 | P1 / 大 | 待验收（基础换绑已落地） | **单栏视图身份迁移**。按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `appStore` 落地 `viewBindings`（稳定 `viewId` + `bindingGeneration`）与 `viewportFitRegistry`/`commandRegistry` 的 `ByView` 寻址；重载/唤醒只换绑定与递增代次，关闭即清理。待实机复测与快照恢复联测。 | WS-01、KEY-01 |
 | WS-02 | P1 / 大 | 待验收（跨文档双栏已落地） | **跨文档双栏分屏**。先并排两个不同的已打开文档，支持调宽、切焦点、交换和退出。已通过 ADR-005 在 `doc_set_active` 扩展可选 `visibleDocIds`（同步 `PERF-01` 可见集合），落地 `appStore` 双栏不变量（异文档、换绑、关栏升格、比例夹紧 `[0.25, 0.75]`）、`SplitPaneContainer`（拖拽/键盘调宽、交换、退出）与 7 语种文案；状态栏跟随目标栏，待实机复测。 | WS-01、KEY-01、PERF-01、WS-05 |
-| WS-03 | P1 / 大 | 待验收（前后端拆窗与交接闭环已接线） | **多窗口与标签拆出**。已按 [ADR-016](adr/016-multi-window-and-tab-detach.md) 实现 `window_registry.rs`、`windowHandoff.ts`，完成 `window_claim_tab`、`window_detach_tab`（带 `payload_json` 创建副窗 + 失败回滚）、`window_accept_handoff`（定向向源窗发送 `omniview://window-handoff-committed`）、`window_take_handoff_payload`、`window_rollback_handoff`、`window_check_write_guard`、`window_update_demand`（聚合 `SessionDemand` 下推引擎）的 IPC/契约接线及副窗独立关闭/销毁回收；前端已在标签右键菜单接入“移至新窗口”、副窗启动接收（不抢占启动队列/会话恢复）与跨窗需求同步；请求号按窗分段，拆出沿用原视图 ID。副窗先挂载再确认，重复交接被拒绝，源窗 15 秒超时回滚。桌面壳合并各窗 URI 和固定项，已测同序号交错写入与 SQLite 重启恢复。下一项是非提权实机多屏拆窗、并发查找、外部投递与关窗回收。 | WS-01、WS-02、WS-06 |
+| WS-03 | P1 / 大 | 已完成（用户实测通过） | **多窗口与标签拆出**。已按 [ADR-016](adr/016-multi-window-and-tab-detach.md) 实现 `window_registry.rs`、`windowHandoff.ts`，完成 `window_claim_tab`、`window_detach_tab`（带 `payload_json` 创建副窗 + 失败回滚）、`window_accept_handoff`（定向向源窗发送 `omniview://window-handoff-committed`）、`window_take_handoff_payload`、`window_rollback_handoff`、`window_check_write_guard`、`window_update_demand`（聚合 `SessionDemand` 下推引擎）的 IPC/契约接线及副窗独立关闭/销毁回收；前端已在标签右键菜单接入“移至新窗口”、副窗启动接收（不抢占启动队列/会话恢复）与跨窗需求同步；请求号按窗分段，拆出沿用原视图 ID。副窗先挂载再确认，重复交接被拒绝，源窗 15 秒超时回滚。桌面壳合并各窗 URI 和固定项，已测同序号交错写入与 SQLite 重启恢复。 | WS-01、WS-02、WS-06 |
 | WS-04 | P2 / 大 | 设计已提议（ADR-019） | **同文件双开**。已起草 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md)（默认独立会话、四项复用准入条件与引用计数释放），待用户审阅确认。 | WS-01、WS-02、WS-06；复用须相应 FILE-04 路径通过 |
 | KEY-01 | P0 / 中 | 设计已验收（ADR-011） | **快捷键与命令作用域 ADR**。复用命令注册表和 `shortcut.ts`；确定全局、当前窗格、弹层、编辑框、IME、键盘布局和冲突规则，速查表与命令面板同源。已验收 [ADR-011](adr/011-shortcuts-and-command-scope.md)。 | WS-01 |
 | KEY-02 | P1 / 中 | 待验收 | **自定义快捷键**。已按 [ADR-011](adr/011-shortcuts-and-command-scope.md) 实现 `customShortcuts.ts`、`ShortcutBindingsSection`（设置内录入/重绑定/冲突提示/恢复默认/`shortcuts.overrides` 持久化，保护系统保留键、排除 `AltGraph`）；`Ctrl+W`/`Ctrl+R` 已在 `WS-02` 下定向到 `focusedDocId`。待实机复测。 | KEY-01 |
@@ -194,7 +197,7 @@
 <a id="file-01-runtime"></a>
 #### FILE-01 运行时实现方案 · 2026-12-18 复审
 
-**结论：只读查询可行，运行时待确认。** 按 ADR-010 **01–03、05、08、11、12、15–18**，五类查看器共用的来源观察作为内置基础能力，离线可用，按需执行。沿用[架构契约 §3.4](architecture.md#resource-status)的六种可用性和五种变化结果。方案不新增依赖、crate、常驻线程或 SQLite 迁移。查询不写历史、身份、进度或授权，不启动监听和刷新。`(doc_id, content_generation)` 只在本次运行中标识阅读基线，不能作为持久引用或写回许可。
+**运行时查询已实现，待验收。** 以下保留原方案，验收时以当前源码和实测核对各项边界。按 ADR-010 **01–03、05、08、11、12、15–18**，五类查看器共用的来源观察作为内置基础能力，离线可用，按需执行。沿用[架构契约 §3.4](architecture.md#resource-status)的六种可用性和五种变化结果。方案不新增依赖、crate、常驻线程或 SQLite 迁移。查询不写历史、身份、进度或授权，不启动监听和刷新。`(doc_id, content_generation)` 只在本次运行中标识阅读基线，不能作为持久引用或写回许可。
 
 | 接入点 | 拟议改动与边界 |
 | --- | --- |
@@ -224,7 +227,7 @@
 **验收分工**：对照 [ADR-009 的 20 个场景](adr/009-resource-status-and-content-version.md#scenarios)，FILE-01 验 01–14、17–20 的查询、错误和并发部分。`kernel_tests.rs` 加入打开中漂移、共享池满载、单个探测挂起、排队取消、换代迟到和 10 GB 计数读取器；`ipcContract.test.ts` 验真实请求、空值、精度及错误，桌面另验调用窗口。未使用查询时对照冷启动、100 MB 文本打开、滚动、关闭及 RSS；启用后量排队、超时后实际占用和安装包。按 ADR-005 生成类型并执行[标准检查](../AGENTS.md)。FILE-03 补属性实机验证；06 的读取结果归 FILE-04，15–16 的接管联动归 FILE-02，09、19 的跨窗及共享视图部分归 WS-03 / WS-04，13 的真实临时来源归 OPEN-01。
 
 <a id="file-read-guard"></a>
-#### FILE-04 读取边界 · 待设计
+#### FILE-04 读取边界 · 五类已接入，以下为原设计与验收依据
 
 **为什么另列**：切焦检查不能覆盖持续滚动。[大文本](../crates/omniview-viewer-text/src/index.rs) 在块缓存未命中时重新打开读取器；`read_cached_tail` 也走 `read_range`，未命中时可能把新来源当成旧尾部。[图片缓存标记](../crates/omniview-viewer-image/src/tile_pyramid.rs) 仅使用 URI、大小和修改时间。按 ADR-010 **01、08、11、16**，先用可控替换验证旧索引、旧缓存和在途结果，再按格式接入。
 
@@ -285,7 +288,7 @@
 | PDF-01 | P1 / 中 | 待验收 | **矩形区域高清复制**。已按 [ADR-018](adr/018-cross-format-navigation-and-large-content.md) 在 `pdfGeometry.ts`、`PdfViewerControls.tsx`、`PdfPageSurface.tsx` 与 `PdfViewer.tsx` 复用 `omniview-asset://` 局部无损光栅化（300 DPI 默认、`canCopyPdfDocument` 复制权限校验、16 MP/64 MiB 硬预算、`inverseTransformRectForRotation` 逆变换与 `Esc` 退出，零 Base64 IPC，七语齐全），待实机复测。 | — |
 | PDF-02 | P1 / 小 | 待验收 | **中键自动平滑滚动**。已在 `PdfViewer.tsx` 区分中键按住拖拽与单击自动平滑滚动（>5px 判拖拽，12px 死区按距离调速，支持锚点指示、Esc/再次点击/切标签停止），待实机复测。 | KEY-01 |
 | PDF-03 | P2 / 中 | 已评估（分期只读） | **签名与签章只读信息**。评估结论：现行 `pdfium.dll` FFI 已暴露签名计数与基础元数据读取潜力，但完整 X.509 链验签依赖系统信任库或额外加密依赖。Phase 1 若推进，**仅展示只读签名存在性/签署人/时间并显式标注「未验签」**，严禁把展示冒充为有效验证。 | — |
-| PDF-04 | P1 / 大 | 待评估（架构已核查） | **PDFium 锁粒度与多 worker**。已核查现状：PDFium 运行在独立 `--pdf-worker` 子进程内，由 `WorkerPool(4)` + 优先级调度器（`High` LIFO > `Normal` 老化 > `Low`/`Prefetch`）串行协调。未证实并发瓶颈前不改进程/锁模型，待非提权终端补齐 `QA-02` 并发耗时与峰值后评估是否立 ADR。 | QA-02、PERF-01 |
+| PDF-04 | P1 / 大 | 待评估（架构已核查） | **PDFium 锁粒度与多 worker**。已核查现状：PDFium 运行在独立 `--pdf-worker` 子进程内，由 `WorkerPool(4)` + 优先级调度器（`High` LIFO > `Normal` 老化 > `Low`/`Prefetch`）串行协调。未证实并发瓶颈前不改进程/锁模型，[QA-02](#qa-02) 已测快滑与跳页，尚未单独测量并发排队耗时，后续据此评估是否立 ADR。 | QA-02、PERF-01 |
 | PDF-05 | P2 / 中 | 待评估 | **DPI 自适应缓存**。同一工程图在 DPR 1/2、跨屏、600% 和低内存下测命中、清晰度、回收；低清总览不挤掉正文。 | QA-02 |
 | PDF-06 | P2 / 中 | 待评估 | **位图编解码成本**。拆测光栅、编码、传输、WebView 解码及上屏；比较体积、细字与图像质量，保留无损路径。 | QA-02 |
 
@@ -347,27 +350,46 @@
 
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
-| BOOT-03 | P0 / 中 | 定位中，方案待确认 | **原生文件选择框响应慢**。已撤回轻量选择框，`Ctrl+O`、首页、顶栏、菜单和重试恢复为直接打开系统选择框并保留防重复弹框。按 P0–P4 逐项定位并验证原生框提速，见[定位与验收](#boot-03)。 | [BOOT-01](#boot-01) |
-| BOOT-02 | P0 / 大 | 本机原生首页已落地，待验收 | **每次新进程都要在 300 ms 内可操作。** 本机无文件参数的 Release，原生首页收键墙钟 P50/P95 为 46.07/57.29 ms（进程内 38.99/50.82）。只测了这一台电脑。见[实测](#boot-02)。 | [BOOT-01](#boot-01) |
+| BOOT-03 | P0 / 中 | 保留现状，暂停优化 | **原生文件选择框响应慢**。已撤回轻量选择框，`Ctrl+O`、首页、顶栏、菜单和重试恢复为直接打开系统选择框并保留防重复弹框。本机首开约 200 ms，未达 150 ms 目标，见[定位与验收](#boot-03)。 | [BOOT-01](#boot-01) |
+| BOOT-02 | P0 / 大 | 已完成（用户验收通过） | **每次新进程都要在 300 ms 内可操作。** 本机无文件参数的 Release，原生首页收键墙钟 P50/P95 为 46.07/57.29 ms（进程内 38.99/50.82）。只测了这一台电脑。见[实测](#boot-02)。 | [BOOT-01](#boot-01) |
 | PERF-01 | P0 / 中 | 待验收（核心需求模型已落地） | **统一任务与内存预算深化**。已按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `omniview-engine` 实现 `SessionDemand` / `apply_session_demand`（不接收布局树，保护全部 `visible_doc_ids` 免受 `BackgroundDoc`/`Moderate` 回收并仅取消离开可见集合的 `Prefetch`）；`doc_set_active` 保持单栏兼容。桌面只经 `window_update_demand` 提交跨窗并集，切换焦点时重新计算，关窗后忽略迟到需求。 | WS-01 |
-| QA-01 | P0 / 中 | 部分实测，待非提权 CDP 复测 | **真实 WebView2 端到端验证**。2026-12-19 已重建 Release（NSIS **8.47 MiB** / LZMA **8.26 MB** < 15 MB），冷启动红线 P50 **33.18 ms** / 主进程空载 **19.41 MiB**（0 WebView2 进程）；`reader_bench.py`（smoke, 3 runs, pdfium=True）跨格式切换 P50 **10.22 ms**、`peak_rss` **306.33 MB**。L1–L5、Office B1/B2、IPC 实机与 CDP DOM 交互待在非提权终端执行。 | 可运行 QA 构建 |
-| QA-02 | P0 / 中 | 部分实测，待非提权 CDP 复测 | **PDF 渲染与资源占用**。2026-12-19 Release 已用 500 页扫描(24MP)/矢量/旋转/CropBox 混合样本 `mixed_500p.pdf` 实测进程树：`pdf_worker` 稳态 **18.0 MiB**（私有 **5.3 MiB**、峰值 **46.5 MiB**）、`main` **32.1 MiB**、`renderer` **94.6 MiB**、`gpu` **81.6 MiB**、整树稳态 **389.7 / 峰值 446.8 MiB**。已补齐 `tests/bench/qa02_pdf_bench.mjs`（首批缩略图、快滑撤销、目标高清、关标签回落），待在非提权终端复测。 | QA-01 |
+| QA-01 | P0 / 中 | 用户免测放行 | **真实 WebView2 端到端验证**。2026-12-19 已重建 Release（NSIS **8.47 MiB** / LZMA **8.26 MB** < 15 MB），冷启动红线 P50 **33.18 ms** / 主进程空载 **19.41 MiB**（0 WebView2 进程）；`reader_bench.py`（smoke, 3 runs, pdfium=True）跨格式切换 P50 **10.22 ms**、`peak_rss` **306.33 MB**。L1–L5、Office B1/B2、IPC 实机与 CDP DOM 交互未补测，按用户决定暂缓，不阻塞 QA-02。 | 可运行 QA 构建 |
+| QA-02 | P0 / 中 | 本轮待验收，长测暂缓 | **PDF 渲染与资源占用**。2026-12-19 Release 已用 500 页扫描(24MP)/矢量/旋转/CropBox 混合样本 `mixed_500p.pdf` 实测进程树：`pdf_worker` 稳态 **18.0 MiB**（私有 **5.3 MiB**、峰值 **46.5 MiB**）、`main` **32.1 MiB**、`renderer` **94.6 MiB**、`gpu` **81.6 MiB**、整树稳态 **389.7 / 峰值 446.8 MiB**。[本轮非提权 WebView2 实测](#qa-02)覆盖总览、快滑取消、跳页高清与关闭回收。 | QA-01 |
 | QA-03 | P1 / 小 | 待验收（根因已修复） | **测试稳定性与清理**。已定位并解耦 `PdfWorkerConfig::handshake_timeout`（假 worker 冷启动 Python 握手不再被 250ms 请求超时夹紧至 1s），为临时假 worker 脚本补齐 `Drop` 自动清理，并修复 `officeViewer.test.tsx:607` 的 60ms PPTX 预取竞态；缺 PDFium/样本仍可见且未放宽任何超时断言。 | — |
 | QA-04 | P1 / 中 | 待验证 | **截图、贴图与托盘实机**。100%/150% 多屏、负坐标、选区像素、标注、滚动接缝、焦点和托盘退出；热键到遮罩 10 次目标 ≤400 ms、贴图 ≤150 ms，记录峰值和每张贴图增量。 | QA-01 |
 | QA-05 | P1 / 中 | 待验证 | **桌面兼容复核**。Windows 10/11、WebView2 版本、七语和 RTL、键盘/触摸、讲述人及高对比度；就现有桌面能力核对 macOS/Linux WebKit 的滚动、焦点、字体、iframe 与打印差异。 | — |
 | QA-06 | P0 / 中 | 待验证 | **跨格式回归与发布体积**。五类文档的打开、首屏、搜索、取消、恢复和峰值均和基线比较；检查格式关联、PDFium 随包可用、托盘、离线权益、隐私和赞助位折叠。 | QA-05 |
 | QA-07 | P0 / 小 | 待验证 | **阶段验收**。按下方硬指标复测，逐项确认本表已验收或用户明确裁定不纳入；列出未达标项及取舍。未验证不能写通过；由用户确认本阶段完成。 | QA-06、BOOT-02、BOOT-03、QA-02、QA-04 |
 
-<a id="boot-priority"></a>
-### A0 · 打开文件前的两段等待（2026-12-18 优先级调整）
+<a id="qa-02"></a>
+### QA-02 · 500 页 PDF 渲染与资源占用（2026-12-19）
 
-1. **BOOT-03 · 缩短单次选择等待。** 轻量选择框已撤回，恢复原生系统选择框为唯一默认入口，保留防重复弹框与键盘自动重复忽略。先分段定位系统框初始化耗时，再逐项验证原生提速方案；见[定位与验收](#boot-03)。
-2. **BOOT-02 · 每次新进程都要在 300 ms 内可操作。** 桌面壳启动时不创建 WebView2。原生首页有打开按钮、`Ctrl+O` 和纯文本最近文件；选中文件后才创建现有 React 查看器。本机 10 次新进程收键墙钟 P50/P95 为 46.07/57.29 ms。冷启动仍从进程创建起算；占位窗、托盘预热和登录自启不算达标。上一台电脑没有重测。待验收。
+**长期稳定性测试暂缓（用户决定，未执行）**。待用户确认恢复后，在同一进程连续开关同一份 PDF 30–50 次，逐轮记录关闭后 2.5 秒的工作集、私有字节和 PDF worker 退出情况，末轮空闲 30 秒后复测，判断内存是否趋稳。下方 5 次开关记录仅作短期对照。
+
+`c9c81e4` 独立 Release，Windows 11 22631、i5-14500HX、Node 24.18、非提权 WebView2，CDP 视口 1400×900、DPR 1。使用 `tests/.generated/qa-samples/mixed_500p.pdf`（753,871 字节，含 6000×4000 扫描图、矢量、旋转与 CropBox）。每轮使用全新 QA 数据目录和 WebView2 配置，避免恢复上次页码。预跑发现 CDP Enter 缺少回车字符，未触发表单提交，已修正[脚本](../tests/bench/qa02_pdf_bench.mjs)。预跑与恢复定位排查不计入以下统计。
+
+| 第 250 页组 · 10 轮全部完成 | P50 | P95 |
+| --- | ---: | ---: |
+| 带 PDF 启动至首页高清图加载 | 444.18 ms | 517.53 ms |
+| 按 `O` 至首张总览缩略图加载 | 187.86 ms | 198.41 ms |
+| `Ctrl+G` 至第 250 页高清图加载 | 177.78 ms | 191.96 ms |
+| 整树工作集（打开 / 快滑后 / 跳页后 / 关标签 2.5 秒后） | 388.59 / 424.60 / 463.25 / 419.89 MiB | 458.32 / 492.38 / 534.50 / 490.33 MiB |
+
+- 每轮快滑 12 步，间隔 80 ms，停下 400 ms 后均有 28 张缩略图加载。总览共发起 428 个缩略图请求，快滑期间 CDP 记录 58 次取消（每轮 5–6 次），未测引擎实际停止时刻。10 轮关标签后均未再观察到 PDF worker，整树工作集按轮计算回落中位数 38.80 MiB，仍比打开时高 32.08 MiB。
+- 另跳末页 3 次均成功，高清图加载 81.10–194.43 ms。临时旁路采样间隔中位数 47 ms，整树同步采样峰值分别为 441.01、451.54、446.27 MiB。工作集含共享页，分进程历史峰值之和不能当作同步峰值。时间含 CDP 轮询，按图像加载完成计，不代表屏幕合成耗时，也不适用 BOOT-02 无文件启动指标。
+- 同进程追加 5 次开关对照（临时探针 `reopen.mjs`，报告 `cycles.json`）。每次回首页、打开总览、快滑、交替跳到第 250 / 500 页并关标签。5 次关后 2.5 秒整树工作集依次为 421.32、450.10、472.60、491.01、502.61 MiB，PDF worker 均已退出。末次关后约 30 秒回落至 444.91 MiB，其中渲染进程从 185.75 降至 137.09 MiB。观察到延迟回收，尚不能判断是否存在长期增长。
+- 复测时仅使用独立 QA 构建，每轮在全新的 QA 标识目录下预置 `data/qa-only` 空文件，阻止旧数据导入。运行 `node tests/bench/qa02_pdf_bench.mjs --exe <QA-EXE> --pdf tests/.generated/qa-samples/mixed_500p.pdf --target-page 250`。本机报告在 `tests/.generated/qa02-c9c81e4/` 下的 `sample01–10.json`、`last01–03.json` 和 `peak1–3.json`，不入库。
+
+<a id="boot-priority"></a>
+### A0 · 打开文件前的两段等待（2026-12-19 用户结论）
+
+1. **BOOT-03 · 缩短单次选择等待。** 轻量选择框已撤回，恢复原生系统选择框为唯一默认入口，保留防重复弹框与键盘自动重复忽略。本机首次可见约 200 ms，保留现状，不再继续优化；见[定位与验收](#boot-03)。
+2. **BOOT-02 · 每次新进程都要在 300 ms 内可操作。** 桌面壳启动时不创建 WebView2。原生首页有打开按钮、`Ctrl+O` 和纯文本最近文件；选中文件后才创建现有 React 查看器。本机 10 次新进程收键墙钟 P50/P95 为 46.07/57.29 ms。冷启动仍从进程创建起算；占位窗、托盘预热和登录自启不算达标。上一台电脑没有重测。用户已验收。
 
 按 ADR-010 **01、03、07、12、15–18**，涉及窗口和焦点的验证留在桌面端，使用独立 QA 标识和测试目录，记录耗时与计数。每次只验证一个变量，修复方案按工程契约 §8 确认后实施。
 
 <a id="boot-03"></a>
-#### BOOT-03 · 原生文件选择框优化（2026-12-18，定位中，方案待确认）
+#### BOOT-03 · 原生文件选择框优化（2026-12-19 暂停，以下为历史测量与方案）
 
 **2026-12-18 修正（撤回轻量选择框）。** `7aee1d2` 曾把 `Ctrl+O` 改为默认打开轻量选择框，首次可输入从约 267 ms 降到约 64 ms，但以牺牲系统选择框的目录导航、快速访问、多选、搜索和历史位置为代价，并增加了用户额外操作。经用户确认，撤回轻量选择框及其专用 `picker_list` 接口，恢复 `Ctrl+O`、首页、顶栏、菜单与失败重试直接打开系统文件选择框；保留防重复弹框与键盘自动重复忽略，系统原有交互完整保留。本次未新增依赖、迁移或后台预热。
 
@@ -478,7 +500,7 @@
 **复测与验收**：`py -3.12 tests/bench/windows_picker_bench.py --pairs 10 --out tests/.generated/boot03-repeat.json`（使用新报告名）。两轮报告为 `tests/.generated/boot03-{options,paired}-1847bc0.json`，不入库。前端类型检查、86 文件 829 项测试及架构检查通过。原生探针只验证 Windows 选项，不覆盖上方新版应用实测。
 
 <a id="boot-02"></a>
-#### BOOT-02 · 本机冷启动分段（2026-12-19，原生首页待验收）
+#### BOOT-02 · 本机冷启动分段（2026-12-19 原生首页已验收）
 
 **背景。** [BOOT-01](#boot-01) 首页可交互 P50/P95 为 3,510.50/6,451.16 ms，进入 Rust `run()` 前约 890 ms，`run()` 到当时的 setup 入口约 2,355 ms。那一组测于另一台电脑：Windows 11 x64 10.0.26100，Intel Core i5-13420H，并且开了调试端口。那些绝对时间只描述那台电脑。本机单独作为基线。
 
@@ -516,7 +538,7 @@
 
 收键墙钟最小/最大为 40.21/58.56 ms。预热那一次墙钟 69.71 ms，不计入这 10 次。另一次用已存在的文本文件启动：出现 `msedgewebview2.exe` 后代，可见顶层窗口类名属于 Tao/Tauri，其中没有 `OmniViewHome`。
 
-这组数字只描述这一台电脑。原生首页去掉的是本机此前约 164 ms 的 WebView2 创建。杀毒软件或慢磁盘仍可能把进程挡在 `main` 之前。上一台 i5-13420H 没有重测。带文件参数的启动仍会创建 WebView2，那一条不计入这 300 ms。不能据此说大部分电脑都在 300 ms 内打开。状态：本机原生首页已落地，待验收。
+这组数字只描述这一台电脑。原生首页去掉的是本机此前约 164 ms 的 WebView2 创建。杀毒软件或慢磁盘仍可能把进程挡在 `main` 之前。上一台 i5-13420H 没有重测。带文件参数的启动仍会创建 WebView2，那一条不计入这 300 ms。不能据此说大部分电脑都在 300 ms 内打开。状态：本机原生首页已落地，用户已验收。
 
 **本次改动与验证。** 追踪只在 `OMNIVIEW_BOOT_TRACE` 设置时生效（`enabled()` 已缓存至 `OnceLock<bool>`）。启动追踪先按 Tauri 2.13.0 把 `Builder::run` 拆成 `build` 再 `run`。原生首页、空窗口列表和词典资源在同一次交付里接上。审阅修复：`RefCell<HomeState>` + 短作用域借用移除全局 `IN_WND`、`wnd_proc`/`child_proc` 入口包 `catch_unwind`、销毁时清理子控件子类指针、`deliver_uris` 复用 `ExternalUriQueue` 避免异步选框竞态丢文件、`present_home` 仅在 `close_to_tray` 开启时建托盘、补 `Tab` 切焦 / 按钮 `Enter` / `WM_DROPFILES`、`present_viewer` 仅读 `locale` 与标题、`LocaleBundle` 复用单次 `chain_for`、`CARGO_MANIFEST_DIR` 仅在 debug/test 启用；并同步 `AGENTS.md` §2 例外说明。未改 IPC、SQLite 和 React 首页逻辑，无新依赖。`cargo test -p omniview-desktop --lib` 75 项通过、4 项忽略，`cargo clippy -p omniview-desktop --all-targets -- -D warnings`、`rustfmt --check`（改动文件）与 `python tests/scripts/check_architecture.py` 通过。未跑全工作区测试、前端测试和安装包体积检查，也未重编 QA 二进制重测上述审阅修复。正式实例使用的 `target/release/omniview-desktop.exe` 未替换；此前基准 QA 二进制在 `target/boot02/release/omniview-desktop.exe`，旁边有 `locales/manifest.json` 和 `resources/pdfium.dll`。
 
@@ -563,12 +585,12 @@
 3. **证据归属**：本表回答「做什么、先后顺序、做到哪了」。[架构契约](architecture.md)、[ADR](adr/)、[IPC 契约](ipc-contracts.md) 说明接口与决策；[操作指南](core-operations.md)、[Markdown](markdown-reader.md)、[截图](snapshot-studio.md) 说明现行行为。在这些文档里发现的优化回填本表，不维护第二套待办。
 4. **云端验证**（2026-12-18 调整）：[CI](../.github/workflows/ci.yml) 仅通过 Actions → CI → Run workflow 手动运行；本地交付仍按工程契约验证。仅推送 `v*.*.*` 版本标签时自动触发 [Release](../.github/workflows/release.yml)，构建并发布 Windows 安装包。
 
-### 2026-12-19 · 跨窗与查看器复测（基于 `15cab11` 工作区，待人工验收）
+### 2026-12-19 · 跨窗与查看器复测（基于 `15cab11` 工作区，WS-03 已验收）
 
 - 修复前，3 个独立 WebView 模块实例生成的 6 个请求号仅 2 个不同，同一标签可发起两次交接。修复后 6 个编号均唯一，重复交接被拒绝。已测副窗空载荷、错误载荷、拒绝确认和正常确认，以及乱序写入后的真实 SQLite 重启恢复。
 - `cargo test --workspace --locked --offline` 682 通过、21 忽略。开启 `ipc-contract` 后 wiring 示例 9 通过，桌面 94 通过、6 忽略。前端 100 文件共 893 通过，Python 27 通过，格式、两组 Clippy、类型、IPC 生成一致性和架构检查通过。
 - 独立 Release 构建的 NSIS 为 9,073,528 字节（8.65 MiB）。确认 EXE 内含首页和 25 个构建资源。真实 PDFium worker 使用 5 页、500 页样本分别走内存、本地整读和流式三条路径，六次页数正确，同一样本的末页 PNG 字节一致。
-- 现有单实例正在运行，未打断。下一项是非提权多屏拆窗、跨窗取消、焦点和托盘实测，补测空载 RSS 和冷启动。jsdom 无真实画布，不能代替 WebView2 验收。OPEN-03 仍按上表保留未完成范围。
+- 现有单实例正在运行，未打断。WS-03 已由用户实测确认，其他模块按各自行记录。jsdom 无真实画布，不能代替 WebView2 验收。OPEN-03 仍按上表保留未完成范围。
 
 ### 全阶段验收标准
 
@@ -578,7 +600,7 @@
 - **边界**：只读、后台可取消、资源有界、二进制资产通道、无头核心、URI 规范、七语词典和长内容布局守卫。未授权不上传正文；赞助内容仅限 Home/侧栏，首帧至少 1,500 ms 后再加载，阅读视口不遮挡。按 [工程契约 §8](../AGENTS.md) 执行标准检查与交付审阅。
 - **底座回归**：`ResourceHandle` 与四级探测覆盖五类查看器，PDFium 随包离线可用。小文件读完释放句柄，大文件分块读取；指纹、阅读状态、SQLite 顺序迁移与软删除保持兼容。诊断日志脱敏；新增语种只改清单和词典。依赖方向、长内容布局和契约生成一致性均须通过检查。
 
-### 已实现但必须实机复核的路径（QA-01）
+### QA-01 实机复核用例（本轮免测，保留供后续复测）
 
 | 场景 | 具体操作与期望 |
 | --- | --- |
@@ -593,6 +615,8 @@
 ## 12. 已交付基线与可追溯记录
 
 下列是历史事实。旧文档中与当前源码冲突的「未实现」「挂起」「下一轮」及审批说明不再生效。
+
+**2026-12-19 · 用户验收与取舍**（工作区 `c9c81e4`）。[BOOT-02](#boot-02) 已验收，[WS-03](#shell) 用户实测通过。[BOOT-03](#boot-03) 首开未达标，按用户决定保留原生框并停止本轮优化。[QA-01](#quality) 未测项由用户免测放行，保留原有数据和用例，未计为实测通过。
 
 **BOOT-01 · 启动和选文件基线（P0 / 小，测量已完成）** · 2026-12-18，已提交 `6d76cd3`。保留[双版本对照及选文件补测](#boot-01)。测量完成不代表性能达标；延迟问题分别转入 BOOT-03 和 BOOT-02。
 
