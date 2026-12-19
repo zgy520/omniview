@@ -54,6 +54,11 @@ pub struct OpenHistory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-contract", ts(optional))]
     pub restore_epoch: Option<u64>,
+    /// Explorer spacebar preview (OPEN-03): isolated open that never writes
+    /// recent files, bindings, reading state or bookmarks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub preview: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

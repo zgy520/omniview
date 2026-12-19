@@ -101,6 +101,7 @@ fn clearing_during_open_invalidates_restore_but_manual_document_remains_readable
                                 history: ipc::OpenHistory {
                                     recent_epoch: 1,
                                     restore_epoch: Some(1),
+                                    preview: None,
                                 },
                             })
                         } else {
@@ -254,5 +255,50 @@ fn opted_out_hash_cannot_delete_later_manual_open() {
         assert_eq!(rows[0].local_uri, uri);
         engine.doc_close(old.doc_id).unwrap();
         engine.doc_close(new.doc_id).unwrap();
+    });
+}
+
+#[test]
+fn preview_open_is_isolated_from_history_and_reading_state() {
+    sandbox(Arc::new(MockProvider), |engine, path, uri| {
+        fs::write(path, vec![b'x'; 2 * 1024 * 1024]).unwrap();
+        let preview = engine
+            .doc_open_args(DocOpenArgs {
+                uri: uri.into(),
+                history: ipc::OpenHistory {
+                    recent_epoch: 1,
+                    restore_epoch: None,
+                    preview: Some(true),
+                },
+            })
+            .unwrap();
+        assert!(preview.file_id.starts_with("mem-"));
+        assert!(preview.canonical_key.is_none());
+        assert!(!preview.identity_verified);
+        assert!(preview.last_anchor.is_none());
+        assert!(engine.doc_list_recent(10).unwrap().is_empty());
+        assert!(engine.doc_list_bookmarks(preview.doc_id).unwrap().is_empty());
+        // Reading-state save is a no-op for the synthetic preview identity.
+        engine
+            .doc_save_reading_state(
+                preview.doc_id,
+                omniview_core::ReadingOrder {
+                    write_epoch: 1,
+                    action_seq: 1,
+                },
+                None,
+                2.0,
+                None,
+            )
+            .unwrap();
+        drain(engine);
+        assert!(engine.doc_list_recent(10).unwrap().is_empty());
+        engine.doc_close(preview.doc_id).unwrap();
+        assert!(engine.recent_closed_files.lock().unwrap().is_empty());
+        // A later formal open still records normally (promotion path).
+        let formal = engine.doc_open(uri).unwrap();
+        assert!(!formal.file_id.starts_with("mem-"));
+        assert_eq!(engine.doc_list_recent(10).unwrap().len(), 1);
+        engine.doc_close(formal.doc_id).unwrap();
     });
 }

@@ -127,6 +127,7 @@ pub(super) struct OpenDocSession {
     pub(super) cancel_hash: CancelToken,
     pub(super) cancel_index: CancelToken,
     pub(super) session: Arc<dyn DocumentSession>,
+    pub(super) preview: bool,
     baseline: resource_status::ResourceBaseline,
 }
 
@@ -697,6 +698,7 @@ impl OmniViewEngine {
             ipc::OpenHistory {
                 recent_epoch,
                 restore_epoch: None,
+                preview: None,
             },
         )
     }
@@ -708,6 +710,9 @@ impl OmniViewEngine {
     ) -> Result<DocOpenResponse, AppError> {
         if !(1..=(1_u64 << 53) - 1).contains(&history.recent_epoch) {
             return Err(AppError::internal("invalid_history_epoch"));
+        }
+        if history.preview == Some(true) && history.restore_epoch.is_some() {
+            return Err(AppError::internal("preview_restore_conflict"));
         }
         if let Some(epoch) = history.restore_epoch {
             let gate = self.history.lock().unwrap_or_else(|p| p.into_inner());
@@ -795,6 +800,7 @@ impl OmniViewEngine {
             sync_full_hash.clone(),
         );
         let is_ephemeral = uri.scheme().eq_ignore_ascii_case(MEMORY_SCHEME);
+        let isolated = is_ephemeral || history.preview == Some(true);
         let baseline_gen = baseline.content_generation;
         let doc_id = self.next_doc_id.fetch_add(1, Ordering::Relaxed);
         let (
@@ -804,8 +810,9 @@ impl OmniViewEngine {
             opened_zoom,
             opened_view_state,
             record_recent,
-        ) = if is_ephemeral {
-            // Ephemeral memory:// snapshots never touch SQLite, recent history, or device bindings.
+        ) = if isolated {
+            // Ephemeral snapshots and Explorer previews never touch SQLite,
+            // recent history, device bindings or saved reading state.
             (format!("mem-{doc_id}"), None, None, 1.0, None, false)
         } else {
             let mut gate = self.history.lock().unwrap_or_else(|p| p.into_inner());
@@ -849,7 +856,7 @@ impl OmniViewEngine {
         let cancel_index = CancelToken::new();
         let capabilities = session.capabilities();
         let viewer_kind = session.viewer_kind();
-        let verified_key = if is_ephemeral {
+        let verified_key = if isolated {
             None
         } else {
             sync_full_hash.as_ref().and(opened_canonical_key.as_ref())
@@ -869,6 +876,7 @@ impl OmniViewEngine {
                     cancel_hash: cancel_hash.clone(),
                     cancel_index: cancel_index.clone(),
                     session: Arc::clone(&session),
+                    preview: history.preview == Some(true),
                     baseline,
                 },
             );
@@ -897,7 +905,7 @@ impl OmniViewEngine {
 
         // Emit hash-computed events immediately for synchronously hashed small files, or schedule
         // background full BLAKE3 calculation whenever the file exceeded the sync hash threshold.
-        if is_ephemeral {
+        if isolated {
             let _ = record_recent;
         } else if sync_full_hash.is_some() {
             if let Some(canonical) = opened_canonical_key.clone() {
@@ -1076,6 +1084,7 @@ impl OmniViewEngine {
         let history = ipc::OpenHistory {
             recent_epoch: 1,
             restore_epoch: None,
+            preview: None,
         };
         match self.open_with_history(uri.as_str(), history) {
             Ok(resp) => Ok(resp),
@@ -1126,14 +1135,18 @@ impl OmniViewEngine {
                 }
             }
             let closed_file_id = session.file_id.clone();
-            let mut closed_guard = self
-                .recent_closed_files
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if closed_guard.len() >= 32 {
-                closed_guard.pop_front();
+            if !session.preview
+                && !session.uri.scheme().eq_ignore_ascii_case(MEMORY_SCHEME)
+            {
+                let mut closed_guard = self
+                    .recent_closed_files
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if closed_guard.len() >= 32 {
+                    closed_guard.pop_front();
+                }
+                closed_guard.push_back((doc_id, session.file_id.clone()));
             }
-            closed_guard.push_back((doc_id, session.file_id));
             if session.uri.scheme().eq_ignore_ascii_case(MEMORY_SCHEME) {
                 self.memory_vfs.remove(&session.uri);
             }

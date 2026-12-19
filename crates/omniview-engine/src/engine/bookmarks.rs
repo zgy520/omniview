@@ -75,6 +75,14 @@ impl OmniViewEngine {
         Ok((open.file_id.clone(), Arc::clone(&open.session)))
     }
 
+    fn is_preview_doc(&self, doc_id: u64) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&doc_id)
+            .is_some_and(|open| open.preview)
+    }
+
     fn hydrate_bookmark_items(
         &self,
         session: &dyn DocumentSession,
@@ -97,6 +105,9 @@ impl OmniViewEngine {
     }
 
     pub fn doc_list_bookmarks(&self, doc_id: u64) -> Result<Vec<DocBookmarkItem>, AppError> {
+        if self.is_preview_doc(doc_id) {
+            return Ok(Vec::new());
+        }
         let (file_id, session) = self.get_session_file_and_doc(doc_id)?;
         let records = self.storage.list_bookmarks(&file_id)?;
         self.hydrate_bookmark_items(session.as_ref(), records)
@@ -109,6 +120,9 @@ impl OmniViewEngine {
         title: String,
         anchor: AnchorCoordinate,
     ) -> Result<DocBookmarkItem, AppError> {
+        if self.is_preview_doc(doc_id) {
+            return Err(AppError::internal("preview_read_only"));
+        }
         let (file_id, session) = self.get_session_file_and_doc(doc_id)?;
         let hlc_str = self.clock.now().to_canonical();
         let record = self.storage.upsert_bookmark(
@@ -133,6 +147,9 @@ impl OmniViewEngine {
     }
 
     pub fn doc_delete_bookmark(&self, doc_id: u64, bookmark_id: String) -> Result<bool, AppError> {
+        if self.is_preview_doc(doc_id) {
+            return Ok(false);
+        }
         let (file_id, _) = self.get_session_file_and_doc(doc_id)?;
         let hlc_str = self.clock.now().to_canonical();
         let deleted = self
@@ -149,6 +166,9 @@ impl OmniViewEngine {
     }
 
     pub fn doc_clear_bookmarks(&self, doc_id: u64) -> Result<usize, AppError> {
+        if self.is_preview_doc(doc_id) {
+            return Ok(0);
+        }
         let (file_id, _) = self.get_session_file_and_doc(doc_id)?;
         let hlc_str = self.clock.now().to_canonical();
         let count = self.storage.soft_delete_all_bookmarks(&file_id, &hlc_str)?;

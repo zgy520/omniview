@@ -18,7 +18,12 @@ export type HistoryState = { record_recent_files: boolean, restore_session: bool
 
 export type HistoryApplyArgs = { expectedRecentEpoch: number, expectedRestoreEpoch: number, change: HistoryChange, };
 
-export type OpenHistory = { recentEpoch: number, restoreEpoch?: number, };
+export type OpenHistory = { recentEpoch: number, restoreEpoch?: number,
+/**
+ * Explorer spacebar preview (OPEN-03): isolated open that never writes
+ * recent files, bindings, reading state or bookmarks.
+ */
+preview?: boolean, };
 
 export type WorkspaceSaveArgs = { restoreEpoch: number, seq: number, snapshot: JsonValue, };
 
