@@ -3,7 +3,11 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-const MAX_CONSECUTIVE_HIGH: u32 = 6;
+pub(crate) const MAX_CONSECUTIVE_HIGH: u32 = 6;
+/// Bounded aging for the Low tier: after this many Normal acquisitions while a
+/// Low waiter is queued, the Low waiter runs next (PDF-04 evaluation: the
+/// High cap alone left Low starvable under continuous Normal load).
+pub(crate) const MAX_CONSECUTIVE_NORMAL: u32 = 8;
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
 /// 3-tier cooperative priority levels for serialized PDFium FFI execution.
@@ -49,6 +53,7 @@ struct SchedulerState {
     busy: bool,
     next_ticket: u64,
     consecutive_high: u32,
+    consecutive_normal: u32,
     waiters: [Vec<Waiter>; 3],
 }
 
@@ -74,6 +79,11 @@ impl SchedulerState {
         {
             // LIFO for High priority so rapid scrolling renders the freshest viewport first.
             return hi.last().map(|w| (RenderPriority::High, w.ticket));
+        }
+        if self.consecutive_normal >= MAX_CONSECUTIVE_NORMAL {
+            if let Some(w) = low.first() {
+                return Some((RenderPriority::Low, w.ticket));
+            }
         }
         if let Some(w) = norm.first() {
             return Some((RenderPriority::Normal, w.ticket));
@@ -159,10 +169,18 @@ impl PdfiumScheduler {
             self.cvar.notify_all();
             return None;
         }
-        if priority == RenderPriority::High {
-            guard.consecutive_high = guard.consecutive_high.saturating_add(1);
-        } else {
-            guard.consecutive_high = 0;
+        match priority {
+            RenderPriority::High => {
+                guard.consecutive_high = guard.consecutive_high.saturating_add(1);
+            }
+            RenderPriority::Normal => {
+                guard.consecutive_high = 0;
+                guard.consecutive_normal = guard.consecutive_normal.saturating_add(1);
+            }
+            RenderPriority::Low => {
+                guard.consecutive_high = 0;
+                guard.consecutive_normal = 0;
+            }
         }
         guard.busy = true;
         Some(PdfiumPermit { scheduler: self })
@@ -340,6 +358,93 @@ mod tests {
         assert!(
             norm_pos <= MAX_CONSECUTIVE_HIGH as usize,
             "normal waiter should run after at most {MAX_CONSECUTIVE_HIGH} high tasks, got {recorded:?}"
+        );
+    }
+    #[test]
+    fn aging_prevents_low_starvation_under_continuous_normal_load() {
+        // PDF-04: before bounded Normal aging, a Low waiter (prefetch/search)
+        // could starve forever behind a continuous Normal stream.
+        let sched = Arc::new(PdfiumScheduler::new());
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let hold = sched.acquire(RenderPriority::High, None).unwrap();
+        let (s_low, o_low) = (Arc::clone(&sched), Arc::clone(&order));
+        let t_low = thread::spawn(move || {
+            let _p = s_low.acquire(RenderPriority::Low, None).unwrap();
+            o_low.lock().unwrap().push("low");
+        });
+        wait_until(&|| !sched.state.lock().unwrap().waiters[RenderPriority::Low.idx()].is_empty());
+        let mut normals = Vec::new();
+        for idx in 1..=(MAX_CONSECUTIVE_NORMAL + 4) {
+            let (s, o) = (Arc::clone(&sched), Arc::clone(&order));
+            normals.push(thread::spawn(move || {
+                let _p = s.acquire(RenderPriority::Normal, None).unwrap();
+                o.lock().unwrap().push("normal");
+            }));
+            wait_until(&|| {
+                sched.state.lock().unwrap().waiters[RenderPriority::Normal.idx()].len()
+                    == idx as usize
+            });
+        }
+        drop(hold);
+        t_low.join().unwrap();
+        for t in normals {
+            t.join().unwrap();
+        }
+        let recorded = order.lock().unwrap().clone();
+        let low_pos = recorded.iter().position(|&k| k == "low").unwrap();
+        assert!(
+            low_pos <= MAX_CONSECUTIVE_NORMAL as usize,
+            "low waiter should run after at most {MAX_CONSECUTIVE_NORMAL} normal tasks, got {recorded:?}"
+        );
+    }
+
+    #[test]
+    fn synthetic_queue_wait_measurement_high_behind_low_and_normal() {
+        // PDF-04 reproducible queue-wait evidence (scheduler level, no
+        // pdfium.dll): each FFI section is modelled as a 20 ms permit hold.
+        // A High viewport request arriving while 1 Low section runs and
+        // 3 Low + 2 Normal waiters are queued must wait only for the running
+        // section, not for the queued lower tiers.
+        let sched = Arc::new(PdfiumScheduler::new());
+        let hold = sched.acquire(RenderPriority::Low, None).unwrap();
+        let mut waiters = Vec::new();
+        for prio in [
+            RenderPriority::Low,
+            RenderPriority::Low,
+            RenderPriority::Low,
+            RenderPriority::Normal,
+            RenderPriority::Normal,
+        ] {
+            let s = Arc::clone(&sched);
+            waiters.push(thread::spawn(move || {
+                let _p = s.acquire(prio, None).unwrap();
+                thread::sleep(Duration::from_millis(20));
+            }));
+        }
+        wait_until(&|| {
+            let st = sched.state.lock().unwrap();
+            st.waiters.iter().map(Vec::len).sum::<usize>() == 5
+        });
+        let (s_hi, started) = (Arc::clone(&sched), std::time::Instant::now());
+        let t_hi = thread::spawn(move || {
+            let _p = s_hi.acquire(RenderPriority::High, None).unwrap();
+            started.elapsed()
+        });
+        wait_until(&|| sched.has_high_priority_waiter());
+        // Release the running Low section 20 ms after High queued.
+        thread::sleep(Duration::from_millis(20));
+        drop(hold);
+        let high_wait = t_hi.join().unwrap();
+        for w in waiters {
+            w.join().unwrap();
+        }
+        eprintln!(
+            "PDF-04 synthetic: high queue wait behind 1 running + 3 low + 2 normal (20 ms sections) = {:?}",
+            high_wait
+        );
+        assert!(
+            high_wait < Duration::from_millis(60),
+            "high waited {high_wait:?}; queued lower tiers must not add their sections"
         );
     }
 }
