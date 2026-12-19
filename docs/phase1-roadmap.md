@@ -1,17 +1,16 @@
 # OmniView · Phase 1 只读查看器开发与优化总表
 
-> **唯一排期入口** · 2026-12-19 · 架构复审基线 `9912266`（ADR-010，运行时代码同 `38674c5`）。所有新增需求、优化、缺陷、技术决策待办和验收结果都在本文件维护。**QA-02 长时间测试暂缓，下一项建议验收 A1 文件状态查询。** 只规划当前只读阶段；完成并验收后再讨论下一阶段。
+> **唯一排期入口** · 2026-12-19 · 架构复审基线 `9912266`（ADR-010，运行时代码同 `38674c5`）。所有新增需求、优化、缺陷、技术决策待办和验收结果都在本文件维护。**A1、A2 已验收，QA-02 长时间测试暂缓。** 只规划当前只读阶段；完成并验收后再讨论下一阶段。
 
 [先做什么](#order) · [工作区与桌面](#shell) · [文本与日志](#text) · [Markdown](#markdown) · [JSON 与 CSV](#data) · [图片](#image) · [PDF](#pdf) · [EPUB](#epub) · [Office](#office) · [性能、截图与质量](#quality) · [验收标准](#acceptance) · [历史与实测](#baseline)
 
 <a id="order"></a>
 ## 1. 先做什么
 
-**下一步建议（待确认）** · 2026-12-19 用户确认 BOOT-03 保留现状，BOOT-02 与 WS-03 验收通过，QA-01 免测放行。[QA-02](#qa-02) 保留已测结果，暂缓追加长时间测试。按原批次顺序回到 A1，先验收已有实现，逐项确认后推进。
+**下一项实现与方案确认（按现有批次筛选）** · B1、B2 现有任务均已实现或进入验证，C1 的 PDF-04 仍待评估。以下仅列开发和方案审阅候选，保留原批次顺序和各项验收状态。
 
-1. **FILE-01 · 统一文件状态读取（P0，无前置）**。按 [ADR-009 场景](adr/009-resource-status-and-content-version.md#scenarios) 和[验收分工](#file-01-runtime)，先核对引擎、桌面 IPC 和客户端已有用例。重点验证同路径替换、缺失或无法判断、取消与迟到响应，确认只读查询不会改变已打开内容的基线。当前[桌面命令](../apps/desktop/src-tauri/src/commands/doc.rs)仅允许主窗口查询，副窗权限另行评审。
-2. **FILE-03 · 通用属性（FILE-01 通过后）**。在主窗口分别打开文本和 Office 文件，按 `Alt+Enter` 核对当前大小、修改时间和打开时的格式。切换文档或关闭面板，确认旧结果不会覆盖新文档、在途请求能取消。
-3. **A2 · 读取与外部变更**。KEY-01 设计已验收。按格式先核对 FILE-04 持续阅读时替换来源不会混用新旧内容，再验 FILE-02 的切回提醒和刷新失败处理。之后复核 XLS-01 跨表定位与取消。
+- **先补实现 · C2 [OPEN-03](#shell)**。按已验收的 [ADR-017](adr/017-explorer-spacebar-quick-preview.md)，Explorer 空格触发和文件投递已接入，[当前仍走正式打开流程](../apps/desktop/src-tauri/src/lib.rs)。还需独立临时预览、历史隔离、切换取消、关闭回焦和转正式标签。前置 BOOT-02 已通过，OPEN-01 已实现、待验收。
+- **首份待确认方案 · D1 [TXT-04](#text)**。审阅 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md) 的只读文本对比方案，涉及大文件降级、物理行号和差异跳转。实现前置 WS-02 待验收。其后首个标为「待开发」的项目是 [MD-03](#markdown) 跨段导航、查找与恢复，前置 MD-02 待验收。
 
 **所有切片的架构约束**：用户已确认 [ADR-010 · 长期架构方向](adr/010-long-term-architecture.md)。需求取舍、方案、实施和验收按其[审阅规则](adr/010-long-term-architecture.md#review)核对适用原则。尤其注意视图与会话分离、来源版本与原文坐标、输入焦点、资源回收和纯查看成本。长期方向不新增排期或实施授权。
 
@@ -21,8 +20,6 @@
 
 | 批次 | 依次推进的任务编号 | 这批结束时应能看到什么 |
 | --- | --- | --- |
-| A1 · 首批：单窗与文件状态 | [FILE-01](#file-01-runtime) → FILE-03 | 以属性面板验证状态查询。 |
-| A2 · 首批：读取与交互 | [KEY-01](#shell) → FILE-04 → FILE-02 → [XLS-01](#office) | 分开验证持续阅读中的换源和切回时的提醒；命令目标明确，跨表能找到并跳转。 |
 | B1 · 共用基础 | TXT-02 → HOME-02 → PERF-01 → WS-05 → WS-02 → OPEN-01 → OPEN-02 | 先验证单栏换绑和可见会话预算，再并排阅读两个不同文档；交付空白字符、收藏和剪贴板临时预览。 |
 | B2 · 交互与实测 | [QA-02](#qa-02)（长测暂缓） → IMG-01 → QA-03 → PDF-02 → PPT-03 → KEY-02 | 复核资源占用与测试稳定性；交付滚屏、演示工具和改键。 |
 | C1 · 大文件骨架 | MD-01 → DOC-01 → XLS-02 → PPT-01 → MD-02 → XLS-03 → PDF-04 | 先统一定位与取消规则，再做分段阅读、表格排序筛选；尽早决定 PDF 是否需要改并发架构。 |
@@ -55,10 +52,10 @@
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
 | HOME-02 | P1 / 中 | 待验收 | **常用文件收藏与置顶**。与固定标签分开；跨重启保留，移除、文件失效、清空历史与隐私模式行为明确。已基于 `prefs_get`/`prefs_set`（`home.favorites`，上限 50，零新依赖/零迁移）实现 `favorites.ts`、`HomeFavorites`、`HomeRecentFiles` 星标、右键收藏与 7 语种文案；清空历史不删主动收藏，隐私模式仅展示叶子名且不自动写入，待实机复测。 | [HOME-01](#home-01) |
-| FILE-01 | P0 / 中 | 待验收 | **统一文件状态读取**。复用 VFS，按文档和已接管内容版本提供大小、时间、身份依据和可用性。异步、有界、可取消，兼容临时及无时间戳来源，不向 UI 传裸路径。已按[设计](#file-01)与[运行时方案](#file-01-runtime)实现（`CoreCommandMap` 25 → 26，`doc_get_resource_status`），待验收。 | — |
-| FILE-02 | P0 / 中 | 待验收 | **外部变更感知**。聚焦、切回标签和读取受阻时合并提醒，覆盖改写、替换、删除和权限变化；忽略、刷新失败不换基线。重载按原文坐标恢复，越界校正，失效时明确回退。与 Tail、Markdown 刷新和 gzip 快照协调，同一变化只接管一次。已实现 `externalChangeRegistry`、`useExternalChangeMonitor`、`ExternalChangeBanner`、`docClient.docInvoke` 的 `source_changed` 信号与 7 语种文案（零新增依赖/零 Rust 改动），待实机复测。 | FILE-01；受阻联动须相应 FILE-04 路径通过 |
-| FILE-03 | P1 / 小 | 待验收 | **通用属性**。作为首个可见消费者，`Alt+Enter` 补齐文本与 Office；从规范 URI 展示位置，区分本次观察的大小、时间与打开时的格式、编码、已知指纹。未知不伪造，关闭面板取消请求，切换文档不串结果。保留 PDF、EPUB、EXIF 专有属性，不为显示指纹阻塞打开。已实现 `DocumentPropertiesModal`（7 语种词典 + 文本/Office `Alt+Enter` 与 `openProperties`），待验收。 | FILE-01 |
-| FILE-04 | P0 / 大 | 待验收（五类已接入） | **按需读取的版本核对**。大文本已接入 `open_seekable_reader_observed` + 64 B `tail_snapshot`；图片 `build_cache_stamp` 已纳入 `object_identity`/`source_revision`；`omniview-core::ObservedHandle` 已统一接入图片、EPUB、Office 与 PDF 会话（保留 PDFium worker 打开后的进程内句柄语义说明）。PDF 已验证的小快照直接交给 worker，按路径重开前后核对来源。已测模拟重开前和重开期间来源变化，仍需实测 worker 休眠唤醒、同大小同时间替换与 `FILE-02` 联动。前后两次观察无法完全排除期间换入又换回。 | FILE-01 |
+| FILE-01 | P0 / 中 | 已完成（用户验收通过） | **统一文件状态读取**。复用 VFS，按文档和已接管内容版本提供大小、时间、身份依据和可用性。异步、有界、可取消，兼容临时及无时间戳来源，不向 UI 传裸路径。已按[设计](#file-01)与[运行时方案](#file-01-runtime)实现（`CoreCommandMap` 25 → 26，`doc_get_resource_status`）。 | — |
+| FILE-02 | P0 / 中 | 已完成（用户验收通过） | **外部变更感知**。聚焦、切回标签和读取受阻时合并提醒，覆盖改写、替换、删除和权限变化；忽略、刷新失败不换基线。重载按原文坐标恢复，越界校正，失效时明确回退。与 Tail、Markdown 刷新和 gzip 快照协调，同一变化只接管一次。已实现 `externalChangeRegistry`、`useExternalChangeMonitor`、`ExternalChangeBanner`、`docClient.docInvoke` 的 `source_changed` 信号与 7 语种文案（零新增依赖/零 Rust 改动）。 | FILE-01；受阻联动须相应 FILE-04 路径通过 |
+| FILE-03 | P1 / 小 | 已完成（用户验收通过） | **通用属性**。作为首个可见消费者，`Alt+Enter` 补齐文本与 Office；从规范 URI 展示位置，区分本次观察的大小、时间与打开时的格式、编码、已知指纹。未知不伪造，关闭面板取消请求，切换文档不串结果。保留 PDF、EPUB、EXIF 专有属性，不为显示指纹阻塞打开。已实现 `DocumentPropertiesModal`（7 语种词典 + 文本/Office `Alt+Enter` 与 `openProperties`）。 | FILE-01 |
+| FILE-04 | P0 / 大 | 已完成（用户验收通过） | **按需读取的版本核对**。大文本已接入 `open_seekable_reader_observed` + 64 B `tail_snapshot`；图片 `build_cache_stamp` 已纳入 `object_identity`/`source_revision`；`omniview-core::ObservedHandle` 已统一接入图片、EPUB、Office 与 PDF 会话（保留 PDFium worker 打开后的进程内句柄语义说明）。PDF 已验证的小快照直接交给 worker，按路径重开前后核对来源。已测模拟重开前和重开期间来源变化，保留 worker 休眠唤醒、同大小同时间替换与 `FILE-02` 联动作为回归场景。前后两次观察无法完全排除期间换入又换回。 | FILE-01 |
 | WS-05 | P1 / 大 | 待验收（基础换绑已落地） | **单栏视图身份迁移**。按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `appStore` 落地 `viewBindings`（稳定 `viewId` + `bindingGeneration`）与 `viewportFitRegistry`/`commandRegistry` 的 `ByView` 寻址；重载/唤醒只换绑定与递增代次，关闭即清理。待实机复测与快照恢复联测。 | WS-01、KEY-01 |
 | WS-02 | P1 / 大 | 待验收（跨文档双栏已落地） | **跨文档双栏分屏**。先并排两个不同的已打开文档，支持调宽、切焦点、交换和退出。已通过 ADR-005 在 `doc_set_active` 扩展可选 `visibleDocIds`（同步 `PERF-01` 可见集合），落地 `appStore` 双栏不变量（异文档、换绑、关栏升格、比例夹紧 `[0.25, 0.75]`）、`SplitPaneContainer`（拖拽/键盘调宽、交换、退出）与 7 语种文案；状态栏跟随目标栏，待实机复测。 | WS-01、KEY-01、PERF-01、WS-05 |
 | WS-03 | P1 / 大 | 已完成（用户实测通过） | **多窗口与标签拆出**。已按 [ADR-016](adr/016-multi-window-and-tab-detach.md) 实现 `window_registry.rs`、`windowHandoff.ts`，完成 `window_claim_tab`、`window_detach_tab`（带 `payload_json` 创建副窗 + 失败回滚）、`window_accept_handoff`（定向向源窗发送 `omniview://window-handoff-committed`）、`window_take_handoff_payload`、`window_rollback_handoff`、`window_check_write_guard`、`window_update_demand`（聚合 `SessionDemand` 下推引擎）的 IPC/契约接线及副窗独立关闭/销毁回收；前端已在标签右键菜单接入“移至新窗口”、副窗启动接收（不抢占启动队列/会话恢复）与跨窗需求同步；请求号按窗分段，拆出沿用原视图 ID。副窗先挂载再确认，重复交接被拒绝，源窗 15 秒超时回滚。桌面壳合并各窗 URI 和固定项，已测同序号交错写入与 SQLite 重启恢复。 | WS-01、WS-02、WS-06 |
@@ -197,7 +194,7 @@
 <a id="file-01-runtime"></a>
 #### FILE-01 运行时实现方案 · 2026-12-18 复审
 
-**运行时查询已实现，待验收。** 以下保留原方案，验收时以当前源码和实测核对各项边界。按 ADR-010 **01–03、05、08、11、12、15–18**，五类查看器共用的来源观察作为内置基础能力，离线可用，按需执行。沿用[架构契约 §3.4](architecture.md#resource-status)的六种可用性和五种变化结果。方案不新增依赖、crate、常驻线程或 SQLite 迁移。查询不写历史、身份、进度或授权，不启动监听和刷新。`(doc_id, content_generation)` 只在本次运行中标识阅读基线，不能作为持久引用或写回许可。
+**运行时查询已由用户验收。** 以下保留原方案与回归依据。按 ADR-010 **01–03、05、08、11、12、15–18**，五类查看器共用的来源观察作为内置基础能力，离线可用，按需执行。沿用[架构契约 §3.4](architecture.md#resource-status)的六种可用性和五种变化结果。方案不新增依赖、crate、常驻线程或 SQLite 迁移。查询不写历史、身份、进度或授权，不启动监听和刷新。`(doc_id, content_generation)` 只在本次运行中标识阅读基线，不能作为持久引用或写回许可。
 
 | 接入点 | 拟议改动与边界 |
 | --- | --- |
@@ -318,7 +315,7 @@
 
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
-| XLS-01 | P1 / 中 | 待验收 | **整本工作簿跨表查找与跳转（原 R2-B3）**。默认当前表，可选全部可见表；结果含表名、地址、显示值。按原表及物理单元格定位，绑定发起会话与内容版本；切表导航保留结果，换源后旧命中失效。点击或 `F3` / `Shift+F3` 跨表跳转。已复用 `office.search_sheet` 实现逐表串行渐进查找（500 条上限）、冷表加载取消、部分失败与失效状态、以及 7 语种文案（零新增依赖/零新命令），待实机复测。 | — |
+| XLS-01 | P1 / 中 | 已完成（用户验收通过） | **整本工作簿跨表查找与跳转（原 R2-B3）**。默认当前表，可选全部可见表；结果含表名、地址、显示值。按原表及物理单元格定位，绑定发起会话与内容版本；切表导航保留结果，换源后旧命中失效。点击或 `F3` / `Shift+F3` 跨表跳转。已复用 `office.search_sheet` 实现逐表串行渐进查找（500 条上限）、冷表加载取消、部分失败与失效状态、以及 7 语种文案（零新增依赖/零新命令）。 | — |
 | XLS-02 | P0 / 大 | 已接入视图，待验收 | **大工作簿渐进读取与行坐标模型**。已验收 [ADR-015](adr/015-spreadsheet-coordinate-model-and-sort-filter.md)，实现 `view_transform.rs` 与 `spreadsheetViewTransform.ts` 并接入 `SpreadsheetCanvasView.tsx` 的 `visRows` 投影（冻结首行、隐藏行、`physical_row ↔ view_row`）；待实机大数据量压测与冷表服务端投影增强。 | XLS-01 |
 | XLS-03 | P1 / 大 | 已接入视图，待验收 | **按列排序与自动筛选**。已在 `SpreadsheetCanvasView.tsx` 接入升序/降序、当前列包含筛选、可见行数提示、跨行合并单元格防撕裂提示与一键恢复原序（不改原文件、不重算公式、七语词典齐全）；待实机复测。 在完整工作表上计算行映射，按显示顺序复制、统计，按原行号查找和恢复位置。排序键每行预处理一次。2026-12-19 本机 `rustc -O` 混合 10 万行、5 轮升序对照，含键准备的中位数 210.29 → 17.27 ms，按原比较器校验顺序。仅测排序算法，未计工作簿读取、IPC 和绘制。 | XLS-02 |
 | XLS-04 | P1 / 中 | 待验收 | **打印当前工作表**。已新增 `SheetPrintModal.tsx` 并在 `SpreadsheetCanvasView.tsx` 接入入口（支持当前表/所选区域、重复首行表头、网格线开关、500 行 × 32 列硬边界提示，复用 `readerPrint.ts`，七语齐全），待实机复测。 | XLS-03 |
@@ -615,6 +612,8 @@
 ## 12. 已交付基线与可追溯记录
 
 下列是历史事实。旧文档中与当前源码冲突的「未实现」「挂起」「下一轮」及审批说明不再生效。
+
+**2026-12-19 · A1、A2 用户验收通过**（工作区 `f6034b5`）。本次确认 [FILE-01](#file-01-runtime) 统一文件状态读取、[FILE-03](#shell) 通用属性、[FILE-04](#file-read-guard) 按需读取版本核对、[FILE-02](#shell) 外部变更感知和 [XLS-01](#office) 跨表查找与跳转。KEY-01 设计已于此前验收。文件状态查询仍限主窗口，副窗权限另行评审。本次仅登记验收结论，未新增逐项实测、自动化或包体数据。
 
 **2026-12-19 · 用户验收与取舍**（工作区 `c9c81e4`）。[BOOT-02](#boot-02) 已验收，[WS-03](#shell) 用户实测通过。[BOOT-03](#boot-03) 首开未达标，按用户决定保留原生框并停止本轮优化。[QA-01](#quality) 未测项由用户免测放行，保留原有数据和用例，未计为实测通过。
 
