@@ -4,6 +4,7 @@ import {
   estimateBookLocation,
   estimateRemainingMinutes,
   resolveCurrentPrintPage,
+  resolveLinearBookRatio,
 } from '../components/epub/epubProgress';
 import type { EpubTocItem } from '../types/epub';
 
@@ -107,4 +108,48 @@ describe('epubProgress', () => {
       resolveCurrentPrintPage(pageList, 1, article, stage, 'horizontal', false, 'rl'),
     ).toBe('2');
   });
+  it('EPUB-01: resolveLinearBookRatio is the exact inverse across weights and boundaries', () => {
+    // Empty / single chapter / non-finite targets.
+    expect(resolveLinearBookRatio([], 0.5)).toEqual({ spineIndex: 0, intraRatio: 0 });
+    expect(resolveLinearBookRatio([{ byte_len: 10 }], 0)).toEqual({ spineIndex: 0, intraRatio: 0 });
+    expect(resolveLinearBookRatio([{ byte_len: 10 }], 1)).toEqual({ spineIndex: 0, intraRatio: 1 });
+    expect(resolveLinearBookRatio([{ byte_len: 10 }], Number.NaN)).toEqual({
+      spineIndex: 0,
+      intraRatio: 0,
+    });
+    expect(computeLinearBookProgress([{ byte_len: 10 }], 0, Number.NaN).ratio).toBe(0);
+
+    // Extreme weights: a 1-byte chapter beside a 10 MB chapter, non-linear head/tail.
+    const spine = [
+      { byte_len: 5000, linear: false },
+      { byte_len: 1, linear: true },
+      { byte_len: 10_000_000, linear: true },
+      { byte_len: 5000, linear: false },
+    ];
+    expect(resolveLinearBookRatio(spine, 0)).toEqual({ spineIndex: 1, intraRatio: 0 });
+    expect(resolveLinearBookRatio(spine, 1)).toEqual({ spineIndex: 2, intraRatio: 1 });
+    const mid = resolveLinearBookRatio(spine, 0.5);
+    expect(mid.spineIndex).toBe(2);
+    expect(mid.intraRatio).toBeCloseTo(0.5, 5);
+
+    // Round-trip: progress -> ratio -> progress is stable for sampled positions,
+    // including zero-weight linear chapters (unreachable by scrub, ratio-preserving).
+    const mixed = [
+      { byte_len: 0, linear: true },
+      { byte_len: 300, linear: true },
+      { byte_len: 999, linear: false },
+      { byte_len: 700, linear: true },
+    ];
+    for (const ratio of [0, 0.1, 0.3, 0.31, 0.65, 0.99, 1]) {
+      const target = resolveLinearBookRatio(mixed, ratio);
+      const back = computeLinearBookProgress(mixed, target.spineIndex, target.intraRatio);
+      expect(back.ratio).toBeCloseTo(ratio, 10);
+      expect(mixed[target.spineIndex].linear).not.toBe(false);
+    }
+    // All non-linear falls back to uniform weights in both directions.
+    const allNonLinear = [{ linear: false }, { linear: false }, { linear: false }];
+    expect(resolveLinearBookRatio(allNonLinear, 0.5)).toEqual({ spineIndex: 1, intraRatio: 0.5 });
+    expect(computeLinearBookProgress(allNonLinear, 1, 0.5).ratio).toBeCloseTo(0.5, 10);
+  });
+
 });

@@ -30,7 +30,9 @@ export function computeLinearBookProgress(
   if (spine.length === 0) {
     return { ratio: 0, percent: 0, completedBytes: 0, totalBytes: 0, linearCount: 0 };
   }
-  const clampedIntra = Math.min(1, Math.max(0, intraChapterRatio));
+  const clampedIntra = Number.isFinite(intraChapterRatio)
+    ? Math.min(1, Math.max(0, intraChapterRatio))
+    : 0;
   const rawLinearIndices: number[] = [];
   for (let i = 0; i < spine.length; i += 1) {
     if (spine[i].linear !== false) {
@@ -221,7 +223,7 @@ export function resolveLinearBookRatio(
   targetRatio: number,
 ): { spineIndex: number; intraRatio: number } {
   if (spine.length === 0) return { spineIndex: 0, intraRatio: 0 };
-  const clamped = Math.min(1, Math.max(0, targetRatio));
+  const clamped = Number.isFinite(targetRatio) ? Math.min(1, Math.max(0, targetRatio)) : 0;
   const rawLinear: number[] = [];
   for (let i = 0; i < spine.length; i += 1) {
     if (spine[i].linear !== false) rawLinear.push(i);

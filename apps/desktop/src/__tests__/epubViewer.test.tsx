@@ -214,6 +214,70 @@ describe('EpubViewer component', () => {
     expect(article.style.padding).toBe('0px');
   });
 
+  it('EPUB-01: progress slider previews on drag, commits on release, Esc cancels, history returns', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Scrub Book',
+      author: 'QA Studio',
+      language: 'en',
+      page_progression: 'ltr',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'ch2', href: 'OEBPS/ch2.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
+      epubChapter({
+        spine_index: idx,
+        title: idx === 0 ? 'Chapter 1' : 'Chapter 2',
+        href: idx === 0 ? 'OEBPS/ch1.xhtml' : 'OEBPS/ch2.xhtml',
+        html: `<h1 data-ov-block="0">${idx === 0 ? 'Scrub Chapter One' : 'Scrub Chapter Two'}</h1>`,
+        prev_index: idx === 0 ? null : 0,
+        next_index: idx === 0 ? 1 : null,
+      }),
+    );
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={baseEpubTab} />
+      </I18nextProvider>,
+    );
+    expect(await frameScreen.findByText('Scrub Chapter One')).toBeInTheDocument();
+    const slider = frameScreen.getByTestId('epub-progress-slider') as HTMLInputElement;
+    expect(slider.getAttribute('aria-label')).toBe('Book reading progress');
+
+    // Drag to 75%: preview only, no jump yet; aria value follows the preview.
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: '75' } });
+    expect(slider.getAttribute('aria-valuetext')).toContain('75');
+    expect(frameScreen.getByText('Scrub Chapter One')).toBeInTheDocument();
+    // Release commits the jump into chapter 2.
+    fireEvent.pointerUp(slider);
+    expect(await frameScreen.findByText('Scrub Chapter Two')).toBeInTheDocument();
+
+    // Dragging back to 0 then Esc cancels: release must not jump.
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: '0' } });
+    fireEvent.keyDown(slider, { key: 'Escape' });
+    fireEvent.pointerUp(slider);
+    expect(frameScreen.getByText('Scrub Chapter Two')).toBeInTheDocument();
+
+    // The single committed scrub pushed one history entry: Back returns to chapter 1,
+    // Forward re-applies chapter 2.
+    fireEvent.click(frameScreen.getByTestId('epub-more-tools-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-nav-back'));
+    expect(await frameScreen.findByText('Scrub Chapter One')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-more-tools-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-nav-forward'));
+    expect(await frameScreen.findByText('Scrub Chapter Two')).toBeInTheDocument();
+
+    // Keyboard adjustment (change without pointer) commits immediately.
+    fireEvent.change(slider, { target: { value: '0' } });
+    expect(await frameScreen.findByText('Scrub Chapter One')).toBeInTheDocument();
+  });
+
   it('auto-activates vertical-rl mode with Ruby annotations and restores saved CFI chapter', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 

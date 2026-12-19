@@ -199,7 +199,10 @@ export function EpubViewer({
     onAddBookmark: () => navActionsRef.current.onAddBookmark?.(),
   });
   const { navigateWithHistory, seekToChapterRatio } = nav;
-  const lastScrubHistoryTsRef = useRef<number>(0);
+  const lastScrubHistoryPushTsRef = useRef<number>(0);
+  const [scrubPercent, setScrubPercent] = useState<number | null>(null);
+  const scrubPointerActiveRef = useRef(false);
+  const scrubCancelledRef = useRef(false);
 
   const searchApi = useEpubSearchSync({
     progress: view.progress,
@@ -483,7 +486,9 @@ export function EpubViewer({
   }
 
   const intraChapterProgress = isPaginated
-    ? (pageIndex + 1) / Math.max(1, totalPages)
+    ? totalPages <= 1
+      ? 0
+      : Math.min(1, Math.max(0, pageIndex / (totalPages - 1)))
     : pos.scrollRatio;
   const bookProgress = book
     ? computeLinearBookProgress(book.spine, spineIndex, intraChapterProgress)
@@ -520,7 +525,8 @@ export function EpubViewer({
     current: formatInteger(locale, pageIndex + 1),
     total: formatInteger(locale, totalPages),
   });
-  const bookProgressLabel = formatPercent(locale, bookProgressPct);
+  const displayProgressPct = scrubPercent ?? bookProgressPct;
+  const bookProgressLabel = formatPercent(locale, displayProgressPct);
   const liveLocationLabel = chapter
     ? t('epub_viewer.live_location', { progress: chapterProgressLabel, title: chapter.title })
     : '';
@@ -598,17 +604,21 @@ export function EpubViewer({
     };
   }, [autoScrollActive, autoScrollSpeed, isPaginated, pos.stageRef, stopAutoScroll]);
 
-  const handleScrubProgress = useCallback(
-    (percent: number) => {
-      if (!book) return;
+  // EPUB-01: pointer drag only previews the target percent; the jump (and its single
+  // history entry) commits on release, and Esc / pointercancel abandons it. Keyboard
+  // adjustments commit immediately, coalescing held-key repeats into one history entry.
+  const commitScrubProgress = useCallback(
+    (percent: number, forcePushHistory: boolean) => {
+      if (!book || !Number.isFinite(percent) || percent === bookProgressPct) return;
       stopAutoScroll();
       const target = resolveLinearBookRatio(book.spine, percent / 100);
       const now = Date.now();
-      const shouldPushHistory = now - lastScrubHistoryTsRef.current > 800;
-      lastScrubHistoryTsRef.current = now;
+      const shouldPushHistory =
+        forcePushHistory || now - lastScrubHistoryPushTsRef.current > 800;
+      if (shouldPushHistory) lastScrubHistoryPushTsRef.current = now;
       seekToChapterRatio(target.spineIndex, target.intraRatio, shouldPushHistory);
     },
-    [book, seekToChapterRatio, stopAutoScroll],
+    [book, bookProgressPct, seekToChapterRatio, stopAutoScroll],
   );
 
   return (
@@ -941,7 +951,7 @@ export function EpubViewer({
             >
               <div
                 className="h-full rounded-full bg-[var(--ov-log-info)] transition-[width] duration-100"
-                style={{ width: `${bookProgressPct}%` }}
+                style={{ width: `${displayProgressPct}%` }}
               />
             </div>
             <input
@@ -949,10 +959,45 @@ export function EpubViewer({
               min={0}
               max={100}
               step={1}
-              value={bookProgressPct}
+              value={displayProgressPct}
               data-testid="epub-progress-slider"
               aria-label={t('epub_viewer.progress_slider_label')}
-              onChange={(e) => handleScrubProgress(Number(e.target.value))}
+              aria-valuetext={bookProgressLabel}
+              onPointerDown={() => {
+                scrubPointerActiveRef.current = true;
+                scrubCancelledRef.current = false;
+              }}
+              onChange={(e) => {
+                const value = Number(e.target.value);
+                if (scrubPointerActiveRef.current) {
+                  if (!scrubCancelledRef.current) setScrubPercent(value);
+                } else {
+                  commitScrubProgress(value, false);
+                }
+              }}
+              onPointerUp={(e) => {
+                const cancelled = scrubCancelledRef.current;
+                const preview = scrubPercent;
+                scrubPointerActiveRef.current = false;
+                scrubCancelledRef.current = false;
+                setScrubPercent(null);
+                if (!cancelled) {
+                  commitScrubProgress(preview ?? Number(e.currentTarget.value), true);
+                }
+              }}
+              onPointerCancel={() => {
+                scrubPointerActiveRef.current = false;
+                scrubCancelledRef.current = false;
+                setScrubPercent(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && scrubPointerActiveRef.current) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  scrubCancelledRef.current = true;
+                  setScrubPercent(null);
+                }
+              }}
               className="relative z-10 h-3 w-full cursor-pointer opacity-0 focus-visible:opacity-100"
             />
           </div>
