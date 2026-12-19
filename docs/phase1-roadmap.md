@@ -7,7 +7,7 @@
 <a id="order"></a>
 ## 1. 先做什么
 
-**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，B1 其余各项已自测提交，待集中人工 QA。B2 的 QA-03、PDF-02、PPT-03、KEY-02 已自测，IMG-01 非提权复测待补，C1 的 MD-01、DOC-01 已自测；XLS-02、PPT-01、XLS-03 于 2026-12-20 按用户决定暂时跳过（Office 相关，未验收，后续再排）；MD-02 已于 2026-12-20 经用户审批完成验收补强与最小修复，自测通过待人工 QA。PDF-04 已于 2026-12-20 经用户审批完成评估：未证实需改多 worker 进程模型，调度/池层排队缺陷已最小修复，自测通过待人工 QA。OPEN-03 已于 2026-12-20 经用户审批完成独立临时预览与焦点恢复，自测通过待人工 QA。下一项为 C2 的 EPUB-01，开始前须先经用户审批实现内容。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
+**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，B1 其余各项已自测提交，待集中人工 QA。B2 的 QA-03、PDF-02、PPT-03、KEY-02 已自测，IMG-01 非提权复测待补，C1 的 MD-01、DOC-01 已自测；XLS-02、PPT-01、XLS-03 于 2026-12-20 按用户决定暂时跳过（Office 相关，未验收，后续再排）；MD-02 已于 2026-12-20 经用户审批完成验收补强与最小修复，自测通过待人工 QA。PDF-04 已于 2026-12-20 经用户审批完成评估：未证实需改多 worker 进程模型，调度/池层排队缺陷已最小修复，自测通过待人工 QA。OPEN-03 已于 2026-12-20 经用户审批完成独立临时预览与焦点恢复，自测通过待人工 QA。EPUB-01 已于 2026-12-20 经用户审批完成验收补强与最小修复，自测通过待人工 QA。下一项为 C2 的 EPUB-04，开始前须先经用户审批实现内容。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
 
 **所有切片的架构约束**：用户已确认 [ADR-010 · 长期架构方向](adr/010-long-term-architecture.md)。需求取舍、方案、实施和验收按其[审阅规则](adr/010-long-term-architecture.md#review)核对适用原则。尤其注意视图与会话分离、来源版本与原文坐标、输入焦点、资源回收和纯查看成本。长期方向不新增排期或实施授权。
 
@@ -317,7 +317,7 @@
 
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
-| EPUB-01 | P1 / 中 | 待验收 | **全书进度条拖动快跳**。已在 `epubProgress.ts` 新增 `resolveLinearBookRatio`（与 `computeLinearBookProgress` 精确互逆，跳过非线性章节）并将 `EpubViewer.tsx` 底部指示条升级为可拖动/键盘可调 `epub-progress-slider`（复用 `navigateWithHistory` 记录返回历史，七语齐全），待实机复测。 | — |
+| EPUB-01 | P1 / 中 | 自测通过，待人工 QA | **全书进度条拖动快跳**。`resolveLinearBookRatio` 与 `computeLinearBookProgress` 精确互逆（跳过非线性章节，空书/单章/极端权重/非有限值有自动化证据）；底部 `epub-progress-slider` 拖动只预览百分比、松手提交跳转并只记一条返回历史，Esc/指针取消放弃跳转，键盘调整即时提交且长按合并历史；分页模式章内比例与落页映射对齐，`aria-valuetext` 随预览更新，七语齐全。真实 WebView2 拖动手感待实机复测。 | — |
 | EPUB-02 | P1 / 中 | 待验收 | **自动滚屏阅读**。已在 `EpubViewer.tsx` 滚动模式新增 `epub-autoscroll-toggle` 与 `1×–5×` 调速；人工滚轮/点击/按键、切章节、切文档或到章末立即停，并尊重 `prefers-reduced-motion`（七语齐全），待实机复测。 | EPUB-01 |
 | EPUB-03 | P1 / 大 | 设计已提议（ADR-020） | **本地语音朗读（原 H 的剩余部分）**。已起草 [ADR-020](adr/020-epub-local-tts-and-pptx-presenter.md)（仅限本地语音引擎、零正文外发、无本地声音明确降级与切标签即停），待用户审阅确认。 | EPUB-01 |
 | EPUB-04 | P1 / 大 | 待验收 | **跨章节连续滚动**。已按 [ADR-018](adr/018-cross-format-navigation-and-large-content.md) 新增 `epubContinuousWindow.ts` 与 `EpubContinuousStage.tsx` 并在 `EpubViewer.tsx` 滚动模式接入切换开关（最多同时挂载 3 个隔离 sandbox `iframe`，离窗时释放章节正文、取消元数据与正文请求，保留实测占位高度防跳位，七语齐全），待实机复测。 | EPUB-01、PERF-01 |
