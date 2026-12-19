@@ -225,6 +225,30 @@ pub fn run() {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let explorer_preview = Arc::new(ExplorerPreviewManager::new());
+            let preview_app = handle.clone();
+            explorer_preview.set_callback(Arc::new(move |uri: String| {
+                if queue_external_uri(uri.clone()) {
+                    let target_label = preview_app
+                        .try_state::<AppState>()
+                        .and_then(|st| {
+                            st.window_registry
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .last_active_window()
+                        });
+                    if let Some(label) = target_label.as_deref() {
+                        if let Some(win) = preview_app.get_webview_window(label) {
+                            let _ = win.emit(EVENT_OPEN_EXTERNAL_URI, uri);
+                            tray::show_main_window(&preview_app);
+                            return;
+                        }
+                    }
+                    let _ = preview_app.emit(EVENT_OPEN_EXTERNAL_URI, uri);
+                    tray::show_main_window(&preview_app);
+                } else {
+                    native_home::schedule_viewer(&preview_app);
+                }
+            }));
             explorer_preview.set_enabled(explorer_preview_enabled);
             let launch_uris = resolve_launch_uris();
             let open_viewer_now = !launch_uris.is_empty();
