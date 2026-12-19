@@ -201,6 +201,11 @@ export function useExternalChangeMonitor({
       const docId = status.doc_id;
       const tab = visibleTabsRef.current.find((tb) => tb.doc_id === docId);
       if (!tab) return;
+      if (status.change === 'no_change_observed' || status.change === 'metadata_changed') {
+        for (const key of [...ignoredRef.current]) {
+          if (key.startsWith(`${docId}:`)) ignoredRef.current.delete(key);
+        }
+      }
       const kind = classifyExternalChange(
         status,
         hasBlocked,
