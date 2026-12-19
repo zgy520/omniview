@@ -65,6 +65,14 @@ export type TextJsonChildrenResponse = { container_kind: JsonLazyKind, start_byt
 
 export type TextJsonNodeSliceResponse = { content: string, byte_len: number, truncated: boolean, };
 
+export type JsonSearchMatchIn = "key" | "value";
+
+export type JsonSearchPathSegment = { key: string | null, index: number, start_byte: number, };
+
+export type JsonSearchHit = { path: Array<JsonSearchPathSegment>, match_in: JsonSearchMatchIn, kind: JsonLazyKind, start_byte: number, end_byte: number, preview: string, };
+
+export type TextJsonSearchResponse = { query: string, matches: Array<JsonSearchHit>, truncated: boolean, cancelled: boolean, error: string | null, };
+
 export type FilterApplyArgs = { query: TextFilterQuery, };
 
 export type ReadFilteredViewportArgs = { start_index: number, line_count: number, col_start?: number, max_cols?: number, };
@@ -77,6 +85,8 @@ export type JsonInspectChildrenArgs = { start_byte: number, end_byte: number, of
 preview_chars?: number | null, };
 
 export type JsonReadNodeArgs = { start_byte: number, end_byte: number, max_bytes?: number, };
+
+export type JsonSearchArgs = { query: string, case_sensitive?: boolean, limit?: number, };
 
 export type JumpTimestampArgs = { query: string, };
 
@@ -92,6 +102,7 @@ export type TextInsightsActionMap = {
   "text.read_filtered_viewport": { request: ReadFilteredViewportArgs; response: TextFilteredViewportResponse };
   "text.json_inspect_children": { request: JsonInspectChildrenArgs; response: TextJsonChildrenResponse };
   "text.json_read_node": { request: JsonReadNodeArgs; response: TextJsonNodeSliceResponse };
+  "text.json_search": { request: JsonSearchArgs; response: TextJsonSearchResponse };
   "text.jump_timestamp": { request: JumpTimestampArgs; response: TextTimestampJumpResponse };
   "text.get_minimap": { request: MinimapArgs; response: TextMinimapResponse };
   "text.get_time_histogram": { request: TimeHistogramArgs; response: TextTimeHistogramResponse };

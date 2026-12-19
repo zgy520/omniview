@@ -9,6 +9,7 @@ import type {
   TextFilteredViewportResponse,
   TextJsonChildrenResponse,
   TextJsonNodeSliceResponse,
+  TextJsonSearchResponse,
   TextLineSlice,
   TextMinimapResponse,
   TextSaveExcerptResponse,
@@ -273,6 +274,19 @@ export const textClient = {
       start_byte: startByte,
       end_byte: endByte,
       max_bytes: maxBytes,
+    });
+  },
+
+  async textJsonSearch(
+    docId: number,
+    query: string,
+    caseSensitive = false,
+    limit = 500,
+  ): Promise<TextJsonSearchResponse> {
+    return invokeDocumentAction(docId, 'text.json_search', {
+      query,
+      case_sensitive: caseSensitive,
+      limit,
     });
   },
 

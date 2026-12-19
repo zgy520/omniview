@@ -587,7 +587,14 @@
     "print_wrap": "长行自动折行",
     "print_truncated_note": "为避免浏览器卡死，已限制最多打印 {count} 行。",
     "print_cancel": "取消",
-    "print_confirm": "打印"
+    "print_confirm": "打印",
+    "json_search_placeholder": "搜索键名或值…",
+    "json_search_btn": "查找",
+    "json_search_no_results": "未找到匹配的键或值",
+    "json_search_count": "共 {{count}} 处匹配",
+    "json_search_truncated": "仅显示前 500 条结果",
+    "json_search_in_key": "键",
+    "json_search_in_value": "值"
   },
   "image_viewer": {
     "prev": "上一张",
@@ -845,7 +852,9 @@
     "autoscroll_toggle": "自动滚屏",
     "autoscroll_pause": "暂停滚屏",
     "autoscroll_resume": "继续滚屏",
-    "autoscroll_speed": "滚屏速度"
+    "autoscroll_speed": "滚屏速度",
+    "continuous_chapters_toggle": "连滚",
+    "chapter_frame_title": "第 {{index}} 章"
   },
   "plugin": {
     "pdf_title": "恢复内置 PDF 渲染引擎",
@@ -1024,7 +1033,12 @@
     "nav_forward_short": "前进",
     "reset_rotation_tooltip": "点击重置旋转角度为 0°",
     "section_tool": "指针工具",
-    "search_markers_label": "搜索命中位置标记"
+    "search_markers_label": "搜索命中位置标记",
+    "region_copy_tool": "高清框选复制",
+    "region_copy_denied": "此 PDF 权限禁止复制内容。",
+    "region_copy_over_budget": "所选区域超过 1600 万像素上限，请缩小范围。",
+    "region_copy_done": "已复制选区（{{width}} × {{height}} px）",
+    "region_copy_failed": "复制所选区域失败。"
   },
   "office_viewer": {
     "loading": "正在打开 Office 文档...",

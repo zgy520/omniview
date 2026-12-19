@@ -1,7 +1,7 @@
 //! Development-only TS export and JSON-lines bridge for IPC contract regression tests.
 //! No Tauri dependency: the test transport calls the same argument adapters as the desktop shell.
 use insights::extension::{
-    BuildExcerptArgs, FilterApplyArgs, JsonInspectChildrenArgs, JsonReadNodeArgs,
+    BuildExcerptArgs, FilterApplyArgs, JsonInspectChildrenArgs, JsonReadNodeArgs, JsonSearchArgs,
     JumpTimestampArgs, MinimapArgs, ReadFilteredViewportArgs, TimeHistogramArgs,
     FILTER_STATUS_ACTION,
 };
@@ -1143,10 +1143,15 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<insights::JsonLazyChild>(&cfg),
         declaration::<insights::TextJsonChildrenResponse>(&cfg),
         declaration::<insights::TextJsonNodeSliceResponse>(&cfg),
+        declaration::<insights::JsonSearchMatchIn>(&cfg),
+        declaration::<insights::JsonSearchPathSegment>(&cfg),
+        declaration::<insights::JsonSearchHit>(&cfg),
+        declaration::<insights::TextJsonSearchResponse>(&cfg),
         declaration::<FilterApplyArgs>(&cfg),
         declaration::<ReadFilteredViewportArgs>(&cfg),
         declaration::<JsonInspectChildrenArgs>(&cfg),
         declaration::<JsonReadNodeArgs>(&cfg),
+        declaration::<JsonSearchArgs>(&cfg),
         declaration::<JumpTimestampArgs>(&cfg),
         declaration::<MinimapArgs>(&cfg),
         declaration::<TimeHistogramArgs>(&cfg),
@@ -1192,6 +1197,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
             |s, b, a: JsonReadNodeArgs, _| {
                 s.read_json_node(b, a.start_byte, a.end_byte, a.max_bytes)
             },
+        ),
+        insights_action(
+            &cfg,
+            JsonSearchArgs::ACTION,
+            |s, b, a: JsonSearchArgs, c| s.search_json(b, &a.query, a.case_sensitive, a.limit, c),
         ),
         insights_action(
             &cfg,

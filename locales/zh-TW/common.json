@@ -587,7 +587,14 @@
     "print_wrap": "長行自動換行",
     "print_truncated_note": "為避免瀏覽器卡頓，已限制最多列印 {count} 行。",
     "print_cancel": "取消",
-    "print_confirm": "列印"
+    "print_confirm": "列印",
+    "json_search_placeholder": "搜尋鍵名或值…",
+    "json_search_btn": "尋找",
+    "json_search_no_results": "找不到符合的鍵或值",
+    "json_search_count": "共 {{count}} 筆符合",
+    "json_search_truncated": "僅顯示前 500 筆結果",
+    "json_search_in_key": "鍵",
+    "json_search_in_value": "值"
   },
   "image_viewer": {
     "prev": "上一張",
@@ -845,7 +852,9 @@
     "autoscroll_toggle": "自動捲動",
     "autoscroll_pause": "暫停捲動",
     "autoscroll_resume": "繼續捲動",
-    "autoscroll_speed": "捲動速度"
+    "autoscroll_speed": "捲動速度",
+    "continuous_chapters_toggle": "連捲",
+    "chapter_frame_title": "第 {{index}} 章"
   },
   "plugin": {
     "pdf_title": "修復內建 PDF 算繪引擎",
@@ -1024,7 +1033,12 @@
     "nav_forward_short": "前進",
     "reset_rotation_tooltip": "點擊重設旋轉角度為 0°",
     "section_tool": "指標工具",
-    "search_markers_label": "搜尋命中位置標記"
+    "search_markers_label": "搜尋命中位置標記",
+    "region_copy_tool": "高畫質框選複製",
+    "region_copy_denied": "此 PDF 權限禁止複製內容。",
+    "region_copy_over_budget": "選取區域超過 1600 萬像素上限，請縮小範圍。",
+    "region_copy_done": "已複製選區（{{width}} × {{height}} px）",
+    "region_copy_failed": "複製選取區域失敗。"
   },
   "office_viewer": {
     "loading": "正在開啟 Office 文件...",

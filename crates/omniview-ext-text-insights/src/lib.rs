@@ -14,5 +14,6 @@ pub use filter::{
     TextFilteredViewportResponse,
 };
 pub use json_tree::{
-    JsonLazyChild, JsonLazyKind, TextJsonChildrenResponse, TextJsonNodeSliceResponse,
+    JsonLazyChild, JsonLazyKind, JsonSearchHit, JsonSearchMatchIn, JsonSearchPathSegment,
+    TextJsonChildrenResponse, TextJsonNodeSliceResponse, TextJsonSearchResponse,
 };

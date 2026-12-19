@@ -30,9 +30,11 @@ import { PdfSplitPane } from './pdf/PdfSplitPane';
 import { PdfViewerControls } from './pdf/PdfViewerControls';
 import {
   PDF_CSS_PT_SCALE,
+  canCopyPdfDocument,
   clampPdfZoom,
   computeFullPageRenderScale,
   computeNormalizedViewportCrop,
+  computeRegionCopyPlan,
   getDevicePixelRatioSafe,
   getRotatedPageCssSize,
   getRotatedPagePts,
@@ -62,7 +64,7 @@ import {
 import { PDFIUM_PLUGIN_ID, usePdfDocumentActions } from './pdf/usePdfDocumentActions';
 import { usePdfNavigation } from './pdf/usePdfNavigation';
 import { usePdfSearch } from './pdf/usePdfSearch';
-import { engineClient, nextEngineRequestId } from '../services/engineClient';
+import { buildPdfPageAssetUrl, engineClient, nextEngineRequestId } from '../services/engineClient';
 import { decodePdfSearchProgress, pdfClient } from '../services/pdfClient';
 import { isTauriRuntime } from '../services/transport';
 import { getViewerState, useAppStore } from '../store/appStore';
@@ -290,6 +292,7 @@ export function PdfViewer({
   });
   // Middle-click auto-scroll state (PDF-02).
   const [autoScrollAnchor, setAutoScrollAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [regionCopyMode, setRegionCopyMode] = useState(false);
   const autoScrollRef = useRef<{
     active: boolean;
     anchorX: number;
@@ -512,6 +515,70 @@ export function PdfViewer({
       toastTimerRef.current = null;
     }, 1800);
   }, []);
+
+  useEffect(() => {
+    setRegionCopyMode(false);
+  }, [tab.doc_id]);
+
+  useEffect(() => {
+    if (!regionCopyMode) return undefined;
+    return registerDismissible(DISMISS_PRIORITY.MODE, () => {
+      setRegionCopyMode(false);
+      return true;
+    });
+  }, [regionCopyMode]);
+
+  const handleRegionSelected = useCallback(
+    async (pageIndex: number, crop: PdfRenderCrop) => {
+      if (!info) return;
+      if (!canCopyPdfDocument(info.metadata)) {
+        setRegionCopyMode(false);
+        showToast(t('pdf_viewer.region_copy_denied'));
+        return;
+      }
+      const metric = info.pages[pageIndex];
+      if (!metric) return;
+      const plan = computeRegionCopyPlan(metric, rotation, crop);
+      if (!plan.ok) {
+        if (plan.reason === 'over_budget') {
+          showToast(t('pdf_viewer.region_copy_over_budget'));
+        }
+        return;
+      }
+      setRegionCopyMode(false);
+      const url = buildPdfPageAssetUrl(tab.doc_id, pageIndex, plan.scale, 0, {
+        rotation,
+        crop,
+        lossless: true,
+      });
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          showToast(t('pdf_viewer.region_copy_failed'));
+          return;
+        }
+        const blob = await res.blob();
+        if (
+          typeof ClipboardItem !== 'undefined' &&
+          navigator.clipboard &&
+          typeof navigator.clipboard.write === 'function'
+        ) {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          showToast(
+            t('pdf_viewer.region_copy_done', {
+              width: plan.outWidth,
+              height: plan.outHeight,
+            }),
+          );
+        } else {
+          showToast(t('pdf_viewer.region_copy_failed'));
+        }
+      } catch {
+        showToast(t('pdf_viewer.region_copy_failed'));
+      }
+    },
+    [info, rotation, showToast, t, tab.doc_id],
+  );
 
   const progress = useReadingProgress(tab.doc_id);
   const setSidebarTracked = useCallback((next: PdfSidebarMode) => {
@@ -2247,7 +2314,9 @@ export function PdfViewer({
       <PdfViewerControls
         docId={tab.doc_id}
         interactionMode={interactionMode}
-        onSetInteractionMode={(mode) => { progress.accept(); setInteractionMode(mode); }}
+        onSetInteractionMode={(mode) => { progress.accept(); setRegionCopyMode(false); setInteractionMode(mode); }}
+        regionCopyMode={regionCopyMode}
+        onToggleRegionCopy={() => setRegionCopyMode((v) => !v)}
         layout={layout}
         isSpreadLayout={isSpreadLayout}
         onSetLayout={(next) => { progress.accept(); setLayout(next); }}
@@ -2538,6 +2607,8 @@ export function PdfViewer({
                             zoom={zoom}
                             rotation={rotation}
                             handMode={effectiveHandMode}
+                            regionCopyMode={regionCopyMode}
+                            onRegionSelected={handleRegionSelected}
                             paperTone={paperTone}
                             theme={theme}
                             lossless={pdfLosslessRender}
@@ -2612,6 +2683,8 @@ export function PdfViewer({
                       zoom={zoom}
                       rotation={rotation}
                       handMode={effectiveHandMode}
+                      regionCopyMode={regionCopyMode}
+                      onRegionSelected={handleRegionSelected}
                       paperTone={paperTone}
                       theme={theme}
                       lossless={pdfLosslessRender}

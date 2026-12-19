@@ -587,7 +587,14 @@
     "print_wrap": "Lange Zeilen umbrechen",
     "print_truncated_note": "Aus Stabilitätsgründen auf {count} Zeilen begrenzt.",
     "print_cancel": "Abbrechen",
-    "print_confirm": "Drucken"
+    "print_confirm": "Drucken",
+    "json_search_placeholder": "Schlüssel oder Werte suchen…",
+    "json_search_btn": "Suchen",
+    "json_search_no_results": "Keine passenden Schlüssel oder Werte",
+    "json_search_count": "{{count}} Treffer",
+    "json_search_truncated": "Erste 500 Treffer angezeigt",
+    "json_search_in_key": "Key",
+    "json_search_in_value": "Wert"
   },
   "image_viewer": {
     "prev": "Zurück",
@@ -845,7 +852,9 @@
     "autoscroll_toggle": "Auto-Scroll",
     "autoscroll_pause": "Scrollen pausieren",
     "autoscroll_resume": "Scrollen fortsetzen",
-    "autoscroll_speed": "Geschwindigkeit"
+    "autoscroll_speed": "Geschwindigkeit",
+    "continuous_chapters_toggle": "Fortlaufend",
+    "chapter_frame_title": "Kapitel {{index}}"
   },
   "plugin": {
     "pdf_title": "Integrierte PDF-Engine wiederherstellen",
@@ -1024,7 +1033,12 @@
     "nav_forward_short": "Vorwärts",
     "reset_rotation_tooltip": "Klicken, um Drehung auf 0° zurückzusetzen",
     "section_tool": "Zeigerwerkzeug",
-    "search_markers_label": "Suchtreffer-Markierungen"
+    "search_markers_label": "Suchtreffer-Markierungen",
+    "region_copy_tool": "HD-Bereich kopieren",
+    "region_copy_denied": "Kopieren ist durch die PDF-Berechtigungen gesperrt.",
+    "region_copy_over_budget": "Auswahl überschreitet das 16-MP-Limit; kleiner ziehen.",
+    "region_copy_done": "Bereich kopiert ({{width}} × {{height}} px)",
+    "region_copy_failed": "Ausgewählter Bereich konnte nicht kopiert werden."
   },
   "office_viewer": {
     "loading": "Office-Dokument wird geöffnet...",

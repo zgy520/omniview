@@ -48,6 +48,8 @@ export interface PdfPageSurfaceProps {
   zoom: number;
   rotation: PdfRotation;
   handMode: boolean;
+  regionCopyMode?: boolean;
+  onRegionSelected?: (pageIndex: number, crop: PdfRenderCrop) => void;
   disableTextSelection?: boolean;
   paperTone: PdfPaperToneMode;
   theme: ThemeId;
@@ -115,6 +117,8 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   zoom,
   rotation,
   handMode,
+  regionCopyMode = false,
+  onRegionSelected,
   disableTextSelection = false,
   paperTone,
   theme,
@@ -199,6 +203,8 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   const [links, setLinks] = useState<PdfPageLink[]>([]);
   const [annotations, setAnnotations] = useState<PdfPageAnnotation[]>([]);
   const [activeAnnotIdx, setActiveAnnotIdx] = useState<number | null>(null);
+  const [regionDraft, setRegionDraft] = useState<PdfRenderCrop | null>(null);
+  const regionStartRef = useRef<{ x: number; y: number } | null>(null);
   const [hoveredTextLinkIdx, setHoveredTextLinkIdx] = useState<number | null>(null);
   const hoveredTextLinkIdxRef = useRef<number | null>(null);
   const unmountedRef = useRef<boolean>(false);
@@ -1069,6 +1075,79 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                   {activeAnnot.annot.contents}
                 </p>
               </div>
+            )}
+          </div>
+        )}
+        {regionCopyMode && (
+          <div
+            data-testid={`pdf-region-overlay-${metric.page_index}`}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) return;
+              const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+              const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+              regionStartRef.current = { x, y };
+              setRegionDraft({ x, y, w: 0, h: 0 });
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              const start = regionStartRef.current;
+              if (!start) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) return;
+              const cx = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+              const cy = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+              setRegionDraft({
+                x: Math.min(start.x, cx),
+                y: Math.min(start.y, cy),
+                w: Math.abs(cx - start.x),
+                h: Math.abs(cy - start.y),
+              });
+            }}
+            onPointerUp={(e) => {
+              const start = regionStartRef.current;
+              regionStartRef.current = null;
+              if (!start) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const cx =
+                rect.width > 0
+                  ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
+                  : start.x;
+              const cy =
+                rect.height > 0
+                  ? Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height))
+                  : start.y;
+              const finalized: PdfRenderCrop = {
+                x: Math.min(start.x, cx),
+                y: Math.min(start.y, cy),
+                w: Math.abs(cx - start.x),
+                h: Math.abs(cy - start.y),
+              };
+              setRegionDraft(null);
+              if (finalized.w >= 0.01 && finalized.h >= 0.01) {
+                onRegionSelected?.(metric.page_index, finalized);
+              }
+            }}
+            onPointerCancel={() => {
+              regionStartRef.current = null;
+              setRegionDraft(null);
+            }}
+            className="absolute inset-0 z-20 cursor-crosshair select-none touch-none"
+          >
+            {regionDraft && regionDraft.w > 0 && regionDraft.h > 0 && (
+              <div
+                data-testid={`pdf-region-rect-${metric.page_index}`}
+                style={{
+                  left: `${regionDraft.x * 100}%`,
+                  top: `${regionDraft.y * 100}%`,
+                  width: `${regionDraft.w * 100}%`,
+                  height: `${regionDraft.h * 100}%`,
+                }}
+                className="pointer-events-none absolute border-2 border-[var(--ov-accent)] bg-[var(--ov-accent)]/15"
+              />
             )}
           </div>
         )}

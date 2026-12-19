@@ -16,7 +16,8 @@ export type {
   TextTimestampJumpResponse, MinimapBucket, TextMinimapResponse, TimeHistogramBucket,
   TextTimeHistogramResponse, TextExcerptSource, TextExcerptFormat, ExcerptBookmarkMeta,
   TextExcerptOptions, TextExportExcerptResponse, JsonLazyKind, JsonLazyChild,
-  TextJsonChildrenResponse, TextJsonNodeSliceResponse,
+  TextJsonChildrenResponse, TextJsonNodeSliceResponse, JsonSearchMatchIn,
+  JsonSearchPathSegment, JsonSearchHit, TextJsonSearchResponse,
 } from '../generated/insights';
 
 export type TextViewMode =

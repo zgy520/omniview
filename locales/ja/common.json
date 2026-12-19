@@ -587,7 +587,14 @@
     "print_wrap": "長い行を折り返す",
     "print_truncated_note": "安全な改ページのため最大 {count} 行までに制限しました。",
     "print_cancel": "キャンセル",
-    "print_confirm": "印刷"
+    "print_confirm": "印刷",
+    "json_search_placeholder": "キーまたは値を検索…",
+    "json_search_btn": "検索",
+    "json_search_no_results": "一致するキーまたは値はありません",
+    "json_search_count": "{{count}} 件一致",
+    "json_search_truncated": "最初の 500 件を表示",
+    "json_search_in_key": "キー",
+    "json_search_in_value": "値"
   },
   "image_viewer": {
     "prev": "前へ",
@@ -845,7 +852,9 @@
     "autoscroll_toggle": "自動スクロール",
     "autoscroll_pause": "一時停止",
     "autoscroll_resume": "再開",
-    "autoscroll_speed": "速度"
+    "autoscroll_speed": "速度",
+    "continuous_chapters_toggle": "連続",
+    "chapter_frame_title": "第 {{index}} 章"
   },
   "plugin": {
     "pdf_title": "組み込み PDF エンジンを修復",
@@ -1024,7 +1033,12 @@
     "nav_forward_short": "進む",
     "reset_rotation_tooltip": "クリックして回転を 0° にリセット",
     "section_tool": "ポインターツール",
-    "search_markers_label": "検索一致位置マーカー"
+    "search_markers_label": "検索一致位置マーカー",
+    "region_copy_tool": "高解像度範囲コピー",
+    "region_copy_denied": "この PDF の権限によりコピーが制限されています。",
+    "region_copy_over_budget": "選択範囲が 16 MP 上限を超えています。範囲を狭めてください。",
+    "region_copy_done": "範囲をコピーしました（{{width}} × {{height}} px）",
+    "region_copy_failed": "選択範囲をコピーできませんでした。"
   },
   "office_viewer": {
     "loading": "Office ドキュメントを開いています...",

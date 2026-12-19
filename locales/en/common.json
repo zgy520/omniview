@@ -587,7 +587,14 @@
     "print_wrap": "Wrap long lines",
     "print_truncated_note": "Capped at {count} lines for safe browser pagination.",
     "print_cancel": "Cancel",
-    "print_confirm": "Print"
+    "print_confirm": "Print",
+    "json_search_placeholder": "Search keys or values…",
+    "json_search_btn": "Find",
+    "json_search_no_results": "No matching keys or values",
+    "json_search_count": "{{count}} match(es)",
+    "json_search_truncated": "Showing first 500 hits",
+    "json_search_in_key": "Key",
+    "json_search_in_value": "Val"
   },
   "image_viewer": {
     "prev": "Prev",
@@ -845,7 +852,9 @@
     "autoscroll_toggle": "Auto-scroll",
     "autoscroll_pause": "Pause scroll",
     "autoscroll_resume": "Resume scroll",
-    "autoscroll_speed": "Scroll speed"
+    "autoscroll_speed": "Scroll speed",
+    "continuous_chapters_toggle": "Continuous",
+    "chapter_frame_title": "Chapter {{index}}"
   },
   "plugin": {
     "pdf_title": "Restore Bundled PDF Engine",
@@ -1024,7 +1033,12 @@
     "nav_forward_short": "Forward",
     "reset_rotation_tooltip": "Click to reset rotation to 0°",
     "section_tool": "Pointer Tool",
-    "search_markers_label": "Search match markers"
+    "search_markers_label": "Search match markers",
+    "region_copy_tool": "Copy HD region",
+    "region_copy_denied": "Copying is restricted by this PDF’s permissions.",
+    "region_copy_over_budget": "Selection exceeds the 16 MP limit; drag a smaller area.",
+    "region_copy_done": "Copied region ({{width}} × {{height}} px)",
+    "region_copy_failed": "Could not copy the selected region."
   },
   "office_viewer": {
     "loading": "Opening Office document...",

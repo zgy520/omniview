@@ -1,6 +1,6 @@
 # ADR-017 · Explorer 空格预览边界（OPEN-03）
 
-- **状态**：已提议（待用户审阅确认）
+- **状态**：已验收（2026-12-19，用户确认）
 - **日期**：2026-12-19
 - **关联路线图**：`OPEN-03`
 - **关联前置**：`OPEN-01`（[ADR-013](013-ephemeral-memory-resources-and-quick-preview.md)）、`BOOT-02`

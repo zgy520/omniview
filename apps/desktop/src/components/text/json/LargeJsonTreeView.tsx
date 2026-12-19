@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../../services/engineClient';
-import type { JsonLazyChild, TextJsonChildrenResponse } from '../../../types/engine';
+import type {
+  JsonLazyChild,
+  JsonSearchHit,
+  TextJsonChildrenResponse,
+  TextJsonSearchResponse,
+} from '../../../types/engine';
 import { useInlineLimit } from '../structuredViewPrefs';
 import { formatJsonPath, formatJsonPointer, type JsonPathSegment } from '../utils/jsonAst';
 import {
@@ -50,6 +55,12 @@ export function LargeJsonTreeView({
   const [selectedPath, setSelectedPath] = useState<JsonPathSegment[]>([]);
   const [hoveredContainerPath, setHoveredContainerPath] = useState<string | null>(null);
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchResult, setSearchResult] = useState<TextJsonSearchResponse | null>(null);
+  const [highlightedStartByte, setHighlightedStartByte] = useState<number | null>(null);
+  const treeBodyRef = useRef<HTMLDivElement | null>(null);
 
   // This tree renders every loaded row (no virtualization), so rows are capped below the
   // largest selectable limit.
@@ -72,6 +83,8 @@ export function LargeJsonTreeView({
     setBranches({});
     setExpandedKeys(new Set(['$']));
     setSelectedPath([]);
+    setSearchResult(null);
+    setHighlightedStartByte(null);
     void engineClient
       .textJsonInspectChildren(docId, 0, 0, 0, PAGE_SIZE, previewChars)
       .then((res) => {
@@ -252,6 +265,128 @@ export function LargeJsonTreeView({
     }
   };
 
+  const runJsonSearch = useCallback(async () => {
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchResult(null);
+      setHighlightedStartByte(null);
+      return;
+    }
+    const generation = generationRef.current;
+    setSearchLoading(true);
+    try {
+      const res = await engineClient.textJsonSearch(docId, q, searchCaseSensitive, 500);
+      if (generationRef.current !== generation) return;
+      setSearchResult(res);
+    } catch (err) {
+      if (generationRef.current !== generation) return;
+      setSearchResult({
+        query: q,
+        matches: [],
+        truncated: false,
+        cancelled: false,
+        error: String(err),
+      });
+    } finally {
+      if (generationRef.current === generation) {
+        setSearchLoading(false);
+      }
+    }
+  }, [docId, searchQuery, searchCaseSensitive]);
+
+  const jumpToSearchHit = useCallback(
+    async (hit: JsonSearchHit) => {
+      const generation = generationRef.current;
+      const previewChars = rowLimitRef.current;
+      let parentKey = '$';
+      let parentStart = 0;
+      let parentEnd = 0;
+      const nextExpanded = new Set<string>(['$']);
+      const segments: JsonPathSegment[] = [];
+      const fetchedBranches: Record<string, LazyBranchState> = {};
+
+      for (let depth = 0; depth < hit.path.length; depth += 1) {
+        const step = hit.path[depth];
+        const seg: JsonPathSegment = step.key !== null ? step.key : step.index;
+        segments.push(seg);
+        const childPath = formatJsonPath(segments);
+
+        // Locate child strictly by index so duplicate keys & paginated arrays resolve accurately.
+        let branchState = fetchedBranches[parentKey] ?? branches[parentKey];
+        let matched = branchState?.children.find((c) => c.index === step.index);
+        if (!matched) {
+          let offset = branchState?.nextOffset ?? 0;
+          const acc: JsonLazyChild[] = [...(branchState?.children ?? [])];
+          let hasMore = branchState?.hasMore ?? true;
+          while (!matched && hasMore) {
+            const pageSize = Math.min(
+              MAX_ENGINE_PAGE,
+              Math.max(PAGE_SIZE, step.index - offset + 1),
+            );
+            const res = await engineClient.textJsonInspectChildren(
+              docId,
+              parentStart,
+              parentEnd,
+              offset,
+              Math.min(MAX_ENGINE_PAGE, pageSize),
+              previewChars,
+            );
+            if (generationRef.current !== generation) return;
+            if (res.children.length === 0) break;
+            acc.push(...res.children);
+            hasMore = res.has_more;
+            offset = acc.length;
+            matched = res.children.find((c) => c.index === step.index);
+            if (res.children[res.children.length - 1].index >= step.index && !matched) {
+              break;
+            }
+          }
+          branchState = {
+            loading: false,
+            children: acc,
+            hasMore,
+            nextOffset: offset,
+            error: null,
+            startByte: parentStart,
+            endByte: parentEnd,
+            previewChars,
+          };
+          fetchedBranches[parentKey] = branchState;
+        }
+        if (!matched) break;
+        const isLast = depth === hit.path.length - 1;
+        if (!isLast && (matched.kind === 'object' || matched.kind === 'array')) {
+          nextExpanded.add(childPath);
+          parentKey = childPath;
+          parentStart = matched.start_byte;
+          parentEnd = matched.end_byte;
+        }
+      }
+
+      if (generationRef.current !== generation) return;
+      if (Object.keys(fetchedBranches).length > 0) {
+        setBranches((prev) => ({ ...prev, ...fetchedBranches }));
+      }
+      setExpandedKeys((prev) => {
+        const merged = new Set(prev);
+        for (const k of nextExpanded) merged.add(k);
+        return merged;
+      });
+      setSelectedPath(segments);
+      setHighlightedStartByte(hit.start_byte);
+      const targetPath = formatJsonPath(segments);
+      window.requestAnimationFrame(() => {
+        const el = treeBodyRef.current?.querySelector(
+          `[data-testid="lazy-json-node-${targetPath.replace(/"/g, '\\"')}"]`,
+        );
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ block: 'center' });
+        }
+      });
+    },
+    [branches, docId],
+  );
+
   const handleCopyLazyNode = async (node: JsonLazyChild, pretty: boolean) => {
     const slice = await engineClient.textJsonReadNode(
       docId,
@@ -326,7 +461,9 @@ export function LargeJsonTreeView({
                   }
                 }}
                 style={{ paddingInlineStart: `${depth * 16 + 8}px` }}
-                className="group flex cursor-pointer items-baseline whitespace-nowrap rounded px-1 py-0.5 hover:bg-[var(--ov-surface)]"
+                className={`group flex cursor-pointer items-baseline whitespace-nowrap rounded px-1 py-0.5 hover:bg-[var(--ov-surface)] ${
+                  highlightedStartByte === child.start_byte ? 'bg-[var(--ov-accent-soft)]' : ''
+                }`}
               >
                 <span className="me-1 inline-block w-3 shrink-0 text-center text-[10px] text-[var(--ov-muted)]">
                   {isContainer ? (isOpen ? '▾' : '▸') : '·'}
@@ -509,6 +646,57 @@ export function LargeJsonTreeView({
           </span>
         )}
         <InlineLimitControl viewMax={NON_VIRTUALIZED_INLINE_LIMIT_MAX} />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void runJsonSearch();
+          }}
+          className="flex min-w-0 items-center gap-1"
+        >
+          <input
+            type="text"
+            data-testid="large-json-search-input"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t('text_viewer.json_search_placeholder')}
+            aria-label={t('text_viewer.json_search_placeholder')}
+            className="h-6 w-40 min-w-0 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+          />
+          <button
+            type="button"
+            data-testid="large-json-search-case"
+            aria-pressed={searchCaseSensitive}
+            onClick={() => setSearchCaseSensitive((v) => !v)}
+            title={t('text_viewer.case_toggle')}
+            className={`ov-btn-ghost h-6 px-1.5 font-mono text-[10px] ${
+              searchCaseSensitive ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-accent)]' : ''
+            }`}
+          >
+            Aa
+          </button>
+          <button
+            type="submit"
+            data-testid="large-json-search-btn"
+            disabled={searchLoading}
+            className="ov-btn-ghost h-6 border border-[var(--ov-border)] px-2 text-[11px]"
+          >
+            {searchLoading ? '…' : t('text_viewer.json_search_btn')}
+          </button>
+          {searchResult && (
+            <button
+              type="button"
+              data-testid="large-json-search-clear"
+              onClick={() => {
+                setSearchQuery('');
+                setSearchResult(null);
+                setHighlightedStartByte(null);
+              }}
+              className="ov-btn-ghost h-6 px-1.5 text-[11px]"
+            >
+              ×
+            </button>
+          )}
+        </form>
         <span
           data-testid="large-json-selected-path"
           className="min-w-0 break-all font-mono text-[11px] text-[var(--ov-muted)]"
@@ -522,9 +710,65 @@ export function LargeJsonTreeView({
         )}
       </div>
 
+      {searchResult && (
+        <div
+          data-testid="large-json-search-results"
+          className="max-h-40 min-w-0 overflow-auto border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs"
+        >
+          {searchResult.error ? (
+            <div className="text-[var(--ov-danger)]">{searchResult.error}</div>
+          ) : searchResult.matches.length === 0 ? (
+            <div className="text-[var(--ov-muted)]">{t('text_viewer.json_search_no_results')}</div>
+          ) : (
+            <div className="flex flex-col gap-0.5">
+              <div className="mb-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--ov-muted)]">
+                <span>
+                  {t('text_viewer.json_search_count', { count: searchResult.matches.length })}
+                </span>
+                {searchResult.truncated && (
+                  <span
+                    data-testid="large-json-search-truncated"
+                    className="rounded bg-[var(--ov-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ov-fg)]"
+                  >
+                    {t('text_viewer.json_search_truncated')}
+                  </span>
+                )}
+              </div>
+              {searchResult.matches.map((hit, i) => {
+                const segs: JsonPathSegment[] = hit.path.map((s) =>
+                  s.key !== null ? s.key : s.index,
+                );
+                return (
+                  <button
+                    key={`${hit.start_byte}-${i}`}
+                    type="button"
+                    data-testid={`large-json-search-hit-${i}`}
+                    onClick={() => void jumpToSearchHit(hit)}
+                    className="flex min-w-0 items-baseline gap-2 rounded px-1.5 py-0.5 text-start hover:bg-[var(--ov-accent-soft)]"
+                  >
+                    <span className="shrink-0 rounded bg-[var(--ov-chrome)] px-1 text-[10px] text-[var(--ov-muted)]">
+                      {hit.match_in === 'key'
+                        ? t('text_viewer.json_search_in_key')
+                        : t('text_viewer.json_search_in_value')}
+                    </span>
+                    <span className="min-w-0 shrink break-all font-mono text-[11px] text-[var(--ov-fg)]">
+                      {formatJsonPath(segs)}
+                    </span>
+                    <span className="min-w-0 truncate font-mono text-[11px] text-[var(--ov-muted)]">
+                      {hit.preview}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Rows are single-line: values within the inline limit are shown in full and the body
           scrolls horizontally when a row is wider than the window. */}
       <div
+        ref={treeBodyRef}
         data-testid="large-json-tree-body"
         className="ov-text-mono min-h-0 flex-1 overflow-auto p-3"
         style={{ fontSize: `${fontSize}px`, lineHeight: 1.55 }}

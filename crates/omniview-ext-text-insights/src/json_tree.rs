@@ -108,6 +108,43 @@ pub struct TextJsonNodeSliceResponse {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum JsonSearchMatchIn {
+    Key,
+    Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct JsonSearchPathSegment {
+    pub key: Option<String>,
+    pub index: u64,
+    pub start_byte: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct JsonSearchHit {
+    pub path: Vec<JsonSearchPathSegment>,
+    pub match_in: JsonSearchMatchIn,
+    pub kind: JsonLazyKind,
+    pub start_byte: u64,
+    pub end_byte: u64,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct TextJsonSearchResponse {
+    pub query: String,
+    pub matches: Vec<JsonSearchHit>,
+    pub truncated: bool,
+    pub cancelled: bool,
+    pub error: Option<String>,
+}
+
 /// How much of a scanned value should be captured as its row preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreviewSpec {
@@ -1060,6 +1097,356 @@ pub fn read_json_node_large(
     })
 }
 
+const DEFAULT_JSON_SEARCH_LIMIT: usize = 500;
+const MAX_JSON_SEARCH_DEPTH: usize = 256;
+
+struct SearchFrame {
+    is_object: bool,
+    next_index: u64,
+    pending_key: Option<String>,
+}
+
+fn contains_query(haystack: &str, needle: &str, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        haystack.contains(needle)
+    } else {
+        haystack.to_lowercase().contains(needle)
+    }
+}
+
+fn scan_search_scalar(
+    cursor: &mut ByteCursor<'_>,
+    first: u8,
+) -> Result<(JsonLazyKind, u64, u64, String), AppError> {
+    let start = cursor.pos;
+    match first {
+        b'"' | b'\'' => {
+            let (text, _) = cursor.scan_string_preview(MAX_PREVIEW_BYTES)?;
+            Ok((JsonLazyKind::String, start, cursor.pos, text))
+        }
+        b'-' | b'+' | b'0'..=b'9' => {
+            let mut raw = Vec::new();
+            while let Some(b) = cursor.peek()? {
+                if matches!(
+                    b,
+                    b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E' | b'x' | b'X' | b'a'..=b'f' | b'A'..=b'F'
+                ) {
+                    if raw.len() < MAX_NUMBER_PREVIEW_BYTES {
+                        raw.push(b);
+                    }
+                    cursor.pos += 1;
+                } else {
+                    break;
+                }
+            }
+            Ok((
+                JsonLazyKind::Number,
+                start,
+                cursor.pos,
+                String::from_utf8_lossy(&raw).into_owned(),
+            ))
+        }
+        _ => {
+            let mut raw = Vec::new();
+            while let Some(b) = cursor.peek()? {
+                if b.is_ascii_alphanumeric() || b == b'_' {
+                    if raw.len() < MAX_WORD_PREVIEW_BYTES {
+                        raw.push(b);
+                    }
+                    cursor.pos += 1;
+                } else {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            let kind = match text.as_str() {
+                "true" | "false" => JsonLazyKind::Boolean,
+                "null" => JsonLazyKind::Null,
+                _ => JsonLazyKind::String,
+            };
+            if start == cursor.pos {
+                // Skip unknown punctuation byte to guarantee forward progress.
+                cursor.pos += 1;
+            }
+            Ok((kind, start, cursor.pos, text))
+        }
+    }
+}
+
+fn search_json_cursor(
+    cursor: &mut ByteCursor<'_>,
+    query: &str,
+    case_sensitive: bool,
+    limit: usize,
+    cancel: &omniview_core::CancelToken,
+) -> Result<TextJsonSearchResponse, AppError> {
+    let trimmed = query.to_string();
+    let max_hits = limit.clamp(1, DEFAULT_JSON_SEARCH_LIMIT);
+    if trimmed.is_empty() {
+        return Ok(TextJsonSearchResponse {
+            query: trimmed,
+            matches: Vec::new(),
+            truncated: false,
+            cancelled: false,
+            error: None,
+        });
+    }
+    let needle = if case_sensitive {
+        trimmed.clone()
+    } else {
+        trimmed.to_lowercase()
+    };
+    let mut matches: Vec<JsonSearchHit> = Vec::new();
+    let mut truncated = false;
+    let mut cancelled = false;
+    let mut stack: Vec<SearchFrame> = Vec::new();
+    let mut path: Vec<JsonSearchPathSegment> = Vec::new();
+    let mut jsonl_mode = false;
+    let mut root_index: u64 = 0;
+    let mut first_top_container_seen = false;
+    let mut tokens_seen: u64 = 0;
+    let mut initialized = false;
+
+    loop {
+        tokens_seen = tokens_seen.wrapping_add(1);
+        if tokens_seen.is_multiple_of(1024) && cancel.is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        cursor.skip_ws_and_comments()?;
+        let Some(b) = cursor.peek()? else {
+            break;
+        };
+
+        if !initialized {
+            initialized = true;
+            if matches!(b, b'{' | b'[') {
+                first_top_container_seen = true;
+                stack.push(SearchFrame {
+                    is_object: b == b'{',
+                    next_index: 0,
+                    pending_key: None,
+                });
+                cursor.pos += 1;
+                continue;
+            }
+            jsonl_mode = true;
+        }
+
+        if stack.is_empty() {
+            if b == b',' {
+                cursor.pos += 1;
+                continue;
+            }
+            if matches!(b, b'{' | b'[') {
+                if !jsonl_mode && first_top_container_seen {
+                    jsonl_mode = true;
+                    root_index = 1;
+                }
+                path.push(JsonSearchPathSegment {
+                    key: None,
+                    index: root_index,
+                    start_byte: cursor.pos,
+                });
+                root_index += 1;
+                stack.push(SearchFrame {
+                    is_object: b == b'{',
+                    next_index: 0,
+                    pending_key: None,
+                });
+                cursor.pos += 1;
+                continue;
+            }
+            let (kind, s, e, preview) = scan_search_scalar(cursor, b)?;
+            if contains_query(&preview, &needle, case_sensitive) {
+                if matches.len() >= max_hits {
+                    truncated = true;
+                    break;
+                }
+                let mut hit_path = path.clone();
+                if jsonl_mode {
+                    hit_path.push(JsonSearchPathSegment {
+                        key: None,
+                        index: root_index,
+                        start_byte: s,
+                    });
+                }
+                matches.push(JsonSearchHit {
+                    path: hit_path,
+                    match_in: JsonSearchMatchIn::Value,
+                    kind,
+                    start_byte: s,
+                    end_byte: e,
+                    preview,
+                });
+            }
+            if jsonl_mode {
+                root_index += 1;
+            }
+            continue;
+        }
+
+        let in_object = stack.last().map(|f| f.is_object).unwrap_or(false);
+        let expect_key = in_object && stack.last().and_then(|f| f.pending_key.as_ref()).is_none();
+
+        if b == b',' {
+            cursor.pos += 1;
+            continue;
+        }
+        if b == b'}' || b == b']' {
+            cursor.pos += 1;
+            stack.pop();
+            if !path.is_empty() {
+                path.pop();
+            }
+            continue;
+        }
+
+        if expect_key {
+            let key = if matches!(b, b'"' | b'\'') {
+                cursor.scan_string(MAX_KEY_BYTES)?
+            } else {
+                cursor.scan_unquoted_key()?
+            };
+            cursor.skip_ws_and_comments()?;
+            if cursor.peek()? == Some(b':') {
+                cursor.pos += 1;
+            }
+            if let Some(frame) = stack.last_mut() {
+                frame.pending_key = Some(key);
+            }
+            continue;
+        }
+
+        let (key_opt, idx) = {
+            let frame = stack.last_mut().expect("non-empty stack");
+            let idx = frame.next_index;
+            frame.next_index += 1;
+            (frame.pending_key.take(), idx)
+        };
+        let key_matched = key_opt
+            .as_deref()
+            .is_some_and(|k| contains_query(k, &needle, case_sensitive));
+
+        if matches!(b, b'{' | b'[') {
+            let start = cursor.pos;
+            let container_kind = if b == b'{' {
+                JsonLazyKind::Object
+            } else {
+                JsonLazyKind::Array
+            };
+            if key_matched {
+                if matches.len() >= max_hits {
+                    truncated = true;
+                    break;
+                }
+                let mut hit_path = path.clone();
+                hit_path.push(JsonSearchPathSegment {
+                    key: key_opt.clone(),
+                    index: idx,
+                    start_byte: start,
+                });
+                matches.push(JsonSearchHit {
+                    path: hit_path,
+                    match_in: JsonSearchMatchIn::Key,
+                    kind: container_kind,
+                    start_byte: start,
+                    end_byte: start,
+                    preview: key_opt.clone().unwrap_or_default(),
+                });
+            }
+            if stack.len() >= MAX_JSON_SEARCH_DEPTH {
+                let _ = cursor.scan_value(PreviewSpec::Skip)?;
+                continue;
+            }
+            path.push(JsonSearchPathSegment {
+                key: key_opt,
+                index: idx,
+                start_byte: start,
+            });
+            stack.push(SearchFrame {
+                is_object: b == b'{',
+                next_index: 0,
+                pending_key: None,
+            });
+            cursor.pos += 1;
+            continue;
+        }
+
+        let (kind, s, e, preview) = scan_search_scalar(cursor, b)?;
+        let val_matched = contains_query(&preview, &needle, case_sensitive);
+        if key_matched || val_matched {
+            if matches.len() >= max_hits {
+                truncated = true;
+                break;
+            }
+            let mut hit_path = path.clone();
+            hit_path.push(JsonSearchPathSegment {
+                key: key_opt,
+                index: idx,
+                start_byte: s,
+            });
+            matches.push(JsonSearchHit {
+                path: hit_path,
+                match_in: if key_matched {
+                    JsonSearchMatchIn::Key
+                } else {
+                    JsonSearchMatchIn::Value
+                },
+                kind,
+                start_byte: s,
+                end_byte: e,
+                preview,
+            });
+        }
+    }
+
+    Ok(TextJsonSearchResponse {
+        query: trimmed,
+        matches,
+        truncated,
+        cancelled,
+        error: None,
+    })
+}
+
+/// Streaming byte-level search over raw UTF-8 JSON/JSONC/JSONL bytes.
+/// Preserves exact numeric tokens (`> 2^53`) and duplicate keys via index-based path segments.
+pub fn search_json_small(
+    bytes: &[u8],
+    query: &str,
+    case_sensitive: bool,
+    limit: usize,
+    cancel: &omniview_core::CancelToken,
+) -> Result<TextJsonSearchResponse, AppError> {
+    let mut cursor = ByteCursor::from_slice(bytes, 0, 0);
+    search_json_cursor(&mut cursor, query, case_sensitive, limit, cancel)
+}
+
+pub fn search_json_encoded(
+    bytes: &[u8],
+    encoding: &str,
+    query: &str,
+    case_sensitive: bool,
+    limit: usize,
+    cancel: &omniview_core::CancelToken,
+) -> Result<TextJsonSearchResponse, AppError> {
+    let utf8 = decode_json_bytes_for_tree(bytes, encoding);
+    search_json_small(&utf8, query, case_sensitive, limit, cancel)
+}
+
+pub fn search_json_large(
+    handle: &dyn ResourceHandle,
+    file_size: u64,
+    query: &str,
+    case_sensitive: bool,
+    limit: usize,
+    cancel: &omniview_core::CancelToken,
+) -> Result<TextJsonSearchResponse, AppError> {
+    let mut cursor = ByteCursor::from_handle(handle, file_size, 0, 0)?;
+    search_json_cursor(&mut cursor, query, case_sensitive, limit, cancel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1649,5 +2036,72 @@ mod tests {
         )
         .unwrap();
         assert_eq!(gbk_user.children[0].preview, "张三");
+    }
+
+    #[test]
+    fn streams_json_search_preserving_bigint_duplicate_keys_and_limit() {
+        let sample = concat!(
+            "{",
+            "\"dup\":\"first_hit\",",
+            "\"dup\":\"second_hit\",",
+            "\"nested\":{\"big\":9007199254740993123456,\"items\":[{\"tag\":\"needle\"},{\"tag\":\"other\"}]}",
+            "}"
+        );
+        let cancel = omniview_core::CancelToken::new();
+
+        // Duplicate keys keep distinct index values for unambiguous lazy expansion.
+        let dup_hits = search_json_small(sample.as_bytes(), "dup", false, 500, &cancel).unwrap();
+        assert_eq!(dup_hits.matches.len(), 2);
+        assert_eq!(dup_hits.matches[0].match_in, JsonSearchMatchIn::Key);
+        assert_eq!(dup_hits.matches[0].path[0].index, 0);
+        assert_eq!(dup_hits.matches[1].path[0].index, 1);
+
+        // Big integer stays lossless verbatim string.
+        let big_hits = search_json_small(
+            sample.as_bytes(),
+            "9007199254740993123456",
+            false,
+            500,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(big_hits.matches.len(), 1);
+        assert_eq!(big_hits.matches[0].kind, JsonLazyKind::Number);
+        assert_eq!(big_hits.matches[0].preview, "9007199254740993123456");
+
+        // Deep nested path segments match exact indices.
+        let nested_hits =
+            search_json_small(sample.as_bytes(), "NEEDLE", false, 500, &cancel).unwrap();
+        assert_eq!(nested_hits.matches.len(), 1);
+        let p = &nested_hits.matches[0].path;
+        assert_eq!(p.len(), 4);
+        assert_eq!(p[0].key.as_deref(), Some("nested"));
+        assert_eq!(p[1].key.as_deref(), Some("items"));
+        assert_eq!(p[2].index, 0);
+        assert_eq!(p[3].key.as_deref(), Some("tag"));
+
+        // Truncation limit enforced.
+        let capped = search_json_small(sample.as_bytes(), "hit", false, 1, &cancel).unwrap();
+        assert_eq!(capped.matches.len(), 1);
+        assert!(capped.truncated);
+
+        // Case-sensitive skips mismatched case.
+        let cs = search_json_small(sample.as_bytes(), "NEEDLE", true, 500, &cancel).unwrap();
+        assert!(cs.matches.is_empty());
+
+        // Pre-cancelled token returns cleanly.
+        let cancelled_tok = omniview_core::CancelToken::new();
+        cancelled_tok.cancel();
+        let mut many = String::from("[");
+        for i in 0..2000 {
+            if i > 0 {
+                many.push(',');
+            }
+            many.push_str(&format!("{{\"k\":\"v{i}\"}}"));
+        }
+        many.push(']');
+        let cancelled_res =
+            search_json_small(many.as_bytes(), "v", false, 500, &cancelled_tok).unwrap();
+        assert!(cancelled_res.cancelled);
     }
 }

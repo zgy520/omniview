@@ -587,7 +587,14 @@
     "print_wrap": "Retour à la ligne",
     "print_truncated_note": "Limité à {count} lignes pour une pagination sûre.",
     "print_cancel": "Annuler",
-    "print_confirm": "Imprimer"
+    "print_confirm": "Imprimer",
+    "json_search_placeholder": "Rechercher clés ou valeurs…",
+    "json_search_btn": "Chercher",
+    "json_search_no_results": "Aucune clé ou valeur correspondante",
+    "json_search_count": "{{count}} résultat(s)",
+    "json_search_truncated": "500 premiers résultats affichés",
+    "json_search_in_key": "Clé",
+    "json_search_in_value": "Val."
   },
   "image_viewer": {
     "prev": "Précédent",
@@ -845,7 +852,9 @@
     "autoscroll_toggle": "Défilement auto",
     "autoscroll_pause": "Mettre en pause",
     "autoscroll_resume": "Reprendre",
-    "autoscroll_speed": "Vitesse"
+    "autoscroll_speed": "Vitesse",
+    "continuous_chapters_toggle": "Continu",
+    "chapter_frame_title": "Chapitre {{index}}"
   },
   "plugin": {
     "pdf_title": "Restaurer le moteur PDF intégré",
@@ -1024,7 +1033,12 @@
     "nav_forward_short": "Suivant",
     "reset_rotation_tooltip": "Cliquer pour réinitialiser la rotation à 0°",
     "section_tool": "Outil pointeur",
-    "search_markers_label": "Marqueurs de résultats de recherche"
+    "search_markers_label": "Marqueurs de résultats de recherche",
+    "region_copy_tool": "Copier la zone HD",
+    "region_copy_denied": "La copie est restreinte par les droits de ce PDF.",
+    "region_copy_over_budget": "La sélection dépasse la limite de 16 MP ; réduisez la zone.",
+    "region_copy_done": "Zone copiée ({{width}} × {{height}} px)",
+    "region_copy_failed": "Impossible de copier la zone sélectionnée."
   },
   "office_viewer": {
     "loading": "Ouverture du document Office...",

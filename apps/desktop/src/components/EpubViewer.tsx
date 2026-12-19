@@ -16,6 +16,7 @@ import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { ViewerStatusItems } from './ShellSlots';
 import { ViewerStepper } from './ViewerStepper';
 import { EpubChapterStage } from './epub/EpubChapterStage';
+import { EpubContinuousStage } from './epub/EpubContinuousStage';
 import { EpubFootnotePopover } from './epub/EpubFootnotePopover';
 import { EpubImageLightbox } from './epub/EpubImageLightbox';
 import { EpubPropertiesModal } from './epub/EpubPropertiesModal';
@@ -523,6 +524,7 @@ export function EpubViewer({
 
   // EPUB-02: auto-scroll reading (stops immediately on manual input, chapter end, or tab switch).
   const [autoScrollActive, setAutoScrollActive] = useState(false);
+  const [continuousChapters, setContinuousChapters] = useState(false);
   const [autoScrollSpeed, setAutoScrollSpeed] = useState<number>(2); // 1..5
   const autoScrollRafRef = useRef<number | null>(null);
   const autoScrollLastTsRef = useRef<number>(0);
@@ -835,37 +837,51 @@ export function EpubViewer({
             </div>
           )}
 
-          <EpubChapterStage
-            docId={tab.doc_id}
-            view={view}
-            stageRef={pos.stageRef}
-            contentRef={pos.contentRef}
-            chapter={chapter}
-            bookLanguage={book?.language}
-            loadError={loadError}
-            processedHtml={processedHtml}
-            processedCss={processedCss}
-            fxlPartnerChapter={loader.fxlPartnerChapter}
-            fxlVisualOrder={loader.fxlSpreadSlot?.visualOrder ?? 'ltr'}
-            isFixedLayout={isFixedLayout}
-            isPaginated={isPaginated}
-            hidePaginatedScrollbar={hidePaginatedScrollbar}
-            stageSize={pos.stageSize}
-            trackWidth={pos.trackWidth}
-            contentHandlers={content.contentHandlers}
-            onStageClick={nav.handleStageClick}
-            onStagePointerDown={nav.handleStagePointerDown}
-            onStagePointerMove={nav.handleStagePointerMove}
-            onStagePointerUp={nav.handleStagePointerUp}
-            onStagePointerCancel={nav.handleStagePointerCancel}
-            onStageScroll={layoutApi.handleStageScroll}
-            onStageWheel={nav.handleWheelPageTurn}
-            onStageLoad={() => {
-              if (isPaginated) pos.setLayoutTick((n) => n + 1);
-            }}
-            onFrameReady={bumpFrameEpoch}
-            loadChapter={loadChapter}
-          />
+          {continuousChapters && book && !isFixedLayout && !isPaginated ? (
+            <EpubContinuousStage
+              docId={tab.doc_id}
+              book={book}
+              activeSpineIndex={spineIndex}
+              view={view}
+              onActiveChapterChange={(nextIdx) => {
+                if (nextIdx !== spineIndex) {
+                  void loadChapter(nextIdx, 0, null, 'start');
+                }
+              }}
+            />
+          ) : (
+            <EpubChapterStage
+              docId={tab.doc_id}
+              view={view}
+              stageRef={pos.stageRef}
+              contentRef={pos.contentRef}
+              chapter={chapter}
+              bookLanguage={book?.language}
+              loadError={loadError}
+              processedHtml={processedHtml}
+              processedCss={processedCss}
+              fxlPartnerChapter={loader.fxlPartnerChapter}
+              fxlVisualOrder={loader.fxlSpreadSlot?.visualOrder ?? 'ltr'}
+              isFixedLayout={isFixedLayout}
+              isPaginated={isPaginated}
+              hidePaginatedScrollbar={hidePaginatedScrollbar}
+              stageSize={pos.stageSize}
+              trackWidth={pos.trackWidth}
+              contentHandlers={content.contentHandlers}
+              onStageClick={nav.handleStageClick}
+              onStagePointerDown={nav.handleStagePointerDown}
+              onStagePointerMove={nav.handleStagePointerMove}
+              onStagePointerUp={nav.handleStagePointerUp}
+              onStagePointerCancel={nav.handleStagePointerCancel}
+              onStageScroll={layoutApi.handleStageScroll}
+              onStageWheel={nav.handleWheelPageTurn}
+              onStageLoad={() => {
+                if (isPaginated) pos.setLayoutTick((n) => n + 1);
+              }}
+              onFrameReady={bumpFrameEpoch}
+              loadChapter={loadChapter}
+            />
+          )}
         </div>
         {view.splitOpen && book && !isFixedLayout && (
           <EpubSplitPane
@@ -958,6 +974,21 @@ export function EpubViewer({
                   <option key={sp} value={sp}>{sp}×</option>
                 ))}
               </select>
+              {!isFixedLayout && (
+                <button
+                  type="button"
+                  data-testid="epub-continuous-toggle"
+                  aria-pressed={continuousChapters}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    stopAutoScroll();
+                    setContinuousChapters((prev) => !prev);
+                  }}
+                  className={`ov-btn-ghost px-1.5 py-0.5 text-[10px] ${continuousChapters ? 'ov-btn-ghost-active' : ''}`}
+                >
+                  {t('epub_viewer.continuous_chapters_toggle')}
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -322,3 +322,94 @@ export function isPdfFastScrolling(state: PdfScrollMotionState, nowMs: number): 
   if (nowMs - state.lastScrollTs > PDF_SCROLL_IDLE_MS) return false;
   return state.velocityPxPerSec >= PDF_FAST_SCROLL_VELOCITY_PX_S;
 }
+
+/** ADR-018 hard pixel budget for PDF rectangular high-res region copy (16 MP = 64 MiB BGRA). */
+export const PDF_REGION_MAX_PIXELS = 16 * 1024 * 1024;
+export const PDF_REGION_DEFAULT_DPI = 300;
+export const PDF_REGION_DEFAULT_SCALE = PDF_REGION_DEFAULT_DPI / 72;
+
+export function canCopyPdfDocument(
+  metadata: { encrypted?: boolean; permissions?: number } | null | undefined,
+): boolean {
+  if (!metadata || !metadata.encrypted) return true;
+  if (typeof metadata.permissions !== 'number') return false;
+  return (metadata.permissions & 0x10) !== 0;
+}
+
+/** Inverse of `transformRectForRotation`: maps clockwise-rotated `[0, 1]` rect back to logical PDF space. */
+export function inverseTransformRectForRotation(
+  rect: NormalizedRect,
+  rotation: PdfRotation,
+): NormalizedRect {
+  switch (rotation) {
+    case 90:
+      return transformRectForRotation(rect, 270);
+    case 180:
+      return transformRectForRotation(rect, 180);
+    case 270:
+      return transformRectForRotation(rect, 90);
+    default:
+      return rect;
+  }
+}
+
+export type PdfRegionCopyPlan =
+  | {
+      ok: true;
+      scale: number;
+      outWidth: number;
+      outHeight: number;
+      logicalCrop: PdfRenderCrop;
+    }
+  | {
+      ok: false;
+      reason: 'invalid_rect' | 'over_budget';
+      estimatedPixels: number;
+      maxPixels: number;
+      suggestedScale: number;
+    };
+
+export function computeRegionCopyPlan(
+  metric: PdfPageMetric,
+  rotation: PdfRotation,
+  crop: PdfRenderCrop,
+  requestedScale = PDF_REGION_DEFAULT_SCALE,
+): PdfRegionCopyPlan {
+  const x = Math.min(1, Math.max(0, crop.x));
+  const y = Math.min(1, Math.max(0, crop.y));
+  const w = Math.min(1 - x, Math.max(0, crop.w));
+  const h = Math.min(1 - y, Math.max(0, crop.h));
+  if (w < 0.005 || h < 0.005 || metric.width_pt <= 0 || metric.height_pt <= 0) {
+    return {
+      ok: false,
+      reason: 'invalid_rect',
+      estimatedPixels: 0,
+      maxPixels: PDF_REGION_MAX_PIXELS,
+      suggestedScale: 1,
+    };
+  }
+  const scale = Math.min(8, Math.max(0.2, requestedScale));
+  const { widthPt, heightPt } = getRotatedPagePts(metric, rotation);
+  const outWidth = Math.max(1, Math.round(widthPt * w * scale));
+  const outHeight = Math.max(1, Math.round(heightPt * h * scale));
+  const estimatedPixels = outWidth * outHeight;
+  if (estimatedPixels > PDF_REGION_MAX_PIXELS) {
+    const suggestedScale = Number(
+      Math.max(0.2, scale * Math.sqrt(PDF_REGION_MAX_PIXELS / estimatedPixels)).toFixed(2),
+    );
+    return {
+      ok: false,
+      reason: 'over_budget',
+      estimatedPixels,
+      maxPixels: PDF_REGION_MAX_PIXELS,
+      suggestedScale,
+    };
+  }
+  return {
+    ok: true,
+    scale: Number(scale.toFixed(2)),
+    outWidth,
+    outHeight,
+    logicalCrop: inverseTransformRectForRotation({ x, y, w, h }, rotation),
+  };
+}

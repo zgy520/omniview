@@ -14,7 +14,8 @@ use crate::filter::{
 use crate::json_tree::{
     inspect_json_children_encoded, inspect_json_children_large, inspect_json_children_small,
     is_utf8_encoding, read_json_node_encoded, read_json_node_large, read_json_node_small,
-    JsonLazyKind, TextJsonChildrenResponse, TextJsonNodeSliceResponse,
+    search_json_encoded, search_json_large, search_json_small, JsonLazyKind,
+    TextJsonChildrenResponse, TextJsonNodeSliceResponse, TextJsonSearchResponse,
     MAX_NON_UTF8_JSON_DECODE_BYTES,
 };
 use omniview_core::{AppError, CancelToken, InvokeContext, WorkPriority, WorkScheduler};
@@ -732,6 +733,53 @@ impl TextInsightsSession {
         )
     }
 
+    pub fn search_json(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        query: &str,
+        case_sensitive: bool,
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<TextJsonSearchResponse, AppError> {
+        let mut small_res: Option<Result<TextJsonSearchResponse, AppError>> = None;
+        let is_small = bridge.with_small_bytes(&mut |bytes, enc, _| {
+            small_res = Some(search_json_encoded(
+                bytes,
+                enc,
+                query,
+                case_sensitive,
+                limit,
+                cancel,
+            ));
+        });
+        if is_small {
+            return small_res.expect("small json search");
+        }
+        let info = bridge.info();
+        if !is_utf8_encoding(&info.encoding) {
+            if let Some(utf8) =
+                self.load_decoded_large_json(bridge, &info.encoding, info.file_size)?
+            {
+                return search_json_small(&utf8, query, case_sensitive, limit, cancel);
+            }
+            return Ok(TextJsonSearchResponse {
+                query: query.to_string(),
+                matches: Vec::new(),
+                truncated: false,
+                cancelled: false,
+                error: Some("non_utf8_large_json_unsupported".to_string()),
+            });
+        }
+        search_json_large(
+            bridge.handle().as_ref(),
+            info.file_size,
+            query,
+            case_sensitive,
+            limit,
+            cancel,
+        )
+    }
+
     pub fn jump_to_timestamp(
         &self,
         bridge: &dyn TextSessionBridge,
@@ -1435,6 +1483,25 @@ impl JsonReadNodeArgs {
     pub const ACTION: &'static str = "text.json_read_node";
 }
 
+fn default_json_search_limit() -> usize {
+    500
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct JsonSearchArgs {
+    pub query: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub case_sensitive: bool,
+    #[serde(default = "default_json_search_limit")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub limit: usize,
+}
+impl JsonSearchArgs {
+    pub const ACTION: &'static str = "text.json_search";
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct JumpTimestampArgs {
@@ -1603,6 +1670,17 @@ impl TextInsightsPort for TextInsightsSession {
                     args.start_byte,
                     args.end_byte,
                     args.max_bytes,
+                )?))
+            }
+            JsonSearchArgs::ACTION => {
+                let args: JsonSearchArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.json_search: {e}")))?;
+                to_json(serde_json::to_value(self.search_json(
+                    bridge.as_ref(),
+                    &args.query,
+                    args.case_sensitive,
+                    args.limit,
+                    &ctx.cancel,
                 )?))
             }
             JumpTimestampArgs::ACTION => {

@@ -37,6 +37,8 @@ export interface PdfViewerControlsProps {
   docId?: number;
   interactionMode: PdfInteractionMode;
   onSetInteractionMode: (mode: PdfInteractionMode) => void;
+  regionCopyMode?: boolean;
+  onToggleRegionCopy?: () => void;
   layout: PdfLayoutMode;
   isSpreadLayout: boolean;
   onSetLayout: (layout: PdfLayoutMode) => void;
@@ -80,6 +82,8 @@ export function PdfViewerControls({
   docId,
   interactionMode,
   onSetInteractionMode,
+  regionCopyMode = false,
+  onToggleRegionCopy,
   layout,
   isSpreadLayout,
   onSetLayout,
@@ -423,6 +427,27 @@ export function PdfViewerControls({
                 </span>
                 {interactionMode === 'hand' && <span aria-hidden="true">✓</span>}
               </button>
+              {onToggleRegionCopy && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={regionCopyMode}
+                  data-testid="pdf-region-copy-btn"
+                  onClick={() => {
+                    onToggleRegionCopy();
+                    setOpenToolbarMenu('none');
+                  }}
+                  className={`ov-menu-item justify-between ${
+                    regionCopyMode ? 'ov-menu-item-active' : ''
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span aria-hidden="true" className="inline-block w-3 text-center text-[11px]">⊞</span>
+                    <span className="truncate">{t('pdf_viewer.region_copy_tool')}</span>
+                  </span>
+                  {regionCopyMode && <span aria-hidden="true">✓</span>}
+                </button>
+              )}
 
               <div className="ov-menu-separator" />
 
