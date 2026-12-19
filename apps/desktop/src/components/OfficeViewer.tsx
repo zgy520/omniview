@@ -134,11 +134,10 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       .then((res) => {
         if (infoSeqRef.current !== seq) return;
         setInfo(res);
-        if (res.kind === 'spreadsheet' && !saved && initialAnchorSheetName) {
+        if (res.kind === 'spreadsheet' && initialAnchorSheetName) {
           const matchedIdx = res.sheets.findIndex((s) => s.name === initialAnchorSheetName);
-          if (matchedIdx >= 0) {
-            setSheetIndex(matchedIdx);
-          }
+          // Sheet name is the原文坐标; saved index may point elsewhere after reorder.
+          setSheetIndex(matchedIdx >= 0 ? matchedIdx : 0);
         }
         if (res.kind === 'pptx' && res.slide_count > 0) {
           setSlideIndex((prev) => Math.min(prev, res.slide_count - 1));

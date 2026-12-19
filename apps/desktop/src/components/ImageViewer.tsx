@@ -619,6 +619,23 @@ export function ImageViewer({
         const curSaved =
           getViewerState<ImageTabViewState>(tab.doc_id) ??
           parsePersistedImageState(tab.view_state);
+        if (curSaved && (curSaved.fitKind === 'custom' || (!curSaved.fitKind && !curSaved.fitMode))) {
+          // Reloaded image may have different dimensions: clamp restored pan.
+          const w = stageRef.current?.clientWidth || 900;
+          const h = stageRef.current?.clientHeight || 620;
+          const clamped = clampImagePan(
+            curSaved.tx,
+            curSaved.ty,
+            curSaved.scale,
+            docInfo,
+            normalizeRotation(curSaved.rotation ?? 0),
+            w,
+            h,
+          );
+          setTx(clamped.tx);
+          setTy(clamped.ty);
+          setTileTransform({ scale: curSaved.scale, tx: clamped.tx, ty: clamped.ty });
+        }
         if (!curSaved) {
           const w = stageRef.current?.clientWidth || 900;
           const h = stageRef.current?.clientHeight || 620;

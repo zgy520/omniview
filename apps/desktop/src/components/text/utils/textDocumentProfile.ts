@@ -257,7 +257,7 @@ export function resolveTextAdaptiveCapabilities(
     isLogProfile,
     visibleLevels,
     showLevelFacets: visibleLevels.length > 0,
-    showTail: !info?.gzip && (isLogProfile || tailEnabled),
+    showTail: Boolean(info && !info.gzip) && (isLogProfile || tailEnabled),
     showKeepStacks:
       isLogProfile && (hasStacksSignal || isSampledLarge || !includeStackTraces || forceLogMode),
     showFoldStacks:

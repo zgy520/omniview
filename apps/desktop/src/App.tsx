@@ -317,7 +317,7 @@ export function App() {
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
   const reopenClosedTabRef = useRef<() => Promise<void>>(async () => {});
   const reloadTabRef = useRef<(docId: number) => Promise<boolean>>(async () => false);
-  const reloadingDocIdRef = useRef<number | null>(null);
+  const reloadingDocIdsRef = useRef<Set<number>>(new Set());
   const handleWindowCloseRef = useRef<() => Promise<void>>(async () => {});
   const handleAppQuitRef = useRef<() => Promise<void>>(async () => {});
   const sessionHydratedRef = useRef<boolean>(false);
@@ -1679,12 +1679,12 @@ export function App() {
   async function handleReloadTab(docId: number): Promise<boolean> {
     setFileContextMenu(null);
     const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
-    if (!target || isEphemeralUri(target.uri) || reloadingDocIdRef.current === docId) return false;
+    if (!target || isEphemeralUri(target.uri) || reloadingDocIdsRef.current.has(docId)) return false;
     if (useAppStore.getState().hibernatedDocIds.includes(docId)) {
       await wakeTabIfHibernated(docId);
       return false;
     }
-    reloadingDocIdRef.current = docId;
+    reloadingDocIdsRef.current.add(docId);
     try {
       const { recent_epoch } = await history.capture();
       await flushViewerState(docId);
@@ -1750,9 +1750,7 @@ export function App() {
       setLastError({ ...normalizeAppError(err), uri: target.uri, docId, retryKind: 'reload' });
       return false;
     } finally {
-      if (reloadingDocIdRef.current === docId) {
-        reloadingDocIdRef.current = null;
-      }
+      reloadingDocIdsRef.current.delete(docId);
     }
   }
 

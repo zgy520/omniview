@@ -376,7 +376,13 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
             startCharOffset = resolved.char_offset;
           }
         }
+        if (info.spine.length > 0) {
+          view.setSplitSpineIndex((prev) =>
+            Math.min(Math.max(0, prev), info.spine.length - 1),
+          );
+        }
         if (info.spine.length > 0 && startSpine >= info.spine.length) {
+          setStaleAnchorToast(true);
           startSpine = info.spine.length - 1;
           startBlock = 0;
           startCharOffset = 0;

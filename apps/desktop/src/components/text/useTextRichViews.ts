@@ -598,7 +598,7 @@ export function useTextRichViews({
   // Picks up edits saved by another program while the rendered view is in front: checked
   // periodically and whenever the window regains focus; the reading position is kept.
   useEffect(() => {
-    if (viewMode !== 'markdown' || info?.gzip) return;
+    if (viewMode !== 'markdown' || !info || info.gzip) return;
     const unregisterOwner = registerExternalChangeOwner(docId, 'markdown_refresh');
     const origin = Symbol('markdown_refresh');
     let active = true;
