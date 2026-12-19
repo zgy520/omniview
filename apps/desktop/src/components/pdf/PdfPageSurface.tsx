@@ -205,7 +205,13 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   const [annotations, setAnnotations] = useState<PdfPageAnnotation[]>([]);
   const [activeAnnotIdx, setActiveAnnotIdx] = useState<number | null>(null);
   const [regionDraft, setRegionDraft] = useState<PdfRenderCrop | null>(null);
-  const regionStartRef = useRef<{ x: number; y: number } | null>(null);
+  const regionStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  // A draft belongs to one mode/doc/page/rotation; any change (incl. Esc
+  // turning the mode off) discards it so a stale rect can never fire.
+  useEffect(() => {
+    regionStartRef.current = null;
+    setRegionDraft(null);
+  }, [regionCopyMode, docId, metric.page_index, rotation]);
   const [hoveredTextLinkIdx, setHoveredTextLinkIdx] = useState<number | null>(null);
   const hoveredTextLinkIdxRef = useRef<number | null>(null);
   const unmountedRef = useRef<boolean>(false);
@@ -1085,21 +1091,24 @@ export const PdfPageSurface = memo(function PdfPageSurface({
         {regionCopyMode && (
           <div
             data-testid={`pdf-region-overlay-${metric.page_index}`}
+            role="application"
+            aria-label={t('pdf_viewer.region_copy_tool')}
+            tabIndex={0}
             onPointerDown={(e) => {
-              if (e.button !== 0) return;
+              if (e.button !== 0 || regionStartRef.current) return;
               e.preventDefault();
               e.stopPropagation();
               const rect = e.currentTarget.getBoundingClientRect();
               if (rect.width <= 0 || rect.height <= 0) return;
               const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
               const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
-              regionStartRef.current = { x, y };
+              regionStartRef.current = { x, y, pointerId: e.pointerId };
               setRegionDraft({ x, y, w: 0, h: 0 });
               e.currentTarget.setPointerCapture?.(e.pointerId);
             }}
             onPointerMove={(e) => {
               const start = regionStartRef.current;
-              if (!start) return;
+              if (!start || e.pointerId !== start.pointerId) return;
               const rect = e.currentTarget.getBoundingClientRect();
               if (rect.width <= 0 || rect.height <= 0) return;
               const cx = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
@@ -1113,8 +1122,8 @@ export const PdfPageSurface = memo(function PdfPageSurface({
             }}
             onPointerUp={(e) => {
               const start = regionStartRef.current;
+              if (!start || e.pointerId !== start.pointerId) return;
               regionStartRef.current = null;
-              if (!start) return;
               const rect = e.currentTarget.getBoundingClientRect();
               const cx =
                 rect.width > 0
@@ -1131,11 +1140,14 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                 h: Math.abs(cy - start.y),
               };
               setRegionDraft(null);
-              if (finalized.w >= 0.01 && finalized.h >= 0.01) {
+              // Pixel threshold, not a fraction of the page: small pages and
+              // low zoom must not accept accidental micro-drags.
+              if (finalized.w * rect.width >= 8 && finalized.h * rect.height >= 8) {
                 onRegionSelected?.(metric.page_index, finalized);
               }
             }}
-            onPointerCancel={() => {
+            onPointerCancel={(e) => {
+              if (regionStartRef.current?.pointerId !== e.pointerId) return;
               regionStartRef.current = null;
               setRegionDraft(null);
             }}

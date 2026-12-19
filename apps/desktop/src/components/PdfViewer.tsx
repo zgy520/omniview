@@ -39,6 +39,9 @@ import {
   getRotatedPageCssSize,
   getRotatedPagePts,
   normalizeRotation,
+  parsePngIhdrDimensions,
+  PDF_REGION_MAX_DIM,
+  PDF_REGION_MAX_PIXELS,
   shouldReuseViewportCrop,
   shouldUseCropRendering,
   stepPdfZoom,
@@ -294,6 +297,10 @@ export function PdfViewer({
   // Middle-click auto-scroll state (PDF-02).
   const [autoScrollAnchor, setAutoScrollAnchor] = useState<{ x: number; y: number } | null>(null);
   const [regionCopyMode, setRegionCopyMode] = useState(false);
+  const [regionCopyPending, setRegionCopyPending] = useState(false);
+  const regionCopyGenRef = useRef(0);
+  const regionCopyReqRef = useRef<number | null>(null);
+  const regionCopyPendingRef = useRef(false);
   const autoScrollRef = useRef<{
     active: boolean;
     anchorX: number;
@@ -407,6 +414,8 @@ export function PdfViewer({
   );
 
   const [info, setInfo] = useState<PdfDocumentInfo | null>(null);
+  // False while only progressive placeholder pages/permissions are known.
+  const [detailsReady, setDetailsReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState<number>(
     savedView?.currentPage ?? initialAnchorPage,
@@ -517,9 +526,44 @@ export function PdfViewer({
     }, 1800);
   }, []);
 
+  const cancelRegionCopy = useCallback(() => {
+    regionCopyGenRef.current += 1;
+    const reqId = regionCopyReqRef.current;
+    regionCopyReqRef.current = null;
+    regionCopyPendingRef.current = false;
+    setRegionCopyPending(false);
+    if (reqId !== null) {
+      void engineClient.requestCancel(reqId).catch(() => {});
+    }
+  }, []);
+
   useEffect(() => {
+    cancelRegionCopy();
     setRegionCopyMode(false);
-  }, [tab.doc_id]);
+  }, [tab.doc_id, cancelRegionCopy]);
+
+  // Rotating mid-copy invalidates the selection's meaning; cancel it.
+  useEffect(() => {
+    if (regionCopyPendingRef.current) cancelRegionCopy();
+  }, [rotation, cancelRegionCopy]);
+
+  // Esc / toggling the tool off while a copy is in flight cancels it.
+  // (Completion clears pending before leaving the mode, so it is unaffected.)
+  useEffect(() => {
+    if (!regionCopyMode && regionCopyPendingRef.current) cancelRegionCopy();
+  }, [regionCopyMode, cancelRegionCopy]);
+
+  useEffect(
+    () => () => {
+      regionCopyGenRef.current += 1;
+      const reqId = regionCopyReqRef.current;
+      regionCopyReqRef.current = null;
+      if (reqId !== null) {
+        void engineClient.requestCancel(reqId).catch(() => {});
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!regionCopyMode) return undefined;
@@ -529,57 +573,138 @@ export function PdfViewer({
     });
   }, [regionCopyMode]);
 
+  const clipboardImageWriteAvailable = useCallback(
+    () =>
+      typeof ClipboardItem !== 'undefined' &&
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.clipboard) &&
+      typeof navigator.clipboard.write === 'function',
+    [],
+  );
+
+  const handleToggleRegionCopy = useCallback(() => {
+    if (regionCopyMode) {
+      setRegionCopyMode(false);
+      return;
+    }
+    if (regionCopyPendingRef.current) return;
+    if (!detailsReady || !info) {
+      showToast(t('pdf_viewer.region_copy_failed'));
+      return;
+    }
+    if (!canCopyPdfDocument(info.metadata)) {
+      showToast(t('pdf_viewer.region_copy_denied'));
+      return;
+    }
+    if (!clipboardImageWriteAvailable()) {
+      showToast(t('pdf_viewer.region_copy_failed'));
+      return;
+    }
+    setRegionCopyMode(true);
+  }, [regionCopyMode, detailsReady, info, showToast, t, clipboardImageWriteAvailable]);
+
   const handleRegionSelected = useCallback(
     async (pageIndex: number, crop: PdfRenderCrop) => {
-      if (!info) return;
+      if (regionCopyPendingRef.current) return;
+      if (!info || !detailsReady) {
+        showToast(t('pdf_viewer.region_copy_failed'));
+        return;
+      }
       if (!canCopyPdfDocument(info.metadata)) {
         setRegionCopyMode(false);
         showToast(t('pdf_viewer.region_copy_denied'));
         return;
       }
       const metric = info.pages[pageIndex];
-      if (!metric) return;
-      const plan = computeRegionCopyPlan(metric, rotation, crop);
-      if (!plan.ok) {
-        if (plan.reason === 'over_budget') {
-          showToast(t('pdf_viewer.region_copy_over_budget'));
-        }
+      const plan = metric ? computeRegionCopyPlan(metric, rotation, crop) : null;
+      if (!plan || !plan.ok) {
+        showToast(
+          t(
+            plan?.reason === 'over_budget'
+              ? 'pdf_viewer.region_copy_over_budget'
+              : 'pdf_viewer.region_copy_invalid',
+          ),
+        );
         return;
       }
-      setRegionCopyMode(false);
-      const url = buildPdfPageAssetUrl(tab.doc_id, pageIndex, plan.scale, 0, {
+      if (!clipboardImageWriteAvailable()) {
+        showToast(t('pdf_viewer.region_copy_failed'));
+        return;
+      }
+      const gen = regionCopyGenRef.current + 1;
+      regionCopyGenRef.current = gen;
+      const reqId = nextEngineRequestId();
+      regionCopyReqRef.current = reqId;
+      regionCopyPendingRef.current = true;
+      setRegionCopyPending(true);
+      const isCurrent = () => regionCopyGenRef.current === gen;
+      const finish = () => {
+        if (!isCurrent()) return;
+        regionCopyReqRef.current = null;
+        regionCopyPendingRef.current = false;
+        setRegionCopyPending(false);
+        setRegionCopyMode(false);
+      };
+      const url = buildPdfPageAssetUrl(tab.doc_id, pageIndex, plan.scale, reqId, {
         rotation,
         crop,
         lossless: true,
+        purpose: 'region-copy',
       });
       try {
-        const res = await fetch(url);
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!isCurrent()) return;
         if (!res.ok) {
-          notifyBlockedSourceFromResponse(tab.doc_id, res);
-          showToast(t('pdf_viewer.region_copy_failed'));
+          const reason = res.headers?.get?.('x-omniview-error-reason');
+          finish();
+          if (res.status === 403 || reason === 'pdf_copy_restricted') {
+            showToast(t('pdf_viewer.region_copy_denied'));
+          } else if (res.status === 413 || reason === 'pdf_region_over_budget') {
+            showToast(t('pdf_viewer.region_copy_over_budget'));
+          } else {
+            notifyBlockedSourceFromResponse(tab.doc_id, res);
+            showToast(t('pdf_viewer.region_copy_failed'));
+          }
           return;
         }
         const blob = await res.blob();
+        if (!isCurrent()) return;
+        const bytes = new Uint8Array(
+          typeof blob.arrayBuffer === 'function'
+            ? await blob.arrayBuffer()
+            : await new Promise<ArrayBuffer>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result as ArrayBuffer);
+                reader.onerror = () => reject(reader.error);
+                reader.readAsArrayBuffer(blob);
+              }),
+        );
+        if (!isCurrent()) return;
+        const dims = parsePngIhdrDimensions(bytes);
         if (
-          typeof ClipboardItem !== 'undefined' &&
-          navigator.clipboard &&
-          typeof navigator.clipboard.write === 'function'
+          blob.type !== 'image/png' ||
+          !dims ||
+          dims.width > PDF_REGION_MAX_DIM ||
+          dims.height > PDF_REGION_MAX_DIM ||
+          dims.width * dims.height > PDF_REGION_MAX_PIXELS
         ) {
-          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-          showToast(
-            t('pdf_viewer.region_copy_done', {
-              width: plan.outWidth,
-              height: plan.outHeight,
-            }),
-          );
-        } else {
+          finish();
           showToast(t('pdf_viewer.region_copy_failed'));
+          return;
         }
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        if (!isCurrent()) return;
+        finish();
+        showToast(
+          t('pdf_viewer.region_copy_done', { width: dims.width, height: dims.height }),
+        );
       } catch {
+        if (!isCurrent()) return;
+        finish();
         showToast(t('pdf_viewer.region_copy_failed'));
       }
     },
-    [info, rotation, showToast, t, tab.doc_id],
+    [info, detailsReady, rotation, showToast, t, tab.doc_id, clipboardImageWriteAvailable],
   );
 
   const progress = useReadingProgress(tab.doc_id);
@@ -660,6 +785,7 @@ export function PdfViewer({
   const loadInfo = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     cancelPendingDetails();
+    setDetailsReady(false);
     setLoadError(null);
     const useProgressive =
       isTauriRuntime() ||
@@ -670,6 +796,7 @@ export function PdfViewer({
         const res = await engineClient.pdfGetInfo(tab.doc_id);
         if (loadSeqRef.current !== seq) return;
         applyLoadedInfo(res);
+        setDetailsReady(true);
         return;
       }
 
@@ -722,6 +849,7 @@ export function PdfViewer({
         if (details.metadata?.encrypted) {
           useAppStore.getState().markDocProtected(tab.doc_id);
         }
+        setDetailsReady(true);
         setInfo((prev) =>
           prev
             ? {
@@ -980,7 +1108,10 @@ export function PdfViewer({
     docId: tab.doc_id,
     isDocReady,
     info,
-    setInfo,
+    setInfo: ((next: React.SetStateAction<PdfDocumentInfo | null>) => {
+      setInfo(next);
+      setDetailsReady(true);
+    }) as React.Dispatch<React.SetStateAction<PdfDocumentInfo | null>>,
     setCurrentPage,
     currentPageRef,
     sidebar,
@@ -1698,11 +1829,13 @@ export function PdfViewer({
       }
       if (lower === 'h' || e.code === 'KeyH') {
         e.preventDefault();
+        setRegionCopyMode(false);
         setInteractionMode('hand');
         return true;
       }
       if (lower === 'v' || e.code === 'KeyV') {
         e.preventDefault();
+        setRegionCopyMode(false);
         setInteractionMode('select');
         return true;
       }
@@ -2319,7 +2452,7 @@ export function PdfViewer({
         interactionMode={interactionMode}
         onSetInteractionMode={(mode) => { progress.accept(); setRegionCopyMode(false); setInteractionMode(mode); }}
         regionCopyMode={regionCopyMode}
-        onToggleRegionCopy={() => setRegionCopyMode((v) => !v)}
+        onToggleRegionCopy={handleToggleRegionCopy}
         layout={layout}
         isSpreadLayout={isSpreadLayout}
         onSetLayout={(next) => { progress.accept(); setLayout(next); }}
@@ -2817,11 +2950,27 @@ export function PdfViewer({
         }}
       />
 
+      {regionCopyMode && (
+        <div
+          data-testid="pdf-region-copy-badge"
+          role="status"
+          aria-live="polite"
+          className="ov-popover pointer-events-none fixed bottom-20 start-1/2 z-50 -translate-x-1/2 rounded-full px-3 py-1 text-xs font-medium text-[var(--ov-popover-fg)]"
+        >
+          {t(
+            regionCopyPending
+              ? 'pdf_viewer.region_copy_pending'
+              : 'pdf_viewer.region_copy_active',
+          )}
+        </div>
+      )}
+
       {/* Transient Feedback Toast */}
       {toastMessage && (
         <div
           data-testid="pdf-toast"
           role="status"
+          aria-live="polite"
           className="ov-popover pointer-events-none fixed bottom-10 start-1/2 z-50 -translate-x-1/2 rounded-full px-3 py-1 text-xs font-medium text-[var(--ov-popover-fg)]"
         >
           {toastMessage}

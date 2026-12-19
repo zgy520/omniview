@@ -1044,7 +1044,10 @@
     "region_copy_denied": "Kopieren ist durch die PDF-Berechtigungen gesperrt.",
     "region_copy_over_budget": "Auswahl überschreitet das 16-MP-Limit; kleiner ziehen.",
     "region_copy_done": "Bereich kopiert ({width} × {height} px)",
-    "region_copy_failed": "Ausgewählter Bereich konnte nicht kopiert werden."
+    "region_copy_failed": "Ausgewählter Bereich konnte nicht kopiert werden.",
+    "region_copy_invalid": "Auswahl ist zu klein oder ungültig; größeren Bereich ziehen.",
+    "region_copy_active": "Bereich kopieren: Bereich ziehen (Esc zum Abbrechen)",
+    "region_copy_pending": "Bereich wird kopiert…"
   },
   "office_viewer": {
     "loading": "Laden…",

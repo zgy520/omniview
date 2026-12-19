@@ -2390,6 +2390,28 @@ impl PdfViewerSession {
             })
     }
 
+    /// Region-copy raster: bypasses the render LRU entirely (no get, no
+    /// insert, no single-flight) so a copy always reflects the current
+    /// source and never evicts viewport pages.
+    fn render_region_copy(
+        &self,
+        req: PdfRenderRequest,
+        cancel: &CancelToken,
+    ) -> Result<(Arc<[u8]>, &'static str), AppError> {
+        let (bytes, mime) = self.run_with_backend_retry(|backend| {
+            backend.render_page_encoded(
+                req.page_index,
+                req.scale,
+                req.rotation_deg,
+                req.crop,
+                RenderPriority::High,
+                true,
+                cancel,
+            )
+        })?;
+        Ok((Arc::from(bytes), mime))
+    }
+
     /// Cancels any previous prefetch batch for this session and returns a fresh token.
     pub fn reset_prefetch_token(&self) -> CancelToken {
         let mut guard = self
@@ -2968,6 +2990,156 @@ impl PdfSearchDetailedArgs {
     pub const ACTION: &'static str = "pdf.search_detailed";
 }
 
+/// PDF-01 region-copy intent (`purpose=region-copy`): unlike viewport renders,
+/// bad parameters, copy permissions, and the pixel budget are enforced
+/// strictly here — never fail-open to a whole page, never silently downscale.
+pub(crate) const REGION_COPY_MAX_PIXELS: u64 = 16 * 1024 * 1024;
+pub(crate) const REGION_COPY_MAX_DIM: u32 = 4096;
+const PDF_COPY_PERMISSION_BIT: u32 = 0x10;
+
+fn region_copy_error(reason: &'static str) -> AppError {
+    AppError::resource_status_error(reason, true)
+}
+
+pub(crate) fn pdf_copy_allowed(encrypted: bool, permissions: u32) -> bool {
+    !encrypted || permissions & PDF_COPY_PERMISSION_BIT != 0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RegionCopyRequest {
+    pub scale: f32,
+    pub rotation_deg: u16,
+    pub crop: PdfRenderCrop,
+}
+
+/// True when the query carries any `purpose` parameter at all.
+fn query_has_purpose(query: Option<&str>) -> bool {
+    query.is_some_and(|q| {
+        q.split('&')
+            .any(|pair| pair.split_once('=').is_some_and(|(k, _)| k == "purpose"))
+    })
+}
+
+/// Strict parse for region-copy intent. Every parameter must be present,
+/// finite, in range, and unduplicated; unknown keys are rejected so a
+/// malformed request can never degrade into a viewport render.
+pub(crate) fn parse_region_copy_query(query: Option<&str>) -> Result<RegionCopyRequest, AppError> {
+    let invalid = || region_copy_error("pdf_region_invalid_params");
+    let q = query.ok_or_else(invalid)?;
+    let mut seen: Vec<&str> = Vec::new();
+    let mut scale: Option<f32> = None;
+    let mut rotation_deg: u16 = 0;
+    let mut cx: Option<f32> = None;
+    let mut cy: Option<f32> = None;
+    let mut cw: Option<f32> = None;
+    let mut ch: Option<f32> = None;
+    let mut lossless = false;
+    let mut purpose_ok = false;
+    for pair in q.split('&') {
+        if pair.is_empty() {
+            return Err(invalid());
+        }
+        let (k, v) = pair.split_once('=').ok_or_else(invalid)?;
+        if seen.contains(&k) {
+            return Err(invalid());
+        }
+        seen.push(k);
+        let parse_f32 = |raw: &str| -> Result<f32, AppError> {
+            let parsed: f32 = raw.parse().map_err(|_| invalid())?;
+            if parsed.is_finite() {
+                Ok(parsed)
+            } else {
+                Err(invalid())
+            }
+        };
+        match k {
+            "purpose" => {
+                if v != "region-copy" {
+                    return Err(invalid());
+                }
+                purpose_ok = true;
+            }
+            "scale" => scale = Some(parse_f32(v)?),
+            "rot" => {
+                rotation_deg = match v {
+                    "0" => 0,
+                    "90" => 90,
+                    "180" => 180,
+                    "270" => 270,
+                    _ => return Err(invalid()),
+                };
+            }
+            "cx" => cx = Some(parse_f32(v)?),
+            "cy" => cy = Some(parse_f32(v)?),
+            "cw" => cw = Some(parse_f32(v)?),
+            "ch" => ch = Some(parse_f32(v)?),
+            "lossless" => lossless = v == "1" || v.eq_ignore_ascii_case("true"),
+            // Session nonce / cancellable request id travel with every asset URL.
+            "s" | "req" => {}
+            _ => return Err(invalid()),
+        }
+    }
+    let (Some(scale), Some(x), Some(y), Some(w), Some(h)) = (scale, cx, cy, cw, ch) else {
+        return Err(invalid());
+    };
+    if !purpose_ok
+        || !lossless
+        || !(0.2..=8.0).contains(&scale)
+        || !(0.0..=1.0).contains(&x)
+        || !(0.0..=1.0).contains(&y)
+        || w <= 0.0
+        || h <= 0.0
+        || w > 1.0
+        || h > 1.0
+        || x + w > 1.0001
+        || y + h > 1.0001
+    {
+        return Err(invalid());
+    }
+    Ok(RegionCopyRequest {
+        scale,
+        rotation_deg,
+        crop: PdfRenderCrop {
+            x,
+            y,
+            w: w.min(1.0 - x),
+            h: h.min(1.0 - y),
+        },
+    })
+}
+
+/// Output tile size mirroring the FFI math (full page rounds, tile ceils),
+/// refusing anything past the single-side cap or the 16 MP budget.
+pub(crate) fn region_copy_output_dims(
+    metric: &PdfPageMetric,
+    req: &RegionCopyRequest,
+) -> Result<(u32, u32), AppError> {
+    if !metric.width_pt.is_finite()
+        || !metric.height_pt.is_finite()
+        || metric.width_pt <= 0.0
+        || metric.height_pt <= 0.0
+    {
+        return Err(region_copy_error("pdf_region_invalid_params"));
+    }
+    let sideways = req.rotation_deg == 90 || req.rotation_deg == 270;
+    let (width_pt, height_pt) = if sideways {
+        (metric.height_pt, metric.width_pt)
+    } else {
+        (metric.width_pt, metric.height_pt)
+    };
+    let full_w = (width_pt * req.scale).round().max(1.0);
+    let full_h = (height_pt * req.scale).round().max(1.0);
+    let out_w = (req.crop.w * full_w).ceil().max(1.0);
+    let out_h = (req.crop.h * full_h).ceil().max(1.0);
+    if out_w > REGION_COPY_MAX_DIM as f32
+        || out_h > REGION_COPY_MAX_DIM as f32
+        || out_w as u64 * out_h as u64 > REGION_COPY_MAX_PIXELS
+    {
+        return Err(region_copy_error("pdf_region_over_budget"));
+    }
+    Ok((out_w as u32, out_h as u32))
+}
+
 impl AssetProvider for PdfViewerSession {
     fn read_asset(
         &self,
@@ -2985,6 +3157,37 @@ impl AssetProvider for PdfViewerSession {
                 let page_index = page_str
                     .parse::<u32>()
                     .map_err(|_| AppError::invalid_uri(sub_path))?;
+                if query_has_purpose(query) {
+                    let req = parse_region_copy_query(query)?;
+                    // Permissions and page size come from the loaded info
+                    // (building it on first copy), never from the request.
+                    let info = self.info()?;
+                    if !info.plugin_installed {
+                        return Err(AppError::plugin_not_installed(PDFIUM_PLUGIN_ID));
+                    }
+                    if info.password_required
+                        || !pdf_copy_allowed(info.metadata.encrypted, info.metadata.permissions)
+                    {
+                        return Err(region_copy_error("pdf_copy_restricted"));
+                    }
+                    let metric = info
+                        .pages
+                        .get(page_index as usize)
+                        .ok_or_else(|| region_copy_error("pdf_region_invalid_params"))?;
+                    region_copy_output_dims(metric, &req)?;
+                    let (bytes, mime) = self.render_region_copy(
+                        PdfRenderRequest {
+                            page_index,
+                            scale: req.scale,
+                            rotation_deg: req.rotation_deg,
+                            crop: Some(req.crop),
+                            priority: RenderPriority::High,
+                            lossless: true,
+                        },
+                        &ctx.cancel,
+                    )?;
+                    return Ok(AssetPayload::from_arc(bytes, mime));
+                }
                 let mut scale = 1.0f32;
                 let mut rotation_deg = 0u16;
                 let mut cx: Option<f32> = None;
@@ -5065,5 +5268,129 @@ while True:
 
         blocker_gate.wait();
         scheduler.shutdown(false);
+    }
+
+    #[test]
+    fn region_copy_query_is_strict_and_never_fail_open() {
+        let ok = parse_region_copy_query(Some(
+            "scale=4.17&rot=90&cx=0.1000&cy=0.1000&cw=0.4000&ch=0.4000&lossless=1&purpose=region-copy&req=7&s=abc",
+        ))
+        .expect("valid region-copy query");
+        assert_eq!(ok.rotation_deg, 90);
+        assert!((ok.scale - 4.17).abs() < 0.001);
+
+        let reason = |q: Option<&str>| {
+            parse_region_copy_query(q)
+                .unwrap_err()
+                .params
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        };
+        for bad in [
+            // Missing crop member must not degrade to a whole page.
+            "scale=4.17&cx=0.1&cy=0.1&cw=0.4&lossless=1&purpose=region-copy",
+            "scale=NaN&cx=0.1&cy=0.1&cw=0.4&ch=0.4&lossless=1&purpose=region-copy",
+            "scale=inf&cx=0.1&cy=0.1&cw=0.4&ch=0.4&lossless=1&purpose=region-copy",
+            "scale=99&cx=0.1&cy=0.1&cw=0.4&ch=0.4&lossless=1&purpose=region-copy",
+            "scale=4.17&rot=45&cx=0.1&cy=0.1&cw=0.4&ch=0.4&lossless=1&purpose=region-copy",
+            "scale=4.17&cx=-0.1&cy=0.1&cw=0.4&ch=0.4&lossless=1&purpose=region-copy",
+            "scale=4.17&cx=0.8&cy=0.1&cw=0.4&ch=0.4&lossless=1&purpose=region-copy",
+            "scale=4.17&cx=0.1&cy=0.1&cw=0&ch=0.4&lossless=1&purpose=region-copy",
+            "scale=4.17&cx=0.1&cy=0.1&cw=0.4&ch=0.4&purpose=region-copy",
+            "scale=4.17&scale=2&cx=0.1&cy=0.1&cw=0.4&ch=0.4&lossless=1&purpose=region-copy",
+            "scale=4.17&cx=0.1&cy=0.1&cw=0.4&ch=0.4&lossless=1&purpose=other",
+            "scale=4.17&cx=0.1&cy=0.1&cw=0.4&ch=0.4&lossless=1&purpose=region-copy&pri=low",
+        ] {
+            assert_eq!(
+                reason(Some(bad)).as_deref(),
+                Some("pdf_region_invalid_params"),
+                "{bad}"
+            );
+        }
+        assert_eq!(reason(None).as_deref(), Some("pdf_region_invalid_params"));
+    }
+
+    #[test]
+    fn region_copy_budget_refuses_single_side_and_pixel_overflow() {
+        // 20x5 inch page, full-width selection at 300 DPI: 6000x1500 is
+        // inside 16 MP but past the 4096 single-side cap — refuse, no shrink.
+        let metric = PdfPageMetric {
+            page_index: 0,
+            width_pt: 1440.0,
+            height_pt: 360.0,
+            label: None,
+        };
+        let req = RegionCopyRequest {
+            scale: 4.17,
+            rotation_deg: 0,
+            crop: PdfRenderCrop {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+        };
+        let err = region_copy_output_dims(&metric, &req).unwrap_err();
+        assert_eq!(
+            err.params.get("reason").and_then(|v| v.as_str()),
+            Some("pdf_region_over_budget")
+        );
+
+        // Letter half-page at 300 DPI fits; rotation swaps the sides.
+        let letter = PdfPageMetric {
+            page_index: 0,
+            width_pt: 612.0,
+            height_pt: 792.0,
+            label: None,
+        };
+        let half = RegionCopyRequest {
+            crop: PdfRenderCrop {
+                x: 0.0,
+                y: 0.0,
+                w: 0.5,
+                h: 0.5,
+            },
+            ..req
+        };
+        let (w, h) = region_copy_output_dims(&letter, &half).expect("fits");
+        assert!(w <= REGION_COPY_MAX_DIM && h <= REGION_COPY_MAX_DIM);
+        let rotated = RegionCopyRequest {
+            rotation_deg: 90,
+            ..half
+        };
+        let (rw, rh) = region_copy_output_dims(&letter, &rotated).expect("rotated fits");
+        assert_eq!((rw, rh), (h, w));
+
+        // 4096x4096 exactly is 16 MP and allowed; one pixel more is not.
+        let square = PdfPageMetric {
+            page_index: 0,
+            width_pt: 4096.0,
+            height_pt: 4096.0,
+            label: None,
+        };
+        let unit = RegionCopyRequest {
+            scale: 1.0,
+            rotation_deg: 0,
+            crop: PdfRenderCrop {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+        };
+        assert_eq!(
+            region_copy_output_dims(&square, &unit).expect("exact budget"),
+            (4096, 4096)
+        );
+    }
+
+    #[test]
+    fn region_copy_permission_bit_is_enforced() {
+        assert!(pdf_copy_allowed(false, 0));
+        assert!(!pdf_copy_allowed(true, 0));
+        assert!(!pdf_copy_allowed(true, 0x04)); // print only
+        assert!(pdf_copy_allowed(true, 0x10)); // copy
+        assert!(pdf_copy_allowed(true, 0x14));
     }
 }

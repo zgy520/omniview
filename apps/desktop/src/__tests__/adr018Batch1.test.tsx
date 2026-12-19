@@ -6,6 +6,8 @@ import {
   canCopyPdfDocument,
   computeRegionCopyPlan,
   inverseTransformRectForRotation,
+  parsePngIhdrDimensions,
+  PDF_REGION_MAX_DIM,
   transformRectForRotation,
   type PdfRotation,
 } from '../components/pdf/pdfGeometry';
@@ -152,6 +154,58 @@ describe('ADR-018 Batch 1 (JSON-01, PDF-01, EPUB-04)', () => {
     if (okPlan.ok) {
       expect(okPlan.outWidth * okPlan.outHeight).toBeLessThanOrEqual(PDF_REGION_MAX_PIXELS);
     }
+
+    // Unknown metadata fails closed (progressive placeholder must not copy).
+    expect(canCopyPdfDocument(null)).toBe(false);
+    expect(canCopyPdfDocument(undefined)).toBe(false);
+    expect(canCopyPdfDocument({ encrypted: true, permissions: Number.NaN })).toBe(false);
+
+    // 20x5in full selection at 300 DPI is 6000x1500: inside 16 MP but past
+    // the 4096 single-side cap, so it must be refused, not downscaled.
+    const widePlan = computeRegionCopyPlan(
+      { page_index: 0, width_pt: 1440, height_pt: 360, label: null },
+      0,
+      { x: 0, y: 0, w: 1, h: 1 },
+    );
+    expect(widePlan.ok).toBe(false);
+    if (!widePlan.ok) {
+      expect(widePlan.reason).toBe('over_budget');
+      expect(widePlan.estimatedPixels).toBeLessThanOrEqual(PDF_REGION_MAX_PIXELS);
+      // Suggested scale itself respects the single-side cap.
+      expect(1440 * widePlan.suggestedScale).toBeLessThanOrEqual(PDF_REGION_MAX_DIM);
+    }
+
+    // NaN / non-finite inputs are invalid, never planned.
+    for (const bad of [
+      computeRegionCopyPlan(
+        { page_index: 0, width_pt: Number.NaN, height_pt: 792, label: null },
+        0,
+        { x: 0, y: 0, w: 0.5, h: 0.5 },
+      ),
+      computeRegionCopyPlan(
+        { page_index: 0, width_pt: 612, height_pt: 792, label: null },
+        0,
+        { x: 0, y: 0, w: Number.POSITIVE_INFINITY, h: 0.5 },
+      ),
+      computeRegionCopyPlan(
+        { page_index: 0, width_pt: 612, height_pt: 792, label: null },
+        0,
+        { x: 0, y: 0, w: 0.5, h: 0.5 },
+        Number.NaN,
+      ),
+    ]) {
+      expect(bad.ok).toBe(false);
+      if (!bad.ok) expect(bad.reason).toBe('invalid_rect');
+    }
+
+    // PNG IHDR actual dimensions parse; garbage does not.
+    const png = new Uint8Array(24);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    png.set([0x49, 0x48, 0x44, 0x52], 12);
+    new DataView(png.buffer).setUint32(16, 1234);
+    new DataView(png.buffer).setUint32(20, 567);
+    expect(parsePngIhdrDimensions(png)).toEqual({ width: 1234, height: 567 });
+    expect(parsePngIhdrDimensions(new Uint8Array(24))).toBeNull();
 
     // Huge A0 poster full selection at 8x exceeds 16 MP budget.
     const overPlan = computeRegionCopyPlan(

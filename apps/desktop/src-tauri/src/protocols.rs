@@ -1,6 +1,6 @@
 use crate::remote_image::{ensure_remote_image_doc, fetch_allowed_remote_image};
 use crate::state::AppState;
-use omniview_core::{blocked_source_reason, AppError};
+use omniview_core::{exposed_asset_error, AppError};
 use std::sync::Arc;
 use tauri::{http::Response, Manager, UriSchemeContext, UriSchemeResponder};
 
@@ -12,14 +12,14 @@ fn empty_404() -> Response<Vec<u8>> {
 }
 
 /// Asset reads cannot return the structured AppError envelope. Preserve only
-/// the allow-listed blocked-source reason so fetch-based viewers can notify
-/// the external-change registry; all other failures remain an opaque 404.
+/// allow-listed reasons (blocked source 409, PDF region-copy 403/413/400) so
+/// fetch-based viewers can react; all other failures remain an opaque 404.
 fn asset_error_response(err: &AppError) -> Response<Vec<u8>> {
-    let Some(reason) = blocked_source_reason(err) else {
+    let Some((reason, status)) = exposed_asset_error(err) else {
         return empty_404();
     };
     Response::builder()
-        .status(409)
+        .status(status)
         .header("X-Omniview-Error-Reason", reason)
         .header("Access-Control-Allow-Origin", "*")
         .header("Access-Control-Expose-Headers", "X-Omniview-Error-Reason")
@@ -46,7 +46,10 @@ fn has_session_nonce(query: Option<&str>) -> bool {
 
 fn asset_cache_control(path: &str, query: Option<&str>) -> &'static str {
     let trimmed = path.trim_end_matches('/');
-    if trimmed.ends_with("/docx-html")
+    // Region-copy rasters must reflect the current source/permissions.
+    let region_copy = query.is_some_and(|q| q.split('&').any(|pair| pair == "purpose=region-copy"));
+    if region_copy
+        || trimmed.ends_with("/docx-html")
         || trimmed.ends_with("/md-html")
         || trimmed.contains("/csv-window/")
         || !has_session_nonce(query)
@@ -294,6 +297,20 @@ mod tests {
         let resp = asset_error_response(&AppError::resource_status_error("io_error", true));
         assert_eq!(resp.status(), 404);
         assert!(resp.headers().get("x-omniview-error-reason").is_none());
+        for (reason, status) in [
+            ("pdf_copy_restricted", 403),
+            ("pdf_region_over_budget", 413),
+            ("pdf_region_invalid_params", 400),
+        ] {
+            let resp = asset_error_response(&AppError::resource_status_error(reason, true));
+            assert_eq!(resp.status(), status);
+            assert_eq!(
+                resp.headers()
+                    .get("x-omniview-error-reason")
+                    .and_then(|v| v.to_str().ok()),
+                Some(reason)
+            );
+        }
     }
 
     #[test]
@@ -322,6 +339,13 @@ mod tests {
         assert_eq!(
             asset_cache_control("/pdf/1/page/0", Some("scale=1.0&s=nonce1")),
             "private, max-age=300"
+        );
+        assert_eq!(
+            asset_cache_control(
+                "/pdf/1/page/0",
+                Some("scale=4.17&purpose=region-copy&s=nonce1")
+            ),
+            "no-store"
         );
     }
 

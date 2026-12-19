@@ -1044,7 +1044,10 @@
     "region_copy_denied": "この PDF の権限によりコピーが制限されています。",
     "region_copy_over_budget": "選択範囲が 16 MP 上限を超えています。範囲を狭めてください。",
     "region_copy_done": "範囲をコピーしました（{width} × {height} px）",
-    "region_copy_failed": "選択範囲をコピーできませんでした。"
+    "region_copy_failed": "選択範囲をコピーできませんでした。",
+    "region_copy_invalid": "選択範囲が小さすぎるか無効です。範囲を広げてください。",
+    "region_copy_active": "範囲コピー：ドラッグして選択（Esc でキャンセル）",
+    "region_copy_pending": "範囲をコピー中…"
   },
   "office_viewer": {
     "loading": "読み込み中…",

@@ -325,14 +325,20 @@ export function isPdfFastScrolling(state: PdfScrollMotionState, nowMs: number): 
 
 /** ADR-018 hard pixel budget for PDF rectangular high-res region copy (16 MP = 64 MiB BGRA). */
 export const PDF_REGION_MAX_PIXELS = 16 * 1024 * 1024;
+/** Backend bitmap single-side cap; a region wider/taller than this must be refused, never downscaled. */
+export const PDF_REGION_MAX_DIM = 4096;
 export const PDF_REGION_DEFAULT_DPI = 300;
 export const PDF_REGION_DEFAULT_SCALE = PDF_REGION_DEFAULT_DPI / 72;
 
+/** Fail-closed: unknown metadata/permissions (e.g. progressive placeholder) cannot copy. */
 export function canCopyPdfDocument(
   metadata: { encrypted?: boolean; permissions?: number } | null | undefined,
 ): boolean {
-  if (!metadata || !metadata.encrypted) return true;
-  if (typeof metadata.permissions !== 'number') return false;
+  if (!metadata) return false;
+  if (!metadata.encrypted) return true;
+  if (typeof metadata.permissions !== 'number' || !Number.isFinite(metadata.permissions)) {
+    return false;
+  }
   return (metadata.permissions & 0x10) !== 0;
 }
 
@@ -359,7 +365,6 @@ export type PdfRegionCopyPlan =
       scale: number;
       outWidth: number;
       outHeight: number;
-      logicalCrop: PdfRenderCrop;
     }
   | {
       ok: false;
@@ -369,47 +374,90 @@ export type PdfRegionCopyPlan =
       suggestedScale: number;
     };
 
+const invalidPlan = (): PdfRegionCopyPlan => ({
+  ok: false,
+  reason: 'invalid_rect',
+  estimatedPixels: 0,
+  maxPixels: PDF_REGION_MAX_PIXELS,
+  suggestedScale: 1,
+});
+
 export function computeRegionCopyPlan(
   metric: PdfPageMetric,
   rotation: PdfRotation,
   crop: PdfRenderCrop,
   requestedScale = PDF_REGION_DEFAULT_SCALE,
 ): PdfRegionCopyPlan {
-  const x = Math.min(1, Math.max(0, crop.x));
-  const y = Math.min(1, Math.max(0, crop.y));
-  const w = Math.min(1 - x, Math.max(0, crop.w));
-  const h = Math.min(1 - y, Math.max(0, crop.h));
-  if (w < 0.005 || h < 0.005 || metric.width_pt <= 0 || metric.height_pt <= 0) {
-    return {
-      ok: false,
-      reason: 'invalid_rect',
-      estimatedPixels: 0,
-      maxPixels: PDF_REGION_MAX_PIXELS,
-      suggestedScale: 1,
-    };
+  const values = [
+    metric?.width_pt,
+    metric?.height_pt,
+    crop?.x,
+    crop?.y,
+    crop?.w,
+    crop?.h,
+    requestedScale,
+  ];
+  if (
+    !metric ||
+    !crop ||
+    values.some((v) => typeof v !== 'number' || !Number.isFinite(v)) ||
+    ![0, 90, 180, 270].includes(rotation) ||
+    metric.width_pt <= 0 ||
+    metric.height_pt <= 0 ||
+    crop.x < 0 ||
+    crop.y < 0 ||
+    crop.w <= 0 ||
+    crop.h <= 0 ||
+    crop.x + crop.w > 1.0001 ||
+    crop.y + crop.h > 1.0001
+  ) {
+    return invalidPlan();
   }
-  const scale = Math.min(8, Math.max(0.2, requestedScale));
+  // Budget at the exact 2-decimal scale that travels in the asset URL.
+  const scale = Number(Math.min(8, Math.max(0.2, requestedScale)).toFixed(2));
   const { widthPt, heightPt } = getRotatedPagePts(metric, rotation);
-  const outWidth = Math.max(1, Math.round(widthPt * w * scale));
-  const outHeight = Math.max(1, Math.round(heightPt * h * scale));
+  // Mirror the backend tile math: full page rounds, cropped tile ceils.
+  const outWidth = Math.max(1, Math.ceil(Math.min(1, crop.w) * Math.round(widthPt * scale)));
+  const outHeight = Math.max(1, Math.ceil(Math.min(1, crop.h) * Math.round(heightPt * scale)));
   const estimatedPixels = outWidth * outHeight;
-  if (estimatedPixels > PDF_REGION_MAX_PIXELS) {
-    const suggestedScale = Number(
-      Math.max(0.2, scale * Math.sqrt(PDF_REGION_MAX_PIXELS / estimatedPixels)).toFixed(2),
+  if (
+    outWidth > PDF_REGION_MAX_DIM ||
+    outHeight > PDF_REGION_MAX_DIM ||
+    estimatedPixels > PDF_REGION_MAX_PIXELS
+  ) {
+    const factor = Math.min(
+      Math.sqrt(PDF_REGION_MAX_PIXELS / estimatedPixels),
+      PDF_REGION_MAX_DIM / outWidth,
+      PDF_REGION_MAX_DIM / outHeight,
     );
     return {
       ok: false,
       reason: 'over_budget',
       estimatedPixels,
       maxPixels: PDF_REGION_MAX_PIXELS,
-      suggestedScale,
+      // Floor so the suggestion itself stays inside every budget.
+      suggestedScale: Math.max(0.01, Math.floor(scale * factor * 100) / 100),
     };
   }
   return {
     ok: true,
-    scale: Number(scale.toFixed(2)),
+    scale,
     outWidth,
     outHeight,
-    logicalCrop: inverseTransformRectForRotation({ x, y, w, h }, rotation),
   };
+}
+
+/** Actual PNG dimensions from the IHDR chunk; null for non-PNG/truncated bytes. */
+export function parsePngIhdrDimensions(
+  bytes: Uint8Array,
+): { width: number; height: number } | null {
+  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length < 24 || signature.some((b, i) => bytes[i] !== b)) return null;
+  // IHDR chunk type at offset 12, width/height big-endian at 16/20.
+  if (String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]) !== 'IHDR') return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  if (width === 0 || height === 0) return null;
+  return { width, height };
 }

@@ -256,6 +256,27 @@ pub fn is_blocked_source_error(err: &AppError) -> bool {
     blocked_source_reason(err).is_some()
 }
 
+/// Allow-listed asset-protocol errors: `(reason, HTTP status)`. Blocked-source
+/// reasons keep 409; PDF region-copy intent failures are distinguishable so
+/// the viewer can show denied / over-budget / invalid instead of opaque 404.
+/// Arbitrary error params must never cross this boundary.
+pub fn exposed_asset_error(err: &AppError) -> Option<(&'static str, u16)> {
+    let reason = err.params.get("reason").and_then(|v| v.as_str())?;
+    if let Some(blocked) = BLOCKED_SOURCE_REASONS
+        .iter()
+        .copied()
+        .find(|c| *c == reason)
+    {
+        return Some((blocked, 409));
+    }
+    match reason {
+        "pdf_copy_restricted" => Some(("pdf_copy_restricted", 403)),
+        "pdf_region_over_budget" => Some(("pdf_region_over_budget", 413)),
+        "pdf_region_invalid_params" => Some(("pdf_region_invalid_params", 400)),
+        _ => None,
+    }
+}
+
 /// Verifies that `current` can safely continue the adopted `baseline`.
 ///
 /// This is a continuous-read permission check, not merely a difference
@@ -638,6 +659,16 @@ mod tests {
             let err = AppError::resource_status_error(reason, true);
             assert_eq!(blocked_source_reason(&err), None);
             assert!(!is_blocked_source_error(&err));
+            assert_eq!(exposed_asset_error(&err), None);
+        }
+        for (reason, status) in [
+            ("source_changed", 409),
+            ("pdf_copy_restricted", 403),
+            ("pdf_region_over_budget", 413),
+            ("pdf_region_invalid_params", 400),
+        ] {
+            let err = AppError::resource_status_error(reason, true);
+            assert_eq!(exposed_asset_error(&err), Some((reason, status)));
         }
     }
 }

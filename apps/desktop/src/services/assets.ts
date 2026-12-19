@@ -17,6 +17,8 @@ export interface PdfPageAssetOptions {
   crop?: PdfRenderCrop | null;
   priority?: PdfRenderPriority;
   lossless?: boolean;
+  /** `region-copy` opts into strict backend permission/budget enforcement. */
+  purpose?: 'region-copy';
 }
 
 export function buildPdfPageAssetUrl(
@@ -45,6 +47,9 @@ export function buildPdfPageAssetUrl(
   }
   if (options?.lossless) {
     params.push('lossless=1');
+  }
+  if (options?.purpose) {
+    params.push(`purpose=${options.purpose}`);
   }
   if (requestId > 0) {
     params.push(`req=${requestId}`);

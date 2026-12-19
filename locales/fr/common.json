@@ -1044,7 +1044,10 @@
     "region_copy_denied": "La copie est restreinte par les droits de ce PDF.",
     "region_copy_over_budget": "La sélection dépasse la limite de 16 MP ; réduisez la zone.",
     "region_copy_done": "Zone copiée ({width} × {height} px)",
-    "region_copy_failed": "Impossible de copier la zone sélectionnée."
+    "region_copy_failed": "Impossible de copier la zone sélectionnée.",
+    "region_copy_invalid": "Sélection trop petite ou invalide ; agrandissez la zone.",
+    "region_copy_active": "Copie de zone : faites glisser pour sélectionner (Échap pour annuler)",
+    "region_copy_pending": "Copie de la zone…"
   },
   "office_viewer": {
     "loading": "Chargement…",

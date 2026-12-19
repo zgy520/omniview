@@ -1044,7 +1044,10 @@
     "region_copy_denied": "Copying is restricted by this PDF’s permissions.",
     "region_copy_over_budget": "Selection exceeds the 16 MP limit; drag a smaller area.",
     "region_copy_done": "Copied region ({width} × {height} px)",
-    "region_copy_failed": "Could not copy the selected region."
+    "region_copy_failed": "Could not copy the selected region.",
+    "region_copy_invalid": "Selection is too small or invalid; drag a larger area.",
+    "region_copy_active": "Region copy: drag to select an area (Esc to cancel)",
+    "region_copy_pending": "Copying region…"
   },
   "office_viewer": {
     "loading": "Loading…",

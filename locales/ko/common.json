@@ -1044,7 +1044,10 @@
     "region_copy_denied": "이 PDF 권한에서는 복사가 제한됩니다.",
     "region_copy_over_budget": "선택 영역이 16 MP 한도를 초과했습니다. 더 작게 선택하세요.",
     "region_copy_done": "영역을 복사했습니다 ({width} × {height} px)",
-    "region_copy_failed": "선택 영역을 복사하지 못했습니다."
+    "region_copy_failed": "선택 영역을 복사하지 못했습니다.",
+    "region_copy_invalid": "선택 영역이 너무 작거나 잘못되었습니다. 더 크게 선택하세요.",
+    "region_copy_active": "영역 복사: 드래그하여 선택(Esc 취소)",
+    "region_copy_pending": "영역 복사 중…"
   },
   "office_viewer": {
     "loading": "불러오는 중…",

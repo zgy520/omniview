@@ -1044,7 +1044,10 @@
     "region_copy_denied": "此 PDF 权限禁止复制内容。",
     "region_copy_over_budget": "所选区域超过 1600 万像素上限，请缩小范围。",
     "region_copy_done": "已复制选区（{width} × {height} px）",
-    "region_copy_failed": "复制所选区域失败。"
+    "region_copy_failed": "复制所选区域失败。",
+    "region_copy_invalid": "选区太小或无效，请拖选更大的区域。",
+    "region_copy_active": "高清框选复制：拖选区域（Esc 取消）",
+    "region_copy_pending": "正在复制选区…"
   },
   "office_viewer": {
     "loading": "正在加载…",
