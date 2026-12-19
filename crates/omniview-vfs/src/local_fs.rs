@@ -1,6 +1,7 @@
 use omniview_core::{
-    AppError, CancelToken, DirChild, DirScan, LiveResourceStat, ReadSeek, ResourceHandle,
-    ResourceKind, ResourceUri, VfsEntry, VfsProvider,
+    AppError, CancelToken, DirChild, DirScan, LiveResourceStat, ObjectIdentity, ObservationScope,
+    ReadSeek, ResourceAvailability, ResourceHandle, ResourceKind, ResourceObservation,
+    ResourceStatusCapabilities, ResourceUri, VfsEntry, VfsProvider,
 };
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -8,8 +9,12 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 use url::Url;
+
+/// Optional platform hook returning a comparable [`ObjectIdentity`] for an already-opened file.
+pub type FileIdentityProbe = Arc<dyn Fn(&File) -> Option<ObjectIdentity> + Send + Sync>;
 
 /// Maximum entries returned by one `list_dir` call: the first ones in name order.
 /// Bounds the memory one listing can hold (a few hundred bytes per entry).
@@ -264,10 +269,93 @@ fn map_io_err(uri: &ResourceUri, err: io::Error) -> AppError {
     }
 }
 
+fn metadata_timestamps(meta: &fs::Metadata) -> (Option<u128>, Option<u128>) {
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    let created = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    (modified, created)
+}
+
+fn is_sharing_violation(err: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(err.raw_os_error(), Some(32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+fn classify_metadata_error(path: &Path, err: &io::Error) -> ResourceAvailability {
+    if is_sharing_violation(err) {
+        return ResourceAvailability::TemporarilyUnavailable;
+    }
+    match err.kind() {
+        io::ErrorKind::PermissionDenied => ResourceAvailability::AccessDenied,
+        io::ErrorKind::NotFound => {
+            #[cfg(windows)]
+            if err.raw_os_error() == Some(3) {
+                // ERROR_PATH_NOT_FOUND covers both missing parent directories and unmounted drives.
+                return ResourceAvailability::Unknown;
+            }
+            if path.parent().is_some_and(Path::is_dir) {
+                ResourceAvailability::Missing
+            } else {
+                ResourceAvailability::Unknown
+            }
+        }
+        _ => ResourceAvailability::Unknown,
+    }
+}
+
+fn map_observed_open_error(err: &io::Error) -> AppError {
+    if is_sharing_violation(err) {
+        return AppError::resource_status_error("sharing_violation", true);
+    }
+    match err.kind() {
+        io::ErrorKind::PermissionDenied => AppError::resource_status_error("access_denied", true),
+        io::ErrorKind::NotFound => AppError::resource_status_error("missing", true),
+        _ => AppError::resource_status_error("io_error", true),
+    }
+}
+
 pub struct LocalFileHandle {
     uri: ResourceUri,
     path: PathBuf,
     size_bytes: Option<u64>,
+    identity_probe: Option<FileIdentityProbe>,
+}
+
+impl LocalFileHandle {
+    fn observation_from_meta(
+        &self,
+        scope: ObservationScope,
+        meta: &fs::Metadata,
+        object_identity: Option<ObjectIdentity>,
+        read_access: ResourceAvailability,
+    ) -> ResourceObservation {
+        let (modified_unix_nanos, created_unix_nanos) = metadata_timestamps(meta);
+        ResourceObservation {
+            scope,
+            availability: ResourceAvailability::Available,
+            read_access,
+            size_bytes: Some(meta.len()),
+            modified_unix_nanos,
+            created_unix_nanos,
+            object_identity,
+            source_revision: None,
+            capabilities: self.status_capabilities(),
+        }
+    }
 }
 
 impl ResourceHandle for LocalFileHandle {
@@ -295,26 +383,118 @@ impl ResourceHandle for LocalFileHandle {
 
     fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> {
         let meta = fs::metadata(&self.path).map_err(|e| map_io_err(&self.uri, e))?;
-        let modified_unix_nanos = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos());
-        let created_unix_nanos = meta
-            .created()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos());
+        let (modified_unix_nanos, created_unix_nanos) = metadata_timestamps(&meta);
         Ok(Some(LiveResourceStat {
             size_bytes: meta.len(),
             modified_unix_nanos,
             created_unix_nanos,
         }))
     }
+
+    fn status_capabilities(&self) -> ResourceStatusCapabilities {
+        ResourceStatusCapabilities {
+            live_stat: true,
+            immutable_snapshot: false,
+            bounded_sampling: true,
+            object_identity: self.identity_probe.is_some(),
+            source_revision: false,
+        }
+    }
+
+    fn observe_status(&self, cancel: &CancelToken) -> Result<ResourceObservation, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::resource_status_error("cancelled", true));
+        }
+        let caps = self.status_capabilities();
+        let meta = match fs::metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(err) => {
+                let availability = classify_metadata_error(&self.path, &err);
+                return Ok(ResourceObservation::unavailable(
+                    availability,
+                    ResourceAvailability::Unknown,
+                    caps,
+                ));
+            }
+        };
+        if cancel.is_cancelled() {
+            return Err(AppError::resource_status_error("cancelled", true));
+        }
+        if let Some(probe) = &self.identity_probe {
+            match open_shared_readonly_file(&self.path) {
+                Ok(file) => {
+                    let opened_meta = file.metadata().unwrap_or(meta);
+                    let identity = probe(&file);
+                    // Drop the handle immediately; never retain OS handles for status queries.
+                    drop(file);
+                    return Ok(self.observation_from_meta(
+                        ObservationScope::OpenedObject,
+                        &opened_meta,
+                        identity,
+                        ResourceAvailability::Unknown,
+                    ));
+                }
+                Err(err) => {
+                    let read_access = if is_sharing_violation(&err) {
+                        ResourceAvailability::TemporarilyUnavailable
+                    } else if err.kind() == io::ErrorKind::PermissionDenied {
+                        ResourceAvailability::AccessDenied
+                    } else {
+                        ResourceAvailability::Unknown
+                    };
+                    return Ok(self.observation_from_meta(
+                        ObservationScope::CurrentAddress,
+                        &meta,
+                        None,
+                        read_access,
+                    ));
+                }
+            }
+        }
+        Ok(self.observation_from_meta(
+            ObservationScope::CurrentAddress,
+            &meta,
+            None,
+            ResourceAvailability::Unknown,
+        ))
+    }
+
+    fn open_seekable_reader_observed(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(Box<dyn ReadSeek + Send>, ResourceObservation), AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::resource_status_error("cancelled", true));
+        }
+        let file =
+            open_shared_readonly_file(&self.path).map_err(|e| map_observed_open_error(&e))?;
+        let meta = file.metadata().map_err(|e| map_observed_open_error(&e))?;
+        let identity = self.identity_probe.as_ref().and_then(|probe| probe(&file));
+        let obs = self.observation_from_meta(
+            ObservationScope::OpenedObject,
+            &meta,
+            identity,
+            ResourceAvailability::Unknown,
+        );
+        Ok((Box::new(file), obs))
+    }
 }
 
-#[derive(Debug, Default)]
-pub struct LocalFsProvider;
+#[derive(Default)]
+pub struct LocalFsProvider {
+    identity_probe: Option<FileIdentityProbe>,
+}
+
+impl LocalFsProvider {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_identity_probe(mut self, probe: FileIdentityProbe) -> Self {
+        self.identity_probe = Some(probe);
+        self
+    }
+}
 
 impl VfsProvider for LocalFsProvider {
     fn scheme(&self) -> &'static str {
@@ -487,6 +667,7 @@ impl VfsProvider for LocalFsProvider {
             uri: uri_of_canonical(&path, false)?,
             path,
             size_bytes: Some(meta.len()),
+            identity_probe: self.identity_probe.clone(),
         }))
     }
 
@@ -516,6 +697,7 @@ impl VfsProvider for LocalFsProvider {
             uri: uri_of_canonical(&target, false)?,
             path: target,
             size_bytes: Some(meta.len()),
+            identity_probe: self.identity_probe.clone(),
         }))
     }
 }
@@ -538,7 +720,7 @@ mod tests {
         let expected_path = canonicalize_existing(&file_path).expect("canonical temp path");
         assert_eq!(back, expected_path);
 
-        let provider = LocalFsProvider;
+        let provider = LocalFsProvider::default();
         let entry = provider.stat(&uri).expect("stat file");
         assert_eq!(entry.size_bytes, Some(14));
 
@@ -614,7 +796,7 @@ mod tests {
         let file_uri = uri_from_local_path(&file).unwrap();
         let dir_uri = uri_from_local_path(&dir).unwrap();
 
-        let provider = LocalFsProvider;
+        let provider = LocalFsProvider::default();
         let err = match provider.open_read_within(&file_uri, &file_uri) {
             Ok(_) => panic!("file base must be rejected"),
             Err(e) => e,
@@ -692,7 +874,7 @@ mod tests {
         }
         fs::create_dir(dir.join("sub dir")).unwrap();
 
-        let provider = LocalFsProvider;
+        let provider = LocalFsProvider::default();
         let dir_uri = uri_from_local_path(&dir).unwrap();
         let listed = provider.list_dir(&dir_uri).unwrap();
         assert_eq!(listed.len(), files.len() + 1);
@@ -749,7 +931,7 @@ mod tests {
 
     fn scan(dir_uri: &ResourceUri, max_children: usize) -> (Vec<Scanned>, bool) {
         let mut seen = Vec::new();
-        let outcome = LocalFsProvider
+        let outcome = LocalFsProvider::default()
             .scan_dir(dir_uri, max_children, &CancelToken::new(), &mut |child| {
                 seen.push(Scanned {
                     name: child.name.to_string(),
@@ -773,7 +955,7 @@ mod tests {
             fs::write(dir.join(name), vec![b'x'; i + 1]).unwrap();
         }
         fs::create_dir(dir.join("sub dir")).unwrap();
-        let provider = LocalFsProvider;
+        let provider = LocalFsProvider::default();
         let dir_uri = uri_from_local_path(&dir).unwrap();
 
         // Everything a listing has, with the same kinds, sizes and times; in no promised order.
@@ -840,7 +1022,7 @@ mod tests {
             fs::write(dir.join(name), b"x").unwrap();
         }
         fs::create_dir(dir.join("sub dir")).unwrap();
-        let provider = LocalFsProvider;
+        let provider = LocalFsProvider::default();
         let dir_uri = uri_from_local_path(&dir).unwrap();
         let listed = provider.list_dir(&dir_uri).unwrap();
 
@@ -909,7 +1091,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, docs.join("alias.txt")).unwrap();
         std::os::unix::fs::symlink(&secret, docs.join("escape.txt")).unwrap();
 
-        let provider = LocalFsProvider;
+        let provider = LocalFsProvider::default();
         let real_uri = uri_from_local_path(&real).unwrap();
         let alias_uri = uri_from_local_path(&docs.join("alias.txt")).unwrap();
         assert_eq!(real_uri, alias_uri, "aliases share one identity URI");

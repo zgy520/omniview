@@ -4521,7 +4521,7 @@ fn run_w4_text_full_scan_bench(parallel: bool) {
         .map(PathBuf::from)
         .unwrap_or_else(|_| ws_root.join("tests/.generated/bench/w4_256mb.log"));
     let uri = uri_from_local_path(&path).expect("bench text uri");
-    let vfs = LocalFsProvider;
+    let vfs = LocalFsProvider::default();
     let handle = vfs.open_read(&uri).expect("open bench text");
     let size_bytes = handle.size_bytes().expect("bench text size");
     let sink = CountSink(std::sync::atomic::AtomicUsize::new(0));
@@ -4649,7 +4649,7 @@ fn bench_t1_sparse_first_hit() {
     }
 
     let uri = uri_from_local_path(&fixture_path).expect("fixture uri");
-    let vfs = LocalFsProvider;
+    let vfs = LocalFsProvider::default();
     let handle = vfs.open_read(&uri).expect("open sparse bench text");
     let run_mode = |parallel: bool, use_regex: bool, label: &str| -> serde_json::Value {
         let mut first_ms_samples = Vec::new();

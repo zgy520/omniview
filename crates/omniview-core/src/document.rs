@@ -1,6 +1,7 @@
 use crate::anchor::AnchorCoordinate;
 use crate::error::AppError;
 use crate::event::{CancelToken, EventSink};
+use crate::resource_status::{ResourceObservation, ResourceStatusCapabilities};
 use crate::uri::ResourceUri;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -116,6 +117,31 @@ pub trait ResourceHandle: Send + Sync {
             modified_unix_nanos: None,
             created_unix_nanos: None,
         }))
+    }
+    /// Observation capabilities supported by this resource handle.
+    fn status_capabilities(&self) -> ResourceStatusCapabilities {
+        ResourceStatusCapabilities::default()
+    }
+    /// Observes live resource metadata without reading content bytes.
+    /// The conservative default returns only a cached size and never claims liveness.
+    fn observe_status(&self, cancel: &CancelToken) -> Result<ResourceObservation, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::resource_status_error("cancelled", true));
+        }
+        Ok(ResourceObservation::cached_only(self.size_bytes()))
+    }
+    /// Opens a seekable reader together with observation facts taken from the same opened
+    /// object, preventing address-replacement races between metadata and read bytes.
+    fn open_seekable_reader_observed(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(Box<dyn ReadSeek + Send>, ResourceObservation), AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::resource_status_error("cancelled", true));
+        }
+        let reader = self.open_seekable_reader()?;
+        let obs = self.observe_status(cancel)?;
+        Ok((reader, obs))
     }
 }
 

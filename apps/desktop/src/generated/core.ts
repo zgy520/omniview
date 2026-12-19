@@ -32,7 +32,29 @@ export type DocOpenResponse = { doc_id: number, file_id: string, uri: string, vi
 
 export type DocGetIdentityArgs = { docId: number, };
 
+export type DocGetResourceStatusArgs = { docId: number, requestId: number, };
+
 export type DocIdentity = { doc_id: number, file_id: string, canonical_key: string, };
+
+export type ResourceAvailability = "available" | "missing" | "access_denied" | "temporarily_unavailable" | "unsupported" | "unknown";
+
+export type ResourceChange = "no_change_observed" | "modified" | "replaced" | "metadata_changed" | "indeterminate";
+
+export type ResourceStatusCapabilities = { live_stat: boolean, immutable_snapshot: boolean, bounded_sampling: boolean, object_identity: boolean, source_revision: boolean, };
+
+export type ResourceStatus = { doc_id: number, content_generation: number, availability: ResourceAvailability, read_access: ResourceAvailability,
+/**
+ * Observed byte count, or `null` when unknown or above JS safe integer precision.
+ */
+size_bytes: number | null,
+/**
+ * Observed UTC Unix milliseconds, or `null` when unknown or outside JS safe integer range.
+ */
+modified_at: number | null,
+/**
+ * Observed UTC Unix milliseconds, or `null` when unknown or outside JS safe integer range.
+ */
+created_at: number | null, capabilities: ResourceStatusCapabilities, change: ResourceChange, continuity_verified: boolean, };
 
 export type EngineEvent = { "event": "search_hit_batch", request_id: number, doc_id: number, anchors: Array<AnchorCoordinate>, } | { "event": "plugin_download_progress", plugin_id: string, received_bytes: number, total_bytes: number | null, } | { "event": "hash_computed", doc_id: number, file_id: string, canonical_key: string,
 /**
@@ -95,6 +117,7 @@ export type CoreCommandMap = {
   "workspace_save": { request: WorkspaceSaveArgs; response: boolean };
   "doc_open": { request: DocOpenArgs; response: DocOpenResponse };
   "doc_get_identity": { request: DocGetIdentityArgs; response: DocIdentity | null };
+  "doc_get_resource_status": { request: DocGetResourceStatusArgs; response: ResourceStatus };
   "doc_set_active": { request: DocSetActiveArgs; response: null };
   "doc_close": { request: DocCloseArgs; response: null };
   "doc_begin_reading_epoch": { request: undefined; response: number };
@@ -122,6 +145,7 @@ export const CORE_COMMANDS = {
   workspaceSave: "workspace_save",
   docOpen: "doc_open",
   docGetIdentity: "doc_get_identity",
+  docGetResourceStatus: "doc_get_resource_status",
   docInvoke: "doc_invoke",
   providerInvoke: "provider_invoke",
   docSetActive: "doc_set_active",

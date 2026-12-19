@@ -1,0 +1,250 @@
+use serde::{Deserialize, Serialize};
+
+/// Largest integer represented exactly as an IEEE-754 double (`2^53 - 1`).
+pub const JS_MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
+
+/// Availability of metadata observation or content read access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceAvailability {
+    Available,
+    Missing,
+    AccessDenied,
+    TemporarilyUnavailable,
+    Unsupported,
+    Unknown,
+}
+
+/// Difference conclusion relative to the session's adopted baseline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceChange {
+    NoChangeObserved,
+    Modified,
+    Replaced,
+    MetadataChanged,
+    Indeterminate,
+}
+
+/// Capabilities declared by a resource source for status observation.
+/// Describes support only, not whether evidence was captured in a given call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ResourceStatusCapabilities {
+    pub live_stat: bool,
+    pub immutable_snapshot: bool,
+    pub bounded_sampling: bool,
+    pub object_identity: bool,
+    pub source_revision: bool,
+}
+
+/// Read-only status observation returned across engine/IPC boundaries.
+/// Never contains native handles, raw OS paths, object identifiers, or system error strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ResourceStatus {
+    pub doc_id: u64,
+    pub content_generation: u64,
+    pub availability: ResourceAvailability,
+    pub read_access: ResourceAvailability,
+    /// Observed byte count, or `null` when unknown or above JS safe integer precision.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number | null"))]
+    pub size_bytes: Option<u64>,
+    /// Observed UTC Unix milliseconds, or `null` when unknown or outside JS safe integer range.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number | null"))]
+    pub modified_at: Option<i64>,
+    /// Observed UTC Unix milliseconds, or `null` when unknown or outside JS safe integer range.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number | null"))]
+    pub created_at: Option<i64>,
+    pub capabilities: ResourceStatusCapabilities,
+    pub change: ResourceChange,
+    pub continuity_verified: bool,
+}
+
+/// What object a metadata/identity observation describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservationScope {
+    /// Fresh lookup at the canonical resource address.
+    CurrentAddress,
+    /// Facts taken directly from the opened file object/descriptor.
+    OpenedObject,
+    /// Self-contained immutable snapshot (no separate mutable disk target).
+    ImmutableSnapshot,
+    /// Cached value captured earlier (not a live observation).
+    Cached,
+}
+
+/// Source-scoped identity of an underlying storage object (internal to Core/VFS/Engine).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectIdentity {
+    pub scope: String,
+    pub key: Vec<u8>,
+}
+
+impl ObjectIdentity {
+    /// Returns `Some(true/false)` only when both identities share the same comparable scope.
+    pub fn same_object(&self, other: &Self) -> Option<bool> {
+        if self.scope != other.scope
+            || self.scope.is_empty()
+            || self.key.is_empty()
+            || other.key.is_empty()
+        {
+            return None;
+        }
+        Some(self.key == other.key)
+    }
+}
+
+/// Source-provided content revision proof (internal to Core/VFS/Engine).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRevision {
+    pub scope: String,
+    pub token: Vec<u8>,
+    /// True only when the source guarantees identical revision implies identical bytes.
+    pub proves_bytes_unchanged: bool,
+}
+
+impl SourceRevision {
+    /// Returns `Some(true/false)` only when both revisions share a scope and guarantee byte identity.
+    pub fn same_content(&self, other: &Self) -> Option<bool> {
+        if !self.proves_bytes_unchanged
+            || !other.proves_bytes_unchanged
+            || self.scope != other.scope
+            || self.scope.is_empty()
+            || self.token.is_empty()
+            || other.token.is_empty()
+        {
+            return None;
+        }
+        Some(self.token == other.token)
+    }
+}
+
+/// Internal structured observation produced by a VFS handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceObservation {
+    pub scope: ObservationScope,
+    pub availability: ResourceAvailability,
+    pub read_access: ResourceAvailability,
+    pub size_bytes: Option<u64>,
+    pub modified_unix_nanos: Option<u128>,
+    pub created_unix_nanos: Option<u128>,
+    pub object_identity: Option<ObjectIdentity>,
+    pub source_revision: Option<SourceRevision>,
+    pub capabilities: ResourceStatusCapabilities,
+}
+
+impl ResourceObservation {
+    /// Conservative fallback when a handle only knows a cached size from open time.
+    pub fn cached_only(size_bytes: Option<u64>) -> Self {
+        Self {
+            scope: ObservationScope::Cached,
+            availability: ResourceAvailability::Unsupported,
+            read_access: ResourceAvailability::Unknown,
+            size_bytes,
+            modified_unix_nanos: None,
+            created_unix_nanos: None,
+            object_identity: None,
+            source_revision: None,
+            capabilities: ResourceStatusCapabilities::default(),
+        }
+    }
+
+    /// Observation representing an unavailable metadata lookup.
+    pub fn unavailable(
+        availability: ResourceAvailability,
+        read_access: ResourceAvailability,
+        capabilities: ResourceStatusCapabilities,
+    ) -> Self {
+        Self {
+            scope: ObservationScope::CurrentAddress,
+            availability,
+            read_access,
+            size_bytes: None,
+            modified_unix_nanos: None,
+            created_unix_nanos: None,
+            object_identity: None,
+            source_revision: None,
+            capabilities,
+        }
+    }
+}
+
+/// Clamps an optional byte count to JS safe integer precision (`None` if unknown or too large).
+pub fn to_safe_size(size_bytes: Option<u64>) -> Option<u64> {
+    size_bytes.filter(|&n| n <= JS_MAX_SAFE_INTEGER)
+}
+
+/// Converts optional UTC Unix nanoseconds to safe-integer UTC Unix milliseconds.
+pub fn nanos_to_safe_unix_ms(nanos: Option<u128>) -> Option<i64> {
+    let ms = nanos? / 1_000_000;
+    if ms > JS_MAX_SAFE_INTEGER as u128 {
+        return None;
+    }
+    Some(ms as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_numeric_conversions_drop_values_above_js_safe_range() {
+        assert_eq!(to_safe_size(Some(0)), Some(0));
+        assert_eq!(
+            to_safe_size(Some(JS_MAX_SAFE_INTEGER)),
+            Some(JS_MAX_SAFE_INTEGER)
+        );
+        assert_eq!(to_safe_size(Some(JS_MAX_SAFE_INTEGER + 1)), None);
+        assert_eq!(to_safe_size(None), None);
+
+        assert_eq!(
+            nanos_to_safe_unix_ms(Some(1_700_000_000_123_999_999)),
+            Some(1_700_000_000_123)
+        );
+        assert_eq!(
+            nanos_to_safe_unix_ms(Some((JS_MAX_SAFE_INTEGER as u128 + 1) * 1_000_000)),
+            None
+        );
+    }
+
+    #[test]
+    fn object_identity_and_revision_compare_only_within_matching_scopes() {
+        let a = ObjectIdentity {
+            scope: "vol-1".to_string(),
+            key: vec![1, 2, 3],
+        };
+        let b = ObjectIdentity {
+            scope: "vol-1".to_string(),
+            key: vec![1, 2, 4],
+        };
+        let c = ObjectIdentity {
+            scope: "vol-2".to_string(),
+            key: vec![1, 2, 3],
+        };
+        assert_eq!(a.same_object(&a), Some(true));
+        assert_eq!(a.same_object(&b), Some(false));
+        assert_eq!(a.same_object(&c), None);
+
+        let r_weak = SourceRevision {
+            scope: "snap".to_string(),
+            token: vec![9],
+            proves_bytes_unchanged: false,
+        };
+        let r_strong_1 = SourceRevision {
+            scope: "snap".to_string(),
+            token: vec![9],
+            proves_bytes_unchanged: true,
+        };
+        let r_strong_2 = SourceRevision {
+            scope: "snap".to_string(),
+            token: vec![10],
+            proves_bytes_unchanged: true,
+        };
+        assert_eq!(r_weak.same_content(&r_strong_1), None);
+        assert_eq!(r_strong_1.same_content(&r_strong_1), Some(true));
+        assert_eq!(r_strong_1.same_content(&r_strong_2), Some(false));
+    }
+}

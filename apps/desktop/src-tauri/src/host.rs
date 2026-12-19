@@ -1,6 +1,6 @@
 use omniview_core::{
-    new_device_id, AppError, EngineEvent, EventSink, FormFactor, PlatformHost, PlatformKind,
-    PluginPolicy, ResourceUri, TextCollator, VfsProvider,
+    new_device_id, AppError, EngineEvent, EventSink, FormFactor, ObjectIdentity, PlatformHost,
+    PlatformKind, PluginPolicy, ResourceUri, TextCollator, VfsProvider,
 };
 use omniview_vfs::uri_from_local_path;
 use std::collections::HashMap;
@@ -146,6 +146,10 @@ impl PlatformHost for WindowsDesktopHost {
         crate::collation::platform_collator(locale)
     }
 
+    fn file_object_identity(&self, file: &std::fs::File) -> Option<ObjectIdentity> {
+        win_file_object_identity(file)
+    }
+
     fn secure_store_get(&self, key: &str) -> Result<Option<String>, AppError> {
         let guard = self.secure_mem.lock().unwrap_or_else(|p| p.into_inner());
         Ok(guard.get(key).cloned())
@@ -234,6 +238,68 @@ impl EventSink for TauriEventSink {
     }
 }
 
+#[cfg(windows)]
+fn win_file_object_identity(file: &std::fs::File) -> Option<ObjectIdentity> {
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(
+            file: *mut std::ffi::c_void,
+            info: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+
+    let raw = file.as_raw_handle();
+    if raw.is_null() {
+        return None;
+    }
+    let info = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+        let ok = unsafe { GetFileInformationByHandle(raw, info.as_mut_ptr()) };
+        if ok == 0 {
+            return None;
+        }
+        Some(unsafe { info.assume_init() })
+    }))
+    .ok()
+    .flatten()?;
+
+    let mut key = Vec::with_capacity(12);
+    key.extend_from_slice(&info.volume_serial_number.to_le_bytes());
+    key.extend_from_slice(&info.file_index_high.to_le_bytes());
+    key.extend_from_slice(&info.file_index_low.to_le_bytes());
+    Some(ObjectIdentity {
+        scope: "win32_file_id".to_string(),
+        key,
+    })
+}
+
+#[cfg(not(windows))]
+fn win_file_object_identity(_file: &std::fs::File) -> Option<ObjectIdentity> {
+    None
+}
+
 /// Non-destructively copies existing data files from the legacy `com.omniview.app` directory
 /// into the new `com.omniview.desktop` data directory on first launch when the new data folder
 /// is still empty.
@@ -300,6 +366,35 @@ mod tests {
             "dev-new-2"
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win_file_object_identity_detects_rename_replacement() {
+        let root = std::env::temp_dir().join(format!("omniview_file_id_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path_a = root.join("target.txt");
+        let path_b = root.join("replacement.txt");
+        fs::write(&path_a, b"same-bytes").unwrap();
+        let id_before = {
+            let file = fs::File::open(&path_a).unwrap();
+            win_file_object_identity(&file).expect("win32 object identity")
+        };
+        let id_same = {
+            let file = fs::File::open(&path_a).unwrap();
+            win_file_object_identity(&file).expect("win32 object identity")
+        };
+        assert_eq!(id_before.same_object(&id_same), Some(true));
+
+        fs::write(&path_b, b"same-bytes").unwrap();
+        fs::rename(&path_b, &path_a).unwrap();
+        let id_after = {
+            let file = fs::File::open(&path_a).unwrap();
+            win_file_object_identity(&file).expect("win32 object identity")
+        };
+        assert_eq!(id_before.same_object(&id_after), Some(false));
         let _ = fs::remove_dir_all(&root);
     }
 }

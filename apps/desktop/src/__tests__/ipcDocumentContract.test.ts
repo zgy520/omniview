@@ -363,6 +363,31 @@ describe('document commands through the real client, engine and SQLite', () => {
     expect(samples.bookmarks[1]).toHaveProperty('preview', null);
   });
 
+  it('observes resource status through the real client and rejects invalid IDs', async () => {
+    const doc = await docClient.docOpen(bridge.fixtures.unicode);
+    const status = await docClient.docGetResourceStatus(doc.doc_id, 101);
+    expect(status).toMatchObject({
+      doc_id: doc.doc_id,
+      content_generation: 1,
+      availability: 'available',
+      read_access: 'unknown',
+      change: 'no_change_observed',
+      continuity_verified: false,
+    });
+    expect(typeof status?.size_bytes).toBe('number');
+    expect(status?.capabilities.live_stat).toBe(true);
+    await expect(docClient.docGetResourceStatus(doc.doc_id, 0)).rejects.toMatchObject({
+      code: 'INTERNAL_ERROR',
+      params: { reason: 'invalid_request_id' },
+      recoverable: false,
+    });
+    await expect(docClient.docGetResourceStatus(999_999, 102)).rejects.toMatchObject({
+      code: 'INTERNAL_ERROR',
+      params: { reason: 'unknown_doc_id' },
+      recoverable: false,
+    });
+  });
+
   it('retains browser-only fallbacks without invoking any shell command', async () => {
     clearMocks();
     const marker = Object.getOwnPropertyDescriptor(window, '__TAURI_INTERNALS__');

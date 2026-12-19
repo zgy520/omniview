@@ -136,6 +136,15 @@ impl AppError {
             false,
         )
     }
+
+    /// Structured failure for resource-status observation (`params.reason`, never raw OS text).
+    pub fn resource_status_error(reason: &'static str, recoverable: bool) -> Self {
+        Self::new(
+            ErrorCode::InternalError,
+            json!({ "reason": reason }),
+            recoverable,
+        )
+    }
 }
 
 const MAX_DETAIL_CHARS: usize = 160;

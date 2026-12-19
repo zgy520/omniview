@@ -1,6 +1,7 @@
 use crate::collation::TextCollator;
 use crate::document::VfsProvider;
 use crate::error::AppError;
+use crate::resource_status::ObjectIdentity;
 use crate::uri::ResourceUri;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -69,6 +70,12 @@ pub trait PlatformHost: Send + Sync {
     /// compared by value. `None` when the platform has no collation for that locale; callers
     /// then use the built-in fallback through [`CollationService`](crate::CollationService).
     fn text_collator(&self, _locale: &str) -> Option<Arc<dyn TextCollator>> {
+        None
+    }
+
+    /// Optional platform probe returning a comparable [`ObjectIdentity`] for an already-opened
+    /// local file object (for example Windows volume serial + file index via handle).
+    fn file_object_identity(&self, _file: &std::fs::File) -> Option<ObjectIdentity> {
         None
     }
 }

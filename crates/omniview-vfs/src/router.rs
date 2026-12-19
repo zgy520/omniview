@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn rejects_unregistered_uri_scheme() {
         let mut router = VfsRouter::new();
-        router.register(Box::new(LocalFsProvider));
+        router.register(Box::new(LocalFsProvider::default()));
 
         let unknown = ResourceUri::parse("ftp://example.com/a.txt").expect("valid uri syntax");
         let err = router

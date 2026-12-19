@@ -1,7 +1,7 @@
 //! Shared document command arguments. The shell and contract runner use the same thin adapters.
 use super::{DocBookmarkItem, OmniViewEngine, ProviderInvokeArgs};
 use omniview_core::{
-    AnchorCoordinate, AppError, EntitlementStatus, PluginStatus, RecentFileSummary,
+    AnchorCoordinate, AppError, EntitlementStatus, PluginStatus, RecentFileSummary, ResourceStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +15,17 @@ pub struct DocGetIdentityArgs {
 }
 impl DocGetIdentityArgs {
     pub const COMMAND: &'static str = "doc_get_identity";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocGetResourceStatusArgs {
+    pub doc_id: u64,
+    pub request_id: u64,
+}
+impl DocGetResourceStatusArgs {
+    pub const COMMAND: &'static str = "doc_get_resource_status";
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -249,6 +260,13 @@ impl OmniViewEngine {
         args: DocGetIdentityArgs,
     ) -> Result<Option<DocIdentity>, AppError> {
         self.doc_get_identity(args.doc_id)
+    }
+
+    pub fn doc_get_resource_status_args(
+        &self,
+        args: DocGetResourceStatusArgs,
+    ) -> Result<ResourceStatus, AppError> {
+        self.doc_get_resource_status(args.doc_id, args.request_id)
     }
 
     pub fn doc_set_active_args(&self, args: DocSetActiveArgs) {

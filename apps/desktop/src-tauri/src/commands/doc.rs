@@ -1,13 +1,13 @@
-use crate::state::{cleanup_attachment_temp_dirs, spawn_engine, AppState};
-use omniview_core::{AnchorCoordinate, AppError, RecentFileSummary};
+use crate::state::{cleanup_attachment_temp_dirs, spawn_engine, AppState, MAIN_WINDOW_LABEL};
+use omniview_core::{AnchorCoordinate, AppError, RecentFileSummary, ResourceStatus};
 use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs,
-    DocGetIdentityArgs, DocIdentity, DocInvokeArgs, DocListBookmarksArgs, DocListRecentArgs,
-    DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs, DocSetActiveArgs,
-    DocUpsertBookmarkArgs, HistoryApplyArgs, HistoryState, OpenHistory, ProviderInvokeArgs,
-    RequestCancelArgs, WorkspaceSaveArgs,
+    DocGetIdentityArgs, DocGetResourceStatusArgs, DocIdentity, DocInvokeArgs, DocListBookmarksArgs,
+    DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs,
+    DocSetActiveArgs, DocUpsertBookmarkArgs, HistoryApplyArgs, HistoryState, OpenHistory,
+    ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs,
 };
-use tauri::State;
+use tauri::{Manager, State};
 
 #[tauri::command]
 pub(crate) async fn history_get(state: State<'_, AppState>) -> Result<HistoryState, AppError> {
@@ -69,6 +69,39 @@ pub(crate) async fn doc_get_identity(
         engine.doc_get_identity_args(DocGetIdentityArgs { doc_id })
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn doc_get_resource_status(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    doc_id: u64,
+    request_id: u64,
+) -> Result<ResourceStatus, AppError> {
+    // Admission check: only the main workspace window may observe bound document status.
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err(AppError::resource_status_error(
+            "unauthorized_window",
+            false,
+        ));
+    }
+    let result = spawn_engine(&state, move |engine| {
+        engine.doc_get_resource_status_args(DocGetResourceStatusArgs { doc_id, request_id })
+    })
+    .await?;
+    // Delivery check: ensure the calling main window still exists before delivering status.
+    if window
+        .app_handle()
+        .get_webview_window(MAIN_WINDOW_LABEL)
+        .is_none()
+        || window.label() != MAIN_WINDOW_LABEL
+    {
+        return Err(AppError::resource_status_error(
+            "unauthorized_window",
+            false,
+        ));
+    }
+    Ok(result)
 }
 
 #[tauri::command]

@@ -7,6 +7,7 @@ pub mod ipc;
 mod kernel_tests;
 mod plugin;
 mod registry;
+mod resource_status;
 
 pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
 pub use event_bus::DomainEventBus;
@@ -21,8 +22,8 @@ use omniview_core::{
     DocumentCapabilities, DocumentMetadata, DocumentProvider, DocumentSession, DomainEvent,
     DomainEventSubscriber, EngineEvent, EntitlementStatus, EntitlementTier, EventSink, HlcClock,
     InvokeContext, MemoryPressure, OpenRequest, PlatformHost, PluginHostPort, PluginResolver,
-    PreferenceScope, ProviderInvokeContext, RecentFileSummary, ResourceHandle, ResourceUri,
-    StoragePort, VfsAccessor, WorkBudgetStats, WorkPriority, WorkScheduler,
+    PreferenceScope, ProviderInvokeContext, RecentFileSummary, ResourceHandle, ResourceStatus,
+    ResourceUri, StoragePort, VfsAccessor, WorkBudgetStats, WorkPriority, WorkScheduler,
 };
 use omniview_entitlement::EntitlementService;
 use omniview_plugin_host::PluginManager;
@@ -124,6 +125,7 @@ pub(super) struct OpenDocSession {
     pub(super) cancel_hash: CancelToken,
     pub(super) cancel_index: CancelToken,
     pub(super) session: Arc<dyn DocumentSession>,
+    baseline: resource_status::ResourceBaseline,
 }
 
 /// An open document looked up for one engine call, with the cancel token of that call.
@@ -343,7 +345,12 @@ pub struct EngineBuilder {
 impl EngineBuilder {
     pub fn new(host: Arc<dyn PlatformHost>, sink: Arc<dyn EventSink>) -> Result<Self, AppError> {
         let mut router = VfsRouter::new();
-        router.register(Box::new(LocalFsProvider));
+        let probe_host = Arc::clone(&host);
+        let identity_probe: omniview_vfs::FileIdentityProbe =
+            Arc::new(move |file| probe_host.file_object_identity(file));
+        router.register(Box::new(
+            LocalFsProvider::new().with_identity_probe(identity_probe),
+        ));
         for custom_provider in host.register_platform_vfs_providers() {
             router.register(custom_provider);
         }
@@ -465,6 +472,7 @@ impl EngineBuilder {
             tasks: Arc::new(Mutex::new(TaskCancelRegistry::default())),
             active_budget: Mutex::new(ActiveDocBudgetState::default()),
             history: Arc::new(Mutex::new(history::HistoryGate::default())),
+            resource_probes: Arc::new(resource_status::ResourceProbeCoordinator::new()),
         }
     }
 }
@@ -487,6 +495,7 @@ pub struct OmniViewEngine {
     tasks: Arc<Mutex<TaskCancelRegistry>>,
     active_budget: Mutex<ActiveDocBudgetState>,
     history: Arc<Mutex<history::HistoryGate>>,
+    resource_probes: Arc<resource_status::ResourceProbeCoordinator>,
 }
 
 impl Drop for OmniViewEngine {
@@ -503,6 +512,7 @@ impl Drop for OmniViewEngine {
             session.cancel_index.cancel();
             TaskCancelRegistry::cancel_doc(&self.tasks, doc_id);
         }
+        self.resource_probes.shutdown();
         self.scheduler.shutdown(true);
     }
 }
@@ -522,6 +532,44 @@ impl OmniViewEngine {
             file_id: open.file_id.clone(),
             canonical_key: key.clone(),
         }))
+    }
+
+    /// Read-only, bounded, coalesced resource status observation for an open document.
+    pub fn doc_get_resource_status(
+        &self,
+        doc_id: u64,
+        request_id: u64,
+    ) -> Result<ResourceStatus, AppError> {
+        if request_id == 0 || request_id > omniview_core::JS_MAX_SAFE_INTEGER {
+            return Err(AppError::resource_status_error("invalid_request_id", false));
+        }
+        let baseline = {
+            let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let open = sessions
+                .get(&doc_id)
+                .ok_or_else(|| AppError::resource_status_error("unknown_doc_id", false))?;
+            open.baseline.clone()
+        };
+        let cancel = TaskCancelRegistry::register_scoped(&self.tasks, request_id, Some(doc_id));
+        if cancel.is_cancelled() {
+            return Err(AppError::resource_status_error("cancelled", true));
+        }
+        let baseline_gen = baseline.content_generation;
+        let (obs_seq, status) = self.resource_probes.check(doc_id, baseline, &cancel)?;
+        if cancel.is_cancelled() {
+            return Err(AppError::resource_status_error("cancelled", true));
+        }
+        let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        let open = sessions
+            .get_mut(&doc_id)
+            .ok_or_else(|| AppError::resource_status_error("unknown_doc_id", false))?;
+        if open.baseline.content_generation != baseline_gen {
+            return Err(AppError::resource_status_error("stale_generation", true));
+        }
+        if obs_seq > open.baseline.last_obs_seq {
+            open.baseline.last_obs_seq = obs_seq;
+        }
+        Ok(status)
     }
 
     pub fn doc_invoke_args(&self, args: DocInvokeArgs) -> Result<serde_json::Value, AppError> {
@@ -648,6 +696,7 @@ impl OmniViewEngine {
         // Canonical identity URI (symlink/junction aliases collapse to one).
         let uri = entry.uri.clone();
         let handle = self.vfs.open_read(&uri)?;
+        let pre_obs = handle.observe_status(&CancelToken::new()).ok();
         let (detected, provider) = match self.providers.detect(handle.as_ref()) {
             Ok(found) => found,
             Err(err) => {
@@ -683,6 +732,16 @@ impl OmniViewEngine {
 
         let identity_stat = IdentityStat::capture(handle_arc.as_ref());
         let (fast_fp, sync_full_hash) = compute_initial_fingerprints(handle_arc.as_ref())?;
+        let post_obs = handle_arc.observe_status(&CancelToken::new()).ok();
+        let baseline = resource_status::ResourceBaseline::from_open(
+            Arc::clone(&handle_arc),
+            pre_obs,
+            post_obs,
+            entry.size_bytes,
+            Some(fast_fp.clone()),
+            sync_full_hash.clone(),
+        );
+        let baseline_gen = baseline.content_generation;
         let mut gate = self.history.lock().unwrap_or_else(|p| p.into_inner());
         if history
             .restore_epoch
@@ -732,6 +791,7 @@ impl OmniViewEngine {
                     cancel_hash: cancel_hash.clone(),
                     cancel_index: cancel_index.clone(),
                     session: Arc::clone(&session),
+                    baseline,
                 },
             );
         }
@@ -835,6 +895,11 @@ impl OmniViewEngine {
                                 if let Some(open) = guard.get_mut(&doc_id) {
                                     open.file_id.clone_from(&effective_file_id);
                                     open.verified_key = Some(canonical.clone());
+                                    if open.baseline.content_generation == baseline_gen
+                                        && open.baseline.baseline_stable
+                                    {
+                                        open.baseline.verified_full_hash = Some(hex);
+                                    }
                                 }
                             }
                             let merged_from = if effective_file_id != file_id_bg {

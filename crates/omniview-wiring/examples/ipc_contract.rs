@@ -8,16 +8,17 @@ use insights::extension::{
 use omniview_core::{
     AdSlotConfig, AnchorCoordinate, AppError, CancelToken, DocumentCapabilities, DocumentMetadata,
     EngineEvent, EntitlementStatus, EntitlementTier, ErrorCode, EventSink, FormFactor,
-    PlatformHost, PlatformKind, PluginPolicy, PluginStatus, RecentFileSummary, ResourceUri,
+    PlatformHost, PlatformKind, PluginPolicy, PluginStatus, RecentFileSummary,
+    ResourceAvailability, ResourceChange, ResourceStatus, ResourceStatusCapabilities, ResourceUri,
     VfsProvider,
 };
 use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs,
-    DocGetIdentityArgs, DocIdentity, DocInvokeArgs, DocListBookmarksArgs, DocListRecentArgs,
-    DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs, DocSetActiveArgs,
-    DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, HistoryApplyArgs, HistoryState,
-    OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
-    ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND,
+    DocGetIdentityArgs, DocGetResourceStatusArgs, DocIdentity, DocInvokeArgs, DocListBookmarksArgs,
+    DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs,
+    DocSetActiveArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, HistoryApplyArgs,
+    HistoryState, OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs,
+    PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND,
     DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
     ENTITLEMENT_STATUS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
 };
@@ -865,7 +866,12 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<ProviderInvokeArgs>(&cfg),
         declaration::<DocOpenResponse>(&cfg),
         declaration::<DocGetIdentityArgs>(&cfg),
+        declaration::<DocGetResourceStatusArgs>(&cfg),
         declaration::<DocIdentity>(&cfg),
+        declaration::<ResourceAvailability>(&cfg),
+        declaration::<ResourceChange>(&cfg),
+        declaration::<ResourceStatusCapabilities>(&cfg),
+        declaration::<ResourceStatus>(&cfg),
         declaration::<EngineEvent>(&cfg),
         declaration::<RecentFileSummary>(&cfg),
         declaration::<DocBookmarkItem>(&cfg),
@@ -910,6 +916,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
             &cfg,
             DocGetIdentityArgs::COMMAND,
             OmniViewEngine::doc_get_identity_args,
+        ),
+        core_command(
+            &cfg,
+            DocGetResourceStatusArgs::COMMAND,
+            OmniViewEngine::doc_get_resource_status_args,
         ),
         core_notification(
             &cfg,
@@ -1003,6 +1014,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("workspaceSave", WorkspaceSaveArgs::COMMAND),
         ("docOpen", DocOpenArgs::COMMAND),
         ("docGetIdentity", DocGetIdentityArgs::COMMAND),
+        ("docGetResourceStatus", DocGetResourceStatusArgs::COMMAND),
         ("docInvoke", DocInvokeArgs::COMMAND),
         ("providerInvoke", ProviderInvokeArgs::COMMAND),
         ("docSetActive", DocSetActiveArgs::COMMAND),
@@ -1656,6 +1668,10 @@ fn dispatch(
         )),
         DocGetIdentityArgs::COMMAND => serde_json::to_value(
             engine.doc_get_identity_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        DocGetResourceStatusArgs::COMMAND => serde_json::to_value(
+            engine.doc_get_resource_status_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
         DocOpenArgs::COMMAND => {

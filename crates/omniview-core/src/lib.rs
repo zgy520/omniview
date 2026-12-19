@@ -7,6 +7,7 @@ pub mod event;
 pub mod hlc;
 pub mod host;
 pub mod plugin_port;
+pub mod resource_status;
 pub mod scheduler;
 pub mod storage_port;
 pub mod uri;
@@ -30,6 +31,11 @@ pub use host::{
     new_device_id, FormFactor, PlatformHost, PlatformKind, PluginPolicy, RenderPixelBuffer,
 };
 pub use plugin_port::{IsolationMode, PluginHostPort, PluginStatus};
+pub use resource_status::{
+    nanos_to_safe_unix_ms, to_safe_size, ObjectIdentity, ObservationScope, ResourceAvailability,
+    ResourceChange, ResourceObservation, ResourceStatus, ResourceStatusCapabilities,
+    SourceRevision, JS_MAX_SAFE_INTEGER,
+};
 pub use scheduler::{SubmitError, WorkBudgetStats, WorkPriority, WorkScheduler, MAX_QUEUED_JOBS};
 pub use storage_port::{
     BookmarkRecord, HistoryChange, OpenedFileRecord, PreferenceScope, ReadingOrder,
