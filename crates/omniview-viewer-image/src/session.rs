@@ -5,6 +5,7 @@ use crate::exif_meta::{
 use crate::provider::{is_avif_header, is_supported_image_name, ThumbSemaphore};
 use crate::siblings::{ImageSiblingWindow, ImageSiblingWindowArgs, Place, SiblingDirectory};
 use crate::svg_sanitize::sanitize_svg;
+use crate::tiff_pages::{scan_classic_tiff_directory, SingleIfdTiffReader, TiffDirectory};
 use crate::tile_pyramid::{
     apply_exif_orientation, bounded_preview_dimensions, build_cache_stamp, build_decode_limits,
     decode_bytes_with_limits_and_icc, decode_with_limits_and_icc, encode_jpeg_preview_with_icc_arc,
@@ -65,7 +66,14 @@ pub struct ImageDocumentInfo {
     pub tile_rows: u32,
     pub preview_width: u32,
     pub preview_height: u32,
+    #[serde(default = "default_page_count")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub page_count: u32,
     pub exif: ImageExifMetadata,
+}
+
+fn default_page_count() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +82,17 @@ pub enum ImageAssetKind {
     Preview,
     Thumb,
     Tile { z: u32, x: u32, y: u32 },
+    Page { index: u32 },
+}
+
+struct TiffPagesState {
+    directory: TiffDirectory,
+    source: TiffPageSource,
+}
+
+enum TiffPageSource {
+    Bytes(Arc<[u8]>),
+    Handle(Arc<dyn ResourceHandle>),
 }
 
 enum ImagePayload {
@@ -116,6 +135,7 @@ pub struct ImageViewerSession {
     thumb_semaphore: Arc<ThumbSemaphore>,
     decoded_pool: Option<Arc<DecodedImagePool>>,
     preview_cache: Option<SharedPreviewCache>,
+    tiff_pages: Option<TiffPagesState>,
 }
 
 impl ImageViewerSession {
@@ -204,6 +224,7 @@ impl ImageViewerSession {
                 tile_rows: 0,
                 preview_width: w,
                 preview_height: h,
+                page_count: 1,
                 exif: ImageExifMetadata::default(),
             };
             return Ok(Self {
@@ -223,6 +244,7 @@ impl ImageViewerSession {
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
                 decoded_pool: None,
                 preview_cache: None,
+                tiff_pages: None,
             });
         }
 
@@ -295,6 +317,7 @@ impl ImageViewerSession {
                 tile_rows: 0,
                 preview_width: avif_meta.width,
                 preview_height: avif_meta.height,
+                page_count: 1,
                 exif: avif_meta.exif.clone(),
             };
             let payload = match small_bytes {
@@ -321,6 +344,7 @@ impl ImageViewerSession {
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
                 decoded_pool: None,
                 preview_cache: None,
+                tiff_pages: None,
             });
         }
 
@@ -417,6 +441,7 @@ impl ImageViewerSession {
             tile_rows,
             preview_width,
             preview_height,
+            page_count: 1,
             exif: exif.clone(),
         };
 
@@ -439,11 +464,28 @@ impl ImageViewerSession {
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
                 decoded_pool: None,
                 preview_cache: None,
+                tiff_pages: None,
             });
         }
 
         // TIFF is not decoded natively by WebView2; convert <= 4096px TIFF to PNG bytes in memory.
+        // Multi-page classic TIFFs expose page count and lazy per-page decoding via `page/{index}`.
         if detected_fmt == Some(ImageFormat::Tiff) || ext_lower == "tiff" || ext_lower == "tif" {
+            let tiff_dir = match &small_bytes {
+                Some(bytes) => scan_classic_tiff_directory(&mut Cursor::new(bytes.as_ref())),
+                None => handle
+                    .open_seekable_reader()
+                    .ok()
+                    .and_then(|mut r| scan_classic_tiff_directory(&mut r)),
+            };
+            let tiff_page_count = tiff_dir
+                .as_ref()
+                .map(|d| d.pages.len() as u32)
+                .unwrap_or(1)
+                .max(1);
+            let mut tiff_info = info;
+            tiff_info.page_count = tiff_page_count;
+
             let (decoded, icc) = match &small_bytes {
                 Some(bytes) => {
                     let mut r = ImageReader::new(Cursor::new(bytes.as_ref()));
@@ -464,12 +506,24 @@ impl ImageViewerSession {
                 }
                 None => decode_with_limits_and_icc(handle.as_ref(), Some(ImageFormat::Tiff))?,
             };
-            let oriented = apply_exif_orientation(decoded, exif.orientation);
+            let page0_orient = tiff_dir
+                .as_ref()
+                .and_then(|d| d.pages.first())
+                .map(|p| p.orientation as u32)
+                .unwrap_or(exif.orientation);
+            let oriented = apply_exif_orientation(decoded, page0_orient);
             let png_bytes = encode_png_with_icc_arc(&oriented, icc.as_deref())?;
+            let tiff_pages = tiff_dir.filter(|d| d.pages.len() > 1).map(|directory| {
+                let source = match &small_bytes {
+                    Some(bytes) => TiffPageSource::Bytes(Arc::clone(bytes)),
+                    None => TiffPageSource::Handle(Arc::clone(&handle)),
+                };
+                TiffPagesState { directory, source }
+            });
             return Ok(Self {
                 title,
                 cache_stamp,
-                info,
+                info: tiff_info,
                 payload: ImagePayload::InMemory {
                     bytes: png_bytes,
                     mime: "image/png",
@@ -483,6 +537,7 @@ impl ImageViewerSession {
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
                 decoded_pool: None,
                 preview_cache: None,
+                tiff_pages,
             });
         }
 
@@ -508,6 +563,7 @@ impl ImageViewerSession {
             thumb_semaphore,
             decoded_pool: None,
             preview_cache: None,
+            tiff_pages: None,
         })
     }
 
@@ -593,6 +649,80 @@ impl ImageViewerSession {
     ) -> Result<(Arc<[u8]>, &'static str), AppError> {
         if cancel.is_cancelled() {
             return Err(AppError::internal("image asset request cancelled"));
+        }
+        if let ImageAssetKind::Page { index } = kind {
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("image page request cancelled"));
+            }
+            if index == 0 {
+                return self.read_asset_arc_cancellable(ImageAssetKind::Raw, cancel);
+            }
+            let Some(state) = &self.tiff_pages else {
+                return Err(AppError::invalid_uri(
+                    "page index only valid for multi-page tiff",
+                ));
+            };
+            let Some(entry) = state.directory.pages.get(index as usize).copied() else {
+                return Err(AppError::invalid_uri(&format!(
+                    "tiff page out of range: {index}"
+                )));
+            };
+            let endian = state.directory.endian;
+            let (decoded, icc) = match &state.source {
+                TiffPageSource::Bytes(bytes) => {
+                    let reader = std::io::BufReader::new(SingleIfdTiffReader::new(
+                        Cursor::new(bytes.as_ref()),
+                        endian,
+                        entry,
+                    ));
+                    let mut r = ImageReader::new(reader);
+                    r.set_format(ImageFormat::Tiff);
+                    r.limits(build_decode_limits());
+                    let mut decoder = r.into_decoder().map_err(|e| {
+                        AppError::corrupted_document(format!("decode tiff page {index}: {e}"))
+                    })?;
+                    let icc = decoder
+                        .icc_profile()
+                        .ok()
+                        .flatten()
+                        .filter(|v| !v.is_empty())
+                        .map(|v| Arc::from(v.into_boxed_slice()));
+                    let decoded = DynamicImage::from_decoder(decoder).map_err(|e| {
+                        AppError::corrupted_document(format!("decode tiff page {index}: {e}"))
+                    })?;
+                    (decoded, icc)
+                }
+                TiffPageSource::Handle(handle) => {
+                    let seek_reader = handle.open_seekable_reader()?;
+                    let reader = std::io::BufReader::new(SingleIfdTiffReader::new(
+                        seek_reader,
+                        endian,
+                        entry,
+                    ));
+                    let mut r = ImageReader::new(reader);
+                    r.set_format(ImageFormat::Tiff);
+                    r.limits(build_decode_limits());
+                    let mut decoder = r.into_decoder().map_err(|e| {
+                        AppError::corrupted_document(format!("decode tiff page {index}: {e}"))
+                    })?;
+                    let icc = decoder
+                        .icc_profile()
+                        .ok()
+                        .flatten()
+                        .filter(|v| !v.is_empty())
+                        .map(|v| Arc::from(v.into_boxed_slice()));
+                    let decoded = DynamicImage::from_decoder(decoder).map_err(|e| {
+                        AppError::corrupted_document(format!("decode tiff page {index}: {e}"))
+                    })?;
+                    (decoded, icc)
+                }
+            };
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("image page request cancelled"));
+            }
+            let oriented = apply_exif_orientation(decoded, entry.orientation as u32);
+            let png = encode_png_with_icc_arc(&oriented, icc.as_deref())?;
+            return Ok((png, "image/png"));
         }
         match (&self.payload, kind) {
             (
@@ -745,6 +875,9 @@ impl ImageViewerSession {
             }
             (_, ImageAssetKind::Tile { .. }) => {
                 Err(AppError::invalid_uri("tiles only valid for tiled images"))
+            }
+            (_, ImageAssetKind::Page { .. }) => {
+                unreachable!("handled above")
             }
         }
     }
@@ -1198,6 +1331,14 @@ impl AssetProvider for ImageViewerSession {
                     .map_err(|_| AppError::invalid_uri(sub_path))?;
                 let (bytes, mime) =
                     self.read_asset_arc_cancellable(ImageAssetKind::Tile { z, x, y }, &ctx.cancel)?;
+                Ok(AssetPayload::from_arc(bytes, mime))
+            }
+            ["page", idx] => {
+                let index = idx
+                    .parse::<u32>()
+                    .map_err(|_| AppError::invalid_uri(sub_path))?;
+                let (bytes, mime) =
+                    self.read_asset_arc_cancellable(ImageAssetKind::Page { index }, &ctx.cancel)?;
                 Ok(AssetPayload::from_arc(bytes, mime))
             }
             _ => Err(AppError::invalid_uri(sub_path)),

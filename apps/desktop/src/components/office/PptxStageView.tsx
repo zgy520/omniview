@@ -29,6 +29,8 @@ import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { ViewerStepper } from '../ViewerStepper';
 import { formatOfficeComplexNotice, rewriteOfficeMediaHtml } from './officeHelpers';
+import { PptxOverviewModal } from './PptxOverviewModal';
+import { PptxHandoutPrintModal } from './PptxHandoutPrintModal';
 
 export interface PptxStageViewProps {
   docId: number;
@@ -73,6 +75,8 @@ export function PptxStageView({
 
   const [navOpen, setNavOpen] = useState<boolean>(info.slide_count > 1);
   const [notesOpen, setNotesOpen] = useState<boolean>(false);
+  const [overviewOpen, setOverviewOpen] = useState<boolean>(false);
+  const [handoutPrintOpen, setHandoutPrintOpen] = useState<boolean>(false);
   const [presenting, setPresenting] = useState<boolean>(false);
   const [screenBlank, setScreenBlank] = useState<'none' | 'black' | 'white'>('none');
   const [laserActive, setLaserActive] = useState<boolean>(false);
@@ -570,6 +574,28 @@ export function PptxStageView({
 
         <button
           type="button"
+          data-testid="pptx-overview-btn"
+          aria-label={t('office_viewer.pptx_overview_title')}
+          title={t('office_viewer.pptx_overview_title')}
+          onClick={() => setOverviewOpen(true)}
+          className="ov-btn-ghost ov-md-tool px-1.5 text-[11px]"
+        >
+          ⊞
+        </button>
+
+        <button
+          type="button"
+          data-testid="pptx-handout-print-btn"
+          aria-label={t('office_viewer.pptx_handout_title')}
+          title={t('office_viewer.pptx_handout_title')}
+          onClick={() => setHandoutPrintOpen(true)}
+          className="ov-btn-ghost ov-md-tool px-1.5 text-[11px]"
+        >
+          ⎙
+        </button>
+
+        <button
+          type="button"
           data-testid="pptx-present-btn"
           aria-label={t('office_viewer.present_mode')}
           onClick={() => setPresenting(true)}
@@ -941,6 +967,21 @@ export function PptxStageView({
           </div>
         </div>
       )}
+
+      <PptxOverviewModal
+        open={overviewOpen}
+        info={info}
+        activeSlideIndex={slideIndex}
+        onSelectSlide={(idx) => onSelectSlide(idx)}
+        onClose={() => setOverviewOpen(false)}
+      />
+
+      <PptxHandoutPrintModal
+        open={handoutPrintOpen}
+        docId={docId}
+        info={info}
+        onClose={() => setHandoutPrintOpen(false)}
+      />
     </div>
   );
 }

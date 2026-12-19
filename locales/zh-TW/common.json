@@ -682,7 +682,10 @@
     "filmstrip_more_after": "後面還有 {count, number} 張圖片",
     "ruler_toggle": "測距",
     "ruler_clear": "清除尺規",
-    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 距離 {dist} px"
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 距離 {dist} px",
+    "tiff_prev_page": "上一頁",
+    "tiff_next_page": "下一頁",
+    "tiff_page_error": "無法解碼 TIFF 第 {{page}} 頁（其他頁仍可正常瀏覽）。"
   },
   "epub_viewer": {
     "toc_toggle": "目錄",
@@ -1041,7 +1044,7 @@
     "region_copy_failed": "複製選取區域失敗。"
   },
   "office_viewer": {
-    "loading": "正在開啟 Office 文件...",
+    "loading": "正在載入…",
     "meta_dims": "{rows} 列 × {cols} 欄",
     "freeze_header": "凍結首列",
     "copy_cell": "複製儲存格",
@@ -1096,7 +1099,20 @@
     "sort_reset": "恢復原序",
     "filter_placeholder": "篩選目前欄...",
     "filter_visible_count": "{visible}/{total} 列",
-    "sort_blocked_merge": "無法排序：資料區包含跨列合併儲存格。"
+    "sort_blocked_merge": "無法排序：資料區包含跨列合併儲存格。",
+    "pptx_overview_title": "投影片總覽",
+    "pptx_overview_filter": "篩選投影片…",
+    "pptx_handout_title": "列印講義",
+    "pptx_handout_layout": "每頁張數",
+    "pptx_handout_notes": "包含備忘稿",
+    "pptx_handout_truncated": "僅列印前 {{max}} 張投影片。",
+    "sheet_print_title": "列印工作表",
+    "sheet_print_scope_all": "目前工作表",
+    "sheet_print_scope_selection": "選取範圍",
+    "sheet_print_repeat_header": "重複首列標題",
+    "sheet_print_gridlines": "顯示格線",
+    "sheet_print_truncated": "已限制在 {{rows}} 列 × {{cols}} 欄範圍內。",
+    "print_action": "列印"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",
@@ -1233,7 +1249,9 @@
     "history_privacy_title": "歷史記錄與隱私",
     "record_recent_toggle": "記錄最近開啟的檔案歷史",
     "restore_session_toggle": "啟動時還原上次未關閉的分頁",
-    "appearance_title": "外觀與語言"
+    "appearance_title": "外觀與語言",
+    "explorer_preview_title": "檔案總管空白鍵快速預覽（預設關閉）",
+    "explorer_preview_desc": "預設關閉。啟用後，在 Windows 檔案總管選取單一支援檔案並按空白鍵可輕量唯讀預覽，不干擾重新命名或文字輸入。"
   },
   "about": {
     "version": "版本 {version}",

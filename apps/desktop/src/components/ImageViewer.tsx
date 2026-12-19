@@ -308,6 +308,10 @@ export function ImageViewer({
   const [eyedropperLocked, setEyedropperLocked] = useState<boolean>(false);
   // IMG-02: non-mutating pixel ruler & distance measuring overlay (original image coords).
   const [rulerActive, setRulerActive] = useState<boolean>(false);
+  const [tiffPage, setTiffPage] = useState<number>(0);
+  const [tiffPageReqId, setTiffPageReqId] = useState<number>(0);
+  const tiffPageReqIdRef = useRef<number>(0);
+  const [tiffPageError, setTiffPageError] = useState<boolean>(false);
   const [rulerStart, setRulerStart] = useState<{ x: number; y: number } | null>(null);
   const [rulerEnd, setRulerEnd] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
@@ -2098,10 +2102,12 @@ export function ImageViewer({
   const predecodedBaseSrc = predecodedView?.url ?? null;
 
   const directBaseSrc = info
-    ? buildImageAssetUrl(
-        tab.doc_id,
-        info.is_tiled && !info.is_animated ? 'preview' : 'raw',
-      )
+    ? (info.page_count ?? 1) > 1 && tiffPage > 0
+      ? `${buildImageAssetUrl(tab.doc_id, `page/${tiffPage}`)}${tiffPageReqId > 0 ? `?req=${tiffPageReqId}` : ''}`
+      : buildImageAssetUrl(
+          tab.doc_id,
+          info.is_tiled && !info.is_animated ? 'preview' : 'raw',
+        )
     : '';
   const needsOriginal = Boolean(
     info && predecodedView && !info.is_tiled && !info.is_svg && !info.is_animated &&
@@ -2112,6 +2118,35 @@ export function ImageViewer({
   // the browser's display-size decode. Transparent originals need an atomic layer swap.
   const opaquePreview = needsOriginal && !info?.has_alpha;
   const originalSrc = needsOriginal && decodedOriginal === directBaseSrc ? directBaseSrc : null;
+  useEffect(() => {
+    setTiffPage(0);
+    setTiffPageError(false);
+    setTiffPageReqId(0);
+    if (tiffPageReqIdRef.current > 0) {
+      void engineClient.requestCancel(tiffPageReqIdRef.current);
+      tiffPageReqIdRef.current = 0;
+    }
+  }, [tab.doc_id]);
+
+  const stepTiffPage = useCallback(
+    (next: number) => {
+      const total = info?.page_count ?? 1;
+      if (total <= 1) return;
+      const clamped = Math.min(total - 1, Math.max(0, next));
+      if (clamped === tiffPage && !tiffPageError) return;
+      if (tiffPageReqIdRef.current > 0) {
+        void engineClient.requestCancel(tiffPageReqIdRef.current);
+      }
+      const reqId = clamped > 0 ? nextEngineRequestId() : 0;
+      tiffPageReqIdRef.current = reqId;
+      setTiffPageError(false);
+      setImageLoadError(false);
+      setTiffPageReqId(reqId);
+      setTiffPage(clamped);
+    },
+    [info?.page_count, tiffPage, tiffPageError],
+  );
+
   const baseSrc = info ? opaquePreview ? directBaseSrc : predecodedBaseSrc ?? directBaseSrc : '';
   const originalRequestId = useMemo(
     () => needsOriginal && !opaquePreview && directBaseSrc ? nextEngineRequestId() : 0,
@@ -2193,6 +2228,8 @@ export function ImageViewer({
   const handleBaseImageReady = () => {
     setBaseImgLoaded(true);
     setImageLoadError(false);
+    setTiffPageError(false);
+    tiffPageReqIdRef.current = 0;
     recordViewerFirstContentPaint(tab.doc_id);
     if (!firstFrameRecordedRef.current) {
       firstFrameRecordedRef.current = true;
@@ -2213,6 +2250,11 @@ export function ImageViewer({
   const handleBaseImageError = () => {
     if (!opaquePreview && !originalSrc && predecodedBaseSrc && !predecodedFallbackFailed) {
       setPredecodedFallbackFailed(true);
+      return;
+    }
+    if ((info?.page_count ?? 1) > 1 && tiffPage > 0) {
+      setBaseImgLoaded(true);
+      setTiffPageError(true);
       return;
     }
     setBaseImgLoaded(true);
@@ -2248,6 +2290,40 @@ export function ImageViewer({
 
             <div className="ov-divider shrink-0" />
           </>
+        )}
+
+        {info && (info.page_count ?? 1) > 1 && (
+          <div
+            data-testid="image-tiff-pager"
+            className="flex shrink-0 items-center gap-1 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-1 py-0.5 text-[11px]"
+          >
+            <button
+              type="button"
+              data-testid="image-tiff-prev"
+              disabled={tiffPage <= 0}
+              aria-label={t('image_viewer.tiff_prev_page')}
+              onClick={() => stepTiffPage(tiffPage - 1)}
+              className="ov-btn-ghost h-5 w-5 justify-center px-0 disabled:opacity-35"
+            >
+              ‹
+            </button>
+            <span
+              data-testid="image-tiff-page-indicator"
+              className="ov-num min-w-[3.2rem] text-center font-mono text-[10px]"
+            >
+              {tiffPage + 1} / {info.page_count ?? 1}
+            </span>
+            <button
+              type="button"
+              data-testid="image-tiff-next"
+              disabled={tiffPage >= (info.page_count ?? 1) - 1}
+              aria-label={t('image_viewer.tiff_next_page')}
+              onClick={() => stepTiffPage(tiffPage + 1)}
+              className="ov-btn-ghost h-5 w-5 justify-center px-0 disabled:opacity-35"
+            >
+              ›
+            </button>
+          </div>
         )}
 
         <button
@@ -2398,6 +2474,26 @@ export function ImageViewer({
                 : 'cursor-default'
           }`}
         >
+          {tiffPageError && info && (info.page_count ?? 1) > 1 && (
+            <div
+              data-testid="image-tiff-page-error"
+              role="alert"
+              className="absolute inset-x-4 top-3 z-30 flex items-center justify-between gap-2 rounded-md border border-[var(--ov-danger)] bg-[var(--ov-bg)] px-3 py-1.5 text-xs shadow-sm"
+            >
+              <span className="min-w-0 flex-1 break-words text-[var(--ov-danger)]">
+                {t('image_viewer.tiff_page_error', { page: tiffPage + 1 })}
+              </span>
+              <button
+                type="button"
+                data-testid="image-tiff-error-retry"
+                onClick={() => stepTiffPage(tiffPage)}
+                className="ov-btn-ghost shrink-0 px-2 text-[11px]"
+              >
+                {t('app_shell.reload_file')}
+              </button>
+            </div>
+          )}
+
           {showLoadingHint && (!info || (!baseImgLoaded && !imageLoadError)) && (
             <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-sm text-[var(--ov-muted)]">
               {t('image_viewer.loading')}

@@ -682,7 +682,10 @@
     "filmstrip_more_after": "后面还有 {count, number} 张图片",
     "ruler_toggle": "测距",
     "ruler_clear": "清除标尺",
-    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 距离 {dist} px"
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 距离 {dist} px",
+    "tiff_prev_page": "上一页",
+    "tiff_next_page": "下一页",
+    "tiff_page_error": "无法解码 TIFF 第 {{page}} 页（其他页仍可正常浏览）。"
   },
   "epub_viewer": {
     "toc_toggle": "目录",
@@ -1041,7 +1044,7 @@
     "region_copy_failed": "复制所选区域失败。"
   },
   "office_viewer": {
-    "loading": "正在打开 Office 文档...",
+    "loading": "正在加载…",
     "meta_dims": "{rows} 行 × {cols} 列",
     "freeze_header": "冻结首行",
     "copy_cell": "复制单元格",
@@ -1096,7 +1099,20 @@
     "sort_reset": "恢复原序",
     "filter_placeholder": "筛选当前列...",
     "filter_visible_count": "{visible}/{total} 行",
-    "sort_blocked_merge": "无法排序：数据区包含跨行合并单元格。"
+    "sort_blocked_merge": "无法排序：数据区包含跨行合并单元格。",
+    "pptx_overview_title": "幻灯片总览",
+    "pptx_overview_filter": "筛选幻灯片…",
+    "pptx_handout_title": "打印讲义",
+    "pptx_handout_layout": "每页张数",
+    "pptx_handout_notes": "包含备注",
+    "pptx_handout_truncated": "仅打印前 {{max}} 页幻灯片。",
+    "sheet_print_title": "打印工作表",
+    "sheet_print_scope_all": "当前工作表",
+    "sheet_print_scope_selection": "所选区域",
+    "sheet_print_repeat_header": "重复首行表头",
+    "sheet_print_gridlines": "显示网格线",
+    "sheet_print_truncated": "已限制在 {{rows}} 行 × {{cols}} 列范围内。",
+    "print_action": "打印"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",
@@ -1233,7 +1249,9 @@
     "history_privacy_title": "历史记录与隐私",
     "record_recent_toggle": "记录最近打开的文件历史",
     "restore_session_toggle": "启动时自动恢复上次未关闭的标签页",
-    "appearance_title": "外观与语言"
+    "appearance_title": "外观与语言",
+    "explorer_preview_title": "资源管理器空格快速预览（默认关闭）",
+    "explorer_preview_desc": "默认关闭。启用后，在 Windows 资源管理器中选中单个受支持文件并按空格键可轻量只读预览，不干扰重命名或文本输入。"
   },
   "about": {
     "version": "版本 {version}",

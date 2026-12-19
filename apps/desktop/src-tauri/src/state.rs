@@ -1,6 +1,8 @@
+use crate::explorer_preview::ExplorerPreviewManager;
 use crate::hotkey::GlobalHotkeyManager;
 use crate::remote_image::RemoteImageAllowlist;
 use crate::snapshot::{DesktopRect, OverlayScroll};
+use crate::window_registry::WindowRegistry;
 use omniview_core::AppError;
 use omniview_engine::OmniViewEngine;
 use std::collections::HashMap;
@@ -37,6 +39,8 @@ pub(crate) struct AppState {
     /// The scrolling capture under way in the overlay, if any.
     pub(crate) snapshot_scroll: Mutex<Option<OverlayScroll>>,
     pub(crate) hotkey_manager: Arc<GlobalHotkeyManager>,
+    pub(crate) window_registry: Mutex<WindowRegistry>,
+    pub(crate) explorer_preview: Arc<ExplorerPreviewManager>,
 }
 
 pub(crate) fn remove_attachment_temp_dirs(
@@ -68,6 +72,7 @@ pub(crate) fn release_shell_resources(app: &AppHandle) {
     state.remote_image_allowlist.clear();
     state.allow_close.store(true, Ordering::SeqCst);
     state.hotkey_manager.shutdown();
+    state.explorer_preview.shutdown();
     crate::commands::snapshot::end_scroll(&state);
     crate::snapshot::close_all_pins();
     if let Some(overlay) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {

@@ -682,7 +682,10 @@
     "filmstrip_more_after": "{count, plural, one {# weiteres Bild danach} other {# weitere Bilder danach}}",
     "ruler_toggle": "Lineal",
     "ruler_clear": "Löschen",
-    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · D {dist} px"
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · D {dist} px",
+    "tiff_prev_page": "Vorherige Seite",
+    "tiff_next_page": "Nächste Seite",
+    "tiff_page_error": "TIFF-Seite {{page}} konnte nicht dekodiert werden (weitere Seiten bleiben verfügbar)."
   },
   "epub_viewer": {
     "toc_toggle": "Inhalt",
@@ -1041,7 +1044,7 @@
     "region_copy_failed": "Ausgewählter Bereich konnte nicht kopiert werden."
   },
   "office_viewer": {
-    "loading": "Office-Dokument wird geöffnet...",
+    "loading": "Laden…",
     "meta_dims": "{rows} Zeilen × {cols} Spalten",
     "freeze_header": "Kopfzeile fixieren",
     "copy_cell": "Zelle kopieren",
@@ -1096,7 +1099,20 @@
     "sort_reset": "Zurücksetzen",
     "filter_placeholder": "Spalte filtern...",
     "filter_visible_count": "{visible}/{total} Zeilen",
-    "sort_blocked_merge": "Sortieren nicht möglich: verbundene Zellen über Datenzeilen."
+    "sort_blocked_merge": "Sortieren nicht möglich: verbundene Zellen über Datenzeilen.",
+    "pptx_overview_title": "Folienübersicht",
+    "pptx_overview_filter": "Folien filtern…",
+    "pptx_handout_title": "Handzettel drucken",
+    "pptx_handout_layout": "Folien/Seite",
+    "pptx_handout_notes": "Notizen einschließen",
+    "pptx_handout_truncated": "Erste {{max}} Folien werden gedruckt.",
+    "sheet_print_title": "Blatt drucken",
+    "sheet_print_scope_all": "Aktives Blatt",
+    "sheet_print_scope_selection": "Auswahl",
+    "sheet_print_repeat_header": "Kopfzeile wiederholen",
+    "sheet_print_gridlines": "Gitternetzlinien",
+    "sheet_print_truncated": "Begrenzt auf {{rows}} Zeilen × {{cols}} Spalten.",
+    "print_action": "Drucken"
   },
   "palette": {
     "button_label": "Befehle (Ctrl+K)",
@@ -1233,7 +1249,9 @@
     "history_privacy_title": "Verlauf & Datenschutz",
     "record_recent_toggle": "Zuletzt geöffnete Dateien aufzeichnen",
     "restore_session_toggle": "Offene Tabs der letzten Sitzung wiederherstellen",
-    "appearance_title": "Darstellung & Sprache"
+    "appearance_title": "Darstellung & Sprache",
+    "explorer_preview_title": "Explorer-Leertasten-Schnellvorschau (opt-in)",
+    "explorer_preview_desc": "Standardmäßig deaktiviert. Öffnet bei aktiviertem Zustand mit der Leertaste im Windows-Explorer eine schreibgeschützte Vorschau, ohne Umbenennen oder Texteingabe zu stören."
   },
   "about": {
     "version": "Version {version}",

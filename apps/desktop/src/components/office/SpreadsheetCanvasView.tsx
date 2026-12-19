@@ -53,6 +53,7 @@ import {
   type ColumnFilter,
   type SortDirection,
 } from './spreadsheetViewTransform';
+import { SheetPrintModal } from './SheetPrintModal';
 
 const DEFAULT_ROW_H = 26;
 const HEADER_H = 26;
@@ -196,6 +197,7 @@ export function SpreadsheetCanvasView({
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortDir, setSortDir] = useState<SortDirection>('none');
   const [colFilterTexts, setColFilterTexts] = useState<Record<number, string>>({});
+  const [sheetPrintOpen, setSheetPrintOpen] = useState<boolean>(false);
 
   // Search state
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
@@ -2130,6 +2132,16 @@ export function SpreadsheetCanvasView({
         )}
         <button
           type="button"
+          data-testid="xlsx-print-sheet-btn"
+          aria-label={t('office_viewer.sheet_print_title')}
+          title={t('office_viewer.sheet_print_title')}
+          onClick={() => setSheetPrintOpen(true)}
+          className="ov-btn-ghost ov-md-tool px-1.5 text-[11px]"
+        >
+          ⎙
+        </button>
+        <button
+          type="button"
           data-testid="xlsx-copy-cell-btn"
           aria-label={copyNotice === 'copied' ? t('office_viewer.copied') : t('office_viewer.copy_cell')}
           onClick={copySelection}
@@ -2431,6 +2443,17 @@ export function SpreadsheetCanvasView({
           </button>
         ))}
       </div>
+
+      <SheetPrintModal
+        open={sheetPrintOpen}
+        docId={docId}
+        sheetIndex={sheetIndex}
+        sheetName={info.sheets[sheetIndex]?.name ?? ''}
+        totalRows={sheetMeta?.totalRows ?? info.sheets[sheetIndex]?.row_count ?? 0}
+        totalCols={sheetMeta?.totalCols ?? info.sheets[sheetIndex]?.col_count ?? 0}
+        selection={normSel}
+        onClose={() => setSheetPrintOpen(false)}
+      />
     </div>
   );
 }

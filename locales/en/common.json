@@ -682,7 +682,10 @@
     "filmstrip_more_after": "{count, plural, one {# more image after these} other {# more images after these}}",
     "ruler_toggle": "Ruler",
     "ruler_clear": "Clear ruler",
-    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · D {dist} px"
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · D {dist} px",
+    "tiff_prev_page": "Previous page",
+    "tiff_next_page": "Next page",
+    "tiff_page_error": "Could not decode TIFF page {{page}} (other pages remain available)."
   },
   "epub_viewer": {
     "toc_toggle": "Contents",
@@ -1041,7 +1044,7 @@
     "region_copy_failed": "Could not copy the selected region."
   },
   "office_viewer": {
-    "loading": "Opening Office document...",
+    "loading": "Loading…",
     "meta_dims": "{rows} rows × {cols} cols",
     "freeze_header": "Freeze Header",
     "copy_cell": "Copy Cell",
@@ -1096,7 +1099,20 @@
     "sort_reset": "Reset",
     "filter_placeholder": "Filter col...",
     "filter_visible_count": "{visible}/{total} rows",
-    "sort_blocked_merge": "Cannot sort: merged cells span data rows."
+    "sort_blocked_merge": "Cannot sort: merged cells span data rows.",
+    "pptx_overview_title": "Slide overview",
+    "pptx_overview_filter": "Filter slides…",
+    "pptx_handout_title": "Print handouts",
+    "pptx_handout_layout": "Slides/page",
+    "pptx_handout_notes": "Include notes",
+    "pptx_handout_truncated": "Printing first {{max}} slides.",
+    "sheet_print_title": "Print sheet",
+    "sheet_print_scope_all": "Active sheet",
+    "sheet_print_scope_selection": "Selection",
+    "sheet_print_repeat_header": "Repeat header row",
+    "sheet_print_gridlines": "Gridlines",
+    "sheet_print_truncated": "Bounded to {{rows}} rows × {{cols}} columns.",
+    "print_action": "Print"
   },
   "palette": {
     "button_label": "Commands (Ctrl+K)",
@@ -1233,7 +1249,9 @@
     "history_privacy_title": "History & Privacy",
     "record_recent_toggle": "Record recently opened files",
     "restore_session_toggle": "Restore open tabs from previous session",
-    "appearance_title": "Appearance & Language"
+    "appearance_title": "Appearance & Language",
+    "explorer_preview_title": "Explorer spacebar quick preview (opt-in)",
+    "explorer_preview_desc": "Off by default. When enabled, pressing Space on a single supported file in Windows Explorer opens a lightweight read-only preview without affecting renaming or text input."
   },
   "about": {
     "version": "Version {version}",

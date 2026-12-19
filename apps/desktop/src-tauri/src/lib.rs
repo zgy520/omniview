@@ -2,6 +2,7 @@ mod boot_trace;
 mod collation;
 mod commands;
 mod dpapi;
+mod explorer_preview;
 mod host;
 mod hotkey;
 #[cfg(feature = "ipc-contract")]
@@ -15,12 +16,15 @@ mod shell;
 mod snapshot;
 mod state;
 mod tray;
+mod window_registry;
 
+use explorer_preview::{ExplorerPreviewManager, EXPLORER_PREVIEW_PREF_KEY};
 use host::{TauriEventSink, WindowsDesktopHost};
 use hotkey::{GlobalHotkeyManager, DEFAULT_SNAPSHOT_HOTKEY};
 use omniview_vfs::uri_from_local_path;
 use omniview_wiring::{create_desktop_engine_with_pdf_worker, PdfWorkerConfig};
 use remote_image::RemoteImageAllowlist;
+use window_registry::WindowRegistry;
 use shell::{
     is_allowed_webview_url, launch_external_url, normalize_arg_to_uri, queue_external_uri,
     resolve_launch_uris,
@@ -59,12 +63,26 @@ pub fn run() {
     boot_trace::mark("plugin_nav_guard");
     builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
         let mut queued_for_home = false;
+        let target_label = {
+            let state = app.state::<AppState>();
+            let reg = state
+                .window_registry
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            reg.last_active_window()
+        };
         for arg in argv.iter().skip(1) {
             if let Some(uri) = normalize_arg_to_uri(arg) {
                 // During startup the frontend may not be listening yet;
                 // the URI queues in the shell and is handed over with
                 // the launch files instead of being lost.
                 if queue_external_uri(uri.clone()) {
+                    if let Some(label) = target_label.as_deref() {
+                        if let Some(win) = app.get_webview_window(label) {
+                            let _ = win.emit(EVENT_OPEN_EXTERNAL_URI, uri);
+                            continue;
+                        }
+                    }
                     let _ = app.emit(EVENT_OPEN_EXTERNAL_URI, uri);
                 } else {
                     queued_for_home = true;
@@ -81,6 +99,26 @@ pub fn run() {
     builder = builder.plugin(tauri_plugin_dialog::init());
     boot_trace::mark("plugin_dialog");
     builder = builder.on_window_event(|window, event| match event {
+            tauri::WindowEvent::Focused(true) => {
+                if window.label() != SNAPSHOT_OVERLAY_LABEL {
+                    let state = window.state::<AppState>();
+                    let mut reg = state
+                        .window_registry
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    reg.mark_active(window.label());
+                }
+            }
+            tauri::WindowEvent::Destroyed => {
+                if window.label() != SNAPSHOT_OVERLAY_LABEL {
+                    let state = window.state::<AppState>();
+                    let mut reg = state
+                        .window_registry
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    let _ = reg.unregister_window(window.label());
+                }
+            }
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
                 if window.label() == SNAPSHOT_OVERLAY_LABEL {
@@ -167,6 +205,14 @@ pub fn run() {
                 let _ = commands::snapshot::launch_system_snapshot_overlay(&hotkey_app);
             }));
             boot_trace::mark("hotkey");
+            let explorer_preview_enabled = engine
+                .prefs_get(EXPLORER_PREVIEW_PREF_KEY)
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let explorer_preview = Arc::new(ExplorerPreviewManager::new());
+            explorer_preview.set_enabled(explorer_preview_enabled);
             let launch_uris = resolve_launch_uris();
             let open_viewer_now = !launch_uris.is_empty();
             app.manage(AppState {
@@ -181,6 +227,8 @@ pub fn run() {
                 snapshot_seq: AtomicU64::new(0),
                 snapshot_scroll: Mutex::new(None),
                 hotkey_manager,
+                window_registry: Mutex::new(WindowRegistry::new()),
+                explorer_preview,
             });
             boot_trace::mark("state");
             if open_viewer_now {

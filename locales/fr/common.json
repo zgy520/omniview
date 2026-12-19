@@ -682,7 +682,10 @@
     "filmstrip_more_after": "{count, plural, one {# autre image après} other {# autres images après}}",
     "ruler_toggle": "Règle",
     "ruler_clear": "Effacer",
-    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · D {dist} px"
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · D {dist} px",
+    "tiff_prev_page": "Page précédente",
+    "tiff_next_page": "Page suivante",
+    "tiff_page_error": "Impossible de décoder la page TIFF {{page}} (les autres pages restent disponibles)."
   },
   "epub_viewer": {
     "toc_toggle": "Sommaire",
@@ -1041,7 +1044,7 @@
     "region_copy_failed": "Impossible de copier la zone sélectionnée."
   },
   "office_viewer": {
-    "loading": "Ouverture du document Office...",
+    "loading": "Chargement…",
     "meta_dims": "{rows} lignes × {cols} colonnes",
     "freeze_header": "Figer l'en-tête",
     "copy_cell": "Copier la cellule",
@@ -1096,7 +1099,20 @@
     "sort_reset": "Réinitialiser",
     "filter_placeholder": "Filtrer colonne...",
     "filter_visible_count": "{visible}/{total} lignes",
-    "sort_blocked_merge": "Tri impossible : des cellules fusionnées couvrent plusieurs lignes."
+    "sort_blocked_merge": "Tri impossible : des cellules fusionnées couvrent plusieurs lignes.",
+    "pptx_overview_title": "Aperçu des diapositives",
+    "pptx_overview_filter": "Filtrer les diapositives…",
+    "pptx_handout_title": "Imprimer le document",
+    "pptx_handout_layout": "Diapos/page",
+    "pptx_handout_notes": "Inclure les notes",
+    "pptx_handout_truncated": "Impression des {{max}} premières diapositives.",
+    "sheet_print_title": "Imprimer la feuille",
+    "sheet_print_scope_all": "Feuille active",
+    "sheet_print_scope_selection": "Sélection",
+    "sheet_print_repeat_header": "Répéter la ligne d’en-tête",
+    "sheet_print_gridlines": "Quadrillage",
+    "sheet_print_truncated": "Limité à {{rows}} lignes × {{cols}} colonnes.",
+    "print_action": "Imprimer"
   },
   "palette": {
     "button_label": "Commandes (Ctrl+K)",
@@ -1233,7 +1249,9 @@
     "history_privacy_title": "Historique et confidentialité",
     "record_recent_toggle": "Enregistrer les fichiers récents",
     "restore_session_toggle": "Restaurer les onglets de la session précédente",
-    "appearance_title": "Apparence et langue"
+    "appearance_title": "Apparence et langue",
+    "explorer_preview_title": "Aperçu rapide Espace dans l’Explorateur (désactivé par défaut)",
+    "explorer_preview_desc": "Désactivé par défaut. Une fois activé, Espace sur un fichier pris en charge dans l’Explorateur Windows ouvre un aperçu léger en lecture seule sans gêner le renommage ni la saisie."
   },
   "about": {
     "version": "Version {version}",

@@ -682,7 +682,10 @@
     "filmstrip_more_after": "この後にさらに {count, number} 枚の画像",
     "ruler_toggle": "定規",
     "ruler_clear": "クリア",
-    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 距離 {dist} px"
+    "ruler_summary": "ΔX {dx} px · ΔY {dy} px · 距離 {dist} px",
+    "tiff_prev_page": "前のページ",
+    "tiff_next_page": "次のページ",
+    "tiff_page_error": "TIFF {{page}} ページをデコードできません（他のページは閲覧可能）。"
   },
   "epub_viewer": {
     "toc_toggle": "目次",
@@ -1041,7 +1044,7 @@
     "region_copy_failed": "選択範囲をコピーできませんでした。"
   },
   "office_viewer": {
-    "loading": "Office ドキュメントを開いています...",
+    "loading": "読み込み中…",
     "meta_dims": "{rows} 行 × {cols} 列",
     "freeze_header": "先頭行を固定",
     "copy_cell": "セルをコピー",
@@ -1096,7 +1099,20 @@
     "sort_reset": "元の順",
     "filter_placeholder": "列を絞り込む...",
     "filter_visible_count": "{visible}/{total} 行",
-    "sort_blocked_merge": "並べ替えできません：データ行に結合セルがあります。"
+    "sort_blocked_merge": "並べ替えできません：データ行に結合セルがあります。",
+    "pptx_overview_title": "スライド一覧",
+    "pptx_overview_filter": "スライドを絞り込み…",
+    "pptx_handout_title": "配布資料を印刷",
+    "pptx_handout_layout": "枚/ページ",
+    "pptx_handout_notes": "ノートを含める",
+    "pptx_handout_truncated": "最初の {{max}} 枚を印刷します。",
+    "sheet_print_title": "シートを印刷",
+    "sheet_print_scope_all": "現在のシート",
+    "sheet_print_scope_selection": "選択範囲",
+    "sheet_print_repeat_header": "見出し行を繰り返す",
+    "sheet_print_gridlines": "枠線を表示",
+    "sheet_print_truncated": "{{rows}} 行 × {{cols}} 列に制限されています。",
+    "print_action": "印刷"
   },
   "palette": {
     "button_label": "コマンド (Ctrl+K)",
@@ -1233,7 +1249,9 @@
     "history_privacy_title": "履歴とプライバシー",
     "record_recent_toggle": "最近使ったファイルを記録する",
     "restore_session_toggle": "起動時に前回のタブを復元する",
-    "appearance_title": "外観と言語"
+    "appearance_title": "外観と言語",
+    "explorer_preview_title": "エクスプローラーのスペースキー即時プレビュー（既定オフ）",
+    "explorer_preview_desc": "既定ではオフです。有効時、エクスプローラーで対応ファイルを1件選択して Space キーを押すと読み取り専用プレビューを表示します。名前変更や入力には干渉しません。"
   },
   "about": {
     "version": "バージョン {version}",

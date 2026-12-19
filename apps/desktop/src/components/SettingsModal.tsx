@@ -14,6 +14,7 @@ import { THEME_SWATCHES } from '../utils/themeSwatches';
 import type { ShortcutOverrides } from '../utils/customShortcuts';
 import { ShortcutBindingsSection } from './ShortcutBindingsSection';
 import { AboutSection } from './AboutSection';
+import { engineClient } from '../services/engineClient';
 
 // F1 and Alt+A are deliberately not offered: they collide with help and
 // menu mnemonics in other apps. A previously saved one still appears as the
@@ -122,6 +123,26 @@ export function SettingsModal({
       return true;
     });
   }, [open, onClose]);
+
+  const [explorerPreviewEnabled, setExplorerPreviewEnabled] = useState(false);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    let active = true;
+    void engineClient
+      .prefsGet('explorer_space_preview_enabled')
+      .then((val) => {
+        if (active && typeof val === 'boolean') {
+          setExplorerPreviewEnabled(val);
+        }
+      })
+      .catch(() => {
+        // Leave default OFF when unavailable.
+      });
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -431,6 +452,29 @@ export function SettingsModal({
             <p className="text-xs text-[var(--ov-muted)]">{t('tray.close_to_tray_desc')}</p>
           </div>
         )}
+
+        <div
+          data-testid="explorer-preview-section"
+          className="flex flex-col gap-2 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3"
+        >
+          <label className="flex items-start gap-2 text-xs font-semibold text-[var(--ov-fg)]">
+            <input
+              type="checkbox"
+              data-testid="explorer-preview-toggle"
+              checked={explorerPreviewEnabled}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setExplorerPreviewEnabled(next);
+                void runSetting(() =>
+                  engineClient.prefsSet('explorer_space_preview_enabled', next),
+                );
+              }}
+              className="mt-0.5 shrink-0"
+            />
+            <span className="min-w-0">{t('settings.explorer_preview_title')}</span>
+          </label>
+          <p className="text-xs text-[var(--ov-muted)]">{t('settings.explorer_preview_desc')}</p>
+        </div>
 
         {shortcutOverrides && onChangeShortcutOverrides && (
           <ShortcutBindingsSection

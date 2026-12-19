@@ -3,6 +3,7 @@ pub mod provider;
 pub mod session;
 pub mod siblings;
 pub mod svg_sanitize;
+pub mod tiff_pages;
 pub mod tile_pyramid;
 
 pub use exif_meta::ImageExifMetadata;

@@ -370,6 +370,7 @@ export const samples = {
     "is_animated": false,
     "is_svg": false,
     "is_tiled": false,
+    "page_count": 1,
     "preview_height": 8,
     "preview_width": 16,
     "tile_cols": 0,

@@ -38,10 +38,10 @@ use omniview_viewer_office::{
     DocxBlockDescriptor, DocxChunkRenderResult, DocxOutlineItem, DocxPageLayout,
     DocxRenderChunkArgs, GetSlideArgs, OfficeDocumentInfo, OfficeKind, OfficeViewerSession,
     PptxScanTitlesArgs, PptxSearchArgs, PptxSearchHit, PptxSearchResponse, PptxSlideContent,
-    PptxSlideSummary, PptxTitleScanResponse, SheetCellStyle, SheetDataEdgeArgs,
-    SheetDataEdgeResponse, SheetFormulaCell, SheetMergeRange, SheetMeta, SheetRangeArgs,
-    SheetRangeResponse, SheetSearchArgs, SheetSearchHit, SheetSearchResponse, DOCX_BLOCKS_ACTION,
-    GET_INFO_ACTION as OFFICE_GET_INFO_ACTION,
+    PptxSlideSummary, PptxTitleScanResponse, ProjectSheetArgs, ProjectedRangeArgs, SheetCellStyle,
+    SheetDataEdgeArgs, SheetDataEdgeResponse, SheetFormulaCell, SheetMergeRange, SheetMeta,
+    SheetProjection, SheetRangeArgs, SheetRangeResponse, SheetSearchArgs, SheetSearchHit,
+    SheetSearchResponse, DOCX_BLOCKS_ACTION, GET_INFO_ACTION as OFFICE_GET_INFO_ACTION,
 };
 use omniview_viewer_pdf::{
     PageIndexArgs, PdfAttachmentItem, PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentDetails,
@@ -492,6 +492,7 @@ fn samples() -> Value {
         tile_rows: 0,
         preview_width: 16,
         preview_height: 8,
+        page_count: 1,
         exif: ImageExifMetadata {
             orientation: 6,
             camera_make: Some("OmniCam".into()),
@@ -1358,6 +1359,9 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<PptxSearchHit>(&cfg),
         declaration::<PptxSearchResponse>(&cfg),
         declaration::<OfficeDocumentInfo>(&cfg),
+        declaration::<ProjectSheetArgs>(&cfg),
+        declaration::<ProjectedRangeArgs>(&cfg),
+        declaration::<SheetProjection>(&cfg),
         declaration::<SheetRangeArgs>(&cfg),
         declaration::<GetSlideArgs>(&cfg),
         declaration::<SheetSearchArgs>(&cfg),
@@ -1372,6 +1376,16 @@ fn outputs() -> BTreeMap<&'static str, String> {
         action_entry::<DocxRenderChunkArgs, DocxChunkRenderResult>(
             &cfg,
             DocxRenderChunkArgs::ACTION,
+        ),
+        office_action_ctx(
+            &cfg,
+            ProjectSheetArgs::ACTION,
+            OfficeViewerSession::project_sheet_args,
+        ),
+        office_action_ctx(
+            &cfg,
+            ProjectedRangeArgs::ACTION,
+            OfficeViewerSession::projected_range_args,
         ),
         office_action_ctx(
             &cfg,
