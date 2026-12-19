@@ -114,6 +114,7 @@ struct ProbeKey {
 
 struct ProbeTask {
     key: ProbeKey,
+    slot: Arc<Mutex<FlightSlot>>,
     baseline: ResourceBaseline,
     probe_cancel: CancelToken,
     obs_seq: u64,
@@ -132,7 +133,8 @@ struct CoordState {
     next_obs_seq: u64,
     shutdown: bool,
     worker_running: bool,
-    in_flight: Option<ProbeKey>,
+    worker_exiting: bool,
+    in_flight: Option<(ProbeKey, Arc<Mutex<FlightSlot>>)>,
     queue: VecDeque<ProbeTask>,
     flights: HashMap<ProbeKey, Arc<Mutex<FlightSlot>>>,
 }
@@ -146,6 +148,7 @@ struct FlightSlot {
 /// Timed-out I/O keeps occupying the single active slot until it returns (no thread explosion).
 pub(super) struct ResourceProbeCoordinator {
     wait_timeout: Duration,
+    idle_timeout: Duration,
     inner: Arc<(Mutex<CoordState>, Condvar)>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
@@ -156,8 +159,13 @@ impl ResourceProbeCoordinator {
     }
 
     pub(super) fn with_timeout(wait_timeout: Duration) -> Self {
+        Self::with_timeouts(wait_timeout, IDLE_WORKER_TIMEOUT)
+    }
+
+    fn with_timeouts(wait_timeout: Duration, idle_timeout: Duration) -> Self {
         Self {
             wait_timeout,
+            idle_timeout,
             inner: Arc::new((Mutex::new(CoordState::default()), Condvar::new())),
             worker: Mutex::new(None),
         }
@@ -168,10 +176,21 @@ impl ResourceProbeCoordinator {
             let (lock, cv) = &*self.inner;
             let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
             state.shutdown = true;
+            if let Some((_, slot)) = &state.in_flight {
+                let guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+                guard.flight.probe_cancel.cancel();
+            }
             while let Some(task) = state.queue.pop_front() {
                 task.probe_cancel.cancel();
-                if let Some(slot) = state.flights.remove(&task.key) {
-                    let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+                if state
+                    .flights
+                    .get(&task.key)
+                    .is_some_and(|slot| Arc::ptr_eq(slot, &task.slot))
+                {
+                    state.flights.remove(&task.key);
+                }
+                let mut guard = task.slot.lock().unwrap_or_else(|p| p.into_inner());
+                if !guard.flight.finished {
                     guard.flight.finished = true;
                     guard.flight.result =
                         Some(Err(AppError::resource_status_error("cancelled", true)));
@@ -181,7 +200,12 @@ impl ResourceProbeCoordinator {
             self.worker.lock().unwrap_or_else(|p| p.into_inner()).take()
         };
         if let Some(h) = handle {
-            let _ = h.join();
+            // Cancellation is cooperative: a blocking filesystem call may ignore it.
+            // Never let engine destruction join such a call indefinitely; the worker
+            // owns only Arc-shared coordinator state and exits when the call returns.
+            if h.is_finished() {
+                let _ = h.join();
+            }
         }
     }
 
@@ -208,7 +232,7 @@ impl ResourceProbeCoordinator {
             }
             if let Some(existing) = state.flights.get(&key).cloned() {
                 let mut guard = existing.lock().unwrap_or_else(|p| p.into_inner());
-                if !guard.flight.finished {
+                if !guard.flight.finished && !guard.flight.probe_cancel.is_cancelled() {
                     if guard.flight.subscribers >= MAX_SUBSCRIBERS_PER_CHECK {
                         return Err(AppError::resource_status_error("overloaded", true));
                     }
@@ -217,7 +241,17 @@ impl ResourceProbeCoordinator {
                     drop(guard);
                     (existing, obs_seq, false)
                 } else {
-                    state.flights.remove(&key);
+                    // A finished flight, or one whose last subscriber cancelled it,
+                    // must not absorb a new caller. The old task keeps its own slot;
+                    // completion removes the map entry only if it is still that slot.
+                    drop(guard);
+                    if state
+                        .flights
+                        .get(&key)
+                        .is_some_and(|slot| Arc::ptr_eq(slot, &existing))
+                    {
+                        state.flights.remove(&key);
+                    }
                     self.enqueue_locked(&mut state, cv, key, baseline)?
                 }
             } else {
@@ -266,7 +300,8 @@ impl ResourceProbeCoordinator {
         key: ProbeKey,
         baseline: ResourceBaseline,
     ) -> Result<(Arc<Mutex<FlightSlot>>, u64, bool), AppError> {
-        // Bound total pending + active slots so a hung blocking I/O cannot spawn unbounded work.
+        // Bound queued work so a hung blocking I/O cannot spawn unbounded work.
+        // The single in-flight probe additionally occupies the worker lane.
         if state.queue.len() >= MAX_QUEUED_PROBES {
             return Err(AppError::resource_status_error("overloaded", true));
         }
@@ -285,6 +320,7 @@ impl ResourceProbeCoordinator {
         state.flights.insert(key, Arc::clone(&slot));
         state.queue.push_back(ProbeTask {
             key,
+            slot: Arc::clone(&slot),
             baseline,
             probe_cancel,
             obs_seq,
@@ -314,14 +350,26 @@ impl ResourceProbeCoordinator {
             cancel.cancel();
             let (lock, cv) = &*self.inner;
             let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(pos) = state.queue.iter().position(|task| task.key == key) {
+            if let Some(pos) = state
+                .queue
+                .iter()
+                .position(|task| Arc::ptr_eq(&task.slot, slot))
+            {
                 state.queue.remove(pos);
-                state.flights.remove(&key);
+                if state
+                    .flights
+                    .get(&key)
+                    .is_some_and(|current| Arc::ptr_eq(current, slot))
+                {
+                    state.flights.remove(&key);
+                }
                 let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
                 guard.flight.finished = true;
                 guard.flight.result = Some(Err(AppError::resource_status_error("cancelled", true)));
                 cv.notify_all();
             }
+            // If already in flight, keep the slot reachable until the worker
+            // finishes it; a new caller will not join a cancelled flight.
         }
     }
 
@@ -329,28 +377,61 @@ impl ResourceProbeCoordinator {
         let mut handle_slot = self.worker.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(existing) = handle_slot.take() {
             if !existing.is_finished() {
-                *handle_slot = Some(existing);
+                let exiting = {
+                    let (lock, _) = &*self.inner;
+                    lock.lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .worker_exiting
+                };
+                if !exiting {
+                    // An active worker already owns the lane; this spawn request
+                    // raced with its start and must not replace it.
+                    *handle_slot = Some(existing);
+                    return;
+                }
+                // The old worker declared itself exiting before returning. Join
+                // that bounded exit instead of stranding queued work behind a
+                // handle that merely has not finished unwinding yet.
+                let _ = existing.join();
+            } else {
+                let _ = existing.join();
+            }
+        }
+        {
+            let (lock, _) = &*self.inner;
+            let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+            if state.shutdown {
+                state.worker_running = false;
+                state.worker_exiting = true;
                 return;
             }
-            let _ = existing.join();
+            state.worker_running = true;
+            state.worker_exiting = false;
         }
         let shared = Arc::clone(&self.inner);
+        let idle_timeout = self.idle_timeout;
         let spawned = thread::Builder::new()
             .name("omniview-resource-probe".to_string())
-            .spawn(move || worker_loop(shared));
+            .spawn(move || worker_loop(shared, idle_timeout));
         match spawned {
             Ok(h) => *handle_slot = Some(h),
             Err(_) => {
                 let (lock, cv) = &*self.inner;
                 let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
                 state.worker_running = false;
+                state.worker_exiting = false;
                 while let Some(task) = state.queue.pop_front() {
-                    if let Some(slot) = state.flights.remove(&task.key) {
-                        let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
-                        guard.flight.finished = true;
-                        guard.flight.result =
-                            Some(Err(AppError::resource_status_error("overloaded", true)));
+                    if state
+                        .flights
+                        .get(&task.key)
+                        .is_some_and(|slot| Arc::ptr_eq(slot, &task.slot))
+                    {
+                        state.flights.remove(&task.key);
                     }
+                    let mut guard = task.slot.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.flight.finished = true;
+                    guard.flight.result =
+                        Some(Err(AppError::resource_status_error("overloaded", true)));
                 }
                 cv.notify_all();
             }
@@ -358,30 +439,107 @@ impl ResourceProbeCoordinator {
     }
 }
 
-fn worker_loop(shared: Arc<(Mutex<CoordState>, Condvar)>) {
+fn finish_probe(
+    shared: &(Mutex<CoordState>, Condvar),
+    key: ProbeKey,
+    slot: &Arc<Mutex<FlightSlot>>,
+    result: Result<ResourceStatus, AppError>,
+) {
+    {
+        let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+        guard.flight.finished = true;
+        guard.flight.result = Some(result);
+    }
+    let (lock, cv) = shared;
+    let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+    if state
+        .in_flight
+        .as_ref()
+        .is_some_and(|(_, current)| Arc::ptr_eq(current, slot))
+    {
+        state.in_flight = None;
+    }
+    // A newer flight for the same key may already have replaced this one in
+    // the map. Removing by key alone would strand that newer flight.
+    if state
+        .flights
+        .get(&key)
+        .is_some_and(|current| Arc::ptr_eq(current, slot))
+    {
+        state.flights.remove(&key);
+    }
+    cv.notify_all();
+}
+
+fn fail_queued_after_worker_panic(shared: &(Mutex<CoordState>, Condvar)) {
+    let (lock, cv) = shared;
+    let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+    state.worker_running = false;
+    state.worker_exiting = true;
+    if let Some((key, slot)) = state.in_flight.take() {
+        if state
+            .flights
+            .get(&key)
+            .is_some_and(|current| Arc::ptr_eq(current, &slot))
+        {
+            state.flights.remove(&key);
+        }
+        let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+        if !guard.flight.finished {
+            guard.flight.finished = true;
+            guard.flight.result = Some(Err(AppError::resource_status_error("probe_failed", true)));
+        }
+    }
+    while let Some(task) = state.queue.pop_front() {
+        if state
+            .flights
+            .get(&task.key)
+            .is_some_and(|slot| Arc::ptr_eq(slot, &task.slot))
+        {
+            state.flights.remove(&task.key);
+        }
+        let mut guard = task.slot.lock().unwrap_or_else(|p| p.into_inner());
+        if !guard.flight.finished {
+            guard.flight.finished = true;
+            guard.flight.result = Some(Err(AppError::resource_status_error("probe_failed", true)));
+        }
+    }
+    cv.notify_all();
+}
+
+fn worker_loop(shared: Arc<(Mutex<CoordState>, Condvar)>, idle_timeout: Duration) {
+    let shared_ref = Arc::clone(&shared);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        worker_loop_inner(shared_ref, idle_timeout)
+    }));
+    if result.is_err() {
+        fail_queued_after_worker_panic(&shared);
+    }
+}
+
+fn worker_loop_inner(shared: Arc<(Mutex<CoordState>, Condvar)>, idle_timeout: Duration) {
     let (lock, cv) = &*shared;
     loop {
-        let (task, slot) = {
+        let task = {
             let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
             loop {
-                if let Some(next) = state.queue.pop_front() {
-                    if let Some(slot) = state.flights.get(&next.key).cloned() {
-                        state.in_flight = Some(next.key);
-                        break (next, slot);
-                    }
-                    continue;
-                }
                 if state.shutdown {
                     state.worker_running = false;
+                    state.worker_exiting = true;
                     cv.notify_all();
                     return;
                 }
+                if let Some(next) = state.queue.pop_front() {
+                    state.in_flight = Some((next.key, Arc::clone(&next.slot)));
+                    break next;
+                }
                 let (guard, timeout) = cv
-                    .wait_timeout(state, IDLE_WORKER_TIMEOUT)
+                    .wait_timeout(state, idle_timeout)
                     .unwrap_or_else(|p| p.into_inner());
                 state = guard;
-                if timeout.timed_out() && state.queue.is_empty() {
+                if timeout.timed_out() && state.queue.is_empty() && !state.shutdown {
                     state.worker_running = false;
+                    state.worker_exiting = true;
                     cv.notify_all();
                     return;
                 }
@@ -391,23 +549,15 @@ fn worker_loop(shared: Arc<(Mutex<CoordState>, Condvar)>) {
         let result = if task.probe_cancel.is_cancelled() {
             Err(AppError::resource_status_error("cancelled", true))
         } else {
-            evaluate_status(task.key.doc_id, &task.baseline, &task.probe_cancel)
-        };
-
-        {
-            let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
-            guard.flight.finished = true;
-            guard.flight.result = Some(result);
-        }
-        {
-            let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
-            if state.in_flight == Some(task.key) {
-                state.in_flight = None;
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                evaluate_status(task.key.doc_id, &task.baseline, &task.probe_cancel)
+            })) {
+                Ok(result) => result,
+                Err(_) => Err(AppError::resource_status_error("probe_failed", true)),
             }
-            state.flights.remove(&task.key);
-            cv.notify_all();
-        }
+        };
         let _ = task.obs_seq;
+        finish_probe(&shared, task.key, &task.slot, result);
     }
 }
 
@@ -704,6 +854,7 @@ mod tests {
         obs_calls: AtomicUsize,
         block_gate: Mutex<Option<(Arc<Barrier>, Arc<Barrier>)>>,
         allow_cancel_unblock: AtomicBool,
+        panic_once: AtomicBool,
     }
 
     impl VirtualHandle {
@@ -740,6 +891,7 @@ mod tests {
                 obs_calls: AtomicUsize::new(0),
                 block_gate: Mutex::new(None),
                 allow_cancel_unblock: AtomicBool::new(false),
+                panic_once: AtomicBool::new(false),
             })
         }
 
@@ -834,7 +986,14 @@ mod tests {
         }
         fn observe_status(&self, cancel: &CancelToken) -> Result<ResourceObservation, AppError> {
             let n = self.obs_calls.fetch_add(1, Ordering::SeqCst);
-            let gate = self.block_gate.lock().unwrap().clone();
+            if self.panic_once.swap(false, Ordering::SeqCst) {
+                panic!("synthetic probe panic");
+            }
+            let gate = if n == 0 {
+                self.block_gate.lock().unwrap().clone()
+            } else {
+                None
+            };
             if let Some((entered, release)) = gate {
                 entered.wait();
                 if self.allow_cancel_unblock.load(Ordering::SeqCst) {
@@ -1137,5 +1296,186 @@ mod tests {
         entered.wait();
         // `allow_cancel_unblock` lets the worker exit on `cancel` without waiting on `release`.
         coord.shutdown();
+    }
+
+    fn wait_until(mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !condition() {
+            assert!(Instant::now() < deadline, "condition not reached");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn queue_and_subscriber_limits_are_enforced_with_blocked_probe() {
+        // Queue: one in-flight + MAX_QUEUED_PROBES queued; the next distinct
+        // document is overloaded instead of waiting behind unbounded work.
+        let coord = Arc::new(ResourceProbeCoordinator::with_timeout(Duration::from_secs(
+            5,
+        )));
+        let vh = VirtualHandle::new(1024, Some(100), b'Q');
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        *vh.block_gate.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
+        let baseline = baseline_for(&vh, 1024, b'Q');
+        let mut handles = Vec::new();
+        for doc_id in 1..=(MAX_QUEUED_PROBES as u64 + 1) {
+            let coord = Arc::clone(&coord);
+            let baseline = baseline.clone();
+            handles.push(thread::spawn(move || {
+                coord.check(doc_id, baseline, &CancelToken::new())
+            }));
+            if doc_id == 1 {
+                entered.wait();
+            }
+        }
+        wait_until(|| coord.inner.0.lock().unwrap().queue.len() == MAX_QUEUED_PROBES);
+        let err = coord
+            .check(999, baseline.clone(), &CancelToken::new())
+            .unwrap_err();
+        assert_eq!(err.params["reason"], "overloaded");
+        release.wait();
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
+        assert_eq!(vh.obs_calls.load(Ordering::SeqCst), MAX_QUEUED_PROBES + 1);
+        coord.shutdown();
+
+        // Subscribers: MAX_SUBSCRIBERS_PER_CHECK share one flight; one more is
+        // overloaded and does not start a second underlying probe.
+        let coord = Arc::new(ResourceProbeCoordinator::with_timeout(Duration::from_secs(
+            5,
+        )));
+        let vh = VirtualHandle::new(1024, Some(100), b'S');
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        *vh.block_gate.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
+        let baseline = baseline_for(&vh, 1024, b'S');
+        let mut handles = Vec::new();
+        for index in 0..MAX_SUBSCRIBERS_PER_CHECK {
+            let coord = Arc::clone(&coord);
+            let baseline = baseline.clone();
+            handles.push(thread::spawn(move || {
+                coord.check(7, baseline, &CancelToken::new())
+            }));
+            if index == 0 {
+                entered.wait();
+            }
+        }
+        wait_until(|| {
+            let state = coord.inner.0.lock().unwrap();
+            state.flights.values().next().is_some_and(|slot| {
+                slot.lock().unwrap().flight.subscribers == MAX_SUBSCRIBERS_PER_CHECK
+            })
+        });
+        let err = coord.check(7, baseline, &CancelToken::new()).unwrap_err();
+        assert_eq!(err.params["reason"], "overloaded");
+        release.wait();
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
+        assert_eq!(vh.obs_calls.load(Ordering::SeqCst), 1);
+        coord.shutdown();
+    }
+
+    #[test]
+    fn finishing_old_flight_does_not_delete_newer_flight_for_same_key() {
+        let coord = ResourceProbeCoordinator::new();
+        let key = ProbeKey {
+            doc_id: 42,
+            content_generation: 1,
+        };
+        let make_slot = |obs_seq| {
+            Arc::new(Mutex::new(FlightSlot {
+                flight: ProbeFlight {
+                    obs_seq,
+                    subscribers: 1,
+                    probe_cancel: CancelToken::new(),
+                    finished: false,
+                    result: None,
+                },
+            }))
+        };
+        let old_slot = make_slot(1);
+        let new_slot = make_slot(2);
+        {
+            let mut state = coord.inner.0.lock().unwrap();
+            state.in_flight = Some((key, Arc::clone(&old_slot)));
+            state.flights.insert(key, Arc::clone(&new_slot));
+        }
+        finish_probe(
+            &coord.inner,
+            key,
+            &old_slot,
+            Err(AppError::resource_status_error("cancelled", true)),
+        );
+        let state = coord.inner.0.lock().unwrap();
+        assert!(state.in_flight.is_none());
+        assert!(state
+            .flights
+            .get(&key)
+            .is_some_and(|slot| Arc::ptr_eq(slot, &new_slot)));
+    }
+
+    #[test]
+    fn worker_respawns_after_idle_exit_and_exiting_handle_is_joined() {
+        let coord = ResourceProbeCoordinator::with_timeouts(
+            Duration::from_secs(2),
+            Duration::from_millis(30),
+        );
+        let vh = VirtualHandle::new(1024, Some(100), b'I');
+        let baseline = baseline_for(&vh, 1024, b'I');
+        coord
+            .check(1, baseline.clone(), &CancelToken::new())
+            .unwrap();
+        wait_until(|| coord.inner.0.lock().unwrap().worker_exiting);
+        coord.check(1, baseline, &CancelToken::new()).unwrap();
+        assert_eq!(vh.obs_calls.load(Ordering::SeqCst), 2);
+        coord.shutdown();
+    }
+
+    #[test]
+    fn probe_panic_is_isolated_and_next_probe_succeeds() {
+        let coord = ResourceProbeCoordinator::with_timeout(Duration::from_secs(2));
+        let vh = VirtualHandle::new(1024, Some(100), b'P');
+        vh.panic_once.store(true, Ordering::SeqCst);
+        let baseline = baseline_for(&vh, 1024, b'P');
+        let err = coord
+            .check(1, baseline.clone(), &CancelToken::new())
+            .unwrap_err();
+        assert_eq!(err.params["reason"], "probe_failed");
+        let (_, status) = coord.check(1, baseline, &CancelToken::new()).unwrap();
+        assert_eq!(status.change, ResourceChange::NoChangeObserved);
+        coord.shutdown();
+    }
+
+    #[test]
+    fn shutdown_cancels_in_flight_probe_without_joining_blocked_io() {
+        let coord = Arc::new(ResourceProbeCoordinator::with_timeout(Duration::from_secs(
+            5,
+        )));
+        let vh = VirtualHandle::new(1024, Some(100), b'B');
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        *vh.block_gate.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
+        let baseline = baseline_for(&vh, 1024, b'B');
+        let check_coord = Arc::clone(&coord);
+        let check = thread::spawn(move || check_coord.check(1, baseline, &CancelToken::new()));
+        entered.wait();
+
+        let started = Instant::now();
+        coord.shutdown();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "shutdown joined blocked I/O"
+        );
+        let err = coord
+            .check(2, baseline_for(&vh, 1024, b'B'), &CancelToken::new())
+            .unwrap_err();
+        assert_eq!(err.params["reason"], "cancelled");
+
+        release.wait();
+        let err = check.join().unwrap().unwrap_err();
+        assert_eq!(err.params["reason"], "cancelled");
     }
 }
