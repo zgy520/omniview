@@ -1263,3 +1263,229 @@ fn doc_set_active_preserves_background_hash_and_indexing_while_purging_prefetch(
     drop(engine);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn session_demand_protects_all_visible_docs_under_moderate_pressure_and_cancels_hidden_prefetch() {
+    struct TrimSession {
+        name: String,
+        trims: Arc<Mutex<Vec<(String, MemoryPressure)>>>,
+    }
+    impl DocumentSession for TrimSession {
+        fn viewer_kind(&self) -> &'static str {
+            "mock"
+        }
+        fn metadata(&self) -> Result<DocumentMetadata, AppError> {
+            Ok(DocumentMetadata {
+                title: self.name.clone(),
+                mime_or_ext: "mock".to_string(),
+                size_bytes: Some(1),
+            })
+        }
+        fn capabilities(&self) -> DocumentCapabilities {
+            DocumentCapabilities {
+                read: true,
+                ..Default::default()
+            }
+        }
+        fn outline(&self) -> Result<Vec<omniview_core::OutlineNode>, AppError> {
+            Ok(vec![])
+        }
+        fn extract_text_stream(
+            &self,
+            _sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn trim_memory_level(&self, level: MemoryPressure) {
+            self.trims.lock().unwrap().push((self.name.clone(), level));
+        }
+    }
+    struct TrimProvider {
+        trims: Arc<Mutex<Vec<(String, MemoryPressure)>>>,
+    }
+    impl DocumentProvider for TrimProvider {
+        fn id(&self) -> &'static str {
+            "mock.trim"
+        }
+        fn viewer_kind(&self) -> &'static str {
+            "mock"
+        }
+        fn match_extension(&self, ext: &str) -> Option<String> {
+            (ext == "mock").then(|| "mock".into())
+        }
+        fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError> {
+            Ok(Arc::new(TrimSession {
+                name: req.display_name.to_string(),
+                trims: Arc::clone(&self.trims),
+            }))
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_session_demand_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let files: Vec<_> = ["a.mock", "b.mock", "c.mock"]
+        .iter()
+        .map(|name| {
+            let p = root.join(name);
+            fs::write(&p, b"x").unwrap();
+            uri_from_local_path(&p).unwrap()
+        })
+        .collect();
+
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let trims = Arc::new(Mutex::new(Vec::new()));
+    let engine = OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .register_provider(Arc::new(TrimProvider {
+            trims: Arc::clone(&trims),
+        }))
+        .build();
+
+    let da = engine.doc_open(files[0].as_str()).unwrap();
+    let db = engine.doc_open(files[1].as_str()).unwrap();
+    let _dc = engine.doc_open(files[2].as_str()).unwrap();
+
+    // Two visible docs (A focused, B visible in second pane), C hidden.
+    engine.apply_session_demand(SessionDemand {
+        focused_doc_id: Some(da.doc_id),
+        visible_doc_ids: vec![da.doc_id, db.doc_id],
+    });
+    assert_eq!(engine.active_doc_id(), Some(da.doc_id));
+    assert_eq!(engine.visible_doc_ids(), vec![da.doc_id, db.doc_id]);
+
+    // Moderate pressure must trim only hidden C, protecting BOTH visible A and B.
+    trims.lock().unwrap().clear();
+    engine.trim_memory_level(MemoryPressure::Moderate);
+    let trimmed = trims.lock().unwrap().clone();
+    assert_eq!(
+        trimmed,
+        vec![("c.mock".to_string(), MemoryPressure::Moderate)]
+    );
+
+    // Removing B from visible_doc_ids cancels B's queued Prefetch, while A stays protected.
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(2);
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let entered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for _ in 0..worker_count {
+        let g = Arc::clone(&gate);
+        let e = Arc::clone(&entered);
+        let _ = engine.scheduler.submit(WorkPriority::FirstPaint, move || {
+            e.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (lock, cv) = &*g;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = cv.wait(open).unwrap();
+            }
+        });
+    }
+    let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while entered.load(std::sync::atomic::Ordering::SeqCst) < worker_count {
+        assert!(std::time::Instant::now() < ready_deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let a_prefetch = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let b_prefetch = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let flag = Arc::clone(&a_prefetch);
+        engine
+            .scheduler
+            .submit_for_doc(Some(da.doc_id), WorkPriority::Prefetch, None, move || {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+            .unwrap();
+    }
+    {
+        let flag = Arc::clone(&b_prefetch);
+        engine
+            .scheduler
+            .submit_for_doc(Some(db.doc_id), WorkPriority::Prefetch, None, move || {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+            .unwrap();
+    }
+
+    engine.apply_session_demand(SessionDemand {
+        focused_doc_id: Some(da.doc_id),
+        visible_doc_ids: vec![da.doc_id],
+    });
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !a_prefetch.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "visible doc A prefetch never ran"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!b_prefetch.load(std::sync::atomic::Ordering::SeqCst));
+
+    // Closing A clears it from visible_doc_ids.
+    let _ = engine.doc_close(da.doc_id);
+    assert!(!engine.visible_doc_ids().contains(&da.doc_id));
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ephemeral_memory_resource_is_isolated_from_history_and_released_on_close() {
+    let root = std::env::temp_dir().join(format!("omniview_ephemeral_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .register_provider(Arc::new(MockProvider))
+        .build();
+
+    let payload = b"hello ephemeral memory".to_vec();
+    let resp = engine
+        .doc_open_ephemeral("clipboard.mock", payload.clone(), false)
+        .expect("open ephemeral mock");
+    assert!(resp.uri.starts_with("memory://ephemeral/"));
+    assert!(resp.file_id.starts_with("mem-"));
+    assert_eq!(engine.memory_entry_count(), 1);
+    assert_eq!(engine.memory_total_bytes(), payload.len());
+    assert!(engine.doc_list_recent(20).unwrap().is_empty());
+
+    // Saving reading state on an ephemeral doc is a safe no-op (zero SQLite rows).
+    engine
+        .doc_save_reading_state(
+            resp.doc_id,
+            omniview_core::ReadingOrder {
+                write_epoch: 1,
+                action_seq: 1,
+            },
+            None,
+            1.0,
+            None,
+        )
+        .expect("ephemeral reading state save is no-op");
+
+    // Resource status reports immutable snapshot without timestamps.
+    let status = engine
+        .doc_get_resource_status(resp.doc_id, 1)
+        .expect("ephemeral resource status");
+    assert!(status.capabilities.immutable_snapshot);
+    assert!(status.modified_at.is_none());
+    assert!(status.created_at.is_none());
+
+    // Closing releases memory immediately.
+    engine.doc_close(resp.doc_id).expect("close ephemeral");
+    assert_eq!(engine.memory_entry_count(), 0);
+    assert_eq!(engine.memory_total_bytes(), 0);
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}

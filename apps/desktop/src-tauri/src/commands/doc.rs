@@ -60,6 +60,42 @@ pub(crate) async fn doc_open(
     .await
 }
 
+/// Opens an ephemeral read-only in-memory snapshot from raw binary frame:
+/// `[u32_le header_len][utf8_json { name, is_image }][raw_payload_bytes]`.
+/// Zero JSON Base64, zero disk writes, isolated from SQLite/recent history.
+#[tauri::command]
+pub(crate) async fn doc_open_ephemeral(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<DocOpenResponse, AppError> {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err(AppError::internal("unauthorized_window"));
+    }
+    let frame = crate::commands::snapshot::extract_binary_request_body(request.body())?;
+    if frame.len() < 4 {
+        return Err(AppError::internal("invalid_ephemeral_frame"));
+    }
+    let header_len = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
+    let payload_start = 4usize
+        .checked_add(header_len)
+        .filter(|&end| end <= frame.len() && header_len <= 1024)
+        .ok_or_else(|| AppError::internal("invalid_ephemeral_header"))?;
+    #[derive(serde::Deserialize)]
+    struct EphemeralHeader {
+        name: String,
+        #[serde(default)]
+        is_image: bool,
+    }
+    let header: EphemeralHeader = serde_json::from_slice(&frame[4..payload_start])
+        .map_err(|_| AppError::internal("invalid_ephemeral_header"))?;
+    let bytes = frame[payload_start..].to_vec();
+    spawn_engine(&state, move |engine| {
+        engine.doc_open_ephemeral(&header.name, bytes, header.is_image)
+    })
+    .await
+}
+
 #[tauri::command]
 pub(crate) async fn doc_get_identity(
     state: State<'_, AppState>,

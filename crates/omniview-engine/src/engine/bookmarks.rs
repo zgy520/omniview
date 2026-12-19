@@ -40,6 +40,9 @@ impl OmniViewEngine {
                     .ok_or_else(|| AppError::internal(format!("unknown doc_id {doc_id}")))?
             }
         };
+        if resolved_file_id.starts_with("mem-") {
+            return Ok(());
+        }
         let hlc_str = self.clock.now().to_canonical();
         if let Some(file_id) = self.storage.save_reading_state(
             &resolved_file_id,

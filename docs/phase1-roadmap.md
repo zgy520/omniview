@@ -56,14 +56,14 @@
 | FILE-02 | P0 / 中 | 待验收 | **外部变更感知**。聚焦、切回标签和读取受阻时合并提醒，覆盖改写、替换、删除和权限变化；忽略、刷新失败不换基线。重载按原文坐标恢复，越界校正，失效时明确回退。与 Tail、Markdown 刷新和 gzip 快照协调，同一变化只接管一次。已实现 `externalChangeRegistry`、`useExternalChangeMonitor`、`ExternalChangeBanner`、`docClient.docInvoke` 的 `source_changed` 信号与 7 语种文案（零新增依赖/零 Rust 改动），待实机复测。 | FILE-01；受阻联动须相应 FILE-04 路径通过 |
 | FILE-03 | P1 / 小 | 待验收 | **通用属性**。作为首个可见消费者，`Alt+Enter` 补齐文本与 Office；从规范 URI 展示位置，区分本次观察的大小、时间与打开时的格式、编码、已知指纹。未知不伪造，关闭面板取消请求，切换文档不串结果。保留 PDF、EPUB、EXIF 专有属性，不为显示指纹阻塞打开。已实现 `DocumentPropertiesModal`（7 语种词典 + 文本/Office `Alt+Enter` 与 `openProperties`），待验收。 | FILE-01 |
 | FILE-04 | P0 / 大 | 待验收（五类已接入） | **按需读取的版本核对**。大文本已接入 `open_seekable_reader_observed` + 64 B `tail_snapshot`；图片 `build_cache_stamp` 已纳入 `object_identity`/`source_revision`；`omniview-core::ObservedHandle` 已统一接入图片、EPUB、Office 与 PDF 会话（保留 PDFium worker 打开后的进程内句柄语义说明）。五类均已通过单测与 Clippy，待实机复测与 `FILE-02` 提醒联动。 | FILE-01 |
-| WS-05 | P1 / 大 | 待设计 | **单栏视图身份迁移**。单栏建模为一窗一组；标签、固定、现场、命令注册、适配和保存按稳定 `view_id`，重载和唤醒只换绑定及代次。验证普通 URI 去重、本版快照恢复、托盘和渲染次数；不预建第二组或 WebView。 | WS-01、KEY-01 |
+| WS-05 | P1 / 大 | 待验收（基础换绑已落地） | **单栏视图身份迁移**。按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `appStore` 落地 `viewBindings`（稳定 `viewId` + `bindingGeneration`）与 `viewportFitRegistry`/`commandRegistry` 的 `ByView` 寻址；重载/唤醒只换绑定与递增代次，关闭即清理。待实机复测与快照恢复联测。 | WS-01、KEY-01 |
 | WS-02 | P1 / 大 | 待开发 | **跨文档双栏分屏**。先并排两个不同的已打开文档，支持调宽、切焦点、交换和退出。两栏都可见，快捷键和状态栏只跟随目标栏；首版不嵌套文档内对照，不强制跨格式同步滚动。可见集合通过验收后才启用双栏。 | WS-01、KEY-01、PERF-01、WS-05 |
 | WS-03 | P1 / 大 | 待设计 | **多窗口与标签拆出**。新建、跨屏移动和关闭恢复。桌面壳协调唯一归属、交接、请求号、定向事件与全局快照；单实例只投递一次，普通关窗不释放全局资源。验收失联回收、重复确认、旧窗迟到写入和最后一窗退出。 | WS-01、WS-02、WS-06 |
 | WS-04 | P2 / 大 | 待设计 | **同文件双开**。默认独立会话；只对版本、权限、配置和可变状态隔离均验证的能力开启复用。验证独立位置、重载、最后释放、默认进度与各视图恢复，跨窗共享另须 WS-03。 | WS-01、WS-02、WS-06；复用须相应 FILE-04 路径通过 |
 | KEY-01 | P0 / 中 | 设计已验收（ADR-011） | **快捷键与命令作用域 ADR**。复用命令注册表和 `shortcut.ts`；确定全局、当前窗格、弹层、编辑框、IME、键盘布局和冲突规则，速查表与命令面板同源。已验收 [ADR-011](adr/011-shortcuts-and-command-scope.md)。 | WS-01 |
 | KEY-02 | P1 / 中 | 待开发 | **自定义快捷键**。录入、重绑定、冲突提示、恢复默认、重启生效；保护系统键及全局保留键，切换窗格不重复执行。 | KEY-01 |
-| OPEN-01 | P0 / 中 | 待设计 | **临时只读资源与快速预览入口**。确定内存资源 URI、容量、无落盘、历史隔离和释放时机；Explorer 入口另做 ADR，核对单实例、托盘、热键冲突、焦点归还及启动成本。 | WS-01、KEY-01 |
-| OPEN-02 | P1 / 中 | 待开发 | **首页 `Ctrl+V` 临时查看**。粘贴文本、代码、JSON、XML、日志或图片；明确超限和不支持类型，关闭即释放，不写最近文件和会话，不拦截正常输入框粘贴。 | OPEN-01 |
+| OPEN-01 | P0 / 中 | 待验收（核心与壳已落地） | **临时只读资源与快速预览入口**。已按 [ADR-013](adr/013-ephemeral-memory-resources-and-quick-preview.md) 实现 `MemoryVfsProvider`（`memory://ephemeral/`，8/16/32 MiB 硬限、不可变快照无时间戳无裸路径、关闭即释放）、引擎历史/SQLite/快照隔离及二进制 IPC `doc_open_ephemeral`（零新依赖/零迁移）。Explorer 空格入口另见 `OPEN-03`。 | WS-01、KEY-01 |
+| OPEN-02 | P1 / 中 | 待验收 | **首页 `Ctrl+V` 临时查看**。已实现 `clipboardPreview.ts` 与首页 `paste` 监听（支持 PNG/JPEG/WebP/BMP 与 JSON/XML/日志/纯文本自动嗅探，8/16 MiB 超限与不支持类型提示，不拦截输入框/弹层粘贴，关闭即释放且不写入历史/快照/收藏），待实机复测。 | OPEN-01 |
 | OPEN-03 | P1 / 大 | 待设计 | **Explorer 空格预览**。Windows 用户主动开启；选中文件即时查看，换选、Esc 关闭、转正式标签、返回焦点。不得干扰重命名、输入或其他应用，测常驻与首次唤起成本。 | OPEN-01、BOOT-02 |
 | UI-01 | P1 / 中 | 待验证 | **一致性与无障碍补差**。查长篇 TXT/源码大纲的按需入口、左右停靠、空/加载/超限、PDF 无大纲时其他页签可达；目录位置为应用偏好、开合随文档。窄屏用浮层，Tab 可达、Esc 单层退出，七语长文案、RTL、触控和打印不溢出。 | KEY-01 |
 | UI-02 | P2 / 小 | 待开发 | **关于与默认应用引导**。沿用已有版本与权益展示，补 PDFium 状态、许可列表、诊断日志目录、系统默认应用设置入口；不自动更改关联。 | — |
@@ -349,7 +349,7 @@
 | --- | --- | --- | --- | --- |
 | BOOT-03 | P0 / 中 | 定位中，方案待确认 | **原生文件选择框响应慢**。已撤回轻量选择框，`Ctrl+O`、首页、顶栏、菜单和重试恢复为直接打开系统选择框并保留防重复弹框。按 P0–P4 逐项定位并验证原生框提速，见[定位与验收](#boot-03)。 | [BOOT-01](#boot-01) |
 | BOOT-02 | P0 / 大 | 本机原生首页已落地，待验收 | **每次新进程都要在 300 ms 内可操作。** 本机无文件参数的 Release，原生首页收键墙钟 P50/P95 为 46.07/57.29 ms（进程内 38.99/50.82）。只测了这一台电脑。见[实测](#boot-02)。 | [BOOT-01](#boot-01) |
-| PERF-01 | P0 / 中 | 待评估 | **统一任务与内存预算深化**。检查 `FirstPaint` / `Moderate` 预留分级、`scheduler_stats`、状态探测和 EPUB/Office 预取。为 WS-02 定义并验证焦点与可见会话集合：壳汇总、按会话取最高需求，引擎不接收布局树。单个 `doc_set_active` 与两项暖缓存不能代替可见集合。双栏启用前另审接口，实测饥饿、切焦、关闭释放和双视图峰值。 | WS-01 |
+| PERF-01 | P0 / 中 | 待验收（核心需求模型已落地） | **统一任务与内存预算深化**。已按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `omniview-engine` 实现 `SessionDemand` / `apply_session_demand`（不接收布局树，保护全部 `visible_doc_ids` 免受 `BackgroundDoc`/`Moderate` 回收并仅取消离开可见集合的 `Prefetch`）；`doc_set_active` 保持单栏兼容。双栏 IPC 接口在 `WS-02` 启用前按 ADR-005 暴露。 | WS-01 |
 | QA-01 | P0 / 中 | 待验证 | **真实 WebView2 端到端验证**。优先补 L1–L5、Office B1/B2、IPC 实机及[阅读导航验收路径](#acceptance)；区分引擎、jsdom 和屏幕结果，能稳定复现的路径沉淀为自动化。 | 可运行 QA 构建 |
 | QA-02 | P0 / 中 | 待验证 | **PDF 渲染与资源占用**。500 页扫描/矢量混合样本，测独立 worker 峰值、高清缓存占用、首批缩略图、目标高清、撤销数和关标签回落；覆盖旋转、裁边、正反向和高倍缩放。 | QA-01 |
 | QA-03 | P1 / 小 | 待开发 | **测试稳定性与清理**。复现 PDF 假 worker 的 `valid_progress_cannot_extend_past_total_timeout` 与 `invalid_progress_flood_shuts_worker_down_without_extending_deadline` 握手超时；缺 PDFium 或样本要可见，区分手工探针与真实通过。失败/中断仅清理本次沙箱，不覆盖已有 QA 数据，不放宽断言。 | — |

@@ -58,6 +58,20 @@ export function getViewportFitController(docId: number | null): ViewportFitContr
   return controllers.get(docId) ?? null;
 }
 
+/** Resolves a registered viewport-fit controller through a stable `viewId` binding (WS-05). */
+export function getViewportFitControllerByView(
+  bindings: Record<number, { viewId: string; docId: number }>,
+  viewId: string | null,
+): ViewportFitController | null {
+  if (!viewId) return null;
+  for (const binding of Object.values(bindings)) {
+    if (binding.viewId === viewId) {
+      return controllers.get(binding.docId) ?? null;
+    }
+  }
+  return null;
+}
+
 export function invokeViewportFitAction(
   docId: number | null,
   action: ViewportFitAction,

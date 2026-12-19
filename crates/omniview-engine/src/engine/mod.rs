@@ -28,7 +28,9 @@ use omniview_core::{
 use omniview_entitlement::EntitlementService;
 use omniview_plugin_host::PluginManager;
 use omniview_storage::StorageRepo;
-use omniview_vfs::{uri_to_local_path, LocalFsProvider, VfsRouter};
+use omniview_vfs::{
+    uri_to_local_path, LocalFsProvider, MemoryVfsProvider, VfsRouter, MEMORY_SCHEME,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -140,9 +142,21 @@ pub(super) struct DocCall {
 /// `MemoryPressure::BackgroundDoc` on tab switches.
 pub const WARM_SESSION_BUDGET: usize = 2;
 
+/// Aggregated visibility demand submitted by shells (no layout tree or window geometry).
+///
+/// The engine unions demand per session: every doc in `visible_doc_ids` (plus `focused_doc_id`
+/// if alive) is shielded from `BackgroundDoc`/`Moderate` trims and keeps its queued `Prefetch`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionDemand {
+    pub focused_doc_id: Option<u64>,
+    pub visible_doc_ids: Vec<u64>,
+}
+
 #[derive(Default)]
 struct ActiveDocBudgetState {
     active_doc_id: Option<u64>,
+    /// Deduplicated live document IDs currently visible in at least one pane/window.
+    visible_doc_ids: Vec<u64>,
     /// Most-recently-active open doc IDs (front = newest).
     mru: VecDeque<u64>,
 }
@@ -331,6 +345,7 @@ pub struct EngineBuilder {
     host: Arc<dyn PlatformHost>,
     sink: Arc<dyn EventSink>,
     vfs: Arc<VfsRouter>,
+    memory_vfs: MemoryVfsProvider,
     storage: Arc<dyn StoragePort>,
     logger: Arc<SanitizedLogger>,
     clock: Arc<HlcClock>,
@@ -351,6 +366,8 @@ impl EngineBuilder {
         router.register(Box::new(
             LocalFsProvider::new().with_identity_probe(identity_probe),
         ));
+        let memory_vfs = MemoryVfsProvider::new();
+        router.register(Box::new(memory_vfs.clone()));
         for custom_provider in host.register_platform_vfs_providers() {
             router.register(custom_provider);
         }
@@ -381,6 +398,7 @@ impl EngineBuilder {
             host,
             sink,
             vfs: Arc::new(router),
+            memory_vfs,
             storage,
             logger,
             clock,
@@ -458,6 +476,7 @@ impl EngineBuilder {
             host: self.host,
             sink: self.sink,
             vfs: self.vfs,
+            memory_vfs: self.memory_vfs,
             storage: self.storage,
             logger: self.logger,
             clock: self.clock,
@@ -481,6 +500,7 @@ pub struct OmniViewEngine {
     host: Arc<dyn PlatformHost>,
     sink: Arc<dyn EventSink>,
     vfs: Arc<VfsRouter>,
+    memory_vfs: MemoryVfsProvider,
     storage: Arc<dyn StoragePort>,
     logger: Arc<SanitizedLogger>,
     clock: Arc<HlcClock>,
@@ -741,41 +761,66 @@ impl OmniViewEngine {
             Some(fast_fp.clone()),
             sync_full_hash.clone(),
         );
+        let is_ephemeral = uri.scheme().eq_ignore_ascii_case(MEMORY_SCHEME);
         let baseline_gen = baseline.content_generation;
-        let mut gate = self.history.lock().unwrap_or_else(|p| p.into_inner());
-        if history
-            .restore_epoch
-            .is_some_and(|epoch| epoch != gate.restore_epoch)
-        {
-            return Err(AppError::internal("stale_restore"));
-        }
-        let record_recent = history.recent_epoch == gate.recent_epoch;
-        let hlc_str = self.clock.now().to_canonical();
-        let opened = self.storage.upsert_opened_file(
-            self.host.device_id(),
-            record_recent,
-            &uri,
-            &fast_fp,
-            sync_full_hash.as_deref(),
-            entry.size_bytes,
-            &detected.mime_or_ext,
-            &entry.name,
-            &hlc_str,
-        )?;
         let doc_id = self.next_doc_id.fetch_add(1, Ordering::Relaxed);
-        if record_recent {
-            if sync_full_hash.is_none() {
-                gate.pending.insert(uri.clone(), doc_id);
-            } else {
-                gate.pending.remove(&uri);
+        let (
+            opened_file_id,
+            opened_canonical_key,
+            opened_anchor,
+            opened_zoom,
+            opened_view_state,
+            record_recent,
+        ) = if is_ephemeral {
+            // Ephemeral memory:// snapshots never touch SQLite, recent history, or device bindings.
+            (format!("mem-{doc_id}"), None, None, 1.0, None, false)
+        } else {
+            let mut gate = self.history.lock().unwrap_or_else(|p| p.into_inner());
+            if history
+                .restore_epoch
+                .is_some_and(|epoch| epoch != gate.restore_epoch)
+            {
+                return Err(AppError::internal("stale_restore"));
             }
-        }
-        drop(gate);
+            let record_recent = history.recent_epoch == gate.recent_epoch;
+            let hlc_str = self.clock.now().to_canonical();
+            let opened = self.storage.upsert_opened_file(
+                self.host.device_id(),
+                record_recent,
+                &uri,
+                &fast_fp,
+                sync_full_hash.as_deref(),
+                entry.size_bytes,
+                &detected.mime_or_ext,
+                &entry.name,
+                &hlc_str,
+            )?;
+            if record_recent {
+                if sync_full_hash.is_none() {
+                    gate.pending.insert(uri.clone(), doc_id);
+                } else {
+                    gate.pending.remove(&uri);
+                }
+            }
+            drop(gate);
+            (
+                opened.file_id,
+                opened.canonical_key,
+                opened.last_anchor,
+                opened.zoom_scale,
+                opened.view_state,
+                record_recent,
+            )
+        };
         let cancel_hash = CancelToken::new();
         let cancel_index = CancelToken::new();
         let capabilities = session.capabilities();
         let viewer_kind = session.viewer_kind();
-        let verified_key = sync_full_hash.as_ref().and(opened.canonical_key.as_ref());
+        let verified_key = if is_ephemeral {
+            None
+        } else {
+            sync_full_hash.as_ref().and(opened_canonical_key.as_ref())
+        };
 
         {
             let mut guard = self
@@ -785,7 +830,7 @@ impl OmniViewEngine {
             guard.insert(
                 doc_id,
                 OpenDocSession {
-                    file_id: opened.file_id.clone(),
+                    file_id: opened_file_id.clone(),
                     verified_key: verified_key.cloned(),
                     uri: uri.clone(),
                     cancel_hash: cancel_hash.clone(),
@@ -812,23 +857,25 @@ impl OmniViewEngine {
 
         self.event_bus.publish(&DomainEvent::DocumentOpened {
             doc_id,
-            file_id: opened.file_id.clone(),
+            file_id: opened_file_id.clone(),
             uri: uri.clone(),
             viewer_kind: viewer_kind.to_string(),
         });
 
         // Emit hash-computed events immediately for synchronously hashed small files, or schedule
         // background full BLAKE3 calculation whenever the file exceeded the sync hash threshold.
-        if sync_full_hash.is_some() {
-            if let Some(canonical) = opened.canonical_key.clone() {
+        if is_ephemeral {
+            let _ = record_recent;
+        } else if sync_full_hash.is_some() {
+            if let Some(canonical) = opened_canonical_key.clone() {
                 self.event_bus.publish(&DomainEvent::DocumentHashComputed {
-                    file_id: opened.file_id.clone(),
+                    file_id: opened_file_id.clone(),
                     canonical_key: canonical.clone(),
                     merged_from: None,
                 });
                 self.sink.emit(EngineEvent::HashComputed {
                     doc_id,
-                    file_id: opened.file_id.clone(),
+                    file_id: opened_file_id.clone(),
                     canonical_key: canonical,
                     previous_file_id: None,
                 });
@@ -842,7 +889,7 @@ impl OmniViewEngine {
             let sessions_ref = Arc::clone(&self.sessions);
             let recent_closed_ref = Arc::clone(&self.recent_closed_files);
             let device_id = self.host.device_id().to_string();
-            let file_id_bg = opened.file_id.clone();
+            let file_id_bg = opened_file_id.clone();
             let uri_bg = uri.clone();
             let fast_fp_bg = fast_fp.clone();
             let size_bg = entry.size_bytes;
@@ -964,7 +1011,7 @@ impl OmniViewEngine {
 
         Ok(DocOpenResponse {
             doc_id,
-            file_id: opened.file_id,
+            file_id: opened_file_id,
             uri: uri.as_str().to_string(),
             viewer_kind: viewer_kind.to_string(),
             capabilities,
@@ -975,12 +1022,43 @@ impl OmniViewEngine {
             },
             fast_fingerprint: fast_fp,
             identity_verified: verified_key.is_some(),
-            canonical_key: opened.canonical_key,
-            last_anchor: opened.last_anchor,
-            zoom_scale: opened.zoom_scale,
-            view_state: opened.view_state,
+            canonical_key: opened_canonical_key,
+            last_anchor: opened_anchor,
+            zoom_scale: opened_zoom,
+            view_state: opened_view_state,
             open_ms,
         })
+    }
+
+    /// Opens a bounded read-only in-memory snapshot (`OPEN-01` / ADR-013).
+    /// Zero disk writes, isolated from SQLite/recent history/bookmarks, and released on close.
+    pub fn doc_open_ephemeral(
+        &self,
+        leaf_name: &str,
+        bytes: Vec<u8>,
+        is_image: bool,
+    ) -> Result<DocOpenResponse, AppError> {
+        let id = uuid::Uuid::now_v7().to_string();
+        let uri = self.memory_vfs.insert(&id, leaf_name, bytes, is_image)?;
+        let history = ipc::OpenHistory {
+            recent_epoch: 1,
+            restore_epoch: None,
+        };
+        match self.open_with_history(uri.as_str(), history) {
+            Ok(resp) => Ok(resp),
+            Err(err) => {
+                self.memory_vfs.remove(&uri);
+                Err(err)
+            }
+        }
+    }
+
+    pub fn memory_entry_count(&self) -> usize {
+        self.memory_vfs.entry_count()
+    }
+
+    pub fn memory_total_bytes(&self) -> usize {
+        self.memory_vfs.total_bytes()
     }
 
     pub fn doc_close(&self, doc_id: u64) -> Result<(), AppError> {
@@ -1009,6 +1087,7 @@ impl OmniViewEngine {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 budget.mru.retain(|&id| id != doc_id);
+                budget.visible_doc_ids.retain(|&id| id != doc_id);
                 if budget.active_doc_id == Some(doc_id) {
                     budget.active_doc_id = budget.mru.front().copied();
                 }
@@ -1022,7 +1101,9 @@ impl OmniViewEngine {
                 closed_guard.pop_front();
             }
             closed_guard.push_back((doc_id, session.file_id));
-            let _ = &session.uri;
+            if session.uri.scheme().eq_ignore_ascii_case(MEMORY_SCHEME) {
+                self.memory_vfs.remove(&session.uri);
+            }
             self.event_bus.publish(&DomainEvent::DocumentClosed {
                 doc_id,
                 file_id: closed_file_id,
@@ -1187,12 +1268,13 @@ impl OmniViewEngine {
         }
     }
 
-    /// Notifies the engine which document is currently foreground (`None` when on Home).
+    /// Applies the shell-aggregated visible session demand (`PERF-01` / ADR-012).
     ///
-    /// Immediately purges queued `Prefetch`/`Background` scheduler work for the previously active
-    /// document and trims cold background sessions outside `WARM_SESSION_BUDGET`.
-    pub fn doc_set_active(&self, doc_id: Option<u64>) {
-        let (prev_active, cold_sessions) = {
+    /// Cancels queued `Prefetch` only for sessions that left `visible_doc_ids` while keeping
+    /// one-shot `Background` hashing and sparse indexing intact. Trims only cold non-visible
+    /// sessions beyond `WARM_SESSION_BUDGET`.
+    pub fn apply_session_demand(&self, demand: SessionDemand) {
+        let (left_visible, cold_sessions) = {
             let sessions_guard = self
                 .sessions
                 .lock()
@@ -1202,39 +1284,78 @@ impl OmniViewEngine {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-            // Prune closed IDs and promote the newly active doc to MRU front.
             budget.mru.retain(|id| sessions_guard.contains_key(id));
-            let prev = budget.active_doc_id;
-            let next = doc_id.filter(|id| sessions_guard.contains_key(id));
-            budget.active_doc_id = next;
-            if let Some(active_id) = next {
-                budget.mru.retain(|&id| id != active_id);
-                budget.mru.push_front(active_id);
+            let prev_visible = std::mem::take(&mut budget.visible_doc_ids);
+            let prev_active = budget.active_doc_id;
+
+            let focused = demand
+                .focused_doc_id
+                .filter(|id| sessions_guard.contains_key(id));
+            let mut next_visible: Vec<u64> = Vec::with_capacity(demand.visible_doc_ids.len() + 1);
+            if let Some(fid) = focused {
+                next_visible.push(fid);
+            }
+            for id in demand.visible_doc_ids {
+                if sessions_guard.contains_key(&id) && !next_visible.contains(&id) {
+                    next_visible.push(id);
+                }
+            }
+
+            budget.active_doc_id = focused;
+            // Promote visible docs to MRU front (keeping focused doc at index 0).
+            for &id in next_visible.iter().rev() {
+                budget.mru.retain(|&existing| existing != id);
+                budget.mru.push_front(id);
+            }
+            budget.visible_doc_ids = next_visible;
+
+            let mut left = Vec::new();
+            for id in prev_visible {
+                if !budget.visible_doc_ids.contains(&id) {
+                    left.push(id);
+                }
+            }
+            if let Some(prev) = prev_active {
+                if !budget.visible_doc_ids.contains(&prev) && !left.contains(&prev) {
+                    left.push(prev);
+                }
             }
 
             let mut cold = Vec::new();
             for (idx, id) in budget.mru.iter().enumerate() {
-                if idx >= WARM_SESSION_BUDGET && Some(*id) != next {
+                if idx >= WARM_SESSION_BUDGET && !budget.visible_doc_ids.contains(id) {
                     if let Some(open) = sessions_guard.get(id) {
                         cold.push(Arc::clone(&open.session));
                     }
                 }
             }
-            (prev, cold)
+            (left, cold)
         };
 
-        if let Some(prev) = prev_active {
-            if Some(prev) != doc_id {
-                // Only drop speculative prefetch work for the backgrounded tab;
-                // keep one-shot Background hashing and sparse indexing alive so
-                // identity reconciliation and line counts are never silently lost.
-                self.scheduler
-                    .cancel_queued_tier_for_doc(prev, WorkPriority::Prefetch);
-            }
+        for id in left_visible {
+            self.scheduler
+                .cancel_queued_tier_for_doc(id, WorkPriority::Prefetch);
         }
         for session in cold_sessions {
             session.trim_memory_level(MemoryPressure::BackgroundDoc);
         }
+    }
+
+    /// Notifies the engine which document is currently foreground (`None` when on Home).
+    /// Single-pane wrapper over [`Self::apply_session_demand`].
+    pub fn doc_set_active(&self, doc_id: Option<u64>) {
+        self.apply_session_demand(SessionDemand {
+            focused_doc_id: doc_id,
+            visible_doc_ids: doc_id.into_iter().collect(),
+        });
+    }
+
+    pub fn visible_doc_ids(&self) -> Vec<u64> {
+        self.active_budget
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .visible_doc_ids
+            .clone()
     }
 
     pub fn active_doc_id(&self) -> Option<u64> {
@@ -1250,34 +1371,33 @@ impl OmniViewEngine {
 
     /// Best-effort cache trim across open sessions and providers at the requested pressure level.
     pub fn trim_memory_level(&self, level: MemoryPressure) {
-        let active_id = self.active_doc_id();
         let sessions: Vec<Arc<dyn DocumentSession>> = {
             let guard = self
                 .sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let budget = self
+                .active_budget
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let is_protected =
+                |id: u64| budget.active_doc_id == Some(id) || budget.visible_doc_ids.contains(&id);
             match level {
                 MemoryPressure::Critical => {
                     guard.values().map(|s| Arc::clone(&s.session)).collect()
                 }
                 MemoryPressure::Moderate => guard
                     .iter()
-                    .filter(|(&id, _)| Some(id) != active_id)
+                    .filter(|(&id, _)| !is_protected(id))
                     .map(|(_, s)| Arc::clone(&s.session))
                     .collect(),
-                MemoryPressure::BackgroundDoc => {
-                    let budget = self
-                        .active_budget
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    budget
-                        .mru
-                        .iter()
-                        .enumerate()
-                        .filter(|&(idx, id)| idx >= WARM_SESSION_BUDGET && Some(*id) != active_id)
-                        .filter_map(|(_, id)| guard.get(id).map(|s| Arc::clone(&s.session)))
-                        .collect()
-                }
+                MemoryPressure::BackgroundDoc => budget
+                    .mru
+                    .iter()
+                    .enumerate()
+                    .filter(|&(idx, id)| idx >= WARM_SESSION_BUDGET && !is_protected(*id))
+                    .filter_map(|(_, id)| guard.get(id).map(|s| Arc::clone(&s.session)))
+                    .collect(),
             }
         };
         for session in sessions {

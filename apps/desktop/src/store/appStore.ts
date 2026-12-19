@@ -15,6 +15,7 @@ import {
   toggleHomeFavoritePinned,
   type HomeFavoriteEntry,
 } from '../utils/favorites';
+import { allocateViewId, type ViewBinding } from '../utils/viewIdentity';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
 export type ThemePreference = 'system' | ThemeId;
@@ -141,6 +142,9 @@ let nextShellErrorId = 1;
 export interface AppState {
   tabs: DocOpenResponse[];
   activeDocId: number | null;
+  /** Stable view identity & generation per currently bound `doc_id` (WS-05 / ADR-012). */
+  viewBindings: Record<number, ViewBinding>;
+  activeViewId: string | null;
   viewerStates: Record<number, Record<string, unknown>>;
   /** Bumped when background hashing merges/splits a document identity;
    * bookmark/anchor consumers reload when their doc's revision changes. */
@@ -236,6 +240,8 @@ export interface AppState {
 export const useAppStore = create<AppState>((set) => ({
   tabs: [],
   activeDocId: null,
+  viewBindings: {},
+  activeViewId: null,
   viewerStates: {},
   identityRevisions: {},
   docStartPerf: {},
@@ -468,9 +474,18 @@ export const useAppStore = create<AppState>((set) => ({
           : { activeDocId: existing.doc_id };
       }
       inserted = true;
+      const binding: ViewBinding = {
+        viewId: allocateViewId(),
+        docId: doc.doc_id,
+        bindingGeneration: 1,
+      };
+      const nextBindings = { ...state.viewBindings, [doc.doc_id]: binding };
+      const nextActive = activate ? doc.doc_id : (state.activeDocId ?? doc.doc_id);
       return {
         tabs: partitionPinnedTabs([...state.tabs, doc], state.pinnedUris),
-        activeDocId: activate ? doc.doc_id : (state.activeDocId ?? doc.doc_id),
+        activeDocId: nextActive,
+        viewBindings: nextBindings,
+        activeViewId: nextActive !== null ? (nextBindings[nextActive]?.viewId ?? null) : null,
         closedTabUris: state.closedTabUris.filter((u) => u !== doc.uri),
       };
     });
@@ -498,10 +513,22 @@ export const useAppStore = create<AppState>((set) => ({
       }
       const addedIds = additions.map((tb) => tb.doc_id);
       const nextHibernated = Array.from(new Set([...state.hibernatedDocIds, ...addedIds]));
+      const nextBindings = { ...state.viewBindings };
+      for (const tb of additions) {
+        if (!nextBindings[tb.doc_id]) {
+          nextBindings[tb.doc_id] = {
+            viewId: allocateViewId(),
+            docId: tb.doc_id,
+            bindingGeneration: 1,
+          };
+        }
+      }
       return {
         tabs: nextTabs,
         hibernatedDocIds: nextHibernated,
         activeDocId: nextActive,
+        viewBindings: nextBindings,
+        activeViewId: nextActive !== null ? (nextBindings[nextActive]?.viewId ?? null) : null,
       };
     }),
 
@@ -559,11 +586,21 @@ export const useAppStore = create<AppState>((set) => ({
         : hasTab(activeDocId)
           ? activeDocId
           : (nextTabs[0]?.doc_id ?? null);
+      const nextBindings: Record<number, ViewBinding> = {};
+      for (const tb of nextTabs) {
+        nextBindings[tb.doc_id] = state.viewBindings[tb.doc_id] ?? {
+          viewId: allocateViewId(),
+          docId: tb.doc_id,
+          bindingGeneration: 1,
+        };
+      }
 
       return {
         tabs: nextTabs,
         hibernatedDocIds: nextHibernated,
         activeDocId: nextActive,
+        viewBindings: nextBindings,
+        activeViewId: nextActive !== null ? (nextBindings[nextActive]?.viewId ?? null) : null,
       };
     });
     return discardedLiveDocIds;
@@ -574,7 +611,12 @@ export const useAppStore = create<AppState>((set) => ({
       if (activeDocId !== null && !state.tabs.some((tb) => tb.doc_id === activeDocId)) {
         return state;
       }
-      return state.activeDocId === activeDocId ? state : { activeDocId };
+      if (state.activeDocId === activeDocId) return state;
+      return {
+        activeDocId,
+        activeViewId:
+          activeDocId !== null ? (state.viewBindings[activeDocId]?.viewId ?? null) : null,
+      };
     }),
 
   replaceTab: (oldDocId, newDoc, options) => {
@@ -597,10 +639,19 @@ export const useAppStore = create<AppState>((set) => ({
         : restViewerStates;
       const { [oldDocId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
       const { [oldDocId]: _removedIdRev, ...restIdentityRevisions } = state.identityRevisions;
+      const { [oldDocId]: oldBinding, ...restBindings } = state.viewBindings;
+      const rebound: ViewBinding = {
+        viewId: oldBinding?.viewId ?? allocateViewId(),
+        docId: newDoc.doc_id,
+        bindingGeneration: (oldBinding?.bindingGeneration ?? 0) + 1,
+      };
+      const nextBindings = { ...restBindings, [newDoc.doc_id]: rebound };
       const nextActive = state.activeDocId === oldDocId ? newDoc.doc_id : state.activeDocId;
       return {
         tabs: nextTabs,
         activeDocId: nextActive,
+        viewBindings: nextBindings,
+        activeViewId: nextActive !== null ? (nextBindings[nextActive]?.viewId ?? null) : null,
         pinnedUris,
         viewerStates: nextViewerStates,
         docStartPerf: restDocStartPerf,
@@ -628,12 +679,15 @@ export const useAppStore = create<AppState>((set) => ({
       const { [docId]: _removed, ...restViewerStates } = state.viewerStates;
       const { [docId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
       const { [docId]: _removedIdRev, ...restIdentityRevisions } = state.identityRevisions;
+      const { [docId]: _removedBinding, ...restBindings } = state.viewBindings;
       const nextPinned = closing
         ? state.pinnedUris.filter((u) => u !== closing.uri)
         : state.pinnedUris;
       return {
         tabs: next,
         activeDocId: nextActive,
+        viewBindings: restBindings,
+        activeViewId: nextActive !== null ? (restBindings[nextActive]?.viewId ?? null) : null,
         pinnedUris: nextPinned,
         viewerStates: restViewerStates,
         docStartPerf: restDocStartPerf,

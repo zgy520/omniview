@@ -122,7 +122,10 @@
     "favorite_remove": "Remove from Favorites",
     "favorite_pin": "Pin to Top",
     "favorite_unpin": "Unpin",
-    "favorite_unavailable": "Unavailable"
+    "favorite_unavailable": "Unavailable",
+    "paste_too_large": "Clipboard content exceeds the temporary preview limit (8 MB text / 16 MB image).",
+    "paste_unsupported": "Clipboard content type is not supported for temporary preview.",
+    "paste_failed": "Could not open clipboard content."
   },
   "viewer": {
     "phase0_notice": "Phase 0 microkernel shell is active (format renderers arrive in Slices 1–5)",

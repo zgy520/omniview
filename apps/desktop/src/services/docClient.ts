@@ -7,6 +7,7 @@ import type {
   DocOpenResponse,
   RecentFileSummary,
 } from '../types/core';
+import { encodeEphemeralPayload } from '../utils/clipboardPreview';
 import { isAppError } from '../utils/appError';
 import { notifySourceChangedBlocked } from './externalChangeRegistry';
 import { isTauriRuntime } from './transport';
@@ -47,6 +48,24 @@ export const docClient = {
     return {
       ...response,
       view_state: state !== null && typeof state === 'object' && !Array.isArray(state) ? state : null,
+    };
+  },
+
+  async docOpenEphemeral(
+    name: string,
+    bytes: Uint8Array,
+    isImage: boolean,
+  ): Promise<DocOpenResponse> {
+    if (!isTauriRuntime()) {
+      throw new Error('UNSUPPORTED_URI_SCHEME');
+    }
+    const frame = encodeEphemeralPayload(name, bytes, isImage);
+    const response = await invoke<DocOpenResponse>('doc_open_ephemeral', frame);
+    const state = response.view_state;
+    return {
+      ...response,
+      view_state:
+        state !== null && typeof state === 'object' && !Array.isArray(state) ? state : null,
     };
   },
 

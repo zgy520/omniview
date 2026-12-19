@@ -122,7 +122,10 @@
     "favorite_remove": "お気に入りから削除",
     "favorite_pin": "先頭に固定",
     "favorite_unpin": "固定解除",
-    "favorite_unavailable": "開けません"
+    "favorite_unavailable": "開けません",
+    "paste_too_large": "クリップボードの内容が一時プレビュー上限（テキスト 8 MB / 画像 16 MB）を超えています。",
+    "paste_unsupported": "この形式のクリップボード内容はプレビューできません。",
+    "paste_failed": "クリップボードの内容を開けませんでした。"
   },
   "viewer": {
     "phase0_notice": "Phase 0 マイクロカーネル稼働中（各形式ビューアは Slice 1〜5 で順次追加）",

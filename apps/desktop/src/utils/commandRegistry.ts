@@ -39,3 +39,17 @@ export function collectViewerCommands(docId: number | null): ViewerPaletteComman
     return [];
   }
 }
+
+/** Collects commands for a stable pane `viewId` regardless of session reloads (WS-05). */
+export function collectViewerCommandsByView(
+  bindings: Record<number, { viewId: string; docId: number }>,
+  viewId: string | null,
+): ViewerPaletteCommand[] {
+  if (!viewId) return [];
+  for (const binding of Object.values(bindings)) {
+    if (binding.viewId === viewId) {
+      return collectViewerCommands(binding.docId);
+    }
+  }
+  return [];
+}

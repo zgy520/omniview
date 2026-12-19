@@ -58,6 +58,14 @@ import type {
   GlobalHotkeyStatus,
 } from './types/engine';
 import {
+  detectTextPreviewFilename,
+  imageFilenameForMime,
+  isEditablePasteTarget,
+  isEphemeralUri,
+  MAX_EPHEMERAL_IMAGE_BYTES,
+  MAX_EPHEMERAL_TEXT_BYTES,
+} from './utils/clipboardPreview';
+import {
   HOME_FAVORITES_PREF_KEY,
   parseHomeFavorites,
 } from './utils/favorites';
@@ -211,6 +219,9 @@ export function App() {
   const [recentSubmenuOpen, setRecentSubmenuOpen] = useState<boolean>(false);
   const [tabMenuOpen, setTabMenuOpen] = useState<boolean>(false);
   const [pathCopied, setPathCopied] = useState<boolean>(false);
+  const [pasteNotice, setPasteNotice] = useState<'too_large' | 'unsupported' | 'failed' | null>(
+    null,
+  );
   const [statusSlotEl, setStatusSlotEl] = useState<HTMLDivElement | null>(null);
   const [fileContextMenu, setFileContextMenu] = useState<{
     x: number;
@@ -322,9 +333,10 @@ export function App() {
   const persistWorkspaceSession = useCallback(async () => {
     if (!restoreSessionRef.current || !sessionHydratedRef.current) return;
     const state = useAppStore.getState();
-    const open_uris = state.tabs.map((tb) => tb.uri);
-    const active_uri = state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null;
-    const pinned_uris = state.pinnedUris;
+    const open_uris = state.tabs.map((tb) => tb.uri).filter((u) => !isEphemeralUri(u));
+    const activeCandidate = state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null;
+    const active_uri = activeCandidate && !isEphemeralUri(activeCandidate) ? activeCandidate : null;
+    const pinned_uris = state.pinnedUris.filter((u) => !isEphemeralUri(u));
     const payload = { open_uris, active_uri, ...(pinned_uris.length > 0 ? { pinned_uris } : {}) };
     if (clearedSessionKeyRef.current === JSON.stringify([open_uris, active_uri, pinned_uris])) return;
     clearedSessionKeyRef.current = null;
@@ -1092,6 +1104,78 @@ export function App() {
     setTrayHibernated(false);
   }, [setTrayHibernated]);
 
+  // Home Ctrl+V temporary read-only preview (OPEN-02 / ADR-013).
+  // Never intercepts inputs, textareas, contenteditable elements, or open dialogs.
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      if (useAppStore.getState().activeDocId !== null) return;
+      if (modalBlockingRef.current || isEditablePasteTarget(event.target)) return;
+      const cd = event.clipboardData;
+      if (!cd) return;
+
+      const items = Array.from(cd.items ?? []);
+      const imageItem = items.find((item) => item.kind === 'file' && item.type.startsWith('image/'));
+      if (imageItem) {
+        const fileName = imageFilenameForMime(imageItem.type);
+        const file = imageItem.getAsFile();
+        event.preventDefault();
+        if (!fileName || !file) {
+          setPasteNotice('unsupported');
+          return;
+        }
+        if (file.size > MAX_EPHEMERAL_IMAGE_BYTES) {
+          setPasteNotice('too_large');
+          return;
+        }
+        setPasteNotice(null);
+        const startPerf = performance.now();
+        void file
+          .arrayBuffer()
+          .then((buf) => engineClient.docOpenEphemeral(fileName, new Uint8Array(buf), true))
+          .then((opened) => {
+            if (openTab(opened, { activate: true })) {
+              markDocOpenReady(opened, startPerf);
+            } else {
+              void engineClient.docClose(opened.doc_id).catch(() => {});
+            }
+          })
+          .catch(() => setPasteNotice('failed'));
+        return;
+      }
+
+      const plainText = cd.getData('text/plain');
+      if (plainText) {
+        event.preventDefault();
+        const bytes = new TextEncoder().encode(plainText);
+        if (bytes.byteLength > MAX_EPHEMERAL_TEXT_BYTES) {
+          setPasteNotice('too_large');
+          return;
+        }
+        const fileName = detectTextPreviewFilename(plainText);
+        setPasteNotice(null);
+        const startPerf = performance.now();
+        void engineClient
+          .docOpenEphemeral(fileName, bytes, false)
+          .then((opened) => {
+            if (openTab(opened, { activate: true })) {
+              markDocOpenReady(opened, startPerf);
+            } else {
+              void engineClient.docClose(opened.doc_id).catch(() => {});
+            }
+          })
+          .catch(() => setPasteNotice('failed'));
+        return;
+      }
+
+      if (items.length > 0) {
+        event.preventDefault();
+        setPasteNotice('unsupported');
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [openTab, markDocOpenReady]);
+
   useEffect(() => {
     const onFocus = () => wakeFromTray();
     const onVisibilityChange = () => {
@@ -1223,6 +1307,7 @@ export function App() {
 
   const handleToggleFavoriteByInput = useCallback(
     (input: { uri: string; displayName?: string; ext?: string }) => {
+      if (isEphemeralUri(input.uri)) return;
       const next = toggleFavorite(input);
       persistFavorites(next);
     },
@@ -1577,7 +1662,11 @@ export function App() {
       revokeRemoteImageConsent(docId);
       clearEpubSpineCache(docId);
       setWakeError(docId, null);
-      if (recordRecentRef.current && historyGeneration.current === closeGeneration) {
+      if (
+        !isEphemeralUri(target.uri) &&
+        recordRecentRef.current &&
+        historyGeneration.current === closeGeneration
+      ) {
         pushClosedTabUri(target.uri);
       }
       closeTab(docId);
@@ -2814,6 +2903,24 @@ export function App() {
                 </div>
               </div>
 
+              {pasteNotice && (
+                <div
+                  role="status"
+                  data-testid="home-paste-notice"
+                  className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-amber-400/50 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-100"
+                >
+                  <span className="min-w-0 wrap-anywhere">{t(`home.paste_${pasteNotice}`)}</span>
+                  <button
+                    type="button"
+                    aria-label={t('entitlement.close')}
+                    onClick={() => setPasteNotice(null)}
+                    className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+
               {favorites.length > 0 && (
                 <HomeFavorites
                   favorites={favorites}
@@ -3062,7 +3169,11 @@ export function App() {
         onOpenWithDefaultApp={(uri) => void handleOpenWithDefaultApp(uri)}
         onCopyFilePath={(fullPath) => void handleCopyFilePath(fullPath)}
         onTogglePinTab={togglePinTab}
-        onToggleFavorite={handleToggleFavoriteByUri}
+        onToggleFavorite={
+          fileContextMenu && !isEphemeralUri(fileContextMenu.uri)
+            ? handleToggleFavoriteByUri
+            : undefined
+        }
         onCloseTab={(docId) => void handleCloseTab(docId)}
         onCloseTabsToRight={(docId) => void handleCloseTabsToRight(docId)}
         onCloseOtherTabs={(docId) => void handleCloseOtherTabs(docId)}

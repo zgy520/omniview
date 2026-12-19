@@ -122,7 +122,10 @@
     "favorite_remove": "Aus Favoriten entfernen",
     "favorite_pin": "Oben anheften",
     "favorite_unpin": "Lösen",
-    "favorite_unavailable": "Nicht verfügbar"
+    "favorite_unavailable": "Nicht verfügbar",
+    "paste_too_large": "Zwischenablage überschreitet das Limit für die temporäre Vorschau (8 MB Text / 16 MB Bild).",
+    "paste_unsupported": "Dieser Inhaltstyp der Zwischenablage wird nicht unterstützt.",
+    "paste_failed": "Inhalt der Zwischenablage konnte nicht geöffnet werden."
   },
   "viewer": {
     "phase0_notice": "Phase-0-Mikrokernel aktiv (Format-Viewer folgen in Slice 1–5)",

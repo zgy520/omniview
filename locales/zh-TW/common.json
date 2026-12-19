@@ -122,7 +122,10 @@
     "favorite_remove": "取消收藏",
     "favorite_pin": "置頂",
     "favorite_unpin": "取消置頂",
-    "favorite_unavailable": "無法開啟"
+    "favorite_unavailable": "無法開啟",
+    "paste_too_large": "剪貼簿內容超出暫存預覽上限（文字 8 MB / 圖片 16 MB）。",
+    "paste_unsupported": "暫不支援預覽此類型的剪貼簿內容。",
+    "paste_failed": "無法開啟剪貼簿內容。"
   },
   "viewer": {
     "phase0_notice": "Phase 0 微核心骨架已就緒（具體格式渲染器將於 Slice 1~5 接入）",

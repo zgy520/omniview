@@ -122,7 +122,10 @@
     "favorite_remove": "Retirer des favoris",
     "favorite_pin": "Épingler en haut",
     "favorite_unpin": "Désépingler",
-    "favorite_unavailable": "Indisponible"
+    "favorite_unavailable": "Indisponible",
+    "paste_too_large": "Le presse-papiers dépasse la limite d'aperçu temporaire (8 Mo texte / 16 Mo image).",
+    "paste_unsupported": "Ce type de contenu du presse-papiers n'est pas pris en charge.",
+    "paste_failed": "Impossible d'ouvrir le contenu du presse-papiers."
   },
   "viewer": {
     "phase0_notice": "Micro-noyau Phase 0 actif (les moteurs de format arrivent aux tranches 1–5)",

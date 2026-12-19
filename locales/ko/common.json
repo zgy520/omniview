@@ -122,7 +122,10 @@
     "favorite_remove": "즐겨찾기에서 제거",
     "favorite_pin": "상단에 고정",
     "favorite_unpin": "고정 해제",
-    "favorite_unavailable": "열 수 없음"
+    "favorite_unavailable": "열 수 없음",
+    "paste_too_large": "클립보드 내용이 임시 미리보기 한도(텍스트 8 MB / 이미지 16 MB)를 초과했습니다.",
+    "paste_unsupported": "이 형식의 클립보드 내용은 임시 미리보기를 지원하지 않습니다.",
+    "paste_failed": "클립보드 내용을 열 수 없습니다."
   },
   "viewer": {
     "phase0_notice": "Phase 0 마이크로커널 활성화됨 (형식별 뷰어는 Slice 1~5에서 추가)",

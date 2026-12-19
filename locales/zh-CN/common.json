@@ -122,7 +122,10 @@
     "favorite_remove": "取消收藏",
     "favorite_pin": "置顶",
     "favorite_unpin": "取消置顶",
-    "favorite_unavailable": "无法打开"
+    "favorite_unavailable": "无法打开",
+    "paste_too_large": "剪贴板内容超出临时预览上限（文本 8 MB / 图片 16 MB）。",
+    "paste_unsupported": "暂不支持预览此类型的剪贴板内容。",
+    "paste_failed": "无法打开剪贴板内容。"
   },
   "viewer": {
     "phase0_notice": "Phase 0 微内核骨架已就绪（具体格式渲染器将在 Slice 1~5 接入）",
