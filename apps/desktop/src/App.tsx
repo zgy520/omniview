@@ -132,6 +132,11 @@ import {
 } from './utils/viewportFitRegistry';
 import { getViewerComponent } from './viewers/registry';
 import { ActiveViewerHost } from './viewers/ActiveViewerHost';
+import {
+  defaultWindowHandoffGuard,
+  parseWindowLaunchContext,
+  setLocalWindowId,
+} from './utils/windowHandoff';
 
 const THEME_PREFS: ThemePreference[] = ['system', 'light', 'paper', 'sepia', 'dark'];
 const BATCH_OPEN_CONCURRENCY = 4;
@@ -139,6 +144,12 @@ const EXTERNAL_URI_BATCH_MS = 20;
 
 export function App() {
   const { t, i18n } = useTranslation('common');
+  const windowLaunchCtx = useMemo(() => {
+    const ctx = parseWindowLaunchContext();
+    setLocalWindowId(ctx.windowId);
+    return ctx;
+  }, []);
+  const isSecondaryWindow = windowLaunchCtx.windowId !== 'main';
   // Only what the shell shows. A viewer saving its reading position rewrites its tab, which
   // must not re-render the shell (and through it the viewer): `tabs` changes for the shell only
   // when a shown field does (see sameShellTabs). Actions never change and are not subscribed.
@@ -506,6 +517,18 @@ export function App() {
             void handleAppQuitRef.current();
           }),
         ),
+        register(
+          engineClient.onHandoffCommitted((handoff) => {
+            if (cancelled || handoff.source_window_id !== windowLaunchCtx.windowId) return;
+            defaultWindowHandoffGuard.acceptRemoteHandoff(
+              handoff.tab_key,
+              handoff.target_window_id,
+              handoff.epoch,
+            );
+            // Ownership transferred to the target window; drop local tab without closing doc_id.
+            useAppStore.getState().closeTab(handoff.doc_id);
+          }),
+        ),
       ]);
       if (cancelled) return;
 
@@ -538,7 +561,9 @@ export function App() {
       };
       // Taking the launch files also releases the Rust-side external-URI
       // queue, so anything a second instance sent during startup is in here.
-      const launchUrisPromise = readLaunchUris();
+      const launchUrisPromise = isSecondaryWindow
+        ? Promise.resolve([] as string[])
+        : readLaunchUris();
 
       // Critical preferences apply individually as they land; none of them
       // gates opening the launch files.
@@ -623,9 +648,33 @@ export function App() {
 
       // Launch files first: the first one opens immediately, the rest in
       // parallel, with a single recent-list refresh for the batch.
-      const launchUris = await launchUrisPromise;
-      markBootStage('launch_uris_known');
+      // Detached secondary windows accept their handed-off tab instead of stealing launch files.
       let launchOpened = false;
+      if (windowLaunchCtx.handoffToken) {
+        const token = windowLaunchCtx.handoffToken;
+        try {
+          const accepted = await engineClient.windowAcceptHandoff(
+            token,
+            windowLaunchCtx.windowId,
+          );
+          defaultWindowHandoffGuard.claim(
+            accepted.tab_key,
+            windowLaunchCtx.windowId,
+            accepted.epoch,
+          );
+          const payloadJson = await engineClient.windowTakeHandoffPayload(token);
+          if (!cancelled && payloadJson) {
+            const detachedTab = JSON.parse(payloadJson) as DocOpenResponse;
+            if (detachedTab && typeof detachedTab.doc_id === 'number') {
+              launchOpened = openTab(detachedTab, { activate: true });
+            }
+          }
+        } catch {
+          await engineClient.windowRollbackHandoff(token).catch(() => {});
+        }
+      }
+      const launchUris = isSecondaryWindow ? [] : await launchUrisPromise;
+      markBootStage('launch_uris_known');
       if (!cancelled && '__OV_HOME_PASTE__' in window) {
         const start = performance.now();
         try {
@@ -659,7 +708,7 @@ export function App() {
         policyDone,
         sessionDone,
       ]);
-      if (policy?.restore_session && !restoreExpired()) {
+      if (!isSecondaryWindow && policy?.restore_session && !restoreExpired()) {
         const sessionObj =
           savedSession &&
           typeof savedSession === 'object' &&
@@ -910,7 +959,12 @@ export function App() {
           ? activeDocId
           : null;
     void engineClient.docSetActive?.(targetFocus, visible)?.catch(() => {});
-  }, [activeDocId, secondaryDocId, focusedPane]);
+    if (isTauriRuntime()) {
+      void engineClient
+        .windowUpdateDemand?.(windowLaunchCtx.windowId, targetFocus, visible)
+        ?.catch(() => {});
+    }
+  }, [activeDocId, secondaryDocId, focusedPane, windowLaunchCtx.windowId]);
 
   // Follow OS light/dark changes live when `themePreference === 'system'`.
   useEffect(() => {
@@ -1821,9 +1875,40 @@ export function App() {
   }, [saveStateBeforeLeaving]);
   handleAppQuitRef.current = handleAppQuit;
 
+  const handleDetachTab = useCallback(
+    async (docId: number) => {
+      const state = useAppStore.getState();
+      const targetTab = state.tabs.find((tb) => tb.doc_id === docId);
+      if (!targetTab) return;
+      const tabKey = state.viewBindings[docId]?.viewId ?? `tab-${docId}`;
+      try {
+        const epoch = await engineClient.windowClaimTab(windowLaunchCtx.windowId, tabKey);
+        defaultWindowHandoffGuard.claim(tabKey, windowLaunchCtx.windowId, epoch);
+        await engineClient.windowDetachTab(
+          windowLaunchCtx.windowId,
+          tabKey,
+          docId,
+          null,
+          null,
+          JSON.stringify(targetTab),
+        );
+      } catch {
+        // Detach failure leaves source tab intact and open.
+      }
+    },
+    [windowLaunchCtx.windowId],
+  );
+
   /** The close button, Alt+F4 and the taskbar: hide to the tray, or quit when that is off. */
   const handleWindowClose = useCallback(async () => {
     if (closingWindowRef.current) return;
+    if (isSecondaryWindow) {
+      closingWindowRef.current = true;
+      await engineClient.windowClose().catch(() => {
+        closingWindowRef.current = false;
+      });
+      return;
+    }
     // Bootstrap may not have read the preference yet; quitting now would
     // violate a saved close-to-tray setting. Wait (bounded) for it.
     await withDeadline(closePrefReadyRef.current?.promise ?? Promise.resolve(), 3000);
@@ -1877,7 +1962,14 @@ export function App() {
     await engineClient.windowClose().catch(() => {
       closingWindowRef.current = false;
     });
-  }, [handleAppQuit, markDocHibernated, saveStateBeforeLeaving, setAlwaysOnTop, setTrayHibernated]);
+  }, [
+    handleAppQuit,
+    isSecondaryWindow,
+    markDocHibernated,
+    saveStateBeforeLeaving,
+    setAlwaysOnTop,
+    setTrayHibernated,
+  ]);
   handleWindowCloseRef.current = handleWindowClose;
 
   function openFileContextMenu(
@@ -3297,6 +3389,11 @@ export function App() {
         onToggleFavorite={
           fileContextMenu && !isEphemeralUri(fileContextMenu.uri)
             ? handleToggleFavoriteByUri
+            : undefined
+        }
+        onDetachTab={
+          fileContextMenu && fileContextMenu.docId !== null
+            ? (docId) => void handleDetachTab(docId)
             : undefined
         }
         onCloseTab={(docId) => void handleCloseTab(docId)}

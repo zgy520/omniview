@@ -90,6 +90,7 @@ export const systemClient = {
     docId: number,
     screenX: number | null = null,
     screenY: number | null = null,
+    payloadJson: string | null = null,
   ): Promise<PendingHandoff> {
     return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowDetachTab, {
       sourceWindowId,
@@ -97,6 +98,7 @@ export const systemClient = {
       docId,
       screenX,
       screenY,
+      payloadJson,
     });
   },
 
@@ -105,6 +107,11 @@ export const systemClient = {
       token,
       targetWindowId,
     });
+  },
+
+  async windowTakeHandoffPayload(token: string): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowTakeHandoffPayload, { token });
   },
 
   async windowRollbackHandoff(token: string): Promise<PendingHandoff | null> {
@@ -250,6 +257,16 @@ export const systemClient = {
     }
     return listenDesktopEvent(DESKTOP_EVENTS.quitRequested, () => {
       handler();
+    });
+  },
+
+  /** Fires on the source window when a detached secondary window confirms handoff (ADR-016). */
+  async onHandoffCommitted(handler: (handoff: PendingHandoff) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listenDesktopEvent(DESKTOP_EVENTS.handoffCommitted, (handoff) => {
+      handler(handoff);
     });
   },
 };

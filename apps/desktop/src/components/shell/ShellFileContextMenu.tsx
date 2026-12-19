@@ -30,6 +30,7 @@ export interface ShellFileContextMenuProps {
   onCopyFilePath: (fullPath: string) => void;
   onTogglePinTab: (uri: string) => void;
   onToggleFavorite?: (uri: string) => void;
+  onDetachTab?: (docId: number) => void;
   onCloseTab: (docId: number) => void;
   onCloseTabsToRight: (docId: number) => void;
   onCloseOtherTabs: (docId: number) => void;
@@ -49,6 +50,7 @@ export function ShellFileContextMenu({
   onCopyFilePath,
   onTogglePinTab,
   onToggleFavorite,
+  onDetachTab,
   onCloseTab,
   onCloseTabsToRight,
   onCloseOtherTabs,
@@ -141,6 +143,23 @@ export function ShellFileContextMenu({
           closeTabsToRight: 'ctx-close-right-tabs-btn',
         }}
       />
+      {onDetachTab && targetDocId !== null && (
+        <>
+          <div className="ov-menu-separator" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="ctx-detach-tab-btn"
+            onClick={() => {
+              onCloseMenu();
+              onDetachTab(targetDocId);
+            }}
+            className="ov-menu-item min-w-0 wrap-anywhere"
+          >
+            {t('app_shell.detach_tab_to_window')}
+          </button>
+        </>
+      )}
       {onToggleFavorite && (
         <>
           <div className="ov-menu-separator" />

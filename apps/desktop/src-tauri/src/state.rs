@@ -20,6 +20,7 @@ pub(crate) const EVENT_DRAG_STATE: &str = "omniview://drag-state";
 pub(crate) const EVENT_CLOSE_REQUESTED: &str = "omniview://close-requested";
 pub(crate) const EVENT_QUIT_REQUESTED: &str = "omniview://quit-requested";
 pub(crate) const EVENT_SCREEN_SNAPSHOT_READY: &str = "omniview://screen-snapshot-ready";
+pub(crate) const EVENT_HANDOFF_COMMITTED: &str = "omniview://window-handoff-committed";
 
 pub(crate) struct PendingScreenSnapshot {
     pub(crate) payload: Vec<u8>,
@@ -40,6 +41,7 @@ pub(crate) struct AppState {
     pub(crate) snapshot_scroll: Mutex<Option<OverlayScroll>>,
     pub(crate) hotkey_manager: Arc<GlobalHotkeyManager>,
     pub(crate) window_registry: Mutex<WindowRegistry>,
+    pub(crate) handoff_payloads: Mutex<HashMap<String, String>>,
     pub(crate) explorer_preview: Arc<ExplorerPreviewManager>,
 }
 

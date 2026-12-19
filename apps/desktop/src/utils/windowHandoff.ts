@@ -54,4 +54,31 @@ export class WindowHandoffGuard {
   }
 }
 
-export const defaultWindowHandoffGuard = new WindowHandoffGuard('main');
+export interface WindowLaunchContext {
+  windowId: string;
+  handoffToken: string | null;
+}
+
+export function parseWindowLaunchContext(
+  search: string = typeof window !== 'undefined' ? window.location.search : '',
+): WindowLaunchContext {
+  const params = new URLSearchParams(search);
+  const rawWindowId = params.get('windowId')?.trim() ?? '';
+  const rawToken = params.get('handoffToken')?.trim() ?? '';
+  return {
+    windowId: rawWindowId || 'main',
+    handoffToken: rawToken || null,
+  };
+}
+
+let activeWindowId = parseWindowLaunchContext().windowId;
+
+export function getLocalWindowId(): string {
+  return activeWindowId;
+}
+
+export function setLocalWindowId(windowId: string): void {
+  activeWindowId = windowId.trim() || 'main';
+}
+
+export const defaultWindowHandoffGuard = new WindowHandoffGuard(activeWindowId);

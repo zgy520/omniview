@@ -16,10 +16,10 @@ use crate::commands::system::{
     OpenExternalUrlArgs, OpenWithDefaultAppArgs, RemoteImageAllowHostArgs,
     RemoteImageRevokeDocArgs, RevealInFileManagerArgs, TraySetLabelsArgs, WindowAcceptHandoffArgs,
     WindowCheckWriteGuardArgs, WindowClaimTabArgs, WindowDetachTabArgs, WindowRollbackHandoffArgs,
-    WindowSetAlwaysOnTopArgs, WindowUpdateDemandArgs, PICK_FILE_URIS_COMMAND,
-    PICK_FILE_URI_COMMAND, TAKE_LAUNCH_FILE_URIS_COMMAND, TAKE_LAUNCH_FILE_URI_COMMAND,
-    TRAY_DESTROY_COMMAND, WINDOW_CLOSE_COMMAND, WINDOW_HIDE_TO_TRAY_COMMAND,
-    WINDOW_MINIMIZE_COMMAND, WINDOW_TOGGLE_MAXIMIZE_COMMAND,
+    WindowSetAlwaysOnTopArgs, WindowTakeHandoffPayloadArgs, WindowUpdateDemandArgs,
+    PICK_FILE_URIS_COMMAND, PICK_FILE_URI_COMMAND, TAKE_LAUNCH_FILE_URIS_COMMAND,
+    TAKE_LAUNCH_FILE_URI_COMMAND, TRAY_DESTROY_COMMAND, WINDOW_CLOSE_COMMAND,
+    WINDOW_HIDE_TO_TRAY_COMMAND, WINDOW_MINIMIZE_COMMAND, WINDOW_TOGGLE_MAXIMIZE_COMMAND,
 };
 use crate::commands::text_excerpt::{
     prepare_excerpt, PreparedExcerpt, TextSaveExcerptArgs, TextSaveExcerptResponse,
@@ -36,8 +36,8 @@ use crate::snapshot::{
 };
 use crate::state::{
     remove_attachment_temp_dirs, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_ENGINE_EVENT,
-    EVENT_OPEN_EXTERNAL_URI, EVENT_QUIT_REQUESTED, EVENT_SCREEN_SNAPSHOT_READY,
-    SNAPSHOT_HOTKEY_PREF_KEY,
+    EVENT_HANDOFF_COMMITTED, EVENT_OPEN_EXTERNAL_URI, EVENT_QUIT_REQUESTED,
+    EVENT_SCREEN_SNAPSHOT_READY, SNAPSHOT_HOTKEY_PREF_KEY,
 };
 use crate::tray::TrayLabels;
 use crate::window_registry::{AggregatedDemand, PendingHandoff, WindowRegistry};
@@ -253,6 +253,12 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
         format!(
             "  {:?}: {{ request: {}; response: {} }};\n",
+            WindowTakeHandoffPayloadArgs::COMMAND,
+            WindowTakeHandoffPayloadArgs::name(&cfg),
+            Option::<String>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
             WindowCheckWriteGuardArgs::COMMAND,
             WindowCheckWriteGuardArgs::name(&cfg),
             bool::name(&cfg)
@@ -289,7 +295,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let system_commands = format!(
-        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n}} as const;\n",
+        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n}} as const;\n",
         PICK_FILE_URI_COMMAND,
         PICK_FILE_URIS_COMMAND,
         TAKE_LAUNCH_FILE_URI_COMMAND,
@@ -305,6 +311,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         WindowClaimTabArgs::COMMAND,
         WindowDetachTabArgs::COMMAND,
         WindowAcceptHandoffArgs::COMMAND,
+        WindowTakeHandoffPayloadArgs::COMMAND,
         WindowRollbackHandoffArgs::COMMAND,
         WindowCheckWriteGuardArgs::COMMAND,
         WindowUpdateDemandArgs::COMMAND,
@@ -314,12 +321,13 @@ fn outputs() -> BTreeMap<&'static str, String> {
         RemoteImageRevokeDocArgs::COMMAND,
     );
     let system_events = format!(
-        "export const DESKTOP_EVENTS = {{\n  engineEvent: {:?},\n  openExternalUri: {:?},\n  dragState: {:?},\n  closeRequested: {:?},\n  quitRequested: {:?},\n}} as const;\n\nexport type DesktopEventPayloadMap = {{\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n}};\n",
+        "export const DESKTOP_EVENTS = {{\n  engineEvent: {:?},\n  openExternalUri: {:?},\n  dragState: {:?},\n  closeRequested: {:?},\n  quitRequested: {:?},\n  handoffCommitted: {:?},\n}} as const;\n\nexport type DesktopEventPayloadMap = {{\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n}};\n",
         EVENT_ENGINE_EVENT,
         EVENT_OPEN_EXTERNAL_URI,
         EVENT_DRAG_STATE,
         EVENT_CLOSE_REQUESTED,
         EVENT_QUIT_REQUESTED,
+        EVENT_HANDOFF_COMMITTED,
         EVENT_ENGINE_EVENT,
         "EngineEvent",
         EVENT_OPEN_EXTERNAL_URI,
@@ -330,9 +338,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
         <()>::name(&cfg),
         EVENT_QUIT_REQUESTED,
         <()>::name(&cfg),
+        EVENT_HANDOFF_COMMITTED,
+        PendingHandoff::name(&cfg),
     );
     let system_types = format!(
-        "// Generated by omniview-desktop ipc_desktop_contract. DO NOT EDIT.\n\nimport type {{ EngineEvent }} from '../core';\n\n{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}export type DesktopSystemCommandMap = {{\n{system_entries}}};\n{system_commands}\n{system_events}",
+        "// Generated by omniview-desktop ipc_desktop_contract. DO NOT EDIT.\n\nimport type {{ EngineEvent }} from '../core';\n\n{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}export type DesktopSystemCommandMap = {{\n{system_entries}}};\n{system_commands}\n{system_events}",
         declaration::<TrayLabels>(&cfg),
         declaration::<OpenExternalUrlArgs>(&cfg),
         declaration::<RevealInFileManagerArgs>(&cfg),
@@ -341,6 +351,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<WindowClaimTabArgs>(&cfg),
         declaration::<WindowDetachTabArgs>(&cfg),
         declaration::<WindowAcceptHandoffArgs>(&cfg),
+        declaration::<WindowTakeHandoffPayloadArgs>(&cfg),
         declaration::<WindowRollbackHandoffArgs>(&cfg),
         declaration::<WindowCheckWriteGuardArgs>(&cfg),
         declaration::<WindowUpdateDemandArgs>(&cfg),
@@ -708,6 +719,7 @@ struct SaveProbe {
     has_main_window: bool,
     window_hidden: bool,
     window_registry: WindowRegistry,
+    handoff_payloads: HashMap<String, String>,
     tray_labels: Option<TrayLabels>,
     snapshot_overlay_active: bool,
     snapshot_overlay_visible: bool,
@@ -1128,6 +1140,11 @@ fn dispatch(
                 .window_registry
                 .begin_detach(&args.source_window_id, &args.tab_key, args.doc_id)
                 .map_err(AppError::internal)?;
+            if let Some(payload) = args.payload_json {
+                probe
+                    .handoff_payloads
+                    .insert(handoff.token.clone(), payload);
+            }
             serde_json::to_value(handoff).map_err(|e| AppError::internal(e.to_string()))
         }
         WindowAcceptHandoffArgs::COMMAND => {
@@ -1138,8 +1155,15 @@ fn dispatch(
                 .map_err(AppError::internal)?;
             serde_json::to_value(handoff).map_err(|e| AppError::internal(e.to_string()))
         }
+        WindowTakeHandoffPayloadArgs::COMMAND => {
+            let args: WindowTakeHandoffPayloadArgs =
+                serde_json::from_value(args).map_err(invalid)?;
+            let payload = probe.handoff_payloads.remove(&args.token);
+            serde_json::to_value(payload).map_err(|e| AppError::internal(e.to_string()))
+        }
         WindowRollbackHandoffArgs::COMMAND => {
             let args: WindowRollbackHandoffArgs = serde_json::from_value(args).map_err(invalid)?;
+            probe.handoff_payloads.remove(&args.token);
             let handoff = probe.window_registry.rollback_handoff(&args.token);
             serde_json::to_value(handoff).map_err(|e| AppError::internal(e.to_string()))
         }
@@ -1546,6 +1570,7 @@ fn serve() -> Result<(), Box<dyn Error>> {
         has_main_window: true,
         window_hidden: false,
         window_registry: WindowRegistry::new(),
+        handoff_payloads: HashMap::new(),
         tray_labels: None,
         snapshot_overlay_active: false,
         snapshot_overlay_visible: false,

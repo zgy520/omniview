@@ -241,6 +241,7 @@ pub fn run() {
                 snapshot_scroll: Mutex::new(None),
                 hotkey_manager,
                 window_registry: Mutex::new(WindowRegistry::new()),
+                handoff_payloads: Mutex::new(HashMap::new()),
                 explorer_preview,
             });
             boot_trace::mark("state");
@@ -303,6 +304,7 @@ pub fn run() {
             commands::system::window_claim_tab,
             commands::system::window_detach_tab,
             commands::system::window_accept_handoff,
+            commands::system::window_take_handoff_payload,
             commands::system::window_rollback_handoff,
             commands::system::window_check_write_guard,
             commands::system::window_update_demand,

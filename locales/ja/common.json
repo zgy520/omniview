@@ -39,7 +39,8 @@
     "window_maximize": "最大化 / 元に戻す",
     "window_close": "閉じる",
     "zen_exit": "集中モード終了 (F11 / Esc)",
-    "zen_mode": "禅モード"
+    "zen_mode": "禅モード",
+    "detach_tab_to_window": "新しいウィンドウに移動"
   },
   "toolbar": {
     "open_file": "ファイルを開く",

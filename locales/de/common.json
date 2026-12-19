@@ -39,7 +39,8 @@
     "window_maximize": "Maximieren / Wiederherstellen",
     "window_close": "Schließen",
     "zen_exit": "Zen beenden (F11 / Esc)",
-    "zen_mode": "Zen-Modus"
+    "zen_mode": "Zen-Modus",
+    "detach_tab_to_window": "In neues Fenster verschieben"
   },
   "toolbar": {
     "open_file": "Datei öffnen",

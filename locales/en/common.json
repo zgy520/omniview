@@ -39,7 +39,8 @@
     "window_maximize": "Maximize / Restore",
     "window_close": "Close",
     "zen_exit": "Exit Zen (F11 / Esc)",
-    "zen_mode": "Zen Mode"
+    "zen_mode": "Zen Mode",
+    "detach_tab_to_window": "Move to New Window"
   },
   "toolbar": {
     "open_file": "Open File",

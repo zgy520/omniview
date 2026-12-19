@@ -3,7 +3,8 @@ use crate::shell::{
     launch_external_url, launch_open_with_default_app, launch_reveal_in_file_manager,
 };
 use crate::state::{
-    release_shell_resources, spawn_engine, AppState, MAIN_WINDOW_LABEL, SNAPSHOT_OVERLAY_LABEL,
+    release_shell_resources, spawn_engine, AppState, EVENT_HANDOFF_COMMITTED, MAIN_WINDOW_LABEL,
+    SNAPSHOT_OVERLAY_LABEL,
 };
 use crate::tray::{self, TrayLabels};
 use crate::window_registry::{AggregatedDemand, PendingHandoff};
@@ -16,7 +17,7 @@ use omniview_vfs::uri_from_local_path;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 #[cfg(feature = "ipc-contract")]
@@ -72,6 +73,8 @@ pub(crate) struct WindowDetachTabArgs {
     pub doc_id: u64,
     pub screen_x: Option<f64>,
     pub screen_y: Option<f64>,
+    #[serde(default)]
+    pub payload_json: Option<String>,
 }
 
 #[cfg(feature = "ipc-contract")]
@@ -102,6 +105,18 @@ pub(crate) struct WindowRollbackHandoffArgs {
 #[cfg(feature = "ipc-contract")]
 impl WindowRollbackHandoffArgs {
     pub const COMMAND: &'static str = "window_rollback_handoff";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowTakeHandoffPayloadArgs {
+    pub token: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl WindowTakeHandoffPayloadArgs {
+    pub const COMMAND: &'static str = "window_take_handoff_payload";
 }
 
 #[cfg(feature = "ipc-contract")]
@@ -461,10 +476,13 @@ pub(crate) fn window_set_always_on_top(
     Ok(enabled)
 }
 
-/// Ends the app for real: releases shell resources, then closes the main window.
+/// Ends the app for real when closing the main window; secondary detached windows close
+/// independently without releasing global shell resources or exiting the process (ADR-016).
 #[tauri::command]
 pub(crate) fn window_close(window: tauri::Window) -> Result<(), AppError> {
-    release_shell_resources(window.app_handle());
+    if window.label() == MAIN_WINDOW_LABEL {
+        release_shell_resources(window.app_handle());
+    }
     window
         .close()
         .map_err(|e| AppError::internal(format!("window close: {e}")))
@@ -487,6 +505,7 @@ pub(crate) fn window_claim_tab(
 /// Phase 1 of ADR-016 atomic tab detach: allocates a secondary window and handoff token,
 /// then opens the detached WebView window. Rolls back automatically if window creation fails.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn window_detach_tab(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -495,6 +514,7 @@ pub(crate) fn window_detach_tab(
     doc_id: u64,
     screen_x: Option<f64>,
     screen_y: Option<f64>,
+    payload_json: Option<String>,
 ) -> Result<PendingHandoff, AppError> {
     let handoff = {
         let mut reg = state
@@ -504,6 +524,13 @@ pub(crate) fn window_detach_tab(
         reg.begin_detach(&source_window_id, &tab_key, doc_id)
             .map_err(AppError::internal)?
     };
+    if let Some(payload) = payload_json {
+        let mut payloads = state
+            .handoff_payloads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        payloads.insert(handoff.token.clone(), payload);
+    }
 
     let target_url = format!(
         "index.html?windowId={}&handoffToken={}",
@@ -525,6 +552,12 @@ pub(crate) fn window_detach_tab(
         }
     }
     if let Err(err) = builder.build() {
+        let mut payloads = state
+            .handoff_payloads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        payloads.remove(&handoff.token);
+        drop(payloads);
         let mut reg = state
             .window_registry
             .lock()
@@ -535,19 +568,40 @@ pub(crate) fn window_detach_tab(
     Ok(handoff)
 }
 
-/// Phase 2 of ADR-016 atomic tab detach: confirms target window mount exclusively once.
+/// Phase 2 of ADR-016 atomic tab detach: confirms target window mount exclusively once
+/// and notifies the source window so it can remove the transferred tab without closing `doc_id`.
 #[tauri::command]
 pub(crate) fn window_accept_handoff(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     token: String,
     target_window_id: String,
 ) -> Result<PendingHandoff, AppError> {
-    let mut reg = state
-        .window_registry
+    let handoff = {
+        let mut reg = state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reg.accept_handoff(&token, &target_window_id)
+            .map_err(AppError::internal)?
+    };
+    if let Some(src) = app.get_webview_window(&handoff.source_window_id) {
+        let _ = src.emit(EVENT_HANDOFF_COMMITTED, &handoff);
+    }
+    Ok(handoff)
+}
+
+/// Takes and removes the serialized tab snapshot associated with a detach handoff token.
+#[tauri::command]
+pub(crate) fn window_take_handoff_payload(
+    state: State<'_, AppState>,
+    token: String,
+) -> Option<String> {
+    let mut payloads = state
+        .handoff_payloads
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    reg.accept_handoff(&token, &target_window_id)
-        .map_err(AppError::internal)
+    payloads.remove(&token)
 }
 
 /// Rolls back an unconfirmed handoff and destroys the detached window if it still exists.
@@ -558,6 +612,12 @@ pub(crate) fn window_rollback_handoff(
     token: String,
 ) -> Result<Option<PendingHandoff>, AppError> {
     let rolled_back = {
+        let mut payloads = state
+            .handoff_payloads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        payloads.remove(&token);
+        drop(payloads);
         let mut reg = state
             .window_registry
             .lock()

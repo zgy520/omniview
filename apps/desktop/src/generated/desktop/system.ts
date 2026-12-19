@@ -14,9 +14,11 @@ export type WindowSetAlwaysOnTopArgs = { enabled: boolean, };
 
 export type WindowClaimTabArgs = { windowId: string, tabKey: string, };
 
-export type WindowDetachTabArgs = { sourceWindowId: string, tabKey: string, docId: number, screenX: number | null, screenY: number | null, };
+export type WindowDetachTabArgs = { sourceWindowId: string, tabKey: string, docId: number, screenX: number | null, screenY: number | null, payloadJson: string | null, };
 
 export type WindowAcceptHandoffArgs = { token: string, targetWindowId: string, };
+
+export type WindowTakeHandoffPayloadArgs = { token: string, };
 
 export type WindowRollbackHandoffArgs = { token: string, };
 
@@ -51,6 +53,7 @@ export type DesktopSystemCommandMap = {
   "window_detach_tab": { request: WindowDetachTabArgs; response: PendingHandoff };
   "window_accept_handoff": { request: WindowAcceptHandoffArgs; response: PendingHandoff };
   "window_rollback_handoff": { request: WindowRollbackHandoffArgs; response: PendingHandoff | null };
+  "window_take_handoff_payload": { request: WindowTakeHandoffPayloadArgs; response: string | null };
   "window_check_write_guard": { request: WindowCheckWriteGuardArgs; response: boolean };
   "window_update_demand": { request: WindowUpdateDemandArgs; response: AggregatedDemand };
   "tray_set_labels": { request: TraySetLabelsArgs; response: null };
@@ -74,6 +77,7 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   windowClaimTab: "window_claim_tab",
   windowDetachTab: "window_detach_tab",
   windowAcceptHandoff: "window_accept_handoff",
+  windowTakeHandoffPayload: "window_take_handoff_payload",
   windowRollbackHandoff: "window_rollback_handoff",
   windowCheckWriteGuard: "window_check_write_guard",
   windowUpdateDemand: "window_update_demand",
@@ -89,6 +93,7 @@ export const DESKTOP_EVENTS = {
   dragState: "omniview://drag-state",
   closeRequested: "omniview://close-requested",
   quitRequested: "omniview://quit-requested",
+  handoffCommitted: "omniview://window-handoff-committed",
 } as const;
 
 export type DesktopEventPayloadMap = {
@@ -97,4 +102,5 @@ export type DesktopEventPayloadMap = {
   "omniview://drag-state": boolean;
   "omniview://close-requested": null;
   "omniview://quit-requested": null;
+  "omniview://window-handoff-committed": PendingHandoff;
 };

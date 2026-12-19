@@ -39,7 +39,8 @@
     "window_maximize": "최대화 / 복원",
     "window_close": "닫기",
     "zen_exit": "집중 모드 종료 (F11 / Esc)",
-    "zen_mode": "집중 모드"
+    "zen_mode": "집중 모드",
+    "detach_tab_to_window": "새 창으로 이동"
   },
   "toolbar": {
     "open_file": "파일 열기",

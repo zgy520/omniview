@@ -39,7 +39,8 @@
     "window_maximize": "最大化 / 还原",
     "window_close": "关闭",
     "zen_exit": "退出禅模式 (F11 / Esc)",
-    "zen_mode": "禅模式"
+    "zen_mode": "禅模式",
+    "detach_tab_to_window": "移至新窗口"
   },
   "toolbar": {
     "open_file": "打开文件",
