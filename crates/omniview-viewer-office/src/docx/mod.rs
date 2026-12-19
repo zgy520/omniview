@@ -22,6 +22,24 @@ use zip::ZipArchive;
 
 /// Hard cap for resident rendered HTML; larger documents re-render on demand.
 const MAX_CACHED_HTML_BYTES: usize = 16 * 1024 * 1024;
+const DOCX_BLOCK_TARGET_ELEMS: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DocxBlockDescriptor {
+    pub block_id: u32,
+    pub elem_start: usize,
+    pub elem_end: usize,
+    pub para_start: u32,
+    pub para_end: u32,
+    pub estimated_height_px: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DocxChunkRenderResult {
+    pub block_start: usize,
+    pub block_count: usize,
+    pub html: String,
+}
 
 pub struct DocxDoc {
     resource: Arc<dyn ResourceHandle>,
@@ -29,6 +47,7 @@ pub struct DocxDoc {
     /// Single-flight gate: concurrent read_html callers share one render.
     render_gate: Mutex<()>,
     pub outline: Vec<DocxOutlineItem>,
+    pub blocks: Vec<DocxBlockDescriptor>,
     pub page_layout: Option<DocxPageLayout>,
     pub has_complex_elements: bool,
     pub complex_element_reasons: Vec<String>,
@@ -115,6 +134,7 @@ impl DocxDoc {
 
         let page_layout = find_sect_pr(body).and_then(parse_page_layout);
         let outline = scan_docx_outline(body, &styles);
+        let blocks = build_body_block_index(body);
         let media = LazyMediaStore::new(Arc::clone(&resource), HashMap::new());
 
         Ok(Self {
@@ -122,6 +142,7 @@ impl DocxDoc {
             html_cache: Mutex::new(None),
             render_gate: Mutex::new(()),
             outline,
+            blocks,
             page_layout,
             has_complex_elements,
             complex_element_reasons,
@@ -152,6 +173,102 @@ impl DocxDoc {
             *guard = Some(Arc::clone(&html));
         }
         Ok(html)
+    }
+
+    /// Renders a contiguous range of top-level DOCX body blocks (`DOC-01` / ADR-014) without
+    /// splitting tables or merged cells, preserving exact `para_idx` numbering for outline jumps.
+    pub fn read_html_chunk(
+        &self,
+        block_start: usize,
+        block_count: usize,
+        cancel: &omniview_core::CancelToken,
+    ) -> Result<DocxChunkRenderResult, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("docx chunk render cancelled"));
+        }
+        if block_start >= self.blocks.len() || block_count == 0 {
+            return Ok(DocxChunkRenderResult {
+                block_start,
+                block_count: 0,
+                html: String::new(),
+            });
+        }
+        let end_idx = block_start
+            .saturating_add(block_count)
+            .min(self.blocks.len());
+        let elem_start = self.blocks[block_start].elem_start;
+        let elem_end = self.blocks[end_idx - 1].elem_end;
+        let para_start = self.blocks[block_start].para_start;
+
+        let reader = self.resource.open_seekable_reader()?;
+        let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
+            .map_err(|_| AppError::corrupted_document("invalid docx zip archive"))?;
+        validate_zip_archive(&mut archive)?;
+
+        let doc_xml =
+            read_zip_text_limited(&mut archive, "word/document.xml", MAX_TEXT_ENTRY_BYTES)?;
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("docx chunk render cancelled"));
+        }
+        let rels_map = read_rels_map(&mut archive, "word/_rels/document.xml.rels", "word");
+        let styles = StyleRegistry::load(&mut archive);
+        let numbering = NumberingRegistry::load(&mut archive);
+        let footnotes = read_notes_map(&mut archive, "word/footnotes.xml", "footnote");
+        let endnotes = read_notes_map(&mut archive, "word/endnotes.xml", "endnote");
+
+        let parsed = Document::parse(&doc_xml)
+            .map_err(|_| AppError::corrupted_document("malformed word/document.xml"))?;
+        let Some(body) = parsed
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "body")
+        else {
+            return Err(AppError::corrupted_document("missing word/body"));
+        };
+
+        let mut used_media_ids: HashMap<String, String> = HashMap::new();
+        let mut used_footnotes: Vec<(String, String)> = Vec::new();
+        let mut outline = Vec::new();
+        let mut raw_html = String::new();
+        let mut ctx = DocxRenderCtx {
+            styles: &styles,
+            numbering: &numbering,
+            rels_map: &rels_map,
+            used_media_ids: &mut used_media_ids,
+            footnotes: &footnotes,
+            endnotes: &endnotes,
+            used_footnotes: &mut used_footnotes,
+            para_idx: para_start,
+            emit_empty_paragraphs: true,
+            in_shape_textbox: false,
+            next_grad_id: 1,
+        };
+        let mut list_stack = ListStack::default();
+        for (idx, child) in body.children().filter(|n| n.is_element()).enumerate() {
+            if idx < elem_start {
+                continue;
+            }
+            if idx >= elem_end {
+                break;
+            }
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("docx chunk render cancelled"));
+            }
+            render_body_element(
+                child,
+                &mut list_stack,
+                &mut outline,
+                &mut ctx,
+                &mut raw_html,
+            );
+        }
+        list_stack.close_all(&mut raw_html);
+        self.media.register_media_paths(used_media_ids);
+        let clean_html = sanitize_office_html(&raw_html);
+        Ok(DocxChunkRenderResult {
+            block_start,
+            block_count: end_idx - block_start,
+            html: clean_html,
+        })
     }
 
     pub fn trim_caches(&self) {
@@ -259,6 +376,54 @@ impl DocxDoc {
 }
 
 type RenderedDocxHtml = (Arc<[u8]>, HashMap<String, String>);
+
+fn build_body_block_index(body: Node<'_, '_>) -> Vec<DocxBlockDescriptor> {
+    let mut blocks = Vec::new();
+    let children: Vec<_> = body.children().filter(|n| n.is_element()).collect();
+    let mut idx = 0usize;
+    let mut para_cursor: u32 = 0;
+
+    while idx < children.len() {
+        let elem_start = idx;
+        let para_start = para_cursor;
+        let mut est_height: u32 = 0;
+        while idx < children.len() && idx - elem_start < DOCX_BLOCK_TARGET_ELEMS {
+            let child = children[idx];
+            match child.tag_name().name() {
+                "p" => {
+                    para_cursor = para_cursor.saturating_add(1);
+                    est_height = est_height.saturating_add(28);
+                }
+                "tbl" => {
+                    let rows = child
+                        .children()
+                        .filter(|n| n.is_element() && n.tag_name().name() == "tr")
+                        .count();
+                    para_cursor = para_cursor.saturating_add(
+                        child
+                            .descendants()
+                            .filter(|n| n.is_element() && n.tag_name().name() == "p")
+                            .count() as u32,
+                    );
+                    est_height = est_height.saturating_add((rows.max(1) as u32).saturating_mul(32));
+                }
+                _ => {
+                    est_height = est_height.saturating_add(24);
+                }
+            }
+            idx += 1;
+        }
+        blocks.push(DocxBlockDescriptor {
+            block_id: blocks.len() as u32,
+            elem_start,
+            elem_end: idx,
+            para_start,
+            para_end: para_cursor,
+            estimated_height_px: est_height.max(48),
+        });
+    }
+    blocks
+}
 
 fn render_docx_html(resource: &Arc<dyn ResourceHandle>) -> Result<RenderedDocxHtml, AppError> {
     let reader = resource.open_seekable_reader()?;
@@ -1906,5 +2071,17 @@ mod tests {
         let rebuilt = doc.read_html().expect("rebuild html after trim");
         assert_eq!(&*rebuilt, &*html_bytes);
         assert!(doc.is_html_cached());
+
+        // DOC-01: single-pass block index and cancellable chunk rendering preserve outline anchors.
+        assert!(!doc.blocks.is_empty());
+        let chunk = doc
+            .read_html_chunk(0, 1, &omniview_core::CancelToken::new())
+            .expect("chunk 0");
+        assert_eq!(chunk.block_start, 0);
+        assert_eq!(chunk.block_count, 1);
+        assert!(chunk.html.contains("First Chapter"));
+        let cancelled = omniview_core::CancelToken::new();
+        cancelled.cancel();
+        assert!(doc.read_html_chunk(0, 1, &cancelled).is_err());
     }
 }

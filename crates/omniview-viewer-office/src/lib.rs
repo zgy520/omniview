@@ -11,8 +11,8 @@ pub mod spreadsheet;
 
 pub use provider::OfficeViewerProvider;
 pub use session::{
-    GetSlideArgs, OfficeViewerSession, PptxSearchArgs, SheetDataEdgeArgs, SheetRangeArgs,
-    SheetSearchArgs, GET_INFO_ACTION,
+    GetSlideArgs, OfficeViewerSession, PptxScanTitlesArgs, PptxSearchArgs, SheetDataEdgeArgs,
+    SheetRangeArgs, SheetSearchArgs, GET_INFO_ACTION,
 };
 
 pub(crate) struct BoxedReadSeek(pub(crate) Box<dyn ReadSeek + Send>);
@@ -177,6 +177,16 @@ pub struct PptxSlideContent {
     pub canvas_width: f64,
     pub canvas_height: f64,
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PptxTitleScanResponse {
+    pub summaries: Vec<PptxSlideSummary>,
+    pub next_slide: Option<u32>,
+    pub truncated: bool,
+    #[serde(default)]
+    pub complex_element_reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

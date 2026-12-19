@@ -189,25 +189,20 @@ impl PptxDoc {
             return Err(AppError::corrupted_document("pptx has no slides"));
         }
 
-        // Bounded title scan: opening a deck must not parse every slide.
-        // Read only a prefix of each slide, cap the number of slides scanned
-        // and the total bytes; unscanned slides get an empty title and the
-        // UI falls back to a localized slide counter. An oversized unviewed
-        // slide therefore cannot reject or stall the open.
-        const TITLE_SCAN_MAX_SLIDES: usize = 200;
+        // PPT-01: keep first-screen open fast by scanning only slide 0's prefix.
+        // Remaining slide titles are populated asynchronously via `scan_titles`
+        // after Slide 1 is presented. Central-directory checks below require zero
+        // decompression and preserve complex-element notices immediately.
         const TITLE_SCAN_PREFIX_BYTES: u64 = 256 * 1024;
-        const TITLE_SCAN_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
         let mut summaries = Vec::with_capacity(slide_paths.len());
         let mut complex_reasons: std::collections::BTreeSet<String> =
             validation.complex_reasons.into_iter().collect();
-        let mut scanned_bytes: u64 = 0;
         for (idx, slide_path) in slide_paths.iter().enumerate() {
             let mut title = String::new();
-            if idx < TITLE_SCAN_MAX_SLIDES && scanned_bytes < TITLE_SCAN_TOTAL_BYTES {
+            if idx == 0 {
                 if let Ok(prefix) =
                     read_zip_bytes_prefix(&mut archive, slide_path, TITLE_SCAN_PREFIX_BYTES)
                 {
-                    scanned_bytes = scanned_bytes.saturating_add(prefix.len() as u64);
                     let text = String::from_utf8_lossy(&prefix);
                     if text.contains(":chart") {
                         complex_reasons.insert("charts".to_string());
@@ -238,6 +233,8 @@ impl PptxDoc {
                     complex_reasons.insert("comments".to_string());
                 } else if name.starts_with("ppt/diagrams/") {
                     complex_reasons.insert("smartart".to_string());
+                } else if name.starts_with("ppt/embeddings/") {
+                    complex_reasons.insert("ole_objects".to_string());
                 }
             }
         }
@@ -643,7 +640,8 @@ impl PptxDoc {
                         .summaries
                         .get(idx)
                         .map(|s| s.title.clone())
-                        .unwrap_or_default();
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| extract_quick_slide_title(&xml).unwrap_or_default());
                     hits.push(PptxSearchHit {
                         slide_index: idx as u32,
                         title,
@@ -709,6 +707,95 @@ impl PptxDoc {
             }
         }
         Ok(())
+    }
+
+    /// Bounded background scan of slide titles (`PPT-01`). Reads only a prefix per slide
+    /// and honors `cancel` between slides so rapid navigation or tab close stops immediately.
+    pub fn scan_titles(
+        &self,
+        start_slide: u32,
+        max_slides: u32,
+        cancel: &CancelToken,
+    ) -> Result<crate::PptxTitleScanResponse, AppError> {
+        const TITLE_SCAN_MAX_SLIDES: usize = 200;
+        const TITLE_SCAN_PREFIX_BYTES: u64 = 256 * 1024;
+        const TITLE_SCAN_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+
+        let total = self.slide_paths.len();
+        let start = (start_slide as usize).min(total);
+        if start >= total || max_slides == 0 || start >= TITLE_SCAN_MAX_SLIDES {
+            return Ok(crate::PptxTitleScanResponse {
+                summaries: Vec::new(),
+                next_slide: None,
+                truncated: start >= TITLE_SCAN_MAX_SLIDES && start < total,
+                complex_element_reasons: Vec::new(),
+            });
+        }
+        let batch_end = start
+            .saturating_add(max_slides as usize)
+            .min(total)
+            .min(TITLE_SCAN_MAX_SLIDES);
+
+        let reader = self.resource.open_seekable_reader()?;
+        let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
+            .map_err(|_| AppError::corrupted_document("invalid pptx zip archive"))?;
+
+        let mut summaries = Vec::with_capacity(batch_end - start);
+        let mut complex_reasons = std::collections::BTreeSet::new();
+        let mut scanned_bytes: u64 = 0;
+        let mut idx = start;
+        let mut truncated = false;
+        while idx < batch_end {
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("pptx title scan cancelled"));
+            }
+            if scanned_bytes >= TITLE_SCAN_TOTAL_BYTES {
+                truncated = true;
+                break;
+            }
+            let title = if let Ok(prefix) = read_zip_bytes_prefix(
+                &mut archive,
+                &self.slide_paths[idx],
+                TITLE_SCAN_PREFIX_BYTES,
+            ) {
+                scanned_bytes = scanned_bytes.saturating_add(prefix.len() as u64);
+                let text = String::from_utf8_lossy(&prefix);
+                if text.contains(":chart") {
+                    complex_reasons.insert("charts".to_string());
+                }
+                if text.contains("<dgm:") {
+                    complex_reasons.insert("smartart".to_string());
+                }
+                if text.contains("oleObj") {
+                    complex_reasons.insert("ole_objects".to_string());
+                }
+                if text.contains("AlternateContent") {
+                    complex_reasons.insert("text_boxes".to_string());
+                }
+                extract_quick_slide_title(&text).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            summaries.push(PptxSlideSummary {
+                slide_index: idx as u32,
+                title,
+            });
+            idx += 1;
+        }
+        if idx >= TITLE_SCAN_MAX_SLIDES && idx < total {
+            truncated = true;
+        }
+        let next_slide = if !truncated && idx < total {
+            Some(idx as u32)
+        } else {
+            None
+        };
+        Ok(crate::PptxTitleScanResponse {
+            summaries,
+            next_slide,
+            truncated,
+            complex_element_reasons: complex_reasons.into_iter().collect(),
+        })
     }
 
     pub fn trim_caches(&self) {
@@ -1387,5 +1474,87 @@ mod tests {
         assert_eq!(&plain[start..end], "revenue");
         assert_eq!(start, plain.rfind("revenue").unwrap());
         assert!(find_on_slide(plain, "absent", false).is_none());
+    }
+
+    #[test]
+    fn open_scans_only_slide_zero_and_scan_titles_populates_rest_with_cancel() {
+        let entries: &[(&str, &[u8])] = &[
+            (
+                "[Content_Types].xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>"#,
+            ),
+            (
+                "ppt/presentation.xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldSz cx="9144000" cy="5143500"/>
+  <p:sldIdLst>
+    <p:sldId id="256" r:id="rId1"/>
+    <p:sldId id="257" r:id="rId2"/>
+  </p:sldIdLst>
+</p:presentation>"#,
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+</Relationships>"#,
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree><p:sp>
+    <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+    <p:txBody><a:p><a:r><a:t>First Slide</a:t></a:r></a:p></p:txBody>
+  </p:sp></p:spTree></p:cSld>
+</p:sld>"#,
+            ),
+            (
+                "ppt/slides/slide2.xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree><p:sp>
+    <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+    <p:txBody><a:p><a:r><a:t>Second Slide</a:t></a:r></a:p></p:txBody>
+  </p:sp></p:spTree></p:cSld>
+</p:sld>"#,
+            ),
+        ];
+
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, data) in entries {
+                zw.start_file(*name, opts).expect("start");
+                zw.write_all(data).expect("write");
+            }
+            zw.finish().expect("finish");
+        }
+        let handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/deferred.pptx").expect("uri"),
+            bytes: cursor.into_inner(),
+        });
+
+        let doc = PptxDoc::open(handle).expect("open pptx");
+        assert_eq!(doc.slide_count(), 2);
+        assert_eq!(doc.summaries[0].title, "First Slide");
+        assert_eq!(doc.summaries[1].title, "");
+
+        let scanned = doc
+            .scan_titles(1, 50, &CancelToken::new())
+            .expect("scan titles");
+        assert_eq!(scanned.summaries.len(), 1);
+        assert_eq!(scanned.summaries[0].slide_index, 1);
+        assert_eq!(scanned.summaries[0].title, "Second Slide");
+        assert_eq!(scanned.next_slide, None);
+        assert!(!scanned.truncated);
+
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(doc.scan_titles(1, 50, &cancelled).is_err());
     }
 }

@@ -24,6 +24,8 @@ export type DocxPageLayout = { width_px: number, height_px: number, margin_top_p
 
 export type PptxSlideSummary = { slide_index: number, title: string, };
 
+export type PptxTitleScanResponse = { summaries: Array<PptxSlideSummary>, next_slide: number | null, truncated: boolean, complex_element_reasons: Array<string>, };
+
 export type PptxSlideContent = { slide_index: number, title: string, html: string, aspect_ratio: number, canvas_width: number, canvas_height: number, notes: string | null, };
 
 export type PptxSearchHit = { slide_index: number, title: string, snippet: string, };
@@ -40,6 +42,8 @@ export type SheetSearchArgs = { sheet_index: number, query: string, case_sensiti
 
 export type PptxSearchArgs = { query: string, case_sensitive: boolean, max_hits: number | null, };
 
+export type PptxScanTitlesArgs = { start_slide: number, max_slides: number | null, };
+
 export type SheetDataEdgeArgs = { sheet_index: number, row: number, col: number, dr: number, dc: number, };
 
 export type OfficeActionMap = {
@@ -48,5 +52,6 @@ export type OfficeActionMap = {
   "office.get_slide": { request: GetSlideArgs; response: PptxSlideContent };
   "office.search_sheet": { request: SheetSearchArgs; response: SheetSearchResponse };
   "office.search_pptx": { request: PptxSearchArgs; response: PptxSearchResponse };
+  "office.scan_pptx_titles": { request: PptxScanTitlesArgs; response: PptxTitleScanResponse };
   "office.sheet_data_edge": { request: SheetDataEdgeArgs; response: SheetDataEdgeResponse };
 };

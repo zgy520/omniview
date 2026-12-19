@@ -36,10 +36,11 @@ use omniview_viewer_image::{
 };
 use omniview_viewer_office::{
     DocxOutlineItem, DocxPageLayout, GetSlideArgs, OfficeDocumentInfo, OfficeKind,
-    OfficeViewerSession, PptxSearchArgs, PptxSearchHit, PptxSearchResponse, PptxSlideContent,
-    PptxSlideSummary, SheetCellStyle, SheetDataEdgeArgs, SheetDataEdgeResponse, SheetFormulaCell,
-    SheetMergeRange, SheetMeta, SheetRangeArgs, SheetRangeResponse, SheetSearchArgs,
-    SheetSearchHit, SheetSearchResponse, GET_INFO_ACTION as OFFICE_GET_INFO_ACTION,
+    OfficeViewerSession, PptxScanTitlesArgs, PptxSearchArgs, PptxSearchHit, PptxSearchResponse,
+    PptxSlideContent, PptxSlideSummary, PptxTitleScanResponse, SheetCellStyle, SheetDataEdgeArgs,
+    SheetDataEdgeResponse, SheetFormulaCell, SheetMergeRange, SheetMeta, SheetRangeArgs,
+    SheetRangeResponse, SheetSearchArgs, SheetSearchHit, SheetSearchResponse,
+    GET_INFO_ACTION as OFFICE_GET_INFO_ACTION,
 };
 use omniview_viewer_pdf::{
     PageIndexArgs, PdfAttachmentItem, PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentDetails,
@@ -1328,6 +1329,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<DocxOutlineItem>(&cfg),
         declaration::<DocxPageLayout>(&cfg),
         declaration::<PptxSlideSummary>(&cfg),
+        declaration::<PptxTitleScanResponse>(&cfg),
         declaration::<PptxSlideContent>(&cfg),
         declaration::<PptxSearchHit>(&cfg),
         declaration::<PptxSearchResponse>(&cfg),
@@ -1336,6 +1338,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<GetSlideArgs>(&cfg),
         declaration::<SheetSearchArgs>(&cfg),
         declaration::<PptxSearchArgs>(&cfg),
+        declaration::<PptxScanTitlesArgs>(&cfg),
         declaration::<SheetDataEdgeArgs>(&cfg),
     ]
     .concat();
@@ -1360,6 +1363,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
             &cfg,
             PptxSearchArgs::ACTION,
             OfficeViewerSession::search_pptx_args,
+        ),
+        office_action_ctx(
+            &cfg,
+            PptxScanTitlesArgs::ACTION,
+            OfficeViewerSession::scan_pptx_titles_args,
         ),
         office_action_ctx(
             &cfg,
@@ -2170,6 +2178,7 @@ fn build_contract_pptx() -> Vec<u8> {
         ("ppt/slides/slide1.xml", slide1),
         ("ppt/slides/slide2.xml", slide2),
         ("ppt/media/slide.png", IMAGE_PNG_BYTES),
+        ("ppt/embeddings/oleObject1.bin", b""),
     ])
 }
 

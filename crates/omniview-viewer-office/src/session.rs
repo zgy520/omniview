@@ -259,6 +259,22 @@ impl OfficeViewerSession {
         self.search_pptx(args, &ctx.cancel)
     }
 
+    pub fn scan_pptx_titles_args(
+        &self,
+        args: PptxScanTitlesArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<crate::PptxTitleScanResponse, AppError> {
+        match &self.backend {
+            OfficeBackend::Pptx(p) => {
+                p.scan_titles(args.start_slide, args.max_slides.unwrap_or(50), &ctx.cancel)
+            }
+            _ => Err(AppError::unsupported_action(
+                "office",
+                PptxScanTitlesArgs::ACTION,
+            )),
+        }
+    }
+
     pub fn find_sheet_data_edge_args(
         &self,
         args: SheetDataEdgeArgs,
@@ -379,6 +395,18 @@ impl PptxSearchArgs {
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PptxScanTitlesArgs {
+    #[serde(default)]
+    pub start_slide: u32,
+    pub max_slides: Option<u32>,
+}
+
+impl PptxScanTitlesArgs {
+    pub const ACTION: &'static str = "office.scan_pptx_titles";
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct SheetDataEdgeArgs {
     pub sheet_index: usize,
     pub row: usize,
@@ -475,6 +503,12 @@ impl DocumentSession for OfficeViewerSession {
                 let args: PptxSearchArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid office.search_pptx: {e}")))?;
                 to_json(serde_json::to_value(self.search_pptx_args(args, ctx)?))
+            }
+            PptxScanTitlesArgs::ACTION => {
+                let args: PptxScanTitlesArgs = serde_json::from_value(payload).map_err(|e| {
+                    AppError::internal(format!("invalid office.scan_pptx_titles: {e}"))
+                })?;
+                to_json(serde_json::to_value(self.scan_pptx_titles_args(args, ctx)?))
             }
             SheetDataEdgeArgs::ACTION => {
                 let args: SheetDataEdgeArgs = serde_json::from_value(payload).map_err(|e| {

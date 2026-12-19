@@ -2,6 +2,7 @@ import type {
   OfficeDocumentInfo,
   PptxSearchResponse,
   PptxSlideContent,
+  PptxTitleScanResponse,
   SheetDataEdgeResponse,
   SheetRangeResponse,
   SheetSearchResponse,
@@ -127,6 +128,23 @@ export const officeClient = {
         query,
         case_sensitive: caseSensitive,
         max_hits: maxHits,
+      },
+      requestId,
+    );
+  },
+
+  async officeScanPptxTitles(
+    docId: number,
+    startSlide = 1,
+    maxSlides = 50,
+    requestId = 0,
+  ): Promise<PptxTitleScanResponse> {
+    return invokeDocumentAction(
+      docId,
+      'office.scan_pptx_titles',
+      {
+        start_slide: startSlide,
+        max_slides: maxSlides,
       },
       requestId,
     );

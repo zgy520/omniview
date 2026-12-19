@@ -4,6 +4,7 @@ use pulldown_cmark::{
 };
 
 mod autolink;
+pub mod chunk;
 mod footnotes;
 mod math;
 mod sanitize;

@@ -1,4 +1,5 @@
 pub mod numfmt;
+pub mod view_transform;
 pub mod xlsx_meta;
 
 use self::numfmt::{

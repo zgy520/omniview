@@ -105,6 +105,78 @@ export function PptxStageView({
   const [searchError, setSearchError] = useState<boolean>(false);
   const searchSeqRef = useRef<number>(0);
   const searchedQueryRef = useRef<string>('');
+  // PPT-01: slide 0 title arrives synchronously; remaining slide titles load asynchronously
+  // after Slide 1 is presented so large decks do not block first paint.
+  const [scannedTitles, setScannedTitles] = useState<Record<number, string>>({});
+  const [scannedComplexReasons, setScannedComplexReasons] = useState<string[]>([]);
+  const titleScanStartedDocRef = useRef<number | null>(null);
+  const hasActiveSlide = activeSlide !== null;
+
+  useEffect(() => {
+    setScannedTitles({});
+    setScannedComplexReasons([]);
+    titleScanStartedDocRef.current = null;
+  }, [docId]);
+
+  useEffect(() => {
+    if (info.slide_count <= 1 || !hasActiveSlide) return;
+    if (titleScanStartedDocRef.current === docId) return;
+    const needsScan = info.slides.some((s) => s.slide_index > 0 && !s.title);
+    if (!needsScan) return;
+    titleScanStartedDocRef.current = docId;
+    let cancelled = false;
+    let completed = false;
+    const scanBatch = async (startSlide: number) => {
+      let next: number | null = startSlide;
+      while (!cancelled && next !== null) {
+        let res;
+        try {
+          res = await engineClient.officeScanPptxTitles(docId, next, 50);
+        } catch {
+          return;
+        }
+        if (cancelled) return;
+        if (res.summaries.length > 0) {
+          setScannedTitles((prev) => {
+            const updated = { ...prev };
+            let changed = false;
+            for (const s of res.summaries) {
+              if (s.title && updated[s.slide_index] !== s.title) {
+                updated[s.slide_index] = s.title;
+                changed = true;
+              }
+            }
+            return changed ? updated : prev;
+          });
+        }
+        if (res.complex_element_reasons.length > 0) {
+          setScannedComplexReasons((prev) => {
+            const merged = new Set(prev);
+            let changed = false;
+            for (const r of res.complex_element_reasons) {
+              if (!merged.has(r)) {
+                merged.add(r);
+                changed = true;
+              }
+            }
+            return changed ? Array.from(merged) : prev;
+          });
+        }
+        next = res.next_slide ?? null;
+      }
+      if (!cancelled) completed = true;
+    };
+    const timer = window.setTimeout(() => {
+      void scanBatch(1);
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (!completed && titleScanStartedDocRef.current === docId) {
+        titleScanStartedDocRef.current = null;
+      }
+    };
+  }, [docId, info.slide_count, info.slides, hasActiveSlide]);
 
   const canvasW = activeSlide?.canvas_width || info.canvas_width || 960;
   const canvasH = activeSlide?.canvas_height || info.canvas_height || 540;
@@ -639,6 +711,7 @@ export function PptxStageView({
                     <div className="ov-num text-[10px] text-[var(--ov-muted)]">{s.slide_index + 1}</div>
                     <div className="truncate">
                       {s.title ||
+                        scannedTitles[s.slide_index] ||
                         t('office_viewer.slide_counter', {
                           current: new Intl.NumberFormat(i18n.language).format(s.slide_index + 1),
                           total: totalSlidesFmt,
@@ -727,15 +800,24 @@ export function PptxStageView({
           prevTestId="pptx-prev-slide-btn"
           nextTestId="pptx-next-slide-btn"
         />
-        {info.has_complex_elements && (
-          <span
-            data-testid="office-complex-notice"
-            title={formatOfficeComplexNotice(info, t)}
-            className="block max-w-[420px] break-words text-[11px]"
-          >
-            {formatOfficeComplexNotice(info, t)}
-          </span>
-        )}
+        {(info.has_complex_elements || scannedComplexReasons.length > 0) && (() => {
+          const mergedReasons = Array.from(
+            new Set([...(info.complex_element_reasons ?? []), ...scannedComplexReasons]),
+          );
+          const complexNotice = formatOfficeComplexNotice(
+            { complex_element_reasons: mergedReasons },
+            t,
+          );
+          return (
+            <span
+              data-testid="office-complex-notice"
+              title={complexNotice}
+              className="block max-w-[420px] break-words text-[11px]"
+            >
+              {complexNotice}
+            </span>
+          );
+        })()}
       </ViewerStatusItems>
 
       {presenting && (

@@ -24,6 +24,7 @@ export type {
   PptxSearchResponse,
   PptxSlideContent,
   PptxSlideSummary,
+  PptxTitleScanResponse,
   SheetCellStyle,
   SheetDataEdgeResponse,
   SheetFormulaCell,
