@@ -223,6 +223,21 @@ export const systemClient = {
     });
   },
 
+  async onExplorerPreviewUri(handler: (uri: string) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listenDesktopEvent(DESKTOP_EVENTS.explorerPreviewUri, (uri) => {
+      handler(uri);
+    });
+  },
+
+  /** Restores focus to the Explorer window that triggered the preview. */
+  async explorerPreviewRestoreFocus(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerPreviewRestoreFocus);
+  },
+
   async onDragState(handler: (dragging: boolean) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) {
       return () => {};

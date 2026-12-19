@@ -110,6 +110,7 @@ import {
   type ParsedShortcut,
 } from './utils/shortcut';
 import { flushAllViewerStates, flushViewerState } from './utils/viewerFlush';
+import { isPreviewTab, previewKeyAction } from './utils/explorerPreview';
 import { carryReadingProgress } from './utils/readingProgress';
 import { createWorkspaceHistory } from './services/workspaceHistory';
 import type { HistoryChange, HistoryState } from './generated/core';
@@ -316,6 +317,8 @@ export function App() {
   const pickFilesRef = useRef<() => Promise<void>>(async () => {});
   const pickerPendingRef = useRef(false);
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
+  const explorerPreviewRef = useRef<(uri: string) => Promise<void>>(async () => {});
+  const explorerPreviewSeqRef = useRef(0);
   const reopenClosedTabRef = useRef<() => Promise<void>>(async () => {});
   const reloadTabRef = useRef<(docId: number) => Promise<boolean>>(async () => false);
   const reloadingDocIdsRef = useRef<Set<number>>(new Set());
@@ -368,10 +371,15 @@ export function App() {
   const persistWorkspaceSession = useCallback(async () => {
     if (!restoreSessionRef.current || !sessionHydratedRef.current) return;
     const state = useAppStore.getState();
-    const open_uris = state.tabs.map((tb) => tb.uri).filter((u) => !isEphemeralUri(u));
-    const activeCandidate = state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null;
+    const previewUris = new Set(state.tabs.filter(isPreviewTab).map((tb) => tb.uri));
+    const open_uris = state.tabs
+      .filter((tb) => !isPreviewTab(tb))
+      .map((tb) => tb.uri)
+      .filter((u) => !isEphemeralUri(u));
+    const activeTab = state.tabs.find((tb) => tb.doc_id === state.activeDocId);
+    const activeCandidate = activeTab && !isPreviewTab(activeTab) ? activeTab.uri : null;
     const active_uri = activeCandidate && !isEphemeralUri(activeCandidate) ? activeCandidate : null;
-    const pinned_uris = state.pinnedUris.filter((u) => !isEphemeralUri(u));
+    const pinned_uris = state.pinnedUris.filter((u) => !isEphemeralUri(u) && !previewUris.has(u));
     const payload = { open_uris, active_uri, ...(pinned_uris.length > 0 ? { pinned_uris } : {}) };
     if (clearedSessionKeyRef.current === JSON.stringify([open_uris, active_uri, pinned_uris])) return;
     clearedSessionKeyRef.current = null;
@@ -505,6 +513,12 @@ export function App() {
             if (externalUriTimer === null) {
               externalUriTimer = window.setTimeout(flushExternalUriBatch, EXTERNAL_URI_BATCH_MS);
             }
+          }),
+        ),
+        register(
+          engineClient.onExplorerPreviewUri((uri) => {
+            if (cancelled || !uri) return;
+            void explorerPreviewRef.current(uri);
           }),
         ),
         register(
@@ -1353,7 +1367,7 @@ export function App() {
    */
   async function openUriInternal(
     uri: string,
-    options: { fragment?: string | null; activate?: boolean } = {},
+    options: { fragment?: string | null; activate?: boolean; preview?: boolean } = {},
     policy = history.capture(),
   ): Promise<boolean> {
     if (useAppStore.getState().trayHibernated) {
@@ -1373,7 +1387,11 @@ export function App() {
     try {
       const startPerf = performance.now();
       const captured = await policy;
-      const opened = await engineClient.docOpen(uri, { recentEpoch: captured.recent_epoch });
+      const openedRaw = await engineClient.docOpen(uri, {
+        recentEpoch: captured.recent_epoch,
+        ...(options.preview ? { preview: true } : {}),
+      });
+      const opened = options.preview ? { ...openedRaw, preview: true } : openedRaw;
       // A manual open can finish after a clear. Keep it readable without
       // mistaking its late tab insertion for a fresh workspace edit.
       clearShellErrorsForUri(uri);
@@ -1418,10 +1436,10 @@ export function App() {
       } else {
         void engineClient.docClose(opened.doc_id).catch(() => {});
       }
-      markFavoriteUnavailable(opened.uri, false);
+      if (!options.preview) markFavoriteUnavailable(opened.uri, false);
       return true;
     } catch (err) {
-      markFavoriteUnavailable(uri, true);
+      if (!options.preview) markFavoriteUnavailable(uri, true);
       setLastError({ ...normalizeAppError(err), uri, retryKind: 'open' });
       return false;
     }
@@ -1435,6 +1453,7 @@ export function App() {
   const handleToggleFavoriteByInput = useCallback(
     (input: { uri: string; displayName?: string; ext?: string }) => {
       if (isEphemeralUri(input.uri)) return;
+      if (useAppStore.getState().tabs.some((tb) => tb.uri === input.uri && isPreviewTab(tb))) return;
       if (!isTauriRuntime()) {
         toggleFavorite(input);
         return;
@@ -1483,7 +1502,52 @@ export function App() {
   );
 
   async function handleOpenUri(uri: string, fragment?: string | null) {
+    const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
+    if (existing && isPreviewTab(existing)) {
+      await promotePreviewTab(existing.doc_id);
+      return;
+    }
     const opened = await openUriInternal(uri, { fragment });
+    if (opened) await refreshRecentFiles();
+  }
+
+  /** OPEN-03: isolated preview tab; switching selection replaces it. */
+  async function handleExplorerPreview(uri: string) {
+    const seq = ++explorerPreviewSeqRef.current;
+    const state = useAppStore.getState();
+    const formal = state.tabs.find((tb) => tb.uri === uri && !isPreviewTab(tb));
+    if (formal) {
+      selectTab(formal.doc_id);
+      return;
+    }
+    for (const tab of state.tabs.filter((tb) => isPreviewTab(tb) && tb.uri !== uri)) {
+      await closeOneTab(tab.doc_id);
+    }
+    if (seq !== explorerPreviewSeqRef.current) return;
+    const opened = await openUriInternal(uri, { preview: true });
+    if (opened && seq !== explorerPreviewSeqRef.current) {
+      const stale = useAppStore
+        .getState()
+        .tabs.find((tb) => tb.uri === uri && isPreviewTab(tb));
+      if (stale) await closeOneTab(stale.doc_id);
+    }
+  }
+  explorerPreviewRef.current = handleExplorerPreview;
+
+  async function closePreviewAndRestoreFocus(docId: number) {
+    explorerPreviewSeqRef.current += 1;
+    if (await closeOneTab(docId)) {
+      await engineClient.explorerPreviewRestoreFocus().catch(() => false);
+    }
+  }
+
+  /** Enter / formal open: preview becomes a regular tab (records history). */
+  async function promotePreviewTab(docId: number) {
+    const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
+    if (!target || !isPreviewTab(target)) return;
+    explorerPreviewSeqRef.current += 1;
+    if (!(await closeOneTab(docId))) return;
+    const opened = await openUriInternal(target.uri, {});
     if (opened) await refreshRecentFiles();
   }
 
@@ -1720,7 +1784,13 @@ export function App() {
       const flushedZoom = flushedTab.zoom_scale;
 
       const startPerf = performance.now();
-      const reopened = await engineClient.docOpen(flushedTab.uri, { recentEpoch: recent_epoch });
+      const reopenedRaw = await engineClient.docOpen(flushedTab.uri, {
+        recentEpoch: recent_epoch,
+        ...(isPreviewTab(flushedTab) ? { preview: true } : {}),
+      });
+      const reopened = isPreviewTab(flushedTab)
+        ? { ...reopenedRaw, preview: true }
+        : reopenedRaw;
       // When the file was edited on disk (new file_id) or recent history is disabled,
       // `docOpen` returns an empty reading state. Carry over the flushed position and
       // view settings for an explicit in-tab reload whenever the viewer kind matches.
@@ -1753,13 +1823,13 @@ export function App() {
       transferRemoteImageConsent(docId, reopened.doc_id);
       clearShellErrorsForUri(flushedTab.uri);
       clearShellErrorsForUri(reopened.uri);
-      if (shouldCarryOver && flushedViewerState && reopened.file_id !== flushedTab.file_id) {
+      if (!isPreviewTab(flushedTab) && shouldCarryOver && flushedViewerState && reopened.file_id !== flushedTab.file_id) {
         void carryReadingProgress(reopened.doc_id, flushedViewerState).catch(() => {});
       }
       // Closing the superseded session is best-effort: the tab already shows
       // the fresh document either way.
       await engineClient.docClose(docId).catch(() => {});
-      await refreshRecentFiles();
+      if (!isPreviewTab(flushedTab)) await refreshRecentFiles();
       return true;
     } catch (err) {
       if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === docId)) {
@@ -1785,7 +1855,7 @@ export function App() {
     closingDocIdsRef.current.add(docId);
     try {
       if (!useAppStore.getState().hibernatedDocIds.includes(docId)) {
-        await flushViewerState(docId);
+        if (!isPreviewTab(target)) await flushViewerState(docId);
         try {
           await engineClient.docClose(docId);
         } catch (err) {
@@ -1793,13 +1863,14 @@ export function App() {
           return false;
         }
       }
-      if (!sessionHydratedRef.current) {
+      if (!sessionHydratedRef.current && !isPreviewTab(target)) {
         closedBeforeHydrationUrisRef.current.add(target.uri);
       }
       revokeRemoteImageConsent(docId);
       clearEpubSpineCache(docId);
       setWakeError(docId, null);
       if (
+        !isPreviewTab(target) &&
         !isEphemeralUri(target.uri) &&
         recordRecentRef.current &&
         historyGeneration.current === closeGeneration
@@ -2150,6 +2221,27 @@ export function App() {
         if (ctx.isEditable && ((!ctx.mod && !e.altKey && !/^F\d+$/.test(e.key)) ||
           (ctx.mod && /^[acvxyz]$/i.test(e.key)) || e.key.startsWith('Arrow'))) return false;
         const overrides = useAppStore.getState().shortcutOverrides;
+        // OPEN-03 preview keys win over viewer Space/Enter handling.
+        {
+          const st = useAppStore.getState();
+          const focusedId =
+            st.focusedPane === 'secondary' && st.secondaryDocId !== null
+              ? st.secondaryDocId
+              : st.activeDocId;
+          const focused = st.tabs.find((tb) => tb.doc_id === focusedId);
+          if (focused && isPreviewTab(focused)) {
+            const action = previewKeyAction(e, {
+              isEditable: ctx.isEditable,
+              modalBlocking: modalBlockingRef.current,
+            });
+            if (action) {
+              e.preventDefault();
+              if (action === 'close') void closePreviewAndRestoreFocus(focused.doc_id);
+              else void promotePreviewTab(focused.doc_id);
+              return true;
+            }
+          }
+        }
         const getFocusedDocId = () => {
           const st = useAppStore.getState();
           return st.focusedPane === 'secondary' && st.secondaryDocId !== null
