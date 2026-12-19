@@ -18,8 +18,8 @@ use crate::source::{self, CrSource, GzipStatus, BLOCK};
 use omniview_core::{
     AnchorCoordinate, AppError, AssetPayload, AssetProvider, BookmarkPreview, CancelToken,
     CollationService, DocumentCapabilities, DocumentMetadata, DocumentSession, EngineEvent,
-    ErrorCode, EventSink, InvokeContext, LiveResourceStat, OutlineNode, ResourceHandle, TextChunk,
-    VfsAccessor, WorkPriority, WorkScheduler,
+    ErrorCode, EventSink, InvokeContext, LiveResourceStat, ObjectIdentity, OutlineNode,
+    ResourceHandle, TextChunk, VfsAccessor, WorkPriority, WorkScheduler,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{Read, SeekFrom};
@@ -178,6 +178,10 @@ pub struct TextViewerSession {
     /// Cancel token of the current background index job, if any; a new job
     /// (encoding switch, rotation) cancels the previous one.
     index_cancel: Mutex<Option<CancelToken>>,
+    /// Serializes poll_tail so concurrent polls cannot double-append.
+    poll_lock: Mutex<()>,
+    /// Object identity at last adoption, for rename-over detection in Tail.
+    last_identity: Mutex<Option<ObjectIdentity>>,
 }
 
 impl TextViewerSession {
@@ -486,6 +490,10 @@ impl TextViewerSession {
             handle
         };
 
+        let initial_identity = handle
+            .observe_status(&CancelToken::new())
+            .ok()
+            .and_then(|obs| obs.object_identity);
         let is_small = size_hint
             .map(|sz| sz < SMALL_FILE_THRESHOLD)
             .unwrap_or_else(|| sample.len() < 64 * 1024);
@@ -499,7 +507,11 @@ impl TextViewerSession {
             } else {
                 let mut reader = handle.open_reader()?;
                 let mut buf = Vec::with_capacity(size_hint.unwrap_or(4096) as usize);
+                // Cap at the small threshold: a file that grew past it
+                // between stat and read must not be pulled in whole.
                 reader
+                    .by_ref()
+                    .take(SMALL_FILE_THRESHOLD)
                     .read_to_end(&mut buf)
                     .map_err(|e| AppError::internal(format!("read small text: {e}")))?;
                 buf
@@ -531,6 +543,8 @@ impl TextViewerSession {
                 scheduler: None,
                 collation: Arc::new(CollationService::fallback_only()),
                 index_cancel: Mutex::new(None),
+                poll_lock: Mutex::new(()),
+                last_identity: Mutex::new(initial_identity.clone()),
             });
         }
 
@@ -561,6 +575,8 @@ impl TextViewerSession {
             scheduler: None,
             collation: Arc::new(CollationService::fallback_only()),
             index_cancel: Mutex::new(None),
+            poll_lock: Mutex::new(()),
+            last_identity: Mutex::new(initial_identity.clone()),
         })
     }
 
@@ -1290,7 +1306,12 @@ impl TextViewerSession {
                     doc_id,
                     request_id,
                 };
-                search_large_handle(large.handle().as_ref(), &params, cancel, sink)
+                {
+                    let verified = large.verified_handle();
+                    let outcome = search_large_handle(verified.as_ref(), &params, cancel, sink)?;
+                    large.verify_current_baseline()?;
+                    Ok(outcome)
+                }
             }
         }?;
         result.partial |= self
@@ -1422,6 +1443,7 @@ impl TextViewerSession {
     }
 
     pub fn poll_tail(&self) -> Result<TextTailPollResponse, AppError> {
+        let _poll_guard = self.poll_lock.lock().unwrap_or_else(|p| p.into_inner());
         if self.gzip.is_some() {
             return Ok(self.unchanged_tail_response());
         }
@@ -1447,7 +1469,23 @@ impl TextViewerSession {
             (Some(a), Some(b)) if a != b
         );
 
-        let mut kind = if created_changed {
+        let current_identity = self
+            .handle
+            .observe_status(&CancelToken::new())
+            .ok()
+            .and_then(|obs| obs.object_identity);
+        let identity_changed = match (
+            self.last_identity
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref(),
+            current_identity.as_ref(),
+        ) {
+            (Some(a), Some(b)) => a.same_object(b) != Some(true),
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let mut kind = if identity_changed || created_changed {
             TailPollKind::Rotated
         } else if new_stat.size_bytes < prev_size {
             TailPollKind::Truncated
@@ -1552,6 +1590,10 @@ impl TextViewerSession {
             }
 
             *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_stat);
+            *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) =
+                current_identity.clone();
+            *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) =
+                current_identity.clone();
 
             if let Some(ext) = &self.insights {
                 ext.on_tail_reset(self)?;
@@ -1604,6 +1646,7 @@ impl TextViewerSession {
             };
 
         *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_stat);
+        *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) = current_identity.clone();
         if let Some(ext) = &self.insights {
             ext.on_tail_appended(self, old_total_lines)?;
         }
@@ -1716,6 +1759,8 @@ fn read_full_handle(handle: &dyn ResourceHandle) -> Result<Vec<u8>, AppError> {
     let mut reader = handle.open_reader()?;
     let mut buf = Vec::new();
     reader
+        .by_ref()
+        .take(SMALL_FILE_THRESHOLD)
         .read_to_end(&mut buf)
         .map_err(|e| AppError::internal(format!("tail full read: {e}")))?;
     Ok(buf)
@@ -1897,9 +1942,42 @@ impl MdRenderChunkArgs {
     pub const ACTION: &'static str = "text.md_render_chunk";
 }
 
+struct SnapshotTextHandle {
+    uri: omniview_core::ResourceUri,
+    bytes: Arc<[u8]>,
+}
+
+impl ResourceHandle for SnapshotTextHandle {
+    fn uri(&self) -> &omniview_core::ResourceUri {
+        &self.uri
+    }
+    fn try_local_path(&self) -> Option<&std::path::Path> {
+        None
+    }
+    fn size_bytes(&self) -> Option<u64> {
+        Some(self.bytes.len() as u64)
+    }
+    fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+        Ok(Box::new(std::io::Cursor::new(self.bytes.to_vec())))
+    }
+    fn open_seekable_reader(&self) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+        Ok(Box::new(std::io::Cursor::new(self.bytes.to_vec())))
+    }
+}
+
 impl TextSessionBridge for TextViewerSession {
     fn handle(&self) -> Arc<dyn ResourceHandle> {
-        Arc::clone(&self.handle)
+        // Insights must not read the raw handle: after a replacement that
+        // would mix new bytes into the old document's indexes. Large storage
+        // reopens are baseline-verified; small storage serves its snapshot.
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        match &*storage {
+            TextStorage::Large(large) => large.verified_handle(),
+            TextStorage::Small(small) => Arc::new(SnapshotTextHandle {
+                uri: self.handle.uri().clone(),
+                bytes: Arc::from(small.raw_bytes()),
+            }),
+        }
     }
 
     fn info(&self) -> TextDocumentInfo {

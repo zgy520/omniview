@@ -607,6 +607,7 @@ pub struct LargeTextStorage {
     index: Mutex<SparseIndexState>,
     baseline: Mutex<SourceBaseline>,
     tail_snapshot: Mutex<Option<(u64, Vec<u8>)>>,
+    content_epoch: AtomicU64,
 }
 
 impl LargeTextStorage {
@@ -630,6 +631,7 @@ impl LargeTextStorage {
             }),
             baseline: Mutex::new(SourceBaseline::Unverified),
             tail_snapshot: Mutex::new(None),
+            content_epoch: AtomicU64::new(0),
         };
         storage.capture_source_baseline(file_size);
         storage.scan_initial_window()?;
@@ -641,23 +643,123 @@ impl LargeTextStorage {
         match self.handle.open_seekable_reader_observed(&cancel) {
             Ok((mut reader, obs)) => {
                 let tail = read_tail_from_reader(reader.as_mut(), size);
+                let size_mismatch = obs.object_identity.is_some()
+                    && obs.size_bytes.is_some_and(|observed| observed != size);
                 let baseline = if observation_is_unsupported_snapshot(&obs) {
                     SourceBaseline::Snapshot
-                } else if observation_is_live(&obs) {
+                } else if observation_is_live(&obs) && !size_mismatch {
                     SourceBaseline::Guarded(obs)
                 } else {
                     SourceBaseline::Unverified
                 };
+                let verified = !matches!(baseline, SourceBaseline::Unverified);
                 *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = baseline;
-                *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = tail;
+                *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) =
+                    if verified { tail } else { None };
             }
             Err(_) => {
                 // Never leave a previous (or empty) baseline authorizing
                 // continuous reads after a failed recapture.
                 *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) =
                     SourceBaseline::Unverified;
+                *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = None;
             }
         }
+    }
+
+    fn bump_content_epoch(&self) {
+        self.content_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Re-observe the current address and verify it still matches the adopted
+    /// baseline. Used before committing bytes/index progress read over time,
+    /// so an in-place rewrite during the read is discarded instead of cached.
+    pub(crate) fn verify_current_baseline(&self) -> Result<(), AppError> {
+        let baseline = {
+            let guard = self.baseline.lock().unwrap_or_else(|p| p.into_inner());
+            match &*guard {
+                SourceBaseline::Snapshot => return Ok(()),
+                SourceBaseline::Guarded(obs) => obs.clone(),
+                SourceBaseline::Unverified => {
+                    return Err(AppError::resource_status_error("source_changed", true));
+                }
+            }
+        };
+        let (_reader, current) = self
+            .handle
+            .open_seekable_reader_observed(&CancelToken::new())?;
+        verify_observation_matches_baseline(&baseline, &current)
+    }
+
+    /// Verify an append candidate is the same object as the baseline (not a
+    /// rename-over with a matching tail) and adopt its observation as the new
+    /// baseline. Weak-evidence live sources cannot prove append continuity
+    /// and fail closed; the caller treats that as rotation.
+    fn adopt_append_baseline(&self, new_size: u64) -> Result<(), AppError> {
+        let baseline = {
+            let guard = self.baseline.lock().unwrap_or_else(|p| p.into_inner());
+            match &*guard {
+                SourceBaseline::Snapshot => None,
+                SourceBaseline::Guarded(obs) => Some(obs.clone()),
+                SourceBaseline::Unverified => {
+                    return Err(AppError::resource_status_error("source_changed", true));
+                }
+            }
+        };
+        let Some(base) = baseline else {
+            self.capture_source_baseline(new_size);
+            return Ok(());
+        };
+        let (mut reader, obs) = self
+            .handle
+            .open_seekable_reader_observed(&CancelToken::new())?;
+        let identity_same = match (&base.object_identity, &obs.object_identity) {
+            (Some(a), Some(b)) => a.same_object(b) == Some(true),
+            _ => false,
+        };
+        let revision_same = match (&base.source_revision, &obs.source_revision) {
+            (Some(a), Some(b)) => a.same_content(b) == Some(true),
+            _ => false,
+        };
+        let created_same = match (base.created_unix_nanos, obs.created_unix_nanos) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        if !observation_is_live(&obs)
+            || !(identity_same || revision_same)
+            || !created_same
+            || obs.size_bytes.is_some_and(|size| size != new_size)
+        {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+        // The old tail must still be present in this same opened object;
+        // growth plus a rewritten prefix is rotation, not append.
+        let old_size = self.file_size();
+        if old_size > 0 {
+            let check_len = old_size.min(64);
+            if let Some(expected) =
+                self.read_cached_tail(old_size - check_len, check_len as usize)?
+            {
+                use std::io::Seek;
+                reader
+                    .seek(SeekFrom::Start(old_size - check_len))
+                    .map_err(|e| AppError::internal(format!("append tail seek: {e}")))?;
+                let mut actual = vec![0u8; check_len as usize];
+                reader
+                    .read_exact(&mut actual)
+                    .map_err(|_| AppError::resource_status_error("source_changed", true))?;
+                if actual != expected {
+                    return Err(AppError::resource_status_error("source_changed", true));
+                }
+            } else {
+                return Err(AppError::resource_status_error("source_changed", true));
+            }
+        }
+        let tail = read_tail_from_reader(reader.as_mut(), new_size);
+        *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = SourceBaseline::Guarded(obs);
+        *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = tail;
+        Ok(())
     }
 
     /// Opens a seekable reader and verifies its source observation matches the adopted baseline.
@@ -695,6 +797,7 @@ impl LargeTextStorage {
             return Ok(Arc::new(Vec::new()));
         }
 
+        let epoch = self.content_epoch.load(Ordering::Acquire);
         let mut reader = self.open_observed_reader()?;
         reader
             .seek(SeekFrom::Start(offset))
@@ -711,11 +814,22 @@ impl LargeTextStorage {
             }
             total += n;
         }
+        if total < to_read {
+            // Short read inside the adopted size: the source shrank or was
+            // rewritten during the read. Never cache a torn chunk.
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
         buf.truncate(total);
+        self.verify_current_baseline()?;
+        if self.content_epoch.load(Ordering::Acquire) != epoch {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
         let arc = Arc::new(buf);
 
         let mut guard = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-        guard.insert(chunk_idx, Arc::clone(&arc));
+        if self.content_epoch.load(Ordering::Acquire) == epoch {
+            guard.insert(chunk_idx, Arc::clone(&arc));
+        }
         Ok(arc)
     }
 
@@ -864,6 +978,9 @@ impl LargeTextStorage {
                 }
             });
             let new_pos = read_pos + n as u64;
+            // In-place rewrite during a long scan: discard this chunk's
+            // progress instead of committing new bytes into the old index.
+            self.verify_current_baseline()?;
             let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
             if guard.generation != generation || guard.scanned_bytes > new_pos {
                 return Ok((guard.total_lines, guard.complete));
@@ -942,6 +1059,11 @@ impl LargeTextStorage {
             )
         };
         if !complete {
+            // Rebind the baseline to the verified append candidate before
+            // scanning; scanning against the old size/mtime baseline would
+            // fail every continuation read and wedge Tail permanently.
+            self.adopt_append_baseline(new_size)?;
+            self.bump_content_epoch();
             self.file_size.store(new_size, Ordering::Release);
             let (total, complete) = self.advance_index_bounded(max_bytes, None)?;
             return Ok((total.saturating_sub(old_total), complete));
@@ -957,9 +1079,11 @@ impl LargeTextStorage {
         } else {
             false
         };
-        // Caller (`poll_tail`) has already verified prefix continuity before invoking append sync.
+        // Verify same-object append continuity here, not only in the caller:
+        // a rename-over with a matching tail must not be adopted as append.
+        self.adopt_append_baseline(new_size)?;
+        self.bump_content_epoch();
         self.file_size.store(new_size, Ordering::Release);
-        self.capture_source_baseline(new_size);
 
         if old_size > 0 && old_ends_with_nl {
             line_count += 1;
@@ -989,6 +1113,7 @@ impl LargeTextStorage {
     /// Resets the index for rotated/truncated content and scans only the bounded
     /// initial window; the rest is background work. Returns known total lines.
     pub fn reset_for_new_size(&self, new_size: u64) -> Result<u64, AppError> {
+        self.bump_content_epoch();
         {
             let mut cache_guard = self.cache.lock().unwrap_or_else(|p| p.into_inner());
             cache_guard.clear();
@@ -1063,6 +1188,7 @@ impl LargeTextStorage {
     /// Switches encoding and rescans only the bounded initial window; returns
     /// `(known_total_lines, indexing_complete)`.
     pub fn set_encoding(&self, encoding: String) -> Result<(u64, bool), AppError> {
+        self.bump_content_epoch();
         {
             let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
             guard.encoding = encoding;
@@ -1614,6 +1740,48 @@ impl LargeTextStorage {
 
     pub fn handle(&self) -> &Arc<dyn ResourceHandle> {
         &self.handle
+    }
+
+    /// A handle whose every reopen is verified against the adopted baseline.
+    /// Search/find/insights must use this instead of the raw handle, or a
+    /// same-size replacement would be searched as if it were the old document.
+    pub fn verified_handle(self: &Arc<Self>) -> Arc<dyn ResourceHandle> {
+        Arc::new(VerifiedTextHandle {
+            storage: Arc::clone(self),
+        })
+    }
+}
+
+struct VerifiedTextHandle {
+    storage: Arc<LargeTextStorage>,
+}
+
+impl ResourceHandle for VerifiedTextHandle {
+    fn uri(&self) -> &omniview_core::ResourceUri {
+        self.storage.handle.uri()
+    }
+    fn try_local_path(&self) -> Option<&std::path::Path> {
+        None
+    }
+    fn size_bytes(&self) -> Option<u64> {
+        Some(self.storage.file_size())
+    }
+    fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+        Ok(self.storage.open_observed_reader()?)
+    }
+    fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+        self.storage.open_observed_reader()
+    }
+    fn observe_status(&self, cancel: &CancelToken) -> Result<ResourceObservation, AppError> {
+        self.storage.handle.observe_status(cancel)
+    }
+    fn open_seekable_reader_observed(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<(Box<dyn ReadSeek + Send>, ResourceObservation), AppError> {
+        let reader = self.storage.open_observed_reader()?;
+        let obs = self.storage.handle.observe_status(cancel)?;
+        Ok((reader, obs))
     }
 }
 
@@ -2743,5 +2911,127 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.params["reason"], "source_changed");
         assert_eq!(storage.snapshot_stats(), before_index);
+    }
+    #[test]
+    fn tail_append_with_incomplete_index_rebinds_and_rejects_rename_over_growth() {
+        use omniview_core::{
+            ObjectIdentity, ObservationScope, ResourceAvailability, ResourceStatusCapabilities,
+            ResourceUri,
+        };
+        use std::io::Cursor;
+        use std::path::Path;
+
+        struct State {
+            data: Vec<u8>,
+            identity: Vec<u8>,
+            mtime: u128,
+        }
+        struct Handle {
+            uri: ResourceUri,
+            inner: Mutex<State>,
+        }
+        impl ResourceHandle for Handle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.inner.lock().unwrap().data.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(
+                    self.inner.lock().unwrap().data.clone(),
+                )))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(
+                    self.inner.lock().unwrap().data.clone(),
+                )))
+            }
+            fn open_seekable_reader_observed(
+                &self,
+                _cancel: &CancelToken,
+            ) -> Result<(Box<dyn ReadSeek + Send>, ResourceObservation), AppError> {
+                let st = self.inner.lock().unwrap();
+                Ok((
+                    Box::new(Cursor::new(st.data.clone())),
+                    ResourceObservation {
+                        scope: ObservationScope::OpenedObject,
+                        availability: ResourceAvailability::Available,
+                        read_access: ResourceAvailability::Unknown,
+                        size_bytes: Some(st.data.len() as u64),
+                        modified_unix_nanos: Some(st.mtime),
+                        created_unix_nanos: Some(100),
+                        object_identity: Some(ObjectIdentity {
+                            scope: "win32_file_id".to_string(),
+                            key: st.identity.clone(),
+                        }),
+                        source_revision: None,
+                        capabilities: ResourceStatusCapabilities {
+                            live_stat: true,
+                            object_identity: true,
+                            ..Default::default()
+                        },
+                    },
+                ))
+            }
+        }
+
+        let mut data = vec![b'A'; 6 * 1024 * 1024];
+        for (i, b) in data.iter_mut().enumerate() {
+            if i % 1024 == 1023 {
+                *b = b'\n';
+            }
+        }
+        let handle = Arc::new(Handle {
+            uri: ResourceUri::parse("file:///virtual/tail.log").unwrap(),
+            inner: Mutex::new(State {
+                data,
+                identity: vec![1],
+                mtime: 5000,
+            }),
+        });
+        let storage = Arc::new(
+            LargeTextStorage::open(handle.clone(), 6 * 1024 * 1024, "UTF-8".to_string()).unwrap(),
+        );
+        assert!(!storage.snapshot_stats().1, "index starts incomplete");
+
+        // Append while the index is incomplete: must rebind and succeed,
+        // not wedge on the old size/mtime baseline.
+        let new_size = {
+            let mut st = handle.inner.lock().unwrap();
+            st.data.extend_from_slice(b"appended line\n");
+            st.mtime = 6000;
+            st.data.len() as u64
+        };
+        let (added, _) = storage
+            .sync_appended_bounded(new_size, 8 * 1024 * 1024)
+            .unwrap();
+        assert!(added >= 1);
+        let deep = storage.read_range(new_size - 14, 14).unwrap();
+        assert_eq!(&deep, b"appended line\n");
+
+        // Verified handle (search/insights path) rejects a same-size,
+        // same-mtime rename-over instead of searching the new file.
+        {
+            let mut st = handle.inner.lock().unwrap();
+            st.data.fill(b'B');
+            st.identity = vec![2];
+        }
+        let verified = storage.verified_handle();
+        let err = verified.open_seekable_reader().err().unwrap();
+        assert_eq!(err.params["reason"], "source_changed");
+
+        // Growth via rename-over (matching tail) is not adopted as append.
+        let grown = {
+            let mut st = handle.inner.lock().unwrap();
+            st.data.extend_from_slice(b"more\n");
+            st.mtime = 7000;
+            st.data.len() as u64
+        };
+        let err = storage.sync_appended_bounded(grown, 1024).unwrap_err();
+        assert_eq!(err.params["reason"], "source_changed");
     }
 }

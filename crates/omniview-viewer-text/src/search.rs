@@ -10,6 +10,7 @@ use omniview_core::{
 };
 use std::io::{Read, SeekFrom};
 use std::ops::ControlFlow;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
@@ -413,7 +414,7 @@ fn find_next_stream(
 /// Sparse-indexed, zero-alloc next/previous occurrence jump for large files.
 /// Avoids re-scanning from byte 0 on forward/backward jumps whenever checkpoints cover `from_line`.
 pub fn find_next_large_indexed(
-    large: &LargeTextStorage,
+    large: &Arc<LargeTextStorage>,
     query: &str,
     from_line: u64,
     backward: bool,
@@ -425,7 +426,8 @@ pub fn find_next_large_indexed(
     }
     let (checkpoints, total_lines, complete, encoding) = large.snapshot_checkpoints();
     let compiled = SearchMatcher::compile_search(query, "", case_sensitive, false)?;
-    let handle = large.handle().as_ref();
+    let verified = large.verified_handle();
+    let handle = verified.as_ref();
 
     // UTF-16 uses the same sparse checkpoints: checkpoint offsets are line starts,
     // hence even, so range scans stay unit-aligned instead of streaming from 0.
