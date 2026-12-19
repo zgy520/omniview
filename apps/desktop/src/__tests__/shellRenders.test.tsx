@@ -127,6 +127,9 @@ describe('shell and viewer re-renders', () => {
     useAppStore.setState({
       tabs: [first, second],
       activeDocId: first.doc_id,
+      secondaryDocId: null,
+      focusedPane: 'primary',
+      hibernatedDocIds: [],
       viewerStates: {},
       docStartPerf: {},
       recentFiles: [],
@@ -139,6 +142,25 @@ describe('shell and viewer re-renders', () => {
 
   afterEach(() => {
     resetCounters();
+  });
+
+  it('keeps the healthy pane visible when the primary document fails to wake', async () => {
+    await renderApp();
+    act(() => {
+      useAppStore.setState({
+        secondaryDocId: second.doc_id,
+        focusedPane: 'secondary',
+        hibernatedDocIds: [first.doc_id],
+        wakeErrors: {
+          [first.doc_id]: { code: 'FILE_NOT_FOUND', params: {}, recoverable: true },
+        },
+      });
+    });
+    expect(screen.getByTestId('wake-error-placeholder')).toBeVisible();
+    expect(screen.getByTestId('probe-viewer')).toHaveTextContent(second.metadata.title);
+    act(() => useAppStore.getState().swapSplitPanes());
+    expect(screen.getByTestId('probe-viewer')).toHaveTextContent(second.metadata.title);
+    expect(screen.getByTestId('wake-error-placeholder')).toBeVisible();
   });
 
   it('keeps the other pane visible while the first text viewer chunk loads', async () => {

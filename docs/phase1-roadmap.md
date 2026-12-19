@@ -7,7 +7,7 @@
 <a id="order"></a>
 ## 1. 先做什么
 
-**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，HOME-02 自测通过，下一项为 WS-02。FILE-02 的测试时序问题归入 QA-03。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
+**当前安排** · 2026-12-20 用户确认 [A1 + A2 联合验收通过](#a1-a2-recheck)。B1 的 [TXT-02 显示空白字符](#text) 已验收，HOME-02 自测通过，下一项为 OPEN-01。FILE-02 的测试时序问题归入 QA-03。BOOT-03 保留现状，[QA-02](#qa-02) 暂缓追加长时间测试。
 
 **所有切片的架构约束**：用户已确认 [ADR-010 · 长期架构方向](adr/010-long-term-architecture.md)。需求取舍、方案、实施和验收按其[审阅规则](adr/010-long-term-architecture.md#review)核对适用原则。尤其注意视图与会话分离、来源版本与原文坐标、输入焦点、资源回收和纯查看成本。长期方向不新增排期或实施授权。
 
@@ -54,7 +54,7 @@
 | FILE-03 | P1 / 小 | 已完成（用户验收通过） | **通用属性**。作为首个可见消费者，`Alt+Enter` 补齐文本与 Office；从规范 URI 展示位置，区分本次观察的大小、时间与打开时的格式、编码、已知指纹。未知不伪造，关闭面板取消请求，切换文档不串结果。保留 PDF、EPUB、EXIF 专有属性，不为显示指纹阻塞打开。已实现 `DocumentPropertiesModal`（7 语种词典 + 文本/Office `Alt+Enter` 与 `openProperties`）；2026-12-19 验收核查已补入口/状态/取消/布局证据并做最小修复（后台确认的 canonical hash 实时显示、文本编码未知显式显示未知、快捷键绑定随文档更新）。文件菜单/右键不设属性入口为既有分层：文档级属性在文档栏、命令面板与 `Alt+Enter`；模态打开时以 `Esc`/关闭按钮退出，与 PDF/EPUB 一致。 | FILE-01 |
 | FILE-04 | P0 / 大 | 已完成（用户验收通过） | **按需读取的版本核对**。2026-12-19 已逐格式审计并做最小修复：大文本 Tail 增长重绑、搜索/insights 与在途块/索引核对、身份轮转识别；图片弱证据缓存标记不再共享复用，sibling 缩略图改强标记；EPUB 大文件与 Office 冷表不再常驻 reader 绕过核对，搜索/meta/公式受阻理由透传；PDF 流式后端未缓存操作前后复核、小快照有界读后复核、worker 重试保留已验证快照、锁/删除理由分类；资产协议保留受阻理由供 FILE-02 接口识别。残差：同大小同 mtime 原地改写、换入又换回不可靠现有证据排除；弱证据活来源连续读取 fail-closed，未变文件也可能无法深滚。 | FILE-01 |
 | WS-05 | P1 / 大 | 自测通过，待人工 QA | **单栏视图身份迁移**。按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `appStore` 落地 `viewBindings`（稳定 `viewId` + `bindingGeneration`）与 `viewportFitRegistry`/`commandRegistry` 的 `ByView` 寻址；重载/唤醒只换绑定与递增代次，关闭即清理。 2026-12-20 修复恢复列表重复时误关保留会话及重复关闭，补休眠唤醒和迟到换绑回归。类型检查与 6 文件 56 项通过。 | WS-01、KEY-01 |
-| WS-02 | P1 / 大 | 待验收（跨文档双栏已落地） | **跨文档双栏分屏**。先并排两个不同的已打开文档，支持调宽、切焦点、交换和退出。已通过 ADR-005 在 `doc_set_active` 扩展可选 `visibleDocIds`（同步 `PERF-01` 可见集合），落地 `appStore` 双栏不变量（异文档、换绑、关栏升格、比例夹紧 `[0.25, 0.75]`）、`SplitPaneContainer`（拖拽/键盘调宽、交换、退出）与 7 语种文案；状态栏跟随目标栏，待实机复测。 | WS-01、KEY-01、PERF-01、WS-05 |
+| WS-02 | P1 / 大 | 自测通过，待人工 QA | **跨文档双栏分屏**。先并排两个不同的已打开文档，支持调宽、切焦点、交换和退出。已通过 ADR-005 在 `doc_set_active` 扩展可选 `visibleDocIds`（同步 `PERF-01` 可见集合），落地 `appStore` 双栏不变量（异文档、换绑、关栏升格、比例夹紧 `[0.25, 0.75]`）、`SplitPaneContainer`（拖拽/键盘调宽、交换、退出）与 7 语种文案；状态栏跟随目标栏 2026-12-20 修复主栏唤醒失败时另一栏被整页占位遮住的问题，交换两栏仍可查看健康文档。类型及 5 文件 83 项通过。 | WS-01、KEY-01、PERF-01、WS-05 |
 | WS-03 | P1 / 大 | 已完成（用户实测通过） | **多窗口与标签拆出**。已按 [ADR-016](adr/016-multi-window-and-tab-detach.md) 实现 `window_registry.rs`、`windowHandoff.ts`，完成 `window_claim_tab`、`window_detach_tab`（带 `payload_json` 创建副窗 + 失败回滚）、`window_accept_handoff`（定向向源窗发送 `omniview://window-handoff-committed`）、`window_take_handoff_payload`、`window_rollback_handoff`、`window_check_write_guard`、`window_update_demand`（聚合 `SessionDemand` 下推引擎）的 IPC/契约接线及副窗独立关闭/销毁回收；前端已在标签右键菜单接入“移至新窗口”、副窗启动接收（不抢占启动队列/会话恢复）与跨窗需求同步；请求号按窗分段，拆出沿用原视图 ID。副窗先挂载再确认，重复交接被拒绝，源窗 15 秒超时回滚。桌面壳合并各窗 URI 和固定项，已测同序号交错写入与 SQLite 重启恢复。 | WS-01、WS-02、WS-06 |
 | WS-04 | P2 / 大 | 设计已提议（ADR-019） | **同文件双开**。已起草 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md)（默认独立会话、四项复用准入条件与引用计数释放），待用户审阅确认。 | WS-01、WS-02、WS-06；复用须相应 FILE-04 路径通过 |
 | KEY-01 | P0 / 中 | 设计已验收（ADR-011） | **快捷键与命令作用域 ADR**。复用命令注册表和 `shortcut.ts`；确定全局、当前窗格、弹层、编辑框、IME、键盘布局和冲突规则，速查表与命令面板同源。已验收 [ADR-011](adr/011-shortcuts-and-command-scope.md)。 | WS-01 |

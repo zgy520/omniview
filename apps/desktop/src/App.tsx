@@ -3034,7 +3034,7 @@ export function App() {
       <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {trayHibernated ? (
           <div data-testid="tray-hibernated-placeholder" className="flex-1" />
-        ) : activeTab &&
+        ) : activeTab && !secondaryTab &&
           hibernatedDocIds.includes(activeTab.doc_id) &&
           wakeErrors[activeTab.doc_id] &&
           !wakingDocIds.includes(activeTab.doc_id) ? (
@@ -3046,7 +3046,7 @@ export function App() {
             onOpenWithDefaultApp={() => void handleOpenWithDefaultApp(activeTab.uri)}
             onRemove={() => void handleCloseTab(activeTab.doc_id)}
           />
-        ) : activeTab && hibernatedDocIds.includes(activeTab.doc_id) ? (
+        ) : activeTab && !secondaryTab && hibernatedDocIds.includes(activeTab.doc_id) ? (
           <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
             {t('app.loading')}
           </div>
