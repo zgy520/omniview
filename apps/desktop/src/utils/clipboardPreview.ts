@@ -1,6 +1,16 @@
 export const MAX_EPHEMERAL_TEXT_BYTES = 8 * 1024 * 1024;
 export const MAX_EPHEMERAL_IMAGE_BYTES = 16 * 1024 * 1024;
 
+/** Reject oversized text without allocating an unbounded UTF-8 copy. */
+export function encodeClipboardText(text: string): Uint8Array | null {
+  if (text.length > MAX_EPHEMERAL_TEXT_BYTES) return null;
+  const encoder = new TextEncoder();
+  if (text.length * 3 <= MAX_EPHEMERAL_TEXT_BYTES) return encoder.encode(text);
+  const buffer = new Uint8Array(MAX_EPHEMERAL_TEXT_BYTES);
+  const { read, written } = encoder.encodeInto(text, buffer);
+  return read === text.length ? buffer.subarray(0, written) : null;
+}
+
 const IMAGE_EXT_BY_MIME: Record<string, string> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -17,7 +27,9 @@ export function isEditablePasteTarget(target: EventTarget | null): boolean {
   const tag = target.tagName.toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
   if (target.isContentEditable) return true;
-  return Boolean(target.closest('[contenteditable="true"], [role="dialog"], [role="textbox"]'));
+  return Boolean(target.closest(
+    '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="dialog"], [role="textbox"]',
+  ));
 }
 
 export function imageFilenameForMime(mime: string): string | null {

@@ -60,11 +60,11 @@ import type {
 } from './types/engine';
 import {
   detectTextPreviewFilename,
+  encodeClipboardText,
   imageFilenameForMime,
   isEditablePasteTarget,
   isEphemeralUri,
   MAX_EPHEMERAL_IMAGE_BYTES,
-  MAX_EPHEMERAL_TEXT_BYTES,
 } from './utils/clipboardPreview';
 import {
   CUSTOM_SHORTCUTS_PREF_KEY,
@@ -1246,7 +1246,7 @@ export function App() {
         const fileName = imageFilenameForMime(imageItem.type);
         const file = imageItem.getAsFile();
         event.preventDefault();
-        if (!fileName || !file) {
+        if (!fileName || !file || file.size === 0) {
           setPasteNotice('unsupported');
           return;
         }
@@ -1273,8 +1273,8 @@ export function App() {
       const plainText = cd.getData('text/plain');
       if (plainText) {
         event.preventDefault();
-        const bytes = new TextEncoder().encode(plainText);
-        if (bytes.byteLength > MAX_EPHEMERAL_TEXT_BYTES) {
+        const bytes = encodeClipboardText(plainText);
+        if (!bytes) {
           setPasteNotice('too_large');
           return;
         }
@@ -1294,10 +1294,8 @@ export function App() {
         return;
       }
 
-      if (items.length > 0) {
-        event.preventDefault();
-        setPasteNotice('unsupported');
-      }
+      event.preventDefault();
+      setPasteNotice('unsupported');
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);

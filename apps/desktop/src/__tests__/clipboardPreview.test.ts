@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   detectTextPreviewFilename,
+  encodeClipboardText,
+  MAX_EPHEMERAL_TEXT_BYTES,
   encodeEphemeralPayload,
   imageFilenameForMime,
   isEditablePasteTarget,
@@ -43,6 +45,24 @@ describe('clipboardPreview (OPEN-02 / ADR-013)', () => {
     expect(isEditablePasteTarget(plain)).toBe(false);
     expect(isEphemeralUri('memory://ephemeral/abc/clipboard.txt')).toBe(true);
     expect(isEphemeralUri('file:///D:/a.txt')).toBe(false);
+  });
+
+  it('checks the exact UTF-8 budget without splitting multibyte characters', () => {
+    const limit = MAX_EPHEMERAL_TEXT_BYTES;
+    expect(encodeClipboardText('abc')?.byteLength).toBe(3);
+    expect(encodeClipboardText('x'.repeat(limit + 1))).toBeNull();
+    expect(encodeClipboardText('x'.repeat(limit - 3) + '文')?.byteLength).toBe(limit);
+    expect(encodeClipboardText('x'.repeat(limit - 3) + '😀')).toBeNull();
+    expect(encodeClipboardText('文'.repeat(Math.ceil(limit / 3)))).toBeNull();
+  });
+
+  it('leaves nested plaintext-only and implicit editing hosts alone', () => {
+    for (const mode of ['', 'plaintext-only']) {
+      const host = document.createElement('div');
+      host.setAttribute('contenteditable', mode);
+      const child = host.appendChild(document.createElement('span'));
+      expect(isEditablePasteTarget(child)).toBe(true);
+    }
   });
 
   it('encodes raw binary frame without Base64 overhead', () => {
