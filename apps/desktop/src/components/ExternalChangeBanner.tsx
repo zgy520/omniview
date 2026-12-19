@@ -27,12 +27,14 @@ export function ExternalChangeBanner({
   const isUrgent =
     notice.kind === 'missing' ||
     notice.kind === 'access_denied' ||
-    notice.kind === 'blocked';
+    notice.kind === 'blocked' ||
+    notice.kind === 'indeterminate';
 
   return (
     <div
-      role="status"
-      aria-live="polite"
+      role={isUrgent ? 'alert' : 'status'}
+      aria-live={isUrgent ? 'assertive' : 'polite'}
+      aria-busy={reloading}
       data-testid="external-change-banner"
       data-change-kind={notice.kind}
       className={

@@ -153,7 +153,7 @@ describe('DocumentPropertiesModal (FILE-03)', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('drops mismatched doc/generation replies and does not fabricate unknowns', async () => {
+  it('drops mismatched doc replies and does not fabricate unknowns', async () => {
     vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue(
       makeStatus({ doc_id: 999, content_generation: 7, size_bytes: 8192 }),
     );

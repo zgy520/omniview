@@ -1317,6 +1317,7 @@
     "access_denied": "L'autorisation de lecture de ce fichier a été refusée.",
     "temporarily_unavailable": "Ce fichier est temporairement verrouillé ou indisponible.",
     "blocked": "La source a changé pendant la lecture. Rechargez pour continuer en toute sécurité.",
+    "indeterminate": "Impossible de confirmer si ce fichier a été modifié en externe. Rechargez pour continuer en toute sécurité.",
     "reload_failed": "Échec du rechargement ; la vue actuelle est conservée.",
     "reload": "Recharger",
     "ignore": "Ignorer"

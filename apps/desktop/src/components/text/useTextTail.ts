@@ -1,7 +1,11 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { engineClient } from '../../services/engineClient';
-import { registerExternalChangeOwner } from '../../services/externalChangeRegistry';
+import {
+  publishTextTailPoll,
+  registerExternalChangeOwner,
+  subscribeTextTailPoll,
+} from '../../services/externalChangeRegistry';
 import type { TextViewMode } from '../../types/text';
 import type { TextDocumentInfo, TextFilterSummary, TextTailPollResponse } from '../../types/engine';
 
@@ -151,6 +155,10 @@ export function useTextTail({
   useEffect(() => {
     if (!tailEnabled) return;
     const unregisterOwner = registerExternalChangeOwner(docId, 'tail');
+    const origin = Symbol('tail');
+    const unsubscribePoll = subscribeTextTailPoll((pollDocId, resp, pollOrigin) => {
+      if (pollDocId === docId && pollOrigin !== origin) applyPoll(docId, resp);
+    });
     let active = true;
     let inFlight = false;
     const timer = window.setInterval(() => {
@@ -159,7 +167,10 @@ export function useTextTail({
       void engineClient
         .textPollTail(docId)
         .then((resp) => {
-          if (active) applyPoll(docId, resp);
+          if (active) {
+            applyPoll(docId, resp);
+            publishTextTailPoll(docId, resp, origin);
+          }
         })
         .catch(() => {
           if (active) handlePollError(docId);
@@ -171,6 +182,7 @@ export function useTextTail({
     return () => {
       active = false;
       window.clearInterval(timer);
+      unsubscribePoll();
       unregisterOwner();
     };
   }, [docId, tailEnabled]);

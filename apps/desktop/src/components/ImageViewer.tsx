@@ -73,6 +73,10 @@ import {
 } from './image/imageGeometry';
 import { useImageSessionPrefs } from './image/imageSessionPrefs';
 import { buildImageAssetUrl, engineClient, nextEngineRequestId } from '../services/engineClient';
+import {
+  notifyBlockedSourceFromResponse,
+  notifySourceChangedBlocked,
+} from '../services/externalChangeRegistry';
 import { getViewerState, useAppStore } from '../store/appStore';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import {
@@ -1068,7 +1072,10 @@ export function ImageViewer({
     const task = (async () => {
       const src = buildImageAssetUrl(docIdAtStart, 'raw');
       const resp = await fetch(src, { cache: 'force-cache' }).catch(() => null);
-      if (!resp || !resp.ok) return null;
+      if (!resp || !resp.ok) {
+        if (resp) notifyBlockedSourceFromResponse(docIdAtStart, resp);
+        return null;
+      }
       const buf = await resp.arrayBuffer();
       const decoder = new Ctor({
         data: buf,
@@ -2248,6 +2255,7 @@ export function ImageViewer({
   };
 
   const handleBaseImageError = () => {
+    notifySourceChangedBlocked(tab.doc_id);
     if (!opaquePreview && !originalSrc && predecodedBaseSrc && !predecodedFallbackFailed) {
       setPredecodedFallbackFailed(true);
       return;
@@ -2589,7 +2597,7 @@ export function ImageViewer({
                   crossOrigin="anonymous"
                   decoding="async"
                   draggable={false}
-                  onError={() => { setBaseImgLoaded(true); setImageLoadError(true); }}
+                  onError={() => { notifySourceChangedBlocked(tab.doc_id); setBaseImgLoaded(true); setImageLoadError(true); }}
                   className={`absolute inset-0 block h-full w-full select-none object-contain ${originalSrc ? '' : 'invisible'}`}
                   style={imgStyle}
                 />
@@ -2637,7 +2645,7 @@ export function ImageViewer({
                     decoding="async"
                     draggable={false}
                     onLoad={() => handleTileReady(tileKey)}
-                    onError={() => handleTileReady(tileKey)}
+                    onError={() => { notifySourceChangedBlocked(tab.doc_id); handleTileReady(tileKey); }}
                     style={{
                       position: 'absolute',
                       left: `${tile.left}px`,

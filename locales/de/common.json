@@ -1317,6 +1317,7 @@
     "access_denied": "Die Leseberechtigung für diese Datei wurde verweigert.",
     "temporarily_unavailable": "Diese Datei ist vorübergehend gesperrt oder nicht verfügbar.",
     "blocked": "Die Quelle wurde beim Lesen geändert. Zum sicheren Fortfahren neu laden.",
+    "indeterminate": "Es kann nicht bestätigt werden, ob diese Datei extern geändert wurde. Zum sicheren Fortfahren neu laden.",
     "reload_failed": "Neuladen fehlgeschlagen; aktuelle Ansicht bleibt erhalten.",
     "reload": "Neu laden",
     "ignore": "Ignorieren"

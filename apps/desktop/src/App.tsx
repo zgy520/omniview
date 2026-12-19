@@ -381,14 +381,18 @@ export function App() {
     (docId: number) => reloadTabRef.current(docId),
     [],
   );
+  const visibleTabs = [activeTab, secondaryTab].filter(
+    (tab): tab is DocOpenResponse => tab !== null,
+  );
   const {
-    activeNotice: externalChangeNotice,
-    isActiveReloading: externalChangeReloading,
+    notices: externalChangeNotices,
+    reloadingDocIds: externalChangeReloadingDocIds,
     ignoreNotice: ignoreExternalChange,
     reloadFromNotice: reloadExternalChange,
   } = useExternalChangeMonitor({
     activeDocId: focusedDocId,
     activeTab: focusedTab,
+    visibleTabs,
     tabs,
     trayHibernated,
     hibernatedDocIds,
@@ -2994,15 +2998,21 @@ export function App() {
       />
 
       {!trayHibernated &&
-        focusedTab &&
-        !(hibernatedDocIds.includes(focusedTab.doc_id) && wakeErrors[focusedTab.doc_id]) && (
-          <ExternalChangeBanner
-            notice={externalChangeNotice}
-            reloading={externalChangeReloading}
-            onReload={(docId) => void reloadExternalChange(docId)}
-            onIgnore={ignoreExternalChange}
-          />
-        )}
+        visibleTabs
+          .filter(
+            (tab) =>
+              !(hibernatedDocIds.includes(tab.doc_id) && wakeErrors[tab.doc_id]) &&
+              externalChangeNotices[tab.doc_id],
+          )
+          .map((tab) => (
+            <ExternalChangeBanner
+              key={tab.doc_id}
+              notice={externalChangeNotices[tab.doc_id]}
+              reloading={Boolean(externalChangeReloadingDocIds[tab.doc_id])}
+              onReload={(docId) => void reloadExternalChange(docId)}
+              onIgnore={ignoreExternalChange}
+            />
+          ))}
 
       {/* Main Content Workspace */}
       <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">

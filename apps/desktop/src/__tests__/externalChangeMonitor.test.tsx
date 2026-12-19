@@ -11,7 +11,9 @@ import { docClient } from '../services/docClient';
 import {
   ASSET_ERROR_REASON_HEADER,
   notifyBlockedSourceFromResponse,
+  getExternalChangeOwners,
   notifySourceChangedBlocked,
+  publishResourceStatus,
   registerExternalChangeOwner,
   resetExternalChangeRegistryForTests,
   subscribeSourceChangedBlocked,
@@ -84,21 +86,24 @@ function makeStatus(overrides: Partial<ResourceStatus> = {}): ResourceStatus {
 function MonitorHarness({
   activeDocId,
   tabs,
+  visibleTabs,
   trayHibernated = false,
   hibernatedDocIds = [],
   onReloadTab,
 }: {
   activeDocId: number | null;
   tabs: DocOpenResponse[];
+  visibleTabs?: DocOpenResponse[];
   trayHibernated?: boolean;
   hibernatedDocIds?: number[];
   onReloadTab: (docId: number) => Promise<boolean>;
 }) {
   const activeTab = tabs.find((tb) => tb.doc_id === activeDocId) ?? null;
-  const { activeNotice, isActiveReloading, ignoreNotice, reloadFromNotice } =
+  const { activeNotice, notices, isActiveReloading, ignoreNotice, reloadFromNotice } =
     useExternalChangeMonitor({
       activeDocId,
       activeTab,
+      visibleTabs,
       tabs,
       trayHibernated,
       hibernatedDocIds,
@@ -106,13 +111,21 @@ function MonitorHarness({
     });
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <ExternalChangeBanner
-        notice={activeNotice}
-        reloading={isActiveReloading}
-        onReload={(docId) => void reloadFromNotice(docId)}
-        onIgnore={ignoreNotice}
-      />
+      {(visibleTabs ?? [activeTab].filter(Boolean)).map((tab) =>
+        tab && notices[tab.doc_id] ? (
+          <ExternalChangeBanner
+            key={tab.doc_id}
+            notice={notices[tab.doc_id]}
+            reloading={isActiveReloading}
+            onReload={(docId) => void reloadFromNotice(docId)}
+            onIgnore={ignoreNotice}
+          />
+        ) : null,
+      )}
       <div data-testid="notice-state">{activeNotice ? activeNotice.kind : 'none'}</div>
+      <div data-testid="all-notices">
+        {Object.values(notices).map((n) => `${n.docId}:${n.kind}`).join(',')}
+      </div>
     </div>
   );
 }
@@ -150,9 +163,51 @@ describe('externalChangeMonitor (FILE-02)', () => {
         'tail',
       ),
     ).toBe('temporarily_unavailable');
+    // Rotation/replacement adopted by Tail/Markdown must not double-take.
     expect(
       classifyExternalChange(makeStatus({ change: 'replaced' }), false, 'markdown_refresh'),
-    ).toBe('replaced');
+    ).toBeNull();
+    expect(classifyExternalChange(makeStatus({ change: 'replaced' }), false, null)).toBe(
+      'replaced',
+    );
+    expect(classifyExternalChange(makeStatus({ change: 'indeterminate' }), false, null)).toBe(
+      'indeterminate',
+    );
+    expect(
+      classifyExternalChange(
+        makeStatus({ availability: 'unknown', change: 'indeterminate' }),
+        false,
+        null,
+      ),
+    ).toBe('indeterminate');
+    expect(
+      classifyExternalChange(makeStatus({ read_access: 'missing' }), false, null),
+    ).toBe('missing');
+    expect(
+      classifyExternalChange(
+        makeStatus({ change: 'no_change_observed' }),
+        true,
+        null,
+        'sharing_violation',
+      ),
+    ).toBeNull();
+    expect(
+      classifyExternalChange(
+        makeStatus({
+          availability: 'unsupported',
+          change: 'indeterminate',
+          capabilities: {
+            live_stat: false,
+            immutable_snapshot: false,
+            bounded_sampling: false,
+            object_identity: false,
+            source_revision: false,
+          },
+        }),
+        false,
+        null,
+      ),
+    ).toBeNull();
 
     // Ordinary modification defers to active Tail or Markdown refresh to prevent double-handling.
     expect(classifyExternalChange(makeStatus({ change: 'modified' }), false, 'tail')).toBeNull();
@@ -393,6 +448,111 @@ describe('externalChangeMonitor (FILE-02)', () => {
     expect(notifyBlockedSourceFromResponse(100, new Response('ok', { status: 200 }))).toBe(false);
     expect(blocked).toEqual([30, 31, 32, 33]);
     unsubscribe();
+  });
+
+
+  it('keeps Tail and Markdown owners independent', () => {
+    const unregisterTail = registerExternalChangeOwner(1, 'tail');
+    const unregisterMd = registerExternalChangeOwner(1, 'markdown_refresh');
+    expect([...getExternalChangeOwners(1)].sort()).toEqual(['markdown_refresh', 'tail']);
+    unregisterMd();
+    expect([...getExternalChangeOwners(1)]).toEqual(['tail']);
+    unregisterTail();
+    expect(getExternalChangeOwners(1).size).toBe(0);
+  });
+
+  it('retains blocked intent across probe failure and shows split-pane secondary notice', async () => {
+    const tab1 = makeTab(1);
+    const tab2 = makeTab(2);
+    let calls = 0;
+    vi.spyOn(docClient, 'docGetResourceStatus').mockImplementation(async (docId) => {
+      calls += 1;
+      if (docId === 2 && calls <= 3) throw new Error('probe overloaded');
+      return makeStatus({
+        doc_id: docId,
+        change: docId === 2 ? 'indeterminate' : 'no_change_observed',
+      });
+    });
+    render(
+      <MonitorHarness
+        activeDocId={1}
+        tabs={[tab1, tab2]}
+        visibleTabs={[tab1, tab2]}
+        onReloadTab={vi.fn(async () => true)}
+      />,
+    );
+    await waitFor(() => expect(calls).toBeGreaterThanOrEqual(2));
+    act(() => notifySourceChangedBlocked(2, 'source_changed'));
+    await waitFor(() => expect(calls).toBeGreaterThanOrEqual(3));
+    // Probe failed; next focus retries with blocked intent retained.
+    await act(async () => {
+      fireEvent.focus(window);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('all-notices')).toHaveTextContent('2:blocked'),
+    );
+  });
+
+  it('rechecks once when a trigger arrives during a long probe', async () => {
+    const tab1 = makeTab(1);
+    let resolveFirst: ((s: ResourceStatus) => void) | null = null;
+    let calls = 0;
+    vi.spyOn(docClient, 'docGetResourceStatus').mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise<ResourceStatus>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return makeStatus({ change: 'modified', size_bytes: 4096 });
+    });
+    const nowSpy = vi.spyOn(Date, 'now');
+    let now = 1_000_000;
+    nowSpy.mockImplementation(() => now);
+    render(<MonitorHarness activeDocId={1} tabs={[tab1]} onReloadTab={vi.fn(async () => true)} />);
+    expect(calls).toBe(1);
+    now += 500;
+    fireEvent.focus(window);
+    await act(async () => resolveFirst?.(makeStatus({ change: 'no_change_observed' })));
+    await waitFor(() =>
+      expect(screen.getByTestId('external-change-banner')).toHaveAttribute(
+        'data-change-kind',
+        'modified',
+      ),
+    );
+    expect(calls).toBe(2);
+    nowSpy.mockRestore();
+  });
+
+  it('properties observation and banner agree; ignore signature distinguishes recreation', async () => {
+    const tab1 = makeTab(1);
+    vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue(
+      makeStatus({ change: 'no_change_observed' }),
+    );
+    render(<MonitorHarness activeDocId={1} tabs={[tab1]} onReloadTab={vi.fn(async () => true)} />);
+    await waitFor(() => expect(docClient.docGetResourceStatus).toHaveBeenCalled());
+    act(() =>
+      publishResourceStatus(
+        makeStatus({ change: 'modified', size_bytes: 2048, created_at: 111 }),
+      ),
+    );
+    await waitFor(() => expect(screen.getByTestId('notice-state')).toHaveTextContent('modified'));
+    fireEvent.click(screen.getByTestId('external-change-ignore-btn'));
+    act(() =>
+      publishResourceStatus(
+        makeStatus({ change: 'modified', size_bytes: 2048, created_at: 111 }),
+      ),
+    );
+    expect(screen.queryByTestId('external-change-banner')).not.toBeInTheDocument();
+    // Same size/mtime but recreated (different created_at) is a new change.
+    act(() =>
+      publishResourceStatus(
+        makeStatus({ change: 'modified', size_bytes: 2048, created_at: 222 }),
+      ),
+    );
+    await waitFor(() => expect(screen.getByTestId('notice-state')).toHaveTextContent('modified'));
+    act(() => publishResourceStatus(makeStatus({ change: 'no_change_observed' })));
+    await waitFor(() => expect(screen.getByTestId('notice-state')).toHaveTextContent('none'));
   });
 
   it('renders only the leaf filename and passes layout guard with very long names', () => {

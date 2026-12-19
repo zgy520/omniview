@@ -8,6 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import { notifySourceChangedBlocked } from '../../services/externalChangeRegistry';
 import { buildPdfPageAssetUrl, engineClient } from '../../services/engineClient';
 import { recordViewerFirstContentPaint } from '../../utils/perfTrace';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
@@ -598,6 +599,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
               draggable={false}
               decoding="async"
               onError={() => {
+                notifySourceChangedBlocked(docId);
                 if (lowRetryAttempt < MAX_IMAGE_RETRIES) {
                   scheduleRetry(
                     () => setLowRetryAttempt((attempt) => attempt + 1),
@@ -647,6 +649,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                 }
               }}
               onError={() => {
+                notifySourceChangedBlocked(docId);
                 const failedSrc = pendingHiSrc;
                 setPendingHiSrc(null);
                 const retry =
@@ -710,6 +713,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                 }
               }}
               onError={() => {
+                notifySourceChangedBlocked(docId);
                 const failedCrop = pendingCrop;
                 setPendingCrop(null);
                 const retry =

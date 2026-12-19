@@ -1317,6 +1317,7 @@
     "access_denied": "無權讀取此檔案，權限已變更。",
     "temporarily_unavailable": "此檔案目前被佔用或暫時無法存取。",
     "blocked": "讀取時偵測到來源檔案變更，請重新載入以安全繼續。",
+    "indeterminate": "無法確認此檔案是否已在外部變更，請重新載入以安全繼續。",
     "reload_failed": "重新載入失敗，保留目前檢視。",
     "reload": "重新載入",
     "ignore": "忽略"

@@ -27,7 +27,7 @@ async function fetchChapterPart(
 ): Promise<string> {
   const resp = await fetch(buildEpubChapterPartUrl(docId, href, part), { cache: 'no-store', signal });
   if (!resp.ok) {
-    notifyBlockedSourceFromResponse(docId, resp);
+    notifyBlockedSourceFromResponse(docId, resp, signal);
     throw new EpubChapterPartUnavailableError(part, resp.status);
   }
   return resp.text();

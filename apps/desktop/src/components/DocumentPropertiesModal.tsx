@@ -7,6 +7,7 @@ import type {
 } from '../generated/core';
 import type { DocOpenResponse } from '../types/core';
 import { docClient } from '../services/docClient';
+import { publishResourceStatus } from '../services/externalChangeRegistry';
 import { useAppStore } from '../store/appStore';
 import { nextEngineRequestId } from '../services/engineClient';
 import { trapModalFocusKeyDown } from '../utils/focusTrap';
@@ -23,8 +24,6 @@ interface DocumentPropertiesModalProps {
   tab: DocOpenResponse;
   encoding?: string | null;
   extraRows?: DocumentPropertyRow[];
-  /** Content generation this panel is bound to; mismatched replies are dropped. */
-  expectedContentGeneration?: number;
   onClose: () => void;
 }
 
@@ -73,7 +72,6 @@ export function DocumentPropertiesModal({
   tab,
   encoding,
   extraRows = [],
-  expectedContentGeneration = 1,
   onClose,
 }: DocumentPropertiesModalProps) {
   const { t, i18n } = useTranslation('common');
@@ -139,8 +137,9 @@ export function DocumentPropertiesModal({
           return;
         }
         activeReqRef.current = null;
-        // Never display another document's or generation's observation.
-        if (!res || res.doc_id !== docId || res.content_generation !== expectedContentGeneration) {
+        // Never display another document's observation. Generation may have
+        // advanced by in-place Tail/Markdown adoption since the panel bound.
+        if (!res || res.doc_id !== docId) {
           setObserved({ docId, status: null, loading: false, failed: true });
           return;
         }
@@ -150,6 +149,7 @@ export function DocumentPropertiesModal({
           loading: false,
           failed: false,
         });
+        publishResourceStatus(res);
       })
       .catch(() => {
         const current = activeReqRef.current;
@@ -168,7 +168,7 @@ export function DocumentPropertiesModal({
       }
       void docClient.requestCancel(requestId).catch(() => {});
     };
-  }, [open, tab.doc_id, refreshNonce, expectedContentGeneration]);
+  }, [open, tab.doc_id, refreshNonce]);
 
   if (!open) return null;
 
@@ -178,12 +178,7 @@ export function DocumentPropertiesModal({
   // Guard against rendering a previous document's observation during the same tick a tab switches.
   const currentObserved = observed.docId === tab.doc_id ? observed : null;
   const rawStatus = currentObserved?.status ?? null;
-  const status =
-    rawStatus &&
-    rawStatus.doc_id === tab.doc_id &&
-    rawStatus.content_generation === expectedContentGeneration
-      ? rawStatus
-      : null;
+  const status = rawStatus && rawStatus.doc_id === tab.doc_id ? rawStatus : null;
 
   const liveRows: DocumentPropertyRow[] = [
     { label: t('properties.location'), value: location.fullPath || unknown },

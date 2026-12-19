@@ -65,6 +65,7 @@ import { PDFIUM_PLUGIN_ID, usePdfDocumentActions } from './pdf/usePdfDocumentAct
 import { usePdfNavigation } from './pdf/usePdfNavigation';
 import { usePdfSearch } from './pdf/usePdfSearch';
 import { buildPdfPageAssetUrl, engineClient, nextEngineRequestId } from '../services/engineClient';
+import { notifyBlockedSourceFromResponse } from '../services/externalChangeRegistry';
 import { decodePdfSearchProgress, pdfClient } from '../services/pdfClient';
 import { isTauriRuntime } from '../services/transport';
 import { getViewerState, useAppStore } from '../store/appStore';
@@ -554,6 +555,7 @@ export function PdfViewer({
       try {
         const res = await fetch(url);
         if (!res.ok) {
+          notifyBlockedSourceFromResponse(tab.doc_id, res);
           showToast(t('pdf_viewer.region_copy_failed'));
           return;
         }

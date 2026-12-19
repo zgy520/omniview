@@ -1317,6 +1317,7 @@
     "access_denied": "Permission to read this file was denied.",
     "temporarily_unavailable": "This file is temporarily locked or unavailable.",
     "blocked": "Source changed while reading. Reload to continue safely.",
+    "indeterminate": "Cannot confirm whether this file changed externally. Reload to continue safely.",
     "reload_failed": "Reload failed; keeping current view.",
     "reload": "Reload",
     "ignore": "Ignore"

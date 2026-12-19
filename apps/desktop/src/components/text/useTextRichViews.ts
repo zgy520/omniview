@@ -9,7 +9,11 @@ import {
   type SetStateAction,
 } from 'react';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
-import { registerExternalChangeOwner } from '../../services/externalChangeRegistry';
+import {
+  publishTextTailPoll,
+  registerExternalChangeOwner,
+  subscribeTextTailPoll,
+} from '../../services/externalChangeRegistry';
 import { useAppStore } from '../../store/appStore';
 import type {
   MarkdownWidthMode,
@@ -596,28 +600,50 @@ export function useTextRichViews({
   useEffect(() => {
     if (viewMode !== 'markdown' || info?.gzip) return;
     const unregisterOwner = registerExternalChangeOwner(docId, 'markdown_refresh');
+    const origin = Symbol('markdown_refresh');
     let active = true;
     let polling = false;
+    let pendingRefresh = false;
+    const refresh = async () => {
+      const anchor = readerProbeRef.current?.() ?? mdReaderAnchorRef.current;
+      const html = await fetchMarkdownHtml(docId);
+      if (!active || html === null) {
+        pendingRefresh = true;
+        return;
+      }
+      pendingRefresh = false;
+      // Saved again without a visible change: keep the rendered page as it is.
+      if (html === markdownHtmlRef.current) return;
+      // Edited content may shift blocks: an anchor that no longer matches falls back to its line.
+      requestMdRestore(
+        anchor ? { kind: 'anchor', anchor } : { kind: 'line', line: startLineRef.current },
+      );
+      setMarkdownHtml(html);
+    };
+    const unsubscribePoll = subscribeTextTailPoll((pollDocId, resp, pollOrigin) => {
+      if (!active || pollDocId !== docId || pollOrigin === origin || resp.kind === 'unchanged') {
+        return;
+      }
+      pendingRefresh = true;
+      void refresh().catch(() => {
+        pendingRefresh = true;
+      });
+    });
     const poll = async () => {
       if (!active || polling) return;
       if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
       polling = true;
       try {
         const resp = await engineClient.textPollTail(docId);
-        if (!active || resp.kind === 'unchanged') return;
-        onContentChangedRef.current?.(resp);
-        const anchor = readerProbeRef.current?.() ?? mdReaderAnchorRef.current;
-        const html = await fetchMarkdownHtml(docId);
-        if (!active || html === null) return;
-        // Saved again without a visible change: keep the rendered page as it is.
-        if (html === markdownHtmlRef.current) return;
-        // Edited content may shift blocks: an anchor that no longer matches falls back to its line.
-        requestMdRestore(
-          anchor ? { kind: 'anchor', anchor } : { kind: 'line', line: startLineRef.current },
-        );
-        setMarkdownHtml(html);
+        if (!active) return;
+        publishTextTailPoll(docId, resp, origin);
+        if (resp.kind === 'unchanged' && !pendingRefresh) return;
+        if (resp.kind !== 'unchanged') onContentChangedRef.current?.(resp);
+        await refresh();
       } catch {
-        // A failed check is retried on the next tick.
+        // A failed check/refresh is retried on the next tick; the adopted
+        // source version is not lost because pendingRefresh survives.
+        pendingRefresh = true;
       } finally {
         polling = false;
       }
@@ -631,6 +657,7 @@ export function useTextRichViews({
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
+      unsubscribePoll();
       unregisterOwner();
     };
   }, [docId, fetchMarkdownHtml, requestMdRestore, viewMode, info?.gzip]);

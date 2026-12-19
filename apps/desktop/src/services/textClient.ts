@@ -78,7 +78,7 @@ export const textClient = {
     const meta = await invokeDocumentAction(docId, 'text.csv_window', args, requestId);
     const response = await fetch(buildCsvWindowUrl(docId, meta.asset_id), { cache: 'no-store', signal });
     if (!response.ok) {
-      notifyBlockedSourceFromResponse(docId, response);
+      notifyBlockedSourceFromResponse(docId, response, signal);
       throw new Error(`csv-window ${response.status}`);
     }
     const body: CsvWindowBody = await response.json();
@@ -123,7 +123,7 @@ export const textClient = {
       signal: opts.signal,
     });
     if (!resp.ok) {
-      notifyBlockedSourceFromResponse(docId, resp);
+      notifyBlockedSourceFromResponse(docId, resp, opts.signal);
       throw new MarkdownRenderUnavailableError(resp.status);
     }
     return resp.text();

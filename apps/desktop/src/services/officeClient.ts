@@ -38,7 +38,7 @@ export const officeClient = {
       signal: opts.signal,
     });
     if (!resp.ok) {
-      notifyBlockedSourceFromResponse(docId, resp);
+      notifyBlockedSourceFromResponse(docId, resp, opts.signal);
       throw new OfficeRenderUnavailableError(resp.status);
     }
     return resp.text();
