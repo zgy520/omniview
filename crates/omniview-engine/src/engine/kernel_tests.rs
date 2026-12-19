@@ -1427,10 +1427,25 @@ fn session_demand_protects_all_visible_docs_under_moderate_pressure_and_cancels_
             .unwrap();
     }
 
+    // A focus change alone must not purge either pane's queued work.
+    let queued = engine.scheduler.queued_len();
+    engine.apply_session_demand(SessionDemand {
+        focused_doc_id: Some(db.doc_id),
+        visible_doc_ids: vec![da.doc_id, da.doc_id, u64::MAX],
+    });
+    assert_eq!(engine.visible_doc_ids(), vec![db.doc_id, da.doc_id]);
+    assert_eq!(engine.scheduler.queued_len(), queued);
+    trims.lock().unwrap().clear();
+    engine.trim_memory_level(MemoryPressure::Moderate);
+    assert_eq!(
+        *trims.lock().unwrap(),
+        vec![("c.mock".to_string(), MemoryPressure::Moderate)]
+    );
     engine.apply_session_demand(SessionDemand {
         focused_doc_id: Some(da.doc_id),
         visible_doc_ids: vec![da.doc_id],
     });
+    assert_eq!(engine.scheduler.queued_len(), queued - 1);
     {
         let (lock, cv) = &*gate;
         *lock.lock().unwrap() = true;
@@ -1447,7 +1462,13 @@ fn session_demand_protects_all_visible_docs_under_moderate_pressure_and_cancels_
     assert!(!b_prefetch.load(std::sync::atomic::Ordering::SeqCst));
 
     // Closing A clears it from visible_doc_ids.
-    let _ = engine.doc_close(da.doc_id);
+    engine.doc_close(da.doc_id).unwrap();
+    engine.apply_session_demand(SessionDemand {
+        focused_doc_id: Some(da.doc_id),
+        visible_doc_ids: vec![da.doc_id, db.doc_id],
+    });
+    assert_eq!(engine.active_doc_id(), None);
+    assert_eq!(engine.visible_doc_ids(), vec![db.doc_id]);
     assert!(!engine.visible_doc_ids().contains(&da.doc_id));
 
     drop(engine);
