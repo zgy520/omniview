@@ -39,6 +39,9 @@ pub struct ResourceReadSeek {
     handle: Arc<dyn ResourceHandle>,
     pos: u64,
     inner: Option<BufReader<Box<dyn ReadSeek + Send>>>,
+    /// Original open error shared across calamine clones, so a blocked
+    /// source (source_changed/missing/lock) is not flattened to corrupted.
+    open_error: Arc<std::sync::Mutex<Option<AppError>>>,
 }
 
 impl ResourceReadSeek {
@@ -47,15 +50,16 @@ impl ResourceReadSeek {
             handle,
             pos: 0,
             inner: None,
+            open_error: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
     fn ensure_reader(&mut self) -> io::Result<&mut BufReader<Box<dyn ReadSeek + Send>>> {
         if self.inner.is_none() {
-            let mut raw = self
-                .handle
-                .open_seekable_reader()
-                .map_err(|e| io::Error::other(e.to_string()))?;
+            let mut raw = self.handle.open_seekable_reader().map_err(|e| {
+                *self.open_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.clone());
+                io::Error::other(e.to_string())
+            })?;
             if self.pos > 0 {
                 raw.seek(SeekFrom::Start(self.pos))?;
             }
@@ -71,6 +75,7 @@ impl Clone for ResourceReadSeek {
             handle: Arc::clone(&self.handle),
             pos: self.pos,
             inner: None,
+            open_error: Arc::clone(&self.open_error),
         }
     }
 }
@@ -360,8 +365,17 @@ impl WorkbookState {
 
     fn reopen(resource: &Arc<dyn ResourceHandle>) -> Result<Sheets<ResourceReadSeek>, AppError> {
         validate_spreadsheet_zip_if_applicable(resource.as_ref())?;
-        open_workbook_auto_from_rs(ResourceReadSeek::new(Arc::clone(resource)))
-            .map_err(|_| AppError::corrupted_document("failed to reopen spreadsheet workbook"))
+        let reader = ResourceReadSeek::new(Arc::clone(resource));
+        let open_error = Arc::clone(&reader.open_error);
+        open_workbook_auto_from_rs(reader).map_err(|_| {
+            open_error
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+                .unwrap_or_else(|| {
+                    AppError::corrupted_document("failed to reopen spreadsheet workbook")
+                })
+        })
     }
 
     /// Insert under a hard byte budget: a single sheet larger than the whole
@@ -397,6 +411,13 @@ impl WorkbookState {
         self.cached_sheets.insert(idx, data);
         self.touch(idx);
     }
+}
+
+pub(crate) fn is_blocked_source_error(err: &AppError) -> bool {
+    matches!(
+        err.params.get("reason").and_then(|v| v.as_str()),
+        Some("source_changed" | "missing" | "sharing_violation" | "access_denied")
+    )
 }
 
 fn sheet_too_large() -> AppError {
@@ -622,13 +643,13 @@ impl SpreadsheetDoc {
         let formula_failure_is_reported = matches!(workbook, Sheets::Xlsx(_));
 
         // Eagerly validate & measure sheet 0 so corrupted sheets fail before Recent Files entry.
-        if let Some(size) = wb_meta.sheet_entry_size(resource.as_ref(), &sheet_names[0]) {
+        if let Some(size) = wb_meta.sheet_entry_size(resource.as_ref(), &sheet_names[0])? {
             if size > MAX_SHEET_XML_BYTES {
                 return Err(sheet_too_large());
             }
         }
         let first_cells = load_sheet_cells(&mut workbook, &sheet_names[0], None)?;
-        let first_meta = wb_meta.load_sheet_meta(resource.as_ref(), &sheet_names[0]);
+        let first_meta = wb_meta.load_sheet_meta(resource.as_ref(), &sheet_names[0])?;
         let (first_rows, first_cols) = first_cells.total_bounds();
 
         let mut reasons: BTreeSet<String> = wb_meta.complex_reasons.iter().cloned().collect();
@@ -759,16 +780,24 @@ impl SpreadsheetDoc {
             return Err(AppError::internal("sheet search cancelled"));
         }
 
-        if let Some(size) = self.wb_meta.sheet_entry_size(self.resource.as_ref(), &name) {
+        if let Some(size) = self
+            .wb_meta
+            .sheet_entry_size(self.resource.as_ref(), &name)?
+        {
             if size > MAX_SHEET_XML_BYTES {
                 return Err(sheet_too_large());
             }
         }
+        // Cold loads reopen through the observed handle instead of reading
+        // a resident workbook reader against the old central directory.
+        guard.workbook = None;
         let cells = {
             let wb = guard.ensure_workbook(&self.resource)?;
             load_sheet_cells(wb, &name, cancel)?
         };
-        let meta = self.wb_meta.load_sheet_meta(self.resource.as_ref(), &name);
+        let meta = self
+            .wb_meta
+            .load_sheet_meta(self.resource.as_ref(), &name)?;
         self.note_sheet_complexity(&meta);
         let estimated_bytes = cells
             .estimated_bytes
@@ -1015,6 +1044,7 @@ impl SpreadsheetDoc {
                 Err(err) if self.formula_failure_is_reported || cancel.is_cancelled() => {
                     return Err(err);
                 }
+                Err(err) if is_blocked_source_error(&err) => return Err(err),
                 Err(_) => {
                     // XLSB/XLS/ODS: the values are already loaded, and these formats have
                     // no values-only request to fall back on. A formula stream the reader

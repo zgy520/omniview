@@ -930,12 +930,12 @@ impl ImageViewerSession {
         {
             return Err(AppError::invalid_uri("target is not a sibling image"));
         }
-        let cache_key = format!(
-            "thumb:{}|{}|{}",
-            target_uri.as_str(),
-            target_entry.size_bytes.unwrap_or(0),
-            target_entry.modified_at.unwrap_or(0)
-        );
+        // Open first and key the cache by the strong stamp of the actual
+        // object; size+mtime-second keys serve stale thumbs after a
+        // same-size replacement. Weak stamps are unique (no reuse).
+        let handle: Arc<dyn ResourceHandle> =
+            omniview_core::ObservedHandle::wrap(Arc::from(vfs.open_read(&target_uri)?));
+        let cache_key = format!("thumb:{}", build_cache_stamp(handle.as_ref()));
         {
             let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(hit) = cache.get(&cache_key) {
@@ -950,7 +950,6 @@ impl ImageViewerSession {
             }
         }
 
-        let handle = vfs.open_read(&target_uri)?;
         let ext_lower = target_entry
             .name
             .rsplit_once('.')
@@ -1170,13 +1169,13 @@ impl ImageViewerSession {
             return Err(AppError::unsupported_format());
         }
 
-        let handle = vfs.open_read(&target_uri)?;
         let ext_lower = target_entry
             .name
             .rsplit_once('.')
             .map(|(_, e)| e.to_ascii_lowercase())
             .unwrap_or_default();
 
+        let handle = vfs.open_read(&target_uri)?;
         let mut sibling_session = ImageViewerSession::open(Arc::from(handle), &ext_lower)?;
         if let Some(pool) = &self.decoded_pool {
             sibling_session.set_decoded_pool(Arc::clone(pool));
@@ -2120,6 +2119,33 @@ mod tests {
         }
         fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
             Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+        }
+        fn observe_status(
+            &self,
+            _cancel: &CancelToken,
+        ) -> Result<omniview_core::ResourceObservation, AppError> {
+            let checksum = self.bytes.iter().fold(0xcbf29ce484222325u64, |acc, b| {
+                (acc ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+            });
+            Ok(omniview_core::ResourceObservation {
+                scope: omniview_core::ObservationScope::ImmutableSnapshot,
+                availability: omniview_core::ResourceAvailability::Available,
+                read_access: omniview_core::ResourceAvailability::Available,
+                size_bytes: Some(self.bytes.len() as u64),
+                modified_unix_nanos: None,
+                created_unix_nanos: None,
+                object_identity: None,
+                source_revision: Some(omniview_core::SourceRevision {
+                    scope: "test_snapshot".to_string(),
+                    token: checksum.to_le_bytes().to_vec(),
+                    proves_bytes_unchanged: true,
+                }),
+                capabilities: omniview_core::ResourceStatusCapabilities {
+                    immutable_snapshot: true,
+                    source_revision: true,
+                    ..Default::default()
+                },
+            })
         }
     }
 

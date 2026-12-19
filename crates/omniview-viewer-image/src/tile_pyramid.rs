@@ -57,6 +57,7 @@ pub fn build_cache_stamp(handle: &dyn ResourceHandle) -> String {
         .or_else(|| handle.size_bytes())
         .unwrap_or(0);
     let mtime = stat.and_then(|(_, m)| m).unwrap_or(0);
+    let ctime = obs.as_ref().and_then(|o| o.created_unix_nanos).unwrap_or(0);
     let identity = obs
         .as_ref()
         .and_then(|o| o.object_identity.as_ref())
@@ -83,10 +84,15 @@ pub fn build_cache_stamp(handle: &dyn ResourceHandle) -> String {
         })
         .unwrap_or_default();
     if identity.is_empty() && revision.is_empty() {
-        format!("{}|{sz}|{mtime}", handle.uri().as_str())
+        // Weak evidence (size/mtime only) must never key shared caches or
+        // prefetch reuse: a same-size same-mtime replacement would hit the
+        // old document's tiles. A unique stamp keeps caches session-local.
+        static NEXT_WEAK_STAMP: AtomicU64 = AtomicU64::new(1);
+        let unique = NEXT_WEAK_STAMP.fetch_add(1, Ordering::Relaxed);
+        format!("{}|weak|{unique}", handle.uri().as_str())
     } else {
         format!(
-            "{}|{sz}|{mtime}|{identity}|{revision}",
+            "{}|{sz}|{mtime}|{ctime}|{identity}|{revision}",
             handle.uri().as_str()
         )
     }
@@ -2054,6 +2060,34 @@ mod tests {
                 self.reads.fetch_add(1, Ordering::SeqCst);
                 Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
             }
+
+            fn observe_status(
+                &self,
+                _cancel: &CancelToken,
+            ) -> Result<omniview_core::ResourceObservation, AppError> {
+                let checksum = self.bytes.iter().fold(0xcbf29ce484222325u64, |acc, b| {
+                    (acc ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+                });
+                Ok(omniview_core::ResourceObservation {
+                    scope: omniview_core::ObservationScope::ImmutableSnapshot,
+                    availability: omniview_core::ResourceAvailability::Available,
+                    read_access: omniview_core::ResourceAvailability::Available,
+                    size_bytes: Some(self.bytes.len() as u64),
+                    modified_unix_nanos: None,
+                    created_unix_nanos: None,
+                    object_identity: None,
+                    source_revision: Some(omniview_core::SourceRevision {
+                        scope: "test_snapshot".to_string(),
+                        token: checksum.to_le_bytes().to_vec(),
+                        proves_bytes_unchanged: true,
+                    }),
+                    capabilities: omniview_core::ResourceStatusCapabilities {
+                        immutable_snapshot: true,
+                        source_revision: true,
+                        ..Default::default()
+                    },
+                })
+            }
         }
 
         let img = DynamicImage::new_rgba8(600, 600);
@@ -2616,6 +2650,34 @@ mod tests {
                 self.reads.fetch_add(1, Ordering::SeqCst);
                 Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
             }
+
+            fn observe_status(
+                &self,
+                _cancel: &CancelToken,
+            ) -> Result<omniview_core::ResourceObservation, AppError> {
+                let checksum = self.bytes.iter().fold(0xcbf29ce484222325u64, |acc, b| {
+                    (acc ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+                });
+                Ok(omniview_core::ResourceObservation {
+                    scope: omniview_core::ObservationScope::ImmutableSnapshot,
+                    availability: omniview_core::ResourceAvailability::Available,
+                    read_access: omniview_core::ResourceAvailability::Available,
+                    size_bytes: Some(self.bytes.len() as u64),
+                    modified_unix_nanos: None,
+                    created_unix_nanos: None,
+                    object_identity: None,
+                    source_revision: Some(omniview_core::SourceRevision {
+                        scope: "test_snapshot".to_string(),
+                        token: checksum.to_le_bytes().to_vec(),
+                        proves_bytes_unchanged: true,
+                    }),
+                    capabilities: omniview_core::ResourceStatusCapabilities {
+                        immutable_snapshot: true,
+                        source_revision: true,
+                        ..Default::default()
+                    },
+                })
+            }
         }
 
         let img = DynamicImage::new_rgb8(1200, 1200);
@@ -2709,6 +2771,34 @@ mod tests {
             fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
                 self.reads.fetch_add(1, Ordering::SeqCst);
                 Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+
+            fn observe_status(
+                &self,
+                _cancel: &CancelToken,
+            ) -> Result<omniview_core::ResourceObservation, AppError> {
+                let checksum = self.bytes.iter().fold(0xcbf29ce484222325u64, |acc, b| {
+                    (acc ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+                });
+                Ok(omniview_core::ResourceObservation {
+                    scope: omniview_core::ObservationScope::ImmutableSnapshot,
+                    availability: omniview_core::ResourceAvailability::Available,
+                    read_access: omniview_core::ResourceAvailability::Available,
+                    size_bytes: Some(self.bytes.len() as u64),
+                    modified_unix_nanos: None,
+                    created_unix_nanos: None,
+                    object_identity: None,
+                    source_revision: Some(omniview_core::SourceRevision {
+                        scope: "test_snapshot".to_string(),
+                        token: checksum.to_le_bytes().to_vec(),
+                        proves_bytes_unchanged: true,
+                    }),
+                    capabilities: omniview_core::ResourceStatusCapabilities {
+                        immutable_snapshot: true,
+                        source_revision: true,
+                        ..Default::default()
+                    },
+                })
             }
         }
 
@@ -3045,5 +3135,30 @@ mod tests {
         };
         assert_ne!(build_cache_stamp(&a), build_cache_stamp(&b));
         assert_eq!(build_cache_stamp(&a), build_cache_stamp(&a));
+
+        // Weak evidence (no identity/revision) never produces a reusable
+        // shared-cache key, even for the same handle.
+        struct WeakHandle(ResourceUri);
+        impl ResourceHandle for WeakHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.0
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(4096)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Err(AppError::internal("unused"))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+                Err(AppError::internal("unused"))
+            }
+        }
+        let weak = WeakHandle(ResourceUri::parse("file:///virtual/weak.png").unwrap());
+        assert_ne!(build_cache_stamp(&weak), build_cache_stamp(&weak));
     }
 }

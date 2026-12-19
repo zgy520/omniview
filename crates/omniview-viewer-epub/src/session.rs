@@ -856,7 +856,7 @@ impl EpubViewerSession {
         case_sensitive: bool,
         max_hits: Option<usize>,
         cancel: &CancelToken,
-    ) -> EpubSearchResponse {
+    ) -> Result<EpubSearchResponse, AppError> {
         self.search_with_options(
             query,
             EpubSearchOptions {
@@ -875,7 +875,7 @@ impl EpubViewerSession {
         query: &str,
         opts: EpubSearchOptions,
         cancel: &CancelToken,
-    ) -> EpubSearchResponse {
+    ) -> Result<EpubSearchResponse, AppError> {
         search_epub_book_with_options(
             &self.archive,
             &self.package,
@@ -979,7 +979,7 @@ impl EpubViewerSession {
         args: SearchArgs,
         ctx: &InvokeContext<'_>,
     ) -> Result<EpubSearchResponse, AppError> {
-        Ok(self.search_with_options(
+        self.search_with_options(
             &args.query,
             EpubSearchOptions {
                 case_sensitive: args.case_sensitive,
@@ -989,7 +989,7 @@ impl EpubViewerSession {
                 spine_index: args.spine_index,
             },
             &ctx.cancel,
-        ))
+        )
     }
 
     /// The processed body HTML or publisher CSS of the chapter at `internal_path`, which must be
@@ -1561,10 +1561,13 @@ mod tests {
         assert_eq!(mime, "image/png");
         assert_eq!(res, png_bytes);
 
-        let search = session.search("IHDR", false, None, &omniview_core::CancelToken::new());
+        let search = session
+            .search("IHDR", false, None, &omniview_core::CancelToken::new())
+            .unwrap();
         assert!(search.hits.is_empty());
-        let search_text =
-            session.search("matchable", false, None, &omniview_core::CancelToken::new());
+        let search_text = session
+            .search("matchable", false, None, &omniview_core::CancelToken::new())
+            .unwrap();
         assert_eq!(search_text.hits.len(), 1);
 
         let mut streamed = String::new();
@@ -1613,7 +1616,9 @@ mod tests {
         }
 
         // 2. Search returns UTF-16 offset excluding <rt>/<rp> and standard CFI that resolves cleanly.
-        let search = session.search("beta", false, None, &omniview_core::CancelToken::new());
+        let search = session
+            .search("beta", false, None, &omniview_core::CancelToken::new())
+            .unwrap();
         assert_eq!(search.hits.len(), 1);
         let hit = &search.hits[0];
         // "Alpha " (6) + "日本語" (3) + "🙂" (2) = 11 UTF-16 units

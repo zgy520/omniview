@@ -49,9 +49,17 @@ pub struct EpubArchive {
 
 type EntryFlightGate = Arc<(Mutex<bool>, Condvar)>;
 
+enum ArchiveRef<'a> {
+    Memory(&'a mut ZipArchive<Cursor<Arc<[u8]>>>),
+    Stream(&'a mut ZipArchive<BufReader<Box<dyn ReadSeek + Send>>>),
+}
+
 enum ArchiveKind {
     Memory(ZipArchive<Cursor<Arc<[u8]>>>),
-    Stream(ZipArchive<BufReader<Box<dyn ReadSeek + Send>>>),
+    /// Large EPUBs retain no reader: every entry read reopens through the
+    /// observed handle, so an in-place rewrite cannot be read through a
+    /// resident handle against the old central directory.
+    Stream,
 }
 
 struct EntryLruCache {
@@ -107,12 +115,25 @@ impl EpubArchive {
             .unwrap_or(false);
 
         let mut memory_bytes: Option<Arc<[u8]>> = None;
-        let mut kind = if is_small {
+        let small_bytes = if is_small {
             let mut reader = handle.open_reader()?;
             let mut bytes = Vec::with_capacity(size_hint.unwrap_or(4096) as usize);
+            // Cap the snapshot read: a file that grew past the threshold
+            // between stat and read falls through to the stream path.
             reader
+                .by_ref()
+                .take(SMALL_EPUB_THRESHOLD + 1)
                 .read_to_end(&mut bytes)
                 .map_err(|e| AppError::internal(format!("read epub bytes: {e}")))?;
+            if (bytes.len() as u64) <= SMALL_EPUB_THRESHOLD {
+                Some(bytes)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut kind = if let Some(bytes) = small_bytes {
             // File handle dropped immediately here -> zero Windows file lock!
             let shared: Arc<[u8]> = Arc::from(bytes.into_boxed_slice());
             memory_bytes = Some(Arc::clone(&shared));
@@ -120,15 +141,17 @@ impl EpubArchive {
                 .map_err(|e| AppError::corrupted_document(format!("invalid epub zip: {e}")))?;
             ArchiveKind::Memory(archive)
         } else {
-            let seeker = handle.open_seekable_reader()?;
-            let archive = ZipArchive::new(BufReader::with_capacity(64 * 1024, seeker))
-                .map_err(|e| AppError::corrupted_document(format!("invalid epub zip: {e}")))?;
-            ArchiveKind::Stream(archive)
+            ArchiveKind::Stream
         };
 
         let entries = match &mut kind {
             ArchiveKind::Memory(z) => validate_and_collect_names(z)?,
-            ArchiveKind::Stream(z) => validate_and_collect_names(z)?,
+            ArchiveKind::Stream => {
+                let seeker = handle.open_seekable_reader()?;
+                let mut archive = ZipArchive::new(BufReader::with_capacity(64 * 1024, seeker))
+                    .map_err(|e| AppError::corrupted_document(format!("invalid epub zip: {e}")))?;
+                validate_and_collect_names(&mut archive)?
+            }
         };
         let mut index_exact: HashMap<String, String> = HashMap::with_capacity(entries.len());
         let mut first_index: HashMap<String, usize> = HashMap::with_capacity(entries.len());
@@ -208,25 +231,31 @@ impl EpubArchive {
     /// reads do not queue behind one long inflate holding the whole lock.
     fn with_archive<T>(
         &self,
-        f: impl FnOnce(&mut ArchiveKind) -> Result<T, AppError>,
+        f: impl FnOnce(ArchiveRef<'_>) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
+        // Stream archives are never retained: reopen through the observed
+        // handle for every read so replacement/in-place rewrite is checked
+        // against the adopted baseline instead of read via a resident file.
+        if self.memory_bytes.is_none() {
+            let seeker = self.handle.open_seekable_reader()?;
+            let mut archive = ZipArchive::new(BufReader::with_capacity(64 * 1024, seeker))
+                .map_err(|e| AppError::corrupted_document(format!("invalid epub zip: {e}")))?;
+            return f(ArchiveRef::Stream(&mut archive));
+        }
         match self.inner.try_lock() {
-            Ok(mut guard) => f(&mut guard),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => f(&mut poisoned.into_inner()),
+            Ok(mut guard) => match &mut *guard {
+                ArchiveKind::Memory(z) => f(ArchiveRef::Memory(z)),
+                ArchiveKind::Stream => unreachable!("stream archives are not retained"),
+            },
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => match &mut *poisoned.into_inner() {
+                ArchiveKind::Memory(z) => f(ArchiveRef::Memory(z)),
+                ArchiveKind::Stream => unreachable!("stream archives are not retained"),
+            },
             Err(std::sync::TryLockError::WouldBlock) => {
-                let mut fresh = if let Some(bytes) = &self.memory_bytes {
-                    ArchiveKind::Memory(ZipArchive::new(Cursor::new(Arc::clone(bytes))).map_err(
-                        |e| AppError::corrupted_document(format!("invalid epub zip: {e}")),
-                    )?)
-                } else {
-                    let seeker = self.handle.open_seekable_reader()?;
-                    ArchiveKind::Stream(
-                        ZipArchive::new(BufReader::with_capacity(64 * 1024, seeker)).map_err(
-                            |e| AppError::corrupted_document(format!("invalid epub zip: {e}")),
-                        )?,
-                    )
-                };
-                f(&mut fresh)
+                let bytes = self.memory_bytes.as_ref().expect("memory archive");
+                let mut fresh = ZipArchive::new(Cursor::new(Arc::clone(bytes)))
+                    .map_err(|e| AppError::corrupted_document(format!("invalid epub zip: {e}")))?;
+                f(ArchiveRef::Memory(&mut fresh))
             }
         }
     }
@@ -249,12 +278,12 @@ impl EpubArchive {
         let size = self
             .with_archive(|kind| {
                 Ok(match kind {
-                    ArchiveKind::Memory(z) => z
+                    ArchiveRef::Memory(z) => z
                         .by_index_raw(entry_idx)
                         .ok()
                         .map(|f| f.size())
                         .unwrap_or(0),
-                    ArchiveKind::Stream(z) => z
+                    ArchiveRef::Stream(z) => z
                         .by_index_raw(entry_idx)
                         .ok()
                         .map(|f| f.size())
@@ -314,8 +343,8 @@ impl EpubArchive {
             }
         }
         self.with_archive(|kind| match kind {
-            ArchiveKind::Memory(z) => read_zip_entry_prefix(z, entry_idx, &actual_name, limit),
-            ArchiveKind::Stream(z) => read_zip_entry_prefix(z, entry_idx, &actual_name, limit),
+            ArchiveRef::Memory(z) => read_zip_entry_prefix(z, entry_idx, &actual_name, limit),
+            ArchiveRef::Stream(z) => read_zip_entry_prefix(z, entry_idx, &actual_name, limit),
         })
     }
 
@@ -426,8 +455,8 @@ impl EpubArchive {
         };
 
         let bytes = match self.with_archive(|kind| match kind {
-            ArchiveKind::Memory(z) => read_zip_entry(z, entry_idx, &actual_name, max_bytes),
-            ArchiveKind::Stream(z) => read_zip_entry(z, entry_idx, &actual_name, max_bytes),
+            ArchiveRef::Memory(z) => read_zip_entry(z, entry_idx, &actual_name, max_bytes),
+            ArchiveRef::Stream(z) => read_zip_entry(z, entry_idx, &actual_name, max_bytes),
         }) {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -515,6 +544,10 @@ fn read_zip_entry<R: Read + Seek>(
     let entry = archive
         .by_index(index)
         .map_err(|_| AppError::file_not_found(name))?;
+    if entry.name() != name {
+        // Central directory no longer matches the adopted index.
+        return Err(AppError::resource_status_error("source_changed", true));
+    }
     if entry.size() > max_bytes {
         return Err(AppError::corrupted_document(format!(
             "epub entry {name} exceeds size cap"
@@ -551,6 +584,9 @@ fn read_zip_entry_prefix<R: Read + Seek>(
     let entry = archive
         .by_index(index)
         .map_err(|_| AppError::file_not_found(name))?;
+    if entry.name() != name {
+        return Err(AppError::resource_status_error("source_changed", true));
+    }
     let mut out = Vec::with_capacity(limit.min(entry.size() as usize));
     entry
         .take(limit as u64)
@@ -1001,5 +1037,111 @@ mod tests {
         };
         assert!(t1.join().unwrap().is_err());
         assert!(t2.join().unwrap().is_err());
+    }
+    #[test]
+    fn large_epub_reopens_observed_and_rejects_replacement_for_uncached_entry() {
+        use omniview_core::{
+            CancelToken, ObjectIdentity, ObservationScope, ResourceAvailability,
+            ResourceObservation, ResourceStatusCapabilities, ResourceUri,
+        };
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        struct State {
+            bytes: Vec<u8>,
+            identity: Vec<u8>,
+        }
+        struct Handle {
+            uri: ResourceUri,
+            inner: Mutex<State>,
+        }
+        impl ResourceHandle for Handle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.inner.lock().unwrap().bytes.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(
+                    self.inner.lock().unwrap().bytes.clone(),
+                )))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(
+                    self.inner.lock().unwrap().bytes.clone(),
+                )))
+            }
+            fn observe_status(
+                &self,
+                _cancel: &CancelToken,
+            ) -> Result<ResourceObservation, AppError> {
+                let st = self.inner.lock().unwrap();
+                Ok(ResourceObservation {
+                    scope: ObservationScope::OpenedObject,
+                    availability: ResourceAvailability::Available,
+                    read_access: ResourceAvailability::Available,
+                    size_bytes: Some(st.bytes.len() as u64),
+                    modified_unix_nanos: Some(5000),
+                    created_unix_nanos: Some(100),
+                    object_identity: Some(ObjectIdentity {
+                        scope: "win32_file_id".to_string(),
+                        key: st.identity.clone(),
+                    }),
+                    source_revision: None,
+                    capabilities: ResourceStatusCapabilities {
+                        live_stat: true,
+                        object_identity: true,
+                        ..Default::default()
+                    },
+                })
+            }
+            fn open_seekable_reader_observed(
+                &self,
+                cancel: &CancelToken,
+            ) -> Result<(Box<dyn ReadSeek + Send>, ResourceObservation), AppError> {
+                Ok((self.open_seekable_reader()?, self.observe_status(cancel)?))
+            }
+        }
+
+        let build = |chapter: &[u8]| {
+            let mut buf = Vec::new();
+            {
+                let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+                let stored =
+                    SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+                w.start_file("Text/ch1.xhtml", stored).unwrap();
+                w.write_all(chapter).unwrap();
+                w.start_file("Text/ch2.xhtml", stored).unwrap();
+                w.write_all(b"<p>two</p>").unwrap();
+                w.start_file("Images/big.bin", stored).unwrap();
+                w.write_all(&vec![0u8; 5 * 1024 * 1024]).unwrap();
+                w.finish().unwrap();
+            }
+            buf
+        };
+        let handle = Arc::new(Handle {
+            uri: ResourceUri::parse("file:///virtual/book.epub").unwrap(),
+            inner: Mutex::new(State {
+                bytes: build(b"<p>one</p>"),
+                identity: vec![1],
+            }),
+        });
+        let archive = EpubArchive::open(handle.clone()).unwrap();
+        assert_eq!(archive.read_entry("Text/ch1.xhtml").unwrap(), b"<p>one</p>");
+
+        // Same-size, same-mtime rename-over: cached chapter stays readable,
+        // uncached chapter must fail closed instead of mixing generations.
+        {
+            let mut st = handle.inner.lock().unwrap();
+            st.bytes = build(b"<p>ONE</p>");
+            st.identity = vec![2];
+        }
+        assert_eq!(archive.read_entry("Text/ch1.xhtml").unwrap(), b"<p>one</p>");
+        let err = archive.read_entry("Text/ch2.xhtml").unwrap_err();
+        assert_eq!(err.params["reason"], "source_changed");
     }
 }

@@ -3,7 +3,7 @@ use crate::cfi::{format_epub_cfi_offset, format_standard_cfis_for_block_offsets}
 use crate::opf::EpubPackage;
 use crate::sanitize::sanitize_chapter_html;
 use memchr::memmem;
-use omniview_core::CancelToken;
+use omniview_core::{AppError, CancelToken};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -433,7 +433,7 @@ pub fn search_epub_book(
     case_sensitive: bool,
     max_hits: Option<usize>,
     cancel: &CancelToken,
-) -> EpubSearchResponse {
+) -> Result<EpubSearchResponse, AppError> {
     search_epub_book_cached(
         archive,
         package,
@@ -453,7 +453,7 @@ pub fn search_epub_book_cached(
     case_sensitive: bool,
     max_hits: Option<usize>,
     cancel: &CancelToken,
-) -> EpubSearchResponse {
+) -> Result<EpubSearchResponse, AppError> {
     search_epub_book_with_options(
         archive,
         package,
@@ -477,17 +477,17 @@ pub fn search_epub_book_with_options(
     query: &str,
     opts: EpubSearchOptions,
     cancel: &CancelToken,
-) -> EpubSearchResponse {
+) -> Result<EpubSearchResponse, AppError> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return EpubSearchResponse {
+        return Ok(EpubSearchResponse {
             hits: Vec::new(),
             truncated: false,
             total_hits: 0,
             scanned_chapters: 0,
             cancelled: false,
             regex_invalid: false,
-        };
+        });
     }
 
     let compiled_regex: Option<Regex> = if opts.use_regex {
@@ -498,14 +498,14 @@ pub fn search_epub_book_with_options(
         {
             Ok(re) => Some(re),
             Err(_) => {
-                return EpubSearchResponse {
+                return Ok(EpubSearchResponse {
                     hits: Vec::new(),
                     truncated: false,
                     total_hits: 0,
                     scanned_chapters: 0,
                     cancelled: false,
                     regex_invalid: true,
-                };
+                });
             }
         }
     } else {
@@ -552,8 +552,10 @@ pub fn search_epub_book_with_options(
         let blocks: Arc<Vec<(usize, String)>> = match cached_blocks {
             Some(hit) => hit,
             None => {
-                let Ok(raw_bytes) = archive.read_entry_arc(&spine_item.href) else {
-                    continue;
+                let raw_bytes = match archive.read_entry_arc(&spine_item.href) {
+                    Ok(bytes) => bytes,
+                    Err(err) if is_blocked_source_error(&err) => return Err(err),
+                    Err(_) => continue,
                 };
                 let raw_text = decode_text_bytes(&raw_bytes);
                 let sanitized = sanitize_chapter_html(&raw_text, &spine_item.href);
@@ -748,14 +750,21 @@ pub fn search_epub_book_with_options(
         }
     }
 
-    EpubSearchResponse {
+    Ok(EpubSearchResponse {
         truncated: total_hits > hits.len(),
         total_hits,
         hits,
         scanned_chapters,
         cancelled,
         regex_invalid: false,
-    }
+    })
+}
+
+pub(crate) fn is_blocked_source_error(err: &AppError) -> bool {
+    matches!(
+        err.params.get("reason").and_then(|v| v.as_str()),
+        Some("source_changed" | "missing" | "sharing_violation" | "access_denied")
+    )
 }
 
 fn find_regex_matches_in_text(text: &str, re: &Regex, whole_word: bool) -> Vec<(usize, usize)> {
@@ -1298,12 +1307,14 @@ mod tests {
             false,
             None,
             &cancel,
-        );
+        )
+        .unwrap();
         assert_eq!(first.hits.len(), 1);
         assert_eq!(cache.len(), 1);
 
         let second =
-            search_epub_book_cached(&archive, &pkg, Some(&cache), "fast", false, None, &cancel);
+            search_epub_book_cached(&archive, &pkg, Some(&cache), "fast", false, None, &cancel)
+                .unwrap();
         assert_eq!(second.hits.len(), 1);
         assert_eq!(cache.len(), 1);
 
@@ -1321,7 +1332,8 @@ mod tests {
                 spine_index: Some(0),
             },
             &cancel,
-        );
+        )
+        .unwrap();
         assert_eq!(whole_miss.hits.len(), 0);
 
         let whole_hit = search_epub_book_with_options(
@@ -1337,7 +1349,8 @@ mod tests {
                 spine_index: Some(0),
             },
             &cancel,
-        );
+        )
+        .unwrap();
         assert_eq!(whole_hit.hits.len(), 1);
 
         let regex_hit = search_epub_book_with_options(
@@ -1353,7 +1366,8 @@ mod tests {
                 spine_index: Some(0),
             },
             &cancel,
-        );
+        )
+        .unwrap();
         assert!(!regex_hit.regex_invalid);
         assert_eq!(regex_hit.hits.len(), 1);
         assert_eq!(regex_hit.hits[0].match_text, "Rust programming");
@@ -1371,7 +1385,8 @@ mod tests {
                 spine_index: Some(0),
             },
             &cancel,
-        );
+        )
+        .unwrap();
         assert!(bad_regex.regex_invalid);
         assert_eq!(bad_regex.hits.len(), 0);
     }
@@ -1531,17 +1546,17 @@ world</p><p data-ov-block="1"><td>苹果</td><td>香蕉</td></p>"#;
         };
         let cancel = CancelToken::new();
         // Exactly at cap: not truncated, total reported.
-        let exact = search_epub_book(&archive, &pkg, "alpha", false, Some(3), &cancel);
+        let exact = search_epub_book(&archive, &pkg, "alpha", false, Some(3), &cancel).unwrap();
         assert_eq!(exact.hits.len(), 3);
         assert_eq!(exact.total_hits, 3);
         assert!(!exact.truncated);
         // Below cap: truncated with the true total.
-        let capped = search_epub_book(&archive, &pkg, "alpha", false, Some(2), &cancel);
+        let capped = search_epub_book(&archive, &pkg, "alpha", false, Some(2), &cancel).unwrap();
         assert_eq!(capped.hits.len(), 2);
         assert_eq!(capped.total_hits, 3);
         assert!(capped.truncated);
         // Phrase spanning the block boundary.
-        let cross = search_epub_book(&archive, &pkg, "alpha gamma", false, None, &cancel);
+        let cross = search_epub_book(&archive, &pkg, "alpha gamma", false, None, &cancel).unwrap();
         assert_eq!(cross.total_hits, 1);
         assert_eq!(cross.hits[0].block_index, 0);
         assert_eq!(cross.hits[0].match_text, "alpha gamma");

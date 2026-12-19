@@ -506,6 +506,33 @@ mod tests {
         fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
             Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
         }
+        fn observe_status(
+            &self,
+            _cancel: &CancelToken,
+        ) -> Result<omniview_core::ResourceObservation, AppError> {
+            let checksum = self.bytes.iter().fold(0xcbf29ce484222325u64, |acc, b| {
+                (acc ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+            });
+            Ok(omniview_core::ResourceObservation {
+                scope: omniview_core::ObservationScope::ImmutableSnapshot,
+                availability: omniview_core::ResourceAvailability::Available,
+                read_access: omniview_core::ResourceAvailability::Available,
+                size_bytes: Some(self.bytes.len() as u64),
+                modified_unix_nanos: None,
+                created_unix_nanos: None,
+                object_identity: None,
+                source_revision: Some(omniview_core::SourceRevision {
+                    scope: "test_snapshot".to_string(),
+                    token: checksum.to_le_bytes().to_vec(),
+                    proves_bytes_unchanged: true,
+                }),
+                capabilities: omniview_core::ResourceStatusCapabilities {
+                    immutable_snapshot: true,
+                    source_revision: true,
+                    ..Default::default()
+                },
+            })
+        }
     }
 
     #[test]

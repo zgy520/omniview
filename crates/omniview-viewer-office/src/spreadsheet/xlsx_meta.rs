@@ -226,33 +226,51 @@ impl WorkbookMeta {
         })
     }
 
-    pub fn load_sheet_meta(&self, resource: &dyn ResourceHandle, sheet_name: &str) -> SheetXmlMeta {
+    pub fn load_sheet_meta(
+        &self,
+        resource: &dyn ResourceHandle,
+        sheet_name: &str,
+    ) -> Result<SheetXmlMeta, AppError> {
         let Some(entry) = self.sheets.get(sheet_name) else {
-            return SheetXmlMeta::default();
+            return Ok(SheetXmlMeta::default());
         };
-        let Ok(reader) = resource.open_seekable_reader() else {
-            return SheetXmlMeta::default();
+        let reader = match resource.open_seekable_reader() {
+            Ok(reader) => reader,
+            Err(err) if super::is_blocked_source_error(&err) => return Err(err),
+            Err(_) => return Ok(SheetXmlMeta::default()),
         };
         let Ok(mut archive) = ZipArchive::new(BufReader::new(BoxedReadSeek(reader))) else {
-            return SheetXmlMeta::default();
+            return Ok(SheetXmlMeta::default());
         };
         let Ok(xml) = read_zip_text_limited(&mut archive, &entry.path, MAX_SINGLE_ENTRY_BYTES)
         else {
-            return SheetXmlMeta {
+            return Ok(SheetXmlMeta {
                 styles_truncated: true,
                 ..SheetXmlMeta::default()
-            };
+            });
         };
-        parse_sheet_xml_meta(&xml)
+        Ok(parse_sheet_xml_meta(&xml))
     }
 }
 
 impl WorkbookMeta {
-    pub fn sheet_entry_size(&self, resource: &dyn ResourceHandle, sheet_name: &str) -> Option<u64> {
-        let entry = self.sheets.get(sheet_name)?;
-        let reader = resource.open_seekable_reader().ok()?;
-        let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader))).ok()?;
-        archive.by_name(&entry.path).ok().map(|f| f.size())
+    pub fn sheet_entry_size(
+        &self,
+        resource: &dyn ResourceHandle,
+        sheet_name: &str,
+    ) -> Result<Option<u64>, AppError> {
+        let Some(entry) = self.sheets.get(sheet_name) else {
+            return Ok(None);
+        };
+        let reader = match resource.open_seekable_reader() {
+            Ok(reader) => reader,
+            Err(err) if super::is_blocked_source_error(&err) => return Err(err),
+            Err(_) => return Ok(None),
+        };
+        let Ok(mut archive) = ZipArchive::new(BufReader::new(BoxedReadSeek(reader))) else {
+            return Ok(None);
+        };
+        Ok(archive.by_name(&entry.path).ok().map(|f| f.size()))
     }
 }
 
