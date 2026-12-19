@@ -3,6 +3,7 @@ import type { ResourceAvailability, ResourceStatus } from '../generated/core';
 import { docClient } from '../services/docClient';
 import {
   getExternalChangeOwners,
+  publishResourceStatus,
   subscribeResourceStatus,
   subscribeSourceChangedBlocked,
   type BlockedSourceReason,
@@ -77,12 +78,10 @@ export function classifyExternalChange(
   if (status.change === 'replaced') return 'replaced';
   if (status.change === 'modified') return 'modified';
   if (blockedRead) {
-    // A transient missing/lock/permission block that has already recovered
-    // to an observed-unchanged source must not leave a false banner. A
-    // source_changed block with weak evidence remains blocked.
+    // An image decode failure has no structured source reason. Do not
+    // attribute it to a changed file when the probe sees no such change.
     if (
-      status.change === 'no_change_observed' &&
-      blockedReason !== null &&
+      (status.change === 'no_change_observed' || status.change === 'metadata_changed') &&
       blockedReason !== 'source_changed'
     ) {
       return null;
@@ -325,6 +324,7 @@ export function useExternalChangeMonitor({
           const effectiveBlocked = probe.hasBlocked || pendingBlockedRef.current.has(docId);
           pendingBlockedRef.current.delete(docId);
           applyStatus(status, effectiveReason, effectiveBlocked);
+          publishResourceStatus(status, 'monitor');
           if (probe.dirty) {
             checkDocRef.current(docId, { force: true });
           }
@@ -335,7 +335,7 @@ export function useExternalChangeMonitor({
           }
           // Probe failure retains blocked intent and never fabricates a
           // missing/modified alert or alters the baseline.
-          if (probe.hasBlocked) {
+          if (probe.hasBlocked && latestReqByDocRef.current.get(docId) === requestId) {
             pendingBlockedRef.current.set(docId, probe.blockedReason);
           }
         });
@@ -362,6 +362,13 @@ export function useExternalChangeMonitor({
     }
     for (const docId of Array.from(pendingBlockedRef.current.keys())) {
       if (!openIds.has(docId)) pendingBlockedRef.current.delete(docId);
+    }
+    for (const docId of lastProbeStartedRef.current.keys()) {
+      if (openIds.has(docId)) continue;
+      lastProbeStartedRef.current.delete(docId);
+      latestReqByDocRef.current.delete(docId);
+      window.clearTimeout(cooldownTimersRef.current.get(docId));
+      cooldownTimersRef.current.delete(docId);
     }
     const visibleIds = new Set(visible.map((tb) => tb.doc_id));
     for (const docId of Array.from(inFlightRef.current.keys())) {
@@ -407,7 +414,8 @@ export function useExternalChangeMonitor({
 
   // Properties re-check publishes its observation so banner and panel agree.
   useEffect(() => {
-    return subscribeResourceStatus((status) => {
+    return subscribeResourceStatus((status, origin) => {
+      if (origin === 'monitor') return;
       if (!visibleTabsRef.current.some((tb) => tb.doc_id === status.doc_id)) return;
       // A fresher properties observation supersedes any in-flight probe.
       cancelProbe(status.doc_id);

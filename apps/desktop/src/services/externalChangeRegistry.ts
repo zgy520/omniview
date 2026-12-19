@@ -30,7 +30,8 @@ const ownerMap = new Map<number, Map<ExternalChangeOwner, Set<symbol>>>();
 const blockedListeners = new Set<
   (docId: number, reason: BlockedSourceReason | null) => void
 >();
-const statusListeners = new Set<(status: ResourceStatus) => void>();
+type StatusOrigin = 'properties' | 'monitor';
+const statusListeners = new Set<(status: ResourceStatus, origin: StatusOrigin) => void>();
 
 export interface TextTailPollNotice {
   kind: 'unchanged' | 'appended' | 'truncated' | 'rotated';
@@ -132,13 +133,12 @@ export function subscribeSourceChangedBlocked(
   };
 }
 
-/** Publishes a status observation made elsewhere (properties re-check). */
-export function publishResourceStatus(status: ResourceStatus): void {
-  for (const listener of statusListeners) listener(status);
+export function publishResourceStatus(status: ResourceStatus, origin: StatusOrigin = 'properties'): void {
+  for (const listener of statusListeners) listener(status, origin);
 }
 
 export function subscribeResourceStatus(
-  listener: (status: ResourceStatus) => void,
+  listener: (status: ResourceStatus, origin: StatusOrigin) => void,
 ): () => void {
   statusListeners.add(listener);
   return () => {

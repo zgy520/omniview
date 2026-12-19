@@ -197,7 +197,7 @@ describe('DocumentPropertiesModal (FILE-03)', () => {
   });
 
   it('shows a canonical hash confirmed after the viewer mounted and unknown text encoding', async () => {
-    const tab = makeTab({ doc_id: 88, canonical_key: null });
+    const tab = makeTab({ doc_id: 88, canonical_key: 'blake3:unverified' });
     useAppStore.setState({ tabs: [tab] });
     vi.spyOn(docClient, 'docGetResourceStatus').mockResolvedValue(makeStatus({ doc_id: 88 }));
     vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
@@ -205,6 +205,7 @@ describe('DocumentPropertiesModal (FILE-03)', () => {
     render(<DocumentPropertiesModal open tab={tab} encoding={null} onClose={vi.fn()} />);
     const baseline = screen.getByTestId('doc-properties-baseline');
     expect(within(baseline).getByText('properties.encoding')).toBeInTheDocument();
+    expect(within(baseline).queryByText('blake3:unverified')).not.toBeInTheDocument();
     expect(within(baseline).queryByText('blake3:confirmed')).not.toBeInTheDocument();
 
     act(() => {

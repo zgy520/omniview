@@ -145,6 +145,7 @@ pub struct XfNumFmt {
 pub struct SheetInfoEntry {
     pub path: String,
     pub hidden: bool,
+    size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -191,20 +192,17 @@ impl WorkbookMeta {
         }
 
         let mut reasons: BTreeSet<String> = validation.complex_reasons.into_iter().collect();
-        for i in 0..archive.len() {
-            if let Ok(entry) = archive.by_index(i) {
-                let name = entry.name();
-                if name.starts_with("xl/charts/") {
-                    reasons.insert("charts".to_string());
-                } else if name.starts_with("xl/comments")
-                    || name.starts_with("xl/threadedComments/")
-                {
-                    reasons.insert("comments".to_string());
-                } else if name.starts_with("xl/pivotTables/") {
-                    reasons.insert("pivot_tables".to_string());
-                } else if name.starts_with("xl/revisions/") {
-                    reasons.insert("tracked_changes".to_string());
-                }
+        // Structural validation already visited each entry. Inspect the
+        // directory names without seeking back through every local header.
+        for name in archive.file_names() {
+            if name.starts_with("xl/charts/") {
+                reasons.insert("charts".to_string());
+            } else if name.starts_with("xl/comments") || name.starts_with("xl/threadedComments/") {
+                reasons.insert("comments".to_string());
+            } else if name.starts_with("xl/pivotTables/") {
+                reasons.insert("pivot_tables".to_string());
+            } else if name.starts_with("xl/revisions/") {
+                reasons.insert("tracked_changes".to_string());
             }
         }
 
@@ -254,23 +252,8 @@ impl WorkbookMeta {
 }
 
 impl WorkbookMeta {
-    pub fn sheet_entry_size(
-        &self,
-        resource: &dyn ResourceHandle,
-        sheet_name: &str,
-    ) -> Result<Option<u64>, AppError> {
-        let Some(entry) = self.sheets.get(sheet_name) else {
-            return Ok(None);
-        };
-        let reader = match resource.open_seekable_reader() {
-            Ok(reader) => reader,
-            Err(err) if super::is_blocked_source_error(&err) => return Err(err),
-            Err(_) => return Ok(None),
-        };
-        let Ok(mut archive) = ZipArchive::new(BufReader::new(BoxedReadSeek(reader))) else {
-            return Ok(None);
-        };
-        Ok(archive.by_name(&entry.path).ok().map(|f| f.size()))
+    pub fn sheet_entry_size(&self, sheet_name: &str) -> Option<u64> {
+        self.sheets.get(sheet_name)?.size
     }
 }
 
@@ -331,6 +314,7 @@ fn parse_workbook_sheets<R: std::io::Read + std::io::Seek>(
                     SheetInfoEntry {
                         path: path.clone(),
                         hidden,
+                        size: archive.by_name(path).ok().map(|file| file.size()),
                     },
                 );
             }

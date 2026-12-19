@@ -2,7 +2,7 @@ use omniview_core::{
     new_device_id, AppError, EngineEvent, EventSink, FormFactor, ObjectIdentity, PlatformHost,
     PlatformKind, PluginPolicy, ResourceUri, TextCollator, VfsProvider,
 };
-use omniview_vfs::uri_from_local_path;
+use omniview_vfs::{local_fs::win_file_object_identity, uri_from_local_path};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -236,68 +236,6 @@ impl EventSink for TauriEventSink {
     fn emit(&self, event: EngineEvent) {
         let _ = self.app.emit(crate::state::EVENT_ENGINE_EVENT, event);
     }
-}
-
-#[cfg(windows)]
-fn win_file_object_identity(file: &std::fs::File) -> Option<ObjectIdentity> {
-    use std::os::windows::io::AsRawHandle;
-
-    #[repr(C)]
-    struct FileTime {
-        low: u32,
-        high: u32,
-    }
-
-    #[repr(C)]
-    struct ByHandleFileInformation {
-        file_attributes: u32,
-        creation_time: FileTime,
-        last_access_time: FileTime,
-        last_write_time: FileTime,
-        volume_serial_number: u32,
-        file_size_high: u32,
-        file_size_low: u32,
-        number_of_links: u32,
-        file_index_high: u32,
-        file_index_low: u32,
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetFileInformationByHandle(
-            file: *mut std::ffi::c_void,
-            info: *mut ByHandleFileInformation,
-        ) -> i32;
-    }
-
-    let raw = file.as_raw_handle();
-    if raw.is_null() {
-        return None;
-    }
-    let info = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
-        let ok = unsafe { GetFileInformationByHandle(raw, info.as_mut_ptr()) };
-        if ok == 0 {
-            return None;
-        }
-        Some(unsafe { info.assume_init() })
-    }))
-    .ok()
-    .flatten()?;
-
-    let mut key = Vec::with_capacity(12);
-    key.extend_from_slice(&info.volume_serial_number.to_le_bytes());
-    key.extend_from_slice(&info.file_index_high.to_le_bytes());
-    key.extend_from_slice(&info.file_index_low.to_le_bytes());
-    Some(ObjectIdentity {
-        scope: "win32_file_id".to_string(),
-        key,
-    })
-}
-
-#[cfg(not(windows))]
-fn win_file_object_identity(_file: &std::fs::File) -> Option<ObjectIdentity> {
-    None
 }
 
 /// Non-destructively copies existing data files from the legacy `com.omniview.app` directory

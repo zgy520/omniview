@@ -14,6 +14,7 @@ import {
   getExternalChangeOwners,
   notifySourceChangedBlocked,
   publishResourceStatus,
+  subscribeResourceStatus,
   registerExternalChangeOwner,
   resetExternalChangeRegistryForTests,
   subscribeSourceChangedBlocked,
@@ -209,6 +210,9 @@ describe('externalChangeMonitor (FILE-02)', () => {
       ),
     ).toBeNull();
 
+    expect(classifyExternalChange(makeStatus({ change: 'no_change_observed' }), true, null)).toBeNull();
+    expect(classifyExternalChange(makeStatus({ change: 'no_change_observed' }), true, null, 'source_changed')).toBe('blocked');
+
     // Ordinary modification defers to active Tail or Markdown refresh to prevent double-handling.
     expect(classifyExternalChange(makeStatus({ change: 'modified' }), false, 'tail')).toBeNull();
     expect(
@@ -249,6 +253,8 @@ describe('externalChangeMonitor (FILE-02)', () => {
 
     render(<MonitorHarness activeDocId={1} tabs={[tab1]} onReloadTab={onReloadTab} />);
 
+    const observe = vi.fn();
+    const unsubscribe = subscribeResourceStatus(observe);
     // Initial tab check + rapid focus + visibilitychange must coalesce to one in-flight request.
     fireEvent.focus(window);
     fireEvent(document, new Event('visibilitychange'));
@@ -264,6 +270,9 @@ describe('externalChangeMonitor (FILE-02)', () => {
         'modified',
       );
     });
+
+    expect(observe).toHaveBeenCalledExactlyOnceWith(currentStatus, 'monitor');
+    unsubscribe();
 
     // Reload failure keeps the banner visible and marks reload failed.
     fireEvent.click(screen.getByTestId('external-change-reload-btn'));

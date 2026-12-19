@@ -2114,6 +2114,7 @@ export function TextViewer({
   const adaptiveCaps = useMemo(
     () =>
       resolveTextAdaptiveCapabilities({
+        compressed,
         mimeOrExt: textExt,
         title: innerName,
         info,
@@ -2129,6 +2130,7 @@ export function TextViewer({
         hasSearchHits: searchFilter.searchHits.length > 0,
       }),
     [
+      compressed,
       textExt,
       innerName,
       info,

@@ -76,7 +76,7 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
     expect(r0.rows[2][0]).toBe('3.5');
     expect(r0.rows[2][1]).toBe('');
     expect(r0.rows[2][2]).toBe('');
-    expect(r0.rows[2][3]).toContain('Div0');
+    expect(r0.rows[2][3]).toBe('#DIV/0!');
 
     const sub = await officeClient.officeSheetRange(doc.doc_id, 0, 1, 1, 1, 2);
     expect(sub.row_start).toBe(1);

@@ -78,9 +78,10 @@ export function DocumentPropertiesModal({
   // The viewer keeps its mount-time tab snapshot, while the background hash
   // confirms the canonical key in the store afterwards. Read that one field
   // live so a known hash is not still shown as unknown.
-  const confirmedCanonicalKey = useAppStore(
-    (s) => s.tabs.find((candidate) => candidate.doc_id === tab.doc_id)?.canonical_key ?? null,
-  );
+  const confirmedCanonicalKey = useAppStore((s) => {
+    const current = s.tabs.find((candidate) => candidate.doc_id === tab.doc_id) ?? tab;
+    return current.identity_verified ? current.canonical_key : null;
+  });
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const activeReqRef = useRef<{ docId: number; requestId: number } | null>(null);
@@ -237,7 +238,7 @@ export function DocumentPropertiesModal({
     },
     {
       label: t('properties.canonical_hash'),
-      value: confirmedCanonicalKey || tab.canonical_key || unknown,
+      value: confirmedCanonicalKey || unknown,
     },
   ];
 

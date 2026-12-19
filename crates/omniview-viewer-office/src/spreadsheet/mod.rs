@@ -651,7 +651,7 @@ impl SpreadsheetDoc {
         let formula_failure_is_reported = matches!(workbook, Sheets::Xlsx(_));
 
         // Eagerly validate & measure sheet 0 so corrupted sheets fail before Recent Files entry.
-        if let Some(size) = wb_meta.sheet_entry_size(resource.as_ref(), &sheet_names[0])? {
+        if let Some(size) = wb_meta.sheet_entry_size(&sheet_names[0]) {
             if size > MAX_SHEET_XML_BYTES {
                 return Err(sheet_too_large());
             }
@@ -789,10 +789,7 @@ impl SpreadsheetDoc {
             return Err(AppError::internal("sheet search cancelled"));
         }
 
-        if let Some(size) = self
-            .wb_meta
-            .sheet_entry_size(self.resource.as_ref(), &name)?
-        {
+        if let Some(size) = self.wb_meta.sheet_entry_size(&name) {
             if size > MAX_SHEET_XML_BYTES {
                 return Err(sheet_too_large());
             }
@@ -1452,8 +1449,7 @@ impl SpreadsheetDoc {
                     // display value, the returned preview is capped.
                     const MAX_HIT_VALUE_CHARS: usize = 512;
                     let value = if text.chars().count() > MAX_HIT_VALUE_CHARS {
-                        let mut preview: String =
-                            text.chars().take(MAX_HIT_VALUE_CHARS).collect();
+                        let mut preview: String = text.chars().take(MAX_HIT_VALUE_CHARS).collect();
                         preview.push('…');
                         preview
                     } else {
@@ -1470,6 +1466,8 @@ impl SpreadsheetDoc {
             }
         }
 
+        // A long scan may race a replacement even when the sheet was cached.
+        drop(self.resource.open_seekable_reader_observed(cancel)?);
         Ok(SheetSearchResponse {
             hits,
             total_hits,

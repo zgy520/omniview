@@ -119,6 +119,19 @@ impl ResourceBaseline {
     }
 }
 
+/// Only comparable, conflicting facts abort an open. Missing optional
+/// evidence still prevents a stable baseline in `from_open`.
+pub(super) fn open_observations_conflict(a: &ResourceObservation, b: &ResourceObservation) -> bool {
+    if !observation_is_live(a) || !observation_is_live(b) {
+        return false;
+    }
+    matches!((&a.object_identity, &b.object_identity), (Some(x), Some(y)) if x.same_object(y) == Some(false))
+        || matches!((&a.source_revision, &b.source_revision), (Some(x), Some(y)) if x.same_content(y) == Some(false))
+        || matches!((a.size_bytes, b.size_bytes), (Some(x), Some(y)) if x != y)
+        || matches!((a.modified_unix_nanos, b.modified_unix_nanos), (Some(x), Some(y)) if x != y)
+        || matches!((a.created_unix_nanos, b.created_unix_nanos), (Some(x), Some(y)) if x != y)
+}
+
 /// Strict observation consistency: missing evidence is not agreement.
 /// Identity/revision present on either side must be comparable and equal;
 /// size must be known and equal; timestamps must agree in presence and value.
@@ -391,20 +404,21 @@ impl ResourceProbeCoordinator {
     }
 
     fn detach_subscriber(&self, slot: &Arc<Mutex<FlightSlot>>, key: ProbeKey) {
-        let cancel_probe = {
+        // Mark cancellation under the same slot lock used to join a flight.
+        let last_subscriber = {
             let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
             if guard.flight.finished {
                 return;
             }
             guard.flight.subscribers = guard.flight.subscribers.saturating_sub(1);
             if guard.flight.subscribers == 0 {
-                Some(guard.flight.probe_cancel.clone())
+                guard.flight.probe_cancel.cancel();
+                true
             } else {
-                None
+                false
             }
         };
-        if let Some(cancel) = cancel_probe {
-            cancel.cancel();
+        if last_subscriber {
             let (lock, cv) = &*self.inner;
             let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(pos) = state
@@ -1215,6 +1229,28 @@ mod tests {
             Some(fp),
             None,
         )
+    }
+
+    #[test]
+    fn open_rejects_conflicts_but_allows_incomplete_evidence_without_certifying_it() {
+        let vh = VirtualHandle::new(100, Some(42), b'A');
+        let original = vh.state.lock().unwrap().obs.clone();
+        let mut current = original.clone();
+        current.size_bytes = None;
+        current.modified_unix_nanos = None;
+        assert!(!open_observations_conflict(&original, &current));
+        assert!(!observations_consistent(&original, &current));
+        current.modified_unix_nanos = Some(43);
+        assert!(open_observations_conflict(&original, &current));
+        let mut first = original.clone();
+        first.object_identity = Some(ObjectIdentity {
+            scope: "test".into(),
+            key: vec![1],
+        });
+        assert!(!open_observations_conflict(&first, &original));
+        let mut replaced = first.clone();
+        replaced.object_identity.as_mut().unwrap().key = vec![2];
+        assert!(open_observations_conflict(&first, &replaced));
     }
 
     #[test]

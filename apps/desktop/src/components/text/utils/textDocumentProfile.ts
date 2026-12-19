@@ -167,6 +167,7 @@ export interface ResolveTextCapabilitiesInput {
   mimeOrExt: string;
   title?: string;
   info: TextDocumentInfo | null;
+  compressed?: boolean;
   minimap: TextMinimapResponse | null;
   filterSummary: TextFilterSummary | null;
   selectedLevels: string[];
@@ -257,7 +258,7 @@ export function resolveTextAdaptiveCapabilities(
     isLogProfile,
     visibleLevels,
     showLevelFacets: visibleLevels.length > 0,
-    showTail: Boolean(info && !info.gzip) && (isLogProfile || tailEnabled),
+    showTail: !input.compressed && !info?.gzip && (isLogProfile || tailEnabled),
     showKeepStacks:
       isLogProfile && (hasStacksSignal || isSampledLarge || !includeStackTraces || forceLogMode),
     showFoldStacks:

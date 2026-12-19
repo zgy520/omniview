@@ -22,7 +22,7 @@ use omniview_core::{
     ResourceHandle, ResourceObservation, TextChunk, VfsAccessor, WorkPriority, WorkScheduler,
 };
 use serde::{Deserialize, Serialize};
-use std::io::{Read, SeekFrom};
+use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -477,11 +477,19 @@ impl TextViewerSession {
         let is_markdown = matches!(ext_lower.as_str(), "md" | "markdown");
         let is_csv = matches!(ext_lower.as_str(), "csv" | "tsv");
 
-        let live_stat = handle.live_stat().ok().flatten();
+        let (sample, opened) = read_sample(handle.as_ref(), BLOCK)?;
+        let live_stat = if omniview_core::observation_is_live(&opened) {
+            opened.size_bytes.map(|size_bytes| LiveResourceStat {
+                size_bytes,
+                modified_unix_nanos: opened.modified_unix_nanos,
+                created_unix_nanos: opened.created_unix_nanos,
+            })
+        } else {
+            handle.live_stat().ok().flatten()
+        };
         let size_hint = live_stat
             .map(|s| s.size_bytes)
             .or_else(|| handle.size_bytes());
-        let sample = read_sample(handle.as_ref(), BLOCK)?;
         let detected_encoding =
             detect_encoding_from_handle(handle.as_ref(), &sample, size_hint).to_string();
         let mode = crate::index::NewlineMode::from_encoding(&detected_encoding);
@@ -493,10 +501,7 @@ impl TextViewerSession {
             handle
         };
 
-        let initial_identity = handle
-            .observe_status(&CancelToken::new())
-            .ok()
-            .and_then(|obs| obs.object_identity);
+        let initial_identity = opened.object_identity;
         let is_small = size_hint
             .map(|sz| sz < SMALL_FILE_THRESHOLD)
             .unwrap_or_else(|| sample.len() < 64 * 1024);
@@ -1447,29 +1452,24 @@ impl TextViewerSession {
         }
     }
 
-    fn record_adopted_observation(
+    fn verified_tail_observation(
         &self,
-        adopted_stat: LiveResourceStat,
-        adopted_identity: &Option<ObjectIdentity>,
-    ) {
-        let Ok(obs) = self.handle.observe_status(&CancelToken::new()) else {
-            return;
-        };
-        let identity_matches = match (&obs.object_identity, adopted_identity) {
-            (Some(a), Some(b)) => a.same_object(b) == Some(true),
-            (None, None) => true,
-            _ => false,
-        };
-        if obs.size_bytes == Some(adopted_stat.size_bytes)
-            && obs.modified_unix_nanos == adopted_stat.modified_unix_nanos
-            && obs.created_unix_nanos == adopted_stat.created_unix_nanos
-            && identity_matches
-        {
-            *self
-                .adopted_observation
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = Some(obs);
+        stat: LiveResourceStat,
+        identity: &Option<ObjectIdentity>,
+    ) -> Result<Option<ResourceObservation>, AppError> {
+        let obs = self.handle.observe_status(&CancelToken::new())?;
+        if omniview_core::observation_is_unsupported_snapshot(&obs) {
+            return Ok(None);
         }
+        if !omniview_core::observation_is_live(&obs)
+            || obs.size_bytes != Some(stat.size_bytes)
+            || obs.modified_unix_nanos != stat.modified_unix_nanos
+            || obs.created_unix_nanos != stat.created_unix_nanos
+            || &obs.object_identity != identity
+        {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+        Ok(Some(obs))
     }
 
     pub fn poll_tail(&self) -> Result<TextTailPollResponse, AppError> {
@@ -1525,41 +1525,6 @@ impl TextViewerSession {
             TailPollKind::Unchanged
         };
 
-        // Verify tail-byte continuity to catch Windows NTFS file rotation (creation-time tunneling)
-        if kind == TailPollKind::Appended && prev_size > 0 {
-            let check_len = prev_size.min(64);
-            let check_start = prev_size - check_len;
-            let expected_tail = {
-                let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-                match &*storage {
-                    TextStorage::Small(small) => {
-                        Some(small.raw_bytes()[check_start as usize..prev_size as usize].to_vec())
-                    }
-                    TextStorage::Large(large) => {
-                        large.read_cached_tail(check_start, check_len as usize)?
-                    }
-                }
-            };
-            match expected_tail {
-                Some(expected) => {
-                    let actual_tail =
-                        read_range_from_handle(self.handle.as_ref(), check_start, check_len)?;
-                    if actual_tail != expected {
-                        kind = TailPollKind::Rotated;
-                    } else if new_stat.size_bytes == prev_size {
-                        // Same size and tail but a newer mtime: rewritten in place (e.g. an editor saving a
-                        // same-length fix in the middle). Reload the content instead of assuming no change.
-                        kind = TailPollKind::Rotated;
-                    }
-                }
-                None => {
-                    // Tail bytes were neither cached nor snapshotted: never reopen by address to
-                    // compare the new file against itself.
-                    kind = TailPollKind::Rotated;
-                }
-            }
-        }
-
         if kind == TailPollKind::Unchanged {
             // The file did not change, but a large index may still be catching up
             // (encoding switch / rotation): advance one bounded segment and
@@ -1587,107 +1552,98 @@ impl TextViewerSession {
             return Ok(self.unchanged_tail_response());
         }
 
-        if matches!(kind, TailPollKind::Rotated | TailPollKind::Truncated) {
-            let encoding = self.info().encoding;
-            // Prepare the replacement outside the storage write lock; large
-            // content only gets the bounded initial scan here.
-            if new_stat.size_bytes < SMALL_FILE_THRESHOLD {
-                let all_bytes = read_full_handle(self.handle.as_ref())?;
-                let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
-                self.content_changed();
-                match &mut *storage {
-                    TextStorage::Small(small) => small.replace_bytes(all_bytes),
-                    TextStorage::Large(_) => {
-                        *storage = TextStorage::Small(SmallTextStorage::from_bytes(
-                            all_bytes,
-                            encoding.clone(),
-                        ));
-                    }
-                }
-            } else if let Some(large) = self.large_storage() {
-                large.reset_for_new_size(new_stat.size_bytes)?;
-                let _storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
-                self.content_changed();
-            } else {
-                let large = LargeTextStorage::open(
-                    Arc::clone(&self.handle),
-                    new_stat.size_bytes,
-                    encoding.clone(),
-                )?;
-                let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
-                self.content_changed();
-                *storage = TextStorage::Large(Arc::new(large));
+        // Prepare the entire candidate before touching the active view. Equal
+        // tail bytes do not prove that the preceding lines still match.
+        let previous = self.info();
+        let candidate = if new_stat.size_bytes < SMALL_FILE_THRESHOLD {
+            let (reader, opened) = self
+                .handle
+                .open_seekable_reader_observed(&CancelToken::new())?;
+            let mut bytes = Vec::with_capacity(new_stat.size_bytes as usize);
+            reader
+                .take(new_stat.size_bytes + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| AppError::internal(format!("tail read: {e}")))?;
+            if bytes.len() as u64 != new_stat.size_bytes
+                || (omniview_core::observation_is_live(&opened)
+                    && opened.object_identity != current_identity)
+            {
+                return Err(AppError::resource_status_error("source_changed", true));
             }
-
+            TextStorage::Small(SmallTextStorage::from_bytes(bytes, previous.encoding))
+        } else {
+            // Live large files have no append-only guarantee. Rebuild a bounded
+            // initial index off to the side. Never scan the whole prefix here.
+            let large = LargeTextStorage::open(
+                Arc::clone(&self.handle),
+                new_stat.size_bytes,
+                previous.encoding,
+            )?;
+            if kind == TailPollKind::Appended {
+                // These samples only classify the UI notification. All derived
+                // data is rebuilt, including on a matching head and tail.
+                let same_edges = if let Some(old) = self.large_storage() {
+                    let start = prev_size.saturating_sub(64);
+                    let tail = old.read_cached_tail(start, 64)?;
+                    let head = old.read_cached_tail(0, 64)?;
+                    head.as_deref() == Some(large.read_range(0, 64)?.as_slice())
+                        && tail.as_deref() == Some(large.read_range(start, 64)?.as_slice())
+                } else {
+                    false
+                };
+                if same_edges && new_stat.size_bytes > prev_size {
+                    large.advance_index_bounded(TAIL_ADVANCE_BYTES, None)?;
+                } else {
+                    kind = TailPollKind::Rotated;
+                }
+            }
+            TextStorage::Large(Arc::new(large))
+        };
+        let observation = self.verified_tail_observation(new_stat, &current_identity)?;
+        let incremental;
+        let retained_lines = {
+            let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
+            incremental = match (&*storage, &candidate) {
+                (TextStorage::Small(old), TextStorage::Small(new)) => {
+                    kind == TailPollKind::Appended
+                        && new_stat.size_bytes > prev_size
+                        && new.raw_bytes().starts_with(old.raw_bytes())
+                }
+                _ => false,
+            };
+            if incremental {
+                self.content_appended(prev_size);
+            } else {
+                if kind == TailPollKind::Appended && matches!(candidate, TextStorage::Small(_)) {
+                    kind = TailPollKind::Rotated;
+                }
+                self.content_changed();
+            }
+            *storage = candidate;
             *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_stat);
-            *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) =
-                current_identity.clone();
-            *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) =
-                current_identity.clone();
-            self.record_adopted_observation(new_stat, &current_identity);
-
-            if let Some(ext) = &self.insights {
+            *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) = current_identity;
+            *self
+                .adopted_observation
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = observation;
+            if kind == TailPollKind::Appended {
+                previous.total_lines
+            } else {
+                0
+            }
+        };
+        if let Some(ext) = &self.insights {
+            if incremental {
+                ext.on_tail_appended(self, previous.total_lines)?;
+            } else {
                 ext.on_tail_reset(self)?;
             }
-
-            let info = self.info();
-            return Ok(TextTailPollResponse {
-                kind,
-                total_lines: info.total_lines,
-                added_lines: info.total_lines,
-                file_size: info.file_size,
-                filtered_total_lines: self.current_filtered_total(),
-                indexing_complete: info.indexing_complete,
-            });
         }
-
-        // TailPollKind::Appended
-        let old_total_lines = self.info().total_lines;
-        let encoding = self.info().encoding;
-        let added_lines =
-            if new_stat.size_bytes >= SMALL_FILE_THRESHOLD && self.large_storage().is_none() {
-                let large = LargeTextStorage::open(
-                    Arc::clone(&self.handle),
-                    new_stat.size_bytes,
-                    encoding.clone(),
-                )?;
-                let (known_total, _) = large.advance_index_bounded(TAIL_ADVANCE_BYTES, None)?;
-                let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
-                self.content_appended(prev_size);
-                *storage = TextStorage::Large(Arc::new(large));
-                known_total.saturating_sub(old_total_lines)
-            } else if let Some(large) = self.large_storage() {
-                let (added, _) =
-                    large.sync_appended_bounded(new_stat.size_bytes, TAIL_ADVANCE_BYTES)?;
-                let _storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
-                self.content_appended(prev_size);
-                added
-            } else {
-                let extra = read_range_from_handle(
-                    self.handle.as_ref(),
-                    prev_size,
-                    new_stat.size_bytes - prev_size,
-                )?;
-                let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
-                self.content_appended(prev_size);
-                match &mut *storage {
-                    TextStorage::Small(small) => small.append_bytes(&extra),
-                    TextStorage::Large(_) => 0,
-                }
-            };
-
-        *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_stat);
-        *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) = current_identity.clone();
-        self.record_adopted_observation(new_stat, &current_identity);
-        if let Some(ext) = &self.insights {
-            ext.on_tail_appended(self, old_total_lines)?;
-        }
-
         let info = self.info();
         Ok(TextTailPollResponse {
-            kind: TailPollKind::Appended,
+            kind,
             total_lines: info.total_lines,
-            added_lines,
+            added_lines: info.total_lines.saturating_sub(retained_lines),
             file_size: info.file_size,
             filtered_total_lines: self.current_filtered_total(),
             indexing_complete: info.indexing_complete,
@@ -1770,8 +1726,11 @@ impl TextViewerSession {
     }
 }
 
-fn read_sample(handle: &dyn ResourceHandle, max_bytes: usize) -> Result<Vec<u8>, AppError> {
-    let mut reader = handle.open_reader()?;
+fn read_sample(
+    handle: &dyn ResourceHandle,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, ResourceObservation), AppError> {
+    let (mut reader, observation) = handle.open_seekable_reader_observed(&CancelToken::new())?;
     let mut buf = vec![0u8; max_bytes];
     let mut total = 0usize;
     while total < max_bytes {
@@ -1784,42 +1743,7 @@ fn read_sample(handle: &dyn ResourceHandle, max_bytes: usize) -> Result<Vec<u8>,
         total += n;
     }
     buf.truncate(total);
-    Ok(buf)
-}
-
-fn read_full_handle(handle: &dyn ResourceHandle) -> Result<Vec<u8>, AppError> {
-    let mut reader = handle.open_reader()?;
-    let mut buf = Vec::new();
-    reader
-        .by_ref()
-        .take(SMALL_FILE_THRESHOLD)
-        .read_to_end(&mut buf)
-        .map_err(|e| AppError::internal(format!("tail full read: {e}")))?;
-    Ok(buf)
-}
-
-fn read_range_from_handle(
-    handle: &dyn ResourceHandle,
-    offset: u64,
-    len: u64,
-) -> Result<Vec<u8>, AppError> {
-    let mut reader = handle.open_seekable_reader()?;
-    reader
-        .seek(SeekFrom::Start(offset))
-        .map_err(|e| AppError::internal(format!("tail range seek: {e}")))?;
-    let mut buf = vec![0u8; len as usize];
-    let mut total = 0usize;
-    while total < buf.len() {
-        let n = reader
-            .read(&mut buf[total..])
-            .map_err(|e| AppError::internal(format!("tail range read: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        total += n;
-    }
-    buf.truncate(total);
-    Ok(buf)
+    Ok((buf, observation))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -3102,6 +3026,14 @@ mod tests {
         assert!(after.contains("the typo"), "{after}");
         assert_ne!(&*before, after.as_bytes());
         assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Unchanged);
+
+        // Growth can also overwrite an old prefix while preserving the last 64 bytes.
+        fs::write(&path, format!("# Other\n\nthe typo{tail}appended\n")).unwrap();
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Rotated);
+        let html = session.markdown_html(&CancelToken::new()).unwrap();
+        let html = std::str::from_utf8(&html).unwrap();
+        assert!(html.contains("Other") && html.contains("appended"));
+        assert!(!html.contains("Notes"));
 
         drop(session);
         let _ = std::fs::remove_dir_all(&dir);

@@ -130,6 +130,15 @@ pub(super) struct OpenDocSession {
     baseline: resource_status::ResourceBaseline,
 }
 
+impl OpenDocSession {
+    /// Only drains committed in-memory evidence. No reader or filesystem work.
+    fn publish_adoption(&mut self) {
+        if let Some(obs) = self.session.take_adopted_observation() {
+            self.baseline.adopt(obs);
+        }
+    }
+}
+
 /// An open document looked up for one engine call, with the cancel token of that call.
 pub(super) struct DocCall {
     pub(super) session: Arc<dyn DocumentSession>,
@@ -567,10 +576,11 @@ impl OmniViewEngine {
         // lock, so a concurrent doc_close either rejects this call or
         // cancels its token; it cannot slip between lookup and registration.
         let (baseline, cancel) = {
-            let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let open = sessions
-                .get(&doc_id)
+                .get_mut(&doc_id)
                 .ok_or_else(|| AppError::resource_status_error("unknown_doc_id", false))?;
+            open.publish_adoption();
             let baseline = open.baseline.clone();
             let cancel = TaskCancelRegistry::register_scoped(&self.tasks, request_id, Some(doc_id));
             (baseline, cancel)
@@ -587,6 +597,7 @@ impl OmniViewEngine {
         let open = sessions
             .get_mut(&doc_id)
             .ok_or_else(|| AppError::resource_status_error("unknown_doc_id", false))?;
+        open.publish_adoption();
         if open.baseline.content_generation != baseline_gen {
             return Err(AppError::resource_status_error("stale_generation", true));
         }
@@ -758,10 +769,22 @@ impl OmniViewEngine {
             );
         })?;
 
-        let identity_stat = IdentityStat::capture(handle_arc.as_ref());
         let (fast_fp, sync_full_hash, fingerprint_obs) =
             compute_initial_fingerprints(handle_arc.as_ref())?;
         let post_obs = handle_arc.observe_status(&CancelToken::new()).ok();
+        // Don't persist a fingerprint of a different file than the viewer opened.
+        if [&pre_obs, &post_obs]
+            .into_iter()
+            .flatten()
+            .any(|obs| resource_status::open_observations_conflict(obs, &fingerprint_obs))
+            || pre_obs
+                .as_ref()
+                .zip(post_obs.as_ref())
+                .is_some_and(|(pre, post)| resource_status::open_observations_conflict(pre, post))
+        {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+        let identity_stat = IdentityStat::from_observation(&fingerprint_obs);
         let baseline = resource_status::ResourceBaseline::from_open(
             Arc::clone(&handle_arc),
             pre_obs,
@@ -1149,19 +1172,11 @@ impl OmniViewEngine {
         let call = self.begin_doc_call(doc_id, request_id, None)?;
         let ctx = self.invoke_context(doc_id, &call.uri, request_id, call.cancel);
         let result = Arc::clone(&call.session).invoke(action, payload, &ctx);
-        // A session may adopt a verified new source version in-place
-        // (Tail/Markdown poll). Advance the engine baseline exactly once so
-        // later status checks compare against the adopted version, not the
-        // version originally opened. A pending observation is only produced
-        // after adoption commits, so it is consumed even if a later
-        // post-adoption step in the same invoke reports an error.
-        {
-            if let Some(obs) = call.session.take_adopted_observation() {
-                let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(open) = sessions.get_mut(&doc_id) {
-                    open.baseline.adopt(obs);
-                }
-            }
+        // Drain and publish under one lock: concurrent invokes cannot commit
+        // observations in reverse order, even after a post-adoption error.
+        let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(open) = sessions.get_mut(&doc_id) {
+            open.publish_adoption();
         }
         result
     }

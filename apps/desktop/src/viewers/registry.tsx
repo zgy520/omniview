@@ -1,4 +1,5 @@
-import { lazy, useCallback, type ComponentType, type LazyExoticComponent } from 'react';
+import { useCallback, useEffect, useState, type ComponentType, type LazyExoticComponent } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { DocOpenResponse } from '../types/core';
 
 /**
@@ -26,11 +27,44 @@ export type RegisteredViewerComponent =
   | ComponentType<ViewerHostProps>
   | LazyExoticComponent<ComponentType<ViewerHostProps>>;
 
-const TextViewerEntry = lazy(() =>
+// Trigger a normal update when the selected chunk is ready. A Suspense
+// retry can keep the loading fallback on screen after the import completes,
+// and a pending second pane should never hide an already mounted viewer.
+function loadOnMount(load: () => Promise<{ default: ComponentType<ViewerHostProps> }>) {
+  let ready: ComponentType<ViewerHostProps> | undefined;
+  let pending: Promise<void> | undefined;
+  return function ViewerEntry(props: ViewerHostProps) {
+    const { t } = useTranslation('common');
+    const [Viewer, setViewer] = useState(() => ready);
+    const [failure, setFailure] = useState<unknown>();
+    useEffect(() => {
+      if (Viewer) return;
+      let active = true;
+      pending ??= load().then((module) => { ready = module.default; });
+      void pending.then(
+        () => { if (active) setViewer(() => ready); },
+        (error) => {
+          pending = undefined;
+          if (active) setFailure(() => error);
+        },
+      );
+      return () => { active = false; };
+    }, [Viewer]);
+    if (failure) throw failure;
+    if (Viewer) return <Viewer {...props} />;
+    return (
+      <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
+        {t('app.loading')}
+      </div>
+    );
+  };
+}
+
+const TextViewerEntry = loadOnMount(() =>
   import('../components/TextViewer').then((m) => ({ default: m.TextViewer })),
 );
 
-const ImageViewerEntry = lazy(() =>
+const ImageViewerEntry = loadOnMount(() =>
   import('../components/ImageViewer').then((m) => ({
     default: function RegisteredImageViewer({
       tab,
@@ -58,15 +92,15 @@ const ImageViewerEntry = lazy(() =>
   })),
 );
 
-const EpubViewerEntry = lazy(() =>
+const EpubViewerEntry = loadOnMount(() =>
   import('../components/EpubViewer').then((m) => ({ default: m.EpubViewer })),
 );
 
-const PdfViewerEntry = lazy(() =>
+const PdfViewerEntry = loadOnMount(() =>
   import('../components/PdfViewer').then((m) => ({ default: m.PdfViewer })),
 );
 
-const OfficeViewerEntry = lazy(() =>
+const OfficeViewerEntry = loadOnMount(() =>
   import('../components/OfficeViewer').then((m) => ({ default: m.OfficeViewer })),
 );
 

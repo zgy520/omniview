@@ -32,6 +32,16 @@ pub(crate) fn request_id_belongs_to_window(window_label: &str, request_id: u64) 
     seq > 0 && segment == seq
 }
 
+fn validate_request_id(label: &str, request_id: Option<u64>) -> Result<(), AppError> {
+    // Zero denotes an unnumbered call and never enters the shared ID map.
+    if let Some(id) = request_id.filter(|id| *id != 0) {
+        if !request_id_belongs_to_window(label, id) {
+            return Err(AppError::resource_status_error("invalid_request_id", false));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn history_get(state: State<'_, AppState>) -> Result<HistoryState, AppError> {
     spawn_engine(&state, |engine| engine.history_get()).await
@@ -175,6 +185,7 @@ pub(crate) async fn doc_get_resource_status(
             .unwrap_or_else(|p| p.into_inner())
             .owns_doc(window.label(), doc_id)
     };
+    validate_request_id(window.label(), Some(request_id))?;
     if !owns_doc(&state) {
         return Err(AppError::resource_status_error(
             "unauthorized_window",
@@ -241,12 +252,14 @@ pub(crate) async fn doc_close(
 
 #[tauri::command]
 pub(crate) async fn doc_invoke(
+    window: tauri::Window,
     state: State<'_, AppState>,
     doc_id: u64,
     action: String,
     payload: Option<serde_json::Value>,
     request_id: Option<u64>,
 ) -> Result<serde_json::Value, AppError> {
+    validate_request_id(window.label(), request_id)?;
     spawn_engine(&state, move |engine| {
         engine.doc_invoke_args(DocInvokeArgs {
             doc_id,
@@ -260,12 +273,14 @@ pub(crate) async fn doc_invoke(
 
 #[tauri::command]
 pub(crate) async fn provider_invoke(
+    window: tauri::Window,
     state: State<'_, AppState>,
     viewer_kind: String,
     action: String,
     payload: Option<serde_json::Value>,
     request_id: Option<u64>,
 ) -> Result<serde_json::Value, AppError> {
+    validate_request_id(window.label(), request_id)?;
     spawn_engine(&state, move |engine| {
         engine.provider_invoke_args(ProviderInvokeArgs {
             viewer_kind,
@@ -415,6 +430,9 @@ mod tests {
     #[test]
     fn request_cancel_is_scoped_to_the_owning_window_segment() {
         const STRIDE: u64 = 1 << 32;
+        assert!(super::validate_request_id("main", Some(STRIDE + 101)).is_err());
+        assert!(super::validate_request_id("win-1", Some(101)).is_err());
+        assert!(super::validate_request_id("win-1", Some(0)).is_ok());
         assert!(request_id_belongs_to_window("main", 101));
         assert!(!request_id_belongs_to_window("main", STRIDE + 101));
         assert!(request_id_belongs_to_window("win-1", STRIDE + 101));

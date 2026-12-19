@@ -1,4 +1,4 @@
-import { Profiler, useContext } from 'react';
+import { Profiler, Suspense, useContext } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -9,7 +9,7 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
-import { registerViewer, type ViewerHostProps } from '../viewers/registry';
+import { getViewerComponent, registerViewer, type ViewerHostProps } from '../viewers/registry';
 
 /**
  * How much of the app re-renders when state changes that the shell does not show: a viewer
@@ -139,6 +139,22 @@ describe('shell and viewer re-renders', () => {
 
   afterEach(() => {
     resetCounters();
+  });
+
+  it('keeps the other pane visible while the first text viewer chunk loads', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const Text = getViewerComponent('text')!;
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <Suspense fallback={<div data-testid="shell-loading" />}>
+          <ProbeViewer tab={first} />
+          <Text tab={{ ...second, viewer_kind: 'text' }} />
+        </Suspense>
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('probe-viewer')).toBeVisible();
+    expect(screen.queryByTestId('shell-loading')).not.toBeInTheDocument();
+    unmount();
   });
 
   it('does not re-render the shell or the viewer when a viewer saves its reading position', async () => {

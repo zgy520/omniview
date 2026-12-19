@@ -7,8 +7,6 @@ import './index.css';
 
 async function start() {
   markBootStage('script_start');
-  const i18n = await initI18nWithManifest();
-  markBootStage('i18n_ready');
   const isSnapshotOverlay =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('mode') === 'snapshot-overlay';
@@ -18,10 +16,21 @@ async function start() {
     const rootEl = document.getElementById('root');
     if (rootEl) rootEl.style.backgroundColor = 'transparent';
   }
-  const RootComponent = isSnapshotOverlay
-    ? (await import('./components/snapshot/SnapshotOverlayApp')).SnapshotOverlayApp
-    : (await import('./App')).App;
-  markBootStage('app_module_ready');
+  // Load the selected shell and its locale in parallel, without loading
+  // viewer chunks or the screenshot overlay on a normal viewer launch.
+  const [i18n, RootComponent] = await Promise.all([
+    initI18nWithManifest().then((instance) => {
+      markBootStage('i18n_ready');
+      return instance;
+    }),
+    (isSnapshotOverlay
+      ? import('./components/snapshot/SnapshotOverlayApp').then((m) => m.SnapshotOverlayApp)
+      : import('./App').then((m) => m.App)
+    ).then((component) => {
+      markBootStage('app_module_ready');
+      return component;
+    }),
+  ]);
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <I18nextProvider i18n={i18n}>

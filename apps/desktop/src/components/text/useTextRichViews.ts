@@ -595,10 +595,11 @@ export function useTextRichViews({
   const startLineRef = useRef(startLine);
   startLineRef.current = startLine;
 
+  const canPollMarkdown = Boolean(info && !info.gzip);
   // Picks up edits saved by another program while the rendered view is in front: checked
   // periodically and whenever the window regains focus; the reading position is kept.
   useEffect(() => {
-    if (viewMode !== 'markdown' || !info || info.gzip) return;
+    if (viewMode !== 'markdown' || !canPollMarkdown) return;
     const unregisterOwner = registerExternalChangeOwner(docId, 'markdown_refresh');
     const origin = Symbol('markdown_refresh');
     let active = true;
@@ -660,7 +661,7 @@ export function useTextRichViews({
       unsubscribePoll();
       unregisterOwner();
     };
-  }, [docId, fetchMarkdownHtml, requestMdRestore, viewMode, info?.gzip]);
+  }, [docId, fetchMarkdownHtml, requestMdRestore, viewMode, canPollMarkdown]);
 
   const handleToggleJsonTree = useCallback(async () => {
     if (viewMode === 'json_tree') {

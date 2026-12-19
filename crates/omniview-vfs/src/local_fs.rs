@@ -16,6 +16,69 @@ use url::Url;
 /// Optional platform hook returning a comparable [`ObjectIdentity`] for an already-opened file.
 pub type FileIdentityProbe = Arc<dyn Fn(&File) -> Option<ObjectIdentity> + Send + Sync>;
 
+/// Shared by Windows hosts through PlatformHost, always using the opened file.
+#[cfg(windows)]
+pub fn win_file_object_identity(file: &std::fs::File) -> Option<ObjectIdentity> {
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(
+            file: *mut std::ffi::c_void,
+            info: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+
+    let raw = file.as_raw_handle();
+    if raw.is_null() {
+        return None;
+    }
+    let info = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+        let ok = unsafe { GetFileInformationByHandle(raw, info.as_mut_ptr()) };
+        if ok == 0 {
+            return None;
+        }
+        Some(unsafe { info.assume_init() })
+    }))
+    .ok()
+    .flatten()?;
+
+    let mut key = Vec::with_capacity(12);
+    key.extend_from_slice(&info.volume_serial_number.to_le_bytes());
+    key.extend_from_slice(&info.file_index_high.to_le_bytes());
+    key.extend_from_slice(&info.file_index_low.to_le_bytes());
+    Some(ObjectIdentity {
+        scope: "win32_file_id".to_string(),
+        key,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn win_file_object_identity(_file: &std::fs::File) -> Option<ObjectIdentity> {
+    None
+}
+
 /// Maximum entries returned by one `list_dir` call: the first ones in name order.
 /// Bounds the memory one listing can hold (a few hundred bytes per entry).
 pub const MAX_LIST_DIR_ENTRIES: usize = 20_000;
@@ -351,7 +414,12 @@ impl LocalFileHandle {
                 key,
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let _ = meta;
+            win_file_object_identity(file)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = meta;
             None
@@ -423,7 +491,7 @@ impl ResourceHandle for LocalFileHandle {
             live_stat: true,
             immutable_snapshot: false,
             bounded_sampling: true,
-            object_identity: self.identity_probe.is_some() || cfg!(unix),
+            object_identity: self.identity_probe.is_some() || cfg!(any(unix, windows)),
             source_revision: false,
         }
     }

@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { DocumentPropertiesModal } from '../components/DocumentPropertiesModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { WakeErrorPlaceholder } from '../components/ShellErrorBanner';
 import { EpubViewer } from '../components/EpubViewer';
@@ -134,6 +135,12 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('keeps long document locations and verified hashes within the properties dialog', async () => {
+    const tab = { ...textTab(528, LONG_FILE, 'txt'), uri: LONG_URI, identity_verified: true, canonical_key: LONG_VALUE };
+    await renderWithI18n(<DocumentPropertiesModal open tab={tab} encoding={null} onClose={vi.fn()} />);
+    expect(screen.getByTestId('doc-properties-baseline')).toHaveTextContent(LONG_VALUE);
   });
 
   it.each(['budget', 'truncated', 'invalid'] as const)('keeps a partial gzip notice visible with long lines (%s)', async (gzip) => {

@@ -260,14 +260,6 @@ impl ChunkLruCache {
         self.order.push_back(chunk_idx);
     }
 
-    fn invalidate(&mut self, chunk_idx: u64) {
-        if self.map.remove(&chunk_idx).is_some() {
-            if let Some(pos) = self.order.iter().position(|&k| k == chunk_idx) {
-                self.order.remove(pos);
-            }
-        }
-    }
-
     fn clear(&mut self) {
         self.map.clear();
         self.order.clear();
@@ -952,13 +944,7 @@ impl LargeTextStorage {
                 .read(&mut buf[..want])
                 .map_err(|e| AppError::internal(format!("index scan read: {e}")))?;
             if n == 0 {
-                // File shrank under us; treat the scanned prefix as complete for
-                // the size we know (rotation handling resets the index).
-                let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
-                if guard.generation == generation {
-                    guard.complete = true;
-                }
-                return Ok((guard.total_lines, guard.complete));
+                return Err(AppError::resource_status_error("source_changed", true));
             }
             let mode = NewlineMode::from_encoding(&encoding);
             let known_size = file_size.max(read_pos + n as u64);
@@ -997,6 +983,15 @@ impl LargeTextStorage {
                 }
             }
             let now_complete = new_pos >= latest_file_size;
+            // The initial scan already read and verified the first chunk.
+            // Seed the viewport cache so line-ending detection and first paint
+            // do not each need a new reader for the same bytes.
+            if read_pos == 0 && n >= CHUNK_SIZE {
+                self.cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(0, Arc::new(buf[..CHUNK_SIZE].to_vec()));
+            }
             guard.checkpoints = checkpoints;
             guard.total_lines = line_count;
             guard.scanned_bytes = new_pos;
@@ -1039,73 +1034,11 @@ impl LargeTextStorage {
             }
             return Ok((0, complete));
         }
-        {
-            let mut cache_guard = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-            cache_guard.invalidate(old_size / (CHUNK_SIZE as u64));
-        }
-        let (complete, encoding, old_total, mut checkpoints, mut line_count, generation) = {
-            self.gb_boundaries
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .invalidate();
-            let guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
-            (
-                guard.complete,
-                guard.encoding.clone(),
-                guard.total_lines,
-                guard.checkpoints.clone(),
-                guard.total_lines,
-                guard.generation,
-            )
-        };
-        if !complete {
-            // Rebind the baseline to the verified append candidate before
-            // scanning; scanning against the old size/mtime baseline would
-            // fail every continuation read and wedge Tail permanently.
-            self.adopt_append_baseline(new_size)?;
-            self.bump_content_epoch();
-            self.file_size.store(new_size, Ordering::Release);
-            let (total, complete) = self.advance_index_bounded(max_bytes, None)?;
-            return Ok((total.saturating_sub(old_total), complete));
-        }
-
-        let mode = NewlineMode::from_encoding(&encoding);
-        let tail_need = if mode.is_utf16() { 2 } else { 1 };
-        let old_ends_with_nl = if old_size >= tail_need as u64 {
-            let tail_bytes = self
-                .read_cached_tail(old_size - tail_need as u64, tail_need)?
-                .ok_or_else(|| AppError::resource_status_error("source_changed", true))?;
-            ends_with_newline(&tail_bytes, mode)
-        } else {
-            false
-        };
-        // Verify same-object append continuity here, not only in the caller:
-        // a rename-over with a matching tail must not be adopted as append.
+        let old_total = self.snapshot_stats().0;
         self.adopt_append_baseline(new_size)?;
-        self.bump_content_epoch();
-        self.file_size.store(new_size, Ordering::Release);
-
-        if old_size > 0 && old_ends_with_nl {
-            line_count += 1;
-            let line_index = line_count - 1;
-            let (last_line, last_off) = *checkpoints.last().unwrap_or(&(0, 0));
-            if line_index - last_line >= SPARSE_STRIDE as u64
-                || old_size - last_off >= CHECKPOINT_MAX_BYTES
-            {
-                checkpoints.push((line_index, old_size));
-            }
-        }
-        // Commit the append start before scanning so a cancel/budget stop leaves
-        // a resumable incomplete index instead of a stale "complete" one.
-        {
-            let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
-            if guard.generation == generation {
-                guard.checkpoints = checkpoints.clone();
-                guard.total_lines = line_count;
-                guard.scanned_bytes = old_size;
-                guard.complete = false;
-            }
-        }
+        // A matching tail rules out some rotations but cannot authorize reuse
+        // of old checkpoints or cached chunks after a prefix rewrite.
+        self.restart_index(new_size);
         let (total, complete) = self.advance_index_bounded(max_bytes, None)?;
         Ok((total.saturating_sub(old_total), complete))
     }
@@ -1113,13 +1046,19 @@ impl LargeTextStorage {
     /// Resets the index for rotated/truncated content and scans only the bounded
     /// initial window; the rest is background work. Returns known total lines.
     pub fn reset_for_new_size(&self, new_size: u64) -> Result<u64, AppError> {
+        self.capture_source_baseline(new_size);
+        self.restart_index(new_size);
+        self.scan_initial_window()?;
+        Ok(self.snapshot_stats().0)
+    }
+
+    fn restart_index(&self, new_size: u64) {
         self.bump_content_epoch();
         {
             let mut cache_guard = self.cache.lock().unwrap_or_else(|p| p.into_inner());
             cache_guard.clear();
         }
         self.file_size.store(new_size, Ordering::Release);
-        self.capture_source_baseline(new_size);
         {
             let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
             guard.checkpoints = vec![(0, 0)];
@@ -1132,8 +1071,6 @@ impl LargeTextStorage {
                 .unwrap_or_else(|p| p.into_inner())
                 .invalidate();
         }
-        self.scan_initial_window()?;
-        Ok(self.snapshot_stats().0)
     }
 
     fn checkpoint_for_line(checkpoints: &[(u64, u64)], target_line: u64) -> (u64, u64) {
