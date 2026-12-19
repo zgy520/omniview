@@ -316,6 +316,7 @@ export function ImageViewer({
   const [tiffPageReqId, setTiffPageReqId] = useState<number>(0);
   const tiffPageReqIdRef = useRef<number>(0);
   const [tiffPageError, setTiffPageError] = useState<boolean>(false);
+  const tiffNavRef = useRef<((delta: number) => boolean) | null>(null);
   const [rulerStart, setRulerStart] = useState<{ x: number; y: number } | null>(null);
   const [rulerEnd, setRulerEnd] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
@@ -1457,6 +1458,13 @@ export function ImageViewer({
       if (ctx.mod || e.altKey) {
         return false;
       }
+      if (e.key === 'PageDown' || e.key === 'PageUp') {
+        if (tiffNavRef.current?.(e.key === 'PageDown' ? 1 : -1)) {
+          e.preventDefault();
+          return true;
+        }
+        return false;
+      }
       if (e.key === 'ArrowLeft' || e.key === 'Backspace') {
         e.preventDefault();
         stepSibling(-1);
@@ -2126,7 +2134,7 @@ export function ImageViewer({
   const predecodedBaseSrc = predecodedView?.url ?? null;
 
   const directBaseSrc = info
-    ? (info.page_count ?? 1) > 1 && tiffPage > 0
+    ? (info.page_count ?? 1) > 1 && (tiffPage > 0 || !info.is_tiled)
       ? `${buildImageAssetUrl(tab.doc_id, `page/${tiffPage}`)}${tiffPageReqId > 0 ? `?req=${tiffPageReqId}` : ''}`
       : buildImageAssetUrl(
           tab.doc_id,
@@ -2161,15 +2169,28 @@ export function ImageViewer({
       if (tiffPageReqIdRef.current > 0) {
         void engineClient.requestCancel(tiffPageReqIdRef.current);
       }
-      const reqId = clamped > 0 ? nextEngineRequestId() : 0;
+      const reqId = clamped > 0 || !info?.is_tiled ? nextEngineRequestId() : 0;
       tiffPageReqIdRef.current = reqId;
       setTiffPageError(false);
       setImageLoadError(false);
       setTiffPageReqId(reqId);
       setTiffPage(clamped);
     },
-    [info?.page_count, tiffPage, tiffPageError],
+    [info?.page_count, info?.is_tiled, tiffPage, tiffPageError],
   );
+
+  tiffNavRef.current = (delta: number) => {
+    const total = info?.page_count ?? 1;
+    if (total <= 1) return false;
+    const next = Math.min(total - 1, Math.max(0, tiffPage + delta));
+    if (next === tiffPage) return false;
+    stepTiffPage(next);
+    return true;
+  };
+  useEffect(() => {
+    const total = info?.page_count ?? 1;
+    if (tiffPage > total - 1) setTiffPage(Math.max(0, total - 1));
+  }, [info?.page_count, tiffPage]);
 
   const baseSrc = info ? opaquePreview ? directBaseSrc : predecodedBaseSrc ?? directBaseSrc : '';
   const originalRequestId = useMemo(
@@ -2277,7 +2298,7 @@ export function ImageViewer({
       setPredecodedFallbackFailed(true);
       return;
     }
-    if ((info?.page_count ?? 1) > 1 && tiffPage > 0) {
+    if ((info?.page_count ?? 1) > 1 && (tiffPage > 0 || !info?.is_tiled)) {
       setBaseImgLoaded(true);
       setTiffPageError(true);
       return;
@@ -2334,6 +2355,7 @@ export function ImageViewer({
             </button>
             <span
               data-testid="image-tiff-page-indicator"
+              aria-live="polite"
               className="ov-num min-w-[3.2rem] text-center font-mono text-[10px]"
             >
               {tiffPage + 1} / {info.page_count ?? 1}

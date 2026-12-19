@@ -252,6 +252,13 @@ describe('Super Mega-Batch (IMG-04, WS-03, OPEN-03, PPT-02/05, XLS-04)', () => {
     const indicator = await screen.findByTestId('image-tiff-page-indicator');
     expect(indicator.textContent).toContain('1 / 3');
 
+    // Page 0 of a non-tiled multipage TIFF goes through page/0 so a damaged
+    // first page surfaces the isolated error instead of a placeholder.
+    const firstImg = document.querySelector('img[alt="multi.tif"]') as HTMLImageElement;
+    expect(firstImg.getAttribute('src')).toContain('page/0');
+    fireEvent.error(firstImg);
+    expect(await screen.findByTestId('image-tiff-page-error')).toBeTruthy();
+
     fireEvent.click(screen.getByTestId('image-tiff-next'));
     expect(screen.getByTestId('image-tiff-page-indicator').textContent).toContain('2 / 3');
 
@@ -264,5 +271,13 @@ describe('Super Mega-Batch (IMG-04, WS-03, OPEN-03, PPT-02/05, XLS-04)', () => {
     fireEvent.click(screen.getByTestId('image-tiff-next'));
     expect(screen.getByTestId('image-tiff-page-indicator').textContent).toContain('3 / 3');
     expect(screen.queryByTestId('image-tiff-page-error')).toBeNull();
+
+    // Keyboard paging: PageUp/PageDown step TIFF pages, clamped at the ends.
+    fireEvent.keyDown(window, { key: 'PageUp' });
+    expect(screen.getByTestId('image-tiff-page-indicator').textContent).toContain('2 / 3');
+    fireEvent.keyDown(window, { key: 'PageDown' });
+    expect(screen.getByTestId('image-tiff-page-indicator').textContent).toContain('3 / 3');
+    fireEvent.keyDown(window, { key: 'PageDown' });
+    expect(screen.getByTestId('image-tiff-page-indicator').textContent).toContain('3 / 3');
   });
 });
