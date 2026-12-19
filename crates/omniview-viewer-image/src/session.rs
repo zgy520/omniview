@@ -5,13 +5,15 @@ use crate::exif_meta::{
 use crate::provider::{is_avif_header, is_supported_image_name, ThumbSemaphore};
 use crate::siblings::{ImageSiblingWindow, ImageSiblingWindowArgs, Place, SiblingDirectory};
 use crate::svg_sanitize::sanitize_svg;
-use crate::tiff_pages::{scan_classic_tiff_directory, SingleIfdTiffReader, TiffDirectory};
+use crate::tiff_pages::{
+    scan_classic_tiff_directory, SingleIfdTiffReader, TiffDirectory, TiffIfdEntry,
+};
 use crate::tile_pyramid::{
     apply_exif_orientation, bounded_preview_dimensions, build_cache_stamp, build_decode_limits,
     decode_bytes_with_limits_and_icc, decode_with_limits_and_icc, encode_jpeg_preview_with_icc_arc,
     encode_png_with_icc_arc, resize_bounded_preview, resize_thumb_fast, try_extract_exif_thumbnail,
-    ByteLruCache, DecodeGatePriority, DecodedImagePool, LimitedReadSeek, SharedPreviewCache,
-    SharedTileCache, TilePyramid, MAX_DECODE_ALLOC_BYTES, MAX_DECODE_DIMENSION,
+    ByteLruCache, DecodeGatePriority, DecodedImagePool, DecodedImageWithIcc, LimitedReadSeek,
+    SharedPreviewCache, SharedTileCache, TilePyramid, MAX_DECODE_ALLOC_BYTES, MAX_DECODE_DIMENSION,
     MAX_DECODE_INPUT_BYTES, MAX_THUMB_CACHE_BYTES, PREVIEW_MAX_EDGE, TILE_SIZE, TILE_THRESHOLD,
 };
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
@@ -88,6 +90,39 @@ pub enum ImageAssetKind {
 struct TiffPagesState {
     directory: TiffDirectory,
     source: TiffPageSource,
+    /// Set when page 0 failed to decode at open but later pages exist: the
+    /// session still opens (placeholder first frame) and `page/0` reports
+    /// this error instead of taking the whole document down.
+    first_page_error: Option<String>,
+}
+
+fn tiff_pages_state(
+    directory: Option<TiffDirectory>,
+    small_bytes: &Option<Arc<[u8]>>,
+    handle: &Arc<dyn ResourceHandle>,
+    first_page_error: Option<String>,
+) -> Option<TiffPagesState> {
+    directory
+        .filter(|d| d.pages.len() > 1)
+        .map(|directory| TiffPagesState {
+            directory,
+            source: match small_bytes {
+                Some(bytes) => TiffPageSource::Bytes(Arc::clone(bytes)),
+                None => TiffPageSource::Handle(Arc::clone(handle)),
+            },
+            first_page_error,
+        })
+}
+
+/// Read a page's ICC profile bytes from the range recorded by the directory
+/// scan (already bounds- and length-validated). Used when the TIFF decoder
+/// does not surface the tag (UNDEFINED-typed profiles from real writers).
+fn read_tiff_icc_range<R: Read + Seek>(reader: &mut R, entry: &TiffIfdEntry) -> Option<Arc<[u8]>> {
+    let (offset, len) = entry.icc_range?;
+    reader.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = vec![0u8; len as usize];
+    reader.read_exact(&mut bytes).ok()?;
+    Some(Arc::from(bytes.into_boxed_slice()))
 }
 
 enum TiffPageSource {
@@ -424,7 +459,7 @@ impl ImageViewerSession {
         };
 
         let format_label = format_display_name(detected_fmt, &ext_lower);
-        let info = ImageDocumentInfo {
+        let mut info = ImageDocumentInfo {
             width,
             height,
             format: format_label.to_string(),
@@ -445,7 +480,44 @@ impl ImageViewerSession {
             exif: exif.clone(),
         };
 
+        // Multi-page classic TIFFs expose page count and lazy per-page
+        // decoding via `page/{index}`. Scan the (bounded) IFD chain before
+        // the tiled branch so a large first page does not hide later pages;
+        // the scan reads no strips, so it does not delay the first frame
+        // beyond capped directory seeks/reads.
+        let is_tiff =
+            detected_fmt == Some(ImageFormat::Tiff) || ext_lower == "tiff" || ext_lower == "tif";
+        let tiff_dir = if is_tiff {
+            match &small_bytes {
+                Some(bytes) => scan_classic_tiff_directory(&mut Cursor::new(bytes.as_ref())),
+                None => handle
+                    .open_seekable_reader()
+                    .ok()
+                    .and_then(|mut r| scan_classic_tiff_directory(&mut r)),
+            }
+        } else {
+            None
+        };
+        if let Some(dir) = &tiff_dir {
+            info.page_count = (dir.pages.len() as u32).max(1);
+            // The decoder only surfaces BYTE-typed ICC tags; fill the
+            // profile name from the scanned range for UNDEFINED-typed ones.
+            if info.color_profile.is_none() {
+                if let Some(entry) = dir.pages.first() {
+                    let icc = match &small_bytes {
+                        Some(bytes) => read_tiff_icc_range(&mut Cursor::new(bytes.as_ref()), entry),
+                        None => handle
+                            .open_seekable_reader()
+                            .ok()
+                            .and_then(|mut r| read_tiff_icc_range(&mut r, entry)),
+                    };
+                    info.color_profile = icc.as_deref().and_then(parse_icc_desc_tag);
+                }
+            }
+        }
+
         if is_tiled {
+            let tiff_pages = tiff_pages_state(tiff_dir, &small_bytes, &handle, None);
             return Ok(Self {
                 title,
                 cache_stamp,
@@ -464,62 +536,82 @@ impl ImageViewerSession {
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
                 decoded_pool: None,
                 preview_cache: None,
-                tiff_pages: None,
+                tiff_pages,
             });
         }
 
         // TIFF is not decoded natively by WebView2; convert <= 4096px TIFF to PNG bytes in memory.
-        // Multi-page classic TIFFs expose page count and lazy per-page decoding via `page/{index}`.
-        if detected_fmt == Some(ImageFormat::Tiff) || ext_lower == "tiff" || ext_lower == "tif" {
-            let tiff_dir = match &small_bytes {
-                Some(bytes) => scan_classic_tiff_directory(&mut Cursor::new(bytes.as_ref())),
-                None => handle
-                    .open_seekable_reader()
-                    .ok()
-                    .and_then(|mut r| scan_classic_tiff_directory(&mut r)),
-            };
-            let tiff_page_count = tiff_dir
-                .as_ref()
-                .map(|d| d.pages.len() as u32)
-                .unwrap_or(1)
-                .max(1);
-            let mut tiff_info = info;
-            tiff_info.page_count = tiff_page_count;
+        if is_tiff {
+            let tiff_info = info;
 
-            let (decoded, icc) = match &small_bytes {
+            let page0_result = match &small_bytes {
                 Some(bytes) => {
                     let mut r = ImageReader::new(Cursor::new(bytes.as_ref()));
                     r.set_format(ImageFormat::Tiff);
                     r.limits(build_decode_limits());
-                    let mut decoder = r
-                        .into_decoder()
-                        .map_err(|e| AppError::corrupted_document(format!("decode tiff: {e}")))?;
-                    let icc = decoder
-                        .icc_profile()
-                        .ok()
-                        .flatten()
-                        .filter(|v| !v.is_empty())
-                        .map(|v| Arc::from(v.into_boxed_slice()));
-                    let decoded = DynamicImage::from_decoder(decoder)
-                        .map_err(|e| AppError::corrupted_document(format!("decode tiff: {e}")))?;
-                    (decoded, icc)
+                    r.into_decoder()
+                        .map_err(|e| AppError::corrupted_document(format!("decode tiff: {e}")))
+                        .and_then(|mut decoder| {
+                            let icc = decoder
+                                .icc_profile()
+                                .ok()
+                                .flatten()
+                                .filter(|v| !v.is_empty())
+                                .map(|v| Arc::from(v.into_boxed_slice()));
+                            DynamicImage::from_decoder(decoder)
+                                .map(|decoded| (decoded, icc))
+                                .map_err(|e| {
+                                    AppError::corrupted_document(format!("decode tiff: {e}"))
+                                })
+                        })
                 }
-                None => decode_with_limits_and_icc(handle.as_ref(), Some(ImageFormat::Tiff))?,
+                None => decode_with_limits_and_icc(handle.as_ref(), Some(ImageFormat::Tiff)),
             };
-            let page0_orient = tiff_dir
-                .as_ref()
-                .and_then(|d| d.pages.first())
-                .map(|p| p.orientation as u32)
-                .unwrap_or(exif.orientation);
-            let oriented = apply_exif_orientation(decoded, page0_orient);
-            let png_bytes = encode_png_with_icc_arc(&oriented, icc.as_deref())?;
-            let tiff_pages = tiff_dir.filter(|d| d.pages.len() > 1).map(|directory| {
-                let source = match &small_bytes {
-                    Some(bytes) => TiffPageSource::Bytes(Arc::clone(bytes)),
-                    None => TiffPageSource::Handle(Arc::clone(&handle)),
-                };
-                TiffPagesState { directory, source }
-            });
+            let multipage = tiff_dir.as_ref().is_some_and(|d| d.pages.len() > 1);
+            let (png_bytes, icc, first_page_error) = match page0_result {
+                Ok((decoded, mut icc)) => {
+                    if icc.is_none() {
+                        if let Some(entry) = tiff_dir.as_ref().and_then(|d| d.pages.first()) {
+                            icc = match &small_bytes {
+                                Some(bytes) => {
+                                    read_tiff_icc_range(&mut Cursor::new(bytes.as_ref()), entry)
+                                }
+                                None => handle
+                                    .open_seekable_reader()
+                                    .ok()
+                                    .and_then(|mut r| read_tiff_icc_range(&mut r, entry)),
+                            };
+                        }
+                    }
+                    let page0_orient = tiff_dir
+                        .as_ref()
+                        .and_then(|d| d.pages.first())
+                        .map(|p| p.orientation as u32)
+                        .unwrap_or(exif.orientation);
+                    let oriented = apply_exif_orientation(decoded, page0_orient);
+                    (
+                        encode_png_with_icc_arc(&oriented, icc.as_deref())?,
+                        icc,
+                        None,
+                    )
+                }
+                // Damaged first page of a multi-page TIFF: open with a
+                // placeholder so later pages stay reachable; `page/0`
+                // reports the stored error. A single-page TIFF still fails.
+                Err(e) if multipage => (
+                    encode_png_with_icc_arc(&DynamicImage::new_rgba8(1, 1), None)?,
+                    None,
+                    Some(
+                        e.params
+                            .get("detail")
+                            .and_then(|v| v.as_str())
+                            .map(|d| format!("decode tiff page 0: {d}"))
+                            .unwrap_or_else(|| "decode tiff page 0".to_string()),
+                    ),
+                ),
+                Err(e) => return Err(e),
+            };
+            let tiff_pages = tiff_pages_state(tiff_dir, &small_bytes, &handle, first_page_error);
             return Ok(Self {
                 title,
                 cache_stamp,
@@ -651,10 +743,14 @@ impl ImageViewerSession {
             return Err(AppError::internal("image asset request cancelled"));
         }
         if let ImageAssetKind::Page { index } = kind {
-            if cancel.is_cancelled() {
-                return Err(AppError::internal("image page request cancelled"));
-            }
             if index == 0 {
+                if let Some(err) = self
+                    .tiff_pages
+                    .as_ref()
+                    .and_then(|state| state.first_page_error.as_ref())
+                {
+                    return Err(AppError::corrupted_document(err.clone()));
+                }
                 return self.read_asset_arc_cancellable(ImageAssetKind::Raw, cancel);
             }
             let Some(state) = &self.tiff_pages else {
@@ -668,60 +764,73 @@ impl ImageViewerSession {
                 )));
             };
             let endian = state.directory.endian;
-            let (decoded, icc) = match &state.source {
-                TiffPageSource::Bytes(bytes) => {
-                    let reader = std::io::BufReader::new(SingleIfdTiffReader::new(
-                        Cursor::new(bytes.as_ref()),
-                        endian,
-                        entry,
-                    ));
-                    let mut r = ImageReader::new(reader);
-                    r.set_format(ImageFormat::Tiff);
-                    r.limits(build_decode_limits());
-                    let mut decoder = r.into_decoder().map_err(|e| {
-                        AppError::corrupted_document(format!("decode tiff page {index}: {e}"))
-                    })?;
-                    let icc = decoder
-                        .icc_profile()
-                        .ok()
-                        .flatten()
-                        .filter(|v| !v.is_empty())
-                        .map(|v| Arc::from(v.into_boxed_slice()));
-                    let decoded = DynamicImage::from_decoder(decoder).map_err(|e| {
-                        AppError::corrupted_document(format!("decode tiff page {index}: {e}"))
-                    })?;
-                    (decoded, icc)
+            // One bounded decode path for both sources: input bytes pulled
+            // from the source are capped like every other decode, and
+            // cancellation is honoured between decoder setup, pixel decode
+            // and PNG encode (a blocking decode itself cannot be preempted;
+            // its result is discarded when cancelled meanwhile).
+            fn decode_page<R: Read + Seek>(
+                reader: R,
+                index: u32,
+                cancel: &CancelToken,
+            ) -> Result<DecodedImageWithIcc, AppError> {
+                let bounded = BufReader::new(LimitedReadSeek {
+                    inner: reader,
+                    remaining: MAX_DECODE_INPUT_BYTES,
+                });
+                let mut r = ImageReader::new(bounded);
+                r.set_format(ImageFormat::Tiff);
+                r.limits(build_decode_limits());
+                let mut decoder = r.into_decoder().map_err(|e| {
+                    AppError::corrupted_document(format!("decode tiff page {index}: {e}"))
+                })?;
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("image page request cancelled"));
                 }
-                TiffPageSource::Handle(handle) => {
-                    let seek_reader = handle.open_seekable_reader()?;
-                    let reader = std::io::BufReader::new(SingleIfdTiffReader::new(
-                        seek_reader,
-                        endian,
-                        entry,
-                    ));
-                    let mut r = ImageReader::new(reader);
-                    r.set_format(ImageFormat::Tiff);
-                    r.limits(build_decode_limits());
-                    let mut decoder = r.into_decoder().map_err(|e| {
-                        AppError::corrupted_document(format!("decode tiff page {index}: {e}"))
-                    })?;
-                    let icc = decoder
-                        .icc_profile()
-                        .ok()
-                        .flatten()
-                        .filter(|v| !v.is_empty())
-                        .map(|v| Arc::from(v.into_boxed_slice()));
-                    let decoded = DynamicImage::from_decoder(decoder).map_err(|e| {
-                        AppError::corrupted_document(format!("decode tiff page {index}: {e}"))
-                    })?;
-                    (decoded, icc)
-                }
+                // Per-page ICC: read from this page's IFD, never inherited
+                // from page 0.
+                let icc = decoder
+                    .icc_profile()
+                    .ok()
+                    .flatten()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| Arc::from(v.into_boxed_slice()));
+                let decoded = DynamicImage::from_decoder(decoder).map_err(|e| {
+                    AppError::corrupted_document(format!("decode tiff page {index}: {e}"))
+                })?;
+                Ok((decoded, icc))
+            }
+            let (decoded, mut icc) = match &state.source {
+                TiffPageSource::Bytes(bytes) => decode_page(
+                    SingleIfdTiffReader::new(Cursor::new(bytes.as_ref()), endian, entry),
+                    index,
+                    cancel,
+                )?,
+                TiffPageSource::Handle(handle) => decode_page(
+                    SingleIfdTiffReader::new(handle.open_seekable_reader()?, endian, entry),
+                    index,
+                    cancel,
+                )?,
             };
+            if icc.is_none() {
+                icc = match &state.source {
+                    TiffPageSource::Bytes(bytes) => {
+                        read_tiff_icc_range(&mut Cursor::new(bytes.as_ref()), &entry)
+                    }
+                    TiffPageSource::Handle(handle) => handle
+                        .open_seekable_reader()
+                        .ok()
+                        .and_then(|mut r| read_tiff_icc_range(&mut r, &entry)),
+                };
+            }
             if cancel.is_cancelled() {
                 return Err(AppError::internal("image page request cancelled"));
             }
             let oriented = apply_exif_orientation(decoded, entry.orientation as u32);
             let png = encode_png_with_icc_arc(&oriented, icc.as_deref())?;
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("image page request cancelled"));
+            }
             return Ok((png, "image/png"));
         }
         match (&self.payload, kind) {
@@ -2154,6 +2263,251 @@ mod tests {
             uri: ResourceUri::parse(&format!("file:///D:/{name}")).unwrap(),
             bytes: Arc::new(bytes),
         })
+    }
+
+    struct TiffPageSpec {
+        width: u32,
+        height: u32,
+        rgb: [u8; 3],
+        orientation: u16,
+        icc: Option<Vec<u8>>,
+        corrupt_strip: bool,
+    }
+
+    fn build_multipage_tiff(pages: &[TiffPageSpec]) -> Vec<u8> {
+        let mut buf = b"II".to_vec();
+        buf.extend_from_slice(&42u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        let mut first_ifd = 0u32;
+        let mut prev_patch: Option<usize> = None;
+        for page in pages {
+            let strip_offset = buf.len() as u32;
+            for _ in 0..(page.width * page.height) {
+                buf.extend_from_slice(&page.rgb);
+            }
+            let strip_bytes = page.width * page.height * 3;
+            let bps_offset = buf.len() as u32;
+            for _ in 0..3 {
+                buf.extend_from_slice(&8u16.to_le_bytes());
+            }
+            let icc_offset = buf.len() as u32;
+            if let Some(icc) = &page.icc {
+                buf.extend_from_slice(icc);
+            }
+            let ifd_offset = buf.len() as u32;
+            if first_ifd == 0 {
+                first_ifd = ifd_offset;
+            }
+            if let Some(patch) = prev_patch {
+                buf[patch..patch + 4].copy_from_slice(&ifd_offset.to_le_bytes());
+            }
+            let strip_value = if page.corrupt_strip {
+                0xFFFF_F000
+            } else {
+                strip_offset
+            };
+            let mut entries: Vec<(u16, u16, u32, u32)> = vec![
+                (256, 4, 1, page.width),
+                (257, 4, 1, page.height),
+                (258, 3, 3, bps_offset),
+                (259, 3, 1, 1),
+                (262, 3, 1, 2),
+                (273, 4, 1, strip_value),
+                (274, 3, 1, u32::from(page.orientation)),
+                (277, 3, 1, 3),
+                (278, 4, 1, page.height),
+                (279, 4, 1, strip_bytes),
+            ];
+            if let Some(icc) = &page.icc {
+                entries.push((34675, 7, icc.len() as u32, icc_offset));
+            }
+            buf.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            for (tag, ty, count, value) in entries {
+                buf.extend_from_slice(&tag.to_le_bytes());
+                buf.extend_from_slice(&ty.to_le_bytes());
+                buf.extend_from_slice(&count.to_le_bytes());
+                // SHORT values sit in the low bytes of the 4-byte field.
+                buf.extend_from_slice(&value.to_le_bytes());
+            }
+            prev_patch = Some(buf.len());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+        }
+        buf[4..8].copy_from_slice(&first_ifd.to_le_bytes());
+        buf
+    }
+
+    fn tiff_page(width: u32, height: u32, rgb: [u8; 3], orientation: u16) -> TiffPageSpec {
+        TiffPageSpec {
+            width,
+            height,
+            rgb,
+            orientation,
+            icc: None,
+            corrupt_strip: false,
+        }
+    }
+
+    fn test_icc_profile(name: &str) -> Vec<u8> {
+        // Structurally valid ICC v4 profile with an mluc desc tag.
+        let mut icc = vec![0u8; 256];
+        icc[36..40].copy_from_slice(b"acsp");
+        icc[128..132].copy_from_slice(&1u32.to_be_bytes());
+        icc[132..136].copy_from_slice(b"desc");
+        icc[136..140].copy_from_slice(&144u32.to_be_bytes());
+        icc[140..144].copy_from_slice(&48u32.to_be_bytes());
+        let tag = &mut icc[144..192];
+        tag[0..4].copy_from_slice(b"mluc");
+        tag[8..12].copy_from_slice(&1u32.to_be_bytes());
+        tag[12..16].copy_from_slice(&12u32.to_be_bytes());
+        let utf16: Vec<u8> = name.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+        tag[20..24].copy_from_slice(&(utf16.len() as u32).to_be_bytes());
+        tag[24..28].copy_from_slice(&28u32.to_be_bytes());
+        tag[28..28 + utf16.len()].copy_from_slice(&utf16);
+        icc
+    }
+
+    #[test]
+    fn multipage_tiff_isolates_damaged_page_and_routes_pages() {
+        use omniview_core::{EngineEvent, EventSink};
+        struct NullSink;
+        impl EventSink for NullSink {
+            fn emit(&self, _: EngineEvent) {}
+        }
+        let page_icc = test_icc_profile("Page Two");
+        let mut damaged = tiff_page(4, 2, [0, 255, 0], 1);
+        damaged.corrupt_strip = true;
+        let mut last = tiff_page(4, 2, [0, 0, 255], 6);
+        last.icc = Some(page_icc.clone());
+        let mut first = tiff_page(4, 2, [255, 0, 0], 1);
+        first.icc = Some(test_icc_profile("Page Zero"));
+        let bytes = build_multipage_tiff(&[first, damaged, last]);
+        let session =
+            ImageViewerSession::open(handle_for("scan.tiff", bytes), "tiff").expect("open");
+        assert_eq!(session.info().page_count, 3);
+        // UNDEFINED-typed ICC tag on page 0 names the profile in info...
+        assert_eq!(session.info().color_profile.as_deref(), Some("Page Zero"));
+
+        let (page0, _) = session
+            .read_asset(ImageAssetKind::Page { index: 0 })
+            .expect("page 0");
+        assert_eq!(
+            image::load_from_memory(&page0)
+                .expect("png0")
+                .to_rgb8()
+                .get_pixel(0, 0)
+                .0,
+            [255, 0, 0]
+        );
+        // Damaged middle page: distinguishable corruption error, neighbours fine.
+        let err = session
+            .read_asset(ImageAssetKind::Page { index: 1 })
+            .expect_err("damaged page must fail");
+        assert_eq!(err.code, ErrorCode::CorruptedDocument);
+        let (page2, mime) = session
+            .read_asset(ImageAssetKind::Page { index: 2 })
+            .expect("page 2");
+        assert_eq!(mime, "image/png");
+        let decoded = image::load_from_memory(&page2).expect("png2");
+        // Orientation 6 swaps axes; per-page ICC survives into the PNG.
+        assert_eq!((decoded.width(), decoded.height()), (2, 4));
+        assert_eq!(decoded.to_rgb8().get_pixel(0, 0).0, [0, 0, 255]);
+        let mut png_dec = image::codecs::png::PngDecoder::new(Cursor::new(&page2)).expect("png");
+        assert_eq!(
+            png_dec.icc_profile().expect("icc").expect("icc present"),
+            page_icc
+        );
+
+        // Out-of-range is a routing error, not corruption.
+        let err = session
+            .read_asset(ImageAssetKind::Page { index: 3 })
+            .expect_err("out of range");
+        assert_eq!(err.code, ErrorCode::InvalidResourceUri);
+
+        // Asset-route parsing: negative / non-numeric / overflowing /
+        // missing / extra-segment indexes are all invalid URIs.
+        let doc_uri = ResourceUri::parse("file:///D:/scan.tiff").unwrap();
+        let ctx = InvokeContext {
+            doc_id: 1,
+            doc_uri: &doc_uri,
+            request_id: 0,
+            cancel: CancelToken::new(),
+            sink: Arc::new(NullSink),
+        };
+        for bad in [
+            "page/-1",
+            "page/abc",
+            "page/99999999999999999999",
+            "page",
+            "page/1/extra",
+        ] {
+            let err = AssetProvider::read_asset(&session, bad, None, &ctx)
+                .expect_err("bad page route must fail");
+            assert_eq!(err.code, ErrorCode::InvalidResourceUri, "{bad}");
+        }
+        let routed = AssetProvider::read_asset(&session, "page/2", None, &ctx).expect("routed");
+        assert_eq!(routed.mime, "image/png");
+
+        // Pre-cancelled page request fails as cancellation, not corruption.
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let err = session
+            .read_asset_arc_cancellable(ImageAssetKind::Page { index: 2 }, &cancel)
+            .expect_err("cancelled");
+        assert_eq!(err.code, ErrorCode::InternalError);
+    }
+
+    #[test]
+    fn damaged_first_page_of_multipage_tiff_still_opens_later_pages() {
+        let mut damaged = tiff_page(4, 2, [255, 0, 0], 1);
+        damaged.corrupt_strip = true;
+        let bytes = build_multipage_tiff(&[damaged, tiff_page(4, 2, [0, 255, 0], 1)]);
+        let session =
+            ImageViewerSession::open(handle_for("scan.tiff", bytes), "tiff").expect("open");
+        assert_eq!(session.info().page_count, 2);
+        let err = session
+            .read_asset(ImageAssetKind::Page { index: 0 })
+            .expect_err("page 0 damaged");
+        assert_eq!(err.code, ErrorCode::CorruptedDocument);
+        let (page1, _) = session
+            .read_asset(ImageAssetKind::Page { index: 1 })
+            .expect("page 1");
+        assert_eq!(
+            image::load_from_memory(&page1)
+                .expect("png1")
+                .to_rgb8()
+                .get_pixel(0, 0)
+                .0,
+            [0, 255, 0]
+        );
+        // First frame is a placeholder, not an open failure.
+        let (raw, _) = session
+            .read_asset(ImageAssetKind::Raw)
+            .expect("raw placeholder");
+        let placeholder = image::load_from_memory(&raw).expect("placeholder png");
+        assert_eq!((placeholder.width(), placeholder.height()), (1, 1));
+    }
+
+    #[test]
+    fn tiled_multipage_tiff_keeps_page_count_and_later_pages() {
+        let bytes = build_multipage_tiff(&[
+            tiff_page(4200, 8, [255, 0, 0], 1),
+            tiff_page(4, 2, [0, 0, 255], 1),
+        ]);
+        let session =
+            ImageViewerSession::open(handle_for("big-scan.tiff", bytes), "tiff").expect("open");
+        assert!(session.info().is_tiled);
+        assert_eq!(session.info().page_count, 2);
+        let (page1, _) = session
+            .read_asset(ImageAssetKind::Page { index: 1 })
+            .expect("page 1");
+        assert_eq!(
+            image::load_from_memory(&page1)
+                .expect("png1")
+                .to_rgb8()
+                .get_pixel(0, 0)
+                .0,
+            [0, 0, 255]
+        );
     }
 
     #[test]
