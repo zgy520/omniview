@@ -1,5 +1,6 @@
 pub mod exif_meta;
 pub mod provider;
+pub mod raw_preview;
 pub mod session;
 pub mod siblings;
 pub mod svg_sanitize;

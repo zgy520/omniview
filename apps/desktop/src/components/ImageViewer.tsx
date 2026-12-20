@@ -3543,6 +3543,14 @@ export function ImageViewer({
             {t('image_viewer.svg_badge')}
           </span>
         )}
+        {info?.is_raw_preview && (
+          <span className="hidden rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px] md:inline-flex">
+            {t('image_viewer.raw_preview_badge')}
+            {info.original_width && info.original_height
+              ? ` · ${info.original_width} × ${info.original_height}`
+              : ''}
+          </span>
+        )}
         {info?.has_alpha && !info.is_svg && (
           <span className="hidden rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px] md:inline-flex">
             {t('image_viewer.alpha_badge')}

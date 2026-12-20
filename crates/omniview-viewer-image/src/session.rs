@@ -3,6 +3,7 @@ use crate::exif_meta::{
     orientation_swaps_axes, parse_icc_desc_tag, ImageExifMetadata,
 };
 use crate::provider::{is_avif_header, is_supported_image_name, ThumbSemaphore};
+use crate::raw_preview::{extract_raw_preview, is_raw_extension};
 use crate::siblings::{ImageSiblingWindow, ImageSiblingWindowArgs, Place, SiblingDirectory};
 use crate::svg_sanitize::sanitize_svg;
 use crate::tiff_pages::{
@@ -71,6 +72,18 @@ pub struct ImageDocumentInfo {
     #[serde(default = "default_page_count")]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub page_count: u32,
+    /// IMG-06: `width`/`height` describe the embedded JPEG preview, not
+    /// the sensor image; `original_width`/`original_height` carry the
+    /// declared sensor size when the container states it.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub is_raw_preview: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub original_width: Option<u32>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub original_height: Option<u32>,
     pub exif: ImageExifMetadata,
 }
 
@@ -260,6 +273,9 @@ impl ImageViewerSession {
                 preview_width: w,
                 preview_height: h,
                 page_count: 1,
+                is_raw_preview: false,
+                original_width: None,
+                original_height: None,
                 exif: ImageExifMetadata::default(),
             };
             return Ok(Self {
@@ -353,6 +369,9 @@ impl ImageViewerSession {
                 preview_width: avif_meta.width,
                 preview_height: avif_meta.height,
                 page_count: 1,
+                is_raw_preview: false,
+                original_width: None,
+                original_height: None,
                 exif: avif_meta.exif.clone(),
             };
             let payload = match small_bytes {
@@ -375,6 +394,84 @@ impl ImageViewerSession {
                 siblings: None,
                 place: OnceLock::new(),
                 icc_profile: None,
+                thumb_cache,
+                thumb_semaphore: Arc::clone(&thumb_semaphore),
+                decoded_pool: None,
+                preview_cache: None,
+                tiff_pages: None,
+            });
+        }
+
+        // IMG-06: camera RAW opens as its embedded JPEG preview. No
+        // preview means an explicit degradation, never sensor decoding.
+        if is_raw_extension(&ext_lower) {
+            let preview = match &small_bytes {
+                Some(bytes) => extract_raw_preview(&mut Cursor::new(bytes.as_ref())),
+                None => match large_reader.as_mut() {
+                    Some(reader) => extract_raw_preview(reader),
+                    None => None,
+                },
+            };
+            let Some(preview) = preview else {
+                return Err(AppError::corrupted_document(format!(
+                    "RAW file ({}) has no embedded JPEG preview; full RAW decoding is not built in",
+                    ext_lower.to_ascii_uppercase()
+                )));
+            };
+            let mut exif = extract_exif(exif_bytes);
+            if exif.orientation == 1 && preview.orientation != 1 {
+                exif.orientation = preview.orientation;
+            }
+            let swap = orientation_swaps_axes(exif.orientation);
+            let (width, height) = if swap {
+                (preview.height, preview.width)
+            } else {
+                (preview.width, preview.height)
+            };
+            let (original_width, original_height) =
+                match (preview.original_width, preview.original_height) {
+                    (Some(ow), Some(oh)) if swap => (Some(oh), Some(ow)),
+                    other => other,
+                };
+            let info = ImageDocumentInfo {
+                width,
+                height,
+                format: format!("{} RAW", ext_lower.to_ascii_uppercase()),
+                color_space: "Rgb".to_string(),
+                color_profile: extract_icc_profile_name(&preview.jpeg)
+                    .or_else(|| Some("sRGB".to_string())),
+                bit_depth: Some(8),
+                has_alpha: false,
+                file_size: actual_size,
+                is_animated: false,
+                is_svg: false,
+                is_tiled: false,
+                tile_size: TILE_SIZE,
+                tile_cols: 0,
+                tile_rows: 0,
+                preview_width: width,
+                preview_height: height,
+                page_count: 1,
+                is_raw_preview: true,
+                original_width,
+                original_height,
+                exif,
+            };
+            let icc_profile =
+                extract_icc_profile_bytes(&preview.jpeg).map(|v| Arc::from(v.into_boxed_slice()));
+            return Ok(Self {
+                title,
+                cache_stamp,
+                info,
+                payload: ImagePayload::InMemory {
+                    bytes: Arc::from(preview.jpeg.into_boxed_slice()),
+                    mime: "image/jpeg",
+                    oriented: false,
+                },
+                vfs: None,
+                siblings: None,
+                place: OnceLock::new(),
+                icc_profile,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
                 decoded_pool: None,
@@ -477,6 +574,9 @@ impl ImageViewerSession {
             preview_width,
             preview_height,
             page_count: 1,
+            is_raw_preview: false,
+            original_width: None,
+            original_height: None,
             exif: exif.clone(),
         };
 
@@ -1074,6 +1174,25 @@ impl ImageViewerSession {
             let raw = read_all_limited(handle.as_ref(), MAX_THUMB_SOURCE_BYTES)?;
             let (sanitized, _, _) = sanitize_svg(&raw)?;
             (Arc::from(sanitized.into_boxed_slice()), "image/svg+xml")
+        } else if is_raw_extension(&ext_lower) {
+            // IMG-06: sibling thumbnails come from the embedded preview,
+            // never from decoding the sensor data as TIFF.
+            let _permit = self.thumb_semaphore.acquire(cancel)?;
+            let mut reader = handle.open_seekable_reader()?;
+            let preview = extract_raw_preview(&mut reader).ok_or_else(|| {
+                AppError::corrupted_document(format!(
+                    "RAW file ({}) has no embedded JPEG preview; full RAW decoding is not built in",
+                    ext_lower.to_ascii_uppercase()
+                ))
+            })?;
+            let icc = extract_icc_profile_bytes(&preview.jpeg);
+            let (png, mime) = generate_thumb_from_bytes(
+                &preview.jpeg,
+                preview.orientation,
+                None,
+                icc.as_deref(),
+            )?;
+            (png, mime)
         } else if ext_lower == "avif" {
             let raw = read_all_limited(handle.as_ref(), MAX_THUMB_SOURCE_BYTES)?;
             let _ = parse_avif_metadata(&raw[..raw.len().min(HEADER_SAMPLE_BYTES)])?;
@@ -2268,6 +2387,40 @@ mod tests {
             uri: ResourceUri::parse(&format!("file:///D:/{name}")).unwrap(),
             bytes: Arc::new(bytes),
         })
+    }
+
+    #[test]
+    fn raw_opens_as_embedded_preview_with_original_size() {
+        let bytes = crate::raw_preview::tests::synthetic_nef();
+        let session = ImageViewerSession::open(handle_for("photo.nef", bytes), "nef")
+            .expect("raw preview opens");
+        let info = session.info();
+        assert!(info.is_raw_preview);
+        assert_eq!(info.format, "NEF RAW");
+        // Orientation 6 swaps axes: preview 1600x1067 shown as 1067x1600,
+        // original 6000x4000 shown as 4000x6000.
+        assert_eq!((info.width, info.height), (1067, 1600));
+        assert_eq!(info.original_width, Some(4000));
+        assert_eq!(info.original_height, Some(6000));
+        let (raw, mime) = session.read_asset(ImageAssetKind::Raw).expect("raw asset");
+        assert_eq!(mime, "image/jpeg");
+        assert!(raw.starts_with(&[0xFF, 0xD8]));
+        let (thumb, thumb_mime) = session.read_asset(ImageAssetKind::Thumb).expect("thumb");
+        assert_eq!(thumb_mime, "image/png");
+        assert!(thumb.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn raw_without_preview_degrades_explicitly() {
+        let mut bytes = b"II*\0".to_vec();
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        let err = ImageViewerSession::open(handle_for("photo.dng", bytes), "dng")
+            .err()
+            .expect("no preview must fail");
+        let detail = format!("{:?}", err.params);
+        assert!(detail.contains("no embedded JPEG preview"), "{detail}");
     }
 
     struct TiffPageSpec {

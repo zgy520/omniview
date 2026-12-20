@@ -563,7 +563,7 @@ function resolveFileBadgeColor(ext?: string, viewerKind?: string): string {
   }
   if (
     normalizedKind === 'image' ||
-    ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'ico', 'avif', 'tif', 'tiff'].includes(
+    ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'ico', 'avif', 'tif', 'tiff', 'cr2', 'cr3', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'dng', 'orf', 'rw2', 'pef', 'srw', 'raf', 'erf', 'kdc', 'dcs', 'iiq', '3fr', 'fff', 'mos', 'x3f', 'mrw'].includes(
       normalizedExt,
     )
   ) {

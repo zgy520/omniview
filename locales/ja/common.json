@@ -668,6 +668,7 @@
     "animated_badge": "アニメーション",
     "svg_badge": "ベクター",
     "alpha_badge": "透過",
+    "raw_preview_badge": "RAWプレビュー",
     "meta_histogram": "ヒストグラム",
     "meta_megapixels": "{mp} MP",
     "meta_heading": "画像と EXIF 情報",

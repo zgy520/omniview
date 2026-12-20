@@ -668,6 +668,7 @@
     "animated_badge": "Animiert",
     "svg_badge": "Vektor",
     "alpha_badge": "Alpha",
+    "raw_preview_badge": "RAW-Vorschau",
     "meta_histogram": "Histogramm",
     "meta_megapixels": "{mp} MP",
     "meta_heading": "Bild- & EXIF-Daten",

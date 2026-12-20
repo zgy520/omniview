@@ -668,6 +668,7 @@
     "animated_badge": "動圖",
     "svg_badge": "向量",
     "alpha_badge": "透明",
+    "raw_preview_badge": "RAW 預覽",
     "meta_histogram": "亮度與 RGB 直方圖",
     "meta_megapixels": "{mp} MP",
     "meta_heading": "影像與 EXIF 資訊",

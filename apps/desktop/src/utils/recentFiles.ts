@@ -5,7 +5,7 @@ export const RECENT_PREVIEW_LIMIT = 12;
 // Display groups only: opening a resource still goes through the engine's format detection.
 const formatKeys = {
   pdf: 'pdf application/pdf',
-  image: 'jpg jpeg png gif webp bmp svg ico tif tiff avif',
+  image: 'jpg jpeg png gif webp bmp svg ico tif tiff avif cr2 cr3 nef nrw arw srf sr2 dng orf rw2 pef srw raf erf kdc dcs iiq 3fr fff mos x3f mrw',
   word: 'doc docx application/msword application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   excel: 'xls xlsx xlsm xlsb ods application/vnd.ms-excel application/vnd.openxmlformats-officedocument.spreadsheetml.sheet application/vnd.oasis.opendocument.spreadsheet',
   powerpoint: 'ppt pptx application/vnd.ms-powerpoint application/vnd.openxmlformats-officedocument.presentationml.presentation',

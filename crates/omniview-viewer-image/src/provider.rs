@@ -1,3 +1,4 @@
+use crate::raw_preview::is_raw_extension;
 use crate::session::SharedThumbCache;
 use crate::siblings::SiblingDirectory;
 use crate::tile_pyramid::{
@@ -294,7 +295,18 @@ impl DocumentProvider for ImageViewerProvider {
         "image"
     }
 
-    fn sniff_magic(&self, header: &[u8], _ext: Option<&str>) -> Option<String> {
+    fn sniff_magic(&self, header: &[u8], ext: Option<&str>) -> Option<String> {
+        // TIFF-IFD RAW containers share the TIFF magic; the extension
+        // decides whether the embedded-preview path (IMG-06) applies.
+        if let Some(ext) = ext.map(|e| e.to_ascii_lowercase()) {
+            if is_raw_extension(&ext)
+                && (sniff_image_magic(header).as_deref() == Some("tiff")
+                    || header.starts_with(b"FUJIFILMCCD-RAW")
+                    || (header.len() >= 12 && &header[4..8] == b"ftyp"))
+            {
+                return Some(ext);
+            }
+        }
         sniff_image_magic(header)
     }
 
@@ -453,6 +465,7 @@ pub(crate) fn match_image_ext(ext: &str) -> Option<String> {
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tiff" | "tif" | "ico" | "avif" => {
             Some(ext.to_string())
         }
+        ext if is_raw_extension(ext) => Some(ext.to_string()),
         _ => None,
     }
 }
@@ -468,13 +481,21 @@ fn sniff_image_handle(handle: &dyn ResourceHandle) -> Option<String> {
     let mut reader = handle.open_reader().ok()?;
     let mut buf = [0u8; 32];
     let n = reader.read(&mut buf).ok()?;
+    let path_part = handle.uri().as_str().split(['?', '#']).next()?;
+    let last_seg = path_part.rsplit('/').next()?;
+    let ext = last_seg
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase());
+    // RAW extensions win over the shared TIFF magic (see sniff_magic).
+    if let Some(ext) = &ext {
+        if is_raw_extension(ext) {
+            return Some(ext.clone());
+        }
+    }
     if let Some(m) = sniff_image_magic(&buf[..n]) {
         return Some(m);
     }
-    let path_part = handle.uri().as_str().split(['?', '#']).next()?;
-    let last_seg = path_part.rsplit('/').next()?;
-    let (_, ext) = last_seg.rsplit_once('.')?;
-    match_image_ext(&ext.to_ascii_lowercase())
+    match_image_ext(ext.as_deref()?)
 }
 
 #[cfg(test)]

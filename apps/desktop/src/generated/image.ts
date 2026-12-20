@@ -4,7 +4,13 @@ import type { CollationKind } from './core';
 
 export type ImageExifMetadata = { orientation: number, camera_make: string | null, camera_model: string | null, lens_model: string | null, date_time: string | null, exposure_time: string | null, f_number: string | null, iso: string | null, focal_length: string | null, gps_coords: string | null, };
 
-export type ImageDocumentInfo = { width: number, height: number, format: string, color_space: string, color_profile: string | null, bit_depth: number | null, has_alpha: boolean, file_size: number, is_animated: boolean, is_svg: boolean, is_tiled: boolean, tile_size: number, tile_cols: number, tile_rows: number, preview_width: number, preview_height: number, page_count?: number, exif: ImageExifMetadata, };
+export type ImageDocumentInfo = { width: number, height: number, format: string, color_space: string, color_profile: string | null, bit_depth: number | null, has_alpha: boolean, file_size: number, is_animated: boolean, is_svg: boolean, is_tiled: boolean, tile_size: number, tile_cols: number, tile_rows: number, preview_width: number, preview_height: number, page_count?: number,
+/**
+ * IMG-06: `width`/`height` describe the embedded JPEG preview, not
+ * the sensor image; `original_width`/`original_height` carry the
+ * declared sensor size when the container states it.
+ */
+is_raw_preview?: boolean, original_width?: number | null, original_height?: number | null, exif: ImageExifMetadata, };
 
 export type ImageSiblingItem = { uri: string, display_name: string, size_bytes: number | null, modified_at: number | null, };
 

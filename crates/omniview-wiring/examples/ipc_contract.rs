@@ -493,6 +493,9 @@ fn samples() -> Value {
         preview_width: 16,
         preview_height: 8,
         page_count: 1,
+        is_raw_preview: false,
+        original_width: None,
+        original_height: None,
         exif: ImageExifMetadata {
             orientation: 6,
             camera_make: Some("OmniCam".into()),
