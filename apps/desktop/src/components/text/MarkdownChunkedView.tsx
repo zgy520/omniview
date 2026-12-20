@@ -705,11 +705,16 @@ export function MarkdownChunkedView({
             handleStale(epoch);
             return;
           }
-          // Invalid pattern (or another engine rejection): clear the stale
-          // hits and present the error instead of a silent zero-hit count.
+          // Clear stale hits and report invalid regex only when the engine
+          // actually rejected the pattern syntax.
+          const errDetail =
+            typeof err === 'object' && err !== null && 'params' in err
+              ? String((err as { params?: { detail?: unknown } }).params?.detail ?? '')
+              : String(err ?? '');
+          const isRegexError = errDetail.includes('INVALID_REGEX');
           setSearchHits([]);
-          setSearchInvalid(true);
-          onReaderSearchInvalidChangeRef.current?.(true);
+          setSearchInvalid(isRegexError);
+          onReaderSearchInvalidChangeRef.current?.(isRegexError);
           onReaderSearchCountChangeRef.current?.(0);
         });
     }, SEARCH_DEBOUNCE_MS);

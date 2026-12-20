@@ -416,6 +416,7 @@ export function useTextRichViews({
       setRichLoading(false);
       setRichTooLarge(false);
       setCodeOutlineOpen(restoredCodeOutlineOpen);
+      codeOutlineOpenRef.current = restoredCodeOutlineOpen;
     },
     [cancelMarkdownRequest],
   );
@@ -493,11 +494,11 @@ export function useTextRichViews({
           void loadFullIgnoreText(initDocId, docInfo);
         }
       }
-      if (
+      const loadedRichForReader =
         effectiveMode === 'config_view' ||
         effectiveMode === 'xml_tree' ||
-        effectiveMode === 'prose_reader'
-      ) {
+        effectiveMode === 'prose_reader';
+      if (loadedRichForReader) {
         if (
           docInfo.file_size <= MAX_RICH_TEXT_BYTES &&
           respIndexingComplete &&
@@ -515,7 +516,7 @@ export function useTextRichViews({
       if (restoredMode === 'json_tree') {
         void loadFullJsonText(initDocId, docInfo);
       }
-      if (codeOutlineOpenRef.current) {
+      if (codeOutlineOpenRef.current && !loadedRichForReader) {
         void loadFullRichText(initDocId, docInfo);
       }
     },

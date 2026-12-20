@@ -983,10 +983,21 @@ impl EpubViewerSession {
                 missing_overlays += 1;
                 continue;
             }
-            let Ok(bytes) = self.archive.read_entry(&overlay.smil_href) else {
+            let bytes = match self.archive.read_entry(&overlay.smil_href) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    if omniview_core::exposed_asset_error(&err).is_some() {
+                        return Err(err);
+                    }
+                    missing_overlays += 1;
+                    continue;
+                }
+            };
+            if bytes.len() as u64 > MAX_SMIL_BYTES {
+                truncated = true;
                 missing_overlays += 1;
                 continue;
-            };
+            }
             let xml = decode_text_bytes(&bytes);
             let (ok, cut) = parse_smil_segments(
                 &xml,
@@ -1097,7 +1108,7 @@ impl EpubViewerSession {
             {
                 EntryRangeOutcome::Satisfied(range) => {
                     AssetRangeOutcome::Satisfied(AssetRangePayload {
-                        bytes: Arc::from(range.bytes.into_boxed_slice()),
+                        bytes: range.bytes,
                         mime,
                         total: range.total,
                         start: range.start,
@@ -2049,7 +2060,7 @@ mod tests {
             .expect("plain media takes the range path");
         match outcome {
             AssetRangeOutcome::Satisfied(range) => {
-                assert_eq!(range.bytes.as_ref(), &audio[audio.len() - 16..]);
+                assert_eq!(range.bytes.as_slice(), &audio[audio.len() - 16..]);
                 assert_eq!(range.total, audio.len() as u64);
                 assert_eq!(range.mime, "audio/mpeg");
             }

@@ -106,30 +106,62 @@ export function getDevicePixelRatioSafe(): number {
  * Subscribe to resolution media-query changes (re-armed after each change,
  * since the query pins the current ratio) plus window resize as a fallback.
  */
+const dprListeners = new Set<() => void>();
+let dprMediaQuery: MediaQueryList | null = null;
+let dprObservedRatio: number | null = null;
+
+function rearmDprMediaQuery(): void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+  const currentRatio = window.devicePixelRatio;
+  if (dprMediaQuery && dprObservedRatio === currentRatio) return;
+  if (dprMediaQuery) dprMediaQuery.removeEventListener?.('change', handleDprMediaChange);
+  dprObservedRatio = currentRatio;
+  dprMediaQuery = window.matchMedia(`(resolution: ${currentRatio}dppx)`);
+  dprMediaQuery.addEventListener?.('change', handleDprMediaChange);
+}
+
+function notifyDprListeners(): void {
+  for (const listener of dprListeners) {
+    listener();
+  }
+}
+
+function handleDprMediaChange(): void {
+  rearmDprMediaQuery();
+  notifyDprListeners();
+}
+
+function handleDprResize(): void {
+  rearmDprMediaQuery();
+  notifyDprListeners();
+}
+
+function subscribeDprListener(listener: () => void): () => void {
+  if (dprListeners.size === 0 && typeof window !== 'undefined') {
+    rearmDprMediaQuery();
+    window.addEventListener('resize', handleDprResize);
+  }
+  dprListeners.add(listener);
+  return () => {
+    dprListeners.delete(listener);
+    if (dprListeners.size === 0 && typeof window !== 'undefined') {
+      window.removeEventListener('resize', handleDprResize);
+      if (dprMediaQuery) {
+        dprMediaQuery.removeEventListener?.('change', handleDprMediaChange);
+        dprMediaQuery = null;
+        dprObservedRatio = null;
+      }
+    }
+  };
+}
+
 export function useDevicePixelRatio(): number {
   const [dpr, setDpr] = useState<number>(() => getDevicePixelRatioSafe());
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
-    let mq: MediaQueryList | null = null;
     const update = () => setDpr(getDevicePixelRatioSafe());
-    const onChange = () => {
-      update();
-      subscribe();
-    };
-    const subscribe = () => {
-      if (mq) mq.removeEventListener?.('change', onChange);
-      mq = null;
-      if (typeof window.matchMedia !== 'function') return;
-      mq = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-      mq.addEventListener?.('change', onChange);
-    };
     update();
-    subscribe();
-    window.addEventListener('resize', update);
-    return () => {
-      window.removeEventListener('resize', update);
-      if (mq) mq.removeEventListener?.('change', onChange);
-    };
+    return subscribeDprListener(update);
   }, []);
   return dpr;
 }

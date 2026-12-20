@@ -336,6 +336,7 @@ export function SearchResultsDrawer({
       {/* Virtualized Results Body */}
       <div
         ref={listRef}
+        data-testid="search-results-list"
         tabIndex={0}
         onKeyDown={handleKeyDown}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}

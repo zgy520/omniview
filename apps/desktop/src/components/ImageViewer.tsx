@@ -609,6 +609,18 @@ export function ImageViewer({
   );
   const publishCompareViewportRef = useRef(publishCompareViewport);
   publishCompareViewportRef.current = publishCompareViewport;
+  const comparePublishRafRef = useRef<number | null>(null);
+  const pendingComparePublishRef = useRef<{ scale: number; tx: number; ty: number } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (comparePublishRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(comparePublishRafRef.current);
+      }
+      comparePublishRafRef.current = null;
+      pendingComparePublishRef.current = null;
+    };
+  }, [tab.doc_id]);
 
   const applyCompareViewport = useCallback((): boolean => {
     if (!compareActiveRef.current) return false;
@@ -624,6 +636,7 @@ export function ImageViewer({
     if (!curInfo) return false;
     const cur = latestRef.current;
     const stage = stageSizeRef.current;
+    if (stage.w <= 0 || stage.h <= 0) return false;
     const fitScale = computeImageFitTransform(
       curInfo,
       cur.rotation,
@@ -691,10 +704,16 @@ export function ImageViewer({
   useEffect(() => {
     if (!compareActive) return undefined;
     applyCompareViewport();
-    return useImageCompareStore.subscribe(() => {
-      applyCompareViewport();
+    return useImageCompareStore.subscribe((state, prev) => {
+      if (
+        state.viewport !== prev.viewport ||
+        state.enabled !== prev.enabled ||
+        state.zoomMode !== prev.zoomMode
+      ) {
+        applyCompareViewport();
+      }
     });
-  }, [compareActive, compareEnabled, info, applyCompareViewport]);
+  }, [compareActive, compareEnabled, info, stageSize, applyCompareViewport]);
 
   useEffect(() => {
     mountPerfRef.current = performance.now();
@@ -2132,7 +2151,25 @@ export function ImageViewer({
   function applyDomPan(nextTx: number, nextTy: number) {
     latestRef.current.tx = nextTx;
     latestRef.current.ty = nextTy;
-    publishCompareViewportRef.current(latestRef.current.scale, nextTx, nextTy);
+    if (typeof requestAnimationFrame === 'function') {
+      pendingComparePublishRef.current = {
+        scale: latestRef.current.scale,
+        tx: nextTx,
+        ty: nextTy,
+      };
+      if (comparePublishRafRef.current === null) {
+        comparePublishRafRef.current = requestAnimationFrame(() => {
+          comparePublishRafRef.current = null;
+          const pending = pendingComparePublishRef.current;
+          pendingComparePublishRef.current = null;
+          if (pending) {
+            publishCompareViewportRef.current(pending.scale, pending.tx, pending.ty);
+          }
+        });
+      }
+    } else {
+      publishCompareViewportRef.current(latestRef.current.scale, nextTx, nextTy);
+    }
     if (!info) {
       setTx(nextTx);
       setTy(nextTy);

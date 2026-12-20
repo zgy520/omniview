@@ -377,7 +377,7 @@ pub enum ByteRangeSpec {
 /// asset materialized just to be cut down by the shell.
 #[derive(Debug, Clone)]
 pub struct AssetRangePayload {
-    pub bytes: Arc<[u8]>,
+    pub bytes: Vec<u8>,
     pub mime: &'static str,
     /// Total asset length the range was taken from.
     pub total: u64,

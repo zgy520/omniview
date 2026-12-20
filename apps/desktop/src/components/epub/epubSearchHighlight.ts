@@ -531,8 +531,8 @@ export function collectEpubSearchMatchRanges(
           ranges,
           anchorNode: segments[0]?.anchor ?? ranges[0].startContainer,
         });
+        occIndex += 1;
       }
-      occIndex += 1;
     }
   }
 

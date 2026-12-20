@@ -99,6 +99,8 @@ REQUIRED_ASSOCIATION_EXTS = frozenset(
         "epub",
         "docx",
         "xlsx",
+        "xlsm",
+        "xlsb",
         "xls",
         "ods",
         "pptx",
@@ -143,11 +145,11 @@ def check_file_association_values(conf: dict, raw_source: str) -> list[str]:
                 errors.append(f"Duplicate file association extension: {ext}")
             declared.add(ext)
     raw_match = re.search(
-        r"pub const RAW_EXTENSIONS: &\[&str\] = &\[(.*?)\];", raw_source, re.DOTALL
+        r"pub const SUPPORTED_RAW_EXTENSIONS: &\[&str\] = &\[(.*?)\];", raw_source, re.DOTALL
     )
     raw_exts = set(re.findall(r'"([a-z0-9]+)"', raw_match.group(1))) if raw_match else set()
     if not raw_exts:
-        errors.append("RAW_EXTENSIONS not found in raw_preview.rs")
+        errors.append("SUPPORTED_RAW_EXTENSIONS not found in raw_preview.rs")
     for ext in sorted((REQUIRED_ASSOCIATION_EXTS | raw_exts) - declared):
         errors.append(f"Engine-supported extension missing from file associations: {ext}")
     return errors

@@ -34,12 +34,12 @@
         "role": "Viewer"
       },
       {
-        "ext": ["docx", "xlsx", "xls", "ods", "pptx"],
+        "ext": ["docx", "xlsx", "xlsm", "xlsb", "xls", "ods", "pptx"],
         "name": "Office Document",
         "role": "Viewer"
       },
       {
-        "ext": ["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tif", "tiff", "svg", "avif", "psd", "psb", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "dng", "orf", "rw2", "pef", "srw", "raf", "erf", "kdc", "dcs", "iiq", "3fr", "fff", "mos", "x3f", "mrw"],
+        "ext": ["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tif", "tiff", "svg", "avif", "psd", "psb", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "dng", "orf", "rw2", "pef", "srw", "raf", "erf", "kdc", "dcs", "iiq", "3fr", "fff", "mos"],
         "name": "Image File",
         "role": "Viewer"
       },

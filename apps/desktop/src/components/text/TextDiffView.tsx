@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DiffInlineSpan, DiffRow } from '../../generated/text';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { DIFF_WINDOW_ROWS, useTextDiff } from './useTextDiff';
 
 interface TextDiffViewProps {
@@ -119,15 +120,24 @@ export function TextDiffView({ docId, leftTitle, rightUri, rightTitle, onExit }:
     return map;
   }, [page]);
 
+  const suppressScrollRef = useRef(false);
+  useEffect(() => {
+    if (!diff.loading) {
+      suppressScrollRef.current = false;
+    }
+  }, [diff.loading, page?.start]);
+
   const onScroll = () => {
     const el = scrollRef.current;
-    if (!el || diff.loading || !page) return;
+    if (!el || diff.loading || suppressScrollRef.current || !page) return;
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 48) {
       if (page.start + DIFF_WINDOW_ROWS < page.total_rows) {
+        suppressScrollRef.current = true;
         diff.goToWindow(1);
-        el.scrollTop = 0;
+        el.scrollTop = 1;
       }
     } else if (el.scrollTop <= 0 && page.start > 0) {
+      suppressScrollRef.current = true;
       diff.goToWindow(-1);
     }
   };
@@ -404,6 +414,10 @@ export function TextDiffPicker({
   onClose: () => void;
 }) {
   const { t } = useTranslation('common');
+  useEffect(() => registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+    onClose();
+    return true;
+  }), [onClose]);
   return (
     <div
       data-testid="diff-picker"

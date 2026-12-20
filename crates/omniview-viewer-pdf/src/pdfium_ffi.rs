@@ -1570,8 +1570,7 @@ impl PdfiumDoc {
         }
 
         // Convert BGRA -> RGB8 outside the global PDFium lock so other FFI requests are not blocked.
-        let rgb = bgra_to_rgb(&bgra);
-        drop(bgra);
+        let rgb = bgra_to_rgb_in_place(bgra);
 
         // Protect text-bearing/hybrid pages (or explicit lossless requests) from lossy JPEG compression.
         let allow_jpeg = !lossless && !page_has_text;
@@ -2475,24 +2474,22 @@ impl<'a> DestPageCache<'a> {
     }
 }
 
-fn bgra_to_rgb(bgra: &[u8]) -> Vec<u8> {
-    // PDF-06 measurement (synthetic 893x1263 page, release): per-pixel
-    // `extend_from_slice` cost ~13.6 ms, more than the PNG Fast encode
-    // itself; writing into a pre-sized buffer via exact chunks costs
-    // ~1.9 ms for identical output.
+fn bgra_to_rgb_in_place(mut bgra: Vec<u8>) -> Vec<u8> {
+    // Convert in place because each 4-byte BGRA pixel shrinks to 3-byte RGB8,
+    // avoiding a second full-page allocation on every render.
     let pixels = bgra.len() / 4;
-    let mut rgb = vec![0u8; pixels * 3];
-    for (dst, px) in rgb
-        .as_chunks_mut::<3>()
-        .0
-        .iter_mut()
-        .zip(bgra[..pixels * 4].as_chunks::<4>().0)
-    {
-        dst[0] = px[2];
-        dst[1] = px[1];
-        dst[2] = px[0];
+    for i in 0..pixels {
+        let src = i * 4;
+        let dst = i * 3;
+        let b = bgra[src];
+        let g = bgra[src + 1];
+        let r = bgra[src + 2];
+        bgra[dst] = r;
+        bgra[dst + 1] = g;
+        bgra[dst + 2] = b;
     }
-    rgb
+    bgra.truncate(pixels * 3);
+    bgra
 }
 
 /// Samples up to 24 scanlines to detect photographic/scanned pages before running PNG deflate.
@@ -3291,8 +3288,11 @@ mod tests {
     fn bgra_to_rgb_swaps_channels_and_drops_alpha_and_tail() {
         // Two pixels (B,G,R,A) plus a trailing partial pixel.
         let bgra = [10, 20, 30, 255, 40, 50, 60, 128, 99, 98];
-        assert_eq!(bgra_to_rgb(&bgra), vec![30, 20, 10, 60, 50, 40]);
-        assert!(bgra_to_rgb(&[]).is_empty());
+        assert_eq!(
+            bgra_to_rgb_in_place(bgra.to_vec()),
+            vec![30, 20, 10, 60, 50, 40]
+        );
+        assert!(bgra_to_rgb_in_place(Vec::new()).is_empty());
     }
 
     #[test]

@@ -309,7 +309,21 @@ fn check_svg_nesting_depth(text: &str) -> Result<(), AppError> {
             i = text[i..].find('>').map_or(bytes.len(), |e| i + e + 1);
             continue;
         }
-        let Some(end_rel) = text[i..].find('>') else {
+        let mut end_rel = None;
+        let mut quote: Option<u8> = None;
+        for (rel, &b) in bytes[i + 1..].iter().enumerate() {
+            match quote {
+                Some(q) if b == q => quote = None,
+                Some(_) => {}
+                None if b == b'"' || b == b'\'' => quote = Some(b),
+                None if b == b'>' => {
+                    end_rel = Some(rel + 1);
+                    break;
+                }
+                None => {}
+            }
+        }
+        let Some(end_rel) = end_rel else {
             break;
         };
         let tag = &text[i + 1..i + end_rel];
@@ -528,7 +542,7 @@ fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool, dept
             }
             safe_decls
         } else {
-            let Some(safe_val) = sanitize_attr_value(attr.value()) else {
+            let Some(safe_val) = sanitize_attr_value(&attr_lower, attr.value()) else {
                 continue;
             };
             safe_val
@@ -679,7 +693,27 @@ fn validate_css_functions(input: &str) -> Option<()> {
     Some(())
 }
 
-fn sanitize_attr_value(raw: &str) -> Option<String> {
+fn is_css_presentation_attr(attr_lower: &str) -> bool {
+    matches!(
+        attr_lower,
+        "fill"
+            | "stroke"
+            | "filter"
+            | "clip-path"
+            | "mask"
+            | "marker-start"
+            | "marker-mid"
+            | "marker-end"
+            | "transform"
+            | "cursor"
+            | "background"
+            | "background-image"
+            | "offset-path"
+            | "shape-outside"
+    )
+}
+
+fn sanitize_attr_value(attr_lower: &str, raw: &str) -> Option<String> {
     if raw.contains('\\') {
         return None;
     }
@@ -687,7 +721,9 @@ fn sanitize_attr_value(raw: &str) -> Option<String> {
     if lower.contains("javascript:") || lower.contains("vbscript:") {
         return None;
     }
-    validate_css_functions(raw)?;
+    if is_css_presentation_attr(attr_lower) {
+        validate_css_functions(raw)?;
+    }
     validate_css_urls_only_fragments(raw)
 }
 
@@ -1191,6 +1227,24 @@ mod tests {
             sanitize_svg(b"<html><body>x</body></html>").is_err(),
             "non-svg root rejected"
         );
+    }
+
+    #[test]
+    fn preserves_parentheses_in_non_css_attrs_and_tracks_quotes_in_depth_check() {
+        let mut svg = String::from(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" id="Layer (1)">"#,
+        );
+        for i in 0..140 {
+            svg.push_str(&format!(
+                r#"<rect id="r{i}" data-expr="a > b" width="1" height="1" font-family="Times (Bold)"/>"#
+            ));
+        }
+        svg.push_str("</svg>");
+        let (clean, w, h) = sanitize_svg(svg.as_bytes()).expect("valid svg");
+        assert_eq!((w, h), (10, 10));
+        let clean = String::from_utf8(clean).unwrap();
+        assert!(clean.contains(r#"id="Layer (1)""#), "{clean}");
+        assert!(clean.contains(r#"font-family="Times (Bold)""#), "{clean}");
     }
 
     #[test]

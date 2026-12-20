@@ -1388,7 +1388,8 @@ body {
   overscroll-behavior: none;
 }
 @media (forced-colors: active) {
-  :where(button, select, input, textarea, a[href], [tabindex]):focus-visible {
+  :where(button, select, input, textarea, a[href], [tabindex]):focus-visible,
+  .ov-menu-item:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 1px;
   }

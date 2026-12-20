@@ -381,8 +381,8 @@ describe('UI-01 consistency & accessibility', () => {
     const cases: Array<['left' | 'right', string, number]> = [
       ['left', '', 296],
       ['right', '', 216],
-      ['left', 'rtl', 216],
-      ['right', 'rtl', 296],
+      ['left', 'rtl', 296],
+      ['right', 'rtl', 216],
     ];
     for (const [tocSide, dir, expected] of cases) {
       document.documentElement.dir = dir;

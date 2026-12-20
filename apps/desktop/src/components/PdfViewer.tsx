@@ -481,26 +481,48 @@ export function PdfViewer({
   rotationRef.current = rotation;
 
   const isDocReady = Boolean(info && info.plugin_installed && !info.password_required);
+  useEffect(() => {
+    setSignatureInfo(null);
+    setSignaturesLoading(false);
+    signaturesForDocRef.current = null;
+  }, [tab.doc_id]);
+
   // PDF-03: signature info is read-only display data, fetched lazily the
   // first time the properties panel opens so document open never pays the
   // scan. Nothing here verifies a signature.
   useEffect(() => {
     if (!propertiesOpen || !isDocReady) return;
     if (signaturesForDocRef.current === tab.doc_id) return;
-    signaturesForDocRef.current = tab.doc_id;
+    const targetDocId = tab.doc_id;
     const reqId = nextEngineRequestId();
+    let cancelled = false;
+    let resolved = false;
     setSignaturesLoading(true);
     engineClient
-      .pdfGetSignatures(tab.doc_id, reqId)
+      .pdfGetSignatures(targetDocId, reqId)
       .then((res) => {
-        if (signaturesForDocRef.current === tab.doc_id) setSignatureInfo(res);
+        if (!cancelled) {
+          resolved = true;
+          signaturesForDocRef.current = targetDocId;
+          setSignatureInfo(res);
+        }
       })
       .catch(() => {
-        if (signaturesForDocRef.current === tab.doc_id) setSignatureInfo(null);
+        if (!cancelled) {
+          signaturesForDocRef.current = null;
+          setSignatureInfo(null);
+        }
       })
       .finally(() => {
-        if (signaturesForDocRef.current === tab.doc_id) setSignaturesLoading(false);
+        if (!cancelled) setSignaturesLoading(false);
       });
+    return () => {
+      cancelled = true;
+      if (!resolved) {
+        void engineClient.requestCancel(reqId);
+      }
+      setSignaturesLoading(false);
+    };
   }, [propertiesOpen, isDocReady, tab.doc_id]);
   const isContinuousLayout = layout === 'continuous' || layout === 'continuous_spread';
   const isSpreadLayout = layout === 'spread' || layout === 'continuous_spread';
@@ -1750,10 +1772,16 @@ export function PdfViewer({
   useEffect(() => {
     if (sidebar === 'none' || zenMode || sidebarEscBlocked) return;
     return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      const st = useAppStore.getState();
+      const focusedDocId =
+        st.focusedPane === 'secondary' && st.secondaryDocId !== null
+          ? st.secondaryDocId
+          : st.activeDocId;
+      if (st.secondaryDocId !== null && focusedDocId !== tab.doc_id) return false;
       closeSidebarPanel();
       return true;
     });
-  }, [sidebar, zenMode, sidebarEscBlocked, closeSidebarPanel]);
+  }, [sidebar, zenMode, sidebarEscBlocked, closeSidebarPanel, tab.doc_id]);
 
   // Keyboard shortcuts (Ctrl+F, F3, Ctrl+P, Ctrl+G, Ctrl+D, Alt+Left/Right, Ctrl+=/-/0, [/], H/V, G, F5, F11, Home/End, PageUp/Down, Space, Arrows)
   useEffect(() => {

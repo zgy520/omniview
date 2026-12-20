@@ -224,10 +224,16 @@ export function PptxStageView({
   useEffect(() => {
     if (!navOpen || info.slide_count <= 1 || searchOpen || presenting) return;
     return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      const st = useAppStore.getState();
+      const focusedDocId =
+        st.focusedPane === 'secondary' && st.secondaryDocId !== null
+          ? st.secondaryDocId
+          : st.activeDocId;
+      if (st.secondaryDocId !== null && focusedDocId !== docId) return false;
       closeNav();
       return true;
     });
-  }, [navOpen, info.slide_count, searchOpen, presenting, closeNav]);
+  }, [navOpen, info.slide_count, searchOpen, presenting, closeNav, docId]);
 
   useEffect(() => {
     if (!presenting) return;

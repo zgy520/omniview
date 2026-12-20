@@ -450,14 +450,33 @@ pub(crate) fn load_shell_copy(
         tray_open: resolve_key(&bundle.chain, &bundle.dicts, KEY_TRAY_OPEN),
         tray_snapshot: resolve_key(&bundle.chain, &bundle.dicts, KEY_TRAY_SNAPSHOT),
         tray_quit: resolve_key(&bundle.chain, &bundle.dicts, KEY_TRAY_QUIT),
-        font_family: entry
-            .and_then(|item| item.font_stack.first().cloned())
-            .filter(|name| !name.is_empty()),
+        font_family: entry.and_then(|item| pick_native_font_family(&item.font_stack)),
         direction: entry
             .map(|item| item.direction.clone())
             .filter(|direction| !direction.is_empty())
             .unwrap_or_else(|| "ltr".to_string()),
     }
+}
+
+fn is_css_generic_font(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "system-ui"
+            | "-apple-system"
+            | "blinkmacsystemfont"
+            | "ui-sans-serif"
+            | "sans-serif"
+            | "serif"
+            | "monospace"
+    )
+}
+
+fn pick_native_font_family(font_stack: &[String]) -> Option<String> {
+    font_stack
+        .iter()
+        .map(|name| name.trim())
+        .find(|name| !name.is_empty() && !is_css_generic_font(name))
+        .map(ToString::to_string)
 }
 
 fn locales_dir_for(app: &AppHandle) -> Option<PathBuf> {
@@ -1937,6 +1956,22 @@ mod tests {
         );
         assert_eq!(choose_locale(&manifest, None, &["zh".into()]), "zh-CN");
         assert_eq!(choose_locale(&manifest, None, &["zz".into()]), "en");
+    }
+
+    #[test]
+    fn native_font_family_skips_css_generics() {
+        let stack = vec![
+            "system-ui".to_string(),
+            "-apple-system".to_string(),
+            "BlinkMacSystemFont".to_string(),
+            "Microsoft YaHei UI".to_string(),
+            "sans-serif".to_string(),
+        ];
+        assert_eq!(
+            pick_native_font_family(&stack).as_deref(),
+            Some("Microsoft YaHei UI")
+        );
+        assert_eq!(pick_native_font_family(&["sans-serif".to_string()]), None);
     }
 
     #[test]

@@ -434,6 +434,10 @@ export function useEpubSearchSync({
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      if (searchReqIdRef.current > 0) {
+        void engineClient.requestCancel(searchReqIdRef.current);
+        searchReqIdRef.current = 0;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [

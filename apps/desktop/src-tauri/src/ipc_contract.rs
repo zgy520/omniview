@@ -1505,13 +1505,15 @@ fn dispatch(
             Ok(bytes_to_json_array(&payload))
         }
         COPY_SNAPSHOT_TO_CLIPBOARD_COMMAND => {
-            let bytes = extract_binary_request_body(&tauri::ipc::InvokeBody::Json(args))?;
+            let body = tauri::ipc::InvokeBody::Json(args);
+            let bytes = extract_binary_request_body(&body)?;
             let (width, height, rgba) = decode_bitmap_payload(&bytes)?;
             probe.clipboard_bitmap = Some((width, height, rgba.len()));
             Ok(Value::Null)
         }
         SAVE_SNAPSHOT_PNG_COMMAND => {
-            let png_bytes = extract_binary_request_body(&tauri::ipc::InvokeBody::Json(args))?;
+            let body = tauri::ipc::InvokeBody::Json(args);
+            let png_bytes = extract_binary_request_body(&body)?;
             if png_bytes.len() < 8 || &png_bytes[..4] != b"\x89PNG" {
                 return Err(AppError::internal("invalid PNG payload"));
             }
@@ -1519,11 +1521,12 @@ fn dispatch(
                 probe.png_save_cancel_next = false;
                 return Ok(Value::Bool(false));
             }
-            probe.saved_png_bytes = Some(png_bytes);
+            probe.saved_png_bytes = Some(png_bytes.into_owned());
             Ok(Value::Bool(true))
         }
         PIN_SNAPSHOT_COMMAND => {
-            let bytes = extract_binary_request_body(&tauri::ipc::InvokeBody::Json(args))?;
+            let body = tauri::ipc::InvokeBody::Json(args);
+            let bytes = extract_binary_request_body(&body)?;
             let frame = split_frame_payload(&bytes)?;
             let placement = parse_pin_request(frame.meta)?;
             probe.pinned_snapshots.push(json!({

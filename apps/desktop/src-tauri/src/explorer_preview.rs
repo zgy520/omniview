@@ -23,11 +23,12 @@ const BLOCKED_FOCUS_CLASSES: &[&str] = &[
 ];
 
 const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "txt", "md", "markdown", "log", "json", "jsonl", "jsonc", "csv", "tsv", "xml", "yaml", "yml",
-    "toml", "ini", "cfg", "rs", "ts", "tsx", "js", "jsx", "py", "go", "java", "c", "cpp", "h",
-    "css", "html", "sql", "sh", "ps1", "png", "jpg", "jpeg", "webp", "bmp", "gif", "ico", "svg",
-    "tif", "tiff", "psd", "psb", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "pdf",
-    "epub", "docx", "xlsx", "xls", "ods", "pptx",
+    "txt", "md", "markdown", "log", "json", "jsonl", "ndjson", "jsonc", "csv", "tsv", "xml",
+    "yaml", "yml", "toml", "ini", "cfg", "rs", "ts", "tsx", "js", "jsx", "py", "go", "java", "c",
+    "cpp", "h", "css", "html", "sql", "sh", "ps1", "png", "jpg", "jpeg", "webp", "bmp", "gif",
+    "ico", "svg", "avif", "tif", "tiff", "psd", "psb", "cr2", "cr3", "nef", "nrw", "arw", "srf",
+    "sr2", "dng", "orf", "rw2", "pef", "srw", "raf", "erf", "kdc", "dcs", "iiq", "3fr", "fff",
+    "mos", "pdf", "epub", "docx", "xlsx", "xlsm", "xlsb", "xls", "ods", "pptx",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

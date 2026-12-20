@@ -275,7 +275,7 @@ export interface AppState {
   replaceTab: (
     oldDocId: number,
     newDoc: DocOpenResponse,
-    options?: { viewerState?: Record<string, unknown> },
+    options?: { viewerState?: Record<string, unknown>; allowDuplicate?: boolean },
   ) => boolean;
   selectTab: (docId: number | null) => void;
   toggleSplit: () => void;
@@ -839,6 +839,7 @@ export const useAppStore = create<AppState>((set) => ({
       // URI is open (WS-04); moving onto a different tab's URI is refused.
       const oldUri = state.tabs[idx].uri;
       if (
+        !options?.allowDuplicate &&
         oldUri !== newDoc.uri &&
         state.tabs.some((t, i) => i !== idx && t.uri === newDoc.uri)
       ) {

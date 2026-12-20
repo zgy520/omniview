@@ -647,10 +647,16 @@ export function DocxReaderView({
   useEffect(() => {
     if (!outlineOpen || info.docx_outline.length === 0 || searchOpen) return;
     return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      const st = useAppStore.getState();
+      const focusedDocId =
+        st.focusedPane === 'secondary' && st.secondaryDocId !== null
+          ? st.secondaryDocId
+          : st.activeDocId;
+      if (st.secondaryDocId !== null && focusedDocId !== docId) return false;
       closeToc();
       return true;
     });
-  }, [outlineOpen, info.docx_outline.length, searchOpen, closeToc]);
+  }, [outlineOpen, info.docx_outline.length, searchOpen, closeToc, docId]);
 
   const hasOutline = info.docx_outline.length > 0;
   const pageLayout = info.docx_page_layout;

@@ -47,6 +47,11 @@ fn read_header(payload: &[u8]) -> Result<(u32, u32, usize), AppError> {
 /// Allocates a frozen frame in one piece: header, zeroed pixels, then `meta_json`. The pixels
 /// are filled in place through [`frame_pixels_mut`], so the frame is never copied to grow it.
 pub fn new_frame_payload(width: u32, height: u32, meta_json: &[u8]) -> Result<Vec<u8>, AppError> {
+    if !frame_within_budget(width, height) {
+        return Err(AppError::internal(format!(
+            "frame {width}x{height} exceeds the {MAX_FRAME_PIXELS} pixel budget"
+        )));
+    }
     let pixels = pixel_bytes(width, height)?;
     let mut payload = vec![0u8; HEADER_LEN + pixels + meta_json.len()];
     payload[0..4].copy_from_slice(&width.to_le_bytes());
@@ -166,6 +171,7 @@ mod tests {
         assert!(decode_bitmap_payload(&payload[..payload.len() - 1]).is_err());
         assert!(new_frame_payload(0, 4, &[]).is_err());
         assert!(new_frame_payload(MAX_BITMAP_DIM + 1, 1, &[]).is_err());
+        assert!(new_frame_payload(MAX_BITMAP_DIM, MAX_BITMAP_DIM, &[]).is_err());
         let zero_height = [5, 0, 0, 0, 0, 0, 0, 0];
         assert!(decode_bitmap_payload(&zero_height).is_err());
     }

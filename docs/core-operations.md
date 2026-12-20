@@ -12,7 +12,7 @@
 | 格式大类 (`viewer_kind`) | 已支持扩展名 / 子类型 | 核心定位 |
 | :--- | :--- | :--- |
 | **文本 / 代码 / 日志 (`text`)** | `.txt` `.log` `.out` `.err` `.jsonl` `.ndjson` `.md` `.markdown` `.json` `.jsonc` `.json5` `.xml` `.csv` `.tsv` `.yaml` `.yml` `.toml` `.ini` `.cfg` `.conf` `.env` `.properties` `.gitignore` 等忽略规则、常见源码及未知纯文本（启发式探测） | 100 MB+ 分块虚拟滚动、自动编码探测、按文件类型自适应切换阅读/树/表格/日志分析视图 |
-| **图片 (`image`)** | `.png` `.jpg` `.jpeg` `.webp` `.gif` `.bmp` `.tiff` `.tif` `.ico` `.avif` `.svg` | 硬件加速平移缩放、同目录邻图预取秒切、超大图瓦片金字塔、动图逐帧、EXIF 与取色 |
+| **图片 (`image`)** | `.png` `.jpg` `.jpeg` `.webp` `.gif` `.bmp` `.tiff` `.tif` `.ico` `.avif` `.svg` `.psd` `.psb`；相机 RAW 内嵌预览：`.cr2` `.cr3` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.dng` `.orf` `.rw2` `.pef` `.srw` `.raf` `.erf` `.kdc` `.dcs` `.iiq` `.3fr` `.fff` `.mos` | 硬件加速平移缩放、同目录邻图预取秒切、超大图瓦片金字塔、动图逐帧、EXIF 与取色 |
 | **PDF (`pdf`)** | `.pdf`（内置 PDFium，开箱即用） | 连续/分页/对开阅读、大纲/缩略图/书签/批注/附件、流式全文搜索、同文档分屏、演示与原生打印 |
 | **电子书 (`epub`)** | `.epub`（回流式 & 固定版式 FXL） | 安全沙箱渲染、连续滚动/单栏/双栏分页、CJK 竖排与 Ruby 注音、精细排版 (`Aa`)、CFI 进度与书签 |
 | **Office 只读 (`office`)** | `.docx`、`.xlsx` `.xlsm` `.xlsb` `.xls` `.ods`、`.pptx`（旧版 `.doc`/`.ppt` 提供一键交默认软件打开） | 免装 Office 轻量秒开：DOCX 排版阅读、电子表格 Canvas 虚拟网格、PPTX 幻灯片与演示模式 |

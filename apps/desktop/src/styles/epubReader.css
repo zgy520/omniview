@@ -603,6 +603,12 @@ mark.ov-epub-hit-active {
   .ov-epub-code-btn:focus-visible {
     outline: 2px solid Highlight;
   }
+  .ov-epub-media-active,
+  .-epub-media-overlay-active {
+    background-color: Mark;
+    color: MarkText;
+    outline: 1px solid Highlight;
+  }
 }
 .ov-epub-content table { max-width: 100%; }
 .ov-epub-table-wrap { max-width: 100%; overflow-x: auto; margin-block: 0.75em; }

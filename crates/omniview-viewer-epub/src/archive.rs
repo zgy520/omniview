@@ -323,15 +323,30 @@ impl EpubArchive {
                 "epub entry {actual_name} exceeds size cap"
             )));
         }
-        let Some((start, end)) = resolve_range_bounds(spec, total) else {
+        let Some((start, mut end)) = resolve_range_bounds(spec, total) else {
             return Ok(EntryRangeOutcome::Unsatisfiable { total });
         };
+        let is_large = total > (ENTRY_CACHE_CAP_BYTES / 2) as u64;
+        if is_large && matches!(spec, ByteRangeSpec::From { end: None, .. }) {
+            end = end.min(start.saturating_add(MAX_OPEN_RANGE_CHUNK_BYTES - 1));
+        }
         let slice = |bytes: &[u8]| {
+            let actual_total = bytes.len() as u64;
+            let Some((s, mut e)) = resolve_range_bounds(spec, actual_total) else {
+                return EntryRangeOutcome::Unsatisfiable {
+                    total: actual_total,
+                };
+            };
+            if actual_total > (ENTRY_CACHE_CAP_BYTES / 2) as u64
+                && matches!(spec, ByteRangeSpec::From { end: None, .. })
+            {
+                e = e.min(s.saturating_add(MAX_OPEN_RANGE_CHUNK_BYTES - 1));
+            }
             EntryRangeOutcome::Satisfied(EntryRange {
-                bytes: bytes[start as usize..=end as usize].to_vec(),
-                total,
-                start,
-                end,
+                bytes: bytes[s as usize..=e as usize].to_vec(),
+                total: actual_total,
+                start: s,
+                end: e,
             })
         };
         {
@@ -342,7 +357,7 @@ impl EpubArchive {
                 }
             }
         }
-        if total <= (ENTRY_CACHE_CAP_BYTES / 2) as u64 {
+        if !is_large {
             let bytes = self.read_entry_arc_with_limit(raw_path, MAX_RESOURCE_ENTRY_BYTES)?;
             return Ok(slice(&bytes));
         }
@@ -673,6 +688,12 @@ pub enum EntryRangeOutcome {
     Satisfied(EntryRange),
     Unsatisfiable { total: u64 },
 }
+
+/// Maximum bytes returned for an open-ended `Range: bytes=start-` request
+/// against a large uncached asset (EPUB-09). WebView2 `<audio>`/`<video>`
+/// elements probe with `bytes=0-`; capping keeps the response streaming in
+/// bounded 206 slices instead of inflating the whole media entry.
+const MAX_OPEN_RANGE_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Inclusive `(start, end)` for `spec` against `total`, or `None` when the
 /// range cannot be satisfied (empty entry, start past the end, end before
@@ -1419,6 +1440,23 @@ mod tests {
         );
         assert_eq!(head.bytes, media[..100]);
         assert_eq!(head.total, media.len() as u64);
+
+        // Open-ended `bytes=0-` on a large entry is capped to a bounded slice.
+        let open = satisfied(
+            archive
+                .read_resource_range(
+                    "Audio/book.mp3",
+                    ByteRangeSpec::From {
+                        start: 0,
+                        end: None,
+                    },
+                    Some(&cancel),
+                )
+                .unwrap(),
+        );
+        assert_eq!(open.bytes.len() as u64, MAX_OPEN_RANGE_CHUNK_BYTES);
+        assert_eq!(open.end, MAX_OPEN_RANGE_CHUNK_BYTES - 1);
+        assert_eq!(open.total, media.len() as u64);
 
         let mid = satisfied(
             archive

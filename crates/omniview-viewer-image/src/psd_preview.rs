@@ -20,8 +20,8 @@
 //! validated against the file length and the budgets below.
 
 use image::RgbaImage;
-use omniview_core::AppError;
-use std::io::{Read, Seek, SeekFrom};
+use omniview_core::{AppError, CancelToken};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 
 /// Output preview bounds. Full resolution is kept while the canvas is
 /// modest; beyond that the composite is box-averaged down so peak
@@ -52,6 +52,7 @@ pub struct PsdComposite {
     pub bit_depth: u8,
     pub has_alpha: bool,
     pub icc_profile: Option<Vec<u8>>,
+    pub is_psb: bool,
 }
 
 fn corrupted(detail: impl Into<String>) -> AppError {
@@ -288,7 +289,12 @@ fn parse_layout<R: Read + Seek>(reader: &mut Reader<'_, R>) -> Result<CompositeL
         }
         let mut raw = vec![0u8; 768];
         reader.read_exact(&mut raw)?;
-        Some(raw.as_chunks::<3>().0.to_vec())
+        // Adobe PSD stores indexed palettes non-interleaved: 256 R, 256 G, 256 B.
+        Some(
+            (0..256)
+                .map(|i| [raw[i], raw[256 + i], raw[512 + i]])
+                .collect(),
+        )
     } else {
         None
     };
@@ -363,9 +369,9 @@ fn sample_to_u8(bytes: &[u8], depth: u16) -> u8 {
     if depth == 8 {
         bytes[0]
     } else {
-        // Photoshop 16-bit samples span 0..=32768, not 0..=65535.
-        let v = u32::from(u16::from_be_bytes([bytes[0], bytes[1]])).min(32768);
-        ((v * 255 + 16384) / 32768) as u8
+        // On-disk PSD/PSB 16-bit samples are unsigned big-endian 0..=65535.
+        let v = u32::from(u16::from_be_bytes([bytes[0], bytes[1]]));
+        ((v * 255 + 32768) / 65535) as u8
     }
 }
 
@@ -404,13 +410,24 @@ fn lab_to_rgb(l: u8, a: u8, b: u8) -> [u8; 3] {
 }
 
 pub fn decode_psd_composite<R: Read + Seek>(inner: &mut R) -> Result<PsdComposite, AppError> {
-    let file_len = inner
+    decode_psd_composite_cancellable(inner, None)
+}
+
+pub fn decode_psd_composite_cancellable<R: Read + Seek>(
+    inner: &mut R,
+    cancel: Option<&CancelToken>,
+) -> Result<PsdComposite, AppError> {
+    let mut buffered = BufReader::with_capacity(64 * 1024, inner);
+    let file_len = buffered
         .seek(SeekFrom::End(0))
         .map_err(|e| corrupted(format!("PSD seek failed: {e}")))?;
-    inner
+    buffered
         .seek(SeekFrom::Start(0))
         .map_err(|e| corrupted(format!("PSD seek failed: {e}")))?;
-    let mut reader = Reader { inner, file_len };
+    let mut reader = Reader {
+        inner: &mut buffered,
+        file_len,
+    };
     let layout = parse_layout(&mut reader)?;
 
     let (width, height) = (layout.width, layout.height);
@@ -510,17 +527,32 @@ pub fn decode_psd_composite<R: Read + Seek>(inner: &mut R) -> Result<PsdComposit
 
     let mut row_buf = vec![0u8; row_bytes];
     let mut encoded_buf: Vec<u8> = Vec::new();
-    let mut sums: Vec<u32> = if step > 1 {
+    let mut sums: Vec<u32> = if step > 1 && layout.mode != 2 {
         vec![0; out_pixels]
+    } else {
+        Vec::new()
+    };
+    let mut indexed_sums: Vec<[u32; 3]> = if step > 1 && layout.mode == 2 {
+        vec![[0; 3]; out_pixels]
     } else {
         Vec::new()
     };
 
     for channel in 0..used_channels {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(AppError::internal("PSD decode cancelled"));
+        }
         if step > 1 {
-            sums.iter_mut().for_each(|s| *s = 0);
+            if layout.mode == 2 && channel == 0 {
+                indexed_sums.iter_mut().for_each(|s| *s = [0; 3]);
+            } else {
+                sums.iter_mut().for_each(|s| *s = 0);
+            }
         }
         for y in 0..height {
+            if (y & 63) == 0 && cancel.is_some_and(|c| c.is_cancelled()) {
+                return Err(AppError::internal("PSD decode cancelled"));
+            }
             reader.seek_to(row_offsets[channel][y as usize])?;
             if layout.compression == 0 {
                 reader.read_exact(&mut row_buf)?;
@@ -533,6 +565,24 @@ pub fn decode_psd_composite<R: Read + Seek>(inner: &mut R) -> Result<PsdComposit
             }
             if step == 1 {
                 write_row_full(&layout, channel, y, &row_buf, &mut rgba, &mut planes);
+            } else if layout.mode == 2 && channel == 0 {
+                // Resolve indexed palette colors before box-averaging so indices
+                // are never numerically averaged.
+                let out_y = (y / step) as usize;
+                let sums_row =
+                    &mut indexed_sums[out_y * out_w as usize..(out_y + 1) * out_w as usize];
+                for (x, sample) in row_buf.chunks_exact(bytes_per_sample).enumerate() {
+                    let v = sample_to_u8(sample, layout.depth);
+                    let [r, g, b] = layout
+                        .palette
+                        .as_ref()
+                        .map(|p| p[usize::from(v)])
+                        .unwrap_or([v, v, v]);
+                    let slot = &mut sums_row[x / step as usize];
+                    slot[0] += u32::from(r);
+                    slot[1] += u32::from(g);
+                    slot[2] += u32::from(b);
+                }
             } else {
                 let out_y = (y / step) as usize;
                 let sums_row = &mut sums[out_y * out_w as usize..(out_y + 1) * out_w as usize];
@@ -542,14 +592,29 @@ pub fn decode_psd_composite<R: Read + Seek>(inner: &mut R) -> Result<PsdComposit
             }
         }
         if step > 1 {
-            for out_y in 0..out_h {
-                let block_h = step.min(height - out_y * step);
-                for out_x in 0..out_w {
-                    let block_w = step.min(width - out_x * step);
-                    let idx = out_y as usize * out_w as usize + out_x as usize;
-                    let count = block_h * block_w;
-                    let v = ((sums[idx] + count / 2) / count) as u8;
-                    write_sample(&layout, channel, v, idx, &mut rgba, &mut planes);
+            if layout.mode == 2 && channel == 0 {
+                for out_y in 0..out_h {
+                    let block_h = step.min(height - out_y * step);
+                    for out_x in 0..out_w {
+                        let block_w = step.min(width - out_x * step);
+                        let idx = out_y as usize * out_w as usize + out_x as usize;
+                        let count = block_h * block_w;
+                        let px = &mut rgba[idx * 4..idx * 4 + 4];
+                        px[0] = ((indexed_sums[idx][0] + count / 2) / count) as u8;
+                        px[1] = ((indexed_sums[idx][1] + count / 2) / count) as u8;
+                        px[2] = ((indexed_sums[idx][2] + count / 2) / count) as u8;
+                    }
+                }
+            } else {
+                for out_y in 0..out_h {
+                    let block_h = step.min(height - out_y * step);
+                    for out_x in 0..out_w {
+                        let block_w = step.min(width - out_x * step);
+                        let idx = out_y as usize * out_w as usize + out_x as usize;
+                        let count = block_h * block_w;
+                        let v = ((sums[idx] + count / 2) / count) as u8;
+                        write_sample(&layout, channel, v, idx, &mut rgba, &mut planes);
+                    }
                 }
             }
         }
@@ -557,14 +622,12 @@ pub fn decode_psd_composite<R: Read + Seek>(inner: &mut R) -> Result<PsdComposit
 
     if layout.mode == 4 {
         for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            // Photoshop stores CMYK inverted: 0 = full ink.
-            let c = 255 - planes[0][i];
-            let m = 255 - planes[1][i];
-            let y = 255 - planes[2][i];
-            let k = 255 - planes[3][i];
-            px[0] = 255 - (u16::from(c) + u16::from(k)).min(255) as u8;
-            px[1] = 255 - (u16::from(m) + u16::from(k)).min(255) as u8;
-            px[2] = 255 - (u16::from(y) + u16::from(k)).min(255) as u8;
+            // Photoshop stores CMYK inverted (255 - ink), so multiplicative
+            // CMYK->RGB is `(255 - c) * (255 - k) / 255` directly on stored values.
+            let k = u16::from(planes[3][i]);
+            px[0] = ((u16::from(planes[0][i]) * k + 127) / 255) as u8;
+            px[1] = ((u16::from(planes[1][i]) * k + 127) / 255) as u8;
+            px[2] = ((u16::from(planes[2][i]) * k + 127) / 255) as u8;
         }
     } else if layout.mode == 9 {
         for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -585,6 +648,7 @@ pub fn decode_psd_composite<R: Read + Seek>(inner: &mut R) -> Result<PsdComposit
         bit_depth: layout.depth as u8,
         has_alpha: layout.has_alpha,
         icc_profile: layout.icc_profile,
+        is_psb: layout.is_psb,
     })
 }
 
@@ -803,6 +867,15 @@ pub(crate) mod tests {
         let bytes = build_psd(1, 1, 8, 4, 0, &planes, None, false);
         let out = decode(&bytes).expect("cmyk");
         assert_eq!(out.image.get_pixel(0, 0).0, [0, 255, 255, 255]);
+
+        // Multiplicative: 50% C (128) + 50% K (128) -> ~64 red, ~128 green/blue.
+        let planes = vec![vec![128], vec![255], vec![255], vec![128]];
+        let bytes = build_psd(1, 1, 8, 4, 0, &planes, None, false);
+        let out = decode(&bytes).expect("cmyk midtone");
+        let px = out.image.get_pixel(0, 0).0;
+        assert!((63..=65).contains(&px[0]), "{px:?}");
+        assert_eq!(px[1], 128);
+        assert_eq!(px[2], 128);
     }
 
     #[test]
@@ -813,21 +886,44 @@ pub(crate) mod tests {
         let px = out.image.get_pixel(0, 0).0;
         assert!(px[0] > 250 && px[1] > 250 && px[2] > 250, "{px:?}");
 
+        // Non-interleaved palette: 256 R, 256 G, 256 B.
         let mut palette = vec![0u8; 768];
-        palette[3..6].copy_from_slice(&[10, 20, 30]);
+        palette[1] = 10;
+        palette[256 + 1] = 20;
+        palette[512 + 1] = 30;
         let bytes = build_psd(1, 1, 8, 2, 0, &[vec![1]], Some(&palette), false);
         let out = decode(&bytes).expect("indexed");
         assert_eq!(out.image.get_pixel(0, 0).0, [10, 20, 30, 255]);
+
+        // Downscaled indexed PSD averages resolved RGB, never raw indices.
+        palette[0] = 200;
+        palette[256] = 0;
+        palette[512] = 0;
+        palette[10] = 0;
+        palette[256 + 10] = 100;
+        palette[512 + 10] = 200;
+        let mut plane = vec![0u8; 9000];
+        for (i, slot) in plane.iter_mut().enumerate() {
+            if i % 3 == 0 {
+                *slot = 10;
+            }
+        }
+        let bytes = build_psd(9000, 1, 8, 2, 1, &[plane], Some(&palette), false);
+        let out = decode(&bytes).expect("indexed downscale");
+        let px = out.image.get_pixel(0, 0).0;
+        // Average of (0,100,200), (200,0,0), (200,0,0) = (133, 33, 67).
+        assert_eq!(px, [133, 33, 67, 255]);
     }
 
     #[test]
-    fn gray_16bit_scales_from_32768_range() {
-        // 32768 = full white, 16384 = mid gray in Photoshop 16-bit.
-        let plane = vec![0x80, 0x00, 0x40, 0x00];
-        let bytes = build_psd(2, 1, 16, 1, 0, &[plane], None, false);
+    fn gray_16bit_scales_from_65535_range() {
+        // On-disk PSD 16-bit samples are unsigned 0..=65535.
+        let plane = vec![0xFF, 0xFF, 0x80, 0x00, 0x00, 0x00];
+        let bytes = build_psd(3, 1, 16, 1, 0, &[plane], None, false);
         let out = decode(&bytes).expect("gray16");
         assert_eq!(out.image.get_pixel(0, 0).0[0], 255);
         assert!((127..=128).contains(&out.image.get_pixel(1, 0).0[0]));
+        assert_eq!(out.image.get_pixel(2, 0).0[0], 0);
     }
 
     #[test]
@@ -835,7 +931,17 @@ pub(crate) mod tests {
         let planes = vec![vec![9, 9], vec![8, 8], vec![7, 7]];
         let bytes = build_psd(2, 1, 8, 3, 1, &planes, None, true);
         let out = decode(&bytes).expect("psb");
+        assert!(out.is_psb);
         assert_eq!(out.image.get_pixel(0, 0).0, [9, 8, 7, 255]);
+    }
+
+    #[test]
+    fn cancelled_psd_decode_errors() {
+        let planes = vec![vec![1, 2], vec![3, 4], vec![5, 6]];
+        let bytes = build_psd(2, 1, 8, 3, 0, &planes, None, false);
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(decode_psd_composite_cancellable(&mut Cursor::new(bytes), Some(&cancel)).is_err());
     }
 
     #[test]

@@ -10,7 +10,7 @@ from check_architecture import (
     check_file_associations,
 )
 
-RAW_SOURCE = 'pub const RAW_EXTENSIONS: &[&str] = &["cr2", "nef"];\n'
+RAW_SOURCE = 'pub const SUPPORTED_RAW_EXTENSIONS: &[&str] = &["cr2", "nef"];\n'
 
 
 def conf_with(exts: list[str]) -> dict:

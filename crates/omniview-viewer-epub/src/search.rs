@@ -1124,7 +1124,7 @@ fn find_matches_in_text_opts(
             if orig_start < orig_end
                 && text.is_char_boundary(orig_start)
                 && text.is_char_boundary(orig_end)
-                && (!whole_word || passes_word_boundary(text, query, orig_start, orig_end))
+                && (!whole_word || passes_word_boundary(text, &query_lower, orig_start, orig_end))
             {
                 out.push((orig_start, orig_end));
             }
@@ -1188,30 +1188,63 @@ pub(crate) fn tag_hides_subtree(lower_tag_inner: &str) -> bool {
 /// attribute cannot flood the index.
 fn extract_img_alt_text(tag_inner: &str) -> Option<String> {
     fn attr_value(tag_inner: &str, name: &str) -> Option<String> {
-        let lower = tag_inner.to_ascii_lowercase();
-        let mut search_from = 0usize;
-        while let Some(rel) = lower[search_from..].find(name) {
-            let at = search_from + rel;
-            let before_ok = at == 0
-                || lower.as_bytes()[at - 1].is_ascii_whitespace()
-                || lower.as_bytes()[at - 1] == b'/';
-            let rest = &tag_inner[at + name.len()..];
-            let rest_trim = rest.trim_start();
-            if before_ok && rest_trim.starts_with('=') {
-                let value = rest_trim[1..].trim_start();
-                let raw = if let Some(quoted) = value.strip_prefix('"') {
-                    quoted.split('"').next().unwrap_or("")
-                } else if let Some(quoted) = value.strip_prefix('\'') {
-                    quoted.split('\'').next().unwrap_or("")
-                } else {
-                    value
-                        .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
-                        .next()
-                        .unwrap_or("")
-                };
+        let bytes = tag_inner.as_bytes();
+        let name_bytes = name.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            // Skip leading whitespace and self-close slashes.
+            while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let name_start = i;
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && bytes[i] != b'='
+                && bytes[i] != b'/'
+                && bytes[i] != b'>'
+            {
+                i += 1;
+            }
+            let attr_name = &tag_inner[name_start..i];
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() || bytes[i] != b'=' {
+                continue;
+            }
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let raw = if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let val_start = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                let slice = &tag_inner[val_start..i];
+                if i < bytes.len() {
+                    i += 1;
+                }
+                slice
+            } else {
+                let val_start = i;
+                while i < bytes.len()
+                    && !bytes[i].is_ascii_whitespace()
+                    && bytes[i] != b'/'
+                    && bytes[i] != b'>'
+                {
+                    i += 1;
+                }
+                &tag_inner[val_start..i]
+            };
+            if attr_name.eq_ignore_ascii_case(std::str::from_utf8(name_bytes).unwrap_or(name)) {
                 return Some(decode_attr_entities(raw));
             }
-            search_from = at + name.len();
         }
         None
     }

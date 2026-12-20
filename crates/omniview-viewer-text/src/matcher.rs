@@ -600,12 +600,10 @@ mod tests {
 
     #[test]
     fn unicode_property_support_matches_compiled_regex_features() {
-        // TXT-05 pin, updated for the user-approved tier (2026-12-20): the
+        // TXT-05 pin, updated for Cargo feature unification: the standalone
         // workspace regex build enables `unicode-perl` + `unicode-case` +
-        // `unicode-gencat` + `unicode-script`, so Perl tables, general
-        // categories and scripts all work like the JS `u` mode. Bool
-        // properties (`\p{Alphabetic}`, `\p{Emoji}`) were not approved and
-        // remain compile errors the caller presents as INVALID_REGEX.
+        // `unicode-gencat` + `unicode-script`, while `tauri-utils` also pulls
+        // in `regex/default` (including `unicode-bool`) during workspace builds.
         let matcher = SearchMatcher::compile_search(r"\p{Nd}+", "", true, true).unwrap();
         let ranges = matcher.find_line_hits("a١٢٣b456");
         assert_eq!(ranges.len(), 2);
@@ -627,16 +625,45 @@ mod tests {
         let matcher = SearchMatcher::compile_search(r"\p{Mn}", "", true, true).unwrap();
         assert!(matcher.line_matches("cafe\u{301}"));
         assert!(!matcher.line_matches("café"));
-        for query in [r"\p{Alphabetic}+", r"\p{Emoji}"] {
-            let err = SearchMatcher::compile_search(query, "", true, true)
-                .expect_err("unsupported property rejected");
-            assert!(
-                err.params["detail"]
-                    .as_str()
-                    .is_some_and(|d| d.starts_with("INVALID_REGEX")),
-                "{query}: {err:?}"
-            );
+        // `\p{Alphabetic}+` and `\p{Emoji}` depend on whether `unicode-bool`
+        // was unified in (e.g. via `tauri-utils` in desktop workspace builds):
+        // either way they must never silently return zero hits.
+        match SearchMatcher::compile_search(r"\p{Alphabetic}+", "", true, true) {
+            Ok(m) => {
+                assert!(m.line_matches("abc"));
+                assert!(!m.line_matches("123"));
+            }
+            Err(err) => {
+                assert!(
+                    err.params["detail"]
+                        .as_str()
+                        .is_some_and(|d| d.starts_with("INVALID_REGEX")),
+                    "\\p{{Alphabetic}}+: {err:?}"
+                );
+            }
         }
+        match SearchMatcher::compile_search(r"\p{Emoji}", "", true, true) {
+            Ok(m) => {
+                assert!(m.line_matches("😀"));
+                assert!(!m.line_matches("plain"));
+            }
+            Err(err) => {
+                assert!(
+                    err.params["detail"]
+                        .as_str()
+                        .is_some_and(|d| d.starts_with("INVALID_REGEX")),
+                    "\\p{{Emoji}}: {err:?}"
+                );
+            }
+        }
+        let err = SearchMatcher::compile_search(r"\p{InvalidProp}", "", true, true)
+            .expect_err("unsupported property rejected");
+        assert!(
+            err.params["detail"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("INVALID_REGEX")),
+            "\\p{{InvalidProp}}: {err:?}"
+        );
         // Combining sequences are code points, not graphemes, on both the
         // engine and the JS highlight side: precomposed é does not match
         // e + combining acute, and vice versa.

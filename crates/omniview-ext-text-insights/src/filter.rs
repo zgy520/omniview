@@ -295,7 +295,13 @@ impl PatternMatcher {
                 } else if text.is_ascii() {
                     match ascii_lower {
                         Some(needle) => contains_ascii_case_insensitive(text.as_bytes(), needle),
-                        None => text.to_ascii_lowercase().contains(lower.as_str()),
+                        None => {
+                            if !lower.is_ascii() {
+                                false
+                            } else {
+                                text.to_ascii_lowercase().contains(lower.as_str())
+                            }
+                        }
                     }
                 } else if let Some(folded) = text_lower {
                     folded.contains(lower)

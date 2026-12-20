@@ -254,30 +254,28 @@ mod tests {
             assert!(encrypt_blob(b"x").is_err());
             assert!(!enc_path.exists(), "must not write a plaintext store");
             assert!(legacy_path.exists(), "legacy file kept when save fails");
-            let _ = fs::remove_dir_all(&root);
-            return;
         }
-        assert!(enc_path.is_file(), "encrypted store must be written");
-        assert!(
-            !legacy_path.exists(),
-            "legacy plaintext secure_store.json must be removed after migration"
-        );
-
-        // On Windows, raw bytes on disk must NOT contain the plaintext secret
-        let disk_bytes = fs::read(&enc_path).unwrap();
-        assert!(disk_bytes.starts_with(DPAPI_MAGIC));
         #[cfg(target_os = "windows")]
         {
+            assert!(enc_path.is_file(), "encrypted store must be written");
+            assert!(
+                !legacy_path.exists(),
+                "legacy plaintext secure_store.json must be removed after migration"
+            );
+
+            // On Windows, raw bytes on disk must NOT contain the plaintext secret
+            let disk_bytes = fs::read(&enc_path).unwrap();
+            assert!(disk_bytes.starts_with(DPAPI_MAGIC));
             let as_lossy = String::from_utf8_lossy(&disk_bytes);
             assert!(
                 !as_lossy.contains("secret-token-value-123"),
                 "DPAPI ciphertext on disk must never contain plaintext secret"
             );
-        }
 
-        // Reload from encrypted store cleanly
-        let reloaded = load_or_migrate_secure_store(&enc_path, &legacy_path);
-        assert_eq!(reloaded, loaded);
+            // Reload from encrypted store cleanly
+            let reloaded = load_or_migrate_secure_store(&enc_path, &legacy_path);
+            assert_eq!(reloaded, loaded);
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

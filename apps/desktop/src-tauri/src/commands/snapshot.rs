@@ -9,7 +9,7 @@ use omniview_snapshot::payload::{
     decode_bitmap_payload, frame_pixels_mut, new_frame_payload, split_frame_payload,
 };
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -140,6 +140,14 @@ pub(crate) fn release_snapshot(state: &AppState) {
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = None;
     state.snapshot_overlay_active.store(false, Ordering::SeqCst);
+    state.snapshot_launching.store(false, Ordering::SeqCst);
+}
+
+struct LaunchGuard<'a>(&'a AtomicBool);
+impl Drop for LaunchGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Freezes the desktop and brings up the overlay window over the frozen area. Runs off the UI
@@ -151,9 +159,13 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        // Already open or still launching: the window exists but is hidden until the UI
-        // has painted the frozen frame. A second hotkey press in that window must not
-        // capture the desktop again and replace the pending frame under the UI.
+        // Already open or still launching: either the initial capture/window
+        // build is in flight, or the window exists but is hidden until the UI
+        // paints the frozen frame. A second hotkey press must not capture the
+        // desktop again and replace the pending frame under the UI.
+        if state.snapshot_launching.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         if let Some(win) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {
             if win.is_visible().unwrap_or(false) {
                 let _ = win.set_focus();
@@ -163,6 +175,8 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
         // Stale active flag (e.g. window was destroyed externally); recover cleanly.
         state.snapshot_overlay_active.store(true, Ordering::SeqCst);
     }
+    state.snapshot_launching.store(true, Ordering::SeqCst);
+    let _launch_guard = LaunchGuard(&state.snapshot_launching);
 
     let captured = match snapshot::capture_desktop() {
         Ok(c) => c,
@@ -187,6 +201,8 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
 
     let app_for_ui = app.clone();
     let scheduled = app.run_on_main_thread(move || {
+        let state = app_for_ui.state::<AppState>();
+        let _launch_guard = LaunchGuard(&state.snapshot_launching);
         let win_res = if let Some(existing) = app_for_ui.get_webview_window(SNAPSHOT_OVERLAY_LABEL)
         {
             Ok(existing)
@@ -232,6 +248,8 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
             "failed to schedule snapshot overlay on main thread",
         ));
     }
+    // Hand ownership of clearing `snapshot_launching` to the main-thread closure.
+    std::mem::forget(_launch_guard);
 
     Ok(())
 }
@@ -355,9 +373,9 @@ pub(crate) fn snapshot_set_hotkey(
 /// `InvokeBody::Json` byte-array fallback when a WebView falls back to `window.ipc.postMessage`.
 pub(crate) fn extract_binary_request_body(
     body: &tauri::ipc::InvokeBody,
-) -> Result<Vec<u8>, AppError> {
+) -> Result<std::borrow::Cow<'_, [u8]>, AppError> {
     match body {
-        tauri::ipc::InvokeBody::Raw(raw) => Ok(raw.clone()),
+        tauri::ipc::InvokeBody::Raw(raw) => Ok(std::borrow::Cow::Borrowed(raw.as_slice())),
         tauri::ipc::InvokeBody::Json(serde_json::Value::Array(items)) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
@@ -368,7 +386,7 @@ pub(crate) fn extract_binary_request_body(
                     .map_err(|_| AppError::internal("byte out of range in binary IPC array"))?;
                 out.push(byte);
             }
-            Ok(out)
+            Ok(std::borrow::Cow::Owned(out))
         }
         _ => Err(AppError::internal("expected raw binary snapshot payload")),
     }
@@ -453,7 +471,7 @@ pub(crate) async fn save_snapshot_png(
     app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<bool, AppError> {
-    let png_bytes = extract_binary_request_body(request.body())?;
+    let png_bytes = extract_binary_request_body(request.body())?.into_owned();
     if png_bytes.len() < 8 || &png_bytes[..4] != b"\x89PNG" {
         return Err(AppError::internal("invalid PNG payload"));
     }
@@ -636,15 +654,16 @@ mod tests {
     #[test]
     fn extracts_binary_request_body_from_raw_and_json_array_fallback() {
         let raw = tauri::ipc::InvokeBody::Raw(vec![137, 80, 78, 71]);
-        assert_eq!(
-            extract_binary_request_body(&raw).expect("raw body"),
-            vec![137, 80, 78, 71]
-        );
+        let extracted = extract_binary_request_body(&raw).expect("raw body");
+        assert!(matches!(extracted, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(extracted.as_ref(), &[137, 80, 78, 71]);
 
         let json_arr = tauri::ipc::InvokeBody::Json(serde_json::json!([137, 80, 78, 71]));
         assert_eq!(
-            extract_binary_request_body(&json_arr).expect("json fallback"),
-            vec![137, 80, 78, 71]
+            extract_binary_request_body(&json_arr)
+                .expect("json fallback")
+                .as_ref(),
+            &[137, 80, 78, 71]
         );
 
         let bad_val = tauri::ipc::InvokeBody::Json(serde_json::json!([256]));

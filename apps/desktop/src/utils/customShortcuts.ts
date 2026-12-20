@@ -66,10 +66,14 @@ const FIXED_APP_SHORTCUTS = new Set<string>([
   'F5',
 ]);
 
+const HARD_RESERVED_LOWER = new Set(Array.from(HARD_RESERVED, (k) => k.toLowerCase()));
+const FIXED_APP_SHORTCUTS_LOWER = new Set(Array.from(FIXED_APP_SHORTCUTS, (k) => k.toLowerCase()));
+
 function isReserved(combo: string): boolean {
-  return HARD_RESERVED.has(combo) ||
-    FIXED_APP_SHORTCUTS.has(combo) ||
-    (!/^(Ctrl|Alt)\+/.test(combo) && !/^F([1-9]|12)$/.test(combo)) ||
+  const lower = combo.toLowerCase();
+  return HARD_RESERVED_LOWER.has(lower) ||
+    FIXED_APP_SHORTCUTS_LOWER.has(lower) ||
+    (!/^(Ctrl|Alt)\+/i.test(combo) && !/^F([1-9]|12)$/i.test(combo)) ||
     /^(Ctrl\+(Shift\+)?(Tab|[1-9]|[ACVXYZ]|Arrow\w+)|Alt\+Arrow\w+|F10|F11)$/i.test(combo);
 }
 

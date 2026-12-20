@@ -495,10 +495,10 @@ export function PdfSidebarPanel({
     resizeCleanupRef.current?.();
     const startX = e.clientX;
     const startW = sidebarWidth;
-    // Physical drag direction flips with both the docked side and the writing
-    // direction: in RTL a right-docked panel sits on the physical left.
-    const isRtl = document.documentElement.dir === 'rtl';
-    const dirSign = (tocSide === 'right') !== isRtl ? -1 : 1;
+    // Physical placement is pinned by index.css (`[data-side="left"]` stays on
+    // the physical left and `[data-side="right"]` on the physical right in both
+    // LTR and RTL), so the physical drag sign depends only on `tocSide`.
+    const dirSign = tocSide === 'right' ? -1 : 1;
     const onMove = (ev: PointerEvent) => {
       if (!Number.isFinite(ev.clientX)) return;
       const next = Math.round(
@@ -1078,7 +1078,7 @@ export function PdfSidebarPanel({
         data-testid="pdf-sidebar-resizer"
         onPointerDown={handleResizePointerDown}
         onKeyDown={(e) => {
-          const dirSign = (tocSide === 'right') !== isRtl ? -1 : 1;
+          const dirSign = tocSide === 'right' ? -1 : 1;
           const step = e.shiftKey ? 48 : 16;
           let next: number | null = null;
           if (e.key === 'ArrowRight') next = sidebarWidth + step * dirSign;

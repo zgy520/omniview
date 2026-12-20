@@ -374,7 +374,7 @@ describe('E2E User Journeys across all log & viewer controls', () => {
     fireEvent.keyDown(window, { key: 'l', altKey: true });
     const drawer = await screen.findByTestId('search-results-drawer');
     await screen.findByTestId('search-result-row-10');
-    const listScroller = drawer.querySelector('[tabindex="0"]') as HTMLElement;
+    const listScroller = drawer.querySelector('[data-testid="search-results-list"]') as HTMLElement;
     expect(listScroller).toBeTruthy();
 
     viewportSpy.mockClear();

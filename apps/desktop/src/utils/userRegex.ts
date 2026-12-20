@@ -59,9 +59,12 @@ export function advancePastZeroLengthMatch(re: RegExp, text: string): void {
   const idx = re.lastIndex;
   if (re.unicode && idx < text.length) {
     const code = text.charCodeAt(idx);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      re.lastIndex = idx + 2;
-      return;
+    if (code >= 0xd800 && code <= 0xdbff && idx + 1 < text.length) {
+      const next = text.charCodeAt(idx + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        re.lastIndex = idx + 2;
+        return;
+      }
     }
   }
   re.lastIndex = idx + 1;

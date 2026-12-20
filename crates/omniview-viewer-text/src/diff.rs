@@ -209,6 +209,9 @@ fn split_lines_limited(text: &str, limit: usize) -> Vec<String> {
             }
             b'\r' => {
                 lines.push(text[start..i].to_string());
+                if lines.len() >= limit {
+                    return lines;
+                }
                 i += if bytes.get(i + 1) == Some(&b'\n') {
                     2
                 } else {
@@ -267,15 +270,27 @@ impl CancelCheck<'_> {
     }
 }
 
+trait DiffSeq {
+    fn eq_at(&self, other: &Self, i: usize, j: usize) -> bool;
+}
+
 struct Lines<'a> {
     text: &'a [String],
     hash: Vec<u32>,
 }
-impl Lines<'_> {
-    fn eq(&self, other: &Lines<'_>, i: usize, j: usize) -> bool {
+impl DiffSeq for Lines<'_> {
+    fn eq_at(&self, other: &Self, i: usize, j: usize) -> bool {
         self.hash[i] == other.hash[j] && self.text[i] == other.text[j]
     }
 }
+
+impl DiffSeq for [char] {
+    fn eq_at(&self, other: &Self, i: usize, j: usize) -> bool {
+        self[i] == other[j]
+    }
+}
+
+const MAX_BISECT_DEPTH: usize = 64;
 
 /// Bounded Myers O(ND) distance search. Returns `None` when the distance
 /// exceeds `MAX_EDIT_DISTANCE` or the step budget runs out (partial fallback).
@@ -310,7 +325,7 @@ fn bounded_distance(
             let mut y = x - k;
             while (x as usize) < n
                 && (y as usize) < m
-                && a.eq(b, a_range.0 + x as usize, b_range.0 + y as usize)
+                && a.eq_at(b, a_range.0 + x as usize, b_range.0 + y as usize)
             {
                 x += 1;
                 y += 1;
@@ -333,20 +348,21 @@ fn bounded_distance(
 /// for `a[a0..a1]` vs `b[b0..b1]`; recursion depth is O(log D) in practice
 /// and bounded by the degenerate-split guard below.
 #[allow(clippy::too_many_arguments)]
-fn bisect(
-    a: &Lines<'_>,
-    b: &Lines<'_>,
+fn bisect<S: DiffSeq + ?Sized>(
+    a: &S,
+    b: &S,
     a0: usize,
     a1: usize,
     b0: usize,
     b1: usize,
+    depth: usize,
     ops: &mut Vec<Op>,
     check: &mut CancelCheck<'_>,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     // Common prefix / suffix trim at every level.
     let (mut a0, mut b0, mut a1, mut b1) = (a0, b0, a1, b1);
     let mut prefix = 0usize;
-    while a0 + prefix < a1 && b0 + prefix < b1 && a.eq(b, a0 + prefix, b0 + prefix) {
+    while a0 + prefix < a1 && b0 + prefix < b1 && a.eq_at(b, a0 + prefix, b0 + prefix) {
         prefix += 1;
         check.step()?;
     }
@@ -356,7 +372,7 @@ fn bisect(
     a0 += prefix;
     b0 += prefix;
     let mut suffix = 0usize;
-    while suffix < a1 - a0 && suffix < b1 - b0 && a.eq(b, a1 - 1 - suffix, b1 - 1 - suffix) {
+    while suffix < a1 - a0 && suffix < b1 - b0 && a.eq_at(b, a1 - 1 - suffix, b1 - 1 - suffix) {
         suffix += 1;
         check.step()?;
     }
@@ -375,14 +391,24 @@ fn bisect(
             ops.push(Op::Insert(b0 + j));
         }
         finish(ops);
-        return Ok(());
+        return Ok(false);
     }
     if m == 0 {
         for i in 0..n {
             ops.push(Op::Delete(a0 + i));
         }
         finish(ops);
-        return Ok(());
+        return Ok(false);
+    }
+    if depth >= MAX_BISECT_DEPTH || check.steps > MAX_SEARCH_STEPS {
+        for i in 0..n {
+            ops.push(Op::Delete(a0 + i));
+        }
+        for j in 0..m {
+            ops.push(Op::Insert(b0 + j));
+        }
+        finish(ops);
+        return Ok(true);
     }
 
     let max_d = (n + m).div_ceil(2);
@@ -396,11 +422,16 @@ fn bisect(
     let front = delta % 2 != 0;
     let (mut k1_start, mut k1_end, mut k2_start, mut k2_end) = (0i64, 0i64, 0i64, 0i64);
     let mut split: Option<(usize, usize)> = None;
+    let mut budget_hit = false;
 
     'search: for d in 0..=max_d as i64 {
         let mut k = -d + k1_start;
         while k <= d - k1_end {
             check.step()?;
+            if check.steps > MAX_SEARCH_STEPS {
+                budget_hit = true;
+                break 'search;
+            }
             let ko = (offset + k) as usize;
             let mut x = if k == -d || (k != d && v1[ko - 1] < v1[ko + 1]) {
                 v1[ko + 1]
@@ -409,11 +440,17 @@ fn bisect(
             };
             let mut y = x - k;
             let (xs, ys) = (x, y);
-            while (x as usize) < n && (y as usize) < m && a.eq(b, a0 + x as usize, b0 + y as usize)
+            while (x as usize) < n
+                && (y as usize) < m
+                && a.eq_at(b, a0 + x as usize, b0 + y as usize)
             {
                 x += 1;
                 y += 1;
                 check.step()?;
+                if check.steps > MAX_SEARCH_STEPS {
+                    budget_hit = true;
+                    break 'search;
+                }
             }
             v1[ko] = x;
             if x as usize > n {
@@ -435,6 +472,10 @@ fn bisect(
         let mut k = -d + k2_start;
         while k <= d - k2_end {
             check.step()?;
+            if check.steps > MAX_SEARCH_STEPS {
+                budget_hit = true;
+                break 'search;
+            }
             let ko = (offset + k) as usize;
             let mut x = if k == -d || (k != d && v2[ko - 1] < v2[ko + 1]) {
                 v2[ko + 1]
@@ -445,11 +486,15 @@ fn bisect(
             let (xs, ys) = (x, y);
             while (x as usize) < n
                 && (y as usize) < m
-                && a.eq(b, a0 + n - 1 - x as usize, b0 + m - 1 - y as usize)
+                && a.eq_at(b, a0 + n - 1 - x as usize, b0 + m - 1 - y as usize)
             {
                 x += 1;
                 y += 1;
                 check.step()?;
+                if check.steps > MAX_SEARCH_STEPS {
+                    budget_hit = true;
+                    break 'search;
+                }
             }
             v2[ko] = x;
             if x as usize > n {
@@ -473,22 +518,32 @@ fn bisect(
             k += 2;
         }
     }
+    // Release scratch vectors before recursing so peak memory stays linear.
+    drop((v1, v2));
 
-    match split {
-        Some((sx, sy)) if !(sx == 0 && sy == 0) && !(sx == n && sy == m) => {
-            bisect(a, b, a0, a0 + sx, b0, b0 + sy, ops, check)?;
-            bisect(a, b, a0 + sx, a1, b0 + sy, b1, ops, check)?;
+    let degraded = if budget_hit {
+        for i in 0..n {
+            ops.push(Op::Delete(a0 + i));
         }
-        _ => {
-            // Degenerate / no overlap found: emit one delete and recurse on
-            // the remainder. Still a valid (possibly non-minimal) script;
-            // the bounded distance search already proved D is in budget.
-            ops.push(Op::Delete(a0));
-            bisect(a, b, a0 + 1, a1, b0, b1, ops, check)?;
+        for j in 0..m {
+            ops.push(Op::Insert(b0 + j));
         }
-    }
+        true
+    } else {
+        match split {
+            Some((sx, sy)) if !(sx == 0 && sy == 0) && !(sx == n && sy == m) => {
+                let d1 = bisect(a, b, a0, a0 + sx, b0, b0 + sy, depth + 1, ops, check)?;
+                let d2 = bisect(a, b, a0 + sx, a1, b0 + sy, b1, depth + 1, ops, check)?;
+                d1 || d2
+            }
+            _ => {
+                ops.push(Op::Delete(a0));
+                bisect(a, b, a0 + 1, a1, b0, b1, depth + 1, ops, check)?
+            }
+        }
+    };
     finish(ops);
-    Ok(())
+    Ok(degraded)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -567,12 +622,14 @@ impl CachedDiffIndex {
         // Trim first so the bounded search only pays for the changed middle.
         let (n, m) = (left.lines.len(), right.lines.len());
         let mut prefix = 0usize;
-        while prefix < n && prefix < m && a.eq(&b, prefix, prefix) {
+        while prefix < n && prefix < m && a.eq_at(&b, prefix, prefix) {
             prefix += 1;
             check.step()?;
         }
         let mut suffix = 0usize;
-        while suffix < n - prefix && suffix < m - prefix && a.eq(&b, n - 1 - suffix, m - 1 - suffix)
+        while suffix < n - prefix
+            && suffix < m - prefix
+            && a.eq_at(&b, n - 1 - suffix, m - 1 - suffix)
         {
             suffix += 1;
             check.step()?;
@@ -585,7 +642,7 @@ impl CachedDiffIndex {
             &mut check,
         )?;
         let mut ops: Vec<Op> = Vec::new();
-        let partial_fallback = distance.is_none();
+        let mut partial_fallback = distance.is_none();
         if partial_fallback {
             for t in 0..prefix {
                 ops.push(Op::Equal(t, t));
@@ -600,7 +657,7 @@ impl CachedDiffIndex {
                 ops.push(Op::Equal(n - suffix + t, m - suffix + t));
             }
         } else {
-            bisect(&a, &b, 0, n, 0, m, &mut ops, &mut check)?;
+            partial_fallback = bisect(&a, &b, 0, n, 0, m, 0, &mut ops, &mut check)?;
         }
         check.check_now()?;
 
@@ -840,16 +897,6 @@ fn inline_spans_for(left: &str, right: &str) -> (Vec<DiffInlineSpan>, Vec<DiffIn
         };
         return (span(a_mid.len()), span(b_mid.len()));
     }
-    let a_lines: Vec<String> = a_mid.iter().map(char::to_string).collect();
-    let b_lines: Vec<String> = b_mid.iter().map(char::to_string).collect();
-    let la = Lines {
-        hash: a_lines.iter().map(|l| line_hash(l)).collect(),
-        text: &a_lines,
-    };
-    let lb = Lines {
-        hash: b_lines.iter().map(|l| line_hash(l)).collect(),
-        text: &b_lines,
-    };
     let token = CancelToken::new();
     let mut check = CancelCheck {
         token: &token,
@@ -857,12 +904,13 @@ fn inline_spans_for(left: &str, right: &str) -> (Vec<DiffInlineSpan>, Vec<DiffIn
     };
     let mut ops = Vec::new();
     if bisect(
-        &la,
-        &lb,
+        a_mid,
+        b_mid,
         0,
-        a_lines.len(),
+        a_mid.len(),
         0,
-        b_lines.len(),
+        b_mid.len(),
+        0,
         &mut ops,
         &mut check,
     )
@@ -1077,6 +1125,14 @@ mod tests {
         let bytes = index.asset(&meta.asset_id).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["rows"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn split_lines_limited_caps_crlf_and_cr_files() {
+        let crlf = "a\r\n".repeat(100);
+        assert_eq!(split_lines_limited(&crlf, 10).len(), 10);
+        let cr = "b\r".repeat(100);
+        assert_eq!(split_lines_limited(&cr, 7).len(), 7);
     }
 
     #[test]

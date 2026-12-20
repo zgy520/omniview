@@ -3,7 +3,9 @@ use crate::exif_meta::{
     orientation_swaps_axes, parse_icc_desc_tag, ImageExifMetadata,
 };
 use crate::provider::{is_avif_header, is_supported_image_name, ThumbSemaphore};
-use crate::psd_preview::{decode_psd_composite, is_psd_extension};
+use crate::psd_preview::{
+    decode_psd_composite, decode_psd_composite_cancellable, is_psd_extension,
+};
 use crate::raw_preview::{extract_raw_preview, is_raw_extension};
 use crate::siblings::{ImageSiblingWindow, ImageSiblingWindowArgs, Place, SiblingDirectory};
 use crate::svg_sanitize::sanitize_svg;
@@ -436,7 +438,7 @@ impl ImageViewerSession {
             let info = ImageDocumentInfo {
                 width,
                 height,
-                format: if ext_lower == "psb" { "PSB" } else { "PSD" }.to_string(),
+                format: if composite.is_psb { "PSB" } else { "PSD" }.to_string(),
                 color_space: composite.color_space.to_string(),
                 color_profile: icc_profile
                     .as_deref()
@@ -497,7 +499,18 @@ impl ImageViewerSession {
                     ext_lower.to_ascii_uppercase()
                 )));
             };
+            if preview.width > MAX_DECODE_DIMENSION || preview.height > MAX_DECODE_DIMENSION {
+                return Err(AppError::corrupted_document(format!(
+                    "RAW preview dimensions ({}x{}) exceed supported limit",
+                    preview.width, preview.height
+                )));
+            }
+            let preview_exif = extract_exif(&preview.jpeg);
             let mut exif = extract_exif(exif_bytes);
+            if exif.camera_make.is_none() && exif.camera_model.is_none() && exif.date_time.is_none()
+            {
+                exif = preview_exif.clone();
+            }
             if exif.orientation == 1 && preview.orientation != 1 {
                 exif.orientation = preview.orientation;
             }
@@ -512,12 +525,31 @@ impl ImageViewerSession {
                     (Some(ow), Some(oh)) if swap => (Some(oh), Some(ow)),
                     other => other,
                 };
+            let icc_profile =
+                extract_icc_profile_bytes(&preview.jpeg).map(|v| Arc::from(v.into_boxed_slice()));
+            // If the container reports a different orientation than the
+            // embedded JPEG's own APP1 EXIF tag, bake the orientation into
+            // the served pixels so WebView2 matches `info.width`/`info.height`
+            // and ruler/compare coordinates.
+            let (payload_bytes, oriented) =
+                if exif.orientation != 1 && preview_exif.orientation != exif.orientation {
+                    let (decoded, decoder_icc) =
+                        decode_bytes_with_limits_and_icc(&preview.jpeg, Some(ImageFormat::Jpeg))?;
+                    let rotated = apply_exif_orientation(decoded, exif.orientation);
+                    let icc_ref = icc_profile.as_deref().or(decoder_icc.as_deref());
+                    (encode_jpeg_preview_with_icc_arc(&rotated, icc_ref)?, true)
+                } else {
+                    (Arc::from(preview.jpeg.into_boxed_slice()), false)
+                };
             let info = ImageDocumentInfo {
                 width,
                 height,
                 format: format!("{} RAW", ext_lower.to_ascii_uppercase()),
                 color_space: "Rgb".to_string(),
-                color_profile: extract_icc_profile_name(&preview.jpeg)
+                color_profile: icc_profile
+                    .as_deref()
+                    .and_then(parse_icc_desc_tag)
+                    .or_else(|| extract_icc_profile_name(&payload_bytes))
                     .or_else(|| Some("sRGB".to_string())),
                 bit_depth: Some(8),
                 has_alpha: false,
@@ -537,16 +569,14 @@ impl ImageViewerSession {
                 original_height,
                 exif,
             };
-            let icc_profile =
-                extract_icc_profile_bytes(&preview.jpeg).map(|v| Arc::from(v.into_boxed_slice()));
             return Ok(Self {
                 title,
                 cache_stamp,
                 info,
                 payload: ImagePayload::InMemory {
-                    bytes: Arc::from(preview.jpeg.into_boxed_slice()),
+                    bytes: payload_bytes,
                     mime: "image/jpeg",
-                    oriented: false,
+                    oriented,
                 },
                 vfs: None,
                 siblings: None,
@@ -1256,15 +1286,17 @@ impl ImageViewerSession {
             let (sanitized, _, _) = sanitize_svg(&raw)?;
             (Arc::from(sanitized.into_boxed_slice()), "image/svg+xml")
         } else if is_psd_extension(&ext_lower) {
-            // IMG-08: sibling thumbnails come from the merged composite.
+            // IMG-08: sibling thumbnails come directly from the merged composite
+            // without a full-resolution PNG encode/decode round-trip.
             let _permit = self.thumb_semaphore.acquire(cancel)?;
             let mut reader = handle.open_seekable_reader()?;
-            let composite = decode_psd_composite(&mut reader)?;
-            let png = encode_png_with_icc_arc(
-                &DynamicImage::ImageRgba8(composite.image),
-                composite.icc_profile.as_deref(),
-            )?;
-            generate_thumb_from_bytes(&png, 1, Some(ImageFormat::Png), None)?
+            let composite = decode_psd_composite_cancellable(&mut reader, Some(cancel))?;
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("PSD thumbnail cancelled"));
+            }
+            let thumb = resize_thumb_fast(&DynamicImage::ImageRgba8(composite.image));
+            let png = encode_png_with_icc_arc(&thumb, composite.icc_profile.as_deref())?;
+            (png, "image/png")
         } else if is_raw_extension(&ext_lower) {
             // IMG-06: sibling thumbnails come from the embedded preview,
             // never from decoding the sensor data as TIFF.
@@ -1277,9 +1309,14 @@ impl ImageViewerSession {
                 ))
             })?;
             let icc = extract_icc_profile_bytes(&preview.jpeg);
+            let effective_orientation = if preview.orientation != 1 {
+                preview.orientation
+            } else {
+                extract_exif(&preview.jpeg).orientation
+            };
             let (png, mime) = generate_thumb_from_bytes(
                 &preview.jpeg,
-                preview.orientation,
+                effective_orientation,
                 None,
                 icc.as_deref(),
             )?;

@@ -157,12 +157,14 @@ impl PlatformHost for WindowsDesktopHost {
 
     fn secure_store_set(&self, key: &str, value: &str) -> Result<(), AppError> {
         let mut guard = self.secure_mem.lock().unwrap_or_else(|p| p.into_inner());
+        let mut staged = guard.clone();
         if value.is_empty() {
-            guard.remove(key);
+            staged.remove(key);
         } else {
-            guard.insert(key.to_string(), value.to_string());
+            staged.insert(key.to_string(), value.to_string());
         }
-        crate::dpapi::save_secure_store(&self.secure_store_path, &guard)?;
+        crate::dpapi::save_secure_store(&self.secure_store_path, &staged)?;
+        *guard = staged;
         Ok(())
     }
 
@@ -308,6 +310,36 @@ mod tests {
             "dev-new-2"
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn secure_store_set_does_not_mutate_memory_when_save_fails() {
+        let root = std::env::temp_dir().join(format!(
+            "omniview_secure_store_atomic_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        // A directory at the store file path forces save_secure_store to fail.
+        let bad_store_path = root.join("store_is_a_dir");
+        fs::create_dir_all(&bad_store_path).unwrap();
+        let mut initial = HashMap::new();
+        initial.insert("k".to_string(), "old".to_string());
+        let host = WindowsDesktopHost {
+            data_dir: root.clone(),
+            cache_dir: root.clone(),
+            plugin_dir: root.clone(),
+            log_dir: root.clone(),
+            bundled_resource_dir: None,
+            device_id: "dev-test".to_string(),
+            secure_store_path: bad_store_path,
+            secure_mem: Mutex::new(initial),
+        };
+        assert!(host.secure_store_set("k", "new").is_err());
+        assert_eq!(host.secure_store_get("k").unwrap().as_deref(), Some("old"));
+        assert!(host.secure_store_set("k", "").is_err());
+        assert_eq!(host.secure_store_get("k").unwrap().as_deref(), Some("old"));
         let _ = fs::remove_dir_all(&root);
     }
 

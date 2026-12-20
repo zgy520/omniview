@@ -28,8 +28,15 @@ const MAX_TAG_VALUES: u32 = 64;
 /// BMFF boxes visited while looking for CR3 preview boxes.
 const MAX_BMFF_BOXES: usize = 256;
 
-/// Extensions treated as camera RAW. TIFF-IFD family plus RAF/CR3/X3F;
-/// X3F has no extractor yet and degrades with an explicit error.
+/// RAW extensions with an embedded-preview extractor, used for OS file
+/// associations and Explorer quick preview (QA-06).
+pub const SUPPORTED_RAW_EXTENSIONS: &[&str] = &[
+    "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "dng", "orf", "rw2", "pef", "srw", "raf",
+    "erf", "kdc", "dcs", "iiq", "3fr", "fff", "mos",
+];
+
+/// Extensions treated as camera RAW. TIFF-IFD family plus RAF/CR3/X3F/MRW;
+/// X3F/MRW have no extractor yet and degrade with an explicit error.
 pub const RAW_EXTENSIONS: &[&str] = &[
     "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "dng", "orf", "rw2", "pef", "srw", "raf",
     "erf", "kdc", "dcs", "iiq", "3fr", "fff", "mos", "x3f", "mrw",
@@ -99,6 +106,7 @@ struct IfdTags {
     tile_byte_counts: Vec<u32>,
     jpeg_offset: Option<u32>,
     jpeg_length: Option<u32>,
+    rw2_jpg_from_raw: Option<u32>,
     sub_ifds: Vec<u32>,
     exif_ifd: Option<u32>,
 }
@@ -245,6 +253,8 @@ impl Scanner {
                     34665 => tags.exif_ifd = first(self, reader),
                     513 => tags.jpeg_offset = first(self, reader),
                     514 => tags.jpeg_length = first(self, reader),
+                    // Panasonic RW2 stores embedded JPEG offset in tag 0x002E (46).
+                    0x002E => tags.rw2_jpg_from_raw = first(self, reader),
                     _ => {}
                 }
             }
@@ -301,6 +311,19 @@ impl Scanner {
                 push(tags.tile_offsets[0], tags.tile_byte_counts[0]);
             }
         }
+        if let Some(o) = tags.rw2_jpg_from_raw {
+            let max_len = self
+                .file_len
+                .saturating_sub(u64::from(o))
+                .min(MAX_RAW_PREVIEW_BYTES);
+            if max_len >= 64 {
+                self.candidates.push(Candidate {
+                    offset: u64::from(o),
+                    len: max_len,
+                    declared_area,
+                });
+            }
+        }
 
         for sub in tags.sub_ifds.clone() {
             self.scan_ifd(reader, sub, depth + 1);
@@ -328,11 +351,21 @@ pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         if bytes[pos] != 0xFF {
             return None;
         }
+        // Skip ITU-T T.81 0xFF fill bytes before the marker code.
+        while pos + 1 < bytes.len() && bytes[pos + 1] == 0xFF {
+            pos += 1;
+        }
+        if pos + 2 > bytes.len() {
+            return None;
+        }
         let marker = bytes[pos + 1];
         // Standalone markers carry no length.
         if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD9).contains(&marker) {
             pos += 2;
             continue;
+        }
+        if pos + 4 > bytes.len() {
+            return None;
         }
         let seg_len = usize::from(u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]));
         if seg_len < 2 || pos + 2 + seg_len > bytes.len() {
@@ -376,7 +409,9 @@ fn extract_tiff_preview<R: Read + Seek>(reader: &mut R, file_len: u64) -> Option
         b"MM" => Endian::Big,
         _ => return None,
     };
-    if endian.u16([header[2], header[3]]) != 42 {
+    let magic = endian.u16([header[2], header[3]]);
+    // Classic TIFF (42), Olympus ORF (`0x4F52` / `0x5352`), Panasonic RW2 (`0x0055`).
+    if !matches!(magic, 42 | 0x4F52 | 0x5352 | 0x0055) {
         return None;
     }
     let first_ifd = endian.u32([header[4], header[5], header[6], header[7]]);
@@ -398,6 +433,12 @@ fn extract_tiff_preview<R: Read + Seek>(reader: &mut R, file_len: u64) -> Option
     let mut candidates = std::mem::take(&mut scanner.candidates);
     candidates.sort_by_key(|c| (std::cmp::Reverse(c.declared_area), std::cmp::Reverse(c.len)));
     for cand in candidates {
+        // Peek 2-byte JPEG SOI before allocating up to 32 MiB so forged
+        // candidates pointing at sensor data do not amplify memory or I/O.
+        let mut soi = [0u8; 2];
+        if scanner.read_at(reader, cand.offset, &mut soi).is_none() || soi != [0xFF, 0xD8] {
+            continue;
+        }
         let mut bytes = vec![0u8; cand.len as usize];
         if scanner.read_at(reader, cand.offset, &mut bytes).is_none() {
             continue;
@@ -467,14 +508,17 @@ fn extract_cr3_preview<R: Read + Seek>(reader: &mut R, file_len: u64) -> Option<
         while pos + 8 <= end && boxes_seen < MAX_BMFF_BOXES {
             boxes_seen += 1;
             let mut head = [0u8; 8];
-            reader.seek(SeekFrom::Start(pos)).ok()?;
-            reader.read_exact(&mut head).ok()?;
+            if reader.seek(SeekFrom::Start(pos)).is_err() || reader.read_exact(&mut head).is_err() {
+                break;
+            }
             let size32 = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
             let kind = [head[4], head[5], head[6], head[7]];
             let (box_len, header_len) = match size32 {
                 1 => {
                     let mut ext = [0u8; 8];
-                    reader.read_exact(&mut ext).ok()?;
+                    if reader.read_exact(&mut ext).is_err() {
+                        break;
+                    }
                     (u64::from_be_bytes(ext), 16u64)
                 }
                 0 => (end - pos, 8u64),
@@ -487,14 +531,20 @@ fn extract_cr3_preview<R: Read + Seek>(reader: &mut R, file_len: u64) -> Option<
             let payload_len = box_len - header_len;
             if &kind == b"moov" {
                 stack.push((payload_start, pos + box_len));
+            } else if &kind == b"uuid" && payload_len > 24 {
+                // Canon CR3 nests `PRVW` / `THMB` inside a `uuid` container box
+                // (16-byte UUID prefix followed by child ISO-BMFF boxes).
+                stack.push((payload_start + 16, pos + box_len));
             } else if (&kind == b"PRVW" || &kind == b"THMB")
                 && (64..=MAX_RAW_PREVIEW_BYTES + 4096).contains(&payload_len)
             {
                 let mut payload = vec![0u8; payload_len as usize];
-                reader.seek(SeekFrom::Start(payload_start)).ok()?;
-                if reader.read_exact(&mut payload).is_ok() {
+                if reader.seek(SeekFrom::Start(payload_start)).is_ok()
+                    && reader.read_exact(&mut payload).is_ok()
+                {
                     if let Some(soi) = payload.windows(3).position(|p| p == [0xFF, 0xD8, 0xFF]) {
-                        if let Some(found) = finish_candidate(payload[soi..].to_vec()) {
+                        payload.drain(..soi);
+                        if let Some(found) = finish_candidate(payload) {
                             let better = best.as_ref().is_none_or(|(_, bw, bh)| {
                                 u64::from(found.1) * u64::from(found.2)
                                     > u64::from(*bw) * u64::from(*bh)
@@ -726,6 +776,52 @@ pub(crate) mod tests {
         bytes.extend_from_slice(&moov);
         let preview = extract_raw_preview(&mut Cursor::new(bytes)).expect("cr3 preview");
         assert_eq!((preview.width, preview.height), (1024, 683));
+    }
+
+    #[test]
+    fn cr3_nested_uuid_box_and_truncated_trailing_box() {
+        let jpeg = jpeg_bytes(1280, 853);
+        fn bx(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let mut out = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(payload);
+            out
+        }
+        let mut prvw_payload = vec![0u8; 16];
+        prvw_payload.extend_from_slice(&jpeg);
+        let mut uuid_payload = vec![0x11u8; 16];
+        uuid_payload.extend_from_slice(&bx(b"PRVW", &prvw_payload));
+        let mut bytes = bx(b"ftyp", b"crx \0\0\0\0crx ");
+        bytes.extend_from_slice(&bx(b"uuid", &uuid_payload));
+        // Truncated trailing box must not discard the already-found preview.
+        bytes.extend_from_slice(&[0, 0, 0, 32, b'j', b'u', b'n', b'k']);
+        let preview = extract_raw_preview(&mut Cursor::new(bytes)).expect("cr3 uuid preview");
+        assert_eq!((preview.width, preview.height), (1280, 853));
+    }
+
+    #[test]
+    fn orf_and_rw2_magic_and_jpeg_fill_bytes() {
+        let jpeg = jpeg_bytes(640, 480);
+        // ORF magic 0x4F52 with 513/514 preview.
+        let mut b = TiffBuilder::new();
+        b.bytes[2..4].copy_from_slice(&0x4F52u16.to_le_bytes());
+        b.put(4096, &jpeg);
+        b.ifd(8, &[(513, 4, 1, 4096), (514, 4, 1, jpeg.len() as u32)], 0);
+        let preview = extract_raw_preview(&mut Cursor::new(b.bytes)).expect("orf preview");
+        assert_eq!((preview.width, preview.height), (640, 480));
+
+        // RW2 magic 0x0055 with tag 0x002E JpgFromRaw.
+        let mut rw = TiffBuilder::new();
+        rw.bytes[2..4].copy_from_slice(&0x0055u16.to_le_bytes());
+        rw.put(4096, &jpeg);
+        rw.ifd(8, &[(0x002E, 4, 1, 4096)], 0);
+        let preview = extract_raw_preview(&mut Cursor::new(rw.bytes)).expect("rw2 preview");
+        assert_eq!((preview.width, preview.height), (640, 480));
+
+        // ITU-T T.81 0xFF fill byte before SOF0.
+        let mut filled = vec![0xFF, 0xD8, 0xFF];
+        filled.extend_from_slice(&jpeg[2..]);
+        assert_eq!(jpeg_dimensions(&filled), Some((640, 480)));
     }
 
     #[test]

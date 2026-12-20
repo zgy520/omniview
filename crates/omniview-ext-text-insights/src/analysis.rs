@@ -304,17 +304,17 @@ fn parse_iso_datetime_at(
     Some((days * DAY_MS + time_ms, end))
 }
 
-fn parse_unix_epoch_token(token: &str) -> Option<(i64, String)> {
+fn parse_unix_epoch_token(token: &str) -> Option<i64> {
     let trimmed = token.trim();
     if trimmed.len() == 10 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
         let secs = parse_ascii_uint(trimmed.as_bytes())?;
         if (1_000_000_000..=9_999_999_999).contains(&secs) {
-            return Some((secs * 1000, trimmed.to_string()));
+            return Some(secs * 1000);
         }
     } else if trimmed.len() == 13 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
         let ms = parse_ascii_uint(trimmed.as_bytes())?;
         if (1_000_000_000_000..=9_999_999_999_999).contains(&ms) {
-            return Some((ms, trimmed.to_string()));
+            return Some(ms);
         }
     }
     None
@@ -346,7 +346,7 @@ fn extract_timestamp_core(line: &str) -> Option<(i64, bool, usize, usize)> {
             let rest = &head[pos + key.len()..];
             let after = rest.trim_start();
             let digit_len = after.bytes().take_while(|b| b.is_ascii_digit()).count();
-            if let Some((ms, _)) = parse_unix_epoch_token(&after[..digit_len]) {
+            if let Some(ms) = parse_unix_epoch_token(&after[..digit_len]) {
                 let start = pos + key.len() + (rest.len() - after.len());
                 return Some((ms, true, start, start + digit_len));
             }
@@ -391,7 +391,7 @@ pub fn parse_query_timestamp(query: &str, reference_day_ms: Option<i64>) -> Opti
     if let Some((ts_ms, _)) = parse_iso_datetime_at(bytes, 0, true) {
         return Some(ts_ms);
     }
-    if let Some((epoch_ms, _)) = parse_unix_epoch_token(trimmed) {
+    if let Some(epoch_ms) = parse_unix_epoch_token(trimmed) {
         return Some(epoch_ms);
     }
     if let Some((time_ms, _)) = parse_time_at(bytes, 0, true) {

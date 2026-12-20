@@ -6,8 +6,7 @@ import type { EpubMediaOverlaySegment, EpubMediaOverlayTimeline } from '../../ty
 /**
  * EPUB-05 SMIL media overlays: plays the book's own narration track and highlights the
  * narrated fragment. The timeline is fetched lazily on first play (opening an audiobook
- * pays nothing), audio streams from the `omniview-epub` protocol (Range supported by the
- * shell; a large uncached entry is re-inflated per seek — see roadmap residual), and
+ * pays nothing), audio streams from the `omniview-epub` protocol (bounded Range slices), and
  * playback pauses on window blur / tab hide / manual chapter change. Pagebreak segments
  * are skipped by default; other escapable structures play (simplified skip semantics).
  * This never synthesizes speech (EPUB-03 stays skipped).
@@ -39,6 +38,8 @@ interface UseEpubMediaOverlayArgs {
   onJumpToSegment: (spineIndex: number, fragment: string | null) => void;
   /** Called when playback starts so mutually exclusive drivers (auto-scroll) stop. */
   onPlaybackStart: () => void;
+  /** Optional stage-aware reveal (e.g. paginated mode page advance); falls back to scrollIntoView. */
+  onRevealElement?: (el: HTMLElement) => void;
 }
 
 const RATES = [0.75, 1, 1.25, 1.5, 2];
@@ -65,6 +66,7 @@ export function useEpubMediaOverlay({
   frameEpoch,
   onJumpToSegment,
   onPlaybackStart,
+  onRevealElement,
 }: UseEpubMediaOverlayArgs): EpubMediaOverlayState {
   const [status, setStatus] = useState<EpubMediaOverlayStatus>('idle');
   const [segmentIndex, setSegmentIndex] = useState(-1);
@@ -80,13 +82,15 @@ export function useEpubMediaOverlay({
   rateRef.current = rate;
   const timelineRef = useRef<EpubMediaOverlayTimeline | null>(null);
   const playableRef = useRef<EpubMediaOverlaySegment[]>([]);
-  /** Spine the player itself jumped to; a different on-stage spine means manual navigation. */
+  /** Spine the player itself jumped to; once on-stage, a later change means manual navigation. */
   const expectedSpineRef = useRef<number | null>(null);
+  const jumpingToExpectedRef = useRef(false);
   const failuresRef = useRef(0);
   const handleAudioFailureRef = useRef<() => void>(() => {});
   const generationRef = useRef(0);
-  const argsRef = useRef({ docId, spineIndex, onJumpToSegment, onPlaybackStart });
-  argsRef.current = { docId, spineIndex, onJumpToSegment, onPlaybackStart };
+  const pendingReadyCleanupRef = useRef<(() => void) | null>(null);
+  const argsRef = useRef({ docId, spineIndex, onJumpToSegment, onPlaybackStart, onRevealElement });
+  argsRef.current = { docId, spineIndex, onJumpToSegment, onPlaybackStart, onRevealElement };
 
   const segments = useMemo(() => playableSegments(timeline), [timeline]);
 
@@ -121,7 +125,11 @@ export function useEpubMediaOverlay({
     const activeClass = timelineRef.current?.active_class;
     if (activeClass) target.classList.add(activeClass);
     if (statusRef.current === 'playing') {
-      target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+      if (argsRef.current.onRevealElement) {
+        argsRef.current.onRevealElement(target);
+      } else {
+        target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+      }
     }
   }, [clearHighlight, contentRef]);
 
@@ -152,7 +160,10 @@ export function useEpubMediaOverlay({
       segmentIndexRef.current = index;
       expectedSpineRef.current = segment.spine_index;
       if (segment.spine_index !== argsRef.current.spineIndex) {
+        jumpingToExpectedRef.current = true;
         argsRef.current.onJumpToSegment(segment.spine_index, segment.fragment);
+      } else {
+        jumpingToExpectedRef.current = false;
       }
       const audio = ensureAudio();
       const src = buildEpubResourceUrl(argsRef.current.docId, segment.audio_href ?? '');
@@ -179,16 +190,24 @@ export function useEpubMediaOverlay({
         });
       };
       if (audio.readyState >= 1 || contiguous) {
+        pendingReadyCleanupRef.current?.();
+        pendingReadyCleanupRef.current = null;
         seekAndPlay();
       } else {
+        pendingReadyCleanupRef.current?.();
         const onReady = () => {
-          audio.removeEventListener('loadedmetadata', onReady);
+          pendingReadyCleanupRef.current?.();
+          pendingReadyCleanupRef.current = null;
           if (segmentIndexRef.current === index && statusRef.current === 'playing') {
             seekAndPlay();
           }
         };
+        const cleanup = () => audio.removeEventListener('loadedmetadata', onReady);
+        pendingReadyCleanupRef.current = cleanup;
         audio.addEventListener('loadedmetadata', onReady);
-        audio.load();
+        if (!sameSrc || audio.networkState === 0) {
+          audio.load();
+        }
       }
       setStatus('playing');
       statusRef.current = 'playing';
@@ -244,8 +263,14 @@ export function useEpubMediaOverlay({
   }, [advance, ensureAudio, handleAudioFailure]);
 
   const pause = useCallback(() => {
+    pendingReadyCleanupRef.current?.();
+    pendingReadyCleanupRef.current = null;
     audioRef.current?.pause();
-    if (statusRef.current === 'playing' || statusRef.current === 'loading') {
+    if (statusRef.current === 'loading') {
+      generationRef.current += 1;
+      setStatus('paused');
+      statusRef.current = 'paused';
+    } else if (statusRef.current === 'playing') {
       setStatus('paused');
       statusRef.current = 'paused';
     }
@@ -253,6 +278,15 @@ export function useEpubMediaOverlay({
 
   const stop = useCallback(() => {
     generationRef.current += 1;
+    pendingReadyCleanupRef.current?.();
+    pendingReadyCleanupRef.current = null;
+    setStatus('idle');
+    statusRef.current = 'idle';
+    setSegmentIndex(-1);
+    segmentIndexRef.current = -1;
+    expectedSpineRef.current = null;
+    jumpingToExpectedRef.current = false;
+    clearHighlight();
     const audio = audioRef.current;
     if (audio) {
       audio.pause();
@@ -260,12 +294,6 @@ export function useEpubMediaOverlay({
       delete audio.dataset.ovSrc;
       audio.load();
     }
-    setStatus('idle');
-    statusRef.current = 'idle';
-    setSegmentIndex(-1);
-    segmentIndexRef.current = -1;
-    expectedSpineRef.current = null;
-    clearHighlight();
   }, [clearHighlight]);
 
   const start = useCallback(async () => {
@@ -340,24 +368,31 @@ export function useEpubMediaOverlay({
     if (audioRef.current) audioRef.current.playbackRate = clamped;
   }, []);
 
-  // Manual chapter change (not the player's own jump) pauses narration.
+  // Manual chapter change (not the player's own jump) pauses narration and
+  // clears the stale segment anchor so resuming starts from the new chapter.
   useEffect(() => {
-    if (
-      statusRef.current === 'playing' &&
-      expectedSpineRef.current !== null &&
-      spineIndex !== expectedSpineRef.current
-    ) {
+    if (expectedSpineRef.current === null) return;
+    if (spineIndex === expectedSpineRef.current) {
+      jumpingToExpectedRef.current = false;
+      return;
+    }
+    if (jumpingToExpectedRef.current) return;
+    if (statusRef.current === 'playing' || statusRef.current === 'loading') {
       pause();
     }
-    if (spineIndex === expectedSpineRef.current) {
-      // Arrived at the player's target chapter; keep expecting it until the
-      // next segment moves on.
-    }
+    segmentIndexRef.current = -1;
+    setSegmentIndex(-1);
+    expectedSpineRef.current = null;
   }, [pause, spineIndex]);
 
   // Blur / hide pauses; unmount and document switch stop and release the track.
+  // Clicking inside the chapter's own sandboxed iframe blurs the parent window
+  // in WebView2/Chromium, so ignore blur when focus moved into an iframe.
   useEffect(() => {
-    const onBlur = () => pause();
+    const onBlur = () => {
+      if (document.activeElement?.tagName === 'IFRAME') return;
+      pause();
+    };
     const onVisibility = () => {
       if (document.hidden) pause();
     };
@@ -372,6 +407,9 @@ export function useEpubMediaOverlay({
   useEffect(() => {
     return () => {
       generationRef.current += 1;
+      pendingReadyCleanupRef.current?.();
+      pendingReadyCleanupRef.current = null;
+      statusRef.current = 'idle';
       const audio = audioRef.current;
       if (audio) {
         audio.pause();

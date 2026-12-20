@@ -121,6 +121,9 @@ fn scan_signatures_capped(
     let mut byte_range_hits: Vec<u64> = Vec::new();
     let mut field_hits: Vec<u64> = Vec::new();
     let mut sig_flags: Option<u32> = None;
+    let mut detected_encrypted = encrypted;
+    let mut buf = vec![0u8; CHUNK_BYTES];
+    let mut hay = Vec::with_capacity(CHUNK_BYTES + 64);
 
     for (start, end) in ranges {
         let mut pos = start;
@@ -133,15 +136,13 @@ fn scan_signatures_capped(
                 return Err(AppError::internal("pdf signature scan cancelled"));
             }
             let want = ((end - pos) as usize).min(CHUNK_BYTES);
-            let mut buf = vec![0u8; want];
-            let read = read_up_to(reader, &mut buf)?;
+            let read = read_up_to(reader, &mut buf[..want])?;
             if read == 0 {
                 break;
             }
-            buf.truncate(read);
-            let mut hay = Vec::with_capacity(carry.len() + buf.len());
+            hay.clear();
             hay.extend_from_slice(&carry);
-            hay.extend_from_slice(&buf);
+            hay.extend_from_slice(&buf[..read]);
             let hay_start = pos - carry.len() as u64;
             collect_hits(
                 &hay,
@@ -153,17 +154,36 @@ fn scan_signatures_capped(
             collect_hits(&hay, hay_start, b"/FT", &mut field_hits, &mut truncated);
             for hit in find_all(&hay, b"/SigFlags") {
                 let abs = hay_start + hit as u64;
-                if abs < pos && !carry.is_empty() {
-                    continue; // already seen in the previous chunk
+                // Only skip if the entire `/SigFlags <digits>` token was well
+                // inside the previous chunk (so a value split across a chunk
+                // boundary is retried once the carry brings the rest in).
+                let after = hit + b"/SigFlags".len();
+                if abs + b"/SigFlags".len() as u64 + 16 < pos && !carry.is_empty() {
+                    continue;
                 }
-                if let Some(value) = parse_int_after(&hay, hit + b"/SigFlags".len()) {
+                if let Some(value) = parse_int_after(&hay, after) {
                     if value <= 0xFFFF {
                         sig_flags = Some(value as u32);
                     }
                 }
             }
-            let keep = 16.min(hay.len());
-            carry = hay[hay.len() - keep..].to_vec();
+            if !detected_encrypted {
+                for hit in find_all(&hay, b"/Encrypt") {
+                    let after = hit + b"/Encrypt".len();
+                    if hay.get(after).is_some_and(|&b| is_delimiter(b)) {
+                        let v = skip_ws(&hay, after);
+                        if hay.get(v) == Some(&b'<')
+                            || hay.get(v).is_some_and(|b| b.is_ascii_digit())
+                        {
+                            detected_encrypted = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            let keep = 48.min(hay.len());
+            carry.clear();
+            carry.extend_from_slice(&hay[hay.len() - keep..]);
             pos += read as u64;
         }
     }
@@ -177,7 +197,7 @@ fn scan_signatures_capped(
         if cancel.is_cancelled() {
             return Err(AppError::internal("pdf signature scan cancelled"));
         }
-        if let Some(raw) = parse_signature_at(reader, hit, file_len, encrypted)? {
+        if let Some(raw) = parse_signature_at(reader, hit, file_len, detected_encrypted)? {
             let duplicate = signatures.iter().any(|s: &RawSignature| {
                 s.item.byte_range == raw.item.byte_range
                     && s.item.contents_len == raw.item.contents_len
@@ -196,9 +216,12 @@ fn scan_signatures_capped(
         if cancel.is_cancelled() {
             return Err(AppError::internal("pdf signature scan cancelled"));
         }
-        if let Some(field) = parse_field_at(reader, hit, file_len, encrypted)? {
+        if let Some(field) = parse_field_at(reader, hit, file_len, detected_encrypted)? {
             fields.push(field);
         }
+    }
+    if field_hits.len() > MAX_CANDIDATES {
+        truncated = true;
     }
 
     let mut items: Vec<PdfSignatureItem> = Vec::with_capacity(signatures.len());
@@ -273,7 +296,8 @@ fn collect_hits(
 ) {
     for hit in find_all(hay, needle) {
         let abs = hay_start + hit as u64;
-        if hits.last() == Some(&abs) {
+        let tail = &hits[hits.len().saturating_sub(16)..];
+        if tail.contains(&abs) {
             continue;
         }
         if hits.len() >= MAX_HITS_PER_NEEDLE {
@@ -534,26 +558,37 @@ fn decode_pdf_text(bytes: &[u8]) -> Option<String> {
 /// the last `<<` at or before the hit, and its matching `>>` (nesting and
 /// strings accounted for). Falls back to the whole window when unbalanced.
 fn dict_region(window: &[u8], hit: usize) -> (usize, usize) {
-    let mut start = 0;
-    let mut i = 0;
-    while i + 1 < window.len() && i <= hit {
-        if window[i] == b'<' && window[i + 1] == b'<' {
+    // Walk backward from `hit` to locate the enclosing unmatched `<<`.
+    // Tracking `>>` depth skips closed inner sub-dictionaries (e.g.
+    // `/Prop_Build << ... >>` or `/AP << /N 7 0 R >>`) before `hit`, and
+    // stopping at `endobj`/`endstream` avoids stray bytes in preceding
+    // compressed streams.
+    let mut start = 0usize;
+    let mut back_depth = 0usize;
+    let mut i = hit.min(window.len());
+    while i >= 2 {
+        if i >= 9 && &window[i - 9..i] == b"endstream" {
             start = i;
-            i += 2;
-        } else if window[i] == b'(' {
-            match parse_string_at(window, i) {
-                Some((_, next)) => i = next,
-                None => break,
+            break;
+        }
+        if i >= 6 && &window[i - 6..i] == b"endobj" {
+            start = i;
+            break;
+        }
+        match (window[i - 2], window[i - 1]) {
+            (b'>', b'>') => {
+                back_depth += 1;
+                i -= 2;
             }
-        } else if window[i] == b'<'
-            && window.get(i + 1) != Some(&b'<')
-            && skip_hex_string(window, i).is_some()
-        {
-            // A long /Contents hex string must not confuse the search for
-            // the enclosing dictionary start.
-            i = skip_hex_string(window, i).unwrap();
-        } else {
-            i += 1;
+            (b'<', b'<') => {
+                if back_depth == 0 {
+                    start = i - 2;
+                    break;
+                }
+                back_depth -= 1;
+                i -= 2;
+            }
+            _ => i -= 1,
         }
     }
     let mut depth = 0usize;
@@ -573,7 +608,7 @@ fn dict_region(window: &[u8], hit: usize) -> (usize, usize) {
             }
             (b'(', _) => match parse_string_at(window, j) {
                 Some((_, next)) => j = next,
-                None => break,
+                None => j += 1,
             },
             (b'<', _) => match skip_hex_string(window, j) {
                 Some(next) => j = next,
@@ -605,22 +640,41 @@ fn skip_hex_string(data: &[u8], i: usize) -> Option<usize> {
     None
 }
 
-/// Finds `key` (e.g. `/Name`) as a dictionary key inside `region` and
-/// returns the offset just past it. Occurrences inside strings are skipped
-/// by scanning token by token.
+/// Finds `key` (e.g. `/Name`) as a top-level dictionary key inside `region`
+/// and returns the offset just past it. Nested sub-dictionaries and strings
+/// are skipped so keys like `/Prop_Build << /Filter << /Name /... >> >>` do
+/// not shadow the enclosing dictionary's `/Name`.
 fn find_key(region: &[u8], key: &[u8]) -> Option<usize> {
-    let mut i = 0;
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    let started_with_dict = region.starts_with(b"<<");
+    if started_with_dict {
+        i = 2;
+        depth = 1;
+    }
+    let target_depth = if started_with_dict { 1 } else { 0 };
     while i < region.len() {
         match region[i] {
             b'(' => match parse_string_at(region, i) {
                 Some((_, next)) => i = next,
-                None => return None,
+                None => i += 1,
             },
-            b'<' if region.get(i + 1) != Some(&b'<') => match skip_hex_string(region, i) {
+            b'<' if region.get(i + 1) == Some(&b'<') => {
+                depth += 1;
+                i += 2;
+            }
+            b'>' if region.get(i + 1) == Some(&b'>') => {
+                depth = depth.saturating_sub(1);
+                i += 2;
+                if started_with_dict && depth == 0 {
+                    return None;
+                }
+            }
+            b'<' => match skip_hex_string(region, i) {
                 Some(next) => i = next,
                 None => i += 1,
             },
-            b'/' => {
+            b'/' if depth == target_depth => {
                 if region[i..].starts_with(key)
                     && region.get(i + key.len()).is_none_or(|&b| is_delimiter(b))
                 {
@@ -680,11 +734,36 @@ fn parse_signature_at(
     file_len: u64,
     encrypted: bool,
 ) -> Result<Option<RawSignature>, AppError> {
+    // Peek a small slice first so look-alike `/ByteRange` hits inside content
+    // streams never trigger a full 2 MiB window read.
+    let peek_end = hit.saturating_add(192).min(file_len);
+    let peek = read_window(reader, hit, peek_end)?;
+    if !peek.starts_with(b"/ByteRange") {
+        return Ok(None);
+    }
+    let mut pi = skip_ws(&peek, b"/ByteRange".len());
+    if peek.get(pi) != Some(&b'[') {
+        return Ok(None);
+    }
+    pi += 1;
+    let mut peek_range = [0u64; 4];
+    for slot in &mut peek_range {
+        let (value, next) = match parse_uint_at(&peek, pi) {
+            Some(v) => v,
+            None => return Ok(None),
+        };
+        *slot = value;
+        pi = next;
+    }
+
     let win_start = hit.saturating_sub(WINDOW_BEFORE);
     let win_end = hit.saturating_add(WINDOW_AFTER).min(file_len);
     let window = read_window(reader, win_start, win_end)?;
     let rel_hit = (hit - win_start) as usize;
-    if !window[rel_hit..].starts_with(b"/ByteRange") {
+    if !window
+        .get(rel_hit..)
+        .is_some_and(|tail| tail.starts_with(b"/ByteRange"))
+    {
         return Ok(None);
     }
     // Parse the four-element byte range array.
@@ -810,7 +889,10 @@ fn parse_field_at(
     let win_end = hit.saturating_add(FIELD_WINDOW_AFTER).min(file_len);
     let window = read_window(reader, win_start, win_end)?;
     let rel_hit = (hit - win_start) as usize;
-    if !window[rel_hit..].starts_with(b"/FT") {
+    if !window
+        .get(rel_hit..)
+        .is_some_and(|tail| tail.starts_with(b"/FT"))
+    {
         return Ok(None);
     }
     // The value must be the name /Sig (not e.g. /FT /Tx).
@@ -1034,6 +1116,90 @@ pub(crate) mod tests {
         )
         .expect("scan");
         assert!(info.scan_truncated);
+    }
+
+    #[test]
+    fn binary_stream_with_unclosed_parens_before_signature_does_not_drop_it() {
+        let mut doc = signed_pdf(b"Alice", 4096, b"");
+        let mut junk = b"4 0 obj\n<< /Length 2048 >>\nstream\n".to_vec();
+        junk.extend(std::iter::repeat_n(b'(', 128));
+        junk.extend(std::iter::repeat_n(0xABu8, 1900));
+        junk.extend_from_slice(b"\nendstream\nendobj\n");
+        let sig_pos = find_all(&doc, b"5 0 obj")[0];
+        let mut patched = Vec::with_capacity(doc.len() + junk.len());
+        patched.extend_from_slice(&doc[..sig_pos]);
+        patched.extend_from_slice(&junk);
+        patched.extend_from_slice(&doc[sig_pos..]);
+        let delta = junk.len() as u64;
+        let br_pos = find_all(&patched, b"/ByteRange")[0];
+        let contents_pos = find_all(&patched, b"/Contents <")[0] + b"/Contents ".len();
+        let gap_start = contents_pos as u64;
+        let gap_end = gap_start + 2 + 4096;
+        let br = format!(
+            "/ByteRange [0 {:010} {:010} {:010}]",
+            gap_start,
+            gap_end,
+            patched.len() as u64 - gap_end
+        );
+        patched[br_pos..br_pos + br.len()].copy_from_slice(br.as_bytes());
+        let _ = delta;
+        let info = scan(&patched);
+        assert_eq!(info.signatures.len(), 1, "{info:?}");
+        assert_eq!(info.signatures[0].signer_name.as_deref(), Some("Alice"));
+        let _ = &mut doc;
+    }
+
+    #[test]
+    fn nested_dict_before_byterange_and_ft_still_resolves_enclosing_dict() {
+        let mut doc = Vec::new();
+        doc.extend_from_slice(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /AcroForm 2 0 R >>\nendobj\n");
+        doc.extend_from_slice(b"2 0 obj\n<< /SigFlags 3 /Fields [3 0 R] >>\nendobj\n");
+        doc.extend_from_slice(
+            b"3 0 obj\n<< /Type /Annot /AP << /N 9 0 R >> /FT /Sig /T (SigNested) /V 5 0 R >>\nendobj\n",
+        );
+        doc.extend_from_slice(
+            b"5 0 obj\n<< /Type /Sig /Prop_Build << /Filter << /Name /Adobe.PPKLite >> >> /SubFilter /adbe.pkcs7.detached /ByteRange [0 ",
+        );
+        let br_patch = doc.len();
+        doc.extend_from_slice(b"0000000000 0000000000 0000000000] /Name (Bob) /Contents <");
+        let gap_start = (doc.len() - 1) as u64;
+        doc.extend(std::iter::repeat_n(b'0', 2048));
+        doc.push(b'>');
+        let gap_end = doc.len() as u64;
+        doc.extend_from_slice(b" >>\nendobj\n%%EOF\n");
+        let nums = format!(
+            "{:010} {:010} {:010}",
+            gap_start,
+            gap_end,
+            doc.len() as u64 - gap_end
+        );
+        doc[br_patch..br_patch + nums.len()].copy_from_slice(nums.as_bytes());
+        let info = scan(&doc);
+        assert_eq!(info.signatures.len(), 1, "{info:?}");
+        assert_eq!(info.signatures[0].signer_name.as_deref(), Some("Bob"));
+        assert_eq!(info.signatures[0].field_name.as_deref(), Some("SigNested"));
+        assert!(info.signatures[0].has_appearance);
+    }
+
+    #[test]
+    fn encrypt_dict_suppresses_signature_strings_even_when_flag_is_false() {
+        let mut doc = signed_pdf(b"SecretSigner", 4096, b"");
+        let insert_at = find_all(&doc, b"5 0 obj")[0];
+        let enc_obj = b"8 0 obj\n<< /Filter /Standard /V 2 >>\nendobj\n/Encrypt 8 0 R\n";
+        doc.splice(insert_at..insert_at, enc_obj.iter().copied());
+        let br_pos = find_all(&doc, b"/ByteRange")[0];
+        let gap_start = (find_all(&doc, b"/Contents <")[0] + b"/Contents ".len()) as u64;
+        let gap_end = gap_start + 2 + 4096;
+        let br = format!(
+            "/ByteRange [0 {:010} {:010} {:010}]",
+            gap_start,
+            gap_end,
+            doc.len() as u64 - gap_end
+        );
+        doc[br_pos..br_pos + br.len()].copy_from_slice(br.as_bytes());
+        let info = scan(&doc);
+        assert_eq!(info.signatures.len(), 1, "{info:?}");
+        assert_eq!(info.signatures[0].signer_name, None);
     }
 
     #[test]

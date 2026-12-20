@@ -440,6 +440,31 @@ pub trait DocumentProvider: Send + Sync {
     fn trim_memory(&self) {}
 }
 
+/// 单次 HTTP 字节范围请求（在调用方未知总长度时使用）
+pub enum ByteRangeSpec {
+    /// `bytes=start-` 或 `bytes=start-end`（end 含）
+    From { start: u64, end: Option<u64> },
+    /// `bytes=-n`：末尾 `n` 字节
+    Suffix(u64),
+}
+
+/// 已满足的字节范围载荷：仅携带所请求的切片（避免整资源驻留内存再由壳切片）
+pub struct AssetRangePayload {
+    pub bytes: Vec<u8>,
+    pub mime: &'static str,
+    /// 资产总字节数
+    pub total: u64,
+    /// 切片在资产内的闭区间 `[start, end]`
+    pub start: u64,
+    pub end: u64,
+}
+
+pub enum AssetRangeOutcome {
+    Satisfied(AssetRangePayload),
+    /// 无法满足，携带总字节数以返回 `Content-Range: bytes */total`（416）
+    Unsatisfiable { total: u64 },
+}
+
 /// 统一二进制资产能力（替代封闭枚举 AssetRoute，消除内核对格式子路径的硬编码）
 pub trait AssetProvider: Send + Sync {
     fn read_asset(
@@ -448,6 +473,17 @@ pub trait AssetProvider: Send + Sync {
         query: Option<&str>,
         ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError>;
+
+    /// 大可寻址资产（如 EPUB 音视频）的有界字节范围读取；默认返回 `None`，由外壳回退到 `read_asset` 后切片。
+    fn read_asset_range(
+        &self,
+        _sub_path: &str,
+        _query: Option<&str>,
+        _range: ByteRangeSpec,
+        _ctx: &InvokeContext<'_>,
+    ) -> Option<Result<AssetRangeOutcome, AppError>> {
+        None
+    }
 }
 
 pub trait DocumentSession: Send + Sync {

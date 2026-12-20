@@ -440,6 +440,12 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
     void initBook();
     return () => {
       cancelled = true;
+      if (chapterRequestIdRef.current > 0) {
+        void engineClient.requestCancel(chapterRequestIdRef.current);
+        chapterRequestIdRef.current = 0;
+      }
+      chapterAbortRef.current?.abort();
+      chapterAbortRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.doc_id, initRetryTick]);

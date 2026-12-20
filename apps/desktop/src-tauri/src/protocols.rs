@@ -31,8 +31,11 @@ fn asset_error_response(err: &AppError) -> Response<Vec<u8>> {
 /// Sanitized SVG is inert markup, but serve it sandboxed anyway: if an
 /// asset URL is ever navigated to as a document instead of loaded via
 /// `<img>`, no script or external resource may run/load from it.
+/// `style-src 'unsafe-inline'` and `img-src data:` preserve Illustrator
+/// `<style>` blocks, inline `style="..."`, and sanitized base64 raster embeds.
 fn svg_asset_csp(mime: &str) -> Option<&'static str> {
-    (mime == "image/svg+xml").then_some("default-src 'none'; sandbox")
+    (mime == "image/svg+xml")
+        .then_some("default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
 }
 
 fn is_internal_only_asset_path(path: &str) -> bool {
@@ -158,26 +161,82 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     });
 }
 
+enum ParsedRangeHeader {
+    /// RFC 9110 §14.1.2: unknown range units must be ignored (serve 200 OK).
+    Ignore,
+    /// `bytes=` header was present but malformed or unsatisfiable (e.g. `bytes=-0`).
+    Invalid,
+    Valid(ByteRangeSpec),
+}
+
 /// Parses a `Range` header into a spec without knowing the asset length,
 /// so the engine can serve the slice without materializing the whole asset
 /// (EPUB-09). Multi-range falls back to the first range, as before.
-fn parse_byte_range_spec(header_val: &str) -> Option<ByteRangeSpec> {
-    let spec = header_val.trim().strip_prefix("bytes=")?;
-    let first = spec.split(',').next()?.trim();
-    let (start_str, end_str) = first.split_once('-')?;
+fn parse_byte_range_header(header_val: &str) -> ParsedRangeHeader {
+    let trimmed = header_val.trim();
+    let Some(spec) = trimmed.strip_prefix("bytes=") else {
+        return ParsedRangeHeader::Ignore;
+    };
+    let Some(first) = spec.split(',').next().map(str::trim) else {
+        return ParsedRangeHeader::Invalid;
+    };
+    let Some((start_str, end_str)) = first.split_once('-') else {
+        return ParsedRangeHeader::Invalid;
+    };
     let start_s = start_str.trim();
     let end_s = end_str.trim();
     if start_s.is_empty() {
-        let suffix: u64 = end_s.parse().ok()?;
-        return (suffix > 0).then_some(ByteRangeSpec::Suffix(suffix));
+        let Ok(suffix) = end_s.parse::<u64>() else {
+            return ParsedRangeHeader::Invalid;
+        };
+        return if suffix > 0 {
+            ParsedRangeHeader::Valid(ByteRangeSpec::Suffix(suffix))
+        } else {
+            ParsedRangeHeader::Invalid
+        };
     }
-    let start: u64 = start_s.parse().ok()?;
+    let Ok(start) = start_s.parse::<u64>() else {
+        return ParsedRangeHeader::Invalid;
+    };
     let end = if end_s.is_empty() {
         None
     } else {
-        Some(end_s.parse::<u64>().ok()?)
+        let Ok(parsed_end) = end_s.parse::<u64>() else {
+            return ParsedRangeHeader::Invalid;
+        };
+        Some(parsed_end)
     };
-    Some(ByteRangeSpec::From { start, end })
+    ParsedRangeHeader::Valid(ByteRangeSpec::From { start, end })
+}
+
+#[cfg(test)]
+fn parse_byte_range_spec(header_val: &str) -> Option<ByteRangeSpec> {
+    match parse_byte_range_header(header_val) {
+        ParsedRangeHeader::Valid(spec) => Some(spec),
+        ParsedRangeHeader::Ignore | ParsedRangeHeader::Invalid => None,
+    }
+}
+
+fn epub_416_response(total: Option<u64>) -> Response<Vec<u8>> {
+    let content_range = match total {
+        Some(n) => format!("bytes */{n}"),
+        None => "bytes */*".to_string(),
+    };
+    Response::builder()
+        .status(416)
+        .header("Content-Range", content_range)
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Cache-Control", "no-store")
+        .body(Vec::new())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+fn epub_csp_for_mime(mime: &str) -> &'static str {
+    if mime == "image/svg+xml" {
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+    } else {
+        "default-src 'none'; script-src 'none';"
+    }
 }
 
 fn parse_byte_range(header_val: &str, total_len: usize) -> Option<(usize, usize)> {
@@ -240,13 +299,22 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
     let engine = Arc::clone(&ctx.app_handle().state::<AppState>().engine);
     tauri::async_runtime::spawn_blocking(move || {
         let cache_control = epub_cache_control(query.as_deref());
+        let parsed_range = range_header
+            .as_deref()
+            .map(parse_byte_range_header)
+            .unwrap_or(ParsedRangeHeader::Ignore);
+        if matches!(parsed_range, ParsedRangeHeader::Invalid) {
+            responder.respond(epub_416_response(None));
+            return;
+        }
         // Bounded range path (EPUB-09): large media entries are inflated
         // only up to the requested slice. `None` (chapter parts, obfuscated
-        // fonts, unparseable header) falls through to the full read below.
-        if let Some(spec) = range_header.as_deref().and_then(parse_byte_range_spec) {
+        // fonts) falls through to the full read below.
+        if let ParsedRangeHeader::Valid(spec) = parsed_range {
             match engine.read_epub_asset_range(&path, query.as_deref(), spec) {
                 Some(Some(Ok(AssetRangeOutcome::Satisfied(range)))) => {
-                    let resp = Response::builder()
+                    let len = range.bytes.len();
+                    let mut builder = Response::builder()
                         .status(206)
                         .header("Content-Type", range.mime)
                         .header("Accept-Ranges", "bytes")
@@ -254,25 +322,21 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
                             "Content-Range",
                             format!("bytes {}-{}/{}", range.start, range.end, range.total),
                         )
-                        .header("Content-Length", range.bytes.len().to_string())
+                        .header("Content-Length", len.to_string())
                         .header("Access-Control-Allow-Origin", "*")
-                        .header(
-                            "Content-Security-Policy",
-                            "default-src 'none'; script-src 'none';",
-                        )
-                        .header("Cache-Control", cache_control)
-                        .body(range.bytes.to_vec())
+                        .header("Content-Security-Policy", epub_csp_for_mime(range.mime))
+                        .header("Cache-Control", cache_control);
+                    if range.mime == "image/svg+xml" {
+                        builder = builder.header("X-Content-Type-Options", "nosniff");
+                    }
+                    let resp = builder
+                        .body(range.bytes)
                         .unwrap_or_else(|_| Response::new(Vec::new()));
                     responder.respond(resp);
                     return;
                 }
                 Some(Some(Ok(AssetRangeOutcome::Unsatisfiable { total }))) => {
-                    let resp = Response::builder()
-                        .status(416)
-                        .header("Content-Range", format!("bytes */{total}"))
-                        .body(Vec::new())
-                        .unwrap_or_else(|_| Response::new(Vec::new()));
-                    responder.respond(resp);
+                    responder.respond(epub_416_response(Some(total)));
                     return;
                 }
                 Some(Some(Err(err))) => {
@@ -285,42 +349,44 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
         let resp = match engine.read_epub_asset_path(&path, query.as_deref()) {
             Some(Ok(asset)) => {
                 let total = asset.bytes.len();
-                if let Some(ref rh) = range_header {
+                let range_opt = match parsed_range {
+                    ParsedRangeHeader::Valid(_) => range_header.as_deref(),
+                    ParsedRangeHeader::Ignore | ParsedRangeHeader::Invalid => None,
+                };
+                if let Some(rh) = range_opt {
                     if let Some((start, end)) = parse_byte_range(rh, total) {
                         let slice = asset.bytes[start..=end].to_vec();
-                        Response::builder()
+                        let mut builder = Response::builder()
                             .status(206)
                             .header("Content-Type", asset.mime)
                             .header("Accept-Ranges", "bytes")
                             .header("Content-Range", format!("bytes {start}-{end}/{total}"))
                             .header("Content-Length", slice.len().to_string())
                             .header("Access-Control-Allow-Origin", "*")
-                            .header(
-                                "Content-Security-Policy",
-                                "default-src 'none'; script-src 'none';",
-                            )
-                            .header("Cache-Control", cache_control)
+                            .header("Content-Security-Policy", epub_csp_for_mime(asset.mime))
+                            .header("Cache-Control", cache_control);
+                        if asset.mime == "image/svg+xml" {
+                            builder = builder.header("X-Content-Type-Options", "nosniff");
+                        }
+                        builder
                             .body(slice)
                             .unwrap_or_else(|_| Response::new(Vec::new()))
                     } else {
-                        Response::builder()
-                            .status(416)
-                            .header("Content-Range", format!("bytes */{total}"))
-                            .body(Vec::new())
-                            .unwrap_or_else(|_| Response::new(Vec::new()))
+                        epub_416_response(Some(total as u64))
                     }
                 } else {
-                    Response::builder()
+                    let mut builder = Response::builder()
                         .status(200)
                         .header("Content-Type", asset.mime)
                         .header("Accept-Ranges", "bytes")
                         .header("Content-Length", total.to_string())
                         .header("Access-Control-Allow-Origin", "*")
-                        .header(
-                            "Content-Security-Policy",
-                            "default-src 'none'; script-src 'none';",
-                        )
-                        .header("Cache-Control", cache_control)
+                        .header("Content-Security-Policy", epub_csp_for_mime(asset.mime))
+                        .header("Cache-Control", cache_control);
+                    if asset.mime == "image/svg+xml" {
+                        builder = builder.header("X-Content-Type-Options", "nosniff");
+                    }
+                    builder
                         .body(asset.bytes.to_vec())
                         .unwrap_or_else(|_| Response::new(Vec::new()))
                 }
@@ -355,10 +421,46 @@ mod tests {
     fn svg_assets_are_served_sandboxed() {
         assert_eq!(
             svg_asset_csp("image/svg+xml"),
-            Some("default-src 'none'; sandbox")
+            Some("default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
         );
         assert_eq!(svg_asset_csp("image/png"), None);
         assert_eq!(svg_asset_csp("text/html"), None);
+    }
+
+    #[test]
+    fn range_header_distinguishes_unknown_unit_from_invalid_bytes_and_416_has_cors() {
+        assert!(matches!(
+            super::parse_byte_range_header("items=0-9"),
+            super::ParsedRangeHeader::Ignore
+        ));
+        assert!(matches!(
+            super::parse_byte_range_header("bytes=-0"),
+            super::ParsedRangeHeader::Invalid
+        ));
+        assert!(matches!(
+            super::parse_byte_range_header("bytes=bad"),
+            super::ParsedRangeHeader::Invalid
+        ));
+        let resp = super::epub_416_response(Some(1024));
+        assert_eq!(resp.status(), 416);
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes */1024")
+        );
     }
 
     #[test]

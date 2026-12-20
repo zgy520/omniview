@@ -45,6 +45,46 @@ pub fn boot_trace_process_entry() {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+fn deliver_external_uris(app: &tauri::AppHandle, args: &[String]) {
+    let mut queued_for_home = false;
+    let mut delivered = false;
+    let target_label = {
+        let state = app.state::<AppState>();
+        let reg = state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reg.last_active_window()
+    };
+    for arg in args {
+        if let Some(uri) = normalize_arg_to_uri(arg) {
+            // During startup the frontend may not be listening yet;
+            // the URI queues in the shell and is handed over with
+            // the launch files instead of being lost.
+            if queue_external_uri(uri.clone()) {
+                if let Some(label) = target_label.as_deref() {
+                    if let Some(win) = app.get_webview_window(label) {
+                        let _ = win.emit_to(label, EVENT_OPEN_EXTERNAL_URI, uri);
+                        let _ = win.show();
+                        let _ = win.unminimize();
+                        let _ = win.set_focus();
+                        delivered = true;
+                        continue;
+                    }
+                }
+                let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_OPEN_EXTERNAL_URI, uri);
+            } else {
+                queued_for_home = true;
+            }
+        }
+    }
+    if queued_for_home {
+        native_home::schedule_viewer(app);
+    } else if !delivered {
+        tray::show_main_window(app);
+    }
+}
+
 pub fn run() {
     boot_trace::process_entry();
     boot_trace::mark("run");
@@ -63,43 +103,7 @@ pub fn run() {
     );
     boot_trace::mark("plugin_nav_guard");
     builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-        let mut queued_for_home = false;
-        let mut delivered = false;
-        let target_label = {
-            let state = app.state::<AppState>();
-            let reg = state
-                .window_registry
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            reg.last_active_window()
-        };
-        for arg in argv.iter().skip(1) {
-            if let Some(uri) = normalize_arg_to_uri(arg) {
-                // During startup the frontend may not be listening yet;
-                // the URI queues in the shell and is handed over with
-                // the launch files instead of being lost.
-                if queue_external_uri(uri.clone()) {
-                    if let Some(label) = target_label.as_deref() {
-                        if let Some(win) = app.get_webview_window(label) {
-                            let _ = win.emit_to(label, EVENT_OPEN_EXTERNAL_URI, uri);
-                            let _ = win.show();
-                            let _ = win.unminimize();
-                            let _ = win.set_focus();
-                            delivered = true;
-                            continue;
-                        }
-                    }
-                    let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_OPEN_EXTERNAL_URI, uri);
-                } else {
-                    queued_for_home = true;
-                }
-            }
-        }
-        if queued_for_home {
-            native_home::schedule_viewer(app);
-        } else if !delivered {
-            tray::show_main_window(app);
-        }
+        deliver_external_uris(app, &argv[1..]);
     }));
     boot_trace::mark("plugin_single_instance");
     builder = builder.plugin(tauri_plugin_dialog::init());
@@ -122,7 +126,10 @@ pub fn run() {
                 }
             }
             tauri::WindowEvent::Destroyed => {
-                if window.label() != SNAPSHOT_OVERLAY_LABEL {
+                if window.label() == SNAPSHOT_OVERLAY_LABEL {
+                    let state = window.state::<AppState>();
+                    commands::snapshot::release_snapshot(&state);
+                } else {
                     let state = window.state::<AppState>();
                     let (demand, docs, workspace) = {
                         let mut reg = state
@@ -289,6 +296,7 @@ pub fn run() {
                 pending_screen_snapshot: Mutex::new(None),
                 snapshot_overlay_bounds: Mutex::new(None),
                 snapshot_overlay_active: AtomicBool::new(false),
+                snapshot_launching: AtomicBool::new(false),
                 snapshot_seq: AtomicU64::new(0),
                 snapshot_scroll: Mutex::new(None),
                 hotkey_manager,
@@ -404,15 +412,8 @@ pub fn run() {
         // silently dropped and only the home window opened.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = &event {
-            for url in urls {
-                if let Some(uri) = normalize_arg_to_uri(url.as_str()) {
-                    if queue_external_uri(uri.clone()) {
-                        let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, EVENT_OPEN_EXTERNAL_URI, uri);
-                    } else {
-                        native_home::schedule_viewer(app_handle);
-                    }
-                }
-            }
+            let args: Vec<String> = urls.iter().map(|u| u.as_str().to_string()).collect();
+            deliver_external_uris(app_handle, &args);
         }
         let _ = app_handle;
         if let tauri::RunEvent::ExitRequested { api, code, .. } = event {

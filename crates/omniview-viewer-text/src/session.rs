@@ -740,7 +740,9 @@ impl TextViewerSession {
         {
             let mut slot = self.diff.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(index) = slot.as_mut() {
-                let stat_matches = right_stat.is_none_or(|stat| stat == index.right_stat);
+                // Never serve stale cached diff rows when the right-hand file
+                // was deleted or became unreadable (stat returned None).
+                let stat_matches = right_stat.is_some_and(|stat| stat == index.right_stat);
                 if index.right_uri == right_uri && index.content_rev == rev && stat_matches {
                     return Ok(index.window(args.start, args.count));
                 }
@@ -769,16 +771,39 @@ impl TextViewerSession {
         );
         let right = prepare_side(&right_bytes, right_total, right_encoding);
 
-        let left_total = self.info().file_size;
-        let left_bytes = read_bounded_prefix(self.handle.as_ref())?;
-        let left = prepare_side(&left_bytes, Some(left_total), &self.info().encoding);
+        // FILE-04: read left side from the immutable small-file snapshot or
+        // the baseline-verified large-file handle, never the unverified raw handle.
+        let (left_bytes, left_total, left_encoding) = {
+            let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+            match &*storage {
+                TextStorage::Small(small) => {
+                    let raw = small.raw_bytes();
+                    let take = raw.len().min(crate::diff::MAX_DIFF_BYTES + 1);
+                    (
+                        raw[..take].to_vec(),
+                        small.byte_len(),
+                        small.encoding().to_string(),
+                    )
+                }
+                TextStorage::Large(large) => {
+                    let handle = large.verified_handle();
+                    let enc = large.snapshot_stats().2;
+                    drop(storage);
+                    let size = self.info().file_size;
+                    let bytes = read_bounded_prefix(handle.as_ref())?;
+                    (bytes, size, enc)
+                }
+            }
+        };
+        let left = prepare_side(&left_bytes, Some(left_total), &left_encoding);
 
         let stat = right_stat.unwrap_or((right_total, None));
         let mut index =
             CachedDiffIndex::compute(right_uri.to_string(), rev, stat, left, right, &ctx.cancel)?;
-        // A concurrent content change during compute must not cache stale rows.
+        // A concurrent content change during compute must not cache stale rows
+        // or mint an uncached asset_id that immediately fails with diff_window_expired.
         if self.content_rev.load(Ordering::Acquire) != rev {
-            return Ok(index.window(args.start, args.count));
+            return Err(AppError::resource_status_error("source_changed", true));
         }
         let meta = index.window(args.start, args.count);
         *self.diff.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(index));
@@ -3526,10 +3551,10 @@ mod tests {
         );
         assert_eq!(stale_search.unwrap_err().params["reason"], "stale_epoch");
 
-        // TXT-05: an invalid pattern (including a Unicode bool property the
-        // approved regex features do not provide) is a presented error,
-        // not a silent zero-hit result.
-        for query in ["[unclosed", r"\p{Alphabetic}+"] {
+        // TXT-05: an invalid pattern (including a property unsupported by the
+        // regex crate regardless of workspace feature unification) is a
+        // presented error, not a silent zero-hit result.
+        for query in ["[unclosed", r"\p{InvalidProp}"] {
             let bad_re = session.md_search_args(
                 MdSearchArgs {
                     query: query.into(),

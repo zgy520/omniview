@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type Ref, type WheelEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { smoothScrollBehavior } from '../../utils/motion';
 import { IconSort } from '../Icons';
 import {
   canUseThumbBlobCache,
@@ -176,7 +177,9 @@ export function ImageFilmstrip({
 
   useEffect(() => {
     const behavior: ScrollBehavior =
-      centredWindowRef.current === null || centredWindowRef.current === windowId ? 'smooth' : 'auto';
+      centredWindowRef.current === null || centredWindowRef.current === windowId
+        ? smoothScrollBehavior()
+        : 'auto';
     centredWindowRef.current = windowId;
     const el = activeBtnRef.current;
     if (el && typeof el.scrollIntoView === 'function') {

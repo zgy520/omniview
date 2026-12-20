@@ -161,7 +161,7 @@ export function PdfPropertiesModal({
         aria-modal="true"
         aria-label={t('pdf_viewer.properties_title')}
         onClick={(e) => e.stopPropagation()}
-        className="ov-popover flex w-full max-w-lg flex-col overflow-hidden rounded-lg text-xs"
+        className="ov-popover flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-lg text-xs"
       >
         <div className="flex items-center justify-between border-b border-[var(--ov-border-subtle)] px-4 py-3">
           <h2 className="text-sm font-semibold text-[var(--ov-popover-fg)]">
@@ -176,7 +176,8 @@ export function PdfPropertiesModal({
             {t('pdf_viewer.search_close')}
           </button>
         </div>
-        <dl className="grid max-h-[70vh] grid-cols-[minmax(7rem,auto)_1fr] gap-x-4 gap-y-2 overflow-auto p-4">
+        <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+        <dl className="grid grid-cols-[minmax(7rem,auto)_1fr] gap-x-4 gap-y-2 p-4">
           {rows.map((r) => (
             <div key={r.label} className="contents">
               <dt className="font-medium text-[var(--ov-muted)]">{r.label}</dt>
@@ -187,7 +188,7 @@ export function PdfPropertiesModal({
         {(signaturesLoading || signatures) && (
           <section
             data-testid="pdf-signatures-section"
-            className="min-h-0 overflow-auto border-t border-[var(--ov-border-subtle)] px-4 py-3"
+            className="border-t border-[var(--ov-border-subtle)] px-4 py-3"
           >
             <h3 className="text-xs font-semibold text-[var(--ov-popover-fg)]">
               {t('pdf_viewer.sig_section_title')}
@@ -252,6 +253,7 @@ export function PdfPropertiesModal({
             )}
           </section>
         )}
+        </div>
       </div>
     </div>
   );

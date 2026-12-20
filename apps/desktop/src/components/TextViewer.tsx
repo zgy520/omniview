@@ -2322,10 +2322,16 @@ export function TextViewer({
   useEffect(() => {
     if (!richViews.codeOutlineOpen || viewMode !== 'source' || outlineSearchOpen) return;
     return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      const st = useAppStore.getState();
+      const focusedDocId =
+        st.focusedPane === 'secondary' && st.secondaryDocId !== null
+          ? st.secondaryDocId
+          : st.activeDocId;
+      if (st.secondaryDocId !== null && focusedDocId !== tab.doc_id) return false;
       closeCodeOutline();
       return true;
     });
-  }, [richViews.codeOutlineOpen, viewMode, outlineSearchOpen, closeCodeOutline]);
+  }, [richViews.codeOutlineOpen, viewMode, outlineSearchOpen, closeCodeOutline, tab.doc_id]);
 
   const isRichStageActive = isRichTextViewMode(viewMode, richViews.configFormat);
   // In the rendered Markdown view, find counts DOM highlights, which stop at their own cap.

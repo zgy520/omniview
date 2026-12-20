@@ -437,20 +437,26 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
                             accessibility_conformance = txt.trim().chars().take(512).collect();
                         }
                     }
-                } else if child.attribute("property") == Some("rendition:orientation") {
+                } else if child.attribute("property") == Some("rendition:orientation")
+                    && child.attribute("refines").is_none()
+                {
                     if let Some(txt) = child.text() {
                         let norm = txt.trim().to_ascii_lowercase();
                         if matches!(norm.as_str(), "auto" | "portrait" | "landscape") {
                             rendition_orientation = norm;
                         }
                     }
-                } else if child.attribute("property") == Some("rendition:layout") {
+                } else if child.attribute("property") == Some("rendition:layout")
+                    && child.attribute("refines").is_none()
+                {
                     if let Some(txt) = child.text() {
                         if txt.trim().eq_ignore_ascii_case("pre-paginated") {
                             rendition_layout = "pre-paginated".to_string();
                         }
                     }
-                } else if child.attribute("property") == Some("rendition:spread") {
+                } else if child.attribute("property") == Some("rendition:spread")
+                    && child.attribute("refines").is_none()
+                {
                     if let Some(txt) = child.text() {
                         let norm = txt.trim().to_ascii_lowercase();
                         if matches!(
@@ -600,18 +606,27 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
     if let Some(ref nav_path) = nav_href {
         if let Ok(bytes) = archive.read_entry(nav_path) {
             let xml = decode_text_bytes(&bytes);
-            toc = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "toc");
-            landmarks = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "landmarks");
-            page_list = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "page-list");
-            list_of_illustrations = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "loi");
-            list_of_tables = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "lot");
+            if let Some(prepared) = prepare_tolerant_nav_xml(&xml) {
+                if let Ok(doc) = Document::parse(&prepared) {
+                    toc = extract_epub3_nav_by_type(&doc, nav_path, &path_to_spine, "toc");
+                    landmarks =
+                        extract_epub3_nav_by_type(&doc, nav_path, &path_to_spine, "landmarks");
+                    page_list =
+                        extract_epub3_nav_by_type(&doc, nav_path, &path_to_spine, "page-list");
+                    list_of_illustrations =
+                        extract_epub3_nav_by_type(&doc, nav_path, &path_to_spine, "loi");
+                    list_of_tables =
+                        extract_epub3_nav_by_type(&doc, nav_path, &path_to_spine, "lot");
+                }
+            }
         }
     }
 
     if toc.is_empty()
-        || page_list.is_empty()
-        || list_of_illustrations.is_empty()
-        || list_of_tables.is_empty()
+        || (nav_href.is_none()
+            && (page_list.is_empty()
+                || list_of_illustrations.is_empty()
+                || list_of_tables.is_empty()))
     {
         let ncx_id = spine_node
             .attribute("toc")
@@ -880,6 +895,7 @@ fn parse_opf_guide_landmarks(
     out
 }
 
+#[cfg(test)]
 fn parse_epub3_nav_by_type(
     xml: &str,
     nav_path: &str,
@@ -892,6 +908,15 @@ fn parse_epub3_nav_by_type(
     let Ok(doc) = Document::parse(&prepared) else {
         return Vec::new();
     };
+    extract_epub3_nav_by_type(&doc, nav_path, path_to_spine, target_type)
+}
+
+fn extract_epub3_nav_by_type(
+    doc: &Document<'_>,
+    nav_path: &str,
+    path_to_spine: &HashMap<String, usize>,
+    target_type: &str,
+) -> Vec<EpubTocItem> {
     let matched_nav = doc
         .descendants()
         .find(|n| {

@@ -36,6 +36,7 @@ import {
 } from './epub/useEpubMediaOverlay';
 import { formatInteger, formatPercent } from './epub/epubFormat';
 import {
+  COLUMN_GAP,
   DEFAULT_EPUB_FONT_SIZE,
   computeBookProgressPercent,
   formatStandardEpubCfi,
@@ -655,6 +656,15 @@ export function EpubViewer({
     onPlaybackStart: () => {
       stopAutoScroll();
       if (continuousActive) view.setContinuousChapters(false);
+    },
+    onRevealElement: (el) => {
+      const stage = pos.stageRef.current;
+      const width = stage?.clientWidth || pos.stageSize.w;
+      const pageStride =
+        writingMode === 'horizontal'
+          ? Math.max(240, width) + COLUMN_GAP
+          : Math.max(200, width);
+      layoutApi.focusElementInStage(el, Math.max(1, pos.totalPages), pageStride);
     },
   });
 

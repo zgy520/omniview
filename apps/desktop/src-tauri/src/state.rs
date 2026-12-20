@@ -37,6 +37,7 @@ pub(crate) struct AppState {
     /// The desktop area the frozen frame covers; the overlay window is stretched over it.
     pub(crate) snapshot_overlay_bounds: Mutex<Option<DesktopRect>>,
     pub(crate) snapshot_overlay_active: AtomicBool,
+    pub(crate) snapshot_launching: AtomicBool,
     pub(crate) snapshot_seq: AtomicU64,
     /// The scrolling capture under way in the overlay, if any.
     pub(crate) snapshot_scroll: Mutex<Option<OverlayScroll>>,

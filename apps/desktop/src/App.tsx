@@ -771,6 +771,7 @@ export function App() {
           restoreUris.push(raw);
           if (restoreUris.length >= 24) break;
         }
+        const canonicalByUri = new Map<string, string>();
         if (restoreUris.length > 0) {
           // An already-open instance (e.g. the launch file) covers exactly
           // one snapshot occurrence; further occurrences are still missing
@@ -852,7 +853,6 @@ export function App() {
               const dormantIds: number[] = [];
               // Snapshot URI -> canonical URI once an instance resolves it, so
               // duplicate placeholders wake against the canonical URI too.
-              const canonicalByUri = new Map<string, string>();
               let placedOpened = false;
               let openedConsumed = false;
               for (const uri of restoreUris) {
@@ -921,7 +921,26 @@ export function App() {
         // Apply the saved pins after both launch and restored tabs exist. Never pin a missing file.
         if (!restoreExpired() && rawPinnedUris.length > 0) {
           const state = useAppStore.getState();
-          setPinnedUris([...state.pinnedUris, ...rawPinnedUris.filter((uri) => restoreUris.includes(uri))]);
+          const savedPins = rawPinnedUris
+            .filter((uri) => restoreUris.includes(uri))
+            .map((uri) => canonicalByUri.get(uri) ?? uri);
+          const mergedCount = new Map<string, number>();
+          for (const uri of savedPins) {
+            mergedCount.set(uri, (mergedCount.get(uri) ?? 0) + 1);
+          }
+          // Preserve pins already present before hydration without double-counting
+          // duplicate instances of the same URI.
+          const existingCount = new Map<string, number>();
+          for (const uri of state.pinnedUris) {
+            existingCount.set(uri, (existingCount.get(uri) ?? 0) + 1);
+          }
+          const finalPins: string[] = [];
+          const uris = new Set([...existingCount.keys(), ...mergedCount.keys()]);
+          for (const uri of uris) {
+            const count = Math.max(existingCount.get(uri) ?? 0, mergedCount.get(uri) ?? 0);
+            for (let i = 0; i < count; i += 1) finalPins.push(uri);
+          }
+          setPinnedUris(finalPins);
         }
       }
 
@@ -1246,7 +1265,7 @@ export function App() {
           void engineClient.docClose(reopened.doc_id).catch(() => {});
           return;
         }
-        const replaced = replaceTab(docId, reopened);
+        const replaced = replaceTab(docId, reopened, { allowDuplicate: true });
         if (!replaced) {
           void engineClient.docClose(reopened.doc_id).catch(() => {});
           return;
@@ -1844,7 +1863,9 @@ export function App() {
       const replaced = replaceTab(
         docId,
         carriedTab,
-        sameViewerKind && flushedViewerState ? { viewerState: flushedViewerState } : undefined,
+        sameViewerKind && flushedViewerState
+          ? { viewerState: flushedViewerState, allowDuplicate: true }
+          : { allowDuplicate: true },
       );
       if (!replaced) {
         void engineClient.docClose(reopened.doc_id).catch(() => {});
@@ -1884,6 +1905,7 @@ export function App() {
     uri: string,
     options: {
       inSplit?: boolean;
+      allowDuplicate?: boolean;
       carry?: Pick<ClosedTabEntry, 'viewState' | 'anchor' | 'zoomScale'> | null;
     } = {},
   ): Promise<boolean> {
@@ -1912,7 +1934,7 @@ export function App() {
         : openedRaw;
       const inserted = openTab(opened, {
         activate: true,
-        allowDuplicate: true,
+        allowDuplicate: options.allowDuplicate ?? true,
         openInSecondary: options.inSplit === true,
       });
       if (!inserted) {
@@ -1996,13 +2018,14 @@ export function App() {
         historyGeneration.current === closeGeneration
       ) {
         const stateBeforeClose = useAppStore.getState();
+        const latest = stateBeforeClose.tabs.find((tb) => tb.doc_id === docId) ?? target;
         pushClosedTab({
-          uri: target.uri,
-          viewState: stateBeforeClose.viewerStates[docId] ?? target.view_state,
-          anchor: target.last_anchor,
-          zoomScale: target.zoom_scale,
+          uri: latest.uri,
+          viewState: stateBeforeClose.viewerStates[docId] ?? latest.view_state,
+          anchor: latest.last_anchor,
+          zoomScale: latest.zoom_scale,
           wasDuplicate: stateBeforeClose.tabs.some(
-            (tb) => tb.doc_id !== docId && tb.uri === target.uri,
+            (tb) => tb.doc_id !== docId && tb.uri === latest.uri,
           ),
         });
       }
@@ -2030,7 +2053,7 @@ export function App() {
     if (!entry) return;
     // Restores the closed instance's own position; a wasDuplicate entry
     // reopens beside the surviving instance instead of focusing it.
-    await openDuplicateInstance(entry.uri, { carry: entry });
+    await openDuplicateInstance(entry.uri, { carry: entry, allowDuplicate: entry.wasDuplicate });
   }
 
   /** Batch close: every tab is attempted; failures stay open and visible. */
