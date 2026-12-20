@@ -1497,6 +1497,15 @@
     "found_scanning": "已找到 {count, number} 項 · 正在讀取",
     "no_results": "無符合項目",
     "refresh": "重新整理",
+    "preview": "預覽",
+    "preview_zoom": "放大預覽",
+    "preview_restore": "還原預覽",
+    "preview_open": "開啟",
+    "preview_unavailable": "無法預覽",
+    "preview_placeholder": "雲端預留位置檔案：不為預覽自動下載",
+    "preview_large": "檔案較大：未自動載入預覽",
+    "preview_load_anyway": "載入預覽",
+    "preview_loading": "正在載入預覽…",
     "showing": "顯示 {shown, number} / {total, number} 項"
   }
 }

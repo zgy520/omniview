@@ -487,7 +487,7 @@ describe('EXP-07a single-directory filter', () => {
     press('d');
     press('f');
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(1));
-    expect(screen.getByText('budget-notes.pdf')).toBeTruthy();
+    expect(screen.getAllByText('budget-notes.pdf').length).toBeGreaterThan(0);
     // Esc clears and the selected item is located again in the full list.
     press('Escape');
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(4));
@@ -617,6 +617,123 @@ describe('EXP-06a cache authorization tiers', () => {
     restoreTimes.sort((a, b) => a - b);
     const p95 = restoreTimes[Math.floor(restoreTimes.length * 0.95) - 1];
     expect(p95).toBeLessThan(50);
+    vi.restoreAllMocks();
+  });
+});
+
+describe('EXP-08a reselection preview', () => {
+  it('limiter: per-view 1+1 replaceable, global 2, formal open drops waiting', async () => {
+    const limiter = await import('../components/explorer/previewLimiter');
+    const gates: (() => void)[] = [];
+    const blocked = () =>
+      new Promise<string>((resolve) => gates.push(() => resolve('done')));
+    const a1 = limiter.requestPreviewOpen('view-a', blocked);
+    const a2 = limiter.requestPreviewOpen('view-a', blocked);
+    const a3 = limiter.requestPreviewOpen('view-a', blocked);
+    // a2 was replaced by a3 while waiting.
+    await expect(a2).resolves.toEqual({ status: 'superseded' });
+    const b1 = limiter.requestPreviewOpen('view-b', blocked);
+    const c1 = limiter.requestPreviewOpen('view-c', blocked);
+    expect(limiter.previewLimiterStats()).toEqual({ running: 2, waiting: 2 });
+    // Formal open drops waiting previews, running ones finish.
+    limiter.noteFormalOpen();
+    await expect(a3).resolves.toEqual({ status: 'superseded' });
+    await expect(c1).resolves.toEqual({ status: 'superseded' });
+    gates.forEach((release) => release());
+    await expect(a1).resolves.toEqual({ status: 'opened', value: 'done' });
+    await expect(b1).resolves.toEqual({ status: 'opened', value: 'done' });
+    expect(limiter.previewLimiterStats()).toEqual({ running: 0, waiting: 0 });
+  });
+
+  it('arrow reselection previews debounced, placeholder never opens, Space/Esc zoom', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const items = [
+      { name: 'a.txt', kind: 'file' as const, cloud: false },
+      { name: 'b.pdf', kind: 'file' as const, cloud: false },
+      { name: 'cloud.epub', kind: 'file' as const, cloud: true },
+    ];
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 31, uri: 'file:///D:/docs/', status: 'complete',
+        total_known: 3, examined: 3, skipped: 0, can_continue: false,
+        bytes_estimate: 0, view_total: 3, sort_state: 'stable',
+        sort_key: 'name', sort_desc: false,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(async (_id, offset, limit) => ({
+      snapshot_id: 31, offset, total_known: 3, view_total: 3,
+      status: 'complete' as const, sort_state: 'stable' as const,
+      items: items.slice(offset, offset + limit).map((item) => ({
+        name: item.name, uri: `file:///D:/docs/${item.name}`, kind: item.kind,
+        is_link: false, size_bytes: 10, modified_at: null,
+        attrs: { ...attrs, cloud_placeholder: item.cloud },
+      })),
+    }));
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({
+      locations: [], volumes: [], volume_generation: 0,
+    });
+    vi.spyOn(docClient, 'historyGet').mockResolvedValue({
+      record_recent_files: true, restore_session: true,
+      recent_epoch: 1, restore_epoch: 1, workspace_seq: 0,
+    });
+    let nextDoc = 100;
+    const openSpy = vi.spyOn(docClient, 'docOpen').mockImplementation(async (uri) => ({
+      ...makeDoc(nextDoc++, uri),
+      viewer_kind: uri.endsWith('.pdf') ? 'pdf' : 'text',
+    }));
+    const closeSpy = vi.spyOn(docClient, 'docClose').mockResolvedValue(undefined);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-preview"
+          uri="file:///D:/docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('explorer-preview')).toBeTruthy());
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    expect(openSpy.mock.calls[0][1]).toMatchObject({ preview: true });
+    // Rapid arrows: debounce coalesces, only the settled item opens.
+    const press = (key: string) =>
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    press('ArrowDown');
+    press('ArrowDown');
+    await waitFor(() =>
+      expect(screen.getByText(/Cloud placeholder/)).toBeTruthy(),
+    );
+    // Placeholder was never opened (no recall), previous preview closed.
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(closeSpy).toHaveBeenCalled());
+    // Space zooms, Esc returns to the list.
+    press('ArrowUp');
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(2));
+    press(' ');
+    await waitFor(() =>
+      expect(screen.getByTestId('explorer-preview').className).toContain('absolute'),
+    );
+    press('Escape');
+    await waitFor(() =>
+      expect(screen.getByTestId('explorer-preview').className).not.toContain('absolute'),
+    );
+    // EPUB iframe forwarded Escape (cross-realm origin) also unzooms.
+    press(' ');
+    await waitFor(() =>
+      expect(screen.getByTestId('explorer-preview').className).toContain('absolute'),
+    );
+    const { markForwardedEventOrigin } = await import('../utils/shortcut');
+    const forwarded = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+    markForwardedEventOrigin(
+      forwarded,
+      { ownerDocument: {} } as unknown as EventTarget,
+    );
+    window.dispatchEvent(forwarded);
+    await waitFor(() =>
+      expect(screen.getByTestId('explorer-preview').className).not.toContain('absolute'),
+    );
     vi.restoreAllMocks();
   });
 });

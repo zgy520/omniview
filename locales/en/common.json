@@ -1497,6 +1497,15 @@
     "found_scanning": "Found {count, number} · still reading",
     "no_results": "No matching items",
     "refresh": "Refresh",
+    "preview": "Preview",
+    "preview_zoom": "Zoom preview",
+    "preview_restore": "Restore preview",
+    "preview_open": "Open",
+    "preview_unavailable": "Preview unavailable",
+    "preview_placeholder": "Cloud placeholder: not downloaded for preview",
+    "preview_large": "Large file: preview not loaded automatically",
+    "preview_load_anyway": "Load preview",
+    "preview_loading": "Loading preview…",
     "showing": "Showing {shown, number} of {total, number}"
   }
 }

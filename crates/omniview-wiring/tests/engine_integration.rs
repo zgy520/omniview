@@ -5052,6 +5052,11 @@ fn bench_explorer_snapshot() {
                 snapshot_id: meta.snapshot_id,
                 offset: 0,
                 limit: 100,
+                sort_key: None,
+                sort_desc: None,
+                apply_sort: None,
+                filter_query: None,
+                filter_kind: None,
             })
             .expect("first window");
         window_samples.push(ms(started));
@@ -5062,6 +5067,11 @@ fn bench_explorer_snapshot() {
                 snapshot_id: meta.snapshot_id,
                 offset: 0,
                 limit: 100,
+                sort_key: None,
+                sort_desc: None,
+                apply_sort: None,
+                filter_query: None,
+                filter_kind: None,
             })
             .expect("cached window");
         cached_samples.push(ms(started));
@@ -5092,5 +5102,71 @@ fn bench_explorer_snapshot() {
         "lookup_ms": lookup_samples,
     });
     println!("OV_EXPLORER_BENCH_JSON={report}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// EXP-08a §7 preview first-screen trial measurement (Linux): preview
+/// doc_open latency per sample file in `OV_PREVIEW_BENCH_DIR`, 10 runs
+/// each, OS-cache warm after the first. Engine-side open only; the
+/// WebView paint leg is Windows/manual-QA territory.
+#[test]
+#[ignore]
+fn bench_explorer_preview_first_screen() {
+    use omniview_engine::{DocOpenArgs, OpenHistory};
+    let dir = PathBuf::from(std::env::var("OV_PREVIEW_BENCH_DIR").expect("OV_PREVIEW_BENCH_DIR"));
+    let root = std::env::temp_dir().join(format!("omniview_preview_bench_{}", Uuid::new_v4()));
+    for sub in ["data", "cache", "plugins", "logs"] {
+        fs::create_dir_all(root.join(sub)).expect("bench root");
+    }
+    let engine = new_engine(
+        Arc::new(TestHost { root: root.clone() }),
+        Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        }),
+    )
+    .expect("engine");
+    let mut report = serde_json::Map::new();
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("bench dir")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_file())
+        .collect();
+    files.sort();
+    for path in files {
+        let uri = uri_from_local_path(&path).expect("uri");
+        let mut samples = Vec::new();
+        let mut kind = String::new();
+        for _ in 0..10 {
+            let started = Instant::now();
+            let doc = engine
+                .doc_open_args(DocOpenArgs {
+                    uri: uri.as_str().to_string(),
+                    history: OpenHistory {
+                        recent_epoch: 1,
+                        restore_epoch: None,
+                        preview: Some(true),
+                    },
+                })
+                .expect("preview open");
+            samples.push(started.elapsed().as_secs_f64() * 1e3);
+            kind = doc.viewer_kind.clone();
+            engine.doc_close(doc.doc_id).expect("preview close");
+        }
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        report.insert(
+            path.file_name().unwrap().to_string_lossy().into_owned(),
+            serde_json::json!({
+                "viewer_kind": kind,
+                "bytes": fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                "p50_ms": samples[samples.len() / 2],
+                "max_ms": samples[samples.len() - 1],
+                "samples_ms": samples,
+            }),
+        );
+    }
+    println!(
+        "OV_PREVIEW_BENCH_JSON={}",
+        serde_json::Value::Object(report)
+    );
     let _ = fs::remove_dir_all(&root);
 }

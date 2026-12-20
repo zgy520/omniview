@@ -8,6 +8,7 @@ use omniview_vfs::uri_from_local_path;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -701,5 +702,83 @@ fn revalidate_detects_removed_directory() {
         })
         .unwrap();
     assert!(!gone.valid);
+    let _ = fs::remove_dir_all(&root);
+}
+
+struct CaptureDomainSub {
+    events: Mutex<Vec<omniview_core::DomainEvent>>,
+}
+
+impl omniview_core::DomainEventSubscriber for CaptureDomainSub {
+    fn on_event(&self, event: &omniview_core::DomainEvent) {
+        self.events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(event.clone());
+    }
+}
+
+#[test]
+fn preview_reselection_100x_isolated_from_events_mru_and_history() {
+    let root = std::env::temp_dir().join(format!("omniview_exp08_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    for sub in ["data", "cache", "plugins", "logs"] {
+        fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    let sample = root.join("hello.mock");
+    fs::write(&sample, b"mock content").unwrap();
+    let host = Arc::new(ExplorerHost {
+        root: root.clone(),
+        slow: None,
+        big: None,
+    });
+    let sink: Arc<dyn EventSink> = Arc::new(NullSink);
+    let sub = Arc::new(CaptureDomainSub {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .subscribe_domain_events(Arc::clone(&sub) as Arc<dyn omniview_core::DomainEventSubscriber>)
+        .register_provider(Arc::new(MockProvider))
+        .build();
+    let uri = uri_from_local_path(&sample).unwrap();
+    // Two formal documents warm; previews must not disturb them.
+    let formal_a = engine.doc_open(uri.as_str()).unwrap();
+    let formal_b = engine.doc_open(uri.as_str()).unwrap();
+    engine.doc_set_active(Some(formal_b.doc_id));
+    let events_before = sub.events.lock().unwrap().len();
+    for _ in 0..100 {
+        let preview = engine
+            .doc_open_args(crate::engine::DocOpenArgs {
+                uri: uri.as_str().to_string(),
+                history: crate::engine::ipc::OpenHistory {
+                    recent_epoch: 1,
+                    restore_epoch: None,
+                    preview: Some(true),
+                },
+            })
+            .unwrap();
+        // Demand reporting a preview must not promote it either.
+        engine.apply_session_demand(crate::SessionDemand {
+            focused_doc_id: Some(preview.doc_id),
+            visible_doc_ids: vec![preview.doc_id],
+        });
+        engine.doc_close(preview.doc_id).unwrap();
+    }
+    let events = sub.events.lock().unwrap();
+    assert_eq!(
+        events.len(),
+        events_before,
+        "preview open/close leaked ordinary lifecycle events"
+    );
+    drop(events);
+    assert_eq!(engine.active_doc_id(), Some(formal_b.doc_id));
+    assert!(engine
+        .doc_list_recent(10)
+        .unwrap()
+        .iter()
+        .all(|recent| recent.display_name == "hello.mock"));
+    engine.doc_close(formal_a.doc_id).unwrap();
+    engine.doc_close(formal_b.doc_id).unwrap();
     let _ = fs::remove_dir_all(&root);
 }

@@ -1497,6 +1497,15 @@
     "found_scanning": "{count, number} 件見つかりました · 読み込み中",
     "no_results": "一致する項目がありません",
     "refresh": "更新",
+    "preview": "プレビュー",
+    "preview_zoom": "プレビューを拡大",
+    "preview_restore": "プレビューを戻す",
+    "preview_open": "開く",
+    "preview_unavailable": "プレビューできません",
+    "preview_placeholder": "クラウドプレースホルダー：プレビュー用にダウンロードしません",
+    "preview_large": "大きなファイル：自動で読み込みません",
+    "preview_load_anyway": "プレビューを読み込む",
+    "preview_loading": "プレビューを読み込み中…",
     "showing": "{total, number} 件中 {shown, number} 件を表示"
   }
 }

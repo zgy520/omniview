@@ -901,8 +901,12 @@ impl OmniViewEngine {
             );
         }
 
-        // Delegate viewer-specific post-open background work polymorphically.
-        {
+        // Preview isolation (EXP-08a): a preview session never enters the
+        // formal MRU/warm budget, never becomes the active document,
+        // never starts post-open background work (text sparse indexing),
+        // and never appears on the ordinary DocumentOpened/Closed stream.
+        let is_preview = history.preview == Some(true);
+        if !is_preview {
             let mut budget = self
                 .active_budget
                 .lock()
@@ -912,15 +916,15 @@ impl OmniViewEngine {
             if budget.active_doc_id.is_none() {
                 budget.active_doc_id = Some(doc_id);
             }
+            drop(budget);
+            session.on_opened(doc_id, cancel_index, Arc::clone(&self.sink));
+            self.event_bus.publish(&DomainEvent::DocumentOpened {
+                doc_id,
+                file_id: opened_file_id.clone(),
+                uri: uri.clone(),
+                viewer_kind: viewer_kind.to_string(),
+            });
         }
-        session.on_opened(doc_id, cancel_index, Arc::clone(&self.sink));
-
-        self.event_bus.publish(&DomainEvent::DocumentOpened {
-            doc_id,
-            file_id: opened_file_id.clone(),
-            uri: uri.clone(),
-            viewer_kind: viewer_kind.to_string(),
-        });
 
         // Emit hash-computed events immediately for synchronously hashed small files, or schedule
         // background full BLAKE3 calculation whenever the file exceeded the sync hash threshold.
@@ -1167,10 +1171,12 @@ impl OmniViewEngine {
             if session.uri.scheme().eq_ignore_ascii_case(MEMORY_SCHEME) {
                 self.memory_vfs.remove(&session.uri);
             }
-            self.event_bus.publish(&DomainEvent::DocumentClosed {
-                doc_id,
-                file_id: closed_file_id,
-            });
+            if !session.preview {
+                self.event_bus.publish(&DomainEvent::DocumentClosed {
+                    doc_id,
+                    file_id: closed_file_id,
+                });
+            }
             true
         } else {
             false
@@ -1354,19 +1360,26 @@ impl OmniViewEngine {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-            budget.mru.retain(|id| sessions_guard.contains_key(id));
+            // Previews never enter MRU/warm accounting (EXP-08a), even if
+            // a shell mistakenly reports one as visible/focused.
+            let is_formal = |id: &u64| sessions_guard.get(id).is_some_and(|open| !open.preview);
+            budget.mru.retain(|id| is_formal(id));
             let prev_visible = std::mem::take(&mut budget.visible_doc_ids);
             let prev_active = budget.active_doc_id;
 
-            let focused = demand
-                .focused_doc_id
-                .filter(|id| sessions_guard.contains_key(id));
+            // A preview focus report leaves formal demand untouched.
+            let focused = match demand.focused_doc_id {
+                Some(id) if sessions_guard.get(&id).is_some_and(|state| state.preview) => {
+                    prev_active.filter(|id| is_formal(id))
+                }
+                other => other.filter(|id| is_formal(id)),
+            };
             let mut next_visible: Vec<u64> = Vec::with_capacity(demand.visible_doc_ids.len() + 1);
             if let Some(fid) = focused {
                 next_visible.push(fid);
             }
             for id in demand.visible_doc_ids {
-                if sessions_guard.contains_key(&id) && !next_visible.contains(&id) {
+                if is_formal(&id) && !next_visible.contains(&id) {
                     next_visible.push(id);
                 }
             }

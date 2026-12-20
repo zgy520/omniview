@@ -43,6 +43,7 @@ import { isDirectoryUri, partitionDirectoryUris } from './components/explorer/di
 import { shouldSubmitWorkspaceSnapshot } from './components/explorer/workspaceSnapshot';
 import { clearExplorerSessions } from './components/explorer/sessionCache';
 import { explorerClient } from './services/explorerClient';
+import { noteFormalOpen } from './components/explorer/previewLimiter';
 import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
@@ -1558,6 +1559,8 @@ export function App() {
   );
 
   async function handleOpenUri(uri: string, fragment?: string | null) {
+    // Formal opens never queue behind preview backlog (EXP-08a).
+    noteFormalOpen();
     if (isDirectoryUri(uri)) {
       openDirectoryTab(uri);
       return;

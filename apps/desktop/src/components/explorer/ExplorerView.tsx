@@ -8,6 +8,13 @@ import type {
   ExplorerSortKey,
 } from '../../generated/core';
 import { docClient } from '../../services/docClient';
+import type { DocOpenResponse } from '../../types/core';
+import { getViewerComponent } from '../../viewers/registry';
+import {
+  setPreviewBodyFocused,
+  ViewerHostModeProvider,
+} from '../../viewers/ViewerHostModeContext';
+import { requestPreviewOpen } from './previewLimiter';
 import { explorerClient } from '../../services/explorerClient';
 import { registerViewCommandProvider } from '../../utils/commandRegistry';
 import { registerModeKeyHandler, setActiveKeyMode } from '../../utils/shortcut';
@@ -92,6 +99,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   const [filterKind, setFilterKind] = useState<ExplorerFilterKind>('all');
   const [scrollTop, setScrollTop] = useState(0);
   const [skeleton, setSkeleton] = useState(false);
+  const [previewItem, setPreviewItem] = useState<ExplorerItem | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<DocOpenResponse | null>(null);
+  const [previewStatus, setPreviewStatus] = useState<
+    'idle' | 'loading' | 'ready' | 'error' | 'placeholder' | 'large'
+  >('idle');
+  const [previewZoomed, setPreviewZoomed] = useState(false);
+  const [previewMs, setPreviewMs] = useState<number | null>(null);
   const [restoreMs, setRestoreMs] = useState<number | null>(null);
   const [viewportHeight, setViewportHeight] = useState(560);
   const [, setCacheVersion] = useState(0);
@@ -110,6 +124,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
     generation: '0:0', recentEpoch: 0, volumeGeneration: 0, privacy: false,
   });
   const focusZoneRef = useRef<'list' | 'filter'>('list');
+  const previewGenRef = useRef(0);
+  const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewDocRef = useRef<DocOpenResponse | null>(null);
+  previewDocRef.current = previewDoc;
+  const previewZoomedRef = useRef(false);
+  previewZoomedRef.current = previewZoomed;
+  const previewItemRef = useRef<ExplorerItem | null>(null);
+  previewItemRef.current = previewItem;
   const sceneRef = useRef<{
     meta: ExplorerSnapshotMeta | null;
     density: ExplorerDensity;
@@ -284,6 +306,108 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
     setLoading(false);
   }, []);
 
+  const closePreviewDoc = useCallback(() => {
+    const doc = previewDocRef.current;
+    if (doc) {
+      previewDocRef.current = null;
+      void docClient.docClose(doc.doc_id).catch(() => {});
+    }
+    setPreviewDoc(null);
+  }, []);
+
+  /**
+   * Reselection preview (EXP-08a): placeholder/reparse precheck before
+   * any content read (never recalls cloud files), size budget card,
+   * then an isolated preview open through the limiter. The preview doc
+   * never enters tabs/recent/progress/closed stack/snapshot.
+   */
+  const openPreview = useCallback(
+    async (item: ExplorerItem, force = false) => {
+      const generation = ++previewGenRef.current;
+      setPreviewItem(item);
+      setPreviewZoomed(false);
+      if (item.kind === 'directory' || item.kind === 'volume') {
+        closePreviewDoc();
+        setPreviewStatus('idle');
+        return;
+      }
+      if (item.attrs.cloud_placeholder || item.attrs.offline) {
+        closePreviewDoc();
+        setPreviewStatus('placeholder');
+        return;
+      }
+      if (!force && item.size_bytes !== null && item.size_bytes > 256 * 1024 * 1024) {
+        closePreviewDoc();
+        setPreviewStatus('large');
+        return;
+      }
+      setPreviewStatus('loading');
+      const started = performance.now();
+      const outcome = await requestPreviewOpen(viewId, async () => {
+        let itemUri = item.uri;
+        if (!itemUri && snapshotIdRef.current) {
+          const resolved = await explorerClient.snapshotResolve(
+            snapshotIdRef.current,
+            item.name,
+          );
+          itemUri = resolved.item?.uri ?? null;
+          // Reparse target recheck: an unresolved link target is
+          // metadata-only, never an automatic read through it.
+          if (resolved.item?.attrs.unknown) return null;
+        }
+        if (!itemUri) return null;
+        const history = await docClient.historyGet().catch(() => null);
+        return docClient.docOpen(itemUri, {
+          recentEpoch: history?.recent_epoch ?? 1,
+          preview: true,
+        });
+      });
+      if (outcome.status === 'superseded') return;
+      if (generation !== previewGenRef.current) {
+        if (outcome.status === 'opened' && outcome.value) {
+          void docClient.docClose(outcome.value.doc_id).catch(() => {});
+        }
+        return;
+      }
+      if (outcome.status === 'failed' || !outcome.value) {
+        closePreviewDoc();
+        setPreviewStatus('error');
+        return;
+      }
+      const previous = previewDocRef.current;
+      const doc = { ...outcome.value, preview: true };
+      previewDocRef.current = doc;
+      setPreviewDoc(doc);
+      setPreviewStatus('ready');
+      setPreviewMs(performance.now() - started);
+      if (previous && previous.doc_id !== doc.doc_id) {
+        void docClient.docClose(previous.doc_id).catch(() => {});
+      }
+    },
+    [closePreviewDoc, viewId],
+  );
+
+  /** Arrow reselection debounces 100ms; a click requests immediately. */
+  const schedulePreview = useCallback(
+    (item: ExplorerItem | null, immediate: boolean) => {
+      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+      if (!item) {
+        setPreviewItem(null);
+        closePreviewDoc();
+        setPreviewStatus('idle');
+        return;
+      }
+      // Title/metadata update at once; the old body comes down.
+      setPreviewItem(item);
+      if (immediate) {
+        void openPreview(item);
+      } else {
+        previewTimerRef.current = setTimeout(() => void openPreview(item), 100);
+      }
+    },
+    [closePreviewDoc, openPreview],
+  );
+
   const restoreSession = useCallback(
     async (cached: CachedExplorerSession, generation: number) => {
       const started = performance.now();
@@ -320,10 +444,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       if (scrollRef.current) scrollRef.current.scrollTop = cached.scrollTop;
       if (cached.focusZone === 'filter') filterInputRef.current?.focus();
       else scrollRef.current?.focus();
+      const focusItem = itemAt(cached.focusIndex);
+      if (focusItem) schedulePreview(focusItem, true);
       // Name-restore time, reported separately from skeleton time.
       setRestoreMs(performance.now() - started);
     },
-    [fetchChunk],
+    [fetchChunk, itemAt, schedulePreview],
   );
 
   const loadFresh = useCallback(
@@ -365,9 +491,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       if (first) {
         focusKeyRef.current = first.name;
         setSelection(selectSingle(emptySelection, first.name).selection);
+        schedulePreview(first, true);
       }
     },
-    [uri, viewId, locale, fetchChunk, itemAt],
+    [uri, viewId, locale, fetchChunk, itemAt, schedulePreview],
   );
 
   const load = useCallback(async () => {
@@ -446,6 +573,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
     void load();
     return () => {
       generationRef.current += 1;
+      previewGenRef.current += 1;
+      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+      closePreviewDoc();
       if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
       // Switching away caches the scene (EXP-06a) instead of closing the
       // snapshot; privacy mode clears on switch-away. Tab close clears
@@ -482,7 +612,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       }
       snapshotIdRef.current = 0;
     };
-  }, [load, uri, viewId]);
+  }, [load, uri, viewId, closePreviewDoc]);
 
   // Focus return revalidates authorization (external revocation and
   // volume removal are discovered here when no signal fired).
@@ -572,6 +702,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       }
       if (!item) return;
       focusKeyRef.current = item.name;
+      schedulePreview(item, false);
       if (extend && current.anchorKey !== null) {
         const from = Math.min(anchorIndexRef.current, index);
         const to = Math.max(anchorIndexRef.current, index);
@@ -586,7 +717,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         applySelection(selectSingle(current, item.name));
       }
     },
-    [applySelection, ensureRange, fetchChunk, fetchKeys, itemAt, scrollToIndex],
+    [applySelection, ensureRange, fetchChunk, fetchKeys, itemAt, scrollToIndex, schedulePreview],
   );
 
   const openItem = useCallback(
@@ -641,7 +772,28 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   // mode:explorer keyboard dimension.
   useEffect(() => {
     setActiveKeyMode('mode:explorer', viewId);
-    const unregister = registerModeKeyHandler('mode:explorer', viewId, (e) => {
+    const unregister = registerModeKeyHandler('mode:explorer', viewId, (e, ctx) => {
+      // Preview body focus: keys belong to the viewer (Ctrl+F find,
+      // arrows scroll), except Esc which returns to the list. EPUB
+      // iframe keys arrive forwarded with their origin marked.
+      const origin = ctx.originTarget as {
+        closest?: (sel: string) => unknown;
+        ownerDocument?: unknown;
+      } | null;
+      // A forwarded origin in another realm (EPUB sandbox iframe)
+      // cannot closest() across the frame boundary; while the
+      // explorer mode is active such keys come from the preview body.
+      const inPreview =
+        Boolean(origin?.closest?.('[data-explorer-preview]')) ||
+        Boolean(
+          origin?.ownerDocument && origin.ownerDocument !== document,
+        );
+      if (inPreview && e.key !== 'Escape') return false;
+      if (e.key === 'Escape' && previewZoomedRef.current) {
+        setPreviewZoomed(false);
+        scrollRef.current?.focus();
+        return true;
+      }
       const { focusIndex: focus, viewTotal: total } = stateRef.current;
       const page = Math.max(1, Math.floor(viewportHeight / rowHeight) - 1);
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') {
@@ -674,6 +826,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       // preview-zoom key (EXP-08a). IME composition never reaches here
       // (dispatcher layer 1) and composition in the filter input is
       // deferred until compositionend.
+      if (e.key === ' ' && !active && previewItemRef.current) {
+        setPreviewZoomed((z) => !z);
+        return true;
+      }
       if (e.key.length === 1 && (e.key !== ' ' || active)) {
         applyFilter(query + e.key, kind);
         return true;
@@ -765,6 +921,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   const onRowClick = (index: number, item: ExplorerItem, e: React.MouseEvent) => {
     setFocusIndex(index);
     focusKeyRef.current = item.name;
+    schedulePreview(item, true);
     const current = stateRef.current.selection;
     if (e.shiftKey && current.anchorKey !== null) {
       const from = Math.min(anchorIndexRef.current, index);
@@ -908,7 +1065,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         ))}
       </nav>
 
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5 text-xs">
           <button
             type="button"
@@ -1056,6 +1213,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           )}
         </div>
 
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {skeleton ? (
           <div
             data-testid="explorer-skeleton"
@@ -1125,6 +1284,101 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
             </div>
           </>
         )}
+        </div>
+        {previewItem && !skeleton && (
+          <aside
+            data-testid="explorer-preview"
+            data-explorer-preview="true"
+            data-preview-ms={previewMs ?? undefined}
+            aria-label={t('explorer.preview')}
+            onFocus={() => {
+              if (previewDoc) setPreviewBodyFocused(previewDoc.doc_id, true);
+            }}
+            onBlur={() => {
+              if (previewDoc) setPreviewBodyFocused(previewDoc.doc_id, false);
+            }}
+            className={
+              previewZoomed
+                ? 'absolute inset-0 z-10 flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--ov-bg)]'
+                : 'flex min-h-0 w-[45%] min-w-0 shrink-0 flex-col overflow-hidden border-s border-[var(--ov-border-subtle)]'
+            }
+          >
+            <div className="flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5 text-xs">
+              <span className="min-w-0 flex-1 truncate font-medium" title={previewItem.name}>
+                {previewItem.name}
+              </span>
+              <button
+                type="button"
+                aria-label={t(previewZoomed ? 'explorer.preview_restore' : 'explorer.preview_zoom')}
+                title={t(previewZoomed ? 'explorer.preview_restore' : 'explorer.preview_zoom')}
+                onClick={() => {
+                  setPreviewZoomed((z) => !z);
+                  if (previewZoomed) scrollRef.current?.focus();
+                }}
+                className="ov-btn-ghost shrink-0"
+              >
+                {previewZoomed ? '⤡' : '⤢'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void openItem(previewItem)}
+                className="ov-btn-ghost shrink-0"
+              >
+                {t('explorer.preview_open')}
+              </button>
+            </div>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              {previewStatus === 'placeholder' ? (
+                <div role="status" className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
+                  {t('explorer.preview_placeholder')}
+                </div>
+              ) : previewStatus === 'large' ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-xs text-[var(--ov-muted)]">
+                  <span>{t('explorer.preview_large')}</span>
+                  <button
+                    type="button"
+                    onClick={() => void openPreview(previewItem, true)}
+                    className="ov-btn-ghost"
+                  >
+                    {t('explorer.preview_load_anyway')}
+                  </button>
+                </div>
+              ) : previewStatus === 'error' ? (
+                <div role="status" className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
+                  {t('explorer.preview_unavailable')}
+                </div>
+              ) : previewStatus === 'loading' || !previewDoc ? (
+                <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
+                  {previewItem.kind === 'directory' || previewItem.kind === 'volume'
+                    ? t('explorer.folder_kind')
+                    : t('explorer.preview_loading')}
+                </div>
+              ) : (
+                (() => {
+                  const Viewer = getViewerComponent(previewDoc.viewer_kind);
+                  if (!Viewer) {
+                    return (
+                      <div role="status" className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
+                        {t('explorer.preview_unavailable')}
+                      </div>
+                    );
+                  }
+                  return (
+                    <ViewerHostModeProvider mode="preview" docId={previewDoc.doc_id}>
+                      <Viewer
+                        key={previewDoc.doc_id}
+                        tab={previewDoc}
+                        onOpenUri={(uri) => onOpenDocument(uri)}
+                        onCloseTab={() => closePreviewDoc()}
+                      />
+                    </ViewerHostModeProvider>
+                  );
+                })()
+              )}
+            </div>
+          </aside>
+        )}
+        </div>
       </section>
     </div>
   );

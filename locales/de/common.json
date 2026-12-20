@@ -1497,6 +1497,15 @@
     "found_scanning": "{count, number} gefunden · wird gelesen",
     "no_results": "Keine Treffer",
     "refresh": "Aktualisieren",
+    "preview": "Vorschau",
+    "preview_zoom": "Vorschau vergrößern",
+    "preview_restore": "Vorschau wiederherstellen",
+    "preview_open": "Öffnen",
+    "preview_unavailable": "Vorschau nicht verfügbar",
+    "preview_placeholder": "Cloud-Platzhalter: wird für die Vorschau nicht heruntergeladen",
+    "preview_large": "Große Datei: Vorschau nicht automatisch geladen",
+    "preview_load_anyway": "Vorschau laden",
+    "preview_loading": "Vorschau wird geladen…",
     "showing": "{shown, number} von {total, number} werden angezeigt"
   }
 }

@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useViewerHostMode } from '../viewers/ViewerHostModeContext';
 
 export interface ShellSlotsValue {
   statusSlot: HTMLElement | null;
@@ -27,6 +28,8 @@ export function ShellSlotsProvider({ statusSlot, children }: ShellSlotsProviderP
  */
 export function ViewerStatusItems({ children }: { children: ReactNode }) {
   const { statusSlot } = useContext(ShellSlotsContext);
+  // Preview host mode never writes the shell status bar (EXP-08a).
+  if (useViewerHostMode() === 'preview') return null;
   if (statusSlot) {
     return createPortal(children, statusSlot);
   }

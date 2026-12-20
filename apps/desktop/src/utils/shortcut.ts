@@ -1,4 +1,5 @@
 import { useAppStore } from '../store/appStore';
+import { isPreviewBodyFocused, isPreviewDocId } from '../viewers/ViewerHostModeContext';
 
 /** Default snapshot shortcut; the desktop shell holds the same value as its hotkey default. */
 export const DEFAULT_SNAPSHOT_SHORTCUT = 'Alt+Shift+S';
@@ -317,6 +318,11 @@ export function registerShellKeyHandlers(handlers: ShellKeyHandlers): () => void
 // document may consume a viewer command when two panes are mounted.
 export function registerDocumentKeyHandler(docId: number | undefined, handler: KeyHandler): () => void {
   return registerViewerKeyHandler((event, ctx) => {
+    // Preview viewers only consume keys while their body has focus;
+    // they never register document-level global shortcuts (EXP-08a).
+    if (docId !== undefined && isPreviewDocId(docId) && !isPreviewBodyFocused(docId)) {
+      return false;
+    }
     const state = useAppStore.getState();
     if (state.secondaryDocId !== null && docId !== undefined) {
       const focused = state.focusedPane === 'secondary' ? state.secondaryDocId : state.activeDocId;

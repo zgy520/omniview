@@ -1497,6 +1497,15 @@
     "found_scanning": "{count, number} trouvés · lecture en cours",
     "no_results": "Aucun élément correspondant",
     "refresh": "Actualiser",
+    "preview": "Aperçu",
+    "preview_zoom": "Agrandir l'aperçu",
+    "preview_restore": "Restaurer l'aperçu",
+    "preview_open": "Ouvrir",
+    "preview_unavailable": "Aperçu indisponible",
+    "preview_placeholder": "Espace réservé cloud : non téléchargé pour l'aperçu",
+    "preview_large": "Fichier volumineux : aperçu non chargé automatiquement",
+    "preview_load_anyway": "Charger l'aperçu",
+    "preview_loading": "Chargement de l'aperçu…",
     "showing": "{shown, number} sur {total, number} affichés"
   }
 }

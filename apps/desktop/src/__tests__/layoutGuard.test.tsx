@@ -2248,7 +2248,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         />
       </div>,
     );
-    expect(await screen.findByText(LONG_FILE)).toBeInTheDocument();
+    // List row + preview header both carry the (truncated) name.
+    expect((await screen.findAllByText(LONG_FILE)).length).toBeGreaterThan(0);
     assertNoLayoutViolations();
   });
 });

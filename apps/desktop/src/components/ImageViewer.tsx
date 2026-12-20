@@ -9,6 +9,7 @@ import {
   type PointerEvent,
   type WheelEvent,
 } from 'react';
+import { isPreviewDocId } from '../viewers/ViewerHostModeContext';
 import { useTranslation } from 'react-i18next';
 import {
   IconChevronLeft,
@@ -935,7 +936,10 @@ export function ImageViewer({
           const neighborUris = [position - 1, position + 1, position - 2, position + 2]
             .map((p) => siblingAt(next, p)?.uri)
             .filter((uri): uri is string => uri !== undefined);
-          void engineClient.imagePrefetch(neighborUris).catch(() => {});
+          // Preview sessions do no neighbour prefetch (EXP-08a).
+          if (!isPreviewDocId(tab.doc_id)) {
+            void engineClient.imagePrefetch(neighborUris).catch(() => {});
+          }
         }
       })
       .catch(() => {

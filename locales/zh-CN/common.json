@@ -1497,6 +1497,15 @@
     "found_scanning": "已找到 {count, number} 项 · 正在读取",
     "no_results": "无匹配项",
     "refresh": "刷新",
+    "preview": "预览",
+    "preview_zoom": "放大预览",
+    "preview_restore": "恢复预览",
+    "preview_open": "打开",
+    "preview_unavailable": "无法预览",
+    "preview_placeholder": "云端占位文件：不为预览自动下载",
+    "preview_large": "文件较大：未自动加载预览",
+    "preview_load_anyway": "加载预览",
+    "preview_loading": "正在加载预览…",
     "showing": "显示 {shown, number} / {total, number} 项"
   }
 }

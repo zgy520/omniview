@@ -1,3 +1,5 @@
+import { isPreviewDocId } from '../viewers/ViewerHostModeContext';
+
 export interface ViewerPaletteCommand {
   id: string;
   label: string;
@@ -20,6 +22,8 @@ export function registerViewerCommandProvider(
   docId: number,
   provider: ViewerCommandProvider,
 ): () => void {
+  // Preview sessions register no document-level commands (EXP-08a).
+  if (isPreviewDocId(docId)) return () => {};
   providers.set(docId, provider);
   return () => {
     if (providers.get(docId) === provider) {
