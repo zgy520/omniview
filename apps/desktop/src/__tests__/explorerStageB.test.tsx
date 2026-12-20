@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { createRef, useState } from 'react';
+import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExplorerView } from '../components/explorer/ExplorerView';
 import {
@@ -235,5 +235,184 @@ describe('EXP-04 ExplorerView navigation', () => {
     fireEvent.change(input, { target: { value: '..' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
+  });
+});
+
+import { OpenTabsBar } from '../components/OpenTabsBar';
+import { directoryTabLabel } from '../components/explorer/directoryUri';
+import { normalizedViewOrder, useAppStore } from '../store/appStore';
+import { createRef } from 'react';
+import type { DocOpenResponse } from '../types/core';
+
+function makeDoc(docId: number, uri: string): DocOpenResponse {
+  return {
+    doc_id: docId, file_id: `file-${docId}`, uri, viewer_kind: 'text',
+    capabilities: { read: true, search: true, outline: false, text_extract: true, edit: false, export: false },
+    metadata: { title: uri.split('/').pop() ?? 'doc.txt', mime_or_ext: 'txt', size_bytes: 100 },
+    fast_fingerprint: 'a'.repeat(64), canonical_key: null, identity_verified: false,
+    last_anchor: null, zoom_scale: 1, view_state: null, open_ms: 1,
+  } as DocOpenResponse;
+}
+
+function resetStore() {
+  useAppStore.setState({
+    tabs: [], directoryTabs: [], activeDirectoryViewId: null, viewOrder: [],
+    activeDocId: null, viewBindings: {}, activeViewId: null, secondaryDocId: null,
+    pinnedDocIds: [], pinnedUris: [], closedTabs: [], closedTabUris: [],
+    closedDirectoryTabs: [], docSources: {}, locateRequest: null,
+    previousLocation: { current: null, previous: null },
+  });
+}
+
+describe('EXP-05 multi-directory switching', () => {
+  beforeEach(resetStore);
+
+  it('background open keeps focus and previous location; pin/lock/reopen work', () => {
+    const store = useAppStore.getState();
+    store.openTab(makeDoc(1, 'file:///root/a.txt'));
+    const dirA = store.openDirectoryTab('file:///root/alpha/');
+    const before = useAppStore.getState().previousLocation;
+    const dirB = store.openDirectoryTab('file:///root/beta/', { activate: false });
+    let state = useAppStore.getState();
+    expect(state.activeDirectoryViewId).toBe(dirA);
+    expect(state.previousLocation).toEqual(before);
+    // Previous location goes straight back to the document.
+    expect(store.goPreviousLocation()).toBe(true);
+    expect(useAppStore.getState().activeDirectoryViewId).toBeNull();
+    expect(store.goPreviousLocation()).toBe(true);
+    expect(useAppStore.getState().activeDirectoryViewId).toBe(dirA);
+
+    // Pin protects against close; unpin then close + reopen restores.
+    store.togglePinDirectoryTab(dirB);
+    store.closeDirectoryTab(dirB);
+    expect(useAppStore.getState().directoryTabs.some((t) => t.viewId === dirB)).toBe(true);
+    store.togglePinDirectoryTab(dirB);
+    store.closeDirectoryTab(dirB);
+    expect(useAppStore.getState().closedDirectoryTabs).toHaveLength(1);
+    expect(store.reopenClosedDirectoryTab()).toBe(true);
+    state = useAppStore.getState();
+    expect(state.directoryTabs.some((t) => t.uri === 'file:///root/beta/')).toBe(true);
+    expect(state.activeDirectoryViewId).not.toBe(dirA);
+
+    // Locked root: leaving opens a new tab, locked tab stays.
+    store.selectDirectoryTab(dirA);
+    store.toggleLockDirectoryTab(dirA);
+    store.navigateDirectoryTab(dirA, 'file:///elsewhere/');
+    state = useAppStore.getState();
+    expect(state.directoryTabs.find((t) => t.viewId === dirA)?.uri).toBe('file:///root/alpha/');
+    expect(state.directoryTabs.some((t) => t.uri === 'file:///elsewhere/')).toBe(true);
+    // Inside the locked root navigation stays in-tab.
+    store.navigateDirectoryTab(dirA, 'file:///root/alpha/deep/');
+    expect(useAppStore.getState().directoryTabs.find((t) => t.viewId === dirA)?.uri)
+      .toBe('file:///root/alpha/deep/');
+  });
+
+  it('return-to-source and locate; closed source never fabricated', () => {
+    const store = useAppStore.getState();
+    const dirA = store.openDirectoryTab('file:///root/alpha/');
+    store.openTab(makeDoc(2, 'file:///root/alpha/report.txt'));
+    store.setDocSource('file:///root/alpha/report.txt', { viewId: dirA, uri: 'file:///root/alpha/' });
+    expect(store.returnToSource('file:///root/alpha/report.txt')).toBe(true);
+    expect(useAppStore.getState().activeDirectoryViewId).toBe(dirA);
+    // Close source: return fails instead of reviving.
+    store.closeDirectoryTab(dirA);
+    expect(store.returnToSource('file:///root/alpha/report.txt')).toBe(false);
+    // Locate opens parent directory and requests selection by name.
+    expect(store.locateInExplorer('file:///root/alpha/report.txt')).toBe(true);
+    const state = useAppStore.getState();
+    expect(state.locateRequest?.key).toBe('report.txt');
+    expect(state.directoryTabs.some((t) => t.uri === 'file:///root/alpha/')).toBe(true);
+    expect(state.activeDirectoryViewId).toBe(state.locateRequest?.viewId);
+  });
+
+  it('same-name labels disambiguate by parent; bar order is open order', () => {
+    expect(directoryTabLabel('file:///a/docs/', ['file:///a/docs/', 'file:///b/docs/']))
+      .toBe('a / docs');
+    expect(directoryTabLabel('file:///a/docs/', ['file:///a/docs/'])).toBe('docs');
+    const store = useAppStore.getState();
+    const dirA = store.openDirectoryTab('file:///a/docs/');
+    store.openTab(makeDoc(3, 'file:///a/x.txt'));
+    const dirB = store.openDirectoryTab('file:///b/docs/', { activate: false });
+    const state = useAppStore.getState();
+    expect(normalizedViewOrder(state)).toEqual([
+      { kind: 'directory', viewId: dirA },
+      { kind: 'document', docId: 3 },
+      { kind: 'directory', viewId: dirB },
+    ]);
+    store.reorderView({ kind: 'directory', viewId: dirB }, 0);
+    expect(normalizedViewOrder(useAppStore.getState())[0]).toEqual({
+      kind: 'directory', viewId: dirB,
+    });
+  });
+
+  it('tab strip: unified order, same-name parent, overflow lists directories, pin menu', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const onTogglePin = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OpenTabsBar
+          tabs={[makeDoc(1, 'file:///a/x.txt')]}
+          activeDocId={null}
+          directoryTabs={[
+            { viewId: 'dir-1', uri: 'file:///a/docs/' },
+            { viewId: 'dir-2', uri: 'file:///b/docs/' },
+          ]}
+          activeDirectoryViewId="dir-1"
+          viewOrder={[
+            { kind: 'directory', viewId: 'dir-1' },
+            { kind: 'document', docId: 1 },
+            { kind: 'directory', viewId: 'dir-2' },
+          ]}
+          onSelectDirectoryTab={vi.fn()}
+          onCloseDirectoryTab={vi.fn()}
+          onTogglePinDirectoryTab={onTogglePin}
+          tabMenuOpen
+          tabMenuWrapRef={createRef<HTMLDivElement>()}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onCloseOtherTabs={vi.fn()}
+          onCloseAllTabs={vi.fn()}
+          onToggleTabMenu={vi.fn()}
+          onCloseTabMenu={vi.fn()}
+          onOpenContextMenu={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('directory-tab-dir-1').textContent).toContain('a / docs');
+    expect(screen.getByTestId('directory-tab-dir-2').textContent).toContain('b / docs');
+    expect(screen.getByTestId('directory-tab-dir-1').style.order).toBe('0');
+    expect(screen.getByTestId('open-tab-1').style.order).toBe('1');
+    expect(screen.getByTestId('tab-list-directory-dir-2')).toBeTruthy();
+    fireEvent.contextMenu(screen.getByTestId('directory-tab-dir-1'));
+    fireEvent.click(screen.getByText('Pin folder tab'));
+    expect(onTogglePin).toHaveBeenCalledWith('dir-1');
+  });
+
+  it('middle-click row background-opens without navigating', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    mockExplorer({ 'file:///root/': ['alpha/', 'note.txt'], 'file:///root/alpha/': [] });
+    const onOpenBackground = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-mid"
+          uri="file:///root/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+          onOpenBackground={onOpenBackground}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
+    fireEvent.mouseDown(screen.getAllByTestId('explorer-item')[0], { button: 1 });
+    await waitFor(() =>
+      expect(onOpenBackground).toHaveBeenCalledWith('file:///root/alpha/', 'directory'),
+    );
+    fireEvent.mouseDown(screen.getAllByTestId('explorer-item')[1], { button: 1 });
+    await waitFor(() =>
+      expect(onOpenBackground).toHaveBeenCalledWith('file:///root/note.txt', 'document'),
+    );
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(2);
   });
 });

@@ -75,3 +75,34 @@ export function breadcrumbSegments(uri: string): BreadcrumbSegment[] {
   }
   return chain.filter((seg) => seg.label.length > 0);
 }
+
+/** Parent directory URI of a file URI (for explorer.locate), or null. */
+export function parentOfFileUri(uri: string): string | null {
+  const path = uri.split(/[?#]/)[0];
+  if (isDirectoryUri(path)) return parentDirectoryUri(path);
+  const slash = path.lastIndexOf('/');
+  if (slash < 0) return null;
+  const parent = `${path.slice(0, slash + 1)}`;
+  return isDirectoryUri(parent) ? parent : null;
+}
+
+/** Last segment name of a file URI, decoded (position key for locate). */
+export function fileDisplayName(uri: string): string {
+  const path = uri.split(/[?#]/)[0].replace(/\/+$/, '');
+  return safeDecodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
+}
+
+/**
+ * Tab label with parent disambiguation (EXP-05): when another open
+ * directory shares the display name, prefix the parent segment.
+ */
+export function directoryTabLabel(uri: string, allUris: readonly string[]): string {
+  const name = directoryDisplayName(uri);
+  const clash = allUris.some(
+    (other) => other !== uri && directoryDisplayName(other) === name && name !== '',
+  );
+  if (!clash) return name;
+  const parent = parentDirectoryUri(uri);
+  const parentName = parent ? directoryDisplayName(parent) : '';
+  return parentName ? `${parentName} / ${name}` : name;
+}

@@ -25,6 +25,10 @@ import {
   type LocationRef,
   type PreviousLocationState,
 } from '../components/explorer/previousLocation';
+import {
+  fileDisplayName,
+  parentOfFileUri,
+} from '../components/explorer/directoryUri';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
 export type ThemePreference = 'system' | ThemeId;
@@ -185,6 +189,50 @@ export interface DirectoryTab {
   viewId: string;
   /** Canonical directory URI. */
   uri: string;
+  /** EXP-05: pinned against accidental close (middle-click / close btn). */
+  pinned?: boolean;
+  /** EXP-05: locked root; leaving it opens a new directory tab. */
+  lockedRootUri?: string | null;
+}
+
+export interface ClosedDirectoryTab {
+  uri: string;
+  lockedRootUri: string | null;
+}
+
+/** EXP-05: where a formal document was opened from (return-to-source). */
+export interface DocSource {
+  viewId: string;
+  uri: string;
+}
+
+export interface LocateRequest {
+  viewId: string;
+  /** Position key (raw item name) to select in the directory. */
+  key: string;
+  seq: number;
+}
+
+/** Normalized bar order: recorded open order for surviving views, then
+ *  any views missing from it (restored documents) in tab order. */
+export function normalizedViewOrder(state: {
+  tabs: DocOpenResponse[];
+  directoryTabs: DirectoryTab[];
+  viewOrder: ViewRef[];
+}): ViewRef[] {
+  const alive = (ref: ViewRef) =>
+    ref.kind === 'document'
+      ? state.tabs.some((t) => t.doc_id === ref.docId)
+      : state.directoryTabs.some((t) => t.viewId === ref.viewId);
+  const order = state.viewOrder.filter(alive);
+  const seen = new Set(order.map((r) => (r.kind === 'document' ? `d${r.docId}` : r.viewId)));
+  for (const tab of state.tabs) {
+    if (!seen.has(`d${tab.doc_id}`)) order.push({ kind: 'document', docId: tab.doc_id });
+  }
+  for (const tab of state.directoryTabs) {
+    if (!seen.has(tab.viewId)) order.push({ kind: 'directory', viewId: tab.viewId });
+  }
+  return order;
 }
 
 export type ViewRef =
@@ -203,6 +251,12 @@ export interface AppState {
   viewOrder: ViewRef[];
   /** EXP-05a previous-location round trip, by stable view identity. */
   previousLocation: PreviousLocationState;
+  /** EXP-05: session-only closed directory tabs for reopen. */
+  closedDirectoryTabs: ClosedDirectoryTab[];
+  /** EXP-05: formal document URI -> source directory view. */
+  docSources: Record<string, DocSource>;
+  /** EXP-05: pending explorer.locate selection. */
+  locateRequest: LocateRequest | null;
   activeDocId: number | null;
   /** Stable view identity & generation per currently bound `doc_id` (WS-05 / ADR-012). */
   viewBindings: Record<number, ViewBinding>;
@@ -307,7 +361,16 @@ export interface AppState {
     options?: { viewerState?: Record<string, unknown>; allowDuplicate?: boolean },
   ) => boolean;
   selectTab: (docId: number | null) => void;
-  openDirectoryTab: (uri: string) => string;
+  openDirectoryTab: (uri: string, options?: { activate?: boolean }) => string;
+  togglePinDirectoryTab: (viewId: string) => void;
+  toggleLockDirectoryTab: (viewId: string) => void;
+  reopenClosedDirectoryTab: () => boolean;
+  reorderView: (ref: ViewRef, toIndex: number) => void;
+  setDocSource: (docUri: string, source: DocSource) => void;
+  /** explorer.return_to_source: activate the source directory view. */
+  returnToSource: (docUri: string) => boolean;
+  /** explorer.locate: open the document's directory, select the file. */
+  locateInExplorer: (docUri: string) => boolean;
   /** explorer.previous_location: swap to the previous valid location. */
   goPreviousLocation: () => boolean;
   selectDirectoryTab: (viewId: string) => void;
@@ -385,6 +448,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeDirectoryViewId: null,
   viewOrder: [],
   previousLocation: emptyPreviousLocation,
+  closedDirectoryTabs: [],
+  docSources: {},
+  locateRequest: null,
   activeDocId: null,
   viewBindings: {},
   activeViewId: null,
@@ -870,25 +936,110 @@ export const useAppStore = create<AppState>((set, get) => ({
     recordForeground(get, set);
   },
 
-  openDirectoryTab: (uri) => {
+  openDirectoryTab: (uri, options) => {
+    const activate = options?.activate ?? true;
     let viewId = '';
     set((state) => {
       const existing = state.directoryTabs.find((tab) => tab.uri === uri);
       if (existing) {
         viewId = existing.viewId;
-        return state.activeDirectoryViewId === existing.viewId
-          ? state
-          : { activeDirectoryViewId: existing.viewId };
+        // Background open never steals focus or moves previous location.
+        if (!activate || state.activeDirectoryViewId === existing.viewId) return state;
+        return { activeDirectoryViewId: existing.viewId };
       }
       viewId = `dir-${allocateViewId()}`;
       return {
         directoryTabs: [...state.directoryTabs, { viewId, uri }],
-        viewOrder: [...state.viewOrder, { kind: 'directory' as const, viewId }],
-        activeDirectoryViewId: viewId,
+        viewOrder: [...normalizedViewOrder(state), { kind: 'directory' as const, viewId }],
+        ...(activate ? { activeDirectoryViewId: viewId } : {}),
       };
     });
-    recordForeground(get, set);
+    if (activate) recordForeground(get, set);
     return viewId;
+  },
+
+  togglePinDirectoryTab: (viewId) =>
+    set((state) => ({
+      directoryTabs: state.directoryTabs.map((tab) =>
+        tab.viewId === viewId ? { ...tab, pinned: !tab.pinned } : tab,
+      ),
+    })),
+
+  toggleLockDirectoryTab: (viewId) =>
+    set((state) => ({
+      directoryTabs: state.directoryTabs.map((tab) =>
+        tab.viewId === viewId
+          ? { ...tab, lockedRootUri: tab.lockedRootUri ? null : tab.uri }
+          : tab,
+      ),
+    })),
+
+  reopenClosedDirectoryTab: () => {
+    const state = get();
+    const last = state.closedDirectoryTabs[state.closedDirectoryTabs.length - 1];
+    if (!last) return false;
+    set({ closedDirectoryTabs: state.closedDirectoryTabs.slice(0, -1) });
+    const viewId = get().openDirectoryTab(last.uri);
+    if (last.lockedRootUri) {
+      set((s) => ({
+        directoryTabs: s.directoryTabs.map((tab) =>
+          tab.viewId === viewId ? { ...tab, lockedRootUri: last.lockedRootUri } : tab,
+        ),
+      }));
+    }
+    return true;
+  },
+
+  reorderView: (ref, toIndex) =>
+    set((state) => {
+      const order = normalizedViewOrder(state);
+      const from = order.findIndex((r) =>
+        ref.kind === 'document'
+          ? r.kind === 'document' && r.docId === ref.docId
+          : r.kind === 'directory' && r.viewId === ref.viewId,
+      );
+      if (from < 0) return state;
+      const to = Math.max(0, Math.min(order.length - 1, Math.trunc(toIndex)));
+      if (from === to) return { viewOrder: order };
+      const [moved] = order.splice(from, 1);
+      order.splice(to, 0, moved);
+      // Document tab order follows the bar for documents; directory
+      // slots stay where the user dragged them.
+      const docIds = order
+        .filter((r): r is { kind: 'document'; docId: number } => r.kind === 'document')
+        .map((r) => r.docId);
+      const tabs = [...state.tabs].sort(
+        (a, b) => docIds.indexOf(a.doc_id) - docIds.indexOf(b.doc_id),
+      );
+      return { viewOrder: order, tabs };
+    }),
+
+  setDocSource: (docUri, source) =>
+    set((state) => ({ docSources: { ...state.docSources, [docUri]: source } })),
+
+  returnToSource: (docUri) => {
+    const state = get();
+    const source = state.docSources[docUri];
+    if (!source) return false;
+    const tab = state.directoryTabs.find((t) => t.viewId === source.viewId);
+    if (!tab) return false; // source closed: never fabricate history
+    if (tab.uri !== source.uri) get().navigateDirectoryTab(tab.viewId, source.uri);
+    get().selectDirectoryTab(tab.viewId);
+    return true;
+  },
+
+  locateInExplorer: (docUri) => {
+    const parent = parentOfFileUri(docUri);
+    if (!parent) return false;
+    const viewId = get().openDirectoryTab(parent);
+    set((state) => ({
+      locateRequest: {
+        viewId,
+        key: fileDisplayName(docUri),
+        seq: (state.locateRequest?.seq ?? 0) + 1,
+      },
+    }));
+    return true;
   },
 
   selectDirectoryTab: (viewId) => {
@@ -903,7 +1054,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   closeDirectoryTab: (viewId) => {
     set((state) => {
-      if (!state.directoryTabs.some((tab) => tab.viewId === viewId)) return state;
+      const closing = state.directoryTabs.find((tab) => tab.viewId === viewId);
+      if (!closing || closing.pinned) return state;
       const directoryTabs = state.directoryTabs.filter((tab) => tab.viewId !== viewId);
       const viewOrder = state.viewOrder.filter(
         (ref) => !(ref.kind === 'directory' && ref.viewId === viewId),
@@ -914,7 +1066,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         const last = viewOrder[viewOrder.length - 1];
         activeDirectoryViewId = last?.kind === 'directory' ? last.viewId : null;
       }
-      return { directoryTabs, viewOrder, activeDirectoryViewId };
+      return {
+        directoryTabs,
+        viewOrder,
+        activeDirectoryViewId,
+        closedDirectoryTabs: [
+          ...state.closedDirectoryTabs,
+          { uri: closing.uri, lockedRootUri: closing.lockedRootUri ?? null },
+        ].slice(-20),
+      };
     });
     pruneAndRecord(get, set);
   },
@@ -954,7 +1114,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     return true;
   },
 
-  navigateDirectoryTab: (viewId, uri) =>
+  navigateDirectoryTab: (viewId, uri) => {
+    const tab = get().directoryTabs.find((t) => t.viewId === viewId);
+    if (tab?.lockedRootUri && !uri.startsWith(tab.lockedRootUri)) {
+      // Locked root: leaving it opens a new directory tab instead.
+      get().openDirectoryTab(uri);
+      return;
+    }
     set((state) =>
       state.directoryTabs.some((tab) => tab.viewId === viewId && tab.uri !== uri)
         ? {
@@ -963,7 +1129,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             ),
           }
         : state,
-    ),
+    );
+  },
 
   toggleSplit: () =>
     set((state) => {
@@ -1151,7 +1318,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       const nextTabs = [...state.tabs];
       const [moved] = nextTabs.splice(fromIndex, 1);
       nextTabs.splice(clampedTo, 0, moved);
-      return { tabs: nextTabs };
+      // Keep the unified bar order's document sequence in sync (EXP-05).
+      const docQueue = nextTabs.map((t) => t.doc_id);
+      let docIdx = 0;
+      const viewOrder = normalizedViewOrder(state).map((ref) =>
+        ref.kind === 'document'
+          ? { kind: 'document' as const, docId: docQueue[docIdx++] }
+          : ref,
+      );
+      return { tabs: nextTabs, viewOrder };
     }),
 
   setViewerState: (docId, viewState) =>

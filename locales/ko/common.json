@@ -1515,6 +1515,15 @@
     "expand": "펼치기",
     "forward": "앞으로",
     "nav_failed": "해당 폴더를 열 수 없어 원래 위치를 유지했습니다",
-    "siblings": "같은 수준 폴더"
+    "siblings": "같은 수준 폴더",
+    "locate": "OmniView에서 위치 찾기",
+    "lock_root": "루트 폴더 잠금",
+    "locked": "루트 폴더 잠김",
+    "pin_tab": "폴더 탭 고정",
+    "pinned": "고정됨",
+    "reopen_closed_directory": "닫은 폴더 다시 열기",
+    "return_to_source": "원본 폴더로 돌아가기",
+    "unlock_root": "루트 폴더 잠금 해제",
+    "unpin_tab": "고정 해제"
   }
 }

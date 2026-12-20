@@ -1515,6 +1515,15 @@
     "expand": "展開",
     "forward": "進む",
     "nav_failed": "そのフォルダーを開けませんでした。元の場所を保持しています",
-    "siblings": "同じ階層のフォルダー"
+    "siblings": "同じ階層のフォルダー",
+    "locate": "OmniView で場所を表示",
+    "lock_root": "ルートフォルダーをロック",
+    "locked": "ルートフォルダーはロック中",
+    "pin_tab": "フォルダータブを固定",
+    "pinned": "固定済み",
+    "reopen_closed_directory": "閉じたフォルダーを再度開く",
+    "return_to_source": "元のフォルダーに戻る",
+    "unlock_root": "ルートのロックを解除",
+    "unpin_tab": "固定を解除"
   }
 }

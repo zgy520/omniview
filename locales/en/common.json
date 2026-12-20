@@ -1515,6 +1515,15 @@
     "expand": "Expand",
     "forward": "Forward",
     "nav_failed": "Could not open that folder; kept your place",
-    "siblings": "Sibling folders"
+    "siblings": "Sibling folders",
+    "locate": "Locate in OmniView",
+    "lock_root": "Lock root folder",
+    "locked": "Root folder locked",
+    "pin_tab": "Pin folder tab",
+    "pinned": "Pinned",
+    "reopen_closed_directory": "Reopen Closed Folder",
+    "return_to_source": "Return to Source Folder",
+    "unlock_root": "Unlock root folder",
+    "unpin_tab": "Unpin folder tab"
   }
 }

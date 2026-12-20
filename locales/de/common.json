@@ -1515,6 +1515,15 @@
     "expand": "Aufklappen",
     "forward": "Vorwärts",
     "nav_failed": "Ordner konnte nicht geöffnet werden; Position beibehalten",
-    "siblings": "Ordner auf gleicher Ebene"
+    "siblings": "Ordner auf gleicher Ebene",
+    "locate": "In OmniView anzeigen",
+    "lock_root": "Stammordner sperren",
+    "locked": "Stammordner gesperrt",
+    "pin_tab": "Ordner-Tab anheften",
+    "pinned": "Angeheftet",
+    "reopen_closed_directory": "Geschlossenen Ordner erneut öffnen",
+    "return_to_source": "Zum Quellordner zurück",
+    "unlock_root": "Stammordner entsperren",
+    "unpin_tab": "Anheftung lösen"
   }
 }

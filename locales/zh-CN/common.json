@@ -1515,6 +1515,15 @@
     "expand": "展开",
     "forward": "前进",
     "nav_failed": "无法打开该目录，已保留原位置",
-    "siblings": "同级目录"
+    "siblings": "同级目录",
+    "locate": "在 OmniView 中定位",
+    "lock_root": "锁定根目录",
+    "locked": "根目录已锁定",
+    "pin_tab": "固定目录标签",
+    "pinned": "已固定",
+    "reopen_closed_directory": "重开已关闭目录",
+    "return_to_source": "返回来源目录",
+    "unlock_root": "取消锁定根目录",
+    "unpin_tab": "取消固定"
   }
 }

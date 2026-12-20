@@ -36,6 +36,11 @@ interface CommandPaletteProps {
   onPickDirectory?: () => void;
   /** explorer.previous_location (EXP-05a). */
   onPreviousLocation?: () => void;
+  /** explorer.return_to_source / explorer.locate (EXP-05). */
+  onReturnToSource?: () => void;
+  onLocateInExplorer?: () => void;
+  canReopenClosedDirectoryTab?: boolean;
+  onReopenClosedDirectoryTab?: () => void;
   onSelectTab: (docId: number) => void;
   onCloseActiveTab?: () => void;
   isActiveTabPinned?: boolean;
@@ -89,6 +94,10 @@ function CommandPaletteDialog({
   onPickFile,
   onPickDirectory,
   onPreviousLocation,
+  onReturnToSource,
+  onLocateInExplorer,
+  canReopenClosedDirectoryTab,
+  onReopenClosedDirectoryTab,
   onSelectTab,
   onCloseActiveTab,
   isActiveTabPinned,
@@ -156,6 +165,17 @@ function CommandPaletteDialog({
             },
           ]
         : []),
+      ...(canReopenClosedDirectoryTab && onReopenClosedDirectoryTab
+        ? [
+            {
+              id: 'explorer.reopen_closed_directory',
+              group: t('palette.group_actions'),
+              label: t('explorer.reopen_closed_directory'),
+              keywords: 'reopen closed folder directory explorer',
+              run: onReopenClosedDirectoryTab,
+            },
+          ]
+        : []),
       ...(canReopenClosedTab && onReopenClosedTab
         ? [
             {
@@ -214,6 +234,24 @@ function CommandPaletteDialog({
           label: t('explorer.previous_location'),
           keywords: 'previous location back explorer',
           run: onPreviousLocation,
+        });
+      }
+      if (onReturnToSource) {
+        out.push({
+          id: 'explorer.return_to_source',
+          group: t('palette.group_actions'),
+          label: t('explorer.return_to_source'),
+          keywords: 'return source folder directory explorer',
+          run: onReturnToSource,
+        });
+      }
+      if (onLocateInExplorer) {
+        out.push({
+          id: 'explorer.locate',
+          group: t('palette.group_actions'),
+          label: t('explorer.locate'),
+          keywords: 'locate reveal folder directory explorer',
+          run: onLocateInExplorer,
         });
       }
       }
@@ -424,6 +462,11 @@ function CommandPaletteDialog({
     themeIds,
     onPickFile,
     onPickDirectory,
+    onPreviousLocation,
+    onReturnToSource,
+    onLocateInExplorer,
+    canReopenClosedDirectoryTab,
+    onReopenClosedDirectoryTab,
     onCaptureSnapshot,
     snapshotShortcut,
     onOpenEntitlement,

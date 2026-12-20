@@ -65,7 +65,17 @@ export interface ExplorerViewProps {
   uri: string;
   locale: string;
   onNavigate: (viewId: string, uri: string) => void;
-  onOpenDocument: (uri: string) => void;
+  /** Formal open; source lets the shell offer return-to-source (EXP-05). */
+  onOpenDocument: (uri: string, source?: { viewId: string; uri: string }) => void;
+  /** Middle-click background open (EXP-05): never steals focus. */
+  onOpenBackground?: (uri: string, kind: 'directory' | 'document') => void;
+  /** Open a new directory tab (locked-root escape, EXP-05). */
+  onOpenDirectory?: (uri: string) => void;
+  /** Locked root URI; navigating outside it opens a new tab. */
+  lockedRootUri?: string | null;
+  /** explorer.locate: position key to select once loaded. */
+  locateKey?: string | null;
+  locateSeq?: number;
 }
 
 function formatSize(bytes: number | null, locale: string): string {
@@ -93,7 +103,7 @@ function formatModified(epochMs: number | null, locale: string): string {
  * Breadcrumbs + locations only: address text input stays closed per the
  * EXP-01 review until EXP-04 re-examines native input cost.
  */
-export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }: ExplorerViewProps) {
+export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, lockedRootUri, locateKey, locateSeq }: ExplorerViewProps) {
   const { t } = useTranslation('common');
   const [meta, setMeta] = useState<ExplorerSnapshotMeta | null>(null);
   const [locations, setLocations] = useState<ExplorerLocations>({ locations: [], volumes: [], volume_generation: 0 });
@@ -145,6 +155,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   /** Starts a navigation; history truncates only when the load succeeds. */
   const navigate = useCallback(
     (targetUri: string) => {
+      if (lockedRootUri && !targetUri.startsWith(lockedRootUri) && onOpenDirectory) {
+        onOpenDirectory(targetUri);
+        return;
+      }
       const next = beginNavigation(navHistoryRef.current, targetUri);
       if (!next) return;
       setNavFailed(false);
@@ -152,7 +166,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       applyNavHistory(next);
       if (targetUri !== uri) onNavigate(viewId, targetUri);
     },
-    [applyNavHistory, onNavigate, uri, viewId],
+    [applyNavHistory, onNavigate, uri, viewId, lockedRootUri, onOpenDirectory],
   );
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
@@ -785,6 +799,41 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   }, [loading, sortState, meta]);
 
 
+  // explorer.locate: select the requested position key once loaded.
+  const locateDoneSeqRef = useRef(0);
+  useEffect(() => {
+    if (!locateKey || !locateSeq || locateDoneSeqRef.current === locateSeq) return;
+    if (loading || !meta || !snapshotIdRef.current) return;
+    locateDoneSeqRef.current = locateSeq;
+    void (async () => {
+      try {
+        const located = await explorerClient.snapshotLocate(snapshotIdRef.current, locateKey, {
+          sortKey: stateRef.current.sortKey,
+          sortDesc: stateRef.current.sortDesc,
+          filterQuery: '',
+          filterKind: 'all',
+        });
+        if (located.index === null) return;
+        if (stateRef.current.filterQuery || stateRef.current.filterKind !== 'all') {
+          applyFilter('', 'all');
+        }
+        setFocusIndex(located.index);
+        anchorIndexRef.current = located.index;
+        focusKeyRef.current = locateKey;
+        applySelection(selectSingle(stateRef.current.selection, locateKey));
+        ensureRange(located.index, located.index + 1);
+        await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
+        scrollToIndex(located.index);
+        const item = itemAt(located.index);
+        if (item) schedulePreview(item, true);
+        scrollRef.current?.focus();
+      } catch {
+        /* locate is best-effort; the directory itself is open */
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locateKey, locateSeq, loading, meta]);
+
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -878,9 +927,29 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       }
       if (!itemUri) return;
       if (item.kind === 'directory' || item.kind === 'volume') navigateRef.current(itemUri);
-      else onOpenDocument(itemUri);
+      else onOpenDocument(itemUri, { viewId, uri });
     },
-    [onNavigate, onOpenDocument, viewId],
+    [onOpenDocument, viewId, uri],
+  );
+
+  /** Middle-click: background tab, previous location untouched. */
+  const openItemBackground = useCallback(
+    async (item: ExplorerItem) => {
+      if (!onOpenBackground) return;
+      let itemUri = item.uri;
+      if (!itemUri && snapshotIdRef.current) {
+        const resolved = await explorerClient
+          .snapshotResolve(snapshotIdRef.current, item.name)
+          .catch(() => null);
+        itemUri = resolved?.item?.uri ?? null;
+      }
+      if (!itemUri) return;
+      onOpenBackground(
+        itemUri,
+        item.kind === 'directory' || item.kind === 'volume' ? 'directory' : 'document',
+      );
+    },
+    [onOpenBackground],
   );
 
   const changeSort = useCallback(
@@ -1163,6 +1232,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         data-testid="explorer-item"
         data-focused={index === focusIndex || undefined}
         onClick={(e) => onRowClick(index, item, e)}
+        onMouseDown={(e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            void openItemBackground(item);
+          }
+        }}
         onDoubleClick={() => void openItem(item)}
         className={`absolute inset-x-0 flex min-w-0 cursor-default items-center gap-2 px-3 ${
           selected ? 'bg-[var(--ov-accent-soft)]' : ''
@@ -1756,7 +1831,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
                       <Viewer
                         key={previewDoc.doc_id}
                         tab={previewDoc}
-                        onOpenUri={(uri) => onOpenDocument(uri)}
+                        onOpenUri={(docUri) => onOpenDocument(docUri, { viewId, uri })}
                         onCloseTab={() => closePreviewDoc()}
                       />
                     </ViewerHostModeProvider>

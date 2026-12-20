@@ -168,6 +168,10 @@ export function App() {
   const directoryTabs = useAppStore((s) => s.directoryTabs);
   const activeDirectoryViewId = useAppStore((s) => s.activeDirectoryViewId);
   const hasPreviousLocation = useAppStore((s) => s.previousLocation.previous !== null);
+  const viewOrder = useAppStore((s) => s.viewOrder);
+  const locateRequest = useAppStore((s) => s.locateRequest);
+  const closedDirectoryTabs = useAppStore((s) => s.closedDirectoryTabs);
+  const docSources = useAppStore((s) => s.docSources);
   const activeDirectoryTab =
     directoryTabs.find((tab) => tab.viewId === activeDirectoryViewId) ?? null;
   const activeDocId = useAppStore((s) => s.activeDocId);
@@ -251,6 +255,13 @@ export function App() {
     closeDirectoryTab,
     navigateDirectoryTab,
     goPreviousLocation,
+    togglePinDirectoryTab,
+    toggleLockDirectoryTab,
+    reopenClosedDirectoryTab,
+    reorderView,
+    setDocSource,
+    returnToSource,
+    locateInExplorer,
   } = useAppStore.getState();
 
   const activeTab = tabs.find((tab) => tab.doc_id === activeDocId) ?? null;
@@ -3205,6 +3216,35 @@ export function App() {
                 </span>
               </button>
 
+              {focusedTab && !activeDirectoryTab && docSources[focusedTab.uri] && (
+                <button
+                  type="button"
+                  data-testid="shell-return-to-source-btn"
+                  title={t('explorer.return_to_source')}
+                  aria-label={t('explorer.return_to_source')}
+                  onClick={() => returnToSource(focusedTab.uri)}
+                  className="ov-btn-ghost"
+                >
+                  <span aria-hidden="true" className="font-mono text-[11px] leading-none">
+                    ⌂
+                  </span>
+                </button>
+              )}
+              {focusedTab && !activeDirectoryTab && isDirectoryUri(focusedTab.uri) === false && focusedTab.uri.startsWith('file:') && (
+                <button
+                  type="button"
+                  data-testid="shell-locate-btn"
+                  title={t('explorer.locate')}
+                  aria-label={t('explorer.locate')}
+                  onClick={() => locateInExplorer(focusedTab.uri)}
+                  className="ov-btn-ghost"
+                >
+                  <span aria-hidden="true" className="font-mono text-[11px] leading-none">
+                    ◎
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 data-testid="shell-command-palette-btn"
@@ -3288,6 +3328,10 @@ export function App() {
             activeDocId={activeDirectoryTab ? null : focusedDocId}
             directoryTabs={directoryTabs}
             activeDirectoryViewId={activeDirectoryViewId}
+            viewOrder={viewOrder}
+            onReorderView={reorderView}
+            onTogglePinDirectoryTab={togglePinDirectoryTab}
+            onToggleLockDirectoryTab={toggleLockDirectoryTab}
             onSelectDirectoryTab={selectDirectoryTab}
             onCloseDirectoryTab={(viewId) => {
               clearExplorerSessions(viewId, (evicted) => {
@@ -3350,7 +3394,22 @@ export function App() {
             uri={activeDirectoryTab.uri}
             locale={locale}
             onNavigate={navigateDirectoryTab}
-            onOpenDocument={(uri) => void handleOpenUri(uri)}
+            lockedRootUri={activeDirectoryTab.lockedRootUri ?? null}
+            onOpenDirectory={(uri) => openDirectoryTab(uri)}
+            locateKey={
+              locateRequest?.viewId === activeDirectoryTab.viewId ? locateRequest.key : null
+            }
+            locateSeq={
+              locateRequest?.viewId === activeDirectoryTab.viewId ? locateRequest.seq : 0
+            }
+            onOpenBackground={(uri, kind) => {
+              if (kind === 'directory') openDirectoryTab(uri, { activate: false });
+              else void openUriInternal(uri, { activate: false });
+            }}
+            onOpenDocument={(uri, source) => {
+              if (source) setDocSource(uri, source);
+              void handleOpenUri(uri);
+            }}
           />
         ) : activeTab && !secondaryTab &&
           hibernatedDocIds.includes(activeTab.doc_id) &&
@@ -3605,6 +3664,18 @@ export function App() {
         onPickFile={() => void handlePickFiles()}
         onPickDirectory={() => void handlePickDirectory()}
         onPreviousLocation={() => goPreviousLocation()}
+        onReturnToSource={
+          focusedTab && docSources[focusedTab.uri]
+            ? () => returnToSource(focusedTab.uri)
+            : undefined
+        }
+        onLocateInExplorer={
+          focusedTab && focusedTab.uri.startsWith('file:')
+            ? () => locateInExplorer(focusedTab.uri)
+            : undefined
+        }
+        canReopenClosedDirectoryTab={closedDirectoryTabs.length > 0}
+        onReopenClosedDirectoryTab={() => reopenClosedDirectoryTab()}
         onSelectTab={selectTab}
         onCloseActiveTab={focusedTab && !pinnedDocIds.includes(focusedTab.doc_id)
           ? () => void handleCloseTab(focusedTab.doc_id) : undefined}

@@ -11,8 +11,8 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileTypeBadgeIcon, IconClose, IconFolderOpen, IconPin } from './Icons';
-import type { DirectoryTab } from '../store/appStore';
-import { directoryDisplayName } from './explorer/directoryUri';
+import { normalizedViewOrder, type DirectoryTab, type ViewRef } from '../store/appStore';
+import { directoryTabLabel } from './explorer/directoryUri';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { duplicateInstanceIndex } from '../store/appStore';
@@ -51,6 +51,11 @@ interface OpenTabsBarProps {
   activeDirectoryViewId?: string | null;
   onSelectDirectoryTab?: (viewId: string) => void;
   onCloseDirectoryTab?: (viewId: string) => void;
+  /** EXP-05 unified open order across documents and directories. */
+  viewOrder?: ViewRef[];
+  onReorderView?: (ref: ViewRef, toIndex: number) => void;
+  onTogglePinDirectoryTab?: (viewId: string) => void;
+  onToggleLockDirectoryTab?: (viewId: string) => void;
 }
 
 interface OverflowMetrics {
@@ -95,7 +100,19 @@ export function OpenTabsBar({
   activeDirectoryViewId = null,
   onSelectDirectoryTab,
   onCloseDirectoryTab,
+  viewOrder = [],
+  onReorderView,
+  onTogglePinDirectoryTab,
+  onToggleLockDirectoryTab,
 }: OpenTabsBarProps) {
+  const [dirMenuViewId, setDirMenuViewId] = useState<string | null>(null);
+  const barOrder = normalizedViewOrder({ tabs, directoryTabs, viewOrder });
+  const orderOf = (ref: ViewRef) =>
+    barOrder.findIndex((r) =>
+      ref.kind === 'document'
+        ? r.kind === 'document' && r.docId === ref.docId
+        : r.kind === 'directory' && r.viewId === ref.viewId,
+    );
   const { t } = useTranslation('common');
   const stripRef = useRef<HTMLDivElement | null>(null);
   const tabElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -551,7 +568,7 @@ export function OpenTabsBar({
           className={`ov-tab-strip flex h-full min-w-0 flex-1 items-end overflow-x-auto ${
             dragUi ? 'ov-tab-strip-dragging' : ''
           }`}
-          aria-label={t('app_shell.tabs_all_open', { count: tabs.length })}
+          aria-label={t('app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}
         >
           {tabMetaList.map(({ tab, loc }, index) => {
             const isActive = tab.doc_id === activeDocId;
@@ -575,6 +592,7 @@ export function OpenTabsBar({
                 data-pinned={isPinned ? 'true' : undefined}
                 data-wake-error={hasWakeError ? 'true' : undefined}
                 data-dragging={isDragging ? 'true' : undefined}
+                style={{ order: orderOf({ kind: 'document', docId: tab.doc_id }) }}
                 onPointerDown={(e) => handleTabPointerDown(e, tab.doc_id, index)}
                 onClick={(e) => {
                   if (e.target === e.currentTarget) {
@@ -658,13 +676,48 @@ export function OpenTabsBar({
           })}
           {directoryTabs.map((dirTab) => {
             const isActive = dirTab.viewId === activeDirectoryViewId;
-            const label = directoryDisplayName(dirTab.uri) || t('explorer.directory');
+            const label =
+              directoryTabLabel(dirTab.uri, directoryTabs.map((d) => d.uri)) ||
+              t('explorer.directory');
             return (
               <div
                 key={dirTab.viewId}
                 data-testid={`directory-tab-${dirTab.viewId}`}
                 data-active={isActive ? 'true' : 'false'}
-                className={`group ov-tab ${isActive ? 'ov-tab-active' : ''}`}
+                data-pinned={dirTab.pinned ? 'true' : undefined}
+                data-locked={dirTab.lockedRootUri ? 'true' : undefined}
+                style={{ order: orderOf({ kind: 'directory', viewId: dirTab.viewId }) }}
+                draggable={Boolean(onReorderView)}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('text/x-omniview-directory-tab', dirTab.viewId);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('text/x-omniview-directory-tab')) {
+                    e.preventDefault();
+                  }
+                }}
+                onDrop={(e) => {
+                  const dragged = e.dataTransfer.getData('text/x-omniview-directory-tab');
+                  if (dragged && dragged !== dirTab.viewId) {
+                    e.preventDefault();
+                    onReorderView?.(
+                      { kind: 'directory', viewId: dragged },
+                      orderOf({ kind: 'directory', viewId: dirTab.viewId }),
+                    );
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setDirMenuViewId(dirMenuViewId === dirTab.viewId ? null : dirTab.viewId);
+                }}
+                onMouseDown={(e) => {
+                  if (e.button === 1 && !dirTab.pinned) {
+                    e.preventDefault();
+                    onCloseDirectoryTab?.(dirTab.viewId);
+                  }
+                }}
+                className={`group ov-tab relative ${isActive ? 'ov-tab-active' : ''}`}
               >
                 <button
                   type="button"
@@ -677,21 +730,80 @@ export function OpenTabsBar({
                 >
                   <IconFolderOpen size={13} className="shrink-0" />
                   <span className="min-w-0 truncate">{label}</span>
+                  {dirTab.lockedRootUri && (
+                    <span aria-label={t('explorer.locked')} className="shrink-0 text-[10px]">
+                      🔒
+                    </span>
+                  )}
                 </button>
-                <button
-                  type="button"
-                  data-tab-no-drag="true"
-                  aria-label={t('explorer.close_tab')}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCloseDirectoryTab?.(dirTab.viewId);
-                  }}
-                  className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 ${
-                    isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
-                  }`}
-                >
-                  <IconClose size={10} />
-                </button>
+                {dirTab.pinned ? (
+                  <span
+                    data-testid={`directory-tab-pin-${dirTab.viewId}`}
+                    aria-label={t('explorer.pinned')}
+                    title={t('explorer.pinned')}
+                    className="me-1.5 inline-flex shrink-0 items-center justify-center p-1 text-[var(--ov-accent)]"
+                  >
+                    <IconPin size={10} />
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    data-tab-no-drag="true"
+                    aria-label={t('explorer.close_tab')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseDirectoryTab?.(dirTab.viewId);
+                    }}
+                    className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 ${
+                      isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
+                    }`}
+                  >
+                    <IconClose size={10} />
+                  </button>
+                )}
+                {dirMenuViewId === dirTab.viewId && (
+                  <div
+                    role="menu"
+                    data-testid={`directory-tab-menu-${dirTab.viewId}`}
+                    className="ov-popover absolute start-0 top-full z-40 flex w-48 flex-col rounded-lg p-1 text-xs"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ov-menu-item"
+                      onClick={() => {
+                        onTogglePinDirectoryTab?.(dirTab.viewId);
+                        setDirMenuViewId(null);
+                      }}
+                    >
+                      {t(dirTab.pinned ? 'explorer.unpin_tab' : 'explorer.pin_tab')}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ov-menu-item"
+                      onClick={() => {
+                        onToggleLockDirectoryTab?.(dirTab.viewId);
+                        setDirMenuViewId(null);
+                      }}
+                    >
+                      {t(dirTab.lockedRootUri ? 'explorer.unlock_root' : 'explorer.lock_root')}
+                    </button>
+                    {!dirTab.pinned && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ov-menu-item"
+                        onClick={() => {
+                          onCloseDirectoryTab?.(dirTab.viewId);
+                          setDirMenuViewId(null);
+                        }}
+                      >
+                        {t('explorer.close_tab')}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -745,13 +857,13 @@ export function OpenTabsBar({
         </button>
       )}
 
-      {tabs.length > 1 && (
+      {tabs.length + directoryTabs.length > 1 && (
         <div ref={tabMenuWrapRef} className="relative my-auto shrink-0">
           <button
             type="button"
             data-testid="tab-list-menu-btn"
-            aria-label={t('app_shell.tabs_all_open', { count: tabs.length })}
-            title={t('app_shell.tabs_all_open', { count: tabs.length })}
+            aria-label={t('app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}
+            title={t('app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}
             aria-expanded={tabMenuOpen}
             aria-haspopup="dialog"
             onClick={onToggleTabMenu}
@@ -759,19 +871,19 @@ export function OpenTabsBar({
               tabMenuOpen || hasOverflow ? 'text-[var(--ov-fg)]' : ''
             }`}
           >
-            <span className="ov-num">{tabs.length}</span>
+            <span className="ov-num">{tabs.length + directoryTabs.length}</span>
             <span className="text-[10px] opacity-75">▾</span>
           </button>
 
           {tabMenuOpen && (
             <div
               role="dialog"
-              aria-label={t('app_shell.tabs_all_open', { count: tabs.length })}
+              aria-label={t('app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}
               data-testid="tab-overflow-popover"
               className="ov-popover absolute end-0 top-full z-40 mt-1 flex w-72 flex-col rounded-lg p-1.5 text-xs"
             >
               <div className="flex items-center justify-between px-2 pb-1 text-[11px] font-semibold text-[var(--ov-muted)]">
-                <span>{t('app_shell.tabs_all_open', { count: tabs.length })}</span>
+                <span>{t('app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}</span>
               </div>
 
               {tabs.length >= 5 && (
@@ -798,6 +910,50 @@ export function OpenTabsBar({
               )}
 
               <div className="flex max-h-72 flex-col gap-0.5 overflow-y-auto">
+                {directoryTabs
+                  .filter((dirTab) =>
+                    directoryTabLabel(dirTab.uri, directoryTabs.map((d) => d.uri))
+                      .toLowerCase()
+                      .includes(filterText.toLowerCase()),
+                  )
+                  .map((dirTab) => (
+                    <div
+                      key={dirTab.viewId}
+                      data-testid={`tab-list-directory-${dirTab.viewId}`}
+                      className="group flex items-center rounded transition-colors hover:bg-[var(--ov-popover-hover)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectDirectoryTab?.(dirTab.viewId);
+                          onCloseTabMenu();
+                        }}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2 py-1 text-start"
+                      >
+                        <IconFolderOpen size={13} className="shrink-0" />
+                        <span className="min-w-0 flex-1 truncate text-xs">
+                          {directoryTabLabel(dirTab.uri, directoryTabs.map((d) => d.uri)) ||
+                            t('explorer.directory')}
+                        </span>
+                        {dirTab.viewId === activeDirectoryViewId && (
+                          <span className="shrink-0 text-[11px] font-semibold opacity-80">✓</span>
+                        )}
+                      </button>
+                      {!dirTab.pinned && (
+                        <button
+                          type="button"
+                          aria-label={t('explorer.close_tab')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCloseDirectoryTab?.(dirTab.viewId);
+                          }}
+                          className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] focus-visible:opacity-100 group-hover:opacity-100"
+                        >
+                          <IconClose size={10} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
                 {filteredTabs.length === 0 ? (
                   <div className="px-2 py-3 text-center text-[11px] text-[var(--ov-muted)]">
                     {t('app_shell.tabs_no_match')}
