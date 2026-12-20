@@ -28,6 +28,13 @@ fn asset_error_response(err: &AppError) -> Response<Vec<u8>> {
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
+/// Sanitized SVG is inert markup, but serve it sandboxed anyway: if an
+/// asset URL is ever navigated to as a document instead of loaded via
+/// `<img>`, no script or external resource may run/load from it.
+fn svg_asset_csp(mime: &str) -> Option<&'static str> {
+    (mime == "image/svg+xml").then_some("default-src 'none'; sandbox")
+}
+
 fn is_internal_only_asset_path(path: &str) -> bool {
     let trimmed = path.trim_start_matches('/');
     let mut segs = trimmed.split('/');
@@ -129,13 +136,21 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     let engine = Arc::clone(&ctx.app_handle().state::<AppState>().engine);
     tauri::async_runtime::spawn_blocking(move || {
         let resp = match engine.read_asset_uri(&path, query.as_deref()) {
-            Some(Ok(asset)) => Response::builder()
-                .status(200)
-                .header("Content-Type", asset.mime)
-                .header("Access-Control-Allow-Origin", "*")
-                .header("Cache-Control", cache_control)
-                .body(asset.bytes.to_vec())
-                .unwrap_or_else(|_| Response::new(Vec::new())),
+            Some(Ok(asset)) => {
+                let mut builder = Response::builder()
+                    .status(200)
+                    .header("Content-Type", asset.mime)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Cache-Control", cache_control);
+                if let Some(csp) = svg_asset_csp(asset.mime) {
+                    builder = builder
+                        .header("Content-Security-Policy", csp)
+                        .header("X-Content-Type-Options", "nosniff");
+                }
+                builder
+                    .body(asset.bytes.to_vec())
+                    .unwrap_or_else(|_| Response::new(Vec::new()))
+            }
             Some(Err(err)) => asset_error_response(&err),
             None => empty_404(),
         };
@@ -257,7 +272,7 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
 mod tests {
     use super::{
         asset_cache_control, asset_error_response, epub_cache_control, is_internal_only_asset_path,
-        parse_byte_range, parse_remote_image_query,
+        parse_byte_range, parse_remote_image_query, svg_asset_csp,
     };
     use omniview_core::AppError;
 
@@ -270,6 +285,16 @@ mod tests {
         assert!(!is_internal_only_asset_path("/pdf/1/page/0"));
         assert!(!is_internal_only_asset_path("/image/1/full"));
         assert!(!is_internal_only_asset_path("/pdf//attachment/0"));
+    }
+
+    #[test]
+    fn svg_assets_are_served_sandboxed() {
+        assert_eq!(
+            svg_asset_csp("image/svg+xml"),
+            Some("default-src 'none'; sandbox")
+        );
+        assert_eq!(svg_asset_csp("image/png"), None);
+        assert_eq!(svg_asset_csp("text/html"), None);
     }
 
     #[test]

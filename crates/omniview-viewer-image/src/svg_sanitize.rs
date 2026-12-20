@@ -4,6 +4,7 @@ use roxmltree::{Document, Node};
 use std::borrow::Cow;
 
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 const MAX_SVG_NODES: usize = 200_000;
 const MAX_SVG_DEPTH: usize = 128;
 
@@ -145,7 +146,6 @@ fn is_allowed_svg_attr(attr_lower: &str) -> bool {
             | "vector-effect"
             | "shape-rendering"
             | "mix-blend-mode"
-            | "xml:space"
             | "href"
     )
 }
@@ -191,6 +191,56 @@ fn is_allowed_css_property(prop_lower: &str) -> bool {
             | "vector-effect"
             | "shape-rendering"
     )
+}
+
+/// Canonical SVG spelling for an allowlisted tag. XML element names are
+/// case-sensitive, so re-emitting an upper-case variant (`<RECT>`) would
+/// produce a document the WebView renders as unknown elements (blank).
+fn canonical_svg_tag(tag_lower: &str) -> &str {
+    match tag_lower {
+        "textpath" => "textPath",
+        "lineargradient" => "linearGradient",
+        "radialgradient" => "radialGradient",
+        "clippath" => "clipPath",
+        "fegaussianblur" => "feGaussianBlur",
+        "feoffset" => "feOffset",
+        "feblend" => "feBlend",
+        "fecolormatrix" => "feColorMatrix",
+        "fecomposite" => "feComposite",
+        "feflood" => "feFlood",
+        "femerge" => "feMerge",
+        "femergenode" => "feMergeNode",
+        "fedropshadow" => "feDropShadow",
+        other => other,
+    }
+}
+
+/// Canonical SVG spelling for an allowlisted attribute (see
+/// [`canonical_svg_tag`]); `viewbox` in particular is inert in XML SVG.
+fn canonical_svg_attr(attr_lower: &str) -> &str {
+    match attr_lower {
+        "viewbox" => "viewBox",
+        "preserveaspectratio" => "preserveAspectRatio",
+        "gradientunits" => "gradientUnits",
+        "gradienttransform" => "gradientTransform",
+        "spreadmethod" => "spreadMethod",
+        "clippathunits" => "clipPathUnits",
+        "maskunits" => "maskUnits",
+        "maskcontentunits" => "maskContentUnits",
+        "patternunits" => "patternUnits",
+        "patterncontentunits" => "patternContentUnits",
+        "patterntransform" => "patternTransform",
+        "filterunits" => "filterUnits",
+        "primitiveunits" => "primitiveUnits",
+        "stddeviation" => "stdDeviation",
+        "markerwidth" => "markerWidth",
+        "markerheight" => "markerHeight",
+        "refx" => "refX",
+        "refy" => "refY",
+        "markerunits" => "markerUnits",
+        "startoffset" => "startOffset",
+        other => other,
+    }
 }
 
 /// Sanitizes SVG markup via strict allowlist XML DOM parsing (`roxmltree`).
@@ -286,7 +336,9 @@ fn check_svg_nesting_depth(text: &str) -> Result<(), AppError> {
 ///
 /// A DTD that declares `<!ENTITY` is left in place and therefore stays rejected by the
 /// parser: entity expansion is the mechanism behind XXE and "billion laughs" payloads.
-fn strip_harmless_doctype(text: &str) -> Cow<'_, str> {
+/// Byte range of a prolog `<!DOCTYPE ...>` declaration, if one is present
+/// and well-formed enough to delimit.
+fn find_prolog_doctype(text: &str) -> Option<(usize, usize)> {
     const KEYWORD: &[u8] = b"<!doctype";
     let bytes = text.as_bytes();
 
@@ -298,29 +350,22 @@ fn strip_harmless_doctype(text: &str) -> Cow<'_, str> {
         }
         let rest = &bytes[pos..];
         if rest.starts_with(b"<?") {
-            match text[pos..].find("?>") {
-                Some(end) => pos += end + 2,
-                None => return Cow::Borrowed(text),
-            }
+            pos += text[pos..].find("?>")? + 2;
         } else if rest.starts_with(b"<!--") {
-            match text[pos..].find("-->") {
-                Some(end) => pos += end + 3,
-                None => return Cow::Borrowed(text),
-            }
+            pos += text[pos..].find("-->")? + 3;
         } else if rest.len() > KEYWORD.len()
             && rest[..KEYWORD.len()].eq_ignore_ascii_case(KEYWORD)
             && rest[KEYWORD.len()].is_ascii_whitespace()
         {
             break pos;
         } else {
-            return Cow::Borrowed(text);
+            return None;
         }
     };
 
     // The declaration ends at the first `>` outside quotes and outside `[...]`.
     let mut quote: Option<u8> = None;
     let mut bracket_depth = 0usize;
-    let mut end: Option<usize> = None;
     for (idx, &b) in bytes.iter().enumerate().skip(start + KEYWORD.len()) {
         if let Some(q) = quote {
             if b == q {
@@ -332,14 +377,15 @@ fn strip_harmless_doctype(text: &str) -> Cow<'_, str> {
             b'"' | b'\'' => quote = Some(b),
             b'[' => bracket_depth += 1,
             b']' => bracket_depth = bracket_depth.saturating_sub(1),
-            b'>' if bracket_depth == 0 => {
-                end = Some(idx + 1);
-                break;
-            }
+            b'>' if bracket_depth == 0 => return Some((start, idx + 1)),
             _ => {}
         }
     }
-    let Some(end) = end else {
+    None
+}
+
+fn strip_harmless_doctype(text: &str) -> Cow<'_, str> {
+    let Some((start, end)) = find_prolog_doctype(text) else {
         return Cow::Borrowed(text);
     };
     if text[start..end].to_ascii_lowercase().contains("<!entity") {
@@ -354,11 +400,30 @@ fn strip_harmless_doctype(text: &str) -> Cow<'_, str> {
 
 pub fn sanitize_svg(raw: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
     let decoded = decode_svg_text(raw)?;
+    // Entity-declaring DTDs (typical of Illustrator exports that define
+    // namespace/colour entities) are a supported-format boundary, not file
+    // corruption: report them as unsupported so the UI does not tell the
+    // user a valid file is damaged. Nothing is expanded or fetched.
+    if let Some((start, end)) = find_prolog_doctype(&decoded) {
+        if decoded[start..end]
+            .to_ascii_lowercase()
+            .contains("<!entity")
+        {
+            return Err(AppError::unsupported_format());
+        }
+    }
     let text = strip_harmless_doctype(&decoded);
     check_svg_nesting_depth(&text)?;
 
-    let doc = Document::parse(&text)
-        .map_err(|e| AppError::corrupted_document(format!("malformed SVG XML: {e}")))?;
+    let doc = Document::parse(&text).map_err(|e| {
+        // An entity reference with no (permitted) declaration is the same
+        // boundary as above, not corruption.
+        if e.to_string().to_ascii_lowercase().contains("entity") {
+            AppError::unsupported_format()
+        } else {
+            AppError::corrupted_document(format!("malformed SVG XML: {e}"))
+        }
+    })?;
     let root = doc.root_element();
     if !root.tag_name().name().eq_ignore_ascii_case("svg") {
         return Err(AppError::corrupted_document("missing <svg> root element"));
@@ -397,11 +462,11 @@ fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool, dept
         return;
     }
 
-    let tag_name = node.tag_name().name();
-    let tag_lower = tag_name.to_ascii_lowercase();
+    let tag_lower = node.tag_name().name().to_ascii_lowercase();
     if !is_allowed_svg_tag(&tag_lower) {
         return;
     }
+    let tag_name = canonical_svg_tag(&tag_lower);
 
     out.push('<');
     out.push_str(tag_name);
@@ -433,21 +498,22 @@ fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool, dept
         }
     }
 
+    let mut emitted_attrs: Vec<String> = Vec::new();
     for attr in node.attributes() {
-        let attr_local = attr.name();
-        let attr_lower = attr_local.to_ascii_lowercase();
-        let is_xlink_attr = attr.namespace() == Some(XLINK_NS);
-        if is_xlink_attr && attr_lower != "href" {
-            continue;
-        }
-        if !is_allowed_svg_attr(&attr_lower) {
-            continue;
-        }
-        let full_attr_name = if is_xlink_attr {
-            format!("xlink:{attr_local}")
-        } else {
-            attr_local.to_string()
+        let attr_lower = attr.name().to_ascii_lowercase();
+        // Only unqualified attributes, `xlink:href` and `xml:space` survive.
+        // Flattening a foreign-namespace attribute to its local name could
+        // emit duplicate attributes (invalid XML, blank render) or smuggle
+        // a second value past the checks below.
+        let full_attr_name = match attr.namespace() {
+            None if is_allowed_svg_attr(&attr_lower) => canonical_svg_attr(&attr_lower).to_string(),
+            Some(XLINK_NS) if attr_lower == "href" => "xlink:href".to_string(),
+            Some(XML_NS) if attr_lower == "space" => "xml:space".to_string(),
+            _ => continue,
         };
+        if emitted_attrs.contains(&full_attr_name) {
+            continue;
+        }
 
         let sanitized_value = if attr_lower == "href" {
             let allow_data_raster = tag_lower == "image";
@@ -468,6 +534,7 @@ fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool, dept
             safe_val
         };
 
+        emitted_attrs.push(full_attr_name.clone());
         out.push(' ');
         out.push_str(&full_attr_name);
         out.push_str("=\"");
@@ -525,13 +592,29 @@ fn sanitize_href_value(raw: &str, allow_data_raster: bool) -> Option<String> {
             .filter(|c| !c.is_whitespace() && !c.is_control())
             .collect();
         let lower = compact.to_ascii_lowercase();
-        if lower.starts_with("data:image/png;")
-            || lower.starts_with("data:image/jpeg;")
-            || lower.starts_with("data:image/jpg;")
-            || lower.starts_with("data:image/webp;")
-            || lower.starts_with("data:image/gif;")
-        {
-            return Some(compact);
+        // Base64 raster payloads only: a non-base64 `data:image/png,...`
+        // body could carry markup the WebView might sniff as SVG.
+        for prefix in [
+            "data:image/png;base64,",
+            "data:image/jpeg;base64,",
+            "data:image/jpg;base64,",
+            "data:image/webp;base64,",
+            "data:image/gif;base64,",
+        ] {
+            if lower.starts_with(prefix) {
+                let payload = &compact[prefix.len()..];
+                let padding = payload.len() - payload.trim_end_matches('=').len();
+                let body = &payload[..payload.len() - padding];
+                if !body.is_empty()
+                    && padding <= 2
+                    && body
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+                {
+                    return Some(compact);
+                }
+                return None;
+            }
         }
     }
     None
@@ -982,8 +1065,132 @@ mod tests {
                 matches!(strip_harmless_doctype(payload), Cow::Borrowed(_)),
                 "entity-declaring DTD must be left for the parser to reject"
             );
-            assert!(sanitize_svg(payload.as_bytes()).is_err(), "{payload}");
+            // A valid-but-entity-bearing file is unsupported, not corrupted:
+            // the UI must not tell the user their Illustrator export is damaged.
+            let err = sanitize_svg(payload.as_bytes()).expect_err("entity DTD rejected");
+            assert_eq!(
+                err.code,
+                omniview_core::ErrorCode::UnsupportedFormat,
+                "{payload}"
+            );
         }
+        // An entity reference with no declaration is the same boundary.
+        let err = sanitize_svg(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:i="&ns_ai;" width="10" height="10"><rect fill="&brand;" width="5" height="5"/></svg>"##,
+        )
+        .expect_err("undeclared entity rejected");
+        assert_eq!(err.code, omniview_core::ErrorCode::UnsupportedFormat);
+    }
+
+    #[test]
+    fn illustrator_export_without_entities_opens_and_drops_metadata() {
+        // Typical entity-free Illustrator output: generator comment, public
+        // DOCTYPE, Adobe namespaces, RDF metadata, entity-free gradient refs.
+        let doc = concat!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
+            "<!-- Generator: Adobe Illustrator 28.0.0, SVG Export Plug-In -->\n",
+            "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" ",
+            "\"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" ",
+            "xmlns:xlink=\"http://www.w3.org/1999/xlink\" ",
+            "xmlns:i=\"http://ns.adobe.com/AdobeIllustrator/10.0/\" ",
+            "width=\"100px\" height=\"50px\" viewBox=\"0 0 100 50\">",
+            "<metadata><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+            "<rdf:Description rdf:about=\"\"/></rdf:RDF></metadata>",
+            "<defs><linearGradient id=\"g\" gradientUnits=\"userSpaceOnUse\">",
+            "<stop offset=\"0\" stop-color=\"#3366CC\"/></linearGradient></defs>",
+            "<rect i:layer=\"yes\" fill=\"url(#g)\" width=\"100\" height=\"50\"/>",
+            "</svg>",
+        );
+        let (clean, w, h) = sanitize_svg(doc.as_bytes()).expect("illustrator svg opens");
+        assert_eq!((w, h), (100, 50));
+        let clean = String::from_utf8(clean).unwrap();
+        assert!(clean.contains("fill=\"url(#g)\""), "{clean}");
+        assert!(clean.contains("linearGradient"), "{clean}");
+        assert!(!clean.to_ascii_lowercase().contains("metadata"), "{clean}");
+        assert!(!clean.contains("i:layer"), "{clean}");
+        assert!(!clean.to_ascii_lowercase().contains("doctype"), "{clean}");
+    }
+
+    #[test]
+    fn blocks_external_references_in_every_channel() {
+        let dirty = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10">
+            <style>@font-face { font-family: X; src: url(https://evil.example/f.woff2); }
+                   @import 'https://evil.example/x.css';
+                   .a { fill: url(file:///etc/passwd); stroke: #111; }</style>
+            <image href="//evil.example/track.png" width="5" height="5"/>
+            <image href="file:///c:/secret.png" width="5" height="5"/>
+            <image href="data:image/png,%3Csvg%20onload%3Dalert(1)%3E" width="5" height="5"/>
+            <image href="data:image/png;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+" width="5" height="5"/>
+            <use href="sprite.svg#icon" width="5" height="5"/>
+            <rect class="a" clip-path="url(https://evil.example/c.svg#c)" width="5" height="5"/>
+        </svg>"##;
+        let (clean, _, _) = sanitize_svg(dirty).expect("sanitize");
+        let lower = String::from_utf8(clean).unwrap().to_ascii_lowercase();
+        assert!(!lower.contains("evil.example"), "{lower}");
+        assert!(!lower.contains("file://"), "{lower}");
+        assert!(!lower.contains("@font-face"), "{lower}");
+        assert!(!lower.contains("@import"), "{lower}");
+        assert!(!lower.contains("sprite.svg"), "{lower}");
+        // Non-base64 data payloads are dropped; a base64 raster payload is
+        // retained verbatim (inert as an <img> raster, never sniffed markup).
+        assert!(!lower.contains("%3csvg"), "{lower}");
+        assert!(
+            lower.contains("data:image/png;base64,phn2zybvbmxvy"),
+            "{lower}"
+        );
+        assert!(lower.contains("stroke: #111"), "{lower}");
+    }
+
+    #[test]
+    fn foreign_namespace_attrs_cannot_duplicate_or_flatten() {
+        let dirty = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:foo="http://evil.example/ns" width="10" height="10">
+            <rect fill="#111111" foo:fill="#222222" foo:href="https://evil.example/x" width="5" height="5"/>
+            <text xml:space="preserve" foo:space="default">x</text>
+        </svg>"##;
+        let (clean, _, _) = sanitize_svg(dirty).expect("sanitize");
+        let clean = String::from_utf8(clean).unwrap();
+        assert_eq!(clean.matches("fill=").count(), 1, "{clean}");
+        assert!(clean.contains("fill=\"#111111\""), "{clean}");
+        assert!(!clean.contains("evil.example"), "{clean}");
+        assert!(clean.contains("xml:space=\"preserve\""), "{clean}");
+        // Output must stay well-formed XML.
+        assert!(Document::parse(&clean).is_ok(), "{clean}");
+    }
+
+    #[test]
+    fn canonicalizes_tag_and_attribute_case() {
+        let dirty = br##"<SVG xmlns="http://www.w3.org/2000/svg" WIDTH="40" HEIGHT="30" viewbox="0 0 40 30"><DEFS><LINEARGRADIENT ID="g" GRADIENTUNITS="userSpaceOnUse"><STOP offset="0" stop-color="#111"/></LINEARGRADIENT></DEFS><RECT fill="url(#g)" width="40" height="30"/></SVG>"##;
+        let (clean, w, h) = sanitize_svg(dirty).expect("sanitize");
+        assert_eq!((w, h), (40, 30));
+        let clean = String::from_utf8(clean).unwrap();
+        assert!(clean.starts_with("<svg "), "{clean}");
+        assert!(clean.contains("viewBox=\"0 0 40 30\""), "{clean}");
+        assert!(clean.contains("<linearGradient"), "{clean}");
+        assert!(clean.contains("gradientUnits="), "{clean}");
+        assert!(clean.contains("<rect"), "{clean}");
+    }
+
+    #[test]
+    fn rejects_node_floods_and_malformed_xml() {
+        let mut flood =
+            String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">");
+        for _ in 0..(MAX_SVG_NODES + 1) {
+            flood.push_str("<rect/>");
+        }
+        flood.push_str("</svg>");
+        assert!(
+            sanitize_svg(flood.as_bytes()).is_err(),
+            "node flood rejected"
+        );
+        assert!(
+            sanitize_svg(b"<svg><rect></svg>").is_err(),
+            "malformed rejected"
+        );
+        assert!(
+            sanitize_svg(b"<html><body>x</body></html>").is_err(),
+            "non-svg root rejected"
+        );
     }
 
     #[test]
