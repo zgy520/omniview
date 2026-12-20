@@ -642,7 +642,6 @@ pub struct AppError {
 | 窗口 | `window_hide_to_tray() -> bool` | 把主窗口隐藏到托盘。没有托盘时返回 `false`，调用方须改为真正关闭 |
 | 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭全部贴图、关闭主窗口 |
 | 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` / `tray_destroy()` | 开启托盘驻留后按需创建/更新托盘图标文案；关闭驻留时调用 `tray_destroy` 销毁图标 |
-| 原生首页粘贴 | `take_home_paste() -> Response` | Windows 主窗口凭一次性按键记录读取同一剪贴板版本，返回[二进制帧](ipc-contracts.md)，复用内存预览，不落盘。 |
 | 文件入口 | `pick_file_uri()` / `pick_file_uris()` / `take_launch_file_uri()` / `open_external_url(url)` / `reveal_in_file_manager(uri)` / `open_with_default_app(uri)` | 原生选择器与启动参数一律转成 `ResourceUri` 返回；外部链接仅放行 `http`/`https`/`mailto`；“用默认程序打开”拒绝可执行文件 |
 | 启动/代理 | `take_launch_file_uris()` / `remote_image_allow_host` / `remote_image_revoke_doc` | 冷启动消费全部多选参数 URI；Markdown 远程图按 `(doc_id, host)` 登记/撤销白名单（走 `/remote-img` WinHTTP 代理） |
 | 截图 | `trigger_system_snapshot()` | 冻结桌面并打开遮罩窗口 `snapshot-overlay`，遮罩铺满被冻结的区域 |

@@ -713,29 +713,6 @@ export function App() {
       }
       const launchUris = isSecondaryWindow ? [] : await launchUrisPromise;
       markBootStage('launch_uris_known');
-      if (!cancelled && '__OV_HOME_PASTE__' in window) {
-        const start = performance.now();
-        try {
-          const frame = await engineClient.takeHomePaste();
-          const type = frame[0];
-          const bytes = frame.subarray(1);
-          if (type === 1 || type === 2 || type === 3) {
-            const name = type === 1 ? detectTextPreviewFilename(new TextDecoder().decode(bytes))
-              : type === 2 ? 'clipboard.png' : 'clipboard.bmp';
-            const opened = await engineClient.docOpenEphemeral(name, bytes, type !== 1);
-            if (!cancelled && openTab(opened, { activate: true })) {
-              markDocOpenReady(opened, start);
-              launchOpened = true;
-            } else {
-              void engineClient.docClose(opened.doc_id).catch(() => {});
-            }
-          } else if (!cancelled) {
-            setPasteNotice(type === 4 ? 'too_large' : type === 5 ? 'unsupported' : 'failed');
-          }
-        } catch {
-          if (!cancelled) setPasteNotice('failed');
-        }
-      }
       if (!cancelled && launchUris.length > 0) {
         launchOpened = (await openManyRef.current(launchUris, launchPolicy)) || launchOpened;
       }

@@ -398,7 +398,7 @@
 | 编号 | 优先级 / 规模 | 状态 | 任务与验收要点 | 前置 |
 | --- | --- | --- | --- | --- |
 | BOOT-03 | P0 / 中 | 保留现状，暂停优化 | **原生文件选择框响应慢**。已撤回轻量选择框，`Ctrl+O`、首页、顶栏、菜单和重试恢复为直接打开系统选择框并保留防重复弹框。本机首开约 200 ms，未达 150 ms 目标，见[定位与验收](#boot-03)。 | [BOOT-01](#boot-01) |
-| BOOT-02 | P0 / 大 | 已完成（用户验收通过） | **每次新进程都要在 300 ms 内可操作。** 本机无文件参数的 Release，原生首页收键墙钟 P50/P95 为 46.07/57.29 ms（进程内 38.99/50.82）。只测了这一台电脑。见[实测](#boot-02)。 | [BOOT-01](#boot-01) |
+| BOOT-02 | P0 / 大 | 自测通过，待人工 QA | **统一启动首页（原方案已于 2026-12-20 调整）。** 用户确认移除 Win32 原生简陋首页及 `home_paste` 桥接，无论是否带文件参数均直接创建无边框 React 主窗口；窗口创建前按已保存 `theme` 与系统主题设置背景色并早期注入 `data-theme`，消除首帧白屏/亮暗闪烁，同时恢复冷启动收藏、筛选、`Ctrl+K`、会话恢复与 `OPEN-03`。历史 Win32 原生首页实测（46.07/57.29 ms）留存见[实测](#boot-02)。 | [BOOT-01](#boot-01) |
 | PERF-01 | P0 / 中 | 自测通过，待人工 QA | **统一任务与内存预算深化**。已按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `omniview-engine` 实现 `SessionDemand` / `apply_session_demand`（不接收布局树，保护全部 `visible_doc_ids` 免受 `BackgroundDoc`/`Moderate` 回收并仅取消离开可见集合的 `Prefetch`）；`doc_set_active` 保持单栏兼容。桌面只经 `window_update_demand` 提交跨窗并集，切换焦点时重新计算，关窗后忽略迟到需求。 2026-12-20 补测切焦保留预取、不可见取消、重复及已关闭会话过滤。core、engine、desktop 库测试 160 通过，4 忽略，格式与引擎 Clippy 通过。 | WS-01 |
 | QA-01 | P0 / 中 | 用户免测放行 | **真实 WebView2 端到端验证**。2026-12-19 已重建 Release（NSIS **8.47 MiB** / LZMA **8.26 MB** < 15 MB），冷启动红线 P50 **33.18 ms** / 主进程空载 **19.41 MiB**（0 WebView2 进程）；`reader_bench.py`（smoke, 3 runs, pdfium=True）跨格式切换 P50 **10.22 ms**、`peak_rss` **306.33 MB**。L1–L5、Office B1/B2、IPC 实机与 CDP DOM 交互未补测，按用户决定暂缓，不阻塞 QA-02。 | 可运行 QA 构建 |
 | QA-02 | P0 / 中 | 本轮待验收，长测暂缓 | **PDF 渲染与资源占用**。2026-12-19 Release 已用 500 页扫描(24MP)/矢量/旋转/CropBox 混合样本 `mixed_500p.pdf` 实测进程树：`pdf_worker` 稳态 **18.0 MiB**（私有 **5.3 MiB**、峰值 **46.5 MiB**）、`main` **32.1 MiB**、`renderer` **94.6 MiB**、`gpu` **81.6 MiB**、整树稳态 **389.7 / 峰值 446.8 MiB**。[本轮非提权 WebView2 实测](#qa-02)覆盖总览、快滑取消、跳页高清与关闭回收。 | QA-01 |
@@ -418,7 +418,7 @@
 | --- | --- | --- |
 | TXT-06 未捕获 Promise | P2，已完成（用户验收通过） | 关闭文本标签时迟到的 `initDoc` 信息/视口读取与阅读进度保存未吞错；已在 `TextViewer.tsx` + `readingProgress.ts` 收敛，详见上方 TXT-06 行 |
 | PDF 重启锚点页码 | 复测通过（非产品缺陷） | 受控真实 QA：GoTo 第 2 页后状态为「第 2 / 5 页」、`scrollTop=1092`；关标签重开后仍为「第 2 / 5 页」、`scrollTop=1092`。前次「第 3 页」系自动化 Enter 未以字符事件提交 GoTo 的脚本误差 |
-| 测试基础设施 | 已修复（自测通过） | `native_home.rs` 在 Windows 下把标准 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 追加到 WRY 默认参数，恢复 `tests/bench` 既有 CDP 启动契约；真实 QA 仅靠该环境变量成功开放 CDP 19456。未设置环境变量时参数与旧版一致。`cargo test -p omniview-desktop` 88 通过 / 4 忽略，桌面 Clippy 与 `cargo fmt --check` 通过 |
+| 测试基础设施 | 已修复（自测通过） | `main_window.rs`（原 `native_home.rs`）在 Windows 下把标准 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 追加到 WRY 默认参数，恢复 `tests/bench` 既有 CDP 启动契约；真实 QA 仅靠该环境变量成功开放 CDP 19456。未设置环境变量时参数与旧版一致。 |
 | 恶意 EPUB 夹具 | 非产品缺陷 | `malicious_xss.epub` 自身 `href="x"` 触发一次 404，清洗后无脚本/外联，属夹具缺失资源 |
 
 <a id="qa-02"></a>
@@ -444,7 +444,7 @@
 ### A0 · 打开文件前的两段等待（2026-12-19 用户结论）
 
 1. **BOOT-03 · 缩短单次选择等待。** 轻量选择框已撤回，恢复原生系统选择框为唯一默认入口，保留防重复弹框与键盘自动重复忽略。本机首次可见约 200 ms，保留现状，不再继续优化；见[定位与验收](#boot-03)。
-2. **BOOT-02 · 每次新进程都要在 300 ms 内可操作。** 桌面壳启动时不创建 WebView2。原生首页有打开按钮、`Ctrl+O` 和纯文本最近文件；选中文件后才创建现有 React 查看器。本机 10 次新进程收键墙钟 P50/P95 为 46.07/57.29 ms。冷启动仍从进程创建起算；占位窗、托盘预热和登录自启不算达标。上一台电脑没有重测。用户已验收。
+2. **BOOT-02 · 统一启动首页（2026-12-20 方案 A 调整）。** 为消除首次启动 Win32 原生简陋首页与 React 首页的割裂及功能断层（缺少收藏、筛选、`Ctrl+K`、会话恢复和 `OPEN-03`），经用户确认移除 `native_home.rs` 与 `home_paste.rs`，改由 `main_window.rs` 直接创建统一的 React 无边框主窗口，并按已保存/系统主题设置初始窗口背景色与早期 `data-theme`。此前 2026-12-19 的原生首页方案（收键 46.07/57.29 ms）作为历史记录保留。
 
 按 ADR-010 **01、03、07、12、15–18**，涉及窗口和焦点的验证留在桌面端，使用独立 QA 标识和测试目录，记录耗时与计数。每次只验证一个变量，修复方案按工程契约 §8 确认后实施。
 
@@ -560,7 +560,9 @@
 **复测与验收**：`py -3.12 tests/bench/windows_picker_bench.py --pairs 10 --out tests/.generated/boot03-repeat.json`（使用新报告名）。两轮报告为 `tests/.generated/boot03-{options,paired}-1847bc0.json`，不入库。前端类型检查、86 文件 829 项测试及架构检查通过。原生探针只验证 Windows 选项，不覆盖上方新版应用实测。
 
 <a id="boot-02"></a>
-#### BOOT-02 · 本机冷启动分段（2026-12-19 原生首页已验收）
+#### BOOT-02 · 本机冷启动分段（2026-12-19 历史原生首页 → 2026-12-20 改回统一 React 主窗口）
+
+**2026-12-20 · 用户决定（方案 A）。** 实机体验确认 Win32 原生首页与关闭标签后的 React 首页外观与功能严重割裂（缺少收藏、最近筛选、`Ctrl+K`、主题、会话恢复与 `OPEN-03` 预览接收）。经用户批准彻底移除 `native_home.rs`、`home_paste.rs` 与 `tests/bench/native_home_boot.py`，新建 `main_window.rs` 在启动时统一创建无边框 React 主窗口，并在创建前依据 `theme` 偏好与 Windows 系统主题设置原生背景色及注入早期 `data-theme`，消除首帧白屏与亮暗闪烁。以下保留 2026-12-19 历史测量数据供对比。
 
 **背景。** [BOOT-01](#boot-01) 首页可交互 P50/P95 为 3,510.50/6,451.16 ms，进入 Rust `run()` 前约 890 ms，`run()` 到当时的 setup 入口约 2,355 ms。那一组测于另一台电脑：Windows 11 x64 10.0.26100，Intel Core i5-13420H，并且开了调试端口。那些绝对时间只描述那台电脑。本机单独作为基线。
 

@@ -564,11 +564,12 @@ pub(crate) async fn window_detach_tab(
         &handoff.target_window_id,
         tauri::WebviewUrl::App(target_url.into()),
     )
-    .title("OmniView")
+    .title(crate::main_window::resolved_shell_title(&app))
     .inner_size(1100.0, 760.0)
     .min_inner_size(640.0, 420.0)
     .decorations(false)
     .center();
+    builder = crate::main_window::apply_initial_theme(&app, builder);
     if let (Some(x), Some(y)) = (screen_x, screen_y) {
         if x.is_finite() && y.is_finite() {
             builder = builder.position(x, y);

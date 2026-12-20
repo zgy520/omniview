@@ -50,10 +50,6 @@ export const docClient = {
     };
   },
 
-  async takeHomePaste(): Promise<Uint8Array> {
-    return new Uint8Array(await invoke<ArrayBuffer>('take_home_paste'));
-  },
-
   async docOpenEphemeral(
     name: string,
     bytes: Uint8Array,

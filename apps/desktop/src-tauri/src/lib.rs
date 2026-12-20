@@ -3,12 +3,11 @@ mod collation;
 mod commands;
 mod dpapi;
 mod explorer_preview;
-mod home_paste;
 mod host;
 mod hotkey;
 #[cfg(feature = "ipc-contract")]
 pub mod ipc_contract;
-mod native_home;
+mod main_window;
 mod picker_trace;
 mod print;
 mod protocols;
@@ -79,7 +78,7 @@ fn deliver_external_uris(app: &tauri::AppHandle, args: &[String]) {
         }
     }
     if queued_for_home {
-        native_home::schedule_viewer(app);
+        main_window::schedule_main_window(app);
     } else if !delivered {
         tray::show_main_window(app);
     }
@@ -206,8 +205,8 @@ pub fn run() {
         )
         .register_asynchronous_uri_scheme_protocol("omniview-epub", protocols::handle_epub_protocol)
         .setup(|app| {
-            // No configured window is created before this hook. A launch file builds the
-            // WebView here; otherwise the native home is the first screen.
+            // `tauri.conf.json` leaves `app.windows` empty so setup can initialize `AppState` and
+            // read saved locale/theme before building the single unified React main window.
             boot_trace::mark("window_created");
             commands::pdf::sweep_stale_attachment_dirs(
                 &std::env::temp_dir().join("omniview-attachments"),
@@ -286,7 +285,6 @@ pub fn run() {
             }));
             explorer_preview.set_enabled(explorer_preview_enabled);
             let launch_uris = resolve_launch_uris();
-            let open_viewer_now = !launch_uris.is_empty();
             app.manage(AppState {
                 engine,
                 launch_uris: Mutex::new(launch_uris),
@@ -305,12 +303,8 @@ pub fn run() {
                 explorer_preview,
             });
             boot_trace::mark("state");
-            if open_viewer_now {
-                boot_trace::mark("viewer");
-                native_home::present_viewer(&handle);
-            } else {
-                native_home::present_home(&handle);
-            }
+            boot_trace::mark("viewer");
+            main_window::present_main_window(&handle);
             boot_trace::finish();
             Ok(())
         })
@@ -320,7 +314,6 @@ pub fn run() {
             commands::doc::workspace_save,
             commands::doc::doc_open,
             commands::doc::doc_open_ephemeral,
-            home_paste::take_home_paste,
             commands::doc::doc_get_identity,
             commands::doc::doc_get_resource_status,
             commands::doc::doc_set_active,
@@ -415,13 +408,6 @@ pub fn run() {
             let args: Vec<String> = urls.iter().map(|u| u.as_str().to_string()).collect();
             deliver_external_uris(app_handle, &args);
         }
-        let _ = app_handle;
-        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-            // A process with only the native home has no Tauri window. Keep it alive until
-            // the user quits; `app.exit` carries a code and still ends the process.
-            if code.is_none() && native_home::home_is_open() {
-                api.prevent_exit();
-            }
-        }
+        let _ = (&app_handle, &event);
     });
 }

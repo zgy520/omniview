@@ -1,7 +1,7 @@
 //! System tray residency: the icon, its localized menu and the quit handshake.
 //!
-//! The native home creates the icon from the same dictionary keys the frontend later replaces
-//! through `tray_set_labels`. The shell does not keep its own translations.
+//! Tray texts are rendered by the frontend and passed through `tray_set_labels`. The shell does
+//! not keep its own translations.
 
 use crate::commands::snapshot::launch_system_snapshot_overlay;
 use crate::state::{release_shell_resources, EVENT_QUIT_REQUESTED, MAIN_WINDOW_LABEL};
@@ -44,7 +44,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
         let _ = win.set_focus();
         return;
     }
-    crate::native_home::show_home();
+    crate::main_window::present_main_window(app);
 }
 
 /// Creates the tray icon on first use; later calls only replace its texts.
