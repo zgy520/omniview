@@ -1574,6 +1574,7 @@
     "search_incomplete": "Unvollständig (Limit oder unlesbare Ordner)",
     "search_cancelled": "Gestoppt",
     "search_stop": "Stopp",
-    "search_more": "Mehr zeigen ({count} übrig)"
+    "search_more": "Mehr zeigen ({count} übrig)",
+    "directory_changed": "Ordner geändert; aktualisiert"
   }
 }

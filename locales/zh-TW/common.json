@@ -1574,6 +1574,7 @@
     "search_incomplete": "未完整（超限或有不可讀目錄）",
     "search_cancelled": "已停止",
     "search_stop": "停止",
-    "search_more": "再顯示（還剩 {count}）"
+    "search_more": "再顯示（還剩 {count}）",
+    "directory_changed": "目錄內容已變更，已重新整理"
   }
 }

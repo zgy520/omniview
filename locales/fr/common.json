@@ -1574,6 +1574,7 @@
     "search_incomplete": "Incomplet (limite ou dossiers illisibles)",
     "search_cancelled": "Arrêté",
     "search_stop": "Arrêter",
-    "search_more": "Afficher plus ({count} restants)"
+    "search_more": "Afficher plus ({count} restants)",
+    "directory_changed": "Dossier modifié ; actualisé"
   }
 }

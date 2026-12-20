@@ -1574,6 +1574,7 @@
     "search_incomplete": "未完整（超限或有不可读目录）",
     "search_cancelled": "已停止",
     "search_stop": "停止",
-    "search_more": "再显示（还剩 {count}）"
+    "search_more": "再显示（还剩 {count}）",
+    "directory_changed": "目录内容已变化，已刷新"
   }
 }

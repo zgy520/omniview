@@ -1574,6 +1574,7 @@
     "search_incomplete": "不完全（上限または読めないフォルダー）",
     "search_cancelled": "停止済み",
     "search_stop": "停止",
-    "search_more": "さらに表示（残り {count}）"
+    "search_more": "さらに表示（残り {count}）",
+    "directory_changed": "フォルダーが変更され、更新しました"
   }
 }

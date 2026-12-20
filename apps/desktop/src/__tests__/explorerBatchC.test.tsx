@@ -680,3 +680,68 @@ describe('EXP-17 recursive search UI', () => {
     expect(panel.textContent).toContain('Complete');
   });
 });
+
+import { RefreshCoalescer } from '../components/explorer/directoryChange';
+
+describe('EXP-19 directory changes', () => {
+  beforeEach(() => {
+    clearExplorerSessions(null, () => {});
+    vi.restoreAllMocks();
+  });
+
+  it('coalescer merges bursts into one follow-up and retries failures', async () => {
+    const coalescer = new RefreshCoalescer();
+    let runs = 0;
+    const task = async () => {
+      runs += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+    await Promise.all([
+      coalescer.run(task),
+      coalescer.run(task),
+      coalescer.run(task),
+      coalescer.run(task),
+    ]);
+    expect(runs).toBe(2);
+
+    let attempts = 0;
+    await new RefreshCoalescer().run(async () => {
+      attempts += 1;
+      if (attempts < 3) throw new Error('transient');
+    }, 2, 1);
+    expect(attempts).toBe(3);
+  });
+
+  it('focus return revalidates, rescans changed dir, keeps selection, shows notice', async () => {
+    mockDirs({ 'file:///docs/': ['a.txt', 'b.txt'] });
+    vi.spyOn(explorerClient, 'snapshotRevalidate').mockResolvedValue({
+      valid: true, changed: true, volume_generation: 0,
+    } as never);
+    const openSpy = vi.spyOn(explorerClient, 'snapshotOpen');
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-change"
+          uri="file:///docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const rows = await screen.findAllByTestId('explorer-item');
+    fireEvent.click(rows.find((el) => el.textContent?.includes('b.txt'))!);
+    const opensBefore = openSpy.mock.calls.length;
+    fireEvent(window, new Event('focus'));
+    fireEvent(window, new Event('focus'));
+    fireEvent(window, new Event('focus'));
+    expect(await screen.findByTestId('explorer-dir-changed')).toBeTruthy();
+    // Burst coalesced: at most one rescan plus one queued follow-up.
+    expect(openSpy.mock.calls.length - opensBefore).toBeLessThanOrEqual(2);
+    const selected = screen
+      .getAllByTestId('explorer-item')
+      .find((el) => el.getAttribute('aria-selected') === 'true');
+    expect(selected?.textContent).toContain('b.txt');
+  });
+});

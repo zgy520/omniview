@@ -20,6 +20,7 @@ import { explorerClient } from '../../services/explorerClient';
 import { buildExplorerThumbUrl } from '../../services/assets';
 import { systemClient } from '../../services/systemClient';
 import { compareModeFor, type CompareMode, type CompareTarget } from './compare';
+import { RefreshCoalescer, type DirectoryChangeEvent } from './directoryChange';
 import {
   addToCollection,
   clearCollection,
@@ -201,6 +202,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const searchGenRef = useRef(0);
   const searchIdRef = useRef<number | null>(null);
   const recursiveRef = useRef(false);
+  const refreshCoalescerRef = useRef(new RefreshCoalescer());
+  const [dirChangedNotice, setDirChangedNotice] = useState(false);
   recursiveRef.current = recursive;
   const columnSeqRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -963,13 +966,47 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
   }, [uri, viewId, fetchAuthorization, loadFresh, restoreSession, revalidate, withdraw, applyNavHistory, onNavigate]);
 
+  /** EXP-19: every change hint (focus/visibility/reactivate/manual,
+   *  future watcher events) coalesces into one revalidation; a changed
+   *  directory rescans preserving selection/viewport by position key
+   *  and shows a directory-specific notice (separate from document
+   *  change notices). */
+  const handleDirectoryChangeHint = useCallback(
+    async (event: DirectoryChangeEvent) => {
+      if (event.uri !== uri || !snapshotIdRef.current) return;
+      const generation = generationRef.current;
+      await refreshCoalescerRef.current
+        .run(async () => {
+          await fetchAuthorization();
+          const check = await revalidate(snapshotIdRef.current);
+          if (generation !== generationRef.current) return;
+          if (!check.valid) {
+            withdraw();
+          } else if (check.changed) {
+            await refreshPreservingScene();
+            setDirChangedNotice(true);
+          }
+        })
+        .catch(() => {
+          if (generation === generationRef.current) setError(true);
+        });
+    },
+    [uri, fetchAuthorization, revalidate, withdraw, refreshPreservingScene],
+  );
+  const changeHintRef = useRef(handleDirectoryChangeHint);
+  changeHintRef.current = handleDirectoryChangeHint;
+
   /** Refresh: revalidate authorization, rescan preserving the scene;
-   *  a directory that vanished falls back to the error state. */
+   *  a directory that vanished falls back to the error state. Bursts
+   *  coalesce and transient failures retry (EXP-19). */
   const refresh = useCallback(async () => {
     try {
-      await fetchAuthorization();
-      await refreshPreservingScene();
+      await refreshCoalescerRef.current.run(async () => {
+        await fetchAuthorization();
+        await refreshPreservingScene();
+      });
       setError(false);
+      setDirChangedNotice(false);
     } catch {
       setError(true);
     }
@@ -1027,19 +1064,20 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   // volume removal are discovered here when no signal fired).
   useEffect(() => {
     const onFocus = () => {
-      if (!snapshotIdRef.current) return;
-      const generation = generationRef.current;
-      void fetchAuthorization().then(() =>
-        revalidate(snapshotIdRef.current).then((check) => {
-          if (generation !== generationRef.current) return;
-          if (!check.valid) withdraw();
-          else if (check.changed) void refreshPreservingRef.current().catch(() => {});
-        }),
-      );
+      void changeHintRef.current({ uri, source: 'focus' });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void changeHintRef.current({ uri, source: 'visibility' });
+      }
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [fetchAuthorization, revalidate, withdraw]);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [uri]);
 
   // Stabilize a large directory's temporary order after the first frame.
   useEffect(() => {
@@ -2310,6 +2348,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         {meta?.status === 'partial' && (
           <div role="status" className="px-3 py-1 text-xs text-[var(--ov-muted)]">
             {t('explorer.partial', { count: meta.skipped })}
+          </div>
+        )}
+        {dirChangedNotice && (
+          <div role="status" data-testid="explorer-dir-changed" className="flex items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
+            <span>{t('explorer.directory_changed')}</span>
+            <button type="button" onClick={() => setDirChangedNotice(false)} className="ov-btn-ghost">
+              {t('explorer.split_cancel')}
+            </button>
           </div>
         )}
         {budgetNotice && (

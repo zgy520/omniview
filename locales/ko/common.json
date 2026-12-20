@@ -1574,6 +1574,7 @@
     "search_incomplete": "불완전 (한도 또는 읽을 수 없는 폴더)",
     "search_cancelled": "중지됨",
     "search_stop": "중지",
-    "search_more": "더 보기 ({count}개 남음)"
+    "search_more": "더 보기 ({count}개 남음)",
+    "directory_changed": "폴더가 변경되어 새로고침했습니다"
   }
 }

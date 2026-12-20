@@ -1574,6 +1574,7 @@
     "search_incomplete": "Incomplete (limit or unreadable folders)",
     "search_cancelled": "Stopped",
     "search_stop": "Stop",
-    "search_more": "Show more ({count} left)"
+    "search_more": "Show more ({count} left)",
+    "directory_changed": "Folder changed; refreshed"
   }
 }
