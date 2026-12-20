@@ -813,3 +813,94 @@ describe('EXP-20 advanced filtering and display prefs', () => {
     );
   });
 });
+
+import { SplitPaneContainer } from '../components/SplitPaneContainer';
+import { useState } from 'react';
+
+describe('EXP-21 keyboard and accessibility', () => {
+  beforeEach(() => {
+    clearExplorerSessions(null, () => {});
+    vi.restoreAllMocks();
+  });
+
+  it('F6 cycles pane focus; divider arrows are RTL-logical', async () => {
+    const ratios: number[] = [];
+    function Harness() {
+      const [focused, setFocused] = useState<'primary' | 'secondary'>('primary');
+      return (
+        <SplitPaneContainer
+          primaryTitle="A"
+          secondaryTitle="B"
+          splitRatio={0.5}
+          focusedPane={focused}
+          onFocusPane={setFocused}
+          onChangeRatio={(ratio) => ratios.push(ratio)}
+          onSwap={vi.fn()}
+          onExit={vi.fn()}
+          primaryContent={<div data-testid="explorer-list" tabIndex={0} />}
+          secondaryContent={<div data-testid="explorer-list" tabIndex={0} />}
+        />
+      );
+    }
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <div dir="rtl">
+          <Harness />
+        </div>
+      </I18nextProvider>,
+    );
+    const lists = screen.getAllByTestId('explorer-list');
+    lists[0].focus();
+    fireEvent.keyDown(lists[0], { key: 'F6' });
+    expect(screen.getByTestId('split-pane-secondary').dataset.focused).toBe('true');
+    expect(document.activeElement).toBe(lists[1]);
+    fireEvent.keyDown(lists[1], { key: 'F6', shiftKey: true });
+    expect(screen.getByTestId('split-pane-primary').dataset.focused).toBe('true');
+    // RTL: ArrowLeft widens the inline-start pane.
+    fireEvent.keyDown(screen.getByTestId('split-pane-divider'), { key: 'ArrowLeft' });
+    expect(ratios.at(-1)).toBeCloseTo(0.55);
+    fireEvent.keyDown(screen.getByTestId('split-pane-divider'), { key: 'Home' });
+    expect(ratios.at(-1)).toBe(0.5);
+  });
+
+  it('active row aria, IME composition guard, German + RTL layout', async () => {
+    mockDirs({
+      'file:///docs/': [
+        'eine-sehr-lange-datei-mit-vielen-woertern-und-noch-mehr-text.txt',
+        'b.txt',
+      ],
+    });
+    const windowSpy = vi.spyOn(explorerClient, 'snapshotWindow');
+    const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <div dir="rtl">
+          <ExplorerView
+            viewId="dir-a11y"
+            uri="file:///docs/"
+            locale="de"
+            onNavigate={vi.fn()}
+            onOpenDocument={vi.fn()}
+          />
+        </div>
+      </I18nextProvider>,
+    );
+    const rows = await screen.findAllByTestId('explorer-item');
+    const list = screen.getByTestId('explorer-list');
+    expect(list.getAttribute('aria-activedescendant')).toBe('dir-a11y-row-0');
+    expect(rows[0].getAttribute('aria-posinset')).toBe('1');
+    expect(rows[0].getAttribute('aria-setsize')).toBe('2');
+    expect(list.className).toContain('ov-explorer-surface');
+    // IME: composing input must not apply the filter until composition ends.
+    const input = screen.getByTestId('explorer-filter-input');
+    const callsBefore = windowSpy.mock.calls.length;
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: 'b' } });
+    expect(windowSpy.mock.calls.length).toBe(callsBefore);
+    fireEvent.compositionEnd(input, { target: { value: 'b' } });
+    await vi.waitFor(() =>
+      expect(windowSpy.mock.calls.length).toBeGreaterThan(callsBefore),
+    );
+  });
+});

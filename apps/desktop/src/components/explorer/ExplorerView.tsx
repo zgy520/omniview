@@ -220,6 +220,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [condSizeUnit, setCondSizeUnit] = useState('mb');
   const [condDateOp, setCondDateOp] = useState('>');
   const [condDateValue, setCondDateValue] = useState('');
+  // EXP-21 explorer zoom (Ctrl +/-/0), 80%..160%.
+  const [zoom, setZoom] = useState(1);
   recursiveRef.current = recursive;
   const columnSeqRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -436,7 +438,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   };
   const filterActive = filterQuery.trim() !== '' || filterKind !== 'all' || !showHidden;
 
-  const rowHeight = ROW_HEIGHT[density];
+  const rowHeight = Math.round(ROW_HEIGHT[density] * zoom);
 
   const itemAt = useCallback((index: number): ExplorerItem | null => {
     const chunk = cacheRef.current.get(Math.floor(index / EXPLORER_WINDOW_CHUNK));
@@ -1617,6 +1619,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       const { focusIndex: focus, viewTotal: total } = stateRef.current;
       const page = Math.max(1, Math.floor(viewportHeight / rowHeight) - 1);
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && ['+', '=', '-', '0'].includes(e.key)) {
+        e.preventDefault();
+        setZoom((prev) =>
+          e.key === '0'
+            ? 1
+            : Math.min(1.6, Math.max(0.8, Math.round((prev + (e.key === '-' ? -0.1 : 0.1)) * 10) / 10)),
+        );
+        return true;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') {
         void selectAllInView();
         return true;
@@ -2733,7 +2744,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           </div>
         )}
 
-        <div ref={contentRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div ref={contentRef} data-explorer-zoom={zoom} style={{ fontSize: `${zoom}rem` }} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {viewMode === 'grid' && !skeleton ? (
           <div
@@ -2744,7 +2755,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             aria-multiselectable="true"
             tabIndex={0}
             onScroll={(e) => setGridScrollTop(e.currentTarget.scrollTop)}
-            className="relative min-h-0 flex-1 overflow-auto text-xs outline-none"
+            className="ov-explorer-surface relative min-h-0 flex-1 overflow-auto text-xs"
           >
             <div
               className="relative min-w-0"
@@ -2959,7 +2970,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 focusZoneRef.current = 'list';
               }}
               onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-              className="relative min-h-0 flex-1 overflow-auto text-xs outline-none"
+              className="ov-explorer-surface relative min-h-0 flex-1 overflow-auto text-xs"
             >
               <div className="relative min-w-0" style={{ height: viewTotal * rowHeight }}>
                 {rows}
