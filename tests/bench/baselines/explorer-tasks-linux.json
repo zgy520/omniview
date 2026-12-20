@@ -1,0 +1,57 @@
+{
+  "purpose": "EXP-22b frozen-task re-measurement, Linux internal tier; Windows Explorer comparison not measured, pending real machine, relative targets not claimed",
+  "recorded": "2026-12-20",
+  "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+  "method": "tests/bench/explorer_task_scripts.md frozen tasks, engine-side internal timing (no WebView paint, no external input injection); external overhead reported separately, not subtracted",
+  "external_overhead_ms": 3.27,
+  "windows_explorer_comparison": "not measured (Linux VM); pending Windows real machine",
+  "samples": {
+    "task1": "flat 10000-item directory, target item-009999",
+    "task2": "10 directories x 100 items, cached snapshots",
+    "task3": "5 mixed files (txt/png/epub/xlsx/docx; PDF replaced by DOCX, no pdfium sample on Linux)",
+    "mixed_files": [
+      "document_sample.docx",
+      "sample.png",
+      "standard_multichapter.epub",
+      "utf8_sample.txt",
+      "workbook_sample.xlsx"
+    ]
+  },
+  "results": {
+    "task1_locate_return": {
+      "p50_ms": 28.66,
+      "p95_ms": 37.81,
+      "max_ms": 1930.21,
+      "runs": 30
+    },
+    "task2_switch_10": {
+      "p50_ms": 0.09,
+      "p95_ms": 0.14,
+      "max_ms": 0.16,
+      "runs": 30
+    },
+    "task2_step": {
+      "p50_ms": 0.01,
+      "p95_ms": 0.01,
+      "max_ms": 0.07,
+      "runs": 300
+    },
+    "task3_mixed_5": {
+      "p50_ms": 2.06,
+      "p95_ms": 2.79,
+      "max_ms": 12.01,
+      "runs": 30
+    }
+  },
+  "failures": [],
+  "resources": {
+    "rss_before_kb": 8300,
+    "rss_after_kb": 13532
+  },
+  "unmeasured": [
+    "Windows Explorer side of all three tasks (relative ratios)",
+    "WebView paint / first-screen rendering leg",
+    "OS-cold tier",
+    "PDF preview in task 3 (DOCX substituted)"
+  ]
+}

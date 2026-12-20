@@ -329,3 +329,8 @@
 ## EXP-10a · （Windows 未验证）
 
 - [ ] Ctrl+K 输入目录名：已打开/固定/最近目录同列出现，同名显父级，选已打开目录直接切换不新开标签；清历史后最近目录立即从结果消失。
+
+## EXP-22b · （Windows 未验证）
+
+- [ ] 按 tests/bench/explorer_task_scripts.md 在 Windows 实机跑三项任务与 Explorer 对照（交替 30 次、配置清单齐全），记录比值；未跑前不引用相对目标达标。
+- [ ] Windows 实机复测万项目录首屏/缓存切回/后退与五格式预览首屏（含 PDF），与 Linux 内部数据分开记录。
