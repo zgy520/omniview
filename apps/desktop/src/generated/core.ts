@@ -84,7 +84,11 @@ export type PluginStatus = { plugin_id: string, installed: boolean, version: str
 
 export type CollationKind = "platform" | "fallback";
 
-export type DocSetActiveArgs = { docId?: number | null, visibleDocIds?: Array<number> | null, };
+export type DocSetActiveArgs = { docId?: number | null, visibleDocIds?: Array<number> | null,
+/**
+ * EXP-08 preview demand tier; absent keeps previous preview demand.
+ */
+previewDocIds?: Array<number> | null, };
 
 export type DocCloseArgs = { docId: number, };
 

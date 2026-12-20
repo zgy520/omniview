@@ -1569,20 +1569,21 @@ export function App() {
     [removeFavorite, persistFavorites],
   );
 
-  async function handleOpenUri(uri: string, fragment?: string | null) {
+  async function handleOpenUri(uri: string, fragment?: string | null): Promise<boolean> {
     // Formal opens never queue behind preview backlog (EXP-08a).
     noteFormalOpen();
     if (isDirectoryUri(uri)) {
       openDirectoryTab(uri);
-      return;
+      return true;
     }
     const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
     if (existing && isPreviewTab(existing)) {
       await promotePreviewTab(existing.doc_id);
-      return;
+      return useAppStore.getState().tabs.some((tb) => tb.uri === uri && !isPreviewTab(tb));
     }
     const opened = await openUriInternal(uri, { fragment });
     if (opened) await refreshRecentFiles();
+    return opened;
   }
 
   /** OPEN-03: isolated preview tab; switching selection replaces it. */
@@ -3406,9 +3407,24 @@ export function App() {
               if (kind === 'directory') openDirectoryTab(uri, { activate: false });
               else void openUriInternal(uri, { activate: false });
             }}
-            onOpenDocument={(uri, source) => {
+            onOpenDocument={async (uri, source, promotion) => {
               if (source) setDocSource(uri, source);
-              void handleOpenUri(uri);
+              const opened = await handleOpenUri(uri);
+              if (opened && promotion) {
+                // Migrate the temporary preview position only when the
+                // content version is unchanged (EXP-08).
+                const state = useAppStore.getState();
+                const formal = state.tabs.find((tb) => tb.uri === uri && !tb.preview);
+                const previewState = state.viewerStates[promotion.previewDocId];
+                if (
+                  formal &&
+                  formal.fast_fingerprint === promotion.fingerprint &&
+                  previewState
+                ) {
+                  state.setViewerState(formal.doc_id, previewState);
+                }
+              }
+              return opened;
             }}
           />
         ) : activeTab && !secondaryTab &&

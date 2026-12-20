@@ -799,6 +799,7 @@ fn preview_reselection_100x_isolated_from_events_mru_and_history() {
         engine.apply_session_demand(crate::SessionDemand {
             focused_doc_id: Some(preview.doc_id),
             visible_doc_ids: vec![preview.doc_id],
+            preview_doc_ids: None,
         });
         engine.doc_close(preview.doc_id).unwrap();
     }

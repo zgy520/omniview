@@ -72,8 +72,16 @@ export interface ExplorerViewProps {
   uri: string;
   locale: string;
   onNavigate: (viewId: string, uri: string) => void;
-  /** Formal open; source lets the shell offer return-to-source (EXP-05). */
-  onOpenDocument: (uri: string, source?: { viewId: string; uri: string }) => void;
+  /** Formal open; source lets the shell offer return-to-source (EXP-05).
+   *  Promotion carries the preview fingerprint: the shell migrates the
+   *  temporary position only when the content version still matches
+   *  (EXP-08). Resolves false when the formal open failed — the
+   *  directory selection and preview then stay put. */
+  onOpenDocument: (
+    uri: string,
+    source?: { viewId: string; uri: string },
+    promotion?: { previewDocId: number; fingerprint: string },
+  ) => Promise<boolean> | boolean | void;
   /** Middle-click background open (EXP-05): never steals focus. */
   onOpenBackground?: (uri: string, kind: 'directory' | 'document') => void;
   /** Open a new directory tab (locked-root escape, EXP-05). */
@@ -280,6 +288,21 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   previewZoomedRef.current = previewZoomed;
   const previewItemRef = useRef<ExplorerItem | null>(null);
   previewItemRef.current = previewItem;
+  // Content generation of the previewed item (EXP-08): reselection
+  // after the file changed on disk reopens instead of showing stale.
+  const previewGenerationRef = useRef<string | null>(null);
+
+  // Report preview demand tier (EXP-08) without disturbing formal
+  // demand: the shell's formal reports keep preview demand (None).
+  useEffect(() => {
+    if (!previewDoc) return;
+    void docClient
+      .docSetActive(null, undefined, [previewDoc.doc_id])
+      .catch(() => {});
+    return () => {
+      void docClient.docSetActive(null, undefined, []).catch(() => {});
+    };
+  }, [previewDoc]);
   const sceneRef = useRef<{
     meta: ExplorerSnapshotMeta | null;
     density: ExplorerDensity;
@@ -551,7 +574,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setPreviewStatus('idle');
         return;
       }
-      // Title/metadata update at once; the old body comes down.
+      // Title/metadata update at once; the old body comes down. A
+      // changed content generation (size/mtime) forces a fresh open
+      // instead of reusing the stale preview body (EXP-08).
+      const generation = `${item.name}|${item.size_bytes ?? ''}|${item.modified_at ?? ''}`;
+      if (previewGenerationRef.current !== generation) {
+        previewGenerationRef.current = generation;
+        closePreviewDoc();
+      }
       setPreviewItem(item);
       if (immediate) {
         void openPreview(item);
@@ -973,10 +1003,30 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         itemUri = resolved?.item?.uri ?? null;
       }
       if (!itemUri) return;
-      if (item.kind === 'directory' || item.kind === 'volume') navigateRef.current(itemUri);
-      else onOpenDocument(itemUri, { viewId, uri });
+      if (item.kind === 'directory' || item.kind === 'volume') {
+        navigateRef.current(itemUri);
+        return;
+      }
+      // Double-click/Enter promotion (EXP-08): reopen through the
+      // formal path, close the preview only after success; failure
+      // keeps the directory, selection and preview untouched. An
+      // already-open formal instance is preferred by the shell and
+      // keeps its reading position.
+      const preview = previewDocRef.current;
+      const promotion =
+        preview && previewItemRef.current?.name === item.name
+          ? { previewDocId: preview.doc_id, fingerprint: preview.fast_fingerprint }
+          : undefined;
+      const opened = await onOpenDocument(itemUri, { viewId, uri }, promotion);
+      if (opened !== false && promotion) {
+        previewGenRef.current += 1;
+        closePreviewDoc();
+        setPreviewItem(null);
+        setPreviewStatus('idle');
+        setPreviewZoomed(false);
+      }
     },
-    [onOpenDocument, viewId, uri],
+    [closePreviewDoc, onOpenDocument, viewId, uri],
   );
 
   /** Middle-click: background tab, previous location untouched. */

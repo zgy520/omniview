@@ -570,3 +570,37 @@ describe('EXP-07 filter syntax (complete)', () => {
     );
   });
 });
+
+describe('EXP-08 preview promotion and coexistence', () => {
+  it('double-click promotes with fingerprint; failure keeps preview and selection', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    mockExplorer({ 'file:///root/': ['note.txt'] });
+    vi.spyOn(docClient, 'docOpen').mockResolvedValue({
+      ...makeDoc(99, 'file:///root/note.txt'),
+      fast_fingerprint: 'f'.repeat(64),
+    } as never);
+    const closeSpy = vi.spyOn(docClient, 'docClose').mockResolvedValue(undefined as never);
+    vi.spyOn(docClient, 'docSetActive').mockResolvedValue(undefined as never);
+    const onOpenDocument = vi.fn(async (..._args: unknown[]) => false);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView viewId="dir-promo" uri="file:///root/" locale="en"
+          onNavigate={vi.fn()} onOpenDocument={onOpenDocument} />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('explorer-preview')).toBeTruthy());
+    fireEvent.doubleClick(screen.getAllByTestId('explorer-item')[0]);
+    await waitFor(() => expect(onOpenDocument).toHaveBeenCalled());
+    expect(onOpenDocument.mock.calls[0][2]).toEqual({
+      previewDocId: 99, fingerprint: 'f'.repeat(64),
+    });
+    // Failed formal open: preview and directory selection stay.
+    expect(screen.getByTestId('explorer-preview')).toBeTruthy();
+    expect(closeSpy).not.toHaveBeenCalledWith(99);
+    // Successful promotion closes the preview session.
+    onOpenDocument.mockResolvedValue(true as never);
+    fireEvent.doubleClick(screen.getAllByTestId('explorer-item')[0]);
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledWith(99));
+    await waitFor(() => expect(screen.queryByTestId('explorer-preview')).toBeNull());
+  });
+});
