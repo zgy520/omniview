@@ -2476,9 +2476,21 @@ impl<'a> DestPageCache<'a> {
 }
 
 fn bgra_to_rgb(bgra: &[u8]) -> Vec<u8> {
-    let mut rgb = Vec::with_capacity((bgra.len() / 4) * 3);
-    for px in bgra.as_chunks::<4>().0 {
-        rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+    // PDF-06 measurement (synthetic 893x1263 page, release): per-pixel
+    // `extend_from_slice` cost ~13.6 ms, more than the PNG Fast encode
+    // itself; writing into a pre-sized buffer via exact chunks costs
+    // ~1.9 ms for identical output.
+    let pixels = bgra.len() / 4;
+    let mut rgb = vec![0u8; pixels * 3];
+    for (dst, px) in rgb
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(bgra[..pixels * 4].as_chunks::<4>().0)
+    {
+        dst[0] = px[2];
+        dst[1] = px[1];
+        dst[2] = px[0];
     }
     rgb
 }
@@ -3273,6 +3285,14 @@ mod tests {
             }
         }
         assert!(is_likely_high_entropy_photo(&photo, w, h));
+    }
+
+    #[test]
+    fn bgra_to_rgb_swaps_channels_and_drops_alpha_and_tail() {
+        // Two pixels (B,G,R,A) plus a trailing partial pixel.
+        let bgra = [10, 20, 30, 255, 40, 50, 60, 128, 99, 98];
+        assert_eq!(bgra_to_rgb(&bgra), vec![30, 20, 10, 60, 50, 40]);
+        assert!(bgra_to_rgb(&[]).is_empty());
     }
 
     #[test]
