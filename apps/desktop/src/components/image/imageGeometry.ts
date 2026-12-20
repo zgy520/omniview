@@ -399,3 +399,68 @@ export function computeRulerMetrics(
   const distance = Math.round(Math.hypot(end.x - start.x, end.y - start.y) * 10) / 10;
   return { dx, dy, distance };
 }
+
+/**
+ * Forward projection from an original image pixel coordinate to stage CSS coordinates (`IMG-02`).
+ * Exact inverse of `screenPointToImagePixel` using pixel center `(px.x + 0.5, px.y + 0.5)`.
+ */
+export function imagePixelToScreenPoint(
+  px: { x: number; y: number },
+  tx: number,
+  ty: number,
+  scale: number,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean,
+  info: Pick<ImageDocumentInfo, 'width' | 'height'> | null,
+): { x: number; y: number } | null {
+  if (!info || scale <= 0) return null;
+  if (!Number.isFinite(px.x) || !Number.isFinite(px.y)) return null;
+  const effScale = Math.max(ABSOLUTE_MIN_IMAGE_SCALE, scale);
+  const dx = px.x + 0.5 - info.width / 2;
+  const dy = px.y + 0.5 - info.height / 2;
+  const rad = (rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const rx = dx * cos - dy * sin;
+  const ry = dx * sin + dy * cos;
+  const fx = rx * (flipH ? -1 : 1);
+  const fy = ry * (flipV ? -1 : 1);
+  const sx = tx + fx * effScale;
+  const sy = ty + fy * effScale;
+  if (!Number.isFinite(sx) || !Number.isFinite(sy)) return null;
+  return { x: sx, y: sy };
+}
+
+/**
+ * Converts a stage CSS point to original image pixel coordinates clamped to image bounds (`IMG-02`).
+ * Used during ruler drag gestures so dragging to/past the image edge measures full width/height.
+ */
+export function screenPointToClampedImagePixel(
+  cx: number,
+  cy: number,
+  tx: number,
+  ty: number,
+  scale: number,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean,
+  info: Pick<ImageDocumentInfo, 'width' | 'height'> | null,
+): { x: number; y: number } | null {
+  if (!info || scale <= 0 || info.width <= 0 || info.height <= 0) return null;
+  const effScale = Math.max(ABSOLUTE_MIN_IMAGE_SCALE, scale);
+  const vx = (cx - tx) / effScale;
+  const vy = (cy - ty) / effScale;
+  const fx = vx * (flipH ? -1 : 1);
+  const fy = vy * (flipV ? -1 : 1);
+  const rad = (-rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const lx = fx * cos - fy * sin + info.width / 2;
+  const ly = fx * sin + fy * cos + info.height / 2;
+  if (!Number.isFinite(lx) || !Number.isFinite(ly)) return null;
+  return {
+    x: Math.min(info.width - 1, Math.max(0, Math.floor(lx))),
+    y: Math.min(info.height - 1, Math.max(0, Math.floor(ly))),
+  };
+}

@@ -67,6 +67,8 @@ import {
   parsePersistedImageState,
   resolveStageBackdropStyle,
   computeRulerMetrics,
+  imagePixelToScreenPoint,
+  screenPointToClampedImagePixel,
   screenPointToImagePixel,
   shouldRenderCheckerboard,
   type TileCoord,
@@ -319,17 +321,65 @@ export function ImageViewer({
   const tiffNavRef = useRef<((delta: number) => boolean) | null>(null);
   const [rulerStart, setRulerStart] = useState<{ x: number; y: number } | null>(null);
   const [rulerEnd, setRulerEnd] = useState<{ x: number; y: number } | null>(null);
-  useEffect(() => {
+  const [rulerHover, setRulerHover] = useState<{ x: number; y: number } | null>(null);
+  const rulerDraggingRef = useRef<boolean>(false);
+  const rulerDownClientRef = useRef<{ x: number; y: number } | null>(null);
+  const rulerStartRef = useRef<{ x: number; y: number } | null>(null);
+  const rulerEndRef = useRef<{ x: number; y: number } | null>(null);
+  const rulerHoverRef = useRef<{ x: number; y: number } | null>(null);
+  const rulerLineBgRef = useRef<SVGLineElement | null>(null);
+  const rulerLineFgRef = useRef<SVGLineElement | null>(null);
+  const rulerDotStartRef = useRef<SVGCircleElement | null>(null);
+  const rulerDotEndRef = useRef<SVGCircleElement | null>(null);
+  rulerStartRef.current = rulerStart;
+  rulerEndRef.current = rulerEnd;
+  rulerHoverRef.current = rulerHover;
+
+  const clearRulerPoints = useCallback(() => {
+    rulerDraggingRef.current = false;
+    rulerDownClientRef.current = null;
+    rulerStartRef.current = null;
+    rulerEndRef.current = null;
+    rulerHoverRef.current = null;
     setRulerStart(null);
     setRulerEnd(null);
-  }, [tab.doc_id]);
+    setRulerHover(null);
+  }, []);
+
+  const toggleRuler = useCallback(() => {
+    setRulerActive((prev) => {
+      const next = !prev;
+      if (next) {
+        setEyedropperLocked(false);
+      } else {
+        clearRulerPoints();
+      }
+      return next;
+    });
+  }, [clearRulerPoints]);
+
+  const toggleEyedropper = useCallback(() => {
+    setEyedropperLocked((prev) => {
+      const next = !prev;
+      if (next) {
+        setRulerActive(false);
+        clearRulerPoints();
+      }
+      return next;
+    });
+  }, [clearRulerPoints]);
+
+  useEffect(() => {
+    clearRulerPoints();
+  }, [tab.doc_id, tiffPage, tiffPageError, info?.width, info?.height, clearRulerPoints]);
   useEffect(() => {
     if (!rulerActive) return;
     return registerDismissible(DISMISS_PRIORITY.MODE, () => {
       setRulerActive(false);
+      clearRulerPoints();
       return true;
     });
-  }, [rulerActive]);
+  }, [rulerActive, clearRulerPoints]);
   const [altHeld, setAltHeld] = useState<boolean>(false);
   const [probeSample, setProbeSample] = useState<{
     x: number;
@@ -1295,6 +1345,14 @@ export function ImageViewer({
         keywords: 'copy clipboard',
         run: () => void handleCopyImage(),
       },
+      {
+        id: 'image-ruler',
+        label: t('image_viewer.ruler_toggle'),
+        keywords: 'ruler measure distance pixel',
+        run: () => {
+          if (!tiffPageError) toggleRuler();
+        },
+      },
     ];
     if (hasSiblings) {
       cmds.push({
@@ -1348,6 +1406,7 @@ export function ImageViewer({
     setFlipV(false);
     setPixelated(false);
     setEyedropperLocked(false);
+    clearRulerPoints();
     setStageBg('auto');
     setCheckerMode('auto');
     if (info) {
@@ -1786,7 +1845,7 @@ export function ImageViewer({
       if (pointersRef.current.size > 2) return;
     }
     if (e.button !== 0) return;
-    if (rulerActive && info) {
+    if (rulerActive && info && !tiffPageError) {
       const rect = stageRef.current?.getBoundingClientRect();
       if (rect) {
         const cur = latestRef.current;
@@ -1802,11 +1861,23 @@ export function ImageViewer({
           info,
         );
         if (px) {
-          if (!rulerStart || (rulerStart && rulerEnd)) {
+          if (!rulerStartRef.current || (rulerStartRef.current && rulerEndRef.current)) {
+            rulerStartRef.current = px;
+            rulerEndRef.current = null;
+            rulerHoverRef.current = px;
             setRulerStart(px);
             setRulerEnd(null);
+            setRulerHover(px);
+            rulerDraggingRef.current = true;
+            rulerDownClientRef.current = { x: e.clientX, y: e.clientY };
+            e.currentTarget.setPointerCapture?.(e.pointerId);
           } else {
+            rulerEndRef.current = px;
+            rulerHoverRef.current = null;
             setRulerEnd(px);
+            setRulerHover(null);
+            rulerDraggingRef.current = false;
+            rulerDownClientRef.current = null;
           }
         }
       }
@@ -1846,6 +1917,40 @@ export function ImageViewer({
     const cur = latestRef.current;
     if (transformLayerRef.current) {
       transformLayerRef.current.style.transform = `translate3d(${nextTx - info.width / 2}px, ${nextTy - info.height / 2}px, 0) scale(${cur.scale}) scale(${cur.flipH ? -1 : 1}, ${cur.flipV ? -1 : 1}) rotate(${cur.rotation}deg)`;
+    }
+    const rStart = rulerStartRef.current;
+    const rEnd = rulerEndRef.current ?? rulerHoverRef.current;
+    if (rStart) {
+      const p1 = imagePixelToScreenPoint(
+        rStart,
+        nextTx,
+        nextTy,
+        cur.scale,
+        cur.rotation,
+        cur.flipH,
+        cur.flipV,
+        info,
+      );
+      if (p1 && rulerDotStartRef.current) {
+        rulerDotStartRef.current.setAttribute('cx', String(p1.x));
+        rulerDotStartRef.current.setAttribute('cy', String(p1.y));
+      }
+      const p2 = rEnd
+        ? imagePixelToScreenPoint(rEnd, nextTx, nextTy, cur.scale, cur.rotation, cur.flipH, cur.flipV, info)
+        : null;
+      if (p1 && p2) {
+        for (const line of [rulerLineBgRef.current, rulerLineFgRef.current]) {
+          if (!line) continue;
+          line.setAttribute('x1', String(p1.x));
+          line.setAttribute('y1', String(p1.y));
+          line.setAttribute('x2', String(p2.x));
+          line.setAttribute('y2', String(p2.y));
+        }
+        if (rulerDotEndRef.current) {
+          rulerDotEndRef.current.setAttribute('cx', String(p2.x));
+          rulerDotEndRef.current.setAttribute('cy', String(p2.y));
+        }
+      }
     }
     if (minimapViewportRef.current) {
       const m = computeMinimapMetrics(
@@ -1926,6 +2031,40 @@ export function ImageViewer({
         return;
       }
     }
+    if (rulerActive && info && !tiffPageError && rulerStartRef.current && !rulerEndRef.current) {
+      const rect = stageRef.current?.getBoundingClientRect();
+      if (rect) {
+        const cur = latestRef.current;
+        const px = rulerDraggingRef.current
+          ? screenPointToClampedImagePixel(
+              e.clientX - rect.left,
+              e.clientY - rect.top,
+              cur.tx,
+              cur.ty,
+              cur.scale,
+              rotation,
+              flipH,
+              flipV,
+              info,
+            )
+          : screenPointToImagePixel(
+              e.clientX - rect.left,
+              e.clientY - rect.top,
+              cur.tx,
+              cur.ty,
+              cur.scale,
+              rotation,
+              flipH,
+              flipV,
+              info,
+            );
+        if (px) {
+          rulerHoverRef.current = px;
+          setRulerHover(px);
+        }
+      }
+      return;
+    }
     if (eyedropperActive && !dragRef.current.active) {
       samplePixelAtClient(e.clientX, e.clientY);
       return;
@@ -1956,6 +2095,43 @@ export function ImageViewer({
   }
 
   function handlePointerUp(e?: PointerEvent<HTMLDivElement>) {
+    if (rulerDraggingRef.current) {
+      rulerDraggingRef.current = false;
+      const down = rulerDownClientRef.current;
+      rulerDownClientRef.current = null;
+      if (e?.type === 'pointercancel') {
+        if (!rulerEndRef.current) {
+          setRulerStart(null);
+          setRulerHover(null);
+        }
+        return;
+      }
+      if (e && info && rulerStartRef.current && !rulerEndRef.current) {
+        const rect = stageRef.current?.getBoundingClientRect();
+        const movedPx = down ? Math.hypot(e.clientX - down.x, e.clientY - down.y) : 0;
+        if (rect) {
+          const cur = latestRef.current;
+          const px = screenPointToClampedImagePixel(
+            e.clientX - rect.left,
+            e.clientY - rect.top,
+            cur.tx,
+            cur.ty,
+            cur.scale,
+            rotation,
+            flipH,
+            flipV,
+            info,
+          );
+          if (px && (movedPx >= 4 || px.x !== rulerStartRef.current.x || px.y !== rulerStartRef.current.y)) {
+            rulerEndRef.current = px;
+            rulerHoverRef.current = null;
+            setRulerEnd(px);
+            setRulerHover(null);
+          }
+        }
+      }
+      return;
+    }
     let pinchEnded = false;
     if (e) {
       pointersRef.current.delete(e.pointerId);
@@ -2377,8 +2553,9 @@ export function ImageViewer({
           type="button"
           data-testid="image-ruler-toggle"
           aria-pressed={rulerActive}
-          onClick={() => setRulerActive((v) => !v)}
-          className={`ov-btn-ghost shrink-0 px-2 text-[11px] ${rulerActive ? 'ov-btn-ghost-active' : ''}`}
+          disabled={!info || tiffPageError}
+          onClick={toggleRuler}
+          className={`ov-btn-ghost shrink-0 px-2 text-[11px] disabled:opacity-40 ${rulerActive ? 'ov-btn-ghost-active' : ''}`}
         >
           {t('image_viewer.ruler_toggle')}
         </button>
@@ -2428,7 +2605,7 @@ export function ImageViewer({
           onToggleFlipH={() => { progress.accept(); setFlipH((v) => !v); }}
           onToggleFlipV={() => { progress.accept(); setFlipV((v) => !v); }}
           onTogglePixelated={() => { progress.accept(); setPixelated((v) => !v); }}
-          onToggleEyedropper={() => setEyedropperLocked((v) => !v)}
+          onToggleEyedropper={toggleEyedropper}
         />
 
         <ViewerMoreMenu
@@ -2514,7 +2691,7 @@ export function ImageViewer({
           onContextMenu={handleStageContextMenu}
           style={{ backgroundColor: backdropStyle.backgroundColor, touchAction: 'none' }}
           className={`group relative min-h-0 flex-1 overflow-hidden select-none transition-colors duration-150 ${
-            eyedropperActive
+            eyedropperActive || rulerActive
               ? 'cursor-crosshair'
               : panCaps.any
                 ? 'cursor-grab active:cursor-grabbing'
@@ -2711,8 +2888,92 @@ export function ImageViewer({
             </div>
           )}
 
-          {rulerActive && rulerStart && rulerEnd && (() => {
-            const metrics = computeRulerMetrics(rulerStart, rulerEnd);
+          {rulerActive && info && !tiffPageError && rulerStart && (() => {
+            const activeEnd = rulerEnd ?? rulerHover;
+            const p1 = imagePixelToScreenPoint(
+              rulerStart,
+              tx,
+              ty,
+              scale,
+              rotation,
+              flipH,
+              flipV,
+              info,
+            );
+            const p2 = activeEnd
+              ? imagePixelToScreenPoint(
+                  activeEnd,
+                  tx,
+                  ty,
+                  scale,
+                  rotation,
+                  flipH,
+                  flipV,
+                  info,
+                )
+              : null;
+            if (!p1) return null;
+            const committed = Boolean(rulerEnd);
+            return (
+              <svg
+                data-testid="image-ruler-overlay"
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-20 h-full w-full"
+              >
+                {p2 && (
+                  <>
+                    <line
+                      ref={rulerLineBgRef}
+                      x1={p1.x}
+                      y1={p1.y}
+                      x2={p2.x}
+                      y2={p2.y}
+                      stroke="rgba(0, 0, 0, 0.75)"
+                      strokeWidth={3.5}
+                      strokeLinecap="round"
+                    />
+                    <line
+                      ref={rulerLineFgRef}
+                      data-testid="image-ruler-line"
+                      x1={p1.x}
+                      y1={p1.y}
+                      x2={p2.x}
+                      y2={p2.y}
+                      stroke="#38bdf8"
+                      strokeWidth={1.75}
+                      strokeDasharray={committed ? undefined : '5 4'}
+                      strokeLinecap="round"
+                    />
+                  </>
+                )}
+                <circle
+                  ref={rulerDotStartRef}
+                  data-testid="image-ruler-dot-start"
+                  cx={p1.x}
+                  cy={p1.y}
+                  r={4}
+                  fill="#38bdf8"
+                  stroke="#000000"
+                  strokeWidth={1.5}
+                />
+                {p2 && (
+                  <circle
+                    ref={rulerDotEndRef}
+                    data-testid="image-ruler-dot-end"
+                    cx={p2.x}
+                    cy={p2.y}
+                    r={4}
+                    fill={committed ? '#facc15' : '#38bdf8'}
+                    stroke="#000000"
+                    strokeWidth={1.5}
+                  />
+                )}
+              </svg>
+            );
+          })()}
+
+          {rulerActive && info && !tiffPageError && rulerStart && (rulerEnd ?? rulerHover) && (() => {
+            const metrics = computeRulerMetrics(rulerStart, (rulerEnd ?? rulerHover)!);
             return (
               <div
                 data-testid="image-ruler-readout"
@@ -2728,10 +2989,10 @@ export function ImageViewer({
                 <button
                   type="button"
                   data-testid="image-ruler-clear"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setRulerStart(null);
-                    setRulerEnd(null);
+                    clearRulerPoints();
                   }}
                   className="text-[10px] text-white/80 underline hover:text-white"
                 >
