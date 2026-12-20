@@ -1575,6 +1575,16 @@
     "search_cancelled": "已停止",
     "search_stop": "停止",
     "search_more": "再显示（还剩 {count}）",
-    "directory_changed": "目录内容已变化，已刷新"
+    "directory_changed": "目录内容已变化，已刷新",
+    "pref_scope": "偏好范围",
+    "pref_scope_global": "全局",
+    "pref_scope_directory": "此目录",
+    "condition_size": "大小",
+    "condition_size_value": "大小数值",
+    "condition_size_unit": "大小单位",
+    "condition_modified": "修改日期",
+    "condition_modified_value": "修改日期值",
+    "condition_add": "添加",
+    "unknown_pending": "大小/日期未知的项标为待判断，不按零计算"
   }
 }

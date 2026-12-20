@@ -22,6 +22,13 @@ import { systemClient } from '../../services/systemClient';
 import { compareModeFor, type CompareMode, type CompareTarget } from './compare';
 import { RefreshCoalescer, type DirectoryChangeEvent } from './directoryChange';
 import {
+  DISPLAY_PREFS_KEY,
+  parseDisplayPrefsStore,
+  resolveDisplayPrefs,
+  withDisplayPrefs,
+  type DisplayPrefsStore,
+} from './displayPrefs';
+import {
   addToCollection,
   clearCollection,
   getCollection,
@@ -204,6 +211,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const recursiveRef = useRef(false);
   const refreshCoalescerRef = useRef(new RefreshCoalescer());
   const [dirChangedNotice, setDirChangedNotice] = useState(false);
+  // EXP-20 display preference scope (global vs this directory).
+  const [prefScope, setPrefScope] = useState<'global' | 'directory'>('global');
+  const prefsStoreRef = useRef<DisplayPrefsStore | null>(null);
+  const prefsLoadedForRef = useRef<string | null>(null);
+  const [condSizeOp, setCondSizeOp] = useState('>');
+  const [condSizeValue, setCondSizeValue] = useState('');
+  const [condSizeUnit, setCondSizeUnit] = useState('mb');
+  const [condDateOp, setCondDateOp] = useState('>');
+  const [condDateValue, setCondDateValue] = useState('');
   recursiveRef.current = recursive;
   const columnSeqRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -1078,6 +1094,42 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [uri]);
+
+  // EXP-20: load display prefs for this directory (per-directory
+  // override wins, else global) and persist edits to the chosen scope.
+  useEffect(() => {
+    let alive = true;
+    void systemClient
+      .prefsGet(DISPLAY_PREFS_KEY)
+      .catch(() => null)
+      .then((raw) => {
+        if (!alive) return;
+        const store = parseDisplayPrefsStore(raw);
+        prefsStoreRef.current = store;
+        const { prefs, scope } = resolveDisplayPrefs(store, uri);
+        setPrefScope(scope);
+        setViewMode(prefs.viewMode);
+        setDensity(prefs.density);
+        setShowHidden(prefs.showHidden);
+        prefsLoadedForRef.current = uri;
+      });
+    return () => {
+      alive = false;
+    };
+  }, [uri]);
+
+  useEffect(() => {
+    if (prefsLoadedForRef.current !== uri || !prefsStoreRef.current) return;
+    const next = withDisplayPrefs(prefsStoreRef.current, prefScope, uri, {
+      viewMode,
+      density,
+      sortKey,
+      sortDesc,
+      showHidden,
+    });
+    prefsStoreRef.current = next;
+    void systemClient.prefsSet(DISPLAY_PREFS_KEY, next).catch(() => {});
+  }, [uri, prefScope, viewMode, density, sortKey, sortDesc, showHidden]);
 
   // Stabilize a large directory's temporary order after the first frame.
   useEffect(() => {
@@ -2446,6 +2498,104 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           >
             {t('explorer.show_hidden')}
           </button>
+          <label className="flex shrink-0 items-center gap-1 text-[var(--ov-muted)]">
+            <span>{t('explorer.pref_scope')}</span>
+            <select
+              data-testid="explorer-pref-scope"
+              aria-label={t('explorer.pref_scope')}
+              value={prefScope}
+              onChange={(e) =>
+                setPrefScope(e.target.value === 'directory' ? 'directory' : 'global')
+              }
+              className="rounded border border-[var(--ov-border-subtle)] bg-transparent px-1 py-0.5"
+            >
+              <option value="global">{t('explorer.pref_scope_global')}</option>
+              <option value="directory">{t('explorer.pref_scope_directory')}</option>
+            </select>
+          </label>
+          <span className="flex shrink-0 items-center gap-1" data-testid="explorer-condition-builder">
+            <span className="text-[var(--ov-muted)]">{t('explorer.condition_size')}</span>
+            <select
+              aria-label={t('explorer.condition_size')}
+              value={condSizeOp}
+              onChange={(e) => setCondSizeOp(e.target.value)}
+              className="rounded border border-[var(--ov-border-subtle)] bg-transparent px-0.5 py-0.5"
+            >
+              {['>', '>=', '<', '<=', '='].map((op) => (
+                <option key={op} value={op}>{op}</option>
+              ))}
+            </select>
+            <input
+              aria-label={t('explorer.condition_size_value')}
+              inputMode="decimal"
+              value={condSizeValue}
+              onChange={(e) => setCondSizeValue(e.target.value)}
+              className="w-14 rounded border border-[var(--ov-border-subtle)] bg-transparent px-1 py-0.5"
+            />
+            <select
+              aria-label={t('explorer.condition_size_unit')}
+              value={condSizeUnit}
+              onChange={(e) => setCondSizeUnit(e.target.value)}
+              className="rounded border border-[var(--ov-border-subtle)] bg-transparent px-0.5 py-0.5"
+            >
+              {['b', 'kb', 'mb', 'gb'].map((unit) => (
+                <option key={unit} value={unit}>{unit.toUpperCase()}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              data-testid="explorer-condition-add-size"
+              disabled={!/^\d+(\.\d+)?$/.test(condSizeValue.trim())}
+              onClick={() => {
+                const token = `size:${condSizeOp}${condSizeValue.trim()}${condSizeUnit}`;
+                const next = filterQuery.trim() ? `${filterQuery.trim()} ${token}` : token;
+                setFilterQuery(next);
+                applyFilter(next, filterKind);
+              }}
+              className="ov-btn-ghost disabled:opacity-40"
+            >
+              {t('explorer.condition_add')}
+            </button>
+            <span className="text-[var(--ov-muted)]">{t('explorer.condition_modified')}</span>
+            <select
+              aria-label={t('explorer.condition_modified')}
+              value={condDateOp}
+              onChange={(e) => setCondDateOp(e.target.value)}
+              className="rounded border border-[var(--ov-border-subtle)] bg-transparent px-0.5 py-0.5"
+            >
+              {['>', '>=', '<', '<=', '='].map((op) => (
+                <option key={op} value={op}>{op}</option>
+              ))}
+            </select>
+            <input
+              type="date"
+              aria-label={t('explorer.condition_modified_value')}
+              value={condDateValue}
+              onChange={(e) => setCondDateValue(e.target.value)}
+              className="rounded border border-[var(--ov-border-subtle)] bg-transparent px-1 py-0.5"
+            />
+            <button
+              type="button"
+              data-testid="explorer-condition-add-date"
+              disabled={!/^\d{4}-\d{2}-\d{2}$/.test(condDateValue)}
+              onClick={() => {
+                const token = `modified:${condDateOp}${condDateValue}`;
+                const next = filterQuery.trim() ? `${filterQuery.trim()} ${token}` : token;
+                setFilterQuery(next);
+                applyFilter(next, filterKind);
+              }}
+              className="ov-btn-ghost disabled:opacity-40"
+            >
+              {t('explorer.condition_add')}
+            </button>
+          </span>
+          {parseFilterQuery(filterQuery).conditions.some(
+            (condition) => condition.key === 'size' || condition.key === 'modified',
+          ) && (
+            <span role="status" data-testid="explorer-unknown-pending" className="shrink-0 text-[var(--ov-muted)]">
+              {t('explorer.unknown_pending')}
+            </span>
+          )}
           {parseFilterQuery(filterQuery).conditions.map((condition) => (
             <span
               key={condition.raw}

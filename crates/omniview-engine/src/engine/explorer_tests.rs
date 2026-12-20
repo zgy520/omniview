@@ -1102,7 +1102,12 @@ fn exp18_hundred_k_p95_cross_batch_memory_and_hung_isolation() {
     // Cross-batch: truncated first batch, continue completes, and the
     // stable order is correct across the batch boundary.
     let meta = engine
-        .explorer_snapshot_open_args(open_args("bigdir://disk/", "view-batch", 9501, Some(30_000)))
+        .explorer_snapshot_open_args(open_args(
+            "bigdir://disk/",
+            "view-batch",
+            9501,
+            Some(30_000),
+        ))
         .unwrap();
     assert_eq!(meta.status, ExplorerSnapshotStatus::Truncated);
     assert!(meta.can_continue);
@@ -1180,4 +1185,51 @@ fn exp18_hung_search_occupies_only_search_bulkhead() {
     assert!(step.done);
     assert_eq!(engine.explorer_search_io.counts(), (0, 0));
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp20_date_condition_and_unknown_pending() {
+    // Date grammar + unknown values are pending, never zero/epoch.
+    let item = |modified_at: Option<i64>, size_bytes: Option<u64>| ExplorerItem {
+        name: "a.txt".into(),
+        uri: None,
+        kind: ResourceKind::File,
+        is_link: false,
+        size_bytes,
+        modified_at,
+        attrs: Default::default(),
+    };
+    // 2026-01-15T12:00:00Z
+    let jan15_noon = 1_768_478_400_000i64;
+    assert_eq!(
+        condition_matches("modified:>2026-01-01", &item(Some(jan15_noon), None)),
+        Some(true)
+    );
+    assert_eq!(
+        condition_matches("modified:<2026-01-01", &item(Some(jan15_noon), None)),
+        Some(false)
+    );
+    assert_eq!(
+        condition_matches("modified:=2026-01-15", &item(Some(jan15_noon), None)),
+        Some(true)
+    );
+    assert_eq!(
+        condition_matches("date:>=2026-01-15", &item(Some(jan15_noon), None)),
+        Some(true)
+    );
+    // Unknown modified/size: pending (None), not epoch/zero matches.
+    assert_eq!(
+        condition_matches("modified:<2026-01-01", &item(None, None)),
+        None
+    );
+    assert_eq!(condition_matches("size:=0", &item(None, None)), None);
+    assert_eq!(
+        condition_matches("size:=0", &item(None, Some(0))),
+        Some(true)
+    );
+    // Invalid dates stay literal tokens.
+    assert_eq!(
+        condition_matches("modified:>2026-13-40", &item(Some(jan15_noon), None)),
+        None
+    );
 }

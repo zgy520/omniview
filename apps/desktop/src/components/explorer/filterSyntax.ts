@@ -8,7 +8,7 @@
 
 export interface FilterCondition {
   raw: string;
-  key: 'type' | 'size' | 'ext' | 'hidden';
+  key: 'type' | 'size' | 'ext' | 'hidden' | 'modified';
   value: string;
 }
 
@@ -61,10 +61,16 @@ export function parseFilterQuery(query: string): ParsedFilter {
       (key === 'type' && TYPE_VALUES.has(lower)) ||
       (key === 'size' && validSize(value)) ||
       (key === 'ext' && /^[a-z0-9]+$/i.test(lower)) ||
-      (key === 'hidden' && ['yes', 'true', 'only', 'no', 'false'].includes(lower));
+      (key === 'hidden' && ['yes', 'true', 'only', 'no', 'false'].includes(lower)) ||
+      ((key === 'modified' || key === 'date') &&
+        /^(>=|<=|>|<|=)?\d{4}-\d{2}-\d{2}$/.test(lower));
     if (valid) {
-      conditions.push({ raw: token, key: key as FilterCondition['key'], value });
-    } else if (['type', 'size', 'ext', 'hidden'].includes(key)) {
+      conditions.push({
+        raw: token,
+        key: (key === 'date' ? 'modified' : key) as FilterCondition['key'],
+        value,
+      });
+    } else if (['type', 'size', 'ext', 'hidden', 'modified', 'date'].includes(key)) {
       invalid.push(token);
     } else {
       terms.push(token);

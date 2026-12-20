@@ -1575,6 +1575,16 @@
     "search_cancelled": "停止済み",
     "search_stop": "停止",
     "search_more": "さらに表示（残り {count}）",
-    "directory_changed": "フォルダーが変更され、更新しました"
+    "directory_changed": "フォルダーが変更され、更新しました",
+    "pref_scope": "設定範囲",
+    "pref_scope_global": "全体",
+    "pref_scope_directory": "このフォルダー",
+    "condition_size": "サイズ",
+    "condition_size_value": "サイズ値",
+    "condition_size_unit": "サイズ単位",
+    "condition_modified": "更新日",
+    "condition_modified_value": "更新日",
+    "condition_add": "追加",
+    "unknown_pending": "サイズ/日付不明は保留で、ゼロとして扱いません"
   }
 }

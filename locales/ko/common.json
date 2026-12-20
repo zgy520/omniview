@@ -1575,6 +1575,16 @@
     "search_cancelled": "중지됨",
     "search_stop": "중지",
     "search_more": "더 보기 ({count}개 남음)",
-    "directory_changed": "폴더가 변경되어 새로고침했습니다"
+    "directory_changed": "폴더가 변경되어 새로고침했습니다",
+    "pref_scope": "환경설정 범위",
+    "pref_scope_global": "전체",
+    "pref_scope_directory": "이 폴더",
+    "condition_size": "크기",
+    "condition_size_value": "크기 값",
+    "condition_size_unit": "크기 단위",
+    "condition_modified": "수정일",
+    "condition_modified_value": "수정 날짜",
+    "condition_add": "추가",
+    "unknown_pending": "크기/날짜를 모르는 항목은 보류이며 0으로 계산하지 않음"
   }
 }

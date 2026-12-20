@@ -1575,6 +1575,16 @@
     "search_cancelled": "Arrêté",
     "search_stop": "Arrêter",
     "search_more": "Afficher plus ({count} restants)",
-    "directory_changed": "Dossier modifié ; actualisé"
+    "directory_changed": "Dossier modifié ; actualisé",
+    "pref_scope": "Portée des préférences",
+    "pref_scope_global": "Global",
+    "pref_scope_directory": "Ce dossier",
+    "condition_size": "Taille",
+    "condition_size_value": "Valeur de taille",
+    "condition_size_unit": "Unité de taille",
+    "condition_modified": "Modifié",
+    "condition_modified_value": "Date de modification",
+    "condition_add": "Ajouter",
+    "unknown_pending": "Taille/date inconnues : en attente, jamais comptées comme zéro"
   }
 }

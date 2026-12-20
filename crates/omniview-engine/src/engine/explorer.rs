@@ -234,6 +234,40 @@ fn parse_size_condition(value: &str) -> Option<(u8, u64)> {
 /// treats it as a literal name token, so an invalid condition never
 /// silently widens or empties the result set; the UI offers correction
 /// or explicit literal quoting.
+/// Parses `modified:` values: optional operator + YYYY-MM-DD, returning
+/// (op, UTC day-start epoch millis). Civil-date conversion is the
+/// standard days-from-civil algorithm (no date dependency).
+fn parse_date_condition(value: &str) -> Option<(u8, i64)> {
+    let (op, rest) = if let Some(r) = value.strip_prefix(">=") {
+        (2, r)
+    } else if let Some(r) = value.strip_prefix("<=") {
+        (4, r)
+    } else if let Some(r) = value.strip_prefix('>') {
+        (1, r)
+    } else if let Some(r) = value.strip_prefix('<') {
+        (3, r)
+    } else if let Some(r) = value.strip_prefix('=') {
+        (0, r)
+    } else {
+        (0, value)
+    };
+    let mut parts = rest.trim().split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((op, days * 86_400_000))
+}
+
 fn condition_matches(token: &str, item: &ExplorerItem) -> Option<bool> {
     let (key, value) = token.split_once(':')?;
     let value = value.trim().to_ascii_lowercase();
@@ -265,6 +299,20 @@ fn condition_matches(token: &str, item: &ExplorerItem) -> Option<bool> {
                 2 => size >= bytes,
                 3 => size < bytes,
                 _ => size <= bytes,
+            })
+        }
+        "modified" | "date" => {
+            // modified:>2026-01-01 (UTC day start). Unknown modified
+            // time is pending, never epoch zero (design §3.2): the
+            // item does not match and is not counted as old.
+            let (op, day_start) = parse_date_condition(&value)?;
+            let modified = item.modified_at?;
+            Some(match op {
+                0 => modified >= day_start && modified < day_start + 86_400_000,
+                1 => modified > day_start + 86_400_000 - 1,
+                2 => modified >= day_start,
+                3 => modified < day_start,
+                _ => modified < day_start + 86_400_000,
             })
         }
         "hidden" => match value.as_str() {

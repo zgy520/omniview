@@ -745,3 +745,71 @@ describe('EXP-19 directory changes', () => {
     expect(selected?.textContent).toContain('b.txt');
   });
 });
+
+import {
+  parseDisplayPrefsStore,
+  resolveDisplayPrefs,
+  withDisplayPrefs,
+  DEFAULT_DISPLAY_PREFS,
+} from '../components/explorer/displayPrefs';
+import { parseFilterQuery } from '../components/explorer/filterSyntax';
+
+describe('EXP-20 advanced filtering and display prefs', () => {
+  beforeEach(() => {
+    clearExplorerSessions(null, () => {});
+    vi.restoreAllMocks();
+  });
+
+  it('pref scope: directory override wins locally, global elsewhere', () => {
+    let store = parseDisplayPrefsStore(null);
+    store = withDisplayPrefs(store, 'global', 'file:///a/', {
+      ...DEFAULT_DISPLAY_PREFS, density: 'compact',
+    });
+    store = withDisplayPrefs(store, 'directory', 'file:///a/', {
+      ...DEFAULT_DISPLAY_PREFS, viewMode: 'grid',
+    });
+    expect(resolveDisplayPrefs(store, 'file:///a/')).toEqual({
+      prefs: expect.objectContaining({ viewMode: 'grid', density: 'detailed' }),
+      scope: 'directory',
+    });
+    expect(resolveDisplayPrefs(store, 'file:///b/')).toEqual({
+      prefs: expect.objectContaining({ density: 'compact' }),
+      scope: 'global',
+    });
+    expect(parseFilterQuery('size:>10mb modified:>2026-01-01 report').conditions)
+      .toHaveLength(2);
+  });
+
+  it('visual builder adds removable size condition and pending note', async () => {
+    mockDirs({ 'file:///docs/': ['a.txt'] });
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-cond"
+          uri="file:///docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findAllByTestId('explorer-item');
+    expect(screen.getByTestId('explorer-pref-scope')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Size value'), {
+      target: { value: '10' },
+    });
+    fireEvent.click(screen.getByTestId('explorer-condition-add-size'));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('explorer-filter-condition').textContent)
+        .toContain('size:>10mb'),
+    );
+    expect(screen.getByTestId('explorer-unknown-pending')).toBeTruthy();
+    fireEvent.click(
+      screen.getByTestId('explorer-filter-condition').querySelector('button')!,
+    );
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId('explorer-filter-condition')).toBeNull(),
+    );
+  });
+});

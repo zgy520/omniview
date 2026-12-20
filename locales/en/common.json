@@ -1575,6 +1575,16 @@
     "search_cancelled": "Stopped",
     "search_stop": "Stop",
     "search_more": "Show more ({count} left)",
-    "directory_changed": "Folder changed; refreshed"
+    "directory_changed": "Folder changed; refreshed",
+    "pref_scope": "Preference scope",
+    "pref_scope_global": "Global",
+    "pref_scope_directory": "This folder",
+    "condition_size": "Size",
+    "condition_size_value": "Size value",
+    "condition_size_unit": "Size unit",
+    "condition_modified": "Modified",
+    "condition_modified_value": "Modified date",
+    "condition_add": "Add",
+    "unknown_pending": "Items with unknown size/date are pending, never counted as zero"
   }
 }
