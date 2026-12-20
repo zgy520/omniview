@@ -257,7 +257,17 @@ export function MarkdownViewerPane({
   const [chunkInitialTarget, setChunkInitialTarget] = useState<MarkdownReaderTarget | null>(null);
   const [tocFilter, setTocFilter] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [isTruncatedLarge, setIsTruncatedLarge] = useState(false);
+  const { isTruncatedLarge, previewLineCount } = useMemo(() => {
+    if (!html || !html.includes('data-md-truncated="true"')) {
+      return { isTruncatedLarge: false, previewLineCount: 2000 };
+    }
+    const m = /data-md-preview-lines="(\d+)"/.exec(html);
+    const lines = m ? Number(m[1]) : NaN;
+    return {
+      isTruncatedLarge: true,
+      previewLineCount: Number.isFinite(lines) && lines > 0 ? lines : 2000,
+    };
+  }, [html]);
   // Bounded full print assembly state (`MD-03`).
   const [printPreparing, setPrintPreparing] = useState<{ done: number; total: number } | null>(null);
   const [printError, setPrintError] = useState(false);
@@ -302,7 +312,6 @@ export function MarkdownViewerPane({
   const chunkReturnRef = useRef<{ anchor: MarkdownReaderAnchor | null; scrollTop: number } | null>(
     null,
   );
-  const [previewLineCount, setPreviewLineCount] = useState(2000);
 
   useEffect(() => {
     cancelChunkedPrint();
@@ -517,14 +526,6 @@ export function MarkdownViewerPane({
       setPreviewTocItems([]);
       return;
     }
-
-    // Check large-Markdown truncation marker and read the actual rendered line count
-    const truncEl = article.querySelector('[data-md-truncated="true"]');
-    setIsTruncatedLarge(Boolean(truncEl));
-    const reportedLines = truncEl ? Number(truncEl.getAttribute('data-md-preview-lines')) : NaN;
-    setPreviewLineCount(
-      Number.isFinite(reportedLines) && reportedLines > 0 ? reportedLines : 2000,
-    );
 
     // 1. Collect headings for TOC navigation. Raw HTML headings without an id (or repeating one)
     //    get their own `ov-md-rawh-*` id: the renderer numbers only Markdown headings

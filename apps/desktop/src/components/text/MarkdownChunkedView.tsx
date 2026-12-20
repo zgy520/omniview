@@ -258,6 +258,8 @@ export function MarkdownChunkedView({
   onIndexReadyRef.current = onIndexReady;
   const onReaderAnchorChangeRef = useRef(onReaderAnchorChange);
   onReaderAnchorChangeRef.current = onReaderAnchorChange;
+  const onReaderScrollRef = useRef(onReaderScroll);
+  onReaderScrollRef.current = onReaderScroll;
   const onScrollMetricsRef = useRef(onScrollMetrics);
   onScrollMetricsRef.current = onScrollMetrics;
   const onBeforeJumpRef = useRef(onBeforeJump);
@@ -290,7 +292,7 @@ export function MarkdownChunkedView({
     const chunkEl = articleRef.current?.querySelector<HTMLElement>(
       `[data-chunk-id="${block.block_id}"]`,
     );
-    if (chunkEl) {
+    if (chunkEl && chunkEl.getBoundingClientRect().height > 0) {
       const subBlocks = buildSourceBlockIndex(chunkEl);
       if (subBlocks.elements.length > 0) {
         const subAnchor = captureReaderAnchor(measureSourceBlocks(subBlocks, scroller), top);
@@ -345,7 +347,7 @@ export function MarkdownChunkedView({
     setIndexLoading(true);
     setIndexError(null);
     const previous = indexRef.current;
-    if (previous && previous.blocks.length > 0) {
+    if (previous && previous.blocks.length > 0 && !pendingTargetRef.current) {
       const offsets = offsetsRef.current;
       const top = scrollTopRef.current;
       let i = 0;
@@ -452,9 +454,15 @@ export function MarkdownChunkedView({
   }, [index, layoutEpoch, reportScrollMetrics]);
 
   const navigateTo = useCallback((target: MarkdownReaderTarget): boolean => {
+    // Explicit navigation supersedes any pre-reindex scroll-spot anchor captured earlier in the same commit.
+    pendingAnchorRef.current = null;
     const idx = indexRef.current;
     const scroller = scrollerRef.current;
-    if (!idx || idx.blocks.length === 0 || !scroller) return false;
+    if (!idx || idx.blocks.length === 0 || !scroller) {
+      initialTargetRef.current = target;
+      initialTargetAppliedRef.current = false;
+      return false;
+    }
     const curOffsets = offsetsRef.current;
 
     if (target.kind === 'fragment') {
@@ -463,8 +471,20 @@ export function MarkdownChunkedView({
         ? resolveMarkdownAnchor(articleRef.current, target.href)
         : null;
       if (liveEl) {
-        const destTop = Math.max(0, scrollTopOfElement(liveEl, scroller));
+        let destTop = Math.max(0, scrollTopOfElement(liveEl, scroller));
+        if (
+          liveEl.getBoundingClientRect().height === 0 &&
+          scroller.getBoundingClientRect().height === 0
+        ) {
+          const ownerChunk = liveEl.closest<HTMLElement>('[data-chunk-id]');
+          const ownerBlockId = ownerChunk ? Number(ownerChunk.dataset.chunkId) : NaN;
+          if (Number.isFinite(ownerBlockId)) {
+            const bi = idx.blocks.findIndex((b) => b.block_id === ownerBlockId);
+            if (bi >= 0 && curOffsets[bi] !== undefined) destTop = curOffsets[bi];
+          }
+        }
         scroller.scrollTop = destTop;
+        onReaderScrollRef.current?.();
         setScrollTop(destTop);
         reportScrollMetrics(idx, destTop);
         flashElement(liveEl);
@@ -483,6 +503,7 @@ export function MarkdownChunkedView({
       setNavSeq((n) => n + 1);
       const top = curOffsets[bi] ?? 0;
       scroller.scrollTop = top;
+      onReaderScrollRef.current?.();
       setScrollTop(top);
       reportScrollMetrics(idx, top);
       return true;
@@ -503,6 +524,7 @@ export function MarkdownChunkedView({
     setNavSeq((n) => n + 1);
     const top = curOffsets[bi] ?? 0;
     scroller.scrollTop = top;
+    onReaderScrollRef.current?.();
     setScrollTop(top);
     reportScrollMetrics(idx, top);
     return true;
@@ -596,13 +618,20 @@ export function MarkdownChunkedView({
       // Search hit activation is finalized by the highlight effect below.
       return;
     }
+    const zeroLayout =
+      chunkEl.getBoundingClientRect().height === 0 &&
+      scroller.getBoundingClientRect().height === 0;
+    const bi = index ? index.blocks.findIndex((b) => b.block_id === pending.blockId) : -1;
+    const fallbackTop =
+      bi >= 0 ? (offsetsRef.current[bi] ?? scroller.scrollTop) : scroller.scrollTop;
+
     pendingTargetRef.current = null;
     if (pending.kind === 'fragment') {
       const target =
         resolveMarkdownAnchor(chunkEl, pending.href) ??
         resolveMarkdownAnchor(article, pending.href) ??
         chunkEl;
-      const top = Math.max(0, scrollTopOfElement(target, scroller));
+      const top = zeroLayout ? fallbackTop : Math.max(0, scrollTopOfElement(target, scroller));
       scroller.scrollTop = top;
       setScrollTop(top);
       if (pending.flash) flashElement(target);
@@ -622,7 +651,7 @@ export function MarkdownChunkedView({
       pending.ratio && Number.isFinite(pending.ratio) && pending.ratio > 0
         ? Math.round(dest.getBoundingClientRect().height * Math.min(1, pending.ratio))
         : 0;
-    const top = Math.max(0, scrollTopOfElement(dest, scroller) + ratioOffset);
+    const top = zeroLayout ? fallbackTop : Math.max(0, scrollTopOfElement(dest, scroller) + ratioOffset);
     scroller.scrollTop = top;
     setScrollTop(top);
   }, [version, windowRange.start, windowRange.end, index, navSeq]);

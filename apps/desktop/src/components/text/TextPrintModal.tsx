@@ -121,14 +121,12 @@ export function TextPrintModal({
         lines = [''];
         wasTruncated = false;
       } else {
-        const targetCount = Math.min(
-          MAX_TEXT_PRINT_LINES,
-          Math.max(1, totalLines > 0 ? totalLines : MAX_TEXT_PRINT_LINES),
-        );
         const collected: string[] = [];
         let cursor = 0;
-        while (collected.length < targetCount) {
-          const batchSize = Math.min(500, targetCount - collected.length);
+        let lastTotalLines = totalLines;
+        let lastIndexingComplete = true;
+        while (collected.length < MAX_TEXT_PRINT_LINES) {
+          const batchSize = Math.min(500, MAX_TEXT_PRINT_LINES - collected.length);
           const vp = await engineClient.textReadViewport(
             docId,
             cursor,
@@ -137,17 +135,24 @@ export function TextPrintModal({
             MAX_TEXT_PRINT_LINE_CHARS,
           );
           if (runIdRef.current !== myRunId) return;
+          lastTotalLines = Math.max(lastTotalLines, vp.total_lines);
+          lastIndexingComplete = vp.indexing_complete;
           if (vp.lines.length === 0) break;
           for (const l of vp.lines) {
             if (l.truncated) anyLineTruncated = true;
             collected.push(l.text);
           }
           cursor += vp.lines.length;
-          if (vp.lines.length < batchSize) break;
+          if ((vp.indexing_complete && cursor >= vp.total_lines) || vp.lines.length < batchSize) {
+            break;
+          }
         }
         if (runIdRef.current !== myRunId) return;
         lines = collected;
-        wasTruncated = totalLines > MAX_TEXT_PRINT_LINES;
+        wasTruncated =
+          !lastIndexingComplete ||
+          lastTotalLines > collected.length ||
+          totalLines > MAX_TEXT_PRINT_LINES;
       }
       if (runIdRef.current !== myRunId) return;
       setPrintLines(lines);

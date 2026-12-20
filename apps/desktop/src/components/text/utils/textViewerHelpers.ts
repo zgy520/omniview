@@ -190,6 +190,7 @@ export function parsePersistedTextViewState(
         : raw.mdWidthMode === 'standard'
           ? 'standard'
           : undefined,
+    mdChunkedMode: typeof raw.mdChunkedMode === 'boolean' ? raw.mdChunkedMode : undefined,
     mdReaderAnchor: parseReaderAnchor(raw.mdReaderAnchor),
   };
 }

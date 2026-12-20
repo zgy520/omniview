@@ -2498,7 +2498,7 @@ export function TextViewer({
             mdWidthMode={richViews.mdWidthMode}
             mdTocOpen={richViews.mdTocOpen}
             mdChunkedMode={richViews.mdChunkedMode}
-            onMdChunkedModeChange={richViews.setMdChunkedMode}
+            onMdChunkedModeChange={(next) => { progress.accept(); richViews.setMdChunkedMode(next); }}
             mdPrintRef={richViews.mdPrintRef}
             mdRestoreTarget={richViews.mdRestore?.target ?? null}
             mdRestoreKey={richViews.mdRestore?.key ?? 0}

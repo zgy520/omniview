@@ -217,6 +217,7 @@ export function ImageViewer({
     getViewerState<ImageTabViewState>(tab.doc_id) ??
     parsePersistedImageState(tab.view_state);
 
+  const rawInfoRef = useRef<ImageDocumentInfo | null>(null);
   const [info, setInfo] = useState<ImageDocumentInfo | null>(null);
   const [infoError, setInfoError] = useState<boolean>(false);
   const [loadNonce, setLoadNonce] = useState<number>(0);
@@ -665,6 +666,7 @@ export function ImageViewer({
       .imageGetInfo(tab.doc_id)
       .then((docInfo) => {
         if (cancelled) return;
+        rawInfoRef.current = docInfo;
         setInfoError(false);
         setInfo(docInfo);
         const curSaved =
@@ -2199,7 +2201,7 @@ export function ImageViewer({
 
   const visibleTiles = useMemo(
     () =>
-      transformReadyDocId !== tab.doc_id
+      transformReadyDocId !== tab.doc_id || tiffPage > 0
         ? []
         : computeVisibleImageTiles(
             info,
@@ -2327,6 +2329,7 @@ export function ImageViewer({
   const opaquePreview = needsOriginal && !info?.has_alpha;
   const originalSrc = needsOriginal && decodedOriginal === directBaseSrc ? directBaseSrc : null;
   useEffect(() => {
+    rawInfoRef.current = null;
     setTiffPage(0);
     setTiffPageError(false);
     setTiffPageReqId(0);
@@ -2335,6 +2338,12 @@ export function ImageViewer({
       tiffPageReqIdRef.current = 0;
     }
   }, [tab.doc_id]);
+
+  useEffect(() => {
+    if (tiffPage === 0 && rawInfoRef.current?.is_tiled) {
+      setInfo(rawInfoRef.current);
+    }
+  }, [tiffPage]);
 
   const stepTiffPage = useCallback(
     (next: number) => {
@@ -2451,6 +2460,27 @@ export function ImageViewer({
     setImageLoadError(false);
     setTiffPageError(false);
     tiffPageReqIdRef.current = 0;
+    if (
+      (rawInfoRef.current?.page_count ?? info?.page_count ?? 1) > 1 &&
+      (tiffPage > 0 || !rawInfoRef.current?.is_tiled)
+    ) {
+      const natW = baseImgRef.current?.naturalWidth ?? 0;
+      const natH = baseImgRef.current?.naturalHeight ?? 0;
+      if (natW > 0 && natH > 0) {
+        setInfo((prev) =>
+          prev && (prev.width !== natW || prev.height !== natH || prev.is_tiled)
+            ? {
+                ...prev,
+                width: natW,
+                height: natH,
+                preview_width: natW,
+                preview_height: natH,
+                is_tiled: false,
+              }
+            : prev,
+        );
+      }
+    }
     recordViewerFirstContentPaint(tab.doc_id);
     if (!firstFrameRecordedRef.current) {
       firstFrameRecordedRef.current = true;

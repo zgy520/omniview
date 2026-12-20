@@ -1637,6 +1637,18 @@ fn dispatch(
             }))
         }
         "contract.read_asset_uri" => {
+            fn png_dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
+                if bytes.len() >= 24
+                    && &bytes[0..8] == b"\x89PNG\r\n\x1a\n"
+                    && &bytes[12..16] == b"IHDR"
+                {
+                    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+                    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+                    Some([w, h])
+                } else {
+                    None
+                }
+            }
             let path = args["path"]
                 .as_str()
                 .ok_or_else(|| AppError::internal("missing path"))?;
@@ -1650,6 +1662,7 @@ fn dispatch(
                     "byteLen": asset.bytes.len(),
                     "text": String::from_utf8_lossy(&asset.bytes),
                     "magicHex": asset.bytes.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>(),
+                    "pngSize": png_dimensions(&asset.bytes),
                 })),
                 Some(Err(err)) => Ok(json!({
                     "matched": true,
