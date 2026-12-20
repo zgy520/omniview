@@ -381,6 +381,29 @@ impl VfsProvider for BigDirProvider {
             .map(|child| ResourceUri::parse(&format!("{}{}", dir_uri.as_str(), child.name)).ok())
             .collect())
     }
+    fn lookup_child(
+        &self,
+        dir_uri: &ResourceUri,
+        name: &str,
+    ) -> Result<Option<VfsEntry>, AppError> {
+        let index = name
+            .strip_prefix("file")
+            .and_then(|rest| rest.strip_suffix(".txt"))
+            .and_then(|digits| digits.parse::<usize>().ok());
+        Ok(match index {
+            Some(i) if i < self.0 => Some(VfsEntry {
+                uri: ResourceUri::parse(&format!("{}{name}", dir_uri.as_str()))?,
+                parent_uri: Some(dir_uri.clone()),
+                name: name.to_string(),
+                kind: ResourceKind::File,
+                size_bytes: Some(i as u64),
+                modified_at: Some(i as i64),
+                attrs: Default::default(),
+                is_link: false,
+            }),
+            _ => None,
+        })
+    }
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
         Err(AppError::unsupported_scheme(uri.scheme()))
     }
@@ -1033,5 +1056,128 @@ fn exp17_recursive_search_bounded_incremental_skips_links() {
         })
         .unwrap();
     assert!(step.done && step.cancelled && !step.complete);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp18_hundred_k_p95_cross_batch_memory_and_hung_isolation() {
+    let root = std::env::temp_dir().join(format!("omniview-exp18-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let engine = make_big_engine(&root, 100_000);
+
+    // Complete enumeration + stable sort, 20 runs, P95 <= 2 s (Linux).
+    let mut samples_ms: Vec<u128> = Vec::new();
+    for run in 0..20 {
+        let started = Instant::now();
+        let meta = engine
+            .explorer_snapshot_open_args(open_args(
+                "bigdir://disk/",
+                &format!("view-p95-{run}"),
+                9400 + run,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(meta.total_known, 100_000);
+        assert_eq!(meta.status, ExplorerSnapshotStatus::Complete);
+        assert!(meta.bytes_estimate <= EXPLORER_SNAPSHOT_PER_DIR_BYTES);
+        let stable = engine
+            .explorer_snapshot_window_args(window_args(meta.snapshot_id, 0, 3))
+            .unwrap();
+        assert_eq!(stable.sort_state, ExplorerSortState::Stable);
+        assert_eq!(stable.items[0].name, "file000000.txt");
+        samples_ms.push(started.elapsed().as_millis());
+        engine
+            .explorer_snapshot_close_args(ExplorerSnapshotCloseArgs {
+                snapshot_id: meta.snapshot_id,
+            })
+            .unwrap();
+    }
+    samples_ms.sort_unstable();
+    let p95 = samples_ms[(samples_ms.len() * 95).div_ceil(100) - 1];
+    eprintln!("EXP-18 100k enumeration+stable sort samples_ms={samples_ms:?} p95={p95}ms");
+    assert!(p95 <= 2_000, "P95 {p95}ms over 2s budget");
+    let (_, bytes) = engine.explorer_snapshot_bytes();
+    assert!(bytes <= EXPLORER_SNAPSHOT_BUDGET_BYTES);
+
+    // Cross-batch: truncated first batch, continue completes, and the
+    // stable order is correct across the batch boundary.
+    let meta = engine
+        .explorer_snapshot_open_args(open_args("bigdir://disk/", "view-batch", 9501, Some(30_000)))
+        .unwrap();
+    assert_eq!(meta.status, ExplorerSnapshotStatus::Truncated);
+    assert!(meta.can_continue);
+    // Over-limit continue-search path: exact lookup beyond the batch.
+    let hit = engine
+        .explorer_lookup_args(ExplorerLookupArgs {
+            uri: "bigdir://disk/".into(),
+            name: "file000001.txt".into(),
+        })
+        .unwrap();
+    assert!(hit.found);
+    let meta = engine
+        .explorer_snapshot_continue_args(ExplorerSnapshotContinueArgs {
+            snapshot_id: meta.snapshot_id,
+            request_id: 9502,
+            max_examined: Some(200_000),
+        })
+        .unwrap();
+    assert_eq!(meta.status, ExplorerSnapshotStatus::Complete);
+    assert_eq!(meta.total_known, 100_000);
+    for (offset, expected) in [
+        (0usize, "file000000.txt"),
+        (29_999, "file029999.txt"),
+        (30_000, "file030000.txt"),
+        (99_999, "file099999.txt"),
+    ] {
+        let window = engine
+            .explorer_snapshot_window_args(window_args(meta.snapshot_id, offset, 1))
+            .unwrap();
+        assert_eq!(window.items[0].name, expected, "offset {offset}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp18_hung_search_occupies_only_search_bulkhead() {
+    let root = std::env::temp_dir().join(format!("omniview-exp18-hung-{}", Uuid::new_v4()));
+    let docs = root.join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(docs.join("a.txt"), b"x").unwrap();
+    let slow = Arc::new(SlowDir {
+        entered: AtomicBool::new(false),
+        release: AtomicBool::new(false),
+    });
+    let engine = Arc::new(make_engine(&root, Some(Arc::clone(&slow))));
+    let started = engine
+        .explorer_search_start_args(ExplorerSearchStartArgs {
+            root_uri: "slowdir://disk/".into(),
+            query: "a".into(),
+        })
+        .unwrap();
+    let search_engine = Arc::clone(&engine);
+    let search = std::thread::spawn(move || {
+        search_engine.explorer_search_step_args(ExplorerSearchStepArgs {
+            search_id: started.search_id,
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !slow.entered.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "search never entered provider");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Hung search holds only its own bulkhead; directory scans and
+    // document work proceed.
+    assert_eq!(engine.explorer_search_io.counts().0, 1);
+    assert_eq!(engine.explorer_io.counts().0, 0);
+    let docs_uri = uri_from_local_path(&docs).unwrap();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args(docs_uri.as_str(), "view-docs", 9601, None))
+        .unwrap();
+    assert_eq!(meta.total_known, 1);
+    // Release: occupancy returns to zero afterwards.
+    slow.release.store(true, Ordering::SeqCst);
+    let step = search.join().unwrap().unwrap();
+    assert!(step.done);
+    assert_eq!(engine.explorer_search_io.counts(), (0, 0));
     let _ = fs::remove_dir_all(&root);
 }
