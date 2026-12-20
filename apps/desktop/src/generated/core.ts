@@ -178,7 +178,13 @@ export type ExplorerLookupArgs = { uri: string, name: string, };
 
 export type ExplorerLookupResult = { found: boolean, item: ExplorerItem | null, };
 
-export type ExplorerLocations = { locations: Array<KnownLocation>, volumes: Array<VolumeInfo>, };
+export type ExplorerLocations = { locations: Array<KnownLocation>, volumes: Array<VolumeInfo>,
+/**
+ * Authorization signal generation (EXP-06a): changes when volumes
+ * are added/removed; cached directory names must be revalidated
+ * (skeleton first) when it differs from the cached generation.
+ */
+volume_generation: number, };
 
 export type ExplorerSortKey = "name" | "modified" | "size" | "kind";
 
@@ -200,6 +206,15 @@ export type ExplorerLocateResult = {
  * not in the view (filtered out or gone) — never a neighbour.
  */
 index: number | null, view_total: number, sort_state: ExplorerSortState, };
+
+export type ExplorerSnapshotRevalidateArgs = { snapshotId: number, };
+
+export type ExplorerRevalidateResult = {
+/**
+ * The directory still exists, is a directory, and is readable
+ * enough to stat under current authorization.
+ */
+valid: boolean, volume_generation: number, };
 
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
@@ -236,6 +251,7 @@ export type CoreCommandMap = {
   "explorer_lookup": { request: ExplorerLookupArgs; response: ExplorerLookupResult };
   "explorer_snapshot_resolve": { request: ExplorerSnapshotResolveArgs; response: ExplorerLookupResult };
   "explorer_snapshot_locate": { request: ExplorerSnapshotLocateArgs; response: ExplorerLocateResult };
+  "explorer_snapshot_revalidate": { request: ExplorerSnapshotRevalidateArgs; response: ExplorerRevalidateResult };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -274,4 +290,5 @@ export const CORE_COMMANDS = {
   explorerLookup: "explorer_lookup",
   explorerSnapshotResolve: "explorer_snapshot_resolve",
   explorerSnapshotLocate: "explorer_snapshot_locate",
+  explorerSnapshotRevalidate: "explorer_snapshot_revalidate",
 } as const;

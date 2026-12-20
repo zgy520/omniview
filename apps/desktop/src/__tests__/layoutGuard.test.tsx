@@ -2235,7 +2235,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     });
     vi.spyOn(explorerClient, 'locations').mockResolvedValue({
       locations: [{ kind: 'documents', uri: 'file:///D:/docs/' }],
-      volumes: [{ uri: 'file:///D:/', label: LONG_VALUE, total_bytes: null, free_bytes: null }],
+      volumes: [{ uri: 'file:///D:/', label: LONG_VALUE, total_bytes: null, free_bytes: null }], volume_generation: 0,
     });
     await renderWithI18n(
       <div className="flex h-[480px] w-[560px] min-w-0 flex-col overflow-hidden">

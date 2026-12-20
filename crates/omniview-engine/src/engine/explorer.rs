@@ -390,6 +390,29 @@ pub const EXPLORER_LOCATIONS_COMMAND: &str = "explorer_locations";
 pub struct ExplorerLocations {
     pub locations: Vec<KnownLocation>,
     pub volumes: Vec<VolumeInfo>,
+    /// Authorization signal generation (EXP-06a): changes when volumes
+    /// are added/removed; cached directory names must be revalidated
+    /// (skeleton first) when it differs from the cached generation.
+    pub volume_generation: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExplorerSnapshotRevalidateArgs {
+    pub snapshot_id: u64,
+}
+impl ExplorerSnapshotRevalidateArgs {
+    pub const COMMAND: &'static str = "explorer_snapshot_revalidate";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ExplorerRevalidateResult {
+    /// The directory still exists, is a directory, and is readable
+    /// enough to stat under current authorization.
+    pub valid: bool,
+    pub volume_generation: u64,
 }
 
 struct Snapshot {
@@ -677,6 +700,7 @@ impl OmniViewEngine {
         Ok(ExplorerLocations {
             locations: self.host.known_locations(),
             volumes: self.host.volumes(),
+            volume_generation: self.host.volume_change_generation(),
         })
     }
 
@@ -948,6 +972,39 @@ impl OmniViewEngine {
             index,
             view_total: snapshot.order.len() as u64,
             sort_state: snapshot.sort_state,
+        })
+    }
+
+    /// Revalidates a cached snapshot against current authorization
+    /// (EXP-06a): external revocation and volume removal have no signal,
+    /// so they are discovered here — stat the directory again and check
+    /// it is still the same canonical directory. Never reads contents.
+    pub fn explorer_snapshot_revalidate_args(
+        &self,
+        args: ExplorerSnapshotRevalidateArgs,
+    ) -> Result<ExplorerRevalidateResult, AppError> {
+        let dir_uri = {
+            let state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+            state
+                .snapshots
+                .get(&args.snapshot_id)
+                .map(|snap| snap.uri.clone())
+        };
+        let valid = match dir_uri {
+            Some(uri) => match self.vfs.stat(&uri) {
+                Ok(entry) => {
+                    entry.kind == ResourceKind::Directory
+                        && canonical_dir_uri(entry.uri.as_str())
+                            .map(|canonical| canonical.as_str() == uri.as_str())
+                            .unwrap_or(false)
+                }
+                Err(_) => false,
+            },
+            None => false,
+        };
+        Ok(ExplorerRevalidateResult {
+            valid,
+            volume_generation: self.host.volume_change_generation(),
         })
     }
 

@@ -19,7 +19,7 @@ import { isTauriRuntime, nextEngineRequestId } from './transport';
  */
 export const explorerClient = {
   async locations(): Promise<ExplorerLocations> {
-    if (!isTauriRuntime()) return { locations: [], volumes: [] };
+    if (!isTauriRuntime()) return { locations: [], volumes: [], volume_generation: 0 };
     return invokeCoreCommand(CORE_COMMANDS.explorerLocations);
   },
 
@@ -117,6 +117,12 @@ export const explorerClient = {
       snapshotId,
       requestId: nextEngineRequestId(),
     });
+  },
+
+  /** EXP-06a authorization revalidation of a cached snapshot. */
+  async snapshotRevalidate(snapshotId: number): Promise<{ valid: boolean; volume_generation: number }> {
+    if (!isTauriRuntime()) return { valid: false, volume_generation: 0 };
+    return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotRevalidate, { snapshotId });
   },
 
   async lookup(uri: string, name: string): Promise<ExplorerLookupResult> {

@@ -1496,6 +1496,7 @@
     "filter_office": "Office",
     "found_scanning": "Found {count, number} · still reading",
     "no_results": "No matching items",
+    "refresh": "Refresh",
     "showing": "Showing {shown, number} of {total, number}"
   }
 }

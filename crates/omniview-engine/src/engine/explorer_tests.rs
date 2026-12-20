@@ -675,3 +675,31 @@ fn filter_10k_engine_side_within_30ms_and_applies_to_continued_batches() {
     assert_eq!(window.view_total, 100);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn revalidate_detects_removed_directory() {
+    let root = std::env::temp_dir().join(format!("omniview_exp06_{}", Uuid::new_v4()));
+    let dir = root.join("gone");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a.txt"), b"x").unwrap();
+    let engine = make_engine(&root, None);
+    let dir_uri = uri_from_local_path(&dir).unwrap();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args(dir_uri.as_str(), "view-reval", 9601, None))
+        .unwrap();
+    let ok = engine
+        .explorer_snapshot_revalidate_args(ExplorerSnapshotRevalidateArgs {
+            snapshot_id: meta.snapshot_id,
+        })
+        .unwrap();
+    assert!(ok.valid);
+    // External removal (volume/ACL stand-in) is discovered on revalidate.
+    fs::remove_dir_all(&dir).unwrap();
+    let gone = engine
+        .explorer_snapshot_revalidate_args(ExplorerSnapshotRevalidateArgs {
+            snapshot_id: meta.snapshot_id,
+        })
+        .unwrap();
+    assert!(!gone.valid);
+    let _ = fs::remove_dir_all(&root);
+}

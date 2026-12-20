@@ -18,10 +18,11 @@ pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
 pub use event_bus::DomainEventBus;
 pub use explorer::{
     ExplorerFilterKind, ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
-    ExplorerLookupResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
-    ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
-    ExplorerSnapshotResolveArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
-    ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, EXPLORER_LOCATIONS_COMMAND,
+    ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSnapshotCloseArgs,
+    ExplorerSnapshotContinueArgs, ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta,
+    ExplorerSnapshotOpenArgs, ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs,
+    ExplorerSnapshotStatus, ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey,
+    ExplorerSortState, EXPLORER_LOCATIONS_COMMAND,
 };
 pub use registry::ProviderRegistry;
 

@@ -10,6 +10,93 @@
 use omniview_core::{KnownLocation, KnownLocationKind, VolumeInfo};
 use omniview_vfs::uri_from_local_path;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Volume add/remove generation (EXP-06a authorization signal). Bumped by
+/// the Windows `WM_DEVICECHANGE` hook below; other platforms stay 0 and
+/// the frontend revalidates on focus/refresh instead.
+static VOLUME_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn volume_change_generation() -> u64 {
+    VOLUME_GENERATION.load(Ordering::SeqCst)
+}
+
+#[cfg(windows)]
+mod device_change {
+    use super::VOLUME_GENERATION;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    const WM_DEVICECHANGE: u32 = 0x0219;
+    const GWLP_WNDPROC: i32 = -4;
+
+    type WndProc = unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize;
+
+    static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static HOOKED_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    extern "system" {
+        fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, value: isize) -> isize;
+        fn CallWindowProcW(
+            prev: WndProc,
+            hwnd: *mut c_void,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize;
+    }
+
+    unsafe extern "system" fn device_change_wndproc(
+        hwnd: *mut c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        if msg == WM_DEVICECHANGE {
+            VOLUME_GENERATION.fetch_add(1, Ordering::SeqCst);
+        }
+        let prev = PREV_WNDPROC.load(Ordering::SeqCst);
+        if prev != 0 {
+            // SAFETY: prev is the window procedure SetWindowLongPtrW
+            // returned for this same window.
+            let prev_proc: WndProc = unsafe { std::mem::transmute(prev) };
+            unsafe { CallWindowProcW(prev_proc, hwnd, msg, wparam, lparam) }
+        } else {
+            0
+        }
+    }
+
+    /// Subclasses the main window once so volume removal bumps the
+    /// authorization generation. Must run on the UI thread.
+    pub(crate) fn install(hwnd: isize) {
+        if hwnd == 0
+            || HOOKED_HWND
+                .compare_exchange(0, hwnd, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return;
+        }
+        // SAFETY: hwnd is the live main window on the UI thread; the
+        // replacement proc forwards every message to the previous proc.
+        let prev = unsafe {
+            SetWindowLongPtrW(
+                hwnd as *mut c_void,
+                GWLP_WNDPROC,
+                device_change_wndproc as WndProc as isize,
+            )
+        };
+        PREV_WNDPROC.store(prev, Ordering::SeqCst);
+    }
+}
+
+/// Installs the volume-change signal on the main window (Windows only;
+/// no-op elsewhere, where focus/refresh revalidation is the fallback).
+pub(crate) fn install_volume_change_hook(hwnd: isize) {
+    #[cfg(windows)]
+    device_change::install(hwnd);
+    #[cfg(not(windows))]
+    let _ = hwnd;
+}
 
 fn location(kind: KnownLocationKind, path: PathBuf) -> Option<KnownLocation> {
     if !path.is_dir() {

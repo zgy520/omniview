@@ -18,14 +18,15 @@ use omniview_engine::{
     DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs,
     DocSetActiveArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, ExplorerFilterKind,
     ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
-    ExplorerLookupResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
-    ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
-    ExplorerSnapshotResolveArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
-    ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, HistoryApplyArgs, HistoryState,
-    OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
-    ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND,
-    DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
-    ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
+    ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSnapshotCloseArgs,
+    ExplorerSnapshotContinueArgs, ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta,
+    ExplorerSnapshotOpenArgs, ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs,
+    ExplorerSnapshotStatus, ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey,
+    ExplorerSortState, HistoryApplyArgs, HistoryState, OmniViewEngine, OpenHistory,
+    PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs,
+    RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
+    DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
+    EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -954,6 +955,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<ExplorerSnapshotResolveArgs>(&cfg),
         declaration::<ExplorerSnapshotLocateArgs>(&cfg),
         declaration::<ExplorerLocateResult>(&cfg),
+        declaration::<ExplorerSnapshotRevalidateArgs>(&cfg),
+        declaration::<ExplorerRevalidateResult>(&cfg),
     ]
     .concat();
     let core_commands = [
@@ -1103,6 +1106,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
             ExplorerSnapshotLocateArgs::COMMAND,
             OmniViewEngine::explorer_snapshot_locate_args,
         ),
+        core_command(
+            &cfg,
+            ExplorerSnapshotRevalidateArgs::COMMAND,
+            OmniViewEngine::explorer_snapshot_revalidate_args,
+        ),
     ]
     .concat();
     let command_names = [
@@ -1153,6 +1161,10 @@ fn outputs() -> BTreeMap<&'static str, String> {
         (
             "explorerSnapshotLocate",
             ExplorerSnapshotLocateArgs::COMMAND,
+        ),
+        (
+            "explorerSnapshotRevalidate",
+            ExplorerSnapshotRevalidateArgs::COMMAND,
         ),
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
@@ -1987,6 +1999,12 @@ fn dispatch(
             engine.explorer_snapshot_locate_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
+        ExplorerSnapshotRevalidateArgs::COMMAND => {
+            serde_json::to_value(engine.explorer_snapshot_revalidate_args(
+                serde_json::from_value(args).map_err(invalid)?,
+            )?)
+            .map_err(invalid)
+        }
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),
     }
 }

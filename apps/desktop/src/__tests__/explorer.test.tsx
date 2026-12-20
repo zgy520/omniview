@@ -3,6 +3,11 @@ import { I18nextProvider } from 'react-i18next';
 import { createRef } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExplorerView } from '../components/explorer/ExplorerView';
+import { clearExplorerSessions } from '../components/explorer/sessionCache';
+
+beforeEach(() => {
+  clearExplorerSessions(null, () => {});
+});
 import {
   breadcrumbSegments,
   isDirectoryUri,
@@ -16,6 +21,7 @@ import {
 import { OpenTabsBar } from '../components/OpenTabsBar';
 import { initI18nWithManifest } from '../i18n';
 import { explorerClient } from '../services/explorerClient';
+import { docClient } from '../services/docClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/core';
 import {
@@ -208,7 +214,7 @@ describe('EXP-02 ExplorerView and tab strip', () => {
     });
     vi.spyOn(explorerClient, 'locations').mockResolvedValue({
       locations: [{ kind: 'documents', uri: 'file:///D:/docs/' }],
-      volumes: [{ uri: 'file:///D:/', label: 'Data', total_bytes: null, free_bytes: null }],
+      volumes: [{ uri: 'file:///D:/', label: 'Data', total_bytes: null, free_bytes: null }], volume_generation: 0,
     });
     const onNavigate = vi.fn();
     const onOpenDocument = vi.fn();
@@ -313,7 +319,7 @@ describe('EXP-03 virtual list window pull', () => {
           size_bytes: offset + i, modified_at: null, attrs,
         })),
       }));
-    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [] });
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
     render(
       <I18nextProvider i18n={i18n}>
         <ExplorerView
@@ -449,7 +455,7 @@ describe('EXP-07a single-directory filter', () => {
         };
       },
     );
-    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [] });
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
     render(
       <I18nextProvider i18n={i18n}>
         <ExplorerView
@@ -506,6 +512,111 @@ describe('EXP-07a single-directory filter', () => {
     press('z');
     await waitFor(() => expect(screen.getAllByText(/Found 0/).length).toBeGreaterThan(0));
     expect(screen.queryByText('No matching items')).toBeNull();
+    vi.restoreAllMocks();
+  });
+});
+
+describe('EXP-06a cache authorization tiers', () => {
+  it('decideRestore tiers: local restore, generation skeleton, signals drop', async () => {
+    const cache = await import('../components/explorer/sessionCache');
+    const base = {
+      viewId: 'dir-1', uri: 'file:///D:/docs/', snapshotId: 1,
+      meta: {} as never, sortKey: 'name' as const, sortDesc: false,
+      filterQuery: '', filterKind: 'all' as const, density: 'detailed' as const,
+      focusKey: null, focusIndex: 0,
+      selection: { keys: new Set<string>(), anchorKey: null, keyBytes: 0 },
+      scrollTop: 0, focusZone: 'list' as const, savedAt: 0,
+    };
+    const auth = { generation: '1:0', recentEpoch: 1, volumeGeneration: 0, privacy: false };
+    const local = { ...base, tier: 'local' as const, authorization: auth };
+    expect(cache.decideRestore(local, auth)).toBe('restore_recheck_async');
+    expect(
+      cache.decideRestore(local, { ...auth, generation: '1:1', volumeGeneration: 1 }),
+    ).toBe('skeleton_recheck');
+    expect(
+      cache.decideRestore(local, { ...auth, generation: '2:0', recentEpoch: 2 }),
+    ).toBe('drop');
+    expect(cache.decideRestore(local, { ...auth, privacy: true })).toBe('drop');
+    expect(
+      cache.decideRestore({ ...base, tier: 'other' as const, authorization: auth }, auth),
+    ).toBe('skeleton_recheck');
+    expect(cache.sourceTier('file:///D:/docs/')).toBe('local');
+    expect(cache.sourceTier('file://server/share/')).toBe('other');
+  });
+
+  it('switch away and back restores filter/selection without rescan, P95 budget', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const names = ['budget-notes.pdf', 'invoice.pdf', 'readme.txt'];
+    const openSpy = vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 21, uri: 'file:///D:/docs/', status: 'complete',
+        total_known: 3, examined: 3, skipped: 0, can_continue: false,
+        bytes_estimate: 0, view_total: 3, sort_state: 'stable',
+        sort_key: 'name', sort_desc: false,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(
+      async (_id, offset, limit, options) => {
+        const query = (options?.filterQuery ?? '').toLowerCase();
+        const filtered = names.filter((n) => n.includes(query));
+        return {
+          snapshot_id: 21, offset, total_known: 3, view_total: filtered.length,
+          status: 'complete' as const, sort_state: 'stable' as const,
+          items: filtered.slice(offset, offset + limit).map((name) => ({
+            name, uri: null, kind: 'file' as const, is_link: false,
+            size_bytes: 1, modified_at: null, attrs,
+          })),
+        };
+      },
+    );
+    vi.spyOn(explorerClient, 'snapshotLocate').mockImplementation(async (_id, name, options) => {
+      const query = (options?.filterQuery ?? '').toLowerCase();
+      const filtered = names.filter((n) => n.includes(query));
+      const index = filtered.indexOf(name);
+      return { index: index >= 0 ? index : null, view_total: filtered.length, sort_state: 'stable' as const };
+    });
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({
+      locations: [], volumes: [], volume_generation: 0,
+    });
+    vi.spyOn(explorerClient, 'snapshotRevalidate').mockResolvedValue({
+      valid: true, volume_generation: 0,
+    });
+    vi.spyOn(docClient, 'historyGet').mockResolvedValue({
+      record_recent_files: true, restore_session: true,
+      recent_epoch: 1, restore_epoch: 1, workspace_seq: 0,
+    });
+    const element = (
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-cache"
+          uri="file:///D:/docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>
+    );
+    const first = render(element);
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(3));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }));
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
+    first.unmount();
+    // Switch back repeatedly: no rescan, filter restored, restore < 50ms.
+    const restoreTimes: number[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const again = render(element);
+      await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
+      const ms = Number(screen.getByTestId('explorer-view').getAttribute('data-restore-ms'));
+      restoreTimes.push(ms);
+      again.unmount();
+    }
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    restoreTimes.sort((a, b) => a - b);
+    const p95 = restoreTimes[Math.floor(restoreTimes.length * 0.95) - 1];
+    expect(p95).toBeLessThan(50);
     vi.restoreAllMocks();
   });
 });

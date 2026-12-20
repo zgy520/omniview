@@ -90,6 +90,14 @@ pub trait PlatformHost: Send + Sync {
     fn volumes(&self) -> Vec<VolumeInfo> {
         Vec::new()
     }
+
+    /// Monotonic generation bumped when volumes are added/removed
+    /// (EXP-06a authorization signal; Windows `WM_DEVICECHANGE`).
+    /// Hosts without a signal return 0 and callers revalidate on
+    /// focus/refresh instead.
+    fn volume_change_generation(&self) -> u64 {
+        0
+    }
 }
 
 /// Kind of a known location; the label is rendered from the locale

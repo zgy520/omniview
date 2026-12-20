@@ -41,6 +41,8 @@ import { OpenTabsBar } from './components/OpenTabsBar';
 import { ExplorerView } from './components/explorer/ExplorerView';
 import { isDirectoryUri, partitionDirectoryUris } from './components/explorer/directoryUri';
 import { shouldSubmitWorkspaceSnapshot } from './components/explorer/workspaceSnapshot';
+import { clearExplorerSessions } from './components/explorer/sessionCache';
+import { explorerClient } from './services/explorerClient';
 import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
@@ -3284,7 +3286,12 @@ export function App() {
             directoryTabs={directoryTabs}
             activeDirectoryViewId={activeDirectoryViewId}
             onSelectDirectoryTab={selectDirectoryTab}
-            onCloseDirectoryTab={closeDirectoryTab}
+            onCloseDirectoryTab={(viewId) => {
+              clearExplorerSessions(viewId, (evicted) => {
+                void explorerClient.snapshotClose(evicted.snapshotId).catch(() => {});
+              });
+              closeDirectoryTab(viewId);
+            }}
             tabMenuOpen={tabMenuOpen}
             tabMenuWrapRef={tabMenuWrapRef}
             onSelectTab={selectTab}

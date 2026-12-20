@@ -654,7 +654,8 @@
 | EXP-03 | P0 | 自测待人工 QA | **虚拟列表与选择模型定型**。引擎快照改为枚举序存储+视图顺序索引（u32/项），URI 惰性解析（`explorer_snapshot_resolve`，窗口不带 URI）、按位置键定位（`explorer_snapshot_locate`）；排序文件夹优先+宿主 collation 自然序+位置键收尾，≤5000 项直接排序首帧、>5000 临时顺序标注后稳定；前端虚拟列表窗口拉取（200/窗、详细/紧凑、aria-activedescendant）、选择模型集合+锚点+预算定型（≤10000 项且键字节≤2MiB，超限显式不截断，无剪贴板空字段）；内存压力回收（Moderate 淘汰至半预算、Critical 全清）。Linux 实测：10 万项合成目录打开 44ms、bytes_estimate 11,400,000（≤32MiB 单目录/48MiB 共享，跨窗 LRU 淘汰验证），窗口上限 2000 无全量 IPC，跨重排按位置键恢复不误选。判据用例全过。Windows 实机滚动/内存未验证。 | 见设计稿 |
 | EXP-05a | P0 | 自测待人工 QA | **上一位置最小往返**。`explorer.previous_location` 命令（命令面板）+ 工具栏按钮，按稳定视图标识（文档 view binding / 目录 viewId）记录最近两处有效位置，单目录↔正式文档一步互切；预览激活、后台打开不记录，失败/取消不产生激活故不改序；失效/已关闭目标跳过并清除、不复活，关闭当前项回退不复活已关目录。判据场景测试全过（往返/后台/预览/关闭失效），纯文档回归套件 107 项全过。Windows 实机未验证。 | 见设计稿 |
 | EXP-07a | P0 | 自测待人工 QA | **单目录输入筛选**。引擎侧筛选（空格交集、`*.pdf`/`.ext` 扩展名、glob、类型按钮 全部/文件夹/文档/图片/PDF/Office），窗口/locate 带 filter 参数，继续扫描批次沿用筛选；前端列表 type-ahead、筛选框（IME 组合不触发、组合结束才筛）、Space 分流（筛选激活时输入空格）、Ctrl+F 聚焦、Esc/清除定位选中项、扫描中显「已找到 N」不宣称无结果、mode:explorer 键位完整分发。Linux 实测：万项筛选引擎侧 7.4ms（debug 构建，≤30ms）、端到端 jsdom 输入到行可见 <50ms 断言。判据用例全过。Windows 实机 IME/时延未验证。 | 见设计稿 |
-| EXP-06a / EXP-08a | P0 | 待确认 | 阶段 A 其余切片，判据见 resource-explorer §6。 | 见设计稿 |
+| EXP-06a | P0 | 自测待人工 QA | **单目录缓存恢复**。切走缓存场景（排序/筛选/选中/视口/焦点+引擎快照），切回按授权分档：普通本地同代次先恢复异步复核、卷代次变化/网络源只显骨架（无名称无计数）复核后恢复、清历史（recent_epoch 变化）/隐私开关（接现有 record-recent 设置）立即撤下、隐私模式切离即清、外部撤权/卷移除靠复核发现撤下、复核 1 秒超时隐藏。授权信号：Windows WM_DEVICECHANGE 子类化主窗口 bump 卷代次（cfg 门控、零新依赖；本机交叉编译缺 lib.exe 未验证）+聚焦/刷新复核兜底，引擎 `explorer_snapshot_revalidate` 只 stat 不读内容。Linux 实测：切回恢复 10 次 P95<50ms 断言（名称恢复单报 data-restore-ms，骨架不计），与筛选联测恢复。判据用例全过。Windows 实机卷移除/ACL 未验证。 | 见设计稿 |
+| EXP-08a | P0 | 待确认 | 阶段 A 其余切片，判据见 resource-explorer §6。 | 见设计稿 |
 
 <a id="acceptance"></a>
 ## 11. 执行、验收与更新

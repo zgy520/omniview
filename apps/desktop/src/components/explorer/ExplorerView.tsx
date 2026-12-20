@@ -7,11 +7,22 @@ import type {
   ExplorerSnapshotMeta,
   ExplorerSortKey,
 } from '../../generated/core';
+import { docClient } from '../../services/docClient';
 import { explorerClient } from '../../services/explorerClient';
 import { registerViewCommandProvider } from '../../utils/commandRegistry';
 import { registerModeKeyHandler, setActiveKeyMode } from '../../utils/shortcut';
 import { IconFolderOpen } from '../Icons';
 import { breadcrumbSegments, directoryDisplayName, parentDirectoryUri } from './directoryUri';
+import {
+  clearExplorerSessions,
+  decideRestore,
+  peekExplorerSession,
+  saveExplorerSession,
+  sourceTier,
+  takeExplorerSession,
+  type AuthorizationState,
+  type CachedExplorerSession,
+} from './sessionCache';
 import {
   clearSelection,
   emptySelection,
@@ -66,7 +77,7 @@ function formatModified(epochMs: number | null, locale: string): string {
 export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }: ExplorerViewProps) {
   const { t } = useTranslation('common');
   const [meta, setMeta] = useState<ExplorerSnapshotMeta | null>(null);
-  const [locations, setLocations] = useState<ExplorerLocations>({ locations: [], volumes: [] });
+  const [locations, setLocations] = useState<ExplorerLocations>({ locations: [], volumes: [], volume_generation: 0 });
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [density, setDensity] = useState<ExplorerDensity>('detailed');
@@ -80,6 +91,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   const [filterQuery, setFilterQuery] = useState('');
   const [filterKind, setFilterKind] = useState<ExplorerFilterKind>('all');
   const [scrollTop, setScrollTop] = useState(0);
+  const [skeleton, setSkeleton] = useState(false);
+  const [restoreMs, setRestoreMs] = useState<number | null>(null);
   const [viewportHeight, setViewportHeight] = useState(560);
   const [, setCacheVersion] = useState(0);
 
@@ -93,6 +106,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
+  const authRef = useRef<AuthorizationState>({
+    generation: '0:0', recentEpoch: 0, volumeGeneration: 0, privacy: false,
+  });
+  const focusZoneRef = useRef<'list' | 'filter'>('list');
+  const sceneRef = useRef<{
+    meta: ExplorerSnapshotMeta | null;
+    density: ExplorerDensity;
+    scrollTop: number;
+  }>({ meta: null, density: 'detailed', scrollTop: 0 });
+  sceneRef.current = { meta, density, scrollTop };
   const stateRef = useRef({
     viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind,
   });
@@ -206,13 +229,105 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
     [ensureRange, fetchChunk, scrollToIndex],
   );
 
-  const load = useCallback(async () => {
-    const generation = ++generationRef.current;
-    setLoading(true);
-    setError(false);
-    setBudgetNotice(false);
-    if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
+  /** Current authorization: history epoch (clear-history signal),
+   *  volume generation (device signal), unified privacy switch
+   *  (existing record-recent setting). */
+  const fetchAuthorization = useCallback(async (): Promise<AuthorizationState> => {
+    const [history, locs] = await Promise.all([
+      docClient.historyGet().catch(() => null),
+      explorerClient.locations().catch(() => null),
+    ]);
+    if (locs) setLocations(locs);
+    const recentEpoch = history?.recent_epoch ?? authRef.current.recentEpoch;
+    const volumeGeneration = locs?.volume_generation ?? authRef.current.volumeGeneration;
+    const auth: AuthorizationState = {
+      generation: `${recentEpoch}:${volumeGeneration}`,
+      recentEpoch,
+      volumeGeneration,
+      privacy: history ? !history.record_recent_files : authRef.current.privacy,
+    };
+    authRef.current = auth;
+    return auth;
+  }, []);
+
+  /** Revalidation with the 1s hide deadline (EXP-06a). */
+  const revalidate = useCallback(async (snapshotId: number): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), 1000);
+    });
     try {
+      const result = await Promise.race([
+        explorerClient
+          .snapshotRevalidate(snapshotId)
+          .then((r) => r.valid)
+          .catch(() => false),
+        timeout,
+      ]);
+      return result;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }, []);
+
+  const withdraw = useCallback(() => {
+    // Authorization lost: names come down immediately, cache dropped.
+    if (snapshotIdRef.current) {
+      void explorerClient.snapshotClose(snapshotIdRef.current).catch(() => {});
+      snapshotIdRef.current = 0;
+    }
+    cacheRef.current.clear();
+    setMeta(null);
+    setViewTotal(0);
+    setSkeleton(false);
+    setError(true);
+    setLoading(false);
+  }, []);
+
+  const restoreSession = useCallback(
+    async (cached: CachedExplorerSession, generation: number) => {
+      const started = performance.now();
+      snapshotIdRef.current = cached.snapshotId;
+      cacheRef.current.clear();
+      inflightRef.current.clear();
+      setMeta(cached.meta);
+      setViewTotal(cached.meta.view_total ?? cached.meta.total_known);
+      setSortState(cached.meta.sort_state ?? 'stable');
+      setSortKey(cached.sortKey);
+      setSortDesc(cached.sortDesc);
+      setFilterQuery(cached.filterQuery);
+      setFilterKind(cached.filterKind);
+      setDensity(cached.density);
+      setSelection(cached.selection);
+      setFocusIndex(cached.focusIndex);
+      anchorIndexRef.current = cached.focusIndex;
+      focusKeyRef.current = cached.focusKey;
+      focusZoneRef.current = cached.focusZone;
+      stateRef.current = {
+        ...stateRef.current,
+        sortKey: cached.sortKey,
+        sortDesc: cached.sortDesc,
+        filterQuery: cached.filterQuery,
+        filterKind: cached.filterKind,
+        selection: cached.selection,
+        focusIndex: cached.focusIndex,
+      };
+      setScrollTop(cached.scrollTop);
+      setSkeleton(false);
+      setLoading(false);
+      await fetchChunk(Math.floor(cached.focusIndex / EXPLORER_WINDOW_CHUNK));
+      if (generation !== generationRef.current) return;
+      if (scrollRef.current) scrollRef.current.scrollTop = cached.scrollTop;
+      if (cached.focusZone === 'filter') filterInputRef.current?.focus();
+      else scrollRef.current?.focus();
+      // Name-restore time, reported separately from skeleton time.
+      setRestoreMs(performance.now() - started);
+    },
+    [fetchChunk],
+  );
+
+  const loadFresh = useCallback(
+    async (generation: number) => {
       const { meta: nextMeta, requestId } = await explorerClient.snapshotOpen({
         uri,
         viewId,
@@ -251,28 +366,139 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         focusKeyRef.current = first.name;
         setSelection(selectSingle(emptySelection, first.name).selection);
       }
+    },
+    [uri, viewId, locale, fetchChunk, itemAt],
+  );
+
+  const load = useCallback(async () => {
+    const generation = ++generationRef.current;
+    setError(false);
+    setBudgetNotice(false);
+    if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
+    const cached = peekExplorerSession(viewId, uri);
+    try {
+      const auth = await fetchAuthorization();
+      if (generation !== generationRef.current) return;
+      if (auth.privacy) {
+        // Privacy switch on: every cached name comes down at once.
+        clearExplorerSessions(null, (evicted) => {
+          void explorerClient.snapshotClose(evicted.snapshotId).catch(() => {});
+        });
+      }
+      if (cached && !auth.privacy) {
+        const decision = decideRestore(cached, auth);
+        if (decision === 'drop') {
+          takeExplorerSession(viewId, uri);
+          void explorerClient.snapshotClose(cached.snapshotId).catch(() => {});
+        } else if (decision === 'skeleton_recheck') {
+          // No names or counts until revalidation passes.
+          setSkeleton(true);
+          setLoading(false);
+          const valid = await revalidate(cached.snapshotId);
+          if (generation !== generationRef.current) return;
+          takeExplorerSession(viewId, uri);
+          if (valid) {
+            await restoreSession(cached, generation);
+            return;
+          }
+          void explorerClient.snapshotClose(cached.snapshotId).catch(() => {});
+          setSkeleton(false);
+        } else {
+          takeExplorerSession(viewId, uri);
+          await restoreSession(cached, generation);
+          // Async recheck: external revocation withdraws immediately.
+          void revalidate(cached.snapshotId).then((valid) => {
+            if (!valid && generation === generationRef.current) withdraw();
+          });
+          return;
+        }
+      }
+      setLoading(true);
+      await loadFresh(generation);
     } catch {
       if (generation === generationRef.current) {
         setError(true);
         setMeta(null);
         setViewTotal(0);
+        setSkeleton(false);
       }
     } finally {
       if (generation === generationRef.current) setLoading(false);
     }
-  }, [uri, viewId, locale, fetchChunk, itemAt]);
+  }, [uri, viewId, fetchAuthorization, loadFresh, restoreSession, revalidate, withdraw]);
+
+  /** Refresh: revalidate authorization, then rescan fresh. */
+  const refresh = useCallback(async () => {
+    const generation = ++generationRef.current;
+    setLoading(true);
+    setError(false);
+    try {
+      await fetchAuthorization();
+      await loadFresh(generation);
+    } catch {
+      if (generation === generationRef.current) setError(true);
+    } finally {
+      if (generation === generationRef.current) setLoading(false);
+    }
+  }, [fetchAuthorization, loadFresh]);
 
   useEffect(() => {
     void load();
     return () => {
       generationRef.current += 1;
       if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
-      if (snapshotIdRef.current) {
+      // Switching away caches the scene (EXP-06a) instead of closing the
+      // snapshot; privacy mode clears on switch-away. Tab close clears
+      // through clearExplorerSessions in the shell.
+      const scene = sceneRef.current;
+      if (snapshotIdRef.current && scene.meta && !authRef.current.privacy) {
+        const state = stateRef.current;
+        saveExplorerSession(
+          {
+            viewId,
+            uri,
+            snapshotId: snapshotIdRef.current,
+            meta: scene.meta,
+            sortKey: state.sortKey,
+            sortDesc: state.sortDesc,
+            filterQuery: state.filterQuery,
+            filterKind: state.filterKind,
+            density: scene.density,
+            focusKey: focusKeyRef.current,
+            focusIndex: state.focusIndex,
+            selection: state.selection,
+            scrollTop: scene.scrollTop,
+            focusZone: focusZoneRef.current,
+            tier: sourceTier(uri),
+            authorization: authRef.current,
+            savedAt: Date.now(),
+          },
+          (evicted) => {
+            void explorerClient.snapshotClose(evicted.snapshotId).catch(() => {});
+          },
+        );
+      } else if (snapshotIdRef.current) {
         void explorerClient.snapshotClose(snapshotIdRef.current).catch(() => {});
-        snapshotIdRef.current = 0;
       }
+      snapshotIdRef.current = 0;
     };
-  }, [load]);
+  }, [load, uri, viewId]);
+
+  // Focus return revalidates authorization (external revocation and
+  // volume removal are discovered here when no signal fired).
+  useEffect(() => {
+    const onFocus = () => {
+      if (!snapshotIdRef.current) return;
+      const generation = generationRef.current;
+      void fetchAuthorization().then(() =>
+        revalidate(snapshotIdRef.current).then((valid) => {
+          if (!valid && generation === generationRef.current) withdraw();
+        }),
+      );
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [fetchAuthorization, revalidate, withdraw]);
 
   // Stabilize a large directory's temporary order after the first frame.
   useEffect(() => {
@@ -281,18 +507,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, sortState, meta]);
 
-  useEffect(() => {
-    let cancelled = false;
-    void explorerClient
-      .locations()
-      .then((next) => {
-        if (!cancelled) setLocations(next);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -434,6 +648,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         void selectAllInView();
         return true;
       }
+      if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) {
+        void refresh();
+        return true;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
         filterInputRef.current?.focus();
         filterInputRef.current?.select();
@@ -497,7 +715,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       unregister();
       setActiveKeyMode(null);
     };
-  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter]);
+  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh]);
 
   useEffect(
     () =>
@@ -653,7 +871,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   }
 
   return (
-    <div data-testid="explorer-view" className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+    <div
+      data-testid="explorer-view"
+      data-restore-ms={restoreMs ?? undefined}
+      className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+    >
       <nav
         aria-label={t('explorer.locations')}
         className="flex w-44 shrink-0 flex-col gap-0.5 overflow-y-auto border-e border-[var(--ov-border-subtle)] p-2 text-xs"
@@ -720,6 +942,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           )}
           <button
             type="button"
+            aria-label={t('explorer.refresh')}
+            title={t('explorer.refresh')}
+            onClick={() => void refresh()}
+            className="ov-btn-ghost shrink-0"
+          >
+            ↻
+          </button>
+          <button
+            type="button"
             aria-pressed={density === 'detailed'}
             onClick={() => setDensity('detailed')}
             className="ov-btn-ghost shrink-0"
@@ -767,6 +998,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
             <span className="shrink-0 text-[var(--ov-muted)]">{t('explorer.filter')}</span>
             <input
               ref={filterInputRef}
+              onFocus={() => {
+                focusZoneRef.current = 'filter';
+              }}
               data-testid="explorer-filter-input"
               value={filterQuery}
               placeholder={t('explorer.filter_placeholder')}
@@ -822,7 +1056,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           )}
         </div>
 
-        {loading ? (
+        {skeleton ? (
+          <div
+            data-testid="explorer-skeleton"
+            aria-busy="true"
+            aria-label={t('explorer.loading')}
+            className="flex flex-1 flex-col gap-2 p-4"
+          >
+            {Array.from({ length: 8 }, (_, i) => (
+              <div key={i} aria-hidden="true" className="h-4 rounded bg-[var(--ov-surface-hover)]" />
+            ))}
+          </div>
+        ) : loading ? (
           <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
             {t('explorer.loading')}
           </div>
@@ -865,6 +1110,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
               aria-activedescendant={`${viewId}-row-${focusIndex}`}
               aria-multiselectable="true"
               tabIndex={0}
+              onFocus={() => {
+                focusZoneRef.current = 'list';
+              }}
               onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
               className="relative min-h-0 flex-1 overflow-auto text-xs outline-none"
             >

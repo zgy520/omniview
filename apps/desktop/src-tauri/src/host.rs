@@ -158,6 +158,10 @@ impl PlatformHost for WindowsDesktopHost {
         crate::locations::volumes()
     }
 
+    fn volume_change_generation(&self) -> u64 {
+        crate::locations::volume_change_generation()
+    }
+
     fn secure_store_get(&self, key: &str) -> Result<Option<String>, AppError> {
         let guard = self.secure_mem.lock().unwrap_or_else(|p| p.into_inner());
         Ok(guard.get(key).cloned())

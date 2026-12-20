@@ -1496,6 +1496,7 @@
     "filter_office": "Office",
     "found_scanning": "已找到 {count, number} 項 · 正在讀取",
     "no_results": "無符合項目",
+    "refresh": "重新整理",
     "showing": "顯示 {shown, number} / {total, number} 項"
   }
 }
