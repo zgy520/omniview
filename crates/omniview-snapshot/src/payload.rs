@@ -82,9 +82,16 @@ pub struct FrameParts<'a> {
     pub meta: &'a [u8],
 }
 
-/// Splits a frozen frame into its size, pixels and metadata.
+/// Splits a frozen frame into its size, pixels and metadata. A bitmap handed back by the UI
+/// (a selection to copy or pin) is cut from a frozen frame, so it is held to the same pixel
+/// budget: the dimension cap alone would admit a 16384x16384 bitmap, a gigabyte of pixels.
 pub fn split_frame_payload(payload: &[u8]) -> Result<FrameParts<'_>, AppError> {
     let (width, height, expected) = read_header(payload)?;
+    if u64::from(width) * u64::from(height) > MAX_FRAME_PIXELS {
+        return Err(AppError::internal(format!(
+            "bitmap {width}x{height} exceeds the {MAX_FRAME_PIXELS} pixel budget"
+        )));
+    }
     let rest = &payload[HEADER_LEN..];
     if rest.len() < expected {
         return Err(AppError::internal(format!(
@@ -147,6 +154,13 @@ mod tests {
         let (width, height, rgba) = decode_bitmap_payload(&payload).expect("decode");
         assert_eq!((width, height, rgba.len()), (3, 2, 24));
         assert_eq!(&rgba[0..4], &[10, 20, 30, 40]);
+
+        // The dimension cap alone admits 16384x16384; the pixel budget refuses it before
+        // the (absent) gigabyte of pixels is even looked for.
+        let oversized = [0, 64, 0, 0, 0, 64, 0, 0];
+        let err = decode_bitmap_payload(&oversized).expect_err("over budget");
+        assert!(format!("{err:?}").contains("pixel budget"), "{err:?}");
+        assert!(split_frame_payload(&oversized).is_err());
 
         assert!(decode_bitmap_payload(&payload[..4]).is_err());
         assert!(decode_bitmap_payload(&payload[..payload.len() - 1]).is_err());

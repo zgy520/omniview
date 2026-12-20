@@ -313,6 +313,16 @@ fn blend(under: u8, colour: u8, alpha: u32) -> u8 {
 /// Builds the window picture of a pinned image from its top-down RGBA pixels. The image is
 /// taken as opaque.
 pub fn compose_pin(rgba: &[u8], width: u32, height: u32) -> Result<PinFrame, AppError> {
+    // A pin is cut from a frozen frame and zoomed within PIN_MAX_PIXELS, so nothing larger
+    // than the frame budget is ever composed; refuse before allocating its picture.
+    if width > crate::payload::MAX_BITMAP_DIM
+        || height > crate::payload::MAX_BITMAP_DIM
+        || u64::from(width) * u64::from(height) > crate::payload::MAX_FRAME_PIXELS
+    {
+        return Err(AppError::internal(format!(
+            "pin {width}x{height} exceeds the frame pixel budget"
+        )));
+    }
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
@@ -647,5 +657,8 @@ mod tests {
     fn rejects_pictures_whose_size_does_not_match() {
         assert!(compose_pin(&[0; 12], 2, 2).is_err());
         assert!(compose_pin(&[], 0, 4).is_err());
+        // Over the frame pixel budget: refused on size alone, before the pixels are read.
+        assert!(compose_pin(&[], 16_384, 16_384).is_err());
+        assert!(compose_pin(&[], 16_385, 1).is_err());
     }
 }

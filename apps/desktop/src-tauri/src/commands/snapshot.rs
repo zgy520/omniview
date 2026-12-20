@@ -151,11 +151,14 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
+        // Already open or still launching: the window exists but is hidden until the UI
+        // has painted the frozen frame. A second hotkey press in that window must not
+        // capture the desktop again and replace the pending frame under the UI.
         if let Some(win) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {
             if win.is_visible().unwrap_or(false) {
                 let _ = win.set_focus();
-                return Ok(());
             }
+            return Ok(());
         }
         // Stale active flag (e.g. window was destroyed externally); recover cleanly.
         state.snapshot_overlay_active.store(true, Ordering::SeqCst);
