@@ -32,6 +32,7 @@ import {
 } from './text/utils/textViewerHelpers';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
+import { isClosedDocumentError } from '../utils/closedDocumentError';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { clearPendingFragment, peekPendingFragment } from '../utils/pendingFragments';
 import {
@@ -894,7 +895,7 @@ export function TextViewer({
     setFocusedLine(null);
     setToolsMenuOpen(false);
 
-    async function initDoc() {
+    async function initDocInner() {
       const rawDocInfo = await engineClient.textGetInfo(tab.doc_id);
       if (cancelled) return;
       initialDetectedEncodingRef.current = rawDocInfo.detected_encoding ?? rawDocInfo.encoding;
@@ -1035,6 +1036,17 @@ export function TextViewer({
       setLines(resp.lines);
 
       searchFilter.retriggerRestoredSearch(restoredSearch);
+    }
+
+    async function initDoc() {
+      try {
+        await initDocInner();
+      } catch (error) {
+        // Closing a tab while its first info/viewport read is in flight makes the
+        // engine reject the late call with `unknown doc_id {id}`; the binding is gone.
+        if (cancelled || isClosedDocumentError(error, tab.doc_id)) return;
+        console.error(error);
+      }
     }
 
     void initDoc();

@@ -242,3 +242,10 @@
 
 - [ ] Windows 发布构建（`tauri build` 后跑 `check_fitness.py`）：记录 NSIS 安装包字节数（红线 <15 MB）、随包 `pdfium.dll` 是否在安装目录 `resources` 下且断网打开 PDF 正常（关于页 PDFium 状态为随包可用）；双击 `.psd`、RAW（如 `.cr2`/`.nef`）、`.jsonl` 文件应能以 OmniView 打开或出现在“打开方式”列表，默认应用设置页能看到 OmniView 的关联项。
 - [ ] 五类文档各开一份大样本（100 MB 文本/日志、500 页 PDF、大 EPUB、十万行 XLSX、大图）：首屏、搜索、取消搜索/关标签、关后重开恢复位置、任务管理器峰值内存逐项记录，与 QA-01/QA-02 历史数字对照；托盘常驻、关窗到托盘、托盘退出正常；断网状态下打开/搜索/权益状态不报错，首页无赞助位占位（折叠无空白块）。
+## TXT-06 · 关闭标签时的未捕获 Promise（开发模式复验）
+
+> 修复前症状只表现为未捕获 Promise：`Uncaught (in promise)` 展开为 `{code:"INTERNAL_ERROR", params:{detail:"unknown doc_id N"}, recoverable:false}`；界面不崩。当前查看器窗口由 Rust 动态创建，未绑定 `F12`/`Ctrl+Shift+I`，右键也被应用菜单占用，不能直接打开 DevTools；请用隔离 QA 观测脚本（真实 WebView2 捕获未捕获拒绝并驱动窗口）复验。当前运行中的旧 Release 不含修复，需最新源码 `pnpm --dir apps/desktop dev` 提供前端。
+
+- [ ] 关闭正在运行的旧 OmniView/开发窗口与占用 1420 端口的 Vite；由 AI 启动隔离 QA 观测脚本（自动启动最新 `pnpm --dir apps/desktop dev` 与独立 QA 标识窗口，不改正式版数据）。脚本输出 `RESULT: PASS`（简单路径 10 次 + 工作区路径 5 次，`rounds_with_new_unhandled_exception=0`、`total_exceptions=0`）。
+- [ ] 目视 QA 窗口：脚本自动重复「打开 `utf8_sample.txt` → `Ctrl+F` 搜索 `OmniView` → 立刻 `Ctrl+W` → 重开」10 次，以及「双开文本+图片 → 双栏分屏 → 交换 → 退出 → 关闭 → 重开 → 关完」5 次；界面应正常响应，关标签不卡死、无残留弹窗，两侧数据不被影响。
+- [ ] 若脚本输出 `RESULT: FAIL`：保留输出的 `detail`（如 `unknown doc_id N`）、抛出模块源码栈与重复轮次，回填总表并停止验收。
