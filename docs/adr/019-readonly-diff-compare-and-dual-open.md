@@ -1,6 +1,6 @@
 # ADR-019 · 只读对比与同文件双开边界（WS-04 / IMG-03 / TXT-04）
 
-- **状态**：已提议（待用户 Gate 1 审阅确认）
+- **状态**：Accepted（已批准并已实施；2026-12-20 用户批准 Gate 1，`WS-04` / `IMG-03` / `TXT-04` 已实现，自测通过待人工 QA，未验收）
 - **日期**：2026-12-20
 - **关联路线图**：`WS-04`、`IMG-03`、`TXT-04`（同批协同 `UI-01` 见 [phase1-roadmap.md#d1-batch2-design](../phase1-roadmap.md#d1-batch2-design)）
 - **关联前置**：`WS-01`、`WS-02`、`WS-03`（[ADR-016](016-multi-window-and-tab-detach.md)）、`WS-05`、`WS-06`、`WS-08`、`IMG-01`、`FILE-04`
