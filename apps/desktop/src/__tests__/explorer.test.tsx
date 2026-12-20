@@ -342,7 +342,7 @@ describe('EXP-03 virtual list window pull', () => {
     // Scroll deep: the engine window at that offset is pulled.
     const list = screen.getByTestId('explorer-list');
     Object.defineProperty(list, 'clientHeight', { value: 560, configurable: true });
-    fireEvent.scroll(list, { target: { scrollTop: 50_000 * 28 } });
+    fireEvent.scroll(list, { target: { scrollTop: 50_000 * 32 } });
     await waitFor(() =>
       expect(windowSpy.mock.calls.some(([, offset]) => offset >= 49_800)).toBe(true),
     );
@@ -802,7 +802,7 @@ describe('EXP-08a reselection preview', () => {
       </I18nextProvider>,
     );
     await screen.findAllByText('real.txt');
-    expect(screen.getByText(/2023/)).toBeTruthy();
+    expect(screen.getAllByText(/2023/).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/1970/)).toBeNull();
     vi.restoreAllMocks();
   });
@@ -900,7 +900,7 @@ describe('EXP-08a reselection preview', () => {
       </I18nextProvider>,
     );
     expect(await screen.findByText('Previous Location')).toBeTruthy();
-    expect(screen.getAllByText('Filter').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('Filter')).toBeTruthy();
     vi.restoreAllMocks();
   });
 });

@@ -1585,6 +1585,8 @@
     "condition_modified": "Geändert",
     "condition_modified_value": "Änderungsdatum",
     "condition_add": "Hinzufügen",
-    "unknown_pending": "Unbekannte Größe/Datum: ausstehend, nie als null gezählt"
+    "unknown_pending": "Unbekannte Größe/Datum: ausstehend, nie als null gezählt",
+    "view_options": "Ansichtsoptionen",
+    "advanced_filters": "Bedingungen"
   }
 }

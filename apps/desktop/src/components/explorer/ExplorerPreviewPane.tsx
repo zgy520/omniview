@@ -6,10 +6,23 @@ import {
   setPreviewBodyFocused,
   ViewerHostModeProvider,
 } from '../../viewers/ViewerHostModeContext';
+import {
+  FileTypeBadgeIcon,
+  IconClose,
+  IconExternalLink,
+  IconFolderFilled,
+  IconInfo,
+  IconMaximize,
+  IconMinimize,
+  IconPin,
+} from '../Icons';
+import { formatModified, formatSize } from './formatters';
 
 export interface ExplorerPreviewPaneProps {
   viewId: string;
   uri: string;
+  locale: string;
+  widthPct: number;
   previewItem: ExplorerItem;
   previewDoc: DocOpenResponse | null;
   previewStatus: 'idle' | 'loading' | 'ready' | 'error' | 'large' | 'placeholder';
@@ -24,11 +37,14 @@ export interface ExplorerPreviewPaneProps {
   onLoadAnyway: (item: ExplorerItem) => void;
   onOpenDocument: (uri: string, source?: { viewId: string; uri: string }) => void;
   onClosePreviewDoc: () => void;
+  onHidePreview: () => void;
 }
 
 export function ExplorerPreviewPane({
   viewId,
   uri,
+  locale,
+  widthPct,
   previewItem,
   previewDoc,
   previewStatus,
@@ -43,9 +59,19 @@ export function ExplorerPreviewPane({
   onLoadAnyway,
   onOpenDocument,
   onClosePreviewDoc,
+  onHidePreview,
 }: ExplorerPreviewPaneProps) {
   const { t } = useTranslation('common');
   const isPinned = pinnedPreviewName === previewItem.name;
+  const isDir = previewItem.kind === 'directory' || previewItem.kind === 'volume';
+  const ext = !isDir && previewItem.name.includes('.')
+    ? previewItem.name.split('.').pop()?.toLowerCase() ?? ''
+    : '';
+  const metaParts = [
+    isDir ? t('explorer.folder_kind') : (ext ? ext.toUpperCase() : t('explorer.file_kind')),
+    formatSize(previewItem.size_bytes, locale),
+    formatModified(previewItem.modified_at, locale),
+  ].filter(Boolean);
 
   return (
     <aside
@@ -59,84 +85,128 @@ export function ExplorerPreviewPane({
       onBlur={() => {
         if (previewDoc) setPreviewBodyFocused(previewDoc.doc_id, false);
       }}
+      style={previewZoomed ? undefined : { width: `${widthPct}%` }}
       className={
         previewZoomed
           ? 'absolute inset-0 z-10 flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--ov-bg)]'
-          : 'flex min-h-0 w-[45%] min-w-0 shrink-0 flex-col overflow-hidden border-s border-[var(--ov-border-subtle)]'
+          : 'flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-s border-[var(--ov-border-subtle)] bg-[var(--ov-bg)]'
       }
     >
-      <div className="flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5 text-xs">
-        <span className="min-w-0 flex-1 truncate font-medium" title={previewItem.name}>
-          {previewItem.name}
-          {isPinned && ` · ${t('explorer.preview_pinned')}`}
-        </span>
-        <button
-          type="button"
-          aria-pressed={isPinned}
-          data-testid="explorer-pin-preview"
-          onClick={onTogglePin}
-          className="ov-btn-ghost shrink-0"
-        >
-          {t(isPinned ? 'explorer.preview_unpin' : 'explorer.preview_pin')}
-        </button>
-        <button
-          type="button"
-          aria-label={t(previewZoomed ? 'explorer.preview_restore' : 'explorer.preview_zoom')}
-          title={t(previewZoomed ? 'explorer.preview_restore' : 'explorer.preview_zoom')}
-          onClick={onToggleZoom}
-          className="ov-btn-ghost shrink-0"
-        >
-          {previewZoomed ? '⤡' : '⤢'}
-        </button>
-        <button
-          type="button"
-          onClick={() => onOpenItem(previewItem)}
-          className="ov-btn-ghost shrink-0"
-        >
-          {t('explorer.preview_open')}
-        </button>
+      <div className="flex min-w-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-2 text-xs">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          {isDir ? (
+            <IconFolderFilled size={18} className="text-[var(--ov-syn-number)]" />
+          ) : (
+            <FileTypeBadgeIcon ext={ext} size={18} />
+          )}
+          <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="min-w-0 truncate text-[12px] font-semibold text-[var(--ov-fg)]" title={previewItem.name}>
+                {previewItem.name}
+              </span>
+              {isPinned && (
+                <span className="shrink-0 rounded-full bg-[var(--ov-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ov-fg)]">
+                  {t('explorer.preview_pinned')}
+                </span>
+              )}
+            </div>
+            {metaParts.length > 0 && (
+              <span className="ov-num min-w-0 truncate text-[10px] text-[var(--ov-muted)]">
+                {metaParts.join(' · ')}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            aria-pressed={isPinned}
+            aria-label={t(isPinned ? 'explorer.preview_unpin' : 'explorer.preview_pin')}
+            title={t(isPinned ? 'explorer.preview_unpin' : 'explorer.preview_pin')}
+            data-testid="explorer-pin-preview"
+            onClick={onTogglePin}
+            className={`ov-btn-ghost h-6 w-6 px-0 ${isPinned ? 'ov-btn-ghost-active' : 'text-[var(--ov-muted)]'}`}
+          >
+            <IconPin size={12} />
+          </button>
+          <button
+            type="button"
+            aria-label={t(previewZoomed ? 'explorer.preview_restore' : 'explorer.preview_zoom')}
+            title={t(previewZoomed ? 'explorer.preview_restore' : 'explorer.preview_zoom')}
+            onClick={onToggleZoom}
+            className="ov-btn-ghost h-6 w-6 px-0 text-[var(--ov-muted)]"
+          >
+            {previewZoomed ? <IconMinimize size={12} /> : <IconMaximize size={12} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenItem(previewItem)}
+            className="ov-btn-ghost h-6 gap-1 px-2 text-[11px]"
+          >
+            <IconExternalLink size={12} />
+            <span>{t('explorer.preview_open')}</span>
+          </button>
+          <button
+            type="button"
+            aria-label={t('explorer.split_cancel')}
+            title={t('explorer.split_cancel')}
+            onClick={onHidePreview}
+            className="ov-btn-ghost h-6 w-6 px-0 text-[var(--ov-muted)]"
+          >
+            <IconClose size={12} />
+          </button>
+        </div>
       </div>
+
       {pinnedNotice && (
-        <div role="status" className="flex items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
+        <div role="status" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-[11px] text-[var(--ov-muted)]">
           <span>{t('explorer.preview_pinned_changed')}</span>
-          <button type="button" onClick={onDismissPinnedNotice} className="ov-btn-ghost">
+          <button type="button" onClick={onDismissPinnedNotice} className="ov-btn-ghost h-5 px-2 text-[11px]">
             {t('explorer.split_cancel')}
           </button>
         </div>
       )}
+
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {previewStatus === 'placeholder' ? (
-          <div role="status" className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-            {t('explorer.preview_placeholder')}
+          <div role="status" className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-[var(--ov-muted)]">
+            <IconInfo size={24} className="opacity-50" />
+            <span>{t('explorer.preview_placeholder')}</span>
           </div>
         ) : previewStatus === 'large' ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-xs text-[var(--ov-muted)]">
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-[var(--ov-muted)]">
+            <IconInfo size={24} className="opacity-50" />
             <span>{t('explorer.preview_large')}</span>
             <button
               type="button"
               onClick={() => onLoadAnyway(previewItem)}
-              className="ov-btn-ghost"
+              className="ov-btn-ghost ov-btn-ghost-active px-3"
             >
               {t('explorer.preview_load_anyway')}
             </button>
           </div>
         ) : previewStatus === 'error' ? (
-          <div role="status" className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-            {t('explorer.preview_unavailable')}
+          <div role="status" className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-[var(--ov-muted)]">
+            <IconInfo size={24} className="opacity-50" />
+            <span>{t('explorer.preview_unavailable')}</span>
           </div>
         ) : previewStatus === 'loading' || !previewDoc ? (
-          <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-            {previewItem.kind === 'directory' || previewItem.kind === 'volume'
-              ? t('explorer.folder_kind')
-              : t('explorer.preview_loading')}
+          <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center text-xs text-[var(--ov-muted)]">
+            {isDir ? (
+              <IconFolderFilled size={40} className="text-[var(--ov-syn-number)] opacity-80" />
+            ) : (
+              <FileTypeBadgeIcon ext={ext} size={32} />
+            )}
+            <span>{isDir ? t('explorer.folder_kind') : t('explorer.preview_loading')}</span>
           </div>
         ) : (
           (() => {
             const Viewer = getViewerComponent(previewDoc.viewer_kind);
             if (!Viewer) {
               return (
-                <div role="status" className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-                  {t('explorer.preview_unavailable')}
+                <div role="status" className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-[var(--ov-muted)]">
+                  <IconInfo size={24} className="opacity-50" />
+                  <span>{t('explorer.preview_unavailable')}</span>
                 </div>
               );
             }

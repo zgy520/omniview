@@ -2,12 +2,16 @@ import type { MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
 import { buildExplorerThumbUrl } from '../../services/assets';
-import { IconFolderOpen } from '../Icons';
+import { FileTypeBadgeIcon, IconFolderFilled } from '../Icons';
+import { formatSize } from './formatters';
 
 const THUMB_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'pdf']);
 
+export const GRID_CARD_WIDTH = 144;
+
 export interface ExplorerGridViewProps {
   viewId: string;
+  locale: string;
   meta: ExplorerSnapshotMeta | null;
   viewTotal: number;
   focusIndex: number;
@@ -27,6 +31,7 @@ export interface ExplorerGridViewProps {
 
 export function ExplorerGridView({
   viewId,
+  locale,
   meta,
   viewTotal,
   focusIndex,
@@ -54,7 +59,7 @@ export function ExplorerGridView({
       aria-multiselectable="true"
       tabIndex={0}
       onScroll={(e) => onScroll(e.currentTarget.scrollTop)}
-      className="ov-explorer-surface relative min-h-0 flex-1 overflow-auto text-xs"
+      className="ov-explorer-surface relative min-h-0 flex-1 overflow-auto p-2 text-xs"
     >
       <div
         className="relative min-w-0"
@@ -68,17 +73,21 @@ export function ExplorerGridView({
           if (!item) return null;
           const selected = selectedKeys.has(item.name);
           const isDir = item.kind === 'directory' || item.kind === 'volume';
-          const ext = item.name.split('.').pop()?.toLowerCase() ?? '';
+          const ext = item.name.includes('.') ? item.name.split('.').pop()?.toLowerCase() ?? '' : '';
           const thumbable =
             !isDir &&
             !item.attrs.cloud_placeholder &&
             !item.attrs.offline &&
             THUMB_EXTS.has(ext);
-          // Source-change key: a new snapshot/item never reuses the
-          // previous image element (no stale thumbnail).
           const thumbIdx = item.item_index ?? index;
           const thumbKey = `${meta?.snapshot_id ?? 0}:${thumbIdx}:${item.name}:${item.size_bytes ?? ''}:${item.modified_at ?? ''}`;
           const showThumb = thumbable && meta && !thumbFailed.has(thumbKey);
+          const subLabel = item.attrs.cloud_placeholder
+            ? t('explorer.cloud_placeholder')
+            : isDir
+              ? t('explorer.folder_kind')
+              : formatSize(item.size_bytes, locale);
+
           return (
             <div
               key={thumbKey}
@@ -88,56 +97,59 @@ export function ExplorerGridView({
               aria-posinset={index + 1}
               aria-setsize={viewTotal}
               data-testid="explorer-grid-item"
+              data-focused={index === focusIndex || undefined}
               onClick={(e) => onRowClick(index, item, e)}
               onContextMenu={(e) => onItemContextMenu(index, item, e)}
               onDoubleClick={() => onOpenItem(item)}
-              className={`absolute flex min-w-0 flex-col items-center gap-1 p-2 ${
-                selected ? 'bg-[var(--ov-accent-soft)]' : ''
-              } ${
-                index === focusIndex
-                  ? 'outline outline-1 -outline-offset-1 outline-[var(--ov-accent)]'
-                  : ''
-              }`}
+              className="ov-explorer-card absolute flex min-w-0 cursor-default flex-col items-center gap-1.5 p-2"
               style={{
                 top: Math.floor(index / gridCols) * gridRowHeight,
-                insetInlineStart: (index % gridCols) * 132,
-                width: 132,
-                height: gridRowHeight,
+                insetInlineStart: (index % gridCols) * GRID_CARD_WIDTH,
+                width: GRID_CARD_WIDTH - 8,
+                height: gridRowHeight - 8,
               }}
             >
-              {showThumb ? (
-                <img
-                  key={thumbKey}
-                  data-testid="explorer-thumb"
-                  src={buildExplorerThumbUrl(meta.snapshot_id, thumbIdx)}
-                  alt=""
-                  loading="lazy"
-                  // PDF first page is low priority; without a pdfium
-                  // port it errors and falls back to the format icon.
-                  {...(ext === 'pdf' ? { fetchPriority: 'low' as const } : {})}
-                  onError={() => onThumbError(thumbKey)}
-                  className="h-20 w-24 shrink-0 object-contain"
-                />
-              ) : (
-                <span
-                  data-testid="explorer-thumb-fallback"
-                  className="flex h-20 w-24 shrink-0 items-center justify-center text-[var(--ov-muted)]"
-                >
-                  {isDir ? (
-                    <IconFolderOpen size={32} />
-                  ) : (
-                    <span className="rounded border border-[var(--ov-border-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase">
-                      {ext || t('explorer.file_kind')}
-                    </span>
-                  )}
-                </span>
-              )}
-              <span className="w-full min-w-0 truncate text-center" title={item.name}>
+              <div className="ov-explorer-thumb-frame flex h-20 w-full shrink-0 items-center justify-center overflow-hidden p-1.5">
+                {showThumb ? (
+                  <img
+                    key={thumbKey}
+                    data-testid="explorer-thumb"
+                    src={buildExplorerThumbUrl(meta.snapshot_id, thumbIdx)}
+                    alt=""
+                    loading="lazy"
+                    {...(ext === 'pdf' ? { fetchPriority: 'low' as const } : {})}
+                    onError={() => onThumbError(thumbKey)}
+                    className="max-h-full max-w-full rounded object-contain shadow-sm"
+                  />
+                ) : (
+                  <span
+                    data-testid="explorer-thumb-fallback"
+                    className="flex flex-col items-center justify-center gap-1 text-[var(--ov-muted)]"
+                  >
+                    {isDir ? (
+                      <IconFolderFilled size={38} className="text-[var(--ov-syn-number)]" />
+                    ) : (
+                      <>
+                        <FileTypeBadgeIcon ext={ext} size={28} />
+                        {ext && (
+                          <span className="rounded bg-[var(--ov-bg)] px-1.5 py-0.5 font-mono text-[9px] font-medium uppercase text-[var(--ov-muted)]">
+                            {ext.slice(0, 6)}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </span>
+                )}
+              </div>
+              <span
+                className="w-full min-w-0 truncate text-center text-[12px] font-medium text-[var(--ov-fg)]"
+                title={item.name}
+              >
                 {item.name}
               </span>
-              {item.attrs.cloud_placeholder && (
-                <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">
-                  {t('explorer.cloud_placeholder')}
+              {subLabel && (
+                <span className="ov-num w-full min-w-0 truncate text-center text-[10px] text-[var(--ov-muted)]">
+                  {subLabel}
                 </span>
               )}
             </div>

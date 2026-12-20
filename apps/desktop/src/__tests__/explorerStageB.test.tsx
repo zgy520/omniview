@@ -2,6 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  isAncestorDirectoryUri,
+  sameDirectoryUri,
+} from '../components/explorer/directoryUri';
 import { ExplorerView } from '../components/explorer/ExplorerView';
 import {
   beginBack,
@@ -562,8 +566,9 @@ describe('EXP-07 filter syntax (complete)', () => {
     await waitFor(() => expect(screen.getByTestId('explorer-filter-invalid')).toBeTruthy());
     fireEvent.click(screen.getByText('Search literally'));
     await waitFor(() => expect(input.value).toBe('"type:bogus"'));
-    // Hidden toggle passes showHidden=false to the engine window.
+    // Hidden toggle lives inside the View options popover and passes showHidden=false.
     const windowSpy = vi.mocked(explorerClient.snapshotWindow);
+    fireEvent.click(screen.getByTestId('explorer-view-options-btn'));
     fireEvent.click(screen.getByTestId('explorer-show-hidden'));
     await waitFor(() =>
       expect(
@@ -664,6 +669,71 @@ describe('EXP-09 quick access', () => {
     expect(screen.getByText('Recent Locations')).toBeTruthy();
     fireEvent.click(screen.getByTestId('explorer-pin-current'));
     expect(getQuickAccess().pinned).toContain('file:///root/');
+    resetQuickAccessForTest();
+  });
+
+  it('sidebar highlights active & ancestor URIs, shows drive badge/bar, dedupes recent, and collapses sections', async () => {
+    expect(sameDirectoryUri('file:///D:/Docs/', 'file:///d:/Docs')).toBe(true);
+    expect(isAncestorDirectoryUri('file:///D:/', 'file:///d:/Docs/a/')).toBe(true);
+    expect(isAncestorDirectoryUri('disk://volumes/', 'file:///D:/')).toBe(false);
+
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    resetQuickAccessForTest({
+      pinned: [],
+      recent: [
+        { uri: 'file:///d:/', at: 1, epoch: 1 },
+        { uri: 'file:///D:/Docs/', at: 2, epoch: 1 },
+        { uri: 'file:///D:/Projects/', at: 3, epoch: 1 },
+      ],
+    });
+    mockExplorer({
+      'file:///D:/Docs/': [],
+      'file:///D:/': ['Docs/', 'Projects/'],
+      'file:///D:/Projects/': [],
+    });
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({
+      locations: [
+        { kind: 'documents', uri: 'file:///D:/Docs/' },
+        { kind: 'this_pc', uri: 'disk://volumes/' },
+      ],
+      volumes: [
+        { uri: 'file:///D:/', label: 'Data', total_bytes: 1000, free_bytes: 200 },
+      ],
+      volume_generation: 0,
+    });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <Harness initial="file:///d:/Docs/" />
+      </I18nextProvider>,
+    );
+
+    const nav = await screen.findByRole('navigation', { name: 'Locations' });
+    await waitFor(() => {
+      const activeNode = nav.querySelector('[data-active="true"]');
+      expect(activeNode).toBeTruthy();
+      expect(activeNode?.textContent).toContain('Documents');
+      expect(activeNode?.querySelector('[aria-current="page"]')).toBeTruthy();
+    });
+
+    const ancestorNode = nav.querySelector('[data-ancestor="true"]');
+    expect(ancestorNode).toBeTruthy();
+    expect(ancestorNode?.textContent).toContain('Data');
+    expect(ancestorNode?.textContent).toContain('D:');
+    expect(nav.querySelector('.ov-explorer-vol-fill')).toBeTruthy();
+
+    // Recent deduplicates file:///d:/ (volume) and file:///D:/Docs/ (location), keeping Projects.
+    const recentToggle = screen.getByTestId('explorer-section-toggle-recent');
+    expect(nav.textContent).toContain('Projects');
+    expect(nav.querySelectorAll('[title^="Projects"]')).toHaveLength(1);
+
+    // Collapsing Recent hides its items and shows count badge.
+    fireEvent.click(recentToggle);
+    expect(recentToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(nav.textContent).not.toContain('Projects');
+    fireEvent.click(recentToggle);
+    expect(recentToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(nav.textContent).toContain('Projects');
+
     resetQuickAccessForTest();
   });
 });

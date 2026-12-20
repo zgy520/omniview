@@ -1585,6 +1585,8 @@
     "condition_modified": "更新日",
     "condition_modified_value": "更新日",
     "condition_add": "追加",
-    "unknown_pending": "サイズ/日付不明は保留で、ゼロとして扱いません"
+    "unknown_pending": "サイズ/日付不明は保留で、ゼロとして扱いません",
+    "view_options": "表示オプション",
+    "advanced_filters": "詳細条件"
   }
 }

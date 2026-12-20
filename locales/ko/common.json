@@ -1585,6 +1585,8 @@
     "condition_modified": "수정일",
     "condition_modified_value": "수정 날짜",
     "condition_add": "추가",
-    "unknown_pending": "크기/날짜를 모르는 항목은 보류이며 0으로 계산하지 않음"
+    "unknown_pending": "크기/날짜를 모르는 항목은 보류이며 0으로 계산하지 않음",
+    "view_options": "보기 옵션",
+    "advanced_filters": "고급 조건"
   }
 }

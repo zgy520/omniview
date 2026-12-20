@@ -40,10 +40,10 @@ import {
 import { formatModified, formatSize } from './formatters';
 import { ExplorerColumnsView } from './ExplorerColumnsView';
 import { ExplorerFilterBar } from './ExplorerFilterBar';
-import { ExplorerGridView } from './ExplorerGridView';
+import { ExplorerGridView, GRID_CARD_WIDTH } from './ExplorerGridView';
 import { ExplorerOverlays, ExplorerSearchResultsPanel } from './ExplorerOverlays';
 import { ExplorerPreviewPane } from './ExplorerPreviewPane';
-import { ExplorerSidebar } from './ExplorerSidebar';
+import { ExplorerSidebar, type TreeNodeOptions } from './ExplorerSidebar';
 import { ExplorerToolbar } from './ExplorerToolbar';
 import { registerViewCommandProvider } from '../../utils/commandRegistry';
 import {
@@ -53,8 +53,25 @@ import {
   registerModeKeyHandler,
   setActiveKeyMode,
 } from '../../utils/shortcut';
-import { IconFolderOpen } from '../Icons';
-import { breadcrumbSegments, parentDirectoryUri } from './directoryUri';
+import {
+  FileTypeBadgeIcon,
+  IconChevronDown,
+  IconChevronRight,
+  IconCollection,
+  IconExternalLink,
+  IconFolderFilled,
+  IconFolderOpen,
+  IconInfo,
+  IconSearch,
+  IconSplitPane,
+  IconStar,
+} from '../Icons';
+import {
+  breadcrumbSegments,
+  isAncestorDirectoryUri,
+  parentDirectoryUri,
+  sameDirectoryUri,
+} from './directoryUri';
 import {
   clearExplorerSessions,
   decideRestore,
@@ -71,6 +88,7 @@ import {
   noteRecent,
   pruneRecent,
   subscribeQuickAccess,
+  togglePinned,
   updateQuickAccess,
 } from './quickAccess';
 import { parseFilterQuery } from './filterSyntax';
@@ -108,7 +126,7 @@ import {
 /** Rows per engine window pull; the list never holds the whole directory. */
 export const EXPLORER_WINDOW_CHUNK = 200;
 const OVERSCAN_ROWS = 12;
-const ROW_HEIGHT = { detailed: 28, compact: 22 } as const;
+const ROW_HEIGHT = { detailed: 32, compact: 24 } as const;
 
 export type ExplorerDensity = keyof typeof ROW_HEIGHT;
 
@@ -235,6 +253,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [previewZoomed, setPreviewZoomed] = useState(false);
   const [previewHidden, setPreviewHidden] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(208);
+  const [previewWidthPct, setPreviewWidthPct] = useState(42);
+  const [viewOptionsOpen, setViewOptionsOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [draggingResizer, setDraggingResizer] = useState<'sidebar' | 'preview' | null>(null);
   const sidebarUserToggledRef = useRef(false);
   const previewHiddenRef = useRef(false);
   previewHiddenRef.current = previewHidden;
@@ -1239,8 +1262,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => observer.disconnect();
   }, [loading]);
 
-  const gridCols = Math.max(1, Math.floor(contentWidth / 132));
-  const gridRowHeight = 132;
+  const gridCols = Math.max(1, Math.floor(contentWidth / GRID_CARD_WIDTH));
+  const gridRowHeight = Math.round(148 * zoom);
   const gridVisibleStart = Math.max(
     0,
     Math.floor(gridScrollTop / gridRowHeight) * gridCols - gridCols,
@@ -1716,6 +1739,31 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       return true;
     });
   }, [siblingMenu]);
+  useEffect(() => {
+    if (!viewOptionsOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setViewOptionsOpen(false);
+      return true;
+    });
+  }, [viewOptionsOpen]);
+  useEffect(() => {
+    if (!advancedOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setAdvancedOpen(false);
+      return true;
+    });
+  }, [advancedOpen]);
+  useEffect(() => {
+    if (!contextMenu && !siblingMenu && !viewOptionsOpen && !advancedOpen) return;
+    const onPointerDown = () => {
+      setContextMenu(null);
+      setSiblingMenu(null);
+      setViewOptionsOpen(false);
+      setAdvancedOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [advancedOpen, contextMenu, siblingMenu, viewOptionsOpen]);
 
   // Own active key mode only when this pane holds focus (split-pane safe).
   useEffect(() => {
@@ -1806,7 +1854,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       // EXP-13 grid: arrows move by one cell / one row.
       if (columnStateRef.current.viewMode === 'grid') {
-        const cols = Math.max(1, Math.floor(contentWidth / 132));
+        const cols = Math.max(1, Math.floor(contentWidth / GRID_CARD_WIDTH));
         if (e.key === 'ArrowRight') { void moveFocus(focus + 1, e.shiftKey); return true; }
         if (e.key === 'ArrowLeft') { void moveFocus(focus - 1, e.shiftKey); return true; }
         if (e.key === 'ArrowDown') { void moveFocus(focus + cols, e.shiftKey); return true; }
@@ -2010,7 +2058,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const chain = columnChain(branchUri);
   const shownColumns = visibleColumns(
     chain,
-    Math.max(COLUMN_WIDTH_PX, contentWidth - (previewItem ? contentWidth * 0.45 : 0)),
+    Math.max(COLUMN_WIDTH_PX, contentWidth - (previewItem && !previewHidden ? contentWidth * (previewWidthPct / 100) : 0)),
   );
   const parent = parentDirectoryUri(uri);
   const columns: { key: ExplorerSortKey; label: string; className: string }[] = [
@@ -2018,11 +2066,35 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     ...(density === 'detailed'
       ? [
           { key: 'modified' as ExplorerSortKey, label: t('explorer.modified'), className: 'w-36 shrink-0 text-start' },
-          { key: 'kind' as ExplorerSortKey, label: t('explorer.kind'), className: 'w-24 shrink-0 text-start' },
+          { key: 'kind' as ExplorerSortKey, label: t('explorer.kind'), className: 'w-20 shrink-0 text-start' },
           { key: 'size' as ExplorerSortKey, label: t('explorer.size'), className: 'w-24 shrink-0 text-end' },
         ]
       : []),
   ];
+
+  const startResizerDrag = (kind: 'sidebar' | 'preview', startX: number) => {
+    setDraggingResizer(kind);
+    const startSidebar = sidebarWidth;
+    const startPreview = previewWidthPct;
+    const stageWidth = Math.max(320, contentRef.current?.clientWidth || contentWidth || 960);
+    const onMove = (ev: PointerEvent) => {
+      const rtl = document.documentElement.dir === 'rtl';
+      const dx = (ev.clientX - startX) * (rtl ? -1 : 1);
+      if (kind === 'sidebar') {
+        setSidebarWidth(Math.max(168, Math.min(320, Math.round(startSidebar + dx))));
+      } else {
+        const nextPct = startPreview - (dx / stageWidth) * 100;
+        setPreviewWidthPct(Math.max(26, Math.min(62, Math.round(nextPct))));
+      }
+    };
+    const onUp = () => {
+      setDraggingResizer(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const rows = [];
   for (let index = visibleStart; index < visibleEnd; index += 1) {
@@ -2032,13 +2104,22 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         <div
           key={`pending-${index}`}
           aria-hidden="true"
-          className="absolute inset-x-0"
+          className="absolute inset-x-1.5"
           style={{ top: index * rowHeight, height: rowHeight }}
         />,
       );
       continue;
     }
     const selected = selection.keys.has(item.name);
+    const isDir = item.kind === 'directory' || item.kind === 'volume';
+    const ext = !isDir && item.name.includes('.')
+      ? item.name.split('.').pop()?.toLowerCase() ?? ''
+      : '';
+    const kindLabel = isDir
+      ? t('explorer.folder_kind')
+      : ext
+        ? ext.slice(0, 6).toUpperCase()
+        : t('explorer.file_kind');
     rows.push(
       <div
         key={item.name}
@@ -2058,43 +2139,73 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }
         }}
         onDoubleClick={() => void openItem(item)}
-        className={`absolute inset-x-0 flex min-w-0 cursor-default items-center gap-2 px-3 ${
-          selected ? 'bg-[var(--ov-accent-soft)]' : ''
-        } ${item.attrs.hidden ? 'opacity-60' : ''} ${
-          index === focusIndex ? 'outline outline-1 -outline-offset-1 outline-[var(--ov-accent)]' : ''
+        className={`ov-explorer-row group absolute inset-x-1.5 flex min-w-0 cursor-default items-center gap-2 px-2 ${
+          item.attrs.hidden ? 'opacity-60' : ''
         }`}
-        style={{ top: index * rowHeight, height: rowHeight }}
+        style={{ top: index * rowHeight, height: rowHeight - 2 }}
       >
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          {(item.kind === 'directory' || item.kind === 'volume') && (
-            <IconFolderOpen size={13} className="shrink-0" />
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          {isDir ? (
+            <IconFolderFilled size={15} className="text-[var(--ov-syn-number)]" />
+          ) : (
+            <FileTypeBadgeIcon ext={ext} size={15} />
           )}
-          <span className="min-w-0 truncate" title={item.name}>
+          <span className="min-w-0 truncate text-[var(--ov-fg)]" title={item.name}>
             {item.name}
           </span>
           {item.is_link && (
-            <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">{t('explorer.link')}</span>
+            <span className="shrink-0 rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]">
+              {t('explorer.link')}
+            </span>
           )}
           {item.attrs.cloud_placeholder && (
-            <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">
+            <span className="shrink-0 rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]">
               {t('explorer.cloud_placeholder')}
             </span>
           )}
           {item.attrs.hidden && (
-            <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">{t('explorer.hidden')}</span>
+            <span className="shrink-0 rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]">
+              {t('explorer.hidden')}
+            </span>
           )}
+        </span>
+        <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+          <button
+            type="button"
+            tabIndex={-1}
+            title={t('explorer.action_open')}
+            aria-label={t('explorer.action_open')}
+            onClick={(e) => {
+              e.stopPropagation();
+              void openItem(item);
+            }}
+            className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]"
+          >
+            <IconExternalLink size={11} />
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            title={t('explorer.collect_add')}
+            aria-label={t('explorer.collect_add')}
+            onClick={(e) => {
+              e.stopPropagation();
+              void runContextAction('collect', item);
+            }}
+            className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]"
+          >
+            <IconCollection size={11} />
+          </button>
         </span>
         {density === 'detailed' && (
           <>
-            <span className="w-36 shrink-0 truncate text-[var(--ov-muted)]">
+            <span className="ov-num w-36 shrink-0 truncate text-[11px] text-[var(--ov-muted)]">
               {formatModified(item.modified_at, locale)}
             </span>
-            <span className="w-24 shrink-0 truncate text-[var(--ov-muted)]">
-              {item.kind === 'directory' || item.kind === 'volume'
-                ? t('explorer.folder_kind')
-                : t('explorer.file_kind')}
+            <span className="w-20 shrink-0 truncate text-[11px] text-[var(--ov-muted)]">
+              {kindLabel}
             </span>
-            <span className="w-24 shrink-0 truncate text-end text-[var(--ov-muted)]">
+            <span className="ov-num w-24 shrink-0 truncate text-end text-[11px] text-[var(--ov-muted)]">
               {formatSize(item.size_bytes, locale)}
             </span>
           </>
@@ -2103,43 +2214,130 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     );
   }
 
-  const renderTreeNode = (nodeUri: string, label: string, depth: number): React.ReactNode => {
-    const expanded = treeExpanded.has(nodeUri);
+  const renderTreeNode = (
+    nodeUri: string,
+    label: string,
+    depth: number,
+    options?: TreeNodeOptions,
+  ): React.ReactNode => {
+    const expandable = options?.expandable !== false;
+    const expanded = expandable && treeExpanded.has(nodeUri);
     const children = treeChildren.get(nodeUri);
+    const active = sameDirectoryUri(nodeUri, uri);
+    const ancestor = isAncestorDirectoryUri(nodeUri, uri);
+    const isPinned = quickAccess.pinned.some((p) => sameDirectoryUri(p, nodeUri));
+    const canPin = nodeUri !== 'disk://volumes/';
+    const tooltip = options?.tooltip ?? label;
     return (
       <div key={nodeUri} className="min-w-0">
         <div
-          className="flex min-w-0 items-center gap-0.5"
-          style={{ paddingInlineStart: depth * 12 }}
+          data-active={active || undefined}
+          data-ancestor={ancestor || undefined}
+          className="ov-explorer-nav-item group/node flex min-w-0 items-center gap-0.5"
         >
-          <button
-            type="button"
-            aria-label={t(expanded ? 'explorer.collapse' : 'explorer.expand')}
-            aria-expanded={expanded}
-            data-testid={`explorer-tree-toggle-${nodeUri}`}
-            onClick={() => toggleTreeNode(nodeUri)}
-            className="shrink-0 rounded px-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)]"
-          >
-            {expanded ? '▾' : '▸'}
-          </button>
-          <button
-            type="button"
-            title={label}
-            aria-current={nodeUri === uri ? 'page' : undefined}
-            onClick={() => navigate(nodeUri)}
-            className={`min-w-0 flex-1 truncate rounded px-1.5 py-1 text-start hover:bg-[var(--ov-surface-hover)] ${
-              nodeUri === uri ? 'bg-[var(--ov-accent-soft)]' : ''
-            }`}
-          >
-            {label}
-          </button>
-        </div>
-        {expanded &&
-          (children === undefined ? (
-            <div className="px-6 py-0.5 text-[var(--ov-muted)]">{t('explorer.loading')}</div>
+          {expandable ? (
+            <button
+              type="button"
+              aria-label={t(expanded ? 'explorer.collapse' : 'explorer.expand')}
+              aria-expanded={expanded}
+              data-testid={`explorer-tree-toggle-${nodeUri}`}
+              onClick={() => toggleTreeNode(nodeUri)}
+              className={`shrink-0 rounded p-1 text-[var(--ov-muted)] transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 ${
+                expanded || active ? 'opacity-100' : 'opacity-45 group-hover/node:opacity-100'
+              }`}
+            >
+              <IconChevronRight
+                size={10}
+                className={`ov-dir-glyph transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`}
+              />
+            </button>
           ) : (
-            children.map((child) => renderTreeNode(child.uri, child.name, depth + 1))
-          ))}
+            <span aria-hidden="true" className="inline-block w-5 shrink-0" />
+          )}
+          <div className="flex min-w-0 flex-1 flex-col py-1 pe-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <button
+                type="button"
+                title={tooltip}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => navigate(nodeUri)}
+                onDoubleClick={() => {
+                  if (expandable) toggleTreeNode(nodeUri);
+                }}
+                onKeyDown={(e) => {
+                  if (!expandable) return;
+                  const rtl = document.documentElement.dir === 'rtl';
+                  const openKey = rtl ? 'ArrowLeft' : 'ArrowRight';
+                  const closeKey = rtl ? 'ArrowRight' : 'ArrowLeft';
+                  if (e.key === openKey && !expanded) {
+                    e.preventDefault();
+                    toggleTreeNode(nodeUri);
+                  } else if (e.key === closeKey && expanded) {
+                    e.preventDefault();
+                    toggleTreeNode(nodeUri);
+                  }
+                }}
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-start"
+              >
+                <span
+                  className={`shrink-0 ${
+                    active
+                      ? 'text-[var(--ov-log-info)]'
+                      : ancestor
+                        ? 'text-[var(--ov-log-info)]/80'
+                        : depth > 0
+                          ? 'text-[var(--ov-syn-number)]'
+                          : 'text-[var(--ov-muted)]'
+                  }`}
+                >
+                  {options?.icon ?? <IconFolderFilled size={13} />}
+                </span>
+                <span className="min-w-0 flex-1 truncate">{label}</span>
+                {options?.badge && (
+                  <span className="ov-num shrink-0 rounded bg-[var(--ov-surface)] px-1 py-0 font-mono text-[9.5px] font-medium text-[var(--ov-muted)]">
+                    {options.badge}
+                  </span>
+                )}
+                {ancestor && !active && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ov-log-info)]"
+                  />
+                )}
+              </button>
+              {canPin && (
+                <button
+                  type="button"
+                  aria-label={t(isPinned ? 'explorer.unpin_directory' : 'explorer.pin_directory')}
+                  title={t(isPinned ? 'explorer.unpin_directory' : 'explorer.pin_directory')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    updateQuickAccess(togglePinned(getQuickAccess(), nodeUri));
+                  }}
+                  className={`shrink-0 cursor-pointer rounded p-0.5 transition-opacity hover:bg-[var(--ov-surface-hover)] focus-visible:opacity-100 group-focus-within/node:opacity-100 group-hover/node:opacity-100 ${
+                    isPinned
+                      ? 'text-amber-500 opacity-100'
+                      : 'text-[var(--ov-muted)] opacity-0 hover:text-amber-500'
+                  }`}
+                >
+                  <IconStar size={11} />
+                </button>
+              )}
+            </div>
+            {options?.subtitleBar}
+          </div>
+        </div>
+        {expanded && (
+          <div className="ov-explorer-tree-branch flex flex-col gap-0.5 pt-0.5">
+            {children === undefined ? (
+              <div className="px-2 py-0.5 text-[11px] text-[var(--ov-muted)]">{t('explorer.loading')}</div>
+            ) : children.length === 0 ? (
+              <div className="px-2 py-0.5 text-[11px] text-[var(--ov-muted)]">{t('explorer.empty')}</div>
+            ) : (
+              children.map((child) => renderTreeNode(child.uri, child.name, depth + 1))
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -2199,16 +2397,37 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }}
     >
       {sidebarOpen && (
-        <ExplorerSidebar
-          uri={uri}
-          quickAccess={quickAccess}
-          locations={locations}
-          onNavigate={navigate}
-          renderTreeNode={renderTreeNode}
-        />
+        <>
+          <ExplorerSidebar
+            uri={uri}
+            locale={locale}
+            width={sidebarWidth}
+            quickAccess={quickAccess}
+            locations={locations}
+            onNavigate={navigate}
+            renderTreeNode={renderTreeNode}
+          />
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('explorer.locations')}
+            tabIndex={0}
+            data-dragging={draggingResizer === 'sidebar' || undefined}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              startResizerDrag('sidebar', e.clientX);
+            }}
+            onKeyDown={(e) => {
+              const rtl = document.documentElement.dir === 'rtl';
+              if (e.key === 'ArrowRight') setSidebarWidth((w) => Math.max(168, Math.min(320, w + (rtl ? -16 : 16))));
+              else if (e.key === 'ArrowLeft') setSidebarWidth((w) => Math.max(168, Math.min(320, w + (rtl ? 16 : -16))));
+            }}
+            className="ov-explorer-resizer -ms-[2px] -me-[3px] z-10"
+          />
+        </>
       )}
 
-      <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)]">
         <ExplorerToolbar
           uri={uri}
           parent={parent}
@@ -2218,6 +2437,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           onGoBack={goBack}
           onGoForward={goForward}
           onNavigate={navigate}
+          isCurrentPinned={quickAccess.pinned.some((p) => sameDirectoryUri(p, uri))}
+          onTogglePinCurrent={() => updateQuickAccess(togglePinned(getQuickAccess(), uri))}
           siblingMenu={siblingMenu}
           onToggleSiblingMenu={(crumbUri) => {
             if (siblingMenu?.crumbUri === crumbUri) {
@@ -2234,10 +2455,19 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           onRefresh={() => void refresh()}
           density={density}
           onSetDensity={setDensity}
+          showHidden={showHidden}
+          onToggleShowHidden={() => applyFilter(filterQuery, filterKind, !showHidden)}
+          prefScope={prefScope}
+          onSetPrefScope={setPrefScope}
+          viewOptionsOpen={viewOptionsOpen}
+          onToggleViewOptions={() => {
+            setAdvancedOpen(false);
+            setSiblingMenu(null);
+            setViewOptionsOpen((prev) => !prev);
+          }}
           viewMode={viewMode}
           onSelectList={() => {
             setViewMode('list');
-            // EXP-13: switching back locates the same resource.
             requestAnimationFrame(() => scrollToIndex(stateRef.current.focusIndex));
           }}
           onSelectColumns={() => {
@@ -2253,27 +2483,21 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }}
           previewHidden={previewHidden}
           onTogglePreview={togglePreviewHidden}
-          onOpenInSplit={onOpenInSplit}
           canCompareSelected={Boolean(onCompareSelected && selection.keys.size === 2)}
           onCompareSelected={() => void compareSelected()}
-          collectionOpen={collectionOpen}
-          collectionCount={collection.length}
-          onToggleCollection={() => {
-            const next = !collectionOpen;
-            setCollectionOpen(next);
-            if (next) {
-              for (const entry of getCollection()) {
-                void verifyCollectionEntry(entry);
-              }
-            }
-          }}
           meta={meta}
-          viewTotal={viewTotal}
           addressOpen={addressOpen}
           addressInputRef={addressInputRef}
           addressText={addressText}
           addressInvalid={addressInvalid}
           addressSuggestions={addressSuggestions}
+          onOpenAddress={() => {
+            setAddressText('');
+            setAddressInvalid(false);
+            setAddressSuggestions([]);
+            setAddressOpen(true);
+            requestAnimationFrame(() => addressInputRef.current?.focus());
+          }}
           onAddressChange={(value) => {
             setAddressText(value);
             setAddressInvalid(false);
@@ -2283,38 +2507,38 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           onAddressClose={() => setAddressOpen(false)}
         />
         {navFailed && (
-          <div role="alert" className="flex items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
+          <div role="alert" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-fg)]">
             <span>{t('explorer.nav_failed')}</span>
-            <button type="button" onClick={() => setNavFailed(false)} className="ov-btn-ghost">
+            <button type="button" onClick={() => setNavFailed(false)} className="ov-btn-ghost h-6 px-2">
               {t('explorer.filter_clear')}
             </button>
           </div>
         )}
         {meta?.status === 'truncated' && (
-          <div role="status" className="flex items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
+          <div role="status" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             <span>{t('explorer.truncated', { count: meta.total_known })}</span>
             {meta.can_continue && (
-              <button type="button" onClick={() => void continueScan()} className="ov-btn-ghost">
+              <button type="button" onClick={() => void continueScan()} className="ov-btn-ghost ov-btn-ghost-active h-6 px-2.5">
                 {t('explorer.continue_scan')}
               </button>
             )}
           </div>
         )}
         {meta?.status === 'partial' && (
-          <div role="status" className="px-3 py-1 text-xs text-[var(--ov-muted)]">
+          <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             {t('explorer.partial', { count: meta.skipped })}
           </div>
         )}
         {dirChangedNotice && (
-          <div role="status" data-testid="explorer-dir-changed" className="flex items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
+          <div role="status" data-testid="explorer-dir-changed" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             <span>{t('explorer.directory_changed')}</span>
-            <button type="button" onClick={() => setDirChangedNotice(false)} className="ov-btn-ghost">
+            <button type="button" onClick={() => setDirChangedNotice(false)} className="ov-btn-ghost h-6 px-2">
               {t('explorer.split_cancel')}
             </button>
           </div>
         )}
         {budgetNotice && (
-          <div role="status" className="px-3 py-1 text-xs text-[var(--ov-muted)]">
+          <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             {t('explorer.selection_budget')}
           </div>
         )}
@@ -2327,9 +2551,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           filterQuery={filterQuery}
           filterKind={filterKind}
           filterActive={filterActive}
-          showHidden={showHidden}
           recursive={recursive}
-          prefScope={prefScope}
+          advancedOpen={advancedOpen}
+          onToggleAdvanced={() => {
+            setViewOptionsOpen(false);
+            setSiblingMenu(null);
+            setAdvancedOpen((prev) => !prev);
+          }}
           condSizeOp={condSizeOp}
           condSizeValue={condSizeValue}
           condSizeUnit={condSizeUnit}
@@ -2372,7 +2600,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             if (next) void runRecursiveSearch(filterQuery);
             else stopRecursiveSearch();
           }}
-          onSetPrefScope={setPrefScope}
           onSetCondSizeOp={setCondSizeOp}
           onSetCondSizeValue={setCondSizeValue}
           onSetCondSizeUnit={setCondSizeUnit}
@@ -2405,106 +2632,204 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         )}
 
         <div ref={contentRef} data-explorer-zoom={zoom} style={{ fontSize: `${zoom}rem` }} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {viewMode === 'grid' && !skeleton ? (
-          <ExplorerGridView
-            viewId={viewId}
-            meta={meta}
-            viewTotal={viewTotal}
-            focusIndex={focusIndex}
-            gridCols={gridCols}
-            gridRowHeight={gridRowHeight}
-            gridVisibleStart={gridVisibleStart}
-            gridVisibleEnd={gridVisibleEnd}
-            selectedKeys={selection.keys}
-            thumbFailed={thumbFailed}
-            itemAt={itemAt}
-            onScroll={setGridScrollTop}
-            onRowClick={onRowClick}
-            onItemContextMenu={onItemContextMenu}
-            onOpenItem={(item) => void openItem(item)}
-            onThumbError={(thumbKey) =>
-              setThumbFailed((prev) => new Set(prev).add(thumbKey))
-            }
-          />
-        ) : viewMode === 'columns' && !skeleton ? (
-          <ExplorerColumnsView
-            viewId={viewId}
-            chain={chain}
-            shownColumns={shownColumns}
-            columnItems={columnItems}
-            columnSelection={columnSelection}
-            columnFocus={columnFocus}
-            onFocusColumn={setColumnFocus}
-            onSelectColumnItem={selectColumnItem}
-            onNavigate={navigate}
-            onOpenItem={(item) => void openItem(item)}
-          />
-        ) : skeleton ? (
-          <div
-            data-testid="explorer-skeleton"
-            aria-busy="true"
-            aria-label={t('explorer.loading')}
-            className="flex flex-1 flex-col gap-2 p-4"
-          >
-            {Array.from({ length: 8 }, (_, i) => (
-              <div key={i} aria-hidden="true" className="h-4 rounded bg-[var(--ov-surface-hover)]" />
-            ))}
-          </div>
-        ) : loading ? (
-          <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-            {t('explorer.loading')}
-          </div>
-        ) : error ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-xs text-[var(--ov-muted)]">
-            <span>{t('explorer.error')}</span>
-            <button type="button" onClick={() => void load()} className="ov-btn-ghost">
-              {t('explorer.retry')}
-            </button>
-          </div>
-        ) : viewTotal === 0 ? (
-          <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-            {filterActive
-              ? meta && meta.status !== 'complete'
-                ? t('explorer.found_scanning', { count: 0 })
-                : t('explorer.no_results')
-              : t('explorer.empty')}
-          </div>
-        ) : (
-          <>
-            <div className="flex min-w-0 items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
-              {columns.map((column) => (
-                <button
-                  key={column.key}
-                  type="button"
-                  aria-label={column.label}
-                  onClick={() => changeSort(column.key)}
-                  className={`${column.className} truncate font-medium hover:text-[var(--ov-fg)]`}
-                >
-                  {column.label}
-                  {sortKey === column.key ? (sortDesc ? ' ↓' : ' ↑') : ''}
-                </button>
-              ))}
-            </div>
-            <div
-              ref={scrollRef}
-              data-testid="explorer-list"
-              role="listbox"
-              aria-label={t('explorer.directory')}
-              aria-activedescendant={`${viewId}-row-${focusIndex}`}
-              aria-multiselectable="true"
-              tabIndex={0}
-              onFocus={() => {
-                focusZoneRef.current = 'list';
-              }}
-              onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-              className="ov-explorer-surface relative min-h-0 flex-1 overflow-auto text-xs"
-            >
-              <div className="relative min-w-0" style={{ height: viewTotal * rowHeight }}>
-                {rows}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {viewMode === 'grid' && !skeleton ? (
+              <ExplorerGridView
+                viewId={viewId}
+                locale={locale}
+                meta={meta}
+                viewTotal={viewTotal}
+                focusIndex={focusIndex}
+                gridCols={gridCols}
+                gridRowHeight={gridRowHeight}
+                gridVisibleStart={gridVisibleStart}
+                gridVisibleEnd={gridVisibleEnd}
+                selectedKeys={selection.keys}
+                thumbFailed={thumbFailed}
+                itemAt={itemAt}
+                onScroll={setGridScrollTop}
+                onRowClick={onRowClick}
+                onItemContextMenu={onItemContextMenu}
+                onOpenItem={(item) => void openItem(item)}
+                onThumbError={(thumbKey) =>
+                  setThumbFailed((prev) => new Set(prev).add(thumbKey))
+                }
+              />
+            ) : viewMode === 'columns' && !skeleton ? (
+              <ExplorerColumnsView
+                viewId={viewId}
+                chain={chain}
+                shownColumns={shownColumns}
+                columnItems={columnItems}
+                columnSelection={columnSelection}
+                columnFocus={columnFocus}
+                onFocusColumn={setColumnFocus}
+                onSelectColumnItem={selectColumnItem}
+                onNavigate={navigate}
+                onOpenItem={(item) => void openItem(item)}
+              />
+            ) : skeleton ? (
+              <div
+                data-testid="explorer-skeleton"
+                aria-busy="true"
+                aria-label={t('explorer.loading')}
+                className="flex flex-1 flex-col gap-2.5 p-4"
+              >
+                {Array.from({ length: 8 }, (_, i) => (
+                  <div key={i} aria-hidden="true" className="flex items-center gap-3">
+                    <div className="h-4 w-4 shrink-0 animate-pulse rounded bg-[var(--ov-surface-hover)]" />
+                    <div className="h-3.5 flex-1 animate-pulse rounded bg-[var(--ov-surface-hover)]" />
+                    <div className="h-3.5 w-24 shrink-0 animate-pulse rounded bg-[var(--ov-surface)]" />
+                    <div className="h-3.5 w-16 shrink-0 animate-pulse rounded bg-[var(--ov-surface)]" />
+                  </div>
+                ))}
               </div>
-            </div>
-            <div role="status" className="border-t border-[var(--ov-border-subtle)] px-3 py-1 text-xs text-[var(--ov-muted)]">
+            ) : loading ? (
+              <div className="flex flex-1 items-center justify-center p-8 text-xs text-[var(--ov-muted)]">
+                {t('explorer.loading')}
+              </div>
+            ) : error ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-xs text-[var(--ov-muted)]">
+                <IconInfo size={28} className="opacity-45" />
+                <span>{t('explorer.error')}</span>
+                <button type="button" onClick={() => void load()} className="ov-btn-ghost ov-btn-ghost-active px-3">
+                  {t('explorer.retry')}
+                </button>
+              </div>
+            ) : viewTotal === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center text-xs text-[var(--ov-muted)]">
+                {filterActive ? (
+                  <IconSearch size={28} className="opacity-40" />
+                ) : (
+                  <IconFolderOpen size={30} className="opacity-40" />
+                )}
+                <span>
+                  {filterActive
+                    ? meta && meta.status !== 'complete'
+                      ? t('explorer.found_scanning', { count: 0 })
+                      : t('explorer.no_results')
+                    : t('explorer.empty')}
+                </span>
+                {filterActive && (
+                  <button type="button" onClick={clearFilter} className="ov-btn-ghost ov-btn-ghost-active px-3">
+                    {t('explorer.filter_clear')}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="ov-explorer-header flex min-w-0 shrink-0 items-center gap-2 px-3.5 py-1.5 text-[11px] font-medium text-[var(--ov-muted)]">
+                  {columns.map((column) => (
+                    <button
+                      key={column.key}
+                      type="button"
+                      aria-label={column.label}
+                      onClick={() => changeSort(column.key)}
+                      className={`${column.className} inline-flex min-w-0 cursor-pointer items-center gap-1 truncate transition-colors hover:text-[var(--ov-fg)] ${
+                        column.key === 'size' ? 'justify-end' : ''
+                      }`}
+                    >
+                      <span className="truncate">{column.label}</span>
+                      {sortKey === column.key && (
+                        <IconChevronDown
+                          size={10}
+                          className={`shrink-0 transition-transform ${sortDesc ? '' : 'rotate-180'}`}
+                        />
+                      )}
+                    </button>
+                  ))}
+                </div>
+                <div
+                  ref={scrollRef}
+                  data-testid="explorer-list"
+                  role="listbox"
+                  aria-label={t('explorer.directory')}
+                  aria-activedescendant={`${viewId}-row-${focusIndex}`}
+                  aria-multiselectable="true"
+                  tabIndex={0}
+                  onFocus={() => {
+                    focusZoneRef.current = 'list';
+                  }}
+                  onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+                  className="ov-explorer-surface relative min-h-0 flex-1 overflow-auto py-1 text-xs"
+                >
+                  <div className="relative min-w-0" style={{ height: viewTotal * rowHeight }}>
+                    {rows}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+          {previewItem && !skeleton && !previewHidden && (
+            <>
+              {!previewZoomed && (
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={t('explorer.preview')}
+                  tabIndex={0}
+                  data-dragging={draggingResizer === 'preview' || undefined}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    startResizerDrag('preview', e.clientX);
+                  }}
+                  onKeyDown={(e) => {
+                    const rtl = document.documentElement.dir === 'rtl';
+                    if (e.key === 'ArrowRight') setPreviewWidthPct((p) => Math.max(26, Math.min(62, p + (rtl ? 3 : -3))));
+                    else if (e.key === 'ArrowLeft') setPreviewWidthPct((p) => Math.max(26, Math.min(62, p + (rtl ? -3 : 3))));
+                  }}
+                  className="ov-explorer-resizer -ms-[2px] -me-[3px] z-10"
+                />
+              )}
+              <ExplorerPreviewPane
+                viewId={viewId}
+                uri={uri}
+                locale={locale}
+                widthPct={previewWidthPct}
+                previewItem={previewItem}
+                previewDoc={previewDoc}
+                previewStatus={previewStatus}
+                previewMs={previewMs}
+                previewZoomed={previewZoomed}
+                pinnedPreviewName={pinnedPreview?.name ?? null}
+                pinnedNotice={pinnedNotice}
+                onTogglePin={() => {
+                  if (pinnedPreview?.name === previewItem.name) {
+                    setPinnedPreview(null);
+                    pinnedPreviewRef.current = null;
+                    const current = itemAt(stateRef.current.focusIndex);
+                    if (current && current.name !== previewItem.name) {
+                      schedulePreview(current, true);
+                    }
+                  } else {
+                    const generation = `${previewItem.name}|${previewItem.size_bytes ?? ''}|${previewItem.modified_at ?? ''}`;
+                    setPinnedPreview({ name: previewItem.name, generation });
+                    pinnedPreviewRef.current = { name: previewItem.name, generation };
+                  }
+                }}
+                onToggleZoom={() => {
+                  setPreviewZoomed((z) => !z);
+                  if (previewZoomed) scrollRef.current?.focus();
+                }}
+                onOpenItem={(item) => void openItem(item)}
+                onDismissPinnedNotice={() => setPinnedNotice(false)}
+                onLoadAnyway={(item) => void openPreview(item, true)}
+                onOpenDocument={onOpenDocument}
+                onClosePreviewDoc={() => closePreviewDoc()}
+                onHidePreview={togglePreviewHidden}
+              />
+            </>
+          )}
+        </div>
+
+        <div role="status" className="ov-statusbar flex-nowrap gap-2 text-[11px]">
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+            {meta && (
+              <span className="ov-num shrink-0">
+                {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
+              </span>
+            )}
+            <span className="ov-num truncate">
               {t('explorer.selected_count', { count: selectionSummary.count })}
               {selectionSummary.count > 0 &&
                 ` · ${t('explorer.selected_known_size', {
@@ -2514,61 +2839,44 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 ` · ${t('explorer.selected_unknown_size', {
                   count: selectionSummary.missingCount,
                 })}`}
-            </div>
-          </>
-        )}
-        </div>
-        {previewItem && !skeleton && !previewHidden && (
-          <ExplorerPreviewPane
-            viewId={viewId}
-            uri={uri}
-            previewItem={previewItem}
-            previewDoc={previewDoc}
-            previewStatus={previewStatus}
-            previewMs={previewMs}
-            previewZoomed={previewZoomed}
-            pinnedPreviewName={pinnedPreview?.name ?? null}
-            pinnedNotice={pinnedNotice}
-            onTogglePin={() => {
-              if (pinnedPreview?.name === previewItem.name) {
-                setPinnedPreview(null);
-                pinnedPreviewRef.current = null;
-                // Unpin: follow the current selection again.
-                const current = itemAt(stateRef.current.focusIndex);
-                if (current && current.name !== previewItem.name) {
-                  schedulePreview(current, true);
-                }
-              } else {
-                const generation = `${previewItem.name}|${previewItem.size_bytes ?? ''}|${previewItem.modified_at ?? ''}`;
-                setPinnedPreview({ name: previewItem.name, generation });
-                pinnedPreviewRef.current = { name: previewItem.name, generation };
-              }
-            }}
-            onToggleZoom={() => {
-              setPreviewZoomed((z) => !z);
-              if (previewZoomed) scrollRef.current?.focus();
-            }}
-            onOpenItem={(item) => void openItem(item)}
-            onDismissPinnedNotice={() => setPinnedNotice(false)}
-            onLoadAnyway={(item) => void openPreview(item, true)}
-            onOpenDocument={onOpenDocument}
-            onClosePreviewDoc={() => closePreviewDoc()}
-          />
-        )}
-        </div>
-        {viewMode !== 'list' && (
-          <div role="status" className="border-t border-[var(--ov-border-subtle)] px-3 py-1 text-xs text-[var(--ov-muted)]">
-            {t('explorer.selected_count', { count: selectionSummary.count })}
-            {selectionSummary.count > 0 &&
-              ` · ${t('explorer.selected_known_size', {
-                size: formatSize(selectionSummary.knownBytes, locale),
-              })}`}
-            {selectionSummary.missingCount > 0 &&
-              ` · ${t('explorer.selected_unknown_size', {
-                count: selectionSummary.missingCount,
-              })}`}
+            </span>
           </div>
-        )}
+          <div className="flex shrink-0 items-center gap-1">
+            {onOpenInSplit && (
+              <button
+                type="button"
+                data-testid="explorer-open-in-split"
+                onClick={() => onOpenInSplit(uri)}
+                className="ov-btn-ghost h-5 gap-1 px-2 text-[11px] text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
+              >
+                <IconSplitPane size={11} />
+                <span>{t('explorer.open_in_split')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              aria-pressed={collectionOpen}
+              data-testid="explorer-collection-toggle"
+              onClick={() => {
+                const next = !collectionOpen;
+                setCollectionOpen(next);
+                if (next) {
+                  for (const entry of getCollection()) {
+                    void verifyCollectionEntry(entry);
+                  }
+                }
+              }}
+              className={`ov-btn-ghost h-5 gap-1 px-2 text-[11px] ${
+                collectionOpen || collection.length > 0
+                  ? 'ov-btn-ghost-active'
+                  : 'text-[var(--ov-muted)] hover:text-[var(--ov-fg)]'
+              }`}
+            >
+              <IconCollection size={11} />
+              <span>{t('explorer.collection', { count: collection.length })}</span>
+            </button>
+          </div>
+        </div>
       </section>
       <ExplorerOverlays
         locale={locale}

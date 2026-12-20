@@ -1585,6 +1585,8 @@
     "condition_modified": "Modified",
     "condition_modified_value": "Modified date",
     "condition_add": "Add",
-    "unknown_pending": "Items with unknown size/date are pending, never counted as zero"
+    "unknown_pending": "Items with unknown size/date are pending, never counted as zero",
+    "view_options": "View options",
+    "advanced_filters": "Conditions"
   }
 }

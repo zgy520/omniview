@@ -1585,6 +1585,8 @@
     "condition_modified": "修改日期",
     "condition_modified_value": "修改日期值",
     "condition_add": "添加",
-    "unknown_pending": "大小/日期未知的项标为待判断，不按零计算"
+    "unknown_pending": "大小/日期未知的项标为待判断，不按零计算",
+    "view_options": "视图选项",
+    "advanced_filters": "高级条件"
   }
 }

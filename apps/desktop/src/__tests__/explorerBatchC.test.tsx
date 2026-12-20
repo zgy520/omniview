@@ -795,7 +795,9 @@ describe('EXP-20 advanced filtering and display prefs', () => {
       </I18nextProvider>,
     );
     await screen.findAllByTestId('explorer-item');
+    fireEvent.click(screen.getByTestId('explorer-view-options-btn'));
     expect(screen.getByTestId('explorer-pref-scope')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('explorer-advanced-filter-btn'));
     fireEvent.change(screen.getByLabelText('Size value'), {
       target: { value: '10' },
     });

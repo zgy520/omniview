@@ -1,6 +1,25 @@
 import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerSnapshotMeta } from '../../generated/core';
+import {
+  IconArrowLeft,
+  IconArrowRight,
+  IconArrowUp,
+  IconChevronDown,
+  IconChevronRight,
+  IconClose,
+  IconEye,
+  IconEyeOff,
+  IconFolderFilled,
+  IconPreview,
+  IconRefresh,
+  IconSidebar,
+  IconSliders,
+  IconStar,
+  IconViewColumns,
+  IconViewGrid,
+  IconViewList,
+} from '../Icons';
 import { parentDirectoryUri } from './directoryUri';
 import type { ExplorerDensity } from './ExplorerView';
 
@@ -28,12 +47,20 @@ export interface ExplorerToolbarProps {
   onGoBack: () => void;
   onGoForward: () => void;
   onNavigate: (uri: string) => void;
+  isCurrentPinned: boolean;
+  onTogglePinCurrent: () => void;
   siblingMenu: SiblingMenuState | null;
   onToggleSiblingMenu: (crumbUri: string) => void;
   sortState: 'stable' | 'temporary';
   onRefresh: () => void;
   density: ExplorerDensity;
   onSetDensity: (density: ExplorerDensity) => void;
+  showHidden: boolean;
+  onToggleShowHidden: () => void;
+  prefScope: 'global' | 'directory';
+  onSetPrefScope: (scope: 'global' | 'directory') => void;
+  viewOptionsOpen: boolean;
+  onToggleViewOptions: () => void;
   viewMode: 'list' | 'columns' | 'grid';
   onSelectList: () => void;
   onSelectColumns: () => void;
@@ -42,26 +69,21 @@ export interface ExplorerToolbarProps {
   onToggleSidebar: () => void;
   previewHidden: boolean;
   onTogglePreview: () => void;
-  onOpenInSplit?: (uri: string) => void;
   canCompareSelected: boolean;
   onCompareSelected: () => void;
-  collectionOpen: boolean;
-  collectionCount: number;
-  onToggleCollection: () => void;
   meta: ExplorerSnapshotMeta | null;
-  viewTotal: number;
   addressOpen: boolean;
   addressInputRef: RefObject<HTMLInputElement | null>;
   addressText: string;
   addressInvalid: boolean;
   addressSuggestions: DirLinkItem[];
+  onOpenAddress: () => void;
   onAddressChange: (value: string) => void;
   onAddressSubmit: () => void;
   onAddressClose: () => void;
 }
 
 export function ExplorerToolbar({
-  uri,
   parent,
   crumbs,
   canBack,
@@ -69,12 +91,20 @@ export function ExplorerToolbar({
   onGoBack,
   onGoForward,
   onNavigate,
+  isCurrentPinned,
+  onTogglePinCurrent,
   siblingMenu,
   onToggleSiblingMenu,
   sortState,
   onRefresh,
   density,
   onSetDensity,
+  showHidden,
+  onToggleShowHidden,
+  prefScope,
+  onSetPrefScope,
+  viewOptionsOpen,
+  onToggleViewOptions,
   viewMode,
   onSelectList,
   onSelectColumns,
@@ -83,19 +113,14 @@ export function ExplorerToolbar({
   onToggleSidebar,
   previewHidden,
   onTogglePreview,
-  onOpenInSplit,
   canCompareSelected,
   onCompareSelected,
-  collectionOpen,
-  collectionCount,
-  onToggleCollection,
-  meta,
-  viewTotal,
   addressOpen,
   addressInputRef,
   addressText,
   addressInvalid,
   addressSuggestions,
+  onOpenAddress,
   onAddressChange,
   onAddressSubmit,
   onAddressClose,
@@ -103,17 +128,29 @@ export function ExplorerToolbar({
   const { t } = useTranslation('common');
 
   return (
-    <>
-      <div className="relative flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5 text-xs">
+    <div className="ov-docbar min-h-[2.375rem] flex-nowrap gap-1.5 px-2.5 py-1">
+      <div className="flex shrink-0 items-center gap-0.5">
+        <button
+          type="button"
+          aria-pressed={sidebarOpen}
+          aria-label={t('explorer.locations')}
+          title={t('explorer.locations')}
+          data-testid="explorer-toggle-sidebar"
+          onClick={onToggleSidebar}
+          className={`ov-btn-ghost h-7 w-7 px-0 ${sidebarOpen ? 'ov-btn-ghost-active' : ''}`}
+        >
+          <IconSidebar size={14} />
+        </button>
+        <span className="ov-divider" aria-hidden="true" />
         <button
           type="button"
           aria-label={t('explorer.back')}
           title={t('explorer.back')}
           disabled={!canBack}
           onClick={onGoBack}
-          className="ov-btn-ghost shrink-0 disabled:opacity-40"
+          className="ov-btn-ghost h-7 w-7 px-0"
         >
-          ←
+          <IconArrowLeft size={13} />
         </button>
         <button
           type="button"
@@ -121,9 +158,9 @@ export function ExplorerToolbar({
           title={t('explorer.forward')}
           disabled={!canForward}
           onClick={onGoForward}
-          className="ov-btn-ghost shrink-0 disabled:opacity-40"
+          className="ov-btn-ghost h-7 w-7 px-0"
         >
-          →
+          <IconArrowRight size={13} />
         </button>
         <button
           type="button"
@@ -131,178 +168,23 @@ export function ExplorerToolbar({
           title={t('explorer.up')}
           disabled={!parent}
           onClick={() => parent && onNavigate(parent)}
-          className="ov-btn-ghost shrink-0 disabled:opacity-40"
+          className="ov-btn-ghost h-7 w-7 px-0"
         >
-          ↑
+          <IconArrowUp size={13} />
         </button>
-        <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
-          {crumbs.map((crumb, index) => (
-            <span key={crumb.uri} className="flex min-w-0 items-center gap-0.5">
-              {index > 0 && <span className="shrink-0 text-[var(--ov-muted)]">/</span>}
-              <button
-                type="button"
-                title={crumb.label}
-                onClick={() => onNavigate(crumb.uri)}
-                className="min-w-0 truncate rounded px-1 py-0.5 hover:bg-[var(--ov-surface-hover)]"
-              >
-                {crumb.label}
-              </button>
-              {parentDirectoryUri(crumb.uri) && (
-                <button
-                  type="button"
-                  aria-label={t('explorer.siblings')}
-                  aria-haspopup="menu"
-                  aria-expanded={siblingMenu?.crumbUri === crumb.uri}
-                  data-testid={`explorer-siblings-${crumb.uri}`}
-                  onClick={() => onToggleSiblingMenu(crumb.uri)}
-                  className="shrink-0 rounded px-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)]"
-                >
-                  ▾
-                </button>
-              )}
-            </span>
-          ))}
-        </div>
-        {sortState === 'temporary' && (
-          <span role="status" className="shrink-0 text-[var(--ov-muted)]">
-            {t('explorer.sorting')}
-          </span>
-        )}
-        <button
-          type="button"
-          aria-label={t('explorer.refresh')}
-          title={t('explorer.refresh')}
-          onClick={onRefresh}
-          className="ov-btn-ghost shrink-0"
-        >
-          ↻
-        </button>
-        <button
-          type="button"
-          aria-pressed={density === 'detailed'}
-          onClick={() => onSetDensity('detailed')}
-          className="ov-btn-ghost shrink-0"
-        >
-          {t('explorer.view_detailed')}
-        </button>
-        <button
-          type="button"
-          aria-pressed={density === 'compact'}
-          onClick={() => onSetDensity('compact')}
-          className="ov-btn-ghost shrink-0"
-        >
-          {t('explorer.view_compact')}
-        </button>
-        <button
-          type="button"
-          aria-pressed={viewMode === 'list'}
-          data-testid="explorer-view-list"
-          onClick={onSelectList}
-          className="ov-btn-ghost shrink-0"
-        >
-          {t('explorer.view_list')}
-        </button>
-        <button
-          type="button"
-          aria-pressed={viewMode === 'columns'}
-          data-testid="explorer-view-columns"
-          onClick={onSelectColumns}
-          className="ov-btn-ghost shrink-0"
-        >
-          {t('explorer.view_columns')}
-        </button>
-        <button
-          type="button"
-          aria-pressed={sidebarOpen}
-          data-testid="explorer-toggle-sidebar"
-          onClick={onToggleSidebar}
-          className="ov-btn-ghost shrink-0"
-        >
-          {t('explorer.locations')}
-        </button>
-        <button
-          type="button"
-          aria-pressed={!previewHidden}
-          data-testid="explorer-toggle-preview"
-          onClick={onTogglePreview}
-          className="ov-btn-ghost shrink-0"
-        >
-          {t('explorer.preview')}
-        </button>
-        <button
-          type="button"
-          aria-pressed={viewMode === 'grid'}
-          data-testid="explorer-view-grid"
-          onClick={onSelectGrid}
-          className="ov-btn-ghost shrink-0"
-        >
-          {t('explorer.view_grid')}
-        </button>
-        {onOpenInSplit && (
-          <button
-            type="button"
-            data-testid="explorer-open-in-split"
-            onClick={() => onOpenInSplit(uri)}
-            className="ov-btn-ghost shrink-0"
-          >
-            {t('explorer.open_in_split')}
-          </button>
-        )}
-        {canCompareSelected && (
-          <button
-            type="button"
-            data-testid="explorer-compare-selected"
-            onClick={onCompareSelected}
-            className="ov-btn-ghost shrink-0"
-          >
-            {t('explorer.compare_selected')}
-          </button>
-        )}
-        <button
-          type="button"
-          aria-pressed={collectionOpen}
-          data-testid="explorer-collection-toggle"
-          onClick={onToggleCollection}
-          className="ov-btn-ghost shrink-0"
-        >
-          {t('explorer.collection', { count: collectionCount })}
-        </button>
-        {meta && (
-          <span className="shrink-0 text-[var(--ov-muted)]">
-            {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
-          </span>
-        )}
       </div>
 
-      {siblingMenu && (
-        <div
-          role="menu"
-          aria-label={t('explorer.siblings')}
-          data-testid="explorer-sibling-menu"
-          className="ov-popover absolute start-24 top-9 z-30 flex max-h-64 w-56 flex-col overflow-y-auto rounded-lg p-1 text-xs"
-        >
-          {siblingMenu.items.length === 0 ? (
-            <span className="px-2 py-1 text-[var(--ov-muted)]">{t('explorer.empty')}</span>
-          ) : (
-            siblingMenu.items.map((item) => (
-              <button
-                key={item.uri}
-                type="button"
-                role="menuitem"
-                title={item.name}
-                onClick={() => onNavigate(item.uri)}
-                className="min-w-0 truncate rounded px-2 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
-              >
-                {item.name}
-              </button>
-            ))
-          )}
-        </div>
-      )}
-      {addressOpen && (
-        <div className="relative flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1 text-xs">
-          <label className="flex min-w-0 flex-1 items-center gap-1">
-            <span className="shrink-0 text-[var(--ov-muted)]">{t('explorer.address')}</span>
+      <div
+        className="ov-explorer-pathbar relative flex h-7 min-w-0 flex-1 items-center gap-0.5 px-1.5"
+        onClick={(e) => {
+          if (!addressOpen && e.target === e.currentTarget) {
+            onOpenAddress();
+          }
+        }}
+      >
+        {addressOpen ? (
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1">
+            <IconFolderFilled size={13} className="text-[var(--ov-syn-number)]" />
             <input
               ref={addressInputRef}
               data-testid="explorer-address-input"
@@ -315,41 +197,299 @@ export function ExplorerToolbar({
                 if (e.key === 'Enter') onAddressSubmit();
                 else if (e.key === 'Escape') onAddressClose();
               }}
-              className="min-w-0 flex-1 rounded border border-[var(--ov-border-subtle)] bg-transparent px-1.5 py-0.5 outline-none"
+              className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
             />
-          </label>
-          {addressInvalid && (
-            <span role="alert" className="shrink-0 text-[var(--ov-muted)]">
-              {t('explorer.address_invalid')}
+            {addressInvalid && (
+              <span role="alert" className="shrink-0 text-[11px] text-[var(--ov-danger)]">
+                {t('explorer.address_invalid')}
+              </span>
+            )}
+            <button
+              type="button"
+              aria-label={t('explorer.split_cancel')}
+              onClick={onAddressClose}
+              className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]"
+            >
+              <IconClose size={11} />
+            </button>
+          </div>
+        ) : (
+          <div
+            className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden px-0.5"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                onOpenAddress();
+              }
+            }}
+          >
+            {crumbs.map((crumb, index) => (
+              <span key={crumb.uri} className="group/crumb flex min-w-0 items-center gap-0.5">
+                {index > 0 && (
+                  <IconChevronRight size={10} className="ov-dir-glyph shrink-0 text-[var(--ov-muted)]/70" />
+                )}
+                <button
+                  type="button"
+                  title={crumb.label}
+                  onClick={() => onNavigate(crumb.uri)}
+                  className={`min-w-0 truncate rounded px-1.5 py-0.5 text-xs transition-colors hover:bg-[var(--ov-surface)] ${
+                    index === crumbs.length - 1
+                      ? 'font-medium text-[var(--ov-fg)]'
+                      : 'text-[var(--ov-muted)] hover:text-[var(--ov-fg)]'
+                  }`}
+                >
+                  {crumb.label}
+                </button>
+                {parentDirectoryUri(crumb.uri) && (
+                  <button
+                    type="button"
+                    aria-label={t('explorer.siblings')}
+                    aria-haspopup="menu"
+                    aria-expanded={siblingMenu?.crumbUri === crumb.uri}
+                    data-testid={`explorer-siblings-${crumb.uri}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleSiblingMenu(crumb.uri);
+                    }}
+                    className={`shrink-0 rounded p-0.5 text-[var(--ov-muted)] transition-opacity hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 ${
+                      siblingMenu?.crumbUri === crumb.uri
+                        ? 'opacity-100 bg-[var(--ov-surface)]'
+                        : 'opacity-40 group-hover/crumb:opacity-100'
+                    }`}
+                  >
+                    <IconChevronDown size={10} />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {sortState === 'temporary' && (
+            <span role="status" className="shrink-0 rounded-full bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]">
+              {t('explorer.sorting')}
             </span>
           )}
-          {addressSuggestions.length > 0 && (
-            <div
-              role="listbox"
-              aria-label={t('explorer.address')}
-              data-testid="explorer-address-suggestions"
-              className="ov-popover absolute start-16 top-full z-30 flex w-56 flex-col rounded-lg p-1"
-            >
-              {addressSuggestions.map((item) => (
+          <button
+            type="button"
+            aria-pressed={isCurrentPinned}
+            title={t(isCurrentPinned ? 'explorer.unpin_directory' : 'explorer.pin_directory')}
+            aria-label={t(isCurrentPinned ? 'explorer.unpin_directory' : 'explorer.pin_directory')}
+            data-testid="explorer-pin-current"
+            onClick={onTogglePinCurrent}
+            className={`ov-btn-ghost h-5 w-5 px-0 ${
+              isCurrentPinned ? 'text-amber-500' : 'text-[var(--ov-muted)]'
+            }`}
+          >
+            <IconStar size={12} />
+          </button>
+          <button
+            type="button"
+            aria-label={t('explorer.refresh')}
+            title={t('explorer.refresh')}
+            onClick={onRefresh}
+            className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]"
+          >
+            <IconRefresh size={12} />
+          </button>
+        </div>
+
+        {siblingMenu && (
+          <div
+            role="menu"
+            aria-label={t('explorer.siblings')}
+            data-testid="explorer-sibling-menu"
+            className="ov-popover absolute start-2 top-[calc(100%+4px)] z-40 flex max-h-64 w-56 flex-col overflow-y-auto rounded-lg p-1 text-xs"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {siblingMenu.items.length === 0 ? (
+              <span className="px-2.5 py-1.5 text-[var(--ov-muted)]">{t('explorer.empty')}</span>
+            ) : (
+              siblingMenu.items.map((item) => (
                 <button
                   key={item.uri}
                   type="button"
-                  role="option"
-                  aria-selected="false"
+                  role="menuitem"
                   title={item.name}
-                  onClick={() => {
-                    onAddressClose();
-                    onNavigate(item.uri);
-                  }}
-                  className="min-w-0 truncate rounded px-2 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
+                  onClick={() => onNavigate(item.uri)}
+                  className="ov-menu-item min-w-0"
                 >
-                  {item.name}
+                  <IconFolderFilled size={13} className="text-[var(--ov-syn-number)]" />
+                  <span className="min-w-0 truncate">{item.name}</span>
                 </button>
-              ))}
+              ))
+            )}
+          </div>
+        )}
+
+        {addressOpen && addressSuggestions.length > 0 && (
+          <div
+            role="listbox"
+            aria-label={t('explorer.address')}
+            data-testid="explorer-address-suggestions"
+            className="ov-popover absolute start-0 top-[calc(100%+4px)] z-40 flex max-h-60 w-64 flex-col overflow-y-auto rounded-lg p-1 text-xs"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {addressSuggestions.map((item) => (
+              <button
+                key={item.uri}
+                type="button"
+                role="option"
+                aria-selected="false"
+                title={item.name}
+                onClick={() => {
+                  onAddressClose();
+                  onNavigate(item.uri);
+                }}
+                className="ov-menu-item min-w-0"
+              >
+                <IconFolderFilled size={13} className="text-[var(--ov-syn-number)]" />
+                <span className="min-w-0 truncate">{item.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1">
+        <div className="ov-segmented" role="group" aria-label={t('explorer.view_options')}>
+          <button
+            type="button"
+            aria-pressed={viewMode === 'list'}
+            aria-label={t('explorer.view_list')}
+            title={t('explorer.view_list')}
+            data-testid="explorer-view-list"
+            onClick={onSelectList}
+            className={`ov-seg-item px-2 ${viewMode === 'list' ? 'ov-seg-item-active' : ''}`}
+          >
+            <IconViewList size={13} />
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === 'grid'}
+            aria-label={t('explorer.view_grid')}
+            title={t('explorer.view_grid')}
+            data-testid="explorer-view-grid"
+            onClick={onSelectGrid}
+            className={`ov-seg-item px-2 ${viewMode === 'grid' ? 'ov-seg-item-active' : ''}`}
+          >
+            <IconViewGrid size={13} />
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === 'columns'}
+            aria-label={t('explorer.view_columns')}
+            title={t('explorer.view_columns')}
+            data-testid="explorer-view-columns"
+            onClick={onSelectColumns}
+            className={`ov-seg-item px-2 ${viewMode === 'columns' ? 'ov-seg-item-active' : ''}`}
+          >
+            <IconViewColumns size={13} />
+          </button>
+        </div>
+
+        <span className="ov-divider" aria-hidden="true" />
+
+        <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={viewOptionsOpen}
+            aria-label={t('explorer.view_options')}
+            title={t('explorer.view_options')}
+            data-testid="explorer-view-options-btn"
+            onClick={onToggleViewOptions}
+            className={`ov-btn-ghost h-7 px-2 ${viewOptionsOpen ? 'ov-btn-ghost-active' : ''}`}
+          >
+            <IconSliders size={13} />
+            <IconChevronDown size={10} className="text-[var(--ov-muted)]" />
+          </button>
+          {viewOptionsOpen && (
+            <div
+              role="menu"
+              aria-label={t('explorer.view_options')}
+              data-testid="explorer-view-options-menu"
+              className="ov-popover absolute end-0 top-[calc(100%+6px)] z-40 flex w-60 flex-col gap-2 rounded-xl p-2.5 text-xs"
+            >
+              <div className="flex flex-col gap-1">
+                <span className="ov-menu-section px-0.5 py-0">{t('explorer.view_options')}</span>
+                <div className="ov-segmented w-full">
+                  <button
+                    type="button"
+                    aria-pressed={density === 'detailed'}
+                    onClick={() => onSetDensity('detailed')}
+                    className={`ov-seg-item flex-1 ${density === 'detailed' ? 'ov-seg-item-active' : ''}`}
+                  >
+                    {t('explorer.view_detailed')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={density === 'compact'}
+                    onClick={() => onSetDensity('compact')}
+                    className={`ov-seg-item flex-1 ${density === 'compact' ? 'ov-seg-item-active' : ''}`}
+                  >
+                    {t('explorer.view_compact')}
+                  </button>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={showHidden}
+                aria-pressed={showHidden}
+                data-testid="explorer-show-hidden"
+                onClick={onToggleShowHidden}
+                className={`ov-menu-item justify-between ${showHidden ? 'ov-menu-item-active' : ''}`}
+              >
+                <span className="flex items-center gap-2">
+                  {showHidden ? <IconEye size={13} /> : <IconEyeOff size={13} />}
+                  <span>{t('explorer.show_hidden')}</span>
+                </span>
+                <span className="text-[10px] text-[var(--ov-muted)]">{showHidden ? '●' : '○'}</span>
+              </button>
+              <div className="ov-menu-separator my-0" />
+              <label className="flex flex-col gap-1 px-1">
+                <span className="text-[11px] text-[var(--ov-muted)]">{t('explorer.pref_scope')}</span>
+                <select
+                  data-testid="explorer-pref-scope"
+                  aria-label={t('explorer.pref_scope')}
+                  value={prefScope}
+                  onChange={(e) =>
+                    onSetPrefScope(e.target.value === 'directory' ? 'directory' : 'global')
+                  }
+                  className="h-7 rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 text-xs text-[var(--ov-fg)] outline-none"
+                >
+                  <option value="global">{t('explorer.pref_scope_global')}</option>
+                  <option value="directory">{t('explorer.pref_scope_directory')}</option>
+                </select>
+              </label>
             </div>
           )}
         </div>
-      )}
-    </>
+
+        {canCompareSelected && (
+          <button
+            type="button"
+            data-testid="explorer-compare-selected"
+            onClick={onCompareSelected}
+            className="ov-btn-ghost ov-btn-ghost-active h-7 px-2"
+          >
+            {t('explorer.compare_selected')}
+          </button>
+        )}
+
+        <button
+          type="button"
+          aria-pressed={!previewHidden}
+          aria-label={t('explorer.preview')}
+          title={t('explorer.preview')}
+          data-testid="explorer-toggle-preview"
+          onClick={onTogglePreview}
+          className={`ov-btn-ghost h-7 w-7 px-0 ${!previewHidden ? 'ov-btn-ghost-active' : ''}`}
+        >
+          <IconPreview size={14} />
+        </button>
+      </div>
+    </div>
   );
 }

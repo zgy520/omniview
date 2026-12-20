@@ -1585,6 +1585,8 @@
     "condition_modified": "Modifié",
     "condition_modified_value": "Date de modification",
     "condition_add": "Ajouter",
-    "unknown_pending": "Taille/date inconnues : en attente, jamais comptées comme zéro"
+    "unknown_pending": "Taille/date inconnues : en attente, jamais comptées comme zéro",
+    "view_options": "Options d’affichage",
+    "advanced_filters": "Conditions"
   }
 }

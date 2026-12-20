@@ -92,6 +92,33 @@ export function fileDisplayName(uri: string): string {
   return safeDecodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
 }
 
+/** Canonical comparison key: strips query/hash, normalizes trailing slash,
+ *  and lowercases scheme + Windows drive letter (`file:///D:/` == `file:///d:/`). */
+export function normalizeDirectoryKey(uri: string): string {
+  const path = uri.split(/[?#]/)[0];
+  if (!path) return '';
+  const withSlash = path.endsWith('/') ? path : `${path}/`;
+  const schemeEnd = withSlash.indexOf('://');
+  if (schemeEnd < 0) return withSlash;
+  const scheme = withSlash.slice(0, schemeEnd).toLowerCase();
+  const rest = withSlash.slice(schemeEnd + 3);
+  const normalizedRest = rest.replace(/^\/([A-Za-z]:\/)/, (_, drive: string) => `/${drive.toLowerCase()}`);
+  return `${scheme}://${normalizedRest}`;
+}
+
+export function sameDirectoryUri(a: string, b: string): boolean {
+  const ka = normalizeDirectoryKey(a);
+  const kb = normalizeDirectoryKey(b);
+  return ka !== '' && ka === kb;
+}
+
+export function isAncestorDirectoryUri(ancestor: string, target: string): boolean {
+  const ka = normalizeDirectoryKey(ancestor);
+  const kt = normalizeDirectoryKey(target);
+  if (!ka || !kt || ka === 'disk://volumes/' || ka === kt) return false;
+  return kt.startsWith(ka);
+}
+
 /**
  * Tab label with parent disambiguation (EXP-05): when another open
  * directory shares the display name, prefix the parent segment.
