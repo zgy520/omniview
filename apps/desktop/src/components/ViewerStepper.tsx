@@ -60,7 +60,9 @@ export function ViewerStepper({
         <span
           data-testid={labelTestId}
           title={labelTitle}
-          className="ov-num px-1 font-mono text-[11px]"
+          className={labelTitle
+            ? 'min-w-0 max-w-56 truncate px-1 text-[11px]'
+            : 'ov-num px-1 font-mono text-[11px]'}
         >
           {label}
         </span>

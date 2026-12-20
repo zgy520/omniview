@@ -479,7 +479,8 @@ export function useEpubLayout(options: EpubLayoutOptions) {
             reflowAnchor.el.scrollIntoView?.({ block: 'start' });
           }
         }
-      } else if (!sameChapter || layoutChanged) {
+      } else if ((!sameChapter || layoutChanged) && stage.ownerDocument === article.ownerDocument) {
+        // The continuous stage owns its outer scroll offset across iframe changes.
         stage.scrollTop = 0;
         stage.scrollLeft = 0;
       }

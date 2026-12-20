@@ -47,6 +47,7 @@ import {
   estimateRemainingMinutes,
   resolveCurrentPrintPage,
   resolveLinearBookRatio,
+  resolveReadingTocItem,
 } from './epub/epubProgress';
 import { wrapEpubChapterHtml } from './epub/epubRoot';
 import { useEpubBookmarks } from './epub/useEpubBookmarks';
@@ -525,21 +526,12 @@ export function EpubViewer({
     : null;
 
   const locale = i18n.language;
-  const chapterProgressLabel = book
-    ? t('epub_viewer.chapter_progress', {
-        current: formatInteger(locale, spineIndex + 1),
-        total: formatInteger(locale, book.spine_count),
-      })
-    : '';
   const pageIndicatorLabel = t('epub_viewer.page_indicator', {
     current: formatInteger(locale, pageIndex + 1),
     total: formatInteger(locale, totalPages),
   });
   const displayProgressPct = scrubPercent ?? bookProgressPct;
   const bookProgressLabel = formatPercent(locale, displayProgressPct);
-  const liveLocationLabel = chapter
-    ? t('epub_viewer.live_location', { progress: chapterProgressLabel, title: chapter.title })
-    : '';
 
   // EPUB-02: auto-scroll reading; see useEpubAutoScroll for stop rules.
   const continuousChapters = view.continuousChapters;
@@ -563,6 +555,32 @@ export function EpubViewer({
     return seq;
   }, [book, spineIndex]);
   const [continuousLocate, setContinuousLocate] = useState<EpubContinuousLocate | null>(null);
+  // Resolve the visible entry after layout. Keep navigation targets and saved anchors independent.
+  const chapterToc = useMemo(
+    () => book?.toc.filter((item) => item.spine_index === spineIndex) ?? [],
+    [book, spineIndex],
+  );
+  const [readingItem, setReadingItem] = useState<EpubTocItem | null>(null);
+  useEffect(() => {
+    if (chapterToc.length < 2) return;
+    setReadingItem(resolveReadingTocItem(
+      chapterToc, pos.contentRef.current, pos.stageRef.current, pos.activeFragment,
+      writingMode, isPaginated, view.verticalDirection,
+    ));
+  }, [
+    chapterToc, chapter, frameEpoch, continuousActive, continuousLocate, pos.layoutTick,
+    pos.contentRef, pos.stageRef, pos.activeFragment, blockIndex, pageIndex, pos.scrollRatio,
+    pos.stageSize, writingMode, isPaginated, view.verticalDirection,
+  ]);
+  const currentTocItem = chapterToc.length === 1
+    ? chapterToc[0]
+    : readingItem?.spine_index === spineIndex ? readingItem : null;
+  // The engine falls back to the OPF item id when no heading is available.
+  const fallbackTitle = chapterToc.length === 0 && chapter?.spine_index === spineIndex
+    && chapter.title !== book?.spine[spineIndex]?.id ? chapter.title : '';
+  const readingTitle = currentTocItem?.title || fallbackTitle;
+  const liveLocationLabel = readingTitle || book?.title || '';
+
   const continuousLocateSeqRef = useRef(0);
   const passiveSpineRef = useRef<number | null>(null);
   const wasContinuousActiveRef = useRef(false);
@@ -830,8 +848,7 @@ export function EpubViewer({
             docId={tab.doc_id}
             book={book}
             fallbackTitle={tab.metadata.title}
-            activeSpineIndex={spineIndex}
-            activeFragment={pos.activeFragment}
+            activeItem={currentTocItem}
             sidebarTab={sidebarTab}
             onChangeSidebarTab={setSidebarTab}
             bookmarks={bookmarks}
@@ -892,12 +909,12 @@ export function EpubViewer({
             >
               <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate font-medium text-[var(--ov-fg)]/80">
-                  {book.title && book.title !== chapter.title
+                  {readingTitle && book.title && book.title !== readingTitle
                     ? t('epub_viewer.book_chapter_title', {
                         book: book.title,
-                        chapter: chapter.title,
+                        chapter: readingTitle,
                       })
-                    : chapter.title}
+                    : liveLocationLabel}
                 </span>
                 {chapter.linear === false && (
                   <span
@@ -930,9 +947,7 @@ export function EpubViewer({
               locate={continuousLocate}
               onActiveChapterChange={() => {}}
               onReadingPosition={handleContinuousPosition}
-              onChapterContent={(ch) => {
-                if (ch.spine_index === pos.spineIndex) loader.syncContinuousChapter(ch);
-              }}
+              onChapterContent={loader.syncContinuousChapter}
               contentHandlers={content.contentHandlers}
               bookLanguage={book.language}
               onFrameReady={bumpFrameEpoch}
@@ -1340,13 +1355,21 @@ export function EpubViewer({
                   prevTestId="epub-prev-page-btn"
                   nextTestId="epub-next-page-btn"
                 />
-                <span className="ov-num font-mono text-[11px]">{chapterProgressLabel}</span>
+                <span
+                  data-testid="epub-current-chapter"
+                  title={readingTitle}
+                  className="min-w-0 max-w-56 truncate text-[11px]"
+                >
+                  {readingTitle}
+                </span>
               </>
             ) : (
               <ViewerStepper
                 prevLabel={t('epub_viewer.prev_chapter')}
                 nextLabel={t('epub_viewer.next_chapter')}
-                label={chapterProgressLabel}
+                label={readingTitle}
+                labelTitle={readingTitle}
+                labelTestId="epub-current-chapter"
                 canPrev={Boolean(chapter && chapter.prev_index !== null)}
                 canNext={Boolean(chapter && chapter.next_index !== null)}
                 onPrev={() =>

@@ -142,6 +142,62 @@ function escapeIdSelector(id: string): string {
   return id.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+/** Resolve a section within one spine file. A jump target may have scrolled out of view. */
+export function resolveReadingTocItem(
+  entries: readonly EpubTocItem[],
+  article: HTMLElement | null,
+  stage: HTMLElement | null,
+  fragment: string | null,
+  writingMode: EpubWritingMode,
+  paginated: boolean,
+  verticalDirection: EpubVerticalDirection,
+): EpubTocItem | null {
+  // Parent groups may share their first child's destination. Prefer the more specific title.
+  const start = entries.reduce<EpubTocItem | null>((best, item) => {
+    if (item.fragment || (best && best.level >= item.level)) return best;
+    return item;
+  }, null);
+  if (!article || !stage) return start;
+  const viewport = stage.getBoundingClientRect();
+  // Continuous reading uses an outer scroller with one iframe per spine file.
+  const frame = article.ownerDocument === stage.ownerDocument
+    ? null
+    : article.ownerDocument.defaultView?.frameElement;
+  const frameTop = frame?.getBoundingClientRect().top ?? 0;
+  const readingLine = viewport.top + viewport.height * 0.25;
+  const atEnd = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 1;
+  const atStart = frame ? frameTop >= viewport.top : stage.scrollTop === 0 && stage.scrollLeft === 0;
+  if (start && atStart && !fragment) return start;
+  let reached: EpubTocItem | null = null;
+  for (const item of entries) {
+    if (!item.fragment) continue;
+    const marker = article.ownerDocument.getElementById(item.fragment);
+    if (!marker || !article.contains(marker)) continue;
+    const targeted = item.fragment === fragment;
+    const firstBox = marker.getClientRects()[0];
+    const rect = firstBox ?? marker.getBoundingClientRect();
+    if (!firstBox && !rect.width && !rect.height) {
+      if (targeted && !viewport.height && !viewport.width) reached = item;
+      continue;
+    }
+    if (writingMode === 'vertical' || paginated) {
+      const rtl = writingMode === 'vertical' && verticalDirection === 'rl';
+      const visible = rect.right > viewport.left && rect.left < viewport.right;
+      if (targeted && visible) return item;
+      if (rtl ? rect.right > viewport.left : rect.left < viewport.right) reached = item;
+    } else {
+      const top = rect.top + frameTop;
+      // Short sections at the end cannot scroll all the way to the reading line.
+      if (targeted && atEnd && top >= viewport.top && top < viewport.bottom) return item;
+      if (start && atStart && !atEnd && !frame) continue;
+      if (top <= readingLine + 1 || (atEnd && stage.scrollTop > 0 && top < viewport.bottom)) {
+        reached = item;
+      }
+    }
+  }
+  return reached ?? start;
+}
+
 /**
  * Resolves the active publisher print page from `book.page_list` based on current spine index
  * and DOM marker geometry within the reading stage.

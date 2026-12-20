@@ -162,7 +162,6 @@ function ContinuousBook({
         .then(ch => {
           if (pending.get(idx) !== request) return;
           setChaptersByIndex(prev => new Map(prev).set(idx, ch));
-          onChapterContent?.(ch);
         })
         .catch(() => {
           if (pending.get(idx) !== request || request.controller.signal.aborted) return;
@@ -172,7 +171,14 @@ function ContinuousBook({
           if (pending.get(idx) === request) pending.delete(idx);
         });
     }
-  }, [chaptersByIndex, docId, mountedWindow, pending, errorsByIndex, retryTick, onChapterContent]);
+  }, [chaptersByIndex, docId, mountedWindow, pending, errorsByIndex, retryTick]);
+
+  // A prefetched neighbour can become active without completing another read.
+  const activeChapter = chaptersByIndex.get(activeSpineIndex);
+  useLayoutEffect(() => {
+    if (contentRef) contentRef.current = articleRefs.current.get(activeSpineIndex) ?? null;
+    if (activeChapter) onChapterContent?.(activeChapter);
+  }, [activeChapter, activeSpineIndex, contentRef, onChapterContent]);
 
   // Evict detached frameDoc references so GC can reclaim unmounted chapter iframes promptly.
   useEffect(() => {
@@ -258,33 +264,33 @@ function ContinuousBook({
       ? null
       : { seq: -1, spineIndex: activeSpineIndex, ratio: null, blockIndex: 0, fragment: null });
     if (!target) return;
-    if (target.seq >= 0 && consumedLocateSeqRef.current === target.seq && chaptersByIndex.has(target.spineIndex)) {
-      return;
-    }
+    if (target.seq >= 0 && consumedLocateSeqRef.current === target.seq) return;
     const band = slotBand(target.spineIndex);
     const stage = stageRef.current;
     if (!band || !stage) return;
     let offset = band.top;
     const article = articleRefs.current.get(target.spineIndex);
     let precise = false;
-    if (article && (target.fragment || (target.blockIndex ?? 0) > 0)) {
+    const needsArticle = Boolean(target.fragment) || (target.blockIndex ?? 0) > 0;
+    if (article && needsArticle) {
       const el = target.fragment
         ? article.ownerDocument.getElementById(target.fragment)
         : article.querySelector<HTMLElement>(`[data-ov-block="${target.blockIndex}"]`);
       if (el) {
         const stageRect = stage.getBoundingClientRect();
-        offset = stage.scrollTop + el.getBoundingClientRect().top - stageRect.top
+        const frameTop = article.ownerDocument.defaultView?.frameElement?.getBoundingClientRect().top ?? 0;
+        offset = stage.scrollTop + frameTop + el.getBoundingClientRect().top - stageRect.top
           - Math.max(24, stage.clientHeight * 0.25);
         precise = true;
       }
-    } else if (typeof target.ratio === 'number' && Number.isFinite(target.ratio)) {
+    } else if (!needsArticle && typeof target.ratio === 'number' && Number.isFinite(target.ratio)) {
       offset = band.top + Math.min(1, Math.max(0, target.ratio)) * band.height
         - stage.clientHeight * 0.25;
       precise = true;
     }
     scrollStageTo(offset);
     initialLocateDoneRef.current = true;
-    if (target.seq >= 0 && (precise || chaptersByIndex.has(target.spineIndex))) {
+    if (target.seq >= 0 && (precise || article)) {
       consumedLocateSeqRef.current = target.seq;
     }
   }, [locate, activeSpineIndex, chaptersByIndex, frameDocs, heightsVersion, slotBand, scrollStageTo]);
@@ -316,7 +322,8 @@ function ContinuousBook({
     const article = articleRefs.current.get(nextIdx);
     if (article) {
       const stageRect = el.getBoundingClientRect();
-      const lineViewportY = stageRect.top + Math.max(0, el.clientHeight) * 0.25;
+      const frameTop = article.ownerDocument.defaultView?.frameElement?.getBoundingClientRect().top ?? 0;
+      const lineViewportY = stageRect.top + Math.max(0, el.clientHeight) * 0.25 - frameTop;
       for (const block of article.querySelectorAll<HTMLElement>('[data-ov-block]')) {
         if (block.getBoundingClientRect().top <= lineViewportY) {
           const parsed = Number(block.getAttribute('data-ov-block'));

@@ -148,17 +148,18 @@ describe('EPUB-04 continuous chapters', () => {
     const onActive = vi.fn();
     const onPosition = vi.fn();
     try {
-      render(
+      const stageAt = (index: number) => (
         <EpubContinuousStage
           docId={12}
           book={makeBook(10)}
-          activeSpineIndex={0}
+          activeSpineIndex={index}
           view={VIEW}
           locate={{ seq: 1, spineIndex: 0, ratio: 0, blockIndex: 0, fragment: null }}
           onActiveChapterChange={onActive}
           onReadingPosition={onPosition}
-        />,
+        />
       );
+      const { rerender } = render(stageAt(0));
       const stage = screen.getByTestId('epub-continuous-stage') as HTMLElement;
       Object.defineProperty(stage, 'clientHeight', { value: 400, configurable: true });
       await screen.findByTestId('epub-continuous-frame-1');
@@ -171,6 +172,10 @@ describe('EPUB-04 continuous chapters', () => {
       );
       fireEvent.scroll(stage);
       expect(onActive).toHaveBeenCalledTimes(1);
+      // Evicting the original target must not replay the consumed locate request.
+      rerender(stageAt(5));
+      await screen.findByTestId('epub-continuous-frame-5');
+      expect(stage.scrollTop).toBe(5500);
     } finally {
       restore();
     }

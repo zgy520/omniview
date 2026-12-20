@@ -5,10 +5,43 @@ import {
   estimateRemainingMinutes,
   resolveCurrentPrintPage,
   resolveLinearBookRatio,
+  resolveReadingTocItem,
 } from '../components/epub/epubProgress';
 import type { EpubTocItem } from '../types/epub';
 
 describe('epubProgress', () => {
+  it('tracks page turns in both writing directions without keeping an offscreen TOC target', () => {
+    const entries: EpubTocItem[] = [
+      { title: 'Part', level: 1, spine_index: 0, fragment: null, href: 'body.xhtml' },
+      { title: 'Opening', level: 2, spine_index: 0, fragment: null, href: 'body.xhtml' },
+      { title: 'Next', level: 2, spine_index: 0, fragment: 'next', href: 'body.xhtml' },
+      { title: 'Missing', level: 2, spine_index: 0, fragment: 'gone', href: 'body.xhtml' },
+    ];
+    const stage = document.createElement('div');
+    const article = document.createElement('article');
+    const next = document.createElement('h2');
+    next.id = 'next';
+    article.append(next);
+    stage.append(article);
+    document.body.append(stage);
+    stage.getBoundingClientRect = () => new DOMRect(0, 0, 600, 400);
+    const resolve = (left: number, vertical: boolean) => {
+      next.getBoundingClientRect = () => new DOMRect(left, 0, 40, 32);
+      return resolveReadingTocItem(entries, article, stage, 'next', vertical ? 'vertical' : 'horizontal', true, 'rl');
+    };
+    try {
+      expect(resolve(600, false)).toBe(entries[1]);
+      expect(resolve(40, false)).toBe(entries[2]);
+      expect(resolve(-800, false)).toBe(entries[2]);
+      expect(resolve(-40, true)).toBe(entries[1]);
+      expect(resolve(500, true)).toBe(entries[2]);
+      expect(resolve(700, true)).toBe(entries[2]);
+      expect(resolveReadingTocItem(entries, article, stage, 'gone', 'vertical', true, 'lr')).toBe(entries[1]);
+    } finally {
+      stage.remove();
+    }
+  });
+
   it('excludes non-linear spine chapters from byte-weighted progress and falls back gracefully', () => {
     const spine = [
       { byte_len: 1800, linear: true },

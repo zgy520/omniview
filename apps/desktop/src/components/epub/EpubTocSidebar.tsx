@@ -41,8 +41,7 @@ interface EpubTocSidebarProps {
   docId: number;
   book: EpubBookInfo;
   fallbackTitle: string;
-  activeSpineIndex: number;
-  activeFragment: string | null;
+  activeItem: EpubTocItem | null;
   sidebarTab: EpubSidebarTab;
   onChangeSidebarTab: (tab: EpubSidebarTab) => void;
   bookmarks: DocBookmarkItem[];
@@ -64,8 +63,7 @@ export function EpubTocSidebar({
   docId,
   book,
   fallbackTitle,
-  activeSpineIndex,
-  activeFragment,
+  activeItem,
   sidebarTab,
   onChangeSidebarTab,
   bookmarks,
@@ -164,11 +162,6 @@ export function EpubTocSidebar({
     return book.toc.filter((item) => item.title.toLowerCase().includes(q));
   }, [book.toc, filterText]);
 
-  const isTocActive = (item: EpubTocItem) =>
-    hasExactFragmentMatch
-      ? item.spine_index === activeSpineIndex && item.fragment === activeFragment
-      : item.spine_index === activeSpineIndex && item.fragment === null;
-
   const handlePageJumpSubmit = () => {
     const q = pageJumpQuery.trim().toLowerCase();
     if (!q || pageList.length === 0) return;
@@ -184,7 +177,7 @@ export function EpubTocSidebar({
     nodes.map((node) => {
       const hasChildren = node.children.length > 0;
       const isCollapsed = Boolean(collapsedNodes[node.index]);
-      const active = isTocActive(node.item);
+      const active = node.item === activeItem;
       return (
         <li key={`${node.item.spine_index}-${node.item.fragment ?? ''}-${node.index}`}>
           <div
@@ -226,13 +219,6 @@ export function EpubTocSidebar({
         </li>
       );
     });
-
-  const hasExactFragmentMatch = useMemo(() => {
-    if (!activeFragment) return false;
-    return book.toc.some(
-      (item) => item.spine_index === activeSpineIndex && item.fragment === activeFragment,
-    );
-  }, [book.toc, activeSpineIndex, activeFragment]);
 
   return (
     <aside
@@ -522,7 +508,7 @@ export function EpubTocSidebar({
             {filterText.trim() ? (
               <ul className="flex flex-col gap-0.5">
                 {filteredToc.map((item, idx) => {
-                  const active = isTocActive(item);
+                  const active = item === activeItem;
                   return (
                     <li key={`${item.spine_index}-${item.fragment ?? ''}-${idx}`}>
                       <button

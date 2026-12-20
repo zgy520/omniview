@@ -1064,6 +1064,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     });
     const epubTab: DocOpenResponse = { ...textTab(520, `${LONG_KEY}.epub`, 'epub'), viewer_kind: 'epub' };
     const epub = await renderWithI18n(<EpubViewer tab={epubTab} />);
+    expect(await screen.findByTestId('epub-current-chapter')).toHaveAttribute('title', `${LONG_KEY}${LONG_ID}`);
+    expect(screen.getByTestId('epub-current-chapter')).toHaveClass('truncate');
     fireEvent.click(await screen.findByTestId('epub-continuous-toggle'));
     expect(await screen.findByTestId('epub-continuous-frame-0')).toBeInTheDocument();
     expect(await frameScreen.findByText('Body')).toBeInTheDocument();

@@ -182,7 +182,7 @@ describe('EpubViewer component', () => {
     expect(await frameScreen.findByText('Chapter 1 Body')).toBeInTheDocument();
     const coverImg = frameScreen.getByAltText('Cover');
     expect(coverImg.getAttribute('src')).toContain('/20/OEBPS/images/cover.png');
-    expect(frameScreen.getByText('Ch 1 / 2')).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-current-chapter')).toHaveTextContent('Chapter 1: Architecture');
 
     // Per reader-navigation-plan: fresh EPUB opens with TOC collapsed; edge arrow opens it
     expect(frameScreen.queryByTestId('epub-toc-sidebar')).not.toBeInTheDocument();
@@ -205,6 +205,7 @@ describe('EpubViewer component', () => {
     fireEvent.click(frameScreen.getByTestId('epub-typography-btn'));
     fireEvent.click(frameScreen.getByText('Single Page'));
     expect(frameScreen.getByText('Page 1 / 1')).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-current-chapter')).toHaveTextContent('Chapter 2: Performance');
 
     fireEvent.click(frameScreen.getByText('Two Pages'));
     const stage = frameScreen.getByTestId('epub-reading-stage');
@@ -212,6 +213,115 @@ describe('EpubViewer component', () => {
     expect(stage.className).toContain('overflow-x-auto');
     expect(article.style.columnCount).toBe('2');
     expect(article.style.padding).toBe('0px');
+  });
+
+  it('uses the reading location for a cover, a shared chapter file and an unlisted appendix', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const spine = ['cover', 'body', 'notes'].map((id, index) => ({
+      index, id, href: id + '.xhtml', media_type: 'application/xhtml+xml', linear: index !== 2,
+    }));
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Reader', author: '', language: 'en', page_progression: 'ltr', spine_count: 3, spine,
+      toc: [
+        { title: 'Chapter 1', level: 1, spine_index: 1, fragment: null, href: 'body.xhtml' },
+        { title: 'Chapter 2', level: 1, spine_index: 1, fragment: 'second', href: 'body.xhtml' },
+      ],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
+      epubChapter({
+        spine_index: idx, href: spine[idx].href, title: idx === 1 ? 'Chapter 1' : spine[idx].id,
+        html: idx === 1
+          ? '<p data-ov-block="0">Intro</p><h2 data-ov-block="1" id="second">Second heading</h2>'
+          : '<p data-ov-block="0">Front matter</p>',
+        prev_index: idx === 0 ? null : 0, next_index: idx === 0 ? 1 : null,
+      }));
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, view_state: { tocOpen: true, layout: 'scroll' } }} />
+      </I18nextProvider>,
+    );
+    await frameScreen.findByText('Front matter');
+    const footer = () => frameScreen.getByTestId('epub-current-chapter');
+    expect(footer()).toBeEmptyDOMElement();
+    expect(frameScreen.getByTestId('epub-progress-percent')).toHaveTextContent('0%');
+    fireEvent.click(frameScreen.getByTestId('epub-next-chapter-btn'));
+    await frameScreen.findByText('Intro');
+    const sidebar = frameScreen.getByTestId('epub-toc-sidebar');
+    const checkLocation = (title: string) => {
+      expect(footer()).toHaveTextContent(title);
+      expect(frameScreen.getByTestId('epub-running-header')).toHaveTextContent('Reader · ' + title);
+      expect(frameScreen.getByTestId('epub-live-status')).toHaveTextContent(title);
+      expect(sidebar.querySelector('[aria-current="location"]')).toHaveTextContent(title);
+    };
+    checkLocation('Chapter 1');
+    fireEvent.click(within(sidebar).getByText('Chapter 2'));
+    checkLocation('Chapter 2');
+    const stage = frameScreen.getByTestId('epub-reading-stage');
+    Object.defineProperties(stage, { clientHeight: { value: 400 }, scrollHeight: { value: 1600 } });
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 400));
+    vi.spyOn(frameScreen.getByText('Second heading'), 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(0, 800 - stage.scrollTop, 600, 30));
+    stage.scrollTop = 100;
+    fireEvent.scroll(stage);
+    await waitFor(() => checkLocation('Chapter 1'));
+    stage.scrollTop = 820;
+    fireEvent.scroll(stage);
+    await waitFor(() => checkLocation('Chapter 2'));
+  });
+
+  it('keeps continuous reading aligned with a preloaded frame and its local section coordinates', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const spine = ['one', 'two'].map((id, index) => ({
+      index, id, href: id + '.xhtml', media_type: 'application/xhtml+xml',
+    }));
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Book', author: '', language: 'en', page_progression: 'ltr', spine_count: 2, spine,
+      toc: [
+        { title: 'One', level: 1, spine_index: 0, fragment: null, href: 'one.xhtml' },
+        { title: 'Two', level: 1, spine_index: 1, fragment: null, href: 'two.xhtml' },
+        { title: 'Second section', level: 2, spine_index: 1, fragment: 'part', href: 'two.xhtml' },
+      ],
+    }));
+    const read = vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_id, idx) =>
+      epubChapter({
+        spine_index: idx, href: spine[idx].href, title: idx ? 'Two' : 'One',
+        html: idx ? '<h2 id="part" data-ov-block="1">Details</h2>' : '<p data-ov-block="0">Opening</p>',
+        prev_index: idx ? 0 : null, next_index: idx ? null : 1,
+      }));
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, view_state: { layout: 'scroll', continuousChapters: true } }} />
+      </I18nextProvider>,
+    );
+    const part = await frameScreen.findByText('Details');
+    const stage = frameScreen.getByTestId('epub-continuous-stage');
+    const footer = frameScreen.getByTestId('epub-current-chapter');
+    Object.defineProperties(stage, { clientHeight: { value: 400 }, scrollHeight: { value: 2000 } });
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 50, 600, 400));
+    for (const idx of [0, 1]) {
+      const rect = () => new DOMRect(0, 50 + idx * 1000 - stage.scrollTop, 600, 1000);
+      vi.spyOn(frameScreen.getByTestId('epub-continuous-slot-' + idx), 'getBoundingClientRect').mockImplementation(rect);
+      vi.spyOn(frameScreen.getByTestId('epub-continuous-frame-' + idx), 'getBoundingClientRect').mockImplementation(rect);
+    }
+    vi.spyOn(part, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 400, 600, 30));
+    expect(footer).toHaveTextContent('One');
+    const readCount = read.mock.calls.length;
+    stage.scrollTop = 1010;
+    fireEvent.scroll(stage);
+    expect(footer).toHaveTextContent('Two');
+    expect(stage.scrollTop).toBe(1010);
+    expect(frameScreen.getByTestId('epub-next-chapter-btn')).toBeDisabled();
+    stage.scrollTop = 1320;
+    fireEvent.scroll(stage);
+    expect(footer).toHaveTextContent('Second section');
+    expect(frameScreen.getByTestId('epub-running-header')).toHaveTextContent('Book · Second section');
+    stage.scrollTop = 500;
+    fireEvent.scroll(stage);
+    expect(footer).toHaveTextContent('One');
+    expect(frameScreen.getByTestId('epub-next-chapter-btn')).toBeEnabled();
+    expect(read.mock.calls).toHaveLength(readCount);
   });
 
   it('EPUB-01: progress slider previews on drag, commits on release, Esc cancels, history returns', async () => {
