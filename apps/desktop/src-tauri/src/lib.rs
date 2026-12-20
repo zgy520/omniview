@@ -16,6 +16,7 @@ mod shell;
 mod snapshot;
 mod state;
 mod tray;
+mod update_check;
 mod window_registry;
 
 use explorer_preview::{ExplorerPreviewManager, EXPLORER_PREVIEW_PREF_KEY};
@@ -366,6 +367,7 @@ pub fn run() {
             commands::system::remote_image_allow_host,
             commands::system::remote_image_revoke_doc,
             commands::system::explorer_preview_restore_focus,
+            commands::system::app_check_update,
             commands::snapshot::trigger_system_snapshot,
             commands::snapshot::take_pending_screen_snapshot,
             commands::snapshot::show_snapshot_overlay,

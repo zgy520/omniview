@@ -1493,7 +1493,8 @@ fn preference_scope_for_key(key: &str) -> Result<PreferenceScope, AppError> {
         | "restore_session"
         | "snapshot_global_hotkey"
         | "snapshot_tool_settings"
-        | "explorer_space_preview_enabled" => PreferenceScope::DeviceLocal,
+        | "explorer_space_preview_enabled"
+        | "update_check_prefs" => PreferenceScope::DeviceLocal,
         _ if key.starts_with("ext.")
             && key.len() <= 128
             && key[4..].bytes().all(|b| {
@@ -1631,6 +1632,10 @@ mod registry_tests {
         assert!(preference_scope_for_key("home.unknown").is_err());
         assert_eq!(
             preference_scope_for_key("shortcuts.overrides").unwrap(),
+            PreferenceScope::DeviceLocal
+        );
+        assert_eq!(
+            preference_scope_for_key("update_check_prefs").unwrap(),
             PreferenceScope::DeviceLocal
         );
         // Viewer-level behaviour toggles the desktop shell persists must stay registered,

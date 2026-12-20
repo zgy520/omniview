@@ -5,6 +5,7 @@ import {
   DESKTOP_SYSTEM_COMMANDS,
   type AggregatedDemand,
   type PendingHandoff,
+  type UpdateCheckResult,
 } from '../generated/desktop/system';
 import type {
   AdSlotConfig,
@@ -236,6 +237,21 @@ export const systemClient = {
   async explorerPreviewRestoreFocus(): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerPreviewRestoreFocus);
+  },
+
+  async appCheckUpdate(): Promise<UpdateCheckResult> {
+    if (!isTauriRuntime()) {
+      const currentVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0';
+      return {
+        status: 'unsupported',
+        current_version: currentVersion,
+        latest_version: null,
+        release_url: null,
+        published_at: null,
+        notes_excerpt: null,
+      };
+    }
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.appCheckUpdate);
   },
 
   async onDragState(handler: (dragging: boolean) => void): Promise<UnlistenFn> {

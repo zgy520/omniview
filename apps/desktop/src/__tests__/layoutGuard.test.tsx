@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { DocumentPropertiesModal } from '../components/DocumentPropertiesModal';
 import { SettingsModal } from '../components/SettingsModal';
+import { UpdateToast } from '../components/UpdateToast';
+import { AboutSection } from '../components/AboutSection';
 import { WakeErrorPlaceholder } from '../components/ShellErrorBanner';
 import { EpubViewer } from '../components/EpubViewer';
 import { ImageViewer } from '../components/ImageViewer';
@@ -2213,4 +2215,49 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       });
     }
   });
+
+  it.each(['de', 'fr'] as const)(
+    'keeps UpdateToast and AboutSection update card within bounds (%s)',
+    async (lng) => {
+      vi.spyOn(engineClient, 'pluginStatus').mockRejectedValue(new Error('no bridge'));
+      const i18n = await initI18nWithManifest(undefined, undefined, lng);
+      render(
+        <I18nextProvider i18n={i18n}>
+          <div dir={lng === 'de' ? 'ltr' : 'rtl'} className="flex w-[420px] min-w-0 flex-col gap-3">
+            <AboutSection
+              version="0.3.0"
+              update={{
+                autoCheckEnabled: true,
+                onToggleAutoCheck: () => {},
+                status: 'available',
+                checking: false,
+                lastCheckedDate: '2026-12-20',
+                availableUpdate: {
+                  version: `9.9.9-${LONG_ID.slice(0, 24)}`,
+                  releaseUrl: 'https://github.com/zgy520/omniview/releases/tag/v9.9.9',
+                  publishedAt: '2026-12-20T10:00:00Z',
+                  notesExcerpt: `${LONG_VALUE}\n\n${LONG_KEY}`,
+                },
+                ignoredVersion: null,
+                onCheckNow: () => {},
+                onDownload: () => {},
+                onIgnoreVersion: () => {},
+                onOpenReleasesPage: () => {},
+              }}
+            />
+            <UpdateToast
+              version={`9.9.9-${LONG_ID.slice(0, 24)}`}
+              publishedAt="2026-12-20T10:00:00Z"
+              onDownload={() => {}}
+              onLater={() => {}}
+              onIgnore={() => {}}
+            />
+          </div>
+        </I18nextProvider>,
+      );
+      expect(screen.getByTestId('about-update-available-card')).toBeInTheDocument();
+      expect(screen.getByTestId('update-toast')).toBeInTheDocument();
+      assertNoLayoutViolations();
+    },
+  );
 });

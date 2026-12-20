@@ -1374,6 +1374,26 @@
     "pdfium_ready": "PDF 엔진: PDFium 준비됨 (버전 {version}, 오프라인 사용 가능)",
     "pdfium_missing": "PDF 엔진: PDFium이 감지되지 않았습니다. PDF를 열면 복구할 수 있습니다."
   },
+  "update": {
+    "auto_check_label": "매일 자동으로 업데이트 확인 (시작 시 및 10:00)",
+    "check_btn": "업데이트 확인",
+    "checking": "업데이트 확인 중…",
+    "idle_hint": "업데이트 확인은 GitHub Releases만 조회하며 기기나 문서 정보를 전송하지 않습니다.",
+    "last_checked": "마지막 확인: {date}",
+    "up_to_date": "최신 버전입니다.",
+    "up_to_date_with_date": "최신 버전입니다 ({date} 확인).",
+    "available_title": "새 버전 v{version} 사용 가능",
+    "available_tooltip": "새 버전 v{version} 사용 가능",
+    "published_at": "배포일: {date}",
+    "toast_desc": "GitHub Releases에서 변경 내역을 확인하고 최신 버전을 다운로드할 수 있습니다.",
+    "download_btn": "다운로드",
+    "later_btn": "나중에",
+    "ignore_btn": "이 버전 건너뛰기",
+    "retry_btn": "다시 시도",
+    "open_releases_page": "Releases 페이지 열기",
+    "check_failed": "업데이트를 확인하지 못했습니다. 네트워크 또는 프록시 설정을 확인하고 다시 시도하세요.",
+    "unsupported": "이 플랫폼에서는 앱 내 업데이트 확인을 지원하지 않습니다."
+  },
   "properties": {
     "title": "속성",
     "close": "닫기",

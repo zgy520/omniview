@@ -233,6 +233,26 @@ describe('desktop system platform commands & shell events through Rust sandbox b
     expect(quitCount).toBe(1);
   });
 
+  it('checks GitHub Releases update status through the desktop IPC contract bridge', async () => {
+    await invoke('contract.set_update_check', { mode: 'update_available' });
+    const available = await systemClient.appCheckUpdate();
+    expect(available.status).toBe('update_available');
+    expect(available.latest_version).toBe('9.9.9');
+    expect(available.release_url).toBe('https://github.com/zgy520/omniview/releases/tag/v9.9.9');
+    expect(requests.at(-1)?.command).toBe('app_check_update');
+
+    await invoke('contract.set_update_check', { mode: 'up_to_date' });
+    expect((await systemClient.appCheckUpdate()).status).toBe('up_to_date');
+
+    await invoke('contract.set_update_check', { mode: 'unsupported' });
+    expect((await systemClient.appCheckUpdate()).status).toBe('unsupported');
+
+    await invoke('contract.set_update_check', { mode: 'error' });
+    await expect(systemClient.appCheckUpdate()).rejects.toMatchObject({
+      code: 'INTERNAL_ERROR',
+    });
+  });
+
   it('falls back safely outside Tauri runtime', async () => {
     clearMocks();
     const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
@@ -252,6 +272,7 @@ describe('desktop system platform commands & shell events through Rust sandbox b
       await expect(
         systemClient.traySetLabels({ tooltip: 't', open: 'o', snapshot: 's', quit: 'q' }),
       ).resolves.toBeUndefined();
+      expect((await systemClient.appCheckUpdate()).status).toBe('unsupported');
 
       const listeners = await Promise.all([
         systemClient.onOpenExternalUri(() => {}),

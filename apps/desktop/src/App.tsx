@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AboutModal } from './components/AboutModal';
+import type { AboutUpdateProps, UpdateCheckViewStatus } from './components/AboutSection';
 import { CommandPalette } from './components/CommandPalette';
 import { ExternalChangeBanner } from './components/ExternalChangeBanner';
 import { HomeFavorites } from './components/home/HomeFavorites';
@@ -18,6 +19,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { ShortcutCheatsheetModal } from './components/ShortcutCheatsheetModal';
 import { ShellErrorBanner, WakeErrorPlaceholder } from './components/ShellErrorBanner';
 import { SplitPaneContainer } from './components/SplitPaneContainer';
+import { UpdateToast } from './components/UpdateToast';
 import { ImageCompareBar } from './components/image/ImageCompareBar';
 import { ShellTopMenubar } from './components/shell/ShellTopMenubar';
 import { ShellStatusBar } from './components/shell/ShellStatusBar';
@@ -141,6 +143,23 @@ import {
   parseWindowLaunchContext,
   setLocalWindowId,
 } from './utils/windowHandoff';
+import {
+  DEFAULT_UPDATE_CHECK_PREFS,
+  UPDATE_CHECK_DAILY_HOUR,
+  UPDATE_CHECK_INITIAL_DELAY_MS,
+  UPDATE_CHECK_PREF_KEY,
+  UPDATE_CHECK_RELEASES_FALLBACK_URL,
+  applyUpdateCheckResult,
+  formatLocalCalendarDate,
+  getAvailableUpdate,
+  msUntilNextDailyCheck,
+  normalizeVersionLabel,
+  parseUpdateCheckPrefs,
+  sanitizeReleaseUrl,
+  shouldRunStartupCheck,
+  shouldShowUpdateToast,
+  type UpdateCheckPrefs,
+} from './utils/updateCheck';
 
 const THEME_PREFS: ThemePreference[] = ['system', 'light', 'paper', 'sepia', 'dark'];
 const BATCH_OPEN_CONCURRENCY = 4;
@@ -278,6 +297,18 @@ export function App() {
   const [recordRecentFiles, setRecordRecentFiles] = useState<boolean>(true);
   const [restoreSession, setRestoreSession] = useState<boolean>(true);
   const [trayReady, setTrayReady] = useState<boolean>(false);
+  const [updatePrefs, setUpdatePrefs] = useState<UpdateCheckPrefs>(DEFAULT_UPDATE_CHECK_PREFS);
+  const [updatePrefsLoaded, setUpdatePrefsLoaded] = useState<boolean>(false);
+  const [updateCheckStatus, setUpdateCheckStatus] = useState<UpdateCheckViewStatus>('idle');
+  const [updateChecking, setUpdateChecking] = useState<boolean>(false);
+  const [updateToastDismissed, setUpdateToastDismissed] = useState<boolean>(false);
+  const [homeUpdateDismissed, setHomeUpdateDismissed] = useState<boolean>(false);
+  const updatePrefsRef = useRef<UpdateCheckPrefs>(DEFAULT_UPDATE_CHECK_PREFS);
+  updatePrefsRef.current = updatePrefs;
+  const updateWritesRef = useRef<Promise<void>>(Promise.resolve());
+  const updateInFlightRef = useRef<Promise<void> | null>(null);
+  const autoUpdateFailedDateRef = useRef<string | null>(null);
+  const updateUnsupportedRef = useRef<boolean>(false);
   const [fitRegistryVersion, setFitRegistryVersion] = useState<number>(0);
   const [shellToast, setShellToast] = useState<string | null>(null);
   const shellToastTimerRef = useRef<number | null>(null);
@@ -651,6 +682,17 @@ export function App() {
         ) {
           setDefaultFitMode(saved);
         }
+      });
+      void pref(UPDATE_CHECK_PREF_KEY).then((saved) => {
+        if (cancelled) return;
+        const parsed = parseUpdateCheckPrefs(saved);
+        updatePrefsRef.current = parsed;
+        setUpdatePrefs(parsed);
+        const currentVer = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0';
+        if (getAvailableUpdate(parsed, currentVer, { includeIgnored: true })) {
+          setUpdateCheckStatus('available');
+        }
+        setUpdatePrefsLoaded(true);
       });
       void pref('pdf.lossless_render').then((saved) => {
         if (!cancelled && typeof saved === 'boolean') setPdfLosslessRender(saved);
@@ -2932,6 +2974,239 @@ export function App() {
     }
   }
 
+  const currentAppVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0';
+
+  const commitUpdatePrefs = useCallback(
+    (updater: (prev: UpdateCheckPrefs) => UpdateCheckPrefs): Promise<void> => {
+      const next = updater(updatePrefsRef.current);
+      updatePrefsRef.current = next;
+      setUpdatePrefs(next);
+      const write = updateWritesRef.current.then(() =>
+        engineClient.prefsSet(UPDATE_CHECK_PREF_KEY, next),
+      );
+      updateWritesRef.current = write.catch(() => {});
+      return write;
+    },
+    [],
+  );
+
+  const runUpdateCheck = useCallback(
+    (options: { silent: boolean }): Promise<void> => {
+      if (updateInFlightRef.current) {
+        return updateInFlightRef.current;
+      }
+      if (!options.silent) {
+        autoUpdateFailedDateRef.current = null;
+      }
+      setUpdateChecking(true);
+      if (!options.silent) {
+        setUpdateCheckStatus('checking');
+      }
+      const task = (async () => {
+        try {
+          const result = await engineClient.appCheckUpdate();
+          if (result.status === 'unsupported') {
+            updateUnsupportedRef.current = true;
+            if (!options.silent) setUpdateCheckStatus('unsupported');
+            return;
+          }
+          const now = new Date();
+          const prevIgnored = updatePrefsRef.current.ignoredVersion;
+          await commitUpdatePrefs((prev) => applyUpdateCheckResult(prev, result, now)).catch(
+            () => {
+              // Keep in-memory result for this session even if prefs write fails.
+            },
+          );
+          if (result.status === 'update_available') {
+            setUpdateCheckStatus('available');
+            const remoteVer = result.latest_version
+              ? normalizeVersionLabel(result.latest_version)
+              : null;
+            if (remoteVer && remoteVer !== prevIgnored) {
+              setUpdateToastDismissed(false);
+              setHomeUpdateDismissed(false);
+            }
+          } else {
+            setUpdateCheckStatus('up_to_date');
+          }
+        } catch {
+          if (options.silent) {
+            autoUpdateFailedDateRef.current = formatLocalCalendarDate(new Date());
+          } else {
+            setUpdateCheckStatus('error');
+          }
+        } finally {
+          setUpdateChecking(false);
+          updateInFlightRef.current = null;
+        }
+      })();
+      updateInFlightRef.current = task;
+      return task;
+    },
+    [commitUpdatePrefs],
+  );
+
+  useEffect(() => {
+    if (isSecondaryWindow || !updatePrefsLoaded || !updatePrefs.enabled || !isTauriRuntime()) {
+      return undefined;
+    }
+    let cancelled = false;
+    let startupTimer: number | null = null;
+    let dailyTimer: number | null = null;
+
+    const shouldAttemptAutoCheck = (now: Date): boolean =>
+      shouldRunStartupCheck(updatePrefsRef.current, now) &&
+      autoUpdateFailedDateRef.current !== formatLocalCalendarDate(now) &&
+      !updateUnsupportedRef.current;
+
+    const scheduleDaily = () => {
+      if (cancelled || !updatePrefsRef.current.enabled || updateUnsupportedRef.current) return;
+      const now = new Date();
+      const today = formatLocalCalendarDate(now);
+      const attemptedToday =
+        updatePrefsRef.current.lastCheckedDate === today ||
+        autoUpdateFailedDateRef.current === today;
+      const delay = msUntilNextDailyCheck(
+        attemptedToday
+          ? { ...updatePrefsRef.current, lastCheckedDate: today }
+          : updatePrefsRef.current,
+        now,
+        UPDATE_CHECK_DAILY_HOUR,
+      );
+      dailyTimer = window.setTimeout(() => {
+        if (cancelled || !updatePrefsRef.current.enabled || updateUnsupportedRef.current) return;
+        const tickNow = new Date();
+        if (shouldAttemptAutoCheck(tickNow)) {
+          void runUpdateCheck({ silent: true }).finally(() => {
+            if (!cancelled) scheduleDaily();
+          });
+        } else {
+          scheduleDaily();
+        }
+      }, Math.max(delay, 1_000));
+    };
+
+    startupTimer = window.setTimeout(() => {
+      if (cancelled || !updatePrefsRef.current.enabled || updateUnsupportedRef.current) return;
+      if (shouldAttemptAutoCheck(new Date())) {
+        void runUpdateCheck({ silent: true }).finally(() => {
+          if (!cancelled) scheduleDaily();
+        });
+      } else {
+        scheduleDaily();
+      }
+    }, UPDATE_CHECK_INITIAL_DELAY_MS);
+
+    return () => {
+      cancelled = true;
+      if (startupTimer !== null) window.clearTimeout(startupTimer);
+      if (dailyTimer !== null) window.clearTimeout(dailyTimer);
+    };
+  }, [isSecondaryWindow, updatePrefsLoaded, updatePrefs.enabled, runUpdateCheck]);
+
+  const handleToggleUpdateAutoCheck = useCallback(
+    async (enabled: boolean) => {
+      const prev = updatePrefsRef.current;
+      try {
+        await commitUpdatePrefs((cur) => ({ ...cur, enabled }));
+      } catch (err) {
+        updatePrefsRef.current = prev;
+        setUpdatePrefs(prev);
+        throw err;
+      }
+    },
+    [commitUpdatePrefs],
+  );
+
+  const handleDownloadUpdate = useCallback(
+    (url: string, version: string) => {
+      const safeUrl = sanitizeReleaseUrl(url);
+      void engineClient.openExternalUrl(safeUrl).catch(() => {});
+      setUpdateToastDismissed(true);
+      const normalized = normalizeVersionLabel(version);
+      if (normalized) {
+        void commitUpdatePrefs((prev) => ({
+          ...prev,
+          notifiedVersion: normalized,
+        })).catch(() => {});
+      }
+    },
+    [commitUpdatePrefs],
+  );
+
+  const handleDismissUpdateToast = useCallback(() => {
+    setUpdateToastDismissed(true);
+    const available = getAvailableUpdate(updatePrefsRef.current, currentAppVersion);
+    if (available) {
+      void commitUpdatePrefs((prev) => ({
+        ...prev,
+        notifiedVersion: available.version,
+      })).catch(() => {});
+    }
+  }, [commitUpdatePrefs, currentAppVersion]);
+
+  const handleIgnoreUpdateVersion = useCallback(
+    (version: string) => {
+      const normalized = normalizeVersionLabel(version);
+      if (!normalized) return;
+      setUpdateToastDismissed(true);
+      setHomeUpdateDismissed(true);
+      void commitUpdatePrefs((prev) => ({
+        ...prev,
+        ignoredVersion: normalized,
+        notifiedVersion: normalized,
+      })).catch(() => {});
+    },
+    [commitUpdatePrefs],
+  );
+
+  const availableUpdate = useMemo(
+    () => getAvailableUpdate(updatePrefs, currentAppVersion),
+    [updatePrefs, currentAppVersion],
+  );
+  const availableUpdateForAbout = useMemo(
+    () => getAvailableUpdate(updatePrefs, currentAppVersion, { includeIgnored: true }),
+    [updatePrefs, currentAppVersion],
+  );
+  const showUpdateToast = shouldShowUpdateToast(updatePrefs, currentAppVersion, {
+    isPrimaryWindow: !isSecondaryWindow,
+    zenMode,
+    dismissedThisSession: updateToastDismissed,
+  });
+  const updateProps: AboutUpdateProps = useMemo(
+    () => ({
+      autoCheckEnabled: updatePrefs.enabled,
+      onToggleAutoCheck: handleToggleUpdateAutoCheck,
+      status: updateChecking
+        ? 'checking'
+        : updateCheckStatus === 'idle' && availableUpdateForAbout
+          ? 'available'
+          : updateCheckStatus,
+      checking: updateChecking,
+      lastCheckedDate: updatePrefs.lastCheckedDate,
+      availableUpdate: availableUpdateForAbout,
+      ignoredVersion: updatePrefs.ignoredVersion,
+      onCheckNow: () => void runUpdateCheck({ silent: false }),
+      onDownload: handleDownloadUpdate,
+      onIgnoreVersion: handleIgnoreUpdateVersion,
+      onOpenReleasesPage: () => {
+        void engineClient.openExternalUrl(UPDATE_CHECK_RELEASES_FALLBACK_URL).catch(() => {});
+      },
+    }),
+    [
+      updatePrefs.enabled,
+      updatePrefs.lastCheckedDate,
+      updatePrefs.ignoredVersion,
+      updateChecking,
+      updateCheckStatus,
+      availableUpdateForAbout,
+      handleToggleUpdateAutoCheck,
+      runUpdateCheck,
+      handleDownloadUpdate,
+      handleIgnoreUpdateVersion,
+    ],
+  );
+
   const showHomeAd = shouldShowAdSlot({
     tier: entitlement.tier,
     viewport: activeTab ? 'reading_viewport' : 'home_empty',
@@ -3153,15 +3428,31 @@ export function App() {
 
               <button
                 type="button"
-                title={`${t('settings.title')} (Ctrl+,)`}
-                aria-label={t('settings.title')}
+                data-testid="shell-settings-btn"
+                title={
+                  availableUpdate
+                    ? `${t('settings.title')} (Ctrl+,) — ${t('update.available_tooltip', { version: availableUpdate.version })}`
+                    : `${t('settings.title')} (Ctrl+,)`
+                }
+                aria-label={
+                  availableUpdate
+                    ? `${t('settings.title')} — ${t('update.available_tooltip', { version: availableUpdate.version })}`
+                    : t('settings.title')
+                }
                 onClick={() => {
                   setTopMenu(null);
                   setEntitlementOpen(true);
                 }}
-                className="ov-btn-ghost"
+                className="ov-btn-ghost relative"
               >
                 <IconSettings size={13} />
+                {availableUpdate && (
+                  <span
+                    data-testid="settings-update-dot"
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1 end-1 h-1.5 w-1.5 rounded-full bg-amber-500"
+                  />
+                )}
               </button>
             </div>
 
@@ -3403,6 +3694,50 @@ export function App() {
                   </button>
                 </div>
               </div>
+
+              {availableUpdate && !homeUpdateDismissed && (
+                <div
+                  role="status"
+                  data-testid="home-update-banner"
+                  className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-2 text-xs"
+                >
+                  <span className="min-w-0 flex-1 font-medium text-[var(--ov-fg)] wrap-anywhere">
+                    {t('update.available_title', { version: availableUpdate.version })}
+                  </span>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="home-update-download-btn"
+                      onClick={() =>
+                        handleDownloadUpdate(availableUpdate.releaseUrl, availableUpdate.version)
+                      }
+                      className="rounded bg-[var(--ov-fg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-bg)] transition-opacity hover:opacity-85"
+                    >
+                      {t('update.download_btn')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="home-update-ignore-btn"
+                      onClick={() => handleIgnoreUpdateVersion(availableUpdate.version)}
+                      className="rounded border border-[var(--ov-border)] px-2 py-1 text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)] hover:text-[var(--ov-fg)]"
+                    >
+                      {t('update.ignore_btn')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="home-update-later-btn"
+                      aria-label={t('update.later_btn')}
+                      onClick={() => {
+                        setHomeUpdateDismissed(true);
+                        handleDismissUpdateToast();
+                      }}
+                      className="rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)] hover:text-[var(--ov-fg)]"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {pasteNotice && (
                 <div
@@ -3659,7 +3994,20 @@ export function App() {
             .then(() => setShortcutOverrides(next))
             .catch((err) => setLastError(normalizeAppError(err)));
         }}
+        updateProps={updateProps}
       />
+
+      {showUpdateToast && availableUpdate && (
+        <UpdateToast
+          version={availableUpdate.version}
+          publishedAt={availableUpdate.publishedAt}
+          onDownload={() =>
+            handleDownloadUpdate(availableUpdate.releaseUrl, availableUpdate.version)
+          }
+          onLater={handleDismissUpdateToast}
+          onIgnore={() => handleIgnoreUpdateVersion(availableUpdate.version)}
+        />
+      )}
 
       <AboutModal
         open={aboutOpen}

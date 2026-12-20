@@ -13,7 +13,7 @@ import {
 import { THEME_SWATCHES } from '../utils/themeSwatches';
 import type { ShortcutOverrides } from '../utils/customShortcuts';
 import { ShortcutBindingsSection } from './ShortcutBindingsSection';
-import { AboutSection } from './AboutSection';
+import { AboutSection, type AboutUpdateProps } from './AboutSection';
 import { engineClient } from '../services/engineClient';
 
 // F1 and Alt+A are deliberately not offered: they collide with help and
@@ -61,6 +61,7 @@ interface SettingsModalProps {
   shortcutOverrides?: ShortcutOverrides;
   onChangeShortcutOverrides?: (next: ShortcutOverrides) => void;
   allowOfflineToken?: boolean;
+  updateProps?: AboutUpdateProps;
 }
 
 export function SettingsModal({
@@ -91,6 +92,7 @@ export function SettingsModal({
   shortcutOverrides,
   onChangeShortcutOverrides,
   allowOfflineToken = false,
+  updateProps,
 }: SettingsModalProps) {
   const { t } = useTranslation('common');
   const [tokenText, setTokenText] = useState('');
@@ -618,7 +620,7 @@ export function SettingsModal({
           </div>
         )}
 
-        <AboutSection />
+        <AboutSection update={updateProps} />
       </div>
     </div>
   );

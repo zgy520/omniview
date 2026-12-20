@@ -1374,6 +1374,26 @@
     "pdfium_ready": "PDF engine: PDFium ready (version {version}, offline)",
     "pdfium_missing": "PDF engine: PDFium not detected. Open a PDF to repair or install it."
   },
+  "update": {
+    "auto_check_label": "Check for updates daily (at launch and 10:00)",
+    "check_btn": "Check for Updates",
+    "checking": "Checking for updates…",
+    "idle_hint": "Update checks only query GitHub Releases and send no device or document data.",
+    "last_checked": "Last checked: {date}",
+    "up_to_date": "You are up to date.",
+    "up_to_date_with_date": "You are up to date (checked {date}).",
+    "available_title": "Update available: v{version}",
+    "available_tooltip": "Update available: v{version}",
+    "published_at": "Released {date}",
+    "toast_desc": "Open GitHub Releases to view release notes and download the latest build.",
+    "download_btn": "Download",
+    "later_btn": "Later",
+    "ignore_btn": "Skip this version",
+    "retry_btn": "Retry",
+    "open_releases_page": "Open Releases page",
+    "check_failed": "Could not check for updates. Check your network or proxy settings and try again.",
+    "unsupported": "In-app update checks are not supported on this platform."
+  },
   "properties": {
     "title": "Properties",
     "close": "Close",

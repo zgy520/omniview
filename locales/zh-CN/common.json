@@ -1374,6 +1374,26 @@
     "pdfium_ready": "PDF 引擎：PDFium 已就绪（版本 {version}，离线可用）",
     "pdfium_missing": "PDF 引擎：未检测到 PDFium 组件，打开 PDF 时可修复安装。"
   },
+  "update": {
+    "auto_check_label": "每天自动检查更新（启动及每日 10:00）",
+    "check_btn": "检查更新",
+    "checking": "正在检查更新…",
+    "idle_hint": "更新检查仅访问 GitHub Releases，不上传任何设备或文档信息。",
+    "last_checked": "上次检查：{date}",
+    "up_to_date": "当前已是最新版本。",
+    "up_to_date_with_date": "当前已是最新版本（检查于 {date}）。",
+    "available_title": "发现新版本 v{version}",
+    "available_tooltip": "发现新版本 v{version}",
+    "published_at": "发布于 {date}",
+    "toast_desc": "可在 GitHub Releases 查看更新说明并下载最新版本。",
+    "download_btn": "前往下载",
+    "later_btn": "稍后",
+    "ignore_btn": "忽略此版本",
+    "retry_btn": "重试",
+    "open_releases_page": "打开 Releases 页面",
+    "check_failed": "检查更新失败，请检查网络或代理设置后重试。",
+    "unsupported": "当前平台暂不支持应用内检查更新。"
+  },
   "properties": {
     "title": "属性",
     "close": "关闭",

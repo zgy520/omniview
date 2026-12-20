@@ -36,6 +36,10 @@ export type RemoteImageAllowHostArgs = { docId: number, host: string, };
 
 export type RemoteImageRevokeDocArgs = { docId: number, };
 
+export type UpdateCheckStatus = "update_available" | "up_to_date" | "unsupported";
+
+export type UpdateCheckResult = { status: UpdateCheckStatus, current_version: string, latest_version: string | null, release_url: string | null, published_at: string | null, notes_excerpt: string | null, };
+
 export type DesktopSystemCommandMap = {
   "pick_file_uri": { request: undefined; response: string | null };
   "pick_file_uris": { request: undefined; response: Array<string> };
@@ -61,6 +65,7 @@ export type DesktopSystemCommandMap = {
   "remote_image_allow_host": { request: RemoteImageAllowHostArgs; response: null };
   "explorer_preview_restore_focus": { request: undefined; response: boolean };
   "remote_image_revoke_doc": { request: RemoteImageRevokeDocArgs; response: null };
+  "app_check_update": { request: undefined; response: UpdateCheckResult };
 };
 export const DESKTOP_SYSTEM_COMMANDS = {
   pickFileUri: "pick_file_uri",
@@ -87,6 +92,7 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   remoteImageAllowHost: "remote_image_allow_host",
   remoteImageRevokeDoc: "remote_image_revoke_doc",
   explorerPreviewRestoreFocus: "explorer_preview_restore_focus",
+  appCheckUpdate: "app_check_update",
 } as const;
 
 export const DESKTOP_EVENTS = {

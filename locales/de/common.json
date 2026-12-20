@@ -1374,6 +1374,26 @@
     "pdfium_ready": "PDF-Engine: PDFium bereit (Version {version}, offline verfügbar)",
     "pdfium_missing": "PDF-Engine: PDFium nicht gefunden. Öffnen Sie ein PDF zum Reparieren."
   },
+  "update": {
+    "auto_check_label": "Täglich automatisch nach Updates suchen (beim Start und um 10:00)",
+    "check_btn": "Nach Updates suchen",
+    "checking": "Suche nach Updates…",
+    "idle_hint": "Die Update-Prüfung fragt nur GitHub Releases ab und sendet keine Geräte- oder Dokumentdaten.",
+    "last_checked": "Zuletzt geprüft: {date}",
+    "up_to_date": "Sie verwenden die neueste Version.",
+    "up_to_date_with_date": "Sie verwenden die neueste Version (geprüft am {date}).",
+    "available_title": "Neue Version v{version} verfügbar",
+    "available_tooltip": "Neue Version v{version} verfügbar",
+    "published_at": "Veröffentlicht am {date}",
+    "toast_desc": "Öffnen Sie GitHub Releases, um die Hinweise anzusehen und die neueste Version herunterzuladen.",
+    "download_btn": "Herunterladen",
+    "later_btn": "Später",
+    "ignore_btn": "Diese Version überspringen",
+    "retry_btn": "Erneut versuchen",
+    "open_releases_page": "Releases-Seite öffnen",
+    "check_failed": "Update-Prüfung fehlgeschlagen. Prüfen Sie Ihre Netzwerk- oder Proxy-Einstellungen und versuchen Sie es erneut.",
+    "unsupported": "Update-Prüfungen in der App werden auf dieser Plattform nicht unterstützt."
+  },
   "properties": {
     "title": "Eigenschaften",
     "close": "Schließen",

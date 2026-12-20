@@ -1374,6 +1374,26 @@
     "pdfium_ready": "PDF エンジン: PDFium 利用可能（バージョン {version}、オフライン対応）",
     "pdfium_missing": "PDF エンジン: PDFium が検出されませんでした。PDF を開くと修復できます。"
   },
+  "update": {
+    "auto_check_label": "毎日自動的に更新を確認する（起動時および 10:00）",
+    "check_btn": "更新を確認",
+    "checking": "更新を確認しています…",
+    "idle_hint": "更新確認は GitHub Releases のみにアクセスし、端末や文書の情報は送信しません。",
+    "last_checked": "最終確認: {date}",
+    "up_to_date": "最新バージョンです。",
+    "up_to_date_with_date": "最新バージョンです（{date} 確認）。",
+    "available_title": "新しいバージョン v{version} があります",
+    "available_tooltip": "新しいバージョン v{version} があります",
+    "published_at": "公開日: {date}",
+    "toast_desc": "GitHub Releases で変更内容を確認し、最新版をダウンロードできます。",
+    "download_btn": "ダウンロード",
+    "later_btn": "あとで",
+    "ignore_btn": "このバージョンをスキップ",
+    "retry_btn": "再試行",
+    "open_releases_page": "Releases ページを開く",
+    "check_failed": "更新を確認できませんでした。ネットワークまたはプロキシ設定を確認して再試行してください。",
+    "unsupported": "このプラットフォームではアプリ内の更新確認に対応していません。"
+  },
   "properties": {
     "title": "プロパティ",
     "close": "閉じる",

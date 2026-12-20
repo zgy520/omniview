@@ -40,6 +40,8 @@ pub(crate) const WINDOW_HIDE_TO_TRAY_COMMAND: &str = "window_hide_to_tray";
 pub(crate) const TRAY_DESTROY_COMMAND: &str = "tray_destroy";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND: &str = "explorer_preview_restore_focus";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const APP_CHECK_UPDATE_COMMAND: &str = "app_check_update";
 
 #[cfg(feature = "ipc-contract")]
 #[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
@@ -811,4 +813,12 @@ pub(crate) fn remote_image_allow_host(
 #[tauri::command]
 pub(crate) fn remote_image_revoke_doc(state: State<'_, AppState>, doc_id: u64) {
     state.remote_image_allowlist.revoke_doc(doc_id);
+}
+
+/// Checks GitHub Releases (`releases/latest`) for a newer stable desktop version.
+#[tauri::command]
+pub(crate) async fn app_check_update() -> Result<crate::update_check::UpdateCheckResult, AppError> {
+    tauri::async_runtime::spawn_blocking(crate::update_check::check_latest_release)
+        .await
+        .map_err(|e| AppError::internal(format!("task join: {e}")))?
 }

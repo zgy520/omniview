@@ -2,11 +2,39 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../services/engineClient';
 import { isTauriRuntime } from '../services/transport';
+import {
+  UPDATE_CHECK_RELEASES_FALLBACK_URL,
+  formatReleaseDate,
+  type UpdateCheckCachedLatest,
+} from '../utils/updateCheck';
 
 const PDFIUM_PLUGIN_ID = 'omniview.viewer.pdfium';
 
+export type UpdateCheckViewStatus =
+  | 'idle'
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'unsupported'
+  | 'error';
+
+export interface AboutUpdateProps {
+  autoCheckEnabled: boolean;
+  onToggleAutoCheck: (enabled: boolean) => void | Promise<void>;
+  status: UpdateCheckViewStatus;
+  checking: boolean;
+  lastCheckedDate: string | null;
+  availableUpdate: UpdateCheckCachedLatest | null;
+  ignoredVersion: string | null;
+  onCheckNow: () => void;
+  onDownload: (url: string, version: string) => void;
+  onIgnoreVersion: (version: string) => void;
+  onOpenReleasesPage: () => void;
+}
+
 interface AboutSectionProps {
   version?: string;
+  update?: AboutUpdateProps;
 }
 
 type PdfiumProbeState =
@@ -20,8 +48,8 @@ type PdfiumProbeState =
  * Never modifies system file associations automatically; probes PDFium availability live,
  * surfaces open-source component summary, and local-only redacted log policy.
  */
-export function AboutSection({ version }: AboutSectionProps) {
-  const { t } = useTranslation('common');
+export function AboutSection({ version, update }: AboutSectionProps) {
+  const { t, i18n } = useTranslation('common');
   const [note, setNote] = useState<'windows-hint' | 'unsupported' | null>(null);
   const [pdfiumState, setPdfiumState] = useState<PdfiumProbeState>(() =>
     isTauriRuntime() ? { kind: 'checking' } : { kind: 'unknown' },
@@ -115,6 +143,128 @@ export function AboutSection({ version }: AboutSectionProps) {
         <span data-testid="about-default-apps-unsupported" className="text-[11px] text-[var(--ov-muted)]">
           {t('about.default_apps_unsupported')}
         </span>
+      )}
+      {update && (
+        <div
+          data-testid="about-update-section"
+          className="mt-1 flex flex-col gap-2 border-t border-[var(--ov-border-subtle)] pt-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex min-w-0 items-center gap-2 text-[11px] font-medium text-[var(--ov-fg)]">
+              <input
+                type="checkbox"
+                data-testid="about-update-auto-toggle"
+                checked={update.autoCheckEnabled}
+                onChange={(e) => void update.onToggleAutoCheck(e.target.checked)}
+                className="shrink-0"
+              />
+              <span className="min-w-0 wrap-anywhere">{t('update.auto_check_label')}</span>
+            </label>
+            <button
+              type="button"
+              data-testid="about-update-check-btn"
+              disabled={update.checking}
+              onClick={update.onCheckNow}
+              className="shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-fg)] hover:bg-[var(--ov-popover-hover)] disabled:opacity-50"
+            >
+              {update.checking ? t('update.checking') : t('update.check_btn')}
+            </button>
+          </div>
+          <p
+            data-testid="about-update-status"
+            aria-live="polite"
+            className="min-w-0 text-[11px] text-[var(--ov-muted)] wrap-anywhere"
+          >
+            {update.status === 'checking'
+              ? t('update.checking')
+              : update.status === 'available' && update.availableUpdate
+                ? t('update.available_title', { version: update.availableUpdate.version })
+                : update.status === 'up_to_date'
+                  ? update.lastCheckedDate
+                    ? t('update.up_to_date_with_date', { date: update.lastCheckedDate })
+                    : t('update.up_to_date')
+                  : update.status === 'unsupported'
+                    ? t('update.unsupported')
+                    : update.status === 'error'
+                      ? t('update.check_failed')
+                      : update.lastCheckedDate
+                        ? t('update.last_checked', { date: update.lastCheckedDate })
+                        : t('update.idle_hint')}
+          </p>
+          {update.availableUpdate && (
+            <div
+              data-testid="about-update-available-card"
+              className="flex min-w-0 flex-col gap-1.5 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] p-2.5"
+            >
+              {(() => {
+                const dateText = formatReleaseDate(
+                  update.availableUpdate.publishedAt,
+                  i18n.language,
+                );
+                return dateText ? (
+                  <div className="text-[11px] text-[var(--ov-muted)] wrap-anywhere">
+                    {t('update.published_at', { date: dateText })}
+                  </div>
+                ) : null;
+              })()}
+              {update.availableUpdate.notesExcerpt && (
+                <div
+                  data-testid="about-update-notes"
+                  className="max-h-28 overflow-y-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-[var(--ov-fg)]"
+                >
+                  {update.availableUpdate.notesExcerpt}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  data-testid="about-update-download-btn"
+                  onClick={() =>
+                    update.onDownload(
+                      update.availableUpdate?.releaseUrl ?? UPDATE_CHECK_RELEASES_FALLBACK_URL,
+                      update.availableUpdate?.version ?? '',
+                    )
+                  }
+                  className="rounded bg-[var(--ov-fg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-bg)] transition-opacity hover:opacity-85"
+                >
+                  {t('update.download_btn')}
+                </button>
+                {update.ignoredVersion !== update.availableUpdate.version && (
+                  <button
+                    type="button"
+                    data-testid="about-update-ignore-btn"
+                    onClick={() =>
+                      update.onIgnoreVersion(update.availableUpdate?.version ?? '')
+                    }
+                    className="rounded border border-[var(--ov-border)] px-2 py-1 text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)] hover:text-[var(--ov-fg)]"
+                  >
+                    {t('update.ignore_btn')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {update.status === 'error' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="about-update-retry-btn"
+                onClick={update.onCheckNow}
+                className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-0.5 text-[11px] text-[var(--ov-fg)] hover:bg-[var(--ov-popover-hover)]"
+              >
+                {t('update.retry_btn')}
+              </button>
+              <button
+                type="button"
+                data-testid="about-update-releases-link"
+                onClick={update.onOpenReleasesPage}
+                className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-0.5 text-[11px] text-[var(--ov-fg)] hover:bg-[var(--ov-popover-hover)]"
+              >
+                {t('update.open_releases_page')}
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
