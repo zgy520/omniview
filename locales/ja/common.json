@@ -1540,6 +1540,12 @@
     "group_pinned": "ピン留めフォルダー",
     "group_loaded": "読み込み済みフォルダーのファイル",
     "view_list": "リスト",
-    "view_columns": "カラム"
+    "view_columns": "カラム",
+    "open_in_split": "分割で開く",
+    "split_choose_pane": "対象ペインを選択",
+    "split_pane_primary": "左ペイン",
+    "split_pane_secondary": "右ペイン",
+    "split_replace_keep_tab": "ビューを置換、タブは保持",
+    "split_cancel": "キャンセル"
   }
 }

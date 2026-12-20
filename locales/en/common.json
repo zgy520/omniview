@@ -1540,6 +1540,12 @@
     "group_pinned": "Pinned folders",
     "group_loaded": "Loaded folder files",
     "view_list": "List",
-    "view_columns": "Columns"
+    "view_columns": "Columns",
+    "open_in_split": "Open in split",
+    "split_choose_pane": "Choose target pane",
+    "split_pane_primary": "Primary pane",
+    "split_pane_secondary": "Secondary pane",
+    "split_replace_keep_tab": "Replace view, keep tab",
+    "split_cancel": "Cancel"
   }
 }

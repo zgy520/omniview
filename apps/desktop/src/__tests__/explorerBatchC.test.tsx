@@ -300,3 +300,88 @@ describe('EXP-11 multi-column browsing', () => {
     void cancel;
   });
 });
+
+import { previewLimiterStats, requestPreviewOpen } from '../components/explorer/previewLimiter';
+
+describe('EXP-12 dual-pane browsing', () => {
+  beforeEach(() => {
+    useAppStore.setState({
+      tabs: [], directoryTabs: [], activeDirectoryViewId: null,
+      secondaryDirectoryViewId: null, secondaryDocId: null, viewOrder: [],
+      activeDocId: null, viewBindings: {}, activeViewId: null,
+      focusedPane: 'primary', closedDirectoryTabs: [],
+    });
+  });
+
+  it('directory-directory and directory-document compose, panes independent', () => {
+    const store = useAppStore.getState();
+    store.openTab(makeDoc(9, 'file:///a/keep.txt'));
+    const a = store.openDirectoryTab('file:///a/');
+    const b = store.openDirectoryInPane('file:///b/', 'secondary');
+    let state = useAppStore.getState();
+    expect(state.activeDirectoryViewId).toBe(a);
+    expect(state.secondaryDirectoryViewId).toBe(b);
+    expect(state.focusedPane).toBe('secondary');
+    // Selecting the secondary directory focuses its pane, primary kept.
+    store.selectDirectoryTab(a);
+    expect(useAppStore.getState().focusedPane).toBe('primary');
+    store.selectDirectoryTab(b);
+    state = useAppStore.getState();
+    expect(state.focusedPane).toBe('secondary');
+    expect(state.activeDirectoryViewId).toBe(a);
+    // Swap exchanges panes, both tabs retained.
+    store.swapSplitPanes();
+    state = useAppStore.getState();
+    expect(state.activeDirectoryViewId).toBe(b);
+    expect(state.secondaryDirectoryViewId).toBe(a);
+    // Document into secondary replaces directory view, tab retained.
+    store.openTab(makeDoc(1, 'file:///a/x.txt'), { activate: false });
+    store.setSecondaryDoc(1);
+    state = useAppStore.getState();
+    expect(state.secondaryDocId).toBe(1);
+    expect(state.secondaryDirectoryViewId).toBeNull();
+    expect(state.directoryTabs.map((t) => t.viewId)).toContain(a);
+    // Selecting secondary document keeps directory primary.
+    store.selectTab(1);
+    state = useAppStore.getState();
+    expect(state.activeDirectoryViewId).toBe(b);
+    expect(state.focusedPane).toBe('secondary');
+    store.exitSplit();
+    expect(useAppStore.getState().secondaryDocId).toBeNull();
+  });
+
+  it('two documents split: choosing a pane replaces its view, tab retained', () => {
+    const store = useAppStore.getState();
+    store.openTab(makeDoc(1, 'file:///a/x.txt'));
+    store.openTab(makeDoc(2, 'file:///a/y.txt'), { openInSecondary: true });
+    let state = useAppStore.getState();
+    expect(state.activeDocId).toBe(1);
+    expect(state.secondaryDocId).toBe(2);
+    const dir = store.openDirectoryInPane('file:///a/', 'secondary');
+    state = useAppStore.getState();
+    expect(state.secondaryDirectoryViewId).toBe(dir);
+    expect(state.secondaryDocId).toBeNull();
+    expect(state.tabs.map((t) => t.doc_id)).toEqual([1, 2]); // original tab kept
+    // Closing primary directory promotes secondary directory.
+    const dir2 = store.openDirectoryInPane('file:///b/', 'primary');
+    store.closeDirectoryTab(dir2);
+    state = useAppStore.getState();
+    expect(state.activeDirectoryViewId).toBe(dir);
+    expect(state.secondaryDirectoryViewId).toBeNull();
+  });
+
+  it('each directory view has at most one running preview, budgets separate', async () => {
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const a = requestPreviewOpen('dir-a', () => new Promise<string>((r) => { releaseA = () => r('a'); }));
+    const b = requestPreviewOpen('dir-b', () => new Promise<string>((r) => { releaseB = () => r('b'); }));
+    // Third view waits: global cap 2, per-view cap 1.
+    const c = requestPreviewOpen('dir-c', async () => 'c');
+    expect(previewLimiterStats()).toEqual({ running: 2, waiting: 1 });
+    releaseA();
+    await expect(a).resolves.toEqual({ status: 'opened', value: 'a' });
+    await expect(c).resolves.toEqual({ status: 'opened', value: 'c' });
+    releaseB();
+    await expect(b).resolves.toEqual({ status: 'opened', value: 'b' });
+  });
+});

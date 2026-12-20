@@ -40,7 +40,11 @@ import {
 } from './components/Icons';
 import { OpenTabsBar } from './components/OpenTabsBar';
 import { ExplorerView } from './components/explorer/ExplorerView';
-import { isDirectoryUri, partitionDirectoryUris } from './components/explorer/directoryUri';
+import {
+  directoryDisplayName,
+  isDirectoryUri,
+  partitionDirectoryUris,
+} from './components/explorer/directoryUri';
 import { shouldSubmitWorkspaceSnapshot } from './components/explorer/workspaceSnapshot';
 import { clearExplorerSessions } from './components/explorer/sessionCache';
 import {
@@ -191,6 +195,7 @@ export function App() {
     directoryTabs.find((tab) => tab.viewId === activeDirectoryViewId) ?? null;
   const activeDocId = useAppStore((s) => s.activeDocId);
   const secondaryDocId = useAppStore((s) => s.secondaryDocId);
+  const secondaryDirectoryViewId = useAppStore((s) => s.secondaryDirectoryViewId);
   const splitRatio = useAppStore((s) => s.splitRatio);
   const focusedPane = useAppStore((s) => s.focusedPane);
   const recentFiles = useAppStore((s) => s.recentFiles);
@@ -284,6 +289,8 @@ export function App() {
     secondaryDocId !== null && secondaryDocId !== activeDocId
       ? (tabs.find((tab) => tab.doc_id === secondaryDocId) ?? null)
       : null;
+  const secondaryDirectoryTab =
+    directoryTabs.find((tab) => tab.viewId === secondaryDirectoryViewId) ?? null;
   const focusedTab = focusedPane === 'secondary' && secondaryTab ? secondaryTab : activeTab;
   const focusedDocId = focusedTab?.doc_id ?? activeDocId;
   const activeLocation = focusedTab
@@ -293,6 +300,8 @@ export function App() {
     defaultManifest.locales.find((l) => l.code === locale) ?? defaultManifest.locales[0];
 
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  // EXP-12 explicit split target chooser (directory URI awaiting a pane).
+  const [splitChooserUri, setSplitChooserUri] = useState<string | null>(null);
   const [entitlementOpen, setEntitlementOpen] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [aboutOpen, setAboutOpen] = useState<boolean>(false);
@@ -3020,6 +3029,72 @@ export function App() {
     config: adConfig,
   });
 
+  // EXP-12 pane renderers: directory and document panes compose freely
+  // (directory-directory, directory-document, document-directory).
+  const renderExplorerPane = (tab: (typeof directoryTabs)[number]) => (
+    <ExplorerView
+      key={tab.viewId}
+      viewId={tab.viewId}
+      uri={tab.uri}
+      locale={locale}
+      onNavigate={navigateDirectoryTab}
+      lockedRootUri={tab.lockedRootUri ?? null}
+      onOpenDirectory={(uri) => openDirectoryTab(uri)}
+      onOpenInSplit={(uri) => setSplitChooserUri(uri)}
+      locateKey={locateRequest?.viewId === tab.viewId ? locateRequest.key : null}
+      locateSeq={locateRequest?.viewId === tab.viewId ? locateRequest.seq : 0}
+      onOpenBackground={(uri, kind) => {
+        if (kind === 'directory') openDirectoryTab(uri, { activate: false });
+        else void openUriInternal(uri, { activate: false });
+      }}
+      onOpenDocument={async (uri, source, promotion) => {
+        if (source) setDocSource(uri, source);
+        const opened = await handleOpenUri(uri);
+        if (opened && promotion) {
+          const state = useAppStore.getState();
+          const formal = state.tabs.find((tb) => tb.uri === uri && !tb.preview);
+          const previewState = state.viewerStates[promotion.previewDocId];
+          if (formal && formal.fast_fingerprint === promotion.fingerprint && previewState) {
+            state.setViewerState(formal.doc_id, previewState);
+          }
+        }
+        return opened;
+      }}
+    />
+  );
+  const renderDocPane = (tab: DocOpenResponse) => {
+    const ViewerComp = getViewerComponent(tab.viewer_kind);
+    if (!ViewerComp || hibernatedDocIds.includes(tab.doc_id)) {
+      return (
+        <div className="flex min-w-0 flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
+          {t('app.loading')}
+        </div>
+      );
+    }
+    return (
+      <ActiveViewerHost
+        key={tab.doc_id}
+        viewer={ViewerComp}
+        tab={tab}
+        onOpenUri={viewerCallbacks.onOpenUri}
+        onRevealUri={viewerCallbacks.onRevealUri}
+        onReplaceTabUri={viewerCallbacks.onReplaceTabUri}
+        onReloadTab={viewerCallbacks.onReloadTab}
+        onCloseTab={viewerCallbacks.onCloseTab}
+        onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
+      />
+    );
+  };
+  const explorerSplit =
+    secondaryDirectoryTab !== null ||
+    (activeDirectoryTab !== null && secondaryTab !== null);
+  const primaryPaneTitle = activeDirectoryTab
+    ? directoryDisplayName(activeDirectoryTab.uri) || t('explorer.directory')
+    : (activeTab?.metadata.title ?? '');
+  const secondaryPaneTitle = secondaryDirectoryTab
+    ? directoryDisplayName(secondaryDirectoryTab.uri) || t('explorer.directory')
+    : (secondaryTab?.metadata.title ?? '');
+
   return (
     <ShellSlotsProvider statusSlot={statusSlotEl}>
       <div
@@ -3403,45 +3478,33 @@ export function App() {
       <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {trayHibernated ? (
           <div data-testid="tray-hibernated-placeholder" className="flex-1" />
-        ) : activeDirectoryTab ? (
-          <ExplorerView
-            key={activeDirectoryTab.viewId}
-            viewId={activeDirectoryTab.viewId}
-            uri={activeDirectoryTab.uri}
-            locale={locale}
-            onNavigate={navigateDirectoryTab}
-            lockedRootUri={activeDirectoryTab.lockedRootUri ?? null}
-            onOpenDirectory={(uri) => openDirectoryTab(uri)}
-            locateKey={
-              locateRequest?.viewId === activeDirectoryTab.viewId ? locateRequest.key : null
+        ) : explorerSplit ? (
+          <SplitPaneContainer
+            primaryTitle={primaryPaneTitle}
+            secondaryTitle={secondaryPaneTitle}
+            splitRatio={splitRatio}
+            focusedPane={focusedPane}
+            onFocusPane={focusPane}
+            onChangeRatio={setSplitRatio}
+            onSwap={swapSplitPanes}
+            onExit={exitSplit}
+            primaryContent={
+              activeDirectoryTab
+                ? renderExplorerPane(activeDirectoryTab)
+                : activeTab
+                  ? renderDocPane(activeTab)
+                  : null
             }
-            locateSeq={
-              locateRequest?.viewId === activeDirectoryTab.viewId ? locateRequest.seq : 0
+            secondaryContent={
+              secondaryDirectoryTab
+                ? renderExplorerPane(secondaryDirectoryTab)
+                : secondaryTab
+                  ? renderDocPane(secondaryTab)
+                  : null
             }
-            onOpenBackground={(uri, kind) => {
-              if (kind === 'directory') openDirectoryTab(uri, { activate: false });
-              else void openUriInternal(uri, { activate: false });
-            }}
-            onOpenDocument={async (uri, source, promotion) => {
-              if (source) setDocSource(uri, source);
-              const opened = await handleOpenUri(uri);
-              if (opened && promotion) {
-                // Migrate the temporary preview position only when the
-                // content version is unchanged (EXP-08).
-                const state = useAppStore.getState();
-                const formal = state.tabs.find((tb) => tb.uri === uri && !tb.preview);
-                const previewState = state.viewerStates[promotion.previewDocId];
-                if (
-                  formal &&
-                  formal.fast_fingerprint === promotion.fingerprint &&
-                  previewState
-                ) {
-                  state.setViewerState(formal.doc_id, previewState);
-                }
-              }
-              return opened;
-            }}
           />
+        ) : activeDirectoryTab ? (
+          renderExplorerPane(activeDirectoryTab)
         ) : activeTab && !secondaryTab &&
           hibernatedDocIds.includes(activeTab.doc_id) &&
           wakeErrors[activeTab.doc_id] &&
@@ -3681,6 +3744,62 @@ export function App() {
             <div className="text-xs text-[var(--ov-muted)]">
               {t('app_shell.drop_overlay_desc')}
             </div>
+          </div>
+        </div>
+      )}
+
+      {splitChooserUri !== null && (
+        <div
+          data-testid="explorer-split-chooser"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('explorer.split_choose_pane')}
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 pt-16"
+          onClick={() => setSplitChooserUri(null)}
+        >
+          <div
+            className="ov-popover flex w-full max-w-sm flex-col gap-1 rounded-xl p-2 text-[13px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-2 py-1 font-medium">{t('explorer.split_choose_pane')}</div>
+            {(['primary', 'secondary'] as const).map((pane) => {
+              const title =
+                pane === 'primary' ? primaryPaneTitle : secondaryPaneTitle;
+              const occupied = title !== '';
+              return (
+                <button
+                  key={pane}
+                  type="button"
+                  data-testid={`explorer-split-target-${pane}`}
+                  onClick={() => {
+                    useAppStore.getState().openDirectoryInPane(splitChooserUri, pane);
+                    setSplitChooserUri(null);
+                  }}
+                  className="flex min-w-0 items-center justify-between gap-2 rounded-md px-3 py-1.5 text-start hover:bg-[var(--ov-popover-hover)]"
+                >
+                  <span className="min-w-0 truncate">
+                    {t(
+                      pane === 'primary'
+                        ? 'explorer.split_pane_primary'
+                        : 'explorer.split_pane_secondary',
+                    )}
+                    {occupied ? ` · ${title}` : ''}
+                  </span>
+                  {occupied && (
+                    <span className="shrink-0 text-[11px] text-[var(--ov-muted)]">
+                      {t('explorer.split_replace_keep_tab')}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setSplitChooserUri(null)}
+              className="rounded-md px-3 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)]"
+            >
+              {t('explorer.split_cancel')}
+            </button>
           </div>
         </div>
       )}

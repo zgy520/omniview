@@ -106,6 +106,8 @@ export interface ExplorerViewProps {
   /** Locked root URI; navigating outside it opens a new tab. */
   lockedRootUri?: string | null;
   /** explorer.locate: position key to select once loaded. */
+  /** EXP-12: open this directory in a split pane (chooser in shell). */
+  onOpenInSplit?: (uri: string) => void;
   locateKey?: string | null;
   locateSeq?: number;
 }
@@ -135,7 +137,7 @@ function formatModified(epochMs: number | null, locale: string): string {
  * Breadcrumbs + locations only: address text input stays closed per the
  * EXP-01 review until EXP-04 re-examines native input cost.
  */
-export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, lockedRootUri, locateKey, locateSeq }: ExplorerViewProps) {
+export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, lockedRootUri, locateKey, locateSeq }: ExplorerViewProps) {
   const { t } = useTranslation('common');
   const [meta, setMeta] = useState<ExplorerSnapshotMeta | null>(null);
   const [locations, setLocations] = useState<ExplorerLocations>({ locations: [], volumes: [], volume_generation: 0 });
@@ -1877,6 +1879,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           >
             {t('explorer.view_columns')}
           </button>
+          {onOpenInSplit && (
+            <button
+              type="button"
+              data-testid="explorer-open-in-split"
+              onClick={() => onOpenInSplit(uri)}
+              className="ov-btn-ghost shrink-0"
+            >
+              {t('explorer.open_in_split')}
+            </button>
+          )}
           {meta && (
             <span className="shrink-0 text-[var(--ov-muted)]">
               {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}

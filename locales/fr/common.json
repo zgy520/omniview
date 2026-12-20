@@ -1540,6 +1540,12 @@
     "group_pinned": "Dossiers épinglés",
     "group_loaded": "Fichiers des dossiers chargés",
     "view_list": "Liste",
-    "view_columns": "Colonnes"
+    "view_columns": "Colonnes",
+    "open_in_split": "Ouvrir en fractionné",
+    "split_choose_pane": "Choisir le volet cible",
+    "split_pane_primary": "Volet principal",
+    "split_pane_secondary": "Volet secondaire",
+    "split_replace_keep_tab": "Remplacer la vue, garder l’onglet",
+    "split_cancel": "Annuler"
   }
 }

@@ -1540,6 +1540,12 @@
     "group_pinned": "고정 폴더",
     "group_loaded": "로드된 폴더 파일",
     "view_list": "목록",
-    "view_columns": "열"
+    "view_columns": "열",
+    "open_in_split": "분할로 열기",
+    "split_choose_pane": "대상 창 선택",
+    "split_pane_primary": "기본 창",
+    "split_pane_secondary": "보조 창",
+    "split_replace_keep_tab": "보기 교체, 탭 유지",
+    "split_cancel": "취소"
   }
 }

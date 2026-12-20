@@ -1540,6 +1540,12 @@
     "group_pinned": "Angeheftete Ordner",
     "group_loaded": "Dateien geladener Ordner",
     "view_list": "Liste",
-    "view_columns": "Spalten"
+    "view_columns": "Spalten",
+    "open_in_split": "In Teilung öffnen",
+    "split_choose_pane": "Zielbereich wählen",
+    "split_pane_primary": "Linker Bereich",
+    "split_pane_secondary": "Rechter Bereich",
+    "split_replace_keep_tab": "Ansicht ersetzen, Tab bleibt",
+    "split_cancel": "Abbrechen"
   }
 }

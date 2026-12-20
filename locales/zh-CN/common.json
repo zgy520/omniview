@@ -1540,6 +1540,12 @@
     "group_pinned": "收藏目录",
     "group_loaded": "已加载目录文件",
     "view_list": "列表",
-    "view_columns": "多列"
+    "view_columns": "多列",
+    "open_in_split": "双栏打开",
+    "split_choose_pane": "选择目标栏",
+    "split_pane_primary": "左栏",
+    "split_pane_secondary": "右栏",
+    "split_replace_keep_tab": "替换视图，保留原标签",
+    "split_cancel": "取消"
   }
 }

@@ -1540,6 +1540,12 @@
     "group_pinned": "收藏目錄",
     "group_loaded": "已載入目錄檔案",
     "view_list": "列表",
-    "view_columns": "多列"
+    "view_columns": "多列",
+    "open_in_split": "雙欄開啟",
+    "split_choose_pane": "選擇目標欄",
+    "split_pane_primary": "左欄",
+    "split_pane_secondary": "右欄",
+    "split_replace_keep_tab": "替換檢視，保留原標籤",
+    "split_cancel": "取消"
   }
 }
