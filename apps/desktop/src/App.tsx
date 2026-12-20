@@ -53,12 +53,10 @@ import {
   subscribeQuickAccess,
 } from './components/explorer/quickAccess';
 import { explorerClient } from './services/explorerClient';
-import {
-  getLoadedFiles,
-  subscribeLoadedFiles,
-} from './components/explorer/loadedFiles';
+import { clearLoadedFiles } from './components/explorer/loadedFiles';
 import { noteFormalOpen } from './components/explorer/previewLimiter';
 import { requestTextDiff } from './components/explorer/compare';
+import { setActiveKeyMode } from './utils/shortcut';
 import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
@@ -188,7 +186,6 @@ export function App() {
   const closedDirectoryTabs = useAppStore((s) => s.closedDirectoryTabs);
   const docSources = useAppStore((s) => s.docSources);
   const quickAccess = useSyncExternalStore(subscribeQuickAccess, getQuickAccess);
-  const loadedFilesAll = useSyncExternalStore(subscribeLoadedFiles, getLoadedFiles);
   useEffect(() => {
     void loadQuickAccess();
   }, []);
@@ -3032,12 +3029,16 @@ export function App() {
 
   // EXP-12 pane renderers: directory and document panes compose freely
   // (directory-directory, directory-document, document-directory).
-  const renderExplorerPane = (tab: (typeof directoryTabs)[number]) => (
+  const renderExplorerPane = (
+    tab: (typeof directoryTabs)[number],
+    pane: 'primary' | 'secondary' = 'primary',
+  ) => (
     <ExplorerView
       key={tab.viewId}
       viewId={tab.viewId}
       uri={tab.uri}
       locale={locale}
+      isFocusedPane={!explorerSplit || focusedPane === pane}
       onNavigate={navigateDirectoryTab}
       lockedRootUri={tab.lockedRootUri ?? null}
       onOpenDirectory={(uri) => openDirectoryTab(uri)}
@@ -3114,6 +3115,22 @@ export function App() {
   const explorerSplit =
     secondaryDirectoryTab !== null ||
     (activeDirectoryTab !== null && secondaryTab !== null);
+  const focusedDirectoryTab = explorerSplit
+    ? focusedPane === 'secondary'
+      ? secondaryDirectoryTab
+      : activeDirectoryTab
+    : activeDirectoryTab;
+  const focusedDirectoryViewId = focusedDirectoryTab?.viewId ?? null;
+  const focusedDocSourceAlive = Boolean(
+    focusedTab &&
+      docSources[focusedTab.uri] &&
+      directoryTabs.some((tb) => tb.viewId === docSources[focusedTab.uri].viewId),
+  );
+  useEffect(() => {
+    if (!focusedDirectoryViewId) {
+      setActiveKeyMode(null);
+    }
+  }, [focusedDirectoryViewId]);
   const primaryPaneTitle = activeDirectoryTab
     ? directoryDisplayName(activeDirectoryTab.uri) || t('explorer.directory')
     : (activeTab?.metadata.title ?? '');
@@ -3333,7 +3350,7 @@ export function App() {
                 </span>
               </button>
 
-              {focusedTab && !activeDirectoryTab && docSources[focusedTab.uri] && (
+              {focusedTab && !focusedDirectoryTab && focusedDocSourceAlive && (
                 <button
                   type="button"
                   data-testid="shell-return-to-source-btn"
@@ -3347,7 +3364,7 @@ export function App() {
                   </span>
                 </button>
               )}
-              {focusedTab && !activeDirectoryTab && isDirectoryUri(focusedTab.uri) === false && focusedTab.uri.startsWith('file:') && (
+              {focusedTab && !focusedDirectoryTab && isDirectoryUri(focusedTab.uri) === false && focusedTab.uri.startsWith('file:') && (
                 <button
                   type="button"
                   data-testid="shell-locate-btn"
@@ -3454,6 +3471,7 @@ export function App() {
               clearExplorerSessions(viewId, (evicted) => {
                 void explorerClient.snapshotClose(evicted.snapshotId).catch(() => {});
               });
+              clearLoadedFiles(viewId);
               closeDirectoryTab(viewId);
             }}
             tabMenuOpen={tabMenuOpen}
@@ -3516,21 +3534,21 @@ export function App() {
             onExit={exitSplit}
             primaryContent={
               activeDirectoryTab
-                ? renderExplorerPane(activeDirectoryTab)
+                ? renderExplorerPane(activeDirectoryTab, 'primary')
                 : activeTab
                   ? renderDocPane(activeTab)
                   : null
             }
             secondaryContent={
               secondaryDirectoryTab
-                ? renderExplorerPane(secondaryDirectoryTab)
+                ? renderExplorerPane(secondaryDirectoryTab, 'secondary')
                 : secondaryTab
                   ? renderDocPane(secondaryTab)
                   : null
             }
           />
         ) : activeDirectoryTab ? (
-          renderExplorerPane(activeDirectoryTab)
+          renderExplorerPane(activeDirectoryTab, 'primary')
         ) : activeTab && !secondaryTab &&
           hibernatedDocIds.includes(activeTab.doc_id) &&
           wakeErrors[activeTab.doc_id] &&
@@ -3841,7 +3859,7 @@ export function App() {
         onPickDirectory={() => void handlePickDirectory()}
         onPreviousLocation={() => goPreviousLocation()}
         onReturnToSource={
-          focusedTab && docSources[focusedTab.uri]
+          focusedTab && focusedDocSourceAlive
             ? () => returnToSource(focusedTab.uri)
             : undefined
         }
@@ -3860,9 +3878,6 @@ export function App() {
         }
         onSelectDirectoryTab={selectDirectoryTab}
         onOpenDirectory={(uri) => openDirectoryTab(uri)}
-        loadedFiles={loadedFilesAll.filter((entry) =>
-          directoryTabs.some((tab) => tab.viewId === entry.viewId),
-        )}
         onLocateLoadedFile={(viewId, name) =>
           useAppStore.getState().locateLoadedFile(viewId, name)
         }

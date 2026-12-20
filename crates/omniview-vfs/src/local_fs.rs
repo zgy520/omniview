@@ -131,7 +131,7 @@ pub(crate) fn reparse_tag_is_cloud(tag: u32) -> bool {
     tag >> 16 == 0x9000 && tag & 0x0000_0FFF == 0x001A
 }
 
-fn attrs_of(meta: &fs::Metadata, name: &std::ffi::OsStr, path: &Path) -> DirChildAttrs {
+fn attrs_of(meta: &fs::Metadata, name: &std::ffi::OsStr, path: Option<&Path>) -> DirChildAttrs {
     #[cfg(windows)]
     {
         let _ = name;
@@ -141,7 +141,7 @@ fn attrs_of(meta: &fs::Metadata, name: &std::ffi::OsStr, path: &Path) -> DirChil
             // Attribute bits alone cannot tell a junction from a cloud
             // placeholder whose recall bits are clear; ask for the tag
             // without following the reparse point or recalling content.
-            match win_reparse_tag(path) {
+            match path.and_then(win_reparse_tag) {
                 Some(tag) => attrs.cloud_placeholder = reparse_tag_is_cloud(tag),
                 None => attrs.unknown = true,
             }
@@ -193,7 +193,7 @@ fn win_reparse_tag(path: &Path) -> Option<u32> {
         ) -> i32;
         fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
     }
-    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
     const FILE_SHARE_ALL: u32 = 0x0000_0007;
     const OPEN_EXISTING: u32 = 3;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -203,7 +203,7 @@ fn win_reparse_tag(path: &Path) -> Option<u32> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         let handle = CreateFileW(
             wide.as_ptr(),
-            GENERIC_READ,
+            FILE_READ_ATTRIBUTES,
             FILE_SHARE_ALL,
             std::ptr::null_mut(),
             OPEN_EXISTING,
@@ -230,16 +230,30 @@ fn win_reparse_tag(path: &Path) -> Option<u32> {
     .flatten()
 }
 
+fn needs_child_path(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x0000_0400;
+        if meta.file_attributes() & REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
 /// Kind of a child: a link reports the kind of its target when that can be
 /// known without recalling cloud content; size/time stay the link's own.
-fn child_kind(path: &Path, meta: &fs::Metadata, attrs: DirChildAttrs) -> ResourceKind {
+fn child_kind(path: Option<&Path>, meta: &fs::Metadata, attrs: DirChildAttrs) -> ResourceKind {
     if meta.is_dir() {
         return ResourceKind::Directory;
     }
     if meta.file_type().is_symlink() && !attrs.blocks_auto_read() {
-        if let Ok(target) = fs::metadata(path) {
-            if target.is_dir() {
-                return ResourceKind::Directory;
+        if let Some(p) = path {
+            if let Ok(target) = fs::metadata(p) {
+                if target.is_dir() {
+                    return ResourceKind::Directory;
+                }
             }
         }
     }
@@ -316,9 +330,9 @@ fn list_dir_bounded(
             skipped += 1;
             continue;
         };
-        let child_path = dir_path.join(&os_name);
-        let attrs = attrs_of(&meta, &os_name, &child_path);
-        let kind = child_kind(&child_path, &meta, attrs);
+        let child_path = needs_child_path(&meta).then(|| dir_path.join(&os_name));
+        let attrs = attrs_of(&meta, &os_name, child_path.as_deref());
+        let kind = child_kind(child_path.as_deref(), &meta, attrs);
         smallest.push(ListedChild {
             name,
             os_name,
@@ -841,7 +855,13 @@ impl VfsProvider for LocalFsProvider {
             .is_some_and(|m| m.file_type().is_symlink());
         let attrs = link_meta
             .as_ref()
-            .map(|m| attrs_of(m, requested.file_name().unwrap_or_default(), &requested))
+            .map(|m| {
+                attrs_of(
+                    m,
+                    requested.file_name().unwrap_or_default(),
+                    Some(&requested),
+                )
+            })
             .unwrap_or_default();
         Ok(VfsEntry {
             uri: canonical_uri,
@@ -953,11 +973,11 @@ impl VfsProvider for LocalFsProvider {
                 skipped += 1;
                 continue;
             };
-            let child_path = dir_path.join(&os_name);
-            let attrs = attrs_of(&meta, &os_name, &child_path);
+            let child_path = needs_child_path(&meta).then(|| dir_path.join(&os_name));
+            let attrs = attrs_of(&meta, &os_name, child_path.as_deref());
             visit(DirChild {
                 name,
-                kind: child_kind(&child_path, &meta, attrs),
+                kind: child_kind(child_path.as_deref(), &meta, attrs),
                 is_link: meta.file_type().is_symlink(),
                 size_bytes: meta.is_file().then_some(meta.len()),
                 modified_at: meta
@@ -994,8 +1014,8 @@ impl VfsProvider for LocalFsProvider {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(map_io_err(dir_uri, e)),
         };
-        let attrs = attrs_of(&meta, std::ffi::OsStr::new(name), &child_path);
-        let kind = child_kind(&child_path, &meta, attrs);
+        let attrs = attrs_of(&meta, std::ffi::OsStr::new(name), Some(&child_path));
+        let kind = child_kind(Some(&child_path), &meta, attrs);
         let is_link = meta.file_type().is_symlink();
         let uri = if is_link {
             uri_from_local_path(&child_path)?

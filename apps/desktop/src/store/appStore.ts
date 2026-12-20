@@ -235,6 +235,19 @@ export function normalizedViewOrder(state: {
   return order;
 }
 
+function syncDocumentViewOrder(
+  state: Pick<AppState, 'tabs' | 'directoryTabs' | 'viewOrder'>,
+  nextTabs: DocOpenResponse[],
+): ViewRef[] {
+  const docQueue = nextTabs.map((t) => t.doc_id);
+  let docIdx = 0;
+  return normalizedViewOrder(state).map((ref) =>
+    ref.kind === 'document'
+      ? { kind: 'document' as const, docId: docQueue[docIdx++] }
+      : ref,
+  );
+}
+
 export type ViewRef =
   | { kind: 'document'; docId: number }
   | { kind: 'directory'; viewId: string };
@@ -553,7 +566,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (instance) pinnedDocIds.push(instance.doc_id);
       }
       const tabs = partitionPinnedTabs(s.tabs, pinnedDocIds);
-      return { pinnedDocIds, pinnedUris: derivePinnedUris(tabs, pinnedDocIds), tabs };
+      return {
+        pinnedDocIds,
+        pinnedUris: derivePinnedUris(tabs, pinnedDocIds),
+        tabs,
+        viewOrder: syncDocumentViewOrder(s, tabs),
+      };
     }),
   togglePinTab: (docId) =>
     set((s) => {
@@ -562,7 +580,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         ? s.pinnedDocIds.filter((id) => id !== docId)
         : [...s.pinnedDocIds, docId];
       const tabs = partitionPinnedTabs(s.tabs, pinnedDocIds);
-      return { pinnedDocIds, pinnedUris: derivePinnedUris(tabs, pinnedDocIds), tabs };
+      return {
+        pinnedDocIds,
+        pinnedUris: derivePinnedUris(tabs, pinnedDocIds),
+        tabs,
+        viewOrder: syncDocumentViewOrder(s, tabs),
+      };
     }),
   pushClosedTab: (entry) =>
     set((s) => {
@@ -1154,21 +1177,40 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
       let activeDirectoryViewId = state.activeDirectoryViewId;
       let secondaryDirectoryViewId = state.secondaryDirectoryViewId;
+      let activeDocId = state.activeDocId;
+      let activeViewId = state.activeViewId;
+      let secondaryDocId = state.secondaryDocId;
+      let focusedPane = state.focusedPane;
       if (secondaryDirectoryViewId === viewId) secondaryDirectoryViewId = null;
       if (activeDirectoryViewId === viewId && secondaryDirectoryViewId) {
         // Promote the surviving secondary directory to primary.
         activeDirectoryViewId = secondaryDirectoryViewId;
         secondaryDirectoryViewId = null;
+      } else if (activeDirectoryViewId === viewId && secondaryDocId !== null) {
+        // Directory + document split: promote the surviving secondary document.
+        activeDocId = secondaryDocId;
+        activeViewId = state.viewBindings[secondaryDocId]?.viewId ?? null;
+        secondaryDocId = null;
+        activeDirectoryViewId = null;
+        focusedPane = 'primary';
       } else if (activeDirectoryViewId === viewId) {
         // Fall back to the most recent remaining view in open order.
         const last = viewOrder[viewOrder.length - 1];
         activeDirectoryViewId = last?.kind === 'directory' ? last.viewId : null;
       }
+      const docSources = Object.fromEntries(
+        Object.entries(state.docSources).filter(([, source]) => source.viewId !== viewId),
+      );
       return {
         directoryTabs,
         viewOrder,
         activeDirectoryViewId,
         secondaryDirectoryViewId,
+        activeDocId,
+        activeViewId,
+        secondaryDocId,
+        focusedPane,
+        docSources,
         closedDirectoryTabs: [
           ...state.closedDirectoryTabs,
           { uri: closing.uri, lockedRootUri: closing.lockedRootUri ?? null },
@@ -1454,13 +1496,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const [moved] = nextTabs.splice(fromIndex, 1);
       nextTabs.splice(clampedTo, 0, moved);
       // Keep the unified bar order's document sequence in sync (EXP-05).
-      const docQueue = nextTabs.map((t) => t.doc_id);
-      let docIdx = 0;
-      const viewOrder = normalizedViewOrder(state).map((ref) =>
-        ref.kind === 'document'
-          ? { kind: 'document' as const, docId: docQueue[docIdx++] }
-          : ref,
-      );
+      const viewOrder = syncDocumentViewOrder(state, nextTabs);
       return { tabs: nextTabs, viewOrder };
     }),
 

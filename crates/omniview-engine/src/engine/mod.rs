@@ -530,6 +530,7 @@ impl EngineBuilder {
             collation: self.collation,
             explorer: Mutex::new(explorer::ExplorerState::default()),
             explorer_io: explorer::ExplorerIoGate::new(),
+            explorer_thumb_io: explorer::ExplorerIoGate::with_capacity(2, 32),
             explorer_search_io: explorer::ExplorerIoGate::with_capacity(1, 2),
         }
     }
@@ -558,6 +559,8 @@ pub struct OmniViewEngine {
     collation: Arc<CollationService>,
     explorer: Mutex<explorer::ExplorerState>,
     explorer_io: Arc<explorer::ExplorerIoGate>,
+    /// Dedicated thumbnail bulkhead so grid image loads never starve directory scans.
+    explorer_thumb_io: Arc<explorer::ExplorerIoGate>,
     /// EXP-17: recursive search has its own bulkhead (1 running) so it
     /// can never occupy directory-scan or document capacity.
     explorer_search_io: Arc<explorer::ExplorerIoGate>,
@@ -1590,7 +1593,8 @@ fn preference_scope_for_key(key: &str) -> Result<PreferenceScope, AppError> {
         | "snapshot_global_hotkey"
         | "snapshot_tool_settings"
         | "explorer_space_preview_enabled"
-        | "explorer.quick_access" => PreferenceScope::DeviceLocal,
+        | "explorer.quick_access"
+        | "explorer.display_prefs" => PreferenceScope::DeviceLocal,
         _ if key.starts_with("ext.")
             && key.len() <= 128
             && key[4..].bytes().all(|b| {

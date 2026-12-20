@@ -522,6 +522,23 @@ def check_frontend_antipatterns() -> list[str]:
     return errors
 
 
+def check_core_command_registration() -> list[str]:
+    """Ensure every command in generated CORE_COMMANDS is registered in Tauri."""
+    core_ts = (ROOT / "apps/desktop/src/generated/core.ts").read_text(encoding="utf-8")
+    lib_rs = (ROOT / "apps/desktop/src-tauri/src/lib.rs").read_text(encoding="utf-8")
+    core_block = re.search(r"export const CORE_COMMANDS = \{([^}]*)\}\s*as const;", core_ts, re.S)
+    handler_block = re.search(r"tauri::generate_handler!\[([^\]]*)\]", lib_rs, re.S)
+    if core_block is None or handler_block is None:
+        return ["Failed to locate CORE_COMMANDS or tauri::generate_handler! block"]
+    core_cmds = set(re.findall(r':\s*"([^"]+)"', core_block.group(1)))
+    registered = set(re.findall(r"::([a-z0-9_]+)\b", handler_block.group(1)))
+    missing = sorted(core_cmds - registered)
+    return [
+        f"CORE_COMMANDS entry not registered in apps/desktop/src-tauri/src/lib.rs: {cmd}"
+        for cmd in missing
+    ]
+
+
 def main() -> int:
     failures = []
     failures.extend(check_crates())
@@ -531,6 +548,7 @@ def main() -> int:
     failures.extend(check_pdfium_pins())
     failures.extend(check_file_associations())
     failures.extend(check_migration_registry())
+    failures.extend(check_core_command_registration())
     if failures:
         for f in failures:
             print(f"[FAIL] {f}", file=sys.stderr)

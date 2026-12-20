@@ -297,7 +297,7 @@ fn write_text_to_clipboard(text: &str) -> Result<(), AppError> {
                 return Err(AppError::internal("SetClipboardData failed"));
             }
         }
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {

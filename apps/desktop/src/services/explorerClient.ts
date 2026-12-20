@@ -29,9 +29,16 @@ export const explorerClient = {
     uri: string;
     viewId: string;
     generation: number;
+    requestId?: number;
     locale?: string;
+    foldersOnly?: boolean;
+    sortKey?: ExplorerSortKey;
+    sortDesc?: boolean;
+    filterQuery?: string;
+    filterKind?: ExplorerFilterKind;
+    showHidden?: boolean;
   }): Promise<{ meta: ExplorerSnapshotMeta; requestId: number }> {
-    const requestId = nextEngineRequestId();
+    const requestId = args.requestId ?? nextEngineRequestId();
     if (!isTauriRuntime()) {
       return {
         requestId,
@@ -57,6 +64,12 @@ export const explorerClient = {
       generation: args.generation,
       requestId,
       locale: args.locale ?? null,
+      ...(args.foldersOnly !== undefined ? { foldersOnly: args.foldersOnly } : {}),
+      ...(args.sortKey !== undefined ? { sortKey: args.sortKey } : {}),
+      ...(args.sortDesc !== undefined ? { sortDesc: args.sortDesc } : {}),
+      ...(args.filterQuery !== undefined ? { filterQuery: args.filterQuery } : {}),
+      ...(args.filterKind !== undefined ? { filterKind: args.filterKind } : {}),
+      ...(args.showHidden !== undefined ? { showHidden: args.showHidden } : {}),
     });
     return { meta, requestId };
   },

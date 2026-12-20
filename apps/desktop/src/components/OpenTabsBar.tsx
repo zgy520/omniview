@@ -107,12 +107,10 @@ export function OpenTabsBar({
 }: OpenTabsBarProps) {
   const [dirMenuViewId, setDirMenuViewId] = useState<string | null>(null);
   const barOrder = normalizedViewOrder({ tabs, directoryTabs, viewOrder });
-  const orderOf = (ref: ViewRef) =>
-    barOrder.findIndex((r) =>
-      ref.kind === 'document'
-        ? r.kind === 'document' && r.docId === ref.docId
-        : r.kind === 'directory' && r.viewId === ref.viewId,
-    );
+  const directoryTabById = useMemo(
+    () => new Map(directoryTabs.map((d) => [d.viewId, d])),
+    [directoryTabs],
+  );
   const { t } = useTranslation('common');
   const stripRef = useRef<HTMLDivElement | null>(null);
   const tabElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -236,33 +234,46 @@ export function OpenTabsBar({
       setFilterText('');
       return;
     }
-    if (tabs.length >= 5) {
+    if (tabs.length + directoryTabs.length >= 5) {
       window.setTimeout(() => filterInputRef.current?.focus(), 0);
     }
-  }, [tabMenuOpen, tabs.length]);
+  }, [tabMenuOpen, tabs.length, directoryTabs.length]);
 
   const handleTabListKeyDown = (e: ReactKeyboardEvent) => {
     if (!['ArrowRight', 'ArrowLeft', 'Home', 'End', 'Delete'].includes(e.key)) return;
     const strip = stripRef.current;
-    if (!strip) return;
+    if (!strip || barOrder.length === 0) return;
     const tabButtons = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]'));
     const activeEl = document.activeElement as HTMLElement | null;
     const idx = activeEl ? tabButtons.indexOf(activeEl) : -1;
-    if (idx < 0) return;
+    if (idx < 0 || idx >= barOrder.length) return;
     e.preventDefault();
     if (e.key === 'Delete') {
-      if (!pinnedDocIds.includes(tabs[idx].doc_id)) {
-        onCloseTab(tabs[idx].doc_id);
+      const ref = barOrder[idx];
+      if (ref.kind === 'document') {
+        if (!pinnedDocIds.includes(ref.docId)) {
+          onCloseTab(ref.docId);
+        }
+      } else {
+        const dirTab = directoryTabById.get(ref.viewId);
+        if (dirTab && !dirTab.pinned) {
+          onCloseDirectoryTab?.(dirTab.viewId);
+        }
       }
       return;
     }
     const rtl = document.documentElement.dir === 'rtl';
     let nextIdx = idx;
     if (e.key === 'Home') nextIdx = 0;
-    else if (e.key === 'End') nextIdx = tabs.length - 1;
-    else if (e.key === 'ArrowRight') nextIdx = (idx + (rtl ? -1 : 1) + tabs.length) % tabs.length;
-    else nextIdx = (idx + (rtl ? 1 : -1) + tabs.length) % tabs.length;
-    onSelectTab(tabs[nextIdx].doc_id);
+    else if (e.key === 'End') nextIdx = barOrder.length - 1;
+    else if (e.key === 'ArrowRight') nextIdx = (idx + (rtl ? -1 : 1) + barOrder.length) % barOrder.length;
+    else nextIdx = (idx + (rtl ? 1 : -1) + barOrder.length) % barOrder.length;
+    const nextRef = barOrder[nextIdx];
+    if (nextRef.kind === 'document') {
+      onSelectTab(nextRef.docId);
+    } else {
+      onSelectDirectoryTab?.(nextRef.viewId);
+    }
     tabButtons[nextIdx]?.focus({ preventScroll: true });
   };
 
@@ -280,11 +291,17 @@ export function OpenTabsBar({
 
   const tabMetaList = useMemo(
     () =>
-      tabs.map((tab) => ({
+      tabs.map((tab, docIndex) => ({
         tab,
+        docIndex,
         loc: formatResourceUriLocation(tab.uri, tab.metadata.title),
       })),
     [tabs],
+  );
+
+  const docMetaById = useMemo(
+    () => new Map(tabMetaList.map((entry) => [entry.tab.doc_id, entry])),
+    [tabMetaList],
   );
 
   const filteredTabs = useMemo(() => {
@@ -570,123 +587,132 @@ export function OpenTabsBar({
           }`}
           aria-label={t('app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}
         >
-          {tabMetaList.map(({ tab, loc }, index) => {
-            const isActive = tab.doc_id === activeDocId;
-            const isDragging = dragUi?.draggingDocId === tab.doc_id;
-            const isPinned = pinnedDocIds.includes(tab.doc_id);
-            const duplicateBadge = duplicateInstanceIndex(tabs, tab.doc_id);
-            const tooltip =
-              showFilePaths && loc.directory
-                ? `${tab.metadata.title}\n${loc.directory}`
-                : tab.metadata.title;
-            const hasWakeError = wakeErrorDocIds.includes(tab.doc_id);
-            return (
-              <div
-                key={tab.doc_id}
-                ref={(node) => {
-                  if (node) tabElsRef.current.set(tab.doc_id, node);
-                  else tabElsRef.current.delete(tab.doc_id);
-                }}
-                data-testid={`open-tab-${tab.doc_id}`}
-                data-active={isActive ? 'true' : 'false'}
-                data-pinned={isPinned ? 'true' : undefined}
-                data-wake-error={hasWakeError ? 'true' : undefined}
-                data-dragging={isDragging ? 'true' : undefined}
-                style={{ order: orderOf({ kind: 'document', docId: tab.doc_id }) }}
-                onPointerDown={(e) => handleTabPointerDown(e, tab.doc_id, index)}
-                onClick={(e) => {
-                  if (e.target === e.currentTarget) {
-                    onSelectTab(tab.doc_id);
-                  }
-                }}
-                onContextMenu={(e) => onOpenContextMenu(e, tab.uri, tab.doc_id)}
-                onMouseDown={(e) => {
-                  if (e.button === 1 && !isPinned) {
-                    e.preventDefault();
-                    onCloseTab(tab.doc_id);
-                  }
-                }}
-                className={`group ov-tab ${isActive ? 'ov-tab-active' : ''} ${
-                  isDragging ? 'ov-tab-dragging' : ''
-                }`}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  tabIndex={isActive || (activeDocId === null && index === 0) ? 0 : -1}
-                  onClick={() => onSelectTab(tab.doc_id)}
-                  title={tooltip}
-                  className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 ps-2.5 pe-1.5 text-start"
+          {barOrder.map((ref, barIndex) => {
+            if (ref.kind === 'document') {
+              const entry = docMetaById.get(ref.docId);
+              if (!entry) return null;
+              const { tab, loc, docIndex } = entry;
+              const isActive = tab.doc_id === activeDocId;
+              const isDragging = dragUi?.draggingDocId === tab.doc_id;
+              const isPinned = pinnedDocIds.includes(tab.doc_id);
+              const duplicateBadge = duplicateInstanceIndex(tabs, tab.doc_id);
+              const tooltip =
+                showFilePaths && loc.directory
+                  ? `${tab.metadata.title}\n${loc.directory}`
+                  : tab.metadata.title;
+              const hasWakeError = wakeErrorDocIds.includes(tab.doc_id);
+              return (
+                <div
+                  key={`doc-${tab.doc_id}`}
+                  ref={(node) => {
+                    if (node) tabElsRef.current.set(tab.doc_id, node);
+                    else tabElsRef.current.delete(tab.doc_id);
+                  }}
+                  data-testid={`open-tab-${tab.doc_id}`}
+                  data-active={isActive ? 'true' : 'false'}
+                  data-pinned={isPinned ? 'true' : undefined}
+                  data-wake-error={hasWakeError ? 'true' : undefined}
+                  data-dragging={isDragging ? 'true' : undefined}
+                  onPointerDown={(e) => handleTabPointerDown(e, tab.doc_id, docIndex)}
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) {
+                      onSelectTab(tab.doc_id);
+                    }
+                  }}
+                  onContextMenu={(e) => onOpenContextMenu(e, tab.uri, tab.doc_id)}
+                  onMouseDown={(e) => {
+                    if (e.button === 1 && !isPinned) {
+                      e.preventDefault();
+                      onCloseTab(tab.doc_id);
+                    }
+                  }}
+                  className={`group ov-tab ${isActive ? 'ov-tab-active' : ''} ${
+                    isDragging ? 'ov-tab-dragging' : ''
+                  }`}
                 >
-                  <span
-                    className={`inline-flex shrink-0 transition-opacity ${
-                      isActive ? 'opacity-100' : 'opacity-70 group-hover:opacity-100'
-                    }`}
-                  >
-                    <FileTypeBadgeIcon
-                      ext={tab.metadata.mime_or_ext}
-                      viewerKind={tab.viewer_kind}
-                      size={13}
-                    />
-                  </span>
-                  <span className="truncate">{tab.metadata.title}</span>
-                  {duplicateBadge !== null && (
-                    <span
-                      data-testid={`open-tab-duplicate-badge-${tab.doc_id}`}
-                      aria-label={t('app_shell.duplicate_instance', { index: duplicateBadge })}
-                      className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1 font-mono text-[10px] font-semibold text-[var(--ov-accent)]"
-                    >
-                      {`#${duplicateBadge}`}
-                    </span>
-                  )}
-                  {hasWakeError && (
-                    <span aria-hidden="true" className="shrink-0 font-semibold text-[var(--ov-danger)]">
-                      !
-                    </span>
-                  )}
-                </button>
-                {isPinned ? (
-                  <span
-                    data-testid={`open-tab-pin-${tab.doc_id}`}
-                    aria-label={t('app_shell.pinned_tab_badge')}
-                    title={t('app_shell.pinned_tab_badge')}
-                    className="me-1.5 inline-flex shrink-0 items-center justify-center p-1 text-[var(--ov-accent)]"
-                  >
-                    <IconPin size={10} />
-                  </span>
-                ) : (
                   <button
                     type="button"
-                    data-tab-no-drag="true"
-                    aria-label={t('toolbar.close_tab')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCloseTab(tab.doc_id);
-                    }}
-                    className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 ${
-                      isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
-                    }`}
+                    role="tab"
+                    aria-selected={isActive}
+                    tabIndex={
+                      isActive ||
+                      (activeDocId === null && activeDirectoryViewId === null && barIndex === 0)
+                        ? 0
+                        : -1
+                    }
+                    onClick={() => onSelectTab(tab.doc_id)}
+                    title={tooltip}
+                    className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 ps-2.5 pe-1.5 text-start"
                   >
-                    <IconClose size={10} />
+                    <span
+                      className={`inline-flex shrink-0 transition-opacity ${
+                        isActive ? 'opacity-100' : 'opacity-70 group-hover:opacity-100'
+                      }`}
+                    >
+                      <FileTypeBadgeIcon
+                        ext={tab.metadata.mime_or_ext}
+                        viewerKind={tab.viewer_kind}
+                        size={13}
+                      />
+                    </span>
+                    <span className="truncate">{tab.metadata.title}</span>
+                    {duplicateBadge !== null && (
+                      <span
+                        data-testid={`open-tab-duplicate-badge-${tab.doc_id}`}
+                        aria-label={t('app_shell.duplicate_instance', { index: duplicateBadge })}
+                        className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1 font-mono text-[10px] font-semibold text-[var(--ov-accent)]"
+                      >
+                        {`#${duplicateBadge}`}
+                      </span>
+                    )}
+                    {hasWakeError && (
+                      <span aria-hidden="true" className="shrink-0 font-semibold text-[var(--ov-danger)]">
+                        !
+                      </span>
+                    )}
                   </button>
-                )}
-              </div>
-            );
-          })}
-          {directoryTabs.map((dirTab) => {
+                  {isPinned ? (
+                    <span
+                      data-testid={`open-tab-pin-${tab.doc_id}`}
+                      aria-label={t('app_shell.pinned_tab_badge')}
+                      title={t('app_shell.pinned_tab_badge')}
+                      className="me-1.5 inline-flex shrink-0 items-center justify-center p-1 text-[var(--ov-accent)]"
+                    >
+                      <IconPin size={10} />
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-tab-no-drag="true"
+                      aria-label={t('toolbar.close_tab')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseTab(tab.doc_id);
+                      }}
+                      className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 ${
+                        isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
+                      }`}
+                    >
+                      <IconClose size={10} />
+                    </button>
+                  )}
+                </div>
+              );
+            }
+
+            const dirTab = directoryTabById.get(ref.viewId);
+            if (!dirTab) return null;
             const isActive = dirTab.viewId === activeDirectoryViewId;
             const label =
               directoryTabLabel(dirTab.uri, directoryTabs.map((d) => d.uri)) ||
               t('explorer.directory');
             return (
               <div
-                key={dirTab.viewId}
+                key={`dir-${dirTab.viewId}`}
                 data-testid={`directory-tab-${dirTab.viewId}`}
                 data-active={isActive ? 'true' : 'false'}
                 data-pinned={dirTab.pinned ? 'true' : undefined}
                 data-locked={dirTab.lockedRootUri ? 'true' : undefined}
-                style={{ order: orderOf({ kind: 'directory', viewId: dirTab.viewId }) }}
                 draggable={Boolean(onReorderView)}
                 onDragStart={(e) => {
                   e.dataTransfer.setData('text/x-omniview-directory-tab', dirTab.viewId);
@@ -703,7 +729,7 @@ export function OpenTabsBar({
                     e.preventDefault();
                     onReorderView?.(
                       { kind: 'directory', viewId: dragged },
-                      orderOf({ kind: 'directory', viewId: dirTab.viewId }),
+                      barIndex,
                     );
                   }
                 }}
@@ -723,7 +749,12 @@ export function OpenTabsBar({
                   type="button"
                   role="tab"
                   aria-selected={isActive}
-                  tabIndex={isActive ? 0 : -1}
+                  tabIndex={
+                    isActive ||
+                    (activeDocId === null && activeDirectoryViewId === null && barIndex === 0)
+                      ? 0
+                      : -1
+                  }
                   onClick={() => onSelectDirectoryTab?.(dirTab.viewId)}
                   title={label}
                   className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 ps-2.5 pe-1.5 text-start"
@@ -886,7 +917,7 @@ export function OpenTabsBar({
                 <span>{t('app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}</span>
               </div>
 
-              {tabs.length >= 5 && (
+              {tabs.length + directoryTabs.length >= 5 && (
                 <div className="px-1 pb-1.5">
                   <input
                     ref={filterInputRef}

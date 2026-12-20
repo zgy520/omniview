@@ -1080,7 +1080,7 @@ fn dispatch(
             serde_json::to_value(picked_paths_to_uris(picked)).map_err(invalid)
         }
         PICK_DIRECTORY_URI_COMMAND => {
-            serde_json::to_value(picked_path_to_uri(Some(root.clone()))?).map_err(invalid)
+            serde_json::to_value(picked_path_to_uri(Some(root.to_path_buf()))?).map_err(invalid)
         }
         TAKE_LAUNCH_FILE_URI_COMMAND => {
             serde_json::to_value(take_launch_uri_slot(&probe.launch_uris)).map_err(invalid)

@@ -196,11 +196,11 @@ export function buildEpubResourceUrl(docId: number, href: string): string {
 
 /**
  * EXP-13 explorer thumbnail: opaque snapshot-constrained route
- * (snapshot id + view index). No doc_id and no file URI ever appear in
- * the URL; the engine resolves the item inside the live snapshot and
- * refuses cloud placeholders without recalling them.
+ * (snapshot id + stable item index + session nonce). No doc_id and no
+ * file URI ever appear in the URL; the engine resolves the item inside
+ * the live snapshot and refuses cloud placeholders without recalling them.
  */
-export function buildExplorerThumbUrl(snapshotId: number, viewIndex: number): string {
+export function buildExplorerThumbUrl(snapshotId: number, itemIndex: number): string {
   const origin = isWindowsWebViewOrigin() ? 'http://omniview-asset.localhost' : 'omniview-asset://localhost';
-  return `${origin}/explorer-thumb/${snapshotId}/${viewIndex}`;
+  return `${origin}/explorer-thumb/${snapshotId}/${itemIndex}?s=${ASSET_SESSION_NONCE}`;
 }

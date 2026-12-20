@@ -10,14 +10,12 @@ import type {
 } from '../../generated/core';
 import { docClient } from '../../services/docClient';
 import type { DocOpenResponse } from '../../types/core';
-import { getViewerComponent } from '../../viewers/registry';
 import {
-  setPreviewBodyFocused,
-  ViewerHostModeProvider,
+  reportViewPreviewDoc,
 } from '../../viewers/ViewerHostModeContext';
 import { requestPreviewOpen } from './previewLimiter';
 import { explorerClient } from '../../services/explorerClient';
-import { buildExplorerThumbUrl } from '../../services/assets';
+import { nextEngineRequestId } from '../../services/transport';
 import { systemClient } from '../../services/systemClient';
 import { compareModeFor, type CompareMode, type CompareTarget } from './compare';
 import { RefreshCoalescer, type DirectoryChangeEvent } from './directoryChange';
@@ -30,22 +28,33 @@ import {
 } from './displayPrefs';
 import {
   addToCollection,
-  clearCollection,
   getCollection,
-  removeFromCollection,
   setCollectionStatus,
   subscribeCollection,
   type CollectionEntry,
 } from './collection';
 import {
-  buildExplorerContextActions,
   summarizeSelection,
   type ExplorerContextActionId,
 } from './contextActions';
+import { formatModified, formatSize } from './formatters';
+import { ExplorerColumnsView } from './ExplorerColumnsView';
+import { ExplorerFilterBar } from './ExplorerFilterBar';
+import { ExplorerGridView } from './ExplorerGridView';
+import { ExplorerOverlays, ExplorerSearchResultsPanel } from './ExplorerOverlays';
+import { ExplorerPreviewPane } from './ExplorerPreviewPane';
+import { ExplorerSidebar } from './ExplorerSidebar';
+import { ExplorerToolbar } from './ExplorerToolbar';
 import { registerViewCommandProvider } from '../../utils/commandRegistry';
-import { registerModeKeyHandler, setActiveKeyMode } from '../../utils/shortcut';
+import {
+  DISMISS_PRIORITY,
+  getActiveKeyMode,
+  registerDismissible,
+  registerModeKeyHandler,
+  setActiveKeyMode,
+} from '../../utils/shortcut';
 import { IconFolderOpen } from '../Icons';
-import { breadcrumbSegments, directoryDisplayName, parentDirectoryUri } from './directoryUri';
+import { breadcrumbSegments, parentDirectoryUri } from './directoryUri';
 import {
   clearExplorerSessions,
   decideRestore,
@@ -62,16 +71,9 @@ import {
   noteRecent,
   pruneRecent,
   subscribeQuickAccess,
-  togglePinned,
   updateQuickAccess,
 } from './quickAccess';
-import {
-  correctionFor,
-  literalizeFilterToken,
-  parseFilterQuery,
-  removeFilterToken,
-  replaceFilterToken,
-} from './filterSyntax';
+import { parseFilterQuery } from './filterSyntax';
 import {
   beginBack,
   beginForward,
@@ -138,22 +140,8 @@ export interface ExplorerViewProps {
   onCompareSelected?: (mode: CompareMode, targets: [CompareTarget, CompareTarget]) => void;
   locateKey?: string | null;
   locateSeq?: number;
-}
-
-function formatSize(bytes: number | null, locale: string): string {
-  if (bytes === null) return '';
-  return new Intl.NumberFormat(locale, {
-    style: 'unit',
-    unit: bytes < 1024 ? 'byte' : bytes < 1024 ** 2 ? 'kilobyte' : bytes < 1024 ** 3 ? 'megabyte' : 'gigabyte',
-    maximumFractionDigits: 1,
-  }).format(bytes < 1024 ? bytes : bytes / 1024 ** (bytes < 1024 ** 2 ? 1 : bytes < 1024 ** 3 ? 2 : 3));
-}
-
-function formatModified(epochMs: number | null, locale: string): string {
-  if (epochMs === null) return '';
-  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
-    new Date(epochMs),
-  );
+  /** Whether this explorer pane owns keyboard focus in split-pane layouts. */
+  isFocusedPane?: boolean;
 }
 
 /**
@@ -165,7 +153,7 @@ function formatModified(epochMs: number | null, locale: string): string {
  * Breadcrumbs + locations only: address text input stays closed per the
  * EXP-01 review until EXP-04 re-examines native input cost.
  */
-export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, onCompareSelected, lockedRootUri, locateKey, locateSeq }: ExplorerViewProps) {
+export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, onCompareSelected, lockedRootUri, locateKey, locateSeq, isFocusedPane = true }: ExplorerViewProps) {
   const { t } = useTranslation('common');
   const [meta, setMeta] = useState<ExplorerSnapshotMeta | null>(null);
   const [locations, setLocations] = useState<ExplorerLocations>({ locations: [], volumes: [], volume_generation: 0 });
@@ -224,6 +212,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [zoom, setZoom] = useState(1);
   recursiveRef.current = recursive;
   const columnSeqRef = useRef(0);
+  const columnRequestIdsRef = useRef(new Set<number>());
+  const restoredFromCacheRef = useRef(false);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [sortKey, setSortKey] = useState<ExplorerSortKey>('name');
   const [sortDesc, setSortDesc] = useState(false);
@@ -243,6 +233,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     'idle' | 'loading' | 'ready' | 'error' | 'placeholder' | 'large'
   >('idle');
   const [previewZoomed, setPreviewZoomed] = useState(false);
+  const [previewHidden, setPreviewHidden] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const sidebarUserToggledRef = useRef(false);
+  const previewHiddenRef = useRef(false);
+  previewHiddenRef.current = previewHidden;
   const [previewMs, setPreviewMs] = useState<number | null>(null);
   const [restoreMs, setRestoreMs] = useState<number | null>(null);
   const [viewportHeight, setViewportHeight] = useState(560);
@@ -268,11 +263,21 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   useEffect(() => {
     setBranchUri(uri);
     columnSeqRef.current += 1;
+    for (const id of columnRequestIdsRef.current) {
+      void explorerClient.cancel(id).catch(() => {});
+    }
+    columnRequestIdsRef.current.clear();
   }, [uri]);
   useEffect(() => {
     const el = contentRef.current;
     if (!el) return;
-    const measure = () => setContentWidth(el.clientWidth || 960);
+    const measure = () => {
+      const width = el.clientWidth || 960;
+      setContentWidth(width);
+      if (!sidebarUserToggledRef.current && width < 560) {
+        setSidebarOpen(false);
+      }
+    };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
@@ -334,6 +339,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         viewId: `tree-${viewId}-${seq}`,
         generation: seq,
         locale,
+        foldersOnly: true,
       });
       try {
         const window = await explorerClient.snapshotWindow(treeMeta.snapshot_id, 0, 2000, {
@@ -383,7 +389,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [fetchChildDirs, treeChildren],
   );
 
-  const [, setCacheVersion] = useState(0);
+  const [cacheVersion, setCacheVersion] = useState(0);
+  const searchHitsRef = useRef<ExplorerSearchHit[]>([]);
 
   const generationRef = useRef(0);
   const snapshotIdRef = useRef(0);
@@ -411,17 +418,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   // after the file changed on disk reopens instead of showing stale.
   const previewGenerationRef = useRef<string | null>(null);
 
-  // Report preview demand tier (EXP-08) without disturbing formal
-  // demand: the shell's formal reports keep preview demand (None).
+  // Report preview demand tier (EXP-08) aggregated across all directory panes.
   useEffect(() => {
-    if (!previewDoc) return;
-    void docClient
-      .docSetActive(null, undefined, [previewDoc.doc_id])
-      .catch(() => {});
+    reportViewPreviewDoc(viewId, previewDoc?.doc_id ?? null);
     return () => {
-      void docClient.docSetActive(null, undefined, []).catch(() => {});
+      reportViewPreviewDoc(viewId, null);
     };
-  }, [previewDoc]);
+  }, [viewId, previewDoc]);
   const sceneRef = useRef<{
     meta: ExplorerSnapshotMeta | null;
     density: ExplorerDensity;
@@ -502,14 +505,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     (index: number) => {
       const el = scrollRef.current;
       if (!el) return;
-      const top = index * ROW_HEIGHT[density];
+      const top = index * rowHeight;
       if (top < el.scrollTop) el.scrollTop = top;
-      else if (top + ROW_HEIGHT[density] > el.scrollTop + el.clientHeight) {
-        el.scrollTop = top + ROW_HEIGHT[density] - el.clientHeight;
+      else if (top + rowHeight > el.scrollTop + el.clientHeight) {
+        el.scrollTop = top + rowHeight - el.clientHeight;
       }
       setScrollTop(el.scrollTop);
     },
-    [density],
+    [rowHeight],
   );
 
   /** After a re-sort, restore focus by position key, never by row number. */
@@ -637,6 +640,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const generation = ++previewGenRef.current;
       setPreviewItem(item);
       setPreviewZoomed(false);
+      if (previewHiddenRef.current) {
+        closePreviewDoc();
+        setPreviewStatus('idle');
+        return;
+      }
       if (item.kind === 'directory' || item.kind === 'volume') {
         closePreviewDoc();
         setPreviewStatus('idle');
@@ -815,15 +823,22 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const loadFresh = useCallback(
     async (generation: number) => {
-      const { meta: nextMeta, requestId } = await explorerClient.snapshotOpen({
-        uri,
-        // Per-directory snapshot identity: navigating away and back must
-        // not let the engine replace the cached snapshot (EXP-04/06).
-        viewId: `${viewId}\n${uri}`,
-        generation,
-        locale,
-      });
+      const requestId = nextEngineRequestId();
       requestIdRef.current = requestId;
+      let nextMeta: ExplorerSnapshotMeta;
+      try {
+        ({ meta: nextMeta } = await explorerClient.snapshotOpen({
+          uri,
+          // Per-directory snapshot identity: navigating away and back must
+          // not let the engine replace the cached snapshot (EXP-04/06).
+          viewId: `${viewId}\n${uri}`,
+          generation,
+          requestId,
+          locale,
+        }));
+      } finally {
+        if (requestIdRef.current === requestId) requestIdRef.current = 0;
+      }
       if (generation !== generationRef.current) {
         void explorerClient.snapshotClose(nextMeta.snapshot_id).catch(() => {});
         return;
@@ -863,13 +878,20 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
    *  refresh), preserving sort/filter/selection/focus by position key. */
   const refreshPreservingScene = useCallback(async () => {
     const generation = generationRef.current;
-    const { meta: nextMeta, requestId } = await explorerClient.snapshotOpen({
-      uri,
-      viewId: `${viewId}\n${uri}`,
-      generation,
-      locale,
-    });
+    const requestId = nextEngineRequestId();
     requestIdRef.current = requestId;
+    let nextMeta: ExplorerSnapshotMeta;
+    try {
+      ({ meta: nextMeta } = await explorerClient.snapshotOpen({
+        uri,
+        viewId: `${viewId}\n${uri}`,
+        generation,
+        requestId,
+        locale,
+      }));
+    } finally {
+      if (requestIdRef.current === requestId) requestIdRef.current = 0;
+    }
     if (generation !== generationRef.current) {
       void explorerClient.snapshotClose(nextMeta.snapshot_id).catch(() => {});
       return;
@@ -1102,6 +1124,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   // override wins, else global) and persist edits to the chosen scope.
   useEffect(() => {
     let alive = true;
+    restoredFromCacheRef.current = peekExplorerSession(viewId, uri) !== null;
     void systemClient
       .prefsGet(DISPLAY_PREFS_KEY)
       .catch(() => null)
@@ -1113,13 +1136,41 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setPrefScope(scope);
         setViewMode(prefs.viewMode);
         setDensity(prefs.density);
-        setShowHidden(prefs.showHidden);
+        if (!restoredFromCacheRef.current) {
+          const validSortKey: ExplorerSortKey =
+            prefs.sortKey === 'modified' || prefs.sortKey === 'size' || prefs.sortKey === 'kind'
+              ? prefs.sortKey
+              : 'name';
+          const changed =
+            validSortKey !== stateRef.current.sortKey ||
+            prefs.sortDesc !== stateRef.current.sortDesc ||
+            prefs.showHidden !== stateRef.current.showHidden;
+          setSortKey(validSortKey);
+          setSortDesc(prefs.sortDesc);
+          setShowHidden(prefs.showHidden);
+          stateRef.current = {
+            ...stateRef.current,
+            sortKey: validSortKey,
+            sortDesc: prefs.sortDesc,
+            showHidden: prefs.showHidden,
+          };
+          if (changed && snapshotIdRef.current) {
+            void restoreFocusByKey(
+              focusKeyRef.current,
+              validSortKey,
+              prefs.sortDesc,
+              stateRef.current.filterQuery,
+              stateRef.current.filterKind,
+              prefs.showHidden,
+            );
+          }
+        }
         prefsLoadedForRef.current = uri;
       });
     return () => {
       alive = false;
     };
-  }, [uri]);
+  }, [uri, viewId, restoreFocusByKey]);
 
   useEffect(() => {
     if (prefsLoadedForRef.current !== uri || !prefsStoreRef.current) return;
@@ -1335,15 +1386,28 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   // discarded) instead of landing as stale columns.
   const fetchColumnItems = useCallback(
     async (dirUri: string, seq: number) => {
-      const { meta: colMeta, requestId } = await explorerClient.snapshotOpen({
-        uri: dirUri,
-        viewId: `col-${viewId}-${seq}`,
-        generation: seq,
-        locale,
-      });
+      const requestId = nextEngineRequestId();
+      columnRequestIdsRef.current.add(requestId);
+      let colMeta: ExplorerSnapshotMeta;
+      try {
+        ({ meta: colMeta } = await explorerClient.snapshotOpen({
+          uri: dirUri,
+          viewId: `col-${viewId}-${seq}`,
+          generation: seq,
+          requestId,
+          locale,
+        }));
+      } catch {
+        columnRequestIdsRef.current.delete(requestId);
+        if (seq === columnSeqRef.current) {
+          setColumnItems((prev) => new Map(prev).set(dirUri, []));
+        }
+        return;
+      } finally {
+        columnRequestIdsRef.current.delete(requestId);
+      }
       try {
         if (seq !== columnSeqRef.current) {
-          void explorerClient.cancel(requestId).catch(() => {});
           return;
         }
         const window = await explorerClient.snapshotWindow(colMeta.snapshot_id, 0, 500, {});
@@ -1374,6 +1438,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     (columnUri: string, item: ExplorerItem, focusColumn: number) => {
       const isDir = item.kind === 'directory' || item.kind === 'volume';
       columnSeqRef.current += 1; // revoke old-branch requests
+      for (const id of columnRequestIdsRef.current) {
+        void explorerClient.cancel(id).catch(() => {});
+      }
+      columnRequestIdsRef.current.clear();
       setColumnSelection((prev) => new Map(prev).set(columnUri, item.name));
       setBranchUri(branchAfterSelect(columnUri, item.name, isDir));
       setColumnFocus(isDir ? focusColumn + 1 : focusColumn);
@@ -1493,6 +1561,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         void explorerClient.searchCancel(searchIdRef.current).catch(() => {});
         searchIdRef.current = null;
       }
+      searchHitsRef.current = [];
       setSearchHits([]);
       setSearchShowCount(200);
       setSearchStats(null);
@@ -1504,13 +1573,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           return;
         }
         searchIdRef.current = started.search_id;
-        // Incremental steps: each returns only new hits; stopping is
-        // cancelling and not stepping further.
+        // Incremental steps: accumulate in a ref and publish a shallow slice
+        // so every step never re-copies all previous hits via [...prev, ...].
         for (;;) {
           const step = await explorerClient.searchStep(started.search_id);
           if (gen !== searchGenRef.current) return;
           if (step.hits.length > 0) {
-            setSearchHits((prev) => [...prev, ...step.hits]);
+            searchHitsRef.current.push(...step.hits);
+            setSearchHits(searchHitsRef.current.slice());
           }
           setSearchStats({
             dirs: step.dirs_scanned,
@@ -1550,11 +1620,19 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     onCompareSelected(mode, targets as [CompareTarget, CompareTarget]);
   }, [onCompareSelected, resolveItemUri]);
 
-  const knownItems = new Map<string, ExplorerItem>();
-  for (const chunk of cacheRef.current.values()) {
-    for (const item of chunk) knownItems.set(item.name, item);
-  }
-  const selectionSummary = summarizeSelection(selection.keys, knownItems);
+  const knownItems = useMemo(() => {
+    const map = new Map<string, ExplorerItem>();
+    for (const chunk of cacheRef.current.values()) {
+      for (const item of chunk) map.set(item.name, item);
+    }
+    return map;
+    // cacheVersion increments whenever cacheRef is mutated.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cacheVersion]);
+  const selectionSummary = useMemo(
+    () => summarizeSelection(selection.keys, knownItems),
+    [knownItems, selection.keys],
+  );
 
   const changeSort = useCallback(
     (key: ExplorerSortKey) => {
@@ -1593,9 +1671,66 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     applySelection(selectAll(current, keys, focusKeyRef.current));
   }, [applySelection, fetchKeys]);
 
+  const contextMenuRef = useRef(contextMenu);
+  contextMenuRef.current = contextMenu;
+  const propertiesItemRef = useRef(propertiesItem);
+  propertiesItemRef.current = propertiesItem;
+  const siblingMenuRef = useRef(siblingMenu);
+  siblingMenuRef.current = siblingMenu;
+  const addressOpenRef = useRef(addressOpen);
+  addressOpenRef.current = addressOpen;
+
+  const togglePreviewHidden = useCallback(() => {
+    setPreviewHidden((prev) => {
+      const next = !prev;
+      if (next) {
+        previewGenRef.current += 1;
+        closePreviewDoc();
+        setPreviewZoomed(false);
+      } else if (previewItemRef.current) {
+        void openPreview(previewItemRef.current);
+      }
+      return next;
+    });
+  }, [closePreviewDoc, openPreview]);
+
+  // Register open popovers with the Escape dismissible stack (inner-to-outer).
+  useEffect(() => {
+    if (!contextMenu) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setContextMenu(null);
+      return true;
+    });
+  }, [contextMenu]);
+  useEffect(() => {
+    if (!propertiesItem) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setPropertiesItem(null);
+      return true;
+    });
+  }, [propertiesItem]);
+  useEffect(() => {
+    if (!siblingMenu) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setSiblingMenu(null);
+      return true;
+    });
+  }, [siblingMenu]);
+
+  // Own active key mode only when this pane holds focus (split-pane safe).
+  useEffect(() => {
+    if (!isFocusedPane) {
+      if (getActiveKeyMode()?.viewId === viewId) setActiveKeyMode(null);
+      return;
+    }
+    setActiveKeyMode('mode:explorer', viewId);
+    return () => {
+      if (getActiveKeyMode()?.viewId === viewId) setActiveKeyMode(null);
+    };
+  }, [isFocusedPane, viewId]);
+
   // mode:explorer keyboard dimension.
   useEffect(() => {
-    setActiveKeyMode('mode:explorer', viewId);
     const unregister = registerModeKeyHandler('mode:explorer', viewId, (e, ctx) => {
       // Preview body focus: keys belong to the viewer (Ctrl+F find,
       // arrows scroll), except Esc which returns to the list. EPUB
@@ -1613,10 +1748,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           origin?.ownerDocument && origin.ownerDocument !== document,
         );
       if (inPreview && e.key !== 'Escape') return false;
-      if (e.key === 'Escape' && previewZoomedRef.current) {
-        setPreviewZoomed(false);
-        scrollRef.current?.focus();
-        return true;
+      if (e.key === 'Escape') {
+        if (contextMenuRef.current) { setContextMenu(null); return true; }
+        if (propertiesItemRef.current) { setPropertiesItem(null); return true; }
+        if (siblingMenuRef.current) { setSiblingMenu(null); return true; }
+        if (addressOpenRef.current) { setAddressOpen(false); return true; }
+        if (previewZoomedRef.current) {
+          setPreviewZoomed(false);
+          scrollRef.current?.focus();
+          return true;
+        }
       }
       const { focusIndex: focus, viewTotal: total } = stateRef.current;
       const page = Math.max(1, Math.floor(viewportHeight / rowHeight) - 1);
@@ -1650,6 +1791,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         if (e.key === 'ArrowUp') {
           const parent = parentDirectoryUri(uri);
           if (parent) navigateRef.current(parent);
+          return true;
+        }
+        if (e.key.toLowerCase() === 'p') {
+          togglePreviewHidden();
           return true;
         }
         return false;
@@ -1776,18 +1921,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     });
     return () => {
       unregister();
-      setActiveKeyMode(null);
     };
-  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward, selectColumnItem, contentWidth]);
+  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward, selectColumnItem, contentWidth, togglePreviewHidden]);
 
   useEffect(
     () =>
       registerViewCommandProvider(viewId, 'mode:explorer', () => [
-        {
-          id: 'explorer.open_folder',
-          label: t('explorer.open_folder'),
-          run: () => {},
-        },
         {
           id: 'explorer.filter',
           label: t('explorer.filter'),
@@ -2059,338 +2198,90 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         else if (e.button === 4) { e.preventDefault(); goForward(); }
       }}
     >
-      <nav
-        aria-label={t('explorer.locations')}
-        className="flex w-44 shrink-0 flex-col gap-0.5 overflow-y-auto border-e border-[var(--ov-border-subtle)] p-2 text-xs"
-      >
-        <div className="flex items-center justify-between px-1 pb-1">
-          <span className="font-medium text-[var(--ov-muted)]">{t('explorer.quick_access')}</span>
-          <button
-            type="button"
-            aria-pressed={quickAccess.pinned.includes(uri)}
-            title={t(quickAccess.pinned.includes(uri) ? 'explorer.unpin_directory' : 'explorer.pin_directory')}
-            aria-label={t(quickAccess.pinned.includes(uri) ? 'explorer.unpin_directory' : 'explorer.pin_directory')}
-            data-testid="explorer-pin-current"
-            onClick={() => updateQuickAccess(togglePinned(getQuickAccess(), uri))}
-            className="shrink-0 rounded px-1 hover:bg-[var(--ov-surface-hover)]"
-          >
-            {quickAccess.pinned.includes(uri) ? '★' : '☆'}
-          </button>
-        </div>
-        {quickAccess.pinned.map((pinnedUri) => (
-          <div key={pinnedUri} className="flex min-w-0 items-center gap-0.5">
-            <span aria-hidden="true" className="shrink-0 px-0.5">★</span>
-            <button
-              type="button"
-              title={directoryDisplayName(pinnedUri)}
-              aria-current={pinnedUri === uri ? 'page' : undefined}
-              onClick={() => navigate(pinnedUri)}
-              className="min-w-0 flex-1 truncate rounded px-1.5 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
-            >
-              {directoryDisplayName(pinnedUri) || pinnedUri}
-            </button>
-            <button
-              type="button"
-              aria-label={t('explorer.unpin_directory')}
-              onClick={() => updateQuickAccess(togglePinned(getQuickAccess(), pinnedUri))}
-              className="shrink-0 rounded px-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)]"
-            >
-              ×
-            </button>
-          </div>
-        ))}
-        {quickAccess.recent.length > 0 && (
-          <div className="px-1 pb-1 pt-2 font-medium text-[var(--ov-muted)]">
-            {t('explorer.recent_locations')}
-          </div>
-        )}
-        {quickAccess.recent
-          .filter((recent) => recent.uri !== uri)
-          .slice(0, 8)
-          .map((recent) => (
-            <button
-              key={recent.uri}
-              type="button"
-              title={directoryDisplayName(recent.uri)}
-              onClick={() => navigate(recent.uri)}
-              className="min-w-0 truncate rounded px-1.5 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
-            >
-              {directoryDisplayName(recent.uri) || recent.uri}
-            </button>
-          ))}
-        <div className="px-1 pb-1 pt-2 font-medium text-[var(--ov-muted)]">{t('explorer.locations')}</div>
-        {locations.locations.map((loc) =>
-          renderTreeNode(loc.uri, t(`explorer.location_${loc.kind}`), 0),
-        )}
-        {locations.volumes.length > 0 && (
-          <div className="px-1 pb-1 pt-2 font-medium text-[var(--ov-muted)]">
-            {t('explorer.volumes')}
-          </div>
-        )}
-        {locations.volumes.map((vol) =>
-          renderTreeNode(vol.uri, vol.label || directoryDisplayName(vol.uri) || vol.uri, 0),
-        )}
-      </nav>
+      {sidebarOpen && (
+        <ExplorerSidebar
+          uri={uri}
+          quickAccess={quickAccess}
+          locations={locations}
+          onNavigate={navigate}
+          renderTreeNode={renderTreeNode}
+        />
+      )}
 
       <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="relative flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5 text-xs">
-          <button
-            type="button"
-            aria-label={t('explorer.back')}
-            title={t('explorer.back')}
-            disabled={!canGoBack(navHistory)}
-            onClick={goBack}
-            className="ov-btn-ghost shrink-0 disabled:opacity-40"
-          >
-            ←
-          </button>
-          <button
-            type="button"
-            aria-label={t('explorer.forward')}
-            title={t('explorer.forward')}
-            disabled={!canGoForward(navHistory)}
-            onClick={goForward}
-            className="ov-btn-ghost shrink-0 disabled:opacity-40"
-          >
-            →
-          </button>
-          <button
-            type="button"
-            aria-label={t('explorer.up')}
-            title={t('explorer.up')}
-            disabled={!parent}
-            onClick={() => parent && navigate(parent)}
-            className="ov-btn-ghost shrink-0 disabled:opacity-40"
-          >
-            ↑
-          </button>
-          <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
-            {crumbs.map((crumb, index) => (
-              <span key={crumb.uri} className="flex min-w-0 items-center gap-0.5">
-                {index > 0 && <span className="shrink-0 text-[var(--ov-muted)]">/</span>}
-                <button
-                  type="button"
-                  title={crumb.label}
-                  onClick={() => navigate(crumb.uri)}
-                  className="min-w-0 truncate rounded px-1 py-0.5 hover:bg-[var(--ov-surface-hover)]"
-                >
-                  {crumb.label}
-                </button>
-                {parentDirectoryUri(crumb.uri) && (
-                  <button
-                    type="button"
-                    aria-label={t('explorer.siblings')}
-                    aria-haspopup="menu"
-                    aria-expanded={siblingMenu?.crumbUri === crumb.uri}
-                    data-testid={`explorer-siblings-${crumb.uri}`}
-                    onClick={() => {
-                      if (siblingMenu?.crumbUri === crumb.uri) {
-                        setSiblingMenu(null);
-                        return;
-                      }
-                      const crumbParent = parentDirectoryUri(crumb.uri);
-                      if (!crumbParent) return;
-                      void fetchChildDirs(crumbParent)
-                        .then((items) => setSiblingMenu({ crumbUri: crumb.uri, items }))
-                        .catch(() => setSiblingMenu({ crumbUri: crumb.uri, items: [] }));
-                    }}
-                    className="shrink-0 rounded px-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)]"
-                  >
-                    ▾
-                  </button>
-                )}
-              </span>
-            ))}
-          </div>
-          {sortState === 'temporary' && (
-            <span role="status" className="shrink-0 text-[var(--ov-muted)]">
-              {t('explorer.sorting')}
-            </span>
-          )}
-          <button
-            type="button"
-            aria-label={t('explorer.refresh')}
-            title={t('explorer.refresh')}
-            onClick={() => void refresh()}
-            className="ov-btn-ghost shrink-0"
-          >
-            ↻
-          </button>
-          <button
-            type="button"
-            aria-pressed={density === 'detailed'}
-            onClick={() => setDensity('detailed')}
-            className="ov-btn-ghost shrink-0"
-          >
-            {t('explorer.view_detailed')}
-          </button>
-          <button
-            type="button"
-            aria-pressed={density === 'compact'}
-            onClick={() => setDensity('compact')}
-            className="ov-btn-ghost shrink-0"
-          >
-            {t('explorer.view_compact')}
-          </button>
-          <button
-            type="button"
-            aria-pressed={viewMode === 'list'}
-            data-testid="explorer-view-list"
-            onClick={() => {
-              setViewMode('list');
-              // EXP-13: switching back locates the same resource.
-              requestAnimationFrame(() => scrollToIndex(stateRef.current.focusIndex));
-            }}
-            className="ov-btn-ghost shrink-0"
-          >
-            {t('explorer.view_list')}
-          </button>
-          <button
-            type="button"
-            aria-pressed={viewMode === 'columns'}
-            data-testid="explorer-view-columns"
-            onClick={() => {
-              setBranchUri(uri);
-              setColumnFocus(Math.max(0, columnChain(uri).length - 1));
-              setViewMode('columns');
-            }}
-            className="ov-btn-ghost shrink-0"
-          >
-            {t('explorer.view_columns')}
-          </button>
-          <button
-            type="button"
-            aria-pressed={viewMode === 'grid'}
-            data-testid="explorer-view-grid"
-            onClick={() => setViewMode('grid')}
-            className="ov-btn-ghost shrink-0"
-          >
-            {t('explorer.view_grid')}
-          </button>
-          {onOpenInSplit && (
-            <button
-              type="button"
-              data-testid="explorer-open-in-split"
-              onClick={() => onOpenInSplit(uri)}
-              className="ov-btn-ghost shrink-0"
-            >
-              {t('explorer.open_in_split')}
-            </button>
-          )}
-          {onCompareSelected && selection.keys.size === 2 && (
-            <button
-              type="button"
-              data-testid="explorer-compare-selected"
-              onClick={() => void compareSelected()}
-              className="ov-btn-ghost shrink-0"
-            >
-              {t('explorer.compare_selected')}
-            </button>
-          )}
-          <button
-            type="button"
-            aria-pressed={collectionOpen}
-            data-testid="explorer-collection-toggle"
-            onClick={() => {
-              const next = !collectionOpen;
-              setCollectionOpen(next);
-              if (next) {
-                for (const entry of getCollection()) {
-                  void verifyCollectionEntry(entry);
-                }
+        <ExplorerToolbar
+          uri={uri}
+          parent={parent}
+          crumbs={crumbs}
+          canBack={canGoBack(navHistory)}
+          canForward={canGoForward(navHistory)}
+          onGoBack={goBack}
+          onGoForward={goForward}
+          onNavigate={navigate}
+          siblingMenu={siblingMenu}
+          onToggleSiblingMenu={(crumbUri) => {
+            if (siblingMenu?.crumbUri === crumbUri) {
+              setSiblingMenu(null);
+              return;
+            }
+            const crumbParent = parentDirectoryUri(crumbUri);
+            if (!crumbParent) return;
+            void fetchChildDirs(crumbParent)
+              .then((items) => setSiblingMenu({ crumbUri, items }))
+              .catch(() => setSiblingMenu({ crumbUri, items: [] }));
+          }}
+          sortState={sortState}
+          onRefresh={() => void refresh()}
+          density={density}
+          onSetDensity={setDensity}
+          viewMode={viewMode}
+          onSelectList={() => {
+            setViewMode('list');
+            // EXP-13: switching back locates the same resource.
+            requestAnimationFrame(() => scrollToIndex(stateRef.current.focusIndex));
+          }}
+          onSelectColumns={() => {
+            setBranchUri(uri);
+            setColumnFocus(Math.max(0, columnChain(uri).length - 1));
+            setViewMode('columns');
+          }}
+          onSelectGrid={() => setViewMode('grid')}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={() => {
+            sidebarUserToggledRef.current = true;
+            setSidebarOpen((prev) => !prev);
+          }}
+          previewHidden={previewHidden}
+          onTogglePreview={togglePreviewHidden}
+          onOpenInSplit={onOpenInSplit}
+          canCompareSelected={Boolean(onCompareSelected && selection.keys.size === 2)}
+          onCompareSelected={() => void compareSelected()}
+          collectionOpen={collectionOpen}
+          collectionCount={collection.length}
+          onToggleCollection={() => {
+            const next = !collectionOpen;
+            setCollectionOpen(next);
+            if (next) {
+              for (const entry of getCollection()) {
+                void verifyCollectionEntry(entry);
               }
-            }}
-            className="ov-btn-ghost shrink-0"
-          >
-            {t('explorer.collection', { count: collection.length })}
-          </button>
-          {meta && (
-            <span className="shrink-0 text-[var(--ov-muted)]">
-              {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
-            </span>
-          )}
-        </div>
-
-        {siblingMenu && (
-          <div
-            role="menu"
-            aria-label={t('explorer.siblings')}
-            data-testid="explorer-sibling-menu"
-            className="ov-popover absolute start-24 top-9 z-30 flex max-h-64 w-56 flex-col overflow-y-auto rounded-lg p-1 text-xs"
-          >
-            {siblingMenu.items.length === 0 ? (
-              <span className="px-2 py-1 text-[var(--ov-muted)]">{t('explorer.empty')}</span>
-            ) : (
-              siblingMenu.items.map((item) => (
-                <button
-                  key={item.uri}
-                  type="button"
-                  role="menuitem"
-                  title={item.name}
-                  onClick={() => navigate(item.uri)}
-                  className="min-w-0 truncate rounded px-2 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
-                >
-                  {item.name}
-                </button>
-              ))
-            )}
-          </div>
-        )}
-        {addressOpen && (
-          <div className="relative flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1 text-xs">
-            <label className="flex min-w-0 flex-1 items-center gap-1">
-              <span className="shrink-0 text-[var(--ov-muted)]">{t('explorer.address')}</span>
-              <input
-                ref={addressInputRef}
-                data-testid="explorer-address-input"
-                value={addressText}
-                placeholder={t('explorer.address_placeholder')}
-                aria-label={t('explorer.address')}
-                aria-invalid={addressInvalid || undefined}
-                onChange={(e) => {
-                  setAddressText(e.target.value);
-                  setAddressInvalid(false);
-                  updateAddressSuggestions(e.target.value);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') submitAddress();
-                  else if (e.key === 'Escape') setAddressOpen(false);
-                }}
-                className="min-w-0 flex-1 rounded border border-[var(--ov-border-subtle)] bg-transparent px-1.5 py-0.5 outline-none"
-              />
-            </label>
-            {addressInvalid && (
-              <span role="alert" className="shrink-0 text-[var(--ov-muted)]">
-                {t('explorer.address_invalid')}
-              </span>
-            )}
-            {addressSuggestions.length > 0 && (
-              <div
-                role="listbox"
-                aria-label={t('explorer.address')}
-                data-testid="explorer-address-suggestions"
-                className="ov-popover absolute start-16 top-full z-30 flex w-56 flex-col rounded-lg p-1"
-              >
-                {addressSuggestions.map((item) => (
-                  <button
-                    key={item.uri}
-                    type="button"
-                    role="option"
-                    aria-selected="false"
-                    title={item.name}
-                    onClick={() => {
-                      setAddressOpen(false);
-                      navigate(item.uri);
-                    }}
-                    className="min-w-0 truncate rounded px-2 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
-                  >
-                    {item.name}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+            }
+          }}
+          meta={meta}
+          viewTotal={viewTotal}
+          addressOpen={addressOpen}
+          addressInputRef={addressInputRef}
+          addressText={addressText}
+          addressInvalid={addressInvalid}
+          addressSuggestions={addressSuggestions}
+          onAddressChange={(value) => {
+            setAddressText(value);
+            setAddressInvalid(false);
+            updateAddressSuggestions(value);
+          }}
+          onAddressSubmit={submitAddress}
+          onAddressClose={() => setAddressOpen(false)}
+        />
         {navFailed && (
           <div role="alert" className="flex items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
             <span>{t('explorer.nav_failed')}</span>
@@ -2428,491 +2319,127 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           </div>
         )}
 
-        <div className="flex min-w-0 flex-wrap items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1 text-xs">
-          <label className="flex min-w-0 items-center gap-1">
-            <span className="shrink-0 text-[var(--ov-muted)]">{t('explorer.filter')}</span>
-            <input
-              ref={filterInputRef}
-              onFocus={() => {
-                focusZoneRef.current = 'filter';
-              }}
-              data-testid="explorer-filter-input"
-              value={filterQuery}
-              placeholder={t('explorer.filter_placeholder')}
-              aria-label={t('explorer.filter')}
-              onCompositionStart={() => {
-                composingRef.current = true;
-              }}
-              onCompositionEnd={(e) => {
-                composingRef.current = false;
-                applyFilter(e.currentTarget.value, filterKind);
-              }}
-              onChange={(e) => {
-                setFilterQuery(e.target.value);
-                if (!composingRef.current) {
-                  applyFilter(e.target.value, filterKind);
-                  if (recursive) void runRecursiveSearch(e.target.value);
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  void moveFocus(
-                    stateRef.current.focusIndex + (e.key === 'ArrowDown' ? 1 : -1),
-                    e.shiftKey,
-                  );
-                } else if (e.key === 'Enter') {
-                  const item = itemAt(stateRef.current.focusIndex);
-                  if (item) void openItem(item);
-                }
-              }}
-              className="w-40 min-w-0 rounded border border-[var(--ov-border-subtle)] bg-transparent px-1.5 py-0.5 outline-none"
-            />
-          </label>
-          {filterActive && (
-            <button type="button" onClick={clearFilter} className="ov-btn-ghost shrink-0">
-              {t('explorer.filter_clear')}
-            </button>
-          )}
-          {(['all', 'folders', 'documents', 'images', 'pdf', 'office'] as ExplorerFilterKind[]).map(
-            (kind) => (
-              <button
-                key={kind}
-                type="button"
-                aria-pressed={filterKind === kind}
-                onClick={() => applyFilter(filterQuery, kind)}
-                className={`ov-btn-ghost shrink-0 ${filterKind === kind ? 'ov-btn-ghost-active' : ''}`}
-              >
-                {t(`explorer.filter_${kind}`)}
-              </button>
-            ),
-          )}
-          <button
-            type="button"
-            aria-pressed={recursive}
-            data-testid="explorer-recursive-toggle"
-            onClick={() => {
-              const next = !recursive;
-              setRecursive(next);
-              if (next) void runRecursiveSearch(filterQuery);
-              else stopRecursiveSearch();
-            }}
-            className={`ov-btn-ghost shrink-0 ${recursive ? 'ov-btn-ghost-active' : ''}`}
-          >
-            {t('explorer.search_recursive')}
-          </button>
-          <button
-            type="button"
-            aria-pressed={showHidden}
-            data-testid="explorer-show-hidden"
-            onClick={() => applyFilter(filterQuery, filterKind, !showHidden)}
-            className={`ov-btn-ghost shrink-0 ${showHidden ? 'ov-btn-ghost-active' : ''}`}
-          >
-            {t('explorer.show_hidden')}
-          </button>
-          <label className="flex shrink-0 items-center gap-1 text-[var(--ov-muted)]">
-            <span>{t('explorer.pref_scope')}</span>
-            <select
-              data-testid="explorer-pref-scope"
-              aria-label={t('explorer.pref_scope')}
-              value={prefScope}
-              onChange={(e) =>
-                setPrefScope(e.target.value === 'directory' ? 'directory' : 'global')
-              }
-              className="rounded border border-[var(--ov-border-subtle)] bg-transparent px-1 py-0.5"
-            >
-              <option value="global">{t('explorer.pref_scope_global')}</option>
-              <option value="directory">{t('explorer.pref_scope_directory')}</option>
-            </select>
-          </label>
-          <span className="flex shrink-0 items-center gap-1" data-testid="explorer-condition-builder">
-            <span className="text-[var(--ov-muted)]">{t('explorer.condition_size')}</span>
-            <select
-              aria-label={t('explorer.condition_size')}
-              value={condSizeOp}
-              onChange={(e) => setCondSizeOp(e.target.value)}
-              className="rounded border border-[var(--ov-border-subtle)] bg-transparent px-0.5 py-0.5"
-            >
-              {['>', '>=', '<', '<=', '='].map((op) => (
-                <option key={op} value={op}>{op}</option>
-              ))}
-            </select>
-            <input
-              aria-label={t('explorer.condition_size_value')}
-              inputMode="decimal"
-              value={condSizeValue}
-              onChange={(e) => setCondSizeValue(e.target.value)}
-              className="w-14 rounded border border-[var(--ov-border-subtle)] bg-transparent px-1 py-0.5"
-            />
-            <select
-              aria-label={t('explorer.condition_size_unit')}
-              value={condSizeUnit}
-              onChange={(e) => setCondSizeUnit(e.target.value)}
-              className="rounded border border-[var(--ov-border-subtle)] bg-transparent px-0.5 py-0.5"
-            >
-              {['b', 'kb', 'mb', 'gb'].map((unit) => (
-                <option key={unit} value={unit}>{unit.toUpperCase()}</option>
-              ))}
-            </select>
-            <button
-              type="button"
-              data-testid="explorer-condition-add-size"
-              disabled={!/^\d+(\.\d+)?$/.test(condSizeValue.trim())}
-              onClick={() => {
-                const token = `size:${condSizeOp}${condSizeValue.trim()}${condSizeUnit}`;
-                const next = filterQuery.trim() ? `${filterQuery.trim()} ${token}` : token;
-                setFilterQuery(next);
-                applyFilter(next, filterKind);
-              }}
-              className="ov-btn-ghost disabled:opacity-40"
-            >
-              {t('explorer.condition_add')}
-            </button>
-            <span className="text-[var(--ov-muted)]">{t('explorer.condition_modified')}</span>
-            <select
-              aria-label={t('explorer.condition_modified')}
-              value={condDateOp}
-              onChange={(e) => setCondDateOp(e.target.value)}
-              className="rounded border border-[var(--ov-border-subtle)] bg-transparent px-0.5 py-0.5"
-            >
-              {['>', '>=', '<', '<=', '='].map((op) => (
-                <option key={op} value={op}>{op}</option>
-              ))}
-            </select>
-            <input
-              type="date"
-              aria-label={t('explorer.condition_modified_value')}
-              value={condDateValue}
-              onChange={(e) => setCondDateValue(e.target.value)}
-              className="rounded border border-[var(--ov-border-subtle)] bg-transparent px-1 py-0.5"
-            />
-            <button
-              type="button"
-              data-testid="explorer-condition-add-date"
-              disabled={!/^\d{4}-\d{2}-\d{2}$/.test(condDateValue)}
-              onClick={() => {
-                const token = `modified:${condDateOp}${condDateValue}`;
-                const next = filterQuery.trim() ? `${filterQuery.trim()} ${token}` : token;
-                setFilterQuery(next);
-                applyFilter(next, filterKind);
-              }}
-              className="ov-btn-ghost disabled:opacity-40"
-            >
-              {t('explorer.condition_add')}
-            </button>
-          </span>
-          {parsedFilter.conditions.some(
-            (condition) => condition.key === 'size' || condition.key === 'modified',
-          ) && (
-            <span role="status" data-testid="explorer-unknown-pending" className="shrink-0 text-[var(--ov-muted)]">
-              {t('explorer.unknown_pending')}
-            </span>
-          )}
-          {parsedFilter.conditions.map((condition) => (
-            <span
-              key={condition.raw}
-              data-testid="explorer-filter-condition"
-              className="flex shrink-0 items-center gap-1 rounded-full bg-[var(--ov-accent-soft)] px-2 py-0.5"
-            >
-              <span className="font-mono">{condition.raw}</span>
-              <button
-                type="button"
-                aria-label={t('explorer.filter_condition_remove', { condition: condition.raw })}
-                onClick={() => applyFilter(removeFilterToken(filterQuery, condition.raw), filterKind)}
-                className="shrink-0"
-              >
-                ×
-              </button>
-            </span>
-          ))}
-          {parsedFilter.invalid.map((raw) => {
-            const correction = correctionFor(raw);
-            return (
-              <span
-                key={raw}
-                data-testid="explorer-filter-invalid"
-                role="alert"
-                className="flex shrink-0 items-center gap-1 rounded-full bg-[var(--ov-surface-hover)] px-2 py-0.5"
-              >
-                <span>{t('explorer.filter_invalid', { condition: raw })}</span>
-                {correction && (
-                  <button
-                    type="button"
-                    className="ov-btn-ghost shrink-0"
-                    onClick={() =>
-                      applyFilter(replaceFilterToken(filterQuery, raw, correction), filterKind)
-                    }
-                  >
-                    {t('explorer.filter_correct', { condition: correction })}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="ov-btn-ghost shrink-0"
-                  onClick={() =>
-                    applyFilter(literalizeFilterToken(filterQuery, raw), filterKind)
-                  }
-                >
-                  {t('explorer.filter_literal')}
-                </button>
-              </span>
-            );
-          })}
-          {filterActive && meta && meta.status !== 'complete' && (
-            <span role="status" className="shrink-0 text-[var(--ov-muted)]">
-              {t('explorer.found_scanning', { count: viewTotal })}
-            </span>
-          )}
-        </div>
+        <ExplorerFilterBar
+          filterInputRef={filterInputRef}
+          onFilterFocus={() => {
+            focusZoneRef.current = 'filter';
+          }}
+          filterQuery={filterQuery}
+          filterKind={filterKind}
+          filterActive={filterActive}
+          showHidden={showHidden}
+          recursive={recursive}
+          prefScope={prefScope}
+          condSizeOp={condSizeOp}
+          condSizeValue={condSizeValue}
+          condSizeUnit={condSizeUnit}
+          condDateOp={condDateOp}
+          condDateValue={condDateValue}
+          parsedFilter={parsedFilter}
+          meta={meta}
+          viewTotal={viewTotal}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={(value) => {
+            composingRef.current = false;
+            applyFilter(value, filterKind);
+          }}
+          onFilterQueryChange={(value) => {
+            setFilterQuery(value);
+            if (!composingRef.current) {
+              applyFilter(value, filterKind);
+              if (recursive) void runRecursiveSearch(value);
+            }
+          }}
+          onFilterKeyDown={(e) => {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              void moveFocus(
+                stateRef.current.focusIndex + (e.key === 'ArrowDown' ? 1 : -1),
+                e.shiftKey,
+              );
+            } else if (e.key === 'Enter') {
+              const item = itemAt(stateRef.current.focusIndex);
+              if (item) void openItem(item);
+            }
+          }}
+          onApplyFilter={applyFilter}
+          onClearFilter={clearFilter}
+          onToggleRecursive={() => {
+            const next = !recursive;
+            setRecursive(next);
+            if (next) void runRecursiveSearch(filterQuery);
+            else stopRecursiveSearch();
+          }}
+          onSetPrefScope={setPrefScope}
+          onSetCondSizeOp={setCondSizeOp}
+          onSetCondSizeValue={setCondSizeValue}
+          onSetCondSizeUnit={setCondSizeUnit}
+          onSetCondDateOp={setCondDateOp}
+          onSetCondDateValue={setCondDateValue}
+          onSetFilterQuery={setFilterQuery}
+        />
 
         {recursive && (
-          <div
-            data-testid="explorer-search-results"
-            className="flex max-h-[45%] min-w-0 flex-col border-b border-[var(--ov-border-subtle)] text-xs"
-          >
-            <div role="status" className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-[var(--ov-muted)]">
-              <span className="min-w-0 truncate">
-                {t('explorer.search_scope', { dir: directoryDisplayName(uri) })}
-              </span>
-              {searchStats && (
-                <span>
-                  {t('explorer.search_stats', {
-                    dirs: searchStats.dirs,
-                    examined: searchStats.examined,
-                    matched: searchStats.matched,
-                    skipped: searchStats.skipped,
-                  })}
-                  {' · '}
-                  {searchStats.cancelled
-                    ? t('explorer.search_cancelled')
-                    : searchStats.done
-                      ? searchStats.complete
-                        ? t('explorer.search_complete')
-                        : t('explorer.search_incomplete')
-                      : t('explorer.search_running')}
-                </span>
-              )}
-              {searchStats && !searchStats.done && (
-                <button
-                  type="button"
-                  data-testid="explorer-search-stop"
-                  onClick={stopRecursiveSearch}
-                  className="ov-btn-ghost shrink-0"
-                >
-                  {t('explorer.search_stop')}
-                </button>
-              )}
-            </div>
-            <div className="min-h-0 overflow-y-auto px-2 pb-1" role="listbox" aria-label={t('explorer.search_recursive')}>
-              {searchHits.slice(0, searchShowCount).map((hit) => (
-                <button
-                  key={`${hit.dir_uri}|${hit.item.name}`}
-                  type="button"
-                  role="option"
-                  aria-selected="false"
-                  data-testid="explorer-search-hit"
-                  title={hit.item.name}
-                  onClick={() => {
-                    setPinnedPreview(null);
-                    pinnedPreviewRef.current = null;
-                    schedulePreview(hit.item, true);
-                  }}
-                  onDoubleClick={() => {
-                    if (hit.item.kind === 'directory' || hit.item.kind === 'volume') {
-                      if (hit.item.uri) navigate(hit.item.uri);
-                    } else if (hit.item.uri) {
-                      void onOpenDocument(hit.item.uri, { viewId, uri });
-                    }
-                  }}
-                  className="flex min-w-0 w-full items-center gap-2 rounded px-1 py-0.5 text-start hover:bg-[var(--ov-surface-hover)]"
-                >
-                  <span className="min-w-0 flex-1 truncate">{hit.item.name}</span>
-                  <span className="min-w-0 shrink truncate text-[var(--ov-muted)]">
-                    {directoryDisplayName(hit.dir_uri)}
-                  </span>
-                </button>
-              ))}
-              {searchHits.length > searchShowCount && (
-                <button
-                  type="button"
-                  onClick={() => setSearchShowCount((count) => count + 200)}
-                  className="ov-btn-ghost"
-                >
-                  {t('explorer.search_more', { count: searchHits.length - searchShowCount })}
-                </button>
-              )}
-            </div>
-          </div>
+          <ExplorerSearchResultsPanel
+            uri={uri}
+            searchHits={searchHits}
+            searchShowCount={searchShowCount}
+            searchStats={searchStats}
+            onStopSearch={stopRecursiveSearch}
+            onPreviewHit={(item) => {
+              setPinnedPreview(null);
+              pinnedPreviewRef.current = null;
+              schedulePreview(item, true);
+            }}
+            onOpenHit={(hit) => {
+              if (hit.item.kind === 'directory' || hit.item.kind === 'volume') {
+                if (hit.item.uri) navigate(hit.item.uri);
+              } else if (hit.item.uri) {
+                void onOpenDocument(hit.item.uri, { viewId, uri });
+              }
+            }}
+            onShowMore={() => setSearchShowCount((count) => count + 200)}
+          />
         )}
 
         <div ref={contentRef} data-explorer-zoom={zoom} style={{ fontSize: `${zoom}rem` }} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {viewMode === 'grid' && !skeleton ? (
-          <div
-            data-testid="explorer-grid"
-            role="listbox"
-            aria-label={t('explorer.directory')}
-            aria-activedescendant={`${viewId}-grid-${focusIndex}`}
-            aria-multiselectable="true"
-            tabIndex={0}
-            onScroll={(e) => setGridScrollTop(e.currentTarget.scrollTop)}
-            className="ov-explorer-surface relative min-h-0 flex-1 overflow-auto text-xs"
-          >
-            <div
-              className="relative min-w-0"
-              style={{ height: Math.ceil(viewTotal / gridCols) * gridRowHeight }}
-            >
-              {Array.from(
-                { length: Math.max(0, gridVisibleEnd - gridVisibleStart) },
-                (_, offset) => gridVisibleStart + offset,
-              ).map((index) => {
-                const item = itemAt(index);
-                if (!item) return null;
-                const selected = selection.keys.has(item.name);
-                const isDir = item.kind === 'directory' || item.kind === 'volume';
-                const ext = item.name.split('.').pop()?.toLowerCase() ?? '';
-                const thumbable =
-                  !isDir &&
-                  !item.attrs.cloud_placeholder &&
-                  !item.attrs.offline &&
-                  ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'pdf'].includes(ext);
-                // Source-change key: a new snapshot/item never reuses the
-                // previous image element (no stale thumbnail).
-                const thumbKey = `${meta?.snapshot_id ?? 0}:${index}:${item.name}:${item.size_bytes ?? ''}:${item.modified_at ?? ''}`;
-                const showThumb = thumbable && meta && !thumbFailed.has(thumbKey);
-                return (
-                  <div
-                    key={thumbKey}
-                    id={`${viewId}-grid-${index}`}
-                    role="option"
-                    aria-selected={selected}
-                    aria-posinset={index + 1}
-                    aria-setsize={viewTotal}
-                    data-testid="explorer-grid-item"
-                    onClick={(e) => onRowClick(index, item, e)}
-                    onContextMenu={(e) => onItemContextMenu(index, item, e)}
-                    onDoubleClick={() => void openItem(item)}
-                    className={`absolute flex min-w-0 flex-col items-center gap-1 p-2 ${
-                      selected ? 'bg-[var(--ov-accent-soft)]' : ''
-                    } ${
-                      index === focusIndex
-                        ? 'outline outline-1 -outline-offset-1 outline-[var(--ov-accent)]'
-                        : ''
-                    }`}
-                    style={{
-                      top: Math.floor(index / gridCols) * gridRowHeight,
-                      insetInlineStart: (index % gridCols) * 132,
-                      width: 132,
-                      height: gridRowHeight,
-                    }}
-                  >
-                    {showThumb ? (
-                      <img
-                        key={thumbKey}
-                        data-testid="explorer-thumb"
-                        src={buildExplorerThumbUrl(meta.snapshot_id, index)}
-                        alt=""
-                        loading="lazy"
-                        // PDF first page is low priority; without a pdfium
-                        // port it errors and falls back to the format icon.
-                        {...(ext === 'pdf' ? { fetchPriority: 'low' as const } : {})}
-                        onError={() =>
-                          setThumbFailed((prev) => new Set(prev).add(thumbKey))
-                        }
-                        className="h-20 w-24 shrink-0 object-contain"
-                      />
-                    ) : (
-                      <span
-                        data-testid="explorer-thumb-fallback"
-                        className="flex h-20 w-24 shrink-0 items-center justify-center text-[var(--ov-muted)]"
-                      >
-                        {isDir ? (
-                          <IconFolderOpen size={32} />
-                        ) : (
-                          <span className="rounded border border-[var(--ov-border-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase">
-                            {ext || t('explorer.file_kind')}
-                          </span>
-                        )}
-                      </span>
-                    )}
-                    <span className="w-full min-w-0 truncate text-center" title={item.name}>
-                      {item.name}
-                    </span>
-                    {item.attrs.cloud_placeholder && (
-                      <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">
-                        {t('explorer.cloud_placeholder')}
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <ExplorerGridView
+            viewId={viewId}
+            meta={meta}
+            viewTotal={viewTotal}
+            focusIndex={focusIndex}
+            gridCols={gridCols}
+            gridRowHeight={gridRowHeight}
+            gridVisibleStart={gridVisibleStart}
+            gridVisibleEnd={gridVisibleEnd}
+            selectedKeys={selection.keys}
+            thumbFailed={thumbFailed}
+            itemAt={itemAt}
+            onScroll={setGridScrollTop}
+            onRowClick={onRowClick}
+            onItemContextMenu={onItemContextMenu}
+            onOpenItem={(item) => void openItem(item)}
+            onThumbError={(thumbKey) =>
+              setThumbFailed((prev) => new Set(prev).add(thumbKey))
+            }
+          />
         ) : viewMode === 'columns' && !skeleton ? (
-          <div
-            data-testid="explorer-columns"
-            className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
-          >
-            {shownColumns.map((columnUri) => {
-              const columnIndex = chain.indexOf(columnUri);
-              const items = columnItems.get(columnUri);
-              return (
-                <div
-                  key={columnUri}
-                  data-testid="explorer-column"
-                  data-column-uri={columnUri}
-                  role="listbox"
-                  aria-label={directoryDisplayName(columnUri) || t('explorer.directory')}
-                  aria-activedescendant={
-                    columnSelection.get(columnUri)
-                      ? `${viewId}-col-${columnIndex}-${columnSelection.get(columnUri)}`
-                      : undefined
-                  }
-                  tabIndex={0}
-                  onFocus={() => setColumnFocus(columnIndex)}
-                  className={`flex min-h-0 w-56 shrink-0 flex-col overflow-y-auto border-e border-[var(--ov-border-subtle)] text-xs outline-none ${
-                    columnIndex === columnFocus
-                      ? 'outline outline-1 -outline-offset-1 outline-[var(--ov-accent)]'
-                      : ''
-                  }`}
-                >
-                  {items === undefined ? (
-                    <div className="px-3 py-2 text-[var(--ov-muted)]">{t('explorer.loading')}</div>
-                  ) : items.length === 0 ? (
-                    <div className="px-3 py-2 text-[var(--ov-muted)]">{t('explorer.empty')}</div>
-                  ) : (
-                    items.map((item) => {
-                      const selected = columnSelection.get(columnUri) === item.name;
-                      const isDir = item.kind === 'directory' || item.kind === 'volume';
-                      return (
-                        <div
-                          key={item.name}
-                          id={`${viewId}-col-${columnIndex}-${item.name}`}
-                          role="option"
-                          aria-selected={selected}
-                          data-testid="explorer-column-item"
-                          onClick={() => selectColumnItem(columnUri, item, columnIndex)}
-                          onDoubleClick={() => {
-                            if (isDir) navigate(columnChildUri(columnUri, item.name, true));
-                            else void openItem(item);
-                          }}
-                          className={`flex min-w-0 cursor-default items-center gap-1.5 px-3 py-1 ${
-                            selected ? 'bg-[var(--ov-accent-soft)]' : ''
-                          }`}
-                        >
-                          {isDir && <IconFolderOpen size={13} className="shrink-0" />}
-                          <span className="min-w-0 flex-1 truncate" title={item.name}>
-                            {item.name}
-                          </span>
-                          {isDir && <span aria-hidden="true" className="shrink-0 text-[var(--ov-muted)]">›</span>}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              );
-            })}
-          </div>
+          <ExplorerColumnsView
+            viewId={viewId}
+            chain={chain}
+            shownColumns={shownColumns}
+            columnItems={columnItems}
+            columnSelection={columnSelection}
+            columnFocus={columnFocus}
+            onFocusColumn={setColumnFocus}
+            onSelectColumnItem={selectColumnItem}
+            onNavigate={navigate}
+            onOpenItem={(item) => void openItem(item)}
+          />
         ) : skeleton ? (
           <div
             data-testid="explorer-skeleton"
@@ -2991,135 +2518,42 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           </>
         )}
         </div>
-        {previewItem && !skeleton && (
-          <aside
-            data-testid="explorer-preview"
-            data-explorer-preview="true"
-            data-preview-ms={previewMs ?? undefined}
-            aria-label={t('explorer.preview')}
-            onFocus={() => {
-              if (previewDoc) setPreviewBodyFocused(previewDoc.doc_id, true);
+        {previewItem && !skeleton && !previewHidden && (
+          <ExplorerPreviewPane
+            viewId={viewId}
+            uri={uri}
+            previewItem={previewItem}
+            previewDoc={previewDoc}
+            previewStatus={previewStatus}
+            previewMs={previewMs}
+            previewZoomed={previewZoomed}
+            pinnedPreviewName={pinnedPreview?.name ?? null}
+            pinnedNotice={pinnedNotice}
+            onTogglePin={() => {
+              if (pinnedPreview?.name === previewItem.name) {
+                setPinnedPreview(null);
+                pinnedPreviewRef.current = null;
+                // Unpin: follow the current selection again.
+                const current = itemAt(stateRef.current.focusIndex);
+                if (current && current.name !== previewItem.name) {
+                  schedulePreview(current, true);
+                }
+              } else {
+                const generation = `${previewItem.name}|${previewItem.size_bytes ?? ''}|${previewItem.modified_at ?? ''}`;
+                setPinnedPreview({ name: previewItem.name, generation });
+                pinnedPreviewRef.current = { name: previewItem.name, generation };
+              }
             }}
-            onBlur={() => {
-              if (previewDoc) setPreviewBodyFocused(previewDoc.doc_id, false);
+            onToggleZoom={() => {
+              setPreviewZoomed((z) => !z);
+              if (previewZoomed) scrollRef.current?.focus();
             }}
-            className={
-              previewZoomed
-                ? 'absolute inset-0 z-10 flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--ov-bg)]'
-                : 'flex min-h-0 w-[45%] min-w-0 shrink-0 flex-col overflow-hidden border-s border-[var(--ov-border-subtle)]'
-            }
-          >
-            <div className="flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5 text-xs">
-              <span className="min-w-0 flex-1 truncate font-medium" title={previewItem.name}>
-                {previewItem.name}
-                {pinnedPreview?.name === previewItem.name &&
-                  ` · ${t('explorer.preview_pinned')}`}
-              </span>
-              <button
-                type="button"
-                aria-pressed={pinnedPreview?.name === previewItem.name}
-                data-testid="explorer-pin-preview"
-                onClick={() => {
-                  if (pinnedPreview?.name === previewItem.name) {
-                    setPinnedPreview(null);
-                    pinnedPreviewRef.current = null;
-                    // Unpin: follow the current selection again.
-                    const current = itemAt(stateRef.current.focusIndex);
-                    if (current && current.name !== previewItem.name) {
-                      schedulePreview(current, true);
-                    }
-                  } else {
-                    const generation = `${previewItem.name}|${previewItem.size_bytes ?? ''}|${previewItem.modified_at ?? ''}`;
-                    setPinnedPreview({ name: previewItem.name, generation });
-                    pinnedPreviewRef.current = { name: previewItem.name, generation };
-                  }
-                }}
-                className="ov-btn-ghost shrink-0"
-              >
-                {t(
-                  pinnedPreview?.name === previewItem.name
-                    ? 'explorer.preview_unpin'
-                    : 'explorer.preview_pin',
-                )}
-              </button>
-              <button
-                type="button"
-                aria-label={t(previewZoomed ? 'explorer.preview_restore' : 'explorer.preview_zoom')}
-                title={t(previewZoomed ? 'explorer.preview_restore' : 'explorer.preview_zoom')}
-                onClick={() => {
-                  setPreviewZoomed((z) => !z);
-                  if (previewZoomed) scrollRef.current?.focus();
-                }}
-                className="ov-btn-ghost shrink-0"
-              >
-                {previewZoomed ? '⤡' : '⤢'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void openItem(previewItem)}
-                className="ov-btn-ghost shrink-0"
-              >
-                {t('explorer.preview_open')}
-              </button>
-            </div>
-            {pinnedNotice && (
-              <div role="status" className="flex items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
-                <span>{t('explorer.preview_pinned_changed')}</span>
-                <button type="button" onClick={() => setPinnedNotice(false)} className="ov-btn-ghost">
-                  {t('explorer.split_cancel')}
-                </button>
-              </div>
-            )}
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              {previewStatus === 'placeholder' ? (
-                <div role="status" className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-                  {t('explorer.preview_placeholder')}
-                </div>
-              ) : previewStatus === 'large' ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-xs text-[var(--ov-muted)]">
-                  <span>{t('explorer.preview_large')}</span>
-                  <button
-                    type="button"
-                    onClick={() => void openPreview(previewItem, true)}
-                    className="ov-btn-ghost"
-                  >
-                    {t('explorer.preview_load_anyway')}
-                  </button>
-                </div>
-              ) : previewStatus === 'error' ? (
-                <div role="status" className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-                  {t('explorer.preview_unavailable')}
-                </div>
-              ) : previewStatus === 'loading' || !previewDoc ? (
-                <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-                  {previewItem.kind === 'directory' || previewItem.kind === 'volume'
-                    ? t('explorer.folder_kind')
-                    : t('explorer.preview_loading')}
-                </div>
-              ) : (
-                (() => {
-                  const Viewer = getViewerComponent(previewDoc.viewer_kind);
-                  if (!Viewer) {
-                    return (
-                      <div role="status" className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-                        {t('explorer.preview_unavailable')}
-                      </div>
-                    );
-                  }
-                  return (
-                    <ViewerHostModeProvider mode="preview" docId={previewDoc.doc_id}>
-                      <Viewer
-                        key={previewDoc.doc_id}
-                        tab={previewDoc}
-                        onOpenUri={(docUri) => onOpenDocument(docUri, { viewId, uri })}
-                        onCloseTab={() => closePreviewDoc()}
-                      />
-                    </ViewerHostModeProvider>
-                  );
-                })()
-              )}
-            </div>
-          </aside>
+            onOpenItem={(item) => void openItem(item)}
+            onDismissPinnedNotice={() => setPinnedNotice(false)}
+            onLoadAnyway={(item) => void openPreview(item, true)}
+            onOpenDocument={onOpenDocument}
+            onClosePreviewDoc={() => closePreviewDoc()}
+          />
         )}
         </div>
         {viewMode !== 'list' && (
@@ -3136,183 +2570,35 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           </div>
         )}
       </section>
-      {collectionOpen && (
-        <div
-          role="dialog"
-          aria-label={t('explorer.collection', { count: collection.length })}
-          data-testid="explorer-collection"
-          className="ov-popover fixed end-4 top-16 z-40 flex max-h-[70vh] w-80 flex-col gap-1 overflow-y-auto rounded-xl p-2 text-xs"
-        >
-          <div className="flex min-w-0 items-center justify-between gap-2 px-1">
-            <span className="font-medium">
-              {t('explorer.collection', { count: collection.length })}
-            </span>
-            <span className="flex shrink-0 gap-1">
-              <button
-                type="button"
-                data-testid="explorer-collection-clear"
-                disabled={collection.length === 0}
-                onClick={() => clearCollection()}
-                className="ov-btn-ghost disabled:opacity-40"
-              >
-                {t('explorer.collection_clear')}
-              </button>
-              <button
-                type="button"
-                aria-label={t('explorer.split_cancel')}
-                onClick={() => setCollectionOpen(false)}
-                className="rounded px-1 hover:bg-[var(--ov-popover-hover)]"
-              >
-                ×
-              </button>
-            </span>
-          </div>
-          {collection.length === 0 ? (
-            <div className="px-2 py-3 text-[var(--ov-muted)]">
-              {t('explorer.collection_empty')}
-            </div>
-          ) : (
-            collection.map((entry) => (
-              <div
-                key={entry.uri}
-                data-testid="explorer-collection-entry"
-                className="flex min-w-0 items-center gap-1 rounded px-1 py-0.5 hover:bg-[var(--ov-popover-hover)]"
-              >
-                <button
-                  type="button"
-                  title={entry.name}
-                  onClick={() => {
-                    void explorerClient
-                      .lookup(entry.dirUri, entry.name)
-                      .then((found) => {
-                        if (found.item) {
-                          setCollectionStatus(entry.uri, 'ok');
-                          setPinnedPreview(null);
-                          pinnedPreviewRef.current = null;
-                          schedulePreview(
-                            { ...found.item, uri: entry.uri },
-                            true,
-                          );
-                        } else {
-                          setCollectionStatus(entry.uri, 'missing');
-                        }
-                      })
-                      .catch(() => setCollectionStatus(entry.uri, 'missing'));
-                  }}
-                  className="min-w-0 flex-1 truncate text-start"
-                >
-                  {entry.name}
-                  {entry.status === 'missing' &&
-                    ` · ${t('explorer.collection_missing')}`}
-                </button>
-                {entry.status === 'missing' && (
-                  <button
-                    type="button"
-                    data-testid="explorer-collection-retry"
-                    onClick={() => void verifyCollectionEntry(entry)}
-                    className="ov-btn-ghost shrink-0"
-                  >
-                    {t('explorer.retry')}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  data-testid="explorer-collection-open"
-                  disabled={entry.status === 'missing'}
-                  onClick={() => void onOpenDocument(entry.uri, { viewId, uri })}
-                  className="ov-btn-ghost shrink-0 disabled:opacity-40"
-                >
-                  {t('explorer.action_open')}
-                </button>
-                <button
-                  type="button"
-                  aria-label={t('explorer.collection_remove')}
-                  data-testid="explorer-collection-remove"
-                  onClick={() => removeFromCollection(entry.uri)}
-                  className="shrink-0 rounded px-1 text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)]"
-                >
-                  ×
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-      {contextMenu && (
-        <div
-          role="menu"
-          aria-label={contextMenu.item.name}
-          data-testid="explorer-context-menu"
-          className="ov-popover fixed z-50 flex w-52 flex-col rounded-lg p-1 text-xs"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onMouseLeave={() => setContextMenu(null)}
-        >
-          {buildExplorerContextActions({ selectedCount: selection.keys.size }).map(
-            (action) => (
-              <button
-                key={action.id}
-                type="button"
-                role="menuitem"
-                data-testid={`explorer-context-${action.id}`}
-                disabled={!action.enabled}
-                onClick={() => void runContextAction(action.id, contextMenu.item)}
-                className="min-w-0 truncate rounded px-2 py-1 text-start hover:bg-[var(--ov-popover-hover)] disabled:opacity-40"
-              >
-                {t(action.labelKey)}
-              </button>
-            ),
-          )}
-        </div>
-      )}
-      {propertiesItem && (
-        <div
-          role="dialog"
-          aria-label={t('explorer.properties')}
-          data-testid="explorer-properties"
-          className="ov-popover fixed end-4 top-16 z-50 flex w-72 flex-col gap-1 rounded-xl p-3 text-xs"
-        >
-          <div className="flex min-w-0 items-center justify-between gap-2">
-            <span className="min-w-0 truncate font-medium" title={propertiesItem.name}>
-              {propertiesItem.name}
-            </span>
-            <button
-              type="button"
-              aria-label={t('explorer.split_cancel')}
-              onClick={() => setPropertiesItem(null)}
-              className="shrink-0 rounded px-1 hover:bg-[var(--ov-popover-hover)]"
-            >
-              ×
-            </button>
-          </div>
-          <dl className="flex flex-col gap-0.5 text-[var(--ov-muted)]">
-            <div className="flex min-w-0 justify-between gap-2">
-              <dt>{t('explorer.kind')}</dt>
-              <dd className="min-w-0 truncate">
-                {propertiesItem.kind === 'directory' || propertiesItem.kind === 'volume'
-                  ? t('explorer.folder_kind')
-                  : t('explorer.file_kind')}
-              </dd>
-            </div>
-            <div className="flex min-w-0 justify-between gap-2">
-              <dt>{t('explorer.size')}</dt>
-              <dd>
-                {propertiesItem.size_bytes === null
-                  ? t('explorer.size_unknown')
-                  : formatSize(propertiesItem.size_bytes, locale)}
-              </dd>
-            </div>
-            <div className="flex min-w-0 justify-between gap-2">
-              <dt>{t('explorer.modified')}</dt>
-              <dd>{formatModified(propertiesItem.modified_at, locale) || t('explorer.size_unknown')}</dd>
-            </div>
-            {propertiesItem.is_link && <div>{t('explorer.link')}</div>}
-            {propertiesItem.attrs.hidden && <div>{t('explorer.hidden')}</div>}
-            {propertiesItem.attrs.cloud_placeholder && (
-              <div>{t('explorer.cloud_placeholder')}</div>
-            )}
-          </dl>
-        </div>
-      )}
+      <ExplorerOverlays
+        locale={locale}
+        collectionOpen={collectionOpen}
+        collection={collection}
+        onCloseCollection={() => setCollectionOpen(false)}
+        onPreviewCollectionEntry={(entry) => {
+          void explorerClient
+            .lookup(entry.dirUri, entry.name)
+            .then((found) => {
+              if (found.item) {
+                setCollectionStatus(entry.uri, 'ok');
+                setPinnedPreview(null);
+                pinnedPreviewRef.current = null;
+                schedulePreview({ ...found.item, uri: entry.uri }, true);
+              } else {
+                setCollectionStatus(entry.uri, 'missing');
+              }
+            })
+            .catch(() => setCollectionStatus(entry.uri, 'missing'));
+        }}
+        onVerifyCollectionEntry={(entry) => void verifyCollectionEntry(entry)}
+        onOpenCollectionEntry={(entry) => void onOpenDocument(entry.uri, { viewId, uri })}
+        contextMenu={contextMenu}
+        selectedCount={selection.keys.size}
+        onCloseContextMenu={() => setContextMenu(null)}
+        onRunContextAction={(actionId, item) => void runContextAction(actionId, item)}
+        propertiesItem={propertiesItem}
+        onCloseProperties={() => setPropertiesItem(null)}
+      />
     </div>
   );
 }

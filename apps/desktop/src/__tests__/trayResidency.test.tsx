@@ -121,6 +121,8 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
       return true;
     });
     const closeSpy = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
+    vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+    useAppStore.getState().openTab(makeDoc(1, 'file:///note.txt', 'note.txt'));
     await renderShell();
 
     clickWindowClose();
@@ -149,6 +151,8 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
   ])('closes for real when hiding %s', async (_case, hide) => {
     const hideSpy = vi.spyOn(engineClient, 'windowHideToTray').mockImplementation(hide);
     const closeSpy = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
+    vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+    useAppStore.getState().openTab(makeDoc(1, 'file:///note.txt', 'note.txt'));
     await renderShell();
 
     clickWindowClose();
@@ -162,6 +166,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
     const workspaceSave = vi.spyOn(engineClient, 'workspaceSave').mockResolvedValue(true);
     const hideSpy = vi.spyOn(engineClient, 'windowHideToTray').mockResolvedValue(true);
     const closeSpy = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
+    useAppStore.getState().openTab(makeDoc(1, 'file:///note.txt', 'note.txt'));
     await renderShell({ closeToTrayPref: false });
 
     clickWindowClose();
@@ -211,6 +216,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
     const closeSpy = vi.spyOn(engineClient, 'windowClose').mockImplementation(async () => {
       order.push('close');
     });
+    useAppStore.getState().openTab(makeDoc(1, 'file:///note.txt', 'note.txt'));
     await renderShell();
     expect(requestQuit).toBeDefined();
 

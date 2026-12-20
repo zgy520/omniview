@@ -135,7 +135,12 @@ export type ExplorerItem = { name: string,
  * Identity URI (link target for links); `None` when the source cannot
  * name the child. Never a bare OS path.
  */
-uri: string | null, kind: ResourceKind, is_link: boolean, size_bytes: number | null, modified_at: number | null, attrs: DirChildAttrs, };
+uri: string | null, kind: ResourceKind, is_link: boolean, size_bytes: number | null, modified_at: number | null, attrs: DirChildAttrs,
+/**
+ * Stable index within the owning snapshot's item array (never changes on
+ * sort/filter); used for opaque thumbnail routing.
+ */
+item_index?: number | null, };
 
 export type ExplorerSnapshotStatus = "complete" | "partial" | "truncated";
 
@@ -163,7 +168,11 @@ viewId: string,
  * Request generation; stale generations are the caller's to discard,
  * the engine echoes it in the meta through `snapshot_id` binding.
  */
-generation: number, requestId: number, maxExamined?: number | null, locale?: string | null, };
+generation: number, requestId: number, maxExamined?: number | null, locale?: string | null,
+/**
+ * Skip non-directory entries during enumeration (tree/sibling listings).
+ */
+foldersOnly?: boolean | null, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null, showHidden?: boolean | null, };
 
 export type ExplorerSnapshotWindowArgs = { snapshotId: number, offset: number, limit: number, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null,
 /**

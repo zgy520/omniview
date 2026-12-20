@@ -130,8 +130,8 @@ function presetTextView(docId: number, patch: Partial<TabViewState>) {
   useAppStore.setState({ viewerStates: { [docId]: state } });
 }
 
-async function renderWithI18n(ui: ReactElement) {
-  const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+async function renderWithI18n(ui: ReactElement, locale = 'en') {
+  const i18n = await initI18nWithManifest(undefined, undefined, locale);
   return render(<I18nextProvider i18n={i18n}>{ui}</I18nextProvider>);
 }
 
@@ -2229,7 +2229,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       snapshot_id: 3, offset: 0, total_known: 1, view_total: 1, status: 'complete', sort_state: 'stable',
       items: [{
         name: LONG_FILE, uri: 'file:///D:/x/long.jsonl', kind: 'file', is_link: false,
-        size_bytes: 123456789, modified_at: 1700000000000,
+        size_bytes: 123456789, modified_at: 1700000000,
         attrs: { hidden: false, system: false, reparse: false, cloud_placeholder: true, offline: false, unknown: false },
       }],
     });
@@ -2251,5 +2251,86 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     // List row + preview header both carry the (truncated) name.
     expect((await screen.findAllByText(LONG_FILE)).length).toBeGreaterThan(0);
     assertNoLayoutViolations();
+  });
+
+  it('explorer: columns, grid, recursive, collection, properties, preview, RTL, and DE/FR stay inside the window', async () => {
+    const longDir = `dir-${'segment-'.repeat(20)}end`;
+    const attrs = { hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false };
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 9, uri: `file:///D:/${longDir}/`, status: 'complete',
+        total_known: 2, examined: 2, skipped: 0, can_continue: false, bytes_estimate: 0,
+        view_total: 2, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
+      snapshot_id: 9, offset: 0, total_known: 2, view_total: 2, status: 'complete', sort_state: 'stable',
+      items: [
+        {
+          name: LONG_FILE, uri: 'file:///D:/x/long.png', kind: 'file', is_link: false,
+          size_bytes: 123456789, modified_at: 1700000000, attrs, item_index: 0,
+        },
+        {
+          name: `sub-${LONG_FILE}`, uri: 'file:///D:/x/sub/', kind: 'directory', is_link: true,
+          size_bytes: null, modified_at: null, attrs, item_index: 1,
+        },
+      ],
+    });
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({
+      locations: [{ kind: 'documents', uri: 'file:///D:/docs/' }],
+      volumes: [{ uri: 'file:///D:/', label: LONG_VALUE, total_bytes: null, free_bytes: null }], volume_generation: 0,
+    });
+    vi.spyOn(explorerClient, 'searchStart').mockResolvedValue({ search_id: 5, root_uri: `file:///D:/${longDir}/` });
+    vi.spyOn(explorerClient, 'searchStep').mockResolvedValue({
+      search_id: 5,
+      hits: [{ dir_uri: `file:///D:/${longDir}/`, item: { name: LONG_FILE, uri: 'file:///D:/x/long.png', kind: 'file', is_link: false, size_bytes: 100, modified_at: 1700000000, attrs } }],
+      dirs_scanned: 1, examined: 2, matched: 1, skipped: 0, done: true, complete: true, cancelled: false,
+    });
+
+    for (const [locale, dir] of [['de', 'ltr'], ['fr', 'ltr'], ['en', 'rtl']] as const) {
+      document.documentElement.dir = dir;
+      const { unmount } = await renderWithI18n(
+        <div dir={dir} className="flex h-[520px] w-[640px] min-w-0 flex-col overflow-hidden">
+          <ExplorerView
+            viewId={`dir-guard-${locale}-${dir}`}
+            uri={`file:///D:/${longDir}/`}
+            locale={locale}
+            onNavigate={() => {}}
+            onOpenDocument={() => {}}
+          />
+        </div>,
+        locale,
+      );
+      await screen.findAllByText(LONG_FILE);
+      assertNoLayoutViolations();
+
+      fireEvent.click(screen.getByTestId('explorer-view-columns'));
+      await screen.findByTestId('explorer-columns');
+      assertNoLayoutViolations();
+
+      fireEvent.click(screen.getByTestId('explorer-view-grid'));
+      await screen.findByTestId('explorer-grid');
+      assertNoLayoutViolations();
+
+      fireEvent.click(screen.getByTestId('explorer-view-list'));
+      fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+      await screen.findByTestId('explorer-search-results');
+      assertNoLayoutViolations();
+
+      fireEvent.click(screen.getByTestId('explorer-collection-toggle'));
+      await screen.findByTestId('explorer-collection');
+      assertNoLayoutViolations();
+
+      const rows = await screen.findAllByTestId('explorer-item');
+      fireEvent.contextMenu(rows[0], { clientX: 600, clientY: 500 });
+      const propBtn = await screen.findByTestId('explorer-context-properties');
+      fireEvent.click(propBtn);
+      await screen.findByTestId('explorer-properties');
+      assertNoLayoutViolations();
+
+      unmount();
+    }
+    document.documentElement.dir = 'ltr';
   });
 });

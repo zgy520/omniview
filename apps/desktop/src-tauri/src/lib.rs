@@ -122,6 +122,7 @@ pub fn run() {
                     state.engine.apply_session_demand(omniview_engine::SessionDemand {
                         focused_doc_id: demand.focused_doc_id,
                         visible_doc_ids: demand.visible_doc_ids,
+                        preview_doc_ids: None,
                     });
                 }
             }
@@ -160,6 +161,7 @@ pub fn run() {
                         .apply_session_demand(omniview_engine::SessionDemand {
                             focused_doc_id: demand.focused_doc_id,
                             visible_doc_ids: demand.visible_doc_ids,
+                            preview_doc_ids: None,
                         });
                 }
             }
@@ -336,6 +338,9 @@ pub fn run() {
             commands::explorer::explorer_snapshot_window,
             commands::explorer::explorer_snapshot_close,
             commands::explorer::explorer_snapshot_continue,
+            commands::explorer::explorer_snapshot_resolve,
+            commands::explorer::explorer_snapshot_locate,
+            commands::explorer::explorer_snapshot_revalidate,
             commands::explorer::explorer_lookup,
             commands::explorer::explorer_search_start,
             commands::explorer::explorer_search_step,

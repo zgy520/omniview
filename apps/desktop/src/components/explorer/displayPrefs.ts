@@ -18,7 +18,7 @@ export interface DisplayPrefsStore {
   perDirectory: Record<string, ExplorerDisplayPrefs>;
 }
 
-export const DISPLAY_PREFS_KEY = 'explorer.displayPrefs.v1';
+export const DISPLAY_PREFS_KEY = 'explorer.display_prefs';
 export const DEFAULT_DISPLAY_PREFS: ExplorerDisplayPrefs = {
   viewMode: 'list',
   density: 'detailed',

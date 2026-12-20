@@ -757,6 +757,7 @@ pub(crate) fn window_update_demand(
     state.engine.apply_session_demand(SessionDemand {
         focused_doc_id: demand.focused_doc_id,
         visible_doc_ids: demand.visible_doc_ids.clone(),
+        preview_doc_ids: None,
     });
     Ok(demand)
 }
@@ -809,6 +810,7 @@ pub(crate) fn window_hide_to_tray(app: tauri::AppHandle) -> Result<bool, AppErro
         state.engine.apply_session_demand(SessionDemand {
             focused_doc_id: demand.focused_doc_id,
             visible_doc_ids: demand.visible_doc_ids,
+            preview_doc_ids: if last { Some(Vec::new()) } else { None },
         });
         if !last {
             return Ok(true);

@@ -380,8 +380,10 @@ describe('EXP-05 multi-directory switching', () => {
     );
     expect(screen.getByTestId('directory-tab-dir-1').textContent).toContain('a / docs');
     expect(screen.getByTestId('directory-tab-dir-2').textContent).toContain('b / docs');
-    expect(screen.getByTestId('directory-tab-dir-1').style.order).toBe('0');
-    expect(screen.getByTestId('open-tab-1').style.order).toBe('1');
+    const orderedTestIds = Array.from(screen.getByTestId('tab-bar').children).map((el) =>
+      el.getAttribute('data-testid'),
+    );
+    expect(orderedTestIds).toEqual(['directory-tab-dir-1', 'open-tab-1', 'directory-tab-dir-2']);
     expect(screen.getByTestId('tab-list-directory-dir-2')).toBeTruthy();
     fireEvent.contextMenu(screen.getByTestId('directory-tab-dir-1'));
     fireEvent.click(screen.getByText('Pin folder tab'));

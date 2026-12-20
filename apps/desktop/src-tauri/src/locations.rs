@@ -28,6 +28,9 @@ mod device_change {
     use std::sync::atomic::{AtomicIsize, Ordering};
 
     const WM_DEVICECHANGE: u32 = 0x0219;
+    const DBT_DEVICEARRIVAL: usize = 0x8000;
+    const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
+    const WM_NCDESTROY: u32 = 0x0082;
     const GWLP_WNDPROC: i32 = -4;
 
     type WndProc = unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize;
@@ -52,10 +55,21 @@ mod device_change {
         wparam: usize,
         lparam: isize,
     ) -> isize {
-        if msg == WM_DEVICECHANGE {
+        if msg == WM_DEVICECHANGE
+            && (wparam == DBT_DEVICEARRIVAL || wparam == DBT_DEVICEREMOVECOMPLETE)
+        {
             VOLUME_GENERATION.fetch_add(1, Ordering::SeqCst);
         }
         let prev = PREV_WNDPROC.load(Ordering::SeqCst);
+        if msg == WM_NCDESTROY {
+            if prev != 0 {
+                unsafe {
+                    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev);
+                }
+            }
+            HOOKED_HWND.store(0, Ordering::SeqCst);
+            PREV_WNDPROC.store(0, Ordering::SeqCst);
+        }
         if prev != 0 {
             // SAFETY: prev is the window procedure SetWindowLongPtrW
             // returned for this same window.
@@ -82,7 +96,7 @@ mod device_change {
             SetWindowLongPtrW(
                 hwnd as *mut c_void,
                 GWLP_WNDPROC,
-                device_change_wndproc as WndProc as isize,
+                device_change_wndproc as WndProc as usize as isize,
             )
         };
         PREV_WNDPROC.store(prev, Ordering::SeqCst);
@@ -126,7 +140,7 @@ mod win {
     use std::path::PathBuf;
 
     #[repr(C)]
-    struct Guid {
+    pub(super) struct Guid {
         data1: u32,
         data2: u16,
         data3: u16,
@@ -189,11 +203,22 @@ mod win {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetLogicalDrives() -> u32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
         fn GetDiskFreeSpaceExW(
             directory: *const u16,
             free_for_caller: *mut u64,
             total: *mut u64,
             total_free: *mut u64,
+        ) -> i32;
+        fn GetVolumeInformationW(
+            root: *const u16,
+            volume_name: *mut u16,
+            volume_name_size: u32,
+            serial_number: *mut u32,
+            max_component_len: *mut u32,
+            fs_flags: *mut u32,
+            fs_name: *mut u16,
+            fs_name_size: u32,
         ) -> i32;
     }
     #[link(name = "shell32")]
@@ -228,6 +253,45 @@ mod win {
             let text = OsString::from_wide(std::slice::from_raw_parts(raw, len));
             CoTaskMemFree(raw as *mut std::ffi::c_void);
             Some(PathBuf::from(text))
+        }))
+        .ok()
+        .flatten()
+    }
+
+    pub(super) const DRIVE_FIXED: u32 = 3;
+    pub(super) const DRIVE_RAMDISK: u32 = 6;
+
+    pub(super) fn drive_type(root: &str) -> u32 {
+        let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            GetDriveTypeW(wide.as_ptr())
+        }))
+        .unwrap_or(0)
+    }
+
+    pub(super) fn volume_label(root: &str) -> Option<String> {
+        let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            let mut buf = [0u16; 261];
+            let ok = GetVolumeInformationW(
+                wide.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            );
+            if ok == 0 {
+                return None;
+            }
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            (len > 0).then(|| {
+                OsString::from_wide(&buf[..len])
+                    .to_string_lossy()
+                    .into_owned()
+            })
         }))
         .ok()
         .flatten()
@@ -302,10 +366,19 @@ pub(crate) fn volumes() -> Vec<VolumeInfo> {
     {
         for letter in windows_drive_letters(win::logical_drives_mask()) {
             let root = format!("{letter}:\\");
-            let (total_bytes, free_bytes) = win::disk_space(&root);
+            let kind = win::drive_type(&root);
+            // Only probe space and label on fast local drives so offline
+            // network drives or empty removable media never stall explorer_locations().
+            let (label, total_bytes, free_bytes) =
+                if kind == win::DRIVE_FIXED || kind == win::DRIVE_RAMDISK {
+                    let (total, free) = win::disk_space(&root);
+                    (win::volume_label(&root), total, free)
+                } else {
+                    (None, None, None)
+                };
             out.push(VolumeInfo {
                 uri: format!("file:///{letter}:/"),
-                label: None,
+                label,
                 total_bytes,
                 free_bytes,
             });

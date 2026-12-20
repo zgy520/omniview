@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, type ReactNode } from 'react';
+import { docClient } from '../services/docClient';
 
 /**
  * Explicit viewer host mode (EXP-08a, design §4.1). A viewer mounted in
@@ -19,6 +20,17 @@ export function useViewerHostMode(): ViewerHostMode {
 
 const previewDocIds = new Set<number>();
 const previewBodyFocused = new Set<number>();
+const viewPreviewDocs = new Map<string, number>();
+
+/** Aggregates active preview doc IDs across all mounted directory panes. */
+export function reportViewPreviewDoc(viewId: string, docId: number | null): void {
+  const prev = viewPreviewDocs.get(viewId) ?? null;
+  if (prev === docId) return;
+  if (docId === null) viewPreviewDocs.delete(viewId);
+  else viewPreviewDocs.set(viewId, docId);
+  const aggregated = [...new Set(viewPreviewDocs.values())];
+  void docClient.docSetActive(null, undefined, aggregated).catch(() => {});
+}
 
 export function markPreviewDoc(docId: number): void {
   previewDocIds.add(docId);

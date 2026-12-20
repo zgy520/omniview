@@ -6,11 +6,13 @@ use crate::commands::doc::request_id_belongs_to_window;
 use crate::state::{spawn_engine, AppState};
 use omniview_core::AppError;
 use omniview_engine::{
-    ExplorerLocations, ExplorerLookupArgs, ExplorerLookupResult, ExplorerSearchCancelArgs,
+    ExplorerFilterKind, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
+    ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSearchCancelArgs,
     ExplorerSearchStartArgs, ExplorerSearchStartResult, ExplorerSearchStepArgs,
     ExplorerSearchStepResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
-    ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs, ExplorerSnapshotWindow,
-    ExplorerSnapshotWindowArgs,
+    ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
+    ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs, ExplorerSnapshotWindow,
+    ExplorerSnapshotWindowArgs, ExplorerSortKey,
 };
 use tauri::State;
 
@@ -29,6 +31,7 @@ pub(crate) async fn explorer_locations(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn explorer_snapshot_open(
     window: tauri::Window,
     state: State<'_, AppState>,
@@ -38,6 +41,12 @@ pub(crate) async fn explorer_snapshot_open(
     request_id: u64,
     max_examined: Option<usize>,
     locale: Option<String>,
+    folders_only: Option<bool>,
+    sort_key: Option<ExplorerSortKey>,
+    sort_desc: Option<bool>,
+    filter_query: Option<String>,
+    filter_kind: Option<ExplorerFilterKind>,
+    show_hidden: Option<bool>,
 ) -> Result<ExplorerSnapshotMeta, AppError> {
     validate_request_id(window.label(), request_id)?;
     spawn_engine(&state, move |engine| {
@@ -48,24 +57,92 @@ pub(crate) async fn explorer_snapshot_open(
             request_id,
             max_examined,
             locale,
+            folders_only,
+            sort_key,
+            sort_desc,
+            filter_query,
+            filter_kind,
+            show_hidden,
         })
     })
     .await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn explorer_snapshot_window(
     state: State<'_, AppState>,
     snapshot_id: u64,
     offset: usize,
     limit: usize,
+    sort_key: Option<ExplorerSortKey>,
+    sort_desc: Option<bool>,
+    apply_sort: Option<bool>,
+    filter_query: Option<String>,
+    filter_kind: Option<ExplorerFilterKind>,
+    show_hidden: Option<bool>,
 ) -> Result<ExplorerSnapshotWindow, AppError> {
     spawn_engine(&state, move |engine| {
         engine.explorer_snapshot_window_args(ExplorerSnapshotWindowArgs {
             snapshot_id,
             offset,
             limit,
+            sort_key,
+            sort_desc,
+            apply_sort,
+            filter_query,
+            filter_kind,
+            show_hidden,
         })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn explorer_snapshot_resolve(
+    state: State<'_, AppState>,
+    snapshot_id: u64,
+    name: String,
+) -> Result<ExplorerLookupResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.explorer_snapshot_resolve_args(ExplorerSnapshotResolveArgs { snapshot_id, name })
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn explorer_snapshot_locate(
+    state: State<'_, AppState>,
+    snapshot_id: u64,
+    name: String,
+    sort_key: Option<ExplorerSortKey>,
+    sort_desc: Option<bool>,
+    filter_query: Option<String>,
+    filter_kind: Option<ExplorerFilterKind>,
+    show_hidden: Option<bool>,
+) -> Result<ExplorerLocateResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
+            snapshot_id,
+            name,
+            sort_key,
+            sort_desc,
+            filter_query,
+            filter_kind,
+            show_hidden,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn explorer_snapshot_revalidate(
+    state: State<'_, AppState>,
+    snapshot_id: u64,
+) -> Result<ExplorerRevalidateResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.explorer_snapshot_revalidate_args(ExplorerSnapshotRevalidateArgs { snapshot_id })
     })
     .await
 }

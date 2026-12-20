@@ -2481,6 +2481,28 @@ fn shortcut_overrides_survive_restart_and_reset() {
 }
 
 #[test]
+fn explorer_display_prefs_survive_restart() {
+    let root = std::env::temp_dir().join(format!("omniview_exp_prefs_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let key = "explorer.display_prefs";
+    let saved = serde_json::json!({
+        "global": { "viewMode": "grid", "density": "compact", "sortKey": "modified", "sortDesc": true, "showHidden": false },
+        "perDirectory": {}
+    });
+    let engine = new_engine(host.clone(), sink.clone()).unwrap();
+    engine.prefs_set(key, saved.clone()).unwrap();
+    drop(engine);
+    let engine = new_engine(host, sink).unwrap();
+    assert_eq!(engine.prefs_get(key).unwrap(), Some(saved));
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn home_favorites_survive_history_clear_and_restart() {
     let root = std::env::temp_dir().join(format!("omniview_favorites_{}", Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
@@ -5041,6 +5063,12 @@ fn bench_explorer_snapshot() {
                 request_id: 900_000 + run as u64,
                 max_examined: None,
                 locale: Some("en".into()),
+                folders_only: None,
+                sort_key: None,
+                sort_desc: None,
+                filter_query: None,
+                filter_kind: None,
+                show_hidden: None,
             })
             .expect("snapshot open");
         open_samples.push(ms(started));
@@ -5210,6 +5238,12 @@ fn bench_explorer_tasks() {
                 request_id: req,
                 max_examined: None,
                 locale: Some("en".into()),
+                folders_only: None,
+                sort_key: None,
+                sort_desc: None,
+                filter_query: None,
+                filter_kind: None,
+                show_hidden: None,
             })
             .expect("snapshot open")
     };

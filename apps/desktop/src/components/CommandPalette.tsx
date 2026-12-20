@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { IconSearch } from './Icons';
 import { useModalFocusTrap } from '../utils/focusTrap';
@@ -10,9 +10,13 @@ import {
   DISMISS_PRIORITY,
   registerDismissible,
 } from '../utils/shortcut';
-import { collectViewerCommands } from '../utils/commandRegistry';
+import { collectViewCommands, collectViewerCommands } from '../utils/commandRegistry';
 import { directoryDisplayName, directoryTabLabel, parentOfFileUri } from './explorer/directoryUri';
-import type { LoadedFileEntry } from './explorer/loadedFiles';
+import {
+  getLoadedFiles,
+  subscribeLoadedFiles,
+  type LoadedFileEntry,
+} from './explorer/loadedFiles';
 import {
   getViewportFitController,
   type ViewportFitAction,
@@ -123,7 +127,7 @@ function CommandPaletteDialog({
   recentDirectories = [],
   onSelectDirectoryTab,
   onOpenDirectory,
-  loadedFiles = [],
+  loadedFiles: loadedFilesProp,
   onLocateLoadedFile,
   onSelectTab,
   onCloseActiveTab,
@@ -158,6 +162,12 @@ function CommandPaletteDialog({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const storeLoadedFiles = useSyncExternalStore(subscribeLoadedFiles, getLoadedFiles);
+  const loadedFiles = useMemo(() => {
+    if (loadedFilesProp) return loadedFilesProp;
+    const openViewIds = new Set(directoryTabs.map((tab) => tab.viewId));
+    return storeLoadedFiles.filter((entry) => openViewIds.has(entry.viewId));
+  }, [directoryTabs, loadedFilesProp, storeLoadedFiles]);
   // Focus starts in the query box, Tab cycles inside, and closing returns
   // focus to whatever opened the palette.
   useModalFocusTrap(true, dialogRef, inputRef);
@@ -241,7 +251,58 @@ function CommandPaletteDialog({
         label: t('settings.title'),
         run: onOpenEntitlement,
       },
+      ...(onPreviousLocation
+        ? [
+            {
+              id: 'explorer.previous_location',
+              group: t('palette.group_actions'),
+              label: t('explorer.previous_location'),
+              keywords: 'previous location back explorer',
+              run: onPreviousLocation,
+            },
+          ]
+        : []),
+      ...(onReturnToSource
+        ? [
+            {
+              id: 'explorer.return_to_source',
+              group: t('palette.group_actions'),
+              label: t('explorer.return_to_source'),
+              keywords: 'return source folder directory explorer',
+              run: onReturnToSource,
+            },
+          ]
+        : []),
+      ...(onLocateInExplorer
+        ? [
+            {
+              id: 'explorer.locate',
+              group: t('palette.group_actions'),
+              label: t('explorer.locate'),
+              keywords: 'locate reveal folder directory explorer',
+              run: onLocateInExplorer,
+            },
+          ]
+        : []),
+      ...(activeDirectoryViewId
+        ? collectViewCommands(activeDirectoryViewId, 'mode:explorer').map((cmd) => ({
+            id: cmd.id,
+            group: t('palette.group_actions'),
+            label: cmd.label,
+            keywords: cmd.keywords ?? 'explorer folder directory',
+            run: cmd.run,
+          }))
+        : []),
     ];
+    const dedupedOut: PaletteItem[] = [];
+    const seenOutIds = new Set<string>();
+    for (const item of out) {
+      if (seenOutIds.has(item.id)) continue;
+      seenOutIds.add(item.id);
+      dedupedOut.push(item);
+    }
+    out.length = 0;
+    out.push(...dedupedOut);
     if (activeDocId !== null) {
       const viewerGroup = t('palette.group_viewer');
       const ctrl = getViewportFitController(activeDocId);
@@ -254,33 +315,6 @@ function CommandPaletteDialog({
           keywords: 'search find',
           run: ctrl.toggleFind,
         });
-      if (onPreviousLocation) {
-        out.push({
-          id: 'explorer.previous_location',
-          group: t('palette.group_actions'),
-          label: t('explorer.previous_location'),
-          keywords: 'previous location back explorer',
-          run: onPreviousLocation,
-        });
-      }
-      if (onReturnToSource) {
-        out.push({
-          id: 'explorer.return_to_source',
-          group: t('palette.group_actions'),
-          label: t('explorer.return_to_source'),
-          keywords: 'return source folder directory explorer',
-          run: onReturnToSource,
-        });
-      }
-      if (onLocateInExplorer) {
-        out.push({
-          id: 'explorer.locate',
-          group: t('palette.group_actions'),
-          label: t('explorer.locate'),
-          keywords: 'locate reveal folder directory explorer',
-          run: onLocateInExplorer,
-        });
-      }
       }
       if (ctrl?.zoomIn) {
         out.push({

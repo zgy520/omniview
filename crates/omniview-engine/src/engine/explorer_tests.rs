@@ -1,8 +1,8 @@
 use super::*;
 use crate::engine::kernel_tests_support::*;
 use omniview_core::{
-    DirScan, EventSink, FormFactor, PlatformHost, PlatformKind, PluginPolicy, ResourceHandle,
-    VfsEntry, VfsProvider,
+    DirChild, DirScan, EventSink, FormFactor, PlatformHost, PlatformKind, PluginPolicy,
+    ResourceHandle, ResourceKind, VfsEntry, VfsProvider,
 };
 use omniview_vfs::uri_from_local_path;
 use std::fs;
@@ -159,6 +159,12 @@ fn open_args(
         request_id,
         max_examined: max,
         locale: Some("en".into()),
+        folders_only: None,
+        sort_key: None,
+        sort_desc: None,
+        filter_query: None,
+        filter_kind: None,
+        show_hidden: None,
     }
 }
 
@@ -854,7 +860,20 @@ fn filter_advanced_conditions_and_hidden_visibility() {
     fs::write(dir.join("big-report.pdf"), vec![0u8; 2 * 1024 * 1024]).unwrap();
     fs::write(dir.join("small.pdf"), b"x").unwrap();
     fs::write(dir.join("photo.png"), vec![0u8; 3 * 1024 * 1024]).unwrap();
-    fs::write(dir.join(".hidden.txt"), b"x").unwrap();
+    let hidden_path = dir.join(".hidden.txt");
+    fs::write(&hidden_path, b"x").unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetFileAttributesW(name: *const u16, attrs: u32) -> i32;
+        }
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+        let wide: Vec<u16> = hidden_path.as_os_str().encode_wide().chain([0]).collect();
+        let ok = unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
+        assert_ne!(ok, 0, "failed to set Windows hidden attribute");
+    }
     let engine = make_engine(&root, None);
     let dir_uri = uri_from_local_path(&dir).unwrap();
     let meta = engine
@@ -968,15 +987,34 @@ fn exp13_thumbnail_route_snapshot_constrained_and_exif_first() {
     let window = engine
         .explorer_snapshot_window_args(window_args(meta.snapshot_id, 0, 10))
         .unwrap();
-    let index_of = |name: &str| window.items.iter().position(|i| i.name == name).unwrap();
+    let index_of = |name: &str| {
+        window
+            .items
+            .iter()
+            .find(|i| i.name == name)
+            .unwrap()
+            .item_index
+            .unwrap() as usize
+    };
+    let jpg_idx = index_of("d.jpg");
     let png = engine
         .read_explorer_thumbnail(meta.snapshot_id, index_of("a.png"))
         .unwrap();
     assert_eq!(png.mime, "image/png");
     let jpg = engine
-        .read_explorer_thumbnail(meta.snapshot_id, index_of("d.jpg"))
+        .read_explorer_thumbnail(meta.snapshot_id, jpg_idx)
         .unwrap();
     assert_eq!(jpg.bytes.as_ref(), thumb, "EXIF embedded thumb preferred");
+    // Re-sorting the snapshot never shifts item_index thumbnail resolution.
+    let mut desc_args = window_args(meta.snapshot_id, 0, 10);
+    desc_args.sort_desc = Some(true);
+    let desc_window = engine.explorer_snapshot_window_args(desc_args).unwrap();
+    assert_eq!(desc_window.items[0].name, "d.jpg");
+    let jpg_after_sort = engine
+        .read_explorer_thumbnail(meta.snapshot_id, jpg_idx)
+        .unwrap();
+    assert_eq!(jpg_after_sort.bytes.as_ref(), thumb);
+    assert_eq!(engine.explorer_io.counts(), (0, 0));
     // Text and PDF (no pdfium port in engine) fall back to format icon.
     assert!(engine
         .read_explorer_thumbnail(meta.snapshot_id, index_of("b.txt"))
@@ -1005,6 +1043,16 @@ fn exp17_recursive_search_bounded_incremental_skips_links() {
     // Directory link back to the root: must not be followed (cycle).
     #[cfg(unix)]
     std::os::unix::fs::symlink(&docs, docs.join("loop")).unwrap();
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(docs.join("loop"))
+            .arg(&docs)
+            .output()
+            .expect("mklink junction");
+        assert!(status.status.success(), "mklink /J failed: {status:?}");
+    }
     let engine = make_engine(&root, None);
     let root_uri = uri_from_local_path(&docs).unwrap();
     let started = engine
@@ -1056,6 +1104,8 @@ fn exp17_recursive_search_bounded_incremental_skips_links() {
         })
         .unwrap();
     assert!(step.done && step.cancelled && !step.complete);
+    #[cfg(windows)]
+    let _ = fs::remove_dir(docs.join("loop"));
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1189,47 +1239,576 @@ fn exp18_hung_search_occupies_only_search_bulkhead() {
 
 #[test]
 fn exp20_date_condition_and_unknown_pending() {
-    // Date grammar + unknown values are pending, never zero/epoch.
-    let item = |modified_at: Option<i64>, size_bytes: Option<u64>| ExplorerItem {
-        name: "a.txt".into(),
+    // Date grammar (Unix seconds, matching VfsEntry.modified_at) + unknown
+    // values never match and never fall back to literal filename search.
+    let item = |name: &str, modified_at: Option<i64>, size_bytes: Option<u64>| ExplorerItem {
+        name: name.into(),
         uri: None,
         kind: ResourceKind::File,
         is_link: false,
         size_bytes,
         modified_at,
         attrs: Default::default(),
+        item_index: None,
     };
-    // 2026-01-15T12:00:00Z
-    let jan15_noon = 1_768_478_400_000i64;
+    // 2026-01-15T12:00:00Z in Unix seconds
+    let jan15_noon = 1_768_478_400i64;
     assert_eq!(
-        condition_matches("modified:>2026-01-01", &item(Some(jan15_noon), None)),
+        condition_matches(
+            "modified:>2026-01-01",
+            &item("a.txt", Some(jan15_noon), None)
+        ),
         Some(true)
     );
     assert_eq!(
-        condition_matches("modified:<2026-01-01", &item(Some(jan15_noon), None)),
+        condition_matches(
+            "modified:<2026-01-01",
+            &item("a.txt", Some(jan15_noon), None)
+        ),
         Some(false)
     );
     assert_eq!(
-        condition_matches("modified:=2026-01-15", &item(Some(jan15_noon), None)),
+        condition_matches(
+            "modified:=2026-01-15",
+            &item("a.txt", Some(jan15_noon), None)
+        ),
         Some(true)
     );
     assert_eq!(
-        condition_matches("date:>=2026-01-15", &item(Some(jan15_noon), None)),
+        condition_matches(
+            "modified:>2026-01-15",
+            &item("a.txt", Some(jan15_noon), None)
+        ),
+        Some(false)
+    );
+    assert_eq!(
+        condition_matches("date:>=2026-01-15", &item("a.txt", Some(jan15_noon), None)),
         Some(true)
     );
-    // Unknown modified/size: pending (None), not epoch/zero matches.
+    // Unknown modified/size: Some(false), never falling back to literal match.
     assert_eq!(
-        condition_matches("modified:<2026-01-01", &item(None, None)),
+        condition_matches("modified:<2026-01-01", &item("a.txt", None, None)),
+        Some(false)
+    );
+    assert_eq!(
+        condition_matches("size:=0", &item("size:=0", None, None)),
+        Some(false)
+    );
+    assert!(!filter_matches(
+        "size:=0",
+        ExplorerFilterKind::All,
+        true,
+        &item("size:=0", None, None)
+    ));
+    assert!(!filter_matches(
+        "modified:<2026-01-01",
+        ExplorerFilterKind::All,
+        true,
+        &item("modified:<2026-01-01", None, None)
+    ));
+    assert_eq!(
+        condition_matches("size:=0", &item("a.txt", None, Some(0))),
+        Some(true)
+    );
+    // Invalid dates stay literal tokens (return None).
+    assert_eq!(
+        condition_matches(
+            "modified:>2026-13-40",
+            &item("a.txt", Some(jan15_noon), None)
+        ),
         None
     );
-    assert_eq!(condition_matches("size:=0", &item(None, None)), None);
+
+    // Real local filesystem file uses Unix seconds from LocalFsProvider.
+    let root = std::env::temp_dir().join(format!("omniview_exp20_real_{}", Uuid::new_v4()));
+    let dir = root.join("real");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("now.txt"), b"hello").unwrap();
+    let engine = make_engine(&root, None);
+    let dir_uri = uri_from_local_path(&dir).unwrap();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args(dir_uri.as_str(), "view-exp20-real", 2001, None))
+        .unwrap();
+    let query_names = |query: &str| {
+        let mut args = window_args(meta.snapshot_id, 0, 10);
+        args.filter_query = Some(query.to_string());
+        engine
+            .explorer_snapshot_window_args(args)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(query_names("modified:>=2020-01-01"), vec!["now.txt"]);
+    assert!(query_names("modified:<2000-01-01").is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn slice3_compiled_filter_and_filter_only_fast_path() {
+    let item = |name: &str, size_bytes: Option<u64>, modified_at: Option<i64>| ExplorerItem {
+        name: name.into(),
+        uri: None,
+        kind: ResourceKind::File,
+        is_link: false,
+        size_bytes,
+        modified_at,
+        attrs: Default::default(),
+        item_index: None,
+    };
+
+    let cases = [
+        (
+            "ext:rs",
+            ExplorerFilterKind::All,
+            true,
+            item("main.RS", Some(10), None),
+            true,
+        ),
+        (
+            "ext:png,jpg",
+            ExplorerFilterKind::All,
+            true,
+            item("photo.JPEG", Some(10), None),
+            false,
+        ),
+        (
+            "*.md",
+            ExplorerFilterKind::All,
+            true,
+            item("README.md", Some(10), None),
+            true,
+        ),
+        (
+            "\"size:=0\"",
+            ExplorerFilterKind::All,
+            true,
+            item("size:=0", None, None),
+            true,
+        ),
+        (
+            "size:=0",
+            ExplorerFilterKind::All,
+            true,
+            item("size:=0", None, None),
+            false,
+        ),
+        (
+            "modified:<2026-01-01",
+            ExplorerFilterKind::All,
+            true,
+            item("a.txt", Some(10), None),
+            false,
+        ),
+    ];
+    for (query, kind, show_hidden, it, expected) in cases {
+        let compiled = CompiledFilter::compile(query, kind, show_hidden);
+        assert_eq!(
+            compiled.matches(&it),
+            expected,
+            "compiled mismatch for {query}"
+        );
+        assert_eq!(
+            filter_matches(query, kind, show_hidden, &it),
+            expected,
+            "filter_matches mismatch for {query}"
+        );
+    }
+
+    // Filter-only fast path on Stable snapshot preserves sort order and restores on clear.
+    let root = std::env::temp_dir().join(format!("omniview_slice3_fast_{}", Uuid::new_v4()));
+    let dir = root.join("d");
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["alpha.txt", "beta.rs", "gamma.txt", "delta.md"] {
+        fs::write(dir.join(name), name.as_bytes()).unwrap();
+    }
+    let engine = make_engine(&root, None);
+    let dir_uri = uri_from_local_path(&dir).unwrap();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args(dir_uri.as_str(), "view-s3-fast", 3001, None))
+        .unwrap();
+    let mut sort_args = window_args(meta.snapshot_id, 0, 10);
+    sort_args.apply_sort = Some(true);
+    sort_args.sort_key = Some(ExplorerSortKey::Name);
+    sort_args.sort_desc = Some(true);
+    let initial = engine.explorer_snapshot_window_args(sort_args).unwrap();
+    assert_eq!(initial.sort_state, ExplorerSortState::Stable);
+    let all_names: Vec<_> = initial.items.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(
-        condition_matches("size:=0", &item(None, Some(0))),
-        Some(true)
+        all_names,
+        vec!["gamma.txt", "delta.md", "beta.rs", "alpha.txt"]
     );
-    // Invalid dates stay literal tokens.
+
+    let mut filtered_args = window_args(meta.snapshot_id, 0, 10);
+    filtered_args.filter_query = Some("ext:txt".into());
+    let filtered = engine.explorer_snapshot_window_args(filtered_args).unwrap();
+    assert_eq!(filtered.view_total, 2);
     assert_eq!(
-        condition_matches("modified:>2026-13-40", &item(Some(jan15_noon), None)),
-        None
+        filtered
+            .items
+            .iter()
+            .map(|i| i.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["gamma.txt", "alpha.txt"]
     );
+
+    let mut cleared_args = window_args(meta.snapshot_id, 0, 10);
+    cleared_args.filter_query = Some(String::new());
+    let cleared = engine.explorer_snapshot_window_args(cleared_args).unwrap();
+    assert_eq!(cleared.view_total, 4);
+    assert_eq!(
+        cleared
+            .items
+            .iter()
+            .map(|i| i.name.as_str())
+            .collect::<Vec<_>>(),
+        all_names
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn slice3_folders_only_and_budget_early_stop() {
+    let root = std::env::temp_dir().join(format!("omniview_slice3_fo_{}", Uuid::new_v4()));
+    let dir = root.join("mixed");
+    fs::create_dir_all(dir.join("dir_a")).unwrap();
+    fs::create_dir_all(dir.join("dir_b")).unwrap();
+    fs::write(dir.join("file1.txt"), b"1").unwrap();
+    fs::write(dir.join("file2.txt"), b"2").unwrap();
+    let engine = make_engine(&root, None);
+    let dir_uri = uri_from_local_path(&dir).unwrap();
+    let mut args = open_args(dir_uri.as_str(), "view-s3-fo", 3002, None);
+    args.folders_only = Some(true);
+    let meta = engine.explorer_snapshot_open_args(args).unwrap();
+    assert_eq!(meta.total_known, 2);
+    let win = engine
+        .explorer_snapshot_window_args(window_args(meta.snapshot_id, 0, 10))
+        .unwrap();
+    let mut names: Vec<_> = win.items.iter().map(|i| i.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, vec!["dir_a", "dir_b"]);
+    let _ = fs::remove_dir_all(&root);
+
+    // Budget early stop: provider counts how many times callback is invoked.
+    struct CountingBigProvider {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl VfsProvider for CountingBigProvider {
+        fn scheme(&self) -> &'static str {
+            "countbig"
+        }
+        fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError> {
+            Ok(VfsEntry {
+                uri: uri.clone(),
+                parent_uri: None,
+                name: "big".into(),
+                kind: ResourceKind::Directory,
+                size_bytes: None,
+                modified_at: None,
+                attrs: Default::default(),
+                is_link: false,
+            })
+        }
+        fn list_dir(&self, _dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError> {
+            Ok(Vec::new())
+        }
+        fn scan_dir(
+            &self,
+            _dir_uri: &ResourceUri,
+            max_children: usize,
+            cancel: &CancelToken,
+            visit: &mut dyn FnMut(DirChild<'_>),
+        ) -> Result<DirScan, AppError> {
+            let limit = max_children.min(200_000);
+            let long_suffix = "x".repeat(120);
+            for i in 0..limit {
+                if cancel.is_cancelled() {
+                    return Err(AppError::internal("cancelled"));
+                }
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let name = format!("item_{i:06}_{long_suffix}.txt");
+                visit(DirChild {
+                    name: &name,
+                    kind: ResourceKind::File,
+                    is_link: false,
+                    size_bytes: Some(1),
+                    modified_at: None,
+                    attrs: Default::default(),
+                });
+            }
+            Ok(DirScan {
+                truncated: false,
+                skipped: 0,
+                examined: limit as u64,
+            })
+        }
+        fn open_read(&self, _uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
+            Err(AppError::internal("unsupported countbig"))
+        }
+    }
+    struct CountHost {
+        root: PathBuf,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl PlatformHost for CountHost {
+        fn platform_kind(&self) -> PlatformKind {
+            PlatformKind::Linux
+        }
+        fn form_factor(&self) -> FormFactor {
+            FormFactor::Desktop
+        }
+        fn plugin_policy(&self) -> PluginPolicy {
+            PluginPolicy::DynamicDownload
+        }
+        fn device_id(&self) -> &str {
+            "count-device"
+        }
+        fn app_data_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            uri_from_local_path(&self.root.join("data"))
+        }
+        fn cache_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            uri_from_local_path(&self.root.join("cache"))
+        }
+        fn plugin_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            uri_from_local_path(&self.root.join("plugins"))
+        }
+        fn log_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            uri_from_local_path(&self.root.join("logs"))
+        }
+        fn system_locale(&self) -> Option<String> {
+            Some("en".into())
+        }
+        fn secure_store_get(&self, _key: &str) -> Result<Option<String>, AppError> {
+            Ok(None)
+        }
+        fn secure_store_set(&self, _key: &str, _value: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn register_platform_vfs_providers(&self) -> Vec<Box<dyn VfsProvider>> {
+            vec![Box::new(CountingBigProvider {
+                calls: Arc::clone(&self.calls),
+            })]
+        }
+    }
+    let root2 = std::env::temp_dir().join(format!("omniview_slice3_bgt_{}", Uuid::new_v4()));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let host: Arc<dyn PlatformHost> = Arc::new(CountHost {
+        root: root2.clone(),
+        calls: Arc::clone(&calls),
+    });
+    let engine2 = OmniViewEngine::builder(host, Arc::new(NullSink))
+        .unwrap()
+        .register_provider(Arc::new(MockProvider))
+        .build();
+    let meta = engine2
+        .explorer_snapshot_open_args(open_args(
+            "countbig://root/",
+            "view-s3-bgt",
+            3003,
+            Some(200_000),
+        ))
+        .unwrap();
+    assert_eq!(meta.status, ExplorerSnapshotStatus::Truncated);
+    let visited = calls.load(Ordering::SeqCst);
+    assert!(
+        visited < 200_000,
+        "expected early stop before 200k, got {visited}"
+    );
+    let _ = fs::remove_dir_all(&root2);
+}
+
+#[test]
+fn slice3_exif_thumbnail_ff_fill_and_big_endian_short() {
+    // Minimal JPEG with 0xFF fill bytes, standalone 0x01 marker (TEM), then APP1 EXIF
+    // using big-endian TIFF ("MM") with SHORT (type 3) thumbnail offset & length.
+    let thumb = vec![0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0xFF, 0xD9];
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"MM");
+    tiff.extend_from_slice(&42u16.to_be_bytes());
+    tiff.extend_from_slice(&8u32.to_be_bytes()); // IFD0 offset
+                                                 // IFD0: 0 entries, next IFD = 14
+    tiff.extend_from_slice(&0u16.to_be_bytes());
+    tiff.extend_from_slice(&14u32.to_be_bytes());
+    // IFD1 at offset 14: 2 entries (0x0201 offset SHORT, 0x0202 length SHORT)
+    let thumb_offset = (14 + 2 + 24 + 4) as u16;
+    let thumb_len = thumb.len() as u16;
+    tiff.extend_from_slice(&2u16.to_be_bytes());
+    // Tag 0x0201, type SHORT (3), count 1, value in upper 2 bytes of BE 4-byte field
+    tiff.extend_from_slice(&0x0201u16.to_be_bytes());
+    tiff.extend_from_slice(&3u16.to_be_bytes());
+    tiff.extend_from_slice(&1u32.to_be_bytes());
+    tiff.extend_from_slice(&thumb_offset.to_be_bytes());
+    tiff.extend_from_slice(&0u16.to_be_bytes());
+    // Tag 0x0202, type SHORT (3), count 1, value in upper 2 bytes
+    tiff.extend_from_slice(&0x0202u16.to_be_bytes());
+    tiff.extend_from_slice(&3u16.to_be_bytes());
+    tiff.extend_from_slice(&1u32.to_be_bytes());
+    tiff.extend_from_slice(&thumb_len.to_be_bytes());
+    tiff.extend_from_slice(&0u16.to_be_bytes());
+    tiff.extend_from_slice(&0u32.to_be_bytes()); // next IFD
+    assert_eq!(tiff.len(), thumb_offset as usize);
+    tiff.extend_from_slice(&thumb);
+
+    let mut app1 = Vec::new();
+    app1.extend_from_slice(b"Exif\0\0");
+    app1.extend_from_slice(&tiff);
+    let app1_len = (app1.len() + 2) as u16;
+
+    let mut jpeg = Vec::new();
+    jpeg.extend_from_slice(&[0xFF, 0xD8]); // SOI
+    jpeg.extend_from_slice(&[0xFF, 0xFF, 0x01]); // fill + standalone TEM
+    jpeg.extend_from_slice(&[0xFF, 0xFF, 0xE1]); // fill + APP1
+    jpeg.extend_from_slice(&app1_len.to_be_bytes());
+    jpeg.extend_from_slice(&app1);
+    jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02]); // SOS
+
+    assert_eq!(extract_exif_thumbnail(&jpeg), Some(thumb));
+}
+
+#[test]
+fn slice3_search_cancel_stops_in_scan_and_cleans_up() {
+    let root = std::env::temp_dir().join(format!("omniview_slice3_sc_{}", Uuid::new_v4()));
+    let entered = Arc::new(AtomicBool::new(false));
+    let cancelled_seen = Arc::new(AtomicBool::new(false));
+
+    struct SlowSearchProvider {
+        entered: Arc<AtomicBool>,
+        cancelled_seen: Arc<AtomicBool>,
+    }
+    impl VfsProvider for SlowSearchProvider {
+        fn scheme(&self) -> &'static str {
+            "slowsrch"
+        }
+        fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError> {
+            Ok(VfsEntry {
+                uri: uri.clone(),
+                parent_uri: None,
+                name: "s".into(),
+                kind: ResourceKind::Directory,
+                size_bytes: None,
+                modified_at: None,
+                attrs: Default::default(),
+                is_link: false,
+            })
+        }
+        fn list_dir(&self, _dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError> {
+            Ok(Vec::new())
+        }
+        fn scan_dir(
+            &self,
+            _dir_uri: &ResourceUri,
+            _max_children: usize,
+            cancel: &CancelToken,
+            _visit: &mut dyn FnMut(DirChild<'_>),
+        ) -> Result<DirScan, AppError> {
+            self.entered.store(true, Ordering::SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if cancel.is_cancelled() {
+                    self.cancelled_seen.store(true, Ordering::SeqCst);
+                    return Err(AppError::internal("cancelled"));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(DirScan {
+                truncated: false,
+                skipped: 0,
+                examined: 0,
+            })
+        }
+        fn open_read(&self, _uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
+            Err(AppError::internal("unsupported slowsrch"))
+        }
+    }
+    struct SrchHost {
+        root: PathBuf,
+        entered: Arc<AtomicBool>,
+        cancelled_seen: Arc<AtomicBool>,
+    }
+    impl PlatformHost for SrchHost {
+        fn platform_kind(&self) -> PlatformKind {
+            PlatformKind::Linux
+        }
+        fn form_factor(&self) -> FormFactor {
+            FormFactor::Desktop
+        }
+        fn plugin_policy(&self) -> PluginPolicy {
+            PluginPolicy::DynamicDownload
+        }
+        fn device_id(&self) -> &str {
+            "srch-device"
+        }
+        fn app_data_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            uri_from_local_path(&self.root.join("data"))
+        }
+        fn cache_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            uri_from_local_path(&self.root.join("cache"))
+        }
+        fn plugin_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            uri_from_local_path(&self.root.join("plugins"))
+        }
+        fn log_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            uri_from_local_path(&self.root.join("logs"))
+        }
+        fn system_locale(&self) -> Option<String> {
+            Some("en".into())
+        }
+        fn secure_store_get(&self, _key: &str) -> Result<Option<String>, AppError> {
+            Ok(None)
+        }
+        fn secure_store_set(&self, _key: &str, _value: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn register_platform_vfs_providers(&self) -> Vec<Box<dyn VfsProvider>> {
+            vec![Box::new(SlowSearchProvider {
+                entered: Arc::clone(&self.entered),
+                cancelled_seen: Arc::clone(&self.cancelled_seen),
+            })]
+        }
+    }
+
+    let host: Arc<dyn PlatformHost> = Arc::new(SrchHost {
+        root: root.clone(),
+        entered: Arc::clone(&entered),
+        cancelled_seen: Arc::clone(&cancelled_seen),
+    });
+    let engine = Arc::new(
+        OmniViewEngine::builder(host, Arc::new(NullSink))
+            .unwrap()
+            .register_provider(Arc::new(MockProvider))
+            .build(),
+    );
+    let started = engine
+        .explorer_search_start_args(ExplorerSearchStartArgs {
+            root_uri: "slowsrch://root/".into(),
+            query: "foo".into(),
+        })
+        .unwrap();
+    let e2 = Arc::clone(&engine);
+    let sid = started.search_id;
+    let handle = std::thread::spawn(move || {
+        e2.explorer_search_step_args(ExplorerSearchStepArgs { search_id: sid })
+    });
+    let wait_deadline = Instant::now() + Duration::from_secs(5);
+    while !entered.load(Ordering::SeqCst) && Instant::now() < wait_deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(entered.load(Ordering::SeqCst));
+    engine
+        .explorer_search_cancel_args(ExplorerSearchCancelArgs { search_id: sid })
+        .unwrap();
+    let step_res = handle.join().unwrap();
+    assert!(
+        step_res.is_err() || {
+            let r = step_res.unwrap();
+            r.cancelled && r.done
+        }
+    );
+    assert!(cancelled_seen.load(Ordering::SeqCst));
+    let state = engine.explorer.lock().unwrap_or_else(|p| p.into_inner());
+    assert!(!state.search_cancels.contains_key(&sid));
+    assert!(!state.cancelled_searches.contains(&sid));
+    drop(state);
+    let _ = fs::remove_dir_all(&root);
 }

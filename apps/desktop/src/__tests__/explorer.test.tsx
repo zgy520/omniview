@@ -208,7 +208,7 @@ describe('EXP-02 ExplorerView and tab strip', () => {
         },
         {
           name: longName, uri: 'file:///D:/docs/long.txt', kind: 'file', is_link: false,
-          size_bytes: 12, modified_at: 1700000000000, attrs: { ...attrs, hidden: true },
+          size_bytes: 12, modified_at: 1700000000, attrs: { ...attrs, hidden: true },
         },
       ],
     });
@@ -738,6 +738,169 @@ describe('EXP-08a reselection preview', () => {
     await waitFor(() =>
       expect(screen.getByTestId('explorer-preview').className).not.toContain('absolute'),
     );
+    vi.restoreAllMocks();
+  });
+
+  it('formats Unix-second modified_at as the real year (not 1970) and cancels in-flight snapshotOpen', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const attrs = { hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false };
+    let resolveOpen!: (val: { requestId: number; meta: import('../generated/core').ExplorerSnapshotMeta }) => void;
+    let firstRequestId: number | undefined;
+    const cancelSpy = vi.spyOn(explorerClient, 'cancel').mockResolvedValue();
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
+    vi.spyOn(explorerClient, 'snapshotOpen').mockImplementation((args) => {
+      firstRequestId = args.requestId;
+      return new Promise((resolve) => {
+        resolveOpen = resolve;
+      });
+    });
+    vi.spyOn(explorerClient, 'snapshotClose').mockResolvedValue();
+    vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
+      snapshot_id: 42, offset: 0, total_known: 1, view_total: 1, status: 'complete', sort_state: 'stable',
+      items: [{ name: 'real.txt', uri: 'file:///D:/a/real.txt', kind: 'file', is_link: false, size_bytes: 12, modified_at: 1700000000, attrs }],
+    });
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-cancel-test"
+          uri="file:///D:/a/"
+          locale="en"
+          onNavigate={() => {}}
+          onOpenDocument={() => {}}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(firstRequestId).toBeGreaterThan(0));
+    unmount();
+    expect(cancelSpy).toHaveBeenCalledWith(firstRequestId);
+    resolveOpen({
+      requestId: firstRequestId!,
+      meta: {
+        snapshot_id: 42, uri: 'file:///D:/a/', status: 'complete',
+        total_known: 1, examined: 1, skipped: 0, can_continue: false, bytes_estimate: 0,
+        view_total: 1, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+      },
+    });
+
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 99,
+      meta: {
+        snapshot_id: 43, uri: 'file:///D:/a/', status: 'complete',
+        total_known: 1, examined: 1, skipped: 0, can_continue: false, bytes_estimate: 0,
+        view_total: 1, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+      },
+    });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-date-test"
+          uri="file:///D:/a/"
+          locale="en"
+          onNavigate={() => {}}
+          onOpenDocument={() => {}}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findAllByText('real.txt');
+    expect(screen.getByText(/2023/)).toBeTruthy();
+    expect(screen.queryByText(/1970/)).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it('Slice 2: split focus, Alt+P preview toggle, zoomed scrollToIndex, and CommandPalette explorer commands', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const attrs = { hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false };
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 50, uri: 'file:///D:/s2/', status: 'complete',
+        total_known: 2, examined: 2, skipped: 0, can_continue: false, bytes_estimate: 0,
+        view_total: 2, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
+      snapshot_id: 50, offset: 0, total_known: 2, view_total: 2, status: 'complete', sort_state: 'stable',
+      items: [
+        { name: 'a.txt', uri: 'file:///D:/s2/a.txt', kind: 'file', is_link: false, size_bytes: 10, modified_at: 1700000000, attrs, item_index: 0 },
+        { name: 'b.png', uri: 'file:///D:/s2/b.png', kind: 'file', is_link: false, size_bytes: 20, modified_at: 1700000000, attrs, item_index: 1 },
+      ],
+    });
+    const { getActiveKeyMode } = await import('../utils/shortcut');
+    const { unmount: unmountUnfocused } = render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-s2-unfocused"
+          uri="file:///D:/s2/"
+          locale="en"
+          isFocusedPane={false}
+          onNavigate={() => {}}
+          onOpenDocument={() => {}}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findAllByText('a.txt');
+    expect(getActiveKeyMode()).toBeNull();
+    unmountUnfocused();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-s2-focused"
+          uri="file:///D:/s2/"
+          locale="en"
+          isFocusedPane={true}
+          onNavigate={() => {}}
+          onOpenDocument={() => {}}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findAllByText('a.txt');
+    expect(getActiveKeyMode()?.viewId).toBe('dir-s2-focused');
+
+    // Alt+P toggles preview pane visibility.
+    expect(screen.getByTestId('explorer-preview')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'p', altKey: true, bubbles: true });
+    await waitFor(() => expect(screen.queryByTestId('explorer-preview')).toBeNull());
+    fireEvent.keyDown(window, { key: 'p', altKey: true, bubbles: true });
+    await waitFor(() => expect(screen.getByTestId('explorer-preview')).toBeTruthy());
+
+    // Sidebar toggle works.
+    expect(screen.getByTestId('explorer-toggle-sidebar').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByTestId('explorer-toggle-sidebar'));
+    expect(screen.getByTestId('explorer-toggle-sidebar').getAttribute('aria-pressed')).toBe('false');
+
+    // Zoom updates data-explorer-zoom and keeps keyboard focus working.
+    fireEvent.keyDown(window, { key: '+', ctrlKey: true, bubbles: true });
+    fireEvent.keyDown(window, { key: '+', ctrlKey: true, bubbles: true });
+    await waitFor(() =>
+      expect(Number(document.querySelector('[data-explorer-zoom]')?.getAttribute('data-explorer-zoom'))).toBeGreaterThan(1),
+    );
+
+    // CommandPalette exposes explorer commands even when activeDocId is null.
+    const { CommandPalette } = await import('../components/CommandPalette');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <CommandPalette
+          open={true}
+          onClose={() => {}}
+          tabs={[]}
+          activeDocId={null}
+          recentFiles={[]}
+          themeIds={['system']}
+          onPickFile={() => {}}
+          onSelectTab={() => {}}
+          onOpenRecent={() => {}}
+          onSetTheme={() => {}}
+          onChangeLocale={() => {}}
+          onOpenEntitlement={() => {}}
+          activeDirectoryViewId="dir-s2-focused"
+          onPreviousLocation={() => {}}
+        />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText('Previous Location')).toBeTruthy();
+    expect(screen.getAllByText('Filter').length).toBeGreaterThanOrEqual(2);
     vi.restoreAllMocks();
   });
 });
