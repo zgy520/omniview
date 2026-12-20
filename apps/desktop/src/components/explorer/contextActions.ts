@@ -11,7 +11,8 @@ export type ExplorerContextActionId =
   | 'reveal'
   | 'copy_name'
   | 'copy_path'
-  | 'properties';
+  | 'properties'
+  | 'collect';
 
 export interface ExplorerContextAction {
   id: ExplorerContextActionId;
@@ -32,6 +33,7 @@ export function buildExplorerContextActions(input: {
     // the bare path never enters frontend state.
     { id: 'copy_path', labelKey: 'explorer.copy_system_path', enabled: single },
     { id: 'properties', labelKey: 'explorer.properties', enabled: single },
+    { id: 'collect', labelKey: 'explorer.collect_add', enabled: any },
   ];
 }
 

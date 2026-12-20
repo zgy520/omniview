@@ -1559,6 +1559,12 @@
     "preview_unpin": "Unpin",
     "preview_pinned": "Pinned",
     "preview_pinned_changed": "Pinned file changed; back to first screen",
-    "compare_selected": "Compare selected"
+    "compare_selected": "Compare selected",
+    "collect_add": "Add to temporary collection",
+    "collection": "Collection ({count})",
+    "collection_clear": "Clear",
+    "collection_empty": "Empty — right-click files to add",
+    "collection_missing": "Missing",
+    "collection_remove": "Remove from collection"
   }
 }

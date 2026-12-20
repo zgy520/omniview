@@ -1559,6 +1559,12 @@
     "preview_unpin": "解除固定",
     "preview_pinned": "已固定",
     "preview_pinned_changed": "固定檔案已變更，已回到首屏",
-    "compare_selected": "對比所選"
+    "compare_selected": "對比所選",
+    "collect_add": "加入臨時集合",
+    "collection": "臨時集合（{count}）",
+    "collection_clear": "清空",
+    "collection_empty": "集合為空，右鍵檔案可加入",
+    "collection_missing": "已失效",
+    "collection_remove": "從集合移除"
   }
 }

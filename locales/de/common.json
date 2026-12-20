@@ -1559,6 +1559,12 @@
     "preview_unpin": "Lösen",
     "preview_pinned": "Angeheftet",
     "preview_pinned_changed": "Angeheftete Datei geändert; zurück zum Anfang",
-    "compare_selected": "Auswahl vergleichen"
+    "compare_selected": "Auswahl vergleichen",
+    "collect_add": "Zur temporären Sammlung",
+    "collection": "Sammlung ({count})",
+    "collection_clear": "Leeren",
+    "collection_empty": "Leer — per Rechtsklick hinzufügen",
+    "collection_missing": "Fehlt",
+    "collection_remove": "Aus Sammlung entfernen"
   }
 }

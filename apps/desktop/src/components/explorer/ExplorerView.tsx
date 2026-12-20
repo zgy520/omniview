@@ -20,6 +20,15 @@ import { buildExplorerThumbUrl } from '../../services/assets';
 import { systemClient } from '../../services/systemClient';
 import { compareModeFor, type CompareMode, type CompareTarget } from './compare';
 import {
+  addToCollection,
+  clearCollection,
+  getCollection,
+  removeFromCollection,
+  setCollectionStatus,
+  subscribeCollection,
+  type CollectionEntry,
+} from './collection';
+import {
   buildExplorerContextActions,
   summarizeSelection,
   type ExplorerContextActionId,
@@ -178,6 +187,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const pinnedPreviewRef = useRef(pinnedPreview);
   pinnedPreviewRef.current = pinnedPreview;
   const [pinnedNotice, setPinnedNotice] = useState(false);
+  const collection = useSyncExternalStore(subscribeCollection, getCollection);
+  const [collectionOpen, setCollectionOpen] = useState(false);
   const columnSeqRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [sortKey, setSortKey] = useState<ExplorerSortKey>('name');
@@ -1315,14 +1326,30 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           if (itemUri) await systemClient.copySystemPath(itemUri).catch(() => {});
           break;
         }
+        case 'collect': {
+          const names = [...stateRef.current.selection.keys];
+          const toAdd: { uri: string; name: string; dirUri: string }[] = [];
+          for (const name of names.length > 0 ? names : [item.name]) {
+            const itemUri = await resolveItemUri({ name } as ExplorerItem);
+            if (itemUri) toAdd.push({ uri: itemUri, name, dirUri: uri });
+          }
+          addToCollection(toAdd);
+          break;
+        }
         case 'properties':
           // Metadata only — never creates a document session.
           setPropertiesItem(item);
           break;
       }
     },
-    [openItem, resolveItemUri],
+    [openItem, resolveItemUri, uri],
   );
+
+  const verifyCollectionEntry = useCallback(async (entry: CollectionEntry) => {
+    const found = await explorerClient.lookup(entry.dirUri, entry.name).catch(() => null);
+    setCollectionStatus(entry.uri, found?.found ? 'ok' : 'missing');
+    return found?.found ?? false;
+  }, []);
 
   const onItemContextMenu = (
     index: number,
@@ -2081,6 +2108,23 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               {t('explorer.compare_selected')}
             </button>
           )}
+          <button
+            type="button"
+            aria-pressed={collectionOpen}
+            data-testid="explorer-collection-toggle"
+            onClick={() => {
+              const next = !collectionOpen;
+              setCollectionOpen(next);
+              if (next) {
+                for (const entry of getCollection()) {
+                  void verifyCollectionEntry(entry);
+                }
+              }
+            }}
+            className="ov-btn-ghost shrink-0"
+          >
+            {t('explorer.collection', { count: collection.length })}
+          </button>
           {meta && (
             <span className="shrink-0 text-[var(--ov-muted)]">
               {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
@@ -2710,6 +2754,108 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           </div>
         )}
       </section>
+      {collectionOpen && (
+        <div
+          role="dialog"
+          aria-label={t('explorer.collection', { count: collection.length })}
+          data-testid="explorer-collection"
+          className="ov-popover fixed end-4 top-16 z-40 flex max-h-[70vh] w-80 flex-col gap-1 overflow-y-auto rounded-xl p-2 text-xs"
+        >
+          <div className="flex min-w-0 items-center justify-between gap-2 px-1">
+            <span className="font-medium">
+              {t('explorer.collection', { count: collection.length })}
+            </span>
+            <span className="flex shrink-0 gap-1">
+              <button
+                type="button"
+                data-testid="explorer-collection-clear"
+                disabled={collection.length === 0}
+                onClick={() => clearCollection()}
+                className="ov-btn-ghost disabled:opacity-40"
+              >
+                {t('explorer.collection_clear')}
+              </button>
+              <button
+                type="button"
+                aria-label={t('explorer.split_cancel')}
+                onClick={() => setCollectionOpen(false)}
+                className="rounded px-1 hover:bg-[var(--ov-popover-hover)]"
+              >
+                ×
+              </button>
+            </span>
+          </div>
+          {collection.length === 0 ? (
+            <div className="px-2 py-3 text-[var(--ov-muted)]">
+              {t('explorer.collection_empty')}
+            </div>
+          ) : (
+            collection.map((entry) => (
+              <div
+                key={entry.uri}
+                data-testid="explorer-collection-entry"
+                className="flex min-w-0 items-center gap-1 rounded px-1 py-0.5 hover:bg-[var(--ov-popover-hover)]"
+              >
+                <button
+                  type="button"
+                  title={entry.name}
+                  onClick={() => {
+                    void explorerClient
+                      .lookup(entry.dirUri, entry.name)
+                      .then((found) => {
+                        if (found.item) {
+                          setCollectionStatus(entry.uri, 'ok');
+                          setPinnedPreview(null);
+                          pinnedPreviewRef.current = null;
+                          schedulePreview(
+                            { ...found.item, uri: entry.uri },
+                            true,
+                          );
+                        } else {
+                          setCollectionStatus(entry.uri, 'missing');
+                        }
+                      })
+                      .catch(() => setCollectionStatus(entry.uri, 'missing'));
+                  }}
+                  className="min-w-0 flex-1 truncate text-start"
+                >
+                  {entry.name}
+                  {entry.status === 'missing' &&
+                    ` · ${t('explorer.collection_missing')}`}
+                </button>
+                {entry.status === 'missing' && (
+                  <button
+                    type="button"
+                    data-testid="explorer-collection-retry"
+                    onClick={() => void verifyCollectionEntry(entry)}
+                    className="ov-btn-ghost shrink-0"
+                  >
+                    {t('explorer.retry')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="explorer-collection-open"
+                  disabled={entry.status === 'missing'}
+                  onClick={() => void onOpenDocument(entry.uri, { viewId, uri })}
+                  className="ov-btn-ghost shrink-0 disabled:opacity-40"
+                >
+                  {t('explorer.action_open')}
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('explorer.collection_remove')}
+                  data-testid="explorer-collection-remove"
+                  onClick={() => removeFromCollection(entry.uri)}
+                  className="shrink-0 rounded px-1 text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)]"
+                >
+                  ×
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      )}
       {contextMenu && (
         <div
           role="menu"

@@ -1559,6 +1559,12 @@
     "preview_unpin": "固定解除",
     "preview_pinned": "固定中",
     "preview_pinned_changed": "固定ファイルが変更され、先頭に戻りました",
-    "compare_selected": "選択を比較"
+    "compare_selected": "選択を比較",
+    "collect_add": "一時コレクションに追加",
+    "collection": "コレクション（{count}）",
+    "collection_clear": "クリア",
+    "collection_empty": "空です。右クリックで追加",
+    "collection_missing": "見つかりません",
+    "collection_remove": "コレクションから削除"
   }
 }

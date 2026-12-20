@@ -456,7 +456,7 @@ describe('EXP-14 multi-select and context actions', () => {
     });
     const single = buildExplorerContextActions({ selectedCount: 1 });
     expect(single.map((a) => a.id)).toEqual([
-      'open', 'reveal', 'copy_name', 'copy_path', 'properties',
+      'open', 'reveal', 'copy_name', 'copy_path', 'properties', 'collect',
     ]);
     expect(single.every((a) => a.enabled)).toBe(true);
     const multi = buildExplorerContextActions({ selectedCount: 3 });
@@ -556,5 +556,67 @@ describe('EXP-15 pinned preview and compare', () => {
     await vi.waitFor(() =>
       expect(screen.getByTestId('explorer-preview').textContent).toContain('b.txt'),
     );
+  });
+});
+
+import {
+  addToCollection,
+  clearCollection,
+  getCollection,
+  removeFromCollection,
+  setCollectionStatus,
+} from '../components/explorer/collection';
+
+describe('EXP-16 temporary collection', () => {
+  beforeEach(() => {
+    clearCollection();
+    clearExplorerSessions(null, () => {});
+    vi.restoreAllMocks();
+  });
+
+  it('dedupes, marks missing, removes and clears without touching sources', () => {
+    expect(
+      addToCollection([
+        { uri: 'file:///a/x.txt', name: 'x.txt', dirUri: 'file:///a/' },
+        { uri: 'file:///a/x.txt', name: 'x.txt', dirUri: 'file:///a/' },
+        { uri: 'file:///b/y.txt', name: 'y.txt', dirUri: 'file:///b/' },
+      ]),
+    ).toBe(2);
+    setCollectionStatus('file:///b/y.txt', 'missing');
+    expect(getCollection().map((e) => e.status)).toEqual(['unknown', 'missing']);
+    removeFromCollection('file:///b/y.txt');
+    expect(getCollection()).toHaveLength(1);
+    clearCollection();
+    expect(getCollection()).toEqual([]);
+  });
+
+  it('collect from context menu, panel previews/opens, missing is visible', async () => {
+    mockDirs({ 'file:///docs/': ['a.txt'] });
+    const onOpenDocument = vi.fn();
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-collect"
+          uri="file:///docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={onOpenDocument}
+        />
+      </I18nextProvider>,
+    );
+    const row = (await screen.findAllByTestId('explorer-item'))[0];
+    fireEvent.contextMenu(row, { clientX: 5, clientY: 5 });
+    fireEvent.click(await screen.findByTestId('explorer-context-collect'));
+    await vi.waitFor(() => expect(getCollection()).toHaveLength(1));
+    fireEvent.click(screen.getByTestId('explorer-collection-toggle'));
+    expect(await screen.findByTestId('explorer-collection-entry')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('explorer-collection-open'));
+    expect(onOpenDocument).toHaveBeenCalledWith(
+      'file:///docs/a.txt',
+      expect.objectContaining({ viewId: 'dir-collect' }),
+    );
+    fireEvent.click(screen.getByTestId('explorer-collection-clear'));
+    expect(getCollection()).toEqual([]);
   });
 });

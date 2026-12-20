@@ -1559,6 +1559,12 @@
     "preview_unpin": "Désépingler",
     "preview_pinned": "Épinglé",
     "preview_pinned_changed": "Fichier épinglé modifié ; retour au début",
-    "compare_selected": "Comparer la sélection"
+    "compare_selected": "Comparer la sélection",
+    "collect_add": "Ajouter à la collection temporaire",
+    "collection": "Collection ({count})",
+    "collection_clear": "Tout effacer",
+    "collection_empty": "Vide — clic droit pour ajouter",
+    "collection_missing": "Introuvable",
+    "collection_remove": "Retirer de la collection"
   }
 }

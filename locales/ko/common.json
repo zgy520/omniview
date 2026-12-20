@@ -1559,6 +1559,12 @@
     "preview_unpin": "고정 해제",
     "preview_pinned": "고정됨",
     "preview_pinned_changed": "고정 파일이 변경되어 첫 화면으로 돌아갔습니다",
-    "compare_selected": "선택 비교"
+    "compare_selected": "선택 비교",
+    "collect_add": "임시 모음에 추가",
+    "collection": "모음 ({count})",
+    "collection_clear": "비우기",
+    "collection_empty": "비어 있음 — 우클릭으로 추가",
+    "collection_missing": "없음",
+    "collection_remove": "모음에서 제거"
   }
 }
