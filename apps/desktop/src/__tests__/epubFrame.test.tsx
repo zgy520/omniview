@@ -1,6 +1,6 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { EpubViewer } from '../components/EpubViewer';
 import {
@@ -121,10 +121,24 @@ function stageFrame(): HTMLIFrameElement {
   return frameScreen.getByTestId('epub-stage-frame') as HTMLIFrameElement;
 }
 
+const originalUserAgent = navigator.userAgent;
+
 describe('EPUB book frames', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    // Pin the Windows WebView2 origin form (QA-05) for the *.localhost URLs.
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      configurable: true,
+    });
     useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(navigator, 'userAgent', {
+      value: originalUserAgent,
+      configurable: true,
+    });
   });
 
   it('keeps book markup, publisher styles and resources inside a sandboxed, script-less frame', async () => {

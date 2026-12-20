@@ -90,6 +90,78 @@ def check_pdfium_pins() -> list[str]:
     )
 
 
+# Extensions the engine opens as first-class documents and that the installer
+# must therefore register as file associations (QA-06). RAW extensions are
+# parsed from the engine source so the two lists cannot drift apart.
+REQUIRED_ASSOCIATION_EXTS = frozenset(
+    {
+        "pdf",
+        "epub",
+        "docx",
+        "xlsx",
+        "xls",
+        "ods",
+        "pptx",
+        "png",
+        "jpg",
+        "jpeg",
+        "webp",
+        "gif",
+        "bmp",
+        "ico",
+        "tif",
+        "tiff",
+        "svg",
+        "avif",
+        "psd",
+        "psb",
+        "txt",
+        "log",
+        "md",
+        "markdown",
+        "json",
+        "jsonl",
+        "ndjson",
+        "csv",
+        "tsv",
+        "xml",
+        "yaml",
+        "yml",
+        "toml",
+        "ini",
+    }
+)
+
+
+def check_file_association_values(conf: dict, raw_source: str) -> list[str]:
+    errors = []
+    associations = conf.get("bundle", {}).get("fileAssociations", [])
+    declared: set[str] = set()
+    for entry in associations:
+        for ext in entry.get("ext", []):
+            if ext in declared:
+                errors.append(f"Duplicate file association extension: {ext}")
+            declared.add(ext)
+    raw_match = re.search(
+        r"pub const RAW_EXTENSIONS: &\[&str\] = &\[(.*?)\];", raw_source, re.DOTALL
+    )
+    raw_exts = set(re.findall(r'"([a-z0-9]+)"', raw_match.group(1))) if raw_match else set()
+    if not raw_exts:
+        errors.append("RAW_EXTENSIONS not found in raw_preview.rs")
+    for ext in sorted((REQUIRED_ASSOCIATION_EXTS | raw_exts) - declared):
+        errors.append(f"Engine-supported extension missing from file associations: {ext}")
+    return errors
+
+
+def check_file_associations() -> list[str]:
+    return check_file_association_values(
+        json.loads(
+            (ROOT / "apps/desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8")
+        ),
+        (ROOT / "crates/omniview-viewer-image/src/raw_preview.rs").read_text(encoding="utf-8"),
+    )
+
+
 MIGRATION_FILE_RE = re.compile(r"V(\d{3})__([a-z0-9_]+)\.sql")
 MIGRATION_INCLUDE_RE = re.compile(
     r'\bconst\s+([A-Z0-9_]+)\s*:\s*&str\s*=\s*include_str!\(\s*"\.\./migrations/([^"]+)"\s*\)\s*;'
@@ -455,6 +527,7 @@ def main() -> int:
     failures.extend(check_i18n_key_usage())
     failures.extend(check_frontend_antipatterns())
     failures.extend(check_pdfium_pins())
+    failures.extend(check_file_associations())
     failures.extend(check_migration_registry())
     if failures:
         for f in failures:

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildEpubChapterPartUrl } from '../services/assets';
 import { docClient } from '../services/docClient';
 import { EpubChapterPartUnavailableError, epubClient } from '../services/epubClient';
@@ -53,8 +53,23 @@ function textResponse(body: string, status = 200): Response {
   return new Response(body, { status });
 }
 
+const originalUserAgent = navigator.userAgent;
+
 describe('epubClient chapter transport (ADR-006)', () => {
+  beforeEach(() => {
+    // Pin the Windows WebView2 origin form (QA-05): on macOS/Linux the same
+    // URLs use the omniview-epub:// scheme instead of *.localhost.
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      configurable: true,
+    });
+  });
+
   afterEach(() => {
+    Object.defineProperty(navigator, 'userAgent', {
+      value: originalUserAgent,
+      configurable: true,
+    });
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
