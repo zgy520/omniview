@@ -1554,6 +1554,11 @@
     "properties": "属性",
     "selected_known_size": "已知大小 {size}",
     "selected_unknown_size": "{count} 项大小未知",
-    "size_unknown": "未知"
+    "size_unknown": "未知",
+    "preview_pin": "固定预览",
+    "preview_unpin": "解固定",
+    "preview_pinned": "已固定",
+    "preview_pinned_changed": "固定文件已变化，已回到首屏",
+    "compare_selected": "对比所选"
   }
 }

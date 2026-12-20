@@ -1554,6 +1554,11 @@
     "properties": "Eigenschaften",
     "selected_known_size": "bekannte Größe {size}",
     "selected_unknown_size": "{count} Größe unbekannt",
-    "size_unknown": "Unbekannt"
+    "size_unknown": "Unbekannt",
+    "preview_pin": "Vorschau anheften",
+    "preview_unpin": "Lösen",
+    "preview_pinned": "Angeheftet",
+    "preview_pinned_changed": "Angeheftete Datei geändert; zurück zum Anfang",
+    "compare_selected": "Auswahl vergleichen"
   }
 }

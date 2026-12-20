@@ -497,3 +497,64 @@ describe('EXP-14 multi-select and context actions', () => {
     expect(docOpen.mock.calls.length).toBe(opensBefore);
   });
 });
+
+import { compareModeFor, requestTextDiff, takeTextDiff } from '../components/explorer/compare';
+
+describe('EXP-15 pinned preview and compare', () => {
+  beforeEach(() => {
+    clearExplorerSessions(null, () => {});
+    vi.restoreAllMocks();
+  });
+
+  it('compare routing: text diff, image compare, side by side, exactly two', () => {
+    expect(compareModeFor(['a.txt', 'b.md'])).toBe('text_diff');
+    expect(compareModeFor(['a.png', 'b.jpg'])).toBe('image_compare');
+    expect(compareModeFor(['a.pdf', 'b.epub'])).toBe('side_by_side');
+    expect(compareModeFor(['a.txt'])).toBeNull();
+    expect(compareModeFor(['a.txt', 'b.txt', 'c.txt'])).toBeNull();
+    requestTextDiff('file:///a.txt', 'file:///b.txt', 'b.txt');
+    expect(takeTextDiff('file:///other.txt')).toBeNull();
+    expect(takeTextDiff('file:///a.txt')).toEqual({
+      rightUri: 'file:///b.txt',
+      rightTitle: 'b.txt',
+    });
+    expect(takeTextDiff('file:///a.txt')).toBeNull();
+  });
+
+  it('pinned preview stays while selection moves; unpin follows', async () => {
+    mockDirs({ 'file:///docs/': ['a.txt', 'b.txt'] });
+    vi.spyOn(docClient, 'docOpen').mockImplementation(async (uri: string) => ({
+      ...makeDoc(99, uri),
+      viewer_kind: 'unknown-kind',
+    }) as never);
+    vi.spyOn(docClient, 'docClose').mockResolvedValue(undefined as never);
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-pin"
+          uri="file:///docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+          onCompareSelected={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const rows = await screen.findAllByTestId('explorer-item');
+    fireEvent.click(rows.find((el) => el.textContent?.includes('a.txt'))!);
+    const pin = await screen.findByTestId('explorer-pin-preview');
+    fireEvent.click(pin);
+    expect(screen.getByTestId('explorer-preview').textContent).toContain('Pinned');
+    // Selection moves to b.txt; preview stays on a.txt.
+    fireEvent.click(
+      screen.getAllByTestId('explorer-item').find((el) => el.textContent?.includes('b.txt'))!,
+    );
+    expect(screen.getByTestId('explorer-preview').textContent).toContain('a.txt');
+    // Unpin follows current selection.
+    fireEvent.click(screen.getByTestId('explorer-pin-preview'));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('explorer-preview').textContent).toContain('b.txt'),
+    );
+  });
+});

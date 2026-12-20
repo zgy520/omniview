@@ -1554,6 +1554,11 @@
     "properties": "プロパティ",
     "selected_known_size": "既知サイズ {size}",
     "selected_unknown_size": "{count} 件サイズ不明",
-    "size_unknown": "不明"
+    "size_unknown": "不明",
+    "preview_pin": "プレビューを固定",
+    "preview_unpin": "固定解除",
+    "preview_pinned": "固定中",
+    "preview_pinned_changed": "固定ファイルが変更され、先頭に戻りました",
+    "compare_selected": "選択を比較"
   }
 }

@@ -58,6 +58,7 @@ import {
   subscribeLoadedFiles,
 } from './components/explorer/loadedFiles';
 import { noteFormalOpen } from './components/explorer/previewLimiter';
+import { requestTextDiff } from './components/explorer/compare';
 import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
@@ -3041,6 +3042,31 @@ export function App() {
       lockedRootUri={tab.lockedRootUri ?? null}
       onOpenDirectory={(uri) => openDirectoryTab(uri)}
       onOpenInSplit={(uri) => setSplitChooserUri(uri)}
+      onCompareSelected={async (mode, targets) => {
+        // EXP-15: reuse already-open instances; never overwrite the
+        // existing reading scene of other tabs.
+        const [left, right] = targets;
+        if (mode === 'text_diff') {
+          requestTextDiff(left.uri, right.uri, right.name);
+          await handleOpenUri(left.uri);
+          return;
+        }
+        await handleOpenUri(left.uri);
+        const existingRight = useAppStore
+          .getState()
+          .tabs.find((tb) => tb.uri === right.uri && !isPreviewTab(tb));
+        if (existingRight) {
+          useAppStore.getState().setSecondaryDoc(existingRight.doc_id);
+          return;
+        }
+        await openUriInternal(right.uri, {});
+        const openedRight = useAppStore
+          .getState()
+          .tabs.find((tb) => tb.uri === right.uri && !isPreviewTab(tb));
+        if (openedRight) {
+          useAppStore.getState().setSecondaryDoc(openedRight.doc_id);
+        }
+      }}
       locateKey={locateRequest?.viewId === tab.viewId ? locateRequest.key : null}
       locateSeq={locateRequest?.viewId === tab.viewId ? locateRequest.seq : 0}
       onOpenBackground={(uri, kind) => {

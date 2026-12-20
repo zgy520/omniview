@@ -1554,6 +1554,11 @@
     "properties": "Propriétés",
     "selected_known_size": "taille connue {size}",
     "selected_unknown_size": "{count} taille inconnue",
-    "size_unknown": "Inconnue"
+    "size_unknown": "Inconnue",
+    "preview_pin": "Épingler l’aperçu",
+    "preview_unpin": "Désépingler",
+    "preview_pinned": "Épinglé",
+    "preview_pinned_changed": "Fichier épinglé modifié ; retour au début",
+    "compare_selected": "Comparer la sélection"
   }
 }

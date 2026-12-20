@@ -57,6 +57,9 @@ export interface CachedExplorerSession {
   tier: ExplorerSourceTier;
   authorization: AuthorizationState;
   savedAt: number;
+  /** EXP-15 pinned preview record: reopen by position key on return;
+   *  generation mismatch returns to first screen with a notice. */
+  pinnedPreview?: { name: string; generation: string } | null;
 }
 
 export type RestoreDecision =

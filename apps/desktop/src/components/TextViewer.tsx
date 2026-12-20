@@ -53,6 +53,7 @@ import { CodeOutlinePanel, type CodeOutlineStatus } from './text/CodeOutlinePane
 import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { CsvTableView } from './text/CsvTableView';
 import { TextDiffPicker, TextDiffView, type DiffTarget } from './text/TextDiffView';
+import { subscribeTextDiff, takeTextDiff } from './explorer/compare';
 import { useCsvWindow } from './text/useCsvWindow';
 import { DocumentPropertiesModal } from './DocumentPropertiesModal';
 import { ExportExcerptDialog } from './text/ExportExcerptDialog';
@@ -267,6 +268,17 @@ export function TextViewer({
     setDiffTarget(null);
     setDiffPickerOpen(false);
   }, [tab.doc_id]);
+  // EXP-15: explorer compare request for this document as the left side.
+  useEffect(() => {
+    const consume = () => {
+      const pending = takeTextDiff(tab.uri);
+      if (pending) {
+        setDiffTarget({ uri: pending.rightUri, title: pending.rightTitle });
+      }
+    };
+    consume();
+    return subscribeTextDiff(consume);
+  }, [tab.uri]);
   const pickDiffFile = useCallback(async () => {
     const uri = await engineClient.pickFileUri().catch(() => null);
     if (!uri) return;

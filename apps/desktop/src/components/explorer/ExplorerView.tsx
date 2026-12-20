@@ -18,6 +18,7 @@ import { requestPreviewOpen } from './previewLimiter';
 import { explorerClient } from '../../services/explorerClient';
 import { buildExplorerThumbUrl } from '../../services/assets';
 import { systemClient } from '../../services/systemClient';
+import { compareModeFor, type CompareMode, type CompareTarget } from './compare';
 import {
   buildExplorerContextActions,
   summarizeSelection,
@@ -115,6 +116,8 @@ export interface ExplorerViewProps {
   /** explorer.locate: position key to select once loaded. */
   /** EXP-12: open this directory in a split pane (chooser in shell). */
   onOpenInSplit?: (uri: string) => void;
+  /** EXP-15: compare exactly two selected files. */
+  onCompareSelected?: (mode: CompareMode, targets: [CompareTarget, CompareTarget]) => void;
   locateKey?: string | null;
   locateSeq?: number;
 }
@@ -144,7 +147,7 @@ function formatModified(epochMs: number | null, locale: string): string {
  * Breadcrumbs + locations only: address text input stays closed per the
  * EXP-01 review until EXP-04 re-examines native input cost.
  */
-export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, lockedRootUri, locateKey, locateSeq }: ExplorerViewProps) {
+export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, onCompareSelected, lockedRootUri, locateKey, locateSeq }: ExplorerViewProps) {
   const { t } = useTranslation('common');
   const [meta, setMeta] = useState<ExplorerSnapshotMeta | null>(null);
   const [locations, setLocations] = useState<ExplorerLocations>({ locations: [], volumes: [], volume_generation: 0 });
@@ -167,6 +170,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     index: number;
   } | null>(null);
   const [propertiesItem, setPropertiesItem] = useState<ExplorerItem | null>(null);
+  // EXP-15 pinned preview: selection and preview may differ.
+  const [pinnedPreview, setPinnedPreview] = useState<{
+    name: string;
+    generation: string;
+  } | null>(null);
+  const pinnedPreviewRef = useRef(pinnedPreview);
+  pinnedPreviewRef.current = pinnedPreview;
+  const [pinnedNotice, setPinnedNotice] = useState(false);
   const columnSeqRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [sortKey, setSortKey] = useState<ExplorerSortKey>('name');
@@ -644,6 +655,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   /** Arrow reselection debounces 100ms; a click requests immediately. */
   const schedulePreview = useCallback(
     (item: ExplorerItem | null, immediate: boolean) => {
+      // EXP-15: while pinned, reselection moves only the list selection.
+      if (
+        pinnedPreviewRef.current &&
+        item &&
+        item.name !== pinnedPreviewRef.current.name
+      ) {
+        return;
+      }
       if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
       if (!item) {
         setPreviewItem(null);
@@ -708,7 +727,39 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (cached.focusZone === 'filter') filterInputRef.current?.focus();
       else scrollRef.current?.focus();
       const focusItem = itemAt(cached.focusIndex);
-      if (focusItem) schedulePreview(focusItem, true);
+      if (cached.pinnedPreview) {
+        // EXP-15: reopen the pinned preview by record; a changed
+        // content generation returns to the first screen with a notice
+        // (no temporary position is migrated across versions).
+        setPinnedPreview(cached.pinnedPreview);
+        pinnedPreviewRef.current = cached.pinnedPreview;
+        const located = await explorerClient
+          .snapshotLocate(cached.snapshotId, cached.pinnedPreview.name, {
+            sortKey: cached.sortKey,
+            sortDesc: cached.sortDesc,
+            filterQuery: '',
+            filterKind: 'all',
+          })
+          .catch(() => null);
+        if (located?.index !== null && located?.index !== undefined) {
+          await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
+          const pinnedItem = itemAt(located.index);
+          if (pinnedItem) {
+            const generation = `${pinnedItem.name}|${pinnedItem.size_bytes ?? ''}|${pinnedItem.modified_at ?? ''}`;
+            if (generation !== cached.pinnedPreview.generation) {
+              setPinnedNotice(true);
+              setPinnedPreview({ name: pinnedItem.name, generation });
+              pinnedPreviewRef.current = { name: pinnedItem.name, generation };
+            }
+            schedulePreview(pinnedItem, true);
+          }
+        } else {
+          setPinnedNotice(true);
+          setPinnedPreview(null);
+          pinnedPreviewRef.current = null;
+          if (focusItem) schedulePreview(focusItem, true);
+        }
+      } else if (focusItem) schedulePreview(focusItem, true);
       // Name-restore time, reported separately from skeleton time.
       setRestoreMs(performance.now() - started);
     },
@@ -933,6 +984,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             tier: sourceTier(uri),
             authorization: authRef.current,
             savedAt: Date.now(),
+            pinnedPreview: pinnedPreviewRef.current,
           },
           (evicted) => {
             void explorerClient.snapshotClose(evicted.snapshotId).catch(() => {});
@@ -1287,6 +1339,19 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
     setContextMenu({ x: e.clientX, y: e.clientY, item, index });
   };
+
+  const compareSelected = useCallback(async () => {
+    const names = [...stateRef.current.selection.keys];
+    const mode = compareModeFor(names);
+    if (!mode || !onCompareSelected) return;
+    const targets: CompareTarget[] = [];
+    for (const name of names) {
+      const itemUri = await resolveItemUri({ name } as ExplorerItem);
+      if (!itemUri) return;
+      targets.push({ uri: itemUri, name });
+    }
+    onCompareSelected(mode, targets as [CompareTarget, CompareTarget]);
+  }, [onCompareSelected, resolveItemUri]);
 
   const knownItems = new Map<string, ExplorerItem>();
   for (const chunk of cacheRef.current.values()) {
@@ -2006,6 +2071,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               {t('explorer.open_in_split')}
             </button>
           )}
+          {onCompareSelected && selection.keys.size === 2 && (
+            <button
+              type="button"
+              data-testid="explorer-compare-selected"
+              onClick={() => void compareSelected()}
+              className="ov-btn-ghost shrink-0"
+            >
+              {t('explorer.compare_selected')}
+            </button>
+          )}
           {meta && (
             <span className="shrink-0 text-[var(--ov-muted)]">
               {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
@@ -2511,7 +2586,36 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             <div className="flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5 text-xs">
               <span className="min-w-0 flex-1 truncate font-medium" title={previewItem.name}>
                 {previewItem.name}
+                {pinnedPreview?.name === previewItem.name &&
+                  ` · ${t('explorer.preview_pinned')}`}
               </span>
+              <button
+                type="button"
+                aria-pressed={pinnedPreview?.name === previewItem.name}
+                data-testid="explorer-pin-preview"
+                onClick={() => {
+                  if (pinnedPreview?.name === previewItem.name) {
+                    setPinnedPreview(null);
+                    pinnedPreviewRef.current = null;
+                    // Unpin: follow the current selection again.
+                    const current = itemAt(stateRef.current.focusIndex);
+                    if (current && current.name !== previewItem.name) {
+                      schedulePreview(current, true);
+                    }
+                  } else {
+                    const generation = `${previewItem.name}|${previewItem.size_bytes ?? ''}|${previewItem.modified_at ?? ''}`;
+                    setPinnedPreview({ name: previewItem.name, generation });
+                    pinnedPreviewRef.current = { name: previewItem.name, generation };
+                  }
+                }}
+                className="ov-btn-ghost shrink-0"
+              >
+                {t(
+                  pinnedPreview?.name === previewItem.name
+                    ? 'explorer.preview_unpin'
+                    : 'explorer.preview_pin',
+                )}
+              </button>
               <button
                 type="button"
                 aria-label={t(previewZoomed ? 'explorer.preview_restore' : 'explorer.preview_zoom')}
@@ -2532,6 +2636,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 {t('explorer.preview_open')}
               </button>
             </div>
+            {pinnedNotice && (
+              <div role="status" className="flex items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
+                <span>{t('explorer.preview_pinned_changed')}</span>
+                <button type="button" onClick={() => setPinnedNotice(false)} className="ov-btn-ghost">
+                  {t('explorer.split_cancel')}
+                </button>
+              </div>
+            )}
             <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               {previewStatus === 'placeholder' ? (
                 <div role="status" className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
