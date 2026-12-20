@@ -167,8 +167,10 @@ fn inflate(
         pages: Vec::new(),
         len: 0,
     };
-    let mut buf = vec![0; BLOCK];
     let status = 'pages: loop {
+        // Decode straight into the retained page; copying each 64 KiB page
+        // out of a scratch buffer doubled the memory traffic at the cap.
+        let mut page = vec![0; BLOCK];
         let mut filled = 0;
         let mut end = None;
         while filled < BLOCK {
@@ -176,7 +178,7 @@ fn inflate(
             // from an over-budget stream without retaining another page.
             let want =
                 (BLOCK - filled).min(budget.load(Ordering::Acquire).saturating_sub(filled).max(1));
-            match decoder.read(&mut buf[filled..filled + want]) {
+            match decoder.read(&mut page[filled..filled + want]) {
                 Ok(0) => end = Some(GzipStatus::Complete),
                 Ok(n) => filled += n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -197,7 +199,8 @@ fn inflate(
         let keep = filled.min(available);
         data.len += keep;
         if keep > 0 {
-            data.pages.push(Box::from(&buf[..keep]));
+            page.truncate(keep);
+            data.pages.push(page.into_boxed_slice());
         }
         if data.pages.len() == 1 && !crate::provider::looks_like_text(&data.pages[0]) {
             return Err(AppError::unsupported_format());
@@ -244,6 +247,7 @@ impl ResourceHandle for CrSource {
             pos: 0,
             start: 0,
             block: Vec::new(),
+            loaded: false,
         }))
     }
     fn status_capabilities(&self) -> ResourceStatusCapabilities {
@@ -266,6 +270,7 @@ impl ResourceHandle for CrSource {
                 pos: 0,
                 start: 0,
                 block: Vec::new(),
+                loaded: false,
             }),
             obs,
         ))
@@ -278,6 +283,10 @@ struct CrReader {
     pos: u64,
     start: u64,
     block: Vec<u8>,
+    /// `block` holds the converted bytes for `start..start + block.len()`;
+    /// a short block means EOF inside it, so reads at/past its end must not
+    /// reload it from the inner reader on every call.
+    loaded: bool,
 }
 
 impl Seek for CrReader {
@@ -299,7 +308,7 @@ impl Read for CrReader {
         // CRLF later than the detection sample never becomes two line breaks.
         let offset = (self.pos % BLOCK as u64) as usize;
         let start = self.pos - offset as u64;
-        if self.start != start || self.block.len() <= offset {
+        if !self.loaded || self.start != start {
             self.inner.seek(SeekFrom::Start(start))?;
             self.block.clear();
             let width = if self.mode.is_utf16() { 2 } else { 1 };
@@ -307,18 +316,34 @@ impl Read for CrReader {
                 .by_ref()
                 .take((BLOCK + width) as u64)
                 .read_to_end(&mut self.block)?;
+            // Convert only CR units not followed by LF (a later CRLF stays
+            // one break). Locate CR bytes with memchr instead of scanning
+            // every byte/unit: a pure-CR log index was ~20x the LF cost.
             let cr = self.mode.cr_pair();
             let lf = self.mode.lf_pair();
-            for at in (0..self.block.len().min(BLOCK)).step_by(width) {
-                let next = at + width;
-                if self.block.get(at..next) == Some(&cr[..width])
-                    && self.block.get(next..next + width) != Some(&lf[..width])
+            let limit = self.block.len().min(BLOCK);
+            let mut from = 0;
+            while let Some(rel) = memchr::memchr(b'\r', &self.block[from..limit]) {
+                let at = from + rel;
+                // Unit start holding this CR byte; other code units that
+                // merely contain a 0x0D byte fail the pair check below.
+                let unit = if width == 1 {
+                    at
+                } else if cr[0] == b'\r' {
+                    at & !1
+                } else {
+                    at.saturating_sub(1) & !1
+                };
+                if self.block.get(unit..unit + width) == Some(&cr[..width])
+                    && self.block.get(unit + width..unit + 2 * width) != Some(&lf[..width])
                 {
-                    self.block[at..next].copy_from_slice(&lf[..width]);
+                    self.block[unit..unit + width].copy_from_slice(&lf[..width]);
                 }
+                from = at + 1;
             }
             self.block.truncate(BLOCK);
             self.start = start;
+            self.loaded = true;
         }
         let Some(mut bytes) = self.block.get(offset..) else {
             return Ok(0);
@@ -385,6 +410,7 @@ mod tests {
                 block: vec![],
                 start: 0,
                 pos: 0,
+                loaded: false,
             };
             for at in (BLOCK - 3..expected.len()).rev() {
                 reader.seek(SeekFrom::Start(at as u64)).unwrap();
@@ -393,5 +419,83 @@ mod tests {
                 assert_eq!(byte[0], expected[at]);
             }
         }
+    }
+
+    #[test]
+    fn cr_conversion_skips_code_units_merely_containing_a_cr_byte() {
+        // U+0D0A / U+0D41 contain a 0x0D byte but are not CR; only the real
+        // CR units convert, in both UTF-16 orders.
+        for (mode, encode) in [
+            (NewlineMode::Utf16Le, u16::to_le_bytes as fn(u16) -> [u8; 2]),
+            (NewlineMode::Utf16Be, u16::to_be_bytes as fn(u16) -> [u8; 2]),
+        ] {
+            let units = [0x0d0au16, 0x000d, 0x0d41, 0x000d, 0x000a, 0x000d];
+            let input: Vec<u8> = units.iter().flat_map(|u| encode(*u)).collect();
+            let mut reader = CrReader {
+                inner: Box::new(Cursor::new(input)),
+                mode,
+                block: vec![],
+                start: 0,
+                pos: 0,
+                loaded: false,
+            };
+            let mut out = Vec::new();
+            reader.read_to_end(&mut out).unwrap();
+            let got: Vec<u16> = out
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| match mode {
+                    NewlineMode::Utf16Be => u16::from_be_bytes(*b),
+                    _ => u16::from_le_bytes(*b),
+                })
+                .collect();
+            // CR -> LF, CRLF pair untouched, trailing CR -> LF.
+            assert_eq!(got, [0x0d0a, 0x000a, 0x0d41, 0x000d, 0x000a, 0x000a]);
+        }
+    }
+
+    #[test]
+    fn cr_reader_eof_reads_do_not_reload_the_last_block() {
+        struct Counting {
+            inner: Cursor<Vec<u8>>,
+            reads: Arc<AtomicUsize>,
+        }
+        impl Read for Counting {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads.fetch_add(1, Ordering::AcqRel);
+                self.inner.read(buf)
+            }
+        }
+        impl Seek for Counting {
+            fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+                self.inner.seek(from)
+            }
+        }
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut reader = CrReader {
+            inner: Box::new(Counting {
+                inner: Cursor::new(b"a\rb\r".to_vec()),
+                reads: Arc::clone(&reads),
+            }),
+            mode: NewlineMode::Byte,
+            block: vec![],
+            start: 0,
+            pos: 0,
+            loaded: false,
+        };
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"a\nb\n");
+        let after_eof = reads.load(Ordering::Acquire);
+        for _ in 0..8 {
+            let mut byte = [0];
+            assert_eq!(reader.read(&mut byte).unwrap(), 0);
+        }
+        reader.seek(SeekFrom::Start(100)).unwrap();
+        let mut byte = [0];
+        assert_eq!(reader.read(&mut byte).unwrap(), 0);
+        // EOF reads in the loaded block never touch the inner reader again.
+        assert_eq!(reads.load(Ordering::Acquire), after_eof);
     }
 }
