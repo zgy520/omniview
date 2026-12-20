@@ -26,7 +26,28 @@ def flatten_dict(obj: dict, prefix: str = "") -> dict[str, str]:
 
 
 def extract_vars(template: str) -> set[str]:
-    return set(ICU_VAR_RE.findall(template))
+    # ICU MessageFormat quoting: '' is a literal apostrophe and '{...}' is a
+    # quoted literal, so a placeholder inside single quotes is NOT substituted
+    # at render time. Strip quoted segments before extracting variables so a
+    # translation like "'{action}'" is caught as a vars mismatch instead of
+    # shipping the raw placeholder. A lone apostrophe before ordinary text
+    # (French "l'utilisateur") is literal and starts no quote.
+    out: list[str] = []
+    i = 0
+    while i < len(template):
+        ch = template[i]
+        if ch == "'":
+            if template[i + 1 : i + 2] == "'":
+                out.append("'")
+                i += 2
+                continue
+            if template[i + 1 : i + 2] in ("{", "}", "#", "|"):
+                end = template.find("'", i + 1)
+                i = len(template) if end == -1 else end + 1
+                continue
+        out.append(ch)
+        i += 1
+    return set(ICU_VAR_RE.findall("".join(out)))
 
 
 def check_pdfium_pin_values(fetch_source: str, descriptor_source: str) -> list[str]:

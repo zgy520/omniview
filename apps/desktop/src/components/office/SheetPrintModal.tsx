@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
 import { printReaderArticle } from '../../utils/readerPrint';
+import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { colIndexToLetters } from './officeHelpers';
 import type { NormalizedSelection } from './spreadsheetCache';
@@ -44,6 +45,8 @@ export function SheetPrintModal({
   const [colOffset, setColOffset] = useState(0);
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(open, dialogRef);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -120,6 +123,7 @@ export function SheetPrintModal({
 
   return (
     <div
+      ref={dialogRef}
       data-testid="sheet-print-modal"
       role="dialog"
       aria-modal="true"
@@ -181,6 +185,7 @@ export function SheetPrintModal({
             <button
               type="button"
               data-testid="sheet-print-close"
+              aria-label={t('properties.close')}
               onClick={onClose}
               className="ov-btn-ghost px-2 py-1"
             >

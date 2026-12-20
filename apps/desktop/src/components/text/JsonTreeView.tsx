@@ -1306,7 +1306,7 @@ export function JsonTreeView({
                       than the window so they stay reachable without scrolling to the row end. */}
                   <span
                     data-testid={`json-actions-${row.path}`}
-                    className="sticky end-0 ms-2 inline-flex shrink-0 items-center gap-1 rounded bg-[var(--ov-bg)] ps-1 opacity-0 transition-opacity group-hover:opacity-100"
+                    className="sticky end-0 ms-2 inline-flex shrink-0 items-center gap-1 rounded bg-[var(--ov-bg)] ps-1 opacity-0 transition-opacity focus-within:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
                   >
                     <button
                       type="button"

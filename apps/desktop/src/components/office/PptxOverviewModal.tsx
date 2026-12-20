@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { OfficeDocumentInfo } from '../../types/engine';
+import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 
 interface PptxOverviewModalProps {
@@ -30,6 +31,9 @@ export function PptxOverviewModal({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const wasOpenRef = useRef(false);
+  // Tab trap + focus return; the card-focus effect below still chooses the
+  // initial card (it runs after this hook's effect on open).
+  useModalFocusTrap(open, dialogRef);
 
   useEffect(() => {
     if (!open) {
@@ -133,6 +137,7 @@ export function PptxOverviewModal({
             <button
               type="button"
               data-testid="pptx-overview-close"
+              aria-label={t('properties.close')}
               onClick={onClose}
               className="ov-btn-ghost px-2 py-1 text-xs"
             >

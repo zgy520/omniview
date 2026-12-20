@@ -81,6 +81,7 @@ import {
   notifyBlockedSourceFromResponse,
   notifySourceChangedBlocked,
 } from '../services/externalChangeRegistry';
+import { prefersReducedMotion } from '../utils/motion';
 import { getViewerState, useAppStore } from '../store/appStore';
 import { useImageCompareStore, type ComparePaneRole } from '../store/imageCompareStore';
 import { formatResourceUriLocation } from '../utils/resourceUri';
@@ -329,7 +330,8 @@ export function ImageViewer({
   const [showLoadingHint, setShowLoadingHint] = useState<boolean>(false);
   const [hudText, setHudText] = useState<string | null>(null);
   const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
-  const [animPaused, setAnimPaused] = useState<boolean>(false);
+  // QA-05: animated images start paused under prefers-reduced-motion.
+  const [animPaused, setAnimPaused] = useState<boolean>(() => prefersReducedMotion());
   const [animFrameIndex, setAnimFrameIndex] = useState<number>(0);
   const [animFrameCount, setAnimFrameCount] = useState<number | null>(null);
   const [animCanvasReady, setAnimCanvasReady] = useState<boolean>(false);

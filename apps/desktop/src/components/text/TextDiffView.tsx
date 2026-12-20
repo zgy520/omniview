@@ -413,7 +413,7 @@ export function TextDiffPicker({
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 flex-1 truncate font-semibold">{t('text_viewer.diff_open')}</span>
-        <button type="button" data-testid="diff-picker-close-btn" className="ov-btn-ghost" onClick={onClose}>
+        <button type="button" data-testid="diff-picker-close-btn" aria-label={t('properties.close')} className="ov-btn-ghost" onClick={onClose}>
           ×
         </button>
       </div>

@@ -58,6 +58,7 @@ import {
   type SourceBlockIndex,
 } from './utils/blockIndex';
 import { printMarkdownArticle } from './utils/markdownPrint';
+import { smoothScrollBehavior } from '../../utils/motion';
 import { printReaderArticle } from '../../utils/readerPrint';
 import {
   REMOTE_IMAGE_ATTR,
@@ -444,7 +445,7 @@ export function MarkdownViewerPane({
       if (scroller && longDocumentRef.current) {
         jumpTo(() => (el.isConnected ? scrollTopFor(el, scroller, block) : null));
       } else if (typeof el.scrollIntoView === 'function') {
-        el.scrollIntoView({ behavior: 'smooth', block });
+        el.scrollIntoView({ behavior: smoothScrollBehavior(), block });
       }
     },
     [jumpTo],

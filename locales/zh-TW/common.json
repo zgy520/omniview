@@ -1298,6 +1298,7 @@
     "global_hotkey_status_conflict": "快速鍵 {shortcut} 已被其他軟體佔用，請切換備用組合鍵",
     "global_hotkey_status_off": "全域快速鍵已關閉（僅在軟體內可用）",
     "global_hotkey_status_local": "目前僅在應用程式視窗內可用：{shortcut}",
+    "global_hotkey_status_unsupported": "此平台不支援全域熱鍵。",
     "global_hotkey_enable_cta": "啟用全域快捷鍵 ({shortcut})"
   },
   "tray": {
@@ -1355,7 +1356,8 @@
     "restore_session_toggle": "啟動時還原上次未關閉的分頁",
     "appearance_title": "外觀與語言",
     "explorer_preview_title": "檔案總管空白鍵快速預覽（預設關閉）",
-    "explorer_preview_desc": "預設關閉。啟用後，在 Windows 檔案總管選取單一支援檔案並按空白鍵可輕量唯讀預覽，不干擾重新命名或文字輸入。"
+    "explorer_preview_desc": "預設關閉。啟用後，在 Windows 檔案總管選取單一支援檔案並按空白鍵可輕量唯讀預覽，不干擾重新命名或文字輸入。",
+    "explorer_preview_windows_only": "僅 Windows：空格預覽在 Windows 檔案總管中生效；目前系統上開啟無效果。"
   },
   "about": {
     "version": "版本 {version}",

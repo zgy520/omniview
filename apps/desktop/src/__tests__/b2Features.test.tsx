@@ -20,11 +20,11 @@ describe('B2 features (KEY-02, PPT-03)', () => {
   it('KEY-02: validates custom shortcuts, blocks Hard Reserved & AltGraph, detects duplicates, and resets', () => {
     expect(
       parseShortcutOverrides({
-        command_palette: 'Ctrl+P',
+        command_palette: 'Ctrl+Shift+P',
         reload_tab: 'Alt+F4', // Hard reserved — must be dropped
         unknown_action: 'Ctrl+Q',
       }),
-    ).toEqual({ command_palette: 'Ctrl+P' });
+    ).toEqual({ command_palette: 'Ctrl+Shift+P' });
 
     expect(
       formatShortcutFromEvent({

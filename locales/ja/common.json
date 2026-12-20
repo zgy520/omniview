@@ -1298,6 +1298,7 @@
     "global_hotkey_status_conflict": "{shortcut} は他のアプリで使用中です。別のキーを選択してください",
     "global_hotkey_status_off": "グローバルホットキーは無効です（アプリ内のみ利用可能）",
     "global_hotkey_status_local": "アプリウィンドウ内のみ有効：{shortcut}",
+    "global_hotkey_status_unsupported": "このプラットフォームではグローバルホットキーはサポートされていません。",
     "global_hotkey_enable_cta": "グローバルホットキーを有効化 ({shortcut})"
   },
   "tray": {
@@ -1355,7 +1356,8 @@
     "restore_session_toggle": "起動時に前回のタブを復元する",
     "appearance_title": "外観と言語",
     "explorer_preview_title": "エクスプローラーのスペースキー即時プレビュー（既定オフ）",
-    "explorer_preview_desc": "既定ではオフです。有効時、エクスプローラーで対応ファイルを1件選択して Space キーを押すと読み取り専用プレビューを表示します。名前変更や入力には干渉しません。"
+    "explorer_preview_desc": "既定ではオフです。有効時、エクスプローラーで対応ファイルを1件選択して Space キーを押すと読み取り専用プレビューを表示します。名前変更や入力には干渉しません。",
+    "explorer_preview_windows_only": "Windows 専用：スペースプレビューは Windows エクスプローラーで動作します。このシステムでは有効にしても効果はありません。"
   },
   "about": {
     "version": "バージョン {version}",

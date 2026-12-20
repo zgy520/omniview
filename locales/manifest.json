@@ -6,49 +6,49 @@
       "native_name": "简体中文",
       "direction": "ltr",
       "fallback_chain": ["en"],
-      "font_stack": ["Microsoft YaHei UI", "Noto Sans SC", "sans-serif"]
+      "font_stack": ["system-ui", "-apple-system", "Microsoft YaHei UI", "Noto Sans SC", "PingFang SC", "Noto Sans CJK SC", "sans-serif"]
     },
     {
       "code": "zh-TW",
       "native_name": "繁體中文",
       "direction": "ltr",
       "fallback_chain": ["zh-CN", "en"],
-      "font_stack": ["Microsoft JhengHei UI", "Noto Sans TC", "sans-serif"]
+      "font_stack": ["system-ui", "-apple-system", "Microsoft JhengHei UI", "Noto Sans TC", "PingFang TC", "Noto Sans CJK TC", "sans-serif"]
     },
     {
       "code": "en",
       "native_name": "English",
       "direction": "ltr",
       "fallback_chain": [],
-      "font_stack": ["Segoe UI", "Inter", "sans-serif"]
+      "font_stack": ["system-ui", "-apple-system", "Segoe UI", "Inter", "sans-serif"]
     },
     {
       "code": "ja",
       "native_name": "日本語",
       "direction": "ltr",
       "fallback_chain": ["en"],
-      "font_stack": ["Yu Gothic UI", "Meiryo", "Noto Sans JP", "sans-serif"]
+      "font_stack": ["system-ui", "-apple-system", "Yu Gothic UI", "Meiryo", "Hiragino Sans", "Noto Sans JP", "Noto Sans CJK JP", "sans-serif"]
     },
     {
       "code": "ko",
       "native_name": "한국어",
       "direction": "ltr",
       "fallback_chain": ["en"],
-      "font_stack": ["Malgun Gothic", "Noto Sans KR", "sans-serif"]
+      "font_stack": ["system-ui", "-apple-system", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", "sans-serif"]
     },
     {
       "code": "de",
       "native_name": "Deutsch",
       "direction": "ltr",
       "fallback_chain": ["en"],
-      "font_stack": ["Segoe UI", "Inter", "sans-serif"]
+      "font_stack": ["system-ui", "-apple-system", "Segoe UI", "Inter", "sans-serif"]
     },
     {
       "code": "fr",
       "native_name": "Français",
       "direction": "ltr",
       "fallback_chain": ["en"],
-      "font_stack": ["Segoe UI", "Inter", "sans-serif"]
+      "font_stack": ["system-ui", "-apple-system", "Segoe UI", "Inter", "sans-serif"]
     }
   ]
 }

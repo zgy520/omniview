@@ -14,6 +14,7 @@ import {
   compileUserRegex,
   isValidUserRegex,
 } from '../../../utils/userRegex';
+import { smoothScrollBehavior } from '../../../utils/motion';
 
 /** Upper bound of in-reader search highlights; the search bar shows `N+` once reached. */
 export const MD_READER_MAX_HITS = 2000;
@@ -109,7 +110,7 @@ function reveal(
   settle: boolean,
 ): (() => void) | null {
   if (!scroller) {
-    target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    target.scrollIntoView?.({ behavior: smoothScrollBehavior(), block: 'center' });
     return null;
   }
   for (let el = target.parentElement; el && el !== scroller; el = el.parentElement) {
@@ -128,7 +129,7 @@ function reveal(
   if (settle) return scrollAndSettle(scroller, () => (target.isConnected ? centeredTop() : null));
   const top = Math.max(0, centeredTop());
   if (typeof scroller.scrollTo === 'function') {
-    scroller.scrollTo({ top, behavior: 'smooth' });
+    scroller.scrollTo({ top, behavior: smoothScrollBehavior() });
   } else {
     scroller.scrollTop = top;
   }
@@ -259,7 +260,7 @@ function markHits(
     active = mark;
     if (!scroll) return;
     if (settle) stopReveal = reveal(mark, () => mark.getBoundingClientRect(), scroller, true);
-    else mark.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    else mark.scrollIntoView?.({ behavior: smoothScrollBehavior(), block: 'center' });
   };
   return {
     count: marks.length,

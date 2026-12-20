@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import type { PdfDocumentInfo, PdfPageMetric, PdfSignatureInfo } from '../../types/engine';
 
@@ -74,6 +75,8 @@ export function PdfPropertiesModal({
   onClose,
 }: PdfPropertiesModalProps) {
   const { t, i18n } = useTranslation('common');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(open, dialogRef);
 
   useEffect(() => {
     if (!open) return;
@@ -152,6 +155,7 @@ export function PdfPropertiesModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
     >
       <div
+        ref={dialogRef}
         data-testid="pdf-properties-modal"
         role="dialog"
         aria-modal="true"

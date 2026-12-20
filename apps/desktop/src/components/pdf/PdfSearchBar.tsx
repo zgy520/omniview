@@ -59,6 +59,7 @@ export function PdfSearchBar({
         type="search"
         value={searchQuery}
         placeholder={t('pdf_viewer.search_placeholder')}
+        aria-label={t('pdf_viewer.search_placeholder')}
         onChange={(e) => onQueryChange(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
@@ -72,6 +73,8 @@ export function PdfSearchBar({
         type="button"
         data-testid="pdf-search-case"
         title={t('pdf_viewer.search_case_sensitive')}
+        aria-label={t('pdf_viewer.search_case_sensitive')}
+        aria-pressed={searchCaseSensitive}
         onClick={onToggleCaseSensitive}
         className={`ov-btn-ghost font-mono text-[11px] ${
           searchCaseSensitive ? 'ov-btn-ghost-active' : ''
@@ -83,6 +86,8 @@ export function PdfSearchBar({
         type="button"
         data-testid="pdf-search-whole"
         title={t('pdf_viewer.search_whole_word')}
+        aria-label={t('pdf_viewer.search_whole_word')}
+        aria-pressed={searchWholeWord}
         onClick={onToggleWholeWord}
         className={`ov-btn-ghost font-mono text-[11px] ${
           searchWholeWord ? 'ov-btn-ghost-active' : ''
@@ -92,6 +97,7 @@ export function PdfSearchBar({
       </button>
       <span
         data-testid="pdf-search-status"
+        role="status"
         className="ov-num min-w-0 font-mono text-[11px] text-[var(--ov-muted)]"
       >
         {searching

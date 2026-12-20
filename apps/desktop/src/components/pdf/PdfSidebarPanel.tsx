@@ -394,7 +394,7 @@ export function PdfSidebarPanel({
                 }
                 className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
               >
-                {isCollapsed ? '▸' : '▾'}
+                <span className="ov-dir-glyph" aria-hidden="true">{isCollapsed ? '▸' : '▾'}</span>
               </button>
             ) : (
               <span className="inline-block h-4 w-4 shrink-0" />
@@ -432,7 +432,7 @@ export function PdfSidebarPanel({
                   e.stopPropagation();
                   onJumpSplitPage(targetPage);
                 }}
-                className="shrink-0 rounded px-1 text-[10px] text-[var(--ov-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+                className="shrink-0 rounded px-1 text-[10px] text-[var(--ov-muted)] opacity-0 transition-opacity focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
               >
                 ◫
               </button>
@@ -1068,11 +1068,29 @@ export function PdfSidebarPanel({
       {/* Drag-to-resize inner edge handle (double-click resets to 256px) */}
       <div
         role="separator"
+        tabIndex={0}
         aria-orientation="vertical"
         aria-label={t('pdf_viewer.sidebar_resize_tooltip')}
+        aria-valuenow={sidebarWidth}
+        aria-valuemin={MIN_SIDEBAR_WIDTH}
+        aria-valuemax={MAX_SIDEBAR_WIDTH}
         title={t('pdf_viewer.sidebar_resize_tooltip')}
         data-testid="pdf-sidebar-resizer"
         onPointerDown={handleResizePointerDown}
+        onKeyDown={(e) => {
+          const dirSign = (tocSide === 'right') !== isRtl ? -1 : 1;
+          const step = e.shiftKey ? 48 : 16;
+          let next: number | null = null;
+          if (e.key === 'ArrowRight') next = sidebarWidth + step * dirSign;
+          else if (e.key === 'ArrowLeft') next = sidebarWidth - step * dirSign;
+          else if (e.key === 'Home') next = MIN_SIDEBAR_WIDTH;
+          else if (e.key === 'End') next = MAX_SIDEBAR_WIDTH;
+          if (next === null) return;
+          e.preventDefault();
+          setSidebarWidth(
+            Math.round(Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, next))),
+          );
+        }}
         onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
         className={`absolute inset-y-0 ${resizerEdgeClass} z-10 w-1.5 cursor-col-resize transition-colors hover:bg-[var(--ov-accent)]/40`}
       />

@@ -244,8 +244,25 @@ export function SearchResultsDrawer({
       {/* Drag Splitter */}
       <div
         role="separator"
+        tabIndex={0}
         aria-orientation="horizontal"
+        aria-label={t('text_viewer.search_results_title')}
+        aria-valuenow={heightPx}
+        aria-valuemin={MIN_HEIGHT_PX}
+        aria-valuemax={MAX_HEIGHT_PX}
+        data-testid="search-results-resizer"
         onPointerDown={handleResizePointerDown}
+        onKeyDown={(e) => {
+          const step = e.shiftKey ? 48 : 16;
+          let next: number | null = null;
+          if (e.key === 'ArrowUp') next = heightPx + step;
+          else if (e.key === 'ArrowDown') next = heightPx - step;
+          else if (e.key === 'Home') next = MIN_HEIGHT_PX;
+          else if (e.key === 'End') next = MAX_HEIGHT_PX;
+          if (next === null) return;
+          e.preventDefault();
+          setHeightPx(Math.max(MIN_HEIGHT_PX, Math.min(MAX_HEIGHT_PX, next)));
+        }}
         className="h-1 w-full shrink-0 cursor-row-resize bg-transparent transition-colors hover:bg-[var(--ov-fg)]/25"
       />
 

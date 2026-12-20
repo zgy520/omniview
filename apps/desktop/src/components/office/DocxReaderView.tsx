@@ -31,6 +31,7 @@ import {
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { formatOfficeComplexNotice, rewriteOfficeMediaHtml } from './officeHelpers';
+import { smoothScrollBehavior } from '../../utils/motion';
 
 const LONG_DOCX_HTML_CHARS = 256_000;
 const DOCX_SEARCH_DEBOUNCE_MS = 150;
@@ -445,7 +446,7 @@ export function DocxReaderView({
         targetRange.startContainer.nodeType === Node.TEXT_NODE
           ? targetRange.startContainer.parentElement
           : (targetRange.startContainer as HTMLElement);
-      el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      el?.scrollIntoView?.({ block: 'center', behavior: smoothScrollBehavior() });
     }
   }, [searchOpen, debouncedSearchQuery, docxHtmlWithMedia]);
 
@@ -462,7 +463,7 @@ export function DocxReaderView({
         targetRange.startContainer.nodeType === Node.TEXT_NODE
           ? targetRange.startContainer.parentElement
           : (targetRange.startContainer as HTMLElement);
-      el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      el?.scrollIntoView?.({ block: 'center', behavior: smoothScrollBehavior() });
     },
     [matchRanges],
   );
@@ -801,7 +802,7 @@ export function DocxReaderView({
                           const target = scrollRef.current?.querySelector(
                             `#ov-p-${item.paragraph_index}`,
                           );
-                          target?.scrollIntoView?.({ behavior: 'smooth' });
+                          target?.scrollIntoView?.({ behavior: smoothScrollBehavior() });
                         }
                         if (
                           panelRef.current &&

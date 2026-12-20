@@ -1298,6 +1298,7 @@
     "global_hotkey_status_conflict": "{shortcut} is already used by another app — choose another shortcut",
     "global_hotkey_status_off": "Global hotkey disabled (in-app capture only)",
     "global_hotkey_status_local": "Available inside app window: {shortcut}",
+    "global_hotkey_status_unsupported": "Global hotkey is not supported on this platform.",
     "global_hotkey_enable_cta": "Enable Global Hotkey ({shortcut})"
   },
   "tray": {
@@ -1355,7 +1356,8 @@
     "restore_session_toggle": "Restore open tabs from previous session",
     "appearance_title": "Appearance & Language",
     "explorer_preview_title": "Explorer spacebar quick preview (opt-in)",
-    "explorer_preview_desc": "Off by default. When enabled, pressing Space on a single supported file in Windows Explorer opens a lightweight read-only preview without affecting renaming or text input."
+    "explorer_preview_desc": "Off by default. When enabled, pressing Space on a single supported file in Windows Explorer opens a lightweight read-only preview without affecting renaming or text input.",
+    "explorer_preview_windows_only": "Windows only: space preview works in Windows Explorer; it has no effect on this system."
   },
   "about": {
     "version": "Version {version}",

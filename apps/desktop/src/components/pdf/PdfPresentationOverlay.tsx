@@ -277,7 +277,7 @@ export function PdfPresentationOverlay({
           className="rounded px-2 py-0.5 hover:bg-white/10 disabled:opacity-35"
           aria-label={t('pdf_viewer.prev_page')}
         >
-          ‹
+          <span className="ov-dir-glyph" aria-hidden="true">‹</span>
         </button>
         <span
           data-testid="pdf-presentation-page"
@@ -293,7 +293,7 @@ export function PdfPresentationOverlay({
           className="rounded px-2 py-0.5 hover:bg-white/10 disabled:opacity-35"
           aria-label={t('pdf_viewer.next_page')}
         >
-          ›
+          <span className="ov-dir-glyph" aria-hidden="true">›</span>
         </button>
         <span className="h-3.5 w-px bg-white/20" />
         <button

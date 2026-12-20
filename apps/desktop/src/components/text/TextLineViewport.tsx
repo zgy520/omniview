@@ -580,7 +580,7 @@ export function TextLineViewport({
                     className={`rounded px-0.5 text-[10px] transition-opacity ${
                       isBookmarked
                         ? 'text-[var(--ov-log-warn)] opacity-100'
-                        : 'text-[var(--ov-muted)] opacity-0 hover:opacity-100 group-hover:opacity-75'
+                        : 'text-[var(--ov-muted)] opacity-0 hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-75 group-hover:opacity-75'
                     }`}
                   >
                     {isBookmarked ? '★' : '☆'}
@@ -647,7 +647,7 @@ export function TextLineViewport({
                     className={`rounded px-0.5 text-[10px] transition-opacity ${
                       isBookmarked
                         ? 'text-[var(--ov-log-warn)] opacity-100'
-                        : 'text-[var(--ov-muted)] opacity-0 hover:opacity-100 group-hover:opacity-75'
+                        : 'text-[var(--ov-muted)] opacity-0 hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-75 group-hover:opacity-75'
                     }`}
                   >
                     {isBookmarked ? '★' : '☆'}

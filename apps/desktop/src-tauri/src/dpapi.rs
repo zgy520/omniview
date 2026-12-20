@@ -147,10 +147,12 @@ pub fn encrypt_blob(plaintext: &[u8]) -> Result<Vec<u8>, AppError> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let mut out = Vec::with_capacity(DPAPI_MAGIC.len() + plaintext.len());
-        out.extend_from_slice(DPAPI_MAGIC);
-        out.extend_from_slice(plaintext);
-        Ok(out)
+        // QA-05: never write secrets as plaintext behind a magic header.
+        // Until a Keychain/libsecret backend lands, storing fails closed and
+        // the caller surfaces the error; existing files stay readable below
+        // so a future backend can migrate them.
+        let _ = plaintext;
+        Err(AppError::unsupported_action("secure_store", "encrypt"))
     }
 }
 
@@ -245,6 +247,16 @@ mod tests {
             loaded.get("entitlement.offline_token").map(String::as_str),
             Some("secret-token-value-123")
         );
+        #[cfg(not(target_os = "windows"))]
+        {
+            // QA-05 fail-closed: no plaintext write, legacy file kept for a
+            // future Keychain/libsecret migration, value still loads in memory.
+            assert!(encrypt_blob(b"x").is_err());
+            assert!(!enc_path.exists(), "must not write a plaintext store");
+            assert!(legacy_path.exists(), "legacy file kept when save fails");
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
         assert!(enc_path.is_file(), "encrypted store must be written");
         assert!(
             !legacy_path.exists(),

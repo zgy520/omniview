@@ -1298,6 +1298,7 @@
     "global_hotkey_status_conflict": "快捷键 {shortcut} 已被其他软件占用，请切换备用组合键",
     "global_hotkey_status_off": "全局快捷键已关闭（仅在软件内可用）",
     "global_hotkey_status_local": "当前仅在应用窗口内可用：{shortcut}",
+    "global_hotkey_status_unsupported": "此平台不支持全局热键。",
     "global_hotkey_enable_cta": "启用全局快捷键 ({shortcut})"
   },
   "tray": {
@@ -1355,7 +1356,8 @@
     "restore_session_toggle": "启动时自动恢复上次未关闭的标签页",
     "appearance_title": "外观与语言",
     "explorer_preview_title": "资源管理器空格快速预览（默认关闭）",
-    "explorer_preview_desc": "默认关闭。启用后，在 Windows 资源管理器中选中单个受支持文件并按空格键可轻量只读预览，不干扰重命名或文本输入。"
+    "explorer_preview_desc": "默认关闭。启用后，在 Windows 资源管理器中选中单个受支持文件并按空格键可轻量只读预览，不干扰重命名或文本输入。",
+    "explorer_preview_windows_only": "仅 Windows：空格预览在 Windows 资源管理器中生效；当前系统上开启无效果。"
   },
   "about": {
     "version": "版本 {version}",

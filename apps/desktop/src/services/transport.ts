@@ -25,8 +25,9 @@ export function isTauriRuntime(): boolean {
 export function isWindowsWebViewOrigin(): boolean {
   return (
     typeof window !== 'undefined' &&
+    // QA-05: do not infer Windows from http: — a macOS/Linux dev server is
+    // also http://localhost and would get unreachable *.localhost asset URLs.
     (window.location.hostname === 'tauri.localhost' ||
-      window.location.protocol === 'http:' ||
       navigator.userAgent.includes('Windows'))
   );
 }

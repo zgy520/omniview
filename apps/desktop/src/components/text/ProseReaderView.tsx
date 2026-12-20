@@ -4,6 +4,7 @@ import { registerDocumentKeyHandler } from '../../utils/shortcut';
 import { parseProseDocument } from './utils/proseChapters';
 import { advancePastZeroLengthMatch, compileUserRegex } from '../../utils/userRegex';
 import type { MarkdownWidthMode } from '../../types/text';
+import { smoothScrollBehavior } from '../../utils/motion';
 
 interface ProseReaderViewProps {
   docId?: number;
@@ -201,7 +202,7 @@ export function ProseReaderView({
     setActiveChapterId(id);
     const node = chapterRefs.current.get(id);
     if (node && typeof node.scrollIntoView === 'function') {
-      node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      node.scrollIntoView({ behavior: smoothScrollBehavior(), block: 'start' });
     }
   };
 

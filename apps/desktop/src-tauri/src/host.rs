@@ -186,7 +186,11 @@ impl PlatformHost for WindowsDesktopHost {
         if let Some(parent) = dest_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
+        // Windows ships curl.exe in System32; macOS/Linux provide `curl`.
+        #[cfg(target_os = "windows")]
         let mut cmd = std::process::Command::new("curl.exe");
+        #[cfg(not(target_os = "windows"))]
+        let mut cmd = std::process::Command::new("curl");
         cmd.args(["-fL", "--silent", "--show-error", "--output"])
             .arg(dest_path)
             .arg(url);

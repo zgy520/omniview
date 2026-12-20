@@ -71,3 +71,18 @@ class I18nKeyUsageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExtractVarsQuotingTests(unittest.TestCase):
+    """QA-05: ICU single-quote quoting must not hide a placeholder from the gate."""
+
+    def test_quoted_placeholder_is_not_a_variable(self) -> None:
+        from check_architecture import extract_vars
+
+        self.assertEqual(extract_vars("'{action}' {combo}"), {"combo"})
+
+    def test_french_apostrophe_and_escaped_quote_keep_variables(self) -> None:
+        from check_architecture import extract_vars
+
+        self.assertEqual(extract_vars("l'utilisateur {name}"), {"name"})
+        self.assertEqual(extract_vars("it''s {x}"), {"x"})

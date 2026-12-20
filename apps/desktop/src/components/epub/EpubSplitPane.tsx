@@ -165,7 +165,7 @@ export function EpubSplitPane({
             aria-label={t('epub_viewer.prev_chapter')}
             className="rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] disabled:opacity-40"
           >
-            ‹
+            <span className="ov-dir-glyph" aria-hidden="true">‹</span>
           </button>
           <select
             data-testid="epub-split-chapter-select"
@@ -194,7 +194,7 @@ export function EpubSplitPane({
             aria-label={t('epub_viewer.next_chapter')}
             className="rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] disabled:opacity-40"
           >
-            ›
+            <span className="ov-dir-glyph" aria-hidden="true">›</span>
           </button>
         </div>
 

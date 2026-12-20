@@ -22,6 +22,7 @@ import {
   type TabDropTarget,
   type TabRect,
 } from '../utils/tabReorder';
+import { smoothScrollBehavior } from '../utils/motion';
 
 interface OpenTabsBarProps {
   tabs: DocOpenResponse[];
@@ -241,7 +242,7 @@ export function OpenTabsBar({
     if (!el) return;
     const step = Math.max(180, Math.round(el.clientWidth * 0.6));
     if (typeof el.scrollBy === 'function') {
-      el.scrollBy({ left: direction * step, behavior: 'smooth' });
+      el.scrollBy({ left: direction * step, behavior: smoothScrollBehavior() });
     } else {
       el.scrollLeft += direction * step;
     }

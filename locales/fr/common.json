@@ -1298,6 +1298,7 @@
     "global_hotkey_status_conflict": "{shortcut} est déjà utilisé par une autre application — choisissez un autre raccourci",
     "global_hotkey_status_off": "Raccourci global désactivé (capture interne uniquement)",
     "global_hotkey_status_local": "Disponible dans la fenêtre de l'application : {shortcut}",
+    "global_hotkey_status_unsupported": "Le raccourci global n'est pas pris en charge sur cette plateforme.",
     "global_hotkey_enable_cta": "Activer le raccourci global ({shortcut})"
   },
   "tray": {
@@ -1355,7 +1356,8 @@
     "restore_session_toggle": "Restaurer les onglets de la session précédente",
     "appearance_title": "Apparence et langue",
     "explorer_preview_title": "Aperçu rapide Espace dans l’Explorateur (désactivé par défaut)",
-    "explorer_preview_desc": "Désactivé par défaut. Une fois activé, Espace sur un fichier pris en charge dans l’Explorateur Windows ouvre un aperçu léger en lecture seule sans gêner le renommage ni la saisie."
+    "explorer_preview_desc": "Désactivé par défaut. Une fois activé, Espace sur un fichier pris en charge dans l’Explorateur Windows ouvre un aperçu léger en lecture seule sans gêner le renommage ni la saisie.",
+    "explorer_preview_windows_only": "Windows uniquement : l'aperçu par Espace fonctionne dans l'Explorateur Windows ; il est sans effet sur ce système."
   },
   "about": {
     "version": "Version {version}",

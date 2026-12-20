@@ -1298,6 +1298,7 @@
     "global_hotkey_status_conflict": "{shortcut} 단축키가 다른 앱에서 사용 중입니다. 다른 조합을 선택하세요",
     "global_hotkey_status_off": "전역 단축키가 꺼져 있습니다 (앱 내부에서만 사용 가능)",
     "global_hotkey_status_local": "앱 창 내부에서만 사용 가능: {shortcut}",
+    "global_hotkey_status_unsupported": "이 플랫폼에서는 전역 단축키를 지원하지 않습니다.",
     "global_hotkey_enable_cta": "전역 단축키 사용 ({shortcut})"
   },
   "tray": {
@@ -1355,7 +1356,8 @@
     "restore_session_toggle": "시작 시 이전 세션 탭 복원",
     "appearance_title": "모양 및 언어",
     "explorer_preview_title": "탐색기 스페이스바 빠른 미리보기(기본 꺼짐)",
-    "explorer_preview_desc": "기본적으로 꺼져 있습니다. 켜면 Windows 탐색기에서 지원되는 파일 1개를 선택하고 Space를 눌러 읽기 전용으로 미리 볼 수 있으며 이름 바꾸기나 입력을 방해하지 않습니다."
+    "explorer_preview_desc": "기본적으로 꺼져 있습니다. 켜면 Windows 탐색기에서 지원되는 파일 1개를 선택하고 Space를 눌러 읽기 전용으로 미리 볼 수 있으며 이름 바꾸기나 입력을 방해하지 않습니다.",
+    "explorer_preview_windows_only": "Windows 전용: 스페이스 미리보기는 Windows 탐색기에서 동작합니다. 이 시스템에서는 켜도 효과가 없습니다."
   },
   "about": {
     "version": "버전 {version}",
@@ -1436,7 +1438,7 @@
     "reset_one": "복원",
     "reset_all": "모두 기본값 복원",
     "conflict_reserved": "{combo} 키는 시스템 예약 키라 변경할 수 없습니다.",
-    "conflict_duplicate": "{combo} 키는 이미 '{action}'에 할당되었습니다.",
+    "conflict_duplicate": "{combo} 키는 이미 「{action}」에 할당되었습니다.",
     "action_palette": "명령 팔레트",
     "action_open_file": "파일 열기",
     "action_reload_tab": "탭 새로 고침",

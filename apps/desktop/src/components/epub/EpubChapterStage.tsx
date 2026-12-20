@@ -438,7 +438,7 @@ export function EpubChapterStage({
               }
               className="ov-epub-nav-btn"
             >
-              ← {t('epub_viewer.prev_chapter')}
+              <span className="ov-dir-glyph" aria-hidden="true">←</span> {t('epub_viewer.prev_chapter')}
             </button>
             <button
               type="button"
@@ -449,7 +449,7 @@ export function EpubChapterStage({
               }
               className="ov-epub-nav-btn"
             >
-              {t('epub_viewer.next_chapter')} →
+              {t('epub_viewer.next_chapter')} <span className="ov-dir-glyph" aria-hidden="true">→</span>
             </button>
           </div>
         )}

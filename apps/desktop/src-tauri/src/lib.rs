@@ -398,7 +398,23 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running OmniView desktop shell");
     boot_trace::mark("tauri_build");
-    app.run(|_, event| {
+    app.run(|app_handle, event| {
+        // QA-05: Finder double-click / "Open With" on macOS delivers files via
+        // Apple Events (RunEvent::Opened), not argv; without this they were
+        // silently dropped and only the home window opened.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            for url in urls {
+                if let Some(uri) = normalize_arg_to_uri(url.as_str()) {
+                    if queue_external_uri(uri.clone()) {
+                        let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, EVENT_OPEN_EXTERNAL_URI, uri);
+                    } else {
+                        native_home::schedule_viewer(app_handle);
+                    }
+                }
+            }
+        }
+        let _ = app_handle;
         if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
             // A process with only the native home has no Tauri window. Keep it alive until
             // the user quits; `app.exit` carries a code and still ends the process.

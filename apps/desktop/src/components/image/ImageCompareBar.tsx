@@ -182,7 +182,7 @@ export function ImageCompareBar({
             onClick={() => comparePane?.onStep(-1)}
             className="ov-btn-ghost px-1.5 disabled:opacity-35"
           >
-            ‹
+            <span className="ov-dir-glyph" aria-hidden="true">‹</span>
           </button>
           <button
             type="button"
@@ -193,7 +193,7 @@ export function ImageCompareBar({
             onClick={() => comparePane?.onStep(1)}
             className="ov-btn-ghost px-1.5 disabled:opacity-35"
           >
-            ›
+            <span className="ov-dir-glyph" aria-hidden="true">›</span>
           </button>
         </div>
         <button

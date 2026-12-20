@@ -202,7 +202,7 @@ export function EpubTocSidebar({
                 }
                 className="ov-btn-ghost h-5 w-5 shrink-0 justify-center p-0 text-[10px] text-[var(--ov-muted)]"
               >
-                {isCollapsed ? '▸' : '▾'}
+                <span className="ov-dir-glyph" aria-hidden="true">{isCollapsed ? '▸' : '▾'}</span>
               </button>
             ) : (
               <span className="inline-block w-5 shrink-0" aria-hidden="true" />
@@ -377,7 +377,7 @@ export function EpubTocSidebar({
                   className="flex w-full items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
                 >
                   <span>{t('epub_viewer.landmarks_heading')}</span>
-                  <span>{landmarksOpen ? '▾' : '▸'}</span>
+                  <span className="ov-dir-glyph" aria-hidden="true">{landmarksOpen ? '▾' : '▸'}</span>
                 </button>
                 {landmarksOpen && (
                   <ul className="flex flex-wrap gap-1 border-t border-[var(--ov-border-subtle)] p-1.5">
@@ -430,7 +430,7 @@ export function EpubTocSidebar({
                     <span className="min-w-0 truncate">
                       {sec.heading} ({sec.items.length})
                     </span>
-                    <span className="shrink-0">{sec.open ? '▾' : '▸'}</span>
+                    <span className="ov-dir-glyph shrink-0" aria-hidden="true">{sec.open ? '▾' : '▸'}</span>
                   </button>
                   {sec.open && (
                     <ul className="flex max-h-40 flex-col gap-0.5 overflow-y-auto border-t border-[var(--ov-border-subtle)] p-1.5">
@@ -499,7 +499,7 @@ export function EpubTocSidebar({
                   <span className="min-w-0 truncate">
                     {t('epub_viewer.figures_heading')} ({chapterAnchors.length})
                   </span>
-                  <span className="shrink-0">{figuresOpen ? '▾' : '▸'}</span>
+                  <span className="ov-dir-glyph shrink-0" aria-hidden="true">{figuresOpen ? '▾' : '▸'}</span>
                 </button>
                 {figuresOpen && (
                   <ul className="flex max-h-40 flex-col gap-0.5 overflow-y-auto border-t border-[var(--ov-border-subtle)] p-1.5">

@@ -7,6 +7,7 @@ import {
   type IgnoreRuleItem,
 } from './utils/ignoreRules';
 import { syntaxTokenStyle, tokenizeSyntaxLine } from './utils/syntaxHighlight';
+import { smoothScrollBehavior } from '../../utils/motion';
 
 type IgnoreFilterKind = 'all' | 'ignore' | 'negate' | 'issues';
 
@@ -126,7 +127,7 @@ export function IgnoreRulesView({
     window.setTimeout(() => {
       const el = ruleRowRefs.current.get(lineNumber);
       if (el && typeof el.scrollIntoView === 'function') {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.scrollIntoView({ behavior: smoothScrollBehavior(), block: 'center' });
       }
     }, 30);
   };

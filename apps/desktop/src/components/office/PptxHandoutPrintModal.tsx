@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
 import type { OfficeDocumentInfo, PptxSlideContent } from '../../types/engine';
 import { printReaderArticle } from '../../utils/readerPrint';
+import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { rewriteOfficeMediaHtml } from './officeHelpers';
 
@@ -34,6 +35,8 @@ export function PptxHandoutPrintModal({
   const [slides, setSlides] = useState<PptxSlideContent[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(open, dialogRef);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -85,6 +88,7 @@ export function PptxHandoutPrintModal({
 
   return (
     <div
+      ref={dialogRef}
       data-testid="pptx-handout-print-modal"
       role="dialog"
       aria-modal="true"
@@ -136,6 +140,7 @@ export function PptxHandoutPrintModal({
             <button
               type="button"
               data-testid="pptx-handout-close"
+              aria-label={t('properties.close')}
               onClick={onClose}
               className="ov-btn-ghost px-2 py-1"
             >

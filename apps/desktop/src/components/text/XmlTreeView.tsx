@@ -181,9 +181,11 @@ export function XmlTreeView({
                   return next;
                 });
               }}
+              aria-expanded={!isCollapsed}
+              aria-label={node.name ?? node.text}
               className="w-4 shrink-0 text-center text-[10px] text-[var(--ov-muted)]"
             >
-              {isCollapsed ? '▸' : '▾'}
+              <span className="ov-dir-glyph" aria-hidden="true">{isCollapsed ? '▸' : '▾'}</span>
             </button>
           ) : (
             <span className="inline-block w-4 shrink-0" />

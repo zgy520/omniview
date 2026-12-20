@@ -1298,6 +1298,7 @@
     "global_hotkey_status_conflict": "{shortcut} wird bereits von einer anderen App verwendet – wählen Sie eine andere Kombination",
     "global_hotkey_status_off": "Globaler Hotkey deaktiviert (nur innerhalb der App)",
     "global_hotkey_status_local": "Nur im App-Fenster verfügbar: {shortcut}",
+    "global_hotkey_status_unsupported": "Globale Tastenkürzel werden auf dieser Plattform nicht unterstützt.",
     "global_hotkey_enable_cta": "Globalen Hotkey aktivieren ({shortcut})"
   },
   "tray": {
@@ -1355,7 +1356,8 @@
     "restore_session_toggle": "Offene Tabs der letzten Sitzung wiederherstellen",
     "appearance_title": "Darstellung & Sprache",
     "explorer_preview_title": "Explorer-Leertasten-Schnellvorschau (opt-in)",
-    "explorer_preview_desc": "Standardmäßig deaktiviert. Öffnet bei aktiviertem Zustand mit der Leertaste im Windows-Explorer eine schreibgeschützte Vorschau, ohne Umbenennen oder Texteingabe zu stören."
+    "explorer_preview_desc": "Standardmäßig deaktiviert. Öffnet bei aktiviertem Zustand mit der Leertaste im Windows-Explorer eine schreibgeschützte Vorschau, ohne Umbenennen oder Texteingabe zu stören.",
+    "explorer_preview_windows_only": "Nur Windows: Die Leertasten-Vorschau funktioniert im Windows Explorer; auf diesem System hat sie keine Wirkung."
   },
   "about": {
     "version": "Version {version}",

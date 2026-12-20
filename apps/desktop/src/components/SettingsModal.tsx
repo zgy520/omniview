@@ -127,6 +127,10 @@ export function SettingsModal({
   }, [open, onClose]);
 
   const [explorerPreviewEnabled, setExplorerPreviewEnabled] = useState(false);
+  // QA-05: Explorer space preview is a Windows shell hook; elsewhere the
+  // toggle would silently do nothing, so disable it with an explicit note.
+  const isWindowsPlatform =
+    typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -423,6 +427,10 @@ export function SettingsModal({
                     shortcut: snapshotHotkey.shortcut,
                   })}
                 </span>
+              ) : snapshotHotkey.supported === false ? (
+                <span className="text-[var(--ov-muted)]">
+                  {t('snapshot.global_hotkey_status_unsupported')}
+                </span>
               ) : snapshotHotkey.registered ? (
                 <span className="text-[var(--ov-syn-string)]">
                   {t('snapshot.global_hotkey_status_active', {
@@ -468,6 +476,7 @@ export function SettingsModal({
               type="checkbox"
               data-testid="explorer-preview-toggle"
               checked={explorerPreviewEnabled}
+              disabled={!isWindowsPlatform}
               onChange={(e) => {
                 const prev = explorerPreviewEnabled;
                 const next = e.target.checked;
@@ -483,6 +492,11 @@ export function SettingsModal({
             <span className="min-w-0">{t('settings.explorer_preview_title')}</span>
           </label>
           <p className="text-xs text-[var(--ov-muted)]">{t('settings.explorer_preview_desc')}</p>
+          {!isWindowsPlatform && (
+            <p className="text-xs text-[var(--ov-muted)]">
+              {t('settings.explorer_preview_windows_only')}
+            </p>
+          )}
         </div>
 
         {shortcutOverrides && onChangeShortcutOverrides && (

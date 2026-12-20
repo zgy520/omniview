@@ -43,8 +43,32 @@ const HARD_RESERVED = new Set<string>([
   'Enter',
 ]);
 
+/**
+ * Fixed (non-customizable) app shortcuts. Custom actions match at the shell
+ * layer before viewer handlers, so rebinding onto one of these would silently
+ * shadow find/print/goto/etc. in every viewer (QA-05). The snapshot hotkey is
+ * itself customizable elsewhere; only its default is listed here.
+ */
+const FIXED_APP_SHORTCUTS = new Set<string>([
+  'Ctrl+F',
+  'Ctrl+P',
+  'Ctrl+B',
+  'Ctrl+G',
+  'Ctrl+D',
+  'Ctrl+0',
+  'Ctrl+=',
+  'Ctrl+-',
+  'Alt+Enter',
+  'Alt+L',
+  'Alt+Shift+S',
+  'F2',
+  'F3',
+  'F5',
+]);
+
 function isReserved(combo: string): boolean {
   return HARD_RESERVED.has(combo) ||
+    FIXED_APP_SHORTCUTS.has(combo) ||
     (!/^(Ctrl|Alt)\+/.test(combo) && !/^F([1-9]|12)$/.test(combo)) ||
     /^(Ctrl\+(Shift\+)?(Tab|[1-9]|[ACVXYZ]|Arrow\w+)|Alt\+Arrow\w+|F10|F11)$/i.test(combo);
 }

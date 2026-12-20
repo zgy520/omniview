@@ -253,6 +253,7 @@ export function TextSearchFilterBar({
           data-testid="search-case-toggle"
           title={t('text_viewer.case_toggle')}
           aria-label={t('text_viewer.case_toggle')}
+          aria-pressed={caseSensitive}
           onClick={onToggleCaseSensitive}
           className={`ov-btn-ghost font-mono ${caseSensitive ? 'ov-btn-ghost-active' : ''}`}
         >
@@ -264,6 +265,7 @@ export function TextSearchFilterBar({
           data-testid="search-regex-toggle"
           title={t('text_viewer.regex_toggle')}
           aria-label={t('text_viewer.regex_toggle')}
+          aria-pressed={useRegex}
           onClick={onToggleUseRegex}
           className={`ov-btn-ghost font-mono ${useRegex ? 'ov-btn-ghost-active' : ''}`}
         >
@@ -367,10 +369,11 @@ export function TextSearchFilterBar({
         )}
 
         {searchError ? (
-          <span className="text-[11px] font-medium text-[var(--ov-log-error)]">{searchError}</span>
+          <span role="alert" className="text-[11px] font-medium text-[var(--ov-log-error)]">{searchError}</span>
         ) : searchMode === 'filter' ? (
           <span
             data-testid="filter-match-count"
+            role="status"
             className="ov-num font-mono text-[11px] text-[var(--ov-muted)]"
           >
             {t('text_viewer.filter_matches', {
