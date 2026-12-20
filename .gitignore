@@ -2,6 +2,7 @@
 /target/
 **/target/
 apps/desktop/src-tauri/gen/
+/promo/
 
 # Frontend dependencies & build outputs
 node_modules/
