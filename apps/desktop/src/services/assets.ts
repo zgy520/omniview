@@ -179,3 +179,17 @@ export function buildEpubChapterPartUrl(docId: number, href: string, part: EpubC
     .join('/');
   return `${epubOrigin(docId)}${encodedPath}?ov=${part}`;
 }
+
+/**
+ * In-package resource (e.g. a SMIL narration track, EPUB-05) on the epub protocol.
+ * The session nonce lets the shell cache it privately; Range seeking is handled
+ * by the protocol handler.
+ */
+export function buildEpubResourceUrl(docId: number, href: string): string {
+  const encodedPath = href
+    .replace(/^\/+/, '')
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `${epubOrigin(docId)}${encodedPath}?s=${ASSET_SESSION_NONCE}`;
+}

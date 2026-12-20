@@ -30,6 +30,10 @@ import { EpubSplitPane } from './epub/EpubSplitPane';
 import { EpubTocSidebar } from './epub/EpubTocSidebar';
 import { EpubViewerMenu } from './epub/EpubViewerMenu';
 import { useEpubAutoScroll } from './epub/useEpubAutoScroll';
+import {
+  EPUB_MEDIA_OVERLAY_RATES,
+  useEpubMediaOverlay,
+} from './epub/useEpubMediaOverlay';
 import { formatInteger, formatPercent } from './epub/epubFormat';
 import {
   DEFAULT_EPUB_FONT_SIZE,
@@ -635,6 +639,24 @@ export function EpubViewer({
     stopOnSpineChange: !continuousActive,
   });
 
+  // EPUB-05: SMIL narration. Only books declaring overlays show controls; starting
+  // playback stops auto-scroll and leaves continuous mode (highlight targets the
+  // single-chapter stage), and starting auto-scroll pauses narration.
+  const hasMediaOverlay = Boolean(book?.spine.some((s) => s.has_media_overlay));
+  const mediaOverlay = useEpubMediaOverlay({
+    docId: tab.doc_id,
+    spineIndex,
+    contentRef: pos.contentRef,
+    frameEpoch,
+    onJumpToSegment: (targetSpine, fragment) => {
+      void loadChapter(targetSpine, 0, fragment, 'start');
+    },
+    onPlaybackStart: () => {
+      stopAutoScroll();
+      if (continuousActive) view.setContinuousChapters(false);
+    },
+  });
+
   // EPUB-01: pointer drag only previews the target percent; the jump (and its single
   // history entry) commits on release, and Esc / pointercancel abandons it. Keyboard
   // adjustments commit immediately, coalescing held-key repeats into one history entry.
@@ -1040,6 +1062,71 @@ export function EpubViewer({
             />
           </div>
           <span className="ov-num shrink-0 font-mono text-[10px]">{bookProgressLabel}</span>
+          {hasMediaOverlay && (
+            <div className="flex shrink-0 items-center gap-1" data-testid="epub-media-overlay-controls">
+              <button
+                type="button"
+                data-testid="epub-media-overlay-prev"
+                aria-label={t('epub_viewer.media_overlay_prev')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  mediaOverlay.step(-1);
+                }}
+                className="ov-btn-ghost px-1.5 py-0.5 text-[10px]"
+              >
+                {t('epub_viewer.media_overlay_prev')}
+              </button>
+              <button
+                type="button"
+                data-testid="epub-media-overlay-toggle"
+                aria-pressed={mediaOverlay.status === 'playing'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  mediaOverlay.toggle();
+                }}
+                className={`ov-btn-ghost px-1.5 py-0.5 text-[10px] ${mediaOverlay.status === 'playing' ? 'ov-btn-ghost-active' : ''}`}
+              >
+                {mediaOverlay.status === 'playing'
+                  ? t('epub_viewer.media_overlay_pause')
+                  : mediaOverlay.status === 'loading'
+                    ? t('epub_viewer.media_overlay_loading')
+                    : t('epub_viewer.media_overlay_play')}
+              </button>
+              <button
+                type="button"
+                data-testid="epub-media-overlay-next"
+                aria-label={t('epub_viewer.media_overlay_next')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  mediaOverlay.step(1);
+                }}
+                className="ov-btn-ghost px-1.5 py-0.5 text-[10px]"
+              >
+                {t('epub_viewer.media_overlay_next')}
+              </button>
+              <select
+                data-testid="epub-media-overlay-rate"
+                aria-label={t('epub_viewer.media_overlay_rate')}
+                value={mediaOverlay.rate}
+                onChange={(e) => mediaOverlay.setRate(Number(e.target.value))}
+                className="rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-1 py-0.5 font-mono text-[10px] text-[var(--ov-fg)]"
+              >
+                {EPUB_MEDIA_OVERLAY_RATES.map((r) => (
+                  <option key={r} value={r}>{r}×</option>
+                ))}
+              </select>
+              <span aria-live="polite" className="ov-num max-w-40 truncate font-mono text-[10px]">
+                {mediaOverlay.status === 'error'
+                  ? t('epub_viewer.media_overlay_unavailable')
+                  : mediaOverlay.segmentCount > 0 && mediaOverlay.segmentIndex >= 0
+                    ? t('epub_viewer.media_overlay_progress', {
+                        current: mediaOverlay.segmentIndex + 1,
+                        total: mediaOverlay.segmentCount,
+                      })
+                    : t('epub_viewer.media_overlay_badge')}
+              </span>
+            </div>
+          )}
           {canAutoScroll && (
             <div className="flex shrink-0 items-center gap-1">
               <button
@@ -1048,6 +1135,9 @@ export function EpubViewer({
                 aria-pressed={autoScrollActive}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (!autoScrollActive && mediaOverlay.status === 'playing') {
+                    mediaOverlay.toggle();
+                  }
                   toggleAutoScroll();
                 }}
                 className={`ov-btn-ghost px-1.5 py-0.5 text-[10px] ${autoScrollActive ? 'ov-btn-ghost-active' : ''}`}

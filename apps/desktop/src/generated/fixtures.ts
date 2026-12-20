@@ -232,6 +232,7 @@ export const samples = {
     "spine": [
       {
         "byte_len": 256,
+        "has_media_overlay": false,
         "href": "OEBPS/ch0.xhtml",
         "id": "ch0",
         "index": 0,
@@ -241,6 +242,7 @@ export const samples = {
       },
       {
         "byte_len": 256,
+        "has_media_overlay": false,
         "href": "OEBPS/notes.xhtml",
         "id": "notes",
         "index": 1,

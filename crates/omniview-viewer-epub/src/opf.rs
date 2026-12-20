@@ -85,6 +85,11 @@ pub struct EpubSpineItem {
     pub properties: String,
     #[serde(default)]
     pub byte_len: u64,
+    /// The manifest item declares a SMIL media overlay (`media-overlay` attribute)
+    /// whose document exists in the package (EPUB-05).
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<bool>", optional))]
+    pub has_media_overlay: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,12 +134,20 @@ pub struct EpubPackage {
     pub primary_writing_mode: Option<String>,
     #[serde(skip)]
     pub font_obfuscation: HashMap<String, FontObfuscation>,
+    /// Declared media overlays in spine order (EPUB-05); empty for ordinary books.
+    #[serde(skip)]
+    pub media_overlays: Vec<crate::smil::MediaOverlayRef>,
+    #[serde(skip)]
+    pub media_active_class: Option<String>,
+    #[serde(skip)]
+    pub media_playback_active_class: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 struct ManifestEntry {
     href: String,
     media_type: String,
+    media_overlay_id: Option<String>,
 }
 
 pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError> {
@@ -189,6 +202,8 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
     let mut rendition_layout = "reflowable".to_string();
     let mut rendition_spread = "auto".to_string();
     let mut primary_writing_mode: Option<String> = None;
+    let mut media_active_class: Option<String> = None;
+    let mut media_playback_active_class: Option<String> = None;
 
     if let Some(meta_node) = opf_doc
         .descendants()
@@ -271,6 +286,20 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
                             primary_writing_mode = Some(norm);
                         }
                     }
+                } else if child.attribute("refines").is_none()
+                    && child.attribute("property") == Some("media:active-class")
+                {
+                    if media_active_class.is_none() {
+                        media_active_class =
+                            child.text().and_then(crate::smil::sanitize_class_token);
+                    }
+                } else if child.attribute("refines").is_none()
+                    && child.attribute("property") == Some("media:playback-active-class")
+                {
+                    if media_playback_active_class.is_none() {
+                        media_playback_active_class =
+                            child.text().and_then(crate::smil::sanitize_class_token);
+                    }
                 } else if child.attribute("property") == Some("rendition:layout") {
                     if let Some(txt) = child.text() {
                         if txt.trim().eq_ignore_ascii_case("pre-paginated") {
@@ -331,11 +360,16 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         if ncx_id_fallback.is_none() && media_type == "application/x-dtbncx+xml" {
             ncx_id_fallback = Some(id.to_string());
         }
+        let media_overlay_id = item
+            .attribute("media-overlay")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
         manifest.insert(
             id.to_string(),
             ManifestEntry {
                 href: resolved_href,
                 media_type,
+                media_overlay_id,
             },
         );
     }
@@ -361,6 +395,7 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
     };
 
     let mut spine = Vec::new();
+    let mut media_overlays: Vec<crate::smil::MediaOverlayRef> = Vec::new();
     let mut path_to_spine: HashMap<String, usize> = HashMap::new();
 
     for itemref in spine_node
@@ -382,6 +417,21 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         path_to_spine
             .entry(entry.href.to_ascii_lowercase())
             .or_insert(index);
+        // EPUB-05: a declared overlay only counts when its SMIL document is
+        // actually in the package; a dangling reference must not light the
+        // narration badge for a book that cannot play.
+        let overlay_href = entry
+            .media_overlay_id
+            .as_ref()
+            .and_then(|oid| manifest.get(oid))
+            .map(|o| o.href.clone())
+            .filter(|href| archive.has_entry(href));
+        if let Some(smil_href) = &overlay_href {
+            media_overlays.push(crate::smil::MediaOverlayRef {
+                spine_index: index,
+                smil_href: smil_href.clone(),
+            });
+        }
         spine.push(EpubSpineItem {
             index,
             id: idref.to_string(),
@@ -390,6 +440,7 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
             linear,
             properties: props,
             byte_len: archive.entry_size(&entry.href),
+            has_media_overlay: overlay_href.is_some(),
         });
     }
 
@@ -479,6 +530,9 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         subjects,
         primary_writing_mode,
         font_obfuscation,
+        media_overlays,
+        media_active_class,
+        media_playback_active_class,
     })
 }
 

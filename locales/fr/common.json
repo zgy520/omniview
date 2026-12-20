@@ -915,6 +915,15 @@
     "autoscroll_resume": "Reprendre",
     "autoscroll_speed": "Vitesse",
     "continuous_chapters_toggle": "Continu",
+    "media_overlay_badge": "Livre audio",
+    "media_overlay_play": "Lire",
+    "media_overlay_pause": "Pause de la lecture",
+    "media_overlay_loading": "Chargement de la lecture…",
+    "media_overlay_prev": "Segment précédent",
+    "media_overlay_next": "Segment suivant",
+    "media_overlay_rate": "Vitesse de lecture",
+    "media_overlay_progress": "Lecture {current}/{total}",
+    "media_overlay_unavailable": "Piste de lecture indisponible",
     "chapter_frame_title": "Chapitre {index}"
   },
   "plugin": {

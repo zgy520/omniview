@@ -915,6 +915,15 @@
     "autoscroll_resume": "继续滚屏",
     "autoscroll_speed": "滚屏速度",
     "continuous_chapters_toggle": "连滚",
+    "media_overlay_badge": "有声书",
+    "media_overlay_play": "朗读",
+    "media_overlay_pause": "暂停朗读",
+    "media_overlay_loading": "载入朗读…",
+    "media_overlay_prev": "上一段",
+    "media_overlay_next": "下一段",
+    "media_overlay_rate": "朗读速度",
+    "media_overlay_progress": "朗读 {current}/{total}",
+    "media_overlay_unavailable": "朗读音轨不可用",
     "chapter_frame_title": "第 {index} 章"
   },
   "plugin": {

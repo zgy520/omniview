@@ -69,6 +69,8 @@ export type {
   EpubBookInfo,
   EpubChapterMeta,
   EpubChapterRoot,
+  EpubMediaOverlaySegment,
+  EpubMediaOverlayTimeline,
   EpubResolvedLocation,
   EpubRootElement,
   EpubSearchHit,

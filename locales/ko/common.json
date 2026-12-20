@@ -915,6 +915,15 @@
     "autoscroll_resume": "스크롤 계속",
     "autoscroll_speed": "스크롤 속도",
     "continuous_chapters_toggle": "연속",
+    "media_overlay_badge": "오디오북",
+    "media_overlay_play": "낭독",
+    "media_overlay_pause": "낭독 일시정지",
+    "media_overlay_loading": "낭독 불러오는 중…",
+    "media_overlay_prev": "이전 구간",
+    "media_overlay_next": "다음 구간",
+    "media_overlay_rate": "낭독 속도",
+    "media_overlay_progress": "낭독 {current}/{total}",
+    "media_overlay_unavailable": "낭독 트랙을 사용할 수 없습니다",
     "chapter_frame_title": "{index}장"
   },
   "plugin": {

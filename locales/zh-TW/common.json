@@ -915,6 +915,15 @@
     "autoscroll_resume": "繼續捲動",
     "autoscroll_speed": "捲動速度",
     "continuous_chapters_toggle": "連捲",
+    "media_overlay_badge": "有聲書",
+    "media_overlay_play": "朗讀",
+    "media_overlay_pause": "暫停朗讀",
+    "media_overlay_loading": "載入朗讀…",
+    "media_overlay_prev": "上一段",
+    "media_overlay_next": "下一段",
+    "media_overlay_rate": "朗讀速度",
+    "media_overlay_progress": "朗讀 {current}/{total}",
+    "media_overlay_unavailable": "朗讀音軌不可用",
     "chapter_frame_title": "第 {index} 章"
   },
   "plugin": {

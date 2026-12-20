@@ -915,6 +915,15 @@
     "autoscroll_resume": "再開",
     "autoscroll_speed": "速度",
     "continuous_chapters_toggle": "連続",
+    "media_overlay_badge": "オーディオブック",
+    "media_overlay_play": "朗読",
+    "media_overlay_pause": "朗読を一時停止",
+    "media_overlay_loading": "朗読を読み込み中…",
+    "media_overlay_prev": "前のセグメント",
+    "media_overlay_next": "次のセグメント",
+    "media_overlay_rate": "朗読速度",
+    "media_overlay_progress": "朗読 {current}/{total}",
+    "media_overlay_unavailable": "朗読トラックを利用できません",
     "chapter_frame_title": "第 {index} 章"
   },
   "plugin": {

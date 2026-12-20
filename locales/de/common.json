@@ -915,6 +915,15 @@
     "autoscroll_resume": "Scrollen fortsetzen",
     "autoscroll_speed": "Geschwindigkeit",
     "continuous_chapters_toggle": "Fortlaufend",
+    "media_overlay_badge": "Hörbuch",
+    "media_overlay_play": "Vorlesen",
+    "media_overlay_pause": "Vorlesen pausieren",
+    "media_overlay_loading": "Vorlesen wird geladen…",
+    "media_overlay_prev": "Voriger Abschnitt",
+    "media_overlay_next": "Nächster Abschnitt",
+    "media_overlay_rate": "Vorlesegeschwindigkeit",
+    "media_overlay_progress": "Vorlesen {current}/{total}",
+    "media_overlay_unavailable": "Vorlesespur nicht verfügbar",
     "chapter_frame_title": "Kapitel {index}"
   },
   "plugin": {

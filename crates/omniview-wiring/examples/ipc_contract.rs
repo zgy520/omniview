@@ -24,9 +24,11 @@ use omniview_engine::{
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
-    EpubBookInfo, EpubChapterMeta, EpubChapterRoot, EpubResolvedLocation, EpubRootElement,
-    EpubSearchHit, EpubSearchResponse, EpubSpineItem, EpubTocItem, EpubViewerSession,
-    ReadChapterArgs, ResolveCfiArgs, SearchArgs, GET_BOOK_INFO_ACTION as EPUB_GET_BOOK_INFO_ACTION,
+    EpubBookInfo, EpubChapterMeta, EpubChapterRoot, EpubMediaOverlaySegment,
+    EpubMediaOverlayTimeline, EpubResolvedLocation, EpubRootElement, EpubSearchHit,
+    EpubSearchResponse, EpubSpineItem, EpubTocItem, EpubViewerSession, ReadChapterArgs,
+    ResolveCfiArgs, SearchArgs, GET_BOOK_INFO_ACTION as EPUB_GET_BOOK_INFO_ACTION,
+    GET_MEDIA_OVERLAY_ACTION as EPUB_GET_MEDIA_OVERLAY_ACTION,
 };
 use omniview_viewer_image::{
     ImageDocumentInfo, ImageExifMetadata, ImagePrefetchArgs, ImageSiblingItem, ImageSiblingSort,
@@ -681,6 +683,7 @@ fn samples() -> Value {
                 linear: true,
                 properties: String::new(),
                 byte_len: 256,
+                has_media_overlay: false,
             },
             EpubSpineItem {
                 index: 1,
@@ -690,6 +693,7 @@ fn samples() -> Value {
                 linear: false,
                 properties: String::new(),
                 byte_len: 256,
+                has_media_overlay: false,
             },
         ],
         toc: vec![EpubTocItem {
@@ -851,6 +855,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
         PdfViewerSession::get_info_resolved;
     let _: fn(&OfficeViewerSession) -> OfficeDocumentInfo = OfficeViewerSession::info;
     let _: fn(&EpubViewerSession) -> EpubBookInfo = EpubViewerSession::book_info;
+    let _: fn(
+        &EpubViewerSession,
+        &CancelToken,
+    ) -> Result<std::sync::Arc<EpubMediaOverlayTimeline>, AppError> =
+        EpubViewerSession::get_media_overlay;
     let _: fn(&PdfViewerSession, &CancelToken) -> Result<Vec<PdfDocumentAnnotationItem>, AppError> =
         PdfViewerSession::list_all_annotations;
     let _: fn(&PdfViewerSession, &CancelToken) -> Result<PdfSignatureInfo, AppError> =
@@ -1461,10 +1470,13 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<ReadChapterArgs>(&cfg),
         declaration::<ResolveCfiArgs>(&cfg),
         declaration::<SearchArgs>(&cfg),
+        declaration::<EpubMediaOverlaySegment>(&cfg),
+        declaration::<EpubMediaOverlayTimeline>(&cfg),
     ]
     .concat();
     let epub_actions = [
         action_entry::<(), EpubBookInfo>(&cfg, EPUB_GET_BOOK_INFO_ACTION),
+        action_entry::<(), EpubMediaOverlayTimeline>(&cfg, EPUB_GET_MEDIA_OVERLAY_ACTION),
         epub_action(
             &cfg,
             ReadChapterArgs::ACTION,

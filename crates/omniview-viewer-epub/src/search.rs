@@ -1285,6 +1285,7 @@ mod tests {
                 linear: true,
                 properties: String::new(),
                 byte_len: 70,
+                has_media_overlay: false,
             }],
             toc: vec![],
             landmarks: vec![],
@@ -1295,6 +1296,9 @@ mod tests {
             subjects: vec!["Rust".into()],
             primary_writing_mode: None,
             font_obfuscation: HashMap::new(),
+            media_overlays: Vec::new(),
+            media_active_class: None,
+            media_playback_active_class: None,
         };
 
         let cache = ChapterBlockCache::new();
@@ -1533,6 +1537,7 @@ world</p><p data-ov-block="1"><td>苹果</td><td>香蕉</td></p>"#;
                 linear: true,
                 properties: String::new(),
                 byte_len: 0,
+                has_media_overlay: false,
             }],
             toc: vec![],
             landmarks: vec![],
@@ -1543,6 +1548,9 @@ world</p><p data-ov-block="1"><td>苹果</td><td>香蕉</td></p>"#;
             subjects: vec![],
             primary_writing_mode: None,
             font_obfuscation: HashMap::new(),
+            media_overlays: Vec::new(),
+            media_active_class: None,
+            media_playback_active_class: None,
         };
         let cancel = CancelToken::new();
         // Exactly at cap: not truncated, total reported.

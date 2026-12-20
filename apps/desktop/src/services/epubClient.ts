@@ -1,6 +1,7 @@
 import type {
   EpubBookInfo,
   EpubChapterContent,
+  EpubMediaOverlayTimeline,
   EpubResolvedLocation,
   EpubSearchResponse,
 } from '../types/epub';
@@ -86,6 +87,11 @@ export const epubClient = {
     const meta = await metaPromise;
     const [html, css] = await partsFor(meta.href);
     return { ...meta, html, css };
+  },
+
+  /** SMIL narration timeline (EPUB-05); fetched lazily on first play. */
+  async epubGetMediaOverlay(docId: number): Promise<EpubMediaOverlayTimeline> {
+    return invokeDocumentAction(docId, 'epub.get_media_overlay', null);
   },
 
   async epubResolveCfi(docId: number, cfi: string): Promise<EpubResolvedLocation> {

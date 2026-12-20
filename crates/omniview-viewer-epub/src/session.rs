@@ -10,6 +10,9 @@ use crate::search::{
     build_context_snippet, extract_chapter_plain_text, extract_raw_block_texts,
     search_epub_book_with_options, ChapterBlockCache, EpubSearchOptions, EpubSearchResponse,
 };
+use crate::smil::{
+    parse_smil_segments, EpubMediaOverlayTimeline, MAX_OVERLAY_SEGMENTS, MAX_SMIL_BYTES,
+};
 use crate::writing_mode::{detect_layout_hints, EpubLayoutHints};
 use omniview_core::{
     AnchorCoordinate, AppError, AssetPayload, AssetProvider, BookmarkPreview, CancelToken,
@@ -374,6 +377,9 @@ pub struct EpubViewerSession {
     deobfuscated_fonts: Mutex<DeobfuscatedFontCache>,
     in_flight_fonts: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     search_block_cache: ChapterBlockCache,
+    /// Parsed SMIL timeline, built lazily on first narration request (EPUB-05)
+    /// so opening an audiobook never pays for overlays nobody plays.
+    media_overlay: Mutex<Option<Arc<EpubMediaOverlayTimeline>>>,
     /// Computed on first `book_info()` so `doc_open` stays a pure container/OPF parse.
     layout_hints: OnceLock<EpubLayoutHints>,
     #[cfg(test)]
@@ -427,6 +433,7 @@ impl EpubViewerSession {
             deobfuscated_fonts: Mutex::new(DeobfuscatedFontCache::new()),
             in_flight_fonts: Mutex::new(HashMap::new()),
             search_block_cache: ChapterBlockCache::new(),
+            media_overlay: Mutex::new(None),
             layout_hints: OnceLock::new(),
             #[cfg(test)]
             chapter_process_count: std::sync::atomic::AtomicUsize::new(0),
@@ -890,6 +897,79 @@ impl EpubViewerSession {
         self.search_block_cache.len()
     }
 
+    /// The book's SMIL narration timeline (EPUB-05), parsed once and cached.
+    /// Missing or unparsable overlay documents degrade to fewer segments —
+    /// never an error that would block reading. Audio references that do not
+    /// resolve inside the package are nulled here so the shell can skip them.
+    pub fn get_media_overlay(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<Arc<EpubMediaOverlayTimeline>, AppError> {
+        if let Some(hit) = self
+            .media_overlay
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            return Ok(Arc::clone(hit));
+        }
+        let path_to_spine: HashMap<String, usize> = self
+            .package
+            .spine
+            .iter()
+            .map(|item| (item.href.to_ascii_lowercase(), item.index))
+            .collect();
+        let mut segments = Vec::new();
+        let mut truncated = false;
+        let mut missing_overlays = 0usize;
+        for overlay in &self.package.media_overlays {
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("epub media overlay parse cancelled"));
+            }
+            if segments.len() >= MAX_OVERLAY_SEGMENTS {
+                truncated = true;
+                break;
+            }
+            if self.archive.entry_size(&overlay.smil_href) > MAX_SMIL_BYTES {
+                truncated = true;
+                missing_overlays += 1;
+                continue;
+            }
+            let Ok(bytes) = self.archive.read_entry(&overlay.smil_href) else {
+                missing_overlays += 1;
+                continue;
+            };
+            let xml = decode_text_bytes(&bytes);
+            let (ok, cut) = parse_smil_segments(
+                &xml,
+                &overlay.smil_href,
+                overlay.spine_index,
+                &path_to_spine,
+                &mut segments,
+            );
+            if !ok {
+                missing_overlays += 1;
+            }
+            truncated |= cut;
+        }
+        for segment in &mut segments {
+            if let Some(href) = &segment.audio_href {
+                if !self.archive.has_entry(href) {
+                    segment.audio_href = None;
+                }
+            }
+        }
+        let timeline = Arc::new(EpubMediaOverlayTimeline {
+            active_class: self.package.media_active_class.clone(),
+            playback_active_class: self.package.media_playback_active_class.clone(),
+            segments,
+            truncated,
+            missing_overlays,
+        });
+        let mut slot = self.media_overlay.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(Arc::clone(slot.get_or_insert(timeline)))
+    }
+
     pub fn read_resource(&self, internal_path: &str) -> Result<(Vec<u8>, &'static str), AppError> {
         let (bytes, mime) = self.read_resource_arc(internal_path)?;
         Ok((bytes.to_vec(), mime))
@@ -1044,6 +1124,7 @@ impl AssetProvider for EpubViewerSession {
 }
 
 pub const GET_BOOK_INFO_ACTION: &str = "epub.get_book_info";
+pub const GET_MEDIA_OVERLAY_ACTION: &str = "epub.get_media_overlay";
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -1234,6 +1315,9 @@ impl DocumentSession for EpubViewerSession {
         };
         match action {
             GET_BOOK_INFO_ACTION => to_json(serde_json::to_value(self.book_info())),
+            GET_MEDIA_OVERLAY_ACTION => to_json(serde_json::to_value(
+                self.get_media_overlay(&ctx.cancel)?.as_ref(),
+            )),
             ReadChapterArgs::ACTION => {
                 let args: ReadChapterArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid epub.read_chapter: {e}")))?;
@@ -1276,6 +1360,7 @@ impl DocumentSession for EpubViewerSession {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|_, gate| Arc::strong_count(gate) > 1);
+        *self.media_overlay.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.archive.clear_cache();
         self.search_block_cache.clear();
     }
@@ -1283,7 +1368,9 @@ impl DocumentSession for EpubViewerSession {
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_heading_title, parse_chapter_part, ChapterPart, EpubViewerSession};
+    use super::{
+        extract_heading_title, parse_chapter_part, Arc, CancelToken, ChapterPart, EpubViewerSession,
+    };
 
     #[test]
     fn extracts_first_clean_heading_for_chapters_omitted_from_toc() {
@@ -1452,6 +1539,57 @@ mod tests {
             w.finish().unwrap();
         }
         std::sync::Arc::new(Mem(buf))
+    }
+
+    #[test]
+    fn media_overlay_timeline_is_lazy_bounded_and_degrades_on_missing_audio() {
+        // Synthetic audiobook: ch0 narrated (one clip's audio file absent), ch1
+        // declares an overlay whose SMIL document is missing, ch2 has none.
+        let container = br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+        let opf = br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Audio Test</dc:title><meta property="media:active-class">narrated</meta><meta property="media:playback-active-class">playing</meta></metadata><manifest><item id="c0" href="ch0.xhtml" media-type="application/xhtml+xml" media-overlay="ov0"/><item id="ov0" href="ch0.smil" media-type="application/smil+xml"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml" media-overlay="ov1"/><item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="a0" href="audio/ch0.mp3" media-type="audio/mpeg"/></manifest><spine><itemref idref="c0"/><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#;
+        let smil = br#"<?xml version="1.0"?><smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops" version="3.0"><body><seq epub:textref="ch0.xhtml"><par><text src="ch0.xhtml#s1"/><audio src="audio/ch0.mp3" clipBegin="0s" clipEnd="2s"/></par><par><text src="ch0.xhtml#s2"/><audio src="audio/gone.mp3" clipBegin="0s" clipEnd="2s"/></par></seq></body></smil>"#;
+        let session = EpubViewerSession::open(build_mem_epub(&[
+            ("META-INF/container.xml", container),
+            ("OEBPS/content.opf", opf),
+            (
+                "OEBPS/ch0.xhtml",
+                b"<html><body><p id=\"s1\">One</p><p id=\"s2\">Two</p></body></html>",
+            ),
+            ("OEBPS/ch1.xhtml", b"<html><body><p>Ch1</p></body></html>"),
+            ("OEBPS/ch2.xhtml", b"<html><body><p>Ch2</p></body></html>"),
+            ("OEBPS/ch0.smil", smil),
+            // Placeholder bytes: the timeline only checks package presence.
+            ("OEBPS/audio/ch0.mp3", b"ID3-synthetic"),
+        ]))
+        .unwrap();
+        let info = session.book_info();
+        assert!(info.spine[0].has_media_overlay);
+        assert!(
+            !info.spine[1].has_media_overlay,
+            "dangling overlay id must not light the badge"
+        );
+        assert!(!info.spine[2].has_media_overlay);
+        let timeline = session.get_media_overlay(&CancelToken::new()).unwrap();
+        assert_eq!(timeline.active_class.as_deref(), Some("narrated"));
+        assert_eq!(timeline.playback_active_class.as_deref(), Some("playing"));
+        assert_eq!(timeline.segments.len(), 2);
+        assert_eq!(
+            timeline.segments[0].audio_href.as_deref(),
+            Some("OEBPS/audio/ch0.mp3")
+        );
+        assert_eq!(
+            timeline.segments[1].audio_href, None,
+            "missing audio degrades to skip"
+        );
+        assert_eq!(timeline.missing_overlays, 0);
+        assert!(!timeline.truncated);
+        // Cached: second call returns the same allocation.
+        let again = session.get_media_overlay(&CancelToken::new()).unwrap();
+        assert!(Arc::ptr_eq(&timeline, &again));
+        // A book without overlays yields an empty timeline, not an error.
+        let plain = linear_test_session();
+        let empty = plain.get_media_overlay(&CancelToken::new()).unwrap();
+        assert!(empty.segments.is_empty());
     }
 
     #[test]

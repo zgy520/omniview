@@ -557,6 +557,12 @@ mark.ov-epub-hit-active {
   background-color: var(--ov-hit-bg);
   color: inherit;
 }
+/* EPUB-05 SMIL narration highlight; publisher active-class rules layer on top. */
+.ov-epub-media-active,
+.-epub-media-overlay-active {
+  background: var(--ov-hit-bg);
+  border-radius: 2px;
+}
 ::highlight(ov-epub-hit-active) {
   background-color: var(--ov-bracket-bg);
   color: inherit;
