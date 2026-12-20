@@ -606,7 +606,7 @@ impl ImageViewerSession {
                             .get("detail")
                             .and_then(|v| v.as_str())
                             .map(|d| format!("decode tiff page 0: {d}"))
-                            .unwrap_or_else(|| "decode tiff page 0".to_string()),
+                            .unwrap_or_else(|| format!("decode tiff page 0 ({:?})", e.code)),
                     ),
                 ),
                 Err(e) => return Err(e),

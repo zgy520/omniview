@@ -1330,37 +1330,49 @@ fn scan_search_string(
     Ok((preview.into_parts().0, None, false))
 }
 
-fn valid_json_number(token: &str) -> bool {
-    let t = token.strip_prefix(['-', '+']).unwrap_or(token);
-    if t.is_empty() {
-        return false;
-    }
-    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        return !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
-    }
-    let (mantissa, exponent) = match t.find(['e', 'E']) {
-        Some(i) => (&t[..i], Some(&t[i + 1..])),
-        None => (t, None),
-    };
-    if let Some(exp) = exponent {
-        let exp = exp.strip_prefix(['-', '+']).unwrap_or(exp);
-        if exp.is_empty() || !exp.chars().all(|c| c.is_ascii_digit()) {
-            return false;
+/// Streaming validator for arbitrarily long numeric tokens matching `valid_json_number`
+/// semantics (optional `+/-`, `0x`/`0X` hex, or decimal with optional `.frac` and `e/E[+-]?exp`).
+#[derive(Clone, Copy)]
+enum NumState {
+    Start,
+    AfterSign,
+    Zero,
+    HexStart,
+    HexDigits,
+    IntDigits,
+    FracStart,
+    FracDigits,
+    ExpStart,
+    ExpSign,
+    ExpDigits,
+    Invalid,
+}
+
+impl NumState {
+    fn feed(self, b: u8) -> Self {
+        match (self, b) {
+            (Self::Start, b'-' | b'+') => Self::AfterSign,
+            (Self::Start | Self::AfterSign, b'0') => Self::Zero,
+            (Self::Start | Self::AfterSign, b'1'..=b'9') => Self::IntDigits,
+            (Self::Zero, b'x' | b'X') => Self::HexStart,
+            (Self::HexStart | Self::HexDigits, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F') => {
+                Self::HexDigits
+            }
+            (Self::IntDigits, b'0'..=b'9') => Self::IntDigits,
+            (Self::Zero | Self::IntDigits, b'.') => Self::FracStart,
+            (Self::FracStart | Self::FracDigits, b'0'..=b'9') => Self::FracDigits,
+            (Self::Zero | Self::IntDigits | Self::FracDigits, b'e' | b'E') => Self::ExpStart,
+            (Self::ExpStart, b'-' | b'+') => Self::ExpSign,
+            (Self::ExpStart | Self::ExpSign | Self::ExpDigits, b'0'..=b'9') => Self::ExpDigits,
+            _ => Self::Invalid,
         }
     }
-    let (int_part, frac_part) = match mantissa.split_once('.') {
-        Some((i, f)) => (i, Some(f)),
-        None => (mantissa, None),
-    };
-    if int_part.is_empty() || !int_part.chars().all(|c| c.is_ascii_digit()) {
-        return false;
-    }
-    if int_part.len() > 1 && int_part.starts_with('0') {
-        return false;
-    }
-    match frac_part {
-        Some(f) => !f.is_empty() && f.chars().all(|c| c.is_ascii_digit()),
-        None => true,
+
+    fn is_valid(self) -> bool {
+        matches!(
+            self,
+            Self::Zero | Self::HexDigits | Self::IntDigits | Self::FracDigits | Self::ExpDigits
+        )
     }
 }
 
@@ -1388,7 +1400,7 @@ fn scan_search_scalar(
             })
         }
         b'-' | b'+' | b'0'..=b'9' => {
-            let mut raw = Vec::new();
+            let mut num_state = NumState::Start;
             let mut preview = String::new();
             let mut last_cancel_check = cursor.pos;
             while let Some(b) = cursor.peek()? {
@@ -1400,9 +1412,7 @@ fn scan_search_scalar(
                     if preview.len() < MAX_NUMBER_PREVIEW_BYTES {
                         preview.push(b as char);
                     }
-                    if raw.len() < 4096 {
-                        raw.push(b);
-                    }
+                    num_state = num_state.feed(b);
                     cursor.pos += 1;
                     if cursor.pos - last_cancel_check >= SEARCH_CANCEL_CHECK_BYTES {
                         last_cancel_check = cursor.pos;
@@ -1422,8 +1432,7 @@ fn scan_search_scalar(
                     break;
                 }
             }
-            let token = String::from_utf8_lossy(&raw).into_owned();
-            let error = if raw.len() >= 4096 || valid_json_number(&token) {
+            let error = if num_state.is_valid() {
                 None
             } else {
                 Some(format!("invalid number at byte {start}"))
@@ -1813,6 +1822,7 @@ fn search_json_cursor(
         // whether another record follows, keeping hit paths exact.
         let mut depth = stack.len();
         let mut is_jsonl = false;
+        let mut skip_cancelled = false;
         if depth == 0 {
             cursor.skip_ws_and_comments()?;
             is_jsonl = cursor.peek()?.is_some();
@@ -1822,15 +1832,64 @@ fn search_json_cursor(
                 if cursor.pos - last_check >= SEARCH_CANCEL_CHECK_BYTES {
                     last_check = cursor.pos;
                     if cancel.is_cancelled() {
+                        skip_cancelled = true;
                         break;
                     }
                 }
                 let Some(b) = cursor.next_byte()? else { break };
                 match b {
+                    b'/' => match cursor.peek()? {
+                        Some(b'/') => {
+                            cursor.pos += 1;
+                            while let Some(cb) = cursor.next_byte()? {
+                                if cursor.pos - last_check >= SEARCH_CANCEL_CHECK_BYTES {
+                                    last_check = cursor.pos;
+                                    if cancel.is_cancelled() {
+                                        skip_cancelled = true;
+                                        break;
+                                    }
+                                }
+                                if cb == b'\n' {
+                                    break;
+                                }
+                            }
+                            if skip_cancelled {
+                                break;
+                            }
+                        }
+                        Some(b'*') => {
+                            cursor.pos += 1;
+                            let mut prev = 0u8;
+                            while let Some(cb) = cursor.next_byte()? {
+                                if cursor.pos - last_check >= SEARCH_CANCEL_CHECK_BYTES {
+                                    last_check = cursor.pos;
+                                    if cancel.is_cancelled() {
+                                        skip_cancelled = true;
+                                        break;
+                                    }
+                                }
+                                if prev == b'*' && cb == b'/' {
+                                    break;
+                                }
+                                prev = cb;
+                            }
+                            if skip_cancelled {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    },
                     b'"' | b'\'' => {
                         let quote = b;
                         let mut esc = false;
                         while let Some(sb) = cursor.next_byte()? {
+                            if cursor.pos - last_check >= SEARCH_CANCEL_CHECK_BYTES {
+                                last_check = cursor.pos;
+                                if cancel.is_cancelled() {
+                                    skip_cancelled = true;
+                                    break;
+                                }
+                            }
                             if esc {
                                 esc = false;
                             } else if sb == b'\\' {
@@ -1839,18 +1898,23 @@ fn search_json_cursor(
                                 break;
                             }
                         }
+                        if skip_cancelled {
+                            break;
+                        }
                     }
                     b'{' | b'[' => depth += 1,
                     b'}' | b']' => depth -= 1,
                     _ => {}
                 }
             }
-            if depth == 0 {
+            if !skip_cancelled && depth == 0 {
                 cursor.skip_ws_and_comments()?;
                 is_jsonl = cursor.peek()?.is_some();
             }
         }
-        if is_jsonl {
+        if skip_cancelled {
+            cancelled = true;
+        } else if is_jsonl {
             prepend_record_segment(&mut matches, first_record_start);
         }
     }
@@ -2711,5 +2775,35 @@ mod tests {
         let res = search_json_small(b"{\"a\":\"needle\"}", "needle", false, 500, &tok).unwrap();
         assert!(res.cancelled);
         assert!(res.matches.is_empty());
+    }
+
+    #[test]
+    fn search_validates_long_numbers_and_skips_comments_in_jsonl_probe() {
+        let cancel = omniview_core::CancelToken::new();
+        // >4096-byte malformed number (leading zero) must still report invalid number.
+        let bad_num = format!("{{\"n\":0{}}}", "1".repeat(5000));
+        let res = search_json_small(bad_num.as_bytes(), "n", false, 500, &cancel).unwrap();
+        assert!(
+            res.error.as_deref().is_some_and(|e| e.contains("invalid number")),
+            "expected invalid number, got {:?}",
+            res.error
+        );
+        // Valid >4096-byte decimal integer passes cleanly.
+        let good_num = format!("{{\"n\":1{}}}", "2".repeat(5000));
+        let res = search_json_small(good_num.as_bytes(), "n", false, 500, &cancel).unwrap();
+        assert_eq!(res.error, None);
+        assert_eq!(res.matches.len(), 1);
+
+        // Truncated inside the first record where trailing comments contain braces/quotes:
+        // depth stays balanced and JSONL record 0 is detected accurately.
+        let many: String = (0..600).map(|i| format!("\"hit{i}\",")).collect();
+        let doc = format!(
+            "{{\"items\":[{many}\"end\"] /* }} \"unclosed */ // }} {{\n}}\n{{\"next\":1}}\n"
+        );
+        let res = search_json_small(doc.as_bytes(), "hit", false, 500, &cancel).unwrap();
+        assert!(res.truncated);
+        assert!(!res.cancelled);
+        assert_eq!(res.matches[0].path[0].index, 0);
+        assert_eq!(res.matches[0].path[1].key.as_deref(), Some("items"));
     }
 }

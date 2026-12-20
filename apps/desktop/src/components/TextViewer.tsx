@@ -2487,6 +2487,7 @@ export function TextViewer({
             fontSize={fontSize}
             markdownHtml={richViews.markdownHtml}
             markdownRevision={richViews.markdownRevision}
+            jsonContentRevision={searchFilter.drawerCacheEpoch}
             mdWidthMode={richViews.mdWidthMode}
             mdTocOpen={richViews.mdTocOpen}
             mdRestoreTarget={richViews.mdRestore?.target ?? null}

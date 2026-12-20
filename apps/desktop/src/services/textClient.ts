@@ -287,12 +287,18 @@ export const textClient = {
     query: string,
     caseSensitive = false,
     limit = 500,
+    requestId = 0,
   ): Promise<TextJsonSearchResponse> {
-    return invokeDocumentAction(docId, 'text.json_search', {
-      query,
-      case_sensitive: caseSensitive,
-      limit,
-    });
+    return invokeDocumentAction(
+      docId,
+      'text.json_search',
+      {
+        query,
+        case_sensitive: caseSensitive,
+        limit,
+      },
+      requestId,
+    );
   },
 
   async textPollTail(docId: number): Promise<TextTailPollResponse> {

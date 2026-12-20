@@ -150,4 +150,38 @@ describe('JSON-01 large JSON search lifecycle', () => {
     await waitFor(() => expect(screen.queryByTestId('large-json-search-results')).toBeNull());
     expect(await screen.findAllByTestId('lazy-json-node-$.dup')).toHaveLength(2);
   });
+
+  it('cancels in-flight backend search on query change and hides 0-count on pure error', async () => {
+    mockTree();
+    let resolveFirst: (v: TextJsonSearchResponse) => void = () => {};
+    const searchSpy = vi.spyOn(engineClient, 'textJsonSearch').mockImplementation(
+      () => new Promise<TextJsonSearchResponse>((resolve) => { resolveFirst = resolve; }),
+    );
+    const cancelSpy = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue(undefined);
+
+    render(
+      <LargeJsonTreeView docId={5} fileSize={9_000_000} fontSize={13} onSwitchToSource={() => {}} />,
+    );
+    await screen.findAllByTestId('lazy-json-node-$.dup');
+    const input = screen.getByTestId('large-json-search-input');
+    fireEvent.change(input, { target: { value: 'needle' } });
+    fireEvent.click(screen.getByTestId('large-json-search-btn'));
+    const reqId = searchSpy.mock.calls[0]?.[4] ?? 0;
+    expect(reqId).toBeGreaterThan(0);
+
+    fireEvent.change(input, { target: { value: 'other' } });
+    expect(cancelSpy).toHaveBeenCalledWith(reqId);
+    await act(async () => { resolveFirst(hitResult()); });
+
+    searchSpy.mockResolvedValueOnce({
+      query: 'other',
+      matches: [],
+      truncated: false,
+      cancelled: false,
+      error: 'malformed at byte 12',
+    });
+    fireEvent.click(screen.getByTestId('large-json-search-btn'));
+    expect(await screen.findByTestId('large-json-search-error')).toBeTruthy();
+    expect(screen.queryByText(/json_search_count/)).toBeNull();
+  });
 });

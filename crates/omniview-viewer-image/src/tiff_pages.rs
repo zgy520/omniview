@@ -140,7 +140,7 @@ pub fn scan_classic_tiff_directory<R: Read + Seek>(reader: &mut R) -> Option<Tif
                     let field_type = endian.read_u16([entry_buf[2], entry_buf[3]]);
                     let val_count =
                         endian.read_u32([entry_buf[4], entry_buf[5], entry_buf[6], entry_buf[7]]);
-                    if field_type == 3 && val_count >= 1 {
+                    if field_type == 3 && val_count == 1 {
                         let raw = endian.read_u16([entry_buf[8], entry_buf[9]]);
                         if (1..=8).contains(&raw) {
                             orientation = raw;
@@ -512,5 +512,22 @@ mod tests {
             dir.pages.iter().map(|p| p.orientation).collect::<Vec<_>>(),
             vec![3, 8]
         );
+    }
+
+    #[test]
+    fn orientation_tag_with_count_other_than_one_is_ignored() {
+        let mut buf = b"II".to_vec();
+        buf.extend_from_slice(&42u16.to_le_bytes());
+        buf.extend_from_slice(&8u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&0x0112u16.to_le_bytes());
+        buf.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        buf.extend_from_slice(&4u32.to_le_bytes()); // count=4 -> offset, not inline
+        buf.extend_from_slice(&6u16.to_le_bytes()); // would look like valid orientation 6
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        let dir = scan_classic_tiff_directory(&mut Cursor::new(&buf)).expect("directory");
+        assert_eq!(dir.pages.len(), 1);
+        assert_eq!(dir.pages[0].orientation, 1);
     }
 }

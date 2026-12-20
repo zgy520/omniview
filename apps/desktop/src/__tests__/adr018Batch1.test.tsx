@@ -118,7 +118,13 @@ describe('ADR-018 Batch 1 (JSON-01, PDF-01, EPUB-04)', () => {
     });
     fireEvent.click(screen.getByTestId('large-json-search-btn'));
 
-    expect(searchSpy).toHaveBeenCalledWith(7, '9007199254740993123456', false, 500);
+    expect(searchSpy).toHaveBeenCalledWith(
+      7,
+      '9007199254740993123456',
+      false,
+      500,
+      expect.any(Number),
+    );
     expect(await screen.findByTestId('large-json-search-truncated')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('large-json-search-hit-0'));

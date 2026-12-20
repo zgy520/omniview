@@ -17,6 +17,7 @@ export interface TextRichViewStageProps {
   fontSize: number;
   markdownHtml: string;
   markdownRevision?: number;
+  jsonContentRevision?: number;
   mdWidthMode: MarkdownWidthMode;
   mdTocOpen: boolean;
   mdRestoreTarget: MarkdownReaderTarget | null;
@@ -95,6 +96,7 @@ function renderRichView({
   fontSize,
   markdownHtml,
   markdownRevision,
+  jsonContentRevision,
   mdWidthMode,
   mdTocOpen,
   mdRestoreTarget,
@@ -165,7 +167,7 @@ function renderRichView({
           loading={jsonLoading}
           tooLarge={jsonTooLarge}
           fontSize={fontSize}
-          contentRevision={markdownRevision}
+          contentRevision={jsonContentRevision ?? markdownRevision}
           onSwitchToSource={onSwitchToSource}
           onJumpToSourceLine={onJumpToSourceLine}
           fileActions={fileActions}

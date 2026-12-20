@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { engineClient } from '../../../services/engineClient';
+import { engineClient, nextEngineRequestId } from '../../../services/engineClient';
 import type {
   JsonLazyChild,
   JsonSearchHit,
@@ -74,12 +74,25 @@ export function LargeJsonTreeView({
   const generationRef = useRef(0);
   /** Bumped whenever the search query/case/document changes; late results compare. */
   const searchGenerationRef = useRef(0);
+  /** Request id of the in-flight `text.json_search` call, cancelled on invalidation/unmount. */
+  const searchRequestIdRef = useRef(0);
+  /** Bumped on each hit jump so a newer click supersedes an older pagination loop. */
+  const jumpGenerationRef = useRef(0);
+  const cancelInFlightSearch = useCallback(() => {
+    const reqId = searchRequestIdRef.current;
+    if (reqId > 0) {
+      searchRequestIdRef.current = 0;
+      void engineClient.requestCancel(reqId);
+    }
+  }, []);
   const invalidateSearch = useCallback(() => {
     searchGenerationRef.current += 1;
+    jumpGenerationRef.current += 1;
+    cancelInFlightSearch();
     setSearchResult(null);
     setHighlightedStartByte(null);
     setSearchLoading(false);
-  }, []);
+  }, [cancelInFlightSearch]);
 
   const flashCopied = (label: string) => {
     setCopiedMsg(label);
@@ -90,6 +103,8 @@ export function LargeJsonTreeView({
     let cancelled = false;
     generationRef.current += 1;
     searchGenerationRef.current += 1;
+    jumpGenerationRef.current += 1;
+    cancelInFlightSearch();
     const previewChars = rowLimitRef.current;
     setRootLoading(true);
     setBranches({});
@@ -134,8 +149,9 @@ export function LargeJsonTreeView({
       });
     return () => {
       cancelled = true;
+      cancelInFlightSearch();
     };
-  }, [docId, fileSize, contentRevision]);
+  }, [docId, fileSize, contentRevision, cancelInFlightSearch]);
 
   const loadMoreBranch = useCallback(
     async (branchKey: string, startByte: number, endByte: number, offset: number) => {
@@ -284,17 +300,21 @@ export function LargeJsonTreeView({
   const runJsonSearch = useCallback(async () => {
     const q = searchQuery.trim();
     if (!q) {
+      cancelInFlightSearch();
       setSearchResult(null);
       setHighlightedStartByte(null);
       return;
     }
     const generation = generationRef.current;
     const searchGeneration = (searchGenerationRef.current += 1);
+    cancelInFlightSearch();
+    const requestId = nextEngineRequestId();
+    searchRequestIdRef.current = requestId;
     const isCurrent = () =>
       generationRef.current === generation && searchGenerationRef.current === searchGeneration;
     setSearchLoading(true);
     try {
-      const res = await engineClient.textJsonSearch(docId, q, searchCaseSensitive, 500);
+      const res = await engineClient.textJsonSearch(docId, q, searchCaseSensitive, 500, requestId);
       if (!isCurrent()) return;
       setSearchResult(res);
     } catch (err) {
@@ -307,15 +327,21 @@ export function LargeJsonTreeView({
         error: String(err),
       });
     } finally {
+      if (searchRequestIdRef.current === requestId) {
+        searchRequestIdRef.current = 0;
+      }
       if (isCurrent()) {
         setSearchLoading(false);
       }
     }
-  }, [docId, searchQuery, searchCaseSensitive]);
+  }, [docId, searchQuery, searchCaseSensitive, cancelInFlightSearch]);
 
   const jumpToSearchHit = useCallback(
     async (hit: JsonSearchHit) => {
       const generation = generationRef.current;
+      const jumpGeneration = (jumpGenerationRef.current += 1);
+      const isJumpCurrent = () =>
+        generationRef.current === generation && jumpGenerationRef.current === jumpGeneration;
       const previewChars = rowLimitRef.current;
       let parentKey = '$';
       let parentStart = 0;
@@ -350,7 +376,7 @@ export function LargeJsonTreeView({
               Math.min(MAX_ENGINE_PAGE, pageSize),
               previewChars,
             );
-            if (generationRef.current !== generation) return;
+            if (!isJumpCurrent()) return;
             if (res.children.length === 0) break;
             acc.push(...res.children);
             hasMore = res.has_more;
@@ -382,7 +408,7 @@ export function LargeJsonTreeView({
         }
       }
 
-      if (generationRef.current !== generation) return;
+      if (!isJumpCurrent()) return;
       if (Object.keys(fetchedBranches).length > 0) {
         setBranches((prev) => ({ ...prev, ...fetchedBranches }));
       }
@@ -758,12 +784,14 @@ export function LargeJsonTreeView({
           )}
           {searchResult.matches.length === 0 && !searchResult.error ? (
             <div className="text-[var(--ov-muted)]">{t('text_viewer.json_search_no_results')}</div>
-          ) : (
+          ) : searchResult.matches.length > 0 || searchResult.cancelled || searchResult.truncated ? (
             <div className="flex flex-col gap-0.5">
               <div className="mb-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--ov-muted)]">
-                <span>
-                  {t('text_viewer.json_search_count', { count: searchResult.matches.length })}
-                </span>
+                {searchResult.matches.length > 0 && (
+                  <span>
+                    {t('text_viewer.json_search_count', { count: searchResult.matches.length })}
+                  </span>
+                )}
                 {searchResult.cancelled && (
                   <span
                     data-testid="large-json-search-cancelled"
@@ -808,7 +836,7 @@ export function LargeJsonTreeView({
                 );
               })}
             </div>
-          )}
+          ) : null}
         </div>
       )}
 
