@@ -669,6 +669,7 @@
     "svg_badge": "矢量",
     "alpha_badge": "透明",
     "raw_preview_badge": "RAW 预览",
+    "psd_preview_badge": "PSD 合成图",
     "meta_histogram": "亮度与 RGB 直方图",
     "meta_megapixels": "{mp} MP",
     "meta_heading": "图像与 EXIF 信息",

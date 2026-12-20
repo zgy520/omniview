@@ -1,3 +1,4 @@
+use crate::psd_preview::is_psd_extension;
 use crate::raw_preview::is_raw_extension;
 use crate::session::SharedThumbCache;
 use crate::siblings::SiblingDirectory;
@@ -429,6 +430,9 @@ pub(crate) fn sniff_image_magic(header: &[u8]) -> Option<String> {
     {
         return Some("tiff".into());
     }
+    if header.starts_with(b"8BPS") {
+        return Some("psd".into());
+    }
     if header.starts_with(&[0x00, 0x00, 0x01, 0x00]) && header.len() >= 6 {
         return Some("ico".into());
     }
@@ -465,7 +469,7 @@ pub(crate) fn match_image_ext(ext: &str) -> Option<String> {
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tiff" | "tif" | "ico" | "avif" => {
             Some(ext.to_string())
         }
-        ext if is_raw_extension(ext) => Some(ext.to_string()),
+        ext if is_raw_extension(ext) || is_psd_extension(ext) => Some(ext.to_string()),
         _ => None,
     }
 }

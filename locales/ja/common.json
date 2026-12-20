@@ -669,6 +669,7 @@
     "svg_badge": "ベクター",
     "alpha_badge": "透過",
     "raw_preview_badge": "RAWプレビュー",
+    "psd_preview_badge": "PSD合成画像",
     "meta_histogram": "ヒストグラム",
     "meta_megapixels": "{mp} MP",
     "meta_heading": "画像と EXIF 情報",

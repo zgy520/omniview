@@ -3,6 +3,7 @@ use crate::exif_meta::{
     orientation_swaps_axes, parse_icc_desc_tag, ImageExifMetadata,
 };
 use crate::provider::{is_avif_header, is_supported_image_name, ThumbSemaphore};
+use crate::psd_preview::{decode_psd_composite, is_psd_extension};
 use crate::raw_preview::{extract_raw_preview, is_raw_extension};
 use crate::siblings::{ImageSiblingWindow, ImageSiblingWindowArgs, Place, SiblingDirectory};
 use crate::svg_sanitize::sanitize_svg;
@@ -78,6 +79,10 @@ pub struct ImageDocumentInfo {
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub is_raw_preview: bool,
+    /// IMG-08: pixels are the PSD merged composite, not layer synthesis.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub is_psd_preview: bool,
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub original_width: Option<u32>,
@@ -274,6 +279,7 @@ impl ImageViewerSession {
                 preview_height: h,
                 page_count: 1,
                 is_raw_preview: false,
+                is_psd_preview: false,
                 original_width: None,
                 original_height: None,
                 exif: ImageExifMetadata::default(),
@@ -370,6 +376,7 @@ impl ImageViewerSession {
                 preview_height: avif_meta.height,
                 page_count: 1,
                 is_raw_preview: false,
+                is_psd_preview: false,
                 original_width: None,
                 original_height: None,
                 exif: avif_meta.exif.clone(),
@@ -394,6 +401,78 @@ impl ImageViewerSession {
                 siblings: None,
                 place: OnceLock::new(),
                 icc_profile: None,
+                thumb_cache,
+                thumb_semaphore: Arc::clone(&thumb_semaphore),
+                decoded_pool: None,
+                preview_cache: None,
+                tiff_pages: None,
+            });
+        }
+
+        // IMG-08: PSD/PSB opens as its saved merged composite, never
+        // layer synthesis. Unsupported compression/color/depth and a
+        // missing composite degrade with explicit errors.
+        if is_psd_extension(&ext_lower) || exif_bytes.starts_with(b"8BPS") {
+            let composite = match &small_bytes {
+                Some(bytes) => decode_psd_composite(&mut Cursor::new(bytes.as_ref()))?,
+                None => match large_reader.as_mut() {
+                    Some(reader) => decode_psd_composite(reader)?,
+                    None => {
+                        return Err(AppError::corrupted_document(
+                            "PSD composite reader unavailable",
+                        ))
+                    }
+                },
+            };
+            let (width, height) = composite.image.dimensions();
+            let icc_profile = composite
+                .icc_profile
+                .as_ref()
+                .map(|v| Arc::from(v.clone().into_boxed_slice()));
+            let png = encode_png_with_icc_arc(
+                &DynamicImage::ImageRgba8(composite.image),
+                icc_profile.as_deref(),
+            )?;
+            let info = ImageDocumentInfo {
+                width,
+                height,
+                format: if ext_lower == "psb" { "PSB" } else { "PSD" }.to_string(),
+                color_space: composite.color_space.to_string(),
+                color_profile: icc_profile
+                    .as_deref()
+                    .and_then(parse_icc_desc_tag)
+                    .or_else(|| Some("sRGB".to_string())),
+                bit_depth: Some(composite.bit_depth),
+                has_alpha: composite.has_alpha,
+                file_size: actual_size,
+                is_animated: false,
+                is_svg: false,
+                is_tiled: false,
+                tile_size: TILE_SIZE,
+                tile_cols: 0,
+                tile_rows: 0,
+                preview_width: width,
+                preview_height: height,
+                page_count: 1,
+                is_raw_preview: false,
+                is_psd_preview: true,
+                original_width: Some(composite.original_width),
+                original_height: Some(composite.original_height),
+                exif: ImageExifMetadata::default(),
+            };
+            return Ok(Self {
+                title,
+                cache_stamp,
+                info,
+                payload: ImagePayload::InMemory {
+                    bytes: png,
+                    mime: "image/png",
+                    oriented: true,
+                },
+                vfs: None,
+                siblings: None,
+                place: OnceLock::new(),
+                icc_profile,
                 thumb_cache,
                 thumb_semaphore: Arc::clone(&thumb_semaphore),
                 decoded_pool: None,
@@ -453,6 +532,7 @@ impl ImageViewerSession {
                 preview_height: height,
                 page_count: 1,
                 is_raw_preview: true,
+                is_psd_preview: false,
                 original_width,
                 original_height,
                 exif,
@@ -575,6 +655,7 @@ impl ImageViewerSession {
             preview_height,
             page_count: 1,
             is_raw_preview: false,
+            is_psd_preview: false,
             original_width: None,
             original_height: None,
             exif: exif.clone(),
@@ -1174,6 +1255,16 @@ impl ImageViewerSession {
             let raw = read_all_limited(handle.as_ref(), MAX_THUMB_SOURCE_BYTES)?;
             let (sanitized, _, _) = sanitize_svg(&raw)?;
             (Arc::from(sanitized.into_boxed_slice()), "image/svg+xml")
+        } else if is_psd_extension(&ext_lower) {
+            // IMG-08: sibling thumbnails come from the merged composite.
+            let _permit = self.thumb_semaphore.acquire(cancel)?;
+            let mut reader = handle.open_seekable_reader()?;
+            let composite = decode_psd_composite(&mut reader)?;
+            let png = encode_png_with_icc_arc(
+                &DynamicImage::ImageRgba8(composite.image),
+                composite.icc_profile.as_deref(),
+            )?;
+            generate_thumb_from_bytes(&png, 1, Some(ImageFormat::Png), None)?
         } else if is_raw_extension(&ext_lower) {
             // IMG-06: sibling thumbnails come from the embedded preview,
             // never from decoding the sensor data as TIFF.
@@ -2408,6 +2499,25 @@ mod tests {
         let (thumb, thumb_mime) = session.read_asset(ImageAssetKind::Thumb).expect("thumb");
         assert_eq!(thumb_mime, "image/png");
         assert!(thumb.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn psd_opens_as_merged_composite_with_badge_fields() {
+        let planes = vec![vec![255, 0], vec![0, 255], vec![0, 0]];
+        let bytes = crate::psd_preview::tests::build_psd(2, 1, 8, 3, 1, &planes, None, false);
+        let session =
+            ImageViewerSession::open(handle_for("art.psd", bytes), "psd").expect("psd opens");
+        let info = session.info();
+        assert!(info.is_psd_preview);
+        assert!(!info.is_raw_preview);
+        assert_eq!(info.format, "PSD");
+        assert_eq!((info.width, info.height), (2, 1));
+        assert_eq!(info.original_width, Some(2));
+        let (raw, mime) = session.read_asset(ImageAssetKind::Raw).expect("psd asset");
+        assert_eq!(mime, "image/png");
+        let decoded = image::load_from_memory(&raw).expect("png").to_rgba8();
+        assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(decoded.get_pixel(1, 0).0, [0, 255, 0, 255]);
     }
 
     #[test]

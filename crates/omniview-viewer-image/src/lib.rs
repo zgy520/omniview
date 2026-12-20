@@ -1,5 +1,6 @@
 pub mod exif_meta;
 pub mod provider;
+pub mod psd_preview;
 pub mod raw_preview;
 pub mod session;
 pub mod siblings;

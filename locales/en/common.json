@@ -669,6 +669,7 @@
     "svg_badge": "Vector",
     "alpha_badge": "Alpha",
     "raw_preview_badge": "RAW preview",
+    "psd_preview_badge": "PSD composite",
     "meta_histogram": "Histogram",
     "meta_megapixels": "{mp} MP",
     "meta_heading": "Image & EXIF Info",

@@ -669,6 +669,7 @@
     "svg_badge": "벡터",
     "alpha_badge": "투명",
     "raw_preview_badge": "RAW 미리보기",
+    "psd_preview_badge": "PSD 합성 이미지",
     "meta_histogram": "히스토그램",
     "meta_megapixels": "{mp} MP",
     "meta_heading": "이미지 및 EXIF 정보",

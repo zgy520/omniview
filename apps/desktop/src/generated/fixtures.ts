@@ -368,6 +368,7 @@ export const samples = {
     "has_alpha": false,
     "height": 8,
     "is_animated": false,
+    "is_psd_preview": false,
     "is_raw_preview": false,
     "is_svg": false,
     "is_tiled": false,

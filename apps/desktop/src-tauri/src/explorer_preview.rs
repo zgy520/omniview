@@ -26,8 +26,8 @@ const SUPPORTED_EXTENSIONS: &[&str] = &[
     "txt", "md", "markdown", "log", "json", "jsonl", "jsonc", "csv", "tsv", "xml", "yaml", "yml",
     "toml", "ini", "cfg", "rs", "ts", "tsx", "js", "jsx", "py", "go", "java", "c", "cpp", "h",
     "css", "html", "sql", "sh", "ps1", "png", "jpg", "jpeg", "webp", "bmp", "gif", "ico", "svg",
-    "tif", "tiff", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "pdf", "epub", "docx",
-    "xlsx", "xls", "ods", "pptx",
+    "tif", "tiff", "psd", "psb", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "pdf",
+    "epub", "docx", "xlsx", "xls", "ods", "pptx",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

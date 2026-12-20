@@ -494,6 +494,7 @@ fn samples() -> Value {
         preview_height: 8,
         page_count: 1,
         is_raw_preview: false,
+        is_psd_preview: false,
         original_width: None,
         original_height: None,
         exif: ImageExifMetadata {

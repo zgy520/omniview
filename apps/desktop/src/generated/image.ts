@@ -10,7 +10,11 @@ export type ImageDocumentInfo = { width: number, height: number, format: string,
  * the sensor image; `original_width`/`original_height` carry the
  * declared sensor size when the container states it.
  */
-is_raw_preview?: boolean, original_width?: number | null, original_height?: number | null, exif: ImageExifMetadata, };
+is_raw_preview?: boolean,
+/**
+ * IMG-08: pixels are the PSD merged composite, not layer synthesis.
+ */
+is_psd_preview?: boolean, original_width?: number | null, original_height?: number | null, exif: ImageExifMetadata, };
 
 export type ImageSiblingItem = { uri: string, display_name: string, size_bytes: number | null, modified_at: number | null, };
 
