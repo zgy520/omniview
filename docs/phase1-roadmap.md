@@ -56,13 +56,13 @@
 | WS-05 | P1 / 大 | 自测通过，待人工 QA | **单栏视图身份迁移**。按 [ADR-012](adr/012-visible-session-budget-and-view-identity.md) 在 `appStore` 落地 `viewBindings`（稳定 `viewId` + `bindingGeneration`）与 `viewportFitRegistry`/`commandRegistry` 的 `ByView` 寻址；重载/唤醒只换绑定与递增代次，关闭即清理。 2026-12-20 修复恢复列表重复时误关保留会话及重复关闭，补休眠唤醒和迟到换绑回归。类型检查与 6 文件 56 项通过。 | WS-01、KEY-01 |
 | WS-02 | P1 / 大 | 自测通过，待人工 QA | **跨文档双栏分屏**。先并排两个不同的已打开文档，支持调宽、切焦点、交换和退出。已通过 ADR-005 在 `doc_set_active` 扩展可选 `visibleDocIds`（同步 `PERF-01` 可见集合），落地 `appStore` 双栏不变量（异文档、换绑、关栏升格、比例夹紧 `[0.25, 0.75]`）、`SplitPaneContainer`（拖拽/键盘调宽、交换、退出）与 7 语种文案；状态栏跟随目标栏。2026-12-20 修复主栏唤醒失败时另一栏被整页占位遮住的问题，交换两栏仍可查看健康文档。类型及 5 文件 83 项通过。 | WS-01、KEY-01、PERF-01、WS-05 |
 | WS-03 | P1 / 大 | 已完成（用户实测通过） | **多窗口与标签拆出**。已按 [ADR-016](adr/016-multi-window-and-tab-detach.md) 实现 `window_registry.rs`、`windowHandoff.ts`，完成 `window_claim_tab`、`window_detach_tab`（带 `payload_json` 创建副窗 + 失败回滚）、`window_accept_handoff`（定向向源窗发送 `omniview://window-handoff-committed`）、`window_take_handoff_payload`、`window_rollback_handoff`、`window_check_write_guard`、`window_update_demand`（聚合 `SessionDemand` 下推引擎）的 IPC/契约接线及副窗独立关闭/销毁回收；前端已在标签右键菜单接入“移至新窗口”、副窗启动接收（不抢占启动队列/会话恢复）与跨窗需求同步；请求号按窗分段，拆出沿用原视图 ID。副窗先挂载再确认，重复交接被拒绝，源窗 15 秒超时回滚。桌面壳合并各窗 URI 和固定项，已测同序号交错写入与 SQLite 重启恢复。 | WS-01、WS-02、WS-06 |
-| WS-04 | P2 / 大 | 设计已提议（ADR-019） | **同文件双开**。已起草 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md)（默认独立会话、四项复用准入条件与引用计数释放），待用户审阅确认。 | WS-01、WS-02、WS-06；复用须相应 FILE-04 路径通过 |
+| WS-04 | P2 / 大 | 设计已提议（待 Gate 1 确认） | **同文件双开**。已完善 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md) 与 [D1 第 2 批审阅单](#d1-batch2-design)（独立 `doc_id` 会话 + 图片复用 `DecodedImagePool`、`replaceTab` L734 同源重载修复、`pinnedDocIds` 与 `closedTabs` 升级、`#1`/`#2` 徽标及 `memory://` 禁双开；零迁移/零新依赖），待用户审阅确认。 | WS-01、WS-02、WS-06；复用须相应 FILE-04 路径通过 |
 | KEY-01 | P0 / 中 | 设计已验收（ADR-011） | **快捷键与命令作用域 ADR**。复用命令注册表和 `shortcut.ts`；确定全局、当前窗格、弹层、编辑框、IME、键盘布局和冲突规则，速查表与命令面板同源。已验收 [ADR-011](adr/011-shortcuts-and-command-scope.md)。 | WS-01 |
 | KEY-02 | P1 / 中 | 自测通过，待人工 QA | **自定义快捷键**。已按 [ADR-011](adr/011-shortcuts-and-command-scope.md) 实现 `customShortcuts.ts`、`ShortcutBindingsSection`（设置内录入/重绑定/冲突提示/恢复默认/`shortcuts.overrides` 持久化，保护系统保留键、排除 `AltGraph`）；`Ctrl+W`/`Ctrl+R` 已在 `WS-02` 下定向到 `focusedDocId`。 2026-12-20 修复引擎拒绝快捷键偏好、写入失败未反馈和单项重置冲突。SQLite 重启恢复与重置已验证。本轮全量 Rust 709 通过、21 忽略，IPC 106 通过、6 忽略，前端 928、Python 27 通过。格式、Clippy、类型、架构检查通过；未重测安装包、RSS。 | KEY-01 |
 | OPEN-01 | P0 / 中 | 自测通过，待人工 QA | **临时只读资源与快速预览入口**。已按 [ADR-013](adr/013-ephemeral-memory-resources-and-quick-preview.md) 实现 `MemoryVfsProvider`（`memory://ephemeral/`，8/16/32 MiB 硬限、不可变快照无时间戳无裸路径、关闭即释放）、引擎历史/SQLite/快照隔离及二进制 IPC `doc_open_ephemeral`（零新依赖/零迁移）。Explorer 空格入口另见 `OPEN-03`。 2026-12-20 修复临时资源的文件菜单、右键菜单和命令面板仍提供磁盘操作的问题。Rust 内存相关 4 项、前端 5 文件 100 项及类型检查通过。 | WS-01、KEY-01 |
 | OPEN-02 | P1 / 中 | 自测通过，待人工 QA | **首页 `Ctrl+V` 临时查看**。已实现 `clipboardPreview.ts` 与首页 `paste` 监听（支持 PNG/JPEG/WebP/BMP 与 JSON/XML/日志/纯文本自动嗅探，8/16 MiB 超限与不支持类型提示，不拦截输入框/弹层粘贴，关闭即释放且不写入历史/快照/收藏）。2026-12-20 限制 UTF-8 编码缓冲，补齐空粘贴反馈及可编辑区保护。原生剪贴板测试 1 项、前端全量 925 项、类型及架构检查通过。 | OPEN-01 |
 | OPEN-03 | P1 / 大 | 自测通过，待人工 QA | **Explorer 空格预览**。已按 [ADR-017](adr/017-explorer-spacebar-quick-preview.md) 实现 `explorer_preview.rs`（默认关闭、零 `windows` crate 依赖；开启后启动 `WH_KEYBOARD_LL` 轻量钩子线程，经前台类/编辑框/修饰键/长按快速守卫后在 STA 线程通过 `Shell.Application` `IDispatch` COM 读取单选文件路径并转规范化 `ResourceUri` 投递；关闭或退出即卸载钩子并回收线程），COM 与重试已移出钩子消息线程，只投递最新有效请求。去除路径日志，多标签选区有歧义时放弃投递。2026-12-20 补齐独立临时预览：专用预览事件投递（前端未就绪时丢弃、不回放为正式打开），引擎 `preview` 隔离打开不写最近/绑定/阅读状态/书签，前端预览标签不进工作区快照/关闭历史/收藏，Esc/再次空格关闭并恢复 Explorer 焦点，Enter 转正式标签才记历史，换选替换旧预览且迟到结果不串。真实 Explorer 钩子、COM、焦点恢复与实机 RSS 待人工 QA。 | OPEN-01、BOOT-02 |
-| UI-01 | P1 / 中 | 待验证 | **一致性与无障碍补差**。查长篇 TXT/源码大纲的按需入口、左右停靠、空/加载/超限、PDF 无大纲时其他页签可达；目录位置为应用偏好、开合随文档。窄屏用浮层，Tab 可达、Esc 单层退出，七语长文案、RTL、触控和打印不溢出。 | KEY-01 |
+| UI-01 | P1 / 中 | 设计已提议（待 Gate 1 确认） | **一致性与无障碍补差**。已审计 6 项代码缺口并记录于 [D1 第 2 批审阅单](#d1-batch2-design)：纯文本章节大纲按需入口与 4 状态、`codeOutlineOpen` 按文档持久化、右侧停靠标题 `px-8` 与 `Esc`/焦返、`PdfSidebarPanel` 页签键盘切换与 RTL 拖拽方向 `dirSign` 修复、`.ov-md-toc-handle` `:focus-visible` 与触控热区、七语长文案/RTL/打印覆盖。待用户审阅确认。 | KEY-01 |
 | UI-02 | P2 / 小 | 待验收 | **关于与默认应用引导**。已在 `SettingsModal` 新增 `AboutSection.tsx`（版本、PDFium 随包状态、开源组件清单、本地脱敏日志说明及默认应用设置引导入口，绝不自动修改文件关联，七语齐全），待实机复测。 | — |
 
 <a id="workspace-scenarios"></a>
@@ -78,6 +78,35 @@
 | WS-02 | 01–04、11、12、26、27 | 异文档双栏、托盘保护、重复布局操作。26 单独验证关闭结果可核实、附件清理失败可追踪重试，不能靠重复关闭推断成功。 |
 | WS-03 | 09、10、18、22、32 | 跨窗交接与取消、可见需求合并、重试幂等和旧归属失效。 |
 | WS-04 | 05–08、15、20、24、25、28 | 同文件现场与授权隔离，按持有者最终释放；28 须与 WS-03 联测 WebView 销毁。 |
+
+<a id="d1-batch2-design"></a>
+### D1 第 2 批方案与修改点审阅单（WS-04 / IMG-03 / TXT-04 / UI-01） · 2026-12-20
+
+> **门禁状态**：Gate 1 设计审阅中，**零运行时代码改动、零新增依赖、零 SQLite 迁移**。执行顺序：`WS-04 → IMG-03 → TXT-04 → UI-01`。详细架构决策见 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md)。
+
+#### 1. ADR-019 核心方案汇总（`WS-04` / `IMG-03` / `TXT-04`）
+
+| 编号 | 关键方案 | 主要修改文件 | 关键预算与边界 |
+| :--- | :--- | :--- | :--- |
+| WS-04 | 独立 `doc_id` 只读会话（零引擎 ref-counting 改造）+ 图片自动复用强 `cache_stamp` `DecodedImagePool`；修复 `replaceTab` L734 拒绝同源重载；`pinnedDocIds` 区分实例（保留派生 `pinnedUris`）+ `closedTabs`（上限 20，存 `viewState`/`anchor`/`zoomScale`/`wasDuplicate`）；`#1`/`#2` 徽标；`memory://ephemeral/` 禁双开 | `apps/desktop/src/store/appStore.ts`、`App.tsx`、`SplitPaneContainer.tsx` | 零 SQLite 迁移（沿用 `V004` `(write_epoch, action_seq)`）；覆盖 ADR-008 场景 `05–08、15、20、24、25、28` |
+| IMG-03 | 纯前端协调：`imageCompareStore.ts` 归一化中心 `(normX, normY) ∈ [0,1]²` + 相对适应/`1:1` 缩放（`originDocId` 防环）；纯内存 `cullMarks`；`ImageCompareBar.tsx` EXIF 差异高亮、原图 `(X, Y)`、锁定基准图步进对比图、复制已选文件名 | `apps/desktop/src/store/imageCompareStore.ts`（新）、`components/image/ImageCompareBar.tsx`（新）、`components/ImageViewer.tsx` | 复用 `DecodedImagePool` 与 `heavy_decode_gate`；零磁盘写入/删源、零 Rust 改动 |
+| TXT-04 | 双通道零拷贝（`doc_invoke("text.diff_window")` + `omniview-asset://localhost/text/{doc_id}/diff-window/{asset_id}`）；前后缀裁剪 + `u32` 行哈希 + Myers $O(ND)$ / Hirschberg 线性空间分治；编码/行尾归一化，保留原文 0-based `left_line_no`/`right_line_no`；Unicode 标量 `inline_spans` | `crates/omniview-viewer-text/src/diff.rs`（新）、`session.rs`、`omniview-wiring/examples/ipc_contract.rs`、`TextDiffView.tsx`（新）、`useTextDiff.ts`（新） | 单侧 `<= 4 MiB` / `<= 50k` 行（超限有界前缀回退 `too_large`）；二进制 `binary_rejected`；`D <= 8,192`（超限 `partial_fallback`）；`CancelToken` 每 256 步；单行 4,096 字符、窗口 200 行、最多 1 个 `CachedDiffIndex` 退出即释；零合并/写回 |
+
+#### 2. `UI-01` 已审计 6 项代码缺口与修复方案
+
+| 缺口 | 现状定位 | 拟修改点与实现方式 |
+| :--- | :--- | :--- |
+| 1. 纯文本章节大纲缺失 | `codeOutline.ts` 仅覆盖源码结构；`TextViewer.tsx` 未对 `plain` 文本提供按需大纲入口 | 扩展 `codeOutline.ts` 增加零回溯纯文本章节探测（CJK `第…章/节/回/卷/篇`、`Chapter/Section/Part/Appendix`、顶层编号 `1. / 1.1 `，`<= 80` 字符）；`TextViewer.tsx` 为 `plain` 开放按需大纲按钮，统一 4 状态（`loading`/`empty`/`too_large`/`ready`），上限 `600` 项。 |
+| 2. 源码大纲开合未按文档持久化 | `tocSide`（`reader_toc_side`）为应用偏好，但 `codeOutlineOpen` 未随文档视图状态存取 | 保持 `tocSide` 为应用全局偏好；在 `TabViewState`、`persistCurrentState`、`parsePersistedTextViewState` 补充 `codeOutlineOpen?: boolean`（按文档独立保存与恢复）。 |
+| 3. 右侧停靠标题遮挡与浮层 `Esc`/焦点回退 | `CodeOutlinePanel.tsx` L98 为 `px-3 py-2 pe-8`，右侧停靠时标题被悬浮切换把手遮挡且未接入 `registerDismissible`；`DocxReaderView.tsx` / `PptxStageView.tsx` 亦需对齐 | 对齐 `MarkdownTocPanel.tsx` L85 的对称 `px-8` 标题内边距；接入 `registerDismissible` 实现单层 `Esc` 关闭、窄屏浮层跳转自动收起并将焦点归还切换把手；核验 PDF/DOCX/PPTX 正文聚焦时窄屏 `Esc` 仅关浮层不误退专注模式。 |
+| 4. PDF 页签键盘导航与 RTL 拖拽方向 | `PdfSidebarPanel.tsx` `role="tablist"` 缺方向键切换；L497 `dirSign = tocSide === 'right' ? -1 : 1` 未计入 `isRtl`（与 L524 `resizerEdgeClass = (tocSide === 'left') !== isRtl ? 'end-0' : 'start-0'` 不一致） | 为 `role="tablist"` 补 `ArrowLeft`/`ArrowRight`/`Home`/`End` 键盘切换；L497 修正为 `(tocSide === 'right') !== isRtl ? -1 : 1`，确保 RTL 下左右停靠拖拽宽度方向正确。 |
+| 5. 切换把手聚焦与触控热区 | `index.css` 中 `.ov-md-toc-handle` 缺高对比 `:focus-visible` 环及触控设备最小点击热区 | 补充高对比 `:focus-visible` 轮廓，并在 `@media (pointer: coarse)` 下将 `.ov-md-toc-handle` 热区提升至 `>= 2.25rem`（36px）。 |
+| 6. 七语、RTL、布局守卫与打印 | 新增/调整的侧栏、对比栏与 Diff 视图须通过七语、RTL 与打印一致性核验 | `locales/*/common.json` 补齐 7 语种键值（零硬编码自然语言）；全量仅使用 CSS 逻辑属性；在 `layoutGuard.test.tsx` 增补德/法长文案、RTL 与不可断长文本测试；`@media print` 隐藏侧栏、切换把手、选片对比栏与 Diff 工具 chrome。 |
+
+#### 3. 依赖预算与验证计划
+- **依赖与迁移**：**0** 新增 Cargo crate、**0** 新增 npm 包、**0** SQLite 迁移。
+- **自动化验证**：Rust `omniview-viewer-text` 单元测试（Myers/Hirschberg、中文/CRLF/异编码、超限/二进制/取消、释放）、`ipc_contract` + `ipc:check`、前端 `WS-04` / `IMG-03` / `TXT-04` / `UI-01` 单测与真引擎 E2E、`layoutGuard.test.tsx` 溢出与 RTL 覆盖、全量 `cargo clippy` / `cargo fmt --check` / `check_architecture.py` / `typecheck` / `pnpm test`。
+- **人工 QA（精简聚焦视觉与体感）**：分屏双开与并排选片高 DPI 手感、RTL 侧栏拖拽与窄屏浮层 `Esc`/触控热区、Diff 长行视觉与打印预览隐藏 chrome。
 
 <a id="ws-08"></a>
 ### WS-08 身份事件早于绑定 · 复现与已确认方案（2026-12-18）
@@ -260,7 +289,7 @@
 | --- | --- | --- | --- | --- |
 | TXT-02 | P1 / 小 | 已完成（用户验收通过） | **显示空白字符**。可切换 Tab、空格和行尾标记；复制、查找、高亮和字节坐标仍指向原文。已通过 CSS 伪元素 + `data-source-content` 外部行尾标记实现（零新增依赖/零 Rust 改动，7 语种文案 + 视图状态持久化），2026-12-20 在 `e7c7654` 复跑空白字符、文本查看、选区和布局守卫 5 个文件共 72 项通过。用户确认验收通过。 | — |
 | TXT-03 | P1 / 中 | 自测通过，待人工 QA | **纯文本和源码打印**。已新增 `TextPrintModal.tsx`（命令面板入口）并扩展 `readerPrint.ts` + `index.css`（`data-ov-print="text"`）：支持全文（经 `textReadViewport` 从第 1 行分页读取，上限 5,000 行 / 单行 4,096 字符并显式提示截断）、当前选区、行号与长行折行开关，隐藏软件外壳，七语齐全。2026-12-20 补强与真引擎 E2E：补 `data-ov-print-doc={docId}` 隔离双栏分屏打印、关闭/`Esc`/切换文档取消、0 行空文件安全处理、结构化 `AppError` 本地化展示及布局守卫；`d1Batch1E2e.test.tsx` 实测 >5.2 MiB 未完索引大文件修复提前止于 2,000 行的缺陷（持续拉取至 5,000 行并正确提示截断），并验证双栏隔离、取消、空文件与后端错误。人工 QA 精简为 1 项系统打印预览目视复核。 | [TXT-01](#txt-01) |
-| TXT-04 | P1 / 大 | 设计已提议（ADR-019） | **只读文本 Diff**。已起草 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md)（4 MiB / 50k 行有界预算、编码归一化、物理行号映射与可取消只读契约），待用户审阅确认。 | WS-02 |
+| TXT-04 | P1 / 大 | 设计已提议（待 Gate 1 确认） | **只读文本 Diff**。已完善 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md) 与 [D1 第 2 批审阅单](#d1-batch2-design)（双通道零拷贝 `text.diff_window` + `/diff-window/`、4 MiB / 50k 行与 `D<=8,192` 预算、Myers/Hirschberg、`CancelToken`、编码归一化与原文 0-based 行号、`inline_spans`；零合并写回/零新依赖），待用户审阅确认。 | WS-02 |
 | TXT-05 | P2 / 中 | 待评估 | **Unicode 正则属性**。核对允许的字符类别与脚本属性；验证 CJK、组合字符、错误表达式、前后端命中一致性及 Release 体积。 | — |
 | LOG-01 | P1 / 中 | 待评估 | **多条件日志过滤提速**。以现有并行字面量搜索为对照，量过滤、时间区间与堆栈关联；并行结果须与串行行序、行号和取消语义一致。 | PERF-01 |
 | LOG-02 | P2 / 中 | 待评估 | **纯 CR 与 gzip 大文件成本**。对照 LF 测跨块映射、深跳、解压峰值与关闭释放；评估打开阶段取消的必要性。保留原件坐标对应、共享 256 MiB 上限、部分结果告知和禁用 Tail。 | PERF-01 |
@@ -291,7 +320,7 @@
 | --- | --- | --- | --- | --- |
 | IMG-01 | P0 / 中 | 部分实测，待非提权 CDP 复测 | **连续翻图的内存及原图呈现**。2026-12-19 Release 已完成两项优化并复测：修复 `ImageViewer` 打开 24MP 分块图时首帧以默认 `scale=1` 误发 `tile/0/*` 导致全图常驻的问题（`transformReadyDocId` 门控 + 同步提交初始 `tileTransform`），并将无 EXIF 大图缩略图回退解码接入 `heavy_decode_gate(Prefetch)`。实机 `IMG_0001.jpg`（48 张 6000×4000 相册）：`main` 稳态 WS **122.0 → 45.7 MiB（-62.5%）**、Private **101.4 → 24.4 MiB（-75.9%）**、Peak **263.2 → 185.9 MiB（-29.4%）**，整树 Peak **702.7 → 618.6 MiB**（单张 solo `main` 稳态 WS **107.8 → 37.0 MiB**、Private **89.4 → 16.2 MiB**）。瞬峰 ~175 MiB 来自单次全图 JPEG 预览解码（如需继续压降须评估缩尺 DCT 解码或 EXIF 预览）。2,600 图相册引擎 90 步前进 **133.25 ms** / 后退 **125.13 ms**、`peak_rss` **12.54 MiB**。待在非提权终端补跑 `image_step_bench.mjs` 的 90 次真实 WebView2 翻图、关标签回落与预解码命中。2026-12-20 图片库测试 68 通过、2 忽略，前端 ImageViewer 26 通过。当前为提权终端，未用正式实例替代隔离实测。 | QA-01 |
 | IMG-02 | P1 / 中 | 自测通过，待人工 QA | **像素标尺与测距**。已在 `ImageViewer.tsx` 与 `imageGeometry.ts` 新增 `image-ruler-toggle` / `computeRulerMetrics`（原图坐标准确读取 `ΔX` / `ΔY` / 直线距离，七语齐全）。2026-12-20 补强与真引擎 E2E：正向投影 `imagePixelToScreenPoint` 与拖拽边界钳制，双描边 SVG 标尺线锁定原图像素、两点点击与拖拽手势、吸管互斥及单层 `Esc`；`d1Batch1E2e.test.tsx` 实测真 2 页异尺寸 TIFF（`400×200` / `240×360`）与 3 页中间损坏 TIFF，修复第 2+ 页沿用首页尺寸及平铺瓦片透出缺陷。人工 QA 精简为 1 项高 DPI 视觉与拖拽手感复核。 | — |
-| IMG-03 | P1 / 大 | 设计已提议（ADR-019） | **多图并排选片**。已起草 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md)（联动缩放/平移、共享 `DecodedImagePool` 预算、EXIF 并列对比且零写回/删源），待用户审阅确认。 | WS-02、IMG-01 |
+| IMG-03 | P1 / 大 | 设计已提议（待 Gate 1 确认） | **多图并排选片**。已完善 [ADR-019](adr/019-readonly-diff-compare-and-dual-open.md) 与 [D1 第 2 批审阅单](#d1-batch2-design)（纯前端 `imageCompareStore` 归一化联动 + `ImageCompareBar` EXIF 差异高亮/原图坐标/步进对比/内存 `cullMarks`，复用 `DecodedImagePool`；零写回/删源/零新依赖），待用户审阅确认。 | WS-02、IMG-01 |
 | IMG-04 | P1 / 大 | 自测通过，待人工 QA | **多页 TIFF 与渐进加载**。已按 [ADR-018](adr/018-cross-format-navigation-and-large-content.md) 新增纯 Rust `tiff_pages.rs`（IFD 链表扫描 + 零拷贝 `SingleIfdTiffReader`，零新依赖），在 `session.rs` 暴露 `page_count` 与 `page/{index}` 原始流路由（首帧先出、逐页方向/ICC、取消与损坏页隔离），目录每批读取最多 128 个标签，129 标签测试含头部与后继指针共 5 次读取。已在 `ImageViewer.tsx` 接入翻页栏与单页错误提示（七语齐全）。2026-12-20 验收补强：IFD 扫描总标签预算封顶、平铺多页保留页数、逐页 ICC 自读、首帧/中间页损坏隔离、PageUp/PageDown 键盘翻页；图片库 75 通过、前端相关 44 通过。待实机复测。 | IMG-01 |
 | IMG-05 | P1 / 中 | 已评估（暂不内置） | **HEIC / HEIF 只读查看**。评估结论：现行 `image` crate 不含 HEVC 解码，内置 libheif 会突破 `< 15 MB` 红线并牵涉专利风险。推荐后续以 **Windows WIC 系统解码器** 桥接（桌面壳侧按需探测，无解码器时明确降级引导安装微软 HEIF/HEVC 扩展，保持核心包零增量）。 | — |
 | IMG-06 | P1 / 中 | 待评估 | **相机 RAW 快速预览**。优先提取内嵌 JPEG，标明预览分辨率；没有预览时明确降级，验证方向和相册切换。 | — |
