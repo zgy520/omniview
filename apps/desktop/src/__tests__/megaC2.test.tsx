@@ -101,6 +101,10 @@ describe('Mega C2 features (EPUB-01, TXT-03, IMG-02, UI-02)', () => {
       expect(pluginSpy).toHaveBeenCalledWith('omniview.viewer.pdfium');
       expect(screen.getByTestId('about-pdfium-status')).toHaveTextContent('chromium/7000');
     });
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      configurable: true,
+    });
     fireEvent.click(screen.getByTestId('about-default-apps-btn'));
     expect(openSpy).toHaveBeenCalledWith('ms-settings:defaultapps');
     expect(screen.getByTestId('about-default-apps-hint')).toHaveTextContent('ms-settings:defaultapps');

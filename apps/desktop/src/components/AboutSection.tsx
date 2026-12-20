@@ -22,7 +22,7 @@ type PdfiumProbeState =
  */
 export function AboutSection({ version }: AboutSectionProps) {
   const { t } = useTranslation('common');
-  const [noteVisible, setNoteVisible] = useState(false);
+  const [note, setNote] = useState<'windows-hint' | 'unsupported' | null>(null);
   const [pdfiumState, setPdfiumState] = useState<PdfiumProbeState>(() =>
     isTauriRuntime() ? { kind: 'checking' } : { kind: 'unknown' },
   );
@@ -34,7 +34,11 @@ export function AboutSection({ version }: AboutSectionProps) {
     void engineClient
       .pluginStatus(PDFIUM_PLUGIN_ID)
       .then((status) => {
-        if (!active || !status) return;
+        if (!active) return;
+        if (!status) {
+          setPdfiumState({ kind: 'unknown' });
+          return;
+        }
         if (status.installed) {
           setPdfiumState({ kind: 'ready', version: status.version?.trim() || '-' });
         } else {
@@ -50,7 +54,15 @@ export function AboutSection({ version }: AboutSectionProps) {
   }, []);
 
   const handleOpenDefaultApps = () => {
-    setNoteVisible(true);
+    // ms-settings: is Windows-only and the shell allowlist rejects it elsewhere;
+    // on other platforms show guidance instead of firing a doomed request.
+    const isWindows =
+      typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
+    if (!isWindows) {
+      setNote('unsupported');
+      return;
+    }
+    setNote('windows-hint');
     void engineClient.openExternalUrl('ms-settings:defaultapps').catch(() => {
       // Strictly keep allowlist error non-fatal; user still sees the safe guidance note.
     });
@@ -63,7 +75,7 @@ export function AboutSection({ version }: AboutSectionProps) {
         ? t('about.pdfium_missing')
         : pdfiumState.kind === 'checking'
           ? t('about.pdfium_checking')
-          : t('about.pdfium_bundled');
+          : t('about.pdfium_unknown');
 
   return (
     <div
@@ -76,7 +88,7 @@ export function AboutSection({ version }: AboutSectionProps) {
           {t('about.version_label')} {resolvedVersion}
         </span>
       </div>
-      <p data-testid="about-pdfium-status" className="text-[var(--ov-fg)]">
+      <p data-testid="about-pdfium-status" aria-live="polite" className="text-[var(--ov-fg)]">
         {pdfiumText}
       </p>
       <p className="text-[11px] text-[var(--ov-muted)]">{t('about.licenses_note')}</p>
@@ -94,9 +106,14 @@ export function AboutSection({ version }: AboutSectionProps) {
           {t('about.default_apps_note')}
         </span>
       </div>
-      {noteVisible && (
+      {note === 'windows-hint' && (
         <span data-testid="about-default-apps-hint" className="font-mono text-[10px] text-[var(--ov-muted)]">
           ms-settings:defaultapps
+        </span>
+      )}
+      {note === 'unsupported' && (
+        <span data-testid="about-default-apps-unsupported" className="text-[11px] text-[var(--ov-muted)]">
+          {t('about.default_apps_unsupported')}
         </span>
       )}
     </div>
