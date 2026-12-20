@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
@@ -42,6 +43,11 @@ import { ExplorerView } from './components/explorer/ExplorerView';
 import { isDirectoryUri, partitionDirectoryUris } from './components/explorer/directoryUri';
 import { shouldSubmitWorkspaceSnapshot } from './components/explorer/workspaceSnapshot';
 import { clearExplorerSessions } from './components/explorer/sessionCache';
+import {
+  getQuickAccess,
+  loadQuickAccess,
+  subscribeQuickAccess,
+} from './components/explorer/quickAccess';
 import { explorerClient } from './services/explorerClient';
 import { noteFormalOpen } from './components/explorer/previewLimiter';
 import { ShellSlotsProvider } from './components/ShellSlots';
@@ -172,6 +178,10 @@ export function App() {
   const locateRequest = useAppStore((s) => s.locateRequest);
   const closedDirectoryTabs = useAppStore((s) => s.closedDirectoryTabs);
   const docSources = useAppStore((s) => s.docSources);
+  const quickAccess = useSyncExternalStore(subscribeQuickAccess, getQuickAccess);
+  useEffect(() => {
+    void loadQuickAccess();
+  }, []);
   const activeDirectoryTab =
     directoryTabs.find((tab) => tab.viewId === activeDirectoryViewId) ?? null;
   const activeDocId = useAppStore((s) => s.activeDocId);
@@ -3692,6 +3702,14 @@ export function App() {
         }
         canReopenClosedDirectoryTab={closedDirectoryTabs.length > 0}
         onReopenClosedDirectoryTab={() => reopenClosedDirectoryTab()}
+        directoryTabs={directoryTabs}
+        activeDirectoryViewId={activeDirectoryViewId}
+        pinnedDirectories={quickAccess.pinned}
+        recentDirectories={
+          recordRecentFiles ? quickAccess.recent.map((r) => r.uri) : []
+        }
+        onSelectDirectoryTab={selectDirectoryTab}
+        onOpenDirectory={(uri) => openDirectoryTab(uri)}
         onSelectTab={selectTab}
         onCloseActiveTab={focusedTab && !pinnedDocIds.includes(focusedTab.doc_id)
           ? () => void handleCloseTab(focusedTab.doc_id) : undefined}

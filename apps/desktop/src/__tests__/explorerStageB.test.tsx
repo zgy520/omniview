@@ -665,3 +665,45 @@ describe('EXP-09 quick access', () => {
     resetQuickAccessForTest();
   });
 });
+
+import { CommandPalette } from '../components/CommandPalette';
+
+describe('EXP-10a Ctrl+K directory aggregation', () => {
+  it('aggregates open/pinned/recent, dedupes to existing view, same-name parent', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const onSelectDirectoryTab = vi.fn();
+    const onOpenDirectory = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <CommandPalette
+          open
+          onClose={vi.fn()}
+          tabs={[]}
+          activeDocId={null}
+          recentFiles={[]}
+          themeIds={['light']}
+          onPickFile={vi.fn()}
+          onSelectTab={vi.fn()}
+          onOpenRecent={vi.fn()}
+          onSetTheme={vi.fn()}
+          onChangeLocale={vi.fn()}
+          onOpenEntitlement={vi.fn()}
+          directoryTabs={[{ viewId: 'dir-1', uri: 'file:///a/docs/' }]}
+          activeDirectoryViewId="dir-1"
+          pinnedDirectories={['file:///a/docs/', 'file:///b/docs/']}
+          recentDirectories={['file:///b/docs/', 'file:///c/notes/']}
+          onSelectDirectoryTab={onSelectDirectoryTab}
+          onOpenDirectory={onOpenDirectory}
+        />
+      </I18nextProvider>,
+    );
+    const input = await screen.findByRole('textbox');
+    fireEvent.change(input, { target: { value: 'docs' } });
+    // Open a/docs (switch) + pinned b/docs, deduped; parent shown.
+    await waitFor(() => expect(screen.getByText('a / docs')).toBeTruthy());
+    expect(screen.getByText('★ b / docs')).toBeTruthy();
+    fireEvent.click(screen.getByText('a / docs'));
+    expect(onSelectDirectoryTab).toHaveBeenCalledWith('dir-1');
+    expect(onOpenDirectory).not.toHaveBeenCalled();
+  });
+});

@@ -11,6 +11,7 @@ import {
   registerDismissible,
 } from '../utils/shortcut';
 import { collectViewerCommands } from '../utils/commandRegistry';
+import { directoryTabLabel } from './explorer/directoryUri';
 import {
   getViewportFitController,
   type ViewportFitAction,
@@ -41,6 +42,14 @@ interface CommandPaletteProps {
   onLocateInExplorer?: () => void;
   canReopenClosedDirectoryTab?: boolean;
   onReopenClosedDirectoryTab?: () => void;
+  /** EXP-10a Ctrl+K directory aggregation: open views, pinned and
+   *  allowed recent directories. Pure state — no disk scan. */
+  directoryTabs?: { viewId: string; uri: string }[];
+  activeDirectoryViewId?: string | null;
+  pinnedDirectories?: string[];
+  recentDirectories?: string[];
+  onSelectDirectoryTab?: (viewId: string) => void;
+  onOpenDirectory?: (uri: string) => void;
   onSelectTab: (docId: number) => void;
   onCloseActiveTab?: () => void;
   isActiveTabPinned?: boolean;
@@ -98,6 +107,12 @@ function CommandPaletteDialog({
   onLocateInExplorer,
   canReopenClosedDirectoryTab,
   onReopenClosedDirectoryTab,
+  directoryTabs = [],
+  activeDirectoryViewId = null,
+  pinnedDirectories = [],
+  recentDirectories = [],
+  onSelectDirectoryTab,
+  onOpenDirectory,
   onSelectTab,
   onCloseActiveTab,
   isActiveTabPinned,
@@ -429,6 +444,52 @@ function CommandPaletteDialog({
         run: () => onSelectTab(tab.doc_id),
       });
     }
+    // EXP-10a: directories aggregate into Ctrl+K. Open views win over
+    // pinned/recent duplicates (switch, never reopen); same names show
+    // their parent. No scan: everything comes from window state.
+    {
+      const seenUris = new Set<string>();
+      const allDirUris = [
+        ...directoryTabs.map((d) => d.uri),
+        ...pinnedDirectories,
+        ...recentDirectories,
+      ];
+      const dirLabel = (uri: string) =>
+        directoryTabLabel(uri, allDirUris) || t('explorer.directory');
+      for (const dirTab of directoryTabs) {
+        seenUris.add(dirTab.uri);
+        out.push({
+          id: `explorer.open:${dirTab.viewId}`,
+          group: t('explorer.quick_access'),
+          label: dirLabel(dirTab.uri),
+          keywords: `folder directory switch ${dirTab.uri}`,
+          run: () => onSelectDirectoryTab?.(dirTab.viewId),
+        });
+      }
+      for (const uri of pinnedDirectories) {
+        if (seenUris.has(uri)) continue;
+        seenUris.add(uri);
+        out.push({
+          id: `explorer.pinned:${uri}`,
+          group: t('explorer.quick_access'),
+          label: `★ ${dirLabel(uri)}`,
+          keywords: `folder directory pinned ${uri}`,
+          run: () => onOpenDirectory?.(uri),
+        });
+      }
+      for (const uri of recentDirectories) {
+        if (seenUris.has(uri)) continue;
+        seenUris.add(uri);
+        out.push({
+          id: `explorer.recent:${uri}`,
+          group: t('explorer.quick_access'),
+          label: dirLabel(uri),
+          keywords: `folder directory recent ${uri}`,
+          run: () => onOpenDirectory?.(uri),
+        });
+      }
+      void activeDirectoryViewId;
+    }
     for (const r of recentFiles) {
       out.push({
         id: `recent-${r.file_id}`,
@@ -467,6 +528,12 @@ function CommandPaletteDialog({
     onLocateInExplorer,
     canReopenClosedDirectoryTab,
     onReopenClosedDirectoryTab,
+    directoryTabs,
+    activeDirectoryViewId,
+    pinnedDirectories,
+    recentDirectories,
+    onSelectDirectoryTab,
+    onOpenDirectory,
     onCaptureSnapshot,
     snapshotShortcut,
     onOpenEntitlement,
