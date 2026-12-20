@@ -5,6 +5,7 @@ import {
   type ExplorerLookupResult,
   type ExplorerSnapshotMeta,
   type ExplorerSnapshotWindow,
+  type ExplorerFilterKind,
   type ExplorerSortKey,
 } from '../generated/core';
 import { invokeCoreCommand } from './coreContractClient';
@@ -62,7 +63,7 @@ export const explorerClient = {
     snapshotId: number,
     offset: number,
     limit: number,
-    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean; applySort?: boolean },
+    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean; applySort?: boolean; filterQuery?: string; filterKind?: ExplorerFilterKind },
   ): Promise<ExplorerSnapshotWindow> {
     if (!isTauriRuntime()) {
       return {
@@ -77,6 +78,8 @@ export const explorerClient = {
       ...(options?.sortKey !== undefined ? { sortKey: options.sortKey } : {}),
       ...(options?.sortDesc !== undefined ? { sortDesc: options.sortDesc } : {}),
       ...(options?.applySort !== undefined ? { applySort: options.applySort } : {}),
+      ...(options?.filterQuery !== undefined ? { filterQuery: options.filterQuery } : {}),
+      ...(options?.filterKind !== undefined ? { filterKind: options.filterKind } : {}),
     });
   },
 
@@ -90,7 +93,7 @@ export const explorerClient = {
   async snapshotLocate(
     snapshotId: number,
     name: string,
-    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean },
+    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean; filterQuery?: string; filterKind?: ExplorerFilterKind },
   ): Promise<ExplorerLocateResult> {
     if (!isTauriRuntime()) return { index: null, view_total: 0, sort_state: 'stable' };
     return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotLocate, {
@@ -98,6 +101,8 @@ export const explorerClient = {
       name,
       ...(options?.sortKey !== undefined ? { sortKey: options.sortKey } : {}),
       ...(options?.sortDesc !== undefined ? { sortDesc: options.sortDesc } : {}),
+      ...(options?.filterQuery !== undefined ? { filterQuery: options.filterQuery } : {}),
+      ...(options?.filterKind !== undefined ? { filterKind: options.filterKind } : {}),
     });
   },
 

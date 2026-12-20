@@ -61,6 +61,118 @@ pub enum ExplorerSortKey {
     Kind,
 }
 
+/// Type-button filter (EXP-07a). Extension sets are format families, not
+/// language data; names still match through the query tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ExplorerFilterKind {
+    #[default]
+    All,
+    Folders,
+    Documents,
+    Images,
+    Pdf,
+    Office,
+}
+
+impl ExplorerFilterKind {
+    fn matches(self, item: &ExplorerItem) -> bool {
+        let ext = extension_of(&item.name).to_ascii_lowercase();
+        match self {
+            ExplorerFilterKind::All => true,
+            ExplorerFilterKind::Folders => item.kind == ResourceKind::Directory,
+            ExplorerFilterKind::Documents => matches!(
+                ext.as_str(),
+                "txt" | "md" | "markdown" | "log" | "csv" | "json" | "xml" | "epub" | "rtf"
+            ),
+            ExplorerFilterKind::Images => matches!(
+                ext.as_str(),
+                "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "webp"
+                    | "gif"
+                    | "bmp"
+                    | "ico"
+                    | "tif"
+                    | "tiff"
+                    | "svg"
+                    | "avif"
+            ),
+            ExplorerFilterKind::Pdf => ext == "pdf",
+            ExplorerFilterKind::Office => matches!(
+                ext.as_str(),
+                "docx"
+                    | "xlsx"
+                    | "xlsm"
+                    | "xlsb"
+                    | "xls"
+                    | "ods"
+                    | "pptx"
+                    | "doc"
+                    | "ppt"
+                    | "odt"
+                    | "odp"
+            ),
+        }
+    }
+}
+
+/// One query token: `*.pdf` / `.pdf` extension, `*`/`?` glob over the
+/// whole name, otherwise a case-insensitive substring. Tokens combine
+/// with AND (space-separated intersection, design §3.2).
+fn token_matches(token: &str, lower_name: &str, item: &ExplorerItem) -> bool {
+    if let Some(ext) = token.strip_prefix("*.").or_else(|| token.strip_prefix('.')) {
+        if !ext.is_empty() && !ext.contains(['*', '?']) {
+            return extension_of(&item.name).eq_ignore_ascii_case(ext);
+        }
+    }
+    if token.contains(['*', '?']) {
+        return glob_matches(&token.to_lowercase(), lower_name);
+    }
+    lower_name.contains(&token.to_lowercase())
+}
+
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    // Iterative wildcard match over chars; bounded by name length.
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti, mut star, mut mark) = (0usize, 0usize, None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(star_idx) = star {
+            pi = star_idx + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn filter_matches(query: &str, kind: ExplorerFilterKind, item: &ExplorerItem) -> bool {
+    if !kind.matches(item) {
+        return false;
+    }
+    let mut tokens = query.split_whitespace().peekable();
+    if tokens.peek().is_none() {
+        return true;
+    }
+    let lower_name = item.name.to_lowercase();
+    tokens.all(|token| token_matches(token, &lower_name, item))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -161,6 +273,12 @@ pub struct ExplorerSnapshotWindowArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub apply_sort: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub filter_query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub filter_kind: Option<ExplorerFilterKind>,
 }
 impl ExplorerSnapshotWindowArgs {
     pub const COMMAND: &'static str = "explorer_snapshot_window";
@@ -202,6 +320,12 @@ pub struct ExplorerSnapshotLocateArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub sort_desc: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub filter_query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub filter_kind: Option<ExplorerFilterKind>,
 }
 impl ExplorerSnapshotLocateArgs {
     pub const COMMAND: &'static str = "explorer_snapshot_locate";
@@ -279,6 +403,8 @@ struct Snapshot {
     sort_key: ExplorerSortKey,
     sort_desc: bool,
     sort_state: ExplorerSortState,
+    filter_query: String,
+    filter_kind: ExplorerFilterKind,
     status: ExplorerSnapshotStatus,
     examined: u64,
     skipped: u64,
@@ -443,6 +569,27 @@ fn compute_order(
     sort_key: ExplorerSortKey,
     sort_desc: bool,
 ) -> Vec<u32> {
+    compute_view_order(
+        items,
+        collator,
+        sort_key,
+        sort_desc,
+        "",
+        ExplorerFilterKind::All,
+    )
+}
+
+/// Sort + filter view order (EXP-07a): filtering runs engine-side over
+/// the snapshot index, so a 10k-item directory filters in milliseconds
+/// and only the bounded window crosses IPC.
+fn compute_view_order(
+    items: &[ExplorerItem],
+    collator: &dyn omniview_core::TextCollator,
+    sort_key: ExplorerSortKey,
+    sort_desc: bool,
+    filter_query: &str,
+    filter_kind: ExplorerFilterKind,
+) -> Vec<u32> {
     let mut keys: Vec<Vec<u8>> = Vec::with_capacity(items.len());
     for item in items {
         let mut key = Vec::new();
@@ -451,7 +598,9 @@ fn compute_order(
         }
         keys.push(key);
     }
-    let mut order: Vec<u32> = (0..items.len() as u32).collect();
+    let mut order: Vec<u32> = (0..items.len() as u32)
+        .filter(|&idx| filter_matches(filter_query, filter_kind, &items[idx as usize]))
+        .collect();
     order.sort_by(|&a, &b| {
         let (ia, ib) = (&items[a as usize], &items[b as usize]);
         let folder_a = u8::from(ia.kind != ResourceKind::Directory);
@@ -479,6 +628,48 @@ fn compute_order(
             .then_with(|| ia.name.cmp(&ib.name))
     });
     order
+}
+
+/// Applies sort/filter requests to a snapshot's view order. With
+/// `apply_sort` false a large directory stays in (filtered) enumeration
+/// order labelled temporary; the next request stabilizes it.
+#[allow(clippy::too_many_arguments)]
+fn refresh_snapshot_view(
+    snapshot: &mut Snapshot,
+    collator: &dyn omniview_core::TextCollator,
+    sort_key: Option<ExplorerSortKey>,
+    sort_desc: Option<bool>,
+    filter_query: Option<String>,
+    filter_kind: Option<ExplorerFilterKind>,
+    apply_sort: bool,
+) {
+    let want_key = sort_key.unwrap_or(snapshot.sort_key);
+    let want_desc = sort_desc.unwrap_or(snapshot.sort_desc);
+    let want_query = filter_query.unwrap_or_else(|| snapshot.filter_query.clone());
+    let want_kind = filter_kind.unwrap_or(snapshot.filter_kind);
+    let filter_changed = want_query != snapshot.filter_query || want_kind != snapshot.filter_kind;
+    let sort_changed = want_key != snapshot.sort_key || want_desc != snapshot.sort_desc;
+    if apply_sort
+        && (snapshot.sort_state == ExplorerSortState::Temporary || sort_changed || filter_changed)
+    {
+        snapshot.order = compute_view_order(
+            &snapshot.items,
+            collator,
+            want_key,
+            want_desc,
+            &want_query,
+            want_kind,
+        );
+        snapshot.sort_state = ExplorerSortState::Stable;
+    } else if !apply_sort && filter_changed {
+        snapshot.order = (0..snapshot.items.len() as u32)
+            .filter(|&idx| filter_matches(&want_query, want_kind, &snapshot.items[idx as usize]))
+            .collect();
+    }
+    snapshot.sort_key = want_key;
+    snapshot.sort_desc = want_desc;
+    snapshot.filter_query = want_query;
+    snapshot.filter_kind = want_kind;
 }
 
 impl OmniViewEngine {
@@ -584,6 +775,8 @@ impl OmniViewEngine {
             sort_key: ExplorerSortKey::Name,
             sort_desc: false,
             sort_state,
+            filter_query: String::new(),
+            filter_kind: ExplorerFilterKind::All,
             status,
             examined,
             skipped,
@@ -652,25 +845,16 @@ impl OmniViewEngine {
             .get_mut(&args.snapshot_id)
             .ok_or_else(|| AppError::internal("explorer_snapshot_expired"))?;
         snapshot.last_used_seq = seq;
-        let apply = args.apply_sort.unwrap_or(true);
-        let want_key = args.sort_key.unwrap_or(snapshot.sort_key);
-        let want_desc = args.sort_desc.unwrap_or(snapshot.sort_desc);
-        if apply
-            && (snapshot.sort_state == ExplorerSortState::Temporary
-                || snapshot.sort_key != want_key
-                || snapshot.sort_desc != want_desc)
-        {
-            let collator = self.collation.collator(&snapshot.locale);
-            snapshot.order = compute_order(
-                &snapshot.items,
-                collator.collator.as_ref(),
-                want_key,
-                want_desc,
-            );
-            snapshot.sort_state = ExplorerSortState::Stable;
-        }
-        snapshot.sort_key = want_key;
-        snapshot.sort_desc = want_desc;
+        let collator = self.collation.collator(&snapshot.locale);
+        refresh_snapshot_view(
+            snapshot,
+            collator.collator.as_ref(),
+            args.sort_key,
+            args.sort_desc,
+            args.filter_query,
+            args.filter_kind,
+            args.apply_sort.unwrap_or(true),
+        );
         let limit = args.limit.clamp(1, EXPLORER_MAX_WINDOW);
         let start = args.offset.min(snapshot.order.len());
         let end = (start + limit).min(snapshot.order.len());
@@ -745,23 +929,16 @@ impl OmniViewEngine {
             .snapshots
             .get_mut(&args.snapshot_id)
             .ok_or_else(|| AppError::internal("explorer_snapshot_expired"))?;
-        let want_key = args.sort_key.unwrap_or(snapshot.sort_key);
-        let want_desc = args.sort_desc.unwrap_or(snapshot.sort_desc);
-        if snapshot.sort_state == ExplorerSortState::Temporary
-            || snapshot.sort_key != want_key
-            || snapshot.sort_desc != want_desc
-        {
-            let collator = self.collation.collator(&snapshot.locale);
-            snapshot.order = compute_order(
-                &snapshot.items,
-                collator.collator.as_ref(),
-                want_key,
-                want_desc,
-            );
-            snapshot.sort_state = ExplorerSortState::Stable;
-            snapshot.sort_key = want_key;
-            snapshot.sort_desc = want_desc;
-        }
+        let collator = self.collation.collator(&snapshot.locale);
+        refresh_snapshot_view(
+            snapshot,
+            collator.collator.as_ref(),
+            args.sort_key,
+            args.sort_desc,
+            args.filter_query,
+            args.filter_kind,
+            true,
+        );
         let index = snapshot
             .order
             .iter()
@@ -823,7 +1000,17 @@ impl OmniViewEngine {
         &self,
         args: ExplorerSnapshotContinueArgs,
     ) -> Result<ExplorerSnapshotMeta, AppError> {
-        let (dir_uri, view_id, generation, locale, previous_max) = {
+        let (
+            dir_uri,
+            view_id,
+            generation,
+            locale,
+            previous_max,
+            prev_sort,
+            prev_desc,
+            prev_query,
+            prev_kind,
+        ) = {
             let state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
             let snap = state
                 .snapshots
@@ -835,6 +1022,10 @@ impl OmniViewEngine {
                 snap.generation,
                 snap.locale.clone(),
                 snap.max_examined,
+                snap.sort_key,
+                snap.sort_desc,
+                snap.filter_query.clone(),
+                snap.filter_kind,
             )
         };
         let max_examined = args
@@ -850,7 +1041,7 @@ impl OmniViewEngine {
         if let Some(old) = state.snapshots.remove(&args.snapshot_id) {
             state.total_bytes -= old.bytes_estimate;
         }
-        let snapshot = self.build_snapshot(
+        let mut snapshot = self.build_snapshot(
             dir_uri,
             view_id,
             generation,
@@ -863,6 +1054,33 @@ impl OmniViewEngine {
             bytes_estimate,
             seq,
         );
+        // The filter/sort survives into later scan batches (EXP-07a):
+        // hits from the continued scan are filtered the same way.
+        snapshot.sort_key = prev_sort;
+        snapshot.sort_desc = prev_desc;
+        snapshot.filter_query = prev_query;
+        snapshot.filter_kind = prev_kind;
+        if snapshot.sort_state == ExplorerSortState::Stable {
+            let collator = self.collation.collator(&snapshot.locale);
+            snapshot.order = compute_view_order(
+                &snapshot.items,
+                collator.collator.as_ref(),
+                prev_sort,
+                prev_desc,
+                &snapshot.filter_query.clone(),
+                prev_kind,
+            );
+        } else {
+            snapshot.order = (0..snapshot.items.len() as u32)
+                .filter(|&idx| {
+                    filter_matches(
+                        &snapshot.filter_query,
+                        prev_kind,
+                        &snapshot.items[idx as usize],
+                    )
+                })
+                .collect();
+        }
         let id = state.insert(snapshot);
         Ok(state.snapshots[&id].meta(id))
     }

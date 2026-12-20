@@ -166,7 +166,7 @@ export type ExplorerSnapshotWindowArgs = { snapshotId: number, offset: number, l
  * False keeps a large directory in temporary enumeration order for
  * the first frame; the next window request with true stabilizes it.
  */
-applySort?: boolean | null, };
+applySort?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null, };
 
 export type ExplorerSnapshotWindow = { snapshot_id: number, offset: number, total_known: number, view_total: number, status: ExplorerSnapshotStatus, sort_state: ExplorerSortState, items: Array<ExplorerItem>, };
 
@@ -182,6 +182,8 @@ export type ExplorerLocations = { locations: Array<KnownLocation>, volumes: Arra
 
 export type ExplorerSortKey = "name" | "modified" | "size" | "kind";
 
+export type ExplorerFilterKind = "all" | "folders" | "documents" | "images" | "pdf" | "office";
+
 export type ExplorerSortState = "stable" | "temporary";
 
 export type ExplorerSnapshotResolveArgs = { snapshotId: number,
@@ -190,7 +192,7 @@ export type ExplorerSnapshotResolveArgs = { snapshotId: number,
  */
 name: string, };
 
-export type ExplorerSnapshotLocateArgs = { snapshotId: number, name: string, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, };
+export type ExplorerSnapshotLocateArgs = { snapshotId: number, name: string, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null, };
 
 export type ExplorerLocateResult = {
 /**

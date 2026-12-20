@@ -215,6 +215,8 @@ fn snapshot_windows_truncation_continue_and_exact_lookup() {
             sort_key: None,
             sort_desc: None,
             apply_sort: None,
+            filter_query: None,
+            filter_kind: None,
         })
         .unwrap();
     assert_eq!(window.items.len(), 5);
@@ -241,6 +243,8 @@ fn snapshot_windows_truncation_continue_and_exact_lookup() {
             sort_key: None,
             sort_desc: None,
             apply_sort: None,
+            filter_query: None,
+            filter_kind: None,
         })
         .unwrap();
     assert_eq!(tail.items.len(), 1);
@@ -263,6 +267,8 @@ fn snapshot_windows_truncation_continue_and_exact_lookup() {
             sort_key: None,
             sort_desc: None,
             apply_sort: None,
+            filter_query: None,
+            filter_kind: None,
         })
         .is_err());
     let _ = fs::remove_dir_all(&root);
@@ -400,6 +406,8 @@ fn window_args(id: u64, offset: usize, limit: usize) -> ExplorerSnapshotWindowAr
         sort_key: None,
         sort_desc: None,
         apply_sort: None,
+        filter_query: None,
+        filter_kind: None,
     }
 }
 
@@ -440,6 +448,8 @@ fn hundred_k_window_pull_temporary_then_stable_within_budget() {
             name: "file099999.txt".into(),
             sort_key: None,
             sort_desc: None,
+            filter_query: None,
+            filter_kind: None,
         })
         .unwrap();
     assert_eq!(located.index, Some(99_999));
@@ -456,6 +466,8 @@ fn hundred_k_window_pull_temporary_then_stable_within_budget() {
             name: "file000000.txt".into(),
             sort_key: Some(ExplorerSortKey::Size),
             sort_desc: Some(true),
+            filter_query: None,
+            filter_kind: None,
         })
         .unwrap();
     assert_eq!(located.index, Some(99_999));
@@ -554,4 +566,112 @@ fn sort_orders_folders_first_natural_and_position_key_tiebreak() {
 
 fn pos_kind(names: &[&str], name: &str) -> usize {
     names.iter().position(|n| *n == name).unwrap()
+}
+
+#[test]
+fn filter_tokens_intersection_extension_glob_and_kind() {
+    let root = std::env::temp_dir().join(format!("omniview_exp07_{}", Uuid::new_v4()));
+    let dir = root.join("docs");
+    fs::create_dir_all(dir.join("budget-2026")).unwrap();
+    for name in [
+        "budget-summary.xlsx",
+        "budget-notes.pdf",
+        "Budget Scan.png",
+        "invoice.pdf",
+        "readme.txt",
+    ] {
+        fs::write(dir.join(name), b"x").unwrap();
+    }
+    let engine = make_engine(&root, None);
+    let dir_uri = uri_from_local_path(&dir).unwrap();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args(dir_uri.as_str(), "view-filter", 9501, None))
+        .unwrap();
+    let filtered = |query: &str, kind: ExplorerFilterKind| {
+        let mut args = window_args(meta.snapshot_id, 0, 50);
+        args.filter_query = Some(query.to_string());
+        args.filter_kind = Some(kind);
+        let window = engine.explorer_snapshot_window_args(args).unwrap();
+        window
+            .items
+            .iter()
+            .map(|item| item.name.clone())
+            .collect::<Vec<_>>()
+    };
+    // Space-separated intersection, case-insensitive.
+    assert_eq!(
+        filtered("budget pdf", ExplorerFilterKind::All),
+        ["budget-notes.pdf"]
+    );
+    // Extension forms.
+    assert_eq!(filtered("*.pdf", ExplorerFilterKind::All).len(), 2);
+    assert_eq!(
+        filtered(".xlsx", ExplorerFilterKind::All),
+        ["budget-summary.xlsx"]
+    );
+    // Glob.
+    assert_eq!(filtered("budget-*", ExplorerFilterKind::All).len(), 3);
+    // Type buttons.
+    assert_eq!(
+        filtered("", ExplorerFilterKind::Images),
+        ["Budget Scan.png"]
+    );
+    assert_eq!(filtered("", ExplorerFilterKind::Folders), ["budget-2026"]);
+    assert_eq!(
+        filtered("budget", ExplorerFilterKind::Pdf),
+        ["budget-notes.pdf"]
+    );
+    // Locate respects the filter: filtered-out key is None, never a neighbour.
+    let located = engine
+        .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
+            snapshot_id: meta.snapshot_id,
+            name: "invoice.pdf".into(),
+            sort_key: None,
+            sort_desc: None,
+            filter_query: Some("budget".into()),
+            filter_kind: Some(ExplorerFilterKind::All),
+        })
+        .unwrap();
+    assert_eq!(located.index, None);
+    assert_eq!(located.view_total, 4);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn filter_10k_engine_side_within_30ms_and_applies_to_continued_batches() {
+    let root = std::env::temp_dir().join(format!("omniview_exp07b_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let engine = make_big_engine(&root, 10_000);
+    let meta = engine
+        .explorer_snapshot_open_args(open_args("bigdir://disk/", "view-f10k", 9502, Some(2_000)))
+        .unwrap();
+    assert_eq!(meta.status, ExplorerSnapshotStatus::Truncated);
+    let mut args = window_args(meta.snapshot_id, 0, 10);
+    args.filter_query = Some("file0009".into());
+    let started = Instant::now();
+    let window = engine.explorer_snapshot_window_args(args).unwrap();
+    let elapsed = started.elapsed();
+    eprintln!(
+        "EXP-07a filter 10k engine-side {elapsed:?}, view_total {}",
+        window.view_total
+    );
+    assert!(elapsed.as_millis() <= 30, "filter took {elapsed:?}");
+    // Continued scan keeps the filter for later batches.
+    let meta = engine
+        .explorer_snapshot_continue_args(ExplorerSnapshotContinueArgs {
+            snapshot_id: meta.snapshot_id,
+            request_id: 9503,
+            max_examined: Some(20_000),
+        })
+        .unwrap();
+    assert_eq!(meta.total_known, 10_000);
+    let window = engine
+        .explorer_snapshot_window_args(window_args(meta.snapshot_id, 0, 5))
+        .unwrap();
+    assert!(window
+        .items
+        .iter()
+        .all(|item| item.name.contains("file0009")));
+    assert_eq!(window.view_total, 100);
+    let _ = fs::remove_dir_all(&root);
 }

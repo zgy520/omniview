@@ -1485,6 +1485,17 @@
     "selected_count": "{count, number} 件選択中",
     "selection_budget": "選択の上限に達しました。選択は変更されていません",
     "previous_location": "前の場所",
+    "filter": "フィルター",
+    "filter_placeholder": "入力して絞り込み",
+    "filter_clear": "フィルターをクリア",
+    "filter_all": "すべて",
+    "filter_folders": "フォルダー",
+    "filter_documents": "ドキュメント",
+    "filter_images": "画像",
+    "filter_pdf": "PDF",
+    "filter_office": "Office",
+    "found_scanning": "{count, number} 件見つかりました · 読み込み中",
+    "no_results": "一致する項目がありません",
     "showing": "{total, number} 件中 {shown, number} 件を表示"
   }
 }

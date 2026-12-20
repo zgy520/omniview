@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type {
   ExplorerItem,
   ExplorerLocations,
+  ExplorerFilterKind,
   ExplorerSnapshotMeta,
   ExplorerSortKey,
 } from '../../generated/core';
@@ -76,6 +77,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   const [focusIndex, setFocusIndex] = useState(0);
   const [selection, setSelection] = useState<SelectionModel>(emptySelection);
   const [budgetNotice, setBudgetNotice] = useState(false);
+  const [filterQuery, setFilterQuery] = useState('');
+  const [filterKind, setFilterKind] = useState<ExplorerFilterKind>('all');
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(560);
   const [, setCacheVersion] = useState(0);
@@ -88,8 +91,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   const focusKeyRef = useRef<string | null>(null);
   const anchorIndexRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const stateRef = useRef({ viewTotal, focusIndex, selection, sortKey, sortDesc });
-  stateRef.current = { viewTotal, focusIndex, selection, sortKey, sortDesc };
+  const filterInputRef = useRef<HTMLInputElement | null>(null);
+  const composingRef = useRef(false);
+  const stateRef = useRef({
+    viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind,
+  });
+  stateRef.current = {
+    viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind,
+  };
+  const filterActive = filterQuery.trim() !== '' || filterKind !== 'all';
 
   const rowHeight = ROW_HEIGHT[density];
 
@@ -114,6 +124,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           {
             sortKey: stateRef.current.sortKey,
             sortDesc: stateRef.current.sortDesc,
+            filterQuery: stateRef.current.filterQuery,
+            filterKind: stateRef.current.filterKind,
             ...(applySort !== undefined ? { applySort } : {}),
           },
         );
@@ -156,7 +168,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
 
   /** After a re-sort, restore focus by position key, never by row number. */
   const restoreFocusByKey = useCallback(
-    async (key: string | null, nextSortKey: ExplorerSortKey, nextSortDesc: boolean) => {
+    async (
+      key: string | null,
+      nextSortKey: ExplorerSortKey,
+      nextSortDesc: boolean,
+      nextFilterQuery = stateRef.current.filterQuery,
+      nextFilterKind = stateRef.current.filterKind,
+    ) => {
       cacheRef.current.clear();
       inflightRef.current.clear();
       let index = 0;
@@ -165,6 +183,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           const located = await explorerClient.snapshotLocate(snapshotIdRef.current, key, {
             sortKey: nextSortKey,
             sortDesc: nextSortDesc,
+            filterQuery: nextFilterQuery,
+            filterKind: nextFilterKind,
           });
           setViewTotal(located.view_total);
           setSortState(located.sort_state ?? 'stable');
@@ -175,11 +195,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       }
       setFocusIndex(index);
       anchorIndexRef.current = index;
+      if (!key) {
+        // No anchor key: still refresh view_total under the new filter.
+        await fetchChunk(0);
+      }
       ensureRange(index, index + EXPLORER_WINDOW_CHUNK);
       scrollToIndex(index);
       setCacheVersion((v) => v + 1);
     },
-    [ensureRange, scrollToIndex],
+    [ensureRange, fetchChunk, scrollToIndex],
   );
 
   const load = useCallback(async () => {
@@ -215,6 +239,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       anchorIndexRef.current = 0;
       focusKeyRef.current = null;
       setSelection(clearSelection());
+      setFilterQuery('');
+      setFilterKind('all');
+      stateRef.current = { ...stateRef.current, filterQuery: '', filterKind: 'all' };
       setScrollTop(0);
       if (scrollRef.current) scrollRef.current.scrollTop = 0;
       // Large directories show the labelled temporary order first frame.
@@ -304,7 +331,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         snapshotId,
         offset,
         Math.min(1000, to - offset + 1),
-        { sortKey: stateRef.current.sortKey, sortDesc: stateRef.current.sortDesc },
+        {
+          sortKey: stateRef.current.sortKey,
+          sortDesc: stateRef.current.sortDesc,
+          filterQuery: stateRef.current.filterQuery,
+          filterKind: stateRef.current.filterKind,
+        },
       );
       keys.push(...window.items.map((item) => item.name));
     }
@@ -370,6 +402,21 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
     [restoreFocusByKey, sortDesc, sortKey],
   );
 
+  const applyFilter = useCallback(
+    (query: string, kind: ExplorerFilterKind) => {
+      setFilterQuery(query);
+      setFilterKind(kind);
+      stateRef.current = { ...stateRef.current, filterQuery: query, filterKind: kind };
+      void restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc, query, kind);
+    },
+    [restoreFocusByKey, sortDesc, sortKey],
+  );
+
+  /** Clearing locates the previously selected item in the full list. */
+  const clearFilter = useCallback(() => {
+    applyFilter('', 'all');
+  }, [applyFilter]);
+
   const selectAllInView = useCallback(async () => {
     const { viewTotal: total, selection: current } = stateRef.current;
     if (total === 0) return;
@@ -387,7 +434,32 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         void selectAllInView();
         return true;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+        filterInputRef.current?.focus();
+        filterInputRef.current?.select();
+        return true;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return false;
+      const { filterQuery: query, filterKind: kind } = stateRef.current;
+      const active = query.trim() !== '' || kind !== 'all';
+      if (e.key === 'Escape' && active) {
+        clearFilter();
+        return true;
+      }
+      if (e.key === 'Backspace' && active) {
+        applyFilter(query.slice(0, -1), kind);
+        return true;
+      }
+      // Type-ahead: bare printable characters filter the current
+      // directory. Space is an input space only while a filter is
+      // active (keyword intersection separator); otherwise it is the
+      // preview-zoom key (EXP-08a). IME composition never reaches here
+      // (dispatcher layer 1) and composition in the filter input is
+      // deferred until compositionend.
+      if (e.key.length === 1 && (e.key !== ' ' || active)) {
+        applyFilter(query + e.key, kind);
+        return true;
+      }
       switch (e.key) {
         case 'ArrowDown':
           void moveFocus(focus + 1, e.shiftKey);
@@ -425,7 +497,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       unregister();
       setActiveKeyMode(null);
     };
-  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight]);
+  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter]);
 
   useEffect(
     () =>
@@ -436,6 +508,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           run: () => {},
         },
         {
+          id: 'explorer.filter',
+          label: t('explorer.filter'),
+          run: () => filterInputRef.current?.focus(),
+        },
+        {
+          id: 'explorer.filter_clear',
+          label: t('explorer.filter_clear'),
+          run: () => clearFilter(),
+        },
+        {
           id: 'explorer.up',
           label: t('explorer.up'),
           run: () => {
@@ -444,7 +526,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           },
         },
       ]),
-    [viewId, uri, onNavigate, t],
+    [viewId, uri, onNavigate, t, clearFilter],
   );
 
   const continueScan = useCallback(async () => {
@@ -680,6 +762,66 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           </div>
         )}
 
+        <div className="flex min-w-0 flex-wrap items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1 text-xs">
+          <label className="flex min-w-0 items-center gap-1">
+            <span className="shrink-0 text-[var(--ov-muted)]">{t('explorer.filter')}</span>
+            <input
+              ref={filterInputRef}
+              data-testid="explorer-filter-input"
+              value={filterQuery}
+              placeholder={t('explorer.filter_placeholder')}
+              aria-label={t('explorer.filter')}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                composingRef.current = false;
+                applyFilter(e.currentTarget.value, filterKind);
+              }}
+              onChange={(e) => {
+                setFilterQuery(e.target.value);
+                if (!composingRef.current) applyFilter(e.target.value, filterKind);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  void moveFocus(
+                    stateRef.current.focusIndex + (e.key === 'ArrowDown' ? 1 : -1),
+                    e.shiftKey,
+                  );
+                } else if (e.key === 'Enter') {
+                  const item = itemAt(stateRef.current.focusIndex);
+                  if (item) void openItem(item);
+                }
+              }}
+              className="w-40 min-w-0 rounded border border-[var(--ov-border-subtle)] bg-transparent px-1.5 py-0.5 outline-none"
+            />
+          </label>
+          {filterActive && (
+            <button type="button" onClick={clearFilter} className="ov-btn-ghost shrink-0">
+              {t('explorer.filter_clear')}
+            </button>
+          )}
+          {(['all', 'folders', 'documents', 'images', 'pdf', 'office'] as ExplorerFilterKind[]).map(
+            (kind) => (
+              <button
+                key={kind}
+                type="button"
+                aria-pressed={filterKind === kind}
+                onClick={() => applyFilter(filterQuery, kind)}
+                className={`ov-btn-ghost shrink-0 ${filterKind === kind ? 'ov-btn-ghost-active' : ''}`}
+              >
+                {t(`explorer.filter_${kind}`)}
+              </button>
+            ),
+          )}
+          {filterActive && meta && meta.status !== 'complete' && (
+            <span role="status" className="shrink-0 text-[var(--ov-muted)]">
+              {t('explorer.found_scanning', { count: viewTotal })}
+            </span>
+          )}
+        </div>
+
         {loading ? (
           <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
             {t('explorer.loading')}
@@ -693,7 +835,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           </div>
         ) : viewTotal === 0 ? (
           <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-            {t('explorer.empty')}
+            {filterActive
+              ? meta && meta.status !== 'complete'
+                ? t('explorer.found_scanning', { count: 0 })
+                : t('explorer.no_results')
+              : t('explorer.empty')}
           </div>
         ) : (
           <>

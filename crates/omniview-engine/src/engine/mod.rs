@@ -17,7 +17,7 @@ mod resource_status;
 pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
 pub use event_bus::DomainEventBus;
 pub use explorer::{
-    ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
+    ExplorerFilterKind, ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
     ExplorerLookupResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
     ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
     ExplorerSnapshotResolveArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,

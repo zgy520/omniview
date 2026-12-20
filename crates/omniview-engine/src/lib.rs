@@ -14,12 +14,12 @@ pub use engine::ipc::{
 };
 pub use engine::{
     parse_asset_uri_path, parse_epub_resource_route, DocBookmarkItem, DocInvokeArgs, DocOpenArgs,
-    DocOpenResponse, DomainEventBus, EngineBuilder, ExplorerItem, ExplorerLocateResult,
-    ExplorerLocations, ExplorerLookupArgs, ExplorerLookupResult, ExplorerSnapshotCloseArgs,
-    ExplorerSnapshotContinueArgs, ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta,
-    ExplorerSnapshotOpenArgs, ExplorerSnapshotResolveArgs, ExplorerSnapshotStatus,
-    ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState,
-    OmniViewEngine, ProviderInvokeArgs, ProviderRegistry, SessionDemand,
+    DocOpenResponse, DomainEventBus, EngineBuilder, ExplorerFilterKind, ExplorerItem,
+    ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs, ExplorerLookupResult,
+    ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs, ExplorerSnapshotLocateArgs,
+    ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs, ExplorerSnapshotResolveArgs,
+    ExplorerSnapshotStatus, ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey,
+    ExplorerSortState, OmniViewEngine, ProviderInvokeArgs, ProviderRegistry, SessionDemand,
     EXPLORER_LOCATIONS_COMMAND,
 };
 pub use logger::{LogLevel, SanitizedLogRecord, SanitizedLogger};

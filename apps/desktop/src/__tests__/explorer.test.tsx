@@ -225,7 +225,7 @@ describe('EXP-02 ExplorerView and tab strip', () => {
     );
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
     expect(screen.getByText(/Showing the first/)).toBeTruthy();
-    expect(screen.getByText('Documents')).toBeTruthy();
+    expect(screen.getAllByText('Documents').length).toBeGreaterThan(0);
     const rows = screen.getAllByTestId('explorer-item');
     fireEvent.doubleClick(rows[0]);
     expect(onNavigate).toHaveBeenCalledWith('dir-test', 'file:///D:/docs/sub/');
@@ -401,5 +401,111 @@ describe('EXP-05a previous location round trip', () => {
     const state = useAppStore.getState();
     expect(state.activeDocId).toBe(1);
     expect(state.directoryTabs).toHaveLength(0);
+  });
+});
+
+describe('EXP-07a single-directory filter', () => {
+  const names = ['budget-notes.pdf', 'budget-summary.xlsx', 'invoice.pdf', 'readme.txt'];
+  async function renderFilter(status: 'complete' | 'truncated' = 'complete') {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 11, uri: 'file:///D:/docs/', status,
+        total_known: names.length, examined: names.length, skipped: 0,
+        can_continue: status === 'truncated', bytes_estimate: 0,
+        view_total: names.length, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(
+      async (_id, offset, limit, options) => {
+        const query = (options?.filterQuery ?? '').toLowerCase();
+        const tokens = query.split(/\s+/).filter(Boolean);
+        const filtered = names.filter((name) =>
+          tokens.every((token) => name.toLowerCase().includes(token)),
+        );
+        return {
+          snapshot_id: 11, offset, total_known: names.length,
+          view_total: filtered.length, status, sort_state: 'stable' as const,
+          items: filtered.slice(offset, offset + limit).map((name) => ({
+            name, uri: null, kind: 'file' as const, is_link: false,
+            size_bytes: 1, modified_at: null, attrs,
+          })),
+        };
+      },
+    );
+    vi.spyOn(explorerClient, 'snapshotLocate').mockImplementation(
+      async (_id, name, options) => {
+        const query = (options?.filterQuery ?? '').toLowerCase();
+        const tokens = query.split(/\s+/).filter(Boolean);
+        const filtered = names.filter((n) =>
+          tokens.every((token) => n.toLowerCase().includes(token)),
+        );
+        const index = filtered.indexOf(name);
+        return {
+          index: index >= 0 ? index : null,
+          view_total: filtered.length,
+          sort_state: 'stable' as const,
+        };
+      },
+    );
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [] });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-filter"
+          uri="file:///D:/docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(4));
+  }
+  const press = (key: string, init: KeyboardEventInit = {}) =>
+    window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }));
+
+  it('type-ahead filters, space is input while active, clear relocates selection', async () => {
+    await renderFilter();
+    const started = performance.now();
+    press('b');
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2), {
+      interval: 1,
+    });
+    // EXP-07a end-to-end (input -> filtered rows visible), Linux jsdom.
+    expect(performance.now() - started).toBeLessThan(50);
+    // Space while filter active is the intersection separator, not zoom.
+    press(' ');
+    press('p');
+    press('d');
+    press('f');
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(1));
+    expect(screen.getByText('budget-notes.pdf')).toBeTruthy();
+    // Esc clears and the selected item is located again in the full list.
+    press('Escape');
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(4));
+    const focused = screen
+      .getAllByTestId('explorer-item')
+      .find((row) => row.getAttribute('data-focused') === 'true');
+    expect(focused?.textContent).toContain('budget-notes.pdf');
+    vi.restoreAllMocks();
+  });
+
+  it('IME composition does not trigger type-ahead', async () => {
+    await renderFilter();
+    press('b', { isComposing: true });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(4);
+    vi.restoreAllMocks();
+  });
+
+  it('scanning shows found-so-far instead of claiming no results', async () => {
+    await renderFilter('truncated');
+    press('z');
+    press('z');
+    await waitFor(() => expect(screen.getAllByText(/Found 0/).length).toBeGreaterThan(0));
+    expect(screen.queryByText('No matching items')).toBeNull();
+    vi.restoreAllMocks();
   });
 });

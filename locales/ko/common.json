@@ -1485,6 +1485,17 @@
     "selected_count": "{count, number}개 선택됨",
     "selection_budget": "선택 한도에 도달했습니다. 선택이 변경되지 않았습니다",
     "previous_location": "이전 위치",
+    "filter": "필터",
+    "filter_placeholder": "입력하여 필터링",
+    "filter_clear": "필터 지우기",
+    "filter_all": "전체",
+    "filter_folders": "폴더",
+    "filter_documents": "문서",
+    "filter_images": "이미지",
+    "filter_pdf": "PDF",
+    "filter_office": "Office",
+    "found_scanning": "{count, number}개 찾음 · 읽는 중",
+    "no_results": "일치하는 항목 없음",
     "showing": "{total, number}개 중 {shown, number}개 표시"
   }
 }

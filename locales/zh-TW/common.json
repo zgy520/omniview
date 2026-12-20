@@ -1485,6 +1485,17 @@
     "selected_count": "已選 {count, number} 項",
     "selection_budget": "已達選取上限，選取未改變",
     "previous_location": "上一個位置",
+    "filter": "篩選",
+    "filter_placeholder": "輸入以篩選",
+    "filter_clear": "清除篩選",
+    "filter_all": "全部",
+    "filter_folders": "資料夾",
+    "filter_documents": "文件",
+    "filter_images": "圖片",
+    "filter_pdf": "PDF",
+    "filter_office": "Office",
+    "found_scanning": "已找到 {count, number} 項 · 正在讀取",
+    "no_results": "無符合項目",
     "showing": "顯示 {shown, number} / {total, number} 項"
   }
 }

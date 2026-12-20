@@ -1485,6 +1485,17 @@
     "selected_count": "{count, plural, one {# ausgewählt} other {# ausgewählt}}",
     "selection_budget": "Auswahllimit erreicht; Auswahl unverändert",
     "previous_location": "Vorheriger Ort",
+    "filter": "Filter",
+    "filter_placeholder": "Tippen zum Filtern",
+    "filter_clear": "Filter löschen",
+    "filter_all": "Alle",
+    "filter_folders": "Ordner",
+    "filter_documents": "Dokumente",
+    "filter_images": "Bilder",
+    "filter_pdf": "PDF",
+    "filter_office": "Office",
+    "found_scanning": "{count, number} gefunden · wird gelesen",
+    "no_results": "Keine Treffer",
     "showing": "{shown, number} von {total, number} werden angezeigt"
   }
 }
