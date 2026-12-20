@@ -3526,10 +3526,10 @@ mod tests {
         );
         assert_eq!(stale_search.unwrap_err().params["reason"], "stale_epoch");
 
-        // TXT-05: an invalid pattern (including a Unicode property the
-        // current regex features do not provide) is a presented error,
+        // TXT-05: an invalid pattern (including a Unicode bool property the
+        // approved regex features do not provide) is a presented error,
         // not a silent zero-hit result.
-        for query in ["[unclosed", r"\p{L}+"] {
+        for query in ["[unclosed", r"\p{Alphabetic}+"] {
             let bad_re = session.md_search_args(
                 MdSearchArgs {
                     query: query.into(),

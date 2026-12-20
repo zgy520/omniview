@@ -600,24 +600,34 @@ mod tests {
 
     #[test]
     fn unicode_property_support_matches_compiled_regex_features() {
-        // TXT-05 evaluation pin: the workspace regex build enables
-        // `unicode-perl` + `unicode-case` only, so the Perl property tables
-        // (`\p{Nd}`, `\p{White_Space}`) work while general categories and
-        // scripts (`\p{L}`, `\p{Script=Han}`) are compile errors the caller
-        // presents as INVALID_REGEX. Enabling `unicode-gencat` /
-        // `unicode-script` is a size decision for the user (measured
-        // +55 KiB / +100 KiB stripped); update this test with that change.
+        // TXT-05 pin, updated for the user-approved tier (2026-12-20): the
+        // workspace regex build enables `unicode-perl` + `unicode-case` +
+        // `unicode-gencat` + `unicode-script`, so Perl tables, general
+        // categories and scripts all work like the JS `u` mode. Bool
+        // properties (`\p{Alphabetic}`, `\p{Emoji}`) were not approved and
+        // remain compile errors the caller presents as INVALID_REGEX.
         let matcher = SearchMatcher::compile_search(r"\p{Nd}+", "", true, true).unwrap();
         let ranges = matcher.find_line_hits("a١٢٣b456");
         assert_eq!(ranges.len(), 2);
         let matcher = SearchMatcher::compile_search(r"\p{White_Space}", "", true, true).unwrap();
         assert!(matcher.line_matches("a\u{3000}b"));
-        for query in [
-            r"\p{L}+",
-            r"\p{Script=Han}+",
-            r"\p{sc=Hiragana}+",
-            r"\p{Mn}",
-        ] {
+        // Category: letters across scripts, not digits/punctuation.
+        let matcher = SearchMatcher::compile_search(r"\p{L}+", "", true, true).unwrap();
+        let ranges = matcher.find_line_hits("世界 abc 123 ひらがな");
+        assert_eq!(ranges.len(), 3);
+        assert_eq!(&"世界 abc 123 ひらがな"[ranges[0].0..ranges[0].1], "世界");
+        // Script, both long and short property names.
+        let matcher = SearchMatcher::compile_search(r"\p{Script=Han}+", "", true, true).unwrap();
+        let ranges = matcher.find_line_hits("abc世界def漢字");
+        assert_eq!(ranges.len(), 2);
+        let matcher = SearchMatcher::compile_search(r"\p{sc=Hiragana}+", "", true, true).unwrap();
+        assert!(matcher.line_matches("ひらがな"));
+        assert!(!matcher.line_matches("カタカナ"));
+        // Combining mark category matches the mark, not the base letter.
+        let matcher = SearchMatcher::compile_search(r"\p{Mn}", "", true, true).unwrap();
+        assert!(matcher.line_matches("cafe\u{301}"));
+        assert!(!matcher.line_matches("café"));
+        for query in [r"\p{Alphabetic}+", r"\p{Emoji}"] {
             let err = SearchMatcher::compile_search(query, "", true, true)
                 .expect_err("unsupported property rejected");
             assert!(
