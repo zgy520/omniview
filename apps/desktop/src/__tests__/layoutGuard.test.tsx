@@ -23,6 +23,7 @@ import type { SnapshotFrame } from '../components/snapshot/model/frame';
 import { SnapshotStudio } from '../components/snapshot/SnapshotStudio';
 import { TextViewer } from '../components/TextViewer';
 import { CsvTableView } from '../components/text/CsvTableView';
+import { TextDiffView } from '../components/text/TextDiffView';
 import { resetRemoteImageConsent } from '../components/text/utils/remoteImages';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { flushViewerState } from '../utils/viewerFlush';
@@ -658,6 +659,65 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     // after the remount. An unhandled Ctrl+wheel changes nothing, so retry until it is handled.
     await waitFor(() => expect(wheel(reopened, -100)).toBe(false));
     expect(reopened.style.fontSize).toBe('12px');
+  });
+
+  it('text diff view truncates unbreakable long lines in both modes', async () => {
+    const longLine = `${LONG_ID}${LONG_VALUE}`;
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'textDiffWindow').mockImplementation(async (_docId, args) => ({
+      status: 'too_large' as const,
+      start: args.start ?? 0,
+      total_rows: 2,
+      left_lines: 2,
+      right_lines: 2,
+      edit_distance: 2,
+      added: 1,
+      removed: 1,
+      unchanged: 1,
+      truncated_left: true,
+      truncated_right: false,
+      partial_fallback: false,
+      asset_id: args.close ? '' : '1',
+      change_starts: [0],
+      inline_spans: [],
+      rows: args.close
+        ? []
+        : [
+            {
+              kind: 'change' as const,
+              left_line_no: 0,
+              right_line_no: 0,
+              left_text: longLine,
+              right_text: `${longLine}tail`,
+              left_truncated: true,
+              right_truncated: true,
+            },
+            {
+              kind: 'equal' as const,
+              left_line_no: 1,
+              right_line_no: 1,
+              left_text: LONG_WORDS,
+              right_text: LONG_WORDS,
+              left_truncated: false,
+              right_truncated: false,
+            },
+          ],
+    }));
+    await renderWithI18n(
+      <TextDiffView
+        docId={506}
+        leftTitle={LONG_FILE}
+        rightUri={LONG_URI}
+        rightTitle={LONG_FILE}
+        onExit={() => {}}
+      />,
+    );
+    expect(await screen.findByTestId('diff-too-large-banner')).toBeInTheDocument();
+    expect(screen.getAllByTestId('diff-row')).toHaveLength(2);
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('diff-mode-unified-btn'));
+    expect(screen.getAllByTestId('diff-row')).toHaveLength(3);
+    assertNoLayoutViolations();
   });
 
   it.each([',', ';'])('CSV table view (%j) caps cells and pins the toolbar to the scroller width', async (delimiter) => {

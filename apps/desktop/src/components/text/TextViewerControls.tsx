@@ -111,6 +111,7 @@ export interface TextViewerControlsProps {
   onToggleFoldAllStacks: () => void;
   onToggleHistogram: () => void;
   onOpenExport: () => void;
+  onOpenDiff?: () => void;
   onToggleForceLogMode: () => void;
   onEncodingChange: (encoding: string) => void;
 }
@@ -165,6 +166,7 @@ export function TextViewerControls({
   onToggleFoldAllStacks,
   onToggleHistogram,
   onOpenExport,
+  onOpenDiff,
   onToggleForceLogMode,
   onEncodingChange,
 }: TextViewerControlsProps) {
@@ -464,6 +466,17 @@ export function TextViewerControls({
                   )}
                   <kbd className="ov-kbd">Alt+H</kbd>
                 </span>
+              </button>
+            )}
+            {onOpenDiff && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="diff-open-btn"
+                onClick={() => runMenuAction(onOpenDiff)}
+                className="ov-menu-item justify-between gap-3"
+              >
+                <span>{t('text_viewer.diff_open')}</span>
               </button>
             )}
             {showExportItem && (

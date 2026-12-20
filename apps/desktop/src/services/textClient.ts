@@ -21,9 +21,9 @@ import type {
   MdChunkRenderResult,
   MdSearchResponse,
 } from '../types/text';
-import { buildCsvWindowUrl, buildMarkdownHtmlUrl } from './assets';
+import { buildCsvWindowUrl, buildDiffWindowUrl, buildMarkdownHtmlUrl } from './assets';
 import { notifyBlockedSourceFromResponse } from './externalChangeRegistry';
-import type { CsvWindowArgs, CsvWindowBody } from '../generated/text';
+import type { CsvWindowArgs, CsvWindowBody, DiffWindowArgs, DiffWindowBody } from '../generated/text';
 import { invokeDesktopCommand, invokeDocumentAction } from './contractClient';
 import { DESKTOP_COMMANDS } from '../generated/desktop/text';
 import { isTauriRuntime } from './transport';
@@ -83,6 +83,23 @@ export const textClient = {
       throw new Error(`csv-window ${response.status}`);
     }
     const body: CsvWindowBody = await response.json();
+    return { ...meta, ...body };
+  },
+  /**
+   * Read-only diff window (TXT-04): metadata + inline spans via
+   * `text.diff_window`, row text via the `diff-window/` asset (never JSON IPC
+   * for the body). `close: true` releases the session's cached index and
+   * returns no rows.
+   */
+  async textDiffWindow(docId: number, args: DiffWindowArgs, requestId: number, signal: AbortSignal) {
+    const meta = await invokeDocumentAction(docId, 'text.diff_window', args, requestId);
+    if (!meta.asset_id) return { ...meta, rows: [] as DiffWindowBody['rows'] };
+    const response = await fetch(buildDiffWindowUrl(docId, meta.asset_id), { cache: 'no-store', signal });
+    if (!response.ok) {
+      notifyBlockedSourceFromResponse(docId, response, signal);
+      throw new Error(`diff-window ${response.status}`);
+    }
+    const body: DiffWindowBody = await response.json();
     return { ...meta, ...body };
   },
   async textGetInfo(docId: number): Promise<TextDocumentInfo> {

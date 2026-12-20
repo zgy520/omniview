@@ -1050,6 +1050,10 @@ fn outputs() -> BTreeMap<&'static str, String> {
         CsvColumnStats, CsvNumberFormat, CsvRow, CsvSortDirection, CsvSortStatus, CsvStatsStatus,
         CsvWindowArgs, CsvWindowBody, CsvWindowMeta,
     };
+    use omniview_viewer_text::diff::{
+        DiffInlineSpan, DiffRow, DiffRowInline, DiffRowKind, DiffStatus, DiffWindowArgs,
+        DiffWindowBody, DiffWindowMeta,
+    };
     let text_types = [
         declaration::<CsvSortDirection>(&cfg),
         declaration::<CsvSortStatus>(&cfg),
@@ -1060,6 +1064,14 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<CsvWindowBody>(&cfg),
         declaration::<CsvWindowArgs>(&cfg),
         declaration::<CsvWindowMeta>(&cfg),
+        declaration::<DiffStatus>(&cfg),
+        declaration::<DiffRowKind>(&cfg),
+        declaration::<DiffInlineSpan>(&cfg),
+        declaration::<DiffRowInline>(&cfg),
+        declaration::<DiffRow>(&cfg),
+        declaration::<DiffWindowBody>(&cfg),
+        declaration::<DiffWindowArgs>(&cfg),
+        declaration::<DiffWindowMeta>(&cfg),
         declaration::<ReadViewportArgs>(&cfg),
         declaration::<omniview_viewer_text::TextLineEnding>(&cfg),
         declaration::<omniview_viewer_text::GzipStatus>(&cfg),
@@ -1091,6 +1103,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     .concat();
     let text_actions = [
         action_entry::<CsvWindowArgs, CsvWindowMeta>(&cfg, CsvWindowArgs::ACTION),
+        action_entry::<DiffWindowArgs, DiffWindowMeta>(&cfg, DiffWindowArgs::ACTION),
         action_entry::<TextSearchArgs, ()>(&cfg, TextSearchArgs::ACTION),
         action_entry::<(), TextDocumentInfo>(&cfg, GET_INFO_ACTION),
         request_action(
@@ -2373,6 +2386,8 @@ fn serve() -> Result<(), Box<dyn Error>> {
         ("empty", String::new()),
         ("csv", format!("id,note\r\n{}42,\"first\r\nsecond \"\"quoted\"\" second\"\r\n43,last", "0,ordinary\n".repeat(498))),
         ("tail", "before\nline".into()),
+        ("diffLeft", "甲\r\n乙\r\n丙\r\n".into()),
+        ("diffRight", "甲\n乙改\n丙\n丁\n".into()),
         (
             "matches",
             "zero match\nplain\nMATCH again\nfinal match".into(),

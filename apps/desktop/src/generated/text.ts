@@ -46,6 +46,54 @@ export type CsvWindowMeta = { start: number, total_records: number, matched_reco
  */
 collation: CollationKind | null, };
 
+export type DiffStatus = "ok" | "too_large" | "partial_fallback" | "binary_rejected";
+
+export type DiffRowKind = "equal" | "delete" | "insert" | "change";
+
+export type DiffInlineSpan = { start: number, end: number, };
+
+export type DiffRowInline = {
+/**
+ * Absolute diff-row index.
+ */
+row: number, left: Array<DiffInlineSpan>, right: Array<DiffInlineSpan>, };
+
+export type DiffRow = { kind: DiffRowKind,
+/**
+ * Original 0-based physical line numbers; null on the absent side.
+ */
+left_line_no: number | null, right_line_no: number | null, left_text: string | null, right_text: string | null, left_truncated: boolean, right_truncated: boolean, };
+
+export type DiffWindowBody = { rows: Array<DiffRow>, };
+
+export type DiffWindowArgs = {
+/**
+ * Right-hand source as a normalized `ResourceUri` (open tab, disk file or
+ * `memory://ephemeral/` clipboard text). Omit only with `close: true`.
+ */
+right_uri?: string, start?: number, count?: number,
+/**
+ * Release the session's single `CachedDiffIndex` (exit compare mode).
+ */
+close?: boolean, };
+
+export type DiffWindowMeta = { status: DiffStatus, start: number, total_rows: number, left_lines: number, right_lines: number, edit_distance: number, added: number, removed: number, unchanged: number,
+/**
+ * Left/right source exceeded the byte or line budget; only a bounded
+ * prefix was compared. Never silently presented as a complete diff.
+ */
+truncated_left: boolean, truncated_right: boolean,
+/**
+ * `D > 8192` (or the step budget ran out): prefix/suffix + block
+ * delete/insert fallback rows are returned instead of a minimal diff.
+ */
+partial_fallback: boolean, asset_id: string,
+/**
+ * Absolute row indices where each change block starts (navigation),
+ * capped at `MAX_EDIT_DISTANCE` entries.
+ */
+change_starts: Array<number>, inline_spans: Array<DiffRowInline>, };
+
 export type ReadViewportArgs = { start_line: number, line_count: number, col_start: number, max_cols: number, };
 
 export type TextLineEnding = "none" | "cr" | "lf" | "crlf" | "mixed";
@@ -139,6 +187,7 @@ export type TextSearchCompleted = { total_hits: number, scanned_lines: number, t
 
 export type TextActionMap = {
   "text.csv_window": { request: CsvWindowArgs; response: CsvWindowMeta };
+  "text.diff_window": { request: DiffWindowArgs; response: DiffWindowMeta };
   "text.search": { request: TextSearchArgs; response: null };
   "text.get_info": { request: null; response: TextDocumentInfo };
   "text.read_viewport": { request: ReadViewportArgs; response: TextViewportResponse };

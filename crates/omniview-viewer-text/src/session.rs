@@ -1,4 +1,5 @@
 use crate::csv::{CsvIndex, CsvWindowArgs, CsvWindowMeta, Finished, Heavy, Work};
+use crate::diff::{prepare_side, CachedDiffIndex, DiffWindowArgs, DiffWindowMeta, MAX_DIFF_BYTES};
 use crate::encoding::{
     canonical_selected_name, detect_encoding_from_handle, normalize_encoding_name,
     SUPPORTED_ENCODINGS,
@@ -19,7 +20,8 @@ use omniview_core::{
     AnchorCoordinate, AppError, AssetPayload, AssetProvider, BookmarkPreview, CancelToken,
     CollationService, DocumentCapabilities, DocumentMetadata, DocumentSession, EngineEvent,
     ErrorCode, EventSink, InvokeContext, LiveResourceStat, ObjectIdentity, OutlineNode,
-    ResourceHandle, ResourceObservation, TextChunk, VfsAccessor, WorkPriority, WorkScheduler,
+    ResourceHandle, ResourceObservation, ResourceUri, TextChunk, VfsAccessor, WorkPriority,
+    WorkScheduler,
 };
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -175,6 +177,8 @@ pub struct TextViewerSession {
     markdown_html: Mutex<Option<CachedMarkdownHtml>>,
     md_chunk_index: Mutex<Option<Arc<IndexedMarkdown>>>,
     csv: Mutex<Option<Box<CsvIndex>>>,
+    /// At most one read-only diff index (TXT-04); released on exit/close/change.
+    diff: Mutex<Option<Box<CachedDiffIndex>>>,
     detected_encoding: String,
     is_markdown: bool,
     is_csv: bool,
@@ -551,6 +555,7 @@ impl TextViewerSession {
                 markdown_html: Mutex::new(None),
                 md_chunk_index: Mutex::new(None),
                 csv: Mutex::new(None),
+                diff: Mutex::new(None),
                 detected_encoding,
                 is_markdown,
                 is_csv,
@@ -584,6 +589,7 @@ impl TextViewerSession {
             markdown_html: Mutex::new(None),
             md_chunk_index: Mutex::new(None),
             csv: Mutex::new(None),
+            diff: Mutex::new(None),
             detected_encoding,
             is_markdown,
             is_csv,
@@ -698,6 +704,85 @@ impl TextViewerSession {
         if let Some(index) = self.csv.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
             index.finish(finished);
         }
+    }
+
+    /// One window of the read-only diff against `right_uri` (TXT-04).
+    ///
+    /// Left is this session (its selected encoding); right is opened through
+    /// the injected VFS, so an open tab's URI, a disk file and a
+    /// `memory://ephemeral/` clipboard text all work the same way. Only
+    /// metadata returns here; row text travels via the `diff-window/` asset.
+    /// `close: true` releases the single cached index.
+    pub fn diff_window(
+        &self,
+        args: DiffWindowArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<DiffWindowMeta, AppError> {
+        if args.close {
+            *self.diff.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            return Ok(CachedDiffIndex::closed_meta());
+        }
+        let right_uri = args
+            .right_uri
+            .as_deref()
+            .filter(|uri| !uri.is_empty() && uri.len() <= 8192)
+            .ok_or_else(|| AppError::invalid_uri(""))?;
+        let parsed = ResourceUri::parse(right_uri)?;
+        let rev = self.content_rev.load(Ordering::Acquire);
+        // Reuse the cached index only while both sides are unchanged: left
+        // via content_rev (external change / encoding switch clear it), right
+        // via a fresh stat fingerprint.
+        let right_stat = self
+            .vfs
+            .as_ref()
+            .and_then(|vfs| vfs.stat(&parsed).ok())
+            .map(|entry| (entry.size_bytes, entry.modified_at));
+        {
+            let mut slot = self.diff.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(index) = slot.as_mut() {
+                let stat_matches = right_stat.is_none_or(|stat| stat == index.right_stat);
+                if index.right_uri == right_uri && index.content_rev == rev && stat_matches {
+                    return Ok(index.window(args.start, args.count));
+                }
+            }
+        }
+        if ctx.cancel.is_cancelled() {
+            return Err(AppError::internal("diff_cancelled"));
+        }
+        let vfs = self
+            .vfs
+            .as_ref()
+            .ok_or_else(|| AppError::file_not_found(right_uri))?;
+        let right_handle = vfs.open_read(&parsed)?;
+        let right_total = right_handle
+            .live_stat()
+            .ok()
+            .flatten()
+            .map(|stat| stat.size_bytes)
+            .or_else(|| right_handle.size_bytes());
+        let right_bytes = read_bounded_prefix(right_handle.as_ref())?;
+        let sample_len = right_bytes.len().min(64 * 1024);
+        let right_encoding = detect_encoding_from_handle(
+            right_handle.as_ref(),
+            &right_bytes[..sample_len],
+            right_total,
+        );
+        let right = prepare_side(&right_bytes, right_total, right_encoding);
+
+        let left_total = self.info().file_size;
+        let left_bytes = read_bounded_prefix(self.handle.as_ref())?;
+        let left = prepare_side(&left_bytes, Some(left_total), &self.info().encoding);
+
+        let stat = right_stat.unwrap_or((right_total, None));
+        let mut index =
+            CachedDiffIndex::compute(right_uri.to_string(), rev, stat, left, right, &ctx.cancel)?;
+        // A concurrent content change during compute must not cache stale rows.
+        if self.content_rev.load(Ordering::Acquire) != rev {
+            return Ok(index.window(args.start, args.count));
+        }
+        let meta = index.window(args.start, args.count);
+        *self.diff.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(index));
+        Ok(meta)
     }
 
     pub fn info(&self) -> TextDocumentInfo {
@@ -916,6 +1001,7 @@ impl TextViewerSession {
     fn content_changed(&self) {
         self.content_rev.fetch_add(1, Ordering::AcqRel);
         *self.csv.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.diff.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.markdown_html.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self
             .md_chunk_index
@@ -928,6 +1014,7 @@ impl TextViewerSession {
         if let Some(index) = self.csv.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
             index.appended(rev, old_size);
         }
+        *self.diff.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.markdown_html.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self
             .md_chunk_index
@@ -2176,6 +2263,19 @@ impl TextSessionBridge for TextViewerSession {
     }
 }
 
+/// Reads at most `MAX_DIFF_BYTES + 1` bytes so truncation stays detectable
+/// without pulling a large file into memory.
+fn read_bounded_prefix(handle: &dyn ResourceHandle) -> Result<Vec<u8>, AppError> {
+    let mut reader = handle.open_reader()?;
+    let mut buf = Vec::new();
+    reader
+        .by_ref()
+        .take((MAX_DIFF_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| AppError::internal(format!("read diff source: {e}")))?;
+    Ok(buf)
+}
+
 impl AssetProvider for TextViewerSession {
     fn read_asset(
         &self,
@@ -2184,6 +2284,14 @@ impl AssetProvider for TextViewerSession {
         ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError> {
         let trimmed = sub_path.trim_start_matches('/');
+        if let Some(id) = trimmed.strip_prefix("diff-window/") {
+            let diff = self.diff.lock().unwrap_or_else(|p| p.into_inner());
+            return diff
+                .as_ref()
+                .and_then(|d| d.asset(id))
+                .map(|v| AssetPayload::from_arc(v, "application/json"))
+                .ok_or_else(|| AppError::internal("diff_window_expired"));
+        }
         if let Some(id) = trimmed.strip_prefix("csv-window/") {
             let csv = self.csv.lock().unwrap_or_else(|p| p.into_inner());
             return csv
@@ -2370,6 +2478,11 @@ impl DocumentSession for TextViewerSession {
                     .map_err(|_| AppError::internal("csv_window_args"))?;
                 to_json(serde_json::to_value(self.csv_window(args, ctx)?))
             }
+            DiffWindowArgs::ACTION => {
+                let args = serde_json::from_value(payload)
+                    .map_err(|_| AppError::internal("diff_window_args"))?;
+                to_json(serde_json::to_value(self.diff_window(args, ctx)?))
+            }
             ReadViewportArgs::ACTION => {
                 let args: ReadViewportArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.read_viewport: {e}")))?;
@@ -2498,6 +2611,7 @@ impl DocumentSession for TextViewerSession {
 
     fn trim_memory(&self) {
         *self.csv.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.diff.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.markdown_html.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self
             .md_chunk_index
@@ -3880,5 +3994,103 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(scheduler.queued_len(), 0);
+    }
+
+    #[test]
+    fn diff_window_reads_right_via_vfs_serves_asset_and_releases_on_close() {
+        use crate::diff::{DiffStatus, DiffWindowArgs};
+        use omniview_core::{ResourceKind, VfsEntry};
+        use std::collections::HashMap;
+
+        struct FakeVfs(HashMap<String, Vec<u8>>);
+        impl VfsAccessor for FakeVfs {
+            fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError> {
+                let data = self
+                    .0
+                    .get(uri.as_str())
+                    .ok_or_else(|| AppError::file_not_found(uri.as_str()))?;
+                Ok(VfsEntry {
+                    uri: uri.clone(),
+                    parent_uri: None,
+                    name: "right".into(),
+                    kind: ResourceKind::File,
+                    size_bytes: Some(data.len() as u64),
+                    modified_at: Some(1),
+                })
+            }
+            fn list_dir(&self, _dir: &ResourceUri) -> Result<Vec<VfsEntry>, AppError> {
+                Ok(Vec::new())
+            }
+            fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
+                let data = self
+                    .0
+                    .get(uri.as_str())
+                    .ok_or_else(|| AppError::file_not_found(uri.as_str()))?;
+                Ok(Box::new(MemHandle {
+                    uri: uri.clone(),
+                    data: Arc::new(data.clone()),
+                }))
+            }
+        }
+
+        let uri = ResourceUri::parse("file:///left.txt").unwrap();
+        let mut session = TextViewerSession::open(
+            Arc::new(MemHandle {
+                uri: uri.clone(),
+                data: Arc::new("甲\r\n乙\n丙\n".as_bytes().to_vec()),
+            }),
+            "txt",
+        )
+        .unwrap();
+        let mut files = HashMap::new();
+        files.insert(
+            "memory://ephemeral/clip/clipboard.txt".to_string(),
+            "甲\n乙改\n丙\n丁\n".as_bytes().to_vec(),
+        );
+        session.set_vfs(Arc::new(FakeVfs(files)));
+        let session = Arc::new(session);
+        let ctx = InvokeContext {
+            doc_id: 9,
+            doc_uri: &uri,
+            request_id: 1,
+            cancel: CancelToken::new(),
+            sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+        };
+        let args = |close: bool| DiffWindowArgs {
+            right_uri: Some("memory://ephemeral/clip/clipboard.txt".into()),
+            start: 0,
+            count: 200,
+            close,
+        };
+        let meta = session.diff_window(args(false), &ctx).unwrap();
+        assert_eq!(meta.status, DiffStatus::Ok);
+        assert_eq!((meta.added, meta.removed, meta.unchanged), (2, 1, 2));
+        assert_eq!(meta.change_starts, vec![1, 3]);
+        assert_eq!(meta.inline_spans.len(), 1);
+        let asset = session
+            .read_asset(&format!("diff-window/{}", meta.asset_id), None, &ctx)
+            .expect("diff asset");
+        let body: serde_json::Value = serde_json::from_slice(&asset.bytes).unwrap();
+        assert_eq!(body["rows"][1]["kind"], "change");
+        assert_eq!(body["rows"][1]["left_line_no"], 1);
+        assert_eq!(body["rows"][1]["right_text"], "乙改");
+        assert_eq!(body["rows"][3]["kind"], "insert");
+        assert_eq!(body["rows"][3]["right_line_no"], 3);
+
+        // Cached: a second window reuses the single index.
+        assert!(session.diff.lock().unwrap().is_some());
+        // Exit releases it and the asset route expires.
+        let closed = session.diff_window(args(true), &ctx).unwrap();
+        assert_eq!(closed.total_rows, 0);
+        assert!(session.diff.lock().unwrap().is_none());
+        assert!(session
+            .read_asset(&format!("diff-window/{}", meta.asset_id), None, &ctx)
+            .is_err());
+
+        // Encoding switch (content change) invalidates a fresh index.
+        session.diff_window(args(false), &ctx).unwrap();
+        assert!(session.diff.lock().unwrap().is_some());
+        session.set_encoding("UTF-8").unwrap();
+        assert!(session.diff.lock().unwrap().is_none());
     }
 }

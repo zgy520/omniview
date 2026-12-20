@@ -127,6 +127,36 @@ describe('Rust-owned IPC contracts through the real clients and headless engine'
     } finally {transport.mockRestore(); await docClient.docClose(doc.doc_id);}
   });
 
+  it('diffs two real files through text.diff_window plus the diff-window asset (TXT-04)', async () => {
+    const doc = await docClient.docOpen(fixtures.diffLeft);
+    const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      const result = await bridge.request('contract.read_asset_uri', {path, query:null}) as {ok:boolean; mime:string; text:string};
+      expect(result).toMatchObject({ok:true,mime:'application/json'});
+      return new Response(result.text);
+    });
+    try {
+      const w = await textClient.textDiffWindow(doc.doc_id,
+        {right_uri: fixtures.diffRight, start: 0, count: 200}, 9101, new AbortController().signal);
+      expect(w).toMatchObject({status:'ok', total_rows:4, added:2, removed:1, unchanged:2,
+        truncated_left:false, truncated_right:false, partial_fallback:false, change_starts:[1,3]});
+      expect(w.rows[1]).toMatchObject({kind:'change', left_line_no:1, right_line_no:1,
+        left_text:'乙', right_text:'乙改'});
+      expect(w.rows[3]).toMatchObject({kind:'insert', left_line_no:null, right_line_no:3, right_text:'丁'});
+      expect(w.inline_spans).toEqual([{row:1, left:[], right:[{start:1,end:2}]}]);
+      // Binary right-hand side is rejected, not decoded as text.
+      const bin = await textClient.textDiffWindow(doc.doc_id,
+        {right_uri: fixtures.imagePng, start: 0, count: 200}, 9102, new AbortController().signal);
+      expect(bin).toMatchObject({status:'binary_rejected', total_rows:0, rows:[]});
+      // Close releases the single cached index; its asset expires.
+      const closed = await textClient.textDiffWindow(doc.doc_id,
+        {close:true}, 9103, new AbortController().signal);
+      expect(closed).toMatchObject({total_rows:0, rows:[]});
+      expect(await bridge.request('contract.read_asset_uri',
+        {path:`/text/${doc.doc_id}/diff-window/${bin.asset_id}`,query:null})).toMatchObject({ok:false});
+    } finally {transport.mockRestore(); await docClient.docClose(doc.doc_id);}
+  });
+
   it('covers serde request defaults independently of frontend defaults and keeps paging bounded', async () => {
     const doc = await docClient.docOpen(fixtures.long);
     const viewport = await invoke<TextViewportResponse>('doc_invoke', {

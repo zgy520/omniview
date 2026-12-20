@@ -52,6 +52,7 @@ fn asset_cache_control(path: &str, query: Option<&str>) -> &'static str {
         || trimmed.ends_with("/docx-html")
         || trimmed.ends_with("/md-html")
         || trimmed.contains("/csv-window/")
+        || trimmed.contains("/diff-window/")
         || !has_session_nonce(query)
     {
         "no-store"

@@ -1,4 +1,5 @@
 pub mod csv;
+pub mod diff;
 pub mod encoding;
 pub mod index;
 pub mod insights_port;

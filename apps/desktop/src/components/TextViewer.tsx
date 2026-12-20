@@ -48,6 +48,7 @@ import { IconChevronLeft, IconChevronRight } from './Icons';
 import { CodeOutlinePanel } from './text/CodeOutlinePanel';
 import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { CsvTableView } from './text/CsvTableView';
+import { TextDiffPicker, TextDiffView, type DiffTarget } from './text/TextDiffView';
 import { useCsvWindow } from './text/useCsvWindow';
 import { DocumentPropertiesModal } from './DocumentPropertiesModal';
 import { ExportExcerptDialog } from './text/ExportExcerptDialog';
@@ -251,6 +252,23 @@ export function TextViewer({
   expandedLinesRef.current = expandedLines;
   const [switchingEncoding, setSwitchingEncoding] = useState(false);
   const [gotoOpen, setGotoOpen] = useState<boolean>(false);
+  const [diffTarget, setDiffTarget] = useState<DiffTarget | null>(null);
+  const [diffPickerOpen, setDiffPickerOpen] = useState<boolean>(false);
+  const allTabs = useAppStore((s) => s.tabs);
+  const diffTabTargets: DiffTarget[] = allTabs
+    .filter((candidate) => candidate.doc_id !== tab.doc_id && candidate.viewer_kind === 'text')
+    .map((candidate) => ({ uri: candidate.uri, title: candidate.metadata.title }));
+  // Compare state belongs to this document instance only.
+  useEffect(() => {
+    setDiffTarget(null);
+    setDiffPickerOpen(false);
+  }, [tab.doc_id]);
+  const pickDiffFile = useCallback(async () => {
+    const uri = await engineClient.pickFileUri().catch(() => null);
+    if (!uri) return;
+    setDiffPickerOpen(false);
+    setDiffTarget({ uri, title: formatResourceUriLocation(uri).fileName || uri });
+  }, []);
   const [gotoError, setGotoError] = useState<string | null>(null);
   const [foldAllStacks, setFoldAllStacks] = useState<boolean>(false);
   const [collapsedStackHeads, setCollapsedStackHeads] = useState<Set<number>>(new Set());
@@ -2196,6 +2214,12 @@ export function TextViewer({
         },
       });
       cmds.push({
+        id: 'text-diff',
+        label: t('text_viewer.diff_open'),
+        keywords: 'diff compare contrast',
+        run: () => setDiffPickerOpen(true),
+      });
+      cmds.push({
         id: 'text-print',
         label: t('text_viewer.print_button'),
         keywords: 'print hardcopy export pdf',
@@ -2344,6 +2368,7 @@ export function TextViewer({
           bookmarkSuite.setExportStatusMsg(null);
           bookmarkSuite.setExportOpen((open) => !open);
         }}
+        onOpenDiff={() => setDiffPickerOpen(true)}
         onToggleForceLogMode={() => {
           setToolsMenuOpen(false);
           setForceLogMode((prev) => !prev);
@@ -2486,7 +2511,16 @@ export function TextViewer({
         data-testid="text-main-row"
         className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
       >
-        {isRichStageActive ? (
+        {diffTarget ? (
+          <TextDiffView
+            key={`${tab.doc_id}:${info?.encoding ?? ''}`}
+            docId={tab.doc_id}
+            leftTitle={tab.metadata.title}
+            rightUri={diffTarget.uri}
+            rightTitle={diffTarget.title}
+            onExit={() => setDiffTarget(null)}
+          />
+        ) : isRichStageActive ? (
           <TextRichViewStage
             viewMode={viewMode}
             docId={tab.doc_id}
@@ -2820,6 +2854,18 @@ export function TextViewer({
         fileActions={fileContextActions}
         onClose={() => setContextMenu(null)}
       />
+
+      {diffPickerOpen && (
+        <TextDiffPicker
+          tabs={diffTabTargets}
+          onPick={(target) => {
+            setDiffPickerOpen(false);
+            setDiffTarget(target);
+          }}
+          onPickFile={() => void pickDiffFile()}
+          onClose={() => setDiffPickerOpen(false)}
+        />
+      )}
 
       <GoToDialog
         open={gotoOpen}

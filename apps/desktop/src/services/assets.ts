@@ -103,6 +103,12 @@ export function buildCsvWindowUrl(docId: number, assetId: string): string {
   return `${origin}/text/${docId}/csv-window/${encodeURIComponent(assetId)}`;
 }
 
+/** Read-only diff window body (TXT-04), raw bytes like the CSV window. */
+export function buildDiffWindowUrl(docId: number, assetId: string): string {
+  const origin = isWindowsWebViewOrigin() ? 'http://omniview-asset.localhost' : 'omniview-asset://localhost';
+  return `${origin}/text/${docId}/diff-window/${encodeURIComponent(assetId)}`;
+}
+
 /**
  * Asset URL of a local Markdown image, given as the renderer wrote it (`omniview-md-rel://…`).
  * The renderer puts parent folders first (`../../img/a.png`); URL parsers would drop `..` from
