@@ -1546,6 +1546,7 @@
     "split_pane_primary": "기본 창",
     "split_pane_secondary": "보조 창",
     "split_replace_keep_tab": "보기 교체, 탭 유지",
-    "split_cancel": "취소"
+    "split_cancel": "취소",
+    "view_grid": "그리드"
   }
 }

@@ -16,11 +16,12 @@
 
 use super::{OmniViewEngine, TaskCancelRegistry};
 use omniview_core::{
-    AppError, CancelToken, DirChild, DirChildAttrs, KnownLocation, ResourceKind, ResourceUri,
-    VfsAccessor, VolumeInfo,
+    AppError, AssetPayload, CancelToken, DirChild, DirChildAttrs, KnownLocation, ResourceKind,
+    ResourceUri, VfsAccessor, VolumeInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -853,6 +854,127 @@ fn refresh_snapshot_view(
     snapshot.show_hidden = want_hidden;
 }
 
+/// EXP-13 thumbnail route: `/explorer-thumb/{snapshot_id}/{view_index}`.
+/// Opaque and snapshot-constrained — no doc_id, no file URI in the URL,
+/// so a thumbnail can only ever name an item of a live directory
+/// snapshot. Cloud placeholders / offline / unknown-reparse items are
+/// never read (no recall); decode failure is an error the UI turns into
+/// a format icon. Images prefer the EXIF embedded JPEG; small images
+/// serve their bounded original bytes. PDF first-page rendering needs
+/// the pdfium host port (viewer-pdf owns it, engine must not depend on
+/// a viewer), so PDF returns unsupported here and the UI falls back to
+/// the format icon — on Linux without pdfium that is the graceful path.
+pub fn parse_explorer_thumb_route(path: &str) -> Option<(u64, usize)> {
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if parts.len() != 3 || parts[0] != "explorer-thumb" {
+        return None;
+    }
+    Some((parts[1].parse().ok()?, parts[2].parse().ok()?))
+}
+
+const THUMB_MAX_ORIGINAL_BYTES: u64 = 4 * 1024 * 1024;
+const THUMB_EXIF_SCAN_BYTES: usize = 1024 * 1024;
+
+fn thumb_mime(ext: &str) -> Option<&'static str> {
+    match ext {
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+/// Bounded EXIF embedded-thumbnail extraction (JPEG APP1 -> TIFF IFD1
+/// tags 0x0201/0x0202). Zero-dependency, all offsets checked; any
+/// malformation returns None and the caller falls back.
+pub fn extract_exif_thumbnail(jpeg: &[u8]) -> Option<Vec<u8>> {
+    if jpeg.len() < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
+        return None;
+    }
+    let mut pos = 2usize;
+    let exif: &[u8] = loop {
+        if pos + 4 > jpeg.len() || jpeg[pos] != 0xFF {
+            return None;
+        }
+        let marker = jpeg[pos + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            return None;
+        }
+        let seg_len = u16::from_be_bytes([jpeg[pos + 2], jpeg[pos + 3]]) as usize;
+        if seg_len < 2 || pos + 2 + seg_len > jpeg.len() {
+            return None;
+        }
+        let seg = &jpeg[pos + 4..pos + 2 + seg_len];
+        if marker == 0xE1 && seg.starts_with(b"Exif\0\0") {
+            break &seg[6..];
+        }
+        pos += 2 + seg_len;
+    };
+    if exif.len() < 8 {
+        return None;
+    }
+    let little = match &exif[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |off: usize| -> Option<u16> {
+        let b = exif.get(off..off + 2)?;
+        Some(if little {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        })
+    };
+    let u32_at = |off: usize| -> Option<u32> {
+        let b = exif.get(off..off + 4)?;
+        Some(if little {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        })
+    };
+    if u16_at(2)? != 42 {
+        return None;
+    }
+    // Walk IFD0 -> IFD1 (thumbnail directory).
+    let mut ifd = u32_at(4)? as usize;
+    for _ in 0..2 {
+        let count = u16_at(ifd)? as usize;
+        let entries = ifd + 2;
+        let mut thumb_off: Option<usize> = None;
+        let mut thumb_len: Option<usize> = None;
+        for i in 0..count {
+            let e = entries + i * 12;
+            let tag = u16_at(e)?;
+            let value = u32_at(e + 8)? as usize;
+            match tag {
+                0x0201 => thumb_off = Some(value),
+                0x0202 => thumb_len = Some(value),
+                _ => {}
+            }
+        }
+        if let (Some(off), Some(len)) = (thumb_off, thumb_len) {
+            if len == 0 || len > THUMB_MAX_ORIGINAL_BYTES as usize {
+                return None;
+            }
+            let bytes = exif.get(off..off + len)?;
+            if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+                return Some(bytes.to_vec());
+            }
+            return None;
+        }
+        ifd = u32_at(entries + count * 12)? as usize;
+        if ifd == 0 {
+            return None;
+        }
+    }
+    None
+}
+
 impl OmniViewEngine {
     pub fn explorer_locations(&self) -> Result<ExplorerLocations, AppError> {
         Ok(ExplorerLocations {
@@ -1323,6 +1445,87 @@ impl OmniViewEngine {
         }
         let id = state.insert(snapshot);
         Ok(state.snapshots[&id].meta(id))
+    }
+
+    /// EXP-13: thumbnail bytes for one snapshot view item. See
+    /// [`parse_explorer_thumb_route`] for the route contract.
+    pub fn read_explorer_thumbnail(
+        &self,
+        snapshot_id: u64,
+        view_index: usize,
+    ) -> Result<AssetPayload, AppError> {
+        let (dir_uri, item) = {
+            let state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+            let snapshot = state
+                .snapshots
+                .get(&snapshot_id)
+                .ok_or_else(|| AppError::internal("explorer snapshot expired"))?;
+            let idx = snapshot
+                .order
+                .get(view_index)
+                .ok_or_else(|| AppError::internal("explorer thumbnail out of range"))?;
+            (snapshot.uri.clone(), snapshot.items[*idx as usize].clone())
+        };
+        if item.kind != ResourceKind::File
+            || item.attrs.cloud_placeholder
+            || item.attrs.offline
+            || item.attrs.unknown
+        {
+            return Err(AppError::unsupported_format());
+        }
+        let ext = extension_of(&item.name).to_ascii_lowercase();
+        let mime = thumb_mime(&ext).ok_or_else(AppError::unsupported_format)?;
+        let entry = self
+            .vfs
+            .lookup_child(&dir_uri, &item.name)?
+            .ok_or_else(AppError::unsupported_format)?;
+        if entry.attrs.cloud_placeholder || entry.attrs.offline || entry.attrs.unknown {
+            return Err(AppError::unsupported_format());
+        }
+        // Same I/O bulkhead as directory scans: thumbnails never occupy
+        // document workers, and a hung disk holds only its own slot.
+        let cancel = CancelToken::new();
+        let _permit = ExplorerIoGate::acquire(&self.explorer_io, &cancel)?;
+        let handle = self.vfs.open_read(&entry.uri)?;
+        let size = handle.size_bytes().or(item.size_bytes);
+        let mut reader = handle.open_reader()?;
+        if ext == "jpg" || ext == "jpeg" {
+            let mut head = vec![0u8; THUMB_EXIF_SCAN_BYTES];
+            let mut read = 0usize;
+            while read < head.len() {
+                match reader.read(&mut head[read..]) {
+                    Ok(0) => break,
+                    Ok(n) => read += n,
+                    Err(_) => return Err(AppError::unsupported_format()),
+                }
+            }
+            head.truncate(read);
+            if let Some(thumb) = extract_exif_thumbnail(&head) {
+                return Ok(AssetPayload::from_vec(thumb, "image/jpeg"));
+            }
+            if size.is_some_and(|s| s <= THUMB_MAX_ORIGINAL_BYTES) {
+                let mut bytes = head;
+                reader
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| AppError::unsupported_format())?;
+                if bytes.len() as u64 <= THUMB_MAX_ORIGINAL_BYTES {
+                    return Ok(AssetPayload::from_vec(bytes, mime));
+                }
+            }
+            return Err(AppError::unsupported_format());
+        }
+        if size.is_some_and(|s| s > THUMB_MAX_ORIGINAL_BYTES) {
+            return Err(AppError::unsupported_format());
+        }
+        let mut bytes = Vec::new();
+        reader
+            .take(THUMB_MAX_ORIGINAL_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| AppError::unsupported_format())?;
+        if bytes.is_empty() || bytes.len() as u64 > THUMB_MAX_ORIGINAL_BYTES {
+            return Err(AppError::unsupported_format());
+        }
+        Ok(AssetPayload::from_vec(bytes, mime))
     }
 
     pub fn explorer_lookup_args(

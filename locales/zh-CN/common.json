@@ -1546,6 +1546,7 @@
     "split_pane_primary": "左栏",
     "split_pane_secondary": "右栏",
     "split_replace_keep_tab": "替换视图，保留原标签",
-    "split_cancel": "取消"
+    "split_cancel": "取消",
+    "view_grid": "网格"
   }
 }

@@ -889,3 +889,82 @@ fn natural_sort_orders_numeric_runs() {
     assert_eq!(names, vec!["file1.txt", "file2.txt", "file10.txt"]);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn exp13_thumbnail_route_snapshot_constrained_and_exif_first() {
+    // Route is opaque: snapshot id + view index, never a file URI/doc_id.
+    assert_eq!(
+        parse_explorer_thumb_route("/explorer-thumb/7/3"),
+        Some((7, 3))
+    );
+    assert_eq!(
+        parse_explorer_thumb_route("/explorer-thumb/file:///a.png"),
+        None
+    );
+    assert_eq!(parse_explorer_thumb_route("/image/7/raw"), None);
+
+    // Crafted JPEG: APP1 Exif, IFD0 empty -> IFD1 with embedded thumb.
+    let thumb: &[u8] = b"\xff\xd8\xff\xd9";
+    let mut exif: Vec<u8> = Vec::new();
+    exif.extend_from_slice(b"II*\0\x08\0\0\0"); // header, IFD0 at 8
+    exif.extend_from_slice(&0u16.to_le_bytes()); // IFD0: 0 entries
+    let ifd1_off = 8 + 2 + 4;
+    exif.extend_from_slice(&(ifd1_off as u32).to_le_bytes());
+    exif.extend_from_slice(&2u16.to_le_bytes()); // IFD1: 2 entries
+    let thumb_off = ifd1_off + 2 + 24 + 4;
+    for (tag, value) in [(0x0201u16, thumb_off as u32), (0x0202, thumb.len() as u32)] {
+        exif.extend_from_slice(&tag.to_le_bytes());
+        exif.extend_from_slice(&4u16.to_le_bytes()); // LONG
+        exif.extend_from_slice(&1u32.to_le_bytes());
+        exif.extend_from_slice(&value.to_le_bytes());
+    }
+    exif.extend_from_slice(&0u32.to_le_bytes()); // no next IFD
+    assert_eq!(exif.len(), thumb_off);
+    exif.extend_from_slice(thumb);
+    let mut jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    let seg_len = (exif.len() + 6 + 2) as u16;
+    jpeg.extend_from_slice(&seg_len.to_be_bytes());
+    jpeg.extend_from_slice(b"Exif\0\0");
+    jpeg.extend_from_slice(&exif);
+    jpeg.extend_from_slice(b"\xff\xda");
+    assert_eq!(extract_exif_thumbnail(&jpeg).as_deref(), Some(thumb));
+    assert_eq!(extract_exif_thumbnail(b"not a jpeg"), None);
+
+    let root = std::env::temp_dir().join(format!("omniview_exp13_{}", Uuid::new_v4()));
+    let dir = root.join("pics");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
+    fs::write(dir.join("b.txt"), b"text").unwrap();
+    fs::write(dir.join("c.pdf"), b"%PDF-fake").unwrap();
+    fs::write(dir.join("d.jpg"), &jpeg).unwrap();
+    let engine = make_engine(&root, None);
+    let dir_uri = uri_from_local_path(&dir).unwrap();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args(dir_uri.as_str(), "view-thumb", 1313, None))
+        .unwrap();
+    let window = engine
+        .explorer_snapshot_window_args(window_args(meta.snapshot_id, 0, 10))
+        .unwrap();
+    let index_of = |name: &str| window.items.iter().position(|i| i.name == name).unwrap();
+    let png = engine
+        .read_explorer_thumbnail(meta.snapshot_id, index_of("a.png"))
+        .unwrap();
+    assert_eq!(png.mime, "image/png");
+    let jpg = engine
+        .read_explorer_thumbnail(meta.snapshot_id, index_of("d.jpg"))
+        .unwrap();
+    assert_eq!(jpg.bytes.as_ref(), thumb, "EXIF embedded thumb preferred");
+    // Text and PDF (no pdfium port in engine) fall back to format icon.
+    assert!(engine
+        .read_explorer_thumbnail(meta.snapshot_id, index_of("b.txt"))
+        .is_err());
+    assert!(engine
+        .read_explorer_thumbnail(meta.snapshot_id, index_of("c.pdf"))
+        .is_err());
+    // Out of range / expired snapshot never resolves arbitrary files.
+    assert!(engine
+        .read_explorer_thumbnail(meta.snapshot_id, 999)
+        .is_err());
+    assert!(engine.read_explorer_thumbnail(999_999, 0).is_err());
+    let _ = fs::remove_dir_all(&root);
+}

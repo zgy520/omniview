@@ -1546,6 +1546,7 @@
     "split_pane_primary": "Primary pane",
     "split_pane_secondary": "Secondary pane",
     "split_replace_keep_tab": "Replace view, keep tab",
-    "split_cancel": "Cancel"
+    "split_cancel": "Cancel",
+    "view_grid": "Grid"
   }
 }

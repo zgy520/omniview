@@ -1546,6 +1546,7 @@
     "split_pane_primary": "左ペイン",
     "split_pane_secondary": "右ペイン",
     "split_replace_keep_tab": "ビューを置換、タブは保持",
-    "split_cancel": "キャンセル"
+    "split_cancel": "キャンセル",
+    "view_grid": "グリッド"
   }
 }

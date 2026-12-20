@@ -16,6 +16,7 @@ import {
 } from '../../viewers/ViewerHostModeContext';
 import { requestPreviewOpen } from './previewLimiter';
 import { explorerClient } from '../../services/explorerClient';
+import { buildExplorerThumbUrl } from '../../services/assets';
 import { registerViewCommandProvider } from '../../utils/commandRegistry';
 import { registerModeKeyHandler, setActiveKeyMode } from '../../utils/shortcut';
 import { IconFolderOpen } from '../Icons';
@@ -151,6 +152,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [columnSelection, setColumnSelection] = useState<ReadonlyMap<string, string>>(new Map());
   const [columnFocus, setColumnFocus] = useState(0);
   const [contentWidth, setContentWidth] = useState(960);
+  const [thumbFailed, setThumbFailed] = useState<ReadonlySet<string>>(new Set());
+  const [gridScrollTop, setGridScrollTop] = useState(0);
   const columnSeqRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [sortKey, setSortKey] = useState<ExplorerSortKey>('name');
@@ -1001,6 +1004,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => observer.disconnect();
   }, [loading]);
 
+  const gridCols = Math.max(1, Math.floor(contentWidth / 132));
+  const gridRowHeight = 132;
+  const gridVisibleStart = Math.max(
+    0,
+    Math.floor(gridScrollTop / gridRowHeight) * gridCols - gridCols,
+  );
+  const gridVisibleEnd = Math.min(
+    viewTotal,
+    gridVisibleStart + gridCols * (Math.ceil(viewportHeight / gridRowHeight) + 3),
+  );
   const visibleStart = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN_ROWS);
   const visibleEnd = Math.min(
     viewTotal,
@@ -1009,6 +1022,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   useEffect(() => {
     if (!loading && viewTotal > 0) ensureRange(visibleStart, visibleEnd);
   }, [loading, viewTotal, visibleStart, visibleEnd, ensureRange]);
+
+  useEffect(() => {
+    if (viewMode === 'grid') ensureRange(gridVisibleStart, gridVisibleEnd);
+  }, [viewMode, gridVisibleStart, gridVisibleEnd, ensureRange]);
 
   const applySelection = useCallback(
     (result: ReturnType<typeof selectSingle>) => {
@@ -1293,6 +1310,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         filterInputRef.current?.select();
         return true;
       }
+      // EXP-13 grid: arrows move by one cell / one row.
+      if (columnStateRef.current.viewMode === 'grid') {
+        const cols = Math.max(1, Math.floor(contentWidth / 132));
+        if (e.key === 'ArrowRight') { void moveFocus(focus + 1, e.shiftKey); return true; }
+        if (e.key === 'ArrowLeft') { void moveFocus(focus - 1, e.shiftKey); return true; }
+        if (e.key === 'ArrowDown') { void moveFocus(focus + cols, e.shiftKey); return true; }
+        if (e.key === 'ArrowUp') { void moveFocus(focus - cols, e.shiftKey); return true; }
+      }
       // EXP-11 columns: Left/Right cross layers (logical direction),
       // Up/Down change the item in the focused column.
       if (columnStateRef.current.viewMode === 'columns') {
@@ -1404,7 +1429,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       unregister();
       setActiveKeyMode(null);
     };
-  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward, selectColumnItem]);
+  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward, selectColumnItem, contentWidth]);
 
   useEffect(
     () =>
@@ -1861,7 +1886,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             type="button"
             aria-pressed={viewMode === 'list'}
             data-testid="explorer-view-list"
-            onClick={() => setViewMode('list')}
+            onClick={() => {
+              setViewMode('list');
+              // EXP-13: switching back locates the same resource.
+              requestAnimationFrame(() => scrollToIndex(stateRef.current.focusIndex));
+            }}
             className="ov-btn-ghost shrink-0"
           >
             {t('explorer.view_list')}
@@ -1878,6 +1907,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             className="ov-btn-ghost shrink-0"
           >
             {t('explorer.view_columns')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === 'grid'}
+            data-testid="explorer-view-grid"
+            onClick={() => setViewMode('grid')}
+            className="ov-btn-ghost shrink-0"
+          >
+            {t('explorer.view_grid')}
           </button>
           {onOpenInSplit && (
             <button
@@ -2129,7 +2167,107 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
         <div ref={contentRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {viewMode === 'columns' && !skeleton ? (
+        {viewMode === 'grid' && !skeleton ? (
+          <div
+            data-testid="explorer-grid"
+            role="listbox"
+            aria-label={t('explorer.directory')}
+            aria-activedescendant={`${viewId}-grid-${focusIndex}`}
+            aria-multiselectable="true"
+            tabIndex={0}
+            onScroll={(e) => setGridScrollTop(e.currentTarget.scrollTop)}
+            className="relative min-h-0 flex-1 overflow-auto text-xs outline-none"
+          >
+            <div
+              className="relative min-w-0"
+              style={{ height: Math.ceil(viewTotal / gridCols) * gridRowHeight }}
+            >
+              {Array.from(
+                { length: Math.max(0, gridVisibleEnd - gridVisibleStart) },
+                (_, offset) => gridVisibleStart + offset,
+              ).map((index) => {
+                const item = itemAt(index);
+                if (!item) return null;
+                const selected = selection.keys.has(item.name);
+                const isDir = item.kind === 'directory' || item.kind === 'volume';
+                const ext = item.name.split('.').pop()?.toLowerCase() ?? '';
+                const thumbable =
+                  !isDir &&
+                  !item.attrs.cloud_placeholder &&
+                  !item.attrs.offline &&
+                  ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'pdf'].includes(ext);
+                // Source-change key: a new snapshot/item never reuses the
+                // previous image element (no stale thumbnail).
+                const thumbKey = `${meta?.snapshot_id ?? 0}:${index}:${item.name}:${item.size_bytes ?? ''}:${item.modified_at ?? ''}`;
+                const showThumb = thumbable && meta && !thumbFailed.has(thumbKey);
+                return (
+                  <div
+                    key={thumbKey}
+                    id={`${viewId}-grid-${index}`}
+                    role="option"
+                    aria-selected={selected}
+                    aria-posinset={index + 1}
+                    aria-setsize={viewTotal}
+                    data-testid="explorer-grid-item"
+                    onClick={(e) => onRowClick(index, item, e)}
+                    onDoubleClick={() => void openItem(item)}
+                    className={`absolute flex min-w-0 flex-col items-center gap-1 p-2 ${
+                      selected ? 'bg-[var(--ov-accent-soft)]' : ''
+                    } ${
+                      index === focusIndex
+                        ? 'outline outline-1 -outline-offset-1 outline-[var(--ov-accent)]'
+                        : ''
+                    }`}
+                    style={{
+                      top: Math.floor(index / gridCols) * gridRowHeight,
+                      insetInlineStart: (index % gridCols) * 132,
+                      width: 132,
+                      height: gridRowHeight,
+                    }}
+                  >
+                    {showThumb ? (
+                      <img
+                        key={thumbKey}
+                        data-testid="explorer-thumb"
+                        src={buildExplorerThumbUrl(meta.snapshot_id, index)}
+                        alt=""
+                        loading="lazy"
+                        // PDF first page is low priority; without a pdfium
+                        // port it errors and falls back to the format icon.
+                        {...(ext === 'pdf' ? { fetchPriority: 'low' as const } : {})}
+                        onError={() =>
+                          setThumbFailed((prev) => new Set(prev).add(thumbKey))
+                        }
+                        className="h-20 w-24 shrink-0 object-contain"
+                      />
+                    ) : (
+                      <span
+                        data-testid="explorer-thumb-fallback"
+                        className="flex h-20 w-24 shrink-0 items-center justify-center text-[var(--ov-muted)]"
+                      >
+                        {isDir ? (
+                          <IconFolderOpen size={32} />
+                        ) : (
+                          <span className="rounded border border-[var(--ov-border-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase">
+                            {ext || t('explorer.file_kind')}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    <span className="w-full min-w-0 truncate text-center" title={item.name}>
+                      {item.name}
+                    </span>
+                    {item.attrs.cloud_placeholder && (
+                      <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">
+                        {t('explorer.cloud_placeholder')}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : viewMode === 'columns' && !skeleton ? (
           <div
             data-testid="explorer-columns"
             className="flex min-h-0 min-w-0 flex-1 overflow-hidden"

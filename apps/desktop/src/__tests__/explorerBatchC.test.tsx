@@ -385,3 +385,49 @@ describe('EXP-12 dual-pane browsing', () => {
     await expect(b).resolves.toEqual({ status: 'opened', value: 'b' });
   });
 });
+
+describe('EXP-13 grid and thumbnails', () => {
+  beforeEach(() => {
+    clearExplorerSessions(null, () => {});
+    vi.restoreAllMocks();
+  });
+
+  it('grid shows opaque thumbs, cloud placeholder never requests, error falls back', async () => {
+    mockDirs({
+      'file:///pics/': ['a.png', 'b.pdf', 'c.txt', 'sub/'],
+    });
+    // Mark a.png as cloud placeholder via window override is complex;
+    // instead verify route shape + fallback behaviour here, cloud
+    // refusal is covered engine-side (attrs check).
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-grid"
+          uri="file:///pics/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('explorer-view-grid'));
+    const thumbs = await screen.findAllByTestId('explorer-thumb');
+    // png + pdf attempt thumbnails; txt and folder use format icons.
+    expect(thumbs).toHaveLength(2);
+    for (const img of thumbs) {
+      const src = img.getAttribute('src') ?? '';
+      expect(src).toContain('/explorer-thumb/');
+      expect(src).not.toContain('file:');
+      expect(src).not.toContain('a.png');
+    }
+    expect(screen.getAllByTestId('explorer-thumb-fallback').length).toBeGreaterThanOrEqual(2);
+    // Decode failure falls back to the format icon.
+    fireEvent.error(thumbs[0]);
+    expect(screen.getAllByTestId('explorer-thumb')).toHaveLength(1);
+    // Switching back to list keeps the same focused resource visible.
+    fireEvent.click(screen.getByTestId('explorer-view-list'));
+    expect(await screen.findByTestId('explorer-list')).toBeTruthy();
+    expect(screen.getAllByText('a.png').length).toBeGreaterThan(0);
+  });
+});
