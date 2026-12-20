@@ -568,19 +568,12 @@ impl CompiledFilter {
         }
     }
 
+    /// Criteria are a pure conjunction, so evaluation order is unobservable
+    /// except in cost (LOG-01): cheap/selective term checks run first, the
+    /// timestamp parse only for lines that pass them, and level detection
+    /// only for lines that pass everything (callers read the level only when
+    /// the criteria pass; failing lines report `Other`).
     fn eval_criteria_inner(&self, line: &str, check_time_range: bool) -> (bool, LogLevel) {
-        let level = detect_log_level(line);
-        if check_time_range {
-            if let Some((lo, hi)) = self.time_range {
-                let Some(ext) = crate::analysis::extract_line_timestamp(line) else {
-                    return (false, level);
-                };
-                if ext.ts_ms < lo || ext.ts_ms > hi {
-                    return (false, level);
-                }
-            }
-        }
-
         let mut lower: Option<FoldedText> = if self.needs_exclude_non_ascii_lower {
             (!line.is_ascii()).then(|| FoldedText::new(line))
         } else {
@@ -593,7 +586,7 @@ impl CompiledFilter {
                 .iter()
                 .any(|ex| ex.is_match(line, lower.as_ref(), self.case_sensitive))
         {
-            return (false, level);
+            return (false, LogLevel::Other);
         }
 
         if !self.includes.is_empty() {
@@ -611,11 +604,22 @@ impl CompiledFilter {
                     .any(|inc| inc.is_match(line, lower.as_ref(), self.case_sensitive)),
             };
             if !matched {
-                return (false, level);
+                return (false, LogLevel::Other);
             }
         }
 
-        (true, level)
+        if check_time_range {
+            if let Some((lo, hi)) = self.time_range {
+                let Some(ts_ms) = crate::analysis::extract_line_timestamp_ms(line) else {
+                    return (false, LogLevel::Other);
+                };
+                if ts_ms < lo || ts_ms > hi {
+                    return (false, LogLevel::Other);
+                }
+            }
+        }
+
+        (true, detect_log_level(line))
     }
 
     pub fn matches_non_level_criteria(&self, line: &str) -> (bool, LogLevel) {
@@ -648,16 +652,15 @@ impl CompiledFilter {
     }
 
     pub fn eval_head_criteria(&self, head: &str) -> (bool, LogLevel) {
-        let level = detect_log_level(head);
         if let Some((lo, hi)) = self.time_range {
-            let Some(ext) = crate::analysis::extract_line_timestamp(head) else {
-                return (false, level);
+            let Some(ts_ms) = crate::analysis::extract_line_timestamp_ms(head) else {
+                return (false, LogLevel::Other);
             };
-            if ext.ts_ms < lo || ext.ts_ms > hi {
-                return (false, level);
+            if ts_ms < lo || ts_ms > hi {
+                return (false, LogLevel::Other);
             }
         }
-        (true, level)
+        (true, detect_log_level(head))
     }
 
     pub fn eval_segment_flags(
@@ -789,25 +792,27 @@ fn is_word_byte(b: u8) -> bool {
 }
 
 fn match_level_token(token: &[u8]) -> Option<LogLevel> {
-    if token.eq_ignore_ascii_case(b"ERROR")
-        || token.eq_ignore_ascii_case(b"FATAL")
-        || token.eq_ignore_ascii_case(b"CRITICAL")
-        || token.eq_ignore_ascii_case(b"CRIT")
-        || token.eq_ignore_ascii_case(b"PANIC")
-        || token.eq_ignore_ascii_case(b"ERR")
-    {
-        return Some(LogLevel::Error);
+    // Length dispatch first: most tokens are timestamps/ids/words that can
+    // be rejected without a chain of case-insensitive compares (LOG-01).
+    match token.len() {
+        3 if token.eq_ignore_ascii_case(b"ERR") => Some(LogLevel::Error),
+        4 if token.eq_ignore_ascii_case(b"CRIT") => Some(LogLevel::Error),
+        4 if token.eq_ignore_ascii_case(b"WARN") => Some(LogLevel::Warn),
+        4 if token.eq_ignore_ascii_case(b"INFO") => Some(LogLevel::Info),
+        5 if token.eq_ignore_ascii_case(b"ERROR")
+            || token.eq_ignore_ascii_case(b"FATAL")
+            || token.eq_ignore_ascii_case(b"PANIC") =>
+        {
+            Some(LogLevel::Error)
+        }
+        5 if token.eq_ignore_ascii_case(b"DEBUG") || token.eq_ignore_ascii_case(b"TRACE") => {
+            Some(LogLevel::Debug)
+        }
+        6 if token.eq_ignore_ascii_case(b"NOTICE") => Some(LogLevel::Info),
+        7 if token.eq_ignore_ascii_case(b"WARNING") => Some(LogLevel::Warn),
+        8 if token.eq_ignore_ascii_case(b"CRITICAL") => Some(LogLevel::Error),
+        _ => None,
     }
-    if token.eq_ignore_ascii_case(b"WARN") || token.eq_ignore_ascii_case(b"WARNING") {
-        return Some(LogLevel::Warn);
-    }
-    if token.eq_ignore_ascii_case(b"INFO") || token.eq_ignore_ascii_case(b"NOTICE") {
-        return Some(LogLevel::Info);
-    }
-    if token.eq_ignore_ascii_case(b"DEBUG") || token.eq_ignore_ascii_case(b"TRACE") {
-        return Some(LogLevel::Debug);
-    }
-    None
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1683,5 +1688,135 @@ mod tests {
         assert!(sharp.line_matches(line).0);
         let hits = sharp.find_line_hits(line);
         assert_eq!(&line[hits[0].0..hits[0].1], "straße");
+    }
+
+    /// LOG-01: criteria evaluation order (terms → time → level) must not
+    /// change matched lines, attached stack lines, or level facet counts.
+    #[test]
+    fn combined_criteria_order_preserves_matches_and_level_counts() {
+        let day0 = 1_797_724_800_000i64; // 2026-12-20T00:00:00Z
+        let raw = concat!(
+            "2026-12-20T07:59:59.000 ERROR api timeout database retry\n",
+            "2026-12-20T08:00:00.000 ERROR api timeout database retry\n",
+            "\tat com.example.Service.run(Service.java:40)\n",
+            "2026-12-20T09:00:00.000 WARN api timeout database retry\n",
+            "2026-12-20T10:00:00.000 ERROR api timeout database retry healthcheck\n",
+            "2026-12-20T11:00:00.000 ERROR api timeout database\n",
+            "no timestamp ERROR api timeout database retry\n",
+            "2026-12-20T16:00:00.001 ERROR api timeout database retry\n",
+        );
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include: "timeout".into(),
+            include_terms: vec!["database".into(), "retry".into()],
+            exclude: "healthcheck".into(),
+            levels: vec!["error".into()],
+            start_ts_ms: Some(day0 + 8 * 3600 * 1000),
+            end_ts_ms: Some(day0 + 16 * 3600 * 1000),
+            ..Default::default()
+        })
+        .unwrap();
+        let out = scan_filter_small(raw.as_bytes(), "UTF-8", &compiled, &CancelToken::new());
+        // Line 1 matches and line 2 attaches as its stack frame; line 3 is
+        // WARN (facet-counted, not matched), the rest fail a criterion.
+        assert_eq!(out.matched_lines, vec![1, 2]);
+        assert_eq!(out.matched_is_attached, vec![false, true]);
+        assert_eq!(out.attached_stack_lines, 1);
+        assert_eq!(out.level_counts.error, 1);
+        assert_eq!(out.level_counts.warn, 1);
+        assert_eq!(out.level_counts.info, 0);
+        assert_eq!(out.scanned_lines, 8);
+    }
+
+    /// LOG-01: progressive chunked scanning (budget steps carrying stack
+    /// state across boundaries) must equal one full pass in matched lines,
+    /// order, attached flags, and level counts; a pre-cancelled scan must
+    /// not report EOF.
+    #[test]
+    fn chunked_progressive_filter_equals_single_pass_and_honours_cancel() {
+        let mut raw = String::new();
+        for i in 0..2000 {
+            let level = if i % 10 == 0 { "ERROR" } else { "INFO" };
+            raw.push_str(&format!(
+                "2026-12-20T08:{:02}:{:02}.000 {level} api timeout req={i}\n",
+                (i / 60) % 60,
+                i % 60
+            ));
+            if i % 100 == 0 {
+                raw.push_str("\tat com.example.Service.run(Service.java:40)\n");
+                raw.push_str("\tat com.example.Main.main(Main.java:10)\n");
+            }
+        }
+        let query = TextFilterQuery {
+            include: "timeout".into(),
+            levels: vec!["error".into()],
+            ..Default::default()
+        };
+        let compiled = CompiledFilter::compile(&query).unwrap();
+        let single = scan_filter_small(raw.as_bytes(), "UTF-8", &compiled, &CancelToken::new());
+
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///chunked_filter.log").unwrap(),
+            bytes: raw.clone().into_bytes(),
+        };
+        let mut matched: Vec<u64> = Vec::new();
+        let mut attached: Vec<bool> = Vec::new();
+        let mut counts = LogLevelCounts::default();
+        let mut scanned = 0u64;
+        let (mut next_byte, mut next_line) = (0u64, 0u64);
+        let mut stack_state = StackFollowState::default();
+        loop {
+            let out = scan_filter_large_chunked(
+                &handle,
+                "UTF-8",
+                &compiled,
+                FilterScanRequest {
+                    start_byte: next_byte,
+                    start_line_number: next_line,
+                    initial_stack_state: stack_state,
+                    budget: FilterScanBudget {
+                        max_matches: None,
+                        max_bytes: Some(4096),
+                    },
+                },
+                &CancelToken::new(),
+            )
+            .unwrap();
+            matched.extend(&out.matched_lines);
+            attached.extend(&out.matched_is_attached);
+            counts.error += out.level_counts.error;
+            counts.warn += out.level_counts.warn;
+            counts.info += out.level_counts.info;
+            counts.debug += out.level_counts.debug;
+            counts.other += out.level_counts.other;
+            scanned += out.scanned_lines;
+            next_byte = out.next_byte_offset;
+            next_line = out.next_line_number;
+            stack_state = out.end_stack_state;
+            if out.reached_eof {
+                break;
+            }
+        }
+        assert_eq!(matched, single.matched_lines);
+        assert_eq!(attached, single.matched_is_attached);
+        assert_eq!(counts, single.level_counts);
+        assert_eq!(scanned, single.scanned_lines);
+
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let out = scan_filter_large_chunked(
+            &handle,
+            "UTF-8",
+            &compiled,
+            FilterScanRequest {
+                start_byte: 0,
+                start_line_number: 0,
+                initial_stack_state: StackFollowState::default(),
+                budget: FilterScanBudget::UNBOUNDED,
+            },
+            &cancel,
+        )
+        .unwrap();
+        assert!(!out.reached_eof);
+        assert!(out.matched_lines.is_empty());
     }
 }

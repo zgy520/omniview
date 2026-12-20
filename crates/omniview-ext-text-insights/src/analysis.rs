@@ -320,8 +320,11 @@ fn parse_unix_epoch_token(token: &str) -> Option<(i64, String)> {
     None
 }
 
-/// Extracts a sortable millisecond timestamp from the leading prefix of a log line.
-pub fn extract_line_timestamp(line: &str) -> Option<ExtractedTimestamp> {
+/// Core of [`extract_line_timestamp`]: `(ts_ms, has_date, matched_start, matched_end)`
+/// with the matched range relative to `line`. Allocation-free so per-line
+/// filter scans can use [`extract_line_timestamp_ms`] without building the
+/// matched substring for every line (LOG-01).
+fn extract_timestamp_core(line: &str) -> Option<(i64, bool, usize, usize)> {
     let prefix_len = line
         .char_indices()
         .nth(180)
@@ -333,25 +336,19 @@ pub fn extract_line_timestamp(line: &str) -> Option<ExtractedTimestamp> {
     // Fast path: scan first 160 bytes for ISO-like date+time (`YYYY-MM-DD[T ]HH:MM:SS`).
     for i in 0..bytes.len().saturating_sub(18) {
         if let Some((ts_ms, end)) = parse_iso_datetime_at(bytes, i, false) {
-            return Some(ExtractedTimestamp {
-                ts_ms,
-                has_date: true,
-                matched: head[i..end].to_string(),
-            });
+            return Some((ts_ms, true, i, end));
         }
     }
 
     // Embedded JSON numeric epoch for common keys (`"ts":1733...` / `"timestamp":...` / `"time":...`).
     for key in ["\"timestamp\":", "\"ts\":", "\"time\":"] {
         if let Some(pos) = head.find(key) {
-            let after = head[pos + key.len()..].trim_start();
-            let raw_num: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Some((ms, matched)) = parse_unix_epoch_token(&raw_num) {
-                return Some(ExtractedTimestamp {
-                    ts_ms: ms,
-                    has_date: true,
-                    matched,
-                });
+            let rest = &head[pos + key.len()..];
+            let after = rest.trim_start();
+            let digit_len = after.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if let Some((ms, _)) = parse_unix_epoch_token(&after[..digit_len]) {
+                let start = pos + key.len() + (rest.len() - after.len());
+                return Some((ms, true, start, start + digit_len));
             }
         }
     }
@@ -362,15 +359,26 @@ pub fn extract_line_timestamp(line: &str) -> Option<ExtractedTimestamp> {
             continue;
         }
         if let Some((time_ms, end)) = parse_time_at(bytes, i, false) {
-            return Some(ExtractedTimestamp {
-                ts_ms: time_ms,
-                has_date: false,
-                matched: head[i..end].to_string(),
-            });
+            return Some((time_ms, false, i, end));
         }
     }
 
     None
+}
+
+/// Extracts a sortable millisecond timestamp from the leading prefix of a log line.
+pub fn extract_line_timestamp(line: &str) -> Option<ExtractedTimestamp> {
+    let (ts_ms, has_date, start, end) = extract_timestamp_core(line)?;
+    Some(ExtractedTimestamp {
+        ts_ms,
+        has_date,
+        matched: line[start..end].to_string(),
+    })
+}
+
+/// Allocation-free [`extract_line_timestamp`] for hot per-line filter scans.
+pub fn extract_line_timestamp_ms(line: &str) -> Option<i64> {
+    extract_timestamp_core(line).map(|(ts_ms, _, _, _)| ts_ms)
 }
 
 /// Parses a user `Ctrl+G` timestamp query, combining with `reference_day_ms` when time-only.
@@ -2127,5 +2135,37 @@ mod tests {
         .unwrap();
         assert_eq!(res.total_matched, 1, "{res:?}");
         assert!(res.partial, "windowed long line must be marked partial");
+    }
+
+    /// LOG-01: the allocation-free ms extractor must agree with the
+    /// allocating one on every timestamp shape, including matched text.
+    #[test]
+    fn timestamp_ms_extractor_matches_allocating_extractor() {
+        let lines = [
+            "2026-12-20T08:00:00.123 ERROR iso with millis",
+            "2026-12-20 08:00:00+08:00 INFO iso with zone",
+            "[2026/12/20 08:00:00] WARN slash date",
+            "{\"ts\": 1797724800123, \"level\": \"error\"}",
+            "{\"timestamp\":1797724800}",
+            "{\"time\": 1797724800123}",
+            "08:00:00.500 DEBUG time only",
+            "no timestamp at all ERROR",
+            "req=1234567890123 not an epoch key",
+        ];
+        for line in lines {
+            let full = extract_line_timestamp(line);
+            assert_eq!(
+                extract_line_timestamp_ms(line),
+                full.as_ref().map(|e| e.ts_ms),
+                "{line}"
+            );
+            if let Some(ext) = full {
+                assert!(
+                    line.contains(&ext.matched),
+                    "{line} matched {:?}",
+                    ext.matched
+                );
+            }
+        }
     }
 }
