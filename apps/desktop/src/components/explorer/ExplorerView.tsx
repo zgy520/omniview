@@ -58,6 +58,7 @@ import {
   failPending,
   type NavHistory,
 } from './navHistory';
+import { registerLoadedFiles } from './loadedFiles';
 import {
   clearSelection,
   emptySelection,
@@ -322,6 +323,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     scrollTop: number;
   }>({ meta: null, density: 'detailed', scrollTop: 0 });
   sceneRef.current = { meta, density, scrollTop };
+  const uriRef = useRef(uri);
+  uriRef.current = uri;
   const stateRef = useRef({
     viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind, showHidden,
   });
@@ -361,6 +364,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         );
         if (generation !== generationRef.current || snapshotId !== snapshotIdRef.current) return;
         cacheRef.current.set(chunkIndex, window.items);
+        // EXP-10: publish already-loaded items for Ctrl+K unified find.
+        // Bounded windows only; typing in the palette never scans.
+        registerLoadedFiles(
+          viewId,
+          uriRef.current,
+          [...cacheRef.current.values()].flat(),
+        );
         setViewTotal(window.view_total ?? window.total_known);
         setSortState(window.sort_state ?? 'stable');
         setCacheVersion((v) => v + 1);

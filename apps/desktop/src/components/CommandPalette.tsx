@@ -11,7 +11,8 @@ import {
   registerDismissible,
 } from '../utils/shortcut';
 import { collectViewerCommands } from '../utils/commandRegistry';
-import { directoryTabLabel } from './explorer/directoryUri';
+import { directoryDisplayName, directoryTabLabel, parentOfFileUri } from './explorer/directoryUri';
+import type { LoadedFileEntry } from './explorer/loadedFiles';
 import {
   getViewportFitController,
   type ViewportFitAction,
@@ -23,6 +24,11 @@ export interface PaletteItem {
   label: string;
   shortcut?: string;
   keywords?: string;
+  /** EXP-10 action badge: switch / locate / open, when it matters. */
+  badge?: string;
+  /** EXP-10 per-group display cap so one group cannot squeeze out others. */
+  groupCap?: number;
+  groupCapEmpty?: number;
   run: () => void;
 }
 
@@ -50,6 +56,10 @@ interface CommandPaletteProps {
   recentDirectories?: string[];
   onSelectDirectoryTab?: (viewId: string) => void;
   onOpenDirectory?: (uri: string) => void;
+  /** EXP-10 unified find: files already loaded by open directory views.
+   *  Pure window state — typing never triggers a disk scan. */
+  loadedFiles?: LoadedFileEntry[];
+  onLocateLoadedFile?: (viewId: string, name: string) => void;
   onSelectTab: (docId: number) => void;
   onCloseActiveTab?: () => void;
   isActiveTabPinned?: boolean;
@@ -113,6 +123,8 @@ function CommandPaletteDialog({
   recentDirectories = [],
   onSelectDirectoryTab,
   onOpenDirectory,
+  loadedFiles = [],
+  onLocateLoadedFile,
   onSelectTab,
   onCloseActiveTab,
   isActiveTabPinned,
@@ -441,12 +453,17 @@ function CommandPaletteDialog({
         id: `tab-${tab.doc_id}`,
         group: t('palette.group_tabs'),
         label: tab.metadata.title,
+        badge: t('explorer.action_switch'),
+        keywords: tab.uri,
         run: () => onSelectTab(tab.doc_id),
       });
     }
-    // EXP-10a: directories aggregate into Ctrl+K. Open views win over
-    // pinned/recent duplicates (switch, never reopen); same names show
-    // their parent. No scan: everything comes from window state.
+    // EXP-10 unified find: tabs / pinned / recent locations / loaded
+    // directory files / commands stay in distinct groups with an action
+    // badge (switch / locate / open). Open views win over pinned/recent
+    // duplicates, an already-open document wins over its loaded-file
+    // entry, and per-group caps keep one group from squeezing out the
+    // rest. Same names show their parent. No scan: window state only.
     {
       const seenUris = new Set<string>();
       const allDirUris = [
@@ -460,8 +477,9 @@ function CommandPaletteDialog({
         seenUris.add(dirTab.uri);
         out.push({
           id: `explorer.open:${dirTab.viewId}`,
-          group: t('explorer.quick_access'),
+          group: t('palette.group_tabs'),
           label: dirLabel(dirTab.uri),
+          badge: t('explorer.action_switch'),
           keywords: `folder directory switch ${dirTab.uri}`,
           run: () => onSelectDirectoryTab?.(dirTab.viewId),
         });
@@ -471,9 +489,11 @@ function CommandPaletteDialog({
         seenUris.add(uri);
         out.push({
           id: `explorer.pinned:${uri}`,
-          group: t('explorer.quick_access'),
+          group: t('explorer.group_pinned'),
           label: `★ ${dirLabel(uri)}`,
-          keywords: `folder directory pinned ${uri}`,
+          badge: t('explorer.action_open'),
+          groupCap: 8,
+          keywords: `folder directory pinned favorite ${uri}`,
           run: () => onOpenDirectory?.(uri),
         });
       }
@@ -482,10 +502,45 @@ function CommandPaletteDialog({
         seenUris.add(uri);
         out.push({
           id: `explorer.recent:${uri}`,
-          group: t('explorer.quick_access'),
+          group: t('explorer.recent_locations'),
           label: dirLabel(uri),
+          badge: t('explorer.action_open'),
+          groupCap: 8,
           keywords: `folder directory recent ${uri}`,
           run: () => onOpenDirectory?.(uri),
+        });
+      }
+      const openDocKeys = new Set(
+        tabs.map((tab) => `${parentOfFileUri(tab.uri) ?? ''}\u0000${tab.metadata.title}`),
+      );
+      const nameCounts = new Map<string, number>();
+      for (const entry of loadedFiles) {
+        nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
+      }
+      const seenLoaded = new Set<string>();
+      for (const entry of loadedFiles) {
+        const key = `${entry.viewId}\u0000${entry.name}`;
+        if (seenLoaded.has(key)) continue;
+        seenLoaded.add(key);
+        // Already-open document: the tab entry (switch) covers it.
+        if (openDocKeys.has(`${entry.dirUri}\u0000${entry.name}`)) continue;
+        const parentName = directoryDisplayName(entry.dirUri);
+        const label =
+          (nameCounts.get(entry.name) ?? 0) > 1 && parentName
+            ? `${entry.name} — ${parentName}`
+            : entry.name;
+        out.push({
+          id: `explorer.loaded:${entry.viewId}:${entry.name}`,
+          group: t('explorer.group_loaded'),
+          label,
+          badge: t(
+            entry.kind === 'directory'
+              ? 'explorer.action_open'
+              : 'explorer.action_locate',
+          ),
+          groupCap: 20,
+          keywords: `loaded file ${entry.dirUri} ${parentName}`,
+          run: () => onLocateLoadedFile?.(entry.viewId, entry.name),
         });
       }
       void activeDirectoryViewId;
@@ -495,6 +550,9 @@ function CommandPaletteDialog({
         id: `recent-${r.file_id}`,
         group: t('palette.group_recent'),
         label: `${r.display_name} (${r.mime_or_ext})`,
+        badge: t('explorer.action_open'),
+        groupCap: 50,
+        groupCapEmpty: 12,
         run: () => onOpenRecent(r.local_uri),
       });
     }
@@ -534,6 +592,8 @@ function CommandPaletteDialog({
     recentDirectories,
     onSelectDirectoryTab,
     onOpenDirectory,
+    loadedFiles,
+    onLocateLoadedFile,
     onCaptureSnapshot,
     snapshotShortcut,
     onOpenEntitlement,
@@ -565,23 +625,25 @@ function CommandPaletteDialog({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) {
-      let recentShown = 0;
-      return items.filter((it) => {
-        if (it.id.startsWith('recent-')) {
-          recentShown += 1;
-          return recentShown <= 12;
-        }
-        return true;
-      });
-    }
-    return items.filter(
-      (it) =>
-        it.label.toLowerCase().includes(q) ||
-        it.group.toLowerCase().includes(q) ||
-        (it.shortcut?.toLowerCase().includes(q) ?? false) ||
-        (it.keywords?.toLowerCase().includes(q) ?? false),
-    );
+    const matched = !q
+      ? items
+      : items.filter(
+          (it) =>
+            it.label.toLowerCase().includes(q) ||
+            it.group.toLowerCase().includes(q) ||
+            (it.shortcut?.toLowerCase().includes(q) ?? false) ||
+            (it.keywords?.toLowerCase().includes(q) ?? false),
+        );
+    // EXP-10: per-group caps (tighter with no query) so loaded files or
+    // recents never squeeze commands and tabs out of the list.
+    const shown = new Map<string, number>();
+    return matched.filter((it) => {
+      if (it.groupCap === undefined) return true;
+      const cap = q ? it.groupCap : (it.groupCapEmpty ?? Math.min(it.groupCap, 8));
+      const count = (shown.get(it.group) ?? 0) + 1;
+      shown.set(it.group, count);
+      return count <= cap;
+    });
   }, [items, query]);
 
   useEffect(() => {
@@ -677,6 +739,14 @@ function CommandPaletteDialog({
                 >
                   <span className="min-w-0 truncate">{item.label}</span>
                   <span className="flex shrink-0 items-center gap-2">
+                    {item.badge && (
+                      <span
+                        data-testid="palette-action-badge"
+                        className="rounded-full bg-[var(--ov-accent-soft)] px-1.5 py-px text-[10px] text-[var(--ov-muted)]"
+                      >
+                        {item.badge}
+                      </span>
+                    )}
                     {item.shortcut && <kbd className="ov-kbd">{item.shortcut}</kbd>}
                     <span className="text-[11px] text-[var(--ov-muted)]">{item.group}</span>
                   </span>

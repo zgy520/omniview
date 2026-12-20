@@ -1533,6 +1533,11 @@
     "pin_directory": "Pin this folder",
     "quick_access": "Quick Access",
     "recent_locations": "Recent Locations",
-    "unpin_directory": "Unpin this folder"
+    "unpin_directory": "Unpin this folder",
+    "action_switch": "Switch",
+    "action_locate": "Locate",
+    "action_open": "Open",
+    "group_pinned": "Pinned folders",
+    "group_loaded": "Loaded folder files"
   }
 }

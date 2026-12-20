@@ -1533,6 +1533,11 @@
     "pin_directory": "固定此目錄",
     "quick_access": "快速存取",
     "recent_locations": "最近位置",
-    "unpin_directory": "取消固定此目錄"
+    "unpin_directory": "取消固定此目錄",
+    "action_switch": "切換",
+    "action_locate": "定位",
+    "action_open": "開啟",
+    "group_pinned": "收藏目錄",
+    "group_loaded": "已載入目錄檔案"
   }
 }

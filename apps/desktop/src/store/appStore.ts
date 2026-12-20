@@ -371,6 +371,8 @@ export interface AppState {
   returnToSource: (docUri: string) => boolean;
   /** explorer.locate: open the document's directory, select the file. */
   locateInExplorer: (docUri: string) => boolean;
+  /** EXP-10: Ctrl+K loaded file — switch to its directory tab and locate. */
+  locateLoadedFile: (viewId: string, key: string) => boolean;
   /** explorer.previous_location: swap to the previous valid location. */
   goPreviousLocation: () => boolean;
   selectDirectoryTab: (viewId: string) => void;
@@ -1039,6 +1041,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         seq: (state.locateRequest?.seq ?? 0) + 1,
       },
     }));
+    return true;
+  },
+
+  locateLoadedFile: (viewId, key) => {
+    const state = get();
+    if (!state.directoryTabs.some((tab) => tab.viewId === viewId)) return false;
+    set((prev) => ({
+      locateRequest: { viewId, key, seq: (prev.locateRequest?.seq ?? 0) + 1 },
+    }));
+    get().selectDirectoryTab(viewId);
     return true;
   },
 

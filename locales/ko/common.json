@@ -1533,6 +1533,11 @@
     "pin_directory": "이 폴더 고정",
     "quick_access": "빠른 액세스",
     "recent_locations": "최근 위치",
-    "unpin_directory": "폴더 고정 해제"
+    "unpin_directory": "폴더 고정 해제",
+    "action_switch": "전환",
+    "action_locate": "위치 찾기",
+    "action_open": "열기",
+    "group_pinned": "고정 폴더",
+    "group_loaded": "로드된 폴더 파일"
   }
 }

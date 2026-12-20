@@ -49,6 +49,10 @@ import {
   subscribeQuickAccess,
 } from './components/explorer/quickAccess';
 import { explorerClient } from './services/explorerClient';
+import {
+  getLoadedFiles,
+  subscribeLoadedFiles,
+} from './components/explorer/loadedFiles';
 import { noteFormalOpen } from './components/explorer/previewLimiter';
 import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
@@ -179,6 +183,7 @@ export function App() {
   const closedDirectoryTabs = useAppStore((s) => s.closedDirectoryTabs);
   const docSources = useAppStore((s) => s.docSources);
   const quickAccess = useSyncExternalStore(subscribeQuickAccess, getQuickAccess);
+  const loadedFilesAll = useSyncExternalStore(subscribeLoadedFiles, getLoadedFiles);
   useEffect(() => {
     void loadQuickAccess();
   }, []);
@@ -3710,6 +3715,12 @@ export function App() {
         }
         onSelectDirectoryTab={selectDirectoryTab}
         onOpenDirectory={(uri) => openDirectoryTab(uri)}
+        loadedFiles={loadedFilesAll.filter((entry) =>
+          directoryTabs.some((tab) => tab.viewId === entry.viewId),
+        )}
+        onLocateLoadedFile={(viewId, name) =>
+          useAppStore.getState().locateLoadedFile(viewId, name)
+        }
         onSelectTab={selectTab}
         onCloseActiveTab={focusedTab && !pinnedDocIds.includes(focusedTab.doc_id)
           ? () => void handleCloseTab(focusedTab.doc_id) : undefined}

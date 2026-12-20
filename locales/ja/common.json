@@ -1533,6 +1533,11 @@
     "pin_directory": "このフォルダーを固定",
     "quick_access": "クイックアクセス",
     "recent_locations": "最近の場所",
-    "unpin_directory": "固定を解除"
+    "unpin_directory": "固定を解除",
+    "action_switch": "切り替え",
+    "action_locate": "場所を表示",
+    "action_open": "開く",
+    "group_pinned": "ピン留めフォルダー",
+    "group_loaded": "読み込み済みフォルダーのファイル"
   }
 }

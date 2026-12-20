@@ -1533,6 +1533,11 @@
     "pin_directory": "Diesen Ordner anheften",
     "quick_access": "Schnellzugriff",
     "recent_locations": "Zuletzt besucht",
-    "unpin_directory": "Anheftung lösen"
+    "unpin_directory": "Anheftung lösen",
+    "action_switch": "Wechseln",
+    "action_locate": "Anzeigen",
+    "action_open": "Öffnen",
+    "group_pinned": "Angeheftete Ordner",
+    "group_loaded": "Dateien geladener Ordner"
   }
 }
