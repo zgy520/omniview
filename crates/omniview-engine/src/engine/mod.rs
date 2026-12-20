@@ -1481,6 +1481,7 @@ fn preference_scope_for_key(key: &str) -> Result<PreferenceScope, AppError> {
         | "image.wheel_action"
         | "epub_typography_defaults"
         | "epub_search_prefs"
+        | "epub_autoscroll_prefs"
         | "structured_view_prefs" => PreferenceScope::GlobalSync,
         // Device-bound state: paths/session, consent, hotkeys, tool settings.
         "workspace_session"
@@ -1634,7 +1635,11 @@ mod registry_tests {
         );
         // Viewer-level behaviour toggles the desktop shell persists must stay registered,
         // otherwise prefs_get/prefs_set reject them and the choice is silently lost.
-        for key in ["pdf.lossless_render", "image.wheel_action"] {
+        for key in [
+            "pdf.lossless_render",
+            "image.wheel_action",
+            "epub_autoscroll_prefs",
+        ] {
             assert_eq!(
                 preference_scope_for_key(key).unwrap(),
                 PreferenceScope::GlobalSync,

@@ -29,7 +29,7 @@ import { EpubSelectionMenu } from './epub/EpubSelectionMenu';
 import { EpubSplitPane } from './epub/EpubSplitPane';
 import { EpubTocSidebar } from './epub/EpubTocSidebar';
 import { EpubViewerMenu } from './epub/EpubViewerMenu';
-import { EPUB_FRAME_WHEEL_EVENT } from './epub/epubFrameDocument';
+import { useEpubAutoScroll } from './epub/useEpubAutoScroll';
 import { formatInteger, formatPercent } from './epub/epubFormat';
 import {
   DEFAULT_EPUB_FONT_SIZE,
@@ -535,8 +535,7 @@ export function EpubViewer({
     ? t('epub_viewer.live_location', { progress: chapterProgressLabel, title: chapter.title })
     : '';
 
-  // EPUB-02: auto-scroll reading (stops immediately on manual input, chapter end, or tab switch).
-  const [autoScrollActive, setAutoScrollActive] = useState(false);
+  // EPUB-02: auto-scroll reading; see useEpubAutoScroll for stop rules.
   const continuousChapters = view.continuousChapters;
   const bookHasFixedSpine = Boolean(
     book && (book.rendition_layout === 'pre-paginated'
@@ -617,75 +616,24 @@ export function EpubViewer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pos.spineIndex, pos.blockIndex, pos.charOffset, view.progress]);
-  const [autoScrollSpeed, setAutoScrollSpeed] = useState<number>(2); // 1..5
-  const autoScrollRafRef = useRef<number | null>(null);
-  const autoScrollLastTsRef = useRef<number>(0);
-
-  const stopAutoScroll = useCallback(() => {
-    setAutoScrollActive(false);
-    if (autoScrollRafRef.current !== null) {
-      window.cancelAnimationFrame(autoScrollRafRef.current);
-      autoScrollRafRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    stopAutoScroll();
-  }, [tab.doc_id, spineIndex, isPaginated, stopAutoScroll]);
-
-  useEffect(() => {
-    if (!autoScrollActive || isPaginated) return;
-    if (
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    ) {
-      stopAutoScroll();
-      return;
-    }
-    const stopOnUser = (e: Event) => {
-      if (
-        e.target instanceof Element &&
-        e.target.closest('[data-testid="epub-autoscroll-toggle"],[data-testid="epub-autoscroll-speed"]')
-      ) {
-        return;
-      }
-      stopAutoScroll();
-    };
-    window.addEventListener('wheel', stopOnUser, { passive: true, capture: true });
-    window.addEventListener(EPUB_FRAME_WHEEL_EVENT, stopOnUser);
-    window.addEventListener('pointerdown', stopOnUser, { passive: true, capture: true });
-    window.addEventListener('keydown', stopOnUser, true);
-    const speedPxPerSec = 24 * autoScrollSpeed;
-    const step = (ts: number) => {
-      const stage = pos.stageRef.current;
-      if (!stage) {
-        autoScrollRafRef.current = null;
-        return;
-      }
-      const dt = autoScrollLastTsRef.current > 0 ? Math.min(64, ts - autoScrollLastTsRef.current) : 16;
-      autoScrollLastTsRef.current = ts;
-      const maxTop = Math.max(0, stage.scrollHeight - stage.clientHeight);
-      if (maxTop <= 0 || stage.scrollTop >= maxTop - 1) {
-        stopAutoScroll();
-        return;
-      }
-      stage.scrollTop = Math.min(maxTop, stage.scrollTop + speedPxPerSec * (dt / 1000));
-      autoScrollRafRef.current = window.requestAnimationFrame(step);
-    };
-    autoScrollLastTsRef.current = 0;
-    autoScrollRafRef.current = window.requestAnimationFrame(step);
-    return () => {
-      window.removeEventListener('wheel', stopOnUser, true);
-      window.removeEventListener(EPUB_FRAME_WHEEL_EVENT, stopOnUser);
-      window.removeEventListener('pointerdown', stopOnUser, true);
-      window.removeEventListener('keydown', stopOnUser, true);
-      if (autoScrollRafRef.current !== null) {
-        window.cancelAnimationFrame(autoScrollRafRef.current);
-        autoScrollRafRef.current = null;
-      }
-    };
-  }, [autoScrollActive, autoScrollSpeed, isPaginated, pos.stageRef, stopAutoScroll]);
+  // Auto-scroll only drives a vertically scrolling reflowable stage: paginated,
+  // vertical-writing (horizontal scroll axis) and fixed-layout chapters have no
+  // meaningful scrollTop progression. Continuous mode shares the stage and
+  // crosses chapters, so only the book end stops it there.
+  const canAutoScroll = layout === 'scroll' && writingMode === 'horizontal' && !isFixedLayout;
+  const {
+    active: autoScrollActive,
+    speed: autoScrollSpeed,
+    toggle: toggleAutoScroll,
+    stop: stopAutoScroll,
+    setSpeed: setAutoScrollSpeed,
+  } = useEpubAutoScroll({
+    stageRef: pos.stageRef,
+    enabled: canAutoScroll,
+    docId: tab.doc_id,
+    spineIndex,
+    stopOnSpineChange: !continuousActive,
+  });
 
   // EPUB-01: pointer drag only previews the target percent; the jump (and its single
   // history entry) commits on release, and Esc / pointercancel abandons it. Keyboard
@@ -1092,16 +1040,15 @@ export function EpubViewer({
             />
           </div>
           <span className="ov-num shrink-0 font-mono text-[10px]">{bookProgressLabel}</span>
-          {!isPaginated && (
+          {canAutoScroll && (
             <div className="flex shrink-0 items-center gap-1">
-              {!continuousActive && (<>
               <button
                 type="button"
                 data-testid="epub-autoscroll-toggle"
                 aria-pressed={autoScrollActive}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setAutoScrollActive((prev) => !prev);
+                  toggleAutoScroll();
                 }}
                 className={`ov-btn-ghost px-1.5 py-0.5 text-[10px] ${autoScrollActive ? 'ov-btn-ghost-active' : ''}`}
               >
@@ -1118,7 +1065,6 @@ export function EpubViewer({
                   <option key={sp} value={sp}>{sp}×</option>
                 ))}
               </select>
-              </>)}
               {canContinuous && (
                 <button
                   type="button"
