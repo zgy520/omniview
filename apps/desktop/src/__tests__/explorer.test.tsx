@@ -190,10 +190,11 @@ describe('EXP-02 ExplorerView and tab strip', () => {
       meta: {
         snapshot_id: 7, uri: 'file:///D:/docs/', status: 'truncated',
         total_known: 2, examined: 2, skipped: 0, can_continue: true, bytes_estimate: 0,
+        view_total: 2, sort_state: 'stable', sort_key: 'name', sort_desc: false,
       },
     });
     vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
-      snapshot_id: 7, offset: 0, total_known: 2, status: 'truncated',
+      snapshot_id: 7, offset: 0, total_known: 2, view_total: 2, status: 'truncated', sort_state: 'stable',
       items: [
         {
           name: 'sub', uri: 'file:///D:/docs/sub/', kind: 'directory', is_link: false,
@@ -260,5 +261,83 @@ describe('EXP-02 ExplorerView and tab strip', () => {
     const dirTab = screen.getByTestId('directory-tab-dir-1');
     expect(dirTab.getAttribute('data-active')).toBe('true');
     expect(dirTab.textContent).toContain('docs');
+  });
+});
+
+describe('EXP-03 selection model', () => {
+  it('set + anchor + budget, overflow explicit and never truncated', async () => {
+    const sel = await import('../components/explorer/selection');
+    let model = sel.selectSingle(sel.emptySelection, 'a.txt').selection;
+    expect([...model.keys]).toEqual(['a.txt']);
+    expect(model.anchorKey).toBe('a.txt');
+    model = sel.toggleKey(model, 'b.txt').selection;
+    expect(model.keys.size).toBe(2);
+    model = sel.toggleKey(model, 'a.txt').selection;
+    expect([...model.keys]).toEqual(['b.txt']);
+    // Range keeps the anchor.
+    const ranged = sel.selectRange(model, ['b.txt', 'c.txt', 'd.txt'], 'd.txt');
+    expect(ranged.ok).toBe(true);
+    expect(ranged.selection.anchorKey).toBe('a.txt');
+    // Over-budget select-all fails explicitly, previous selection intact.
+    const many = Array.from({ length: sel.SELECTION_MAX_ITEMS + 1 }, (_, i) => `f${i}.txt`);
+    const over = sel.selectAll(ranged.selection, many, null);
+    expect(over.ok).toBe(false);
+    expect(over.selection).toBe(ranged.selection);
+    // Reconcile drops vanished keys, keeps identity of the rest.
+    const reconciled = sel.reconcileSelection(ranged.selection, (k) => k !== 'c.txt');
+    expect([...reconciled.keys].sort()).toEqual(['b.txt', 'd.txt']);
+  });
+});
+
+describe('EXP-03 virtual list window pull', () => {
+  it('100k items render bounded rows and scroll pulls the right window', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const total = 100_000;
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 9, uri: 'file:///D:/big/', status: 'complete',
+        total_known: total, examined: total, skipped: 0, can_continue: false,
+        bytes_estimate: 11_400_000, view_total: total, sort_state: 'stable',
+        sort_key: 'name', sort_desc: false,
+      },
+    });
+    const windowSpy = vi
+      .spyOn(explorerClient, 'snapshotWindow')
+      .mockImplementation(async (_id, offset, limit) => ({
+        snapshot_id: 9, offset, total_known: total, view_total: total,
+        status: 'complete' as const, sort_state: 'stable' as const,
+        items: Array.from({ length: Math.min(limit, total - offset) }, (_, i) => ({
+          name: `file${String(offset + i).padStart(6, '0')}.txt`,
+          uri: null, kind: 'file' as const, is_link: false,
+          size_bytes: offset + i, modified_at: null, attrs,
+        })),
+      }));
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [] });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-big"
+          uri="file:///D:/big/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item').length).toBeGreaterThan(0));
+    // Only a viewport of rows exists in the DOM, never 100k.
+    expect(screen.getAllByTestId('explorer-item').length).toBeLessThan(100);
+    expect(windowSpy.mock.calls.every(([, , limit]) => limit <= 200)).toBe(true);
+    // Scroll deep: the engine window at that offset is pulled.
+    const list = screen.getByTestId('explorer-list');
+    Object.defineProperty(list, 'clientHeight', { value: 560, configurable: true });
+    fireEvent.scroll(list, { target: { scrollTop: 50_000 * 28 } });
+    await waitFor(() =>
+      expect(windowSpy.mock.calls.some(([, offset]) => offset >= 49_800)).toBe(true),
+    );
+    await waitFor(() => expect(screen.getByText('file050000.txt')).toBeTruthy());
+    expect(screen.getAllByTestId('explorer-item').length).toBeLessThan(100);
+    vi.restoreAllMocks();
   });
 });

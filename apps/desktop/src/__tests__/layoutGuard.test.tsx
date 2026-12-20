@@ -2222,10 +2222,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       meta: {
         snapshot_id: 3, uri: `file:///D:/${longDir}/`, status: 'complete',
         total_known: 1, examined: 1, skipped: 0, can_continue: false, bytes_estimate: 0,
+        view_total: 1, sort_state: 'stable', sort_key: 'name', sort_desc: false,
       },
     });
     vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
-      snapshot_id: 3, offset: 0, total_known: 1, status: 'complete',
+      snapshot_id: 3, offset: 0, total_known: 1, view_total: 1, status: 'complete', sort_state: 'stable',
       items: [{
         name: LONG_FILE, uri: 'file:///D:/x/long.jsonl', kind: 'file', is_link: false,
         size_bytes: 123456789, modified_at: 1700000000000,

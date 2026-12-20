@@ -1479,6 +1479,11 @@
     "location_music": "音乐",
     "location_videos": "视频",
     "location_this_pc": "此电脑",
+    "sorting": "正在排序…",
+    "view_detailed": "详细视图",
+    "view_compact": "紧凑视图",
+    "selected_count": "已选 {count, number} 项",
+    "selection_budget": "已达选择上限，选择未改变",
     "showing": "显示 {shown, number} / {total, number} 项"
   }
 }

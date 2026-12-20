@@ -1479,6 +1479,11 @@
     "location_music": "音樂",
     "location_videos": "影片",
     "location_this_pc": "本機",
+    "sorting": "正在排序…",
+    "view_detailed": "詳細檢視",
+    "view_compact": "緊湊檢視",
+    "selected_count": "已選 {count, number} 項",
+    "selection_budget": "已達選取上限，選取未改變",
     "showing": "顯示 {shown, number} / {total, number} 項"
   }
 }

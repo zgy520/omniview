@@ -1479,6 +1479,11 @@
     "location_music": "음악",
     "location_videos": "동영상",
     "location_this_pc": "내 PC",
+    "sorting": "정렬 중…",
+    "view_detailed": "자세히 보기",
+    "view_compact": "간단히 보기",
+    "selected_count": "{count, number}개 선택됨",
+    "selection_budget": "선택 한도에 도달했습니다. 선택이 변경되지 않았습니다",
     "showing": "{total, number}개 중 {shown, number}개 표시"
   }
 }

@@ -1479,6 +1479,11 @@
     "location_music": "Music",
     "location_videos": "Videos",
     "location_this_pc": "This PC",
+    "sorting": "Sorting…",
+    "view_detailed": "Detailed view",
+    "view_compact": "Compact view",
+    "selected_count": "{count, plural, one {# selected} other {# selected}}",
+    "selection_budget": "Selection limit reached; selection unchanged",
     "showing": "Showing {shown, number} of {total, number}"
   }
 }

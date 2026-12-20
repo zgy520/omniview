@@ -17,10 +17,11 @@ mod resource_status;
 pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
 pub use event_bus::DomainEventBus;
 pub use explorer::{
-    ExplorerItem, ExplorerLocations, ExplorerLookupArgs, ExplorerLookupResult,
-    ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs, ExplorerSnapshotMeta,
-    ExplorerSnapshotOpenArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
-    ExplorerSnapshotWindowArgs, EXPLORER_LOCATIONS_COMMAND,
+    ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
+    ExplorerLookupResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
+    ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
+    ExplorerSnapshotResolveArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
+    ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, EXPLORER_LOCATIONS_COMMAND,
 };
 pub use registry::ProviderRegistry;
 
@@ -1439,6 +1440,13 @@ impl OmniViewEngine {
 
     /// Best-effort cache trim across open sessions and providers at the requested pressure level.
     pub fn trim_memory_level(&self, level: MemoryPressure) {
+        // Directory snapshots are derived data: reclaim under pressure
+        // before touching document sessions (EXP-03).
+        match level {
+            MemoryPressure::Critical => self.explorer_trim(true),
+            MemoryPressure::Moderate => self.explorer_trim(false),
+            MemoryPressure::BackgroundDoc => {}
+        }
         let sessions: Vec<Arc<dyn DocumentSession>> = {
             let guard = self
                 .sessions

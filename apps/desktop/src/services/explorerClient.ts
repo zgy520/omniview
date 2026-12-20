@@ -1,9 +1,11 @@
 import {
   CORE_COMMANDS,
+  type ExplorerLocateResult,
   type ExplorerLocations,
   type ExplorerLookupResult,
   type ExplorerSnapshotMeta,
   type ExplorerSnapshotWindow,
+  type ExplorerSortKey,
 } from '../generated/core';
 import { invokeCoreCommand } from './coreContractClient';
 import { isTauriRuntime, nextEngineRequestId } from './transport';
@@ -39,6 +41,10 @@ export const explorerClient = {
           skipped: 0,
           can_continue: false,
           bytes_estimate: 0,
+          view_total: 0,
+          sort_state: 'stable',
+          sort_key: 'name',
+          sort_desc: false,
         },
       };
     }
@@ -52,11 +58,47 @@ export const explorerClient = {
     return { meta, requestId };
   },
 
-  async snapshotWindow(snapshotId: number, offset: number, limit: number): Promise<ExplorerSnapshotWindow> {
+  async snapshotWindow(
+    snapshotId: number,
+    offset: number,
+    limit: number,
+    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean; applySort?: boolean },
+  ): Promise<ExplorerSnapshotWindow> {
     if (!isTauriRuntime()) {
-      return { snapshot_id: snapshotId, offset, total_known: 0, status: 'complete', items: [] };
+      return {
+        snapshot_id: snapshotId, offset, total_known: 0, view_total: 0,
+        status: 'complete', sort_state: 'stable', items: [],
+      };
     }
-    return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotWindow, { snapshotId, offset, limit });
+    return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotWindow, {
+      snapshotId,
+      offset,
+      limit,
+      ...(options?.sortKey !== undefined ? { sortKey: options.sortKey } : {}),
+      ...(options?.sortDesc !== undefined ? { sortDesc: options.sortDesc } : {}),
+      ...(options?.applySort !== undefined ? { applySort: options.applySort } : {}),
+    });
+  },
+
+  /** Lazily resolve one item's identity URI by position key (EXP-03). */
+  async snapshotResolve(snapshotId: number, name: string): Promise<ExplorerLookupResult> {
+    if (!isTauriRuntime()) return { found: false, item: null };
+    return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotResolve, { snapshotId, name });
+  },
+
+  /** Locate a position key in the current view order (EXP-03). */
+  async snapshotLocate(
+    snapshotId: number,
+    name: string,
+    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean },
+  ): Promise<ExplorerLocateResult> {
+    if (!isTauriRuntime()) return { index: null, view_total: 0, sort_state: 'stable' };
+    return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotLocate, {
+      snapshotId,
+      name,
+      ...(options?.sortKey !== undefined ? { sortKey: options.sortKey } : {}),
+      ...(options?.sortDesc !== undefined ? { sortDesc: options.sortDesc } : {}),
+    });
   },
 
   async snapshotClose(snapshotId: number): Promise<void> {

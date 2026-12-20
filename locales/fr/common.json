@@ -1479,6 +1479,11 @@
     "location_music": "Musique",
     "location_videos": "Vidéos",
     "location_this_pc": "Ce PC",
+    "sorting": "Tri en cours…",
+    "view_detailed": "Affichage détaillé",
+    "view_compact": "Affichage compact",
+    "selected_count": "{count, plural, one {# sélectionné} other {# sélectionnés}}",
+    "selection_budget": "Limite de sélection atteinte ; sélection inchangée",
     "showing": "{shown, number} sur {total, number} affichés"
   }
 }

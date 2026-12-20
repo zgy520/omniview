@@ -4,15 +4,30 @@ import type {
   ExplorerItem,
   ExplorerLocations,
   ExplorerSnapshotMeta,
+  ExplorerSortKey,
 } from '../../generated/core';
 import { explorerClient } from '../../services/explorerClient';
 import { registerViewCommandProvider } from '../../utils/commandRegistry';
 import { registerModeKeyHandler, setActiveKeyMode } from '../../utils/shortcut';
 import { IconFolderOpen } from '../Icons';
 import { breadcrumbSegments, directoryDisplayName, parentDirectoryUri } from './directoryUri';
+import {
+  clearSelection,
+  emptySelection,
+  selectAll,
+  selectRange,
+  selectSingle,
+  toggleKey,
+  SELECTION_MAX_ITEMS,
+  type SelectionModel,
+} from './selection';
 
-/** Minimal read-only list cap (EXP-02); virtualization replaces this in EXP-03. */
-export const EXPLORER_RENDER_LIMIT = 500;
+/** Rows per engine window pull; the list never holds the whole directory. */
+export const EXPLORER_WINDOW_CHUNK = 200;
+const OVERSCAN_ROWS = 12;
+const ROW_HEIGHT = { detailed: 28, compact: 22 } as const;
+
+export type ExplorerDensity = keyof typeof ROW_HEIGHT;
 
 export interface ExplorerViewProps {
   viewId: string;
@@ -39,26 +54,139 @@ function formatModified(epochMs: number | null, locale: string): string {
 }
 
 /**
- * Minimal read-only directory list over the engine snapshot (EXP-02).
+ * Virtualized directory list over the engine snapshot (EXP-03). The engine
+ * holds the snapshot and its sort index; this view only pulls bounded
+ * windows around the viewport and resolves a URI lazily when an item is
+ * opened. Selection is a position-key set + anchor + budget (selection.ts),
+ * restored by key across re-sorts so a reorder can never mis-select.
  * Breadcrumbs + locations only: address text input stays closed per the
  * EXP-01 review until EXP-04 re-examines native input cost.
  */
 export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }: ExplorerViewProps) {
   const { t } = useTranslation('common');
   const [meta, setMeta] = useState<ExplorerSnapshotMeta | null>(null);
-  const [items, setItems] = useState<ExplorerItem[]>([]);
   const [locations, setLocations] = useState<ExplorerLocations>({ locations: [], volumes: [] });
-  const [selected, setSelected] = useState(0);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [density, setDensity] = useState<ExplorerDensity>('detailed');
+  const [sortKey, setSortKey] = useState<ExplorerSortKey>('name');
+  const [sortDesc, setSortDesc] = useState(false);
+  const [sortState, setSortState] = useState<'stable' | 'temporary'>('stable');
+  const [viewTotal, setViewTotal] = useState(0);
+  const [focusIndex, setFocusIndex] = useState(0);
+  const [selection, setSelection] = useState<SelectionModel>(emptySelection);
+  const [budgetNotice, setBudgetNotice] = useState(false);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(560);
+  const [, setCacheVersion] = useState(0);
+
   const generationRef = useRef(0);
   const snapshotIdRef = useRef(0);
   const requestIdRef = useRef(0);
+  const cacheRef = useRef(new Map<number, ExplorerItem[]>());
+  const inflightRef = useRef(new Set<number>());
+  const focusKeyRef = useRef<string | null>(null);
+  const anchorIndexRef = useRef(0);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const stateRef = useRef({ viewTotal, focusIndex, selection, sortKey, sortDesc });
+  stateRef.current = { viewTotal, focusIndex, selection, sortKey, sortDesc };
+
+  const rowHeight = ROW_HEIGHT[density];
+
+  const itemAt = useCallback((index: number): ExplorerItem | null => {
+    const chunk = cacheRef.current.get(Math.floor(index / EXPLORER_WINDOW_CHUNK));
+    return chunk?.[index % EXPLORER_WINDOW_CHUNK] ?? null;
+  }, []);
+
+  const fetchChunk = useCallback(
+    async (chunkIndex: number, applySort?: boolean) => {
+      const snapshotId = snapshotIdRef.current;
+      if (!snapshotId || cacheRef.current.has(chunkIndex) || inflightRef.current.has(chunkIndex)) {
+        return;
+      }
+      inflightRef.current.add(chunkIndex);
+      const generation = generationRef.current;
+      try {
+        const window = await explorerClient.snapshotWindow(
+          snapshotId,
+          chunkIndex * EXPLORER_WINDOW_CHUNK,
+          EXPLORER_WINDOW_CHUNK,
+          {
+            sortKey: stateRef.current.sortKey,
+            sortDesc: stateRef.current.sortDesc,
+            ...(applySort !== undefined ? { applySort } : {}),
+          },
+        );
+        if (generation !== generationRef.current || snapshotId !== snapshotIdRef.current) return;
+        cacheRef.current.set(chunkIndex, window.items);
+        setViewTotal(window.view_total ?? window.total_known);
+        setSortState(window.sort_state ?? 'stable');
+        setCacheVersion((v) => v + 1);
+      } catch {
+        if (generation === generationRef.current) setError(true);
+      } finally {
+        inflightRef.current.delete(chunkIndex);
+      }
+    },
+    [],
+  );
+
+  const ensureRange = useCallback(
+    (start: number, end: number) => {
+      const first = Math.max(0, Math.floor(start / EXPLORER_WINDOW_CHUNK));
+      const last = Math.floor(Math.max(start, end - 1) / EXPLORER_WINDOW_CHUNK);
+      for (let chunk = first; chunk <= last; chunk += 1) void fetchChunk(chunk);
+    },
+    [fetchChunk],
+  );
+
+  const scrollToIndex = useCallback(
+    (index: number) => {
+      const el = scrollRef.current;
+      if (!el) return;
+      const top = index * ROW_HEIGHT[density];
+      if (top < el.scrollTop) el.scrollTop = top;
+      else if (top + ROW_HEIGHT[density] > el.scrollTop + el.clientHeight) {
+        el.scrollTop = top + ROW_HEIGHT[density] - el.clientHeight;
+      }
+      setScrollTop(el.scrollTop);
+    },
+    [density],
+  );
+
+  /** After a re-sort, restore focus by position key, never by row number. */
+  const restoreFocusByKey = useCallback(
+    async (key: string | null, nextSortKey: ExplorerSortKey, nextSortDesc: boolean) => {
+      cacheRef.current.clear();
+      inflightRef.current.clear();
+      let index = 0;
+      if (key && snapshotIdRef.current) {
+        try {
+          const located = await explorerClient.snapshotLocate(snapshotIdRef.current, key, {
+            sortKey: nextSortKey,
+            sortDesc: nextSortDesc,
+          });
+          setViewTotal(located.view_total);
+          setSortState(located.sort_state ?? 'stable');
+          if (located.index !== null) index = located.index;
+        } catch {
+          /* keep index 0; selection keys are untouched either way */
+        }
+      }
+      setFocusIndex(index);
+      anchorIndexRef.current = index;
+      ensureRange(index, index + EXPLORER_WINDOW_CHUNK);
+      scrollToIndex(index);
+      setCacheVersion((v) => v + 1);
+    },
+    [ensureRange, scrollToIndex],
+  );
 
   const load = useCallback(async () => {
     const generation = ++generationRef.current;
     setLoading(true);
     setError(false);
+    setBudgetNotice(false);
     if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
     try {
       const { meta: nextMeta, requestId } = await explorerClient.snapshotOpen({
@@ -72,26 +200,40 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         void explorerClient.snapshotClose(nextMeta.snapshot_id).catch(() => {});
         return;
       }
+      if (snapshotIdRef.current && snapshotIdRef.current !== nextMeta.snapshot_id) {
+        void explorerClient.snapshotClose(snapshotIdRef.current).catch(() => {});
+      }
       snapshotIdRef.current = nextMeta.snapshot_id;
-      const window = await explorerClient.snapshotWindow(
-        nextMeta.snapshot_id,
-        0,
-        EXPLORER_RENDER_LIMIT,
-      );
-      if (generation !== generationRef.current) return;
+      cacheRef.current.clear();
+      inflightRef.current.clear();
       setMeta(nextMeta);
-      setItems(window.items);
-      setSelected(0);
+      setViewTotal(nextMeta.view_total ?? nextMeta.total_known);
+      setSortState(nextMeta.sort_state ?? 'stable');
+      setSortKey(nextMeta.sort_key ?? 'name');
+      setSortDesc(nextMeta.sort_desc ?? false);
+      setFocusIndex(0);
+      anchorIndexRef.current = 0;
+      focusKeyRef.current = null;
+      setSelection(clearSelection());
+      setScrollTop(0);
+      if (scrollRef.current) scrollRef.current.scrollTop = 0;
+      // Large directories show the labelled temporary order first frame.
+      await fetchChunk(0, nextMeta.sort_state === 'temporary' ? false : undefined);
+      const first = itemAt(0);
+      if (first) {
+        focusKeyRef.current = first.name;
+        setSelection(selectSingle(emptySelection, first.name).selection);
+      }
     } catch {
       if (generation === generationRef.current) {
         setError(true);
         setMeta(null);
-        setItems([]);
+        setViewTotal(0);
       }
     } finally {
       if (generation === generationRef.current) setLoading(false);
     }
-  }, [uri, viewId, locale]);
+  }, [uri, viewId, locale, fetchChunk, itemAt]);
 
   useEffect(() => {
     void load();
@@ -104,6 +246,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       }
     };
   }, [load]);
+
+  // Stabilize a large directory's temporary order after the first frame.
+  useEffect(() => {
+    if (loading || sortState !== 'temporary' || !meta) return;
+    void restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, sortState, meta]);
 
   useEffect(() => {
     let cancelled = false;
@@ -118,44 +267,165 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
     };
   }, []);
 
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const measure = () => setViewportHeight(el.clientHeight || 560);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [loading]);
+
+  const visibleStart = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN_ROWS);
+  const visibleEnd = Math.min(
+    viewTotal,
+    Math.ceil((scrollTop + viewportHeight) / rowHeight) + OVERSCAN_ROWS,
+  );
+  useEffect(() => {
+    if (!loading && viewTotal > 0) ensureRange(visibleStart, visibleEnd);
+  }, [loading, viewTotal, visibleStart, visibleEnd, ensureRange]);
+
+  const applySelection = useCallback(
+    (result: ReturnType<typeof selectSingle>) => {
+      setSelection(result.selection);
+      setBudgetNotice(!result.ok);
+    },
+    [],
+  );
+
+  const fetchKeys = useCallback(async (from: number, to: number): Promise<string[]> => {
+    const keys: string[] = [];
+    const snapshotId = snapshotIdRef.current;
+    if (!snapshotId) return keys;
+    for (let offset = from; offset <= to; offset += 1000) {
+      const window = await explorerClient.snapshotWindow(
+        snapshotId,
+        offset,
+        Math.min(1000, to - offset + 1),
+        { sortKey: stateRef.current.sortKey, sortDesc: stateRef.current.sortDesc },
+      );
+      keys.push(...window.items.map((item) => item.name));
+    }
+    return keys;
+  }, []);
+
+  const moveFocus = useCallback(
+    async (nextIndex: number, extend: boolean) => {
+      const { viewTotal: total, selection: current } = stateRef.current;
+      if (total === 0) return;
+      const index = Math.max(0, Math.min(total - 1, nextIndex));
+      setFocusIndex(index);
+      scrollToIndex(index);
+      ensureRange(index, index + 1);
+      let item = itemAt(index);
+      if (!item) {
+        await fetchChunk(Math.floor(index / EXPLORER_WINDOW_CHUNK));
+        item = itemAt(index);
+      }
+      if (!item) return;
+      focusKeyRef.current = item.name;
+      if (extend && current.anchorKey !== null) {
+        const from = Math.min(anchorIndexRef.current, index);
+        const to = Math.max(anchorIndexRef.current, index);
+        if (to - from + 1 > SELECTION_MAX_ITEMS) {
+          setBudgetNotice(true);
+          return;
+        }
+        const keys = await fetchKeys(from, to);
+        applySelection(selectRange(current, keys, item.name));
+      } else {
+        anchorIndexRef.current = index;
+        applySelection(selectSingle(current, item.name));
+      }
+    },
+    [applySelection, ensureRange, fetchChunk, fetchKeys, itemAt, scrollToIndex],
+  );
+
   const openItem = useCallback(
-    (item: ExplorerItem) => {
-      if (!item.uri) return;
-      if (item.kind === 'directory' || item.kind === 'volume') onNavigate(viewId, item.uri);
-      else onOpenDocument(item.uri);
+    async (item: ExplorerItem) => {
+      let itemUri = item.uri;
+      if (!itemUri && snapshotIdRef.current) {
+        const resolved = await explorerClient
+          .snapshotResolve(snapshotIdRef.current, item.name)
+          .catch(() => null);
+        itemUri = resolved?.item?.uri ?? null;
+      }
+      if (!itemUri) return;
+      if (item.kind === 'directory' || item.kind === 'volume') onNavigate(viewId, itemUri);
+      else onOpenDocument(itemUri);
     },
     [onNavigate, onOpenDocument, viewId],
   );
 
-  // mode:explorer keyboard dimension: arrows move, Enter opens, Backspace goes up.
+  const changeSort = useCallback(
+    (key: ExplorerSortKey) => {
+      const nextDesc = key === sortKey ? !sortDesc : false;
+      setSortKey(key);
+      setSortDesc(nextDesc);
+      stateRef.current = { ...stateRef.current, sortKey: key, sortDesc: nextDesc };
+      void restoreFocusByKey(focusKeyRef.current, key, nextDesc);
+    },
+    [restoreFocusByKey, sortDesc, sortKey],
+  );
+
+  const selectAllInView = useCallback(async () => {
+    const { viewTotal: total, selection: current } = stateRef.current;
+    if (total === 0) return;
+    const keys = await fetchKeys(0, Math.min(total, SELECTION_MAX_ITEMS + 1) - 1);
+    applySelection(selectAll(current, keys, focusKeyRef.current));
+  }, [applySelection, fetchKeys]);
+
+  // mode:explorer keyboard dimension.
   useEffect(() => {
     setActiveKeyMode('mode:explorer', viewId);
     const unregister = registerModeKeyHandler('mode:explorer', viewId, (e) => {
+      const { focusIndex: focus, viewTotal: total } = stateRef.current;
+      const page = Math.max(1, Math.floor(viewportHeight / rowHeight) - 1);
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') {
+        void selectAllInView();
+        return true;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return false;
-      if (e.key === 'ArrowDown') {
-        setSelected((s) => Math.min(s + 1, Math.max(0, items.length - 1)));
-        return true;
+      switch (e.key) {
+        case 'ArrowDown':
+          void moveFocus(focus + 1, e.shiftKey);
+          return true;
+        case 'ArrowUp':
+          void moveFocus(focus - 1, e.shiftKey);
+          return true;
+        case 'PageDown':
+          void moveFocus(focus + page, e.shiftKey);
+          return true;
+        case 'PageUp':
+          void moveFocus(focus - page, e.shiftKey);
+          return true;
+        case 'Home':
+          void moveFocus(0, e.shiftKey);
+          return true;
+        case 'End':
+          void moveFocus(total - 1, e.shiftKey);
+          return true;
+        case 'Enter': {
+          const item = itemAt(focus);
+          if (item) void openItem(item);
+          return true;
+        }
+        case 'Backspace': {
+          const parent = parentDirectoryUri(uri);
+          if (parent) onNavigate(viewId, parent);
+          return true;
+        }
+        default:
+          return false;
       }
-      if (e.key === 'ArrowUp') {
-        setSelected((s) => Math.max(0, s - 1));
-        return true;
-      }
-      if (e.key === 'Enter' && items[selected]) {
-        openItem(items[selected]);
-        return true;
-      }
-      if (e.key === 'Backspace') {
-        const parent = parentDirectoryUri(uri);
-        if (parent) onNavigate(viewId, parent);
-        return true;
-      }
-      return false;
     });
     return () => {
       unregister();
       setActiveKeyMode(null);
     };
-  }, [viewId, items, selected, openItem, uri, onNavigate]);
+  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight]);
 
   useEffect(
     () =>
@@ -182,20 +452,123 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
     try {
       const nextMeta = await explorerClient.snapshotContinue(snapshotIdRef.current);
       if (!nextMeta) return;
-      const window = await explorerClient.snapshotWindow(
-        nextMeta.snapshot_id,
-        0,
-        EXPLORER_RENDER_LIMIT,
-      );
+      snapshotIdRef.current = nextMeta.snapshot_id;
       setMeta(nextMeta);
-      setItems(window.items);
+      setViewTotal(nextMeta.view_total ?? nextMeta.total_known);
+      setSortState(nextMeta.sort_state ?? 'stable');
+      await restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc);
     } catch {
       setError(true);
     }
-  }, []);
+  }, [restoreFocusByKey, sortDesc, sortKey]);
+
+  const onRowClick = (index: number, item: ExplorerItem, e: React.MouseEvent) => {
+    setFocusIndex(index);
+    focusKeyRef.current = item.name;
+    const current = stateRef.current.selection;
+    if (e.shiftKey && current.anchorKey !== null) {
+      const from = Math.min(anchorIndexRef.current, index);
+      const to = Math.max(anchorIndexRef.current, index);
+      if (to - from + 1 > SELECTION_MAX_ITEMS) {
+        setBudgetNotice(true);
+        return;
+      }
+      void fetchKeys(from, to).then((keys) =>
+        applySelection(selectRange(current, keys, item.name)),
+      );
+    } else if (e.ctrlKey || e.metaKey) {
+      anchorIndexRef.current = index;
+      applySelection(toggleKey(current, item.name));
+    } else {
+      anchorIndexRef.current = index;
+      applySelection(selectSingle(current, item.name));
+    }
+  };
 
   const crumbs = breadcrumbSegments(uri);
   const parent = parentDirectoryUri(uri);
+  const columns: { key: ExplorerSortKey; label: string; className: string }[] = [
+    { key: 'name', label: t('explorer.name'), className: 'min-w-0 flex-1 text-start' },
+    ...(density === 'detailed'
+      ? [
+          { key: 'modified' as ExplorerSortKey, label: t('explorer.modified'), className: 'w-36 shrink-0 text-start' },
+          { key: 'kind' as ExplorerSortKey, label: t('explorer.kind'), className: 'w-24 shrink-0 text-start' },
+          { key: 'size' as ExplorerSortKey, label: t('explorer.size'), className: 'w-24 shrink-0 text-end' },
+        ]
+      : []),
+  ];
+
+  const rows = [];
+  for (let index = visibleStart; index < visibleEnd; index += 1) {
+    const item = itemAt(index);
+    if (!item) {
+      rows.push(
+        <div
+          key={`pending-${index}`}
+          aria-hidden="true"
+          className="absolute inset-x-0"
+          style={{ top: index * rowHeight, height: rowHeight }}
+        />,
+      );
+      continue;
+    }
+    const selected = selection.keys.has(item.name);
+    rows.push(
+      <div
+        key={item.name}
+        id={`${viewId}-row-${index}`}
+        role="option"
+        aria-selected={selected}
+        aria-posinset={index + 1}
+        aria-setsize={viewTotal}
+        data-testid="explorer-item"
+        data-focused={index === focusIndex || undefined}
+        onClick={(e) => onRowClick(index, item, e)}
+        onDoubleClick={() => void openItem(item)}
+        className={`absolute inset-x-0 flex min-w-0 cursor-default items-center gap-2 px-3 ${
+          selected ? 'bg-[var(--ov-accent-soft)]' : ''
+        } ${item.attrs.hidden ? 'opacity-60' : ''} ${
+          index === focusIndex ? 'outline outline-1 -outline-offset-1 outline-[var(--ov-accent)]' : ''
+        }`}
+        style={{ top: index * rowHeight, height: rowHeight }}
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          {(item.kind === 'directory' || item.kind === 'volume') && (
+            <IconFolderOpen size={13} className="shrink-0" />
+          )}
+          <span className="min-w-0 truncate" title={item.name}>
+            {item.name}
+          </span>
+          {item.is_link && (
+            <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">{t('explorer.link')}</span>
+          )}
+          {item.attrs.cloud_placeholder && (
+            <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">
+              {t('explorer.cloud_placeholder')}
+            </span>
+          )}
+          {item.attrs.hidden && (
+            <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">{t('explorer.hidden')}</span>
+          )}
+        </span>
+        {density === 'detailed' && (
+          <>
+            <span className="w-36 shrink-0 truncate text-[var(--ov-muted)]">
+              {formatModified(item.modified_at, locale)}
+            </span>
+            <span className="w-24 shrink-0 truncate text-[var(--ov-muted)]">
+              {item.kind === 'directory' || item.kind === 'volume'
+                ? t('explorer.folder_kind')
+                : t('explorer.file_kind')}
+            </span>
+            <span className="w-24 shrink-0 truncate text-end text-[var(--ov-muted)]">
+              {formatSize(item.size_bytes, locale)}
+            </span>
+          </>
+        )}
+      </div>,
+    );
+  }
 
   return (
     <div data-testid="explorer-view" className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -258,9 +631,30 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
               </span>
             ))}
           </div>
+          {sortState === 'temporary' && (
+            <span role="status" className="shrink-0 text-[var(--ov-muted)]">
+              {t('explorer.sorting')}
+            </span>
+          )}
+          <button
+            type="button"
+            aria-pressed={density === 'detailed'}
+            onClick={() => setDensity('detailed')}
+            className="ov-btn-ghost shrink-0"
+          >
+            {t('explorer.view_detailed')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={density === 'compact'}
+            onClick={() => setDensity('compact')}
+            className="ov-btn-ghost shrink-0"
+          >
+            {t('explorer.view_compact')}
+          </button>
           {meta && (
             <span className="shrink-0 text-[var(--ov-muted)]">
-              {t('explorer.showing', { shown: items.length, total: meta.total_known })}
+              {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
             </span>
           )}
         </div>
@@ -280,6 +674,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
             {t('explorer.partial', { count: meta.skipped })}
           </div>
         )}
+        {budgetNotice && (
+          <div role="status" className="px-3 py-1 text-xs text-[var(--ov-muted)]">
+            {t('explorer.selection_budget')}
+          </div>
+        )}
 
         {loading ? (
           <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
@@ -292,73 +691,45 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
               {t('explorer.retry')}
             </button>
           </div>
-        ) : items.length === 0 ? (
+        ) : viewTotal === 0 ? (
           <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
             {t('explorer.empty')}
           </div>
         ) : (
-          <div className="min-h-0 flex-1 overflow-auto" role="listbox" aria-label={t('explorer.directory')}>
-            <table className="w-full table-fixed text-xs">
-              <thead>
-                <tr className="text-start text-[var(--ov-muted)]">
-                  <th className="px-3 py-1 text-start font-medium">{t('explorer.name')}</th>
-                  <th className="w-36 px-2 py-1 text-start font-medium">{t('explorer.modified')}</th>
-                  <th className="w-24 px-2 py-1 text-start font-medium">{t('explorer.kind')}</th>
-                  <th className="w-24 px-2 py-1 text-end font-medium">{t('explorer.size')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((item, index) => (
-                  <tr
-                    key={`${item.name}:${index}`}
-                    role="option"
-                    aria-selected={index === selected}
-                    data-testid="explorer-item"
-                    onClick={() => setSelected(index)}
-                    onDoubleClick={() => openItem(item)}
-                    className={`cursor-default ${index === selected ? 'bg-[var(--ov-accent-soft)]' : ''} ${item.attrs.hidden ? 'opacity-60' : ''}`}
-                  >
-                    <td className="min-w-0 px-3 py-1">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        {(item.kind === 'directory' || item.kind === 'volume') && (
-                          <IconFolderOpen size={13} className="shrink-0" />
-                        )}
-                        <span className="min-w-0 truncate" title={item.name}>
-                          {item.name}
-                        </span>
-                        {item.is_link && (
-                          <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">
-                            {t('explorer.link')}
-                          </span>
-                        )}
-                        {item.attrs.cloud_placeholder && (
-                          <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">
-                            {t('explorer.cloud_placeholder')}
-                          </span>
-                        )}
-                        {item.attrs.hidden && (
-                          <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">
-                            {t('explorer.hidden')}
-                          </span>
-                        )}
-                      </span>
-                    </td>
-                    <td className="truncate px-2 py-1 text-[var(--ov-muted)]">
-                      {formatModified(item.modified_at, locale)}
-                    </td>
-                    <td className="truncate px-2 py-1 text-[var(--ov-muted)]">
-                      {item.kind === 'directory' || item.kind === 'volume'
-                        ? t('explorer.folder_kind')
-                        : t('explorer.file_kind')}
-                    </td>
-                    <td className="truncate px-2 py-1 text-end text-[var(--ov-muted)]">
-                      {formatSize(item.size_bytes, locale)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div className="flex min-w-0 items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
+              {columns.map((column) => (
+                <button
+                  key={column.key}
+                  type="button"
+                  aria-label={column.label}
+                  onClick={() => changeSort(column.key)}
+                  className={`${column.className} truncate font-medium hover:text-[var(--ov-fg)]`}
+                >
+                  {column.label}
+                  {sortKey === column.key ? (sortDesc ? ' ↓' : ' ↑') : ''}
+                </button>
+              ))}
+            </div>
+            <div
+              ref={scrollRef}
+              data-testid="explorer-list"
+              role="listbox"
+              aria-label={t('explorer.directory')}
+              aria-activedescendant={`${viewId}-row-${focusIndex}`}
+              aria-multiselectable="true"
+              tabIndex={0}
+              onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+              className="relative min-h-0 flex-1 overflow-auto text-xs outline-none"
+            >
+              <div className="relative min-w-0" style={{ height: viewTotal * rowHeight }}>
+                {rows}
+              </div>
+            </div>
+            <div role="status" className="border-t border-[var(--ov-border-subtle)] px-3 py-1 text-xs text-[var(--ov-muted)]">
+              {t('explorer.selected_count', { count: selection.keys.size })}
+            </div>
+          </>
         )}
       </section>
     </div>

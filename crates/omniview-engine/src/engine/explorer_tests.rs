@@ -14,6 +14,7 @@ use uuid::Uuid;
 struct ExplorerHost {
     root: PathBuf,
     slow: Option<Arc<SlowDir>>,
+    big: Option<usize>,
 }
 
 impl PlatformHost for ExplorerHost {
@@ -51,10 +52,14 @@ impl PlatformHost for ExplorerHost {
         Ok(())
     }
     fn register_platform_vfs_providers(&self) -> Vec<Box<dyn VfsProvider>> {
-        match &self.slow {
-            Some(slow) => vec![Box::new(SlowDirProvider(Arc::clone(slow)))],
-            None => Vec::new(),
+        let mut providers: Vec<Box<dyn VfsProvider>> = Vec::new();
+        if let Some(slow) = &self.slow {
+            providers.push(Box::new(SlowDirProvider(Arc::clone(slow))));
         }
+        if let Some(count) = self.big {
+            providers.push(Box::new(BigDirProvider(count)));
+        }
+        providers
     }
     fn known_locations(&self) -> Vec<omniview_core::KnownLocation> {
         vec![omniview_core::KnownLocation {
@@ -131,6 +136,7 @@ fn make_engine(root: &Path, slow: Option<Arc<SlowDir>>) -> OmniViewEngine {
     let host = Arc::new(ExplorerHost {
         root: root.to_path_buf(),
         slow,
+        big: None,
     });
     let sink: Arc<dyn EventSink> = Arc::new(NullSink);
     OmniViewEngine::builder(host, sink)
@@ -206,21 +212,35 @@ fn snapshot_windows_truncation_continue_and_exact_lookup() {
             snapshot_id: meta.snapshot_id,
             offset: 0,
             limit: 5,
+            sort_key: None,
+            sort_desc: None,
+            apply_sort: None,
         })
         .unwrap();
     assert_eq!(window.items.len(), 5);
     assert_eq!(window.items[0].name, "sub");
     assert_eq!(window.items[0].kind, ResourceKind::Directory);
     assert_eq!(window.items[1].name, "item00.txt");
-    assert!(window.items[1]
-        .uri
-        .as_deref()
+    // URIs are lazy (EXP-03): windows carry none, resolve gives one.
+    assert!(window.items.iter().all(|item| item.uri.is_none()));
+    let resolved = engine
+        .explorer_snapshot_resolve_args(ExplorerSnapshotResolveArgs {
+            snapshot_id: meta.snapshot_id,
+            name: "item00.txt".into(),
+        })
+        .unwrap();
+    assert!(resolved
+        .item
+        .and_then(|item| item.uri)
         .is_some_and(|u| u.starts_with("file://")));
     let tail = engine
         .explorer_snapshot_window_args(ExplorerSnapshotWindowArgs {
             snapshot_id: meta.snapshot_id,
             offset: 50,
             limit: 5000,
+            sort_key: None,
+            sort_desc: None,
+            apply_sort: None,
         })
         .unwrap();
     assert_eq!(tail.items.len(), 1);
@@ -240,6 +260,9 @@ fn snapshot_windows_truncation_continue_and_exact_lookup() {
             snapshot_id: meta.snapshot_id,
             offset: 0,
             limit: 1,
+            sort_key: None,
+            sort_desc: None,
+            apply_sort: None,
         })
         .is_err());
     let _ = fs::remove_dir_all(&root);
@@ -285,4 +308,250 @@ fn slow_directory_scan_does_not_block_document_open_and_cancels() {
     assert!(result.is_err(), "cancelled scan must fail, got {result:?}");
     assert_eq!(engine.explorer_io.counts(), (0, 0));
     let _ = fs::remove_dir_all(&root);
+}
+
+/// Synthetic huge directory (EXP-03): enumerates in reverse name order so
+/// temporary vs stable order is observable, without touching the disk.
+struct BigDirProvider(usize);
+
+impl VfsProvider for BigDirProvider {
+    fn scheme(&self) -> &'static str {
+        "bigdir"
+    }
+    fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError> {
+        Ok(VfsEntry {
+            uri: uri.clone(),
+            parent_uri: None,
+            name: "big".into(),
+            kind: ResourceKind::Directory,
+            size_bytes: None,
+            modified_at: None,
+            attrs: Default::default(),
+            is_link: false,
+        })
+    }
+    fn list_dir(&self, _dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError> {
+        Ok(Vec::new())
+    }
+    fn scan_dir(
+        &self,
+        _dir_uri: &ResourceUri,
+        max_children: usize,
+        cancel: &CancelToken,
+        visit: &mut dyn FnMut(DirChild<'_>),
+    ) -> Result<DirScan, AppError> {
+        let total = self.0.min(max_children);
+        for i in (0..total).rev() {
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("directory scan cancelled"));
+            }
+            let name = format!("file{i:06}.txt");
+            visit(DirChild {
+                name: &name,
+                kind: ResourceKind::File,
+                is_link: false,
+                size_bytes: Some(i as u64),
+                modified_at: Some(i as i64),
+                attrs: Default::default(),
+            });
+        }
+        Ok(DirScan {
+            truncated: self.0 > max_children,
+            skipped: 0,
+            examined: total as u64,
+        })
+    }
+    fn child_uris(
+        &self,
+        dir_uri: &ResourceUri,
+        children: &[DirChild<'_>],
+    ) -> Result<Vec<Option<ResourceUri>>, AppError> {
+        Ok(children
+            .iter()
+            .map(|child| ResourceUri::parse(&format!("{}{}", dir_uri.as_str(), child.name)).ok())
+            .collect())
+    }
+    fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
+        Err(AppError::unsupported_scheme(uri.scheme()))
+    }
+}
+
+fn make_big_engine(root: &Path, count: usize) -> OmniViewEngine {
+    for sub in ["data", "cache", "plugins", "logs"] {
+        fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    let host = Arc::new(ExplorerHost {
+        root: root.to_path_buf(),
+        slow: None,
+        big: Some(count),
+    });
+    let sink: Arc<dyn EventSink> = Arc::new(NullSink);
+    OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .register_provider(Arc::new(MockProvider))
+        .build()
+}
+
+fn window_args(id: u64, offset: usize, limit: usize) -> ExplorerSnapshotWindowArgs {
+    ExplorerSnapshotWindowArgs {
+        snapshot_id: id,
+        offset,
+        limit,
+        sort_key: None,
+        sort_desc: None,
+        apply_sort: None,
+    }
+}
+
+#[test]
+fn hundred_k_window_pull_temporary_then_stable_within_budget() {
+    let root = std::env::temp_dir().join(format!("omniview_exp03_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let engine = make_big_engine(&root, 100_000);
+    let started = Instant::now();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args("bigdir://disk/", "view-big", 9201, None))
+        .unwrap();
+    let open_ms = started.elapsed().as_millis();
+    assert_eq!(meta.total_known, 100_000);
+    assert_eq!(meta.sort_state, ExplorerSortState::Temporary);
+    assert!(
+        meta.bytes_estimate <= EXPLORER_SNAPSHOT_PER_DIR_BYTES,
+        "bytes {} over per-dir budget",
+        meta.bytes_estimate
+    );
+    // First frame: temporary enumeration order, bounded window only.
+    let mut args = window_args(meta.snapshot_id, 0, 100_000);
+    args.apply_sort = Some(false);
+    let first = engine.explorer_snapshot_window_args(args).unwrap();
+    assert_eq!(first.items.len(), EXPLORER_MAX_WINDOW);
+    assert_eq!(first.sort_state, ExplorerSortState::Temporary);
+    assert_eq!(first.items[0].name, "file099999.txt");
+    assert!(first.items.iter().all(|item| item.uri.is_none()));
+    // Stabilize: natural name order; selection restores by position key.
+    let stable = engine
+        .explorer_snapshot_window_args(window_args(meta.snapshot_id, 0, 3))
+        .unwrap();
+    assert_eq!(stable.sort_state, ExplorerSortState::Stable);
+    assert_eq!(stable.items[0].name, "file000000.txt");
+    let located = engine
+        .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
+            snapshot_id: meta.snapshot_id,
+            name: "file099999.txt".into(),
+            sort_key: None,
+            sort_desc: None,
+        })
+        .unwrap();
+    assert_eq!(located.index, Some(99_999));
+    // Re-sort by size descending: folders-first n/a, largest first, and
+    // the same position key locates to its new index (no mis-selection).
+    let mut desc = window_args(meta.snapshot_id, 0, 3);
+    desc.sort_key = Some(ExplorerSortKey::Size);
+    desc.sort_desc = Some(true);
+    let desc = engine.explorer_snapshot_window_args(desc).unwrap();
+    assert_eq!(desc.items[0].name, "file099999.txt");
+    let located = engine
+        .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
+            snapshot_id: meta.snapshot_id,
+            name: "file000000.txt".into(),
+            sort_key: Some(ExplorerSortKey::Size),
+            sort_desc: Some(true),
+        })
+        .unwrap();
+    assert_eq!(located.index, Some(99_999));
+    // Lazy resolve of one item.
+    let resolved = engine
+        .explorer_snapshot_resolve_args(ExplorerSnapshotResolveArgs {
+            snapshot_id: meta.snapshot_id,
+            name: "file000042.txt".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        resolved.item.and_then(|item| item.uri).as_deref(),
+        Some("bigdir://disk/file000042.txt")
+    );
+    eprintln!(
+        "EXP-03 100k open {open_ms} ms, bytes_estimate {}",
+        meta.bytes_estimate
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn snapshot_budget_evicts_lru_across_views_and_pressure_reclaims() {
+    let root = std::env::temp_dir().join(format!("omniview_exp03b_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let engine = make_big_engine(&root, 100_000);
+    // Each 100k snapshot estimates ~11-13 MiB; opening several views
+    // (windows) must stay inside the shared 48 MiB pool via LRU eviction.
+    let mut ids = Vec::new();
+    for view in 0..6 {
+        let meta = engine
+            .explorer_snapshot_open_args(open_args(
+                "bigdir://disk/",
+                &format!("view-{view}"),
+                9300 + view,
+                None,
+            ))
+            .unwrap();
+        ids.push(meta.snapshot_id);
+        let (count, bytes) = engine.explorer_snapshot_bytes();
+        assert!(
+            bytes <= EXPLORER_SNAPSHOT_BUDGET_BYTES,
+            "shared budget exceeded: {bytes} across {count} snapshots"
+        );
+    }
+    // The oldest snapshot was evicted; the newest still serves windows.
+    assert!(engine
+        .explorer_snapshot_window_args(window_args(ids[0], 0, 1))
+        .is_err());
+    assert!(engine
+        .explorer_snapshot_window_args(window_args(*ids.last().unwrap(), 0, 1))
+        .is_ok());
+    // Moderate pressure reclaims to half budget; critical drops all.
+    engine.explorer_trim(false);
+    let (_, bytes) = engine.explorer_snapshot_bytes();
+    assert!(bytes <= EXPLORER_SNAPSHOT_BUDGET_BYTES / 2);
+    engine.explorer_trim(true);
+    assert_eq!(engine.explorer_snapshot_bytes(), (0, 0));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sort_orders_folders_first_natural_and_position_key_tiebreak() {
+    let root = std::env::temp_dir().join(format!("omniview_exp03c_{}", Uuid::new_v4()));
+    let dir = root.join("album");
+    fs::create_dir_all(dir.join("zeta")).unwrap();
+    fs::create_dir_all(dir.join("Alpha")).unwrap();
+    for name in ["item10.txt", "item2.txt", "Item2.md", "a.pdf"] {
+        fs::write(dir.join(name), b"xx").unwrap();
+    }
+    let engine = make_engine(&root, None);
+    let dir_uri = uri_from_local_path(&dir).unwrap();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args(dir_uri.as_str(), "view-sort", 9401, None))
+        .unwrap();
+    assert_eq!(meta.sort_state, ExplorerSortState::Stable);
+    let window = engine
+        .explorer_snapshot_window_args(window_args(meta.snapshot_id, 0, 10))
+        .unwrap();
+    let names: Vec<&str> = window.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names[0], "Alpha");
+    assert_eq!(names[1], "zeta");
+    // Natural order: item2 before item10; case-equal keys tie-break by
+    // position key so the order is deterministic across re-sorts.
+    let pos = |name: &str| names.iter().position(|n| *n == name).unwrap();
+    assert!(pos("item2.txt") < pos("item10.txt"));
+    // Kind sort groups by extension after folders.
+    let mut kind = window_args(meta.snapshot_id, 0, 10);
+    kind.sort_key = Some(ExplorerSortKey::Kind);
+    let window = engine.explorer_snapshot_window_args(kind).unwrap();
+    let names: Vec<&str> = window.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(&names[..2], ["Alpha", "zeta"]);
+    assert!(pos_kind(&names, "Item2.md") < pos_kind(&names, "a.pdf"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn pos_kind(names: &[&str], name: &str) -> usize {
+    names.iter().position(|n| *n == name).unwrap()
 }

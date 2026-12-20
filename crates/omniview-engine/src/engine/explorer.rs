@@ -41,7 +41,37 @@ pub const EXPLORER_IO_CONCURRENCY: usize = 2;
 /// Scans allowed to wait for the bulkhead; beyond this, fail fast.
 pub const EXPLORER_IO_QUEUE: usize = 4;
 
-const ITEM_OVERHEAD_BYTES: u64 = 128;
+const ITEM_OVERHEAD_BYTES: u64 = 96;
+/// Directories at or below this size are sorted before the first frame;
+/// larger ones first show enumeration order labelled temporary (EXP-03).
+pub const EXPLORER_SORT_FIRST_FRAME_MAX: usize = 5_000;
+/// Selection budget finalized in EXP-03 (mirrored by the frontend model):
+/// at most this many position keys, and at most this many key bytes.
+pub const EXPLORER_SELECTION_MAX_ITEMS: usize = 10_000;
+pub const EXPLORER_SELECTION_MAX_KEY_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ExplorerSortKey {
+    #[default]
+    Name,
+    Modified,
+    Size,
+    Kind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ExplorerSortState {
+    /// Order is the requested sort (host collation, folders first,
+    /// position key tie-break).
+    Stable,
+    /// Large directory still in enumeration order; the UI must label it
+    /// as sorting and restore selection by position key afterwards.
+    Temporary,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -83,6 +113,12 @@ pub struct ExplorerSnapshotMeta {
     /// True when a continued scan with a larger budget may find more.
     pub can_continue: bool,
     pub bytes_estimate: u64,
+    /// Items in the current view (after sort/filter); equals
+    /// `total_known` until filtering (EXP-07a) narrows it.
+    pub view_total: u64,
+    pub sort_state: ExplorerSortState,
+    pub sort_key: ExplorerSortKey,
+    pub sort_desc: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +150,17 @@ pub struct ExplorerSnapshotWindowArgs {
     pub snapshot_id: u64,
     pub offset: usize,
     pub limit: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub sort_key: Option<ExplorerSortKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub sort_desc: Option<bool>,
+    /// False keeps a large directory in temporary enumeration order for
+    /// the first frame; the next window request with true stabilizes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub apply_sort: Option<bool>,
 }
 impl ExplorerSnapshotWindowArgs {
     pub const COMMAND: &'static str = "explorer_snapshot_window";
@@ -125,8 +172,49 @@ pub struct ExplorerSnapshotWindow {
     pub snapshot_id: u64,
     pub offset: u64,
     pub total_known: u64,
+    pub view_total: u64,
     pub status: ExplorerSnapshotStatus,
+    pub sort_state: ExplorerSortState,
     pub items: Vec<ExplorerItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExplorerSnapshotResolveArgs {
+    pub snapshot_id: u64,
+    /// Position key (plain child name) to resolve lazily to its URI.
+    pub name: String,
+}
+impl ExplorerSnapshotResolveArgs {
+    pub const COMMAND: &'static str = "explorer_snapshot_resolve";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExplorerSnapshotLocateArgs {
+    pub snapshot_id: u64,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub sort_key: Option<ExplorerSortKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub sort_desc: Option<bool>,
+}
+impl ExplorerSnapshotLocateArgs {
+    pub const COMMAND: &'static str = "explorer_snapshot_locate";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ExplorerLocateResult {
+    /// Index in the current view order, `None` when the position key is
+    /// not in the view (filtered out or gone) — never a neighbour.
+    pub index: Option<u64>,
+    pub view_total: u64,
+    pub sort_state: ExplorerSortState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +274,11 @@ struct Snapshot {
     generation: u64,
     locale: String,
     items: Vec<ExplorerItem>,
+    /// View order: indices into `items` after sort (and later filter).
+    order: Vec<u32>,
+    sort_key: ExplorerSortKey,
+    sort_desc: bool,
+    sort_state: ExplorerSortState,
     status: ExplorerSnapshotStatus,
     examined: u64,
     skipped: u64,
@@ -206,6 +299,10 @@ impl Snapshot {
             can_continue: self.status == ExplorerSnapshotStatus::Truncated
                 && self.max_examined < EXPLORER_MAX_EXAMINED,
             bytes_estimate: self.bytes_estimate,
+            view_total: self.order.len() as u64,
+            sort_state: self.sort_state,
+            sort_key: self.sort_key,
+            sort_desc: self.sort_desc,
         }
     }
 }
@@ -325,9 +422,63 @@ fn canonical_dir_uri(raw: &str) -> Result<ResourceUri, AppError> {
 }
 
 fn item_bytes(item: &ExplorerItem) -> u64 {
-    ITEM_OVERHEAD_BYTES
-        + item.name.len() as u64
-        + item.uri.as_ref().map_or(0, |uri| uri.len() as u64)
+    // Retained name + fixed fields + one u32 view-order index. URIs are
+    // resolved lazily per item and never retained for the whole snapshot.
+    ITEM_OVERHEAD_BYTES + item.name.len() as u64 + 4
+}
+
+fn extension_of(name: &str) -> &str {
+    match name.rfind('.') {
+        Some(idx) if idx > 0 => &name[idx + 1..],
+        _ => "",
+    }
+}
+
+/// Computes the view order: folders first, then the sort key (name via
+/// host collation natural order), position key (raw name) as the final
+/// tie-break so equal keys never swap across re-sorts.
+fn compute_order(
+    items: &[ExplorerItem],
+    collator: &dyn omniview_core::TextCollator,
+    sort_key: ExplorerSortKey,
+    sort_desc: bool,
+) -> Vec<u32> {
+    let mut keys: Vec<Vec<u8>> = Vec::with_capacity(items.len());
+    for item in items {
+        let mut key = Vec::new();
+        if !collator.sort_key(&item.name, &mut key) {
+            key = item.name.as_bytes().to_vec();
+        }
+        keys.push(key);
+    }
+    let mut order: Vec<u32> = (0..items.len() as u32).collect();
+    order.sort_by(|&a, &b| {
+        let (ia, ib) = (&items[a as usize], &items[b as usize]);
+        let folder_a = u8::from(ia.kind != ResourceKind::Directory);
+        let folder_b = u8::from(ib.kind != ResourceKind::Directory);
+        let primary = match sort_key {
+            ExplorerSortKey::Name => keys[a as usize].cmp(&keys[b as usize]),
+            ExplorerSortKey::Modified => ia
+                .modified_at
+                .unwrap_or(i64::MIN)
+                .cmp(&ib.modified_at.unwrap_or(i64::MIN)),
+            ExplorerSortKey::Size => ia.size_bytes.unwrap_or(0).cmp(&ib.size_bytes.unwrap_or(0)),
+            ExplorerSortKey::Kind => extension_of(&ia.name)
+                .to_ascii_lowercase()
+                .cmp(&extension_of(&ib.name).to_ascii_lowercase()),
+        };
+        let primary = if sort_desc {
+            primary.reverse()
+        } else {
+            primary
+        };
+        folder_a
+            .cmp(&folder_b)
+            .then(primary)
+            .then_with(|| keys[a as usize].cmp(&keys[b as usize]))
+            .then_with(|| ia.name.cmp(&ib.name))
+    });
+    order
 }
 
 impl OmniViewEngine {
@@ -342,22 +493,13 @@ impl OmniViewEngine {
         &self,
         dir_uri: &ResourceUri,
         max_examined: usize,
-        locale: &str,
         cancel: &CancelToken,
     ) -> Result<(Vec<ExplorerItem>, ExplorerSnapshotStatus, u64, u64, u64), AppError> {
         let _permit = ExplorerIoGate::acquire(&self.explorer_io, cancel)?;
-        // Collect children first (names owned), resolve identity URIs in
-        // bounded batches, then sort. Temporaries stay proportional to the
-        // retained snapshot, itself capped per directory below.
-        struct Raw {
-            name: String,
-            kind: ResourceKind,
-            is_link: bool,
-            size_bytes: Option<u64>,
-            modified_at: Option<i64>,
-            attrs: DirChildAttrs,
-        }
-        let mut raw: Vec<Raw> = Vec::new();
+        // Items are retained in enumeration order without URIs; the view
+        // order index and lazy per-item URI resolution keep a 100k-item
+        // snapshot inside the per-directory budget (EXP-03).
+        let mut items: Vec<ExplorerItem> = Vec::new();
         let mut bytes: u64 = 0;
         let mut over_budget = false;
         let outcome = self
@@ -366,13 +508,14 @@ impl OmniViewEngine {
                 if over_budget {
                     return;
                 }
-                bytes += ITEM_OVERHEAD_BYTES + child.name.len() as u64 * 2;
+                bytes += ITEM_OVERHEAD_BYTES + child.name.len() as u64 + 4;
                 if bytes > EXPLORER_SNAPSHOT_PER_DIR_BYTES {
                     over_budget = true;
                     return;
                 }
-                raw.push(Raw {
+                items.push(ExplorerItem {
                     name: child.name.to_string(),
+                    uri: None,
                     kind: child.kind,
                     is_link: child.is_link,
                     size_bytes: child.size_bytes,
@@ -380,53 +523,7 @@ impl OmniViewEngine {
                     attrs: child.attrs,
                 });
             })?;
-        let mut items: Vec<ExplorerItem> = Vec::with_capacity(raw.len());
-        for chunk in raw.chunks(1024) {
-            let children: Vec<DirChild<'_>> = chunk
-                .iter()
-                .map(|r| DirChild {
-                    name: &r.name,
-                    kind: r.kind,
-                    is_link: r.is_link,
-                    size_bytes: r.size_bytes,
-                    modified_at: r.modified_at,
-                    attrs: r.attrs,
-                })
-                .collect();
-            let uris = self.vfs.child_uris(dir_uri, &children)?;
-            for (r, uri) in chunk.iter().zip(uris) {
-                items.push(ExplorerItem {
-                    name: r.name.clone(),
-                    uri: uri.map(|u| u.as_str().to_string()),
-                    kind: r.kind,
-                    is_link: r.is_link,
-                    size_bytes: r.size_bytes,
-                    modified_at: r.modified_at,
-                    attrs: r.attrs,
-                });
-            }
-        }
-        // Folders first, then locale collation, position key (name) as the
-        // stable tie-breaker.
-        let collator = self.collation.collator(locale);
-        let mut keyed: Vec<(u8, Vec<u8>, usize)> = Vec::with_capacity(items.len());
-        for (idx, item) in items.iter().enumerate() {
-            let mut key = Vec::new();
-            if !collator.collator.sort_key(&item.name, &mut key) {
-                key = item.name.as_bytes().to_vec();
-            }
-            keyed.push((u8::from(item.kind != ResourceKind::Directory), key, idx));
-        }
-        keyed.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| items[a.2].name.cmp(&items[b.2].name))
-        });
-        let sorted: Vec<ExplorerItem> = keyed
-            .into_iter()
-            .map(|(_, _, idx)| items[idx].clone())
-            .collect();
-        let bytes_estimate = sorted.iter().map(item_bytes).sum();
+        let bytes_estimate = items.iter().map(item_bytes).sum();
         let status = if outcome.truncated || over_budget {
             ExplorerSnapshotStatus::Truncated
         } else if outcome.skipped > 0 {
@@ -435,12 +532,65 @@ impl OmniViewEngine {
             ExplorerSnapshotStatus::Complete
         };
         Ok((
-            sorted,
+            items,
             status,
             outcome.examined,
             outcome.skipped,
             bytes_estimate,
         ))
+    }
+
+    /// Builds a snapshot, sorting before the first frame when small and
+    /// leaving large directories in labelled temporary order (EXP-03).
+    #[allow(clippy::too_many_arguments)]
+    fn build_snapshot(
+        &self,
+        uri: ResourceUri,
+        view_id: String,
+        generation: u64,
+        locale: String,
+        items: Vec<ExplorerItem>,
+        status: ExplorerSnapshotStatus,
+        examined: u64,
+        skipped: u64,
+        max_examined: usize,
+        bytes_estimate: u64,
+        seq: u64,
+    ) -> Snapshot {
+        let (order, sort_state) = if items.len() <= EXPLORER_SORT_FIRST_FRAME_MAX {
+            let collator = self.collation.collator(&locale);
+            (
+                compute_order(
+                    &items,
+                    collator.collator.as_ref(),
+                    ExplorerSortKey::Name,
+                    false,
+                ),
+                ExplorerSortState::Stable,
+            )
+        } else {
+            (
+                (0..items.len() as u32).collect(),
+                ExplorerSortState::Temporary,
+            )
+        };
+        Snapshot {
+            uri,
+            view_id,
+            generation,
+            locale,
+            items,
+            order,
+            sort_key: ExplorerSortKey::Name,
+            sort_desc: false,
+            sort_state,
+            status,
+            examined,
+            skipped,
+            max_examined,
+            bytes_estimate,
+            last_used_seq: seq,
+        }
     }
 
     pub fn explorer_snapshot_open_args(
@@ -455,7 +605,7 @@ impl OmniViewEngine {
         let locale = args.locale.clone().unwrap_or_else(|| "en".to_string());
         let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id);
         let (items, status, examined, skipped, bytes_estimate) =
-            self.scan_snapshot(&dir_uri, max_examined, &locale, &cancel)?;
+            self.scan_snapshot(&dir_uri, max_examined, &cancel)?;
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
         state.use_seq += 1;
         let seq = state.use_seq;
@@ -472,10 +622,10 @@ impl OmniViewEngine {
                 state.total_bytes -= old.bytes_estimate;
             }
         }
-        let snapshot = Snapshot {
-            uri: dir_uri,
-            view_id: args.view_id,
-            generation: args.generation,
+        let snapshot = self.build_snapshot(
+            dir_uri,
+            args.view_id,
+            args.generation,
             locale,
             items,
             status,
@@ -483,8 +633,8 @@ impl OmniViewEngine {
             skipped,
             max_examined,
             bytes_estimate,
-            last_used_seq: seq,
-        };
+            seq,
+        );
         let id = state.insert(snapshot);
         Ok(state.snapshots[&id].meta(id))
     }
@@ -496,21 +646,161 @@ impl OmniViewEngine {
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
         state.use_seq += 1;
         let seq = state.use_seq;
+        // Split the borrow: sort needs &self collation, snapshot is in state.
         let snapshot = state
             .snapshots
             .get_mut(&args.snapshot_id)
             .ok_or_else(|| AppError::internal("explorer_snapshot_expired"))?;
         snapshot.last_used_seq = seq;
+        let apply = args.apply_sort.unwrap_or(true);
+        let want_key = args.sort_key.unwrap_or(snapshot.sort_key);
+        let want_desc = args.sort_desc.unwrap_or(snapshot.sort_desc);
+        if apply
+            && (snapshot.sort_state == ExplorerSortState::Temporary
+                || snapshot.sort_key != want_key
+                || snapshot.sort_desc != want_desc)
+        {
+            let collator = self.collation.collator(&snapshot.locale);
+            snapshot.order = compute_order(
+                &snapshot.items,
+                collator.collator.as_ref(),
+                want_key,
+                want_desc,
+            );
+            snapshot.sort_state = ExplorerSortState::Stable;
+        }
+        snapshot.sort_key = want_key;
+        snapshot.sort_desc = want_desc;
         let limit = args.limit.clamp(1, EXPLORER_MAX_WINDOW);
-        let start = args.offset.min(snapshot.items.len());
-        let end = (start + limit).min(snapshot.items.len());
+        let start = args.offset.min(snapshot.order.len());
+        let end = (start + limit).min(snapshot.order.len());
+        let items = snapshot.order[start..end]
+            .iter()
+            .map(|&idx| snapshot.items[idx as usize].clone())
+            .collect();
         Ok(ExplorerSnapshotWindow {
             snapshot_id: args.snapshot_id,
             offset: start as u64,
             total_known: snapshot.items.len() as u64,
+            view_total: snapshot.order.len() as u64,
             status: snapshot.status,
-            items: snapshot.items[start..end].to_vec(),
+            sort_state: snapshot.sort_state,
+            items,
         })
+    }
+
+    /// Lazily resolves one item's identity URI by position key; the whole
+    /// snapshot never carries URIs (EXP-03).
+    pub fn explorer_snapshot_resolve_args(
+        &self,
+        args: ExplorerSnapshotResolveArgs,
+    ) -> Result<ExplorerLookupResult, AppError> {
+        let (dir_uri, item) = {
+            let state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+            let snapshot = state
+                .snapshots
+                .get(&args.snapshot_id)
+                .ok_or_else(|| AppError::internal("explorer_snapshot_expired"))?;
+            let item = snapshot
+                .items
+                .iter()
+                .find(|item| item.name == args.name)
+                .cloned();
+            (snapshot.uri.clone(), item)
+        };
+        let Some(mut item) = item else {
+            return Ok(ExplorerLookupResult {
+                found: false,
+                item: None,
+            });
+        };
+        let child = DirChild {
+            name: &item.name,
+            kind: item.kind,
+            is_link: item.is_link,
+            size_bytes: item.size_bytes,
+            modified_at: item.modified_at,
+            attrs: item.attrs,
+        };
+        let uris = self.vfs.child_uris(&dir_uri, &[child])?;
+        item.uri = uris
+            .into_iter()
+            .next()
+            .flatten()
+            .map(|uri| uri.as_str().to_string());
+        Ok(ExplorerLookupResult {
+            found: true,
+            item: Some(item),
+        })
+    }
+
+    /// Finds a position key in the current view order so selection and
+    /// viewport restore by identity across re-sorts, never by row number.
+    pub fn explorer_snapshot_locate_args(
+        &self,
+        args: ExplorerSnapshotLocateArgs,
+    ) -> Result<ExplorerLocateResult, AppError> {
+        let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+        let snapshot = state
+            .snapshots
+            .get_mut(&args.snapshot_id)
+            .ok_or_else(|| AppError::internal("explorer_snapshot_expired"))?;
+        let want_key = args.sort_key.unwrap_or(snapshot.sort_key);
+        let want_desc = args.sort_desc.unwrap_or(snapshot.sort_desc);
+        if snapshot.sort_state == ExplorerSortState::Temporary
+            || snapshot.sort_key != want_key
+            || snapshot.sort_desc != want_desc
+        {
+            let collator = self.collation.collator(&snapshot.locale);
+            snapshot.order = compute_order(
+                &snapshot.items,
+                collator.collator.as_ref(),
+                want_key,
+                want_desc,
+            );
+            snapshot.sort_state = ExplorerSortState::Stable;
+            snapshot.sort_key = want_key;
+            snapshot.sort_desc = want_desc;
+        }
+        let index = snapshot
+            .order
+            .iter()
+            .position(|&idx| snapshot.items[idx as usize].name == args.name)
+            .map(|pos| pos as u64);
+        Ok(ExplorerLocateResult {
+            index,
+            view_total: snapshot.order.len() as u64,
+            sort_state: snapshot.sort_state,
+        })
+    }
+
+    /// Memory-pressure reclaim for directory snapshots (EXP-03):
+    /// critical drops all, moderate evicts LRU down to half the budget.
+    pub fn explorer_trim(&self, critical: bool) {
+        let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+        let target = if critical {
+            0
+        } else {
+            EXPLORER_SNAPSHOT_BUDGET_BYTES / 2
+        };
+        while state.total_bytes > target {
+            let victim = state
+                .snapshots
+                .iter()
+                .min_by_key(|(_, snap)| snap.last_used_seq)
+                .map(|(id, snap)| (*id, snap.bytes_estimate));
+            let Some((victim_id, bytes)) = victim else {
+                break;
+            };
+            state.snapshots.remove(&victim_id);
+            state.total_bytes -= bytes;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn explorer_snapshot_bytes(&self) -> (usize, u64) {
+        let state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+        (state.snapshots.len(), state.total_bytes)
     }
 
     pub fn explorer_snapshot_close_args(
@@ -553,15 +843,15 @@ impl OmniViewEngine {
             .clamp(previous_max + 1, EXPLORER_MAX_EXAMINED);
         let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id);
         let (items, status, examined, skipped, bytes_estimate) =
-            self.scan_snapshot(&dir_uri, max_examined, &locale, &cancel)?;
+            self.scan_snapshot(&dir_uri, max_examined, &cancel)?;
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
         state.use_seq += 1;
         let seq = state.use_seq;
         if let Some(old) = state.snapshots.remove(&args.snapshot_id) {
             state.total_bytes -= old.bytes_estimate;
         }
-        let snapshot = Snapshot {
-            uri: dir_uri,
+        let snapshot = self.build_snapshot(
+            dir_uri,
             view_id,
             generation,
             locale,
@@ -571,8 +861,8 @@ impl OmniViewEngine {
             skipped,
             max_examined,
             bytes_estimate,
-            last_used_seq: seq,
-        };
+            seq,
+        );
         let id = state.insert(snapshot);
         Ok(state.snapshots[&id].meta(id))
     }

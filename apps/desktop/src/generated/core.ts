@@ -143,7 +143,12 @@ uri: string, status: ExplorerSnapshotStatus, total_known: number, examined: numb
 /**
  * True when a continued scan with a larger budget may find more.
  */
-can_continue: boolean, bytes_estimate: number, };
+can_continue: boolean, bytes_estimate: number,
+/**
+ * Items in the current view (after sort/filter); equals
+ * `total_known` until filtering (EXP-07a) narrows it.
+ */
+view_total: number, sort_state: ExplorerSortState, sort_key: ExplorerSortKey, sort_desc: boolean, };
 
 export type ExplorerSnapshotOpenArgs = { uri: string,
 /**
@@ -156,9 +161,14 @@ viewId: string,
  */
 generation: number, requestId: number, maxExamined?: number | null, locale?: string | null, };
 
-export type ExplorerSnapshotWindowArgs = { snapshotId: number, offset: number, limit: number, };
+export type ExplorerSnapshotWindowArgs = { snapshotId: number, offset: number, limit: number, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null,
+/**
+ * False keeps a large directory in temporary enumeration order for
+ * the first frame; the next window request with true stabilizes it.
+ */
+applySort?: boolean | null, };
 
-export type ExplorerSnapshotWindow = { snapshot_id: number, offset: number, total_known: number, status: ExplorerSnapshotStatus, items: Array<ExplorerItem>, };
+export type ExplorerSnapshotWindow = { snapshot_id: number, offset: number, total_known: number, view_total: number, status: ExplorerSnapshotStatus, sort_state: ExplorerSortState, items: Array<ExplorerItem>, };
 
 export type ExplorerSnapshotCloseArgs = { snapshotId: number, };
 
@@ -169,6 +179,25 @@ export type ExplorerLookupArgs = { uri: string, name: string, };
 export type ExplorerLookupResult = { found: boolean, item: ExplorerItem | null, };
 
 export type ExplorerLocations = { locations: Array<KnownLocation>, volumes: Array<VolumeInfo>, };
+
+export type ExplorerSortKey = "name" | "modified" | "size" | "kind";
+
+export type ExplorerSortState = "stable" | "temporary";
+
+export type ExplorerSnapshotResolveArgs = { snapshotId: number,
+/**
+ * Position key (plain child name) to resolve lazily to its URI.
+ */
+name: string, };
+
+export type ExplorerSnapshotLocateArgs = { snapshotId: number, name: string, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, };
+
+export type ExplorerLocateResult = {
+/**
+ * Index in the current view order, `None` when the position key is
+ * not in the view (filtered out or gone) — never a neighbour.
+ */
+index: number | null, view_total: number, sort_state: ExplorerSortState, };
 
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
@@ -203,6 +232,8 @@ export type CoreCommandMap = {
   "explorer_snapshot_close": { request: ExplorerSnapshotCloseArgs; response: null };
   "explorer_snapshot_continue": { request: ExplorerSnapshotContinueArgs; response: ExplorerSnapshotMeta };
   "explorer_lookup": { request: ExplorerLookupArgs; response: ExplorerLookupResult };
+  "explorer_snapshot_resolve": { request: ExplorerSnapshotResolveArgs; response: ExplorerLookupResult };
+  "explorer_snapshot_locate": { request: ExplorerSnapshotLocateArgs; response: ExplorerLocateResult };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -239,4 +270,6 @@ export const CORE_COMMANDS = {
   explorerSnapshotClose: "explorer_snapshot_close",
   explorerSnapshotContinue: "explorer_snapshot_continue",
   explorerLookup: "explorer_lookup",
+  explorerSnapshotResolve: "explorer_snapshot_resolve",
+  explorerSnapshotLocate: "explorer_snapshot_locate",
 } as const;
