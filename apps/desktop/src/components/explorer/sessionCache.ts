@@ -90,7 +90,12 @@ export function decideRestore(
   return 'restore_recheck_async';
 }
 
-const MAX_CACHED_SESSIONS = 8;
+/** EXP-06 multi-directory cache: at most 16 scenes and the shared
+ *  48 MiB snapshot budget (design §4.2); LRU eviction closes the
+ *  evicted engine snapshot but the light visit state is the caller's
+ *  history, so back-navigation still works after eviction. */
+export const MAX_CACHED_SESSIONS = 16;
+export const MAX_CACHED_BYTES = 48 * 1024 * 1024;
 const sessions = new Map<string, CachedExplorerSession>();
 
 function cacheKey(viewId: string, uri: string): string {
@@ -104,7 +109,9 @@ export function saveExplorerSession(
   const key = cacheKey(session.viewId, session.uri);
   sessions.delete(key);
   sessions.set(key, session);
-  while (sessions.size > MAX_CACHED_SESSIONS) {
+  const totalBytes = () =>
+    [...sessions.values()].reduce((sum, s) => sum + s.meta.bytes_estimate, 0);
+  while (sessions.size > MAX_CACHED_SESSIONS || totalBytes() > MAX_CACHED_BYTES) {
     const oldest = sessions.entries().next().value as
       | [string, CachedExplorerSession]
       | undefined;
@@ -146,4 +153,8 @@ export function clearExplorerSessions(
 
 export function cachedSessionCount(): number {
   return sessions.size;
+}
+
+export function cachedSessionBytes(): number {
+  return [...sessions.values()].reduce((sum, s) => sum + s.meta.bytes_estimate, 0);
 }

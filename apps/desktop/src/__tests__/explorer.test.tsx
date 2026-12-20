@@ -582,7 +582,7 @@ describe('EXP-06a cache authorization tiers', () => {
       locations: [], volumes: [], volume_generation: 0,
     });
     vi.spyOn(explorerClient, 'snapshotRevalidate').mockResolvedValue({
-      valid: true, volume_generation: 0,
+      valid: true, volume_generation: 0, changed: false,
     });
     vi.spyOn(docClient, 'historyGet').mockResolvedValue({
       record_recent_files: true, restore_session: true,

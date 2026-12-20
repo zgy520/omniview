@@ -120,8 +120,8 @@ export const explorerClient = {
   },
 
   /** EXP-06a authorization revalidation of a cached snapshot. */
-  async snapshotRevalidate(snapshotId: number): Promise<{ valid: boolean; volume_generation: number }> {
-    if (!isTauriRuntime()) return { valid: false, volume_generation: 0 };
+  async snapshotRevalidate(snapshotId: number): Promise<{ valid: boolean; volume_generation: number; changed: boolean }> {
+    if (!isTauriRuntime()) return { valid: false, volume_generation: 0, changed: false };
     return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotRevalidate, { snapshotId });
   },
 

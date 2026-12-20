@@ -413,6 +413,11 @@ pub struct ExplorerRevalidateResult {
     /// enough to stat under current authorization.
     pub valid: bool,
     pub volume_generation: u64,
+    /// Directory mtime moved since the snapshot was taken (EXP-06):
+    /// the cached list is stale and should be rescanned in place,
+    /// preserving the view scene. Only reported when both mtimes are
+    /// known and differ — unknown mtime never forces a rescan loop.
+    pub changed: bool,
 }
 
 struct Snapshot {
@@ -434,6 +439,8 @@ struct Snapshot {
     max_examined: usize,
     bytes_estimate: u64,
     last_used_seq: u64,
+    /// Directory mtime at scan time, for change revalidation (EXP-06).
+    dir_modified_at: Option<i64>,
 }
 
 impl Snapshot {
@@ -771,6 +778,7 @@ impl OmniViewEngine {
         max_examined: usize,
         bytes_estimate: u64,
         seq: u64,
+        dir_modified_at: Option<i64>,
     ) -> Snapshot {
         let (order, sort_state) = if items.len() <= EXPLORER_SORT_FIRST_FRAME_MAX {
             let collator = self.collation.collator(&locale);
@@ -807,7 +815,12 @@ impl OmniViewEngine {
             max_examined,
             bytes_estimate,
             last_used_seq: seq,
+            dir_modified_at,
         }
+    }
+
+    fn dir_modified_at(&self, dir_uri: &ResourceUri) -> Option<i64> {
+        self.vfs.stat(dir_uri).ok().and_then(|e| e.modified_at)
     }
 
     pub fn explorer_snapshot_open_args(
@@ -821,6 +834,7 @@ impl OmniViewEngine {
             .clamp(1, EXPLORER_MAX_EXAMINED);
         let locale = args.locale.clone().unwrap_or_else(|| "en".to_string());
         let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id);
+        let dir_modified_at = self.dir_modified_at(&dir_uri);
         let (items, status, examined, skipped, bytes_estimate) =
             self.scan_snapshot(&dir_uri, max_examined, &cancel)?;
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
@@ -851,6 +865,7 @@ impl OmniViewEngine {
             max_examined,
             bytes_estimate,
             seq,
+            dir_modified_at,
         );
         let id = state.insert(snapshot);
         Ok(state.snapshots[&id].meta(id))
@@ -983,28 +998,35 @@ impl OmniViewEngine {
         &self,
         args: ExplorerSnapshotRevalidateArgs,
     ) -> Result<ExplorerRevalidateResult, AppError> {
-        let dir_uri = {
+        let snapshot_info = {
             let state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
             state
                 .snapshots
                 .get(&args.snapshot_id)
-                .map(|snap| snap.uri.clone())
+                .map(|snap| (snap.uri.clone(), snap.dir_modified_at))
         };
-        let valid = match dir_uri {
-            Some(uri) => match self.vfs.stat(&uri) {
+        let (valid, changed) = match snapshot_info {
+            Some((uri, stored_mtime)) => match self.vfs.stat(&uri) {
                 Ok(entry) => {
-                    entry.kind == ResourceKind::Directory
+                    let valid = entry.kind == ResourceKind::Directory
                         && canonical_dir_uri(entry.uri.as_str())
                             .map(|canonical| canonical.as_str() == uri.as_str())
-                            .unwrap_or(false)
+                            .unwrap_or(false);
+                    let changed = valid
+                        && matches!(
+                            (stored_mtime, entry.modified_at),
+                            (Some(a), Some(b)) if a != b
+                        );
+                    (valid, changed)
                 }
-                Err(_) => false,
+                Err(_) => (false, false),
             },
-            None => false,
+            None => (false, false),
         };
         Ok(ExplorerRevalidateResult {
             valid,
             volume_generation: self.host.volume_change_generation(),
+            changed,
         })
     }
 
@@ -1090,6 +1112,7 @@ impl OmniViewEngine {
             .unwrap_or_else(|| previous_max.saturating_mul(4))
             .clamp(previous_max + 1, EXPLORER_MAX_EXAMINED);
         let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id);
+        let dir_modified_at = self.dir_modified_at(&dir_uri);
         let (items, status, examined, skipped, bytes_estimate) =
             self.scan_snapshot(&dir_uri, max_examined, &cancel)?;
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
@@ -1110,6 +1133,7 @@ impl OmniViewEngine {
             max_examined,
             bytes_estimate,
             seq,
+            dir_modified_at,
         );
         // The filter/sort survives into later scan batches (EXP-07a):
         // hits from the continued scan are filtered the same way.

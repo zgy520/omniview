@@ -702,6 +702,36 @@ fn revalidate_detects_removed_directory() {
         })
         .unwrap();
     assert!(!gone.valid);
+    assert!(!gone.changed);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn revalidate_reports_changed_directory() {
+    // EXP-06: mtime granularity is seconds in the VFS, so wait past it.
+    let root = std::env::temp_dir().join(format!("omniview_exp06c_{}", Uuid::new_v4()));
+    let dir = root.join("changing");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a.txt"), b"x").unwrap();
+    let engine = make_engine(&root, None);
+    let dir_uri = uri_from_local_path(&dir).unwrap();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args(dir_uri.as_str(), "view-changed", 9602, None))
+        .unwrap();
+    let fresh = engine
+        .explorer_snapshot_revalidate_args(ExplorerSnapshotRevalidateArgs {
+            snapshot_id: meta.snapshot_id,
+        })
+        .unwrap();
+    assert!(fresh.valid && !fresh.changed);
+    std::thread::sleep(Duration::from_millis(1100));
+    fs::write(dir.join("b.txt"), b"y").unwrap();
+    let changed = engine
+        .explorer_snapshot_revalidate_args(ExplorerSnapshotRevalidateArgs {
+            snapshot_id: meta.snapshot_id,
+        })
+        .unwrap();
+    assert!(changed.valid && changed.changed);
     let _ = fs::remove_dir_all(&root);
 }
 

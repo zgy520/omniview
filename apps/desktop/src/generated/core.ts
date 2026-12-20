@@ -214,7 +214,14 @@ export type ExplorerRevalidateResult = {
  * The directory still exists, is a directory, and is readable
  * enough to stat under current authorization.
  */
-valid: boolean, volume_generation: number, };
+valid: boolean, volume_generation: number,
+/**
+ * Directory mtime moved since the snapshot was taken (EXP-06):
+ * the cached list is stale and should be rescanned in place,
+ * preserving the view scene. Only reported when both mtimes are
+ * known and differ — unknown mtime never forces a rescan loop.
+ */
+changed: boolean, };
 
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };

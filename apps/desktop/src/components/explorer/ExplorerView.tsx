@@ -412,25 +412,28 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return auth;
   }, []);
 
-  /** Revalidation with the 1s hide deadline (EXP-06a). */
-  const revalidate = useCallback(async (snapshotId: number): Promise<boolean> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), 1000);
-    });
-    try {
-      const result = await Promise.race([
-        explorerClient
-          .snapshotRevalidate(snapshotId)
-          .then((r) => r.valid)
-          .catch(() => false),
-        timeout,
-      ]);
-      return result;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }, []);
+  /** Revalidation with the 1s hide deadline (EXP-06a). Timeout hides
+   *  stale names; `changed` (EXP-06) triggers an in-place rescan. */
+  const revalidate = useCallback(
+    async (snapshotId: number): Promise<{ valid: boolean; changed: boolean }> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<{ valid: boolean; changed: boolean }>((resolve) => {
+        timer = setTimeout(() => resolve({ valid: false, changed: false }), 1000);
+      });
+      try {
+        return await Promise.race([
+          explorerClient
+            .snapshotRevalidate(snapshotId)
+            .then((r) => ({ valid: r.valid, changed: r.changed }))
+            .catch(() => ({ valid: false, changed: false })),
+          timeout,
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+    [],
+  );
 
   const withdraw = useCallback(() => {
     // Authorization lost: names come down immediately, cache dropped.
@@ -638,6 +641,33 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [uri, viewId, locale, fetchChunk, itemAt, schedulePreview],
   );
 
+  /** EXP-06: rescan in place after a detected change (or manual
+   *  refresh), preserving sort/filter/selection/focus by position key. */
+  const refreshPreservingScene = useCallback(async () => {
+    const generation = generationRef.current;
+    const { meta: nextMeta, requestId } = await explorerClient.snapshotOpen({
+      uri,
+      viewId: `${viewId}\n${uri}`,
+      generation,
+      locale,
+    });
+    requestIdRef.current = requestId;
+    if (generation !== generationRef.current) {
+      void explorerClient.snapshotClose(nextMeta.snapshot_id).catch(() => {});
+      return;
+    }
+    snapshotIdRef.current = nextMeta.snapshot_id;
+    setMeta(nextMeta);
+    setSortState(nextMeta.sort_state ?? 'stable');
+    await restoreFocusByKey(
+      focusKeyRef.current,
+      stateRef.current.sortKey,
+      stateRef.current.sortDesc,
+    );
+  }, [uri, viewId, locale, restoreFocusByKey]);
+  const refreshPreservingRef = useRef(refreshPreservingScene);
+  refreshPreservingRef.current = refreshPreservingScene;
+
   const load = useCallback(async () => {
     // External activation (locate/return-to-source/open) of a different
     // directory counts as a new navigation, still commit-on-success.
@@ -667,12 +697,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           // No names or counts until revalidation passes.
           setSkeleton(true);
           setLoading(false);
-          const valid = await revalidate(cached.snapshotId);
+          const check = await revalidate(cached.snapshotId);
           if (generation !== generationRef.current) return;
           takeExplorerSession(viewId, uri);
-          if (valid) {
+          if (check.valid) {
             await restoreSession(cached, generation);
             applyNavHistory(commitPending(navHistoryRef.current, uri));
+            if (check.changed) void refreshPreservingRef.current().catch(() => {});
             return;
           }
           void explorerClient.snapshotClose(cached.snapshotId).catch(() => {});
@@ -681,9 +712,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           takeExplorerSession(viewId, uri);
           await restoreSession(cached, generation);
           applyNavHistory(commitPending(navHistoryRef.current, uri));
-          // Async recheck: external revocation withdraws immediately.
-          void revalidate(cached.snapshotId).then((valid) => {
-            if (!valid && generation === generationRef.current) withdraw();
+          // Async recheck: external revocation withdraws immediately;
+          // a changed directory rescans in place, scene preserved.
+          void revalidate(cached.snapshotId).then((check) => {
+            if (generation !== generationRef.current) return;
+            if (!check.valid) withdraw();
+            else if (check.changed) void refreshPreservingRef.current().catch(() => {});
           });
           return;
         }
@@ -715,20 +749,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
   }, [uri, viewId, fetchAuthorization, loadFresh, restoreSession, revalidate, withdraw, applyNavHistory, onNavigate]);
 
-  /** Refresh: revalidate authorization, then rescan fresh. */
+  /** Refresh: revalidate authorization, rescan preserving the scene;
+   *  a directory that vanished falls back to the error state. */
   const refresh = useCallback(async () => {
-    const generation = ++generationRef.current;
-    setLoading(true);
-    setError(false);
     try {
       await fetchAuthorization();
-      await loadFresh(generation);
+      await refreshPreservingScene();
+      setError(false);
     } catch {
-      if (generation === generationRef.current) setError(true);
-    } finally {
-      if (generation === generationRef.current) setLoading(false);
+      setError(true);
     }
-  }, [fetchAuthorization, loadFresh]);
+  }, [fetchAuthorization, refreshPreservingScene]);
 
   useEffect(() => {
     void load();
@@ -782,8 +813,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (!snapshotIdRef.current) return;
       const generation = generationRef.current;
       void fetchAuthorization().then(() =>
-        revalidate(snapshotIdRef.current).then((valid) => {
-          if (!valid && generation === generationRef.current) withdraw();
+        revalidate(snapshotIdRef.current).then((check) => {
+          if (generation !== generationRef.current) return;
+          if (!check.valid) withdraw();
+          else if (check.changed) void refreshPreservingRef.current().catch(() => {});
         }),
       );
     };
