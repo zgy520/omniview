@@ -1,0 +1,70 @@
+{
+  "purpose": "EXP-22a internal timing baseline (Linux); Windows Explorer comparison not measured, pending real machine",
+  "recorded": "2026-12-20",
+  "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+  "method": "tests/bench/explorer_bench.py docstring (§7 tiers); tier2 = process started, snapshot cold, OS warm; tier1 = cached snapshot repeat; external overhead reported separately, not subtracted",
+  "external_overhead_ms": 3.24,
+  "windows_explorer_comparison": "not measured (Linux VM); frozen task scripts in tests/bench/explorer_task_scripts.md",
+  "results": {
+    "1000": {
+      "requested_items": 1000,
+      "measured_dir_items": 1000,
+      "status": "complete",
+      "tier2_snapshot_open": {
+        "p50_ms": 5.54,
+        "p95_ms": 8.56,
+        "max_ms": 8.91,
+        "runs": 30
+      },
+      "tier2_first_window": {
+        "p50_ms": 0.01,
+        "p95_ms": 0.02,
+        "max_ms": 0.03,
+        "runs": 30
+      },
+      "tier1_cached_window": {
+        "p50_ms": 0.01,
+        "p95_ms": 0.02,
+        "max_ms": 0.03,
+        "runs": 30
+      },
+      "exact_lookup": {
+        "p50_ms": 0.04,
+        "p95_ms": 0.06,
+        "max_ms": 0.12,
+        "runs": 30
+      },
+      "harness_wall_ms": 195.51
+    },
+    "10000": {
+      "requested_items": 10000,
+      "measured_dir_items": 10000,
+      "status": "complete",
+      "tier2_snapshot_open": {
+        "p50_ms": 62.63,
+        "p95_ms": 80.94,
+        "max_ms": 110.39,
+        "runs": 30
+      },
+      "tier2_first_window": {
+        "p50_ms": 0.02,
+        "p95_ms": 0.03,
+        "max_ms": 0.5,
+        "runs": 30
+      },
+      "tier1_cached_window": {
+        "p50_ms": 0.01,
+        "p95_ms": 0.02,
+        "max_ms": 0.02,
+        "runs": 30
+      },
+      "exact_lookup": {
+        "p50_ms": 0.05,
+        "p95_ms": 0.09,
+        "max_ms": 1.72,
+        "runs": 30
+      },
+      "harness_wall_ms": 2023.25
+    }
+  }
+}

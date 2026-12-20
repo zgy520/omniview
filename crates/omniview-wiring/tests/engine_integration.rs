@@ -4993,3 +4993,104 @@ fn bench_csv_table_analysis() {
     let _ = fs::remove_dir_all(&root);
     println!("OV_CSV_TABLE_BENCH_JSON={}", Value::Object(report));
 }
+
+/// Resource explorer internal timing (EXP-22a): snapshot open (process warm,
+/// snapshot cold, OS cache warm after the first run), first window, cached
+/// window repeat and exact lookup, over a directory named by
+/// `OV_EXPLORER_BENCH_DIR` (made by `tests/generators/directory_tree_gen.py`
+/// via `tests/bench/explorer_bench.py`). Runs `OV_EXPLORER_BENCH_RUNS`
+/// (default 30) alternating fresh-view opens; prints one JSON marker.
+#[test]
+#[ignore]
+fn bench_explorer_snapshot() {
+    use omniview_engine::{
+        ExplorerLookupArgs, ExplorerSnapshotCloseArgs, ExplorerSnapshotOpenArgs,
+        ExplorerSnapshotWindowArgs,
+    };
+    let dir = PathBuf::from(std::env::var("OV_EXPLORER_BENCH_DIR").expect("OV_EXPLORER_BENCH_DIR"));
+    let runs: usize = std::env::var("OV_EXPLORER_BENCH_RUNS")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(30);
+    let root = std::env::temp_dir().join(format!("omniview_explorer_bench_{}", Uuid::new_v4()));
+    for sub in ["data", "cache", "plugins", "logs"] {
+        fs::create_dir_all(root.join(sub)).expect("bench root");
+    }
+    let engine = new_engine(
+        Arc::new(TestHost { root: root.clone() }),
+        Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        }),
+    )
+    .expect("engine");
+    let uri = uri_from_local_path(&dir).expect("dir uri");
+    let ms = |started: Instant| started.elapsed().as_secs_f64() * 1e3;
+    let mut open_samples = Vec::new();
+    let mut window_samples = Vec::new();
+    let mut cached_samples = Vec::new();
+    let mut lookup_samples = Vec::new();
+    let mut total_known = 0u64;
+    let mut status = String::new();
+    for run in 0..runs {
+        let started = Instant::now();
+        let meta = engine
+            .explorer_snapshot_open_args(ExplorerSnapshotOpenArgs {
+                uri: uri.as_str().to_string(),
+                view_id: format!("bench-{run}"),
+                generation: 1,
+                request_id: 900_000 + run as u64,
+                max_examined: None,
+                locale: Some("en".into()),
+            })
+            .expect("snapshot open");
+        open_samples.push(ms(started));
+        total_known = meta.total_known;
+        status = format!("{:?}", meta.status).to_lowercase();
+        let started = Instant::now();
+        let window = engine
+            .explorer_snapshot_window_args(ExplorerSnapshotWindowArgs {
+                snapshot_id: meta.snapshot_id,
+                offset: 0,
+                limit: 100,
+            })
+            .expect("first window");
+        window_samples.push(ms(started));
+        assert!(!window.items.is_empty() || total_known == 0);
+        let started = Instant::now();
+        let _ = engine
+            .explorer_snapshot_window_args(ExplorerSnapshotWindowArgs {
+                snapshot_id: meta.snapshot_id,
+                offset: 0,
+                limit: 100,
+            })
+            .expect("cached window");
+        cached_samples.push(ms(started));
+        if let Some(first) = window.items.first() {
+            let started = Instant::now();
+            let found = engine
+                .explorer_lookup_args(ExplorerLookupArgs {
+                    uri: uri.as_str().to_string(),
+                    name: first.name.clone(),
+                })
+                .expect("lookup");
+            lookup_samples.push(ms(started));
+            assert!(found.found);
+        }
+        engine
+            .explorer_snapshot_close_args(ExplorerSnapshotCloseArgs {
+                snapshot_id: meta.snapshot_id,
+            })
+            .expect("close");
+    }
+    let report = serde_json::json!({
+        "total_known": total_known,
+        "status": status,
+        "runs": runs,
+        "open_ms": open_samples,
+        "window_ms": window_samples,
+        "cached_window_ms": cached_samples,
+        "lookup_ms": lookup_samples,
+    });
+    println!("OV_EXPLORER_BENCH_JSON={report}");
+    let _ = fs::remove_dir_all(&root);
+}

@@ -25,7 +25,7 @@ import sys
 
 
 def build(out: str, items: int, depth: int, links: int, long_names: int,
-          hidden: int, force: bool) -> dict:
+          hidden: int, force: bool, flat: bool = False) -> dict:
     if os.path.isdir(out) and os.listdir(out):
         if not force:
             raise SystemExit(f"refusing to reuse non-empty directory: {out}")
@@ -36,12 +36,17 @@ def build(out: str, items: int, depth: int, links: int, long_names: int,
     # Nested spine so depth is real, then fan files across leaf dirs.
     leaves = []
     spine = out
-    for level in range(max(1, depth)):
+    for level in range(0 if flat else max(1, depth)):
         spine = os.path.join(spine, f"level-{level:02d}")
         os.makedirs(spine, exist_ok=True)
         created += 1
         leaves.append(spine)
-    fan = max(1, min(64, items // 500 or 1))
+    if flat:
+        # Every item directly in `out` (single-directory snapshot samples).
+        leaves = [out]
+        fan = 0
+    else:
+        fan = max(1, min(64, items // 500 or 1))
     for i in range(fan):
         leaf = os.path.join(out, f"bucket-{i:03d}")
         os.makedirs(leaf, exist_ok=True)
@@ -110,11 +115,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--long-names", type=int, default=4)
     parser.add_argument("--hidden", type=int, default=8)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--flat", action="store_true", help="all items in the top directory")
     args = parser.parse_args(argv)
     if args.items < 0 or args.depth < 0:
         parser.error("--items/--depth must be >= 0")
     summary = build(args.out, args.items, args.depth, args.links,
-                    args.long_names, args.hidden, args.force)
+                    args.long_names, args.hidden, args.force, flat=args.flat)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 
