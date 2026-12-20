@@ -1529,6 +1529,10 @@
     "filter_correct": "{condition} に修正",
     "filter_invalid": "無効な条件 {condition}",
     "filter_literal": "そのまま検索",
-    "show_hidden": "隠しファイルを表示"
+    "show_hidden": "隠しファイルを表示",
+    "pin_directory": "このフォルダーを固定",
+    "quick_access": "クイックアクセス",
+    "recent_locations": "最近の場所",
+    "unpin_directory": "固定を解除"
   }
 }

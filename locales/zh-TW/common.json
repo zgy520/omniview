@@ -1529,6 +1529,10 @@
     "filter_correct": "改為 {condition}",
     "filter_invalid": "無效條件 {condition}",
     "filter_literal": "按字面尋找",
-    "show_hidden": "顯示隱藏檔案"
+    "show_hidden": "顯示隱藏檔案",
+    "pin_directory": "固定此目錄",
+    "quick_access": "快速存取",
+    "recent_locations": "最近位置",
+    "unpin_directory": "取消固定此目錄"
   }
 }

@@ -1529,6 +1529,10 @@
     "filter_correct": "Use {condition}",
     "filter_invalid": "Invalid condition {condition}",
     "filter_literal": "Search literally",
-    "show_hidden": "Show hidden"
+    "show_hidden": "Show hidden",
+    "pin_directory": "Pin this folder",
+    "quick_access": "Quick Access",
+    "recent_locations": "Recent Locations",
+    "unpin_directory": "Unpin this folder"
   }
 }

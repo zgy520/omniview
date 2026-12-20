@@ -1529,6 +1529,10 @@
     "filter_correct": "改为 {condition}",
     "filter_invalid": "无效条件 {condition}",
     "filter_literal": "按字面查找",
-    "show_hidden": "显示隐藏文件"
+    "show_hidden": "显示隐藏文件",
+    "pin_directory": "固定此目录",
+    "quick_access": "快速访问",
+    "recent_locations": "最近位置",
+    "unpin_directory": "取消固定此目录"
   }
 }

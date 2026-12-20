@@ -1529,6 +1529,10 @@
     "filter_correct": "{condition} verwenden",
     "filter_invalid": "Ungültige Bedingung {condition}",
     "filter_literal": "Wörtlich suchen",
-    "show_hidden": "Versteckte anzeigen"
+    "show_hidden": "Versteckte anzeigen",
+    "pin_directory": "Diesen Ordner anheften",
+    "quick_access": "Schnellzugriff",
+    "recent_locations": "Zuletzt besucht",
+    "unpin_directory": "Anheftung lösen"
   }
 }

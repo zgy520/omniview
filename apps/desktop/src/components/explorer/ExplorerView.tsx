@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   ExplorerItem,
@@ -30,6 +30,15 @@ import {
   type AuthorizationState,
   type CachedExplorerSession,
 } from './sessionCache';
+import {
+  getQuickAccess,
+  loadQuickAccess,
+  noteRecent,
+  pruneRecent,
+  subscribeQuickAccess,
+  togglePinned,
+  updateQuickAccess,
+} from './quickAccess';
 import {
   correctionFor,
   literalizeFilterToken,
@@ -151,6 +160,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const navHistoryRef = useRef(navHistory);
   navHistoryRef.current = navHistory;
   const [navFailed, setNavFailed] = useState(false);
+  const quickAccess = useSyncExternalStore(subscribeQuickAccess, getQuickAccess);
+  useEffect(() => {
+    void loadQuickAccess();
+  }, []);
   const [treeExpanded, setTreeExpanded] = useState<ReadonlySet<string>>(new Set());
   const [treeChildren, setTreeChildren] = useState<ReadonlyMap<string, { name: string; uri: string }[]>>(new Map());
   const [siblingMenu, setSiblingMenu] = useState<{ crumbUri: string; items: { name: string; uri: string }[] } | null>(null);
@@ -443,6 +456,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       privacy: history ? !history.record_recent_files : authRef.current.privacy,
     };
     authRef.current = auth;
+    // Clear-history epoch / privacy prunes recent locations; pinned
+    // directories survive both (EXP-09).
+    updateQuickAccess(
+      pruneRecent(getQuickAccess(), { privacy: auth.privacy, epoch: auth.recentEpoch }),
+    );
     return auth;
   }, []);
 
@@ -746,6 +764,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           if (check.valid) {
             await restoreSession(cached, generation);
             applyNavHistory(commitPending(navHistoryRef.current, uri));
+            updateQuickAccess(
+              noteRecent(getQuickAccess(), uri, {
+                privacy: authRef.current.privacy,
+                epoch: authRef.current.recentEpoch,
+              }),
+            );
             if (check.changed) void refreshPreservingRef.current().catch(() => {});
             return;
           }
@@ -755,6 +779,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           takeExplorerSession(viewId, uri);
           await restoreSession(cached, generation);
           applyNavHistory(commitPending(navHistoryRef.current, uri));
+            updateQuickAccess(
+              noteRecent(getQuickAccess(), uri, {
+                privacy: authRef.current.privacy,
+                epoch: authRef.current.recentEpoch,
+              }),
+            );
           // Async recheck: external revocation withdraws immediately;
           // a changed directory rescans in place, scene preserved.
           void revalidate(cached.snapshotId).then((check) => {
@@ -769,6 +799,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       await loadFresh(generation);
       if (generation === generationRef.current) {
         applyNavHistory(commitPending(navHistoryRef.current, uri));
+            updateQuickAccess(
+              noteRecent(getQuickAccess(), uri, {
+                privacy: authRef.current.privacy,
+                epoch: authRef.current.recentEpoch,
+              }),
+            );
       }
     } catch {
       if (generation === generationRef.current) {
@@ -1484,7 +1520,62 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         aria-label={t('explorer.locations')}
         className="flex w-44 shrink-0 flex-col gap-0.5 overflow-y-auto border-e border-[var(--ov-border-subtle)] p-2 text-xs"
       >
-        <div className="px-1 pb-1 font-medium text-[var(--ov-muted)]">{t('explorer.locations')}</div>
+        <div className="flex items-center justify-between px-1 pb-1">
+          <span className="font-medium text-[var(--ov-muted)]">{t('explorer.quick_access')}</span>
+          <button
+            type="button"
+            aria-pressed={quickAccess.pinned.includes(uri)}
+            title={t(quickAccess.pinned.includes(uri) ? 'explorer.unpin_directory' : 'explorer.pin_directory')}
+            aria-label={t(quickAccess.pinned.includes(uri) ? 'explorer.unpin_directory' : 'explorer.pin_directory')}
+            data-testid="explorer-pin-current"
+            onClick={() => updateQuickAccess(togglePinned(getQuickAccess(), uri))}
+            className="shrink-0 rounded px-1 hover:bg-[var(--ov-surface-hover)]"
+          >
+            {quickAccess.pinned.includes(uri) ? '★' : '☆'}
+          </button>
+        </div>
+        {quickAccess.pinned.map((pinnedUri) => (
+          <div key={pinnedUri} className="flex min-w-0 items-center gap-0.5">
+            <span aria-hidden="true" className="shrink-0 px-0.5">★</span>
+            <button
+              type="button"
+              title={directoryDisplayName(pinnedUri)}
+              aria-current={pinnedUri === uri ? 'page' : undefined}
+              onClick={() => navigate(pinnedUri)}
+              className="min-w-0 flex-1 truncate rounded px-1.5 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
+            >
+              {directoryDisplayName(pinnedUri) || pinnedUri}
+            </button>
+            <button
+              type="button"
+              aria-label={t('explorer.unpin_directory')}
+              onClick={() => updateQuickAccess(togglePinned(getQuickAccess(), pinnedUri))}
+              className="shrink-0 rounded px-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)]"
+            >
+              ×
+            </button>
+          </div>
+        ))}
+        {quickAccess.recent.length > 0 && (
+          <div className="px-1 pb-1 pt-2 font-medium text-[var(--ov-muted)]">
+            {t('explorer.recent_locations')}
+          </div>
+        )}
+        {quickAccess.recent
+          .filter((recent) => recent.uri !== uri)
+          .slice(0, 8)
+          .map((recent) => (
+            <button
+              key={recent.uri}
+              type="button"
+              title={directoryDisplayName(recent.uri)}
+              onClick={() => navigate(recent.uri)}
+              className="min-w-0 truncate rounded px-1.5 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
+            >
+              {directoryDisplayName(recent.uri) || recent.uri}
+            </button>
+          ))}
+        <div className="px-1 pb-1 pt-2 font-medium text-[var(--ov-muted)]">{t('explorer.locations')}</div>
         {locations.locations.map((loc) =>
           renderTreeNode(loc.uri, t(`explorer.location_${loc.kind}`), 0),
         )}

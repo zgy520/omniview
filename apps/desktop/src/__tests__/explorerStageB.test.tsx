@@ -604,3 +604,64 @@ describe('EXP-08 preview promotion and coexistence', () => {
     await waitFor(() => expect(screen.queryByTestId('explorer-preview')).toBeNull());
   });
 });
+
+import {
+  getQuickAccess,
+  noteRecent,
+  parseQuickAccess,
+  pruneRecent,
+  resetQuickAccessForTest,
+  togglePinned,
+} from '../components/explorer/quickAccess';
+
+describe('EXP-09 quick access', () => {
+  it('pinned survives clear-history and privacy; recent does not', () => {
+    let state = togglePinned({ pinned: [], recent: [] }, 'file:///root/alpha/');
+    state = noteRecent(state, 'file:///root/beta/', { privacy: false, epoch: 1, now: 10 });
+    state = noteRecent(state, 'file:///root/alpha/', { privacy: false, epoch: 1, now: 11 });
+    expect(state.recent.map((r) => r.uri)).toEqual([
+      'file:///root/alpha/', 'file:///root/beta/',
+    ]);
+    // Privacy mode never writes recent.
+    expect(noteRecent(state, 'file:///root/gamma/', { privacy: true, epoch: 1 }))
+      .toBe(state);
+    // Clear history (epoch bump) prunes recent, keeps pinned.
+    const cleared = pruneRecent(state, { privacy: false, epoch: 2 });
+    expect(cleared.recent).toEqual([]);
+    expect(cleared.pinned).toEqual(['file:///root/alpha/']);
+    // Privacy prunes recent, keeps pinned.
+    const priv = pruneRecent(state, { privacy: true, epoch: 1 });
+    expect(priv.recent).toEqual([]);
+    expect(priv.pinned).toEqual(['file:///root/alpha/']);
+    // Parse rejects bare paths / non-directories.
+    expect(parseQuickAccess({
+      pinned: ['file:///ok/', 'C:\\bare', 'file:///file.txt'],
+      recent: [{ uri: 'file:///ok/', at: 1, epoch: 1 }, { uri: 'nope', at: 1, epoch: 1 }],
+    })).toEqual({
+      pinned: ['file:///ok/'],
+      recent: [{ uri: 'file:///ok/', at: 1, epoch: 1 }],
+    });
+  });
+
+  it('nav shows pinned and recent; pin current persists through store', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    resetQuickAccessForTest({
+      pinned: ['file:///root/beta/'],
+      recent: [{ uri: 'file:///root/alpha/', at: 1, epoch: 1 }],
+    });
+    mockExplorer({
+      'file:///root/': ['alpha/', 'beta/'],
+      'file:///root/alpha/': [], 'file:///root/beta/': [],
+    });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <Harness initial="file:///root/" />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getByText('Quick Access')).toBeTruthy());
+    expect(screen.getByText('Recent Locations')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('explorer-pin-current'));
+    expect(getQuickAccess().pinned).toContain('file:///root/');
+    resetQuickAccessForTest();
+  });
+});

@@ -1529,6 +1529,10 @@
     "filter_correct": "{condition}(으)로 수정",
     "filter_invalid": "잘못된 조건 {condition}",
     "filter_literal": "문자 그대로 검색",
-    "show_hidden": "숨김 파일 표시"
+    "show_hidden": "숨김 파일 표시",
+    "pin_directory": "이 폴더 고정",
+    "quick_access": "빠른 액세스",
+    "recent_locations": "최근 위치",
+    "unpin_directory": "폴더 고정 해제"
   }
 }
