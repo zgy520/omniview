@@ -851,7 +851,10 @@ fn filter_advanced_conditions_and_hidden_visibility() {
     };
     assert_eq!(names("type:pdf", None), vec!["big-report.pdf", "small.pdf"]);
     assert_eq!(names("type:image size:>1mb", None), vec!["photo.png"]);
-    assert_eq!(names("size:>1mb", None), vec!["big-report.pdf", "photo.png"]);
+    assert_eq!(
+        names("size:>1mb", None),
+        vec!["big-report.pdf", "photo.png"]
+    );
     assert_eq!(names("ext:png", None), vec!["photo.png"]);
     // Invalid condition: literal token, matches nothing, never widens.
     assert!(names("type:bogus", None).is_empty());

@@ -27,6 +27,7 @@
 | E2 · 专项兼容与性能 | PDF-03 → PDF-05 → PDF-06 → EPUB-05 → EPUB-06 → EPUB-07 → EPUB-08 → EPUB-09 → LOG-02 → TXT-05 → QA-04 | 验证签章信息、高清成本、书籍兼容、日志和截图；对无收益或不适合内置的方案记录结论。 |
 | F · 整体验收 | QA-05 → QA-06 → QA-07 | 实机、跨平台兼容性和发布指标各有结论；未通过项保留编号和复测条件。 |
 | EXP-A · 资源管理器阶段 A（独立分支） | EXP-01 → EXP-22a → EXP-02 → EXP-03 → EXP-07a → EXP-06a → EXP-08a（EXP-05a 在 EXP-02 后） | 目录与文档同栏、最小闭环验证四件事；设计与 Gate 1 裁定见 [resource-explorer.md](resource-explorer.md)，QA-07 不是其前置、阶段 1 不关闭。 |
+| EXP-B · 资源管理器阶段 B 核心（独立分支） | EXP-04 → EXP-05 → EXP-06 → EXP-07 → EXP-08 → EXP-09 → EXP-10a → EXP-22b | 导航历史、多目录、缓存恢复、筛选语法、预览转正、快速访问、Ctrl+K 聚合与竞争力复测；全部自测待人工 QA，Windows Explorer 对照未测待验证。 |
 
 ### 哪些决定要提前做
 

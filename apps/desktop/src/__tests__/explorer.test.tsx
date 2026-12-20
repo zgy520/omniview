@@ -236,9 +236,11 @@ describe('EXP-02 ExplorerView and tab strip', () => {
     fireEvent.doubleClick(rows[0]);
     expect(onNavigate).toHaveBeenCalledWith('dir-test', 'file:///D:/docs/sub/');
     fireEvent.doubleClick(rows[1]);
-    expect(onOpenDocument).toHaveBeenCalledWith('file:///D:/docs/long.txt', {
-      viewId: 'dir-test', uri: 'file:///D:/docs/',
-    });
+    expect(onOpenDocument).toHaveBeenCalledWith(
+      'file:///D:/docs/long.txt',
+      { viewId: 'dir-test', uri: 'file:///D:/docs/' },
+      undefined,
+    );
     vi.restoreAllMocks();
   });
 

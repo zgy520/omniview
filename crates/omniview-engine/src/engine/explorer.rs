@@ -296,8 +296,7 @@ fn filter_matches(
         if *quoted {
             return lower_name.contains(&token.to_lowercase());
         }
-        condition_matches(token, item)
-            .unwrap_or_else(|| token_matches(token, &lower_name, item))
+        condition_matches(token, item).unwrap_or_else(|| token_matches(token, &lower_name, item))
     })
 }
 
@@ -837,7 +836,14 @@ fn refresh_snapshot_view(
         snapshot.sort_state = ExplorerSortState::Stable;
     } else if !apply_sort && filter_changed {
         snapshot.order = (0..snapshot.items.len() as u32)
-            .filter(|&idx| filter_matches(&want_query, want_kind, want_hidden, &snapshot.items[idx as usize]))
+            .filter(|&idx| {
+                filter_matches(
+                    &want_query,
+                    want_kind,
+                    want_hidden,
+                    &snapshot.items[idx as usize],
+                )
+            })
             .collect();
     }
     snapshot.sort_key = want_key;

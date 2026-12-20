@@ -1398,8 +1398,7 @@ impl OmniViewEngine {
             // demand reports (None) leave the tier untouched.
             let mut left_preview: Vec<Arc<dyn DocumentSession>> = Vec::new();
             if let Some(requested) = &demand.preview_doc_ids {
-                let is_preview =
-                    |id: &u64| sessions_guard.get(id).is_some_and(|open| open.preview);
+                let is_preview = |id: &u64| sessions_guard.get(id).is_some_and(|open| open.preview);
                 let next_preview: Vec<u64> = requested
                     .iter()
                     .copied()
