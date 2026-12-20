@@ -18,6 +18,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { ShortcutCheatsheetModal } from './components/ShortcutCheatsheetModal';
 import { ShellErrorBanner, WakeErrorPlaceholder } from './components/ShellErrorBanner';
 import { SplitPaneContainer } from './components/SplitPaneContainer';
+import { ImageCompareBar } from './components/image/ImageCompareBar';
 import { ShellTopMenubar } from './components/shell/ShellTopMenubar';
 import { ShellStatusBar } from './components/shell/ShellStatusBar';
 import { ShellFileContextMenu } from './components/shell/ShellFileContextMenu';
@@ -3331,7 +3332,7 @@ export function App() {
               };
 
               if (secondaryTab) {
-                return (
+                const split = (
                   <SplitPaneContainer
                     primaryTitle={activeTab.metadata.title}
                     secondaryTitle={secondaryTab.metadata.title}
@@ -3347,6 +3348,24 @@ export function App() {
                     secondaryContent={renderTabViewer(secondaryTab)}
                   />
                 );
+                // IMG-03: compare/cull bar only under a two-image split.
+                if (
+                  activeTab.viewer_kind === 'image' &&
+                  secondaryTab.viewer_kind === 'image'
+                ) {
+                  return (
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                      {split}
+                      <ImageCompareBar
+                        primaryTitle={activeTab.metadata.title}
+                        secondaryTitle={secondaryTab.metadata.title}
+                        primaryUri={activeTab.uri}
+                        secondaryUri={secondaryTab.uri}
+                      />
+                    </div>
+                  );
+                }
+                return split;
               }
 
               return renderTabViewer(activeTab);

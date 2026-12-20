@@ -464,3 +464,71 @@ export function screenPointToClampedImagePixel(
     y: Math.min(info.height - 1, Math.max(0, Math.floor(ly))),
   };
 }
+
+/**
+ * Normalized viewport centre for IMG-03 linked compare: the original-image
+ * point shown at the stage centre, as `(normX, normY) ∈ [0, 1]²`, so two
+ * images of different sizes map the same relative spot to each other.
+ * Continuous (sub-pixel) counterpart of `screenPointToImagePixel`.
+ */
+export function normalizedCenterFromTransform(
+  tx: number,
+  ty: number,
+  scale: number,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean,
+  info: Pick<ImageDocumentInfo, 'width' | 'height'> | null,
+  stageW: number,
+  stageH: number,
+): { normX: number; normY: number } | null {
+  if (!info || scale <= 0 || info.width <= 0 || info.height <= 0) return null;
+  const effScale = Math.max(ABSOLUTE_MIN_IMAGE_SCALE, scale);
+  const vx = (stageW / 2 - tx) / effScale;
+  const vy = (stageH / 2 - ty) / effScale;
+  const fx = vx * (flipH ? -1 : 1);
+  const fy = vy * (flipV ? -1 : 1);
+  const rad = (-rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const lx = fx * cos - fy * sin + info.width / 2;
+  const ly = fx * sin + fy * cos + info.height / 2;
+  if (!Number.isFinite(lx) || !Number.isFinite(ly)) return null;
+  return {
+    normX: Math.min(1, Math.max(0, lx / info.width)),
+    normY: Math.min(1, Math.max(0, ly / info.height)),
+  };
+}
+
+/**
+ * Inverse of `normalizedCenterFromTransform`: the pan (`tx`, `ty`) that puts
+ * the normalized original-image point at the stage centre at `scale`.
+ * Callers still run the result through `clampImagePan`.
+ */
+export function transformFromNormalizedCenter(
+  normX: number,
+  normY: number,
+  scale: number,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean,
+  info: Pick<ImageDocumentInfo, 'width' | 'height'> | null,
+  stageW: number,
+  stageH: number,
+): { tx: number; ty: number } | null {
+  if (!info || scale <= 0 || info.width <= 0 || info.height <= 0) return null;
+  const effScale = Math.max(ABSOLUTE_MIN_IMAGE_SCALE, scale);
+  const dx = Math.min(1, Math.max(0, normX)) * info.width - info.width / 2;
+  const dy = Math.min(1, Math.max(0, normY)) * info.height - info.height / 2;
+  const rad = (rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const rx = dx * cos - dy * sin;
+  const ry = dx * sin + dy * cos;
+  const fx = rx * (flipH ? -1 : 1);
+  const fy = ry * (flipV ? -1 : 1);
+  const tx = stageW / 2 - fx * effScale;
+  const ty = stageH / 2 - fy * effScale;
+  if (!Number.isFinite(tx) || !Number.isFinite(ty)) return null;
+  return { tx, ty };
+}

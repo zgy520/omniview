@@ -68,6 +68,8 @@ import {
   resolveStageBackdropStyle,
   computeRulerMetrics,
   imagePixelToScreenPoint,
+  normalizedCenterFromTransform,
+  transformFromNormalizedCenter,
   screenPointToClampedImagePixel,
   screenPointToImagePixel,
   shouldRenderCheckerboard,
@@ -80,6 +82,7 @@ import {
   notifySourceChangedBlocked,
 } from '../services/externalChangeRegistry';
 import { getViewerState, useAppStore } from '../store/appStore';
+import { useImageCompareStore, type ComparePaneRole } from '../store/imageCompareStore';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import {
   DISMISS_PRIORITY,
@@ -222,6 +225,29 @@ export function ImageViewer({
   const [infoError, setInfoError] = useState<boolean>(false);
   const [loadNonce, setLoadNonce] = useState<number>(0);
   const [animFailed, setAnimFailed] = useState<boolean>(false);
+  // IMG-03: this pane is in a two-image split view (the only compare state;
+  // single-image and mixed splits take none of the paths below).
+  const compareRole = useAppStore((s): ComparePaneRole | null =>
+    s.secondaryDocId === null
+      ? null
+      : s.activeDocId === tab.doc_id
+        ? 'primary'
+        : s.secondaryDocId === tab.doc_id
+          ? 'secondary'
+          : null,
+  );
+  const compareActive = useAppStore((s) => {
+    if (s.secondaryDocId === null) return false;
+    const otherId =
+      s.activeDocId === tab.doc_id
+        ? s.secondaryDocId
+        : s.secondaryDocId === tab.doc_id
+          ? s.activeDocId
+          : null;
+    if (otherId === null) return false;
+    return s.tabs.find((t) => t.doc_id === otherId)?.viewer_kind === 'image';
+  });
+  const compareEnabled = useImageCompareStore((s) => s.enabled);
   const sortMode = useImageSessionPrefs((s) => s.sortMode);
   const setSortMode = useImageSessionPrefs((s) => s.setSortMode);
   const siblingLocale = i18n.language;
@@ -526,6 +552,147 @@ export function ImageViewer({
       anchor: null, zoom: s.scale, state: viewSnapshot as unknown as Record<string, unknown>,
     });
   }, [tab.doc_id, progress]);
+
+  // IMG-03 linked compare. Publishing happens only from explicit user
+  // transform actions (zoom/pan/fit below), never from a generic state
+  // effect: a freshly stepped compare image loading its fit view must not
+  // move the locked base, and applying a remote viewport must not echo back.
+  const compareActiveRef = useRef(compareActive);
+  compareActiveRef.current = compareActive;
+  const infoRef = useRef(info);
+  infoRef.current = info;
+  const stageSizeRef = useRef(stageSize);
+  stageSizeRef.current = stageSize;
+  const appliedCompareSeqRef = useRef(0);
+  const wasCompareActiveRef = useRef(compareActive);
+  const compareDocIdRef = useRef(tab.doc_id);
+  if (compareDocIdRef.current !== tab.doc_id) {
+    compareDocIdRef.current = tab.doc_id;
+    appliedCompareSeqRef.current = 0;
+  }
+
+  const publishCompareViewport = useCallback(
+    (nextScale: number, nextTx: number, nextTy: number) => {
+      if (!compareActiveRef.current) return;
+      const store = useImageCompareStore.getState();
+      if (!store.enabled) return;
+      const curInfo = infoRef.current;
+      if (!curInfo) return;
+      const cur = latestRef.current;
+      const stage = stageSizeRef.current;
+      const center = normalizedCenterFromTransform(
+        nextTx,
+        nextTy,
+        nextScale,
+        cur.rotation,
+        cur.flipH,
+        cur.flipV,
+        curInfo,
+        stage.w,
+        stage.h,
+      );
+      if (!center) return;
+      const zoomFactor =
+        store.zoomMode === 'actual'
+          ? nextScale
+          : nextScale /
+            Math.max(
+              0.0005,
+              computeImageFitTransform(curInfo, cur.rotation, stage.w, stage.h, 'window')
+                .scale,
+            );
+      store.publishViewport({ ...center, zoomFactor, originDocId: tab.doc_id });
+    },
+    [tab.doc_id],
+  );
+  const publishCompareViewportRef = useRef(publishCompareViewport);
+  publishCompareViewportRef.current = publishCompareViewport;
+
+  const applyCompareViewport = useCallback((): boolean => {
+    if (!compareActiveRef.current) return false;
+    const store = useImageCompareStore.getState();
+    const viewport = store.viewport;
+    if (!store.enabled || !viewport) return false;
+    if (viewport.seq <= appliedCompareSeqRef.current) return true;
+    if (viewport.originDocId === tab.doc_id) {
+      appliedCompareSeqRef.current = viewport.seq;
+      return true;
+    }
+    const curInfo = infoRef.current;
+    if (!curInfo) return false;
+    const cur = latestRef.current;
+    const stage = stageSizeRef.current;
+    const fitScale = computeImageFitTransform(
+      curInfo,
+      cur.rotation,
+      stage.w,
+      stage.h,
+      'window',
+    ).scale;
+    const targetScale = clampImageScale(
+      store.zoomMode === 'actual' ? viewport.zoomFactor : fitScale * viewport.zoomFactor,
+      minImageScaleFor(curInfo, stage.w, stage.h, cur.rotation),
+    );
+    const target = transformFromNormalizedCenter(
+      viewport.normX,
+      viewport.normY,
+      targetScale,
+      cur.rotation,
+      cur.flipH,
+      cur.flipV,
+      curInfo,
+      stage.w,
+      stage.h,
+    );
+    if (!target) return false;
+    const clamped = clampImagePan(
+      target.tx,
+      target.ty,
+      targetScale,
+      curInfo,
+      cur.rotation,
+      stage.w,
+      stage.h,
+    );
+    appliedCompareSeqRef.current = viewport.seq;
+    progress.accept();
+    if (curInfo.is_tiled) scheduleDeferredTileTransform();
+    setFitKind(
+      store.zoomMode === 'fit' && Math.abs(viewport.zoomFactor - 1) < 1e-6
+        ? 'window'
+        : 'custom',
+    );
+    latestRef.current.scale = targetScale;
+    latestRef.current.tx = clamped.tx;
+    latestRef.current.ty = clamped.ty;
+    setScale(targetScale);
+    setTx(clamped.tx);
+    setTy(clamped.ty);
+    return true;
+  }, [tab.doc_id, progress, scheduleDeferredTileTransform]);
+
+  // Entering a split with a viewport left over from an earlier pair must not
+  // yank both panes to it; the first user move publishes a fresh one. A pane
+  // that mounts already in compare (stepped compare image) instead applies
+  // the shared viewport so it arrives at the base image's zoom/centre.
+  useEffect(() => {
+    if (compareActive && !wasCompareActiveRef.current) {
+      appliedCompareSeqRef.current =
+        useImageCompareStore.getState().viewport?.seq ?? appliedCompareSeqRef.current;
+    }
+    if (!compareActive) {
+      useImageCompareStore.getState().publishCursor(null, tab.doc_id);
+    }
+    wasCompareActiveRef.current = compareActive;
+  }, [compareActive, tab.doc_id]);
+
+  useEffect(() => {
+    if (!compareActive) return undefined;
+    applyCompareViewport();
+    return useImageCompareStore.subscribe(() => {
+      applyCompareViewport();
+    });
+  }, [compareActive, compareEnabled, info, applyCompareViewport]);
 
   useEffect(() => {
     mountPerfRef.current = performance.now();
@@ -854,6 +1021,40 @@ export function ImageViewer({
     [siblingTotal, currentSiblingPosition, openSiblingAt, setLastNavDirection],
   );
 
+  // IMG-03: register this pane's summary/stepper for the compare bar.
+  useEffect(() => {
+    if (!compareActive || !compareRole) return;
+    useImageCompareStore.getState().registerPane(compareRole, {
+      docId: tab.doc_id,
+      uri: tab.uri,
+      title: tab.metadata.title,
+      width: info?.width ?? null,
+      height: info?.height ?? null,
+      focalLength: info?.exif.focal_length ?? null,
+      fNumber: info?.exif.f_number ?? null,
+      exposureTime: info?.exif.exposure_time ?? null,
+      iso: info?.exif.iso ?? null,
+      colorGamut: info ? (info.color_profile ?? info.color_space) : null,
+      hasSiblings,
+      onStep: stepSibling,
+    });
+  }, [
+    compareActive,
+    compareRole,
+    tab.doc_id,
+    tab.uri,
+    tab.metadata.title,
+    info,
+    hasSiblings,
+    stepSibling,
+  ]);
+  useEffect(() => {
+    if (!compareActive || !compareRole) return undefined;
+    const role = compareRole;
+    const docId = tab.doc_id;
+    return () => useImageCompareStore.getState().unregisterPane(role, docId);
+  }, [compareActive, compareRole, tab.doc_id]);
+
   // Hydrate persisted mouse-wheel action preference once per session.
   useEffect(() => {
     if (wheelActionHydrated) return;
@@ -980,6 +1181,7 @@ export function ImageViewer({
       setTx(clamped.tx);
       setTy(clamped.ty);
       setScale(nextScale);
+      publishCompareViewportRef.current(nextScale, clamped.tx, clamped.ty);
       if (showHud) {
         flashHud(t('image_viewer.zoom_percent', { zoom: Math.round(nextScale * 100) }));
       }
@@ -1000,6 +1202,7 @@ export function ImageViewer({
     setScale(fit.scale);
     setTx(fit.tx);
     setTy(fit.ty);
+    publishCompareViewportRef.current(fit.scale, fit.tx, fit.ty);
     flashHud(t('image_viewer.fit_window'));
   }, [info, rotation, stageSize.w, stageSize.h, stopInertia, clearDeferredTileCommit, flashHud, t]);
 
@@ -1016,6 +1219,7 @@ export function ImageViewer({
     setScale(fit.scale);
     setTx(fit.tx);
     setTy(fit.ty);
+    publishCompareViewportRef.current(fit.scale, fit.tx, fit.ty);
     flashHud(t('image_viewer.fit_width'));
   }, [info, rotation, stageSize.w, stageSize.h, stopInertia, clearDeferredTileCommit, flashHud, t]);
 
@@ -1030,6 +1234,7 @@ export function ImageViewer({
     setScale(1);
     setTx(stageSize.w / 2);
     setTy(stageSize.h / 2);
+    publishCompareViewportRef.current(1, stageSize.w / 2, stageSize.h / 2);
     flashHud(t('image_viewer.actual_size'));
   }, [stageSize.w, stageSize.h, stopInertia, clearDeferredTileCommit, flashHud, t]);
 
@@ -1420,6 +1625,7 @@ export function ImageViewer({
       setScale(fit.scale);
       setTx(fit.tx);
       setTy(fit.ty);
+      publishCompareViewportRef.current(fit.scale, fit.tx, fit.ty);
     }
     flashHud(t('image_viewer.reset_view'));
   }, [
@@ -1518,6 +1724,16 @@ export function ImageViewer({
       }
       if (ctx.mod || e.altKey) {
         return false;
+      }
+      if (compareActive && (e.key === 'y' || e.key === 'Y')) {
+        e.preventDefault();
+        useImageCompareStore.getState().toggleCullMark(tab.uri, 'pick');
+        return true;
+      }
+      if (compareActive && (e.key === 'n' || e.key === 'N')) {
+        e.preventDefault();
+        useImageCompareStore.getState().toggleCullMark(tab.uri, 'reject');
+        return true;
       }
       if (e.key === 'PageDown' || e.key === 'PageUp') {
         if (tiffNavRef.current?.(e.key === 'PageDown' ? 1 : -1)) {
@@ -1664,6 +1880,8 @@ export function ImageViewer({
       window.removeEventListener('blur', onBlur);
     };
   }, [
+    compareActive,
+    tab.uri,
     stepSibling,
     openSiblingAt,
     hasSiblings,
@@ -1722,6 +1940,7 @@ export function ImageViewer({
       latestRef.current.ty = clamped.ty;
       setTx(clamped.tx);
       setTy(clamped.ty);
+      publishCompareViewportRef.current(latestRef.current.scale, clamped.tx, clamped.ty);
       return;
     }
     const rect = stageRef.current?.getBoundingClientRect();
@@ -1911,6 +2130,7 @@ export function ImageViewer({
   function applyDomPan(nextTx: number, nextTy: number) {
     latestRef.current.tx = nextTx;
     latestRef.current.ty = nextTy;
+    publishCompareViewportRef.current(latestRef.current.scale, nextTx, nextTy);
     if (!info) {
       setTx(nextTx);
       setTy(nextTy);
@@ -1996,6 +2216,27 @@ export function ImageViewer({
   }
 
   function handlePointerMove(e: PointerEvent<HTMLDivElement>) {
+    if (compareActiveRef.current && info) {
+      const rect = stageRef.current?.getBoundingClientRect();
+      const cur = latestRef.current;
+      const pt = screenPointToImagePixel(
+        rect ? e.clientX - rect.left : e.clientX,
+        rect ? e.clientY - rect.top : e.clientY,
+        cur.tx,
+        cur.ty,
+        cur.scale,
+        cur.rotation,
+        cur.flipH,
+        cur.flipV,
+        info,
+      );
+      const store = useImageCompareStore.getState();
+      if (pt) {
+        store.publishCursor({ x: pt.x, y: pt.y, originDocId: tab.doc_id }, tab.doc_id);
+      } else {
+        store.publishCursor(null, tab.doc_id);
+      }
+    }
     if (pointersRef.current.has(e.pointerId)) {
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pinchRef.current && pointersRef.current.size >= 2) {
@@ -2717,6 +2958,9 @@ export function ImageViewer({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
+          onPointerLeave={() =>
+            useImageCompareStore.getState().publishCursor(null, tab.doc_id)
+          }
           onDoubleClick={handleDoubleClick}
           onContextMenu={handleStageContextMenu}
           style={{ backgroundColor: backdropStyle.backgroundColor, touchAction: 'none' }}
@@ -3200,8 +3444,11 @@ export function ImageViewer({
                   stageSize.h,
                 );
                 setFitKind('custom');
+                latestRef.current.tx = clamped.tx;
+                latestRef.current.ty = clamped.ty;
                 setTx(clamped.tx);
                 setTy(clamped.ty);
+                publishCompareViewportRef.current(scale, clamped.tx, clamped.ty);
               }}
             />
           )}

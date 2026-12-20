@@ -8,6 +8,8 @@ import { SettingsModal } from '../components/SettingsModal';
 import { WakeErrorPlaceholder } from '../components/ShellErrorBanner';
 import { EpubViewer } from '../components/EpubViewer';
 import { ImageViewer } from '../components/ImageViewer';
+import { ImageCompareBar } from '../components/image/ImageCompareBar';
+import { useImageCompareStore } from '../store/imageCompareStore';
 import * as imageDirectoryCache from '../components/image/imageDirectoryCache';
 import { MarkdownChunkedView } from '../components/text/MarkdownChunkedView';
 import { TextPrintModal } from '../components/text/TextPrintModal';
@@ -1907,5 +1909,63 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     );
     expect(screen.getByTestId('wake-error-placeholder')).toBeInTheDocument();
     assertNoLayoutViolations();
+  });
+
+  it('IMG-03 compare bar: long file names and EXIF values in German and RTL', async () => {
+    const longName = `${LONG_ID}_${LONG_KEY}.jpg`;
+    const pane = (docId: number, uri: string, profile: string) => ({
+      docId,
+      uri,
+      title: longName,
+      width: 6000,
+      height: 4000,
+      focalLength: `35 mm ${LONG_KEY}`,
+      fNumber: 'f/2.8',
+      exposureTime: '1/250',
+      iso: '100',
+      colorGamut: profile,
+      hasSiblings: true,
+      onStep: () => {},
+    });
+    useImageCompareStore.setState({
+      enabled: true,
+      zoomMode: 'fit',
+      viewport: null,
+      cursor: { x: 5999, y: 3999, originDocId: 601 },
+      cullMarks: { 'file:///D:/photos/a.jpg': 'pick' },
+      lockedPane: 'primary',
+      panes: {
+        primary: pane(601, 'file:///D:/photos/a.jpg', `sRGB ${LONG_VALUE}`),
+        secondary: pane(602, 'file:///D:/photos/b.jpg', `Adobe RGB ${LONG_VALUE}`),
+      },
+    });
+    try {
+      const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+      render(
+        <I18nextProvider i18n={i18n}>
+          <div dir="rtl" className="flex w-[720px] min-w-0 flex-col overflow-hidden">
+            <ImageCompareBar
+              primaryTitle={longName}
+              secondaryTitle={longName}
+              primaryUri="file:///D:/photos/a.jpg"
+              secondaryUri="file:///D:/photos/b.jpg"
+            />
+          </div>
+        </I18nextProvider>,
+      );
+      expect(screen.getByTestId('image-compare-bar')).toBeInTheDocument();
+      expect(screen.getByTestId('image-compare-field-primary-color')).toHaveAttribute(
+        'data-diff',
+        'true',
+      );
+      assertNoLayoutViolations();
+    } finally {
+      useImageCompareStore.setState({
+        cursor: null,
+        cullMarks: {},
+        lockedPane: null,
+        panes: {},
+      });
+    }
   });
 });
