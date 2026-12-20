@@ -243,7 +243,7 @@ describe('Menu optimization (M1–M5)', () => {
     fireEvent.click(await screen.findByTestId('help-menu-about-btn'));
     const about = await screen.findByTestId('about-modal');
     expect(about).toHaveTextContent('OmniView');
-    expect(about).toHaveTextContent('0.2.0');
+    expect(about).toHaveTextContent('0.3.0');
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('about-modal')).not.toBeInTheDocument();

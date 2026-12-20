@@ -72,9 +72,20 @@ jobs:
           "$hash  $($exe.Name)" | Out-File -FilePath "target/release/bundle/nsis/SHA256SUMS.txt" -Encoding utf8NoBOM
           Get-Content "target/release/bundle/nsis/SHA256SUMS.txt"
 
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          $version = ($env:GITHUB_REF_NAME -replace '^v', '')
+          $content = Get-Content -Path "CHANGELOG.md" -Raw -Encoding UTF8
+          $pattern = "(?ms)^## \[$([regex]::Escape($version))\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
+          $match = [regex]::Match($content, $pattern)
+          $notes = if ($match.Success) { $match.Groups[1].Value.Trim() } else { "" }
+          [System.IO.File]::WriteAllText((Join-Path $PWD "release-notes.md"), $notes, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content -Path "release-notes.md" -Encoding UTF8
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release-notes.md
           generate_release_notes: true
           draft: false
           files: |
