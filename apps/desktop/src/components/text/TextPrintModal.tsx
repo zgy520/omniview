@@ -1,6 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
+import {
+  appErrorI18nKey,
+  normalizeAppError,
+  sanitizeErrorParamsForDisplay,
+} from '../../utils/appError';
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import { printReaderArticle } from '../../utils/readerPrint';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
@@ -19,9 +24,10 @@ export interface TextPrintModalProps {
 
 /**
  * Plain-text and source print dialog (`TXT-03`).
- * Loads lines starting from line 1 via `textReadLines` (up to `MAX_TEXT_PRINT_LINES`)
- * instead of printing only the virtualized viewport, and honors selection, line-number,
- * and wrap options.
+ * Loads lines starting from line 1 via `textReadViewport` (up to `MAX_TEXT_PRINT_LINES`)
+ * instead of printing only the virtualized viewport, isolates split-pane prints via
+ * `data-ov-print-doc`, guards in-flight fetches against cancel/close/doc switch, and
+ * honors selection, line-number, and wrap options.
  */
 export function TextPrintModal({
   open,
@@ -44,28 +50,62 @@ export function TextPrintModal({
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const runIdRef = useRef(0);
+  const printTimerRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const cancelInFlight = useCallback(() => {
+    runIdRef.current += 1;
+    if (printTimerRef.current !== null) {
+      window.clearTimeout(printTimerRef.current);
+      printTimerRef.current = null;
+    }
+    setBusy(false);
+  }, []);
+
+  const handleClose = useCallback(() => {
+    cancelInFlight();
+    onCloseRef.current();
+  }, [cancelInFlight]);
+
   useModalFocusTrap(open, dialogRef, closeBtnRef);
 
   useEffect(() => {
+    cancelInFlight();
     if (!open) return;
     setScope(hasSelection ? 'selection' : 'doc');
     setPrintLines(null);
     setTruncated(false);
     setLineTruncated(false);
     setErrorMessage(null);
-  }, [open, hasSelection]);
+  }, [open, docId, hasSelection, cancelInFlight]);
+
+  useEffect(() => () => {
+    runIdRef.current += 1;
+    if (printTimerRef.current !== null) {
+      window.clearTimeout(printTimerRef.current);
+      printTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
-      onClose();
+      handleClose();
       return true;
     });
-  }, [open, onClose]);
+  }, [open, handleClose]);
 
   if (!open) return null;
 
   const handlePrint = async () => {
+    const myRunId = runIdRef.current + 1;
+    runIdRef.current = myRunId;
+    if (printTimerRef.current !== null) {
+      window.clearTimeout(printTimerRef.current);
+      printTimerRef.current = null;
+    }
     setBusy(true);
     setLineTruncated(false);
     setErrorMessage(null);
@@ -77,8 +117,14 @@ export function TextPrintModal({
         const split = selectedText.replace(/\r\n/g, '\n').split('\n');
         wasTruncated = split.length > MAX_TEXT_PRINT_LINES;
         lines = split.slice(0, MAX_TEXT_PRINT_LINES);
+      } else if (totalLines === 0) {
+        lines = [''];
+        wasTruncated = false;
       } else {
-        const targetCount = Math.min(MAX_TEXT_PRINT_LINES, Math.max(1, totalLines || MAX_TEXT_PRINT_LINES));
+        const targetCount = Math.min(
+          MAX_TEXT_PRINT_LINES,
+          Math.max(1, totalLines > 0 ? totalLines : MAX_TEXT_PRINT_LINES),
+        );
         const collected: string[] = [];
         let cursor = 0;
         while (collected.length < targetCount) {
@@ -90,6 +136,7 @@ export function TextPrintModal({
             0,
             MAX_TEXT_PRINT_LINE_CHARS,
           );
+          if (runIdRef.current !== myRunId) return;
           if (vp.lines.length === 0) break;
           for (const l of vp.lines) {
             if (l.truncated) anyLineTruncated = true;
@@ -98,18 +145,26 @@ export function TextPrintModal({
           cursor += vp.lines.length;
           if (vp.lines.length < batchSize) break;
         }
+        if (runIdRef.current !== myRunId) return;
         lines = collected;
         wasTruncated = totalLines > MAX_TEXT_PRINT_LINES;
       }
+      if (runIdRef.current !== myRunId) return;
       setPrintLines(lines);
       setTruncated(wasTruncated);
       setLineTruncated(anyLineTruncated);
-      window.setTimeout(() => {
-        printReaderArticle('text', window, undefined, onClose);
-        setBusy(false);
+      printTimerRef.current = window.setTimeout(() => {
+        printTimerRef.current = null;
+        if (runIdRef.current !== myRunId) return;
+        printReaderArticle('text', window, docId, handleClose);
+        if (runIdRef.current === myRunId) setBusy(false);
       }, 0);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      if (runIdRef.current !== myRunId) return;
+      const normalized = normalizeAppError(err);
+      setErrorMessage(
+        t(appErrorI18nKey(normalized), sanitizeErrorParamsForDisplay(normalized.params)),
+      );
       setBusy(false);
     }
   };
@@ -117,8 +172,8 @@ export function TextPrintModal({
   return (
     <div
       data-testid="text-print-backdrop"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={onClose}
+      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/40 p-4"
+      onClick={handleClose}
     >
       <div
         ref={dialogRef}
@@ -207,7 +262,7 @@ export function TextPrintModal({
             ref={closeBtnRef}
             type="button"
             data-testid="text-print-cancel"
-            onClick={onClose}
+            onClick={handleClose}
             className="rounded border border-[var(--ov-border)] px-3 py-1.5 text-xs hover:bg-[var(--ov-surface)]"
           >
             {t('text_viewer.print_cancel')}
@@ -227,8 +282,9 @@ export function TextPrintModal({
       {printLines && (
         <pre
           data-ov-print-root=""
+          data-ov-print-doc={docId}
           data-testid="text-print-surface"
-          className={`hidden font-mono text-[10px] leading-snug text-black print:block ${wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'}`}
+          className={`hidden min-w-0 max-w-full overflow-hidden font-mono text-[10px] leading-snug text-black print:block ${wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'}`}
         >
           {printLines
             .map((line, i) => (includeLineNumbers ? `${String(i + 1).padStart(5, ' ')}  ${line}` : line))

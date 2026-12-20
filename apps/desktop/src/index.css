@@ -1202,6 +1202,10 @@ body,
     --ov-syn-attr: #9a3412;
     color: var(--ov-fg);
   }
+  html[data-ov-print="text"] [data-ov-print-root] {
+    max-width: 100%;
+    overflow-x: hidden !important;
+  }
   html[data-ov-print="markdown"] [data-ov-print-root] pre {
     white-space: pre-wrap !important;
     overflow-wrap: anywhere;

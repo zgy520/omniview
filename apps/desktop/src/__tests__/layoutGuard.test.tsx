@@ -10,6 +10,7 @@ import { EpubViewer } from '../components/EpubViewer';
 import { ImageViewer } from '../components/ImageViewer';
 import * as imageDirectoryCache from '../components/image/imageDirectoryCache';
 import { MarkdownChunkedView } from '../components/text/MarkdownChunkedView';
+import { TextPrintModal } from '../components/text/TextPrintModal';
 import { DocxChunkedView } from '../components/office/DocxChunkedView';
 import { OfficeViewer } from '../components/OfficeViewer';
 import { PdfViewer } from '../components/PdfViewer';
@@ -385,6 +386,32 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     </div>);
     expect(await screen.findByTestId('md-chunk-0')).toHaveTextContent(LONG_VALUE);
     expect(await screen.findByTestId('docx-chunk-0')).toHaveTextContent(LONG_VALUE);
+    assertNoLayoutViolations();
+  });
+
+  it('keeps unwrapped 10k-character lines bounded inside TextPrintModal', async () => {
+    const ultraLong = 'X'.repeat(10_000);
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 1,
+      indexing_complete: true,
+      lines: [
+        { line_number: 0, byte_offset: 0, byte_len: ultraLong.length, text: ultraLong, ending: 'lf', truncated: false },
+      ],
+    } as never);
+    vi.spyOn(window, 'print').mockImplementation(() => {});
+    await renderWithI18n(
+      <TextPrintModal
+        open
+        onClose={() => {}}
+        docId={505}
+        title={`${LONG_ID}.log`}
+        totalLines={1}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('text-print-wrap'));
+    fireEvent.click(screen.getByTestId('text-print-confirm'));
+    expect(await screen.findByTestId('text-print-surface')).toBeInTheDocument();
     assertNoLayoutViolations();
   });
 
