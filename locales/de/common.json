@@ -1506,6 +1506,15 @@
     "preview_large": "Große Datei: Vorschau nicht automatisch geladen",
     "preview_load_anyway": "Vorschau laden",
     "preview_loading": "Vorschau wird geladen…",
-    "showing": "{shown, number} von {total, number} werden angezeigt"
+    "showing": "{shown, number} von {total, number} werden angezeigt",
+    "address": "Gehe zu",
+    "address_invalid": "Nur relative Ordnernamen werden unterstützt",
+    "address_placeholder": "Unterordnername eingeben, .. für übergeordnet",
+    "back": "Zurück",
+    "collapse": "Zuklappen",
+    "expand": "Aufklappen",
+    "forward": "Vorwärts",
+    "nav_failed": "Ordner konnte nicht geöffnet werden; Position beibehalten",
+    "siblings": "Ordner auf gleicher Ebene"
   }
 }

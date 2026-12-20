@@ -1506,6 +1506,15 @@
     "preview_large": "Large file: preview not loaded automatically",
     "preview_load_anyway": "Load preview",
     "preview_loading": "Loading preview…",
-    "showing": "Showing {shown, number} of {total, number}"
+    "showing": "Showing {shown, number} of {total, number}",
+    "address": "Go to",
+    "address_invalid": "Only relative folder names are supported",
+    "address_placeholder": "Type a subfolder name, .. for parent",
+    "back": "Back",
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "forward": "Forward",
+    "nav_failed": "Could not open that folder; kept your place",
+    "siblings": "Sibling folders"
   }
 }

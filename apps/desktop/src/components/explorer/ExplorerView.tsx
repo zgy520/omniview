@@ -31,6 +31,18 @@ import {
   type CachedExplorerSession,
 } from './sessionCache';
 import {
+  beginBack,
+  beginForward,
+  beginNavigation,
+  canGoBack,
+  canGoForward,
+  commitPending,
+  createNavHistory,
+  currentUri as navCurrentUri,
+  failPending,
+  type NavHistory,
+} from './navHistory';
+import {
   clearSelection,
   emptySelection,
   selectAll,
@@ -108,6 +120,120 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   const [previewMs, setPreviewMs] = useState<number | null>(null);
   const [restoreMs, setRestoreMs] = useState<number | null>(null);
   const [viewportHeight, setViewportHeight] = useState(560);
+  // EXP-04 navigation history: owned here, committed only on load success.
+  const [navHistory, setNavHistory] = useState<NavHistory>(() => createNavHistory(uri));
+  const navHistoryRef = useRef(navHistory);
+  navHistoryRef.current = navHistory;
+  const [navFailed, setNavFailed] = useState(false);
+  const [treeExpanded, setTreeExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [treeChildren, setTreeChildren] = useState<ReadonlyMap<string, { name: string; uri: string }[]>>(new Map());
+  const [siblingMenu, setSiblingMenu] = useState<{ crumbUri: string; items: { name: string; uri: string }[] } | null>(null);
+  const [addressOpen, setAddressOpen] = useState(false);
+  const [addressText, setAddressText] = useState('');
+  const [addressSuggestions, setAddressSuggestions] = useState<{ name: string; uri: string }[]>([]);
+  const [addressInvalid, setAddressInvalid] = useState(false);
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const treeFetchSeqRef = useRef(0);
+
+  const applyNavHistory = useCallback((next: NavHistory | null) => {
+    if (!next) return false;
+    navHistoryRef.current = next;
+    setNavHistory(next);
+    return true;
+  }, []);
+
+  /** Starts a navigation; history truncates only when the load succeeds. */
+  const navigate = useCallback(
+    (targetUri: string) => {
+      const next = beginNavigation(navHistoryRef.current, targetUri);
+      if (!next) return;
+      setNavFailed(false);
+      setSiblingMenu(null);
+      applyNavHistory(next);
+      if (targetUri !== uri) onNavigate(viewId, targetUri);
+    },
+    [applyNavHistory, onNavigate, uri, viewId],
+  );
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+
+  const goBack = useCallback(() => {
+    const next = beginBack(navHistoryRef.current);
+    if (!next?.pending) return;
+    setNavFailed(false);
+    applyNavHistory(next);
+    onNavigate(viewId, next.pending.uri);
+  }, [applyNavHistory, onNavigate, viewId]);
+
+  const goForward = useCallback(() => {
+    const next = beginForward(navHistoryRef.current);
+    if (!next?.pending) return;
+    setNavFailed(false);
+    applyNavHistory(next);
+    onNavigate(viewId, next.pending.uri);
+  }, [applyNavHistory, onNavigate, viewId]);
+
+  /** Bounded child-directory listing for tree/siblings/completion. Uses a
+   *  throwaway snapshot identity so it never replaces the view snapshot;
+   *  child URIs are constructed from the canonical parent URI + encoded
+   *  name (logical parent semantics), never from a bare OS path. */
+  const fetchChildDirs = useCallback(
+    async (parentUri: string): Promise<{ name: string; uri: string }[]> => {
+      const seq = ++treeFetchSeqRef.current;
+      const { meta: treeMeta } = await explorerClient.snapshotOpen({
+        uri: parentUri,
+        viewId: `tree-${viewId}-${seq}`,
+        generation: seq,
+        locale,
+      });
+      try {
+        const window = await explorerClient.snapshotWindow(treeMeta.snapshot_id, 0, 2000, {
+          filterKind: 'folders',
+        });
+        const dirs: { name: string; uri: string }[] = [];
+        for (const item of window.items) {
+          if (item.uri) dirs.push({ name: item.name, uri: item.uri });
+          else if (parentUri.startsWith('disk://')) {
+            const resolved = await explorerClient
+              .snapshotResolve(treeMeta.snapshot_id, item.name)
+              .catch(() => null);
+            if (resolved?.item?.uri) dirs.push({ name: item.name, uri: resolved.item.uri });
+          } else {
+            dirs.push({
+              name: item.name,
+              uri: `${parentUri}${encodeURIComponent(item.name)}/`,
+            });
+          }
+        }
+        return dirs;
+      } finally {
+        void explorerClient.snapshotClose(treeMeta.snapshot_id).catch(() => {});
+      }
+    },
+    [locale, viewId],
+  );
+
+  const toggleTreeNode = useCallback(
+    (nodeUri: string) => {
+      setTreeExpanded((prev) => {
+        const next = new Set(prev);
+        if (next.has(nodeUri)) next.delete(nodeUri);
+        else next.add(nodeUri);
+        return next;
+      });
+      if (!treeChildren.has(nodeUri)) {
+        void fetchChildDirs(nodeUri)
+          .then((dirs) =>
+            setTreeChildren((prev) => new Map(prev).set(nodeUri, dirs)),
+          )
+          .catch(() =>
+            setTreeChildren((prev) => new Map(prev).set(nodeUri, [])),
+          );
+      }
+    },
+    [fetchChildDirs, treeChildren],
+  );
+
   const [, setCacheVersion] = useState(0);
 
   const generationRef = useRef(0);
@@ -456,7 +582,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
     async (generation: number) => {
       const { meta: nextMeta, requestId } = await explorerClient.snapshotOpen({
         uri,
-        viewId,
+        // Per-directory snapshot identity: navigating away and back must
+        // not let the engine replace the cached snapshot (EXP-04/06).
+        viewId: `${viewId}\n${uri}`,
         generation,
         locale,
       });
@@ -465,9 +593,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         void explorerClient.snapshotClose(nextMeta.snapshot_id).catch(() => {});
         return;
       }
-      if (snapshotIdRef.current && snapshotIdRef.current !== nextMeta.snapshot_id) {
-        void explorerClient.snapshotClose(snapshotIdRef.current).catch(() => {});
-      }
+      // The previous directory's snapshot stays alive in the session
+      // cache for back/forward restore; eviction closes it.
       snapshotIdRef.current = nextMeta.snapshot_id;
       cacheRef.current.clear();
       inflightRef.current.clear();
@@ -498,6 +625,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
   );
 
   const load = useCallback(async () => {
+    // External activation (locate/return-to-source/open) of a different
+    // directory counts as a new navigation, still commit-on-success.
+    if (uri !== navCurrentUri(navHistoryRef.current) && navHistoryRef.current.pending?.uri !== uri) {
+      applyNavHistory(beginNavigation(navHistoryRef.current, uri));
+    }
     const generation = ++generationRef.current;
     setError(false);
     setBudgetNotice(false);
@@ -526,6 +658,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           takeExplorerSession(viewId, uri);
           if (valid) {
             await restoreSession(cached, generation);
+            applyNavHistory(commitPending(navHistoryRef.current, uri));
             return;
           }
           void explorerClient.snapshotClose(cached.snapshotId).catch(() => {});
@@ -533,6 +666,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         } else {
           takeExplorerSession(viewId, uri);
           await restoreSession(cached, generation);
+          applyNavHistory(commitPending(navHistoryRef.current, uri));
           // Async recheck: external revocation withdraws immediately.
           void revalidate(cached.snapshotId).then((valid) => {
             if (!valid && generation === generationRef.current) withdraw();
@@ -542,8 +676,21 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       }
       setLoading(true);
       await loadFresh(generation);
+      if (generation === generationRef.current) {
+        applyNavHistory(commitPending(navHistoryRef.current, uri));
+      }
     } catch {
       if (generation === generationRef.current) {
+        // Failed/cancelled navigation never swallows history: clear the
+        // pending target and return to the committed entry.
+        const history = navHistoryRef.current;
+        const wasPending = history.pending?.uri === uri;
+        applyNavHistory(failPending(history, uri));
+        if (wasPending && navCurrentUri(history) !== uri) {
+          setNavFailed(true);
+          onNavigate(viewId, navCurrentUri(history));
+          return;
+        }
         setError(true);
         setMeta(null);
         setViewTotal(0);
@@ -552,7 +699,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
     } finally {
       if (generation === generationRef.current) setLoading(false);
     }
-  }, [uri, viewId, fetchAuthorization, loadFresh, restoreSession, revalidate, withdraw]);
+  }, [uri, viewId, fetchAuthorization, loadFresh, restoreSession, revalidate, withdraw, applyNavHistory, onNavigate]);
 
   /** Refresh: revalidate authorization, then rescan fresh. */
   const refresh = useCallback(async () => {
@@ -730,7 +877,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         itemUri = resolved?.item?.uri ?? null;
       }
       if (!itemUri) return;
-      if (item.kind === 'directory' || item.kind === 'volume') onNavigate(viewId, itemUri);
+      if (item.kind === 'directory' || item.kind === 'volume') navigateRef.current(itemUri);
       else onOpenDocument(itemUri);
     },
     [onNavigate, onOpenDocument, viewId],
@@ -804,6 +951,23 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         void refresh();
         return true;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'l') {
+        setAddressOpen(true);
+        setAddressText('');
+        setAddressInvalid(false);
+        requestAnimationFrame(() => addressInputRef.current?.focus());
+        return true;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === 'ArrowLeft') { goBack(); return true; }
+        if (e.key === 'ArrowRight') { goForward(); return true; }
+        if (e.key === 'ArrowUp') {
+          const parent = parentDirectoryUri(uri);
+          if (parent) navigateRef.current(parent);
+          return true;
+        }
+        return false;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
         filterInputRef.current?.focus();
         filterInputRef.current?.select();
@@ -860,7 +1024,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
         }
         case 'Backspace': {
           const parent = parentDirectoryUri(uri);
-          if (parent) onNavigate(viewId, parent);
+          if (parent) navigateRef.current(parent);
           return true;
         }
         default:
@@ -871,7 +1035,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
       unregister();
       setActiveKeyMode(null);
     };
-  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh]);
+  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward]);
 
   useEffect(
     () =>
@@ -892,15 +1056,33 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           run: () => clearFilter(),
         },
         {
+          id: 'explorer.nav_back',
+          label: t('explorer.back'),
+          run: () => goBack(),
+        },
+        {
+          id: 'explorer.nav_forward',
+          label: t('explorer.forward'),
+          run: () => goForward(),
+        },
+        {
+          id: 'explorer.address',
+          label: t('explorer.address'),
+          run: () => {
+            setAddressOpen(true);
+            requestAnimationFrame(() => addressInputRef.current?.focus());
+          },
+        },
+        {
           id: 'explorer.up',
           label: t('explorer.up'),
           run: () => {
             const parent = parentDirectoryUri(uri);
-            if (parent) onNavigate(viewId, parent);
+            if (parent) navigateRef.current(parent);
           },
         },
       ]),
-    [viewId, uri, onNavigate, t, clearFilter],
+    [viewId, uri, onNavigate, t, clearFilter, goBack, goForward],
   );
 
   const continueScan = useCallback(async () => {
@@ -1027,52 +1209,147 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
     );
   }
 
+  const renderTreeNode = (nodeUri: string, label: string, depth: number): React.ReactNode => {
+    const expanded = treeExpanded.has(nodeUri);
+    const children = treeChildren.get(nodeUri);
+    return (
+      <div key={nodeUri} className="min-w-0">
+        <div
+          className="flex min-w-0 items-center gap-0.5"
+          style={{ paddingInlineStart: depth * 12 }}
+        >
+          <button
+            type="button"
+            aria-label={t(expanded ? 'explorer.collapse' : 'explorer.expand')}
+            aria-expanded={expanded}
+            data-testid={`explorer-tree-toggle-${nodeUri}`}
+            onClick={() => toggleTreeNode(nodeUri)}
+            className="shrink-0 rounded px-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)]"
+          >
+            {expanded ? '▾' : '▸'}
+          </button>
+          <button
+            type="button"
+            title={label}
+            aria-current={nodeUri === uri ? 'page' : undefined}
+            onClick={() => navigate(nodeUri)}
+            className={`min-w-0 flex-1 truncate rounded px-1.5 py-1 text-start hover:bg-[var(--ov-surface-hover)] ${
+              nodeUri === uri ? 'bg-[var(--ov-accent-soft)]' : ''
+            }`}
+          >
+            {label}
+          </button>
+        </div>
+        {expanded &&
+          (children === undefined ? (
+            <div className="px-6 py-0.5 text-[var(--ov-muted)]">{t('explorer.loading')}</div>
+          ) : (
+            children.map((child) => renderTreeNode(child.uri, child.name, depth + 1))
+          ))}
+      </div>
+    );
+  };
+
+  /** Restricted address completion (EXP-04 re-review): native temporary
+   *  input still costs a new native control + IME/focus plumbing, so the
+   *  address field accepts only relative directory names under the
+   *  current canonical URI (`..` = logical parent). Absolute/drive/UNC/
+   *  backslash input is rejected; no bare OS path ever enters state,
+   *  IPC or logs — suggestions come from the bounded child listing. */
+  const submitAddress = () => {
+    const text = addressText.trim();
+    if (!text || text.includes('\\') || text.includes(':') || text.startsWith('/')) {
+      setAddressInvalid(true);
+      return;
+    }
+    let target: string | null = uri;
+    for (const segment of text.split('/')) {
+      if (!target) break;
+      if (segment === '' || segment === '.') continue;
+      if (segment === '..') target = parentDirectoryUri(target);
+      else target = `${target}${encodeURIComponent(segment)}/`;
+    }
+    if (!target) {
+      setAddressInvalid(true);
+      return;
+    }
+    setAddressOpen(false);
+    setAddressInvalid(false);
+    navigate(target);
+  };
+
+  const updateAddressSuggestions = (text: string) => {
+    const last = text.split('/').pop() ?? '';
+    if (!last || last === '..') {
+      setAddressSuggestions([]);
+      return;
+    }
+    void fetchChildDirs(uri)
+      .then((dirs) =>
+        setAddressSuggestions(
+          dirs.filter((d) => d.name.toLowerCase().startsWith(last.toLowerCase())).slice(0, 8),
+        ),
+      )
+      .catch(() => setAddressSuggestions([]));
+  };
+
   return (
     <div
       data-testid="explorer-view"
       data-restore-ms={restoreMs ?? undefined}
       className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+      onMouseDown={(e) => {
+        // Mouse side buttons: back / forward within this directory tab.
+        if (e.button === 3) { e.preventDefault(); goBack(); }
+        else if (e.button === 4) { e.preventDefault(); goForward(); }
+      }}
     >
       <nav
         aria-label={t('explorer.locations')}
         className="flex w-44 shrink-0 flex-col gap-0.5 overflow-y-auto border-e border-[var(--ov-border-subtle)] p-2 text-xs"
       >
         <div className="px-1 pb-1 font-medium text-[var(--ov-muted)]">{t('explorer.locations')}</div>
-        {locations.locations.map((loc) => (
-          <button
-            key={`${loc.kind}:${loc.uri}`}
-            type="button"
-            onClick={() => onNavigate(viewId, loc.uri)}
-            className="min-w-0 truncate rounded px-1.5 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
-          >
-            {t(`explorer.location_${loc.kind}`)}
-          </button>
-        ))}
+        {locations.locations.map((loc) =>
+          renderTreeNode(loc.uri, t(`explorer.location_${loc.kind}`), 0),
+        )}
         {locations.volumes.length > 0 && (
           <div className="px-1 pb-1 pt-2 font-medium text-[var(--ov-muted)]">
             {t('explorer.volumes')}
           </div>
         )}
-        {locations.volumes.map((vol) => (
-          <button
-            key={vol.uri}
-            type="button"
-            onClick={() => onNavigate(viewId, vol.uri)}
-            className="min-w-0 truncate rounded px-1.5 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
-          >
-            {vol.label || directoryDisplayName(vol.uri) || vol.uri}
-          </button>
-        ))}
+        {locations.volumes.map((vol) =>
+          renderTreeNode(vol.uri, vol.label || directoryDisplayName(vol.uri) || vol.uri, 0),
+        )}
       </nav>
 
       <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5 text-xs">
+        <div className="relative flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5 text-xs">
+          <button
+            type="button"
+            aria-label={t('explorer.back')}
+            title={t('explorer.back')}
+            disabled={!canGoBack(navHistory)}
+            onClick={goBack}
+            className="ov-btn-ghost shrink-0 disabled:opacity-40"
+          >
+            ←
+          </button>
+          <button
+            type="button"
+            aria-label={t('explorer.forward')}
+            title={t('explorer.forward')}
+            disabled={!canGoForward(navHistory)}
+            onClick={goForward}
+            className="ov-btn-ghost shrink-0 disabled:opacity-40"
+          >
+            →
+          </button>
           <button
             type="button"
             aria-label={t('explorer.up')}
             title={t('explorer.up')}
             disabled={!parent}
-            onClick={() => parent && onNavigate(viewId, parent)}
+            onClick={() => parent && navigate(parent)}
             className="ov-btn-ghost shrink-0 disabled:opacity-40"
           >
             ↑
@@ -1084,11 +1361,34 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
                 <button
                   type="button"
                   title={crumb.label}
-                  onClick={() => onNavigate(viewId, crumb.uri)}
+                  onClick={() => navigate(crumb.uri)}
                   className="min-w-0 truncate rounded px-1 py-0.5 hover:bg-[var(--ov-surface-hover)]"
                 >
                   {crumb.label}
                 </button>
+                {parentDirectoryUri(crumb.uri) && (
+                  <button
+                    type="button"
+                    aria-label={t('explorer.siblings')}
+                    aria-haspopup="menu"
+                    aria-expanded={siblingMenu?.crumbUri === crumb.uri}
+                    data-testid={`explorer-siblings-${crumb.uri}`}
+                    onClick={() => {
+                      if (siblingMenu?.crumbUri === crumb.uri) {
+                        setSiblingMenu(null);
+                        return;
+                      }
+                      const crumbParent = parentDirectoryUri(crumb.uri);
+                      if (!crumbParent) return;
+                      void fetchChildDirs(crumbParent)
+                        .then((items) => setSiblingMenu({ crumbUri: crumb.uri, items }))
+                        .catch(() => setSiblingMenu({ crumbUri: crumb.uri, items: [] }));
+                    }}
+                    className="shrink-0 rounded px-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)]"
+                  >
+                    ▾
+                  </button>
+                )}
               </span>
             ))}
           </div>
@@ -1129,6 +1429,94 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument }
           )}
         </div>
 
+        {siblingMenu && (
+          <div
+            role="menu"
+            aria-label={t('explorer.siblings')}
+            data-testid="explorer-sibling-menu"
+            className="ov-popover absolute start-24 top-9 z-30 flex max-h-64 w-56 flex-col overflow-y-auto rounded-lg p-1 text-xs"
+          >
+            {siblingMenu.items.length === 0 ? (
+              <span className="px-2 py-1 text-[var(--ov-muted)]">{t('explorer.empty')}</span>
+            ) : (
+              siblingMenu.items.map((item) => (
+                <button
+                  key={item.uri}
+                  type="button"
+                  role="menuitem"
+                  title={item.name}
+                  onClick={() => navigate(item.uri)}
+                  className="min-w-0 truncate rounded px-2 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
+                >
+                  {item.name}
+                </button>
+              ))
+            )}
+          </div>
+        )}
+        {addressOpen && (
+          <div className="relative flex min-w-0 items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1 text-xs">
+            <label className="flex min-w-0 flex-1 items-center gap-1">
+              <span className="shrink-0 text-[var(--ov-muted)]">{t('explorer.address')}</span>
+              <input
+                ref={addressInputRef}
+                data-testid="explorer-address-input"
+                value={addressText}
+                placeholder={t('explorer.address_placeholder')}
+                aria-label={t('explorer.address')}
+                aria-invalid={addressInvalid || undefined}
+                onChange={(e) => {
+                  setAddressText(e.target.value);
+                  setAddressInvalid(false);
+                  updateAddressSuggestions(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') submitAddress();
+                  else if (e.key === 'Escape') setAddressOpen(false);
+                }}
+                className="min-w-0 flex-1 rounded border border-[var(--ov-border-subtle)] bg-transparent px-1.5 py-0.5 outline-none"
+              />
+            </label>
+            {addressInvalid && (
+              <span role="alert" className="shrink-0 text-[var(--ov-muted)]">
+                {t('explorer.address_invalid')}
+              </span>
+            )}
+            {addressSuggestions.length > 0 && (
+              <div
+                role="listbox"
+                aria-label={t('explorer.address')}
+                data-testid="explorer-address-suggestions"
+                className="ov-popover absolute start-16 top-full z-30 flex w-56 flex-col rounded-lg p-1"
+              >
+                {addressSuggestions.map((item) => (
+                  <button
+                    key={item.uri}
+                    type="button"
+                    role="option"
+                    aria-selected="false"
+                    title={item.name}
+                    onClick={() => {
+                      setAddressOpen(false);
+                      navigate(item.uri);
+                    }}
+                    className="min-w-0 truncate rounded px-2 py-1 text-start hover:bg-[var(--ov-surface-hover)]"
+                  >
+                    {item.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {navFailed && (
+          <div role="alert" className="flex items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
+            <span>{t('explorer.nav_failed')}</span>
+            <button type="button" onClick={() => setNavFailed(false)} className="ov-btn-ghost">
+              {t('explorer.filter_clear')}
+            </button>
+          </div>
+        )}
         {meta?.status === 'truncated' && (
           <div role="status" className="flex items-center gap-2 px-3 py-1 text-xs text-[var(--ov-muted)]">
             <span>{t('explorer.truncated', { count: meta.total_known })}</span>

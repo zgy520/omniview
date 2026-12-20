@@ -1506,6 +1506,15 @@
     "preview_large": "Fichier volumineux : aperçu non chargé automatiquement",
     "preview_load_anyway": "Charger l'aperçu",
     "preview_loading": "Chargement de l'aperçu…",
-    "showing": "{shown, number} sur {total, number} affichés"
+    "showing": "{shown, number} sur {total, number} affichés",
+    "address": "Aller à",
+    "address_invalid": "Seuls les noms de dossier relatifs sont pris en charge",
+    "address_placeholder": "Nom du sous-dossier, .. pour le parent",
+    "back": "Retour",
+    "collapse": "Réduire",
+    "expand": "Développer",
+    "forward": "Avancer",
+    "nav_failed": "Impossible d'ouvrir ce dossier ; position conservée",
+    "siblings": "Dossiers du même niveau"
   }
 }

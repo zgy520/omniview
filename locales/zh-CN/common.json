@@ -1506,6 +1506,15 @@
     "preview_large": "文件较大：未自动加载预览",
     "preview_load_anyway": "加载预览",
     "preview_loading": "正在加载预览…",
-    "showing": "显示 {shown, number} / {total, number} 项"
+    "showing": "显示 {shown, number} / {total, number} 项",
+    "address": "定位",
+    "address_invalid": "仅支持相对目录名",
+    "address_placeholder": "输入子目录名，.. 返回上级",
+    "back": "后退",
+    "collapse": "收起",
+    "expand": "展开",
+    "forward": "前进",
+    "nav_failed": "无法打开该目录，已保留原位置",
+    "siblings": "同级目录"
   }
 }

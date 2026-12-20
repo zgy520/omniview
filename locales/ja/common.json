@@ -1506,6 +1506,15 @@
     "preview_large": "大きなファイル：自動で読み込みません",
     "preview_load_anyway": "プレビューを読み込む",
     "preview_loading": "プレビューを読み込み中…",
-    "showing": "{total, number} 件中 {shown, number} 件を表示"
+    "showing": "{total, number} 件中 {shown, number} 件を表示",
+    "address": "移動",
+    "address_invalid": "相対フォルダー名のみ対応",
+    "address_placeholder": "サブフォルダー名を入力、.. で親へ",
+    "back": "戻る",
+    "collapse": "折りたたむ",
+    "expand": "展開",
+    "forward": "進む",
+    "nav_failed": "そのフォルダーを開けませんでした。元の場所を保持しています",
+    "siblings": "同じ階層のフォルダー"
   }
 }

@@ -1506,6 +1506,15 @@
     "preview_large": "큰 파일: 자동으로 불러오지 않음",
     "preview_load_anyway": "미리 보기 불러오기",
     "preview_loading": "미리 보기 불러오는 중…",
-    "showing": "{total, number}개 중 {shown, number}개 표시"
+    "showing": "{total, number}개 중 {shown, number}개 표시",
+    "address": "이동",
+    "address_invalid": "상대 폴더 이름만 지원",
+    "address_placeholder": "하위 폴더 이름 입력, ..는 상위",
+    "back": "뒤로",
+    "collapse": "접기",
+    "expand": "펼치기",
+    "forward": "앞으로",
+    "nav_failed": "해당 폴더를 열 수 없어 원래 위치를 유지했습니다",
+    "siblings": "같은 수준 폴더"
   }
 }

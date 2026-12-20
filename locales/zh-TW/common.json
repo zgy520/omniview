@@ -1506,6 +1506,15 @@
     "preview_large": "檔案較大：未自動載入預覽",
     "preview_load_anyway": "載入預覽",
     "preview_loading": "正在載入預覽…",
-    "showing": "顯示 {shown, number} / {total, number} 項"
+    "showing": "顯示 {shown, number} / {total, number} 項",
+    "address": "定位",
+    "address_invalid": "僅支援相對目錄名",
+    "address_placeholder": "輸入子目錄名，.. 返回上層",
+    "back": "返回",
+    "collapse": "收起",
+    "expand": "展開",
+    "forward": "前進",
+    "nav_failed": "無法開啟該目錄，已保留原位置",
+    "siblings": "同層目錄"
   }
 }
