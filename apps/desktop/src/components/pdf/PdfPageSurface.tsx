@@ -28,7 +28,7 @@ import {
   PDF_LOW_FALLBACK_QUEUE_THRESHOLD,
   computeCropRenderScale,
   computeFullPageRenderScale,
-  getDevicePixelRatioSafe,
+  useDevicePixelRatio,
   getRotatedPageCssSize,
   normalizeRotation,
   shouldUseCropRendering,
@@ -162,7 +162,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
     [paperTone, theme],
   );
 
-  const dpr = getDevicePixelRatioSafe();
+  const dpr = useDevicePixelRatio();
   const fullScale = computeFullPageRenderScale(zoom, dpr);
   const needsCrop = shouldUseCropRendering(metric, zoom, rotation, dpr);
   const cropScale = needsCrop ? computeCropRenderScale(zoom, dpr) : 0;

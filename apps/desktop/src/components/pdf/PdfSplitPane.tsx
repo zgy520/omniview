@@ -8,7 +8,7 @@ import { PdfPageSurface } from './PdfPageSurface';
 import {
   clampAuxiliaryPdfZoom,
   computeNormalizedViewportCrop,
-  getDevicePixelRatioSafe,
+  useDevicePixelRatio,
   getRotatedPageCssSize,
   getRotatedPagePts,
   PDF_CSS_PT_SCALE,
@@ -56,6 +56,7 @@ export function PdfSplitPane({
   const { t, i18n } = useTranslation('common');
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useState<number>(1.0);
+  const dpr = useDevicePixelRatio();
   const [fitWidth, setFitWidth] = useState<boolean>(true);
   const [viewportBox, setViewportBox] = useState<ViewportBox>({
     scrollLeft: 0,
@@ -116,7 +117,6 @@ export function PdfSplitPane({
 
   if (!metric) return null;
 
-  const dpr = getDevicePixelRatioSafe();
   const { widthPx: fullW, heightPx: fullH } = getRotatedPageCssSize(metric, computedZoom, rotation);
   const rotatedTrim = contentBox ? transformRectForRotation(contentBox, rotation) : null;
   const outerW = rotatedTrim ? Math.max(120, Math.round(fullW * rotatedTrim.w)) : fullW;

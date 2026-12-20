@@ -5302,6 +5302,54 @@ while True:
     }
 
     #[test]
+    fn dpr_scale_switch_uses_distinct_keys_and_stays_within_budget() {
+        // PDF-05 synthetic cache-layer load (no pdfium): the same page at
+        // DPR 1 (scale 1.5) and DPR 2 (scale 2.75) must not alias, returning
+        // to DPR 1 must hit the retained entry, and total encoded bytes must
+        // never exceed the global budget however many scales accumulate.
+        let cache = GlobalPdfRenderCache::new(100);
+        let key = |page: u32, scale: f32| GlobalRenderKey {
+            session_id: 9,
+            key: PdfViewerSession::build_render_key_with_page_dims(
+                PdfRenderRequest {
+                    page_index: page,
+                    scale,
+                    rotation_deg: 0,
+                    crop: None,
+                    priority: RenderPriority::High,
+                    lossless: false,
+                },
+                Some(842.0),
+            ),
+        };
+        let renders = std::sync::atomic::AtomicUsize::new(0);
+        let render = |cache: &GlobalPdfRenderCache, page: u32, scale: f32, len: usize| {
+            cache
+                .get_or_render_with(key(page, scale), true, &CancelToken::new(), || {
+                    renders.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok((vec![7u8; len], "image/png"))
+                })
+                .expect("render")
+        };
+        render(&cache, 0, 1.5, 40);
+        render(&cache, 0, 2.75, 40);
+        assert_eq!(renders.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Cross back to DPR 1: retained entry hits, no re-render.
+        render(&cache, 0, 1.5, 40);
+        assert_eq!(renders.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Accumulating more pages/scales evicts LRU instead of growing past budget.
+        for page in 1..8 {
+            render(&cache, page, 2.75, 40);
+            assert!(cache.total_bytes() <= 100, "budget exceeded");
+        }
+        // A single entry larger than the whole budget is served but not retained.
+        let (bytes, _) = render(&cache, 99, 8.0, 500);
+        assert_eq!(bytes.len(), 500);
+        assert!(cache.get(key(99, 8.0)).is_none());
+        assert!(cache.total_bytes() <= 100);
+    }
+
+    #[test]
     fn pdf_prefetch_dispatches_via_work_scheduler_and_purges_on_doc_tier_cancel() {
         use omniview_core::{WorkPriority, WorkScheduler};
 

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { PdfPageMetric, PdfRenderCrop } from '../../types/engine';
 
 /** Standard CSS 96 DPI / PDF 72 pt ratio. */
@@ -97,6 +98,42 @@ export function getDevicePixelRatioSafe(): number {
   return Math.min(3, Math.max(1, raw));
 }
 
+/**
+ * Reactive DPR (PDF-05): moving the window across monitors with different
+ * scaling can leave the CSS viewport size unchanged, so a plain render-time
+ * `devicePixelRatio` read never re-renders and the page stays at the old
+ * monitor's bitmap scale (blurry after 1x→2x, wasteful after 2x→1x).
+ * Subscribe to resolution media-query changes (re-armed after each change,
+ * since the query pins the current ratio) plus window resize as a fallback.
+ */
+export function useDevicePixelRatio(): number {
+  const [dpr, setDpr] = useState<number>(() => getDevicePixelRatioSafe());
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    let mq: MediaQueryList | null = null;
+    const update = () => setDpr(getDevicePixelRatioSafe());
+    const onChange = () => {
+      update();
+      subscribe();
+    };
+    const subscribe = () => {
+      if (mq) mq.removeEventListener?.('change', onChange);
+      mq = null;
+      if (typeof window.matchMedia !== 'function') return;
+      mq = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      mq.addEventListener?.('change', onChange);
+    };
+    update();
+    subscribe();
+    window.addEventListener('resize', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      if (mq) mq.removeEventListener?.('change', onChange);
+    };
+  }, []);
+  return dpr;
+}
+
 export function shouldUseCropRendering(
   metric: PdfPageMetric,
   zoom: number,
@@ -125,7 +162,13 @@ export function computeFullPageRenderScale(zoom: number, dpr: number): number {
 
 export function computeCropRenderScale(zoom: number, dpr: number): number {
   const target = zoom * PDF_CSS_PT_SCALE * dpr;
-  return quantizeRenderScale(target, 2.5, 8.0);
+  // PDF-05: no 2.5x floor. Crop mode also triggers for oversized pages
+  // (engineering drawings) at low zoom, where a 2.5x floor oversampled
+  // 1.88x linearly (3.5x pixels) versus the physical display size and
+  // evicted body pages from the render cache. The ceil-quantized target
+  // already covers the physical pixels; the 8x cap bounds 600% / DPR 2
+  // (target 16x) to a deliberate 0.5x-linear undersample.
+  return quantizeRenderScale(target, 0.75, 8.0);
 }
 
 /**

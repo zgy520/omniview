@@ -35,7 +35,7 @@ import {
   computeFullPageRenderScale,
   computeNormalizedViewportCrop,
   computeRegionCopyPlan,
-  getDevicePixelRatioSafe,
+  useDevicePixelRatio,
   getRotatedPageCssSize,
   getRotatedPagePts,
   normalizeRotation,
@@ -428,6 +428,7 @@ export function PdfViewer({
         : 1.0),
   );
   const [rotation, setRotation] = useState<PdfRotation>(normalizeRotation(savedView?.rotation));
+  const dpr = useDevicePixelRatio();
   const [layout, setLayout] = useState<PdfLayoutMode>(savedView?.layout ?? 'continuous');
   const [sidebar, setSidebar] = useState<PdfSidebarMode>(savedView?.sidebar ?? 'none');
   const [sidebarWidth, setSidebarWidth] = useState<number>(256);
@@ -1651,7 +1652,6 @@ export function PdfViewer({
     // In high-zoom crop mode, cap full-page speculative prefetch to the immediate next page
     // so crop rendering bandwidth is not starved.
     const candidates = zoom > 2.5 ? rawCandidates.slice(0, 1) : rawCandidates;
-    const dpr = getDevicePixelRatioSafe();
     const scale = computeFullPageRenderScale(zoom, dpr);
     let cancelled = false;
     let timer = 0;
@@ -1684,6 +1684,7 @@ export function PdfViewer({
     isSpreadLayout,
     spreadRows,
     pdfLosslessRender,
+    dpr,
   ]);
 
   const rotateBy = useCallback((deltaDeg: number) => {
@@ -2444,7 +2445,6 @@ export function PdfViewer({
   const activeChapterTitle =
     activeOutlineIdx >= 0 ? info.outline[activeOutlineIdx]?.title?.trim() ?? null : null;
 
-  const dpr = getDevicePixelRatioSafe();
   const nextCropContextKey = `${tab.doc_id}|${zoom}|${rotation}|${layout}|${trimMargins}`;
   if (cropContextKeyRef.current !== nextCropContextKey) {
     cropContextKeyRef.current = nextCropContextKey;

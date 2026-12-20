@@ -23,6 +23,8 @@ import {
   isPdfFastScrolling,
   recordPdfScrollSample,
   shouldReuseViewportCrop,
+  shouldUseCropRendering,
+  useDevicePixelRatio,
   stepPdfZoom,
   transformRectForRotation,
 } from '../components/pdf/pdfGeometry';
@@ -2619,6 +2621,54 @@ describe('PdfViewer component', () => {
       expect(screen.getByTestId('pdf-search-status')).toHaveTextContent('1 / 2');
     } finally {
       useAppStore.getState().setTocSide('left');
+    }
+  });
+
+  it('PDF-05: DPR-adaptive scales cover physical pixels without crop-floor oversampling, and DPR changes re-render', () => {
+    const a1 = { page_index: 0, width_pt: 2384, height_pt: 1684, label: null } as PdfPageMetric;
+    // Oversized engineering page enters crop mode at low zoom...
+    expect(shouldUseCropRendering(a1, 1, 0, 1)).toBe(true);
+    expect(shouldUseCropRendering(a1, 0.5, 0, 2)).toBe(true);
+    // ...but the crop scale now tracks physical pixels (target 1.33 -> 1.5),
+    // not the old 2.5 floor (1.88x linear / 3.5x pixel oversampling).
+    expect(computeCropRenderScale(1, 1)).toBe(1.5);
+    expect(computeCropRenderScale(0.5, 2)).toBe(1.5);
+    expect(computeCropRenderScale(1.5, 1)).toBe(2);
+    // DPR 1 vs 2 at 100% zoom: distinct quantized scales (distinct cache keys).
+    expect(computeFullPageRenderScale(1, 1)).toBe(1.5);
+    expect(computeFullPageRenderScale(1, 2)).toBe(2.75);
+    // 600% is capped at 8x even on DPR 2 (target 16x): bounded tile memory.
+    expect(computeCropRenderScale(6, 1)).toBe(8);
+    expect(computeCropRenderScale(6, 2)).toBe(8);
+
+    // Cross-monitor DPR change must re-render even at unchanged CSS size.
+    const listeners = new Set<() => void>();
+    const originalDpr = window.devicePixelRatio;
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+    window.matchMedia = ((query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+      removeEventListener: (_: string, cb: () => void) => listeners.delete(cb),
+    })) as unknown as typeof window.matchMedia;
+    function DprProbe() {
+      return <div data-testid="dpr-probe">{useDevicePixelRatio()}</div>;
+    }
+    try {
+      render(<DprProbe />);
+      expect(screen.getByTestId('dpr-probe')).toHaveTextContent('1');
+      Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+      act(() => {
+        [...listeners].forEach((cb) => cb());
+      });
+      expect(screen.getByTestId('dpr-probe')).toHaveTextContent('2');
+    } finally {
+      Object.defineProperty(window, 'devicePixelRatio', {
+        value: originalDpr,
+        configurable: true,
+      });
+      window.matchMedia = originalMatchMedia;
     }
   });
 
