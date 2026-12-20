@@ -34,6 +34,7 @@ interface JsonTreeViewProps {
   loading: boolean;
   tooLarge: boolean;
   fontSize: number;
+  contentRevision?: number;
   onSwitchToSource: () => void;
   onJumpToSourceLine?: (zeroBasedLine: number) => void;
   fileActions?: ViewerFileContextActions;
@@ -158,6 +159,7 @@ export function JsonTreeView({
   loading,
   tooLarge,
   fontSize,
+  contentRevision,
   onSwitchToSource,
   onJumpToSourceLine,
   fileActions,
@@ -551,6 +553,7 @@ export function JsonTreeView({
         docId={docId}
         fileSize={fileSize}
         fontSize={fontSize}
+        contentRevision={contentRevision}
         onSwitchToSource={onSwitchToSource}
       />
     );

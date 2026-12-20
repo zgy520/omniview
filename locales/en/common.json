@@ -595,6 +595,7 @@
     "json_search_no_results": "No matching keys or values",
     "json_search_count": "{count} match(es)",
     "json_search_truncated": "Showing first 500 hits",
+    "json_search_cancelled": "Search cancelled",
     "json_search_in_key": "Key",
     "json_search_in_value": "Val",
     "print_line_truncated_note": "Very long lines were truncated at {count} characters per line for printing."

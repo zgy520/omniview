@@ -595,6 +595,7 @@
     "json_search_no_results": "Aucune clé ou valeur correspondante",
     "json_search_count": "{count} résultat(s)",
     "json_search_truncated": "500 premiers résultats affichés",
+    "json_search_cancelled": "Recherche annulée",
     "json_search_in_key": "Clé",
     "json_search_in_value": "Val.",
     "print_line_truncated_note": "Les lignes très longues ont été tronquées à {count} caractères par ligne pour l’impression."

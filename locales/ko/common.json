@@ -595,6 +595,7 @@
     "json_search_no_results": "일치하는 키 또는 값이 없습니다",
     "json_search_count": "{count}건 일치",
     "json_search_truncated": "처음 500건만 표시",
+    "json_search_cancelled": "검색이 취소되었습니다",
     "json_search_in_key": "키",
     "json_search_in_value": "값",
     "print_line_truncated_note": "매우 긴 줄은 인쇄를 위해 한 줄당 {count}자에서 잘렸습니다."

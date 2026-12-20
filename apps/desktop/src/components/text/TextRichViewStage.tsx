@@ -165,6 +165,7 @@ function renderRichView({
           loading={jsonLoading}
           tooLarge={jsonTooLarge}
           fontSize={fontSize}
+          contentRevision={markdownRevision}
           onSwitchToSource={onSwitchToSource}
           onJumpToSourceLine={onJumpToSourceLine}
           fileActions={fileActions}

@@ -595,6 +595,7 @@
     "json_search_no_results": "未找到匹配的键或值",
     "json_search_count": "共 {count} 处匹配",
     "json_search_truncated": "仅显示前 500 条结果",
+    "json_search_cancelled": "搜索已取消",
     "json_search_in_key": "键",
     "json_search_in_value": "值",
     "print_line_truncated_note": "检测到超长单行，打印内容已按每行最多 {count} 个字符截断。"

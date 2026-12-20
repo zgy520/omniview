@@ -595,6 +595,7 @@
     "json_search_no_results": "Keine passenden Schlüssel oder Werte",
     "json_search_count": "{count} Treffer",
     "json_search_truncated": "Erste 500 Treffer angezeigt",
+    "json_search_cancelled": "Suche abgebrochen",
     "json_search_in_key": "Key",
     "json_search_in_value": "Wert",
     "print_line_truncated_note": "Sehr lange Zeilen wurden für den Druck auf {count} Zeichen pro Zeile gekürzt."

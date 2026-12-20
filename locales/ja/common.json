@@ -595,6 +595,7 @@
     "json_search_no_results": "一致するキーまたは値はありません",
     "json_search_count": "{count} 件一致",
     "json_search_truncated": "最初の 500 件を表示",
+    "json_search_cancelled": "検索をキャンセルしました",
     "json_search_in_key": "キー",
     "json_search_in_value": "値",
     "print_line_truncated_note": "非常に長い行は印刷のため 1 行あたり {count} 文字で切り詰められました。"
