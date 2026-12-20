@@ -8,6 +8,7 @@ import type {
   EpubFontFamily,
   EpubFontWeight,
   EpubMeasureWidth,
+  EpubParagraphIndent,
   EpubParagraphSpacing,
   EpubStyleMode,
   EpubTextAlign,
@@ -17,7 +18,7 @@ import { applyEpubThemeContrastGuard } from './epubContrast';
 import { isElementNode } from './epubDom';
 import { formatInteger } from './epubFormat';
 import { EpubFrame } from './EpubFrame';
-import { computeFontStack, computeMeasureMaxWidth } from './epubPagination';
+import { computeFontStack, computeMeasureMaxWidth, epubReaderTextAttrs } from './epubPagination';
 import { wrapEpubChapterHtml } from './epubRoot';
 import { resolveBookLayout } from './epubWritingMode';
 
@@ -36,6 +37,9 @@ export interface EpubSplitPaneProps {
   paragraphSpacing: EpubParagraphSpacing;
   fontWeight: EpubFontWeight;
   hyphens?: boolean;
+  letterSpacing?: number;
+  wordSpacing?: number;
+  paragraphIndent?: EpubParagraphIndent;
   measureWidth?: EpubMeasureWidth;
   padPx?: number;
   showRuby?: boolean;
@@ -61,6 +65,9 @@ export function EpubSplitPane({
   paragraphSpacing,
   fontWeight,
   hyphens = false,
+  letterSpacing = 0,
+  wordSpacing = 0,
+  paragraphIndent = 'publisher',
   measureWidth = 'normal',
   padPx = 20,
   showRuby = true,
@@ -242,6 +249,7 @@ export function EpubSplitPane({
           ref={stageRef}
           data-testid="epub-split-stage"
           className="ov-epub-stage ov-epub-split-stage overflow-y-auto overflow-x-hidden"
+          style={{ padding: 0 }}
         >
           {splitChapter && (
             <article
@@ -249,12 +257,18 @@ export function EpubSplitPane({
               data-testid="epub-split-article"
               lang={book.language || undefined}
               data-ov-dir={contentDir}
-              data-ov-align={textAlign}
-              data-ov-hyphens={hyphens ? 'auto' : 'manual'}
-              data-ov-measure={measureWidth}
-              data-ov-spacing={paragraphSpacing}
-              data-ov-weight={fontWeight}
-              data-ov-ruby={showRuby ? undefined : 'hidden'}
+              {...epubReaderTextAttrs({
+                fontStack,
+                textAlign,
+                hyphens,
+                measureWidth,
+                paragraphSpacing,
+                fontWeight,
+                showRuby,
+                letterSpacing,
+                wordSpacing,
+                paragraphIndent,
+              })}
               onClick={(e) => {
                 const anchor = isElementNode(e.target) ? e.target.closest('a') : null;
                 if (!anchor) return;
@@ -274,8 +288,6 @@ export function EpubSplitPane({
                 }
               }}
               className={`ov-epub-content ${publisherClass}`}
-              data-ov-reflow=""
-              data-ov-font={fontStack ? 'override' : undefined}
               style={
                 {
                   fontSize: `${fontSize}px`,
@@ -284,8 +296,11 @@ export function EpubSplitPane({
                   maxWidth: computeMeasureMaxWidth(measureWidth) ?? 'none',
                   marginInline: 'auto',
                   paddingInline: `${padPx}px`,
+                  paddingBlock: `${padPx}px`,
                   '--ov-epub-fs': `${fontSize}px`,
                   '--ov-epub-lh': `${lineHeight}`,
+                  '--ov-epub-ls': `${letterSpacing}em`,
+                  '--ov-epub-ws': `${wordSpacing}em`,
                   ...(fontStack ? { '--ov-epub-font': fontStack } : {}),
                 } as CSSProperties
               }

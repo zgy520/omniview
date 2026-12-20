@@ -16,6 +16,7 @@ import {
   computeFontStack,
   computeMeasureMaxWidth,
   computePaginatedColumnHeight,
+  epubReaderTextAttrs,
 } from './epubPagination';
 import { wrapEpubChapterHtml } from './epubRoot';
 import type { EpubLoadChapter, EpubLoadError } from './useEpubChapterLoader';
@@ -110,6 +111,9 @@ export function EpubChapterStage({
     measureWidth,
     paragraphSpacing,
     fontWeight,
+    letterSpacing,
+    wordSpacing,
+    paragraphIndent,
     footnoteDisplay,
     showRuby,
     textDirection,
@@ -122,23 +126,27 @@ export function EpubChapterStage({
   const publisherClass = styleMode === 'publisher' ? 'ov-epub-publisher' : '';
   const frameTitle = chapter?.title || t('epub_viewer.book_frame');
   // Reader settings consumed by the `ov-epub-reader` layer (epubReader.css) on reflowable articles.
-  const readerTextAttrs: Record<`data-${string}`, string | undefined> = {
-    'data-ov-reflow': '',
-    'data-ov-font': fontStack ? 'override' : undefined,
-    'data-ov-footnotes': footnoteDisplay,
-    'data-ov-align': textAlign,
-    'data-ov-hyphens': hyphens ? 'auto' : 'manual',
-    'data-ov-measure': measureWidth,
-    'data-ov-spacing': paragraphSpacing,
-    'data-ov-weight': fontWeight,
-    'data-ov-ruby': showRuby ? undefined : 'hidden',
-  };
+  const readerTextAttrs = epubReaderTextAttrs({
+    fontStack,
+    footnoteDisplay,
+    textAlign,
+    hyphens,
+    measureWidth,
+    paragraphSpacing,
+    fontWeight,
+    showRuby,
+    letterSpacing,
+    wordSpacing,
+    paragraphIndent,
+  });
   const readerTextStyle: ArticleStyle = {
     fontSize: `${fontSize}px`,
     lineHeight: `${lineHeight}`,
     fontFamily: fontStack,
     '--ov-epub-fs': `${fontSize}px`,
     '--ov-epub-lh': `${lineHeight}`,
+    '--ov-epub-ls': `${letterSpacing}em`,
+    '--ov-epub-ws': `${wordSpacing}em`,
     ...(fontStack ? { '--ov-epub-font': fontStack } : {}),
   };
   // Right-to-left text in horizontal layouts; page order stays left-to-right for now.
@@ -396,6 +404,7 @@ export function EpubChapterStage({
                 ? {
                     maxWidth: computeMeasureMaxWidth(measureWidth) ?? 'none',
                     paddingBlock: `${padPx}px`,
+                    paddingInline: `${padPx}px`,
                   }
                 : isPaginated
                   ? { padding: 0 }

@@ -8,11 +8,19 @@ import {
   type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { EpubChapterRoot } from '../../types/epub';
+import type {
+  EpubChapterRoot,
+  EpubFontFamily,
+  EpubFontWeight,
+  EpubParagraphIndent,
+  EpubParagraphSpacing,
+  EpubTextAlign,
+} from '../../types/epub';
 import { toTopClientRect } from '../../utils/frameGeometry';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { EpubFrame } from './EpubFrame';
 import { isElementNode } from './epubDom';
+import { computeFontStack, epubReaderTextAttrs } from './epubPagination';
 import { wrapEpubChapterHtml } from './epubRoot';
 
 export interface EpubAnchorRect {
@@ -48,6 +56,15 @@ interface EpubFootnotePopoverProps {
   boundsRef: RefObject<HTMLElement | null>;
   /** Current main reader font size, used to scale pop-up note text proportionally. */
   readerFontSize?: number;
+  /** Reader typography the note follows (EPUB-06), like the split pane. */
+  readerLineHeight?: number;
+  readerFontFamily?: EpubFontFamily;
+  readerTextAlign?: EpubTextAlign;
+  readerParagraphSpacing?: EpubParagraphSpacing;
+  readerFontWeight?: EpubFontWeight;
+  readerLetterSpacing?: number;
+  readerWordSpacing?: number;
+  readerParagraphIndent?: EpubParagraphIndent;
   onJumpToSource: () => void;
   onOpenInSplit?: () => void;
   onNavigateLink?: (href: string, anchorEl: HTMLAnchorElement) => void;
@@ -71,7 +88,7 @@ const ANCHOR_GAP_PX = 6;
 const MAX_NOTE_HEIGHT_PX = 192;
 /** Text size inside the pop-up; publisher sizes are scaled from it like in the reader. */
 const NOTE_FONT_SIZE_PX = 13;
-const NOTE_LINE_HEIGHT = 1.625;
+const NOTE_LINE_HEIGHT = 1.625; // fallback when no reader line height is passed
 
 /** Rect of `el` in the app's viewport, also for elements inside a book frame. */
 export function rectOfElement(el: Element): EpubAnchorRect {
@@ -83,6 +100,14 @@ export function EpubFootnotePopover({
   footnote,
   boundsRef,
   readerFontSize = 17,
+  readerLineHeight,
+  readerFontFamily = 'publisher',
+  readerTextAlign = 'auto',
+  readerParagraphSpacing = 'normal',
+  readerFontWeight = 'normal',
+  readerLetterSpacing = 0,
+  readerWordSpacing = 0,
+  readerParagraphIndent = 'publisher',
   onJumpToSource,
   onOpenInSplit,
   onNavigateLink,
@@ -165,6 +190,8 @@ export function EpubFootnotePopover({
   }, [footnote]);
 
   const isXref = footnote.mode === 'xref';
+  const noteLineHeight = readerLineHeight ?? NOTE_LINE_HEIGHT;
+  const noteFontStack = computeFontStack(readerFontFamily);
   const noteFontSize = Math.max(
     12,
     Math.min(18, Math.round(readerFontSize * 0.82) || NOTE_FONT_SIZE_PX),
@@ -245,13 +272,27 @@ export function EpubFootnotePopover({
       >
         <div
           className="ov-epub-content ov-epub-publisher"
-          data-ov-reflow=""
+          {...epubReaderTextAttrs({
+            fontStack: noteFontStack,
+            textAlign: readerTextAlign,
+            hyphens: false,
+            measureWidth: 'normal',
+            paragraphSpacing: readerParagraphSpacing,
+            fontWeight: readerFontWeight,
+            letterSpacing: readerLetterSpacing,
+            wordSpacing: readerWordSpacing,
+            paragraphIndent: readerParagraphIndent,
+          })}
           style={
             {
               fontSize: `${noteFontSize}px`,
-              lineHeight: `${NOTE_LINE_HEIGHT}`,
+              lineHeight: `${noteLineHeight}`,
+              fontFamily: noteFontStack,
               '--ov-epub-fs': `${noteFontSize}px`,
-              '--ov-epub-lh': `${NOTE_LINE_HEIGHT}`,
+              '--ov-epub-lh': `${noteLineHeight}`,
+              '--ov-epub-ls': `${readerLetterSpacing}em`,
+              '--ov-epub-ws': `${readerWordSpacing}em`,
+              ...(noteFontStack ? { '--ov-epub-font': noteFontStack } : {}),
             } as Record<string, string>
           }
           onClick={(e: MouseEvent<HTMLDivElement>) => {

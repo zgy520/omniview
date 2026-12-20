@@ -10,6 +10,7 @@ import type {
   EpubFootnoteDisplay,
   EpubLayoutMode,
   EpubMeasureWidth,
+  EpubParagraphIndent,
   EpubParagraphSpacing,
   EpubStyleMode,
   EpubTabViewState,
@@ -21,9 +22,10 @@ import type {
   EpubWritingModeSource,
 } from '../../types/engine';
 import {
+  clampLineHeight,
+  clampMarginPx,
   DEFAULT_EPUB_FONT_SIZE,
-  LINE_HEIGHTS,
-  MARGIN_VALUES,
+  marginLevelForPx,
   parsePersistedEpubState,
 } from './epubPagination';
 
@@ -68,12 +70,15 @@ export function useEpubViewState(tab: DocOpenResponse) {
   const [fontSize, setFontSize] = useState<number>(savedView?.fontSize ?? DEFAULT_EPUB_FONT_SIZE);
   const fontSizeRef = useRef<number>(fontSize);
   fontSizeRef.current = fontSize;
-  const [lineHeightIdx, setLineHeightIdx] = useState<number>(() => {
-    if (!savedView) return 1;
-    const idx = LINE_HEIGHTS.findIndex((v) => Math.abs(v - savedView.lineHeight) < 0.05);
-    return idx >= 0 ? idx : 1;
-  });
-  const [marginLevel, setMarginLevel] = useState<number>(savedView?.marginLevel ?? 1);
+  const [lineHeight, setLineHeight] = useState<number>(
+    clampLineHeight(savedView?.lineHeight ?? 1.75),
+  );
+  const [marginPx, setMarginPx] = useState<number>(clampMarginPx(savedView?.marginPx ?? 40));
+  const [letterSpacing, setLetterSpacing] = useState<number>(savedView?.letterSpacing ?? 0);
+  const [wordSpacing, setWordSpacing] = useState<number>(savedView?.wordSpacing ?? 0);
+  const [paragraphIndent, setParagraphIndent] = useState<EpubParagraphIndent>(
+    savedView?.paragraphIndent ?? 'publisher',
+  );
   const [fontFamily, setFontFamily] = useState<EpubFontFamily>(
     savedView?.fontFamily ?? 'publisher',
   );
@@ -146,9 +151,11 @@ export function useEpubViewState(tab: DocOpenResponse) {
         if (!def) return;
         setLayout(def.layout);
         setFontSize(def.fontSize);
-        const lhIdx = LINE_HEIGHTS.findIndex((v) => Math.abs(v - def.lineHeight) < 0.05);
-        if (lhIdx >= 0) setLineHeightIdx(lhIdx);
-        setMarginLevel(def.marginLevel);
+        setLineHeight(def.lineHeight);
+        setMarginPx(def.marginPx ?? 40);
+        setLetterSpacing(def.letterSpacing ?? 0);
+        setWordSpacing(def.wordSpacing ?? 0);
+        setParagraphIndent(def.paragraphIndent ?? 'publisher');
         setFontFamily(def.fontFamily);
         if (def.styleMode) setStyleMode(def.styleMode);
         if (def.textAlign) setTextAlign(def.textAlign);
@@ -179,8 +186,8 @@ export function useEpubViewState(tab: DocOpenResponse) {
   // Block progression for vertical layouts: `'rl'` (CJK default) or `'lr'`.
   const [verticalDirection, setVerticalDirection] = useState<EpubVerticalDirection>('rl');
 
-  const lineHeight = LINE_HEIGHTS[lineHeightIdx] ?? 1.75;
-  const padPx = MARGIN_VALUES[marginLevel] ?? 40;
+  const padPx = marginPx;
+  const marginLevel = marginLevelForPx(marginPx);
 
   function computeNextFxlZoom(prev: 'fit' | number, deltaDir: number): number {
     if (prev === 'fit') {
@@ -233,6 +240,10 @@ export function useEpubViewState(tab: DocOpenResponse) {
       fontSize,
       lineHeight,
       marginLevel,
+      marginPx,
+      letterSpacing,
+      wordSpacing,
+      paragraphIndent,
       fontFamily,
       styleMode,
       textAlign,
@@ -263,8 +274,11 @@ export function useEpubViewState(tab: DocOpenResponse) {
     markUserTouched();
     setLayout('scroll');
     applyFontSize(DEFAULT_EPUB_FONT_SIZE);
-    setLineHeightIdx(1);
-    setMarginLevel(1);
+    setLineHeight(1.75);
+    setMarginPx(40);
+    setLetterSpacing(0);
+    setWordSpacing(0);
+    setParagraphIndent('publisher');
     setFontFamily('publisher');
     setStyleMode('publisher');
     setTextAlign('auto');
@@ -296,11 +310,17 @@ export function useEpubViewState(tab: DocOpenResponse) {
     setFontSize,
     stepFontSize,
     applyFontSize,
-    lineHeightIdx,
-    setLineHeightIdx,
     lineHeight,
+    setLineHeight,
     marginLevel,
-    setMarginLevel,
+    marginPx,
+    setMarginPx,
+    letterSpacing,
+    setLetterSpacing,
+    wordSpacing,
+    setWordSpacing,
+    paragraphIndent,
+    setParagraphIndent,
     padPx,
     fontFamily,
     setFontFamily,

@@ -19,7 +19,7 @@ import {
   resolveActiveChapterFromOffsets,
 } from './epubContinuousWindow';
 import { wrapEpubChapterHtml } from './epubRoot';
-import { computeFontStack, computeMeasureMaxWidth } from './epubPagination';
+import { computeFontStack, computeMeasureMaxWidth, epubReaderTextAttrs } from './epubPagination';
 import type { EpubContentHandlers } from './useEpubContentInteractions';
 import type { EpubViewState } from './useEpubViewState';
 
@@ -228,7 +228,7 @@ function ContinuousBook({
     }
     return () => observers.forEach((o) => o.disconnect());
   }, [frameDocs, mountedWindow, chaptersByIndex, recordHeight,
-    view.fontSize, view.lineHeight, view.measureWidth, view.fontFamily, view.padPx, view.styleMode]);
+    view.fontSize, view.lineHeight, view.measureWidth, view.fontFamily, view.padPx, view.styleMode, view.letterSpacing, view.wordSpacing, view.paragraphIndent]);
 
   const slotBand = useCallback((idx: number) => {
     const stage = stageRef.current;
@@ -344,17 +344,19 @@ function ContinuousBook({
   const measureMax = computeMeasureMaxWidth(view.measureWidth);
   const publisherClass = view.styleMode === 'publisher' ? 'ov-epub-publisher' : '';
   const contentDir = view.textDirection === 'rtl' ? 'rtl' : undefined;
-  const readerTextAttrs: Record<`data-${string}`, string | undefined> = {
-    'data-ov-reflow': '',
-    'data-ov-font': fontStack ? 'override' : undefined,
-    'data-ov-footnotes': view.footnoteDisplay,
-    'data-ov-align': view.textAlign,
-    'data-ov-hyphens': view.hyphens ? 'auto' : 'manual',
-    'data-ov-measure': view.measureWidth,
-    'data-ov-spacing': view.paragraphSpacing,
-    'data-ov-weight': view.fontWeight,
-    'data-ov-ruby': view.showRuby ? undefined : 'hidden',
-  };
+  const readerTextAttrs = epubReaderTextAttrs({
+    fontStack,
+    footnoteDisplay: view.footnoteDisplay,
+    textAlign: view.textAlign,
+    hyphens: view.hyphens,
+    measureWidth: view.measureWidth,
+    paragraphSpacing: view.paragraphSpacing,
+    fontWeight: view.fontWeight,
+    showRuby: view.showRuby,
+    letterSpacing: view.letterSpacing,
+    wordSpacing: view.wordSpacing,
+    paragraphIndent: view.paragraphIndent,
+  });
 
   return (
     <div
@@ -437,8 +439,11 @@ function ContinuousBook({
                     fontFamily: fontStack,
                     maxWidth: measureMax ?? 'none',
                     paddingBlock: `${view.padPx}px`,
+                    paddingInline: `${view.padPx}px`,
                     '--ov-epub-fs': `${view.fontSize}px`,
                     '--ov-epub-lh': `${view.lineHeight}`,
+                    '--ov-epub-ls': `${view.letterSpacing}em`,
+                    '--ov-epub-ws': `${view.wordSpacing}em`,
                     ...(fontStack ? { '--ov-epub-font': fontStack } : {}),
                   } as ArticleStyle}
                   dangerouslySetInnerHTML={{

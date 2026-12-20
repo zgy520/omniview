@@ -8,6 +8,8 @@ export type EpubVerticalStepMode = 'page' | 'line';
 export type EpubBuiltInFontFamily = 'publisher' | 'serif' | 'sans' | 'system_sans' | 'mono';
 export type EpubFontFamily = EpubBuiltInFontFamily | `system:${string}`;
 export type EpubParagraphSpacing = 'compact' | 'normal' | 'relaxed';
+/** First-line indent: publisher's own, forced none, or forced 2em. */
+export type EpubParagraphIndent = 'publisher' | 'none' | 'indent';
 export type EpubFontWeight = 'normal' | 'medium';
 export type EpubStyleMode = 'publisher' | 'clean';
 export type EpubTextAlign = 'auto' | 'justify' | 'start';
@@ -41,6 +43,13 @@ export interface EpubTabViewState {
   fontSize: number;
   lineHeight: number;
   marginLevel: number;
+  /** Continuous page margin in px (EPUB-06); `marginLevel` is the legacy nearest tier. */
+  marginPx?: number;
+  /** Extra letter spacing in em (0 = publisher's own). */
+  letterSpacing?: number;
+  /** Extra word spacing in em (0 = publisher's own). */
+  wordSpacing?: number;
+  paragraphIndent?: EpubParagraphIndent;
   fontFamily: EpubFontFamily;
   styleMode?: EpubStyleMode;
   textAlign?: EpubTextAlign;

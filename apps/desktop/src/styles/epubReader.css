@@ -353,6 +353,20 @@ html[data-ov-frame="media"] {
   .ov-epub-content[data-ov-reflow][data-ov-weight="medium"] :is(ov-body, p, li, dd, dt, blockquote) {
     font-weight: 500 !important;
   }
+  /* EPUB-06 letter/word spacing and first-line indent: only when the reader picks a value,
+     never on code/math where spacing would break alignment. */
+  .ov-epub-content[data-ov-reflow][data-ov-letter="custom"] :is(ov-body, p, li, dd, dt, blockquote, div:not([class*="ov-epub-code"]), section, article, aside) {
+    letter-spacing: var(--ov-epub-ls, 0) !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-word="custom"] :is(ov-body, p, li, dd, dt, blockquote, div:not([class*="ov-epub-code"]), section, article, aside) {
+    word-spacing: var(--ov-epub-ws, 0) !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-indent="none"] p {
+    text-indent: 0 !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-indent="indent"] p {
+    text-indent: 2em !important;
+  }
 
   /* Pop-up footnotes: notes the text links to are read in the pop-up, not in the flow. Printing
      keeps them. Must match `isPopupFootnoteContainer` (epubFootnotes.ts). */

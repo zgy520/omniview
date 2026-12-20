@@ -10,7 +10,7 @@ import {
 } from '../Icons';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
-import { LINE_HEIGHTS, MARGIN_VALUES } from './epubPagination';
+import { clampLineHeight, clampMarginPx, LINE_HEIGHT_STEP, MARGIN_STEP_PX } from './epubPagination';
 import { EpubTypographyPopover } from './EpubTypographyPopover';
 import type { EpubLoadChapter } from './useEpubChapterLoader';
 import type { EpubNavigationApi } from './useEpubNavigation';
@@ -48,10 +48,16 @@ export function EpubViewerMenu({
     layout,
     writingMode,
     verticalStepMode,
-    lineHeightIdx,
-    setLineHeightIdx,
-    marginLevel,
-    setMarginLevel,
+    lineHeight,
+    setLineHeight,
+    marginPx,
+    setMarginPx,
+    letterSpacing,
+    setLetterSpacing,
+    wordSpacing,
+    setWordSpacing,
+    paragraphIndent,
+    setParagraphIndent,
     fontFamily,
     setFontFamily,
     styleMode,
@@ -239,8 +245,11 @@ export function EpubViewerMenu({
             isFixedLayout={isFixedLayout}
             layout={layout}
             fxlSpreadEnabled={fxlSpreadEnabled}
-            lineHeightIdx={lineHeightIdx}
-            marginLevel={marginLevel}
+            lineHeight={lineHeight}
+            marginPx={marginPx}
+            letterSpacing={letterSpacing}
+            wordSpacing={wordSpacing}
+            paragraphIndent={paragraphIndent}
             fontFamily={fontFamily}
             styleMode={styleMode}
             textAlign={textAlign}
@@ -256,8 +265,11 @@ export function EpubViewerMenu({
             verticalStepMode={verticalStepMode}
             onChangeLayout={handleLayoutChange}
             onToggleFxlSpread={() => { markUserTouched(); setFxlSpreadEnabled((s) => !s); }}
-            onCycleLineHeight={() => { markUserTouched(); setLineHeightIdx((i) => (i + 1) % LINE_HEIGHTS.length); }}
-            onCycleMargin={() => { markUserTouched(); setMarginLevel((m) => (m + 1) % MARGIN_VALUES.length); }}
+            onStepLineHeight={(dir) => { markUserTouched(); setLineHeight((v) => clampLineHeight(v + dir * LINE_HEIGHT_STEP)); }}
+            onStepMargin={(dir) => { markUserTouched(); setMarginPx((v) => clampMarginPx(v + dir * MARGIN_STEP_PX)); }}
+            onChangeLetterSpacing={(value) => { markUserTouched(); setLetterSpacing(value); }}
+            onChangeWordSpacing={(value) => { markUserTouched(); setWordSpacing(value); }}
+            onChangeParagraphIndent={(value) => { markUserTouched(); setParagraphIndent(value); }}
             onChangeFontFamily={(value) => { markUserTouched(); setFontFamily(value); }}
             onChangeStyleMode={(value) => { markUserTouched(); setStyleMode(value); }}
             onChangeTextAlign={(value) => { markUserTouched(); setTextAlign(value); }}

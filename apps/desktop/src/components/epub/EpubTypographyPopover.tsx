@@ -7,6 +7,7 @@ import type {
   EpubFootnoteDisplay,
   EpubLayoutMode,
   EpubMeasureWidth,
+  EpubParagraphIndent,
   EpubParagraphSpacing,
   EpubStyleMode,
   EpubTextAlign,
@@ -15,9 +16,9 @@ import type {
 } from '../../types/epub';
 import {
   detectAvailableSystemReadingFonts,
-  LINE_HEIGHTS,
-  MARGIN_VALUES,
+  LETTER_SPACINGS,
   sanitizeSystemFontName,
+  WORD_SPACINGS,
 } from './epubPagination';
 import { formatDecimal, formatInteger } from './epubFormat';
 
@@ -31,8 +32,11 @@ interface EpubTypographyPopoverProps {
   isFixedLayout: boolean;
   layout: EpubLayoutMode;
   fxlSpreadEnabled: boolean;
-  lineHeightIdx: number;
-  marginLevel: number;
+  lineHeight: number;
+  marginPx: number;
+  letterSpacing?: number;
+  wordSpacing?: number;
+  paragraphIndent?: EpubParagraphIndent;
   fontFamily: EpubFontFamily;
   styleMode: EpubStyleMode;
   textAlign: EpubTextAlign;
@@ -48,8 +52,11 @@ interface EpubTypographyPopoverProps {
   verticalStepMode: EpubVerticalStepMode;
   onChangeLayout: (next: EpubLayoutMode) => void;
   onToggleFxlSpread: () => void;
-  onCycleLineHeight: () => void;
-  onCycleMargin: () => void;
+  onStepLineHeight: (dir: 1 | -1) => void;
+  onStepMargin: (dir: 1 | -1) => void;
+  onChangeLetterSpacing?: (next: number) => void;
+  onChangeWordSpacing?: (next: number) => void;
+  onChangeParagraphIndent?: (next: EpubParagraphIndent) => void;
   onChangeFontFamily: (next: EpubFontFamily) => void;
   onChangeStyleMode: (next: EpubStyleMode) => void;
   onChangeTextAlign: (next: EpubTextAlign) => void;
@@ -80,8 +87,11 @@ export function EpubTypographyPopover({
   isFixedLayout,
   layout,
   fxlSpreadEnabled,
-  lineHeightIdx,
-  marginLevel,
+  lineHeight,
+  marginPx,
+  letterSpacing = 0,
+  wordSpacing = 0,
+  paragraphIndent = 'publisher',
   fontFamily,
   styleMode,
   textAlign,
@@ -97,8 +107,11 @@ export function EpubTypographyPopover({
   verticalStepMode,
   onChangeLayout,
   onToggleFxlSpread,
-  onCycleLineHeight,
-  onCycleMargin,
+  onStepLineHeight,
+  onStepMargin,
+  onChangeLetterSpacing,
+  onChangeWordSpacing,
+  onChangeParagraphIndent,
   onChangeFontFamily,
   onChangeStyleMode,
   onChangeTextAlign,
@@ -118,8 +131,6 @@ export function EpubTypographyPopover({
 }: EpubTypographyPopoverProps) {
   const { t, i18n } = useTranslation('common');
   const locale = i18n.language;
-  const lineHeight = LINE_HEIGHTS[lineHeightIdx] ?? 1.75;
-  const padPx = MARGIN_VALUES[marginLevel] ?? 40;
 
   const systemFonts = useMemo(() => {
     const detected = detectAvailableSystemReadingFonts();
@@ -195,27 +206,50 @@ export function EpubTypographyPopover({
         </div>
       </div>
 
+      {!isFixedLayout && (
+        <>
       <div className="grid grid-cols-2 gap-1.5 border-t border-[var(--ov-border-subtle)] pt-2">
-        <button
-          type="button"
-          onClick={onCycleLineHeight}
-          className="rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 py-1.5 text-center transition-colors hover:bg-[var(--ov-popover-hover)]"
-        >
-          {t('epub_viewer.setting_value', {
+        {([
+          {
+            testId: 'epub-line-height',
             label: t('epub_viewer.line_height'),
             value: formatDecimal(locale, lineHeight),
-          })}
-        </button>
-        <button
-          type="button"
-          onClick={onCycleMargin}
-          className="rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 py-1.5 text-center transition-colors hover:bg-[var(--ov-popover-hover)]"
-        >
-          {t('epub_viewer.setting_value', {
+            onStep: onStepLineHeight,
+          },
+          {
+            testId: 'epub-margin',
             label: t('epub_viewer.margin'),
-            value: t('epub_viewer.value_px', { value: formatInteger(locale, padPx) }),
-          })}
-        </button>
+            value: t('epub_viewer.value_px', { value: formatInteger(locale, marginPx) }),
+            onStep: onStepMargin,
+          },
+        ] as const).map((row) => (
+          <div
+            key={row.testId}
+            className="flex items-center justify-between gap-1 rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 py-1"
+          >
+            <button
+              type="button"
+              data-testid={`${row.testId}-dec`}
+              aria-label={t('epub_viewer.setting_value', { label: row.label, value: '−' })}
+              onClick={() => row.onStep(-1)}
+              className="rounded px-1.5 py-0.5 hover:bg-[var(--ov-popover-hover)]"
+            >
+              −
+            </button>
+            <span className="min-w-0 truncate text-center">
+              {t('epub_viewer.setting_value', { label: row.label, value: row.value })}
+            </span>
+            <button
+              type="button"
+              data-testid={`${row.testId}-inc`}
+              aria-label={t('epub_viewer.setting_value', { label: row.label, value: '+' })}
+              onClick={() => row.onStep(1)}
+              className="rounded px-1.5 py-0.5 hover:bg-[var(--ov-popover-hover)]"
+            >
+              +
+            </button>
+          </div>
+        ))}
       </div>
 
       <div className="grid grid-cols-2 gap-1.5">
@@ -335,6 +369,74 @@ export function EpubTypographyPopover({
                 aria-pressed={paragraphSpacing === id}
                 onClick={() => onChangeParagraphSpacing(id)}
                 className={`ov-seg-item ${paragraphSpacing === id ? 'ov-seg-item-active' : ''}`}
+              >
+                {t(key)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {(onChangeLetterSpacing || onChangeWordSpacing) && (
+        <>
+          {([
+            {
+              testId: 'epub-letter-spacing',
+              label: t('epub_viewer.letter_spacing'),
+              values: LETTER_SPACINGS,
+              current: letterSpacing,
+              onChange: onChangeLetterSpacing,
+            },
+            {
+              testId: 'epub-word-spacing',
+              label: t('epub_viewer.word_spacing'),
+              values: WORD_SPACINGS,
+              current: wordSpacing,
+              onChange: onChangeWordSpacing,
+            },
+          ] as const).map(
+            (row) =>
+              row.onChange && (
+                <div key={row.testId} className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--ov-muted)]">{row.label}</span>
+                  <div className="ov-segmented">
+                    {row.values.map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        data-testid={`${row.testId}-${v}`}
+                        aria-pressed={row.current === v}
+                        onClick={() => row.onChange?.(v)}
+                        className={`ov-seg-item ${row.current === v ? 'ov-seg-item-active' : ''}`}
+                      >
+                        {v === 0 ? '0' : `+${formatDecimal(locale, v)}`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ),
+          )}
+        </>
+      )}
+
+      {onChangeParagraphIndent && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[var(--ov-muted)]">{t('epub_viewer.para_indent')}</span>
+          <div className="ov-segmented">
+            {(
+              [
+                ['publisher', 'epub_viewer.indent_publisher'],
+                ['none', 'epub_viewer.indent_none'],
+                ['indent', 'epub_viewer.indent_first'],
+              ] as const
+            ).map(([id, key]) => (
+              <button
+                key={id}
+                type="button"
+                data-testid={`epub-indent-${id}`}
+                aria-pressed={paragraphIndent === id}
+                onClick={() => onChangeParagraphIndent(id)}
+                className={`ov-seg-item ${paragraphIndent === id ? 'ov-seg-item-active' : ''}`}
               >
                 {t(key)}
               </button>
@@ -481,6 +583,9 @@ export function EpubTypographyPopover({
             </button>
           </div>
         </div>
+      )}
+
+        </>
       )}
 
       {(onSaveAsDefault || onResetTypography) && (

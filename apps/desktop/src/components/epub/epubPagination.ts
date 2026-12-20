@@ -6,6 +6,7 @@ import {
   type EpubLayoutMode,
   type EpubMeasureWidth,
   type EpubNavLocation,
+  type EpubParagraphIndent,
   type EpubParagraphSpacing,
   type EpubStyleMode,
   type EpubTabViewState,
@@ -22,6 +23,81 @@ import { computeLinearBookProgress } from './epubProgress';
 export const DEFAULT_EPUB_FONT_SIZE = 17;
 export const LINE_HEIGHTS = [1.45, 1.75, 2.05] as const;
 export const MARGIN_VALUES = [20, 40, 68] as const;
+/** Continuous typography ranges (EPUB-06): line height and page margin step finely. */
+export const LINE_HEIGHT_MIN = 1.3;
+export const LINE_HEIGHT_MAX = 2.4;
+export const LINE_HEIGHT_STEP = 0.05;
+export const MARGIN_MIN_PX = 12;
+export const MARGIN_MAX_PX = 96;
+export const MARGIN_STEP_PX = 4;
+export const LETTER_SPACINGS = [0, 0.03, 0.06] as const;
+export const WORD_SPACINGS = [0, 0.08, 0.16] as const;
+
+export function clampLineHeight(raw: number): number {
+  if (!Number.isFinite(raw)) return 1.75;
+  const snapped = Math.round(raw / LINE_HEIGHT_STEP) * LINE_HEIGHT_STEP;
+  return Math.min(LINE_HEIGHT_MAX, Math.max(LINE_HEIGHT_MIN, Math.round(snapped * 100) / 100));
+}
+
+export function clampMarginPx(raw: number): number {
+  if (!Number.isFinite(raw)) return 40;
+  const snapped = Math.round(raw / MARGIN_STEP_PX) * MARGIN_STEP_PX;
+  return Math.min(MARGIN_MAX_PX, Math.max(MARGIN_MIN_PX, snapped));
+}
+
+function snapSpacing(raw: unknown, allowed: readonly number[]): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  let best = allowed[0];
+  for (const v of allowed) if (Math.abs(v - raw) < Math.abs(best - raw)) best = v;
+  return best;
+}
+
+/** Legacy margin tier nearest to a continuous margin, for old readers of the snapshot. */
+export function marginLevelForPx(px: number): number {
+  let best = 1;
+  MARGIN_VALUES.forEach((v, i) => {
+    if (Math.abs(v - px) < Math.abs(MARGIN_VALUES[best] - px)) best = i;
+  });
+  return best;
+}
+
+export interface EpubReaderTextSettings {
+  fontStack?: string;
+  footnoteDisplay?: EpubFootnoteDisplay;
+  textAlign: EpubTextAlign;
+  hyphens: boolean;
+  measureWidth: EpubMeasureWidth;
+  paragraphSpacing: EpubParagraphSpacing;
+  fontWeight: EpubFontWeight;
+  showRuby?: boolean;
+  letterSpacing?: number;
+  wordSpacing?: number;
+  paragraphIndent?: EpubParagraphIndent;
+}
+
+/**
+ * The `data-ov-*` reader-setting attributes every reflowable article carries (main stage,
+ * continuous stage, split pane, footnote pop-up), so typography cannot drift between them.
+ */
+export function epubReaderTextAttrs(
+  s: EpubReaderTextSettings,
+): Record<`data-${string}`, string | undefined> {
+  return {
+    'data-ov-reflow': '',
+    'data-ov-font': s.fontStack ? 'override' : undefined,
+    'data-ov-footnotes': s.footnoteDisplay,
+    'data-ov-align': s.textAlign,
+    'data-ov-hyphens': s.hyphens ? 'auto' : 'manual',
+    'data-ov-measure': s.measureWidth,
+    'data-ov-spacing': s.paragraphSpacing,
+    'data-ov-weight': s.fontWeight,
+    'data-ov-ruby': s.showRuby === false ? 'hidden' : undefined,
+    'data-ov-letter': s.letterSpacing ? 'custom' : undefined,
+    'data-ov-word': s.wordSpacing ? 'custom' : undefined,
+    'data-ov-indent':
+      s.paragraphIndent && s.paragraphIndent !== 'publisher' ? s.paragraphIndent : undefined,
+  };
+}
 export const COLUMN_GAP = 48;
 
 export interface VerticalLineAnchor {
@@ -240,12 +316,23 @@ export function parsePersistedEpubState(
       : DEFAULT_EPUB_FONT_SIZE;
   const lineHeight =
     typeof raw.lineHeight === 'number' && Number.isFinite(raw.lineHeight)
-      ? raw.lineHeight
+      ? clampLineHeight(raw.lineHeight)
       : 1.75;
-  const marginLevel =
+  const legacyMarginLevel =
     typeof raw.marginLevel === 'number' && Number.isFinite(raw.marginLevel)
       ? Math.min(2, Math.max(0, Math.floor(raw.marginLevel)))
       : 1;
+  const marginPx =
+    typeof raw.marginPx === 'number' && Number.isFinite(raw.marginPx)
+      ? clampMarginPx(raw.marginPx)
+      : MARGIN_VALUES[legacyMarginLevel];
+  const marginLevel = marginLevelForPx(marginPx);
+  const letterSpacing = snapSpacing(raw.letterSpacing, LETTER_SPACINGS);
+  const wordSpacing = snapSpacing(raw.wordSpacing, WORD_SPACINGS);
+  const paragraphIndent: EpubParagraphIndent =
+    raw.paragraphIndent === 'none' || raw.paragraphIndent === 'indent'
+      ? raw.paragraphIndent
+      : 'publisher';
   const typographyVersion =
     typeof raw.typographyVersion === 'number' && Number.isFinite(raw.typographyVersion)
       ? raw.typographyVersion
@@ -317,6 +404,10 @@ export function parsePersistedEpubState(
     fontSize,
     lineHeight,
     marginLevel,
+    marginPx,
+    letterSpacing,
+    wordSpacing,
+    paragraphIndent,
     fontFamily,
     styleMode,
     textAlign,

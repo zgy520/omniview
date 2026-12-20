@@ -36,7 +36,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     verticalStepMode,
     fontSize,
     lineHeight,
-    marginLevel,
+    marginPx,
     padPx,
     fontFamily,
     styleMode,
@@ -46,6 +46,9 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     measureWidth,
     paragraphSpacing,
     fontWeight,
+    letterSpacing,
+    wordSpacing,
+    paragraphIndent,
     codeLineNumbers,
     footnoteDisplay,
     showRuby,
@@ -84,7 +87,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     layout: EpubLayoutMode;
     fontSize: number;
     lineHeight: number;
-    marginLevel: number;
+    marginPx: number;
     fontFamily: EpubFontFamily;
     styleMode: EpubStyleMode;
     textAlign: EpubTextAlign;
@@ -93,6 +96,9 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     measureWidth: EpubMeasureWidth;
     paragraphSpacing: EpubParagraphSpacing;
     fontWeight: EpubFontWeight;
+    letterSpacing: number;
+    wordSpacing: number;
+    paragraphIndent: string;
     codeLineNumbers: boolean;
     footnoteDisplay: EpubFootnoteDisplay;
     showRuby: boolean;
@@ -125,7 +131,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     }
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tocOpen, layout, writingMode, marginLevel, searchOpen, splitOpen, zenMode, frameEpoch]);
+  }, [tocOpen, layout, writingMode, marginPx, searchOpen, splitOpen, zenMode, frameEpoch]);
 
   // Re-paginate when chapter article dimensions change (e.g. async image/font loads)
   useEffect(() => {
@@ -172,7 +178,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       sameChapter &&
       (prevSnap.fontSize !== fontSize ||
         prevSnap.lineHeight !== lineHeight ||
-        prevSnap.marginLevel !== marginLevel ||
+        prevSnap.marginPx !== marginPx ||
         prevSnap.fontFamily !== fontFamily ||
         prevSnap.styleMode !== styleMode ||
         prevSnap.textAlign !== textAlign ||
@@ -181,6 +187,9 @@ export function useEpubLayout(options: EpubLayoutOptions) {
         prevSnap.measureWidth !== measureWidth ||
         prevSnap.paragraphSpacing !== paragraphSpacing ||
         prevSnap.fontWeight !== fontWeight ||
+        prevSnap.letterSpacing !== letterSpacing ||
+        prevSnap.wordSpacing !== wordSpacing ||
+        prevSnap.paragraphIndent !== paragraphIndent ||
         prevSnap.codeLineNumbers !== codeLineNumbers ||
         prevSnap.footnoteDisplay !== footnoteDisplay ||
         prevSnap.showRuby !== showRuby ||
@@ -194,7 +203,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       layout,
       fontSize,
       lineHeight,
-      marginLevel,
+      marginPx,
       fontFamily,
       styleMode,
       textAlign,
@@ -203,6 +212,9 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       measureWidth,
       paragraphSpacing,
       fontWeight,
+      letterSpacing,
+      wordSpacing,
+      paragraphIndent,
       codeLineNumbers,
       footnoteDisplay,
       showRuby,
@@ -479,7 +491,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     isPaginated,
     fontSize,
     lineHeight,
-    marginLevel,
+    marginPx,
     fontFamily,
     styleMode,
     textAlign,
@@ -488,6 +500,9 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     measureWidth,
     paragraphSpacing,
     fontWeight,
+    letterSpacing,
+    wordSpacing,
+    paragraphIndent,
     codeLineNumbers,
     footnoteDisplay,
     showRuby,

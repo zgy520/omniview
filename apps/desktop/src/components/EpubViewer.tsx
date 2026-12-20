@@ -977,6 +977,9 @@ export function EpubViewer({
             paragraphSpacing={view.paragraphSpacing}
             fontWeight={view.fontWeight}
             hyphens={view.hyphens}
+            letterSpacing={view.letterSpacing}
+            wordSpacing={view.wordSpacing}
+            paragraphIndent={view.paragraphIndent}
             measureWidth={view.measureWidth}
             padPx={view.padPx}
             showRuby={view.showRuby}
@@ -1183,6 +1186,14 @@ export function EpubViewer({
           footnote={footnote}
           boundsRef={viewerRootRef}
           readerFontSize={view.fontSize}
+          readerLineHeight={view.lineHeight}
+          readerFontFamily={view.fontFamily}
+          readerTextAlign={view.textAlign}
+          readerParagraphSpacing={view.paragraphSpacing}
+          readerFontWeight={view.fontWeight}
+          readerLetterSpacing={view.letterSpacing}
+          readerWordSpacing={view.wordSpacing}
+          readerParagraphIndent={view.paragraphIndent}
           onJumpToSource={() => {
             const targetSpine = footnote.targetSpine;
             const targetFragment = footnote.targetFragment;
