@@ -20,6 +20,9 @@ export interface TextRichViewStageProps {
   jsonContentRevision?: number;
   mdWidthMode: MarkdownWidthMode;
   mdTocOpen: boolean;
+  mdChunkedMode?: boolean;
+  onMdChunkedModeChange?: (chunked: boolean) => void;
+  mdPrintRef?: MutableRefObject<(() => void) | null>;
   mdRestoreTarget: MarkdownReaderTarget | null;
   mdRestoreKey: number;
   mdReaderProbeRef: MutableRefObject<(() => MarkdownReaderAnchor | null) | null>;
@@ -99,6 +102,9 @@ function renderRichView({
   jsonContentRevision,
   mdWidthMode,
   mdTocOpen,
+  mdChunkedMode,
+  onMdChunkedModeChange,
+  mdPrintRef,
   mdRestoreTarget,
   mdRestoreKey,
   mdReaderProbeRef,
@@ -139,6 +145,9 @@ function renderRichView({
           fontSize={fontSize}
           widthMode={mdWidthMode}
           tocOpen={mdTocOpen}
+          chunkedMode={mdChunkedMode}
+          onChunkedModeChange={onMdChunkedModeChange}
+          printRef={mdPrintRef}
           restoreTarget={mdRestoreTarget}
           restoreKey={mdRestoreKey}
           readerProbeRef={mdReaderProbeRef}

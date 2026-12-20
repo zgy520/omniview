@@ -57,6 +57,7 @@ export interface UseTextRichViewsParams {
   maxCols: number;
   initialMdTocOpen?: boolean;
   initialMdWidthMode?: MarkdownWidthMode;
+  initialMdChunkedMode?: boolean;
   initialMdReaderAnchor?: MarkdownReaderAnchor;
   viewMode: TextViewMode;
   setViewMode: Dispatch<SetStateAction<TextViewMode>>;
@@ -88,6 +89,7 @@ export function useTextRichViews({
   maxCols,
   initialMdTocOpen,
   initialMdWidthMode,
+  initialMdChunkedMode,
   initialMdReaderAnchor,
   viewMode,
   setViewMode,
@@ -111,6 +113,8 @@ export function useTextRichViews({
     setMarkdownRevision((n) => n + 1);
   }, []);
   const [mdTocOpen, setMdTocOpen] = useState<boolean>(initialMdTocOpen ?? false);
+  const [mdChunkedMode, setMdChunkedMode] = useState<boolean>(initialMdChunkedMode ?? false);
+  const mdPrintRef = useRef<(() => void) | null>(null);
   const [mdWidthMode, setMdWidthMode] = useState<MarkdownWidthMode>(() => {
     if (initialMdWidthMode) {
       return initialMdWidthMode === 'full' || initialMdWidthMode === 'wide' ? 'full' : 'standard';
@@ -383,12 +387,14 @@ export function useTextRichViews({
       restoredMdTocOpen: boolean,
       restoredMdWidthMode: MarkdownWidthMode,
       restoredMdReaderAnchor: MarkdownReaderAnchor | null,
+      restoredMdChunkedMode = false,
     ) => {
       pendingLoadsRef.current.clear();
       cancelMarkdownRequest();
       setMarkdownHtml('');
       setMdTocOpen(restoredMdTocOpen);
       setMdWidthMode(restoredMdWidthMode);
+      setMdChunkedMode(restoredMdChunkedMode);
       setMdReaderHitCount(0);
       setMdReaderHitIdx(0);
       mdReaderAnchorRef.current = restoredMdReaderAnchor;
@@ -731,6 +737,9 @@ export function useTextRichViews({
     setMdTocOpen,
     mdWidthMode,
     setMdWidthMode,
+    mdChunkedMode,
+    setMdChunkedMode,
+    mdPrintRef,
     mdReaderHitCount,
     setMdReaderHitCount,
     mdReaderHitIdx,

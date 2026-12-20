@@ -184,11 +184,14 @@ fn convert_together(
     let mut defined = HashSet::new();
     // Only convertible formulas take part; the others keep their source.
     let mut batch: Vec<(String, MathDisplay)> = Vec::new();
+    let mut ref_links: Vec<Vec<(String, String)>> = Vec::new();
     let mut slots: Vec<Option<usize>> = Vec::with_capacity(sources.len());
     for &(tex, kind) in sources {
         if convertible(tex) {
             slots.push(Some(batch.len()));
-            batch.push((prepare(tex, kind, Some(&mut defined), ctx), kind.display()));
+            let (prepared, refs) = prepare_with_refs(tex, kind, Some(&mut defined), ctx);
+            batch.push((prepared, kind.display()));
+            ref_links.push(refs);
         } else {
             slots.push(None);
         }
@@ -206,12 +209,17 @@ fn convert_together(
             .into_iter()
             .zip(sources)
             .map(|(slot, &(tex, kind))| {
-                let converted = results.get_mut(slot?)?.take();
+                let idx = slot?;
+                let refs = &ref_links[idx];
+                let converted = results
+                    .get_mut(idx)?
+                    .take()
+                    .map(|m| restore_ref_links(m, refs));
                 // A formula that only fails together with the others still renders on its own,
                 // as it did before documents were converted as a whole.
                 converted.or_else(|| {
-                    let alone = prepare(tex, kind, None, ctx);
-                    convert_alone(&alone, kind)
+                    let (alone, alone_refs) = prepare_with_refs(tex, kind, None, ctx);
+                    convert_alone(&alone, kind).map(|m| restore_ref_links(m, &alone_refs))
                 })
             })
             .collect(),
@@ -226,13 +234,34 @@ fn convert_together(
 ///   same name becomes `\renewcommand`: the later definition wins, as in MathJax.
 /// - A display formula with `\tag` or `\label` outside a numbered environment is wrapped in
 ///   `equation`, where they are allowed: `\tag{A}` shows `(A)`, `\label` gets the next number.
+fn restore_ref_links(mut mathml: String, refs: &[(String, String)]) -> String {
+    for (token, link_html) in refs {
+        let needle = format!("<mtext>{token}</mtext>");
+        if mathml.contains(&needle) {
+            mathml = mathml.replace(&needle, link_html);
+        }
+    }
+    mathml
+}
+
+#[cfg(test)]
 fn prepare(
+    tex: &str,
+    kind: FormulaKind,
+    defined: Option<&mut HashSet<String>>,
+    ctx: Option<&MathContext>,
+) -> String {
+    prepare_with_refs(tex, kind, defined, ctx).0
+}
+
+fn prepare_with_refs(
     tex: &str,
     kind: FormulaKind,
     mut defined: Option<&mut HashSet<String>>,
     ctx: Option<&MathContext>,
-) -> String {
+) -> (String, Vec<(String, String)>) {
     let mut edits: Vec<(usize, usize, Cow<'_, str>)> = Vec::new();
+    let mut ref_links: Vec<(String, String)> = Vec::new();
     let mut tagged = false;
     let mut in_numbered_env = false;
     for (start, end) in commands(tex) {
@@ -243,15 +272,23 @@ fn prepare(
                 let resolved = (name != "label")
                     .then(|| braced_arg(tex, end))
                     .flatten()
-                    .and_then(|(a, b)| ctx?.labels.get(&tex[a..b]).map(|n| (b, *n)));
-                if let Some((arg_end, number)) = resolved {
-                    // Target equation lives in another chunk: emit its global number.
-                    let text = if name == "eqref" {
-                        format!("\\text{{({number})}}")
+                    .and_then(|(a, b)| ctx?.labels.get(&tex[a..b]).map(|n| (a, b, *n)));
+                if let Some((arg_start, arg_end, number)) = resolved {
+                    // Target equation lives in another chunk: emit a placeholder token that
+                    // `restore_ref_links` wraps in a clickable `<a href="#ov-md-math-...">` (`MD-03`).
+                    let label = &tex[arg_start..arg_end];
+                    let anchor_id = escape_html(&equation_anchor_id(label));
+                    let display_num = if name == "eqref" {
+                        format!("({number})")
                     } else {
-                        format!("\\text{{{number}}}")
+                        number.to_string()
                     };
-                    edits.push((start, arg_end + 1, Cow::Owned(text)));
+                    let token = format!("OVMDREF{}", ref_links.len());
+                    ref_links.push((
+                        token.clone(),
+                        format!(r##"<mtext><a href="#ov-md-math-{anchor_id}">{display_num}</a></mtext>"##),
+                    ));
+                    edits.push((start, arg_end + 1, Cow::Owned(format!(r"\text{{{token}}}"))));
                 } else {
                     if name == "ref" {
                         edits.push((start, end, Cow::Borrowed("\\eqref")));
@@ -299,7 +336,7 @@ fn prepare(
     if wrap {
         out.push_str("\\end{equation}");
     }
-    out
+    (out, ref_links)
 }
 
 /// Whether the formula consumes an equation number (numbered environment, or a display
@@ -425,6 +462,24 @@ fn defined_macro(tex: &str, from: usize) -> Option<&str> {
         .count()
         .max(name.chars().next().map_or(0, char::len_utf8));
     (len > 0).then(|| &name[..len])
+}
+
+/// Anchor id suffix matching `math-core`'s `id_prefix = "ov-md-math-"` generation (`MD-03`).
+pub(super) fn equation_anchor_id(label: &str) -> String {
+    if !label.is_ascii() {
+        return ascii_label(label);
+    }
+    let mut out = String::with_capacity(label.len());
+    for byte in label.bytes() {
+        match byte {
+            b' ' => out.push_str("%20"),
+            b'"' | b'#' | b'%' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}' => {
+                let _ = write!(out, "%{byte:02X}");
+            }
+            _ => out.push(byte as char),
+        }
+    }
+    out
 }
 
 /// ASCII stand-in for a label with non-ASCII characters: the hex of its UTF-8 bytes. Stable, so

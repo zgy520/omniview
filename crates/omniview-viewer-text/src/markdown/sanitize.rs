@@ -489,7 +489,7 @@ fn filter_attribute<'u>(
     }
 }
 
-fn author_scoped_id(value: &str) -> Cow<'_, str> {
+pub(super) fn author_scoped_id(value: &str) -> Cow<'_, str> {
     // Always prefix, even when the author already used the renderer namespace:
     // `ov-md-h-0` becomes `ov-md-user-ov-md-h-0`, never the heading's own id.
     Cow::Owned(format!("{AUTHOR_ID_PREFIX}{value}"))

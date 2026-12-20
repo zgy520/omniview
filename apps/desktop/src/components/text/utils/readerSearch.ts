@@ -29,6 +29,8 @@ export interface ReaderSearchHits {
   readonly count: number;
   /** Makes hit `index` (wrapping around) the current one; with `scroll`, brings it into view. */
   activate(index: number, scroll: boolean): void;
+  /** Activates the `blockHitIndex`-th hit inside `[data-chunk-id="${blockId}"]` (falling back to first hit in chunk). */
+  activateInChunk(blockId: number, blockHitIndex: number, scroll: boolean): boolean;
   /** Whether a hit lies inside `element` (code highlighting leaves such blocks alone). */
   touches(element: Element): boolean;
   /** Removes every highlight. */
@@ -38,6 +40,7 @@ export interface ReaderSearchHits {
 const NO_HITS: ReaderSearchHits = {
   count: 0,
   activate: () => {},
+  activateInChunk: () => false,
   touches: () => false,
   clear: () => {},
 };
@@ -146,6 +149,24 @@ function hitBlocks(nodes: Iterable<Node>): Set<Element> {
   return blocks;
 }
 
+function matchIndexForChunk(
+  nodes: ReadonlyArray<Node>,
+  blockId: number,
+  blockHitIndex: number,
+): number {
+  const key = String(blockId);
+  let firstInChunk = -1;
+  let seen = 0;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const owner = nodes[i].parentElement?.closest('[data-chunk-id]')?.getAttribute('data-chunk-id');
+    if (owner !== key) continue;
+    if (firstInChunk < 0) firstInChunk = i;
+    if (seen === blockHitIndex) return i;
+    seen += 1;
+  }
+  return firstInChunk;
+}
+
 function highlightHits(
   matches: ReadonlyArray<{ node: Text; start: number; end: number }>,
   scroller: HTMLElement | null,
@@ -164,19 +185,30 @@ function highlightHits(
   CSS.highlights.set(ACTIVE_HIT_HIGHLIGHT, current);
   const blocks = hitBlocks(matches.map((m) => m.node));
   let stopReveal: (() => void) | null = null;
+  const activate = (index: number, scroll: boolean) => {
+    stopReveal?.();
+    stopReveal = null;
+    current.clear();
+    if (ranges.length === 0) return;
+    const range = ranges[((index % ranges.length) + ranges.length) % ranges.length];
+    current.add(range);
+    const anchor = range.startContainer.parentElement;
+    if (scroll && anchor) {
+      stopReveal = reveal(anchor, () => range.getBoundingClientRect(), scroller, settle);
+    }
+  };
   return {
     count: ranges.length,
-    activate(index, scroll) {
-      stopReveal?.();
-      stopReveal = null;
-      current.clear();
-      if (ranges.length === 0) return;
-      const range = ranges[((index % ranges.length) + ranges.length) % ranges.length];
-      current.add(range);
-      const anchor = range.startContainer.parentElement;
-      if (scroll && anchor) {
-        stopReveal = reveal(anchor, () => range.getBoundingClientRect(), scroller, settle);
-      }
+    activate,
+    activateInChunk(blockId, blockHitIndex, scroll) {
+      const idx = matchIndexForChunk(
+        matches.map((m) => m.node),
+        blockId,
+        blockHitIndex,
+      );
+      if (idx < 0) return false;
+      activate(idx, scroll);
+      return true;
     },
     touches: (element) => blocks.has(element),
     clear() {
@@ -220,20 +252,27 @@ function markHits(
   }
   let active: HTMLElement | null = null;
   let stopReveal: (() => void) | null = null;
+  const activate = (index: number, scroll: boolean) => {
+    stopReveal?.();
+    stopReveal = null;
+    active?.classList.remove(ACTIVE_MARK_CLASS);
+    active = null;
+    if (marks.length === 0) return;
+    const mark = marks[((index % marks.length) + marks.length) % marks.length];
+    mark.classList.add(ACTIVE_MARK_CLASS);
+    active = mark;
+    if (!scroll) return;
+    if (settle) stopReveal = reveal(mark, () => mark.getBoundingClientRect(), scroller, true);
+    else mark.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  };
   return {
     count: marks.length,
-    activate(index, scroll) {
-      stopReveal?.();
-      stopReveal = null;
-      active?.classList.remove(ACTIVE_MARK_CLASS);
-      active = null;
-      if (marks.length === 0) return;
-      const mark = marks[((index % marks.length) + marks.length) % marks.length];
-      mark.classList.add(ACTIVE_MARK_CLASS);
-      active = mark;
-      if (!scroll) return;
-      if (settle) stopReveal = reveal(mark, () => mark.getBoundingClientRect(), scroller, true);
-      else mark.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    activate,
+    activateInChunk(blockId, blockHitIndex, scroll) {
+      const idx = matchIndexForChunk(marks, blockId, blockHitIndex);
+      if (idx < 0) return false;
+      activate(idx, scroll);
+      return true;
     },
     touches: (element) => element.querySelector(`mark.${MARK_CLASS}`) !== null,
     clear() {

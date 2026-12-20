@@ -1165,6 +1165,89 @@ impl TextViewerSession {
         })
     }
 
+    pub fn md_search_args(
+        &self,
+        args: MdSearchArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<chunk::MdSearchResponse, AppError> {
+        let stale = || {
+            AppError::new(
+                ErrorCode::InternalError,
+                serde_json::json!({"detail": "markdown_stale_epoch", "reason": "stale_epoch"}),
+                true,
+            )
+        };
+        let cancelled = || {
+            AppError::new(
+                ErrorCode::InternalError,
+                serde_json::json!({"detail": "markdown_search_cancelled", "reason": "cancelled"}),
+                true,
+            )
+        };
+        if ctx.cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        if args.render_epoch != self.content_rev.load(Ordering::Acquire) {
+            return Err(stale());
+        }
+        let trimmed = args.query.trim();
+        if trimmed.is_empty() {
+            return Ok(chunk::MdSearchResponse {
+                hits: Vec::new(),
+                total_hits: 0,
+                truncated: false,
+                render_epoch: args.render_epoch,
+            });
+        }
+        let pattern = if args.use_regex {
+            trimmed.to_string()
+        } else {
+            regex::escape(trimmed)
+        };
+        let Ok(re) = regex::RegexBuilder::new(&pattern)
+            .case_insensitive(!args.case_sensitive)
+            .size_limit(1 << 20)
+            .dfa_size_limit(1 << 20)
+            .build()
+        else {
+            return Ok(chunk::MdSearchResponse {
+                hits: Vec::new(),
+                total_hits: 0,
+                truncated: false,
+                render_epoch: args.render_epoch,
+            });
+        };
+        let entry = self.indexed_markdown(None, &ctx.cancel)?;
+        if entry.index.render_epoch != args.render_epoch {
+            return Err(stale());
+        }
+        let mut error = None;
+        let result =
+            chunk::search_chunks(&entry.index, &re, &ctx.cancel, |a, b| match &entry.source {
+                MarkdownSource::Decoded(source) => source.get(a..b).map(str::to_owned),
+                MarkdownSource::Original(reader, bom) => {
+                    match reader.read_range(*bom + a as u64, b - a) {
+                        Ok(bytes) if bytes.len() == b - a => String::from_utf8(bytes).ok(),
+                        Err(e) => {
+                            error = Some(e);
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+            });
+        if ctx.cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        if args.render_epoch != self.content_rev.load(Ordering::Acquire) {
+            return Err(stale());
+        }
+        match result {
+            Some(resp) => Ok(resp),
+            None => Err(error.unwrap_or_else(cancelled)),
+        }
+    }
+
     fn read_markdown_preview_lines(&self, limit: usize) -> Result<MarkdownPreview, AppError> {
         let mut parts: Vec<String> = Vec::with_capacity(limit.min(4096));
         let mut next: u64 = 0;
@@ -1929,6 +2012,21 @@ impl MdRenderChunkArgs {
     pub const ACTION: &'static str = "text.md_render_chunk";
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct MdSearchArgs {
+    pub query: String,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub use_regex: bool,
+    pub render_epoch: u64,
+}
+
+impl MdSearchArgs {
+    pub const ACTION: &'static str = "text.md_search";
+}
+
 struct SnapshotTextHandle {
     uri: omniview_core::ResourceUri,
     bytes: Arc<[u8]>,
@@ -2340,6 +2438,11 @@ impl DocumentSession for TextViewerSession {
                     AppError::internal(format!("invalid text.md_render_chunk: {e}"))
                 })?;
                 to_json(serde_json::to_value(self.md_render_chunk_args(args, ctx)?))
+            }
+            MdSearchArgs::ACTION => {
+                let args: MdSearchArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.md_search: {e}")))?;
+                to_json(serde_json::to_value(self.md_search_args(args, ctx)?))
             }
             _ => {
                 if let Some(ext) = self.insights.as_ref().map(Arc::clone) {
@@ -3296,6 +3399,52 @@ mod tests {
         let err = stale.expect_err("stale epoch rejected");
         assert!(err.recoverable);
         assert_eq!(err.params["reason"], "stale_epoch");
+
+        let stale_search = session.md_search_args(
+            MdSearchArgs {
+                query: "hello".into(),
+                case_sensitive: false,
+                use_regex: false,
+                render_epoch: index.render_epoch + 99,
+            },
+            &ctx,
+        );
+        assert_eq!(stale_search.unwrap_err().params["reason"], "stale_epoch");
+
+        let bad_re = session
+            .md_search_args(
+                MdSearchArgs {
+                    query: "[unclosed".into(),
+                    case_sensitive: false,
+                    use_regex: true,
+                    render_epoch: index.render_epoch,
+                },
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(bad_re.total_hits, 0);
+        assert!(!bad_re.truncated);
+
+        let cancelled_token = CancelToken::new();
+        cancelled_token.cancel();
+        let cancel_ctx = InvokeContext {
+            doc_id: 1,
+            doc_uri: &uri,
+            request_id: 2,
+            cancel: cancelled_token,
+            sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+        };
+        assert!(session
+            .md_search_args(
+                MdSearchArgs {
+                    query: "Section".into(),
+                    case_sensitive: false,
+                    use_regex: false,
+                    render_epoch: index.render_epoch,
+                },
+                &cancel_ctx,
+            )
+            .is_err());
 
         let text_session = log_session(b"hello\n".to_vec(), "txt").unwrap();
         assert!(text_session

@@ -54,12 +54,12 @@ use omniview_viewer_pdf::{
     LIST_ALL_ANNOTATIONS_ACTION,
 };
 use omniview_viewer_text::{
-    FilterCombineMode, FindNextArgs, MdBlockDescriptor, MdChunkRenderResult,
-    MdDocumentIndexResponse, MdHeadingIndex, MdIndexArgs, MdRenderChunkArgs, ReadContextLinesArgs,
-    ReadFullLineArgs, ReadLinesArgs, ReadViewportArgs, SetEncodingArgs, TailPollKind,
-    TextDocumentInfo, TextIndexCompleted, TextLineSlice, TextSearchArgs, TextSearchCompleted,
-    TextSessionBridge, TextTailPollResponse, TextViewerSession, TextViewportResponse,
-    GET_INFO_ACTION, POLL_TAIL_ACTION,
+    FilterCombineMode, FindNextArgs, MdAnchorTarget, MdBlockDescriptor, MdChunkRenderResult,
+    MdDocumentIndexResponse, MdHeadingIndex, MdIndexArgs, MdRenderChunkArgs, MdSearchArgs,
+    MdSearchHit, MdSearchResponse, ReadContextLinesArgs, ReadFullLineArgs, ReadLinesArgs,
+    ReadViewportArgs, SetEncodingArgs, TailPollKind, TextDocumentInfo, TextIndexCompleted,
+    TextLineSlice, TextSearchArgs, TextSearchCompleted, TextSessionBridge, TextTailPollResponse,
+    TextViewerSession, TextViewportResponse, GET_INFO_ACTION, POLL_TAIL_ACTION,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -1075,12 +1075,16 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<FindNextArgs>(&cfg),
         declaration::<FilterCombineMode>(&cfg),
         declaration::<TextSearchArgs>(&cfg),
+        declaration::<MdAnchorTarget>(&cfg),
         declaration::<MdBlockDescriptor>(&cfg),
         declaration::<MdHeadingIndex>(&cfg),
         declaration::<MdDocumentIndexResponse>(&cfg),
         declaration::<MdChunkRenderResult>(&cfg),
         declaration::<MdIndexArgs>(&cfg),
         declaration::<MdRenderChunkArgs>(&cfg),
+        declaration::<MdSearchArgs>(&cfg),
+        declaration::<MdSearchHit>(&cfg),
+        declaration::<MdSearchResponse>(&cfg),
         declaration::<TextIndexCompleted>(&cfg),
         declaration::<TextSearchCompleted>(&cfg),
     ]
@@ -1122,6 +1126,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
         action_entry::<MdIndexArgs, MdDocumentIndexResponse>(&cfg, MdIndexArgs::ACTION),
         action_entry::<MdRenderChunkArgs, MdChunkRenderResult>(&cfg, MdRenderChunkArgs::ACTION),
+        action_entry::<MdSearchArgs, MdSearchResponse>(&cfg, MdSearchArgs::ACTION),
     ]
     .concat();
     let text = format!("{HEADER}import type {{ CollationKind }} from './core';\n\n{text_types}export type TextActionMap = {{\n{text_actions}}};\nexport const TEXT_EVENT_TOPICS = {{ indexCompleted: {:?}, searchCompleted: {:?} }} as const;\n", TextIndexCompleted::TOPIC, TextSearchCompleted::TOPIC);

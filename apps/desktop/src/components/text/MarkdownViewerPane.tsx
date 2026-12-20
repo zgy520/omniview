@@ -13,11 +13,12 @@ import {
   buildMarkdownLocalImageUrl,
   buildMarkdownRemoteImageProxyUrl,
   engineClient,
+  nextEngineRequestId,
 } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
 import { IconChevronLeft, IconChevronRight } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
-import type { MarkdownWidthMode } from '../../types/text';
+import type { MarkdownWidthMode, MdDocumentIndexResponse } from '../../types/text';
 import {
   contributeContextMenuItems,
   type ContextMenuContribution,
@@ -29,7 +30,11 @@ import {
 } from '../../utils/shortcut';
 import { MarkdownTocPanel, type MarkdownTocItem } from './MarkdownTocPanel';
 import { useCtrlWheelZoom } from '../../hooks/useCtrlWheelZoom';
-import { MarkdownChunkedView } from './MarkdownChunkedView';
+import {
+  hydrateChunkDom,
+  MarkdownChunkedView,
+  type ChunkedNavigationHandle,
+} from './MarkdownChunkedView';
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import { resolveMarkdownAnchor } from './utils/markdownAnchors';
 import {
@@ -53,6 +58,7 @@ import {
   type SourceBlockIndex,
 } from './utils/blockIndex';
 import { printMarkdownArticle } from './utils/markdownPrint';
+import { printReaderArticle } from '../../utils/readerPrint';
 import {
   REMOTE_IMAGE_ATTR,
   REMOTE_IMAGE_PLACEHOLDER_CLASS,
@@ -111,6 +117,8 @@ const READER_SEARCH_DEBOUNCE_MS = 120;
  * 7.3 s → 0.2 s.
  */
 const LONG_DOCUMENT_HTML_CHARS = 256 * 1024;
+export const MAX_MD_PRINT_BLOCKS = 512;
+export const MAX_MD_PRINT_HTML_BYTES = 8 * 1024 * 1024;
 
 /** Runs `callback` before the next frame (a timer stands in where frames are unavailable). */
 function requestFrame(callback: () => void): number {
@@ -143,6 +151,11 @@ interface MarkdownViewerPaneProps {
   fontSize: number;
   widthMode: MarkdownWidthMode;
   tocOpen: boolean;
+  /** Controlled chunked-reader flag persisted in `TabViewState` (`MD-03`). */
+  chunkedMode?: boolean;
+  onChunkedModeChange?: (chunked: boolean) => void;
+  /** Assigned the active print handler so toolbar/palette Print matches `Ctrl+P`. */
+  printRef?: MutableRefObject<(() => void) | null>;
   /** Position applied after each render of `html` and whenever `restoreKey` changes. */
   restoreTarget?: MarkdownReaderTarget | null;
   restoreKey?: number;
@@ -176,6 +189,9 @@ export function MarkdownViewerPane({
   fontSize,
   widthMode,
   tocOpen,
+  chunkedMode: chunkedModeProp,
+  onChunkedModeChange,
+  printRef,
   restoreTarget = null,
   restoreKey = 0,
   onReaderAnchorChange,
@@ -223,13 +239,64 @@ export function MarkdownViewerPane({
   const progressBarRef = useRef<HTMLDivElement | null>(null);
   const progressFillRef = useRef<HTMLDivElement | null>(null);
 
-  const [tocItems, setTocItems] = useState<MarkdownTocItem[]>([]);
-  const tocItemsRef = useRef(tocItems);
-  tocItemsRef.current = tocItems;
+  const [previewTocItems, setPreviewTocItems] = useState<MarkdownTocItem[]>([]);
+  const [chunkIndex, setChunkIndex] = useState<MdDocumentIndexResponse | null>(null);
+  const [internalChunkedMode, setInternalChunkedMode] = useState(false);
+  const chunkedMode = chunkedModeProp ?? internalChunkedMode;
+  const chunkedModeRef = useRef(chunkedMode);
+  chunkedModeRef.current = chunkedMode;
+  const onChunkedModeChangeRef = useRef(onChunkedModeChange);
+  onChunkedModeChangeRef.current = onChunkedModeChange;
+  const setChunkedMode = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(chunkedModeRef.current) : next;
+    chunkedModeRef.current = resolved;
+    setInternalChunkedMode(resolved);
+    onChunkedModeChangeRef.current?.(resolved);
+  }, []);
+  const chunkNavRef = useRef<ChunkedNavigationHandle | null>(null);
+  const [chunkInitialTarget, setChunkInitialTarget] = useState<MarkdownReaderTarget | null>(null);
   const [tocFilter, setTocFilter] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
   const [isTruncatedLarge, setIsTruncatedLarge] = useState(false);
-  const [chunkedMode, setChunkedMode] = useState(false);
+  // Bounded full print assembly state (`MD-03`).
+  const [printPreparing, setPrintPreparing] = useState<{ done: number; total: number } | null>(null);
+  const [printError, setPrintError] = useState(false);
+  const [chunkPrintState, setChunkPrintState] = useState<{
+    html: string;
+    truncated: boolean;
+    printedLines: number;
+    totalLines: number;
+  } | null>(null);
+  const chunkPrintRef = useRef<HTMLElement | null>(null);
+  const printRunRef = useRef(0);
+  const printReqIdRef = useRef<number | null>(null);
+  const printTimerRef = useRef<number | null>(null);
+
+  const cancelChunkedPrint = useCallback(() => {
+    printRunRef.current += 1;
+    if (printReqIdRef.current !== null) {
+      void engineClient.requestCancel(printReqIdRef.current).catch(() => {});
+      printReqIdRef.current = null;
+    }
+    if (printTimerRef.current !== null) {
+      window.clearTimeout(printTimerRef.current);
+      printTimerRef.current = null;
+    }
+    setPrintPreparing(null);
+  }, []);
+
+  const tocItems = useMemo<MarkdownTocItem[]>(() => {
+    if (chunkedMode && chunkIndex) {
+      return chunkIndex.headings.map((h) => ({
+        id: `ov-md-h-${h.heading_index}`,
+        level: h.level,
+        text: h.title,
+      }));
+    }
+    return previewTocItems;
+  }, [chunkedMode, chunkIndex, previewTocItems]);
+  const tocItemsRef = useRef(tocItems);
+  tocItemsRef.current = tocItems;
   // Preview position captured when entering the chunked reader, restored on return
   // (the preview article unmounts while chunked, so its scroll offset is lost).
   const chunkReturnRef = useRef<{ anchor: MarkdownReaderAnchor | null; scrollTop: number } | null>(
@@ -238,9 +305,24 @@ export function MarkdownViewerPane({
   const [previewLineCount, setPreviewLineCount] = useState(2000);
 
   useEffect(() => {
-    setChunkedMode(false);
+    cancelChunkedPrint();
+    setChunkPrintState(null);
+    setPrintError(false);
+    setChunkIndex(null);
+    setChunkInitialTarget(null);
+    if (chunkedModeProp === undefined) setInternalChunkedMode(false);
     chunkReturnRef.current = null;
-  }, [docId]);
+  }, [docId, chunkedModeProp, cancelChunkedPrint]);
+
+  useEffect(() => cancelChunkedPrint, [cancelChunkedPrint]);
+
+  useEffect(() => {
+    if (!printPreparing) return undefined;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      cancelChunkedPrint();
+      return true;
+    });
+  }, [printPreparing, cancelChunkedPrint]);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt: string } | null>(null);
   const lightboxRef = useRef<HTMLDivElement | null>(null);
   const lightboxCloseRef = useRef<HTMLButtonElement | null>(null);
@@ -307,6 +389,9 @@ export function MarkdownViewerPane({
 
   /** Live reading position, or `null` when the article is not laid out. */
   const measureAnchor = useCallback((): MarkdownReaderAnchor | null => {
+    if (chunkedModeRef.current) {
+      return chunkNavRef.current?.measureAnchor() ?? null;
+    }
     const scroller = scrollRef.current;
     const article = articleRef.current;
     const index = getArticleIndex();
@@ -357,6 +442,18 @@ export function MarkdownViewerPane({
   /** Steps back (-1) or forward (1) through the jump history; false when there is nothing. */
   const stepHistory = useCallback(
     (direction: -1 | 1): boolean => {
+      if (chunkedModeRef.current) {
+        const nav = chunkNavRef.current;
+        if (!nav) return false;
+        const history = historyRef.current;
+        const [from, to] =
+          direction < 0 ? [history.back, history.forward] : [history.forward, history.back];
+        const destination = from.pop();
+        if (!destination) return false;
+        const here = nav.measureAnchor();
+        if (here) to.push(here);
+        return nav.navigateTo({ kind: 'anchor', anchor: destination });
+      }
       const scroller = scrollRef.current;
       if (!scroller || !getArticleIndex()) return false;
       const history = historyRef.current;
@@ -417,7 +514,7 @@ export function MarkdownViewerPane({
     if (chunkedMode) return;
     const article = articleRef.current;
     if (!article) {
-      setTocItems([]);
+      setPreviewTocItems([]);
       return;
     }
 
@@ -445,7 +542,7 @@ export function MarkdownViewerPane({
         nextToc.push({ id, level, text });
       }
     });
-    setTocItems(nextToc);
+    setPreviewTocItems(nextToc);
     setActiveId(nextToc[0]?.id ?? null);
     setProgress(0);
 
@@ -868,6 +965,7 @@ export function MarkdownViewerPane({
 
   // In-reader search highlights: right away for new HTML, once typing pauses for a new query.
   useEffect(() => {
+    if (chunkedMode) return;
     const article = articleRef.current;
     if (!article) return;
     const run = () => {
@@ -902,10 +1000,11 @@ export function MarkdownViewerPane({
     [],
   );
 
-  // Stepping through hits.
+  // Stepping through hits (preview mode only; chunked mode handles its own hits).
   useEffect(() => {
+    if (chunkedMode) return;
     activateHit(readerHitIndex, true);
-  }, [readerHitIndex, activateHit]);
+  }, [readerHitIndex, activateHit, chunkedMode]);
 
   const flushPendingCapture = useCallback(() => {
     if (captureTimerRef.current === null) return;
@@ -946,6 +1045,24 @@ export function MarkdownViewerPane({
       ? { kind: 'anchor', anchor: chunkReturn.anchor }
       : restoreTargetRef.current;
     if (!target) return;
+
+    if (target.kind === 'fragment' && isTruncatedLarge && !chunkedModeRef.current) {
+      if (!resolveMarkdownAnchor(article, target.href)) {
+        setChunkInitialTarget(target);
+        setChunkedMode(true);
+        return undefined;
+      }
+    }
+    if (
+      isTruncatedLarge &&
+      !chunkedModeRef.current &&
+      ((target.kind === 'line' && target.line >= previewLineCount) ||
+        (target.kind === 'anchor' && target.anchor.topLine >= previewLineCount))
+    ) {
+      setChunkInitialTarget(target);
+      setChunkedMode(true);
+      return undefined;
+    }
 
     let active = true;
     let appliedTop: number | null = null;
@@ -1044,7 +1161,96 @@ export function MarkdownViewerPane({
     window.addEventListener('keydown', stop, true);
     timer = window.setTimeout(stop, RESTORE_PIN_MS);
     return stop;
-  }, [html, restoreKey, getArticleIndex, chunkedMode]);
+  }, [html, restoreKey, getArticleIndex, chunkedMode, isTruncatedLarge, previewLineCount, setChunkedMode]);
+
+  // Apply restoreTarget into chunked view when already in chunked mode (e.g. restart/jump).
+  useEffect(() => {
+    if (!chunkedMode || !restoreTarget) return;
+    setChunkInitialTarget(restoreTarget);
+    if (chunkNavRef.current) {
+      chunkNavRef.current.navigateTo(restoreTarget);
+    }
+  }, [chunkedMode, restoreTarget, restoreKey]);
+
+  const triggerPrint = useCallback(() => {
+    if (!chunkedModeRef.current && !isTruncatedLarge) {
+      printMarkdownArticle(window, docId);
+      return;
+    }
+    cancelChunkedPrint();
+    const runId = printRunRef.current;
+    setPrintError(false);
+    setChunkPrintState(null);
+    void (async () => {
+      try {
+        let idx = chunkIndex;
+        if (!idx) {
+          const reqId = nextEngineRequestId();
+          printReqIdRef.current = reqId;
+          idx = await engineClient.textMdIndex(docId, undefined, reqId);
+          printReqIdRef.current = null;
+          if (printRunRef.current !== runId) return;
+          setChunkIndex(idx);
+        }
+        const totalTarget = Math.min(idx.blocks.length, MAX_MD_PRINT_BLOCKS);
+        setPrintPreparing({ done: 0, total: totalTarget });
+        const parts: string[] = [];
+        let bytes = 0;
+        let renderedCount = 0;
+        while (renderedCount < totalTarget && bytes < MAX_MD_PRINT_HTML_BYTES) {
+          const reqId = nextEngineRequestId();
+          printReqIdRef.current = reqId;
+          const res = await engineClient.textMdRenderChunk(
+            docId,
+            renderedCount,
+            1,
+            Number(idx.render_epoch),
+            reqId,
+          );
+          printReqIdRef.current = null;
+          if (printRunRef.current !== runId) return;
+          parts.push(res.html);
+          bytes += res.html.length;
+          renderedCount += 1;
+          setPrintPreparing({ done: renderedCount, total: totalTarget });
+        }
+        if (printRunRef.current !== runId) return;
+        const wasTruncated = idx.truncated || renderedCount < idx.blocks.length;
+        const printedLines =
+          renderedCount > 0 ? idx.blocks[renderedCount - 1].line_end + 1 : 0;
+        setPrintPreparing(null);
+        setChunkPrintState({
+          html: parts.join('\n'),
+          truncated: wasTruncated,
+          printedLines,
+          totalLines: idx.total_lines,
+        });
+        printTimerRef.current = window.setTimeout(() => {
+          printTimerRef.current = null;
+          if (printRunRef.current !== runId) return;
+          if (chunkPrintRef.current) {
+            hydrateChunkDom(chunkPrintRef.current, docId, alertTitles);
+          }
+          printReaderArticle('markdown', window, docId, () => {
+            setChunkPrintState(null);
+          });
+        }, 0);
+      } catch {
+        if (printRunRef.current !== runId) return;
+        printReqIdRef.current = null;
+        setPrintPreparing(null);
+        setPrintError(true);
+      }
+    })();
+  }, [docId, chunkIndex, isTruncatedLarge, cancelChunkedPrint, alertTitles]);
+
+  useEffect(() => {
+    if (!printRef) return undefined;
+    printRef.current = triggerPrint;
+    return () => {
+      if (printRef.current === triggerPrint) printRef.current = null;
+    };
+  }, [printRef, triggerPrint]);
 
   // Reader shortcuts: Alt+Left / Alt+Right step through jumps, Ctrl+A selects the article only
   // and Ctrl+P prints it. The mouse back / forward buttons step too. All of them are kept from
@@ -1064,7 +1270,7 @@ export function MarkdownViewerPane({
       }
       if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
-        printMarkdownArticle(window, docId);
+        triggerPrint();
         return true;
       }
       return false;
@@ -1087,7 +1293,7 @@ export function MarkdownViewerPane({
       window.removeEventListener('mousedown', swallowSideButton);
       window.removeEventListener('auxclick', swallowSideButton);
     };
-  }, [selectArticle, stepHistory]);
+  }, [selectArticle, stepHistory, triggerPrint]);
 
   // Link target shown in the status bar while the pointer is over a link.
   const handleArticleMouseOver = (e: ReactMouseEvent<HTMLElement>) => {
@@ -1229,6 +1435,14 @@ export function MarkdownViewerPane({
   const handleJumpHeading = useCallback(
     (id: string) => {
       setActiveId(id);
+      if (chunkedModeRef.current) {
+        rememberPosition();
+        chunkNavRef.current?.navigateTo({ kind: 'fragment', href: `#${id}` });
+        if (panelRef.current && getComputedStyle(panelRef.current).position === 'absolute') {
+          closeToc();
+        }
+        return;
+      }
       const article = articleRef.current;
       if (!article) return;
       const target = article.querySelector(`[id="${id.replace(/["\\]/g, '\\$&')}"]`);
@@ -1247,6 +1461,44 @@ export function MarkdownViewerPane({
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {printPreparing && (
+        <div
+          data-testid="md-print-preparing"
+          role="status"
+          className="flex items-center justify-between gap-2 border-b border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
+        >
+          <span className="min-w-0 truncate">
+            {t('text_viewer.md_print_preparing', {
+              done: printPreparing.done,
+              total: printPreparing.total,
+            })}
+          </span>
+          <button
+            type="button"
+            data-testid="md-print-cancel-btn"
+            onClick={cancelChunkedPrint}
+            className="ov-btn-ghost shrink-0 border border-[var(--ov-border)] px-2 text-[11px]"
+          >
+            {t('text_viewer.print_cancel')}
+          </button>
+        </div>
+      )}
+      {printError && (
+        <div
+          data-testid="md-print-error"
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-danger)]"
+        >
+          <span className="min-w-0 truncate">{t('text_viewer.md_print_failed')}</span>
+          <button
+            type="button"
+            onClick={() => setPrintError(false)}
+            className="ov-btn-ghost shrink-0 px-2 text-[11px]"
+          >
+            ✕
+          </button>
+        </div>
+      )}
       {isTruncatedLarge && (
         <div
           data-testid="md-truncated-banner"
@@ -1386,6 +1638,21 @@ export function MarkdownViewerPane({
             onOpenUri={onOpenUri}
             onRevealUri={onRevealUri}
             onAdjustFontSize={onAdjustFontSize}
+            navRef={chunkNavRef}
+            initialTarget={chunkInitialTarget}
+            onIndexReady={setChunkIndex}
+            onReaderAnchorChange={onReaderAnchorChange}
+            onReaderScroll={onReaderScroll}
+            onBeforeJump={rememberPosition}
+            onScrollMetrics={({ pct, activeHeadingId }) => {
+              setProgress(pct);
+              if (activeHeadingId) setActiveId(activeHeadingId);
+            }}
+            searchQuery={searchQuery}
+            caseSensitive={caseSensitive}
+            useRegex={useRegex}
+            readerHitIndex={readerHitIndex}
+            onReaderSearchCountChange={onReaderSearchCountChange}
           />
         ) : (
           <div
@@ -1397,7 +1664,7 @@ export function MarkdownViewerPane({
             <article
               ref={articleRef}
               data-testid="md-article"
-              data-ov-print-root=""
+              {...(chunkPrintState ? {} : { 'data-ov-print-root': '' })}
               data-ov-print-doc={docId}
               className={`ov-markdown mx-auto ${widthClass}${longDocument ? ' ov-md-long' : ''}`}
               style={{ fontSize: `${fontSize}px` }}
@@ -1406,6 +1673,29 @@ export function MarkdownViewerPane({
               dangerouslySetInnerHTML={{ __html: html }}
             />
           </div>
+        )}
+        {chunkPrintState && (
+          <article
+            ref={chunkPrintRef}
+            data-testid="md-chunk-print-surface"
+            data-ov-print-root=""
+            data-ov-print-doc={docId}
+            className={`hidden min-w-0 ov-markdown mx-auto print:block ${widthClass}`}
+            style={{ fontSize: `${fontSize}px` }}
+          >
+            {chunkPrintState.truncated && (
+              <div
+                data-testid="md-print-truncated-banner"
+                className="mb-3 border border-[var(--ov-border)] px-3 py-2 text-xs text-[var(--ov-muted)]"
+              >
+                {t('text_viewer.md_print_truncated_notice', {
+                  printedLines: chunkPrintState.printedLines,
+                  totalLines: chunkPrintState.totalLines,
+                })}
+              </div>
+            )}
+            <div dangerouslySetInnerHTML={{ __html: chunkPrintState.html }} />
+          </article>
         )}
       </div>
 

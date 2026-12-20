@@ -19,6 +19,7 @@ import type {
   TextViewportResponse,
   MdDocumentIndexResponse,
   MdChunkRenderResult,
+  MdSearchResponse,
 } from '../types/text';
 import { buildCsvWindowUrl, buildMarkdownHtmlUrl } from './assets';
 import { notifyBlockedSourceFromResponse } from './externalChangeRegistry';
@@ -462,6 +463,27 @@ export const textClient = {
       {
         block_start: blockStart,
         block_count: blockCount,
+        render_epoch: renderEpoch,
+      },
+      requestId,
+    );
+  },
+
+  async textMdSearch(
+    docId: number,
+    query: string,
+    caseSensitive: boolean,
+    useRegex: boolean,
+    renderEpoch: number,
+    requestId = 0,
+  ): Promise<MdSearchResponse> {
+    return invokeDocumentAction(
+      docId,
+      'text.md_search',
+      {
+        query,
+        case_sensitive: caseSensitive,
+        use_regex: useRegex,
         render_epoch: renderEpoch,
       },
       requestId,

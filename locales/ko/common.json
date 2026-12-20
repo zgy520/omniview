@@ -598,7 +598,10 @@
     "json_search_cancelled": "검색이 취소되었습니다",
     "json_search_in_key": "키",
     "json_search_in_value": "값",
-    "print_line_truncated_note": "매우 긴 줄은 인쇄를 위해 한 줄당 {count}자에서 잘렸습니다."
+    "print_line_truncated_note": "매우 긴 줄은 인쇄를 위해 한 줄당 {count}자에서 잘렸습니다.",
+    "md_print_preparing": "분할 인쇄를 준비하는 중({done}/{total} 블록)…",
+    "md_print_truncated_notice": "인쇄 내용이 잘렸습니다: 앞부분 {printedLines, number} / {totalLines, number}줄만 출력됨(색인 또는 인쇄 한도 초과).",
+    "md_print_failed": "분할 인쇄 내용을 준비하지 못했습니다."
   },
   "image_viewer": {
     "prev": "이전",

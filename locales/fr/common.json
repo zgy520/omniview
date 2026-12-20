@@ -598,7 +598,10 @@
     "json_search_cancelled": "Recherche annulée",
     "json_search_in_key": "Clé",
     "json_search_in_value": "Val.",
-    "print_line_truncated_note": "Les lignes très longues ont été tronquées à {count} caractères par ligne pour l’impression."
+    "print_line_truncated_note": "Les lignes très longues ont été tronquées à {count} caractères par ligne pour l’impression.",
+    "md_print_preparing": "Préparation de l’impression complète par sections ({done}/{total} blocs)…",
+    "md_print_truncated_notice": "Impression tronquée : seules les {printedLines, number} premières lignes sur {totalLines, number} ont été imprimées (limite d’index ou de budget d’impression atteinte).",
+    "md_print_failed": "Impossible de préparer l’impression par sections."
   },
   "image_viewer": {
     "prev": "Précédent",

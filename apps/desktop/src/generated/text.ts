@@ -113,17 +113,25 @@ export type FilterCombineMode = "all" | "any";
 
 export type TextSearchArgs = { query?: string, include_terms?: Array<string>, exclude?: string, exclude_terms?: Array<string>, include_mode?: FilterCombineMode, case_sensitive?: boolean, use_regex?: boolean, };
 
+export type MdAnchorTarget = { id: string, block_id: number, line: number, };
+
 export type MdBlockDescriptor = { block_id: number, byte_start: number, byte_end: number, line_start: number, line_end: number, estimated_height_px: number, heading_offset: number, };
 
 export type MdHeadingIndex = { heading_index: number, level: number, title: string, slug: string, line: number, block_id: number, };
 
-export type MdDocumentIndexResponse = { blocks: Array<MdBlockDescriptor>, headings: Array<MdHeadingIndex>, total_lines: number, total_bytes: number, truncated: boolean, render_epoch: number, };
+export type MdDocumentIndexResponse = { blocks: Array<MdBlockDescriptor>, headings: Array<MdHeadingIndex>, anchors: Array<MdAnchorTarget>, total_lines: number, total_bytes: number, truncated: boolean, render_epoch: number, };
 
 export type MdChunkRenderResult = { block_start: number, block_count: number, render_epoch: number, html: string, truncated: boolean, };
 
 export type MdIndexArgs = { target_chunk_bytes: number | null, };
 
 export type MdRenderChunkArgs = { block_start: number, block_count: number, render_epoch: number, };
+
+export type MdSearchArgs = { query: string, case_sensitive: boolean, use_regex: boolean, render_epoch: number, };
+
+export type MdSearchHit = { block_id: number, block_hit_index: number, line: number, };
+
+export type MdSearchResponse = { hits: Array<MdSearchHit>, total_hits: number, truncated: boolean, render_epoch: number, };
 
 export type TextIndexCompleted = { total_lines: number, };
 
@@ -142,5 +150,6 @@ export type TextActionMap = {
   "text.find_next": { request: FindNextArgs; response: number | null };
   "text.md_index": { request: MdIndexArgs; response: MdDocumentIndexResponse };
   "text.md_render_chunk": { request: MdRenderChunkArgs; response: MdChunkRenderResult };
+  "text.md_search": { request: MdSearchArgs; response: MdSearchResponse };
 };
 export const TEXT_EVENT_TOPICS = { indexCompleted: "index_completed", searchCompleted: "search_completed" } as const;

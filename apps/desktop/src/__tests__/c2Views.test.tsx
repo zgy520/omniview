@@ -29,7 +29,7 @@ describe('C2 chunked views (MD-02, DOC-01)', () => {
       block_start: i, block_count: 1, render_epoch: 1, html: '<p>Loaded</p>', truncated: false,
     })));
     vi.spyOn(engineClient, 'textMdIndex').mockResolvedValue({
-      blocks, headings: [], total_bytes: 12, total_lines: 12, render_epoch: 1, truncated: false,
+      blocks, headings: [], anchors: [], total_bytes: 12, total_lines: 12, render_epoch: 1, truncated: false,
     });
     vi.spyOn(engineClient, 'textMdRenderChunk').mockImplementation(load);
     vi.spyOn(engineClient, 'officeRenderDocxChunk').mockImplementation(load);

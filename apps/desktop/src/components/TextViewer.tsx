@@ -269,6 +269,7 @@ export function TextViewer({
     maxCols: MAX_COLS,
     initialMdTocOpen: savedView?.mdTocOpen,
     initialMdWidthMode: savedView?.mdWidthMode,
+    initialMdChunkedMode: savedView?.mdChunkedMode,
     initialMdReaderAnchor: savedView?.mdReaderAnchor,
     viewMode,
     setViewMode,
@@ -478,6 +479,7 @@ export function TextViewer({
     forceLogMode: false,
     mdTocOpen: false,
     mdWidthMode: 'standard' as MarkdownWidthMode,
+    mdChunkedMode: false,
   });
   // A filtered row index is not a source coordinate. Save the actual first match.
   const firstMatch = viewMode === 'source' && searchFilter.isFilterActive
@@ -517,6 +519,7 @@ export function TextViewer({
     forceLogMode,
     mdTocOpen: richViews.mdTocOpen,
     mdWidthMode: richViews.mdWidthMode,
+    mdChunkedMode: richViews.mdChunkedMode,
   };
 
   const wheelPixelAccumRef = useRef<number>(0);
@@ -842,10 +845,12 @@ export function TextViewer({
     setFontSize(restoredFontSize);
     setViewMode(restoredMode);
     setSelectedWord('');
+    const restoredMdChunkedMode = currentSavedView?.mdChunkedMode ?? false;
     richViews.resetRichViewsForDocSwitch(
       restoredMdTocOpen,
       restoredMdWidthMode,
       currentSavedView?.mdReaderAnchor ?? null,
+      restoredMdChunkedMode,
     );
     searchFilter.restoreSearchForDocSwitch(restoredSearch);
     tail.resetTailForDocSwitch(restoredTailEnabled);
@@ -1086,6 +1091,7 @@ export function TextViewer({
       forceLogMode: snapshot.forceLogMode,
       mdTocOpen: snapshot.mdTocOpen,
       mdWidthMode: snapshot.mdWidthMode,
+      mdChunkedMode: snapshot.mdChunkedMode,
       mdReaderAnchor: readerAnchor ?? undefined,
     };
     const state = fullViewState as unknown as Record<string, unknown>;
@@ -1193,7 +1199,7 @@ export function TextViewer({
       openProperties: () => shellCtrlRef.current.openProperties(),
       propertiesLabelKey: 'menu.document_properties',
       ...(isMarkdownDoc && viewMode === 'markdown'
-        ? { print: () => printMarkdownArticle(window, tab.doc_id) }
+        ? { print: () => { if (richViews.mdPrintRef.current) richViews.mdPrintRef.current(); else printMarkdownArticle(window, tab.doc_id); } }
         : { print: () => shellCtrlRef.current.openPrint() }),
     });
   }, [tab.doc_id, viewMode, richViews.mdWidthMode, wrap, isMarkdownDoc]);
@@ -1459,6 +1465,7 @@ export function TextViewer({
     showWhitespace,
     richViews.mdTocOpen,
     richViews.mdWidthMode,
+    richViews.mdChunkedMode,
     richViews.mdReaderAnchor,
   ]);
 
@@ -2490,6 +2497,9 @@ export function TextViewer({
             jsonContentRevision={searchFilter.drawerCacheEpoch}
             mdWidthMode={richViews.mdWidthMode}
             mdTocOpen={richViews.mdTocOpen}
+            mdChunkedMode={richViews.mdChunkedMode}
+            onMdChunkedModeChange={richViews.setMdChunkedMode}
+            mdPrintRef={richViews.mdPrintRef}
             mdRestoreTarget={richViews.mdRestore?.target ?? null}
             mdRestoreKey={richViews.mdRestore?.key ?? 0}
             mdReaderProbeRef={richViews.readerProbeRef}

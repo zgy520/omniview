@@ -376,7 +376,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const chunk = { block_start: 0, block_count: 1, render_epoch: 1, truncated: false,
       html: '<pre>' + LONG_VALUE + '</pre>' };
     vi.spyOn(engineClient, 'textMdIndex').mockResolvedValue({
-      blocks, headings: [], total_bytes: 420, total_lines: 1, render_epoch: 1, truncated: false,
+      blocks, headings: [], anchors: [], total_bytes: 420, total_lines: 1, render_epoch: 1, truncated: false,
     });
     vi.spyOn(engineClient, 'textMdRenderChunk').mockResolvedValue(chunk);
     vi.spyOn(engineClient, 'officeRenderDocxChunk').mockResolvedValue(chunk);

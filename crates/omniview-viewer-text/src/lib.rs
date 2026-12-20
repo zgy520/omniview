@@ -14,14 +14,15 @@ pub use encoding::SUPPORTED_ENCODINGS;
 pub use index::{TextLineEnding, TextLineSlice};
 pub use insights_port::{TextInsightsFactory, TextInsightsPort, TextSessionBridge};
 pub use markdown::chunk::{
-    MdBlockDescriptor, MdChunkRenderResult, MdDocumentIndexResponse, MdHeadingIndex,
+    MdAnchorTarget, MdBlockDescriptor, MdChunkRenderResult, MdDocumentIndexResponse,
+    MdHeadingIndex, MdSearchHit, MdSearchResponse,
 };
 pub use matcher::{FilterCombineMode, SearchMatcher};
 pub use provider::TextViewerProvider;
 pub use search::{SearchOutcome, TextSearchCompleted};
 pub use session::{
-    FindNextArgs, MdIndexArgs, MdRenderChunkArgs, ReadContextLinesArgs, ReadFullLineArgs,
-    ReadLinesArgs, ReadViewportArgs, SetEncodingArgs, TailPollKind, TextDocumentInfo,
-    TextIndexCompleted, TextSearchArgs, TextTailPollResponse, TextViewerSession,
+    FindNextArgs, MdIndexArgs, MdRenderChunkArgs, MdSearchArgs, ReadContextLinesArgs,
+    ReadFullLineArgs, ReadLinesArgs, ReadViewportArgs, SetEncodingArgs, TailPollKind,
+    TextDocumentInfo, TextIndexCompleted, TextSearchArgs, TextTailPollResponse, TextViewerSession,
     TextViewportResponse, GET_INFO_ACTION, POLL_TAIL_ACTION,
 };

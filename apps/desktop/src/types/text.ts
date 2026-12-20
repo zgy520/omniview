@@ -7,8 +7,12 @@ export type {
   TextViewportResponse,
   MdBlockDescriptor,
   MdHeadingIndex,
+  MdAnchorTarget,
   MdDocumentIndexResponse,
   MdChunkRenderResult,
+  MdSearchArgs,
+  MdSearchHit,
+  MdSearchResponse,
 } from '../generated/text';
 export type { FilterCombineMode } from '../generated/text';
 export type {
@@ -72,6 +76,7 @@ export interface TabViewState {
   forceLogMode?: boolean;
   mdTocOpen?: boolean;
   mdWidthMode?: MarkdownWidthMode;
+  mdChunkedMode?: boolean;
   /** Exact rendered-Markdown position; `startLine` holds the shared source line. */
   mdReaderAnchor?: {
     line: number;

@@ -62,6 +62,7 @@
 | `text.jump_timestamp` | 时间戳跳转及 nullable 匹配信息 |
 | `text.get_minimap` / `text.get_time_histogram` | 统计、时间范围、活动过滤器、异常桶索引与请求取消 |
 | `text.build_excerpt` | 摘录源枚举、脱敏、行数限制、可选 Markdown／书签参数 |
+| `text.md_index` / `text.md_render_chunk` / `text.md_search`（MD-01～03） | 分段索引返回块表、全篇标题 `headings` 及非标题锚点 `anchors`（公式 `ov-md-math-*`、脚注 `ov-md-fn*`、作者 HTML `ov-md-user-*`，上限 8,192）；按需渲染与跨段搜索均校验 `render_epoch`（不匹配返回 `stale_epoch`）并支持 `CancelToken` 取消；`text.md_search` 上限 2,000 条命中并标 `truncated`，无效正则返回空结果集 |
 | `pdf.get_initial_info` / `pdf.get_document_details` / `pdf.get_info` / `pdf.unlock` | `pdf.get_initial_info` 返回首屏前轻量页数与前 32 页尺寸，`pdf.get_document_details` 异步可取消扫全量尺寸/大纲/元数据/附件；`pdf.get_info` 与 `pdf.unlock` 返回完整 `PdfDocumentInfo`（错误密码返回 `PERMISSION_DENIED`） |
 | `pdf.prefetch_pages` | `rotation_deg` 可省略但不可传 null；空 `page_indices` 客户端短路；响应为 `null` |
 | `pdf.get_page_text` / `pdf.get_page_content_box` | `page_index` 必传；`PdfTextSpan.angle_deg` 必返；裁边与空页行为按实际 PDFium 输出验证 |

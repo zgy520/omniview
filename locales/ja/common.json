@@ -598,7 +598,10 @@
     "json_search_cancelled": "検索をキャンセルしました",
     "json_search_in_key": "キー",
     "json_search_in_value": "値",
-    "print_line_truncated_note": "非常に長い行は印刷のため 1 行あたり {count} 文字で切り詰められました。"
+    "print_line_truncated_note": "非常に長い行は印刷のため 1 行あたり {count} 文字で切り詰められました。",
+    "md_print_preparing": "分割印刷を準備しています（{done}/{total} ブロック）…",
+    "md_print_truncated_notice": "印刷内容が切り捨てられました：先頭 {printedLines, number} / {totalLines, number} 行のみ出力（インデックスまたは印刷上限に到達）。",
+    "md_print_failed": "分割印刷の内容を準備できませんでした。"
   },
   "image_viewer": {
     "prev": "前へ",

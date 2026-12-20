@@ -1,15 +1,50 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   buildMarkdownLocalImageUrl,
   engineClient,
   nextEngineRequestId,
 } from '../../services/engineClient';
-import type { MarkdownWidthMode, MdDocumentIndexResponse } from '../../types/text';
+import type {
+  MarkdownWidthMode,
+  MdDocumentIndexResponse,
+  MdSearchHit,
+} from '../../types/text';
 import { chunkOffsets } from '../../utils/docChunkWindow';
 import { useChunkLayout, useChunkWindow } from '../../hooks/useChunkWindow';
 import { useCtrlWheelZoom } from '../../hooks/useCtrlWheelZoom';
+import { safeDecodeURIComponent } from '../../utils/resourceUri';
+import { BLOCKED_MARKDOWN_HREF, resolveMarkdownAnchor } from './utils/markdownAnchors';
 import { classifyMarkdownLink } from './utils/markdownLinks';
+import {
+  captureReaderAnchor,
+  sameReaderAnchor,
+  scrollTopOfElement,
+  type MarkdownReaderAnchor,
+  type MarkdownReaderTarget,
+} from './utils/markdownPosition';
+import { buildSourceBlockIndex, measureSourceBlocks } from './utils/blockIndex';
+import { MD_READER_MAX_HITS, searchReader, type ReaderSearchHits } from './utils/readerSearch';
+
+const TARGET_FLASH_CLASS = 'ov-md-target-flash';
+const TARGET_FLASH_MS = 1600;
+const POSITION_CAPTURE_DEBOUNCE_MS = 150;
+const SEARCH_DEBOUNCE_MS = 120;
+const GITHUB_ID_PREFIX = 'user-content-';
+const AUTHOR_ID_PREFIX = 'ov-md-user-';
+
+export interface ChunkedNavigationHandle {
+  measureAnchor(): MarkdownReaderAnchor | null;
+  navigateTo(target: MarkdownReaderTarget): boolean;
+}
 
 export interface MarkdownChunkedViewProps {
   docId: number;
@@ -33,24 +68,46 @@ export interface MarkdownChunkedViewProps {
   onAdjustFontSize?: (step: -1 | 1) => void;
   /** Rendered-chunk LRU byte budget (injectable for tests). */
   cacheBudgetBytes?: number;
+  /** Imperative navigation/position handle for TOC, history, and tab-switch probes (`MD-03`). */
+  navRef?: MutableRefObject<ChunkedNavigationHandle | null>;
+  /** Initial target applied once the chunk index loads (`MD-03`). */
+  initialTarget?: MarkdownReaderTarget | null;
+  onReaderAnchorChange?: (anchor: MarkdownReaderAnchor) => void;
+  onReaderScroll?: () => void;
+  /** Called immediately before an in-document jump so history records the origin (`MD-03`). */
+  onBeforeJump?: () => void;
+  /** Live reading progress and active heading id synced to the parent pane (`MD-03`). */
+  onScrollMetrics?: (metrics: { pct: number; activeHeadingId: string | null }) => void;
+  /** Whole-document cross-chunk search parameters (`MD-03`). */
+  searchQuery?: string;
+  caseSensitive?: boolean;
+  useRegex?: boolean;
+  readerHitIndex?: number;
+  onReaderSearchCountChange?: (count: number) => void;
 }
 
 type IndexErrorKind = 'load' | 'stale';
+
+type PendingChunkTarget =
+  | { kind: 'fragment'; blockId: number; href: string; flash: boolean }
+  | { kind: 'line'; blockId: number; line: number; ratio?: number; flash: boolean }
+  | { kind: 'searchHit'; blockId: number; blockHitIndex: number; line: number };
 
 /** A stale-epoch rejection from the engine, or our own epoch-mismatch fence. */
 function isStaleEpochError(error: unknown): boolean {
   if (error instanceof Error && error.message === 'md_chunk_mismatch') return true;
   if (error === null || typeof error !== 'object') return false;
-  const candidate = error as { params?: { detail?: unknown }; detail?: unknown; message?: unknown };
+  const candidate = error as { params?: { detail?: unknown; reason?: unknown }; detail?: unknown; message?: unknown };
   return (
     candidate.params?.detail === 'markdown_stale_epoch' ||
+    candidate.params?.reason === 'stale_epoch' ||
     candidate.detail === 'markdown_stale_epoch' ||
     (typeof candidate.message === 'string' && candidate.message.includes('markdown_stale_epoch'))
   );
 }
 
 /** Hydrates freshly mounted chunk DOM the way the preview does (idempotent). */
-function hydrateChunkDom(
+export function hydrateChunkDom(
   root: HTMLElement,
   docId: number,
   alertTitles: Readonly<Record<string, string>>,
@@ -75,11 +132,73 @@ function hydrateChunkDom(
   }
 }
 
+function flashElement(el: Element | null): void {
+  if (!(el instanceof HTMLElement)) return;
+  el.classList.remove(TARGET_FLASH_CLASS);
+  // Trigger reflow so repeating the same jump replays the highlight animation.
+  void el.offsetWidth;
+  el.classList.add(TARGET_FLASH_CLASS);
+  window.setTimeout(() => el.classList.remove(TARGET_FLASH_CLASS), TARGET_FLASH_MS);
+}
+
+function blockIndexForLine(index: MdDocumentIndexResponse, line: number): number {
+  const { blocks } = index;
+  if (blocks.length === 0) return -1;
+  let lo = 0;
+  let hi = blocks.length - 1;
+  let found = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (blocks[mid].line_start <= line) {
+      found = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return found;
+}
+
+function resolveFragmentBlock(
+  index: MdDocumentIndexResponse,
+  href: string,
+): { blockId: number; line: number } | null {
+  if (!href.startsWith('#') || href === BLOCKED_MARKDOWN_HREF) return null;
+  const raw = href.slice(1).trim();
+  const decoded = safeDecodeURIComponent(raw).trim();
+  if (!decoded) return null;
+
+  const candidates = [decoded];
+  if (raw !== decoded) candidates.push(raw);
+  if (decoded.toLowerCase().startsWith(GITHUB_ID_PREFIX)) {
+    candidates.push(decoded.slice(GITHUB_ID_PREFIX.length));
+  }
+
+  for (const candidate of candidates) {
+    const hExact = index.headings.find(
+      (h) => `ov-md-h-${h.heading_index}` === candidate || h.slug === candidate,
+    );
+    if (hExact) return { blockId: hExact.block_id, line: hExact.line };
+    const authorId = AUTHOR_ID_PREFIX + candidate;
+    const anchor = (index.anchors ?? []).find(
+      (a) => a.id === candidate || a.id === authorId,
+    );
+    if (anchor) return { blockId: anchor.block_id, line: anchor.line };
+  }
+  for (const candidate of candidates) {
+    const lower = candidate.toLowerCase();
+    const hFold = index.headings.find((h) => h.slug.toLowerCase() === lower);
+    if (hFold) return { blockId: hFold.block_id, line: hFold.line };
+  }
+  return null;
+}
+
 /**
- * Windowed chunked Markdown reader (`MD-02` / ADR-014).
+ * Windowed chunked Markdown reader (`MD-02` / `MD-03` / ADR-014).
  * Requests only the visible CommonMark block window ± overscan, releases offscreen DOM
- * nodes back to lightweight spacers, fences stale `render_epoch` responses, and surfaces
- * explicit truncation notices when the index hits hard bounds.
+ * nodes back to lightweight spacers, fences stale `render_epoch` responses, supports
+ * two-phase cross-chunk navigation, whole-document search highlighting, reflow-safe
+ * anchor restoration, and surfaces explicit truncation notices at hard bounds.
  */
 export function MarkdownChunkedView({
   docId,
@@ -95,6 +214,17 @@ export function MarkdownChunkedView({
   onRevealUri,
   onAdjustFontSize,
   cacheBudgetBytes,
+  navRef,
+  initialTarget = null,
+  onReaderAnchorChange,
+  onReaderScroll,
+  onBeforeJump,
+  onScrollMetrics,
+  searchQuery = '',
+  caseSensitive = false,
+  useRegex = false,
+  readerHitIndex = 0,
+  onReaderSearchCountChange,
 }: MarkdownChunkedViewProps) {
   const { t } = useTranslation('common');
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -105,29 +235,113 @@ export function MarkdownChunkedView({
   const [indexLoading, setIndexLoading] = useState(true);
   const [indexError, setIndexError] = useState<IndexErrorKind | null>(null);
   const [indexRetryNonce, setIndexRetryNonce] = useState(0);
+  const [layoutEpoch, setLayoutEpoch] = useState(0);
+  const [searchHits, setSearchHits] = useState<MdSearchHit[]>([]);
+  const searchHitsDomRef = useRef<ReaderSearchHits | null>(null);
+  const searchSeqRef = useRef(0);
+  const searchReqRef = useRef<number | null>(null);
+  const captureTimerRef = useRef<number | null>(null);
+  const lastReportedAnchorRef = useRef<MarkdownReaderAnchor | null>(null);
+  const pendingTargetRef = useRef<PendingChunkTarget | null>(null);
+  const [navSeq, setNavSeq] = useState(0);
+  const initialTargetAppliedRef = useRef(false);
+  const prevLayoutStyleRef = useRef<{ fontSize: number; widthMode: MarkdownWidthMode }>({
+    fontSize,
+    widthMode,
+  });
+
   // A fresh array per index: re-indexing must retire the old chunk window state
   // (cache, failed/stale flags, measured heights) even if descriptors look alike.
   const blocks = useMemo(() => (index ? [...index.blocks] : []), [index]);
 
   const onIndexReadyRef = useRef(onIndexReady);
   onIndexReadyRef.current = onIndexReady;
+  const onReaderAnchorChangeRef = useRef(onReaderAnchorChange);
+  onReaderAnchorChangeRef.current = onReaderAnchorChange;
+  const onScrollMetricsRef = useRef(onScrollMetrics);
+  onScrollMetricsRef.current = onScrollMetrics;
+  const onBeforeJumpRef = useRef(onBeforeJump);
+  onBeforeJumpRef.current = onBeforeJump;
+  const onReaderSearchCountChangeRef = useRef(onReaderSearchCountChange);
+  onReaderSearchCountChangeRef.current = onReaderSearchCountChange;
   const indexRef = useRef(index);
   indexRef.current = index;
   const offsetsRef = useRef<number[]>([0]);
   const scrollTopRef = useRef(0);
   scrollTopRef.current = scrollTop;
-  // Block anchor captured before a re-index, applied to the fresh index.
-  const pendingAnchorRef = useRef<{ lineStart: number; intraPx: number } | null>(null);
-  // Consecutive stale-triggered auto re-indexes within one content revision: capped
-  // so a persistently stale epoch surfaces an error instead of looping forever.
+  const pendingAnchorRef = useRef<{ lineStart: number; intraRatio: number; intraPx: number } | null>(
+    null,
+  );
   const staleGuardRef = useRef<{ revision: number; count: number }>({ revision: -1, count: 0 });
+  const initialTargetRef = useRef(initialTarget);
+  initialTargetRef.current = initialTarget;
 
   useCtrlWheelZoom(scrollerRef, onAdjustFontSize, [docId, onAdjustFontSize]);
 
+  const measureAnchor = useCallback((): MarkdownReaderAnchor | null => {
+    const idx = indexRef.current;
+    const scroller = scrollerRef.current;
+    if (!idx || idx.blocks.length === 0 || !scroller) return null;
+    const top = scroller.scrollTop;
+    const offsets = offsetsRef.current;
+    let i = 0;
+    while (i < idx.blocks.length - 1 && (offsets[i + 1] ?? Infinity) <= top) i += 1;
+    const block = idx.blocks[i];
+    const chunkEl = articleRef.current?.querySelector<HTMLElement>(
+      `[data-chunk-id="${block.block_id}"]`,
+    );
+    if (chunkEl) {
+      const subBlocks = buildSourceBlockIndex(chunkEl);
+      if (subBlocks.elements.length > 0) {
+        const subAnchor = captureReaderAnchor(measureSourceBlocks(subBlocks, scroller), top);
+        if (subAnchor) return subAnchor;
+      }
+    }
+    const blockTop = offsets[i] ?? 0;
+    const blockHeight = Math.max(1, (offsets[i + 1] ?? blockTop + block.estimated_height_px) - blockTop);
+    const ratio = Math.min(1, Math.max(0, (top - blockTop) / blockHeight));
+    const spanLines = Math.max(0, block.line_end - block.line_start);
+    const topLine = block.line_start + Math.round(spanLines * ratio);
+    return { line: block.line_start, nth: 0, ratio, topLine };
+  }, []);
+
+  const reportScrollMetrics = useCallback((idx: MdDocumentIndexResponse, top: number) => {
+    const scroller = scrollerRef.current;
+    const offsets = offsetsRef.current;
+    const totalH = offsets[offsets.length - 1] ?? 0;
+    const viewH = scroller?.clientHeight || viewportH;
+    const maxScroll = Math.max(0, totalH - viewH);
+    const pct = maxScroll > 0 ? Math.min(100, Math.round((top / maxScroll) * 100)) : 0;
+    let bi = 0;
+    while (bi < idx.blocks.length - 1 && (offsets[bi + 1] ?? Infinity) <= top + 48) bi += 1;
+    const block = idx.blocks[bi];
+    let activeHeadingId: string | null = null;
+    if (block && idx.headings.length > 0) {
+      const approxLine = block.line_start;
+      for (const h of idx.headings) {
+        if (h.line <= approxLine + 2) activeHeadingId = `ov-md-h-${h.heading_index}`;
+        else break;
+      }
+      if (!activeHeadingId) activeHeadingId = `ov-md-h-${idx.headings[0].heading_index}`;
+    }
+    onScrollMetricsRef.current?.({ pct, activeHeadingId });
+  }, [viewportH]);
+
+  const flushPendingCapture = useCallback(() => {
+    if (captureTimerRef.current === null) return;
+    window.clearTimeout(captureTimerRef.current);
+    captureTimerRef.current = null;
+    const anchor = measureAnchor();
+    if (anchor && !sameReaderAnchor(anchor, lastReportedAnchorRef.current)) {
+      lastReportedAnchorRef.current = anchor;
+      onReaderAnchorChangeRef.current?.(anchor);
+    }
+  }, [measureAnchor]);
+
+  useLayoutEffect(() => flushPendingCapture, [flushPendingCapture]);
+
   useEffect(() => {
     let cancelled = false;
-    // Keep the previous index (and its mounted blocks) while re-indexing: the reader
-    // stays where it was, and only the loading indicator shows the refresh.
     setIndexLoading(true);
     setIndexError(null);
     const previous = indexRef.current;
@@ -136,8 +350,10 @@ export function MarkdownChunkedView({
       const top = scrollTopRef.current;
       let i = 0;
       while (i < previous.blocks.length - 1 && offsets[i + 1] <= top) i += 1;
+      const h = Math.max(1, (offsets[i + 1] ?? offsets[i] + previous.blocks[i].estimated_height_px) - offsets[i]);
       pendingAnchorRef.current = {
         lineStart: previous.blocks[i].line_start,
+        intraRatio: Math.min(1, Math.max(0, (top - (offsets[i] ?? 0)) / h)),
         intraPx: Math.max(0, top - (offsets[i] ?? 0)),
       };
     }
@@ -148,8 +364,6 @@ export function MarkdownChunkedView({
       .then((res) => {
         if (cancelled) return;
         done = true;
-        // Always a fresh object so a re-index replaces the window state even when
-        // the response is otherwise identical to the previous one.
         setIndex({ ...res });
         setIndexLoading(false);
         onIndexReadyRef.current?.(res);
@@ -165,30 +379,39 @@ export function MarkdownChunkedView({
     };
   }, [docId, targetChunkBytes, contentRevision, indexRetryNonce]);
 
-  // A document switch starts from the top with no anchor carried over.
+  // A document switch starts from the top with no anchor or search state carried over.
   useEffect(() => {
     pendingAnchorRef.current = null;
+    pendingTargetRef.current = null;
+    lastReportedAnchorRef.current = null;
+    initialTargetAppliedRef.current = false;
     staleGuardRef.current = { revision: -1, count: 0 };
     setIndex(null);
+    setSearchHits([]);
     setScrollTop(0);
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
   }, [docId]);
 
-  // Restore the pre-reindex block anchor against the fresh index (estimated heights;
-  // measured heights refine it as blocks mount).
+  // Preserve reading anchor across fontSize / widthMode reflows (`MD-03`).
   useLayoutEffect(() => {
-    const anchor = pendingAnchorRef.current;
-    if (!anchor || !index) return;
-    pendingAnchorRef.current = null;
-    if (index.blocks.length === 0) return;
+    const prev = prevLayoutStyleRef.current;
+    if (prev.fontSize === fontSize && prev.widthMode === widthMode) return;
+    prevLayoutStyleRef.current = { fontSize, widthMode };
+    const idx = indexRef.current;
+    if (!idx || idx.blocks.length === 0) return;
+    const offsets = offsetsRef.current;
+    const top = scrollTopRef.current;
     let i = 0;
-    while (i < index.blocks.length - 1 && index.blocks[i + 1].line_start <= anchor.lineStart) {
-      i += 1;
-    }
-    const top = chunkOffsets(index.blocks)[i] + anchor.intraPx;
-    if (scrollerRef.current) scrollerRef.current.scrollTop = top;
-    setScrollTop(top);
-  }, [index]);
+    while (i < idx.blocks.length - 1 && (offsets[i + 1] ?? Infinity) <= top) i += 1;
+    const block = idx.blocks[i];
+    const h = Math.max(1, (offsets[i + 1] ?? offsets[i] + block.estimated_height_px) - offsets[i]);
+    pendingAnchorRef.current = {
+      lineStart: block.line_start,
+      intraRatio: Math.min(1, Math.max(0, (top - (offsets[i] ?? 0)) / h)),
+      intraPx: Math.max(0, top - (offsets[i] ?? 0)),
+    };
+    setLayoutEpoch((n) => n + 1);
+  }, [fontSize, widthMode]);
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -205,22 +428,118 @@ export function MarkdownChunkedView({
     return undefined;
   }, []);
 
-  const { offsets, measure, windowRange } = useChunkLayout(blocks, scrollTop, viewportH);
+  const { offsets, measure, windowRange } = useChunkLayout(blocks, scrollTop, viewportH, layoutEpoch);
   offsetsRef.current = offsets;
+
+  // Restore the pre-reindex or pre-reflow block anchor against the fresh layout.
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    if (!anchor || !index) return;
+    pendingAnchorRef.current = null;
+    if (index.blocks.length === 0) return;
+    const i = blockIndexForLine(index, anchor.lineStart);
+    if (i < 0) return;
+    const freshOffsets = chunkOffsets(index.blocks);
+    const blockTop = freshOffsets[i] ?? 0;
+    const blockH = Math.max(
+      1,
+      (freshOffsets[i + 1] ?? blockTop + index.blocks[i].estimated_height_px) - blockTop,
+    );
+    const top = blockTop + (anchor.intraRatio > 0 ? Math.round(blockH * anchor.intraRatio) : anchor.intraPx);
+    if (scrollerRef.current) scrollerRef.current.scrollTop = top;
+    setScrollTop(top);
+    reportScrollMetrics(index, top);
+  }, [index, layoutEpoch, reportScrollMetrics]);
+
+  const navigateTo = useCallback((target: MarkdownReaderTarget): boolean => {
+    const idx = indexRef.current;
+    const scroller = scrollerRef.current;
+    if (!idx || idx.blocks.length === 0 || !scroller) return false;
+    const curOffsets = offsetsRef.current;
+
+    if (target.kind === 'fragment') {
+      // Check currently mounted DOM first (e.g., footnote def rendered inside this chunk).
+      const liveEl = articleRef.current
+        ? resolveMarkdownAnchor(articleRef.current, target.href)
+        : null;
+      if (liveEl) {
+        const destTop = Math.max(0, scrollTopOfElement(liveEl, scroller));
+        scroller.scrollTop = destTop;
+        setScrollTop(destTop);
+        reportScrollMetrics(idx, destTop);
+        flashElement(liveEl);
+        return true;
+      }
+      const loc = resolveFragmentBlock(idx, target.href);
+      if (!loc) return false;
+      const bi = idx.blocks.findIndex((b) => b.block_id === loc.blockId);
+      if (bi < 0) return false;
+      pendingTargetRef.current = {
+        kind: 'fragment',
+        blockId: loc.blockId,
+        href: target.href,
+        flash: true,
+      };
+      setNavSeq((n) => n + 1);
+      const top = curOffsets[bi] ?? 0;
+      scroller.scrollTop = top;
+      setScrollTop(top);
+      reportScrollMetrics(idx, top);
+      return true;
+    }
+
+    const line = target.kind === 'anchor' ? target.anchor.topLine : target.line;
+    const ratio = target.kind === 'anchor' ? target.anchor.ratio : undefined;
+    const bi = blockIndexForLine(idx, line);
+    if (bi < 0) return false;
+    const block = idx.blocks[bi];
+    pendingTargetRef.current = {
+      kind: 'line',
+      blockId: block.block_id,
+      line,
+      ratio,
+      flash: false,
+    };
+    setNavSeq((n) => n + 1);
+    const top = curOffsets[bi] ?? 0;
+    scroller.scrollTop = top;
+    setScrollTop(top);
+    reportScrollMetrics(idx, top);
+    return true;
+  }, [reportScrollMetrics]);
+
+  // Expose imperative navigation/measurement handle for TOC, history, and restore probes.
+  useEffect(() => {
+    if (!navRef) return undefined;
+    const handle: ChunkedNavigationHandle = { measureAnchor, navigateTo };
+    navRef.current = handle;
+    return () => {
+      if (navRef.current === handle) navRef.current = null;
+    };
+  }, [navRef, measureAnchor, navigateTo]);
+
+  // Apply initial target once when entering chunked mode from a deep restore/jump.
+  useEffect(() => {
+    if (!index || initialTargetAppliedRef.current) return;
+    initialTargetAppliedRef.current = true;
+    if (initialTargetRef.current) {
+      navigateTo(initialTargetRef.current);
+    } else {
+      reportScrollMetrics(index, scrollTopRef.current);
+    }
+  }, [index, navigateTo, reportScrollMetrics]);
 
   useEffect(() => {
     if (jumpToBlockId === null || jumpToBlockId === undefined || !index) return;
     const el = scrollerRef.current;
     if (!el) return;
-    for (let i = 0; i < index.blocks.length; i++) {
+    for (let i = 0; i < index.blocks.length; i += 1) {
       if (index.blocks[i].block_id === jumpToBlockId) {
         el.scrollTop = offsets[i];
         setScrollTop(offsets[i]);
         break;
       }
     }
-    // `offsets` is read for the jump target only; re-running on measured heights
-    // would yank the scroll position back.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jumpToBlockId, index]);
 
@@ -234,8 +553,6 @@ export function MarkdownChunkedView({
   }, [docId, epoch]);
 
   const handleStale = useCallback((staleEpoch: number) => {
-    // A stale report from a superseded index needs no action: its replacement is
-    // already loading or mounted.
     if (Number(indexRef.current?.render_epoch ?? -1) !== staleEpoch) return;
     const guard = staleGuardRef.current;
     if (guard.revision !== contentRevision) {
@@ -262,21 +579,174 @@ export function MarkdownChunkedView({
     const article = articleRef.current;
     if (!article) return;
     hydrateChunkDom(article, docId, alertTitles);
-    // `alertTitles` is covered by `alertTitlesSignature`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, version, windowRange.start, windowRange.end, index, alertTitlesSignature]);
 
+  // Phase 2: once the target chunk mounts & hydrates, align to the exact inner element/line.
+  useEffect(() => {
+    const pending = pendingTargetRef.current;
+    if (!pending) return;
+    const scroller = scrollerRef.current;
+    const article = articleRef.current;
+    if (!scroller || !article) return;
+    const chunkEl = article.querySelector<HTMLElement>(`[data-chunk-id="${pending.blockId}"]`);
+    if (!chunkEl) return;
+
+    if (pending.kind === 'searchHit') {
+      // Search hit activation is finalized by the highlight effect below.
+      return;
+    }
+    pendingTargetRef.current = null;
+    if (pending.kind === 'fragment') {
+      const target =
+        resolveMarkdownAnchor(chunkEl, pending.href) ??
+        resolveMarkdownAnchor(article, pending.href) ??
+        chunkEl;
+      const top = Math.max(0, scrollTopOfElement(target, scroller));
+      scroller.scrollTop = top;
+      setScrollTop(top);
+      if (pending.flash) flashElement(target);
+      return;
+    }
+    const tagged = Array.from(chunkEl.querySelectorAll<HTMLElement>('[data-source-line]'));
+    let dest: HTMLElement = chunkEl;
+    for (const el of tagged) {
+      const ln = Number(el.dataset.sourceLine);
+      if (Number.isFinite(ln) && ln >= pending.line) {
+        dest = el;
+        break;
+      }
+      if (Number.isFinite(ln)) dest = el;
+    }
+    const ratioOffset =
+      pending.ratio && Number.isFinite(pending.ratio) && pending.ratio > 0
+        ? Math.round(dest.getBoundingClientRect().height * Math.min(1, pending.ratio))
+        : 0;
+    const top = Math.max(0, scrollTopOfElement(dest, scroller) + ratioOffset);
+    scroller.scrollTop = top;
+    setScrollTop(top);
+  }, [version, windowRange.start, windowRange.end, index, navSeq]);
+
+  // Whole-document cross-chunk search (`MD-03`).
+  useEffect(() => {
+    if (searchReqRef.current !== null) {
+      void engineClient.requestCancel(searchReqRef.current).catch(() => {});
+      searchReqRef.current = null;
+    }
+    const trimmed = searchQuery.trim();
+    if (!index || !trimmed) {
+      searchSeqRef.current += 1;
+      setSearchHits([]);
+      onReaderSearchCountChangeRef.current?.(0);
+      return undefined;
+    }
+    const seq = searchSeqRef.current + 1;
+    searchSeqRef.current = seq;
+    const timer = window.setTimeout(() => {
+      const reqId = nextEngineRequestId();
+      searchReqRef.current = reqId;
+      void engineClient
+        .textMdSearch(docId, trimmed, caseSensitive, useRegex, epoch, reqId)
+        .then((res) => {
+          if (searchSeqRef.current !== seq) return;
+          if (Number(res.render_epoch) !== epoch) {
+            handleStale(epoch);
+            return;
+          }
+          searchReqRef.current = null;
+          setSearchHits(res.hits);
+          onReaderSearchCountChangeRef.current?.(
+            res.truncated ? Math.min(res.hits.length, MD_READER_MAX_HITS) : res.hits.length,
+          );
+        })
+        .catch((err: unknown) => {
+          if (searchSeqRef.current !== seq) return;
+          searchReqRef.current = null;
+          if (isStaleEpochError(err)) handleStale(epoch);
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      if (searchReqRef.current !== null) {
+        void engineClient.requestCancel(searchReqRef.current).catch(() => {});
+        searchReqRef.current = null;
+      }
+    };
+  }, [docId, epoch, index, searchQuery, caseSensitive, useRegex, handleStale]);
+
+  // Jump to the chunk owning the active cross-chunk search hit (`F3` / `Shift+F3`).
+  useEffect(() => {
+    if (!index || searchHits.length === 0) return;
+    const wrapped = ((readerHitIndex % searchHits.length) + searchHits.length) % searchHits.length;
+    const active = searchHits[wrapped];
+    if (!active) return;
+    const chunkMounted = Boolean(
+      articleRef.current?.querySelector(`[data-chunk-id="${active.block_id}"]`),
+    );
+    pendingTargetRef.current = {
+      kind: 'searchHit',
+      blockId: active.block_id,
+      blockHitIndex: active.block_hit_index,
+      line: active.line,
+    };
+    if (!chunkMounted && scrollerRef.current) {
+      const bi = index.blocks.findIndex((b) => b.block_id === active.block_id);
+      if (bi >= 0) {
+        const top = offsetsRef.current[bi] ?? 0;
+        scrollerRef.current.scrollTop = top;
+        setScrollTop(top);
+      }
+    }
+  }, [index, searchHits, readerHitIndex]);
+
+  // Highlight matches inside currently mounted chunks and activate the exact target hit.
+  useEffect(() => {
+    searchHitsDomRef.current?.clear();
+    searchHitsDomRef.current = null;
+    const article = articleRef.current;
+    const trimmed = searchQuery.trim();
+    if (!article || !trimmed) return;
+    const hits = searchReader(article, scrollerRef.current, trimmed, caseSensitive, useRegex);
+    searchHitsDomRef.current = hits;
+    if (searchHits.length > 0) {
+      const wrapped = ((readerHitIndex % searchHits.length) + searchHits.length) % searchHits.length;
+      const active = searchHits[wrapped];
+      if (active && hits.activateInChunk(active.block_id, active.block_hit_index, true)) {
+        if (
+          pendingTargetRef.current?.kind === 'searchHit' &&
+          pendingTargetRef.current.blockId === active.block_id
+        ) {
+          pendingTargetRef.current = null;
+        }
+      }
+    }
+  }, [searchQuery, caseSensitive, useRegex, searchHits, readerHitIndex, version, windowRange.start, windowRange.end]);
+
+  useEffect(
+    () => () => {
+      searchHitsDomRef.current?.clear();
+      searchHitsDomRef.current = null;
+    },
+    [],
+  );
+
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    setScrollTop(e.currentTarget.scrollTop);
-  }, []);
+    const top = e.currentTarget.scrollTop;
+    setScrollTop(top);
+    onReaderScroll?.();
+    if (indexRef.current) reportScrollMetrics(indexRef.current, top);
+    if (onReaderAnchorChangeRef.current) {
+      if (captureTimerRef.current !== null) window.clearTimeout(captureTimerRef.current);
+      captureTimerRef.current = window.setTimeout(flushPendingCapture, POSITION_CAPTURE_DEBOUNCE_MS);
+    }
+  }, [flushPendingCapture, onReaderScroll, reportScrollMetrics]);
 
   const retryIndex = useCallback(() => {
     staleGuardRef.current = { revision: -1, count: 0 };
     setIndexRetryNonce((n) => n + 1);
   }, []);
 
-  // Link interception by delegation, so it covers blocks mounted later: no link ever
-  // changes the WebView location (the shell opens web links, as in the preview).
+  // Link interception by delegation, so it covers blocks mounted later.
   const handleArticleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.type === 'auxclick' && e.button !== 1) return;
     const anchor = (e.target as Element | null)?.closest?.('a');
@@ -286,7 +756,6 @@ export function MarkdownChunkedView({
     const target = classifyMarkdownLink(href, docUri);
     switch (target.kind) {
       case 'external':
-        // Already opened by the app shell, which stops their propagation.
         break;
       case 'document':
         onOpenUri?.(target.uri, { fragment: target.fragment });
@@ -295,26 +764,8 @@ export function MarkdownChunkedView({
         onRevealUri?.(target.uri);
         break;
       case 'fragment': {
-        const slug = target.href.slice(1);
-        let decoded = slug;
-        try {
-          decoded = decodeURIComponent(slug);
-        } catch {
-          // Keep the raw slug.
-        }
-        const heading = index?.headings.find(
-          (h) => h.slug === decoded || `ov-md-h-${h.heading_index}` === decoded,
-        );
-        if (heading) {
-          const i = index?.blocks.findIndex((b) => b.block_id === heading.block_id) ?? -1;
-          if (i >= 0 && scrollerRef.current) {
-            scrollerRef.current.scrollTop = offsets[i];
-            setScrollTop(offsets[i]);
-          }
-        } else {
-          const dest = articleRef.current?.querySelector(`[id="${decoded.replace(/["\\]/g, '\\$&')}"]`);
-          dest?.scrollIntoView?.({ block: 'start' });
-        }
+        onBeforeJumpRef.current?.();
+        navigateTo({ kind: 'fragment', href: target.href });
         break;
       }
       default:

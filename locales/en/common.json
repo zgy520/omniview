@@ -598,7 +598,10 @@
     "json_search_cancelled": "Search cancelled",
     "json_search_in_key": "Key",
     "json_search_in_value": "Val",
-    "print_line_truncated_note": "Very long lines were truncated at {count} characters per line for printing."
+    "print_line_truncated_note": "Very long lines were truncated at {count} characters per line for printing.",
+    "md_print_preparing": "Preparing full chunked print ({done}/{total} chunks)…",
+    "md_print_truncated_notice": "Print output truncated: printed first {printedLines, number} of {totalLines, number} lines (chunk index or print budget limit reached).",
+    "md_print_failed": "Unable to prepare chunked print output."
   },
   "image_viewer": {
     "prev": "Prev",

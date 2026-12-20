@@ -3,8 +3,14 @@ import { engineClient, nextEngineRequestId } from '../services/engineClient';
 import { chunkOffsets, chunkWindowAt, EpochChunkCache, type ChunkLayoutItem } from '../utils/docChunkWindow';
 
 // Reuse prefix heights across scroll events. Only mounted chunks are observed.
-export function useChunkLayout(blocks: readonly ChunkLayoutItem[], scrollTop: number, viewport: number) {
-  const measured = useMemo(() => new Map<number, number>(), [blocks]);
+export function useChunkLayout(
+  blocks: readonly ChunkLayoutItem[],
+  scrollTop: number,
+  viewport: number,
+  layoutEpoch = 0,
+) {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const measured = useMemo(() => new Map<number, number>(), [blocks, layoutEpoch]);
   const [revision, invalidate] = useState(0);
   const offsets = useMemo(() => chunkOffsets(blocks, measured), [blocks, measured, revision]);
   const measure = useCallback((el: HTMLDivElement | null) => {

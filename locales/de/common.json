@@ -598,7 +598,10 @@
     "json_search_cancelled": "Suche abgebrochen",
     "json_search_in_key": "Key",
     "json_search_in_value": "Wert",
-    "print_line_truncated_note": "Sehr lange Zeilen wurden für den Druck auf {count} Zeichen pro Zeile gekürzt."
+    "print_line_truncated_note": "Sehr lange Zeilen wurden für den Druck auf {count} Zeichen pro Zeile gekürzt.",
+    "md_print_preparing": "Vollständigen Abschnittsdruck vorbereiten ({done}/{total} Blöcke)…",
+    "md_print_truncated_notice": "Druckausgabe gekürzt: nur die ersten {printedLines, number} von {totalLines, number} Zeilen gedruckt (Index- oder Drucklimit erreicht).",
+    "md_print_failed": "Abschnittsdruck konnte nicht vorbereitet werden."
   },
   "image_viewer": {
     "prev": "Zurück",

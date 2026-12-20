@@ -598,7 +598,10 @@
     "json_search_cancelled": "搜索已取消",
     "json_search_in_key": "键",
     "json_search_in_value": "值",
-    "print_line_truncated_note": "检测到超长单行，打印内容已按每行最多 {count} 个字符截断。"
+    "print_line_truncated_note": "检测到超长单行，打印内容已按每行最多 {count} 个字符截断。",
+    "md_print_preparing": "正在准备完整分段打印（{done}/{total} 块）…",
+    "md_print_truncated_notice": "打印内容已截断：仅输出前 {printedLines, number} / {totalLines, number} 行（超出分段索引或打印安全上限）。",
+    "md_print_failed": "无法生成分段打印内容。"
   },
   "image_viewer": {
     "prev": "上一张",

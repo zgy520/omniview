@@ -598,7 +598,10 @@
     "json_search_cancelled": "搜尋已取消",
     "json_search_in_key": "鍵",
     "json_search_in_value": "值",
-    "print_line_truncated_note": "偵測到超長單行，列印內容已依每行最多 {count} 個字元截斷。"
+    "print_line_truncated_note": "偵測到超長單行，列印內容已依每行最多 {count} 個字元截斷。",
+    "md_print_preparing": "正在準備完整分段列印（{done}/{total} 塊）…",
+    "md_print_truncated_notice": "列印內容已截斷：僅輸出前 {printedLines, number} / {totalLines, number} 行（超出分段索引或列印安全上限）。",
+    "md_print_failed": "無法產生分段列印內容。"
   },
   "image_viewer": {
     "prev": "上一張",
