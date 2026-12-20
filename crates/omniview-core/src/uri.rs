@@ -53,6 +53,75 @@ impl ResourceUri {
         self.0.split(':').next().unwrap_or("")
     }
 
+    /// Canonical form of a directory URI (EXP-01): `file:` directories end
+    /// with `/`, a Windows drive letter is upper-cased (`file:///d:/x` ->
+    /// `file:///D:/x/`), the host (UNC server) is lower-cased, query and
+    /// fragment are dropped. The volume root collection ("This PC") is
+    /// modelled as `disk://volumes/`; a single volume root keeps its
+    /// `file:///D:/` form. Non-`file:`/`disk:` schemes are rejected so a
+    /// directory view can never be pointed at a web/archive resource.
+    pub fn canonical_directory(&self) -> Result<Self, AppError> {
+        let mut url = Url::parse(&self.0).map_err(|_| AppError::invalid_uri(&self.0))?;
+        match url.scheme() {
+            "file" | "disk" => {}
+            _ => return Err(AppError::invalid_uri(&self.0)),
+        }
+        url.set_query(None);
+        url.set_fragment(None);
+        if let Some(host) = url.host_str().map(str::to_ascii_lowercase) {
+            let _ = url.set_host(Some(&host));
+        }
+        let mut path = url.path().to_string();
+        if url.scheme() == "file" {
+            // Upper-case a leading drive letter segment (`/d:/...`).
+            let bytes = path.as_bytes();
+            if bytes.len() >= 3 && bytes[0] == b'/' && bytes[2] == b':' {
+                path.replace_range(1..2, &path[1..2].to_ascii_uppercase());
+            }
+        }
+        if !path.ends_with('/') {
+            path.push('/');
+        }
+        url.set_path(&path);
+        ResourceUri::parse(url.as_str())
+    }
+
+    /// Logical parent directory of this URI, or `None` at a root
+    /// (`file:///`, `file:///D:/`, `file://server/share/`, `disk://volumes/`).
+    /// Purely lexical: link targets are not resolved, so "up" from a
+    /// directory reached through a link returns to its logical parent.
+    pub fn parent_directory(&self) -> Option<Self> {
+        let url = Url::parse(&self.0).ok()?;
+        let segments: Vec<&str> = url.path_segments()?.filter(|seg| !seg.is_empty()).collect();
+        if segments.is_empty() {
+            return None;
+        }
+        let is_drive = segments.first().is_some_and(|seg| is_drive_letter(seg));
+        let is_share = url.host_str().is_some_and(|host| !host.is_empty());
+        let fixed = usize::from(is_drive || is_share);
+        if segments.len() <= fixed {
+            return None;
+        }
+        let kept = &segments[..segments.len() - 1];
+        let mut parent = url.clone();
+        parent.set_query(None);
+        parent.set_fragment(None);
+        if kept.is_empty() {
+            parent.set_path("/");
+        } else {
+            parent.set_path(&format!("/{}/", kept.join("/")));
+        }
+        ResourceUri::parse(parent.as_str()).ok()
+    }
+
+    /// Last path segment (directory or file name), percent-decoded for
+    /// display. `None` at a root.
+    pub fn last_segment(&self) -> Option<String> {
+        let url = Url::parse(&self.0).ok()?;
+        let seg = url.path_segments()?.rfind(|seg| !seg.is_empty())?;
+        Some(percent_decode(seg).unwrap_or_else(|| seg.to_string()))
+    }
+
     /// Resolves a safe relative path (no leading `/`, no scheme, no `..` traversal) against this URI's parent directory.
     pub fn resolve_relative(&self, rel_path: &str) -> Result<Self, AppError> {
         let base = Url::parse(&self.0).map_err(|_| AppError::invalid_uri(&self.0))?;
@@ -128,6 +197,23 @@ fn join_relative(base: &Url, rel_path: &str) -> Result<ResourceUri, AppError> {
         .join(trimmed)
         .map_err(|_| AppError::invalid_uri(rel_path))?;
     ResourceUri::parse(joined.as_str())
+}
+
+fn percent_decode(seg: &str) -> Option<String> {
+    let bytes = seg.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// `C:` as the first path segment of a `file:` URL.
@@ -325,5 +411,57 @@ mod tests {
             .resolve_relative_in_ancestor(1, "a.png")
             .expect_err("only file: documents may climb");
         assert_eq!(err.code, ErrorCode::InvalidResourceUri);
+    }
+    #[test]
+    fn canonical_directory_normalizes_drive_slash_and_host() {
+        let cases = [
+            ("file:///d:/docs", "file:///D:/docs/"),
+            ("file:///D:/docs/", "file:///D:/docs/"),
+            ("file:///D:", "file:///D:/"),
+            ("file://SERVER/Share/dir", "file://server/Share/dir/"),
+            ("file:///home/u/a%20b", "file:///home/u/a%20b/"),
+            ("disk://volumes", "disk://volumes/"),
+        ];
+        for (raw, want) in cases {
+            let got = ResourceUri::parse(raw)
+                .unwrap()
+                .canonical_directory()
+                .unwrap();
+            assert_eq!(got.as_str(), want, "input {raw}");
+            // Idempotent.
+            assert_eq!(got.canonical_directory().unwrap(), got);
+        }
+        assert!(ResourceUri::parse("https://example.com/x")
+            .unwrap()
+            .canonical_directory()
+            .is_err());
+    }
+
+    #[test]
+    fn parent_directory_is_logical_and_stops_at_roots() {
+        let p = |raw: &str| {
+            ResourceUri::parse(raw)
+                .unwrap()
+                .parent_directory()
+                .map(|u| u.as_str().to_string())
+        };
+        assert_eq!(p("file:///D:/a/b/").as_deref(), Some("file:///D:/a/"));
+        assert_eq!(p("file:///D:/a/").as_deref(), Some("file:///D:/"));
+        assert_eq!(p("file:///D:/"), None);
+        assert_eq!(p("file:///"), None);
+        assert_eq!(p("file:///home/u/").as_deref(), Some("file:///home/"));
+        assert_eq!(
+            p("file://server/share/dir/").as_deref(),
+            Some("file://server/share/")
+        );
+        assert_eq!(p("file://server/share/"), None);
+        assert_eq!(p("disk://volumes/"), None);
+        assert_eq!(
+            ResourceUri::parse("file:///D:/a%20b/c.txt")
+                .unwrap()
+                .last_segment()
+                .as_deref(),
+            Some("c.txt")
+        );
     }
 }

@@ -1,7 +1,7 @@
 use omniview_core::{
-    AppError, CancelToken, DirChild, DirScan, LiveResourceStat, ObjectIdentity, ObservationScope,
-    ReadSeek, ResourceAvailability, ResourceHandle, ResourceKind, ResourceObservation,
-    ResourceStatusCapabilities, ResourceUri, VfsEntry, VfsProvider,
+    is_plain_child_name, AppError, CancelToken, DirChild, DirChildAttrs, DirScan, LiveResourceStat,
+    ObjectIdentity, ObservationScope, ReadSeek, ResourceAvailability, ResourceHandle, ResourceKind,
+    ResourceObservation, ResourceStatusCapabilities, ResourceUri, VfsEntry, VfsProvider,
 };
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -91,13 +91,159 @@ const MAX_LIST_DIR_SCAN: usize = 200_000;
 
 /// One directory child, reduced to what `list_dir` returns. Ordered by display name
 /// (then raw name) so a bounded max-heap can keep the smallest names while scanning.
-struct ListedChild {
+pub(crate) struct ListedChild {
     name: String,
     os_name: OsString,
     is_dir: bool,
     is_symlink: bool,
     file_size: Option<u64>,
     modified_at: Option<i64>,
+    attrs: DirChildAttrs,
+}
+
+/// Windows `FILE_ATTRIBUTE_*` bits -> explorer attributes (EXP-01). Pure so
+/// the mapping is testable on every platform; the bits themselves come from
+/// std `MetadataExt::file_attributes()` on Windows, zero dependency.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn attrs_from_windows_bits(bits: u32) -> DirChildAttrs {
+    const HIDDEN: u32 = 0x0000_0002;
+    const SYSTEM: u32 = 0x0000_0004;
+    const REPARSE_POINT: u32 = 0x0000_0400;
+    const OFFLINE: u32 = 0x0000_1000;
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    DirChildAttrs {
+        hidden: bits & HIDDEN != 0,
+        system: bits & SYSTEM != 0,
+        reparse: bits & REPARSE_POINT != 0,
+        cloud_placeholder: bits & (RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0,
+        offline: bits & OFFLINE != 0,
+        unknown: false,
+    }
+}
+
+/// Whether a reparse tag denotes a cloud-files placeholder (CfAPI tags
+/// `IO_REPARSE_TAG_CLOUD*`, 0x9000001A family) as opposed to a junction
+/// (0xA0000003) or symlink (0xA000000C). Pure; the tag itself is read by the
+/// Windows FFI below only for reparse entries.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn reparse_tag_is_cloud(tag: u32) -> bool {
+    tag >> 16 == 0x9000 && tag & 0x0000_0FFF == 0x001A
+}
+
+fn attrs_of(meta: &fs::Metadata, name: &std::ffi::OsStr, path: &Path) -> DirChildAttrs {
+    #[cfg(windows)]
+    {
+        let _ = name;
+        use std::os::windows::fs::MetadataExt;
+        let mut attrs = attrs_from_windows_bits(meta.file_attributes());
+        if attrs.reparse && !attrs.cloud_placeholder {
+            // Attribute bits alone cannot tell a junction from a cloud
+            // placeholder whose recall bits are clear; ask for the tag
+            // without following the reparse point or recalling content.
+            match win_reparse_tag(path) {
+                Some(tag) => attrs.cloud_placeholder = reparse_tag_is_cloud(tag),
+                None => attrs.unknown = true,
+            }
+        }
+        attrs
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        DirChildAttrs {
+            hidden: name.to_str().is_some_and(|n| n.starts_with('.')),
+            system: false,
+            reparse: meta.file_type().is_symlink(),
+            cloud_placeholder: false,
+            offline: false,
+            unknown: false,
+        }
+    }
+}
+
+/// Reads the reparse tag of `path` itself (`FILE_FLAG_OPEN_REPARSE_POINT`:
+/// the link is opened, never its target, so a cloud placeholder is not
+/// recalled). Hand-written kernel32 FFI, cfg-gated to Windows (EXP-01 FFI
+/// inventory: this plus volume/known-folder enumeration in the shell).
+#[cfg(windows)]
+fn win_reparse_tag(path: &Path) -> Option<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    #[repr(C)]
+    struct FileAttributeTagInfo {
+        file_attributes: u32,
+        reparse_tag: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *mut std::ffi::c_void,
+            disposition: u32,
+            flags: u32,
+            template: *mut std::ffi::c_void,
+        ) -> *mut std::ffi::c_void;
+        fn GetFileInformationByHandleEx(
+            file: *mut std::ffi::c_void,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_SHARE_ALL: u32 = 0x0000_0007;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_TAG_INFO: i32 = 9;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let handle = CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_ALL,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        );
+        if handle.is_null() || handle as isize == -1 {
+            return None;
+        }
+        let mut info = FileAttributeTagInfo {
+            file_attributes: 0,
+            reparse_tag: 0,
+        };
+        let ok = GetFileInformationByHandleEx(
+            handle,
+            FILE_ATTRIBUTE_TAG_INFO,
+            &mut info as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of::<FileAttributeTagInfo>() as u32,
+        );
+        CloseHandle(handle);
+        (ok != 0).then_some(info.reparse_tag)
+    }))
+    .ok()
+    .flatten()
+}
+
+/// Kind of a child: a link reports the kind of its target when that can be
+/// known without recalling cloud content; size/time stay the link's own.
+fn child_kind(path: &Path, meta: &fs::Metadata, attrs: DirChildAttrs) -> ResourceKind {
+    if meta.is_dir() {
+        return ResourceKind::Directory;
+    }
+    if meta.file_type().is_symlink() && !attrs.blocks_auto_read() {
+        if let Ok(target) = fs::metadata(path) {
+            if target.is_dir() {
+                return ResourceKind::Directory;
+            }
+        }
+    }
+    ResourceKind::File
 }
 
 impl PartialEq for ListedChild {
@@ -123,24 +269,60 @@ impl Ord for ListedChild {
 /// order among up to `max_scan` enumerated entries. Truncating while enumerating
 /// would instead keep whatever the filesystem happened to return first, which drops
 /// arbitrary files (for example the one being viewed) from large directories.
+pub(crate) struct BoundedListing {
+    pub(crate) children: Vec<ListedChild>,
+    #[allow(dead_code)]
+    pub(crate) skipped: u64,
+    #[allow(dead_code)]
+    pub(crate) examined: u64,
+    #[allow(dead_code)]
+    pub(crate) truncated: bool,
+}
+
 fn list_dir_bounded(
     dir_path: &Path,
     max_entries: usize,
     max_scan: usize,
-) -> io::Result<Vec<ListedChild>> {
+) -> io::Result<BoundedListing> {
     let mut smallest: BinaryHeap<ListedChild> = BinaryHeap::new();
-    for entry_res in fs::read_dir(dir_path)?.take(max_scan) {
-        let entry = entry_res?;
-        // DirEntry metadata avoids a second path lookup; broken links
-        // and unreadable entries are skipped, not fatal.
-        let Ok(meta) = entry.metadata() else {
+    let mut skipped = 0u64;
+    let mut examined = 0u64;
+    let mut truncated = false;
+    let mut entries = fs::read_dir(dir_path)?;
+    loop {
+        if examined as usize >= max_scan {
+            // Only truncated if something actually remains unexamined.
+            truncated = entries.next().is_some();
+            break;
+        }
+        let Some(entry_res) = entries.next() else {
+            break;
+        };
+        examined += 1;
+        // Per-entry enumeration errors are partial failures, not fatal:
+        // count and continue (EXP-01 local-error semantics).
+        let Ok(entry) = entry_res else {
+            skipped += 1;
             continue;
         };
         let os_name = entry.file_name();
+        // Non-Unicode names have no URI identity: skipped and counted in
+        // both `list_dir` and `scan_dir` (unified member sets, EXP-01).
+        let Some(name) = os_name.to_str().map(str::to_string) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else {
+            skipped += 1;
+            continue;
+        };
+        let child_path = dir_path.join(&os_name);
+        let attrs = attrs_of(&meta, &os_name, &child_path);
+        let kind = child_kind(&child_path, &meta, attrs);
         smallest.push(ListedChild {
-            name: os_name.to_string_lossy().into_owned(),
+            name,
             os_name,
-            is_dir: meta.is_dir(),
+            is_dir: kind == ResourceKind::Directory,
             is_symlink: meta.file_type().is_symlink(),
             file_size: meta.is_file().then_some(meta.len()),
             modified_at: meta
@@ -148,12 +330,19 @@ fn list_dir_bounded(
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64),
+            attrs,
         });
         if smallest.len() > max_entries {
             smallest.pop();
+            truncated = true;
         }
     }
-    Ok(smallest.into_sorted_vec())
+    Ok(BoundedListing {
+        children: smallest.into_sorted_vec(),
+        skipped,
+        examined,
+        truncated,
+    })
 }
 
 /// The identity URI of a child of the canonical directory `dir_path` as a scan reported it,
@@ -646,6 +835,14 @@ impl VfsProvider for LocalFsProvider {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs() as i64);
 
+        let link_meta = fs::symlink_metadata(&requested).ok();
+        let is_link = link_meta
+            .as_ref()
+            .is_some_and(|m| m.file_type().is_symlink());
+        let attrs = link_meta
+            .as_ref()
+            .map(|m| attrs_of(m, requested.file_name().unwrap_or_default(), &requested))
+            .unwrap_or_default();
         Ok(VfsEntry {
             uri: canonical_uri,
             parent_uri,
@@ -657,6 +854,8 @@ impl VfsProvider for LocalFsProvider {
                 None
             },
             modified_at,
+            attrs,
+            is_link,
         })
     }
 
@@ -667,10 +866,10 @@ impl VfsProvider for LocalFsProvider {
             return Err(AppError::invalid_uri(dir_uri.as_str()));
         }
         let parent_uri = uri_of_canonical(&dir_path, true).ok();
-        let children = list_dir_bounded(&dir_path, MAX_LIST_DIR_ENTRIES, MAX_LIST_DIR_SCAN)
+        let listing = list_dir_bounded(&dir_path, MAX_LIST_DIR_ENTRIES, MAX_LIST_DIR_SCAN)
             .map_err(|e| map_io_err(dir_uri, e))?;
-        let mut out = Vec::with_capacity(children.len());
-        for child in children {
+        let mut out = Vec::with_capacity(listing.children.len());
+        for child in listing.children {
             let child_path = dir_path.join(&child.os_name);
             let child_uri = if child.is_symlink {
                 // Links resolve to their target so aliases share one identity URI.
@@ -701,6 +900,8 @@ impl VfsProvider for LocalFsProvider {
                 },
                 size_bytes: child.file_size,
                 modified_at: child.modified_at,
+                attrs: child.attrs,
+                is_link: child.is_symlink,
             });
         }
         Ok(out)
@@ -718,32 +919,45 @@ impl VfsProvider for LocalFsProvider {
         if !dir_path.is_dir() {
             return Err(AppError::invalid_uri(dir_uri.as_str()));
         }
-        let children = fs::read_dir(&dir_path).map_err(|e| map_io_err(dir_uri, e))?;
-        for (examined, entry_res) in children.enumerate() {
-            if examined == max_children {
-                return Ok(DirScan { truncated: true });
+        let mut entries = fs::read_dir(&dir_path).map_err(|e| map_io_err(dir_uri, e))?;
+        let mut examined = 0u64;
+        let mut skipped = 0u64;
+        loop {
+            if examined as usize >= max_children {
+                // Truncated only when a further child actually exists.
+                return Ok(DirScan {
+                    truncated: entries.next().is_some(),
+                    skipped,
+                    examined,
+                });
             }
-            if examined % 256 == 0 && cancel.is_cancelled() {
+            if examined.is_multiple_of(256) && cancel.is_cancelled() {
                 return Err(AppError::internal("directory scan cancelled"));
             }
-            let entry = entry_res.map_err(|e| map_io_err(dir_uri, e))?;
-            // As in `list_dir`: metadata of the entry itself, and unreadable entries skipped.
-            let Ok(meta) = entry.metadata() else {
+            let Some(entry_res) = entries.next() else {
+                break;
+            };
+            examined += 1;
+            // Local errors (enumeration, metadata, non-Unicode name) skip
+            // and count the child; they never fail the whole scan (EXP-01).
+            let Ok(entry) = entry_res else {
+                skipped += 1;
                 continue;
             };
-            // A name that is not Unicode cannot be written in a URI: such a child has no
-            // identity here, and `list_dir` leaves it out as well.
             let os_name = entry.file_name();
             let Some(name) = os_name.to_str() else {
+                skipped += 1;
                 continue;
             };
+            let Ok(meta) = entry.metadata() else {
+                skipped += 1;
+                continue;
+            };
+            let child_path = dir_path.join(&os_name);
+            let attrs = attrs_of(&meta, &os_name, &child_path);
             visit(DirChild {
                 name,
-                kind: if meta.is_dir() {
-                    ResourceKind::Directory
-                } else {
-                    ResourceKind::File
-                },
+                kind: child_kind(&child_path, &meta, attrs),
                 is_link: meta.file_type().is_symlink(),
                 size_bytes: meta.is_file().then_some(meta.len()),
                 modified_at: meta
@@ -751,9 +965,57 @@ impl VfsProvider for LocalFsProvider {
                     .ok()
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_secs() as i64),
+                attrs,
             });
         }
-        Ok(DirScan { truncated: false })
+        Ok(DirScan {
+            truncated: false,
+            skipped,
+            examined,
+        })
+    }
+
+    fn lookup_child(
+        &self,
+        dir_uri: &ResourceUri,
+        name: &str,
+    ) -> Result<Option<VfsEntry>, AppError> {
+        if !is_plain_child_name(name) {
+            return Err(AppError::invalid_uri(name));
+        }
+        let requested = uri_to_local_path(dir_uri)?;
+        let dir_path = canonicalize_existing(&requested).map_err(|e| map_io_err(dir_uri, e))?;
+        if !dir_path.is_dir() {
+            return Err(AppError::invalid_uri(dir_uri.as_str()));
+        }
+        let child_path = dir_path.join(name);
+        let meta = match fs::symlink_metadata(&child_path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(map_io_err(dir_uri, e)),
+        };
+        let attrs = attrs_of(&meta, std::ffi::OsStr::new(name), &child_path);
+        let kind = child_kind(&child_path, &meta, attrs);
+        let is_link = meta.file_type().is_symlink();
+        let uri = if is_link {
+            uri_from_local_path(&child_path)?
+        } else {
+            uri_of_canonical(&child_path, kind == ResourceKind::Directory)?
+        };
+        Ok(Some(VfsEntry {
+            uri,
+            parent_uri: uri_of_canonical(&dir_path, true).ok(),
+            name: name.to_string(),
+            kind,
+            size_bytes: meta.is_file().then_some(meta.len()),
+            modified_at: meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64),
+            attrs,
+            is_link,
+        }))
     }
 
     fn child_uris(
@@ -951,6 +1213,7 @@ mod tests {
         let listed_names = |max_entries: usize, max_scan: usize| -> Vec<String> {
             list_dir_bounded(&dir, max_entries, max_scan)
                 .unwrap()
+                .children
                 .into_iter()
                 .map(|c| c.name)
                 .collect()
@@ -1041,6 +1304,7 @@ mod tests {
                 is_link: self.is_link,
                 size_bytes: self.size_bytes,
                 modified_at: self.modified_at,
+                attrs: DirChildAttrs::default(),
             }
         }
     }
@@ -1175,6 +1439,7 @@ mod tests {
                 is_link: false,
                 size_bytes: None,
                 modified_at: None,
+                attrs: DirChildAttrs::default(),
             })
             .collect();
         let none = provider.child_uris(&dir_uri, &strangers).unwrap();
@@ -1308,5 +1573,81 @@ mod tests {
             map_observed_open_error(&missing).params["reason"],
             "missing"
         );
+    }
+    #[test]
+    fn windows_attribute_bits_and_reparse_tags_map_to_explorer_attrs() {
+        let attrs = attrs_from_windows_bits(0x2 | 0x4 | 0x400 | 0x1000 | 0x400000);
+        assert!(attrs.hidden && attrs.system && attrs.reparse);
+        assert!(attrs.offline && attrs.cloud_placeholder);
+        assert!(attrs.blocks_auto_read());
+        assert!(!attrs_from_windows_bits(0x20).blocks_auto_read());
+        assert!(reparse_tag_is_cloud(0x9000_001A));
+        assert!(reparse_tag_is_cloud(0x9000_101A));
+        assert!(!reparse_tag_is_cloud(0xA000_0003)); // junction
+        assert!(!reparse_tag_is_cloud(0xA000_000C)); // symlink
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_names_skip_and_count_in_both_listings_and_lookup_is_exact() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = unique_temp_dir("exp01_skip");
+        fs::write(dir.join("visible.txt"), b"x").unwrap();
+        fs::write(dir.join(".hidden"), b"x").unwrap();
+        let bad = std::ffi::OsStr::from_bytes(b"bad-\xff-name.txt");
+        fs::write(dir.join(bad), b"x").unwrap();
+        fs::create_dir(dir.join("sub")).unwrap();
+        std::os::unix::fs::symlink(dir.join("sub"), dir.join("sub-link")).unwrap();
+
+        let provider = LocalFsProvider::default();
+        let dir_uri = uri_from_local_path(&dir).unwrap();
+
+        // list_dir and scan_dir agree on members; the non-Unicode child is
+        // absent from both and counted as skipped by the scan.
+        let listed: Vec<String> = provider
+            .list_dir(&dir_uri)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        let mut scanned_names = Vec::new();
+        let outcome = provider
+            .scan_dir(&dir_uri, usize::MAX, &CancelToken::new(), &mut |child| {
+                scanned_names.push((child.name.to_string(), child.kind, child.attrs.hidden));
+            })
+            .unwrap();
+        scanned_names.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            listed,
+            scanned_names
+                .iter()
+                .map(|(n, _, _)| n.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(outcome.skipped, 1);
+        assert_eq!(outcome.examined, 5);
+        assert!(!outcome.complete(), "partial scan must not claim complete");
+        assert!(scanned_names
+            .iter()
+            .any(|(n, _, hidden)| n == ".hidden" && *hidden));
+        // A link to a directory reports Directory kind.
+        assert!(scanned_names
+            .iter()
+            .any(|(n, kind, _)| n == "sub-link" && *kind == ResourceKind::Directory));
+
+        // Exact lookup finds a child even when a scan budget of 1 truncates,
+        // and rejects path fragments.
+        let (_, truncated) = scan(&dir_uri, 1);
+        assert!(truncated);
+        let found = provider.lookup_child(&dir_uri, "visible.txt").unwrap();
+        assert_eq!(found.unwrap().name, "visible.txt");
+        assert!(provider
+            .lookup_child(&dir_uri, "missing.txt")
+            .unwrap()
+            .is_none());
+        assert!(provider.lookup_child(&dir_uri, "../visible.txt").is_err());
+        assert!(provider.lookup_child(&dir_uri, "sub/inner").is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -13,6 +13,7 @@ from image_gen import generate_image_suite  # noqa: E402
 from markdown_gen import generate_markdown_suite  # noqa: E402
 from office_gen import generate_office_suite  # noqa: E402
 from pdf_gen import generate_pdf_suite  # noqa: E402
+from directory_tree_gen import build as build_directory_tree  # noqa: E402
 from text_gen import generate_text_suite  # noqa: E402
 
 
@@ -115,6 +116,19 @@ class TestGenerators(unittest.TestCase):
             )
             self.assertGreater(large["bytes"], 4 * 1024 * 1024)
 
+
+    def test_directory_tree_generator_parameters(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            out = str(Path(d) / "tree")
+            summary = build_directory_tree(out, items=200, depth=3, links=4,
+                                           long_names=2, hidden=3, force=False)
+            self.assertGreaterEqual(summary["items_created"], 200)
+            names = [p.name for p in Path(out).iterdir()]
+            self.assertTrue(any(n.startswith(".hidden-") for n in names))
+            self.assertTrue(any(n.startswith("long-") for n in names))
+            with self.assertRaises(SystemExit):
+                build_directory_tree(out, items=1, depth=1, links=0,
+                                     long_names=0, hidden=0, force=False)
 
 if __name__ == "__main__":
     unittest.main()

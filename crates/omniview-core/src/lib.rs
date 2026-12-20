@@ -17,19 +17,20 @@ pub use collation::{
     CollationKind, CollationService, FallbackCollator, ResolvedCollator, TextCollator,
 };
 pub use document::{
-    AdSlotConfig, AssetPayload, AssetProvider, AssetRangeOutcome, AssetRangePayload,
-    BookmarkPreview, ByteRangeSpec, DirChild, DirScan, DocumentCapabilities, DocumentMetadata,
-    DocumentProvider, DocumentSession, EditableDocument, EntitlementStatus, EntitlementTier,
-    ExportableDocument, InvokeContext, LiveResourceStat, MemoryPressure, OpenRequest, OutlineNode,
-    PluginResolver, ProviderInvokeContext, ReadSeek, ResourceHandle, ResourceKind, TextChunk,
-    VfsAccessor, VfsEntry, VfsProvider, VfsWriter,
+    is_plain_child_name, AdSlotConfig, AssetPayload, AssetProvider, AssetRangeOutcome,
+    AssetRangePayload, BookmarkPreview, ByteRangeSpec, DirChild, DirChildAttrs, DirScan,
+    DocumentCapabilities, DocumentMetadata, DocumentProvider, DocumentSession, EditableDocument,
+    EntitlementStatus, EntitlementTier, ExportableDocument, InvokeContext, LiveResourceStat,
+    MemoryPressure, OpenRequest, OutlineNode, PluginResolver, ProviderInvokeContext, ReadSeek,
+    ResourceHandle, ResourceKind, TextChunk, VfsAccessor, VfsEntry, VfsProvider, VfsWriter,
 };
 pub use domain_event::{DomainEvent, DomainEventSubscriber};
 pub use error::{AppError, ErrorCode};
 pub use event::{CancelHandle, CancelToken, EngineEvent, EventSink};
 pub use hlc::{HlcClock, HlcTimestamp};
 pub use host::{
-    new_device_id, FormFactor, PlatformHost, PlatformKind, PluginPolicy, RenderPixelBuffer,
+    new_device_id, FormFactor, KnownLocation, KnownLocationKind, PlatformHost, PlatformKind,
+    PluginPolicy, RenderPixelBuffer, VolumeInfo,
 };
 pub use plugin_port::{IsolationMode, PluginHostPort, PluginStatus};
 pub use resource_status::{

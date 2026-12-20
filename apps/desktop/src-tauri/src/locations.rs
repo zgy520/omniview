@@ -1,0 +1,296 @@
+//! Known locations and volume enumeration for the resource explorer
+//! (EXP-01), behind `PlatformHost::known_locations` / `volumes`.
+//!
+//! Everything is resolved at this native boundary and returned as canonical
+//! `file://` directory URIs; bare OS paths never cross into core/IPC.
+//! Windows uses hand-written kernel32/shell32 FFI (zero new dependency):
+//! `GetLogicalDrives` for volumes and `SHGetKnownFolderPath` for known
+//! folders. Linux/macOS read `HOME`/XDG conventions and mount roots.
+
+use omniview_core::{KnownLocation, KnownLocationKind, VolumeInfo};
+use omniview_vfs::uri_from_local_path;
+use std::path::PathBuf;
+
+fn location(kind: KnownLocationKind, path: PathBuf) -> Option<KnownLocation> {
+    if !path.is_dir() {
+        return None;
+    }
+    let uri = uri_from_local_path(&path).ok()?;
+    let uri = uri.canonical_directory().ok()?;
+    Some(KnownLocation {
+        kind,
+        uri: uri.as_str().to_string(),
+    })
+}
+
+/// Drive letters present in a `GetLogicalDrives` bitmask (bit 0 = A:).
+/// Pure so the mapping is testable on every platform.
+pub(crate) fn windows_drive_letters(mask: u32) -> Vec<char> {
+    (0..26u32)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| char::from(b'A' + i as u8))
+        .collect()
+}
+
+#[cfg(windows)]
+mod win {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> Guid {
+        Guid {
+            data1,
+            data2,
+            data3,
+            data4,
+        }
+    }
+
+    // FOLDERID_* known-folder identifiers.
+    pub(super) const PROFILE: Guid = guid(
+        0x5E6C858F,
+        0x0E22,
+        0x4760,
+        [0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73],
+    );
+    pub(super) const DESKTOP: Guid = guid(
+        0xB4BFCC3A,
+        0xDB2C,
+        0x424C,
+        [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41],
+    );
+    pub(super) const DOCUMENTS: Guid = guid(
+        0xFDD39AD0,
+        0x238F,
+        0x46AF,
+        [0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7],
+    );
+    pub(super) const DOWNLOADS: Guid = guid(
+        0x374DE290,
+        0x123F,
+        0x4565,
+        [0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B],
+    );
+    pub(super) const PICTURES: Guid = guid(
+        0x33E28130,
+        0x4E1E,
+        0x4676,
+        [0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB],
+    );
+    pub(super) const MUSIC: Guid = guid(
+        0x4BD8D571,
+        0x6D19,
+        0x48D3,
+        [0xBE, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0E, 0x43],
+    );
+    pub(super) const VIDEOS: Guid = guid(
+        0x18989B1D,
+        0x99B5,
+        0x455B,
+        [0x84, 0x1C, 0xAB, 0x7C, 0x74, 0xE4, 0xDD, 0xFC],
+    );
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDrives() -> u32;
+        fn GetDiskFreeSpaceExW(
+            directory: *const u16,
+            free_for_caller: *mut u64,
+            total: *mut u64,
+            total_free: *mut u64,
+        ) -> i32;
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(
+            id: *const Guid,
+            flags: u32,
+            token: *mut std::ffi::c_void,
+            path: *mut *mut u16,
+        ) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(ptr: *mut std::ffi::c_void);
+    }
+
+    pub(super) fn logical_drives_mask() -> u32 {
+        std::panic::catch_unwind(|| unsafe { GetLogicalDrives() }).unwrap_or(0)
+    }
+
+    pub(super) fn known_folder(id: &Guid) -> Option<PathBuf> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            let mut raw: *mut u16 = std::ptr::null_mut();
+            let hr = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw);
+            if hr != 0 || raw.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            while *raw.add(len) != 0 {
+                len += 1;
+            }
+            let text = OsString::from_wide(std::slice::from_raw_parts(raw, len));
+            CoTaskMemFree(raw as *mut std::ffi::c_void);
+            Some(PathBuf::from(text))
+        }))
+        .ok()
+        .flatten()
+    }
+
+    pub(super) fn disk_space(root: &str) -> (Option<u64>, Option<u64>) {
+        let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
+            let ok = GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free);
+            if ok == 0 {
+                (None, None)
+            } else {
+                (Some(total), Some(free))
+            }
+        }))
+        .unwrap_or((None, None))
+    }
+}
+
+pub(crate) fn known_locations() -> Vec<KnownLocation> {
+    let mut out = Vec::new();
+    #[cfg(windows)]
+    {
+        for (kind, id) in [
+            (KnownLocationKind::Home, &win::PROFILE),
+            (KnownLocationKind::Desktop, &win::DESKTOP),
+            (KnownLocationKind::Documents, &win::DOCUMENTS),
+            (KnownLocationKind::Downloads, &win::DOWNLOADS),
+            (KnownLocationKind::Pictures, &win::PICTURES),
+            (KnownLocationKind::Music, &win::MUSIC),
+            (KnownLocationKind::Videos, &win::VIDEOS),
+        ] {
+            if let Some(found) = win::known_folder(id).and_then(|path| location(kind, path)) {
+                out.push(found);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            for (kind, sub) in [
+                (KnownLocationKind::Home, ""),
+                (KnownLocationKind::Desktop, "Desktop"),
+                (KnownLocationKind::Documents, "Documents"),
+                (KnownLocationKind::Downloads, "Downloads"),
+                (KnownLocationKind::Pictures, "Pictures"),
+                (KnownLocationKind::Music, "Music"),
+                (KnownLocationKind::Videos, "Videos"),
+            ] {
+                let path = if sub.is_empty() {
+                    home.clone()
+                } else {
+                    home.join(sub)
+                };
+                if let Some(found) = location(kind, path) {
+                    out.push(found);
+                }
+            }
+        }
+    }
+    out.push(KnownLocation {
+        kind: KnownLocationKind::ThisPc,
+        uri: "disk://volumes/".to_string(),
+    });
+    out
+}
+
+pub(crate) fn volumes() -> Vec<VolumeInfo> {
+    let mut out = Vec::new();
+    #[cfg(windows)]
+    {
+        for letter in windows_drive_letters(win::logical_drives_mask()) {
+            let root = format!("{letter}:\\");
+            let (total_bytes, free_bytes) = win::disk_space(&root);
+            out.push(VolumeInfo {
+                uri: format!("file:///{letter}:/"),
+                label: None,
+                total_bytes,
+                free_bytes,
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut roots = vec![PathBuf::from("/")];
+        #[cfg(target_os = "macos")]
+        roots.push(PathBuf::from("/Volumes"));
+        #[cfg(target_os = "linux")]
+        {
+            roots.push(PathBuf::from("/media"));
+            roots.push(PathBuf::from("/mnt"));
+        }
+        for root in roots {
+            if root == PathBuf::from("/") {
+                if let Some(found) = location(KnownLocationKind::ThisPc, root) {
+                    out.push(VolumeInfo {
+                        uri: found.uri,
+                        label: None,
+                        total_bytes: None,
+                        free_bytes: None,
+                    });
+                }
+                continue;
+            }
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        if let Ok(uri) = uri_from_local_path(&path) {
+                            if let Ok(uri) = uri.canonical_directory() {
+                                out.push(VolumeInfo {
+                                    uri: uri.as_str().to_string(),
+                                    label: entry.file_name().to_str().map(str::to_string),
+                                    total_bytes: None,
+                                    free_bytes: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_letters_come_from_the_mask() {
+        assert_eq!(windows_drive_letters(0), Vec::<char>::new());
+        assert_eq!(windows_drive_letters(0b101), vec!['A', 'C']);
+        assert_eq!(windows_drive_letters(1 << 25), vec!['Z']);
+    }
+
+    #[test]
+    fn locations_are_canonical_uris_without_bare_paths() {
+        for loc in known_locations() {
+            assert!(
+                loc.uri.starts_with("file://") || loc.uri == "disk://volumes/",
+                "{}",
+                loc.uri
+            );
+            assert!(loc.uri.ends_with('/'));
+        }
+        for volume in volumes() {
+            assert!(volume.uri.starts_with("file://"), "{}", volume.uri);
+        }
+    }
+}

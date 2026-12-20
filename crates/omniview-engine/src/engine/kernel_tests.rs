@@ -54,6 +54,11 @@ impl PlatformHost for MockHost {
     }
 }
 
+pub(crate) struct NullSink;
+impl EventSink for NullSink {
+    fn emit(&self, _event: EngineEvent) {}
+}
+
 struct CaptureSink {
     events: Mutex<Vec<EngineEvent>>,
 }
@@ -195,7 +200,7 @@ impl DocumentSession for MockSession {
     }
 }
 
-struct MockProvider;
+pub(crate) struct MockProvider;
 
 impl DocumentProvider for MockProvider {
     fn id(&self) -> &'static str {

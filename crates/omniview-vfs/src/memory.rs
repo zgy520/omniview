@@ -251,6 +251,8 @@ impl VfsProvider for MemoryVfsProvider {
             kind: ResourceKind::File,
             size_bytes: Some(bytes.len() as u64),
             modified_at: None,
+            attrs: Default::default(),
+            is_link: false,
         })
     }
 

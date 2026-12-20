@@ -116,6 +116,60 @@ export type PluginStatusArgs = { pluginId: string, };
 
 export type PluginInstallArgs = { pluginId: string, localSourceUri?: string | null, };
 
+export type ResourceKind = "file" | "directory" | "volume" | "web_page";
+
+export type DirChildAttrs = { hidden: boolean, system: boolean, reparse: boolean, cloud_placeholder: boolean, offline: boolean, unknown: boolean, };
+
+export type KnownLocationKind = "home" | "desktop" | "documents" | "downloads" | "pictures" | "music" | "videos" | "this_pc";
+
+export type KnownLocation = { kind: KnownLocationKind, uri: string, };
+
+export type VolumeInfo = { uri: string, label: string | null, total_bytes: number | null, free_bytes: number | null, };
+
+export type ExplorerItem = { name: string,
+/**
+ * Identity URI (link target for links); `None` when the source cannot
+ * name the child. Never a bare OS path.
+ */
+uri: string | null, kind: ResourceKind, is_link: boolean, size_bytes: number | null, modified_at: number | null, attrs: DirChildAttrs, };
+
+export type ExplorerSnapshotStatus = "complete" | "partial" | "truncated";
+
+export type ExplorerSnapshotMeta = { snapshot_id: number,
+/**
+ * Canonical directory URI the snapshot belongs to.
+ */
+uri: string, status: ExplorerSnapshotStatus, total_known: number, examined: number, skipped: number,
+/**
+ * True when a continued scan with a larger budget may find more.
+ */
+can_continue: boolean, bytes_estimate: number, };
+
+export type ExplorerSnapshotOpenArgs = { uri: string,
+/**
+ * Stable view identity of the requesting directory view.
+ */
+viewId: string,
+/**
+ * Request generation; stale generations are the caller's to discard,
+ * the engine echoes it in the meta through `snapshot_id` binding.
+ */
+generation: number, requestId: number, maxExamined?: number | null, locale?: string | null, };
+
+export type ExplorerSnapshotWindowArgs = { snapshotId: number, offset: number, limit: number, };
+
+export type ExplorerSnapshotWindow = { snapshot_id: number, offset: number, total_known: number, status: ExplorerSnapshotStatus, items: Array<ExplorerItem>, };
+
+export type ExplorerSnapshotCloseArgs = { snapshotId: number, };
+
+export type ExplorerSnapshotContinueArgs = { snapshotId: number, requestId: number, maxExamined?: number | null, };
+
+export type ExplorerLookupArgs = { uri: string, name: string, };
+
+export type ExplorerLookupResult = { found: boolean, item: ExplorerItem | null, };
+
+export type ExplorerLocations = { locations: Array<KnownLocation>, volumes: Array<VolumeInfo>, };
+
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
@@ -143,6 +197,12 @@ export type CoreCommandMap = {
   "ad_slot_config": { request: undefined; response: AdSlotConfig };
   "plugin_status": { request: PluginStatusArgs; response: PluginStatus };
   "plugin_install": { request: PluginInstallArgs; response: PluginStatus };
+  "explorer_locations": { request: undefined; response: ExplorerLocations };
+  "explorer_snapshot_open": { request: ExplorerSnapshotOpenArgs; response: ExplorerSnapshotMeta };
+  "explorer_snapshot_window": { request: ExplorerSnapshotWindowArgs; response: ExplorerSnapshotWindow };
+  "explorer_snapshot_close": { request: ExplorerSnapshotCloseArgs; response: null };
+  "explorer_snapshot_continue": { request: ExplorerSnapshotContinueArgs; response: ExplorerSnapshotMeta };
+  "explorer_lookup": { request: ExplorerLookupArgs; response: ExplorerLookupResult };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -173,4 +233,10 @@ export const CORE_COMMANDS = {
   adSlotConfig: "ad_slot_config",
   pluginStatus: "plugin_status",
   pluginInstall: "plugin_install",
+  explorerLocations: "explorer_locations",
+  explorerSnapshotOpen: "explorer_snapshot_open",
+  explorerSnapshotWindow: "explorer_snapshot_window",
+  explorerSnapshotClose: "explorer_snapshot_close",
+  explorerSnapshotContinue: "explorer_snapshot_continue",
+  explorerLookup: "explorer_lookup",
 } as const;

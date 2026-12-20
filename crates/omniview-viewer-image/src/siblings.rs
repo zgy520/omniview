@@ -416,6 +416,7 @@ impl Listing {
             is_link: self.found.links.binary_search(&entry).is_ok(),
             size_bytes: self.size(entry),
             modified_at: self.modified(entry),
+            attrs: Default::default(),
         }
     }
 
@@ -927,6 +928,8 @@ mod tests {
                     kind: ResourceKind::Directory,
                     size_bytes: None,
                     modified_at: Some(self.stamp.load(Ordering::SeqCst)),
+                    attrs: Default::default(),
+                    is_link: false,
                 });
             }
             let name = uri.as_str().strip_prefix(DIR).unwrap_or_default();
@@ -942,6 +945,8 @@ mod tests {
                 kind: ResourceKind::File,
                 size_bytes: *size,
                 modified_at: *modified,
+                attrs: Default::default(),
+                is_link: false,
             })
         }
 
@@ -972,10 +977,13 @@ mod tests {
                     is_link: false,
                     size_bytes: *size,
                     modified_at: *modified,
+                    attrs: Default::default(),
                 });
             }
             Ok(DirScan {
                 truncated: files.len() > limit,
+                skipped: 0,
+                examined: limit.min(files.len()) as u64,
             })
         }
 

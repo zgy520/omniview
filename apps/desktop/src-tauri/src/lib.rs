@@ -7,6 +7,7 @@ mod host;
 mod hotkey;
 #[cfg(feature = "ipc-contract")]
 pub mod ipc_contract;
+mod locations;
 mod main_window;
 mod picker_trace;
 mod print;
@@ -330,6 +331,12 @@ pub fn run() {
             commands::doc::doc_delete_bookmark,
             commands::doc::doc_clear_bookmarks,
             commands::doc::request_cancel,
+            commands::explorer::explorer_locations,
+            commands::explorer::explorer_snapshot_open,
+            commands::explorer::explorer_snapshot_window,
+            commands::explorer::explorer_snapshot_close,
+            commands::explorer::explorer_snapshot_continue,
+            commands::explorer::explorer_lookup,
             commands::text::text_save_excerpt_file,
             commands::pdf::pdf_save_attachment,
             commands::pdf::pdf_open_attachment,

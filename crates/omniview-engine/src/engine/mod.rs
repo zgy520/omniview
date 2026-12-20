@@ -1,16 +1,27 @@
 mod asset;
 mod bookmarks;
 mod event_bus;
+pub mod explorer;
 mod history;
 pub mod ipc;
 #[cfg(test)]
 mod kernel_tests;
+#[cfg(test)]
+pub(crate) mod kernel_tests_support {
+    pub(crate) use super::kernel_tests::{MockProvider, NullSink};
+}
 mod plugin;
 mod registry;
 mod resource_status;
 
 pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
 pub use event_bus::DomainEventBus;
+pub use explorer::{
+    ExplorerItem, ExplorerLocations, ExplorerLookupArgs, ExplorerLookupResult,
+    ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs, ExplorerSnapshotMeta,
+    ExplorerSnapshotOpenArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
+    ExplorerSnapshotWindowArgs, EXPLORER_LOCATIONS_COMMAND,
+};
 pub use registry::ProviderRegistry;
 
 use crate::fingerprint::{
@@ -502,6 +513,9 @@ impl EngineBuilder {
             active_budget: Mutex::new(ActiveDocBudgetState::default()),
             history: Arc::new(Mutex::new(history::HistoryGate::default())),
             resource_probes: Arc::new(resource_status::ResourceProbeCoordinator::new()),
+            collation: self.collation,
+            explorer: Mutex::new(explorer::ExplorerState::default()),
+            explorer_io: explorer::ExplorerIoGate::new(),
         }
     }
 }
@@ -526,6 +540,9 @@ pub struct OmniViewEngine {
     active_budget: Mutex<ActiveDocBudgetState>,
     history: Arc<Mutex<history::HistoryGate>>,
     resource_probes: Arc<resource_status::ResourceProbeCoordinator>,
+    collation: Arc<CollationService>,
+    explorer: Mutex<explorer::ExplorerState>,
+    explorer_io: Arc<explorer::ExplorerIoGate>,
 }
 
 impl Drop for OmniViewEngine {
