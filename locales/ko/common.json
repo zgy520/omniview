@@ -931,7 +931,16 @@
     "media_overlay_rate": "낭독 속도",
     "media_overlay_progress": "낭독 {current}/{total}",
     "media_overlay_unavailable": "낭독 트랙을 사용할 수 없습니다",
-    "chapter_frame_title": "{index}장"
+    "chapter_frame_title": "{index}장",
+    "prop_contributors": "기여자",
+    "prop_collection": "시리즈",
+    "prop_access_modes": "접근 방식",
+    "prop_accessibility_features": "접근성 기능",
+    "prop_accessibility_hazards": "접근성 위험",
+    "prop_accessibility_summary": "접근성 요약",
+    "prop_accessibility_conformance": "접근성 적합성",
+    "loi_heading": "그림 목록",
+    "lot_heading": "표 목록"
   },
   "plugin": {
     "pdf_title": "내장 PDF 엔진 복구",

@@ -931,7 +931,16 @@
     "media_overlay_rate": "Vorlesegeschwindigkeit",
     "media_overlay_progress": "Vorlesen {current}/{total}",
     "media_overlay_unavailable": "Vorlesespur nicht verfügbar",
-    "chapter_frame_title": "Kapitel {index}"
+    "chapter_frame_title": "Kapitel {index}",
+    "prop_contributors": "Mitwirkende",
+    "prop_collection": "Reihe",
+    "prop_access_modes": "Zugriffsarten",
+    "prop_accessibility_features": "Barrierefreiheitsmerkmale",
+    "prop_accessibility_hazards": "Barrierefreiheitsrisiken",
+    "prop_accessibility_summary": "Zusammenfassung zur Barrierefreiheit",
+    "prop_accessibility_conformance": "Barrierefreiheitskonformität",
+    "loi_heading": "Abbildungsverzeichnis",
+    "lot_heading": "Tabellenverzeichnis"
   },
   "plugin": {
     "pdf_title": "Integrierte PDF-Engine wiederherstellen",

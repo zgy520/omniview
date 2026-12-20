@@ -72,6 +72,18 @@ fn default_spread() -> String {
     "auto".to_string()
 }
 
+fn default_orientation() -> String {
+    "auto".to_string()
+}
+
+/// Bounds forged metadata: caps list length and per-value length (EPUB-08).
+fn push_meta_unique(list: &mut Vec<String>, value: &str, cap: usize) {
+    let trimmed: String = value.trim().chars().take(512).collect();
+    if !trimmed.is_empty() && list.len() < cap && !list.iter().any(|v| v == &trimmed) {
+        list.push(trimmed);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EpubSpineItem {
@@ -115,11 +127,36 @@ pub struct EpubPackage {
     pub rendition_layout: String,
     #[serde(default = "default_spread")]
     pub rendition_spread: String,
+    /// `rendition:orientation` (`auto` / `portrait` / `landscape`, EPUB-08).
+    #[serde(default = "default_orientation")]
+    pub rendition_orientation: String,
     pub spine: Vec<EpubSpineItem>,
     pub toc: Vec<EpubTocItem>,
     pub landmarks: Vec<EpubTocItem>,
     #[serde(default)]
     pub page_list: Vec<EpubTocItem>,
+    /// `dc:contributor` entries, formatted `Name (role)` when a role is declared.
+    #[serde(default)]
+    pub contributors: Vec<String>,
+    /// `belongs-to-collection` entries, formatted `Name #position` when declared.
+    #[serde(default)]
+    pub collections: Vec<String>,
+    #[serde(default)]
+    pub access_modes: Vec<String>,
+    #[serde(default)]
+    pub accessibility_features: Vec<String>,
+    #[serde(default)]
+    pub accessibility_hazards: Vec<String>,
+    #[serde(default)]
+    pub accessibility_summary: String,
+    #[serde(default)]
+    pub accessibility_conformance: String,
+    /// Nav `loi` (list of illustrations) entries.
+    #[serde(default)]
+    pub list_of_illustrations: Vec<EpubTocItem>,
+    /// Nav `lot` (list of tables) entries.
+    #[serde(default)]
+    pub list_of_tables: Vec<EpubTocItem>,
     #[serde(default)]
     pub epub_version: String,
     #[serde(default)]
@@ -201,6 +238,14 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
     let mut meta_cover_id: Option<String> = None;
     let mut rendition_layout = "reflowable".to_string();
     let mut rendition_spread = "auto".to_string();
+    let mut rendition_orientation = "auto".to_string();
+    let mut contributors: Vec<String> = Vec::new();
+    let mut collections: Vec<String> = Vec::new();
+    let mut access_modes: Vec<String> = Vec::new();
+    let mut accessibility_features: Vec<String> = Vec::new();
+    let mut accessibility_hazards: Vec<String> = Vec::new();
+    let mut accessibility_summary = String::new();
+    let mut accessibility_conformance = String::new();
     let mut primary_writing_mode: Option<String> = None;
     let mut media_active_class: Option<String> = None;
     let mut media_playback_active_class: Option<String> = None;
@@ -209,6 +254,30 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         .descendants()
         .find(|n| n.is_element() && n.tag_name().name() == "metadata")
     {
+        // Refinements (`<meta refines="#id" property="role">`) may precede or
+        // follow the element they refine; collect them first (EPUB-08).
+        let mut refinements: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        for m in meta_node
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "meta")
+        {
+            if let (Some(refines), Some(property), Some(text)) =
+                (m.attribute("refines"), m.attribute("property"), m.text())
+            {
+                if let Some(id) = refines.trim().strip_prefix('#') {
+                    refinements
+                        .entry(id.to_string())
+                        .or_default()
+                        .push((property.trim().to_string(), text.trim().to_string()));
+                }
+            }
+        }
+        let refinement = |id: Option<&str>, property: &str| -> Option<String> {
+            id.and_then(|i| refinements.get(i))
+                .and_then(|list| list.iter().find(|(p, _)| p == property))
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty())
+        };
         for child in meta_node.descendants().filter(|n| n.is_element()) {
             let local = child.tag_name().name();
             if local == "title" && title.is_empty() {
@@ -220,6 +289,23 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
                     let trimmed = txt.trim();
                     if !trimmed.is_empty() && !creators.iter().any(|c| c == trimmed) {
                         creators.push(trimmed.to_string());
+                    }
+                }
+            } else if local == "contributor" {
+                if let Some(txt) = child.text() {
+                    let name = txt.trim();
+                    if !name.is_empty() {
+                        let role = child
+                            .attributes()
+                            .find(|a| a.name() == "role")
+                            .map(|a| a.value().trim().to_string())
+                            .filter(|r| !r.is_empty())
+                            .or_else(|| refinement(child.attribute("id"), "role"));
+                        let formatted = match role {
+                            Some(r) => format!("{name} ({r})"),
+                            None => name.to_string(),
+                        };
+                        push_meta_unique(&mut contributors, &formatted, 64);
                     }
                 }
             } else if local == "language" && language.is_empty() {
@@ -299,6 +385,64 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
                     if media_playback_active_class.is_none() {
                         media_playback_active_class =
                             child.text().and_then(crate::smil::sanitize_class_token);
+                    }
+                } else if child.attribute("refines").is_none()
+                    && child.attribute("property") == Some("belongs-to-collection")
+                {
+                    if let Some(txt) = child.text() {
+                        let name = txt.trim();
+                        if !name.is_empty() {
+                            let formatted =
+                                match refinement(child.attribute("id"), "group-position") {
+                                    Some(pos) => format!("{name} #{pos}"),
+                                    None => name.to_string(),
+                                };
+                            push_meta_unique(&mut collections, &formatted, 16);
+                        }
+                    }
+                } else if child.attribute("refines").is_none()
+                    && matches!(
+                        child.attribute("property"),
+                        Some(
+                            "schema:accessMode"
+                                | "schema:accessModeSufficient"
+                                | "schema:accessibilityFeature"
+                                | "schema:accessibilityHazard"
+                        )
+                    )
+                {
+                    if let Some(txt) = child.text() {
+                        let list = match child.attribute("property") {
+                            Some("schema:accessibilityFeature") => &mut accessibility_features,
+                            Some("schema:accessibilityHazard") => &mut accessibility_hazards,
+                            _ => &mut access_modes,
+                        };
+                        for value in txt.split(',') {
+                            push_meta_unique(list, value, 32);
+                        }
+                    }
+                } else if child.attribute("refines").is_none()
+                    && child.attribute("property") == Some("schema:accessibilitySummary")
+                {
+                    if accessibility_summary.is_empty() {
+                        if let Some(txt) = child.text() {
+                            accessibility_summary = txt.trim().chars().take(1024).collect();
+                        }
+                    }
+                } else if child.attribute("refines").is_none()
+                    && child.attribute("property") == Some("dcterms:conformsTo")
+                {
+                    if accessibility_conformance.is_empty() {
+                        if let Some(txt) = child.text() {
+                            accessibility_conformance = txt.trim().chars().take(512).collect();
+                        }
+                    }
+                } else if child.attribute("property") == Some("rendition:orientation") {
+                    if let Some(txt) = child.text() {
+                        let norm = txt.trim().to_ascii_lowercase();
+                        if matches!(norm.as_str(), "auto" | "portrait" | "landscape") {
+                            rendition_orientation = norm;
+                        }
                     }
                 } else if child.attribute("property") == Some("rendition:layout") {
                     if let Some(txt) = child.text() {
@@ -451,16 +595,24 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
     let mut toc = Vec::new();
     let mut landmarks = Vec::new();
     let mut page_list = Vec::new();
+    let mut list_of_illustrations = Vec::new();
+    let mut list_of_tables = Vec::new();
     if let Some(ref nav_path) = nav_href {
         if let Ok(bytes) = archive.read_entry(nav_path) {
             let xml = decode_text_bytes(&bytes);
             toc = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "toc");
             landmarks = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "landmarks");
             page_list = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "page-list");
+            list_of_illustrations = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "loi");
+            list_of_tables = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "lot");
         }
     }
 
-    if toc.is_empty() || page_list.is_empty() {
+    if toc.is_empty()
+        || page_list.is_empty()
+        || list_of_illustrations.is_empty()
+        || list_of_tables.is_empty()
+    {
         let ncx_id = spine_node
             .attribute("toc")
             .map(|s| s.to_string())
@@ -478,6 +630,14 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
                     }
                     if page_list.is_empty() {
                         page_list = parse_epub2_ncx_pagelist(&xml, &entry.href, &path_to_spine);
+                    }
+                    if list_of_illustrations.is_empty() {
+                        list_of_illustrations =
+                            parse_epub2_ncx_navlist(&xml, &entry.href, &path_to_spine, "loi");
+                    }
+                    if list_of_tables.is_empty() {
+                        list_of_tables =
+                            parse_epub2_ncx_navlist(&xml, &entry.href, &path_to_spine, "lot");
                     }
                 }
             }
@@ -520,10 +680,20 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         page_progression,
         rendition_layout,
         rendition_spread,
+        rendition_orientation,
         spine,
         toc,
         landmarks,
         page_list,
+        contributors,
+        collections,
+        access_modes,
+        accessibility_features,
+        accessibility_hazards,
+        accessibility_summary,
+        accessibility_conformance,
+        list_of_illustrations,
+        list_of_tables,
         epub_version,
         pub_date,
         rights,
@@ -960,6 +1130,68 @@ fn parse_epub2_ncx_pagelist(
     out
 }
 
+/// EPUB 2 NCX `<navList class="loi|lot">` (EPUB-08).
+fn parse_epub2_ncx_navlist(
+    xml: &str,
+    ncx_path: &str,
+    path_to_spine: &HashMap<String, usize>,
+    class: &str,
+) -> Vec<EpubTocItem> {
+    let clean = strip_harmless_xml_doctype(xml);
+    let Ok(doc) = Document::parse(&clean) else {
+        return Vec::new();
+    };
+    let Some(nav_list) = doc.descendants().find(|n| {
+        n.is_element()
+            && n.tag_name().name() == "navList"
+            && n.attribute("class")
+                .is_some_and(|c| c.split_whitespace().any(|t| t.eq_ignore_ascii_case(class)))
+    }) else {
+        return Vec::new();
+    };
+    fn walk(
+        parent: Node<'_, '_>,
+        level: u16,
+        ncx_path: &str,
+        path_to_spine: &HashMap<String, usize>,
+        out: &mut Vec<EpubTocItem>,
+    ) {
+        for nt in parent
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "navTarget")
+        {
+            let label = nt
+                .children()
+                .find(|n| n.is_element() && n.tag_name().name() == "navLabel")
+                .map(collect_label_text)
+                .unwrap_or_default();
+            let src = nt
+                .children()
+                .find(|n| n.is_element() && n.tag_name().name() == "content")
+                .and_then(|n| n.attribute("src"));
+            if let Some(raw_src) = src {
+                if let Some((resolved, fragment)) = split_href_and_fragment(ncx_path, raw_src) {
+                    if let Some(&spine_index) = path_to_spine.get(&resolved.to_ascii_lowercase()) {
+                        if !label.is_empty() && out.len() < 2000 {
+                            out.push(EpubTocItem {
+                                title: label,
+                                level,
+                                spine_index,
+                                fragment,
+                                href: resolved,
+                            });
+                        }
+                    }
+                }
+            }
+            walk(nt, level + 1, ncx_path, path_to_spine, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(nav_list, 1, ncx_path, path_to_spine, &mut out);
+    out
+}
+
 /// Collects human-readable label text without injecting spaces between inline `<span>` tags
 /// and excluding `<rt>` / `<rp>` ruby annotation text so TOC entries remain clean.
 fn collect_label_text(node: Node<'_, '_>) -> String {
@@ -1153,5 +1385,72 @@ mod tests {
         let pkg = parse_epub_package(&archive).unwrap();
         assert_eq!(pkg.spine.len(), 1);
         assert_eq!(pkg.spine[0].href, "real.xhtml");
+    }
+    #[test]
+    fn parses_epub08_metadata_loi_lot_and_orientation() {
+        use omniview_core::{ReadSeek, ResourceHandle};
+        use std::io::{Cursor, Read, Write};
+        use std::sync::Arc;
+        struct Mem(Vec<u8>);
+        impl ResourceHandle for Mem {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("META-INF/container.xml", opts).unwrap();
+            w.write_all(br#"<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>"#).unwrap();
+            w.start_file("content.opf", opts).unwrap();
+            w.write_all(r##"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf"><dc:identifier id="uid">x</dc:identifier><dc:title>T</dc:title><dc:language>ja</dc:language><dc:contributor id="tr">Translator A</dc:contributor><meta refines="#tr" property="role">trl</meta><dc:contributor opf:role="ill">Illustrator B</dc:contributor><meta property="belongs-to-collection" id="col">Series Name</meta><meta refines="#col" property="group-position">3</meta><meta property="schema:accessMode">textual</meta><meta property="schema:accessModeSufficient">textual, visual</meta><meta property="schema:accessibilityFeature">alternativeText</meta><meta property="schema:accessibilityHazard">noFlashingHazard</meta><meta property="schema:accessibilitySummary">Fully described.</meta><meta property="dcterms:conformsTo">EPUB Accessibility 1.1 - WCAG 2.2 AA</meta><meta property="rendition:layout">pre-paginated</meta><meta property="rendition:orientation">landscape</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="rtl"><itemref idref="ch1"/></spine></package>"##.as_bytes()).unwrap();
+            w.start_file("nav.xhtml", opts).unwrap();
+            w.write_all(br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="ch1.xhtml">Ch1</a></li></ol></nav><nav epub:type="loi"><ol><li><a href="ch1.xhtml#fig1">Figure 1</a></li></ol></nav><nav epub:type="lot"><ol><li><a href="ch1.xhtml#tab1">Table 1</a></li></ol></nav></body></html>"#).unwrap();
+            w.start_file("ch1.xhtml", opts).unwrap();
+            w.write_all(b"<html><body><p id=\"fig1\">x</p></body></html>")
+                .unwrap();
+            w.finish().unwrap();
+        }
+        let archive = EpubArchive::open(Arc::new(Mem(buf))).unwrap();
+        let pkg = parse_epub_package(&archive).unwrap();
+        assert_eq!(pkg.rendition_orientation, "landscape");
+        assert_eq!(
+            pkg.contributors,
+            vec!["Translator A (trl)", "Illustrator B (ill)"]
+        );
+        assert_eq!(pkg.collections, vec!["Series Name #3"]);
+        assert_eq!(pkg.access_modes, vec!["textual", "visual"]);
+        assert_eq!(pkg.accessibility_features, vec!["alternativeText"]);
+        assert_eq!(pkg.accessibility_hazards, vec!["noFlashingHazard"]);
+        assert_eq!(pkg.accessibility_summary, "Fully described.");
+        assert!(pkg.accessibility_conformance.contains("WCAG"));
+        assert_eq!(pkg.list_of_illustrations.len(), 1);
+        assert_eq!(
+            pkg.list_of_illustrations[0].fragment.as_deref(),
+            Some("fig1")
+        );
+        assert_eq!(pkg.list_of_tables.len(), 1);
+        assert_eq!(pkg.list_of_tables[0].title, "Table 1");
+
+        // EPUB 2 NCX navList fallback.
+        let mut map = HashMap::new();
+        map.insert("ch1.xhtml".to_string(), 0usize);
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navList class="loi"><navTarget><navLabel><text>Fig A</text></navLabel><content src="ch1.xhtml#fa"/></navTarget></navList></ncx>"#;
+        let loi = parse_epub2_ncx_navlist(ncx, "toc.ncx", &map, "loi");
+        assert_eq!(loi.len(), 1);
+        assert_eq!(loi[0].title, "Fig A");
     }
 }

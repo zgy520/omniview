@@ -2135,6 +2135,12 @@ mod tests {
                 -webkit-text-emphasis: dot #b91c1c;
                 text-spacing-trim: space-first;
                 hanging-punctuation: allow-end;
+                line-break: strict;
+                word-break: keep-all;
+                text-autospace: ideograph-alpha;
+                punctuation-trim: start;
+                -epub-text-emphasis: filled sesame;
+                text-emphasis-position: over right;
             }
             .evil {
                 text-emphasis: expression(alert(1));
@@ -2153,6 +2159,12 @@ mod tests {
         assert!(out.contains("-webkit-text-emphasis: dot #b91c1c;"), "{out}");
         assert!(out.contains("text-spacing-trim: space-first;"), "{out}");
         assert!(out.contains("hanging-punctuation: allow-end;"), "{out}");
+        assert!(out.contains("line-break: strict;"), "{out}");
+        assert!(out.contains("word-break: keep-all;"), "{out}");
+        assert!(out.contains("text-autospace: ideograph-alpha;"), "{out}");
+        assert!(out.contains("punctuation-trim: start;"), "{out}");
+        assert!(out.contains("-epub-text-emphasis: filled sesame;"), "{out}");
+        assert!(out.contains("text-emphasis-position: over right;"), "{out}");
         assert!(!out.contains("expression("), "{out}");
         assert!(!out.contains("tracker.example"), "{out}");
     }

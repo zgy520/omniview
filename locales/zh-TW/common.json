@@ -931,7 +931,16 @@
     "media_overlay_rate": "朗讀速度",
     "media_overlay_progress": "朗讀 {current}/{total}",
     "media_overlay_unavailable": "朗讀音軌不可用",
-    "chapter_frame_title": "第 {index} 章"
+    "chapter_frame_title": "第 {index} 章",
+    "prop_contributors": "貢獻者",
+    "prop_collection": "叢書",
+    "prop_access_modes": "存取方式",
+    "prop_accessibility_features": "無障礙特性",
+    "prop_accessibility_hazards": "無障礙風險",
+    "prop_accessibility_summary": "無障礙摘要",
+    "prop_accessibility_conformance": "無障礙符合性",
+    "loi_heading": "插圖目錄",
+    "lot_heading": "表格目錄"
   },
   "plugin": {
     "pdf_title": "修復內建 PDF 算繪引擎",

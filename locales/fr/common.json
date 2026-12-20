@@ -931,7 +931,16 @@
     "media_overlay_rate": "Vitesse de lecture",
     "media_overlay_progress": "Lecture {current}/{total}",
     "media_overlay_unavailable": "Piste de lecture indisponible",
-    "chapter_frame_title": "Chapitre {index}"
+    "chapter_frame_title": "Chapitre {index}",
+    "prop_contributors": "Contributeurs",
+    "prop_collection": "Collection",
+    "prop_access_modes": "Modes d'accès",
+    "prop_accessibility_features": "Fonctionnalités d'accessibilité",
+    "prop_accessibility_hazards": "Risques d'accessibilité",
+    "prop_accessibility_summary": "Résumé d'accessibilité",
+    "prop_accessibility_conformance": "Conformité d'accessibilité",
+    "loi_heading": "Liste des illustrations",
+    "lot_heading": "Liste des tableaux"
   },
   "plugin": {
     "pdf_title": "Restaurer le moteur PDF intégré",

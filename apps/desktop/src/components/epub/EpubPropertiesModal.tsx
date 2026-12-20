@@ -91,6 +91,42 @@ export function EpubPropertiesModal({
       ? [[t('epub_viewer.prop_subjects'), formatList(locale, book.subjects)] as [string, string]]
       : []),
     ...(book.rights ? [[t('epub_viewer.prop_rights'), book.rights] as [string, string]] : []),
+    ...(book.contributors && book.contributors.length > 0
+      ? [[t('epub_viewer.prop_contributors'), formatList(locale, book.contributors)] as [string, string]]
+      : []),
+    ...(book.collections && book.collections.length > 0
+      ? [[t('epub_viewer.prop_collection'), formatList(locale, book.collections)] as [string, string]]
+      : []),
+    ...(book.access_modes && book.access_modes.length > 0
+      ? [[t('epub_viewer.prop_access_modes'), formatList(locale, book.access_modes)] as [string, string]]
+      : []),
+    ...(book.accessibility_features && book.accessibility_features.length > 0
+      ? [
+          [
+            t('epub_viewer.prop_accessibility_features'),
+            formatList(locale, book.accessibility_features),
+          ] as [string, string],
+        ]
+      : []),
+    ...(book.accessibility_hazards && book.accessibility_hazards.length > 0
+      ? [
+          [
+            t('epub_viewer.prop_accessibility_hazards'),
+            formatList(locale, book.accessibility_hazards),
+          ] as [string, string],
+        ]
+      : []),
+    ...(book.accessibility_summary
+      ? [[t('epub_viewer.prop_accessibility_summary'), book.accessibility_summary] as [string, string]]
+      : []),
+    ...(book.accessibility_conformance
+      ? [
+          [t('epub_viewer.prop_accessibility_conformance'), book.accessibility_conformance] as [
+            string,
+            string,
+          ],
+        ]
+      : []),
   ];
 
   return (

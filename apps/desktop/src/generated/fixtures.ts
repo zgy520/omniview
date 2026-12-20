@@ -215,18 +215,38 @@ export const samples = {
     "title": "第一章"
   },
   "epubInfo": {
+    "access_modes": [
+      "textual"
+    ],
+    "accessibility_conformance": "EPUB Accessibility 1.1",
+    "accessibility_features": [
+      "alternativeText"
+    ],
+    "accessibility_hazards": [
+      "noFlashingHazard"
+    ],
+    "accessibility_summary": "Described.",
     "author": "OmniView",
+    "collections": [
+      "Series #1"
+    ],
+    "contributors": [
+      "Translator (trl)"
+    ],
     "cover_href": "OEBPS/cover.png",
     "description": "Summary",
     "direction_hint": null,
     "epub_version": "3.0",
     "landmarks": [],
     "language": "zh-CN",
+    "list_of_illustrations": [],
+    "list_of_tables": [],
     "page_list": [],
     "page_progression": "ltr",
     "pub_date": "2026-01-01",
     "publisher": "OmniPress",
     "rendition_layout": "reflowable",
+    "rendition_orientation": "auto",
     "rendition_spread": "auto",
     "rights": "",
     "spine": [

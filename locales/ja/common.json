@@ -931,7 +931,16 @@
     "media_overlay_rate": "朗読速度",
     "media_overlay_progress": "朗読 {current}/{total}",
     "media_overlay_unavailable": "朗読トラックを利用できません",
-    "chapter_frame_title": "第 {index} 章"
+    "chapter_frame_title": "第 {index} 章",
+    "prop_contributors": "寄稿者",
+    "prop_collection": "シリーズ",
+    "prop_access_modes": "アクセスモード",
+    "prop_accessibility_features": "アクセシビリティ機能",
+    "prop_accessibility_hazards": "アクセシビリティ上の危険",
+    "prop_accessibility_summary": "アクセシビリティ要約",
+    "prop_accessibility_conformance": "アクセシビリティ適合",
+    "loi_heading": "図版目次",
+    "lot_heading": "表目次"
   },
   "plugin": {
     "pdf_title": "組み込み PDF エンジンを修復",

@@ -86,6 +86,8 @@ export function EpubTocSidebar({
   const [filterText, setFilterText] = useState('');
   const [collapsedNodes, setCollapsedNodes] = useState<Record<number, boolean>>({});
   const [landmarksOpen, setLandmarksOpen] = useState(false);
+  const [loiOpen, setLoiOpen] = useState(false);
+  const [lotOpen, setLotOpen] = useState(false);
   const [figuresOpen, setFiguresOpen] = useState(false);
   const [pageJumpQuery, setPageJumpQuery] = useState('');
   const [visibleSearchCount, setVisibleSearchCount] = useState<number>(SEARCH_RENDER_BATCH);
@@ -126,6 +128,8 @@ export function EpubTocSidebar({
 
   const tocTree = useMemo(() => buildEpubTocTree(book.toc), [book.toc]);
   const landmarks = book.landmarks ?? [];
+  const listOfIllustrations = book.list_of_illustrations ?? [];
+  const listOfTables = book.list_of_tables ?? [];
   const pageList = book.page_list ?? [];
   const filteredPageList = useMemo(() => {
     const q = pageJumpQuery.trim().toLowerCase();
@@ -392,6 +396,62 @@ export function EpubTocSidebar({
                 )}
               </div>
             )}
+
+            {[
+              {
+                items: listOfIllustrations,
+                open: loiOpen,
+                setOpen: setLoiOpen,
+                heading: t('epub_viewer.loi_heading'),
+                testid: 'epub-loi',
+              },
+              {
+                items: listOfTables,
+                open: lotOpen,
+                setOpen: setLotOpen,
+                heading: t('epub_viewer.lot_heading'),
+                testid: 'epub-lot',
+              },
+            ]
+              .filter((sec) => sec.items.length > 0 && !filterText.trim())
+              .map((sec) => (
+                <div
+                  key={sec.testid}
+                  data-testid={`${sec.testid}-section`}
+                  className="mb-2 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)]"
+                >
+                  <button
+                    type="button"
+                    data-testid={`${sec.testid}-toggle`}
+                    aria-expanded={sec.open}
+                    onClick={() => sec.setOpen((o) => !o)}
+                    className="flex w-full items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
+                  >
+                    <span className="min-w-0 truncate">
+                      {sec.heading} ({sec.items.length})
+                    </span>
+                    <span className="shrink-0">{sec.open ? '▾' : '▸'}</span>
+                  </button>
+                  {sec.open && (
+                    <ul className="flex max-h-40 flex-col gap-0.5 overflow-y-auto border-t border-[var(--ov-border-subtle)] p-1.5">
+                      {sec.items.map((item, i) => (
+                        <li key={`${item.href}-${item.fragment ?? ''}-${i}`}>
+                          <button
+                            type="button"
+                            onClick={() => onSelectToc(item)}
+                            style={{
+                              paddingInlineStart: `${Math.max(0, item.level - 1) * 12 + 8}px`,
+                            }}
+                            className="w-full rounded py-0.5 pe-2 text-start text-[11px] wrap-anywhere text-[var(--ov-fg)] hover:bg-[var(--ov-surface-hover)]"
+                          >
+                            {item.title}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ))}
 
             {pageList.length > 0 && !filterText.trim() && (
               <div

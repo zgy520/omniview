@@ -931,7 +931,16 @@
     "media_overlay_rate": "Narration speed",
     "media_overlay_progress": "Narration {current}/{total}",
     "media_overlay_unavailable": "Narration track unavailable",
-    "chapter_frame_title": "Chapter {index}"
+    "chapter_frame_title": "Chapter {index}",
+    "prop_contributors": "Contributors",
+    "prop_collection": "Series",
+    "prop_access_modes": "Access Modes",
+    "prop_accessibility_features": "Accessibility Features",
+    "prop_accessibility_hazards": "Accessibility Hazards",
+    "prop_accessibility_summary": "Accessibility Summary",
+    "prop_accessibility_conformance": "Accessibility Conformance",
+    "loi_heading": "List of Illustrations",
+    "lot_heading": "List of Tables"
   },
   "plugin": {
     "pdf_title": "Restore Bundled PDF Engine",

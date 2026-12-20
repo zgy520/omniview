@@ -931,7 +931,16 @@
     "media_overlay_rate": "朗读速度",
     "media_overlay_progress": "朗读 {current}/{total}",
     "media_overlay_unavailable": "朗读音轨不可用",
-    "chapter_frame_title": "第 {index} 章"
+    "chapter_frame_title": "第 {index} 章",
+    "prop_contributors": "贡献者",
+    "prop_collection": "丛书",
+    "prop_access_modes": "访问方式",
+    "prop_accessibility_features": "无障碍特性",
+    "prop_accessibility_hazards": "无障碍风险",
+    "prop_accessibility_summary": "无障碍摘要",
+    "prop_accessibility_conformance": "无障碍符合性",
+    "loi_heading": "插图目录",
+    "lot_heading": "表格目录"
   },
   "plugin": {
     "pdf_title": "恢复内置 PDF 渲染引擎",

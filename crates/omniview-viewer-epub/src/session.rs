@@ -97,6 +97,9 @@ pub struct EpubBookInfo {
     pub rendition_layout: String,
     #[serde(default = "default_spread")]
     pub rendition_spread: String,
+    #[serde(default = "default_spread")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<String>", optional))]
+    pub rendition_orientation: String,
     pub total_spine_bytes: u64,
     pub spine_count: usize,
     pub spine: Vec<EpubSpineItem>,
@@ -104,6 +107,39 @@ pub struct EpubBookInfo {
     pub landmarks: Vec<EpubTocItem>,
     #[serde(default)]
     pub page_list: Vec<EpubTocItem>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<Vec<String>>", optional))]
+    pub contributors: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<Vec<String>>", optional))]
+    pub collections: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<Vec<String>>", optional))]
+    pub access_modes: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<Vec<String>>", optional))]
+    pub accessibility_features: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<Vec<String>>", optional))]
+    pub accessibility_hazards: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<String>", optional))]
+    pub accessibility_summary: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<String>", optional))]
+    pub accessibility_conformance: String,
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "ipc-contract",
+        ts(as = "Option<Vec<EpubTocItem>>", optional)
+    )]
+    pub list_of_illustrations: Vec<EpubTocItem>,
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "ipc-contract",
+        ts(as = "Option<Vec<EpubTocItem>>", optional)
+    )]
+    pub list_of_tables: Vec<EpubTocItem>,
     #[serde(default)]
     pub epub_version: String,
     #[serde(default)]
@@ -512,12 +548,22 @@ impl EpubViewerSession {
             page_progression: self.package.page_progression.clone(),
             rendition_layout: self.package.rendition_layout.clone(),
             rendition_spread: self.package.rendition_spread.clone(),
+            rendition_orientation: self.package.rendition_orientation.clone(),
             total_spine_bytes,
             spine_count: self.package.spine.len(),
             spine: self.package.spine.clone(),
             toc: self.package.toc.clone(),
             landmarks: self.package.landmarks.clone(),
             page_list: self.package.page_list.clone(),
+            contributors: self.package.contributors.clone(),
+            collections: self.package.collections.clone(),
+            access_modes: self.package.access_modes.clone(),
+            accessibility_features: self.package.accessibility_features.clone(),
+            accessibility_hazards: self.package.accessibility_hazards.clone(),
+            accessibility_summary: self.package.accessibility_summary.clone(),
+            accessibility_conformance: self.package.accessibility_conformance.clone(),
+            list_of_illustrations: self.package.list_of_illustrations.clone(),
+            list_of_tables: self.package.list_of_tables.clone(),
             epub_version: self.package.epub_version.clone(),
             pub_date: self.package.pub_date.clone(),
             rights: self.package.rights.clone(),

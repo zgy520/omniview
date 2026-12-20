@@ -322,7 +322,11 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
         if (
           info.rendition_layout === 'pre-paginated' &&
           curSaved?.fxlSpreadEnabled === undefined &&
-          (info.rendition_spread === 'both' || info.rendition_spread === 'landscape')
+          (info.rendition_spread === 'both' ||
+            info.rendition_spread === 'landscape' ||
+            (info.rendition_orientation === 'landscape' &&
+              info.rendition_spread !== 'none' &&
+              info.rendition_spread !== 'portrait'))
         ) {
           setFxlSpreadEnabled(true);
         }

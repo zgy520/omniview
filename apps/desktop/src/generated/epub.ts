@@ -9,7 +9,7 @@ has_media_overlay?: boolean, };
 
 export type EpubTocItem = { title: string, level: number, spine_index: number, fragment: string | null, href: string, };
 
-export type EpubBookInfo = { title: string, author: string, language: string, publisher: string, description: string, unique_identifier: string, cover_href: string | null, page_progression: string, rendition_layout: string, rendition_spread: string, total_spine_bytes: number, spine_count: number, spine: Array<EpubSpineItem>, toc: Array<EpubTocItem>, landmarks: Array<EpubTocItem>, page_list: Array<EpubTocItem>, epub_version: string, pub_date: string, rights: string, subjects: Array<string>,
+export type EpubBookInfo = { title: string, author: string, language: string, publisher: string, description: string, unique_identifier: string, cover_href: string | null, page_progression: string, rendition_layout: string, rendition_spread: string, rendition_orientation?: string, total_spine_bytes: number, spine_count: number, spine: Array<EpubSpineItem>, toc: Array<EpubTocItem>, landmarks: Array<EpubTocItem>, page_list: Array<EpubTocItem>, contributors?: Array<string>, collections?: Array<string>, access_modes?: Array<string>, accessibility_features?: Array<string>, accessibility_hazards?: Array<string>, accessibility_summary?: string, accessibility_conformance?: string, list_of_illustrations?: Array<EpubTocItem>, list_of_tables?: Array<EpubTocItem>, epub_version: string, pub_date: string, rights: string, subjects: Array<string>,
 /**
  * Principal writing mode the publication declares (`horizontal-tb`, `vertical-rl`,
  * `vertical-lr`); `None` when it declares none. The shell decides the actual layout.
