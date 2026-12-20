@@ -53,6 +53,12 @@ export const systemClient = {
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.revealInFileManager, { uri });
   },
 
+  /** EXP-14: host-boundary copy; bare path never returns to frontend. */
+  async copySystemPath(uri: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerCopySystemPath, { uri });
+  },
+
   async openWithDefaultApp(uri: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.openWithDefaultApp, { uri });

@@ -1547,6 +1547,13 @@
     "split_pane_secondary": "Volet secondaire",
     "split_replace_keep_tab": "Remplacer la vue, garder l’onglet",
     "split_cancel": "Annuler",
-    "view_grid": "Grille"
+    "view_grid": "Grille",
+    "reveal_in_system": "Afficher dans le gestionnaire système",
+    "copy_name": "Copier le nom",
+    "copy_system_path": "Copier le chemin système",
+    "properties": "Propriétés",
+    "selected_known_size": "taille connue {size}",
+    "selected_unknown_size": "{count} taille inconnue",
+    "size_unknown": "Inconnue"
   }
 }

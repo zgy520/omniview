@@ -1547,6 +1547,13 @@
     "split_pane_secondary": "보조 창",
     "split_replace_keep_tab": "보기 교체, 탭 유지",
     "split_cancel": "취소",
-    "view_grid": "그리드"
+    "view_grid": "그리드",
+    "reveal_in_system": "시스템 파일 관리자에서 보기",
+    "copy_name": "이름 복사",
+    "copy_system_path": "시스템 경로 복사",
+    "properties": "속성",
+    "selected_known_size": "알려진 크기 {size}",
+    "selected_unknown_size": "{count}개 크기 모름",
+    "size_unknown": "모름"
   }
 }

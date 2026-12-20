@@ -1,6 +1,7 @@
 use crate::picker_trace::PickerTrace;
 use crate::shell::{
-    launch_external_url, launch_open_with_default_app, launch_reveal_in_file_manager,
+    copy_system_path_to_clipboard, launch_external_url, launch_open_with_default_app,
+    launch_reveal_in_file_manager,
 };
 use crate::state::{
     release_shell_resources, spawn_engine, AppState, EVENT_HANDOFF_COMMITTED, MAIN_WINDOW_LABEL,
@@ -197,6 +198,17 @@ pub(crate) struct RevealInFileManagerArgs {
 #[cfg(feature = "ipc-contract")]
 impl RevealInFileManagerArgs {
     pub const COMMAND: &'static str = "reveal_in_file_manager";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct ExplorerCopySystemPathArgs {
+    pub uri: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl ExplorerCopySystemPathArgs {
+    pub const COMMAND: &'static str = "explorer_copy_system_path";
 }
 
 #[cfg(feature = "ipc-contract")]
@@ -456,6 +468,15 @@ pub(crate) async fn open_external_url(url: String) -> Result<(), AppError> {
 #[tauri::command]
 pub(crate) async fn reveal_in_file_manager(uri: String) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || launch_reveal_in_file_manager(&uri))
+        .await
+        .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
+/// EXP-14: copies the system path for a canonical URI to the clipboard
+/// inside the host boundary; the bare path never returns to the frontend.
+#[tauri::command]
+pub(crate) async fn explorer_copy_system_path(uri: String) -> Result<(), AppError> {
+    tauri::async_runtime::spawn_blocking(move || copy_system_path_to_clipboard(&uri))
         .await
         .map_err(|e| AppError::internal(format!("task join: {e}")))?
 }

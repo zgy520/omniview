@@ -17,6 +17,12 @@ import {
 import { requestPreviewOpen } from './previewLimiter';
 import { explorerClient } from '../../services/explorerClient';
 import { buildExplorerThumbUrl } from '../../services/assets';
+import { systemClient } from '../../services/systemClient';
+import {
+  buildExplorerContextActions,
+  summarizeSelection,
+  type ExplorerContextActionId,
+} from './contextActions';
 import { registerViewCommandProvider } from '../../utils/commandRegistry';
 import { registerModeKeyHandler, setActiveKeyMode } from '../../utils/shortcut';
 import { IconFolderOpen } from '../Icons';
@@ -154,6 +160,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [contentWidth, setContentWidth] = useState(960);
   const [thumbFailed, setThumbFailed] = useState<ReadonlySet<string>>(new Set());
   const [gridScrollTop, setGridScrollTop] = useState(0);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    item: ExplorerItem;
+    index: number;
+  } | null>(null);
+  const [propertiesItem, setPropertiesItem] = useState<ExplorerItem | null>(null);
   const columnSeqRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [sortKey, setSortKey] = useState<ExplorerSortKey>('name');
@@ -1216,6 +1229,71 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const columnStateRef = useRef({ viewMode, branchUri, columnItems, columnSelection, columnFocus });
   columnStateRef.current = { viewMode, branchUri, columnItems, columnSelection, columnFocus };
 
+  const resolveItemUri = useCallback(async (item: ExplorerItem): Promise<string | null> => {
+    if (item.uri) return item.uri;
+    if (!snapshotIdRef.current) return null;
+    const resolved = await explorerClient
+      .snapshotResolve(snapshotIdRef.current, item.name)
+      .catch(() => null);
+    return resolved?.item?.uri ?? null;
+  }, []);
+
+  const runContextAction = useCallback(
+    async (action: ExplorerContextActionId, item: ExplorerItem) => {
+      setContextMenu(null);
+      switch (action) {
+        case 'open':
+          await openItem(item);
+          break;
+        case 'reveal': {
+          const itemUri = await resolveItemUri(item);
+          if (itemUri) await systemClient.revealInFileManager(itemUri).catch(() => {});
+          break;
+        }
+        case 'copy_name': {
+          const names = [...stateRef.current.selection.keys];
+          const text = names.length > 0 ? names.join('\n') : item.name;
+          await navigator.clipboard?.writeText(text).catch(() => {});
+          break;
+        }
+        case 'copy_path': {
+          // Host boundary: only the canonical URI crosses; the bare
+          // system path is materialized and copied inside the shell.
+          const itemUri = await resolveItemUri(item);
+          if (itemUri) await systemClient.copySystemPath(itemUri).catch(() => {});
+          break;
+        }
+        case 'properties':
+          // Metadata only — never creates a document session.
+          setPropertiesItem(item);
+          break;
+      }
+    },
+    [openItem, resolveItemUri],
+  );
+
+  const onItemContextMenu = (
+    index: number,
+    item: ExplorerItem,
+    e: React.MouseEvent,
+  ) => {
+    e.preventDefault();
+    if (!stateRef.current.selection.keys.has(item.name)) {
+      setFocusIndex(index);
+      focusKeyRef.current = item.name;
+      anchorIndexRef.current = index;
+      applySelection(selectSingle(stateRef.current.selection, item.name));
+      schedulePreview(item, true);
+    }
+    setContextMenu({ x: e.clientX, y: e.clientY, item, index });
+  };
+
+  const knownItems = new Map<string, ExplorerItem>();
+  for (const chunk of cacheRef.current.values()) {
+    for (const item of chunk) knownItems.set(item.name, item);
+  }
+  const selectionSummary = summarizeSelection(selection.keys, knownItems);
+
   const changeSort = useCallback(
     (key: ExplorerSortKey) => {
       const nextDesc = key === sortKey ? !sortDesc : false;
@@ -1562,6 +1640,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         data-testid="explorer-item"
         data-focused={index === focusIndex || undefined}
         onClick={(e) => onRowClick(index, item, e)}
+        onContextMenu={(e) => onItemContextMenu(index, item, e)}
         onMouseDown={(e) => {
           if (e.button === 1) {
             e.preventDefault();
@@ -2210,6 +2289,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                     aria-setsize={viewTotal}
                     data-testid="explorer-grid-item"
                     onClick={(e) => onRowClick(index, item, e)}
+                    onContextMenu={(e) => onItemContextMenu(index, item, e)}
                     onDoubleClick={() => void openItem(item)}
                     className={`absolute flex min-w-0 flex-col items-center gap-1 p-2 ${
                       selected ? 'bg-[var(--ov-accent-soft)]' : ''
@@ -2397,7 +2477,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               </div>
             </div>
             <div role="status" className="border-t border-[var(--ov-border-subtle)] px-3 py-1 text-xs text-[var(--ov-muted)]">
-              {t('explorer.selected_count', { count: selection.keys.size })}
+              {t('explorer.selected_count', { count: selectionSummary.count })}
+              {selectionSummary.count > 0 &&
+                ` · ${t('explorer.selected_known_size', {
+                  size: formatSize(selectionSummary.knownBytes, locale),
+                })}`}
+              {selectionSummary.missingCount > 0 &&
+                ` · ${t('explorer.selected_unknown_size', {
+                  count: selectionSummary.missingCount,
+                })}`}
             </div>
           </>
         )}
@@ -2496,7 +2584,95 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           </aside>
         )}
         </div>
+        {viewMode !== 'list' && (
+          <div role="status" className="border-t border-[var(--ov-border-subtle)] px-3 py-1 text-xs text-[var(--ov-muted)]">
+            {t('explorer.selected_count', { count: selectionSummary.count })}
+            {selectionSummary.count > 0 &&
+              ` · ${t('explorer.selected_known_size', {
+                size: formatSize(selectionSummary.knownBytes, locale),
+              })}`}
+            {selectionSummary.missingCount > 0 &&
+              ` · ${t('explorer.selected_unknown_size', {
+                count: selectionSummary.missingCount,
+              })}`}
+          </div>
+        )}
       </section>
+      {contextMenu && (
+        <div
+          role="menu"
+          aria-label={contextMenu.item.name}
+          data-testid="explorer-context-menu"
+          className="ov-popover fixed z-50 flex w-52 flex-col rounded-lg p-1 text-xs"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onMouseLeave={() => setContextMenu(null)}
+        >
+          {buildExplorerContextActions({ selectedCount: selection.keys.size }).map(
+            (action) => (
+              <button
+                key={action.id}
+                type="button"
+                role="menuitem"
+                data-testid={`explorer-context-${action.id}`}
+                disabled={!action.enabled}
+                onClick={() => void runContextAction(action.id, contextMenu.item)}
+                className="min-w-0 truncate rounded px-2 py-1 text-start hover:bg-[var(--ov-popover-hover)] disabled:opacity-40"
+              >
+                {t(action.labelKey)}
+              </button>
+            ),
+          )}
+        </div>
+      )}
+      {propertiesItem && (
+        <div
+          role="dialog"
+          aria-label={t('explorer.properties')}
+          data-testid="explorer-properties"
+          className="ov-popover fixed end-4 top-16 z-50 flex w-72 flex-col gap-1 rounded-xl p-3 text-xs"
+        >
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <span className="min-w-0 truncate font-medium" title={propertiesItem.name}>
+              {propertiesItem.name}
+            </span>
+            <button
+              type="button"
+              aria-label={t('explorer.split_cancel')}
+              onClick={() => setPropertiesItem(null)}
+              className="shrink-0 rounded px-1 hover:bg-[var(--ov-popover-hover)]"
+            >
+              ×
+            </button>
+          </div>
+          <dl className="flex flex-col gap-0.5 text-[var(--ov-muted)]">
+            <div className="flex min-w-0 justify-between gap-2">
+              <dt>{t('explorer.kind')}</dt>
+              <dd className="min-w-0 truncate">
+                {propertiesItem.kind === 'directory' || propertiesItem.kind === 'volume'
+                  ? t('explorer.folder_kind')
+                  : t('explorer.file_kind')}
+              </dd>
+            </div>
+            <div className="flex min-w-0 justify-between gap-2">
+              <dt>{t('explorer.size')}</dt>
+              <dd>
+                {propertiesItem.size_bytes === null
+                  ? t('explorer.size_unknown')
+                  : formatSize(propertiesItem.size_bytes, locale)}
+              </dd>
+            </div>
+            <div className="flex min-w-0 justify-between gap-2">
+              <dt>{t('explorer.modified')}</dt>
+              <dd>{formatModified(propertiesItem.modified_at, locale) || t('explorer.size_unknown')}</dd>
+            </div>
+            {propertiesItem.is_link && <div>{t('explorer.link')}</div>}
+            {propertiesItem.attrs.hidden && <div>{t('explorer.hidden')}</div>}
+            {propertiesItem.attrs.cloud_placeholder && (
+              <div>{t('explorer.cloud_placeholder')}</div>
+            )}
+          </dl>
+        </div>
+      )}
     </div>
   );
 }

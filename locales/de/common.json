@@ -1547,6 +1547,13 @@
     "split_pane_secondary": "Rechter Bereich",
     "split_replace_keep_tab": "Ansicht ersetzen, Tab bleibt",
     "split_cancel": "Abbrechen",
-    "view_grid": "Raster"
+    "view_grid": "Raster",
+    "reveal_in_system": "Im System-Dateimanager zeigen",
+    "copy_name": "Name kopieren",
+    "copy_system_path": "Systempfad kopieren",
+    "properties": "Eigenschaften",
+    "selected_known_size": "bekannte Größe {size}",
+    "selected_unknown_size": "{count} Größe unbekannt",
+    "size_unknown": "Unbekannt"
   }
 }

@@ -8,6 +8,8 @@ export type OpenExternalUrlArgs = { url: string, };
 
 export type RevealInFileManagerArgs = { uri: string, };
 
+export type ExplorerCopySystemPathArgs = { uri: string, };
+
 export type OpenWithDefaultAppArgs = { uri: string, };
 
 export type WindowSetAlwaysOnTopArgs = { enabled: boolean, };
@@ -44,6 +46,7 @@ export type DesktopSystemCommandMap = {
   "take_launch_file_uris": { request: undefined; response: Array<string> };
   "open_external_url": { request: OpenExternalUrlArgs; response: null };
   "reveal_in_file_manager": { request: RevealInFileManagerArgs; response: null };
+  "explorer_copy_system_path": { request: ExplorerCopySystemPathArgs; response: null };
   "open_with_default_app": { request: OpenWithDefaultAppArgs; response: null };
   "window_minimize": { request: undefined; response: null };
   "window_toggle_maximize": { request: undefined; response: boolean };
@@ -71,6 +74,7 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   takeLaunchFileUris: "take_launch_file_uris",
   openExternalUrl: "open_external_url",
   revealInFileManager: "reveal_in_file_manager",
+  explorerCopySystemPath: "explorer_copy_system_path",
   openWithDefaultApp: "open_with_default_app",
   windowMinimize: "window_minimize",
   windowToggleMaximize: "window_toggle_maximize",

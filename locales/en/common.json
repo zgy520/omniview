@@ -1547,6 +1547,13 @@
     "split_pane_secondary": "Secondary pane",
     "split_replace_keep_tab": "Replace view, keep tab",
     "split_cancel": "Cancel",
-    "view_grid": "Grid"
+    "view_grid": "Grid",
+    "reveal_in_system": "Show in system file manager",
+    "copy_name": "Copy name",
+    "copy_system_path": "Copy system path",
+    "properties": "Properties",
+    "selected_known_size": "known size {size}",
+    "selected_unknown_size": "{count} unknown size",
+    "size_unknown": "Unknown"
   }
 }

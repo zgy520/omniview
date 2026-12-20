@@ -240,6 +240,98 @@ pub(crate) fn launch_reveal_in_file_manager(uri_raw: &str) -> Result<(), AppErro
     Ok(())
 }
 
+/// EXP-14 host-boundary copy: the frontend sends only the canonical URI;
+/// the bare OS path is materialized here in the shell and written
+/// straight to the clipboard. It never enters React state, IPC
+/// responses, SQLite or logs.
+pub(crate) fn copy_system_path_to_clipboard(uri_raw: &str) -> Result<(), AppError> {
+    let uri = ResourceUri::parse(uri_raw)?;
+    let path = uri_to_local_path(&uri)?;
+    let text = path.to_string_lossy().into_owned();
+    write_text_to_clipboard(&text)
+}
+
+fn write_text_to_clipboard(text: &str) -> Result<(), AppError> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        const CF_UNICODETEXT: u32 = 13;
+        const GMEM_MOVEABLE: u32 = 0x0002;
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd: *mut c_void) -> i32;
+            fn CloseClipboard() -> i32;
+            fn EmptyClipboard() -> i32;
+            fn SetClipboardData(format: u32, hmem: *mut c_void) -> *mut c_void;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+            fn GlobalFree(hmem: *mut c_void) -> *mut c_void;
+            fn GlobalLock(hmem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(hmem: *mut c_void) -> i32;
+        }
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = wide.len() * 2;
+        unsafe {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if hmem.is_null() {
+                return Err(AppError::internal("GlobalAlloc failed"));
+            }
+            let dst = GlobalLock(hmem) as *mut u16;
+            if dst.is_null() {
+                GlobalFree(hmem);
+                return Err(AppError::internal("GlobalLock failed"));
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            GlobalUnlock(hmem);
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                GlobalFree(hmem);
+                return Err(AppError::internal("OpenClipboard failed"));
+            }
+            EmptyClipboard();
+            let ok = !SetClipboardData(CF_UNICODETEXT, hmem).is_null();
+            CloseClipboard();
+            if !ok {
+                GlobalFree(hmem);
+                return Err(AppError::internal("SetClipboardData failed"));
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // Path travels via stdin, never argv (visible in process lists).
+        use std::io::Write;
+        #[cfg(target_os = "macos")]
+        let candidates: &[&str] = &["pbcopy"];
+        #[cfg(not(target_os = "macos"))]
+        let candidates: &[&str] = &["wl-copy", "xclip", "xsel"];
+        for tool in candidates {
+            let mut cmd = std::process::Command::new(tool);
+            if *tool == "xclip" {
+                cmd.args(["-selection", "clipboard"]);
+            }
+            if *tool == "xsel" {
+                cmd.args(["--clipboard", "--input"]);
+            }
+            cmd.stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if let Ok(mut child) = cmd.spawn() {
+                if let Some(stdin) = child.stdin.as_mut() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                drop(child.stdin.take());
+                if child.wait().map(|st| st.success()).unwrap_or(false) {
+                    return Ok(());
+                }
+            }
+        }
+        Err(AppError::internal("no clipboard tool available"))
+    }
+}
+
 const BLOCKED_DEFAULT_OPEN_EXTENSIONS: &[&str] = &[
     "exe",
     "bat",

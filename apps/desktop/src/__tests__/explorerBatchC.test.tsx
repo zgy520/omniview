@@ -431,3 +431,69 @@ describe('EXP-13 grid and thumbnails', () => {
     expect(screen.getAllByText('a.png').length).toBeGreaterThan(0);
   });
 });
+
+import {
+  buildExplorerContextActions,
+  summarizeSelection,
+} from '../components/explorer/contextActions';
+import { systemClient } from '../services/systemClient';
+
+describe('EXP-14 multi-select and context actions', () => {
+  beforeEach(() => {
+    clearExplorerSessions(null, () => {});
+    vi.restoreAllMocks();
+  });
+
+  it('summary counts known size and missing separately, never zero-fills', () => {
+    const known = new Map([
+      ['a.txt', { size_bytes: 100 }],
+      ['b.txt', { size_bytes: null }],
+    ]);
+    expect(summarizeSelection(new Set(['a.txt', 'b.txt', 'c.txt']), known)).toEqual({
+      count: 3,
+      knownBytes: 100,
+      missingCount: 2,
+    });
+    const single = buildExplorerContextActions({ selectedCount: 1 });
+    expect(single.map((a) => a.id)).toEqual([
+      'open', 'reveal', 'copy_name', 'copy_path', 'properties',
+    ]);
+    expect(single.every((a) => a.enabled)).toBe(true);
+    const multi = buildExplorerContextActions({ selectedCount: 3 });
+    expect(multi.find((a) => a.id === 'copy_name')?.enabled).toBe(true);
+    expect(multi.find((a) => a.id === 'copy_path')?.enabled).toBe(false);
+  });
+
+  it('context menu copy path crosses host boundary with URI only; properties opens no session', async () => {
+    mockDirs({ 'file:///docs/': ['a.txt', 'b.txt'] });
+    const copyPath = vi.spyOn(systemClient, 'copySystemPath').mockResolvedValue(undefined);
+    const docOpen = vi.spyOn(docClient, 'docOpen');
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-ctx"
+          uri="file:///docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const row = (await screen.findAllByTestId('explorer-item')).find((el) =>
+      el.textContent?.includes('a.txt'),
+    )!;
+    fireEvent.contextMenu(row, { clientX: 10, clientY: 10 });
+    expect(await screen.findByTestId('explorer-context-menu')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('explorer-context-copy_path'));
+    await vi.waitFor(() => expect(copyPath).toHaveBeenCalled());
+    // Only the canonical URI crosses; no bare OS path argument.
+    expect(copyPath.mock.calls[0][0]).toBe('file:///docs/a.txt');
+    // Properties: metadata panel, no document session created for it.
+    const opensBefore = docOpen.mock.calls.length;
+    fireEvent.contextMenu(row, { clientX: 10, clientY: 10 });
+    fireEvent.click(await screen.findByTestId('explorer-context-properties'));
+    expect(await screen.findByTestId('explorer-properties')).toBeTruthy();
+    expect(docOpen.mock.calls.length).toBe(opensBefore);
+  });
+});
