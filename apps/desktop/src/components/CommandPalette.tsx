@@ -34,6 +34,8 @@ interface CommandPaletteProps {
   themeIds: readonly ThemePreference[];
   onPickFile: () => void;
   onPickDirectory?: () => void;
+  /** explorer.previous_location (EXP-05a). */
+  onPreviousLocation?: () => void;
   onSelectTab: (docId: number) => void;
   onCloseActiveTab?: () => void;
   isActiveTabPinned?: boolean;
@@ -86,6 +88,7 @@ function CommandPaletteDialog({
   themeIds,
   onPickFile,
   onPickDirectory,
+  onPreviousLocation,
   onSelectTab,
   onCloseActiveTab,
   isActiveTabPinned,
@@ -204,6 +207,15 @@ function CommandPaletteDialog({
           keywords: 'search find',
           run: ctrl.toggleFind,
         });
+      if (onPreviousLocation) {
+        out.push({
+          id: 'explorer.previous_location',
+          group: t('palette.group_actions'),
+          label: t('explorer.previous_location'),
+          keywords: 'previous location back explorer',
+          run: onPreviousLocation,
+        });
+      }
       }
       if (ctrl?.zoomIn) {
         out.push({

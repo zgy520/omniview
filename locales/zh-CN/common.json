@@ -1484,6 +1484,7 @@
     "view_compact": "紧凑视图",
     "selected_count": "已选 {count, number} 项",
     "selection_budget": "已达选择上限，选择未改变",
+    "previous_location": "上一位置",
     "showing": "显示 {shown, number} / {total, number} 项"
   }
 }

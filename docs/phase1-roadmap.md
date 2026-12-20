@@ -652,7 +652,8 @@
 | EXP-22a | P0 / 中 | 自测待人工 QA | **对照基线测量**。测量方法与脚本入仓（`tests/bench/explorer_bench.py`，§7 三档口径、外部开销单报、≥30 次交替）、三项相对目标任务脚本冻结（`tests/bench/explorer_task_scripts.md`）、Linux 内部计时基线入仓（`tests/bench/baselines/explorer-internal-linux.json`：1 万项快照打开 P50 62.6 ms / P95 80.9 ms、缓存窗口 P95 0.02 ms、外部开销 3.2 ms 单报；Windows Explorer 对照未测待实机）、`check_fitness.py` 增量 A/B 模式（开/关模块构建、300 KB 累计帽、raw 与 LZMA 双口径取差）。 | EXP-01 |
 | EXP-02 | P0 / 大 | 自测待人工 QA | **目录视图**。`components/explorer/` 最小只读列表（引擎快照、渲染上限 500、无虚拟化）、目录与文档共用标签栏（目录新键空间 `dir-*`、不伪造 doc_id、不进快照/关闭栈/休眠/固定/分屏；栏内顺序文档在前目录在后为首版限制，EXP-03/05 统一）、§4.1 三种快照语义（纯目录窗不提交空集、关最后文档提交空集、目录切换不触发保存）、三入口分流（CLI/拖放收目录、文件选择器加选目录 `pick_directory_uri`、前端按目录 URI 分流）、首页/文件菜单/命令面板打开文件夹入口、`mode:explorer` 注册表维度起步（viewId 键空间、ADR-011 登记含 `explorer.previous_location` shell 作用域）、七语 `explorer` 词典。判据用例全过（共存/三语义/三入口/模式分发/超长名布局），纯文档回归套件不回归。桌面 IPC 生成器本机无法构建（缺 gdk），`generated/desktop/system.ts` 按生成格式手工同步、生成器代码已同步，待 Windows/CI 复核生成一致性。 | EXP-01、WS-05、KEY-01 |
 | EXP-03 | P0 | 自测待人工 QA | **虚拟列表与选择模型定型**。引擎快照改为枚举序存储+视图顺序索引（u32/项），URI 惰性解析（`explorer_snapshot_resolve`，窗口不带 URI）、按位置键定位（`explorer_snapshot_locate`）；排序文件夹优先+宿主 collation 自然序+位置键收尾，≤5000 项直接排序首帧、>5000 临时顺序标注后稳定；前端虚拟列表窗口拉取（200/窗、详细/紧凑、aria-activedescendant）、选择模型集合+锚点+预算定型（≤10000 项且键字节≤2MiB，超限显式不截断，无剪贴板空字段）；内存压力回收（Moderate 淘汰至半预算、Critical 全清）。Linux 实测：10 万项合成目录打开 44ms、bytes_estimate 11,400,000（≤32MiB 单目录/48MiB 共享，跨窗 LRU 淘汰验证），窗口上限 2000 无全量 IPC，跨重排按位置键恢复不误选。判据用例全过。Windows 实机滚动/内存未验证。 | 见设计稿 |
-| EXP-05a / 07a / 06a / 08a | P0 | 待确认 | 阶段 A 其余切片，判据见 resource-explorer §6。 | 见设计稿 |
+| EXP-05a | P0 | 自测待人工 QA | **上一位置最小往返**。`explorer.previous_location` 命令（命令面板）+ 工具栏按钮，按稳定视图标识（文档 view binding / 目录 viewId）记录最近两处有效位置，单目录↔正式文档一步互切；预览激活、后台打开不记录，失败/取消不产生激活故不改序；失效/已关闭目标跳过并清除、不复活，关闭当前项回退不复活已关目录。判据场景测试全过（往返/后台/预览/关闭失效），纯文档回归套件 107 项全过。Windows 实机未验证。 | 见设计稿 |
+| EXP-07a / EXP-06a / EXP-08a | P0 | 待确认 | 阶段 A 其余切片，判据见 resource-explorer §6。 | 见设计稿 |
 
 <a id="acceptance"></a>
 ## 11. 执行、验收与更新

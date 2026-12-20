@@ -1484,6 +1484,7 @@
     "view_compact": "コンパクト表示",
     "selected_count": "{count, number} 件選択中",
     "selection_budget": "選択の上限に達しました。選択は変更されていません",
+    "previous_location": "前の場所",
     "showing": "{total, number} 件中 {shown, number} 件を表示"
   }
 }

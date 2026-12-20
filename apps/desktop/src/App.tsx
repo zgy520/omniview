@@ -164,6 +164,7 @@ export function App() {
   const tabs = useAppStoreEq((s) => s.tabs, sameShellTabs);
   const directoryTabs = useAppStore((s) => s.directoryTabs);
   const activeDirectoryViewId = useAppStore((s) => s.activeDirectoryViewId);
+  const hasPreviousLocation = useAppStore((s) => s.previousLocation.previous !== null);
   const activeDirectoryTab =
     directoryTabs.find((tab) => tab.viewId === activeDirectoryViewId) ?? null;
   const activeDocId = useAppStore((s) => s.activeDocId);
@@ -246,6 +247,7 @@ export function App() {
     selectDirectoryTab,
     closeDirectoryTab,
     navigateDirectoryTab,
+    goPreviousLocation,
   } = useAppStore.getState();
 
   const activeTab = tabs.find((tab) => tab.doc_id === activeDocId) ?? null;
@@ -3186,6 +3188,20 @@ export function App() {
 
               <button
                 type="button"
+                data-testid="shell-previous-location-btn"
+                title={t('explorer.previous_location')}
+                aria-label={t('explorer.previous_location')}
+                disabled={!hasPreviousLocation}
+                onClick={() => goPreviousLocation()}
+                className="ov-btn-ghost disabled:opacity-40"
+              >
+                <span aria-hidden="true" className="font-mono text-[11px] leading-none">
+                  ⇤
+                </span>
+              </button>
+
+              <button
+                type="button"
                 data-testid="shell-command-palette-btn"
                 title={t('palette.button_label')}
                 aria-label={t('palette.button_label')}
@@ -3578,6 +3594,7 @@ export function App() {
         themeIds={THEME_PREFS}
         onPickFile={() => void handlePickFiles()}
         onPickDirectory={() => void handlePickDirectory()}
+        onPreviousLocation={() => goPreviousLocation()}
         onSelectTab={selectTab}
         onCloseActiveTab={focusedTab && !pinnedDocIds.includes(focusedTab.doc_id)
           ? () => void handleCloseTab(focusedTab.doc_id) : undefined}

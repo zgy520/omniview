@@ -341,3 +341,65 @@ describe('EXP-03 virtual list window pull', () => {
     vi.restoreAllMocks();
   });
 });
+
+describe('EXP-05a previous location round trip', () => {
+  beforeEach(() => {
+    useAppStore.setState({
+      tabs: [], directoryTabs: [], activeDirectoryViewId: null, viewOrder: [],
+      activeDocId: null, viewBindings: {}, activeViewId: null,
+      secondaryDocId: null, pinnedDocIds: [], pinnedUris: [], closedTabs: [], closedTabUris: [],
+      hibernatedDocIds: [],
+      previousLocation: { current: null, previous: null },
+    });
+  });
+
+  it('directory <-> document one-step swap by stable view identity', () => {
+    const store = useAppStore.getState();
+    const dirId = store.openDirectoryTab('file:///D:/docs/');
+    store.openTab(makeDoc(1, 'file:///D:/docs/a.txt'));
+    let state = useAppStore.getState();
+    expect(state.activeDirectoryViewId).toBeNull();
+    expect(state.previousLocation.previous).toEqual({ kind: 'directory', viewId: dirId });
+    // One step back to the directory, one step forward to the document.
+    expect(store.goPreviousLocation()).toBe(true);
+    state = useAppStore.getState();
+    expect(state.activeDirectoryViewId).toBe(dirId);
+    expect(store.goPreviousLocation()).toBe(true);
+    state = useAppStore.getState();
+    expect(state.activeDirectoryViewId).toBeNull();
+    expect(state.activeDocId).toBe(1);
+  });
+
+  it('background open and preview do not change the order', () => {
+    const store = useAppStore.getState();
+    const dirId = store.openDirectoryTab('file:///D:/docs/');
+    store.openTab(makeDoc(1, 'file:///D:/docs/a.txt'));
+    const before = useAppStore.getState().previousLocation;
+    // Background (middle-click style) open.
+    store.openTab(makeDoc(2, 'file:///D:/docs/b.txt'), { activate: false });
+    expect(useAppStore.getState().previousLocation).toEqual(before);
+    // Preview tab activation (OPEN-03 style) is not a location.
+    store.openTab({ ...makeDoc(3, 'file:///D:/docs/c.txt'), preview: true });
+    store.selectTab(3);
+    expect(useAppStore.getState().previousLocation).toEqual(before);
+    expect(before.previous).toEqual({ kind: 'directory', viewId: dirId });
+  });
+
+  it('closed target is skipped and never revived', () => {
+    const store = useAppStore.getState();
+    const dirId = store.openDirectoryTab('file:///D:/docs/');
+    store.openTab(makeDoc(1, 'file:///D:/docs/a.txt'));
+    // Close the directory in the background: previous target dies.
+    store.closeDirectoryTab(dirId);
+    expect(useAppStore.getState().previousLocation.previous).toBeNull();
+    expect(store.goPreviousLocation()).toBe(false);
+    expect(useAppStore.getState().directoryTabs).toHaveLength(0);
+    expect(useAppStore.getState().activeDocId).toBe(1);
+    // Closing the current document falls back without reviving the dir.
+    store.openTab(makeDoc(2, 'file:///D:/docs/b.txt'));
+    store.closeTab(2);
+    const state = useAppStore.getState();
+    expect(state.activeDocId).toBe(1);
+    expect(state.directoryTabs).toHaveLength(0);
+  });
+});

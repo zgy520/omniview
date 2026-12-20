@@ -17,6 +17,14 @@ import {
 } from '../utils/favorites';
 import type { ShortcutOverrides } from '../utils/customShortcuts';
 import { allocateViewId, type ViewBinding } from '../utils/viewIdentity';
+import {
+  emptyPreviousLocation,
+  noteActivation,
+  previousTarget,
+  pruneLocations,
+  type LocationRef,
+  type PreviousLocationState,
+} from '../components/explorer/previousLocation';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
 export type ThemePreference = 'system' | ThemeId;
@@ -193,6 +201,8 @@ export interface AppState {
   activeDirectoryViewId: string | null;
   /** Open order across documents and directories. */
   viewOrder: ViewRef[];
+  /** EXP-05a previous-location round trip, by stable view identity. */
+  previousLocation: PreviousLocationState;
   activeDocId: number | null;
   /** Stable view identity & generation per currently bound `doc_id` (WS-05 / ADR-012). */
   viewBindings: Record<number, ViewBinding>;
@@ -298,6 +308,8 @@ export interface AppState {
   ) => boolean;
   selectTab: (docId: number | null) => void;
   openDirectoryTab: (uri: string) => string;
+  /** explorer.previous_location: swap to the previous valid location. */
+  goPreviousLocation: () => boolean;
   selectDirectoryTab: (viewId: string) => void;
   closeDirectoryTab: (viewId: string) => void;
   navigateDirectoryTab: (viewId: string, uri: string) => void;
@@ -322,11 +334,57 @@ export interface AppState {
   confirmIdentity: (identity: DocIdentity) => void;
 }
 
-export const useAppStore = create<AppState>((set) => ({
+function locationIsValid(state: AppState, ref: LocationRef): boolean {
+  if (ref.kind === 'directory') {
+    return state.directoryTabs.some((tab) => tab.viewId === ref.viewId);
+  }
+  return Object.values(state.viewBindings).some(
+    (binding) =>
+      binding.viewId === ref.viewId &&
+      state.tabs.some((tab) => tab.doc_id === binding.docId && !tab.preview),
+  );
+}
+
+/** The foreground location after an action, or null (home / preview). */
+function foregroundLocation(state: AppState): LocationRef | null {
+  if (state.activeDirectoryViewId !== null) {
+    return { kind: 'directory', viewId: state.activeDirectoryViewId };
+  }
+  if (state.activeDocId === null) return null;
+  const tab = state.tabs.find((tb) => tb.doc_id === state.activeDocId);
+  if (!tab || tab.preview) return null;
+  const viewId = state.viewBindings[state.activeDocId]?.viewId;
+  return viewId ? { kind: 'document', viewId } : null;
+}
+
+type StoreGet = () => AppState;
+type StoreSet = (partial: Partial<AppState>) => void;
+
+/** EXP-05a: record the foreground location after a foreground action. */
+function recordForeground(get: StoreGet, set: StoreSet): void {
+  const state = get();
+  const fg = foregroundLocation(state);
+  if (!fg) return;
+  const next = noteActivation(state.previousLocation, fg);
+  if (next !== state.previousLocation) set({ previousLocation: next });
+}
+
+/** EXP-05a: after a close, drop dead references, then record fallback. */
+function pruneAndRecord(get: StoreGet, set: StoreSet): void {
+  const state = get();
+  const pruned = pruneLocations(state.previousLocation, (ref) =>
+    locationIsValid(state, ref),
+  );
+  if (pruned !== state.previousLocation) set({ previousLocation: pruned });
+  recordForeground(get, set);
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
   tabs: [],
   directoryTabs: [],
   activeDirectoryViewId: null,
   viewOrder: [],
+  previousLocation: emptyPreviousLocation,
   activeDocId: null,
   viewBindings: {},
   activeViewId: null,
@@ -628,6 +686,9 @@ export const useAppStore = create<AppState>((set) => ({
         closedTabUris: closedTabs.map((e) => e.uri),
       };
     });
+    // Background opens (activate:false) and previews never move the
+    // previous-location order (EXP-05a).
+    if ((options?.activate ?? true) && !doc.preview) recordForeground(get, set);
     return inserted;
   },
 
@@ -771,7 +832,7 @@ export const useAppStore = create<AppState>((set) => ({
     return [...discardedLiveDocIds];
   },
 
-  selectTab: (activeDocId) =>
+  selectTab: (activeDocId) => {
     set((state) => {
       if (activeDocId !== null && !state.tabs.some((tb) => tb.doc_id === activeDocId)) {
         return state;
@@ -805,7 +866,9 @@ export const useAppStore = create<AppState>((set) => ({
         activeViewId:
           activeDocId !== null ? (state.viewBindings[activeDocId]?.viewId ?? null) : null,
       };
-    }),
+    });
+    recordForeground(get, set);
+  },
 
   openDirectoryTab: (uri) => {
     let viewId = '';
@@ -824,18 +887,21 @@ export const useAppStore = create<AppState>((set) => ({
         activeDirectoryViewId: viewId,
       };
     });
+    recordForeground(get, set);
     return viewId;
   },
 
-  selectDirectoryTab: (viewId) =>
+  selectDirectoryTab: (viewId) => {
     set((state) =>
       state.directoryTabs.some((tab) => tab.viewId === viewId) &&
       state.activeDirectoryViewId !== viewId
         ? { activeDirectoryViewId: viewId }
         : state,
-    ),
+    );
+    recordForeground(get, set);
+  },
 
-  closeDirectoryTab: (viewId) =>
+  closeDirectoryTab: (viewId) => {
     set((state) => {
       if (!state.directoryTabs.some((tab) => tab.viewId === viewId)) return state;
       const directoryTabs = state.directoryTabs.filter((tab) => tab.viewId !== viewId);
@@ -849,7 +915,44 @@ export const useAppStore = create<AppState>((set) => ({
         activeDirectoryViewId = last?.kind === 'directory' ? last.viewId : null;
       }
       return { directoryTabs, viewOrder, activeDirectoryViewId };
-    }),
+    });
+    pruneAndRecord(get, set);
+  },
+
+  goPreviousLocation: () => {
+    const state = get();
+    const target = previousTarget(state.previousLocation, (ref) =>
+      locationIsValid(state, ref),
+    );
+    if (!target) {
+      // Invalid/closed target: skip and drop it, never revive.
+      const pruned = pruneLocations(state.previousLocation, (ref) =>
+        locationIsValid(state, ref),
+      );
+      if (pruned !== state.previousLocation) set({ previousLocation: pruned });
+      return false;
+    }
+    if (target.kind === 'directory') {
+      set({ activeDirectoryViewId: target.viewId });
+    } else {
+      const binding = Object.values(state.viewBindings).find(
+        (b) => b.viewId === target.viewId,
+      );
+      if (!binding) return false;
+      if (state.secondaryDocId === binding.docId) {
+        set({ focusedPane: 'secondary', activeDirectoryViewId: null });
+      } else {
+        set({
+          activeDocId: binding.docId,
+          activeViewId: binding.viewId,
+          activeDirectoryViewId: null,
+          focusedPane: 'primary',
+        });
+      }
+    }
+    recordForeground(get, set);
+    return true;
+  },
 
   navigateDirectoryTab: (viewId, uri) =>
     set((state) =>
@@ -979,7 +1082,7 @@ export const useAppStore = create<AppState>((set) => ({
     return replaced;
   },
 
-  closeTab: (docId) =>
+  closeTab: (docId) => {
     set((state) => {
       const next = state.tabs.filter((t) => t.doc_id !== docId);
       const closedPrimary = state.activeDocId === docId;
@@ -1028,7 +1131,9 @@ export const useAppStore = create<AppState>((set) => ({
           Object.entries(state.wakeErrors).filter(([id]) => Number(id) !== docId),
         ),
       };
-    }),
+    });
+    pruneAndRecord(get, set);
+  },
 
   reorderTab: (fromDocId, toIndex) =>
     set((state) => {

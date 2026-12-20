@@ -1484,6 +1484,7 @@
     "view_compact": "Kompaktansicht",
     "selected_count": "{count, plural, one {# ausgewählt} other {# ausgewählt}}",
     "selection_budget": "Auswahllimit erreicht; Auswahl unverändert",
+    "previous_location": "Vorheriger Ort",
     "showing": "{shown, number} von {total, number} werden angezeigt"
   }
 }
