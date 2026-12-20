@@ -184,6 +184,7 @@ export function parsePersistedTextViewState(
     tailEnabled: typeof raw.tailEnabled === 'boolean' ? raw.tailEnabled : false,
     forceLogMode: typeof raw.forceLogMode === 'boolean' ? raw.forceLogMode : false,
     mdTocOpen: typeof raw.mdTocOpen === 'boolean' ? raw.mdTocOpen : undefined,
+    codeOutlineOpen: typeof raw.codeOutlineOpen === 'boolean' ? raw.codeOutlineOpen : undefined,
     mdWidthMode:
       raw.mdWidthMode === 'full' || raw.mdWidthMode === 'wide'
         ? 'full'

@@ -75,6 +75,8 @@ export interface TabViewState {
   tailEnabled?: boolean;
   forceLogMode?: boolean;
   mdTocOpen?: boolean;
+  /** Code/plain-text outline panel open, remembered per document. */
+  codeOutlineOpen?: boolean;
   mdWidthMode?: MarkdownWidthMode;
   mdChunkedMode?: boolean;
   /** Exact rendered-Markdown position; `startLine` holds the shared source line. */

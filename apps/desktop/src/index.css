@@ -565,6 +565,17 @@ body,
   cursor: pointer;
 }
 .ov-md-toc-handle:hover { color: var(--ov-fg); background: var(--ov-surface); }
+.ov-md-toc-handle:focus-visible {
+  outline: 2px solid var(--ov-accent);
+  outline-offset: 2px;
+  color: var(--ov-fg);
+}
+@media (pointer: coarse) {
+  .ov-md-toc-handle {
+    inline-size: 2.25rem;
+    block-size: 2.25rem;
+  }
+}
 /* Outline entries. The panel marks the current one with aria-current (no re-render of the list);
    entries scrolled out of a long outline skip layout and painting. */
 .ov-md-toc-item {
@@ -1121,6 +1132,9 @@ body,
   [data-testid="office-search-bar"],
   [data-testid="pdf-sidebar"],
   [data-testid="pdf-nav-pill"],
+  [data-testid="code-outline-panel"],
+  [data-testid="image-compare-bar"],
+  [data-testid="text-diff-toolbar"],
   .ov-md-toc-handle,
   [data-testid="md-progress-bar"],
   [data-testid="epub-progress-bar"],

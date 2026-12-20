@@ -210,6 +210,7 @@ export function PdfSidebarPanel({
     onSidebarWidthChange?.(next);
   };
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const clearConfirmTimerRef = useRef<number | null>(null);
   const thumbScrollRef = useRef<HTMLDivElement | null>(null);
   const thumbScrollRafRef = useRef<number | null>(null);
@@ -494,7 +495,10 @@ export function PdfSidebarPanel({
     resizeCleanupRef.current?.();
     const startX = e.clientX;
     const startW = sidebarWidth;
-    const dirSign = tocSide === 'right' ? -1 : 1;
+    // Physical drag direction flips with both the docked side and the writing
+    // direction: in RTL a right-docked panel sits on the physical left.
+    const isRtl = document.documentElement.dir === 'rtl';
+    const dirSign = (tocSide === 'right') !== isRtl ? -1 : 1;
     const onMove = (ev: PointerEvent) => {
       if (!Number.isFinite(ev.clientX)) return;
       const next = Math.round(
@@ -534,13 +538,38 @@ export function PdfSidebarPanel({
       {/* Compact Icon Tab Strip (zero truncation across all 7 locales & 192..440px widths) */}
       <div
         role="tablist"
+        aria-orientation="horizontal"
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') {
+            return;
+          }
+          const focusedIdx = tabRefs.current.findIndex((el) => el === document.activeElement);
+          const current =
+            focusedIdx >= 0 ? focusedIdx : Math.max(0, tabs.findIndex((tb) => tb.id === mode));
+          // Arrow keys follow the visual order: in RTL the next tab lies to
+          // the left, so ArrowLeft advances and ArrowRight goes back.
+          const forward = isRtl ? 'ArrowLeft' : 'ArrowRight';
+          const next =
+            e.key === 'Home'
+              ? 0
+              : e.key === 'End'
+                ? tabs.length - 1
+                : (current + (e.key === forward ? 1 : -1) + tabs.length) % tabs.length;
+          e.preventDefault();
+          onModeChange(tabs[next].id);
+          tabRefs.current[next]?.focus();
+        }}
         className="flex shrink-0 items-center justify-between gap-0.5 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-1.5 py-1"
       >
-        {tabs.map((tb) => (
+        {tabs.map((tb, idx) => (
           <button
             key={tb.id}
+            ref={(el) => {
+              tabRefs.current[idx] = el;
+            }}
             type="button"
             role="tab"
+            tabIndex={mode === tb.id ? 0 : -1}
             aria-selected={mode === tb.id}
             aria-label={tb.label}
             title={tb.count !== undefined ? `${tb.label} (${tb.count})` : tb.label}

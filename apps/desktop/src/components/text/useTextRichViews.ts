@@ -56,6 +56,7 @@ export interface UseTextRichViewsParams {
   title: string;
   maxCols: number;
   initialMdTocOpen?: boolean;
+  initialCodeOutlineOpen?: boolean;
   initialMdWidthMode?: MarkdownWidthMode;
   initialMdChunkedMode?: boolean;
   initialMdReaderAnchor?: MarkdownReaderAnchor;
@@ -88,6 +89,7 @@ export function useTextRichViews({
   title,
   maxCols,
   initialMdTocOpen,
+  initialCodeOutlineOpen,
   initialMdWidthMode,
   initialMdChunkedMode,
   initialMdReaderAnchor,
@@ -229,7 +231,9 @@ export function useTextRichViews({
   const [richRawText, setRichRawText] = useState<string | null>(null);
   const [richLoading, setRichLoading] = useState<boolean>(false);
   const [richTooLarge, setRichTooLarge] = useState<boolean>(false);
-  const [codeOutlineOpen, setCodeOutlineOpen] = useState<boolean>(false);
+  const [codeOutlineOpen, setCodeOutlineOpen] = useState<boolean>(initialCodeOutlineOpen ?? false);
+  const codeOutlineOpenRef = useRef(codeOutlineOpen);
+  codeOutlineOpenRef.current = codeOutlineOpen;
 
   const isJsonFile = useMemo(() => {
     const ext = mimeOrExt.trim().toLowerCase().replace(/^\./, '');
@@ -388,6 +392,7 @@ export function useTextRichViews({
       restoredMdWidthMode: MarkdownWidthMode,
       restoredMdReaderAnchor: MarkdownReaderAnchor | null,
       restoredMdChunkedMode = false,
+      restoredCodeOutlineOpen = false,
     ) => {
       pendingLoadsRef.current.clear();
       cancelMarkdownRequest();
@@ -410,7 +415,7 @@ export function useTextRichViews({
       setRichRawText(null);
       setRichLoading(false);
       setRichTooLarge(false);
-      setCodeOutlineOpen(false);
+      setCodeOutlineOpen(restoredCodeOutlineOpen);
     },
     [cancelMarkdownRequest],
   );
@@ -509,6 +514,9 @@ export function useTextRichViews({
       }
       if (restoredMode === 'json_tree') {
         void loadFullJsonText(initDocId, docInfo);
+      }
+      if (codeOutlineOpenRef.current) {
+        void loadFullRichText(initDocId, docInfo);
       }
     },
     [

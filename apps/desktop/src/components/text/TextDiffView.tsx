@@ -144,7 +144,7 @@ export function TextDiffView({ docId, leftTitle, rightUri, rightTitle, onExit }:
 
   return (
     <div data-testid="text-diff-view" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 border-b border-[var(--ov-border)] px-3 py-1.5 text-xs">
+      <div data-testid="text-diff-toolbar" className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 border-b border-[var(--ov-border)] px-3 py-1.5 text-xs">
         <span className="min-w-0 truncate font-semibold" title={`${leftTitle} / ${rightTitle}`}>
           {t('text_viewer.diff_title')}
         </span>
@@ -160,7 +160,7 @@ export function TextDiffView({ docId, leftTitle, rightUri, rightTitle, onExit }:
             {t('text_viewer.diff_stats', { added: page.added, removed: page.removed })}
           </span>
         )}
-        <span className="ms-auto flex shrink-0 items-center gap-1">
+        <span className="ms-auto flex min-w-0 flex-wrap items-center gap-1">
           <button
             type="button"
             data-testid="diff-mode-side-btn"

@@ -640,6 +640,17 @@ export function DocxReaderView({
     window.setTimeout(() => toggleRef.current?.focus(), 0);
   }, [onToggleOutline]);
 
+  // Single-layer Escape (BAR, above zen/focus MODE): with the body focused and
+  // the outline floating over it on a narrow stage, Escape closes only the
+  // outline and returns focus to its handle. The search bar keeps priority.
+  useEffect(() => {
+    if (!outlineOpen || info.docx_outline.length === 0 || searchOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      closeToc();
+      return true;
+    });
+  }, [outlineOpen, info.docx_outline.length, searchOpen, closeToc]);
+
   const hasOutline = info.docx_outline.length > 0;
   const pageLayout = info.docx_page_layout;
 
@@ -750,13 +761,6 @@ export function DocxReaderView({
         className="ov-md-stage relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
         data-side={tocSide}
         data-open={outlineOpen && hasOutline}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape' && panelRef.current) {
-            e.preventDefault();
-            e.stopPropagation();
-            closeToc();
-          }
-        }}
       >
         {hasOutline && (
           <button
@@ -798,6 +802,12 @@ export function DocxReaderView({
                             `#ov-p-${item.paragraph_index}`,
                           );
                           target?.scrollIntoView?.({ behavior: 'smooth' });
+                        }
+                        if (
+                          panelRef.current &&
+                          window.getComputedStyle(panelRef.current).position === 'absolute'
+                        ) {
+                          closeToc();
                         }
                       }}
                       style={{ paddingInlineStart: `${Math.max(1, item.level) * 8}px` }}

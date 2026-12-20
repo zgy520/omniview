@@ -13,7 +13,10 @@ import type {
   TextLineSlice,
   TextViewMode,
 } from '../types/engine';
-import { extractCodeOutlineWithMeta } from './text/utils/codeOutline';
+import {
+  extractCodeOutlineWithMeta,
+  extractPlainTextOutlineWithMeta,
+} from './text/utils/codeOutline';
 import { CSV_SAMPLE_COLS, CSV_SAMPLE_LINES, detectCsvDelimiter, type CsvDelimiter } from './text/utils/csv';
 import { isIgnoreFile as detectIgnoreFile } from './text/utils/ignoreRules';
 import type { HighlightRule } from './text/utils/logHighlight';
@@ -45,7 +48,7 @@ import {
   type ViewerPaletteCommand,
 } from '../utils/commandRegistry';
 import { IconChevronLeft, IconChevronRight } from './Icons';
-import { CodeOutlinePanel } from './text/CodeOutlinePanel';
+import { CodeOutlinePanel, type CodeOutlineStatus } from './text/CodeOutlinePanel';
 import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { CsvTableView } from './text/CsvTableView';
 import { TextDiffPicker, TextDiffView, type DiffTarget } from './text/TextDiffView';
@@ -286,6 +289,7 @@ export function TextViewer({
     title: innerName,
     maxCols: MAX_COLS,
     initialMdTocOpen: savedView?.mdTocOpen,
+    initialCodeOutlineOpen: savedView?.codeOutlineOpen,
     initialMdWidthMode: savedView?.mdWidthMode,
     initialMdChunkedMode: savedView?.mdChunkedMode,
     initialMdReaderAnchor: savedView?.mdReaderAnchor,
@@ -496,6 +500,7 @@ export function TextViewer({
     tailEnabled: false,
     forceLogMode: false,
     mdTocOpen: false,
+    codeOutlineOpen: false,
     mdWidthMode: 'standard' as MarkdownWidthMode,
     mdChunkedMode: false,
   });
@@ -536,6 +541,7 @@ export function TextViewer({
     tailEnabled: tail.tailEnabled,
     forceLogMode,
     mdTocOpen: richViews.mdTocOpen,
+    codeOutlineOpen: richViews.codeOutlineOpen,
     mdWidthMode: richViews.mdWidthMode,
     mdChunkedMode: richViews.mdChunkedMode,
   };
@@ -834,6 +840,7 @@ export function TextViewer({
     const restoredTailEnabled = !compressed && Boolean(currentSavedView?.tailEnabled);
     const restoredForceLogMode = currentSavedView?.forceLogMode ?? false;
     const restoredMdTocOpen = currentSavedView?.mdTocOpen ?? false;
+    const restoredCodeOutlineOpen = currentSavedView?.codeOutlineOpen ?? false;
     const restoredMdWidthMode: MarkdownWidthMode =
       currentSavedView?.mdWidthMode === 'full' || currentSavedView?.mdWidthMode === 'wide'
         ? 'full'
@@ -869,6 +876,7 @@ export function TextViewer({
       restoredMdWidthMode,
       currentSavedView?.mdReaderAnchor ?? null,
       restoredMdChunkedMode,
+      restoredCodeOutlineOpen,
     );
     searchFilter.restoreSearchForDocSwitch(restoredSearch);
     tail.resetTailForDocSwitch(restoredTailEnabled);
@@ -1108,6 +1116,7 @@ export function TextViewer({
       tailEnabled: snapshot.tailEnabled,
       forceLogMode: snapshot.forceLogMode,
       mdTocOpen: snapshot.mdTocOpen,
+      codeOutlineOpen: snapshot.codeOutlineOpen,
       mdWidthMode: snapshot.mdWidthMode,
       mdChunkedMode: snapshot.mdChunkedMode,
       mdReaderAnchor: readerAnchor ?? undefined,
@@ -1482,6 +1491,7 @@ export function TextViewer({
     forceLogMode,
     showWhitespace,
     richViews.mdTocOpen,
+    richViews.codeOutlineOpen,
     richViews.mdWidthMode,
     richViews.mdChunkedMode,
     richViews.mdReaderAnchor,
@@ -2261,23 +2271,49 @@ export function TextViewer({
     !richViews.configFormat &&
     !richViews.isXmlDoc;
   const showCodeOutlineBtn =
-    syntaxLang !== null &&
-    syntaxLang !== 'markdown' &&
-    syntaxLang !== 'json' &&
-    syntaxLang !== 'ignore';
+    (syntaxLang !== null &&
+      syntaxLang !== 'markdown' &&
+      syntaxLang !== 'json' &&
+      syntaxLang !== 'ignore') ||
+    isProseEligible;
+  const outlineVariant = isProseEligible || !syntaxLang ? 'plain' : 'code';
   const codeOutline = useMemo(() => {
-    if (!richViews.codeOutlineOpen || !syntaxLang || richViews.richRawText === null) return null;
-    // Only the verified full text feeds the outline; the visible viewport is never a stand-in.
-    return extractCodeOutlineWithMeta(richViews.richRawText, syntaxLang);
-  }, [richViews.codeOutlineOpen, syntaxLang, richViews.richRawText]);
-  const codeOutlineStatus: 'loading' | 'too_large' | 'unavailable' | 'ready' =
-    richViews.richTooLarge
-      ? 'too_large'
-      : codeOutline
+    if (!richViews.codeOutlineOpen || richViews.richRawText === null) return null;
+    // Only the verified, budget-bounded full text feeds the outline (2 MiB / 50k
+    // lines via the rich-text path); the visible viewport is never a stand-in,
+    // and anything past the budget reports `too_large` instead of a partial scan.
+    return outlineVariant === 'plain'
+      ? extractPlainTextOutlineWithMeta(richViews.richRawText)
+      : extractCodeOutlineWithMeta(richViews.richRawText, syntaxLang);
+  }, [richViews.codeOutlineOpen, outlineVariant, syntaxLang, richViews.richRawText]);
+  const codeOutlineStatus: CodeOutlineStatus = richViews.richTooLarge
+    ? 'too_large'
+    : codeOutline
+      ? codeOutline.items.length > 0
         ? 'ready'
-        : richViews.richLoading
-          ? 'loading'
-          : 'unavailable';
+        : 'empty'
+      : richViews.richLoading
+        ? 'loading'
+        : 'unavailable';
+
+  const outlineToggleRef = useRef<HTMLButtonElement | null>(null);
+  const outlinePanelRef = useRef<HTMLElement | null>(null);
+  const closeCodeOutline = useCallback(() => {
+    richViews.setCodeOutlineOpen(false);
+    outlineToggleRef.current?.focus({ preventScroll: true });
+    // richViews setters are stable; the object identity is not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [richViews.setCodeOutlineOpen]);
+  // Single-layer Escape: the outline (BAR) closes before any MODE layer such as
+  // zen/focus mode, but after the search bar that may sit above it.
+  const outlineSearchOpen = searchFilter.searchOpen || searchFilter.resultsDrawerOpen;
+  useEffect(() => {
+    if (!richViews.codeOutlineOpen || viewMode !== 'source' || outlineSearchOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      closeCodeOutline();
+      return true;
+    });
+  }, [richViews.codeOutlineOpen, viewMode, outlineSearchOpen, closeCodeOutline]);
 
   const isRichStageActive = isRichTextViewMode(viewMode, richViews.configFormat);
   // In the rendered Markdown view, find counts DOM highlights, which stop at their own cap.
@@ -2580,12 +2616,21 @@ export function TextViewer({
           >
             {showCodeOutlineBtn && viewMode === 'source' && (
               <button
+                ref={outlineToggleRef}
                 type="button"
                 data-testid="code-outline-toggle-btn"
                 className="ov-md-toc-handle"
                 aria-expanded={richViews.codeOutlineOpen}
-                aria-label={t('text_viewer.code_outline_title')}
-                title={t('text_viewer.code_outline_title')}
+                aria-label={t(
+                  outlineVariant === 'plain'
+                    ? 'text_viewer.plain_outline_title'
+                    : 'text_viewer.code_outline_title',
+                )}
+                title={t(
+                  outlineVariant === 'plain'
+                    ? 'text_viewer.plain_outline_title'
+                    : 'text_viewer.code_outline_title',
+                )}
                 onClick={() => void richViews.handleToggleCodeOutline()}
               >
                 {(tocSide === 'left') !== richViews.codeOutlineOpen ? (
@@ -2744,6 +2789,8 @@ export function TextViewer({
 
             {viewMode === 'source' && richViews.codeOutlineOpen && (
               <CodeOutlinePanel
+                panelRef={outlinePanelRef}
+                variant={outlineVariant}
                 items={codeOutline?.items ?? []}
                 truncated={codeOutline?.truncated ?? false}
                 status={codeOutlineStatus}
@@ -2757,8 +2804,16 @@ export function TextViewer({
                     total_line_bytes: 0,
                   });
                   jumpToLine(lineNum);
+                  // Narrow stage: the panel floats over the text, so a jump
+                  // collapses it and hands focus back to the toggle handle.
+                  if (
+                    outlinePanelRef.current &&
+                    window.getComputedStyle(outlinePanelRef.current).position === 'absolute'
+                  ) {
+                    closeCodeOutline();
+                  }
                 }}
-                onClose={() => richViews.setCodeOutlineOpen(false)}
+                onClose={closeCodeOutline}
               />
             )}
 

@@ -24,6 +24,8 @@ import { SnapshotStudio } from '../components/snapshot/SnapshotStudio';
 import { TextViewer } from '../components/TextViewer';
 import { CsvTableView } from '../components/text/CsvTableView';
 import { TextDiffView } from '../components/text/TextDiffView';
+import { CodeOutlinePanel } from '../components/text/CodeOutlinePanel';
+import { PdfSidebarPanel } from '../components/pdf/PdfSidebarPanel';
 import { resetRemoteImageConsent } from '../components/text/utils/remoteImages';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { flushViewerState } from '../utils/viewerFlush';
@@ -2018,6 +2020,169 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         'data-diff',
         'true',
       );
+      assertNoLayoutViolations();
+    } finally {
+      useImageCompareStore.setState({
+        cursor: null,
+        cullMarks: {},
+        lockedPane: null,
+        panes: {},
+      });
+    }
+  });
+
+  it.each(['de', 'fr'])(
+    'UI-01 sidebars: plain chapter outline and PDF sidebar with unbreakable titles in %s and RTL',
+    async (lang) => {
+      const i18n = await initI18nWithManifest(undefined, undefined, lang);
+      const longTitle = `Kapitel_${LONG_KEY}`;
+      render(
+        <I18nextProvider i18n={i18n}>
+          <div dir="rtl" className="ov-md-stage relative flex min-w-0 overflow-hidden">
+            <CodeOutlinePanel
+              variant="plain"
+              status="ready"
+              truncated
+              activeLine={0}
+              onJumpLine={() => {}}
+              onClose={() => {}}
+              items={[
+                { id: 'a', lineNumber: 0, kind: 'section', name: longTitle, depth: 0 },
+                { id: 'b', lineNumber: 9, kind: 'section', name: LONG_VALUE, depth: 2 },
+              ]}
+            />
+            <PdfSidebarPanel
+              docId={608}
+              mode="outline"
+              onModeChange={() => {}}
+              pages={[]}
+              outline={[
+                { title: longTitle, level: 1, page_index: 0, target_y: null },
+                { title: LONG_VALUE, level: 2, page_index: 1, target_y: null },
+              ]}
+              currentPage={0}
+              rotation={0}
+              bookmarks={[]}
+              searchQuery=""
+              searching={false}
+              searchMatches={[]}
+              searchTruncated={false}
+              activeMatchIdx={0}
+              onJumpPage={() => {}}
+              onAddCurrentBookmark={() => {}}
+              onDeleteBookmark={() => {}}
+              onClearBookmarks={() => {}}
+              onSelectSearchMatch={() => {}}
+            />
+          </div>
+        </I18nextProvider>,
+      );
+      expect(screen.getByTestId('code-outline-panel')).toBeInTheDocument();
+      expect(screen.getByTestId('pdf-sidebar')).toBeInTheDocument();
+      assertNoLayoutViolations();
+    },
+  );
+
+  it.each(['de', 'fr'])(
+    'UI-01 diff view: long titles and unbreakable lines in %s and RTL',
+    async (lang) => {
+      const longLine = `${LONG_ID}${LONG_VALUE}`;
+      vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+      vi.spyOn(engineClient, 'textDiffWindow').mockImplementation(async (_docId, args) => ({
+        status: 'ok' as const,
+        start: args.start ?? 0,
+        total_rows: 1,
+        left_lines: 1,
+        right_lines: 1,
+        edit_distance: 1,
+        added: 1,
+        removed: 1,
+        unchanged: 0,
+        truncated_left: true,
+        truncated_right: true,
+        partial_fallback: false,
+        asset_id: args.close ? '' : '1',
+        change_starts: [0],
+        inline_spans: [],
+        rows: args.close
+          ? []
+          : [
+              {
+                kind: 'change' as const,
+                left_line_no: 0,
+                right_line_no: 0,
+                left_text: longLine,
+                right_text: `${longLine}tail`,
+                left_truncated: true,
+                right_truncated: true,
+              },
+            ],
+      }));
+      const i18n = await initI18nWithManifest(undefined, undefined, lang);
+      render(
+        <I18nextProvider i18n={i18n}>
+          <div dir="rtl" className="flex min-w-0 flex-col overflow-hidden">
+            <TextDiffView
+              docId={609}
+              leftTitle={LONG_FILE}
+              rightUri={LONG_URI}
+              rightTitle={LONG_FILE}
+              onExit={() => {}}
+            />
+          </div>
+        </I18nextProvider>,
+      );
+      expect(await screen.findByTestId('text-diff-toolbar')).toBeInTheDocument();
+      expect(screen.getAllByTestId('diff-row')).toHaveLength(1);
+      assertNoLayoutViolations();
+      fireEvent.click(screen.getByTestId('diff-mode-unified-btn'));
+      assertNoLayoutViolations();
+    },
+  );
+
+  it('UI-01 compare bar: long file names and EXIF values in French and RTL', async () => {
+    const longName = `${LONG_ID}_${LONG_KEY}.jpg`;
+    const pane = (docId: number, uri: string, profile: string) => ({
+      docId,
+      uri,
+      title: longName,
+      width: 6000,
+      height: 4000,
+      focalLength: `35 mm ${LONG_KEY}`,
+      fNumber: 'f/2.8',
+      exposureTime: '1/250',
+      iso: '100',
+      colorGamut: profile,
+      hasSiblings: true,
+      onStep: () => {},
+    });
+    useImageCompareStore.setState({
+      enabled: true,
+      zoomMode: 'fit',
+      viewport: null,
+      cursor: { x: 5999, y: 3999, originDocId: 611 },
+      cullMarks: { 'file:///D:/photos/a.jpg': 'reject' },
+      lockedPane: 'secondary',
+      panes: {
+        primary: pane(611, 'file:///D:/photos/a.jpg', `sRGB ${LONG_VALUE}`),
+        secondary: pane(612, 'file:///D:/photos/b.jpg', `Adobe RGB ${LONG_VALUE}`),
+      },
+    });
+    try {
+      const i18n = await initI18nWithManifest(undefined, undefined, 'fr');
+      render(
+        <I18nextProvider i18n={i18n}>
+          <div dir="rtl" className="flex w-[720px] min-w-0 flex-col overflow-hidden">
+            <ImageCompareBar
+              primaryTitle={longName}
+              secondaryTitle={longName}
+              primaryUri="file:///D:/photos/a.jpg"
+              secondaryUri="file:///D:/photos/b.jpg"
+            />
+          </div>
+        </I18nextProvider>,
+      );
+      expect(screen.getByTestId('image-compare-bar')).toBeInTheDocument();
       assertNoLayoutViolations();
     } finally {
       useImageCompareStore.setState({

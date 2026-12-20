@@ -1710,6 +1710,25 @@ export function PdfViewer({
     });
   }, [zenMode, setZenMode]);
 
+  // Single-layer Escape (BAR, above zen/focus MODE): with the page focused and
+  // the sidebar floating over it on a narrow stage, Escape closes only the
+  // sidebar and returns focus to its handle. Higher layers (presentation,
+  // popovers) win by priority; the search bar keeps priority by this guard.
+  const sidebarEscBlocked =
+    search.searchOpen ||
+    presentationOpen ||
+    gotoOpen ||
+    propertiesOpen ||
+    Boolean(selectionMenu) ||
+    Boolean(nav.linkPeek);
+  useEffect(() => {
+    if (sidebar === 'none' || zenMode || sidebarEscBlocked) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      closeSidebarPanel();
+      return true;
+    });
+  }, [sidebar, zenMode, sidebarEscBlocked, closeSidebarPanel]);
+
   // Keyboard shortcuts (Ctrl+F, F3, Ctrl+P, Ctrl+G, Ctrl+D, Alt+Left/Right, Ctrl+=/-/0, [/], H/V, G, F5, F11, Home/End, PageUp/Down, Space, Arrows)
   useEffect(() => {
     const unregisterKeys = registerDocumentKeyHandler(tab.doc_id, (e, ctx) => {
@@ -2444,6 +2463,7 @@ export function PdfViewer({
   const sidebarOpen = sidebar !== 'none' && !zenMode;
   const sidebarPanelId = `pdf-sidebar-${tab.doc_id}`;
 
+
   return (
     <div onCopy={handleStageCopy} className="relative flex min-h-0 flex-1 flex-col">
       {/* Document-Specific Toolbar + Bottom Status Items */}
@@ -2505,25 +2525,6 @@ export function PdfViewer({
         data-side={tocSide}
         data-open={sidebarOpen}
         style={{ '--toc-width': `min(${sidebarWidth}px, 75%)` } as React.CSSProperties}
-        onKeyDown={(e) => {
-          if (
-            e.key === 'Escape' &&
-            tocPanelRef.current &&
-            !search.searchOpen &&
-            !zenMode &&
-            !presentationOpen &&
-            !gotoOpen &&
-            !propertiesOpen &&
-            !selectionMenu &&
-            !nav.linkPeek &&
-            (window.getComputedStyle(tocPanelRef.current).position === 'absolute' ||
-              tocPanelRef.current.contains(e.target as Node))
-          ) {
-            e.preventDefault();
-            e.stopPropagation();
-            closeSidebarPanel();
-          }
-        }}
       >
         {overviewOpen && !presentationOpen && info.pages.length > 0 && (
           <PdfPageOverview key={tab.doc_id} docId={tab.doc_id} pages={info.pages} current={currentPage}

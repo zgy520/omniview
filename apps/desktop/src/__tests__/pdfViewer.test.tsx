@@ -1877,6 +1877,13 @@ describe('PdfViewer component', () => {
     expect(useAppStore.getState().zenMode).toBe(false);
     expect(screen.getByTestId('pdf-sidebar')).toBeInTheDocument();
 
+    // UI-01: Escape then closes only the sidebar layer and refocuses its handle
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('pdf-sidebar')).toBeNull();
+    expect(screen.getByTestId('pdf-toc-toggle-btn')).toHaveFocus();
+    fireEvent.click(screen.getByTestId('pdf-toc-toggle-btn'));
+    expect(await screen.findByTestId('pdf-sidebar')).toBeInTheDocument();
+
     // 5) Redundant PDF-only snapshot button is removed (top-level global Snapshot Studio owns it)
     fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
     expect(screen.queryByTestId('pdf-snapshot-btn')).toBeNull();

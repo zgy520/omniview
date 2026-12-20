@@ -212,6 +212,23 @@ export function PptxStageView({
     });
   }, [searchOpen]);
 
+  const closeNav = useCallback(() => {
+    setNavOpen(false);
+    window.setTimeout(() => toggleRef.current?.focus(), 0);
+  }, []);
+
+  // Single-layer Escape (BAR, above zen/focus MODE): with the slide focused
+  // and the slide list floating over it on a narrow stage, Escape closes only
+  // the list and returns focus to its handle. Search and presenting (MODE,
+  // handled separately) keep their layers.
+  useEffect(() => {
+    if (!navOpen || info.slide_count <= 1 || searchOpen || presenting) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      closeNav();
+      return true;
+    });
+  }, [navOpen, info.slide_count, searchOpen, presenting, closeNav]);
+
   useEffect(() => {
     if (!presenting) return;
     let active = true;
@@ -691,14 +708,6 @@ export function PptxStageView({
         className="ov-md-stage relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
         data-side={tocSide}
         data-open={navOpen && hasMultipleSlides}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape' && panelRef.current && navOpen) {
-            e.preventDefault();
-            e.stopPropagation();
-            setNavOpen(false);
-            window.setTimeout(() => toggleRef.current?.focus(), 0);
-          }
-        }}
       >
         {hasMultipleSlides && (
           <button
@@ -727,7 +736,15 @@ export function PptxStageView({
                   <button
                     type="button"
                     aria-current={s.slide_index === slideIndex ? 'location' : undefined}
-                    onClick={() => onSelectSlide(s.slide_index)}
+                    onClick={() => {
+                      onSelectSlide(s.slide_index);
+                      if (
+                        panelRef.current &&
+                        window.getComputedStyle(panelRef.current).position === 'absolute'
+                      ) {
+                        closeNav();
+                      }
+                    }}
                     className={`ov-md-toc-entry w-full rounded px-2.5 py-2 text-start transition-colors ${
                       s.slide_index === slideIndex ? 'bg-[var(--ov-surface)] font-medium text-[var(--ov-fg)]' : ''
                     }`}

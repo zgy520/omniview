@@ -429,6 +429,9 @@ describe('OfficeViewer component', () => {
     expect(await screen.findByTestId('docx-outline-sidebar')).toBeInTheDocument();
     fireEvent.keyDown(screen.getByTestId('docx-outline-sidebar').parentElement!, { key: 'Escape' });
     expect(screen.queryByTestId('docx-outline-sidebar')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('docx-toc-toggle-btn')).toHaveFocus();
+    });
 
     // Font zoom in via Ctrl+= and shell View controller reset
     fireEvent.keyDown(window, { key: '=', ctrlKey: true });

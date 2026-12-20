@@ -1,11 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MAX_OUTLINE_ITEMS, type CodeOutlineItem, type CodeSymbolKind } from './utils/codeOutline';
 
-export type CodeOutlineStatus = 'loading' | 'too_large' | 'unavailable' | 'ready';
+export type CodeOutlineStatus = 'loading' | 'empty' | 'too_large' | 'unavailable' | 'ready';
+
+/** `code` lists symbols, `plain` lists chapter headings of a plain-text document. */
+export type CodeOutlineVariant = 'code' | 'plain';
 
 interface CodeOutlinePanelProps {
   items: CodeOutlineItem[];
+  variant?: CodeOutlineVariant;
+  panelRef?: Ref<HTMLElement>;
   /** True when the symbol list hit `MAX_OUTLINE_ITEMS` and more symbols exist. */
   truncated?: boolean;
   /** Whether the full document text backing the outline is available. */
@@ -63,6 +68,8 @@ function kindBadgeTone(kind: CodeSymbolKind): string {
 
 export function CodeOutlinePanel({
   items,
+  variant = 'code',
+  panelRef,
   truncated = false,
   status = 'ready',
   activeLine,
@@ -70,6 +77,8 @@ export function CodeOutlinePanel({
   onClose,
 }: CodeOutlinePanelProps) {
   const { t } = useTranslation('common');
+  const key = (suffix: string) =>
+    variant === 'plain' ? `text_viewer.plain_outline_${suffix}` : `text_viewer.code_outline_${suffix}`;
   const [filter, setFilter] = useState('');
 
   const filtered = useMemo(() => {
@@ -91,14 +100,15 @@ export function CodeOutlinePanel({
 
   return (
     <aside
+      ref={panelRef}
       data-testid="code-outline-panel"
-      aria-label={t('text_viewer.code_outline_title')}
+      aria-label={t(key('title'))}
       className="ov-md-toc-panel flex min-h-0 min-w-0 shrink-0 flex-col bg-[var(--ov-chrome)] text-xs"
     >
-      <div className="flex items-center justify-between border-b border-[var(--ov-border-subtle)] px-3 py-2 pe-8">
+      <div className="flex items-center justify-between border-b border-[var(--ov-border-subtle)] px-8 py-2">
         <div className="flex items-center gap-1.5">
           <span className="font-semibold text-[var(--ov-fg)]">
-            {t('text_viewer.code_outline_title')}
+            {t(key('title'))}
           </span>
           <span className="ov-num rounded bg-[var(--ov-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ov-muted)]">
             {items.length}
@@ -122,7 +132,7 @@ export function CodeOutlinePanel({
             data-testid="code-outline-filter"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder={t('text_viewer.code_outline_filter_placeholder')}
+            placeholder={t(key('filter_placeholder'))}
             className="ov-input h-6 w-full text-[11px]"
           />
         </div>
@@ -133,7 +143,7 @@ export function CodeOutlinePanel({
           data-testid="code-outline-truncated"
           className="border-b border-[var(--ov-border-subtle)] px-3 py-1.5 text-[11px] text-[var(--ov-muted)]"
         >
-          {t('text_viewer.code_outline_truncated', { count: MAX_OUTLINE_ITEMS })}
+          {t(key('truncated'), { count: MAX_OUTLINE_ITEMS })}
         </div>
       )}
 
@@ -144,14 +154,19 @@ export function CodeOutlinePanel({
             className="p-3 text-center text-[11px] text-[var(--ov-muted)]"
           >
             {status === 'loading'
-              ? t('text_viewer.code_outline_loading')
+              ? t(key('loading'))
               : status === 'too_large'
-                ? t('text_viewer.code_outline_too_large')
-                : t('text_viewer.code_outline_unavailable')}
+                ? t(key('too_large'))
+                : status === 'empty'
+                  ? t(key('empty'))
+                  : t('text_viewer.code_outline_unavailable')}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="p-3 text-center text-[11px] text-[var(--ov-muted)]">
-            {t('text_viewer.code_outline_empty')}
+          <div
+            data-testid="code-outline-status-empty"
+            className="p-3 text-center text-[11px] text-[var(--ov-muted)]"
+          >
+            {t(key('empty'))}
           </div>
         ) : (
           <ul className="flex flex-col gap-0.5">
