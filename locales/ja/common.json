@@ -1524,6 +1524,11 @@
     "reopen_closed_directory": "閉じたフォルダーを再度開く",
     "return_to_source": "元のフォルダーに戻る",
     "unlock_root": "ルートのロックを解除",
-    "unpin_tab": "固定を解除"
+    "unpin_tab": "固定を解除",
+    "filter_condition_remove": "条件 {condition} を削除",
+    "filter_correct": "{condition} に修正",
+    "filter_invalid": "無効な条件 {condition}",
+    "filter_literal": "そのまま検索",
+    "show_hidden": "隠しファイルを表示"
   }
 }

@@ -1524,6 +1524,11 @@
     "reopen_closed_directory": "Reopen Closed Folder",
     "return_to_source": "Return to Source Folder",
     "unlock_root": "Unlock root folder",
-    "unpin_tab": "Unpin folder tab"
+    "unpin_tab": "Unpin folder tab",
+    "filter_condition_remove": "Remove condition {condition}",
+    "filter_correct": "Use {condition}",
+    "filter_invalid": "Invalid condition {condition}",
+    "filter_literal": "Search literally",
+    "show_hidden": "Show hidden"
   }
 }

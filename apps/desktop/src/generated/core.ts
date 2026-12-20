@@ -166,7 +166,11 @@ export type ExplorerSnapshotWindowArgs = { snapshotId: number, offset: number, l
  * False keeps a large directory in temporary enumeration order for
  * the first frame; the next window request with true stabilizes it.
  */
-applySort?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null, };
+applySort?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null,
+/**
+ * EXP-07 hidden-file visibility by real attributes; absent = show.
+ */
+showHidden?: boolean | null, };
 
 export type ExplorerSnapshotWindow = { snapshot_id: number, offset: number, total_known: number, view_total: number, status: ExplorerSnapshotStatus, sort_state: ExplorerSortState, items: Array<ExplorerItem>, };
 
@@ -198,7 +202,11 @@ export type ExplorerSnapshotResolveArgs = { snapshotId: number,
  */
 name: string, };
 
-export type ExplorerSnapshotLocateArgs = { snapshotId: number, name: string, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null, };
+export type ExplorerSnapshotLocateArgs = { snapshotId: number, name: string, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null,
+/**
+ * EXP-07 hidden-file visibility by real attributes; absent = show.
+ */
+showHidden?: boolean | null, };
 
 export type ExplorerLocateResult = {
 /**

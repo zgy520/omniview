@@ -218,6 +218,7 @@ fn snapshot_windows_truncation_continue_and_exact_lookup() {
             apply_sort: None,
             filter_query: None,
             filter_kind: None,
+            show_hidden: None,
         })
         .unwrap();
     assert_eq!(window.items.len(), 5);
@@ -246,6 +247,7 @@ fn snapshot_windows_truncation_continue_and_exact_lookup() {
             apply_sort: None,
             filter_query: None,
             filter_kind: None,
+            show_hidden: None,
         })
         .unwrap();
     assert_eq!(tail.items.len(), 1);
@@ -270,6 +272,7 @@ fn snapshot_windows_truncation_continue_and_exact_lookup() {
             apply_sort: None,
             filter_query: None,
             filter_kind: None,
+            show_hidden: None,
         })
         .is_err());
     let _ = fs::remove_dir_all(&root);
@@ -409,6 +412,7 @@ fn window_args(id: u64, offset: usize, limit: usize) -> ExplorerSnapshotWindowAr
         apply_sort: None,
         filter_query: None,
         filter_kind: None,
+        show_hidden: None,
     }
 }
 
@@ -451,6 +455,7 @@ fn hundred_k_window_pull_temporary_then_stable_within_budget() {
             sort_desc: None,
             filter_query: None,
             filter_kind: None,
+            show_hidden: None,
         })
         .unwrap();
     assert_eq!(located.index, Some(99_999));
@@ -469,6 +474,7 @@ fn hundred_k_window_pull_temporary_then_stable_within_budget() {
             sort_desc: Some(true),
             filter_query: None,
             filter_kind: None,
+            show_hidden: None,
         })
         .unwrap();
     assert_eq!(located.index, Some(99_999));
@@ -631,6 +637,7 @@ fn filter_tokens_intersection_extension_glob_and_kind() {
             sort_desc: None,
             filter_query: Some("budget".into()),
             filter_kind: Some(ExplorerFilterKind::All),
+            show_hidden: None,
         })
         .unwrap();
     assert_eq!(located.index, None);
@@ -810,5 +817,71 @@ fn preview_reselection_100x_isolated_from_events_mru_and_history() {
         .all(|recent| recent.display_name == "hello.mock"));
     engine.doc_close(formal_a.doc_id).unwrap();
     engine.doc_close(formal_b.doc_id).unwrap();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn filter_advanced_conditions_and_hidden_visibility() {
+    // EXP-07: type:/size:/ext:/hidden: conditions, invalid condition
+    // treated literally, hidden visibility by real attributes.
+    let root = std::env::temp_dir().join(format!("omniview_exp07_{}", Uuid::new_v4()));
+    let dir = root.join("docs");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("big-report.pdf"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+    fs::write(dir.join("small.pdf"), b"x").unwrap();
+    fs::write(dir.join("photo.png"), vec![0u8; 3 * 1024 * 1024]).unwrap();
+    fs::write(dir.join(".hidden.txt"), b"x").unwrap();
+    let engine = make_engine(&root, None);
+    let dir_uri = uri_from_local_path(&dir).unwrap();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args(dir_uri.as_str(), "view-f07", 9701, None))
+        .unwrap();
+    let names = |query: &str, show_hidden: Option<bool>| {
+        let mut args = window_args(meta.snapshot_id, 0, 50);
+        args.filter_query = Some(query.to_string());
+        args.show_hidden = show_hidden;
+        engine
+            .explorer_snapshot_window_args(args)
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("type:pdf", None), vec!["big-report.pdf", "small.pdf"]);
+    assert_eq!(names("type:image size:>1mb", None), vec!["photo.png"]);
+    assert_eq!(names("size:>1mb", None), vec!["big-report.pdf", "photo.png"]);
+    assert_eq!(names("ext:png", None), vec!["photo.png"]);
+    // Invalid condition: literal token, matches nothing, never widens.
+    assert!(names("type:bogus", None).is_empty());
+    assert!(names("size:>lots", None).is_empty());
+    // Quoted literal with colon still searches the name.
+    assert!(names("\"type:pdf\"", None).is_empty());
+    // Hidden visibility: dotfile has the real hidden attribute on Unix.
+    assert!(names("", Some(true)).contains(&".hidden.txt".to_string()));
+    assert!(!names("", Some(false)).contains(&".hidden.txt".to_string()));
+    assert_eq!(names("hidden:only", Some(true)), vec![".hidden.txt"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn natural_sort_orders_numeric_runs() {
+    // EXP-07 localized natural sort: file2 before file10.
+    let root = std::env::temp_dir().join(format!("omniview_exp07n_{}", Uuid::new_v4()));
+    let dir = root.join("nums");
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["file10.txt", "file2.txt", "file1.txt"] {
+        fs::write(dir.join(name), b"x").unwrap();
+    }
+    let engine = make_engine(&root, None);
+    let dir_uri = uri_from_local_path(&dir).unwrap();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args(dir_uri.as_str(), "view-nat", 9702, None))
+        .unwrap();
+    let window = engine
+        .explorer_snapshot_window_args(window_args(meta.snapshot_id, 0, 10))
+        .unwrap();
+    let names: Vec<_> = window.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, vec!["file1.txt", "file2.txt", "file10.txt"]);
     let _ = fs::remove_dir_all(&root);
 }

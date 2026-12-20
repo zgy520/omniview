@@ -47,6 +47,7 @@ export interface CachedExplorerSession {
   sortDesc: boolean;
   filterQuery: string;
   filterKind: ExplorerFilterKind;
+  showHidden?: boolean;
   density: ExplorerDensity;
   focusKey: string | null;
   focusIndex: number;

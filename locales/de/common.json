@@ -1524,6 +1524,11 @@
     "reopen_closed_directory": "Geschlossenen Ordner erneut öffnen",
     "return_to_source": "Zum Quellordner zurück",
     "unlock_root": "Stammordner entsperren",
-    "unpin_tab": "Anheftung lösen"
+    "unpin_tab": "Anheftung lösen",
+    "filter_condition_remove": "Bedingung {condition} entfernen",
+    "filter_correct": "{condition} verwenden",
+    "filter_invalid": "Ungültige Bedingung {condition}",
+    "filter_literal": "Wörtlich suchen",
+    "show_hidden": "Versteckte anzeigen"
   }
 }

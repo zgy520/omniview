@@ -1524,6 +1524,11 @@
     "reopen_closed_directory": "重开已关闭目录",
     "return_to_source": "返回来源目录",
     "unlock_root": "取消锁定根目录",
-    "unpin_tab": "取消固定"
+    "unpin_tab": "取消固定",
+    "filter_condition_remove": "移除条件 {condition}",
+    "filter_correct": "改为 {condition}",
+    "filter_invalid": "无效条件 {condition}",
+    "filter_literal": "按字面查找",
+    "show_hidden": "显示隐藏文件"
   }
 }

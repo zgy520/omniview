@@ -1524,6 +1524,11 @@
     "reopen_closed_directory": "Rouvrir le dossier fermé",
     "return_to_source": "Retour au dossier source",
     "unlock_root": "Déverrouiller le dossier racine",
-    "unpin_tab": "Désépingler l'onglet dossier"
+    "unpin_tab": "Désépingler l'onglet dossier",
+    "filter_condition_remove": "Retirer la condition {condition}",
+    "filter_correct": "Utiliser {condition}",
+    "filter_invalid": "Condition invalide {condition}",
+    "filter_literal": "Rechercher littéralement",
+    "show_hidden": "Afficher les masqués"
   }
 }

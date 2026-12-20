@@ -1524,6 +1524,11 @@
     "reopen_closed_directory": "重開已關閉目錄",
     "return_to_source": "返回來源目錄",
     "unlock_root": "取消鎖定根目錄",
-    "unpin_tab": "取消固定"
+    "unpin_tab": "取消固定",
+    "filter_condition_remove": "移除條件 {condition}",
+    "filter_correct": "改為 {condition}",
+    "filter_invalid": "無效條件 {condition}",
+    "filter_literal": "按字面尋找",
+    "show_hidden": "顯示隱藏檔案"
   }
 }

@@ -161,16 +161,144 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-fn filter_matches(query: &str, kind: ExplorerFilterKind, item: &ExplorerItem) -> bool {
+/// Splits a filter query into tokens, honoring double-quoted literal
+/// tokens (EXP-07: an invalid condition can be kept as a literal search
+/// by quoting it, spaces included).
+fn filter_tokens(query: &str) -> Vec<(String, bool)> {
+    // (token, was_quoted): a quoted token is always a literal name
+    // search, even when it looks like a condition.
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut in_quotes = false;
+    for ch in query.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                quoted = true;
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.is_empty() {
+                    tokens.push((std::mem::take(&mut current), quoted));
+                    quoted = false;
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push((current, quoted));
+    }
+    tokens
+}
+
+fn parse_size_condition(value: &str) -> Option<(u8, u64)> {
+    // size:>10mb, size:<=2kb, size:=0, size:5mb (equals). Units are
+    // binary (kb = 1024). Returns (op, bytes): 0 eq, 1 gt, 2 ge, 3 lt, 4 le.
+    let (op, rest) = if let Some(r) = value.strip_prefix(">=") {
+        (2, r)
+    } else if let Some(r) = value.strip_prefix("<=") {
+        (4, r)
+    } else if let Some(r) = value.strip_prefix('>') {
+        (1, r)
+    } else if let Some(r) = value.strip_prefix('<') {
+        (3, r)
+    } else if let Some(r) = value.strip_prefix('=') {
+        (0, r)
+    } else {
+        (0, value)
+    };
+    let rest = rest.trim().to_ascii_lowercase();
+    let (number, multiplier) = if let Some(n) = rest.strip_suffix("gb") {
+        (n, 1024u64.pow(3))
+    } else if let Some(n) = rest.strip_suffix("mb") {
+        (n, 1024u64.pow(2))
+    } else if let Some(n) = rest.strip_suffix("kb") {
+        (n, 1024)
+    } else if let Some(n) = rest.strip_suffix('b') {
+        (n, 1)
+    } else {
+        (rest.as_str(), 1)
+    };
+    let amount: f64 = number.trim().parse().ok()?;
+    if !amount.is_finite() || amount < 0.0 {
+        return None;
+    }
+    Some((op, (amount * multiplier as f64) as u64))
+}
+
+/// One advanced condition token (EXP-07): `type:image|document|pdf|
+/// office|folder`, `size:>10mb`, `ext:pdf`, `hidden:yes|no`. Returns
+/// None when the token is not a *valid* condition — the caller then
+/// treats it as a literal name token, so an invalid condition never
+/// silently widens or empties the result set; the UI offers correction
+/// or explicit literal quoting.
+fn condition_matches(token: &str, item: &ExplorerItem) -> Option<bool> {
+    let (key, value) = token.split_once(':')?;
+    let value = value.trim().to_ascii_lowercase();
+    match key.to_ascii_lowercase().as_str() {
+        "type" => {
+            let kind = match value.as_str() {
+                "folder" | "folders" | "directory" => ExplorerFilterKind::Folders,
+                "document" | "documents" | "doc" => ExplorerFilterKind::Documents,
+                "image" | "images" | "picture" | "pictures" => ExplorerFilterKind::Images,
+                "pdf" => ExplorerFilterKind::Pdf,
+                "office" => ExplorerFilterKind::Office,
+                _ => return None,
+            };
+            Some(kind.matches(item))
+        }
+        "ext" => {
+            if value.is_empty() || value.contains(['*', '?', '.']) {
+                return None;
+            }
+            Some(extension_of(&item.name).eq_ignore_ascii_case(&value))
+        }
+        "size" => {
+            let (op, bytes) = parse_size_condition(&value)?;
+            // Unknown size never masquerades as zero (design §3.2).
+            let size = item.size_bytes?;
+            Some(match op {
+                0 => size == bytes,
+                1 => size > bytes,
+                2 => size >= bytes,
+                3 => size < bytes,
+                _ => size <= bytes,
+            })
+        }
+        "hidden" => match value.as_str() {
+            "yes" | "true" | "only" => Some(item.attrs.hidden),
+            "no" | "false" => Some(!item.attrs.hidden),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn filter_matches(
+    query: &str,
+    kind: ExplorerFilterKind,
+    show_hidden: bool,
+    item: &ExplorerItem,
+) -> bool {
+    if !show_hidden && item.attrs.hidden {
+        return false;
+    }
     if !kind.matches(item) {
         return false;
     }
-    let mut tokens = query.split_whitespace().peekable();
-    if tokens.peek().is_none() {
+    let tokens = filter_tokens(query);
+    if tokens.is_empty() {
         return true;
     }
     let lower_name = item.name.to_lowercase();
-    tokens.all(|token| token_matches(token, &lower_name, item))
+    tokens.iter().all(|(token, quoted)| {
+        if *quoted {
+            return lower_name.contains(&token.to_lowercase());
+        }
+        condition_matches(token, item)
+            .unwrap_or_else(|| token_matches(token, &lower_name, item))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +407,10 @@ pub struct ExplorerSnapshotWindowArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub filter_kind: Option<ExplorerFilterKind>,
+    /// EXP-07 hidden-file visibility by real attributes; absent = show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub show_hidden: Option<bool>,
 }
 impl ExplorerSnapshotWindowArgs {
     pub const COMMAND: &'static str = "explorer_snapshot_window";
@@ -326,6 +458,10 @@ pub struct ExplorerSnapshotLocateArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub filter_kind: Option<ExplorerFilterKind>,
+    /// EXP-07 hidden-file visibility by real attributes; absent = show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub show_hidden: Option<bool>,
 }
 impl ExplorerSnapshotLocateArgs {
     pub const COMMAND: &'static str = "explorer_snapshot_locate";
@@ -433,6 +569,7 @@ struct Snapshot {
     sort_state: ExplorerSortState,
     filter_query: String,
     filter_kind: ExplorerFilterKind,
+    show_hidden: bool,
     status: ExplorerSnapshotStatus,
     examined: u64,
     skipped: u64,
@@ -606,6 +743,7 @@ fn compute_order(
         sort_desc,
         "",
         ExplorerFilterKind::All,
+        true,
     )
 }
 
@@ -619,6 +757,7 @@ fn compute_view_order(
     sort_desc: bool,
     filter_query: &str,
     filter_kind: ExplorerFilterKind,
+    show_hidden: bool,
 ) -> Vec<u32> {
     let mut keys: Vec<Vec<u8>> = Vec::with_capacity(items.len());
     for item in items {
@@ -629,7 +768,7 @@ fn compute_view_order(
         keys.push(key);
     }
     let mut order: Vec<u32> = (0..items.len() as u32)
-        .filter(|&idx| filter_matches(filter_query, filter_kind, &items[idx as usize]))
+        .filter(|&idx| filter_matches(filter_query, filter_kind, show_hidden, &items[idx as usize]))
         .collect();
     order.sort_by(|&a, &b| {
         let (ia, ib) = (&items[a as usize], &items[b as usize]);
@@ -671,13 +810,17 @@ fn refresh_snapshot_view(
     sort_desc: Option<bool>,
     filter_query: Option<String>,
     filter_kind: Option<ExplorerFilterKind>,
+    show_hidden: Option<bool>,
     apply_sort: bool,
 ) {
     let want_key = sort_key.unwrap_or(snapshot.sort_key);
     let want_desc = sort_desc.unwrap_or(snapshot.sort_desc);
     let want_query = filter_query.unwrap_or_else(|| snapshot.filter_query.clone());
     let want_kind = filter_kind.unwrap_or(snapshot.filter_kind);
-    let filter_changed = want_query != snapshot.filter_query || want_kind != snapshot.filter_kind;
+    let want_hidden = show_hidden.unwrap_or(snapshot.show_hidden);
+    let filter_changed = want_query != snapshot.filter_query
+        || want_kind != snapshot.filter_kind
+        || want_hidden != snapshot.show_hidden;
     let sort_changed = want_key != snapshot.sort_key || want_desc != snapshot.sort_desc;
     if apply_sort
         && (snapshot.sort_state == ExplorerSortState::Temporary || sort_changed || filter_changed)
@@ -689,17 +832,19 @@ fn refresh_snapshot_view(
             want_desc,
             &want_query,
             want_kind,
+            want_hidden,
         );
         snapshot.sort_state = ExplorerSortState::Stable;
     } else if !apply_sort && filter_changed {
         snapshot.order = (0..snapshot.items.len() as u32)
-            .filter(|&idx| filter_matches(&want_query, want_kind, &snapshot.items[idx as usize]))
+            .filter(|&idx| filter_matches(&want_query, want_kind, want_hidden, &snapshot.items[idx as usize]))
             .collect();
     }
     snapshot.sort_key = want_key;
     snapshot.sort_desc = want_desc;
     snapshot.filter_query = want_query;
     snapshot.filter_kind = want_kind;
+    snapshot.show_hidden = want_hidden;
 }
 
 impl OmniViewEngine {
@@ -809,6 +954,7 @@ impl OmniViewEngine {
             sort_state,
             filter_query: String::new(),
             filter_kind: ExplorerFilterKind::All,
+            show_hidden: true,
             status,
             examined,
             skipped,
@@ -892,6 +1038,7 @@ impl OmniViewEngine {
             args.sort_desc,
             args.filter_query,
             args.filter_kind,
+            args.show_hidden,
             args.apply_sort.unwrap_or(true),
         );
         let limit = args.limit.clamp(1, EXPLORER_MAX_WINDOW);
@@ -976,6 +1123,7 @@ impl OmniViewEngine {
             args.sort_desc,
             args.filter_query,
             args.filter_kind,
+            args.show_hidden,
             true,
         );
         let index = snapshot
@@ -1089,6 +1237,7 @@ impl OmniViewEngine {
             prev_desc,
             prev_query,
             prev_kind,
+            prev_hidden,
         ) = {
             let state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
             let snap = state
@@ -1105,6 +1254,7 @@ impl OmniViewEngine {
                 snap.sort_desc,
                 snap.filter_query.clone(),
                 snap.filter_kind,
+                snap.show_hidden,
             )
         };
         let max_examined = args
@@ -1141,6 +1291,7 @@ impl OmniViewEngine {
         snapshot.sort_desc = prev_desc;
         snapshot.filter_query = prev_query;
         snapshot.filter_kind = prev_kind;
+        snapshot.show_hidden = prev_hidden;
         if snapshot.sort_state == ExplorerSortState::Stable {
             let collator = self.collation.collator(&snapshot.locale);
             snapshot.order = compute_view_order(
@@ -1150,6 +1301,7 @@ impl OmniViewEngine {
                 prev_desc,
                 &snapshot.filter_query.clone(),
                 prev_kind,
+                prev_hidden,
             );
         } else {
             snapshot.order = (0..snapshot.items.len() as u32)
@@ -1157,6 +1309,7 @@ impl OmniViewEngine {
                     filter_matches(
                         &snapshot.filter_query,
                         prev_kind,
+                        prev_hidden,
                         &snapshot.items[idx as usize],
                     )
                 })

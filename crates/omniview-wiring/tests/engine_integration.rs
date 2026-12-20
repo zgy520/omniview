@@ -5057,6 +5057,7 @@ fn bench_explorer_snapshot() {
                 apply_sort: None,
                 filter_query: None,
                 filter_kind: None,
+                show_hidden: None,
             })
             .expect("first window");
         window_samples.push(ms(started));
@@ -5072,6 +5073,7 @@ fn bench_explorer_snapshot() {
                 apply_sort: None,
                 filter_query: None,
                 filter_kind: None,
+                show_hidden: None,
             })
             .expect("cached window");
         cached_samples.push(ms(started));

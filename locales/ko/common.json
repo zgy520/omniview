@@ -1524,6 +1524,11 @@
     "reopen_closed_directory": "닫은 폴더 다시 열기",
     "return_to_source": "원본 폴더로 돌아가기",
     "unlock_root": "루트 폴더 잠금 해제",
-    "unpin_tab": "고정 해제"
+    "unpin_tab": "고정 해제",
+    "filter_condition_remove": "조건 {condition} 제거",
+    "filter_correct": "{condition}(으)로 수정",
+    "filter_invalid": "잘못된 조건 {condition}",
+    "filter_literal": "문자 그대로 검색",
+    "show_hidden": "숨김 파일 표시"
   }
 }

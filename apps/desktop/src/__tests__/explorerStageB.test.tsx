@@ -515,3 +515,58 @@ describe('EXP-06 cache and scene restore (complete)', () => {
     expect(p95).toBeLessThanOrEqual(30);
   });
 });
+
+import {
+  correctionFor,
+  literalizeFilterToken,
+  parseFilterQuery,
+  removeFilterToken,
+} from '../components/explorer/filterSyntax';
+
+describe('EXP-07 filter syntax (complete)', () => {
+  it('parses conditions, invalid conditions and terms', () => {
+    const parsed = parseFilterQuery('budget type:pdf size:>10mb ext:xlsx hidden:only type:bogus size:>lots');
+    expect(parsed.conditions.map((c) => c.raw)).toEqual([
+      'type:pdf', 'size:>10mb', 'ext:xlsx', 'hidden:only',
+    ]);
+    expect(parsed.invalid).toEqual(['type:bogus', 'size:>lots']);
+    expect(parsed.terms).toEqual(['budget']);
+    expect(removeFilterToken('a type:pdf b', 'type:pdf')).toBe('a b');
+    expect(literalizeFilterToken('type:bogus x', 'type:bogus')).toBe('"type:bogus" x');
+    expect(correctionFor('type:img')).toBe('type:image');
+    expect(correctionFor('size:10m')).toBe('size:>10mb');
+  });
+
+  it('condition chips removable, invalid correctable/literal, hidden toggle reaches engine', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    mockExplorer({ 'file:///root/': ['a.pdf', 'b.txt'] });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <Harness initial="file:///root/" />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
+    const input = screen.getByTestId('explorer-filter-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'type:pdf type:img' } });
+    await waitFor(() => expect(screen.getByTestId('explorer-filter-condition')).toBeTruthy());
+    expect(screen.getByTestId('explorer-filter-invalid')).toBeTruthy();
+    fireEvent.click(screen.getByText('Use type:image'));
+    await waitFor(() => expect(input.value).toBe('type:pdf type:image'));
+    expect(screen.getAllByTestId('explorer-filter-condition')).toHaveLength(2);
+    fireEvent.click(screen.getByLabelText('Remove condition type:pdf'));
+    await waitFor(() => expect(input.value).toBe('type:image'));
+    // Invalid -> literal quoting.
+    fireEvent.change(input, { target: { value: 'type:bogus' } });
+    await waitFor(() => expect(screen.getByTestId('explorer-filter-invalid')).toBeTruthy());
+    fireEvent.click(screen.getByText('Search literally'));
+    await waitFor(() => expect(input.value).toBe('"type:bogus"'));
+    // Hidden toggle passes showHidden=false to the engine window.
+    const windowSpy = vi.mocked(explorerClient.snapshotWindow);
+    fireEvent.click(screen.getByTestId('explorer-show-hidden'));
+    await waitFor(() =>
+      expect(
+        windowSpy.mock.calls.some((call) => call[3]?.showHidden === false),
+      ).toBe(true),
+    );
+  });
+});

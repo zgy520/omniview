@@ -31,6 +31,13 @@ import {
   type CachedExplorerSession,
 } from './sessionCache';
 import {
+  correctionFor,
+  literalizeFilterToken,
+  parseFilterQuery,
+  removeFilterToken,
+  replaceFilterToken,
+} from './filterSyntax';
+import {
   beginBack,
   beginForward,
   beginNavigation,
@@ -119,6 +126,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [budgetNotice, setBudgetNotice] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
   const [filterKind, setFilterKind] = useState<ExplorerFilterKind>('all');
+  const [showHidden, setShowHidden] = useState(true);
   const [scrollTop, setScrollTop] = useState(0);
   const [skeleton, setSkeleton] = useState(false);
   const [previewItem, setPreviewItem] = useState<ExplorerItem | null>(null);
@@ -279,12 +287,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   }>({ meta: null, density: 'detailed', scrollTop: 0 });
   sceneRef.current = { meta, density, scrollTop };
   const stateRef = useRef({
-    viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind,
+    viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind, showHidden,
   });
   stateRef.current = {
-    viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind,
+    viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind, showHidden,
   };
-  const filterActive = filterQuery.trim() !== '' || filterKind !== 'all';
+  const filterActive = filterQuery.trim() !== '' || filterKind !== 'all' || !showHidden;
 
   const rowHeight = ROW_HEIGHT[density];
 
@@ -311,6 +319,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             sortDesc: stateRef.current.sortDesc,
             filterQuery: stateRef.current.filterQuery,
             filterKind: stateRef.current.filterKind,
+            showHidden: stateRef.current.showHidden,
             ...(applySort !== undefined ? { applySort } : {}),
           },
         );
@@ -359,6 +368,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       nextSortDesc: boolean,
       nextFilterQuery = stateRef.current.filterQuery,
       nextFilterKind = stateRef.current.filterKind,
+      nextShowHidden = stateRef.current.showHidden,
     ) => {
       cacheRef.current.clear();
       inflightRef.current.clear();
@@ -370,6 +380,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             sortDesc: nextSortDesc,
             filterQuery: nextFilterQuery,
             filterKind: nextFilterKind,
+            showHidden: nextShowHidden,
           });
           setViewTotal(located.view_total);
           setSortState(located.sort_state ?? 'stable');
@@ -564,6 +575,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setSortDesc(cached.sortDesc);
       setFilterQuery(cached.filterQuery);
       setFilterKind(cached.filterKind);
+      setShowHidden(cached.showHidden ?? true);
       setDensity(cached.density);
       setSelection(cached.selection);
       setFocusIndex(cached.focusIndex);
@@ -576,6 +588,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         sortDesc: cached.sortDesc,
         filterQuery: cached.filterQuery,
         filterKind: cached.filterKind,
+        showHidden: cached.showHidden ?? true,
         selection: cached.selection,
         focusIndex: cached.focusIndex,
       };
@@ -785,6 +798,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             sortDesc: state.sortDesc,
             filterQuery: state.filterQuery,
             filterKind: state.filterKind,
+            showHidden: state.showHidden,
             density: scene.density,
             focusKey: focusKeyRef.current,
             focusIndex: state.focusIndex,
@@ -997,18 +1011,22 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   );
 
   const applyFilter = useCallback(
-    (query: string, kind: ExplorerFilterKind) => {
+    (query: string, kind: ExplorerFilterKind, nextShowHidden?: boolean) => {
+      const hidden = nextShowHidden ?? stateRef.current.showHidden;
       setFilterQuery(query);
       setFilterKind(kind);
-      stateRef.current = { ...stateRef.current, filterQuery: query, filterKind: kind };
-      void restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc, query, kind);
+      setShowHidden(hidden);
+      stateRef.current = {
+        ...stateRef.current, filterQuery: query, filterKind: kind, showHidden: hidden,
+      };
+      void restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc, query, kind, hidden);
     },
     [restoreFocusByKey, sortDesc, sortKey],
   );
 
   /** Clearing locates the previously selected item in the full list. */
   const clearFilter = useCallback(() => {
-    applyFilter('', 'all');
+    applyFilter('', 'all', true);
   }, [applyFilter]);
 
   const selectAllInView = useCallback(async () => {
@@ -1702,6 +1720,65 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               </button>
             ),
           )}
+          <button
+            type="button"
+            aria-pressed={showHidden}
+            data-testid="explorer-show-hidden"
+            onClick={() => applyFilter(filterQuery, filterKind, !showHidden)}
+            className={`ov-btn-ghost shrink-0 ${showHidden ? 'ov-btn-ghost-active' : ''}`}
+          >
+            {t('explorer.show_hidden')}
+          </button>
+          {parseFilterQuery(filterQuery).conditions.map((condition) => (
+            <span
+              key={condition.raw}
+              data-testid="explorer-filter-condition"
+              className="flex shrink-0 items-center gap-1 rounded-full bg-[var(--ov-accent-soft)] px-2 py-0.5"
+            >
+              <span className="font-mono">{condition.raw}</span>
+              <button
+                type="button"
+                aria-label={t('explorer.filter_condition_remove', { condition: condition.raw })}
+                onClick={() => applyFilter(removeFilterToken(filterQuery, condition.raw), filterKind)}
+                className="shrink-0"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+          {parseFilterQuery(filterQuery).invalid.map((raw) => {
+            const correction = correctionFor(raw);
+            return (
+              <span
+                key={raw}
+                data-testid="explorer-filter-invalid"
+                role="alert"
+                className="flex shrink-0 items-center gap-1 rounded-full bg-[var(--ov-surface-hover)] px-2 py-0.5"
+              >
+                <span>{t('explorer.filter_invalid', { condition: raw })}</span>
+                {correction && (
+                  <button
+                    type="button"
+                    className="ov-btn-ghost shrink-0"
+                    onClick={() =>
+                      applyFilter(replaceFilterToken(filterQuery, raw, correction), filterKind)
+                    }
+                  >
+                    {t('explorer.filter_correct', { condition: correction })}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ov-btn-ghost shrink-0"
+                  onClick={() =>
+                    applyFilter(literalizeFilterToken(filterQuery, raw), filterKind)
+                  }
+                >
+                  {t('explorer.filter_literal')}
+                </button>
+              </span>
+            );
+          })}
           {filterActive && meta && meta.status !== 'complete' && (
             <span role="status" className="shrink-0 text-[var(--ov-muted)]">
               {t('explorer.found_scanning', { count: viewTotal })}

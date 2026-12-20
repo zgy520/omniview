@@ -63,7 +63,7 @@ export const explorerClient = {
     snapshotId: number,
     offset: number,
     limit: number,
-    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean; applySort?: boolean; filterQuery?: string; filterKind?: ExplorerFilterKind },
+    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean; applySort?: boolean; filterQuery?: string; filterKind?: ExplorerFilterKind; showHidden?: boolean },
   ): Promise<ExplorerSnapshotWindow> {
     if (!isTauriRuntime()) {
       return {
@@ -80,6 +80,7 @@ export const explorerClient = {
       ...(options?.applySort !== undefined ? { applySort: options.applySort } : {}),
       ...(options?.filterQuery !== undefined ? { filterQuery: options.filterQuery } : {}),
       ...(options?.filterKind !== undefined ? { filterKind: options.filterKind } : {}),
+      ...(options?.showHidden !== undefined ? { showHidden: options.showHidden } : {}),
     });
   },
 
@@ -93,7 +94,7 @@ export const explorerClient = {
   async snapshotLocate(
     snapshotId: number,
     name: string,
-    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean; filterQuery?: string; filterKind?: ExplorerFilterKind },
+    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean; filterQuery?: string; filterKind?: ExplorerFilterKind; showHidden?: boolean },
   ): Promise<ExplorerLocateResult> {
     if (!isTauriRuntime()) return { index: null, view_total: 0, sort_state: 'stable' };
     return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotLocate, {
@@ -103,6 +104,7 @@ export const explorerClient = {
       ...(options?.sortDesc !== undefined ? { sortDesc: options.sortDesc } : {}),
       ...(options?.filterQuery !== undefined ? { filterQuery: options.filterQuery } : {}),
       ...(options?.filterKind !== undefined ? { filterKind: options.filterKind } : {}),
+      ...(options?.showHidden !== undefined ? { showHidden: options.showHidden } : {}),
     });
   },
 
