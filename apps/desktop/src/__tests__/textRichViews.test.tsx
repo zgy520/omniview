@@ -547,11 +547,41 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     expect(widthBtn).toHaveAttribute('aria-pressed', 'false');
     expect(widthBtn.innerHTML).toBe(standardSvgHtml);
 
-    // Print / PDF invokes printMarkdownArticle() via shell File menu controller
+    // Print / PDF invokes bounded chunked assembly on truncated large docs (`MD-03`)
     expect(article).toHaveAttribute('data-ov-print-root');
+    vi.spyOn(engineClient, 'textMdIndex').mockResolvedValue({
+      blocks: [
+        {
+          block_id: 0,
+          byte_start: 0,
+          byte_end: 24,
+          line_start: 0,
+          line_end: 2499,
+          estimated_height_px: 400,
+          heading_offset: 0,
+        },
+      ],
+      headings: [],
+      anchors: [],
+      total_lines: 2500,
+      total_bytes: 24,
+      truncated: false,
+      render_epoch: 1,
+    });
+    vi.spyOn(engineClient, 'textMdRenderChunk').mockResolvedValue({
+      block_start: 0,
+      block_count: 1,
+      render_epoch: 1,
+      html: '<p>Full Markdown Print</p>',
+      truncated: false,
+    });
+    let ovPrintDuringPrint: string | undefined;
+    printSpy.mockImplementation(() => {
+      ovPrintDuringPrint = document.documentElement.dataset.ovPrint;
+    });
     getViewportFitController(805)?.print?.();
-    expect(printSpy).toHaveBeenCalledTimes(1);
-    expect(document.documentElement.dataset.ovPrint).toBe('markdown');
+    await waitFor(() => expect(printSpy).toHaveBeenCalledTimes(1));
+    expect(ovPrintDuringPrint).toBe('markdown');
     window.dispatchEvent(new Event('afterprint'));
     expect(document.documentElement.dataset.ovPrint).toBeUndefined();
 

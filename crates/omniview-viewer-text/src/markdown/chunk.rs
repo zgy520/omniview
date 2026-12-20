@@ -1123,18 +1123,15 @@ fn scan_visible_markdown_text(
             | Event::HardBreak
             | Event::Rule
             | Event::Html(_)
-            | Event::InlineHtml(_) => {
-                if !flush_run(&mut run, run_line) {
-                    return Some(false);
-                }
+            | Event::InlineHtml(_)
+                if !flush_run(&mut run, run_line) =>
+            {
+                return Some(false);
             }
             _ => {}
         }
     }
-    if !flush_run(&mut run, run_line) {
-        return Some(false);
-    }
-    Some(true)
+    Some(flush_run(&mut run, run_line))
 }
 
 #[cfg(test)]
