@@ -13,6 +13,7 @@ import {
 } from '../components/epub/useEpubAutoScroll';
 import { EPUB_FRAME_WHEEL_EVENT } from '../components/epub/epubFrameDocument';
 import { engineClient } from '../services/engineClient';
+import { frameScreen } from './support/frames';
 
 /** Manual rAF clock: callbacks queue up and `pump` runs one frame at a timestamp. */
 let rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
@@ -186,19 +187,20 @@ describe('EPUB-02 auto-scroll', () => {
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
   });
 
-  it('refuses to run under prefers-reduced-motion and stops if it turns on mid-scroll', () => {
-    const motion = mockReducedMotion(true);
-    const refused = setup();
-    act(() => refused.result.current.toggle());
-    expect(refused.result.current.active).toBe(false);
-    refused.unmount();
-
-    motion.setMatches(false);
-    const { result } = setup();
+  it('keeps a user-started scroll running across changes to the system motion preference', () => {
+    const motion = mockReducedMotion(false);
+    const { result, stageRef } = setup();
     act(() => result.current.toggle());
-    pump(0);
-    expect(result.current.active).toBe(true);
+    pump(16);
+    pump(48);
+    const before = stageRef.current!.scrollTop;
     motion.setMatches(true);
+    pump(80);
+    expect(result.current.active).toBe(true);
+    expect(stageRef.current!.scrollTop).toBeGreaterThan(before);
+    fireEvent.wheel(window);
+    motion.setMatches(false);
+    pump(112);
     expect(result.current.active).toBe(false);
   });
 
@@ -334,6 +336,31 @@ describe('EPUB-02 auto-scroll controls in EpubViewer', () => {
     expect(screen.getByTestId('epub-autoscroll-toggle')).toHaveAttribute('aria-pressed', 'true');
     fireEvent.wheel(window);
     expect(screen.getByTestId('epub-autoscroll-toggle')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('scrolls the reading frame only on request with reduced motion enabled', async () => {
+    mockReducedMotion(true);
+    await renderViewer(null);
+    const stage = await frameScreen.findByTestId('epub-reading-stage');
+    Object.defineProperties(stage, {
+      scrollHeight: { value: 2000, configurable: true },
+      clientHeight: { value: 500, configurable: true },
+    });
+    const toggle = screen.getByTestId('epub-autoscroll-toggle');
+    fireEvent.change(screen.getByTestId('epub-autoscroll-speed'), { target: { value: '5' } });
+    pump(16);
+    expect(stage.scrollTop).toBe(0);
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(toggle);
+    for (let frame = 1; frame <= 60; frame += 1) pump(16 + frame * (1000 / 60));
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(stage.scrollTop).toBeGreaterThanOrEqual(119);
+    expect(stage.scrollTop).toBeLessThanOrEqual(121);
+    fireEvent.click(toggle);
+    const pausedAt = stage.scrollTop;
+    pump(1080);
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(stage.scrollTop).toBe(pausedAt);
   });
 
   it('hides controls in paginated and vertical-writing layouts', async () => {

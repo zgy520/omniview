@@ -6,8 +6,9 @@ import { EPUB_FRAME_WHEEL_EVENT } from './epubFrameDocument';
  * EPUB-02 auto-scroll reading.
  *
  * Drives the reading stage's scrollTop from requestAnimationFrame at a fixed
- * pixels-per-second rate per speed step. Any manual input (wheel, pointer,
- * key, touch via pointerdown), window blur / hidden, reduced-motion, chapter
+ * pixels-per-second rate per speed step. Only an explicit reading command
+ * starts scrolling, independent of the system animation preference.
+ * Manual input (wheel, pointer, key, touch), window blur / hidden, chapter
  * end, or leaving the eligible layout stops it immediately; the reader
  * restarts it explicitly. The chosen speed is a global reader preference.
  */
@@ -116,19 +117,6 @@ export function useEpubAutoScroll({
   useEffect(() => {
     if (!active || !enabled) return undefined;
 
-    const motionQuery =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-reduced-motion: reduce)')
-        : null;
-    if (motionQuery?.matches) {
-      stop();
-      return undefined;
-    }
-    const onMotionChange = (e: MediaQueryListEvent) => {
-      if (e.matches) stop();
-    };
-    motionQuery?.addEventListener?.('change', onMotionChange);
-
     const stopOnUser = (e: Event) => {
       // The toggle/speed controls themselves must stay usable while running:
       // a keyboard Space on the focused toggle would otherwise stop on
@@ -188,7 +176,6 @@ export function useEpubAutoScroll({
       window.removeEventListener('keydown', stopOnUser, true);
       window.removeEventListener('blur', stop);
       document.removeEventListener('visibilitychange', stopOnHidden);
-      motionQuery?.removeEventListener?.('change', onMotionChange);
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
