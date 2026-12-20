@@ -9,7 +9,7 @@ import type {
   EpubTabViewState,
 } from '../../types/engine';
 import type { EpubFootnoteData } from './EpubFootnotePopover';
-import { EpubChapterCache } from './epubChapterCache';
+import { EpubChapterCache, epubChapterPrefetchable } from './epubChapterCache';
 import { resolveFxlSpread } from './epubFxlSpread';
 import { parsePersistedEpubState } from './epubPagination';
 import { reconcileSavedWritingMode, resolveBookLayout } from './epubWritingMode';
@@ -77,6 +77,7 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
   const [fxlPartnerChapter, setFxlPartnerChapter] = useState<EpubChapterContent | null>(null);
   const chapterLoadSeqRef = useRef<number>(0);
   const chapterRequestIdRef = useRef<number>(0);
+  const chapterAbortRef = useRef<AbortController | null>(null);
 
   const currentSpineProps = chapter
     ? (book?.spine[chapter.spine_index]?.properties ?? '')
@@ -133,10 +134,15 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       const seq = ++chapterLoadSeqRef.current;
       // True cancellation: superseding a load cancels the in-flight core
       // request, not just discards its result when it eventually returns.
+      // The body/CSS protocol fetches carry no request id, so abort them
+      // too (EPUB-09) instead of letting a superseded huge chapter finish
+      // processing in the background.
       if (chapterRequestIdRef.current > 0) {
         void engineClient.requestCancel(chapterRequestIdRef.current);
         chapterRequestIdRef.current = 0;
       }
+      chapterAbortRef.current?.abort();
+      chapterAbortRef.current = null;
       const safeCharOffset =
         typeof targetCharOffset === 'number' && Number.isFinite(targetCharOffset)
           ? Math.max(0, Math.floor(targetCharOffset))
@@ -189,8 +195,15 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       }
       const requestId = nextEngineRequestId();
       chapterRequestIdRef.current = requestId;
+      const abort = new AbortController();
+      chapterAbortRef.current = abort;
       try {
-        const nextChapter = await engineClient.epubReadChapter(tab.doc_id, targetSpine, requestId);
+        const nextChapter = await engineClient.epubReadChapter(
+          tab.doc_id,
+          targetSpine,
+          requestId,
+          abort.signal,
+        );
         if (seq !== chapterLoadSeqRef.current) return null;
         if (action && !view.progress.accept(action)) {
           pendingTargetSpineRef.current = null;
@@ -251,15 +264,24 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       : [chapter.next_index, chapter.prev_index];
     const targets = rawTargets.filter(
       (idx): idx is number =>
-        idx !== null && idx !== undefined && !chapterCacheRef.current.map.has(idx),
+        idx !== null &&
+        idx !== undefined &&
+        !chapterCacheRef.current.map.has(idx) &&
+        // A chapter too large for either cache is never retained, so
+        // prefetching it only contends with the visible chapter (EPUB-09).
+        epubChapterPrefetchable(book.spine[idx]?.byte_len),
     );
     if (targets.length === 0) return;
     let cancelled = false;
+    const inFlight: Array<{ requestId: number; abort: AbortController }> = [];
     const timer = window.setTimeout(() => {
       for (const targetIdx of targets) {
         if (cancelled) break;
+        const requestId = nextEngineRequestId();
+        const abort = new AbortController();
+        inFlight.push({ requestId, abort });
         void engineClient
-          .epubReadChapter(tab.doc_id, targetIdx)
+          .epubReadChapter(tab.doc_id, targetIdx, requestId, abort.signal)
           .then((ch) => {
             if (!cancelled) cacheChapter(ch);
           })
@@ -269,6 +291,12 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      // True cancellation, not just result discard: stop the backend
+      // processing and the body/CSS protocol fetches (EPUB-09).
+      for (const { requestId, abort } of inFlight) {
+        abort.abort();
+        void engineClient.requestCancel(requestId);
+      }
     };
   }, [tab.doc_id, book, chapter, isFixedLayout, fxlSpreadSlot, fxlSpreadEnabled, cacheChapter, view.continuousChapters]);
 
@@ -289,8 +317,10 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       return;
     }
     let cancelled = false;
+    const requestId = nextEngineRequestId();
+    const abort = new AbortController();
     void engineClient
-      .epubReadChapter(tab.doc_id, partnerIdx)
+      .epubReadChapter(tab.doc_id, partnerIdx, requestId, abort.signal)
       .then((ch) => {
         if (cancelled) return;
         cacheChapter(ch);
@@ -301,6 +331,8 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
       });
     return () => {
       cancelled = true;
+      abort.abort();
+      void engineClient.requestCancel(requestId);
     };
   }, [tab.doc_id, isFixedLayout, fxlSpreadEnabled, chapter, book, fxlSpreadSlot, cacheChapter]);
 

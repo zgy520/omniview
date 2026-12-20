@@ -899,7 +899,8 @@ describe('EpubViewer component', () => {
 
     // Wait for background adjacent-chapter prefetch of spine 1
     await waitFor(() => {
-      expect(readSpy).toHaveBeenCalledWith(27, 1);
+      // Prefetch carries a request id + abort signal so it can truly cancel (EPUB-09).
+      expect(readSpy).toHaveBeenCalledWith(27, 1, expect.any(Number), expect.any(AbortSignal));
     });
     const callsAfterPrefetch = readSpy.mock.calls.length;
 
@@ -3199,7 +3200,7 @@ describe('EpubViewer component', () => {
     // Let the adjacent-chapter prefetch (80 ms timer) land first so the
     // reload count below only measures the stale-bookmark click.
     await waitFor(() => {
-      expect(readSpy).toHaveBeenCalledWith(75, 1);
+      expect(readSpy).toHaveBeenCalledWith(75, 1, expect.any(Number), expect.any(AbortSignal));
     });
     // Clicking a stale bookmark shows the stale toast without triggering chapter reload.
     const callsBefore = readSpy.mock.calls.length;

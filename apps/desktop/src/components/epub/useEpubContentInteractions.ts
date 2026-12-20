@@ -6,7 +6,7 @@ import {
   type MutableRefObject,
   type RefObject,
 } from 'react';
-import type { EpubChapterCache } from './epubChapterCache';
+import { epubChapterPrefetchable, type EpubChapterCache } from './epubChapterCache';
 import { engineClient, rewriteEpubResourceUrls } from '../../services/engineClient';
 import type {
   EpubBookInfo,
@@ -135,6 +135,11 @@ export function useEpubContentInteractions({
     const cached = chapterCacheRef.current.map.get(targetSpine);
     if (cached) {
       return show(getParsedChapterDoc(cached), cached);
+    }
+    // A hover peek must not process a whole oversized chapter that neither
+    // cache can retain (EPUB-09); clicking still loads it on user intent.
+    if (trigger === 'hover' && !epubChapterPrefetchable(book?.spine[targetSpine]?.byte_len)) {
+      return true;
     }
     try {
       const targetChapter = await engineClient.epubReadChapter(docId, targetSpine);

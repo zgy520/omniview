@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   EPUB_CHAPTER_CACHE_MAX_CHARS,
   EpubChapterCache,
+  epubChapterPrefetchable,
 } from '../components/epub/epubChapterCache';
 import type { EpubChapterContent } from '../types/engine';
 
@@ -34,5 +35,13 @@ describe('EpubChapterCache', () => {
     cache.set(chapter(99, EPUB_CHAPTER_CACHE_MAX_CHARS + 1));
     expect(cache.has(99)).toBe(false);
     expect(cache.totalSize).toBeLessThanOrEqual(EPUB_CHAPTER_CACHE_MAX_CHARS);
+  });
+
+  it('only prefetches chapters a cache could retain (EPUB-09)', () => {
+    expect(epubChapterPrefetchable(undefined)).toBe(true);
+    expect(epubChapterPrefetchable(1024)).toBe(true);
+    expect(epubChapterPrefetchable(EPUB_CHAPTER_CACHE_MAX_CHARS)).toBe(true);
+    expect(epubChapterPrefetchable(EPUB_CHAPTER_CACHE_MAX_CHARS + 1)).toBe(false);
+    expect(epubChapterPrefetchable(64 * 1024 * 1024)).toBe(false);
   });
 });

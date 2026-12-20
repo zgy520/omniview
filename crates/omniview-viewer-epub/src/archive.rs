@@ -1,6 +1,6 @@
 use chardetng::EncodingDetector;
 use encoding_rs::Encoding;
-use omniview_core::{AppError, ReadSeek, ResourceHandle};
+use omniview_core::{AppError, ByteRangeSpec, CancelToken, ReadSeek, ResourceHandle};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Cursor, Read, Seek};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -297,6 +297,132 @@ impl EpubArchive {
         self.read_entry_arc_with_limit(raw_path, MAX_RESOURCE_ENTRY_BYTES)
     }
 
+    /// Bounded byte-range read of a resource entry (EPUB-09): a large media
+    /// entry is inflated only up to the end of the requested slice and only
+    /// the slice is retained, instead of materializing the whole entry for
+    /// every Range request. Entries small enough for the entry cache take
+    /// the full-read path so later ranges hit the cache.
+    pub fn read_resource_range(
+        &self,
+        raw_path: &str,
+        spec: ByteRangeSpec,
+        cancel: Option<&CancelToken>,
+    ) -> Result<EntryRangeOutcome, AppError> {
+        let normalized = normalize_archive_path(raw_path)
+            .ok_or_else(|| AppError::invalid_uri(&format!("epub path: {raw_path}")))?;
+        let actual_name = self
+            .resolve_entry_name(&normalized)
+            .ok_or_else(|| AppError::file_not_found(&normalized))?;
+        let entry = self
+            .first_index
+            .get(&actual_name)
+            .ok_or_else(|| AppError::file_not_found(&normalized))?;
+        let total = entry.size;
+        if total > MAX_RESOURCE_ENTRY_BYTES {
+            return Err(AppError::corrupted_document(format!(
+                "epub entry {actual_name} exceeds size cap"
+            )));
+        }
+        let Some((start, end)) = resolve_range_bounds(spec, total) else {
+            return Ok(EntryRangeOutcome::Unsatisfiable { total });
+        };
+        let slice = |bytes: &[u8]| {
+            EntryRangeOutcome::Satisfied(EntryRange {
+                bytes: bytes[start as usize..=end as usize].to_vec(),
+                total,
+                start,
+                end,
+            })
+        };
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(&actual_name) {
+                if (hit.len() as u64) == total {
+                    return Ok(slice(&hit));
+                }
+            }
+        }
+        if total <= (ENTRY_CACHE_CAP_BYTES / 2) as u64 {
+            let bytes = self.read_entry_arc_with_limit(raw_path, MAX_RESOURCE_ENTRY_BYTES)?;
+            return Ok(slice(&bytes));
+        }
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(AppError::internal("epub entry range read cancelled"));
+        }
+        let _flight = self.acquire_entry_flight(&actual_name);
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(&actual_name) {
+                if (hit.len() as u64) == total {
+                    return Ok(slice(&hit));
+                }
+            }
+        }
+        let reserved = self.reserve_counted(&actual_name, total)?;
+        let result = self.with_archive(|kind| match kind {
+            ArchiveRef::Memory(z) => {
+                read_zip_entry_range(z, entry.index, &actual_name, start, end, cancel)
+            }
+            ArchiveRef::Stream(z) => {
+                read_zip_entry_range(z, entry.index, &actual_name, start, end, cancel)
+            }
+        });
+        match result {
+            Ok(bytes) => Ok(EntryRangeOutcome::Satisfied(EntryRange {
+                bytes,
+                total,
+                start,
+                end,
+            })),
+            Err(err) => {
+                self.rollback_counted(&actual_name, reserved);
+                Err(err)
+            }
+        }
+    }
+
+    /// Reserves `declared` against the cumulative uncompressed cap before
+    /// inflating, so a zip bomb is rejected without the work. Re-reads of an
+    /// already-counted entry reserve nothing (`Ok(None)`).
+    fn reserve_counted(&self, actual_name: &str, declared: u64) -> Result<Option<u64>, AppError> {
+        let mut counted = self
+            .counted_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if counted.contains(actual_name) {
+            return Ok(None);
+        }
+        let next_total = self
+            .cumulative_unpacked
+            .load(Ordering::Relaxed)
+            .saturating_add(declared);
+        if next_total > self.total_unpacked_cap {
+            return Err(AppError::corrupted_document(
+                "epub total uncompressed size exceeds cap",
+            ));
+        }
+        self.cumulative_unpacked
+            .store(next_total, Ordering::Relaxed);
+        counted.insert(actual_name.to_string());
+        Ok(Some(declared))
+    }
+
+    fn rollback_counted(&self, actual_name: &str, reserved: Option<u64>) {
+        if let Some(declared) = reserved {
+            let mut counted = self
+                .counted_entries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            counted.remove(actual_name);
+            self.cumulative_unpacked.store(
+                self.cumulative_unpacked
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(declared),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
     /// Reads at most `limit` bytes from the start of an entry without inflating the rest, e.g. to
     /// sniff a document's `<html>` / `<body>` attributes. Served from the entry cache when present.
     pub fn read_entry_prefix(&self, raw_path: &str, limit: usize) -> Result<Vec<u8>, AppError> {
@@ -381,51 +507,10 @@ impl EpubArchive {
             }
         }
 
-        // Reserve the declared uncompressed size against the cumulative cap
-        // *before* inflating, so a zip bomb is rejected without the work.
-        // Re-reads of an already-counted entry reserve nothing.
         // Opening already validated this entry. Do not reopen and parse
         // the central directory just to rediscover its declared size.
         let declared = entry.size;
-        let reserved = {
-            let mut counted = self
-                .counted_entries
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            if counted.contains(&actual_name) {
-                None
-            } else {
-                let next_total = self
-                    .cumulative_unpacked
-                    .load(Ordering::Relaxed)
-                    .saturating_add(declared);
-                if next_total > self.total_unpacked_cap {
-                    return Err(AppError::corrupted_document(
-                        "epub total uncompressed size exceeds cap",
-                    ));
-                }
-                self.cumulative_unpacked
-                    .store(next_total, Ordering::Relaxed);
-                counted.insert(actual_name.clone());
-                Some(declared)
-            }
-        };
-        let rollback = |archive: &Self| {
-            if let Some(declared) = reserved {
-                let mut counted = archive
-                    .counted_entries
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                counted.remove(&actual_name);
-                archive.cumulative_unpacked.store(
-                    archive
-                        .cumulative_unpacked
-                        .load(Ordering::Relaxed)
-                        .saturating_sub(declared),
-                    Ordering::Relaxed,
-                );
-            }
-        };
+        let reserved = self.reserve_counted(&actual_name, declared)?;
 
         let bytes = match self.with_archive(|kind| match kind {
             ArchiveRef::Memory(z) => read_zip_entry(z, entry.index, &actual_name, max_bytes),
@@ -433,7 +518,7 @@ impl EpubArchive {
         }) {
             Ok(bytes) => bytes,
             Err(err) => {
-                rollback(self);
+                self.rollback_counted(&actual_name, reserved);
                 return Err(err);
             }
         };
@@ -571,6 +656,98 @@ fn read_zip_entry_prefix<R: Read + Seek>(
         .take(limit as u64)
         .read_to_end(&mut out)
         .map_err(|e| AppError::corrupted_document(format!("read zip entry {name}: {e}")))?;
+    Ok(out)
+}
+
+/// One satisfied entry byte range (inclusive bounds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryRange {
+    pub bytes: Vec<u8>,
+    pub total: u64,
+    pub start: u64,
+    pub end: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryRangeOutcome {
+    Satisfied(EntryRange),
+    Unsatisfiable { total: u64 },
+}
+
+/// Inclusive `(start, end)` for `spec` against `total`, or `None` when the
+/// range cannot be satisfied (empty entry, start past the end, end before
+/// start, zero suffix).
+fn resolve_range_bounds(spec: ByteRangeSpec, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
+    match spec {
+        ByteRangeSpec::From { start, end } => {
+            if start >= total {
+                return None;
+            }
+            let end = end.unwrap_or(total - 1).min(total - 1);
+            (end >= start).then_some((start, end))
+        }
+        ByteRangeSpec::Suffix(n) => {
+            if n == 0 {
+                return None;
+            }
+            Some((total - n.min(total), total - 1))
+        }
+    }
+}
+
+/// Inflates `entry` only as far as `end`, discarding bytes before `start`
+/// and retaining exactly `[start, end]`. Deflate has no random access, so
+/// the prefix is still inflated — but neither retained nor copied, and
+/// nothing past `end` is inflated at all.
+fn read_zip_entry_range<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    index: usize,
+    name: &str,
+    start: u64,
+    end: u64,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<u8>, AppError> {
+    let entry = archive
+        .by_index(index)
+        .map_err(|_| AppError::file_not_found(name))?;
+    if entry.name() != name {
+        return Err(AppError::resource_status_error("source_changed", true));
+    }
+    let want = (end - start + 1) as usize;
+    let mut out = Vec::with_capacity(want.min(4 * 1024 * 1024));
+    let mut limited = entry.take(end + 1);
+    let mut buf = [0u8; 64 * 1024];
+    let mut pos: u64 = 0;
+    loop {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(AppError::internal("epub entry range read cancelled"));
+        }
+        let n = limited
+            .read(&mut buf)
+            .map_err(|e| AppError::corrupted_document(format!("read zip entry {name}: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        let chunk_start = pos;
+        pos += n as u64;
+        if pos <= start {
+            continue;
+        }
+        let from = start.saturating_sub(chunk_start) as usize;
+        out.extend_from_slice(&buf[from..n]);
+        if out.len() >= want {
+            break;
+        }
+    }
+    if out.len() != want {
+        // Declared size promised bytes the entry does not contain.
+        return Err(AppError::corrupted_document(format!(
+            "epub entry {name} shorter than declared size"
+        )));
+    }
     Ok(out)
 }
 
@@ -1122,5 +1299,212 @@ mod tests {
         assert_eq!(archive.read_entry("Text/ch1.xhtml").unwrap(), b"<p>one</p>");
         let err = archive.read_entry("Text/ch2.xhtml").unwrap_err();
         assert_eq!(err.params["reason"], "source_changed");
+    }
+
+    #[test]
+    fn range_bounds_resolve_against_total() {
+        use ByteRangeSpec::{From, Suffix};
+        assert_eq!(
+            resolve_range_bounds(
+                From {
+                    start: 0,
+                    end: Some(9)
+                },
+                100
+            ),
+            Some((0, 9))
+        );
+        assert_eq!(
+            resolve_range_bounds(
+                From {
+                    start: 90,
+                    end: None
+                },
+                100
+            ),
+            Some((90, 99))
+        );
+        assert_eq!(
+            resolve_range_bounds(
+                From {
+                    start: 90,
+                    end: Some(500)
+                },
+                100
+            ),
+            Some((90, 99))
+        );
+        assert_eq!(resolve_range_bounds(Suffix(10), 100), Some((90, 99)));
+        assert_eq!(resolve_range_bounds(Suffix(500), 100), Some((0, 99)));
+        assert_eq!(
+            resolve_range_bounds(
+                From {
+                    start: 100,
+                    end: None
+                },
+                100
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_range_bounds(
+                From {
+                    start: 50,
+                    end: Some(40)
+                },
+                100
+            ),
+            None
+        );
+        assert_eq!(resolve_range_bounds(Suffix(0), 100), None);
+        assert_eq!(resolve_range_bounds(Suffix(1), 0), None);
+    }
+
+    #[test]
+    fn range_reads_slice_large_entries_without_caching_them() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        struct MemHandle(Vec<u8>);
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+
+        // 10 MiB patterned media: above the 8 MiB entry-cache ceiling, so
+        // ranges take the streaming path; 1 KiB note takes the cached path.
+        let media: Vec<u8> = (0..10 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            w.start_file("Audio/book.mp3", opts).unwrap();
+            w.write_all(&media).unwrap();
+            w.start_file("Text/note.txt", opts).unwrap();
+            w.write_all(&vec![b'x'; 1024]).unwrap();
+            w.finish().unwrap();
+        }
+        let archive = EpubArchive::open(Arc::new(MemHandle(buf))).unwrap();
+        let cancel = CancelToken::new();
+        let satisfied = |outcome: EntryRangeOutcome| match outcome {
+            EntryRangeOutcome::Satisfied(range) => range,
+            other => panic!("expected satisfied range, got {other:?}"),
+        };
+
+        let head = satisfied(
+            archive
+                .read_resource_range(
+                    "Audio/book.mp3",
+                    ByteRangeSpec::From {
+                        start: 0,
+                        end: Some(99),
+                    },
+                    Some(&cancel),
+                )
+                .unwrap(),
+        );
+        assert_eq!(head.bytes, media[..100]);
+        assert_eq!(head.total, media.len() as u64);
+
+        let mid = satisfied(
+            archive
+                .read_resource_range(
+                    "Audio/book.mp3",
+                    ByteRangeSpec::From {
+                        start: 5 * 1024 * 1024,
+                        end: Some(5 * 1024 * 1024 + 999),
+                    },
+                    Some(&cancel),
+                )
+                .unwrap(),
+        );
+        assert_eq!(mid.bytes, media[5 * 1024 * 1024..5 * 1024 * 1024 + 1000]);
+
+        let tail = satisfied(
+            archive
+                .read_resource_range("Audio/book.mp3", ByteRangeSpec::Suffix(64), Some(&cancel))
+                .unwrap(),
+        );
+        assert_eq!(tail.bytes, media[media.len() - 64..]);
+        assert_eq!(tail.end, media.len() as u64 - 1);
+
+        // Unsatisfiable ranges report the total for a 416 response.
+        assert_eq!(
+            archive
+                .read_resource_range(
+                    "Audio/book.mp3",
+                    ByteRangeSpec::From {
+                        start: media.len() as u64,
+                        end: None
+                    },
+                    Some(&cancel),
+                )
+                .unwrap(),
+            EntryRangeOutcome::Unsatisfiable {
+                total: media.len() as u64
+            }
+        );
+
+        // The large entry was counted once against the cumulative cap and
+        // never retained in the entry cache.
+        assert_eq!(
+            archive.cumulative_unpacked.load(Ordering::Relaxed),
+            media.len() as u64
+        );
+        assert!(!archive
+            .cache
+            .lock()
+            .unwrap()
+            .map
+            .contains_key("Audio/book.mp3"));
+
+        // A pre-cancelled token aborts before inflating.
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(archive
+            .read_resource_range(
+                "Audio/book.mp3",
+                ByteRangeSpec::From {
+                    start: 0,
+                    end: Some(9)
+                },
+                Some(&cancelled),
+            )
+            .is_err());
+
+        // Small entries populate the entry cache through the range path.
+        let note = satisfied(
+            archive
+                .read_resource_range(
+                    "Text/note.txt",
+                    ByteRangeSpec::From {
+                        start: 10,
+                        end: Some(19),
+                    },
+                    Some(&cancel),
+                )
+                .unwrap(),
+        );
+        assert_eq!(note.bytes, vec![b'x'; 10]);
+        assert!(archive
+            .cache
+            .lock()
+            .unwrap()
+            .map
+            .contains_key("Text/note.txt"));
     }
 }

@@ -1,5 +1,5 @@
 use super::OmniViewEngine;
-use omniview_core::{AppError, AssetPayload};
+use omniview_core::{AppError, AssetPayload, AssetRangeOutcome, ByteRangeSpec};
 
 /// Parses an `omniview-asset://` path into `(expected_viewer_kind, doc_id, sub_path)`.
 /// Format-agnostic: the kernel never parses format-specific sub-paths or query parameters.
@@ -103,6 +103,28 @@ impl OmniViewEngine {
             provider.read_asset(&internal_path, query, &ctx)
         })();
         Some(res)
+    }
+
+    /// Bounded byte-range variant of [`OmniViewEngine::read_epub_asset_path`]
+    /// for media seeking (EPUB-09). Outer `None`: not an EPUB route. Inner
+    /// `None`: the session does not serve this asset by range; the shell
+    /// falls back to the full read and slices.
+    pub fn read_epub_asset_range(
+        &self,
+        path: &str,
+        query: Option<&str>,
+        range: ByteRangeSpec,
+    ) -> Option<Option<Result<AssetRangeOutcome, AppError>>> {
+        let (doc_id, internal_path) = parse_epub_resource_route(path)?;
+        let call = match self.begin_doc_call(doc_id, 0, Some("epub")) {
+            Ok(call) => call,
+            Err(err) => return Some(Some(Err(err))),
+        };
+        let Some(provider) = call.session.as_asset_provider() else {
+            return Some(Some(Err(AppError::unsupported_format())));
+        };
+        let ctx = self.invoke_context(doc_id, &call.uri, 0, call.cancel);
+        Some(provider.read_asset_range(&internal_path, query, range, &ctx))
     }
 }
 

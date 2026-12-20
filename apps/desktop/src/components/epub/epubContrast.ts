@@ -89,20 +89,63 @@ function clampColorForBackground(
   return `rgb(${best[0]}, ${best[1]}, ${best[2]})`;
 }
 
-function effectiveBackgroundLum(el: HTMLElement, defaultLum: number, view: Window): number {
+/**
+ * Effective background luminance with per-pass memoization (EPUB-09):
+ * siblings share ancestors, so walking to the first opaque background
+ * once per element instead of once per text node removes most
+ * `getComputedStyle` calls on large chapters. The cache is only valid
+ * while backgrounds are not being mutated (pass 2 changes colors only).
+ */
+function effectiveBackgroundLum(
+  el: HTMLElement,
+  defaultLum: number,
+  view: Window,
+  cache: Map<HTMLElement, number>,
+): number {
+  const chain: HTMLElement[] = [];
   let cur: HTMLElement | null = el;
+  let lum: number | undefined;
   while (cur) {
+    const hit = cache.get(cur);
+    if (hit !== undefined) {
+      lum = hit;
+      break;
+    }
+    chain.push(cur);
     const bg = parseRgb(view.getComputedStyle(cur).backgroundColor);
     if (bg && bg[3] >= 0.2) {
-      return relativeLuminance(bg[0], bg[1], bg[2]);
+      lum = relativeLuminance(bg[0], bg[1], bg[2]);
+      break;
     }
     cur = cur.parentElement;
   }
-  return defaultLum;
+  if (lum === undefined) lum = defaultLum;
+  for (const node of chain) cache.set(node, lum);
+  return lum;
 }
 
 const CONTRAST_SELECTOR =
   'p, li, td, th, dt, dd, span, a, strong, em, b, i, pre, code, blockquote, figcaption, caption, h1, h2, h3, h4, h5, h6, div, aside, section';
+
+/** Hard cap on elements the contrast guard inspects per chapter. */
+export const EPUB_CONTRAST_NODE_CAP = 3000;
+
+/**
+ * First `EPUB_CONTRAST_NODE_CAP` matching elements in document order.
+ * Walks and stops at the cap instead of materializing every match in a
+ * huge chapter only to slice the list down (EPUB-09).
+ */
+export function collectContrastNodes(root: HTMLElement): HTMLElement[] {
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  const nodes: HTMLElement[] = [];
+  let node = walker.nextNode();
+  while (node && nodes.length < EPUB_CONTRAST_NODE_CAP) {
+    const el = node as HTMLElement;
+    if (el.matches(CONTRAST_SELECTOR)) nodes.push(el);
+    node = walker.nextNode();
+  }
+  return nodes;
+}
 
 /**
  * Restores any previous inline theme overrides and clamps unreadable low-contrast publisher
@@ -145,7 +188,7 @@ export function applyEpubThemeContrastGuard(
   const defaultBgLum = relativeLuminance(fallbackBg[0], fallbackBg[1], fallbackBg[2]);
   const isDarkTheme = theme === 'dark';
 
-  const nodes = Array.from(root.querySelectorAll<HTMLElement>(CONTRAST_SELECTOR)).slice(0, 3000);
+  const nodes = collectContrastNodes(root);
 
   // Pass 1: soften blinding bright publisher callout boxes in Dark theme before fg checks.
   if (isDarkTheme && styleMode === 'publisher') {
@@ -167,13 +210,14 @@ export function applyEpubThemeContrastGuard(
 
   // Pass 2: enforce WCAG AA minimum contrast (>= 4.5) on foreground text nodes.
   const minContrast = 4.55;
+  const bgLumCache = new Map<HTMLElement, number>();
   for (const el of nodes) {
     if (el.closest('mark, button, .ov-epub-code-toolbar, svg, math')) continue;
     const cs = view.getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden') continue;
     const fg = parseRgb(cs.color);
     if (!fg || fg[3] < 0.15) continue;
-    const bgLum = effectiveBackgroundLum(el, defaultBgLum, view);
+    const bgLum = effectiveBackgroundLum(el, defaultBgLum, view, bgLumCache);
     const fgLum = relativeLuminance(fg[0], fg[1], fg[2]);
     if (contrastRatio(fgLum, bgLum) >= minContrast) continue;
 

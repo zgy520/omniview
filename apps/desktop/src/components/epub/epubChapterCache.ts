@@ -11,6 +11,17 @@ export function epubChapterCacheSize(chapter: EpubChapterContent): number {
   return chapter.html.length + chapter.css.length;
 }
 
+/**
+ * Whether speculatively prefetching a chapter can possibly pay off
+ * (EPUB-09): a chapter whose raw XHTML already exceeds the cache budget
+ * will never be retained (processed HTML+CSS is larger still, and the
+ * backend chapter cache has the same ceiling), so prefetching it is pure
+ * contention with the visible chapter. Unknown sizes stay prefetchable.
+ */
+export function epubChapterPrefetchable(byteLen: number | undefined): boolean {
+  return byteLen === undefined || byteLen <= EPUB_CHAPTER_CACHE_MAX_CHARS;
+}
+
 export class EpubChapterCache {
   private map = new Map<number, EpubChapterContent>();
   private totalChars = 0;

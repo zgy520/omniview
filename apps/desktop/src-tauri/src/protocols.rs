@@ -1,6 +1,6 @@
 use crate::remote_image::{ensure_remote_image_doc, fetch_allowed_remote_image};
 use crate::state::AppState;
-use omniview_core::{exposed_asset_error, AppError};
+use omniview_core::{exposed_asset_error, AppError, AssetRangeOutcome, ByteRangeSpec};
 use std::sync::Arc;
 use tauri::{http::Response, Manager, UriSchemeContext, UriSchemeResponder};
 
@@ -158,6 +158,28 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     });
 }
 
+/// Parses a `Range` header into a spec without knowing the asset length,
+/// so the engine can serve the slice without materializing the whole asset
+/// (EPUB-09). Multi-range falls back to the first range, as before.
+fn parse_byte_range_spec(header_val: &str) -> Option<ByteRangeSpec> {
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (start_str, end_str) = first.split_once('-')?;
+    let start_s = start_str.trim();
+    let end_s = end_str.trim();
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        return (suffix > 0).then_some(ByteRangeSpec::Suffix(suffix));
+    }
+    let start: u64 = start_s.parse().ok()?;
+    let end = if end_s.is_empty() {
+        None
+    } else {
+        Some(end_s.parse::<u64>().ok()?)
+    };
+    Some(ByteRangeSpec::From { start, end })
+}
+
 fn parse_byte_range(header_val: &str, total_len: usize) -> Option<(usize, usize)> {
     if total_len == 0 {
         return None;
@@ -218,6 +240,48 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
     let engine = Arc::clone(&ctx.app_handle().state::<AppState>().engine);
     tauri::async_runtime::spawn_blocking(move || {
         let cache_control = epub_cache_control(query.as_deref());
+        // Bounded range path (EPUB-09): large media entries are inflated
+        // only up to the requested slice. `None` (chapter parts, obfuscated
+        // fonts, unparseable header) falls through to the full read below.
+        if let Some(spec) = range_header.as_deref().and_then(parse_byte_range_spec) {
+            match engine.read_epub_asset_range(&path, query.as_deref(), spec) {
+                Some(Some(Ok(AssetRangeOutcome::Satisfied(range)))) => {
+                    let resp = Response::builder()
+                        .status(206)
+                        .header("Content-Type", range.mime)
+                        .header("Accept-Ranges", "bytes")
+                        .header(
+                            "Content-Range",
+                            format!("bytes {}-{}/{}", range.start, range.end, range.total),
+                        )
+                        .header("Content-Length", range.bytes.len().to_string())
+                        .header("Access-Control-Allow-Origin", "*")
+                        .header(
+                            "Content-Security-Policy",
+                            "default-src 'none'; script-src 'none';",
+                        )
+                        .header("Cache-Control", cache_control)
+                        .body(range.bytes.to_vec())
+                        .unwrap_or_else(|_| Response::new(Vec::new()));
+                    responder.respond(resp);
+                    return;
+                }
+                Some(Some(Ok(AssetRangeOutcome::Unsatisfiable { total }))) => {
+                    let resp = Response::builder()
+                        .status(416)
+                        .header("Content-Range", format!("bytes */{total}"))
+                        .body(Vec::new())
+                        .unwrap_or_else(|_| Response::new(Vec::new()));
+                    responder.respond(resp);
+                    return;
+                }
+                Some(Some(Err(err))) => {
+                    responder.respond(asset_error_response(&err));
+                    return;
+                }
+                Some(None) | None => {}
+            }
+        }
         let resp = match engine.read_epub_asset_path(&path, query.as_deref()) {
             Some(Ok(asset)) => {
                 let total = asset.bytes.len();
@@ -272,9 +336,9 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
 mod tests {
     use super::{
         asset_cache_control, asset_error_response, epub_cache_control, is_internal_only_asset_path,
-        parse_byte_range, parse_remote_image_query, svg_asset_csp,
+        parse_byte_range, parse_byte_range_spec, parse_remote_image_query, svg_asset_csp,
     };
-    use omniview_core::AppError;
+    use omniview_core::{AppError, ByteRangeSpec};
 
     #[test]
     fn blocks_internal_pdf_print_and_attachment_protocol_routes() {
@@ -392,6 +456,39 @@ mod tests {
         assert_eq!(parse_byte_range("bytes=-200", 1000), Some((800, 999)));
         assert_eq!(parse_byte_range("bytes=1000-1200", 1000), None);
         assert_eq!(parse_byte_range("bytes=500-200", 1000), None);
+    }
+
+    #[test]
+    fn parses_byte_range_specs_without_total_length() {
+        assert_eq!(
+            parse_byte_range_spec("bytes=0-99"),
+            Some(ByteRangeSpec::From {
+                start: 0,
+                end: Some(99)
+            })
+        );
+        assert_eq!(
+            parse_byte_range_spec("bytes=500-"),
+            Some(ByteRangeSpec::From {
+                start: 500,
+                end: None
+            })
+        );
+        assert_eq!(
+            parse_byte_range_spec("bytes=-200"),
+            Some(ByteRangeSpec::Suffix(200))
+        );
+        // Multi-range keeps the first range, matching the slicing fallback.
+        assert_eq!(
+            parse_byte_range_spec("bytes=0-9,20-29"),
+            Some(ByteRangeSpec::From {
+                start: 0,
+                end: Some(9)
+            })
+        );
+        assert_eq!(parse_byte_range_spec("bytes=-0"), None);
+        assert_eq!(parse_byte_range_spec("items=0-9"), None);
+        assert_eq!(parse_byte_range_spec("bytes=abc-def"), None);
     }
 
     #[test]

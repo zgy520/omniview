@@ -363,6 +363,38 @@ pub trait DocumentProvider: Send + Sync {
     }
 }
 
+/// A single HTTP byte-range request against an asset, before the asset's
+/// total length is known to the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteRangeSpec {
+    /// `bytes=start-` or `bytes=start-end` (end inclusive).
+    From { start: u64, end: Option<u64> },
+    /// `bytes=-n`: the last `n` bytes.
+    Suffix(u64),
+}
+
+/// One satisfied byte range: exactly the requested slice, never the whole
+/// asset materialized just to be cut down by the shell.
+#[derive(Debug, Clone)]
+pub struct AssetRangePayload {
+    pub bytes: Arc<[u8]>,
+    pub mime: &'static str,
+    /// Total asset length the range was taken from.
+    pub total: u64,
+    /// Inclusive slice bounds within the asset.
+    pub start: u64,
+    pub end: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum AssetRangeOutcome {
+    Satisfied(AssetRangePayload),
+    /// The range cannot be satisfied; carries the total for `Content-Range: bytes */total`.
+    Unsatisfiable {
+        total: u64,
+    },
+}
+
 /// Capability facet for serving binary assets (images, rendered PDF pages, Office media, EPUB resources).
 pub trait AssetProvider: Send + Sync {
     fn read_asset(
@@ -371,6 +403,21 @@ pub trait AssetProvider: Send + Sync {
         query: Option<&str>,
         ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError>;
+
+    /// Bounded byte-range read for large seekable assets (EPUB media).
+    /// `None` means "not supported here": the shell falls back to
+    /// [`AssetProvider::read_asset`] and slices. Implementations must not
+    /// materialize materially more than the requested slice for assets
+    /// above their cache budget, and must honour `ctx.cancel`.
+    fn read_asset_range(
+        &self,
+        _sub_path: &str,
+        _query: Option<&str>,
+        _range: ByteRangeSpec,
+        _ctx: &InvokeContext<'_>,
+    ) -> Option<Result<AssetRangeOutcome, AppError>> {
+        None
+    }
 }
 
 pub trait DocumentSession: Send + Sync {

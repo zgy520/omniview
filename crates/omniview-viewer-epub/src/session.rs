@@ -1,4 +1,6 @@
-use crate::archive::{decode_text_bytes, mime_for_path, normalize_archive_path, EpubArchive};
+use crate::archive::{
+    decode_text_bytes, mime_for_path, normalize_archive_path, EntryRangeOutcome, EpubArchive,
+};
 use crate::cfi::{
     format_standard_cfi_for_block_offset, legacy_block_exists_in_chapter, parse_epub_cfi_v2,
     resolve_standard_cfi_in_chapter, utf16_offset_to_byte_index, CfiKind,
@@ -15,9 +17,9 @@ use crate::smil::{
 };
 use crate::writing_mode::{detect_layout_hints, EpubLayoutHints};
 use omniview_core::{
-    AnchorCoordinate, AppError, AssetPayload, AssetProvider, BookmarkPreview, CancelToken,
-    DocumentCapabilities, DocumentMetadata, DocumentSession, InvokeContext, OutlineNode,
-    ResourceHandle, TextChunk,
+    AnchorCoordinate, AppError, AssetPayload, AssetProvider, AssetRangeOutcome, AssetRangePayload,
+    BookmarkPreview, ByteRangeSpec, CancelToken, DocumentCapabilities, DocumentMetadata,
+    DocumentSession, InvokeContext, OutlineNode, ResourceHandle, TextChunk,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -1069,6 +1071,46 @@ impl EpubViewerSession {
         Ok((bytes, mime))
     }
 
+    /// Bounded byte-range read of a package resource (EPUB-09). `Ok(None)`
+    /// for obfuscated fonts: their bytes only exist after whole-font
+    /// deobfuscation, so the shell falls back to the full read and slices.
+    pub fn read_resource_range(
+        &self,
+        internal_path: &str,
+        spec: ByteRangeSpec,
+        cancel: &CancelToken,
+    ) -> Result<Option<AssetRangeOutcome>, AppError> {
+        let normalized = normalize_archive_path(internal_path)
+            .ok_or_else(|| AppError::invalid_uri(&format!("epub resource: {internal_path}")))?;
+        if self
+            .package
+            .font_obfuscation
+            .contains_key(&normalized.to_ascii_lowercase())
+        {
+            return Ok(None);
+        }
+        let mime = mime_for_path(&normalized);
+        Ok(Some(
+            match self
+                .archive
+                .read_resource_range(&normalized, spec, Some(cancel))?
+            {
+                EntryRangeOutcome::Satisfied(range) => {
+                    AssetRangeOutcome::Satisfied(AssetRangePayload {
+                        bytes: Arc::from(range.bytes.into_boxed_slice()),
+                        mime,
+                        total: range.total,
+                        start: range.start,
+                        end: range.end,
+                    })
+                }
+                EntryRangeOutcome::Unsatisfiable { total } => {
+                    AssetRangeOutcome::Unsatisfiable { total }
+                }
+            },
+        ))
+    }
+
     /// Spine index of the chapter at `internal_path` (archive path, case-insensitive).
     pub fn spine_index_for_path(&self, internal_path: &str) -> Option<usize> {
         let normalized = normalize_archive_path(internal_path)?.to_ascii_lowercase();
@@ -1168,6 +1210,28 @@ impl AssetProvider for EpubViewerSession {
         }
         let (bytes, mime) = self.read_resource_arc(internal_path)?;
         Ok(AssetPayload::from_arc(bytes, mime))
+    }
+
+    fn read_asset_range(
+        &self,
+        sub_path: &str,
+        query: Option<&str>,
+        range: ByteRangeSpec,
+        ctx: &InvokeContext<'_>,
+    ) -> Option<Result<AssetRangeOutcome, AppError>> {
+        // Chapter parts are already cache-served slices of processed text;
+        // only plain package resources (media) take the range path.
+        match parse_chapter_part(query) {
+            Ok(Some(_)) => return None,
+            Ok(None) => {}
+            Err(err) => return Some(Err(err)),
+        }
+        let internal_path = sub_path.trim_start_matches('/');
+        match self.read_resource_range(internal_path, range, &ctx.cancel) {
+            Ok(Some(outcome)) => Some(Ok(outcome)),
+            Ok(None) => None,
+            Err(err) => Some(Err(err)),
+        }
     }
 }
 
@@ -1423,7 +1487,8 @@ impl DocumentSession for EpubViewerSession {
 #[cfg(test)]
 mod tests {
     use super::{
-        extract_heading_title, parse_chapter_part, Arc, CancelToken, ChapterPart, EpubViewerSession,
+        extract_heading_title, parse_chapter_part, Arc, AssetRangeOutcome, ByteRangeSpec,
+        CancelToken, ChapterPart, EpubViewerSession,
     };
 
     #[test]
@@ -1941,6 +2006,55 @@ mod tests {
         let (f2, _) = session.read_resource_arc("OEBPS/fonts/book.woff2").unwrap();
         assert_eq!(f1.as_ref(), raw_font.as_slice());
         assert!(std::sync::Arc::ptr_eq(&f1, &f2));
+
+        // Obfuscated fonts decline the range path (EPUB-09): the shell
+        // falls back to the full deobfuscated read and slices.
+        let cancel = CancelToken::new();
+        assert!(session
+            .read_resource_range(
+                "OEBPS/fonts/book.woff2",
+                ByteRangeSpec::From {
+                    start: 0,
+                    end: Some(9)
+                },
+                &cancel,
+            )
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn resource_range_serves_media_slices() {
+        let audio: Vec<u8> = (0..4096).map(|i| (i % 253) as u8).collect();
+        let handle = build_mem_epub(&[
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "OEBPS/content.opf",
+                br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Media</dc:title></metadata><manifest><item id="c0" href="c0.xhtml" media-type="application/xhtml+xml"/><item id="a0" href="audio.mp3" media-type="audio/mpeg"/></manifest><spine><itemref idref="c0"/></spine></package>"#,
+            ),
+            (
+                "OEBPS/c0.xhtml",
+                br#"<html><body><p>chapter</p></body></html>"#,
+            ),
+            ("OEBPS/audio.mp3", &audio),
+        ]);
+        let session = EpubViewerSession::open(handle).unwrap();
+        let cancel = CancelToken::new();
+        let outcome = session
+            .read_resource_range("OEBPS/audio.mp3", ByteRangeSpec::Suffix(16), &cancel)
+            .unwrap()
+            .expect("plain media takes the range path");
+        match outcome {
+            AssetRangeOutcome::Satisfied(range) => {
+                assert_eq!(range.bytes.as_ref(), &audio[audio.len() - 16..]);
+                assert_eq!(range.total, audio.len() as u64);
+                assert_eq!(range.mime, "audio/mpeg");
+            }
+            other => panic!("expected satisfied range, got {other:?}"),
+        }
     }
 
     #[test]

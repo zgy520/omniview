@@ -17,11 +17,12 @@ pub use collation::{
     CollationKind, CollationService, FallbackCollator, ResolvedCollator, TextCollator,
 };
 pub use document::{
-    AdSlotConfig, AssetPayload, AssetProvider, BookmarkPreview, DirChild, DirScan,
-    DocumentCapabilities, DocumentMetadata, DocumentProvider, DocumentSession, EditableDocument,
-    EntitlementStatus, EntitlementTier, ExportableDocument, InvokeContext, LiveResourceStat,
-    MemoryPressure, OpenRequest, OutlineNode, PluginResolver, ProviderInvokeContext, ReadSeek,
-    ResourceHandle, ResourceKind, TextChunk, VfsAccessor, VfsEntry, VfsProvider, VfsWriter,
+    AdSlotConfig, AssetPayload, AssetProvider, AssetRangeOutcome, AssetRangePayload,
+    BookmarkPreview, ByteRangeSpec, DirChild, DirScan, DocumentCapabilities, DocumentMetadata,
+    DocumentProvider, DocumentSession, EditableDocument, EntitlementStatus, EntitlementTier,
+    ExportableDocument, InvokeContext, LiveResourceStat, MemoryPressure, OpenRequest, OutlineNode,
+    PluginResolver, ProviderInvokeContext, ReadSeek, ResourceHandle, ResourceKind, TextChunk,
+    VfsAccessor, VfsEntry, VfsProvider, VfsWriter,
 };
 pub use domain_event::{DomainEvent, DomainEventSubscriber};
 pub use error::{AppError, ErrorCode};
