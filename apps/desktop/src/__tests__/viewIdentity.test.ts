@@ -90,15 +90,18 @@ describe('viewIdentity (WS-05 / ADR-012)', () => {
     expect(resolveDocIdForView(useAppStore.getState().viewBindings, initial.viewId)).toBeNull();
   });
 
-  it('never discards a retained session or closes a duplicate restore candidate twice', () => {
+  it('keeps a distinct duplicate restore candidate as a second instance, listed once', () => {
     const store = useAppStore.getState();
     const live = makeDoc(10, 'file:///D:/docs/live.txt');
     const extra = makeDoc(11, live.uri);
     const dormant = makeDoc(-1, 'file:///D:/docs/sleep.txt');
     store.openTab(live);
     const originalView = useAppStore.getState().activeViewId;
+    // WS-04: extra is a second instance of the same URI (distinct doc_id),
+    // so it is kept, not discarded; exact repeats still collapse to one tab.
     const discard = store.restoreSessionTabs([live, live, extra, extra, dormant], 11, [-1]);
-    expect(discard).toEqual([11]);
+    expect(discard).toEqual([]);
+    expect(useAppStore.getState().tabs.map((t) => t.doc_id)).toEqual([10, 11, -1]);
     expect(useAppStore.getState().activeViewId).toBe(originalView);
     const sleeping = useAppStore.getState().viewBindings[-1];
     expect(store.replaceTab(-1, makeDoc(12, dormant.uri))).toBe(true);

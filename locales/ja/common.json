@@ -40,7 +40,10 @@
     "window_close": "閉じる",
     "zen_exit": "集中モード終了 (F11 / Esc)",
     "zen_mode": "禅モード",
-    "detach_tab_to_window": "新しいウィンドウに移動"
+    "detach_tab_to_window": "新しいウィンドウに移動",
+    "duplicate_tab": "タブを複製",
+    "duplicate_in_split": "現在のドキュメントを分割表示で二重に開く",
+    "duplicate_instance": "同じファイルのインスタンス {index}"
   },
   "toolbar": {
     "open_file": "ファイルを開く",

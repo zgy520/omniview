@@ -36,16 +36,48 @@ export function resolveThemePreference(pref: ThemePreference): ThemeId {
   return pref === 'system' ? resolveSystemTheme() : pref;
 }
 
-function partitionPinnedTabs(tabs: DocOpenResponse[], pinnedUris: string[]): DocOpenResponse[] {
-  if (pinnedUris.length === 0) return tabs;
-  const pinnedSet = new Set(pinnedUris);
+function partitionPinnedTabs(tabs: DocOpenResponse[], pinnedDocIds: number[]): DocOpenResponse[] {
+  if (pinnedDocIds.length === 0) return tabs;
+  const pinnedSet = new Set(pinnedDocIds);
   const pinned: DocOpenResponse[] = [];
   const regular: DocOpenResponse[] = [];
   for (const tab of tabs) {
-    if (pinnedSet.has(tab.uri)) pinned.push(tab);
+    if (pinnedSet.has(tab.doc_id)) pinned.push(tab);
     else regular.push(tab);
   }
   return [...pinned, ...regular];
+}
+
+/** Derived `pinnedUris` for the `workspace_session` snapshot: one entry per
+ *  pinned instance (WS-04), so a repeated URI records how many instances of
+ *  that file were pinned. Restoring maps each occurrence to the next
+ *  still-unpinned instance of the URI (see `setPinnedUris`). */
+function derivePinnedUris(tabs: DocOpenResponse[], pinnedDocIds: number[]): string[] {
+  const pinnedSet = new Set(pinnedDocIds);
+  return tabs.filter((tab) => pinnedSet.has(tab.doc_id)).map((tab) => tab.uri);
+}
+
+/** 1-based instance number when the same URI is open more than once, else null. */
+export function duplicateInstanceIndex(
+  tabs: readonly { doc_id: number; uri: string }[],
+  docId: number,
+): number | null {
+  const target = tabs.find((tab) => tab.doc_id === docId);
+  if (!target) return null;
+  const sameUri = tabs.filter((tab) => tab.uri === target.uri);
+  if (sameUri.length < 2) return null;
+  return sameUri.findIndex((tab) => tab.doc_id === docId) + 1;
+}
+
+/** One closed tab, restorable with its own view state (WS-04 / ADR-008 #24).
+ *  `wasDuplicate` marks an instance closed while another instance of the same
+ *  URI stayed open, so reopening must not be deduplicated into that instance. */
+export interface ClosedTabEntry {
+  uri: string;
+  viewState: Record<string, unknown> | null;
+  anchor: AnchorCoordinate | null;
+  zoomScale: number;
+  wasDuplicate: boolean;
 }
 
 let nextDormantDocId = -1;
@@ -181,7 +213,13 @@ export interface AppState {
   wakeErrors: Record<number, AppErrorPayload>;
   zenMode: boolean;
   alwaysOnTop: boolean;
+  /** Pinned tab instances by doc_id (WS-04: same-URI instances pin independently). */
+  pinnedDocIds: number[];
+  /** Derived from `pinnedDocIds` (one entry per pinned instance) for snapshots. */
   pinnedUris: string[];
+  /** Closed-tab history, most recent last, capped at 20 (WS-04). */
+  closedTabs: ClosedTabEntry[];
+  /** Derived URIs of `closedTabs`, kept for count/compat consumers. */
   closedTabUris: string[];
   trayHibernated: boolean;
   hibernatedDocIds: number[];
@@ -196,10 +234,10 @@ export interface AppState {
   setZenMode: (enabled: boolean) => void;
   setAlwaysOnTop: (enabled: boolean) => void;
   setPinnedUris: (uris: string[]) => void;
-  togglePinTab: (uri: string) => void;
-  pushClosedTabUri: (uri: string) => void;
-  popClosedTabUri: (openUris?: Set<string>) => string | null;
-  clearClosedTabUris: () => void;
+  togglePinTab: (docId: number) => void;
+  pushClosedTab: (entry: ClosedTabEntry) => void;
+  popClosedTab: () => ClosedTabEntry | null;
+  clearClosedTabs: () => void;
   setTrayHibernated: (hibernated: boolean) => void;
   markDocHibernated: (docId: number) => void;
   clearDocHibernated: (docId: number) => void;
@@ -221,7 +259,17 @@ export interface AppState {
   dismissShellError: (id: number) => void;
   clearShellErrorsForUri: (uri: string) => void;
   setWakeError: (docId: number, err: AppErrorPayload | null) => void;
-  openTab: (doc: DocOpenResponse, options?: { activate?: boolean; viewId?: string }) => boolean;
+  openTab: (
+    doc: DocOpenResponse,
+    options?: {
+      activate?: boolean;
+      viewId?: string;
+      /** WS-04: insert even when another instance of the same URI is open. */
+      allowDuplicate?: boolean;
+      /** WS-04: show the new instance in the secondary split pane. */
+      openInSecondary?: boolean;
+    },
+  ) => boolean;
   appendDormantTabs: (dormantTabs: DocOpenResponse[], options?: { activateDocId?: number | null }) => void;
   restoreSessionTabs: (orderedTabs: DocOpenResponse[], activeDocId: number | null, dormantIds: number[]) => number[];
   replaceTab: (
@@ -282,7 +330,9 @@ export const useAppStore = create<AppState>((set) => ({
   wakeErrors: {},
   zenMode: false,
   alwaysOnTop: false,
+  pinnedDocIds: [],
   pinnedUris: [],
+  closedTabs: [],
   closedTabUris: [],
   trayHibernated: false,
   hibernatedDocIds: [],
@@ -329,46 +379,57 @@ export const useAppStore = create<AppState>((set) => ({
     set((s) => (s.alwaysOnTop === alwaysOnTop ? s : { alwaysOnTop })),
   setPinnedUris: (uris) =>
     set((s) => {
-      const open = new Set(s.tabs.map((t) => t.uri));
-      const unique = Array.from(new Set(uris.filter((u) => open.has(u))));
-      const nextTabs = partitionPinnedTabs(s.tabs, unique);
-      return { pinnedUris: unique, tabs: nextTabs };
+      // Snapshot restore: each URI occurrence pins the next still-unpinned
+      // instance of that URI, so [uri] pins only the first of two instances
+      // and [uri, uri] pins both. Occurrences without an instance are dropped.
+      const pinnedDocIds: number[] = [];
+      for (const uri of uris) {
+        const instance = s.tabs.find(
+          (tab) => tab.uri === uri && !pinnedDocIds.includes(tab.doc_id),
+        );
+        if (instance) pinnedDocIds.push(instance.doc_id);
+      }
+      const tabs = partitionPinnedTabs(s.tabs, pinnedDocIds);
+      return { pinnedDocIds, pinnedUris: derivePinnedUris(tabs, pinnedDocIds), tabs };
     }),
-  togglePinTab: (uri) =>
+  togglePinTab: (docId) =>
     set((s) => {
-      if (!s.tabs.some((tab) => tab.uri === uri)) return s;
-      const isPinned = s.pinnedUris.includes(uri);
-      const nextPinned = isPinned
-        ? s.pinnedUris.filter((u) => u !== uri)
-        : [...s.pinnedUris, uri];
-      const nextTabs = partitionPinnedTabs(s.tabs, nextPinned);
-      return { pinnedUris: nextPinned, tabs: nextTabs };
+      if (!s.tabs.some((tab) => tab.doc_id === docId)) return s;
+      const pinnedDocIds = s.pinnedDocIds.includes(docId)
+        ? s.pinnedDocIds.filter((id) => id !== docId)
+        : [...s.pinnedDocIds, docId];
+      const tabs = partitionPinnedTabs(s.tabs, pinnedDocIds);
+      return { pinnedDocIds, pinnedUris: derivePinnedUris(tabs, pinnedDocIds), tabs };
     }),
-  pushClosedTabUri: (uri) =>
+  pushClosedTab: (entry) =>
     set((s) => {
-      if (!uri) return s;
-      const deduped = s.closedTabUris.filter((u) => u !== uri);
-      return { closedTabUris: [...deduped, uri].slice(-MAX_CLOSED_TAB_HISTORY) };
+      if (!entry.uri) return s;
+      const closedTabs = [...s.closedTabs, entry].slice(-MAX_CLOSED_TAB_HISTORY);
+      return { closedTabs, closedTabUris: closedTabs.map((e) => e.uri) };
     }),
-  popClosedTabUri: (openUris) => {
-    let popped: string | null = null;
+  popClosedTab: () => {
+    let popped: ClosedTabEntry | null = null;
     set((s) => {
-      if (s.closedTabUris.length === 0) return s;
-      const openSet = openUris ?? new Set(s.tabs.map((t) => t.uri));
-      const next = [...s.closedTabUris];
+      if (s.closedTabs.length === 0) return s;
+      const openUris = new Set(s.tabs.map((t) => t.uri));
+      const next = [...s.closedTabs];
       while (next.length > 0) {
         const candidate = next.pop()!;
-        if (!openSet.has(candidate)) {
+        // A duplicate instance reopens alongside the surviving instance;
+        // a plain entry whose URI is already open again is stale.
+        if (candidate.wasDuplicate || !openUris.has(candidate.uri)) {
           popped = candidate;
           break;
         }
       }
-      return { closedTabUris: next };
+      return { closedTabs: next, closedTabUris: next.map((e) => e.uri) };
     });
     return popped;
   },
-  clearClosedTabUris: () =>
-    set((s) => (s.closedTabUris.length === 0 ? s : { closedTabUris: [] })),
+  clearClosedTabs: () =>
+    set((s) =>
+      s.closedTabs.length === 0 ? s : { closedTabs: [], closedTabUris: [] },
+    ),
   setTrayHibernated: (trayHibernated) =>
     set((s) => (s.trayHibernated === trayHibernated ? s : { trayHibernated })),
   markDocHibernated: (docId) =>
@@ -490,9 +551,15 @@ export const useAppStore = create<AppState>((set) => ({
     let inserted = false;
     set((state) => {
       const activate = options?.activate ?? true;
+      const allowDuplicate = options?.allowDuplicate ?? false;
+      // The same live session can never occupy two tabs.
+      if (state.tabs.some((t) => t.doc_id === doc.doc_id)) return state;
       const existing = state.tabs.find((t) => t.uri === doc.uri);
-      if (existing) {
+      if (existing && !allowDuplicate) {
         if (!activate) return state;
+        if (options?.openInSecondary && existing.doc_id !== state.activeDocId) {
+          return { secondaryDocId: existing.doc_id, focusedPane: 'secondary' as const };
+        }
         if (state.secondaryDocId !== null) {
           if (existing.doc_id === state.activeDocId) return { focusedPane: 'primary' };
           if (existing.doc_id === state.secondaryDocId) return { focusedPane: 'secondary' };
@@ -502,6 +569,8 @@ export const useAppStore = create<AppState>((set) => ({
           ? state
           : { activeDocId: existing.doc_id, activeViewId: state.viewBindings[existing.doc_id]?.viewId ?? null };
       }
+      // Ephemeral memory snapshots exist exactly once; never duplicate them.
+      if (existing && doc.uri.toLowerCase().startsWith('memory://')) return state;
       inserted = true;
       const binding: ViewBinding = {
         viewId: options?.viewId ?? allocateViewId(),
@@ -509,15 +578,26 @@ export const useAppStore = create<AppState>((set) => ({
         bindingGeneration: 1,
       };
       const nextBindings = { ...state.viewBindings, [doc.doc_id]: binding };
-      const openSecondary = activate && state.secondaryDocId !== null && state.focusedPane === 'secondary';
+      const openSecondary =
+        activate &&
+        state.activeDocId !== null &&
+        (options?.openInSecondary === true ||
+          (state.secondaryDocId !== null && state.focusedPane === 'secondary'));
       const nextActive = activate && !openSecondary ? doc.doc_id : (state.activeDocId ?? doc.doc_id);
+      // A plain open consumes closed-history entries for the URI; a duplicate
+      // open leaves other instances' entries restorable.
+      const closedTabs = allowDuplicate
+        ? state.closedTabs
+        : state.closedTabs.filter((e) => e.uri !== doc.uri);
       return {
-        tabs: partitionPinnedTabs([...state.tabs, doc], state.pinnedUris),
+        tabs: partitionPinnedTabs([...state.tabs, doc], state.pinnedDocIds),
         secondaryDocId: openSecondary ? doc.doc_id : state.secondaryDocId,
+        focusedPane: openSecondary ? ('secondary' as const) : state.focusedPane,
         activeDocId: nextActive,
         viewBindings: nextBindings,
         activeViewId: nextActive !== null ? (nextBindings[nextActive]?.viewId ?? null) : null,
-        closedTabUris: state.closedTabUris.filter((u) => u !== doc.uri),
+        closedTabs,
+        closedTabUris: closedTabs.map((e) => e.uri),
       };
     });
     return inserted;
@@ -525,8 +605,15 @@ export const useAppStore = create<AppState>((set) => ({
 
   appendDormantTabs: (dormantTabs, options) =>
     set((state) => {
-      const existingUris = new Set(state.tabs.map((tb) => tb.uri));
-      const additions = dormantTabs.filter((tb) => !existingUris.has(tb.uri));
+      // Placeholders are instances (WS-04): a duplicate-URI placeholder is a
+      // second instance beside the live one, so only the same placeholder id
+      // is deduplicated. Callers decide how many instances of a URI to add.
+      const existingIds = new Set(state.tabs.map((tb) => tb.doc_id));
+      const additions = dormantTabs.filter((tb) => {
+        if (existingIds.has(tb.doc_id)) return false;
+        existingIds.add(tb.doc_id);
+        return true;
+      });
       const nextTabs = additions.length === 0 ? state.tabs : [...state.tabs, ...additions];
       const hasTab = (id: number | null | undefined): id is number =>
         id != null && nextTabs.some((tb) => tb.doc_id === id);
@@ -560,6 +647,7 @@ export const useAppStore = create<AppState>((set) => ({
         activeDocId: nextActive,
         viewBindings: nextBindings,
         activeViewId: nextActive !== null ? (nextBindings[nextActive]?.viewId ?? null) : null,
+        pinnedUris: derivePinnedUris(nextTabs, state.pinnedDocIds),
       };
     }),
 
@@ -567,41 +655,54 @@ export const useAppStore = create<AppState>((set) => ({
     const discardedLiveDocIds = new Set<number>();
     set((state) => {
       const dormantSet = new Set(dormantIds);
-      const existingByUri = new Map<string, DocOpenResponse>();
+      const unclaimedByUri = new Map<string, DocOpenResponse[]>();
       for (const tb of state.tabs) {
-        existingByUri.set(tb.uri, tb);
+        const queue = unclaimedByUri.get(tb.uri);
+        if (queue) queue.push(tb);
+        else unclaimedByUri.set(tb.uri, [tb]);
       }
       const nextTabs: DocOpenResponse[] = [];
-      const addedUris = new Set<string>();
+      const includedIds = new Set<number>();
       const acceptedDormantIds: number[] = [];
+      const include = (tab: DocOpenResponse) => {
+        nextTabs.push(tab);
+        includedIds.add(tab.doc_id);
+        const queue = unclaimedByUri.get(tab.uri);
+        const idx = queue?.findIndex((tb) => tb.doc_id === tab.doc_id) ?? -1;
+        if (queue && idx >= 0) queue.splice(idx, 1);
+      };
 
       for (const restored of orderedTabs) {
-        if (addedUris.has(restored.uri)) {
+        // The same instance listed twice is still one tab; WS-04 duplicates
+        // are distinct doc_ids / placeholder ids and each gets its own tab.
+        if (includedIds.has(restored.doc_id) || discardedLiveDocIds.has(restored.doc_id)) {
+          continue;
+        }
+        const existing = state.tabs.find((tb) => tb.doc_id === restored.doc_id);
+        if (existing) {
+          include(existing);
+          continue;
+        }
+        // An ordered entry first claims an unclaimed live instance of its
+        // URI (the entry is then redundant); only occurrences beyond the
+        // live count add a new instance.
+        const claimed = unclaimedByUri.get(restored.uri)?.shift();
+        if (claimed) {
+          include(claimed);
           if (!dormantSet.has(restored.doc_id)) {
             discardedLiveDocIds.add(restored.doc_id);
           }
           continue;
         }
-        const existing = existingByUri.get(restored.uri);
-        if (existing) {
-          nextTabs.push(existing);
-          addedUris.add(existing.uri);
-          if (!dormantSet.has(restored.doc_id) && restored.doc_id !== existing.doc_id) {
-            discardedLiveDocIds.add(restored.doc_id);
-          }
-        } else {
-          nextTabs.push(restored);
-          addedUris.add(restored.uri);
-          if (dormantSet.has(restored.doc_id)) {
-            acceptedDormantIds.push(restored.doc_id);
-          }
+        include(restored);
+        if (dormantSet.has(restored.doc_id)) {
+          acceptedDormantIds.push(restored.doc_id);
         }
       }
 
       for (const existing of state.tabs) {
-        if (!addedUris.has(existing.uri)) {
-          nextTabs.push(existing);
-          addedUris.add(existing.uri);
+        if (!includedIds.has(existing.doc_id)) {
+          include(existing);
         }
       }
 
@@ -628,12 +729,15 @@ export const useAppStore = create<AppState>((set) => ({
         };
       }
 
+      const pinnedDocIds = state.pinnedDocIds.filter((id) => nextTabIds.has(id));
       return {
         tabs: nextTabs,
         hibernatedDocIds: nextHibernated,
         activeDocId: nextActive,
         viewBindings: nextBindings,
         activeViewId: nextActive !== null ? (nextBindings[nextActive]?.viewId ?? null) : null,
+        pinnedDocIds,
+        pinnedUris: derivePinnedUris(nextTabs, pinnedDocIds),
       };
     });
     return [...discardedLiveDocIds];
@@ -731,15 +835,21 @@ export const useAppStore = create<AppState>((set) => ({
     set((state) => {
       const idx = state.tabs.findIndex((t) => t.doc_id === oldDocId);
       if (idx < 0) return state;
-      if (state.tabs.some((t, i) => i !== idx && t.uri === newDoc.uri)) {
+      // Same-source reload stays allowed even when another instance of the
+      // URI is open (WS-04); moving onto a different tab's URI is refused.
+      const oldUri = state.tabs[idx].uri;
+      if (
+        oldUri !== newDoc.uri &&
+        state.tabs.some((t, i) => i !== idx && t.uri === newDoc.uri)
+      ) {
         return state;
       }
       replaced = true;
       const nextTabs = state.tabs.map((t, i) => (i === idx ? newDoc : t));
-      const oldUri = state.tabs[idx].uri;
-      const pinnedUris = oldUri !== newDoc.uri && state.pinnedUris.includes(oldUri)
-        ? state.pinnedUris.map((uri) => uri === oldUri ? newDoc.uri : uri)
-        : state.pinnedUris;
+      const pinnedDocIds = state.pinnedDocIds.map((id) =>
+        id === oldDocId ? newDoc.doc_id : id,
+      );
+      const pinnedUris = derivePinnedUris(nextTabs, pinnedDocIds);
       const { [oldDocId]: _removed, ...restViewerStates } = state.viewerStates;
       const nextViewerStates = options?.viewerState
         ? { ...restViewerStates, [newDoc.doc_id]: options.viewerState }
@@ -762,6 +872,7 @@ export const useAppStore = create<AppState>((set) => ({
         secondaryDocId: nextSecondary,
         viewBindings: nextBindings,
         activeViewId: nextActive !== null ? (nextBindings[nextActive]?.viewId ?? null) : null,
+        pinnedDocIds,
         pinnedUris,
         viewerStates: nextViewerStates,
         docStartPerf: restDocStartPerf,
@@ -778,7 +889,6 @@ export const useAppStore = create<AppState>((set) => ({
 
   closeTab: (docId) =>
     set((state) => {
-      const closing = state.tabs.find((t) => t.doc_id === docId);
       const next = state.tabs.filter((t) => t.doc_id !== docId);
       const closedPrimary = state.activeDocId === docId;
       const closedSecondary = state.secondaryDocId === docId;
@@ -804,9 +914,7 @@ export const useAppStore = create<AppState>((set) => ({
       const { [docId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
       const { [docId]: _removedIdRev, ...restIdentityRevisions } = state.identityRevisions;
       const { [docId]: _removedBinding, ...restBindings } = state.viewBindings;
-      const nextPinned = closing
-        ? state.pinnedUris.filter((u) => u !== closing.uri)
-        : state.pinnedUris;
+      const nextPinnedDocIds = state.pinnedDocIds.filter((id) => id !== docId);
       return {
         tabs: next,
         activeDocId: nextActive,
@@ -814,7 +922,8 @@ export const useAppStore = create<AppState>((set) => ({
         focusedPane: nextFocusedPane,
         viewBindings: restBindings,
         activeViewId: nextActive !== null ? (restBindings[nextActive]?.viewId ?? null) : null,
-        pinnedUris: nextPinned,
+        pinnedDocIds: nextPinnedDocIds,
+        pinnedUris: derivePinnedUris(next, nextPinnedDocIds),
         viewerStates: restViewerStates,
         docStartPerf: restDocStartPerf,
         identityRevisions: restIdentityRevisions,
@@ -830,9 +939,9 @@ export const useAppStore = create<AppState>((set) => ({
     set((state) => {
       const fromIndex = state.tabs.findIndex((t) => t.doc_id === fromDocId);
       if (fromIndex < 0 || state.tabs.length <= 1) return state;
-      const pinnedSet = new Set(state.pinnedUris);
-      const pinnedCount = state.tabs.filter((t) => pinnedSet.has(t.uri)).length;
-      const movingIsPinned = pinnedSet.has(state.tabs[fromIndex].uri);
+      const pinnedSet = new Set(state.pinnedDocIds);
+      const pinnedCount = state.tabs.filter((t) => pinnedSet.has(t.doc_id)).length;
+      const movingIsPinned = pinnedSet.has(state.tabs[fromIndex].doc_id);
       const minIdx = movingIsPinned ? 0 : pinnedCount;
       const maxIdx = movingIsPinned
         ? Math.max(0, pinnedCount - 1)

@@ -40,7 +40,10 @@
     "window_close": "關閉",
     "zen_exit": "離開禪模式 (F11 / Esc)",
     "zen_mode": "禪模式",
-    "detach_tab_to_window": "移至新視窗"
+    "detach_tab_to_window": "移至新視窗",
+    "duplicate_tab": "複製分頁",
+    "duplicate_in_split": "在分割畫面中雙開目前文件",
+    "duplicate_instance": "同一檔案的第 {index} 個實例"
   },
   "toolbar": {
     "open_file": "開啟檔案",

@@ -8,6 +8,8 @@ import type { DocOpenResponse } from '../../types/engine';
 import type { ContextMenuContribution } from '../../utils/contextMenuContributions';
 import { handleMenuKeyDown } from '../../utils/focusTrap';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
+import { isEphemeralUri } from '../../utils/clipboardPreview';
+import { isPreviewTab } from '../../utils/explorerPreview';
 
 export interface FileContextMenuState {
   x: number;
@@ -21,14 +23,16 @@ export interface ShellFileContextMenuProps {
   menu: FileContextMenuState | null;
   menuRef: RefObject<HTMLDivElement | null>;
   tabs: DocOpenResponse[];
-  pinnedUris: string[];
+  pinnedDocIds: number[];
   favoriteUris?: ReadonlySet<string>;
   onCloseMenu: () => void;
   onReloadTab: (docId: number) => void;
   onRevealInFolder: (uri: string) => void;
   onOpenWithDefaultApp: (uri: string) => void;
   onCopyFilePath: (fullPath: string) => void;
-  onTogglePinTab: (uri: string) => void;
+  onTogglePinTab: (docId: number) => void;
+  onDuplicateTab?: (docId: number) => void;
+  onDuplicateInSplit?: (docId: number) => void;
   onToggleFavorite?: (uri: string) => void;
   onDetachTab?: (docId: number) => void;
   onCloseTab: (docId: number) => void;
@@ -41,7 +45,7 @@ export function ShellFileContextMenu({
   menu,
   menuRef,
   tabs,
-  pinnedUris,
+  pinnedDocIds,
   favoriteUris,
   onCloseMenu,
   onReloadTab,
@@ -49,6 +53,8 @@ export function ShellFileContextMenu({
   onOpenWithDefaultApp,
   onCopyFilePath,
   onTogglePinTab,
+  onDuplicateTab,
+  onDuplicateInSplit,
   onToggleFavorite,
   onDetachTab,
   onCloseTab,
@@ -60,7 +66,13 @@ export function ShellFileContextMenu({
   if (!menu) return null;
 
   const targetDocId = menu.docId;
-  const avail = computeTabCloseAvailability(tabs, targetDocId, pinnedUris);
+  const avail = computeTabCloseAvailability(tabs, targetDocId, pinnedDocIds);
+  const targetTab = tabs.find((tb) => tb.doc_id === targetDocId) ?? null;
+  const canDuplicate =
+    targetDocId !== null &&
+    targetTab !== null &&
+    !isEphemeralUri(targetTab.uri) &&
+    !isPreviewTab(targetTab);
 
   return (
     <div
@@ -113,7 +125,23 @@ export function ShellFileContextMenu({
           targetDocId !== null
             ? () => {
                 onCloseMenu();
-                onTogglePinTab(menu.uri);
+                onTogglePinTab(targetDocId);
+              }
+            : undefined
+        }
+        onDuplicateTab={
+          canDuplicate && onDuplicateTab
+            ? () => {
+                onCloseMenu();
+                onDuplicateTab(targetDocId);
+              }
+            : undefined
+        }
+        onDuplicateInSplit={
+          canDuplicate && onDuplicateInSplit
+            ? () => {
+                onCloseMenu();
+                onDuplicateInSplit(targetDocId);
               }
             : undefined
         }
@@ -141,6 +169,8 @@ export function ShellFileContextMenu({
           openDefault: 'ctx-open-default-app-btn',
           copyPath: 'ctx-copy-path-btn',
           togglePin: 'ctx-toggle-pin-tab-btn',
+          duplicateTab: 'ctx-duplicate-tab-btn',
+          duplicateInSplit: 'ctx-duplicate-split-btn',
           closeTabsToRight: 'ctx-close-right-tabs-btn',
         }}
       />

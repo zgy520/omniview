@@ -92,16 +92,16 @@ it('restores pins before a new launch tab, ignores stale pins and persists unpin
 });
 
 it('bounds closed history, skips already-open URIs, and clears it on history removal or opt-out', async () => {
-  for (let i = 0; i < 24; i++) state().pushClosedTabUri(`file:///old-${i}.txt`);
+  for (let i = 0; i < 24; i++) state().pushClosedTab({ uri: `file:///old-${i}.txt`, viewState: null, anchor: null, zoomScale: 1, wasDuplicate: false });
   expect(state().closedTabUris).toHaveLength(20);
   useAppStore.setState({ tabs: docs, activeDocId: 1 });
-  state().pushClosedTabUri(docs[0].uri);
-  expect(state().popClosedTabUri()).toBe('file:///old-23.txt');
+  state().pushClosedTab({ uri: docs[0].uri, viewState: null, anchor: null, zoomScale: 1, wasDuplicate: false });
+  expect(state().popClosedTab()?.uri).toBe('file:///old-23.txt');
   await mount();
   fireEvent.click(screen.getByLabelText('Settings'));
   fireEvent.click(screen.getByTestId('settings-clear-recent-btn'));
   expect(state().closedTabUris).toEqual([]);
-  act(() => state().pushClosedTabUri('file:///previous.txt'));
+  act(() => state().pushClosedTab({ uri: 'file:///previous.txt', viewState: null, anchor: null, zoomScale: 1, wasDuplicate: false }));
   fireEvent.click(screen.getByTestId('record-recent-toggle'));
   expect(state().closedTabUris).toEqual([]);
   key('Escape');

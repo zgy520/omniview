@@ -4,6 +4,9 @@ import { useTranslation } from 'react-i18next';
 interface SplitPaneContainerProps {
   primaryTitle: string;
   secondaryTitle: string;
+  /** WS-04 instance number (#1/#2) when the same file is open more than once. */
+  primaryBadge?: number | null;
+  secondaryBadge?: number | null;
   splitRatio: number;
   focusedPane: 'primary' | 'secondary';
   onFocusPane: (pane: 'primary' | 'secondary') => void;
@@ -23,6 +26,8 @@ interface SplitPaneContainerProps {
 export function SplitPaneContainer({
   primaryTitle,
   secondaryTitle,
+  primaryBadge = null,
+  secondaryBadge = null,
   splitRatio,
   focusedPane,
   onFocusPane,
@@ -67,7 +72,11 @@ export function SplitPaneContainer({
     }
   };
 
-  const renderPaneHeader = (pane: 'primary' | 'secondary', title: string) => {
+  const renderPaneHeader = (
+    pane: 'primary' | 'secondary',
+    title: string,
+    badge: number | null,
+  ) => {
     const isFocused = focusedPane === pane;
     return (
       <div
@@ -81,6 +90,15 @@ export function SplitPaneContainer({
         <span className="min-w-0 flex-1 truncate font-medium" title={title}>
           {title}
         </span>
+        {badge !== null && (
+          <span
+            data-testid={`split-badge-${pane}`}
+            aria-label={t('app_shell.duplicate_instance', { index: badge })}
+            className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1 font-mono text-[10px] font-semibold text-[var(--ov-accent)]"
+          >
+            {`#${badge}`}
+          </span>
+        )}
         {pane === 'secondary' && (
           <div className="flex shrink-0 items-center gap-1">
             <button
@@ -127,7 +145,7 @@ export function SplitPaneContainer({
           focusedPane === 'primary' ? 'ring-1 ring-inset ring-[var(--ov-accent)]/40' : ''
         }`}
       >
-        {renderPaneHeader('primary', primaryTitle)}
+        {renderPaneHeader('primary', primaryTitle, primaryBadge)}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {primaryContent}
         </div>
@@ -157,7 +175,7 @@ export function SplitPaneContainer({
           focusedPane === 'secondary' ? 'ring-1 ring-inset ring-[var(--ov-accent)]/40' : ''
         }`}
       >
-        {renderPaneHeader('secondary', secondaryTitle)}
+        {renderPaneHeader('secondary', secondaryTitle, secondaryBadge)}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {secondaryContent}
         </div>

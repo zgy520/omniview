@@ -184,6 +184,7 @@ describe('Menu optimization (M1–M5)', () => {
     useAppStore.setState({
       tabs: [tab1, tab2],
       activeDocId: 1,
+      pinnedDocIds: [tab2.doc_id],
       pinnedUris: [tab2.uri],
     });
     await renderApp();

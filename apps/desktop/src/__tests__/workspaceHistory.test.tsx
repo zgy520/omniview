@@ -73,7 +73,7 @@ it('retains a clear across late writes but allows a subsequent structural change
   await act(async () => { hold.release(); });
   expect(state().tabs).toHaveLength(1);
   expect(client.workspaceSave).toHaveBeenCalledTimes(1);
-  act(() => state().togglePinTab(uri));
+  act(() => state().togglePinTab(doc.doc_id));
   await waitFor(() => expect(client.workspaceSave).toHaveBeenLastCalledWith({
     restoreEpoch: 8, seq: 14, snapshot: { ...existing, pinned_uris: [uri] },
   }));
@@ -141,7 +141,7 @@ it('rereads authoritative state after a lost acknowledgement without replaying c
 });
 
 it.each(['settings-clear-recent-btn', 'restore-session-toggle', 'record-recent-toggle'])('restores committed settings on failure of %s', async button => {
-  state().pushClosedTabUri(uri);
+  state().pushClosedTab({ uri, viewState: null, anchor: null, zoomScale: 1, wasDuplicate: false });
   vi.mocked(client.historyApply).mockRejectedValueOnce(new Error('rollback'));
   await mount();
   await waitFor(() => expect(state().recentFiles).toHaveLength(1));

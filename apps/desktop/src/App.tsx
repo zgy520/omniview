@@ -48,7 +48,9 @@ import { isTauriRuntime } from './services/transport';
 import {
   allocateDormantDocId,
   createDormantTabPlaceholder,
+  duplicateInstanceIndex,
   useAppStore,
+  type ClosedTabEntry,
   type DefaultViewportFitMode,
   type ThemePreference,
 } from './store/appStore';
@@ -184,7 +186,8 @@ export function App() {
   const zenMode = useAppStore((s) => s.zenMode);
   const alwaysOnTop = useAppStore((s) => s.alwaysOnTop);
   const pinnedUris = useAppStore((s) => s.pinnedUris);
-  const closedTabUris = useAppStore((s) => s.closedTabUris);
+  const pinnedDocIds = useAppStore((s) => s.pinnedDocIds);
+  const closedTabs = useAppStore((s) => s.closedTabs);
   const trayHibernated = useAppStore((s) => s.trayHibernated);
   const hibernatedDocIds = useAppStore((s) => s.hibernatedDocIds);
   const snapshotTriggerSeq = useAppStore((s) => s.snapshotTriggerSeq);
@@ -199,9 +202,9 @@ export function App() {
     setAlwaysOnTop,
     setPinnedUris,
     togglePinTab,
-    pushClosedTabUri,
-    popClosedTabUri,
-    clearClosedTabUris,
+    pushClosedTab,
+    popClosedTab,
+    clearClosedTabs,
     setTrayHibernated,
     markDocHibernated,
     setRecentFiles,
@@ -371,7 +374,6 @@ export function App() {
   const persistWorkspaceSession = useCallback(async () => {
     if (!restoreSessionRef.current || !sessionHydratedRef.current) return;
     const state = useAppStore.getState();
-    const previewUris = new Set(state.tabs.filter(isPreviewTab).map((tb) => tb.uri));
     const open_uris = state.tabs
       .filter((tb) => !isPreviewTab(tb))
       .map((tb) => tb.uri)
@@ -379,7 +381,15 @@ export function App() {
     const activeTab = state.tabs.find((tb) => tb.doc_id === state.activeDocId);
     const activeCandidate = activeTab && !isPreviewTab(activeTab) ? activeTab.uri : null;
     const active_uri = activeCandidate && !isEphemeralUri(activeCandidate) ? activeCandidate : null;
-    const pinned_uris = state.pinnedUris.filter((u) => !isEphemeralUri(u) && !previewUris.has(u));
+    // One entry per pinned instance (WS-04); preview/ephemeral instances excluded.
+    const pinned_uris = state.tabs
+      .filter(
+        (tb) =>
+          state.pinnedDocIds.includes(tb.doc_id) &&
+          !isPreviewTab(tb) &&
+          !isEphemeralUri(tb.uri),
+      )
+      .map((tb) => tb.uri);
     const payload = { open_uris, active_uri, ...(pinned_uris.length > 0 ? { pinned_uris } : {}) };
     if (clearedSessionKeyRef.current === JSON.stringify([open_uris, active_uri, pinned_uris])) return;
     clearedSessionKeyRef.current = null;
@@ -415,9 +425,9 @@ export function App() {
     setRestoreSession(state.restore_session);
     if (!state.record_recent_files) {
       setRecentFiles([]);
-      clearClosedTabUris();
+      clearClosedTabs();
     }
-  }, [clearClosedTabUris, setRecentFiles]);
+  }, [clearClosedTabs, setRecentFiles]);
 
   // Callbacks of the active viewer: stable, so the memoized host skips the viewer when only the
   // shell re-renders; they call the handlers of the latest render.
@@ -692,7 +702,7 @@ export function App() {
           const accepted = await engineClient.windowAcceptHandoff(token, windowLaunchCtx.windowId);
           provisionalId = undefined;
           defaultWindowHandoffGuard.claim(accepted.tab_key, windowLaunchCtx.windowId, accepted.epoch);
-          if (pinned && !useAppStore.getState().pinnedUris.includes(tab.uri)) togglePinTab(tab.uri);
+          if (pinned && !useAppStore.getState().pinnedDocIds.includes(tab.doc_id)) togglePinTab(tab.doc_id);
           launchOpened = true;
         } catch {
           if (provisionalId !== undefined) useAppStore.getState().closeTab(provisionalId);
@@ -750,18 +760,31 @@ export function App() {
             : [];
         const activeSessionUri =
           sessionObj && typeof sessionObj.active_uri === 'string' ? sessionObj.active_uri : null;
-        const uniqueUris: string[] = [];
+        // WS-04: a repeated URI is a separate instance, so keep every
+        // occurrence (24 entries total). Ephemeral memory resources are the
+        // one exception: they exist exactly once and never duplicate.
+        const restoreUris: string[] = [];
         for (const raw of rawOpenUris) {
-          if (typeof raw === 'string' && raw.length > 0 && !uniqueUris.includes(raw)) {
-            uniqueUris.push(raw);
-            if (uniqueUris.length >= 24) break;
-          }
+          if (typeof raw !== 'string' || raw.length === 0) continue;
+          if (isEphemeralUri(raw) && restoreUris.includes(raw)) continue;
+          restoreUris.push(raw);
+          if (restoreUris.length >= 24) break;
         }
-        if (uniqueUris.length > 0) {
-          const existingUris = new Set(useAppStore.getState().tabs.map((tb) => tb.uri));
-          const missingUris = uniqueUris.filter(
-            (uri) => !existingUris.has(uri) && !closedBeforeHydrationUrisRef.current.has(uri),
-          );
+        if (restoreUris.length > 0) {
+          // An already-open instance (e.g. the launch file) covers exactly
+          // one snapshot occurrence; further occurrences are still missing
+          // and must restore as additional instances.
+          const uncovered = new Map<string, number>();
+          for (const tb of useAppStore.getState().tabs) {
+            uncovered.set(tb.uri, (uncovered.get(tb.uri) ?? 0) + 1);
+          }
+          const missingUris: string[] = [];
+          for (const uri of restoreUris) {
+            if (closedBeforeHydrationUrisRef.current.has(uri)) continue;
+            const covered = uncovered.get(uri) ?? 0;
+            if (covered > 0) uncovered.set(uri, covered - 1);
+            else missingUris.push(uri);
+          }
           if (launchOpened || missingUris.length === 0) {
             const dormantTabs = missingUris.map((uri) =>
               createDormantTabPlaceholder(uri, allocateDormantDocId()),
@@ -813,70 +836,78 @@ export function App() {
                 void engineClient.docClose(effectiveOpened.doc_id).catch(() => {});
                 effectiveOpened = null;
               }
-              const liveTabsByUri = new Map(
-                useAppStore.getState().tabs.map((tb) => [tb.uri, tb] as const),
-              );
+              // Instance-aware placement (WS-04): each snapshot occurrence
+              // claims one already-live instance of its URI, the eagerly
+              // opened candidate fills the first uncovered occurrence of its
+              // URI, and every remaining occurrence becomes its own dormant
+              // instance that wakes independently beside its siblings.
+              const liveQueues = new Map<string, DocOpenResponse[]>();
+              for (const tb of useAppStore.getState().tabs) {
+                const queue = liveQueues.get(tb.uri);
+                if (queue) queue.push(tb);
+                else liveQueues.set(tb.uri, [tb]);
+              }
               const orderedTabs: DocOpenResponse[] = [];
               const dormantIds: number[] = [];
-              const seenCanonicalUris = new Set<string>();
+              // Snapshot URI -> canonical URI once an instance resolves it, so
+              // duplicate placeholders wake against the canonical URI too.
+              const canonicalByUri = new Map<string, string>();
               let placedOpened = false;
-              let effectiveOpenedConsumed = false;
-              for (const uri of uniqueUris) {
+              let openedConsumed = false;
+              for (const uri of restoreUris) {
                 if (result.failedUris.has(uri) || closedBeforeHydrationUrisRef.current.has(uri)) {
                   continue;
                 }
-                const liveForUri = liveTabsByUri.get(uri);
+                const liveForUri = liveQueues.get(uri)?.shift();
                 if (liveForUri) {
-                  if (!seenCanonicalUris.has(liveForUri.uri)) {
-                    seenCanonicalUris.add(liveForUri.uri);
-                    orderedTabs.push(liveForUri);
-                  }
-                  if (effectiveOpened && uri === result.openedUri) {
-                    if (effectiveOpened.doc_id !== liveForUri.doc_id) {
-                      void engineClient.docClose(effectiveOpened.doc_id).catch(() => {});
-                    }
-                    effectiveOpenedConsumed = true;
-                  }
+                  canonicalByUri.set(uri, liveForUri.uri);
+                  orderedTabs.push(liveForUri);
                   continue;
                 }
-                if (effectiveOpened && uri === result.openedUri) {
-                  const liveByCanonical = liveTabsByUri.get(effectiveOpened.uri);
+                if (effectiveOpened && !openedConsumed && uri === result.openedUri) {
+                  openedConsumed = true;
+                  const liveByCanonical = liveQueues.get(effectiveOpened.uri)?.shift();
                   if (liveByCanonical) {
-                    if (!seenCanonicalUris.has(liveByCanonical.uri)) {
-                      seenCanonicalUris.add(liveByCanonical.uri);
-                      orderedTabs.push(liveByCanonical);
-                    }
+                    canonicalByUri.set(uri, liveByCanonical.uri);
+                    orderedTabs.push(liveByCanonical);
                     if (effectiveOpened.doc_id !== liveByCanonical.doc_id) {
                       void engineClient.docClose(effectiveOpened.doc_id).catch(() => {});
                     }
-                    effectiveOpenedConsumed = true;
-                  } else if (!seenCanonicalUris.has(effectiveOpened.uri)) {
-                    seenCanonicalUris.add(effectiveOpened.uri);
+                  } else {
+                    canonicalByUri.set(uri, effectiveOpened.uri);
                     orderedTabs.push(effectiveOpened);
                     placedOpened = true;
-                    effectiveOpenedConsumed = true;
                   }
-                } else if (!seenCanonicalUris.has(uri)) {
-                  seenCanonicalUris.add(uri);
-                  const dormantId = allocateDormantDocId();
-                  dormantIds.push(dormantId);
-                  orderedTabs.push(createDormantTabPlaceholder(uri, dormantId));
+                  continue;
                 }
+                const dormantId = allocateDormantDocId();
+                dormantIds.push(dormantId);
+                orderedTabs.push(
+                  createDormantTabPlaceholder(canonicalByUri.get(uri) ?? uri, dormantId),
+                );
               }
-              if (effectiveOpened && !placedOpened && !effectiveOpenedConsumed) {
-                if (
-                  liveTabsByUri.has(effectiveOpened.uri) ||
-                  seenCanonicalUris.has(effectiveOpened.uri)
-                ) {
+              if (effectiveOpened && !openedConsumed) {
+                // Every occurrence was already covered live (e.g. the user
+                // opened the file while the candidate was in flight): the
+                // candidate session is surplus and must not leak.
+                if (!orderedTabs.some((tb) => tb.doc_id === effectiveOpened.doc_id)) {
                   void engineClient.docClose(effectiveOpened.doc_id).catch(() => {});
-                } else {
-                  orderedTabs.push(effectiveOpened);
                 }
               }
               if (orderedTabs.length > 0) {
+                // active_uri names the first matching instance, not a later
+                // duplicate that happened to be the eagerly opened one.
+                const activeCanonical = activeSessionUri
+                  ? canonicalByUri.get(activeSessionUri)
+                  : undefined;
+                const activeTab =
+                  orderedTabs.find(
+                    (tb) => tb.uri === activeSessionUri || tb.uri === activeCanonical,
+                  ) ??
+                  (placedOpened && effectiveOpened ? effectiveOpened : orderedTabs[0]);
                 const discardedIds = restoreSessionTabs(
                   orderedTabs,
-                  (placedOpened ? effectiveOpened?.doc_id : null) ?? orderedTabs[0].doc_id,
+                  activeTab.doc_id,
                   dormantIds,
                 );
                 for (const id of discardedIds) {
@@ -889,7 +920,7 @@ export function App() {
         // Apply the saved pins after both launch and restored tabs exist. Never pin a missing file.
         if (!restoreExpired() && rawPinnedUris.length > 0) {
           const state = useAppStore.getState();
-          setPinnedUris([...state.pinnedUris, ...rawPinnedUris.filter((uri) => uniqueUris.includes(uri))]);
+          setPinnedUris([...state.pinnedUris, ...rawPinnedUris.filter((uri) => restoreUris.includes(uri))]);
         }
       }
 
@@ -966,6 +997,7 @@ export function App() {
     tabs.map((tb) => tb.uri),
     tabs.find((tb) => tb.doc_id === activeDocId)?.uri ?? null,
     pinnedUris,
+    pinnedDocIds,
   ]);
   useEffect(() => {
     if (!sessionHydratedRef.current || closingWindowRef.current) return;
@@ -1843,6 +1875,93 @@ export function App() {
   }
 
   /**
+   * WS-04 same-file dual open: a fresh engine session (independent doc_id and
+   * viewId) for a URI that may already be open. The new instance starts from
+   * the carried view state but evolves independently afterwards.
+   */
+  async function openDuplicateInstance(
+    uri: string,
+    options: {
+      inSplit?: boolean;
+      carry?: Pick<ClosedTabEntry, 'viewState' | 'anchor' | 'zoomScale'> | null;
+    } = {},
+  ): Promise<boolean> {
+    if (isEphemeralUri(uri)) return false;
+    if (useAppStore.getState().trayHibernated) {
+      setTrayHibernated(false);
+    }
+    try {
+      const startPerf = performance.now();
+      const { recent_epoch } = await history.capture();
+      const openedRaw = await engineClient.docOpen(uri, { recentEpoch: recent_epoch });
+      const carry = options.carry ?? null;
+      const carriedViewState = carry?.viewState
+        ? (JSON.parse(JSON.stringify(carry.viewState)) as Record<string, unknown>)
+        : null;
+      const opened: DocOpenResponse = carry
+        ? {
+            ...openedRaw,
+            last_anchor: carry.anchor ?? openedRaw.last_anchor,
+            zoom_scale:
+              Number.isFinite(carry.zoomScale) && carry.zoomScale > 0
+                ? carry.zoomScale
+                : openedRaw.zoom_scale,
+            view_state: carriedViewState ?? openedRaw.view_state,
+          }
+        : openedRaw;
+      const inserted = openTab(opened, {
+        activate: true,
+        allowDuplicate: true,
+        openInSecondary: options.inSplit === true,
+      });
+      if (!inserted) {
+        void engineClient.docClose(opened.doc_id).catch(() => {});
+        return false;
+      }
+      if (carriedViewState) {
+        useAppStore.getState().setViewerState(opened.doc_id, carriedViewState);
+      }
+      clearShellErrorsForUri(uri);
+      clearShellErrorsForUri(opened.uri);
+      markDocOpenReady(opened, startPerf);
+      await refreshRecentFiles();
+      return true;
+    } catch (err) {
+      setLastError({ ...normalizeAppError(err), uri, retryKind: 'open' });
+      return false;
+    }
+  }
+
+  async function handleDuplicateTab(docId: number, inSplit = false): Promise<boolean> {
+    const state = useAppStore.getState();
+    const target = state.tabs.find((tb) => tb.doc_id === docId);
+    if (!target || isEphemeralUri(target.uri) || isPreviewTab(target)) return false;
+    if (inSplit) {
+      // The source instance becomes the primary pane; the copy opens beside it.
+      if (state.secondaryDocId === docId) {
+        swapSplitPanes();
+      } else if (state.activeDocId !== docId) {
+        exitSplit();
+        selectTab(docId);
+      }
+    }
+    if (!useAppStore.getState().hibernatedDocIds.includes(docId)) {
+      await flushViewerState(docId);
+    }
+    const current = useAppStore.getState();
+    const flushed = current.tabs.find((tb) => tb.doc_id === docId);
+    if (!flushed) return false;
+    return openDuplicateInstance(flushed.uri, {
+      inSplit,
+      carry: {
+        viewState: current.viewerStates[docId] ?? flushed.view_state,
+        anchor: flushed.last_anchor,
+        zoomScale: flushed.zoom_scale,
+      },
+    });
+  }
+
+  /**
    * Closes one tab. Returns false (and keeps the tab) when the backend
    * session could not be closed, so UI and backend never disagree about
    * what is open; the failure is visible and retryable.
@@ -1875,7 +1994,16 @@ export function App() {
         recordRecentRef.current &&
         historyGeneration.current === closeGeneration
       ) {
-        pushClosedTabUri(target.uri);
+        const stateBeforeClose = useAppStore.getState();
+        pushClosedTab({
+          uri: target.uri,
+          viewState: stateBeforeClose.viewerStates[docId] ?? target.view_state,
+          anchor: target.last_anchor,
+          zoomScale: target.zoom_scale,
+          wasDuplicate: stateBeforeClose.tabs.some(
+            (tb) => tb.doc_id !== docId && tb.uri === target.uri,
+          ),
+        });
       }
       closeTab(docId);
       if (useAppStore.getState().tabs.length === 0) {
@@ -1890,17 +2018,18 @@ export function App() {
 
   async function handleCloseTab(docId: number) {
     const state = useAppStore.getState();
-    const target = state.tabs.find((tb) => tb.doc_id === docId);
-    if (target && state.pinnedUris.includes(target.uri)) return;
+    if (state.pinnedDocIds.includes(docId)) return;
     await closeOneTab(docId);
   }
 
   async function handleReopenClosedTab() {
     setFileMenuOpen(false);
     if (!recordRecentRef.current) return;
-    const nextUri = popClosedTabUri();
-    if (!nextUri) return;
-    await handleOpenUri(nextUri);
+    const entry = popClosedTab();
+    if (!entry) return;
+    // Restores the closed instance's own position; a wasDuplicate entry
+    // reopens beside the surviving instance instead of focusing it.
+    await openDuplicateInstance(entry.uri, { carry: entry });
   }
 
   /** Batch close: every tab is attempted; failures stay open and visible. */
@@ -1917,10 +2046,10 @@ export function App() {
     const state = useAppStore.getState();
     const idx = state.tabs.findIndex((tb) => tb.doc_id === anchorDocId);
     if (idx < 0) return;
-    const pinnedSet = new Set(state.pinnedUris);
+    const pinnedSet = new Set(state.pinnedDocIds);
     const toClose = state.tabs
       .slice(idx + 1)
-      .filter((tb) => !pinnedSet.has(tb.uri))
+      .filter((tb) => !pinnedSet.has(tb.doc_id))
       .map((tb) => tb.doc_id);
     await closeTabsBatch(toClose);
   }
@@ -1929,10 +2058,10 @@ export function App() {
     setTabMenuOpen(false);
     setFileContextMenu(null);
     const state = useAppStore.getState();
-    const pinnedSet = new Set(state.pinnedUris);
+    const pinnedSet = new Set(state.pinnedDocIds);
     await closeTabsBatch(
       state.tabs
-        .filter((tb) => tb.doc_id !== keepDocId && !pinnedSet.has(tb.uri))
+        .filter((tb) => tb.doc_id !== keepDocId && !pinnedSet.has(tb.doc_id))
         .map((tb) => tb.doc_id),
     );
   }
@@ -1941,9 +2070,9 @@ export function App() {
     setTabMenuOpen(false);
     setFileContextMenu(null);
     const state = useAppStore.getState();
-    const pinnedSet = new Set(state.pinnedUris);
+    const pinnedSet = new Set(state.pinnedDocIds);
     await closeTabsBatch(
-      state.tabs.filter((tb) => !pinnedSet.has(tb.uri)).map((tb) => tb.doc_id),
+      state.tabs.filter((tb) => !pinnedSet.has(tb.doc_id)).map((tb) => tb.doc_id),
     );
   }
 
@@ -1987,7 +2116,7 @@ export function App() {
           null,
           JSON.stringify({
             tab: { ...targetTab, view_state: state.viewerStates[docId] ?? targetTab.view_state },
-            viewId: tabKey, pinned: state.pinnedUris.includes(targetTab.uri),
+            viewId: tabKey, pinned: state.pinnedDocIds.includes(targetTab.doc_id),
           }),
         );
         window.setTimeout(() => {
@@ -2639,7 +2768,7 @@ export function App() {
       historyGeneration.current++;
       if (change.kind === 'clear_all' || !change.enabled) {
         setRecentFiles([]);
-        clearClosedTabUris();
+        clearClosedTabs();
       }
     }
     const generation = historyGeneration.current;
@@ -2663,7 +2792,7 @@ export function App() {
       setRecordRecentFiles(false);
       setRestoreSession(false);
       setRecentFiles([]);
-      clearClosedTabUris();
+      clearClosedTabs();
       throw err;
     }
     if (!mountedRef.current) return;
@@ -2678,7 +2807,7 @@ export function App() {
         if (state.tabs.length || !sessionHydratedRef.current) clearedSessionKeyRef.current = previousKey;
       }
       if (generation === historyGeneration.current && change.kind !== 'set_restore' && result.state.record_recent_files) {
-        for (const uri of state.closedTabUris) pushClosedTabUri(uri);
+        for (const entry of state.closedTabs) pushClosedTab(entry);
       }
     }
     if (generation === historyGeneration.current && (result.recovered || (change.kind === 'set_recording' && change.enabled))) {
@@ -2853,11 +2982,11 @@ export function App() {
               recentSubmenuRef={recentSubmenuRef}
               recordRecentFiles={recordRecentFiles}
               recentFiles={recentFilesMenu}
-              closedTabUrisCount={closedTabUris.length}
+              closedTabUrisCount={closedTabs.length}
               tabs={tabs}
               activeTab={focusedTab}
               activeLocationFullPath={activeLocation?.fullPath ?? null}
-              pinnedUris={pinnedUris}
+              pinnedDocIds={pinnedDocIds}
               pathCopied={pathCopied}
               zenMode={zenMode}
               alwaysOnTop={alwaysOnTop}
@@ -2874,6 +3003,16 @@ export function App() {
               onOpenWithDefaultApp={(uri) => void handleOpenWithDefaultApp(uri)}
               onCopyFilePath={(fullPath) => void handleCopyFilePath(fullPath)}
               onTogglePinTab={togglePinTab}
+              onDuplicateTab={
+                focusedTab && !isEphemeralUri(focusedTab.uri) && !isPreviewTab(focusedTab)
+                  ? (docId) => void handleDuplicateTab(docId)
+                  : undefined
+              }
+              onDuplicateInSplit={
+                focusedTab && !isEphemeralUri(focusedTab.uri) && !isPreviewTab(focusedTab)
+                  ? (docId) => void handleDuplicateTab(docId, true)
+                  : undefined
+              }
               onCloseTab={(docId) => void handleCloseTab(docId)}
               onCloseTabsToRight={(docId) => void handleCloseTabsToRight(docId)}
               onCloseOtherTabs={(docId) => void handleCloseOtherTabs(docId)}
@@ -3093,7 +3232,7 @@ export function App() {
             onOpenContextMenu={openFileContextMenu}
             showFilePaths={recordRecentFiles}
             wakeErrorDocIds={Object.keys(wakeErrors).map(Number)}
-            pinnedUris={pinnedUris}
+            pinnedDocIds={pinnedDocIds}
           />
         )}
 
@@ -3196,6 +3335,8 @@ export function App() {
                   <SplitPaneContainer
                     primaryTitle={activeTab.metadata.title}
                     secondaryTitle={secondaryTab.metadata.title}
+                    primaryBadge={duplicateInstanceIndex(tabs, activeTab.doc_id)}
+                    secondaryBadge={duplicateInstanceIndex(tabs, secondaryTab.doc_id)}
                     splitRatio={splitRatio}
                     focusedPane={focusedPane}
                     onFocusPane={focusPane}
@@ -3350,11 +3491,21 @@ export function App() {
         themeIds={THEME_PREFS}
         onPickFile={() => void handlePickFiles()}
         onSelectTab={selectTab}
-        onCloseActiveTab={focusedTab && !pinnedUris.includes(focusedTab.uri)
+        onCloseActiveTab={focusedTab && !pinnedDocIds.includes(focusedTab.doc_id)
           ? () => void handleCloseTab(focusedTab.doc_id) : undefined}
-        isActiveTabPinned={focusedTab ? pinnedUris.includes(focusedTab.uri) : false}
-        onTogglePinActiveTab={focusedTab ? () => togglePinTab(focusedTab.uri) : undefined}
-        canReopenClosedTab={closedTabUris.length > 0}
+        isActiveTabPinned={focusedTab ? pinnedDocIds.includes(focusedTab.doc_id) : false}
+        onTogglePinActiveTab={focusedTab ? () => togglePinTab(focusedTab.doc_id) : undefined}
+        onDuplicateActiveTab={
+          focusedTab && !isEphemeralUri(focusedTab.uri) && !isPreviewTab(focusedTab)
+            ? () => void handleDuplicateTab(focusedTab.doc_id)
+            : undefined
+        }
+        onDuplicateActiveInSplit={
+          focusedTab && !isEphemeralUri(focusedTab.uri) && !isPreviewTab(focusedTab)
+            ? () => void handleDuplicateTab(focusedTab.doc_id, true)
+            : undefined
+        }
+        canReopenClosedTab={closedTabs.length > 0}
         onReopenClosedTab={() => void handleReopenClosedTab()}
         alwaysOnTop={alwaysOnTop}
         onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
@@ -3510,7 +3661,7 @@ export function App() {
         menu={fileContextMenu}
         menuRef={contextMenuRef}
         tabs={tabs}
-        pinnedUris={pinnedUris}
+        pinnedDocIds={pinnedDocIds}
         favoriteUris={favoriteUriSet}
         onCloseMenu={() => setFileContextMenu(null)}
         onReloadTab={(docId) => void handleReloadTab(docId)}
@@ -3518,6 +3669,8 @@ export function App() {
         onOpenWithDefaultApp={(uri) => void handleOpenWithDefaultApp(uri)}
         onCopyFilePath={(fullPath) => void handleCopyFilePath(fullPath)}
         onTogglePinTab={togglePinTab}
+        onDuplicateTab={(docId) => void handleDuplicateTab(docId)}
+        onDuplicateInSplit={(docId) => void handleDuplicateTab(docId, true)}
         onToggleFavorite={
           fileContextMenu && !isEphemeralUri(fileContextMenu.uri)
             ? handleToggleFavoriteByUri

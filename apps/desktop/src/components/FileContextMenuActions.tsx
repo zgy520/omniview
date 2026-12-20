@@ -23,7 +23,7 @@ export interface TabCloseAvailability {
 export function computeTabCloseAvailability(
   tabs: readonly { doc_id: number; uri: string }[],
   targetDocId: number | null,
-  pinnedUris: readonly string[],
+  pinnedDocIds: readonly number[],
 ): TabCloseAvailability {
   if (targetDocId === null) {
     return {
@@ -34,15 +34,14 @@ export function computeTabCloseAvailability(
     };
   }
   const targetIdx = tabs.findIndex((tb) => tb.doc_id === targetDocId);
-  const targetTab = targetIdx >= 0 ? tabs[targetIdx] : null;
-  const isPinned = targetTab !== null && pinnedUris.includes(targetTab.uri);
+  const isPinned = targetIdx >= 0 && pinnedDocIds.includes(targetDocId);
   const hasClosableRight =
-    targetIdx >= 0 && tabs.slice(targetIdx + 1).some((tb) => !pinnedUris.includes(tb.uri));
+    targetIdx >= 0 && tabs.slice(targetIdx + 1).some((tb) => !pinnedDocIds.includes(tb.doc_id));
   const hasClosableOther = tabs.some(
-    (tb) => tb.doc_id !== targetDocId && !pinnedUris.includes(tb.uri),
+    (tb) => tb.doc_id !== targetDocId && !pinnedDocIds.includes(tb.doc_id),
   );
   const hasClosableAny =
-    tabs.length > 1 && tabs.some((tb) => !pinnedUris.includes(tb.uri));
+    tabs.length > 1 && tabs.some((tb) => !pinnedDocIds.includes(tb.doc_id));
   return { isPinned, hasClosableRight, hasClosableOther, hasClosableAny };
 }
 
@@ -60,6 +59,9 @@ export interface FileContextMenuActionsProps extends ViewerFileContextActions {
   pathCopied?: boolean;
   showCloseShortcut?: boolean;
   onTogglePin?: () => void;
+  /** WS-04 same-file dual open; omitted for ephemeral/preview tabs. */
+  onDuplicateTab?: () => void;
+  onDuplicateInSplit?: () => void;
   onCloseTabsToRight?: () => void;
   onCloseOtherTabs?: () => void;
   onCloseAllTabs?: () => void;
@@ -70,6 +72,8 @@ export interface FileContextMenuActionsProps extends ViewerFileContextActions {
     openDefault?: string;
     copyPath?: string;
     togglePin?: string;
+    duplicateTab?: string;
+    duplicateInSplit?: string;
     closeTab?: string;
     closeTabsToRight?: string;
     closeOtherTabs?: string;
@@ -92,6 +96,8 @@ export function FileContextMenuActions({
   pathCopied = false,
   showCloseShortcut = false,
   onTogglePin,
+  onDuplicateTab,
+  onDuplicateInSplit,
   onCloseTab,
   onCloseTabsToRight,
   onCloseOtherTabs,
@@ -109,6 +115,8 @@ export function FileContextMenuActions({
   const ephemeral = resourceUri !== undefined && isEphemeralUri(resourceUri);
   const hasTabSection = Boolean(
     onTogglePin ||
+      onDuplicateTab ||
+      onDuplicateInSplit ||
       (onCloseTab && !isPinned) ||
       onCloseTabsToRight ||
       onCloseOtherTabs ||
@@ -186,6 +194,28 @@ export function FileContextMenuActions({
               <span className="truncate">
                 {t(isPinned ? 'app_shell.unpin_tab' : 'app_shell.pin_tab')}
               </span>
+            </button>
+          )}
+          {!ephemeral && onDuplicateTab && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={testIds?.duplicateTab}
+              onClick={() => invoke(onDuplicateTab)}
+              className="ov-menu-item"
+            >
+              <span className="truncate">{t('app_shell.duplicate_tab')}</span>
+            </button>
+          )}
+          {!ephemeral && onDuplicateInSplit && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={testIds?.duplicateInSplit}
+              onClick={() => invoke(onDuplicateInSplit)}
+              className="ov-menu-item"
+            >
+              <span className="truncate">{t('app_shell.duplicate_in_split')}</span>
             </button>
           )}
           {onCloseTab && !isPinned && (

@@ -1,7 +1,7 @@
 use omniview_core::{AppError, ResourceUri};
 use omniview_engine::WorkspaceSaveArgs;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 pub const MAIN_WINDOW_ID: &str = "main";
 
@@ -40,6 +40,34 @@ struct WindowEntry {
     focused_doc_id: Option<u64>,
     visible_doc_ids: Vec<u64>,
     last_active_seq: u64,
+}
+
+/// Merges per-window URI lists keeping, per URI, the maximum occurrence
+/// count from any single list. Copies are grouped at the URI's first
+/// appearance across the lists, so ordering is stable.
+fn merge_max_counts<'a>(lists: impl Iterator<Item = &'a [ResourceUri]>) -> Vec<ResourceUri> {
+    let mut order: Vec<&ResourceUri> = Vec::new();
+    let mut max_counts: HashMap<&ResourceUri, usize> = HashMap::new();
+    for list in lists {
+        let mut counts: HashMap<&ResourceUri, usize> = HashMap::new();
+        for uri in list {
+            if !max_counts.contains_key(uri) && !counts.contains_key(uri) {
+                order.push(uri);
+            }
+            *counts.entry(uri).or_insert(0) += 1;
+        }
+        for (uri, count) in counts {
+            let max = max_counts.entry(uri).or_insert(0);
+            *max = (*max).max(count);
+        }
+    }
+    let mut merged = Vec::new();
+    for uri in order {
+        for _ in 0..max_counts[uri] {
+            merged.push(uri.clone());
+        }
+    }
+    merged
 }
 
 /// Desktop-shell unique-ownership coordinator for multi-window & tab detach (ADR-016).
@@ -129,20 +157,43 @@ impl WindowRegistry {
         entries.sort_by_key(|(id, _)| (id.as_str() != MAIN_WINDOW_ID, id.as_str()));
         let mut merged = Workspace::default();
         let mut latest = 0;
-        let mut open = HashSet::new();
-        let mut pinned = HashSet::new();
+        // WS-04: a repeated URI is a separate instance. The merged snapshot
+        // keeps, per URI, the largest instance count any single window had:
+        // one window with two copies restores two, while two windows with
+        // one copy each still restore one (the same file shown twice across
+        // windows is not a dual-open pair). Pinned copies merge the same
+        // way, capped at the merged open count for that URI.
+        merged.open_uris = merge_max_counts(
+            entries
+                .iter()
+                .filter_map(|(_, e)| e.workspace.as_ref().map(|w| w.open_uris.as_slice())),
+        );
+        let open_counts: HashMap<&ResourceUri, usize> = {
+            let mut counts = HashMap::new();
+            for uri in &merged.open_uris {
+                *counts.entry(uri).or_insert(0) += 1;
+            }
+            counts
+        };
+        let mut pinned_counts: HashMap<ResourceUri, usize> = HashMap::new();
+        merged.pinned_uris = merge_max_counts(
+            entries
+                .iter()
+                .filter_map(|(_, e)| e.workspace.as_ref().map(|w| w.pinned_uris.as_slice())),
+        )
+        .into_iter()
+        .filter(|uri| {
+            let kept = pinned_counts.entry(uri.clone()).or_insert(0);
+            if *kept < open_counts.get(uri).copied().unwrap_or(0) {
+                *kept += 1;
+                true
+            } else {
+                false
+            }
+        })
+        .collect();
         for (_, entry) in entries {
             let Some(w) = &entry.workspace else { continue };
-            for uri in &w.open_uris {
-                if open.insert(uri) {
-                    merged.open_uris.push(uri.clone());
-                }
-            }
-            for uri in &w.pinned_uris {
-                if open.contains(uri) && pinned.insert(uri) {
-                    merged.pinned_uris.push(uri.clone());
-                }
-            }
             if entry.last_active_seq > latest && w.active_uri.is_some() {
                 latest = entry.last_active_seq;
                 merged.active_uri.clone_from(&w.active_uri);
@@ -498,6 +549,58 @@ mod tests {
         let fresh = reg.save_window("main", save(3, 2, a)).unwrap().unwrap();
         assert_eq!(fresh.snapshot["open_uris"], serde_json::json!([a]));
         assert!(reg.save_window("win-1", save(999, 1, b)).unwrap().is_none());
+    }
+
+    #[test]
+    fn merged_workspace_keeps_max_duplicate_count_per_uri() {
+        let a = "file:///D:/a.txt";
+        let b = "file:///D:/b.txt";
+        let save = |open: &[&str], pinned: &[&str]| WorkspaceSaveArgs {
+            seq: 1,
+            restore_epoch: 1,
+            snapshot: serde_json::json!({
+                "open_uris": open,
+                "active_uri": open.first(),
+                "pinned_uris": pinned,
+            }),
+        };
+
+        // One window dual-opened the file: both instances survive the merge.
+        let mut reg = WindowRegistry::new();
+        let merged = reg
+            .save_window("main", save(&[a, a, b], &[a, a]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(merged.snapshot["open_uris"], serde_json::json!([a, a, b]));
+        assert_eq!(merged.snapshot["pinned_uris"], serde_json::json!([a, a]));
+
+        // The same file open once in each of two windows is one instance.
+        let mut reg = WindowRegistry::new();
+        reg.register_window("win-1");
+        reg.save_window("win-1", save(&[a], &[a])).unwrap().unwrap();
+        let merged = reg.save_window("main", save(&[a], &[a])).unwrap().unwrap();
+        assert_eq!(merged.snapshot["open_uris"], serde_json::json!([a]));
+        assert_eq!(merged.snapshot["pinned_uris"], serde_json::json!([a]));
+
+        // Counts merge by maximum per URI (2+1 -> 2), pinned likewise, with
+        // copies grouped at each URI's first appearance.
+        let mut reg = WindowRegistry::new();
+        reg.register_window("win-1");
+        reg.save_window("win-1", save(&[a, b, b], &[b, b]))
+            .unwrap()
+            .unwrap();
+        let merged = reg
+            .save_window("main", save(&[a, a, b], &[a, a]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            merged.snapshot["open_uris"],
+            serde_json::json!([a, a, b, b])
+        );
+        assert_eq!(
+            merged.snapshot["pinned_uris"],
+            serde_json::json!([a, a, b, b])
+        );
     }
 
     #[test]

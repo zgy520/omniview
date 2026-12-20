@@ -40,7 +40,10 @@
     "window_close": "Schließen",
     "zen_exit": "Zen beenden (F11 / Esc)",
     "zen_mode": "Zen-Modus",
-    "detach_tab_to_window": "In neues Fenster verschieben"
+    "detach_tab_to_window": "In neues Fenster verschieben",
+    "duplicate_tab": "Tab duplizieren",
+    "duplicate_in_split": "Aktuelles Dokument zweimal in geteilter Ansicht öffnen",
+    "duplicate_instance": "Instanz {index} derselben Datei"
   },
   "toolbar": {
     "open_file": "Datei öffnen",

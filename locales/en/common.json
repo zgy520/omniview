@@ -40,7 +40,10 @@
     "window_close": "Close",
     "zen_exit": "Exit Zen (F11 / Esc)",
     "zen_mode": "Zen Mode",
-    "detach_tab_to_window": "Move to New Window"
+    "detach_tab_to_window": "Move to New Window",
+    "duplicate_tab": "Duplicate Tab",
+    "duplicate_in_split": "Open Current Document Twice in Split View",
+    "duplicate_instance": "Instance {index} of the same file"
   },
   "toolbar": {
     "open_file": "Open File",

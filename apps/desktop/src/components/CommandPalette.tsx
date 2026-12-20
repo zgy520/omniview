@@ -37,6 +37,9 @@ interface CommandPaletteProps {
   onCloseActiveTab?: () => void;
   isActiveTabPinned?: boolean;
   onTogglePinActiveTab?: () => void;
+  /** WS-04 same-file dual open; omitted for ephemeral/preview tabs. */
+  onDuplicateActiveTab?: () => void;
+  onDuplicateActiveInSplit?: () => void;
   canReopenClosedTab?: boolean;
   onReopenClosedTab?: () => void;
   alwaysOnTop?: boolean;
@@ -85,6 +88,8 @@ function CommandPaletteDialog({
   onCloseActiveTab,
   isActiveTabPinned,
   onTogglePinActiveTab,
+  onDuplicateActiveTab,
+  onDuplicateActiveInSplit,
   canReopenClosedTab,
   onReopenClosedTab,
   alwaysOnTop,
@@ -281,6 +286,24 @@ function CommandPaletteDialog({
           run: onTogglePinActiveTab,
         });
       }
+      if (onDuplicateActiveTab) {
+        out.push({
+          id: 'action-duplicate-tab',
+          group: t('palette.group_actions'),
+          label: t('app_shell.duplicate_tab'),
+          keywords: 'duplicate copy tab dual open',
+          run: onDuplicateActiveTab,
+        });
+      }
+      if (onDuplicateActiveInSplit) {
+        out.push({
+          id: 'action-duplicate-in-split',
+          group: t('palette.group_actions'),
+          label: t('app_shell.duplicate_in_split'),
+          keywords: 'duplicate split dual open compare',
+          run: onDuplicateActiveInSplit,
+        });
+      }
       if (onOpenWithDefaultApp) {
         out.push({
           id: 'action-open-default-app',
@@ -382,6 +405,8 @@ function CommandPaletteDialog({
     onCloseActiveTab,
     isActiveTabPinned,
     onTogglePinActiveTab,
+    onDuplicateActiveTab,
+    onDuplicateActiveInSplit,
     canReopenClosedTab,
     onReopenClosedTab,
     alwaysOnTop,

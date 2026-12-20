@@ -51,7 +51,7 @@ export interface ShellTopMenubarProps {
   tabs: DocOpenResponse[];
   activeTab: DocOpenResponse | null;
   activeLocationFullPath: string | null;
-  pinnedUris: string[];
+  pinnedDocIds: number[];
   pathCopied: boolean;
   zenMode: boolean;
   alwaysOnTop: boolean;
@@ -65,7 +65,9 @@ export interface ShellTopMenubarProps {
   onRevealInFolder: (uri: string) => void;
   onOpenWithDefaultApp: (uri: string) => void;
   onCopyFilePath: (fullPath: string) => void;
-  onTogglePinTab: (uri: string) => void;
+  onTogglePinTab: (docId: number) => void;
+  onDuplicateTab?: (docId: number) => void;
+  onDuplicateInSplit?: (docId: number) => void;
   onCloseTab: (docId: number) => void;
   onCloseTabsToRight: (docId: number) => void;
   onCloseOtherTabs: (docId: number) => void;
@@ -107,7 +109,7 @@ export function ShellTopMenubar({
   tabs,
   activeTab,
   activeLocationFullPath,
-  pinnedUris,
+  pinnedDocIds,
   pathCopied,
   zenMode,
   alwaysOnTop,
@@ -122,6 +124,8 @@ export function ShellTopMenubar({
   onOpenWithDefaultApp,
   onCopyFilePath,
   onTogglePinTab,
+  onDuplicateTab,
+  onDuplicateInSplit,
   onCloseTab,
   onCloseTabsToRight,
   onCloseOtherTabs,
@@ -339,7 +343,7 @@ export function ShellTopMenubar({
                   const avail = computeTabCloseAvailability(
                     tabs,
                     activeTab.doc_id,
-                    pinnedUris,
+                    pinnedDocIds,
                   );
                   return (
                     <FileContextMenuActions
@@ -362,8 +366,24 @@ export function ShellTopMenubar({
                       isPinned={avail.isPinned}
                       onTogglePin={() => {
                         setTopMenu(null);
-                        onTogglePinTab(activeTab.uri);
+                        onTogglePinTab(activeTab.doc_id);
                       }}
+                      onDuplicateTab={
+                        onDuplicateTab
+                          ? () => {
+                              setTopMenu(null);
+                              onDuplicateTab(activeTab.doc_id);
+                            }
+                          : undefined
+                      }
+                      onDuplicateInSplit={
+                        onDuplicateInSplit
+                          ? () => {
+                              setTopMenu(null);
+                              onDuplicateInSplit(activeTab.doc_id);
+                            }
+                          : undefined
+                      }
                       onCloseTab={() => {
                         setTopMenu(null);
                         onCloseTab(activeTab.doc_id);
@@ -396,6 +416,8 @@ export function ShellTopMenubar({
                         reload: 'file-menu-reload-btn',
                         openDefault: 'file-menu-open-default-btn',
                         togglePin: 'file-menu-pin-tab-btn',
+                        duplicateTab: 'file-menu-duplicate-tab-btn',
+                        duplicateInSplit: 'file-menu-duplicate-split-btn',
                         closeTabsToRight: 'file-menu-close-right-btn',
                       }}
                     />

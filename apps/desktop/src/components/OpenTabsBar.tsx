@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { FileTypeBadgeIcon, IconClose, IconPin } from './Icons';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
+import { duplicateInstanceIndex } from '../store/appStore';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import {
   computeEdgeScrollDelta,
@@ -39,8 +40,8 @@ interface OpenTabsBarProps {
   showFilePaths?: boolean;
   /** Dormant tabs that failed to wake; marked so the failure is visible in the strip. */
   wakeErrorDocIds?: number[];
-  /** URIs of pinned tabs (kept at the start of the strip and protected from accidental close). */
-  pinnedUris?: string[];
+  /** Doc ids of pinned tab instances (kept at the start of the strip, close-protected). */
+  pinnedDocIds?: number[];
 }
 
 interface OverflowMetrics {
@@ -80,7 +81,7 @@ export function OpenTabsBar({
   onOpenContextMenu,
   showFilePaths = true,
   wakeErrorDocIds = [],
-  pinnedUris = [],
+  pinnedDocIds = [],
 }: OpenTabsBarProps) {
   const { t } = useTranslation('common');
   const stripRef = useRef<HTMLDivElement | null>(null);
@@ -220,7 +221,7 @@ export function OpenTabsBar({
     if (idx < 0) return;
     e.preventDefault();
     if (e.key === 'Delete') {
-      if (!pinnedUris.includes(tabs[idx].uri)) {
+      if (!pinnedDocIds.includes(tabs[idx].doc_id)) {
         onCloseTab(tabs[idx].doc_id);
       }
       return;
@@ -315,7 +316,7 @@ export function OpenTabsBar({
     if (!strip) return null;
     const tabs = tabsRef.current;
     if (!tabs[fromIndex]) return null;
-    const pinnedCount = pinnedUris.length;
+    const pinnedCount = pinnedDocIds.length;
     const start = fromIndex < pinnedCount ? 0 : pinnedCount;
     const end = fromIndex < pinnedCount ? pinnedCount : tabs.length;
     const rects: TabRect[] = [];
@@ -338,7 +339,7 @@ export function OpenTabsBar({
       isRtl,
     });
     return target && { ...target, insertSlot: target.insertSlot + start, targetIndex: target.targetIndex + start };
-  }, [pinnedUris.length]);
+  }, [pinnedDocIds.length]);
 
   const cleanupDrag = useCallback(() => {
     dragListenersCleanupRef.current?.();
@@ -542,7 +543,8 @@ export function OpenTabsBar({
           {tabMetaList.map(({ tab, loc }, index) => {
             const isActive = tab.doc_id === activeDocId;
             const isDragging = dragUi?.draggingDocId === tab.doc_id;
-            const isPinned = pinnedUris.includes(tab.uri);
+            const isPinned = pinnedDocIds.includes(tab.doc_id);
+            const duplicateBadge = duplicateInstanceIndex(tabs, tab.doc_id);
             const tooltip =
               showFilePaths && loc.directory
                 ? `${tab.metadata.title}\n${loc.directory}`
@@ -598,6 +600,15 @@ export function OpenTabsBar({
                     />
                   </span>
                   <span className="truncate">{tab.metadata.title}</span>
+                  {duplicateBadge !== null && (
+                    <span
+                      data-testid={`open-tab-duplicate-badge-${tab.doc_id}`}
+                      aria-label={t('app_shell.duplicate_instance', { index: duplicateBadge })}
+                      className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1 font-mono text-[10px] font-semibold text-[var(--ov-accent)]"
+                    >
+                      {`#${duplicateBadge}`}
+                    </span>
+                  )}
                   {hasWakeError && (
                     <span aria-hidden="true" className="shrink-0 font-semibold text-[var(--ov-danger)]">
                       !
@@ -742,7 +753,8 @@ export function OpenTabsBar({
                 ) : (
                   filteredTabs.map(({ tab, loc }) => {
                     const isActive = tab.doc_id === activeDocId;
-                    const isPinned = pinnedUris.includes(tab.uri);
+                    const isPinned = pinnedDocIds.includes(tab.doc_id);
+                    const duplicateBadge = duplicateInstanceIndex(tabs, tab.doc_id);
                     return (
                       <div
                         key={tab.doc_id}
@@ -778,6 +790,17 @@ export function OpenTabsBar({
                               </span>
                             )}
                           </span>
+                          {duplicateBadge !== null && (
+                            <span
+                              data-testid={`tab-list-duplicate-badge-${tab.doc_id}`}
+                              aria-label={t('app_shell.duplicate_instance', {
+                                index: duplicateBadge,
+                              })}
+                              className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1 font-mono text-[10px] font-semibold text-[var(--ov-accent)]"
+                            >
+                              {`#${duplicateBadge}`}
+                            </span>
+                          )}
                           {isPinned && (
                             <IconPin size={10} className="shrink-0 text-[var(--ov-accent)]" />
                           )}
