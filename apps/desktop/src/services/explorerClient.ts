@@ -7,6 +7,8 @@ import {
   type ExplorerSnapshotWindow,
   type ExplorerFilterKind,
   type ExplorerSortKey,
+  type ExplorerSearchStartResult,
+  type ExplorerSearchStepResult,
 } from '../generated/core';
 import { invokeCoreCommand } from './coreContractClient';
 import { isTauriRuntime, nextEngineRequestId } from './transport';
@@ -135,5 +137,24 @@ export const explorerClient = {
   async cancel(requestId: number): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeCoreCommand(CORE_COMMANDS.requestCancel, { requestId });
+  },
+  async searchStart(rootUri: string, query: string): Promise<ExplorerSearchStartResult> {
+    if (!isTauriRuntime()) return { search_id: 0, root_uri: rootUri };
+    return invokeCoreCommand(CORE_COMMANDS.explorerSearchStart, { rootUri, query });
+  },
+
+  async searchStep(searchId: number): Promise<ExplorerSearchStepResult> {
+    if (!isTauriRuntime() || searchId === 0) {
+      return {
+        search_id: searchId, hits: [], dirs_scanned: 0, examined: 0,
+        matched: 0, skipped: 0, done: true, complete: true, cancelled: false,
+      };
+    }
+    return invokeCoreCommand(CORE_COMMANDS.explorerSearchStep, { searchId });
+  },
+
+  async searchCancel(searchId: number): Promise<void> {
+    if (!isTauriRuntime() || searchId === 0) return;
+    await invokeCoreCommand(CORE_COMMANDS.explorerSearchCancel, { searchId });
   },
 };

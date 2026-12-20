@@ -20,7 +20,7 @@ use omniview_core::{
     ResourceUri, VfsAccessor, VolumeInfo,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -556,6 +556,92 @@ pub struct ExplorerRevalidateResult {
     pub changed: bool,
 }
 
+/// EXP-17 recursive filename search. Explicit opt-in only: the caller
+/// starts a bounded job and pulls incremental steps; stopping is just
+/// cancelling (or not stepping). Directory links are never followed, so
+/// link cycles cannot form; visited canonical URIs guard hard cycles.
+pub const EXPLORER_SEARCH_MAX_DIRS: u64 = 20_000;
+pub const EXPLORER_SEARCH_MAX_EXAMINED: u64 = 500_000;
+pub const EXPLORER_SEARCH_MAX_MATCHES: usize = 10_000;
+const EXPLORER_SEARCH_DIRS_PER_STEP: usize = 64;
+const EXPLORER_SEARCH_PER_DIR_EXAMINED: usize = 50_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExplorerSearchStartArgs {
+    pub root_uri: String,
+    pub query: String,
+}
+impl ExplorerSearchStartArgs {
+    pub const COMMAND: &'static str = "explorer_search_start";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ExplorerSearchStartResult {
+    pub search_id: u64,
+    pub root_uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExplorerSearchStepArgs {
+    pub search_id: u64,
+}
+impl ExplorerSearchStepArgs {
+    pub const COMMAND: &'static str = "explorer_search_step";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExplorerSearchCancelArgs {
+    pub search_id: u64,
+}
+impl ExplorerSearchCancelArgs {
+    pub const COMMAND: &'static str = "explorer_search_cancel";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ExplorerSearchHit {
+    /// Canonical URI of the containing directory.
+    pub dir_uri: String,
+    pub item: ExplorerItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ExplorerSearchStepResult {
+    pub search_id: u64,
+    /// Only the hits found in this step (incremental display).
+    pub hits: Vec<ExplorerSearchHit>,
+    pub dirs_scanned: u64,
+    pub examined: u64,
+    pub matched: u64,
+    /// Directory links not followed plus unreadable directories.
+    pub skipped: u64,
+    pub done: bool,
+    /// True only when the whole scope was searched within budgets and
+    /// without unreadable directories.
+    pub complete: bool,
+    pub cancelled: bool,
+}
+
+struct SearchJob {
+    tokens: Vec<String>,
+    queue: VecDeque<ResourceUri>,
+    visited: HashSet<String>,
+    dirs_scanned: u64,
+    examined: u64,
+    matched: u64,
+    skipped: u64,
+    unreadable: u64,
+    truncated: bool,
+}
+
 struct Snapshot {
     uri: ResourceUri,
     view_id: String,
@@ -607,6 +693,8 @@ impl Snapshot {
 pub(super) struct ExplorerIoGate {
     state: Mutex<(usize, usize)>, // (running, waiting)
     cvar: Condvar,
+    capacity: usize,
+    queue: usize,
 }
 
 pub(super) struct ExplorerIoPermit {
@@ -623,9 +711,15 @@ impl Drop for ExplorerIoPermit {
 
 impl ExplorerIoGate {
     pub(super) fn new() -> Arc<Self> {
+        Self::with_capacity(EXPLORER_IO_CONCURRENCY, EXPLORER_IO_QUEUE)
+    }
+
+    pub(super) fn with_capacity(capacity: usize, queue: usize) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new((0, 0)),
             cvar: Condvar::new(),
+            capacity,
+            queue,
         })
     }
 
@@ -634,13 +728,13 @@ impl ExplorerIoGate {
         cancel: &CancelToken,
     ) -> Result<ExplorerIoPermit, AppError> {
         let mut state = gate.state.lock().unwrap_or_else(|p| p.into_inner());
-        if state.0 < EXPLORER_IO_CONCURRENCY {
+        if state.0 < gate.capacity {
             state.0 += 1;
             return Ok(ExplorerIoPermit {
                 gate: Arc::clone(gate),
             });
         }
-        if state.1 >= EXPLORER_IO_QUEUE {
+        if state.1 >= gate.queue {
             return Err(AppError::internal("explorer_io_busy"));
         }
         state.1 += 1;
@@ -654,7 +748,7 @@ impl ExplorerIoGate {
                 .wait_timeout(state, Duration::from_millis(10))
                 .unwrap_or_else(|p| p.into_inner());
             state = next;
-            if state.0 < EXPLORER_IO_CONCURRENCY {
+            if state.0 < gate.capacity {
                 state.1 -= 1;
                 state.0 += 1;
                 return Ok(ExplorerIoPermit {
@@ -676,6 +770,9 @@ pub(super) struct ExplorerState {
     next_id: u64,
     use_seq: u64,
     total_bytes: u64,
+    searches: HashMap<u64, SearchJob>,
+    cancelled_searches: HashSet<u64>,
+    next_search_id: u64,
 }
 
 impl ExplorerState {
@@ -1526,6 +1623,216 @@ impl OmniViewEngine {
             return Err(AppError::unsupported_format());
         }
         Ok(AssetPayload::from_vec(bytes, mime))
+    }
+
+    pub fn explorer_search_start_args(
+        &self,
+        args: ExplorerSearchStartArgs,
+    ) -> Result<ExplorerSearchStartResult, AppError> {
+        let root = canonical_dir_uri(&args.root_uri)?;
+        let tokens: Vec<String> = args
+            .query
+            .split_whitespace()
+            .map(|token| token.to_lowercase())
+            .collect();
+        if tokens.is_empty() {
+            return Err(AppError::internal("explorer_search_empty_query"));
+        }
+        let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+        if state.searches.len() >= 4 {
+            return Err(AppError::internal("explorer_search_busy"));
+        }
+        state.next_search_id += 1;
+        let search_id = state.next_search_id;
+        let mut visited = HashSet::new();
+        visited.insert(root.as_str().to_string());
+        state.searches.insert(
+            search_id,
+            SearchJob {
+                tokens,
+                queue: VecDeque::from([root.clone()]),
+                visited,
+                dirs_scanned: 0,
+                examined: 0,
+                matched: 0,
+                skipped: 0,
+                unreadable: 0,
+                truncated: false,
+            },
+        );
+        Ok(ExplorerSearchStartResult {
+            search_id,
+            root_uri: root.as_str().to_string(),
+        })
+    }
+
+    pub fn explorer_search_cancel_args(
+        &self,
+        args: ExplorerSearchCancelArgs,
+    ) -> Result<(), AppError> {
+        let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+        state.searches.remove(&args.search_id);
+        state.cancelled_searches.insert(args.search_id);
+        Ok(())
+    }
+
+    pub fn explorer_search_step_args(
+        &self,
+        args: ExplorerSearchStepArgs,
+    ) -> Result<ExplorerSearchStepResult, AppError> {
+        // Take the job out so scanning never holds the snapshot lock;
+        // cancellation lands in `cancelled_searches` meanwhile.
+        let mut job = {
+            let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+            if state.cancelled_searches.remove(&args.search_id) {
+                return Ok(ExplorerSearchStepResult {
+                    search_id: args.search_id,
+                    hits: Vec::new(),
+                    dirs_scanned: 0,
+                    examined: 0,
+                    matched: 0,
+                    skipped: 0,
+                    done: true,
+                    complete: false,
+                    cancelled: true,
+                });
+            }
+            state
+                .searches
+                .remove(&args.search_id)
+                .ok_or_else(|| AppError::internal("explorer_search_expired"))?
+        };
+        let cancel = CancelToken::new();
+        let _permit = ExplorerIoGate::acquire(&self.explorer_search_io, &cancel)?;
+        let mut hits: Vec<ExplorerSearchHit> = Vec::new();
+        let mut cancelled = false;
+        let mut scanned_this_step = 0usize;
+        while scanned_this_step < EXPLORER_SEARCH_DIRS_PER_STEP {
+            if job.queue.is_empty()
+                || job.dirs_scanned >= EXPLORER_SEARCH_MAX_DIRS
+                || job.examined >= EXPLORER_SEARCH_MAX_EXAMINED
+                || job.matched as usize >= EXPLORER_SEARCH_MAX_MATCHES
+            {
+                if !job.queue.is_empty() {
+                    job.truncated = true;
+                }
+                break;
+            }
+            {
+                let state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+                if state.cancelled_searches.contains(&args.search_id) {
+                    cancelled = true;
+                    break;
+                }
+            }
+            let Some(dir_uri) = job.queue.pop_front() else {
+                break;
+            };
+            scanned_this_step += 1;
+            job.dirs_scanned += 1;
+            let mut children: Vec<ExplorerItem> = Vec::new();
+            let outcome = self.vfs.scan_dir(
+                &dir_uri,
+                EXPLORER_SEARCH_PER_DIR_EXAMINED,
+                &cancel,
+                &mut |child| {
+                    children.push(ExplorerItem {
+                        name: child.name.to_string(),
+                        uri: None,
+                        kind: child.kind,
+                        is_link: child.is_link,
+                        size_bytes: child.size_bytes,
+                        modified_at: child.modified_at,
+                        attrs: child.attrs,
+                    });
+                },
+            );
+            let outcome = match outcome {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    job.skipped += 1;
+                    job.unreadable += 1;
+                    continue;
+                }
+            };
+            job.examined += outcome.examined;
+            job.skipped += outcome.skipped;
+            if outcome.truncated {
+                job.truncated = true;
+            }
+            // Resolve child URIs in one bounded batch for matches and
+            // subdirectories we may descend into.
+            let dir_children: Vec<DirChild<'_>> = children
+                .iter()
+                .map(|item| DirChild {
+                    name: item.name.as_str(),
+                    kind: item.kind,
+                    is_link: item.is_link,
+                    size_bytes: item.size_bytes,
+                    modified_at: item.modified_at,
+                    attrs: item.attrs,
+                })
+                .collect();
+            let uris = self
+                .vfs
+                .child_uris(&dir_uri, &dir_children)
+                .unwrap_or_default();
+            for (item, child_uri) in children.into_iter().zip(uris) {
+                let lower = item.name.to_lowercase();
+                if job.tokens.iter().all(|token| lower.contains(token))
+                    && (job.matched as usize) < EXPLORER_SEARCH_MAX_MATCHES
+                {
+                    job.matched += 1;
+                    hits.push(ExplorerSearchHit {
+                        dir_uri: dir_uri.as_str().to_string(),
+                        item: ExplorerItem {
+                            uri: child_uri.as_ref().map(|uri| uri.as_str().to_string()),
+                            ..item.clone()
+                        },
+                    });
+                }
+                if item.kind == ResourceKind::Directory {
+                    if item.is_link || item.attrs.reparse {
+                        // Never follow directory links: no link cycles.
+                        job.skipped += 1;
+                    } else if let Some(child_uri) = child_uri {
+                        let canonical = canonical_dir_uri(child_uri.as_str()).unwrap_or(child_uri);
+                        if job.visited.insert(canonical.as_str().to_string()) {
+                            job.queue.push_back(canonical);
+                        } else {
+                            job.skipped += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let done = cancelled
+            || job.queue.is_empty()
+            || job.truncated && scanned_this_step == 0
+            || job.dirs_scanned >= EXPLORER_SEARCH_MAX_DIRS
+            || job.examined >= EXPLORER_SEARCH_MAX_EXAMINED
+            || job.matched as usize >= EXPLORER_SEARCH_MAX_MATCHES;
+        let complete = done && !cancelled && !job.truncated && job.unreadable == 0;
+        let result = ExplorerSearchStepResult {
+            search_id: args.search_id,
+            hits,
+            dirs_scanned: job.dirs_scanned,
+            examined: job.examined,
+            matched: job.matched,
+            skipped: job.skipped,
+            done,
+            complete,
+            cancelled,
+        };
+        if !done {
+            let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+            if state.cancelled_searches.contains(&args.search_id) {
+                // Cancelled while scanning: drop the job.
+            } else {
+                state.searches.insert(args.search_id, job);
+            }
+        }
+        Ok(result)
     }
 
     pub fn explorer_lookup_args(

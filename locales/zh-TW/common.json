@@ -1565,6 +1565,15 @@
     "collection_clear": "清空",
     "collection_empty": "集合為空，右鍵檔案可加入",
     "collection_missing": "已失效",
-    "collection_remove": "從集合移除"
+    "collection_remove": "從集合移除",
+    "search_recursive": "包含子目錄",
+    "search_scope": "搜尋範圍：{dir} 及其子目錄",
+    "search_stats": "已查 {dirs} 個目錄 / {examined} 項，命中 {matched}，跳過 {skipped}",
+    "search_running": "搜尋中",
+    "search_complete": "已完整搜尋",
+    "search_incomplete": "未完整（超限或有不可讀目錄）",
+    "search_cancelled": "已停止",
+    "search_stop": "停止",
+    "search_more": "再顯示（還剩 {count}）"
   }
 }

@@ -235,6 +235,35 @@ valid: boolean, volume_generation: number,
  */
 changed: boolean, };
 
+export type ExplorerSearchStartArgs = { rootUri: string, query: string, };
+
+export type ExplorerSearchStartResult = { search_id: number, root_uri: string, };
+
+export type ExplorerSearchStepArgs = { searchId: number, };
+
+export type ExplorerSearchCancelArgs = { searchId: number, };
+
+export type ExplorerSearchHit = {
+/**
+ * Canonical URI of the containing directory.
+ */
+dir_uri: string, item: ExplorerItem, };
+
+export type ExplorerSearchStepResult = { search_id: number,
+/**
+ * Only the hits found in this step (incremental display).
+ */
+hits: Array<ExplorerSearchHit>, dirs_scanned: number, examined: number, matched: number,
+/**
+ * Directory links not followed plus unreadable directories.
+ */
+skipped: number, done: boolean,
+/**
+ * True only when the whole scope was searched within budgets and
+ * without unreadable directories.
+ */
+complete: boolean, cancelled: boolean, };
+
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
@@ -271,6 +300,9 @@ export type CoreCommandMap = {
   "explorer_snapshot_resolve": { request: ExplorerSnapshotResolveArgs; response: ExplorerLookupResult };
   "explorer_snapshot_locate": { request: ExplorerSnapshotLocateArgs; response: ExplorerLocateResult };
   "explorer_snapshot_revalidate": { request: ExplorerSnapshotRevalidateArgs; response: ExplorerRevalidateResult };
+  "explorer_search_start": { request: ExplorerSearchStartArgs; response: ExplorerSearchStartResult };
+  "explorer_search_step": { request: ExplorerSearchStepArgs; response: ExplorerSearchStepResult };
+  "explorer_search_cancel": { request: ExplorerSearchCancelArgs; response: null };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -310,4 +342,7 @@ export const CORE_COMMANDS = {
   explorerSnapshotResolve: "explorer_snapshot_resolve",
   explorerSnapshotLocate: "explorer_snapshot_locate",
   explorerSnapshotRevalidate: "explorer_snapshot_revalidate",
+  explorerSearchStart: "explorer_search_start",
+  explorerSearchStep: "explorer_search_step",
+  explorerSearchCancel: "explorer_search_cancel",
 } as const;

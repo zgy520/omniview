@@ -1565,6 +1565,15 @@
     "collection_clear": "Tout effacer",
     "collection_empty": "Vide — clic droit pour ajouter",
     "collection_missing": "Introuvable",
-    "collection_remove": "Retirer de la collection"
+    "collection_remove": "Retirer de la collection",
+    "search_recursive": "Inclure les sous-dossiers",
+    "search_scope": "Portée : {dir} et sous-dossiers",
+    "search_stats": "{dirs} dossiers / {examined} éléments, {matched} résultats, {skipped} ignorés",
+    "search_running": "Recherche en cours",
+    "search_complete": "Complet",
+    "search_incomplete": "Incomplet (limite ou dossiers illisibles)",
+    "search_cancelled": "Arrêté",
+    "search_stop": "Arrêter",
+    "search_more": "Afficher plus ({count} restants)"
   }
 }

@@ -1565,6 +1565,15 @@
     "collection_clear": "Leeren",
     "collection_empty": "Leer — per Rechtsklick hinzufügen",
     "collection_missing": "Fehlt",
-    "collection_remove": "Aus Sammlung entfernen"
+    "collection_remove": "Aus Sammlung entfernen",
+    "search_recursive": "Unterordner einbeziehen",
+    "search_scope": "Bereich: {dir} und Unterordner",
+    "search_stats": "{dirs} Ordner / {examined} Einträge, {matched} Treffer, {skipped} übersprungen",
+    "search_running": "Suche läuft",
+    "search_complete": "Vollständig",
+    "search_incomplete": "Unvollständig (Limit oder unlesbare Ordner)",
+    "search_cancelled": "Gestoppt",
+    "search_stop": "Stopp",
+    "search_more": "Mehr zeigen ({count} übrig)"
   }
 }

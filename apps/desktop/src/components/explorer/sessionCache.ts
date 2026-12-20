@@ -60,6 +60,8 @@ export interface CachedExplorerSession {
   /** EXP-15 pinned preview record: reopen by position key on return;
    *  generation mismatch returns to first screen with a notice. */
   pinnedPreview?: { name: string; generation: string } | null;
+  /** EXP-17: returning retains the recursive-search query. */
+  recursiveSearch?: boolean;
 }
 
 export type RestoreDecision =

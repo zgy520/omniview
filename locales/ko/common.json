@@ -1565,6 +1565,15 @@
     "collection_clear": "비우기",
     "collection_empty": "비어 있음 — 우클릭으로 추가",
     "collection_missing": "없음",
-    "collection_remove": "모음에서 제거"
+    "collection_remove": "모음에서 제거",
+    "search_recursive": "하위 폴더 포함",
+    "search_scope": "범위: {dir} 및 하위 폴더",
+    "search_stats": "{dirs}개 폴더 / {examined}개 항목, {matched}개 일치, {skipped}개 건너뜀",
+    "search_running": "검색 중",
+    "search_complete": "완료",
+    "search_incomplete": "불완전 (한도 또는 읽을 수 없는 폴더)",
+    "search_cancelled": "중지됨",
+    "search_stop": "중지",
+    "search_more": "더 보기 ({count}개 남음)"
   }
 }

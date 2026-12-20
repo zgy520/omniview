@@ -968,3 +968,70 @@ fn exp13_thumbnail_route_snapshot_constrained_and_exif_first() {
     assert!(engine.read_explorer_thumbnail(999_999, 0).is_err());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn exp17_recursive_search_bounded_incremental_skips_links() {
+    let root = std::env::temp_dir().join(format!("omniview-exp17-{}", Uuid::new_v4()));
+    let docs = root.join("docs");
+    fs::create_dir_all(docs.join("sub/deep")).unwrap();
+    fs::create_dir_all(docs.join("other")).unwrap();
+    fs::write(docs.join("report-top.txt"), b"x").unwrap();
+    fs::write(docs.join("sub/report-mid.txt"), b"x").unwrap();
+    fs::write(docs.join("sub/deep/report-deep.txt"), b"x").unwrap();
+    fs::write(docs.join("other/unrelated.txt"), b"x").unwrap();
+    // Directory link back to the root: must not be followed (cycle).
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&docs, docs.join("loop")).unwrap();
+    let engine = make_engine(&root, None);
+    let root_uri = uri_from_local_path(&docs).unwrap();
+    let started = engine
+        .explorer_search_start_args(ExplorerSearchStartArgs {
+            root_uri: root_uri.as_str().to_string(),
+            query: "report".into(),
+        })
+        .unwrap();
+    let mut names: Vec<String> = Vec::new();
+    let mut last = None;
+    for _ in 0..20 {
+        let step = engine
+            .explorer_search_step_args(ExplorerSearchStepArgs {
+                search_id: started.search_id,
+            })
+            .unwrap();
+        names.extend(step.hits.iter().map(|hit| hit.item.name.clone()));
+        let done = step.done;
+        last = Some(step);
+        if done {
+            break;
+        }
+    }
+    let last = last.unwrap();
+    assert!(last.done && last.complete, "complete scope: {last:?}");
+    assert_eq!(last.matched, 3);
+    assert!(last.skipped >= 1, "link dir counted as skipped");
+    names.sort();
+    assert_eq!(
+        names,
+        vec!["report-deep.txt", "report-mid.txt", "report-top.txt"]
+    );
+
+    // Cancellation: a cancelled job reports cancelled, never complete.
+    let started = engine
+        .explorer_search_start_args(ExplorerSearchStartArgs {
+            root_uri: root_uri.as_str().to_string(),
+            query: "report".into(),
+        })
+        .unwrap();
+    engine
+        .explorer_search_cancel_args(ExplorerSearchCancelArgs {
+            search_id: started.search_id,
+        })
+        .unwrap();
+    let step = engine
+        .explorer_search_step_args(ExplorerSearchStepArgs {
+            search_id: started.search_id,
+        })
+        .unwrap();
+    assert!(step.done && step.cancelled && !step.complete);
+    let _ = fs::remove_dir_all(&root);
+}

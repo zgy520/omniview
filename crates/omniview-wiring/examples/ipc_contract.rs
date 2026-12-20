@@ -18,13 +18,15 @@ use omniview_engine::{
     DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs,
     DocSetActiveArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, ExplorerFilterKind,
     ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
-    ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSnapshotCloseArgs,
-    ExplorerSnapshotContinueArgs, ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta,
-    ExplorerSnapshotOpenArgs, ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs,
-    ExplorerSnapshotStatus, ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey,
-    ExplorerSortState, HistoryApplyArgs, HistoryState, OmniViewEngine, OpenHistory,
-    PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs,
-    RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
+    ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSearchCancelArgs, ExplorerSearchHit,
+    ExplorerSearchStartArgs, ExplorerSearchStartResult, ExplorerSearchStepArgs,
+    ExplorerSearchStepResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
+    ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
+    ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus,
+    ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState,
+    HistoryApplyArgs, HistoryState, OmniViewEngine, OpenHistory, PluginInstallArgs,
+    PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs,
+    WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
     DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
     EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
 };
@@ -957,6 +959,12 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<ExplorerLocateResult>(&cfg),
         declaration::<ExplorerSnapshotRevalidateArgs>(&cfg),
         declaration::<ExplorerRevalidateResult>(&cfg),
+        declaration::<ExplorerSearchStartArgs>(&cfg),
+        declaration::<ExplorerSearchStartResult>(&cfg),
+        declaration::<ExplorerSearchStepArgs>(&cfg),
+        declaration::<ExplorerSearchCancelArgs>(&cfg),
+        declaration::<ExplorerSearchHit>(&cfg),
+        declaration::<ExplorerSearchStepResult>(&cfg),
     ]
     .concat();
     let core_commands = [
@@ -1111,6 +1119,21 @@ fn outputs() -> BTreeMap<&'static str, String> {
             ExplorerSnapshotRevalidateArgs::COMMAND,
             OmniViewEngine::explorer_snapshot_revalidate_args,
         ),
+        core_command(
+            &cfg,
+            ExplorerSearchStartArgs::COMMAND,
+            OmniViewEngine::explorer_search_start_args,
+        ),
+        core_command(
+            &cfg,
+            ExplorerSearchStepArgs::COMMAND,
+            OmniViewEngine::explorer_search_step_args,
+        ),
+        core_command(
+            &cfg,
+            ExplorerSearchCancelArgs::COMMAND,
+            OmniViewEngine::explorer_search_cancel_args,
+        ),
     ]
     .concat();
     let command_names = [
@@ -1166,6 +1189,9 @@ fn outputs() -> BTreeMap<&'static str, String> {
             "explorerSnapshotRevalidate",
             ExplorerSnapshotRevalidateArgs::COMMAND,
         ),
+        ("explorerSearchStart", ExplorerSearchStartArgs::COMMAND),
+        ("explorerSearchStep", ExplorerSearchStepArgs::COMMAND),
+        ("explorerSearchCancel", ExplorerSearchCancelArgs::COMMAND),
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
@@ -2004,6 +2030,18 @@ fn dispatch(
                 serde_json::from_value(args).map_err(invalid)?,
             )?)
             .map_err(invalid)
+        }
+        ExplorerSearchStartArgs::COMMAND => serde_json::to_value(
+            engine.explorer_search_start_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        ExplorerSearchStepArgs::COMMAND => serde_json::to_value(
+            engine.explorer_search_step_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        ExplorerSearchCancelArgs::COMMAND => {
+            engine.explorer_search_cancel_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
         }
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),
     }

@@ -620,3 +620,63 @@ describe('EXP-16 temporary collection', () => {
     expect(getCollection()).toEqual([]);
   });
 });
+
+describe('EXP-17 recursive search UI', () => {
+  beforeEach(() => {
+    clearExplorerSessions(null, () => {});
+    vi.restoreAllMocks();
+  });
+
+  it('explicit toggle runs incremental steps, shows scope/stats/completeness', async () => {
+    mockDirs({ 'file:///docs/': ['a.txt'] });
+    const hit = (name: string, dir: string) => ({
+      dir_uri: dir,
+      item: {
+        name, uri: `${dir}${name}`, kind: 'file', is_link: false,
+        size_bytes: 1, modified_at: null,
+        attrs: { hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false },
+      },
+    });
+    vi.spyOn(explorerClient, 'searchStart').mockResolvedValue({
+      search_id: 7, root_uri: 'file:///docs/',
+    } as never);
+    const step = vi
+      .spyOn(explorerClient, 'searchStep')
+      .mockResolvedValueOnce({
+        search_id: 7, hits: [hit('report-a.txt', 'file:///docs/')],
+        dirs_scanned: 1, examined: 3, matched: 1, skipped: 1,
+        done: false, complete: false, cancelled: false,
+      } as never)
+      .mockResolvedValueOnce({
+        search_id: 7, hits: [hit('report-b.txt', 'file:///docs/sub/')],
+        dirs_scanned: 2, examined: 5, matched: 2, skipped: 1,
+        done: true, complete: true, cancelled: false,
+      } as never);
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-search"
+          uri="file:///docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findAllByTestId('explorer-item');
+    fireEvent.change(screen.getByTestId('explorer-filter-input'), {
+      target: { value: 'report' },
+    });
+    expect(step).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+    await vi.waitFor(() =>
+      expect(screen.getAllByTestId('explorer-search-hit')).toHaveLength(2),
+    );
+    const panel = screen.getByTestId('explorer-search-results');
+    expect(panel.textContent).toContain('Scope:');
+    expect(panel.textContent).toContain('2 hits');
+    expect(panel.textContent).toContain('1 skipped');
+    expect(panel.textContent).toContain('Complete');
+  });
+});

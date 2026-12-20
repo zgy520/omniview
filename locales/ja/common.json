@@ -1565,6 +1565,15 @@
     "collection_clear": "クリア",
     "collection_empty": "空です。右クリックで追加",
     "collection_missing": "見つかりません",
-    "collection_remove": "コレクションから削除"
+    "collection_remove": "コレクションから削除",
+    "search_recursive": "サブフォルダーを含む",
+    "search_scope": "範囲: {dir} とサブフォルダー",
+    "search_stats": "{dirs} フォルダー / {examined} 件、{matched} 件一致、{skipped} 件スキップ",
+    "search_running": "検索中",
+    "search_complete": "完了",
+    "search_incomplete": "不完全（上限または読めないフォルダー）",
+    "search_cancelled": "停止済み",
+    "search_stop": "停止",
+    "search_more": "さらに表示（残り {count}）"
   }
 }

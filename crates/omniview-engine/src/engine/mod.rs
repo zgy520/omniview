@@ -18,11 +18,13 @@ pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
 pub use event_bus::DomainEventBus;
 pub use explorer::{
     ExplorerFilterKind, ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
-    ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSnapshotCloseArgs,
-    ExplorerSnapshotContinueArgs, ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta,
-    ExplorerSnapshotOpenArgs, ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs,
-    ExplorerSnapshotStatus, ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey,
-    ExplorerSortState, EXPLORER_LOCATIONS_COMMAND,
+    ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSearchCancelArgs, ExplorerSearchHit,
+    ExplorerSearchStartArgs, ExplorerSearchStartResult, ExplorerSearchStepArgs,
+    ExplorerSearchStepResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
+    ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
+    ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus,
+    ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState,
+    EXPLORER_LOCATIONS_COMMAND,
 };
 pub use registry::ProviderRegistry;
 
@@ -528,6 +530,7 @@ impl EngineBuilder {
             collation: self.collation,
             explorer: Mutex::new(explorer::ExplorerState::default()),
             explorer_io: explorer::ExplorerIoGate::new(),
+            explorer_search_io: explorer::ExplorerIoGate::with_capacity(1, 2),
         }
     }
 }
@@ -555,6 +558,9 @@ pub struct OmniViewEngine {
     collation: Arc<CollationService>,
     explorer: Mutex<explorer::ExplorerState>,
     explorer_io: Arc<explorer::ExplorerIoGate>,
+    /// EXP-17: recursive search has its own bulkhead (1 running) so it
+    /// can never occupy directory-scan or document capacity.
+    explorer_search_io: Arc<explorer::ExplorerIoGate>,
 }
 
 impl Drop for OmniViewEngine {

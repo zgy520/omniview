@@ -1565,6 +1565,15 @@
     "collection_clear": "Clear",
     "collection_empty": "Empty — right-click files to add",
     "collection_missing": "Missing",
-    "collection_remove": "Remove from collection"
+    "collection_remove": "Remove from collection",
+    "search_recursive": "Include subfolders",
+    "search_scope": "Scope: {dir} and subfolders",
+    "search_stats": "Searched {dirs} folders / {examined} items, {matched} hits, {skipped} skipped",
+    "search_running": "Searching",
+    "search_complete": "Complete",
+    "search_incomplete": "Incomplete (limit or unreadable folders)",
+    "search_cancelled": "Stopped",
+    "search_stop": "Stop",
+    "search_more": "Show more ({count} left)"
   }
 }

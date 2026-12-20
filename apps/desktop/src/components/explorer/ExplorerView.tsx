@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { useTranslation } from 'react-i18next';
 import type {
   ExplorerItem,
+  ExplorerSearchHit,
   ExplorerLocations,
   ExplorerFilterKind,
   ExplorerSnapshotMeta,
@@ -189,6 +190,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [pinnedNotice, setPinnedNotice] = useState(false);
   const collection = useSyncExternalStore(subscribeCollection, getCollection);
   const [collectionOpen, setCollectionOpen] = useState(false);
+  // EXP-17 recursive filename search (explicit opt-in).
+  const [recursive, setRecursive] = useState(false);
+  const [searchHits, setSearchHits] = useState<ExplorerSearchHit[]>([]);
+  const [searchStats, setSearchStats] = useState<{
+    dirs: number; examined: number; matched: number; skipped: number;
+    done: boolean; complete: boolean; cancelled: boolean;
+  } | null>(null);
+  const [searchShowCount, setSearchShowCount] = useState(200);
+  const searchGenRef = useRef(0);
+  const searchIdRef = useRef<number | null>(null);
+  const recursiveRef = useRef(false);
+  recursiveRef.current = recursive;
   const columnSeqRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [sortKey, setSortKey] = useState<ExplorerSortKey>('name');
@@ -711,6 +724,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setSortKey(cached.sortKey);
       setSortDesc(cached.sortDesc);
       setFilterQuery(cached.filterQuery);
+      if (cached.recursiveSearch) setRecursive(true);
       setFilterKind(cached.filterKind);
       setShowHidden(cached.showHidden ?? true);
       setDensity(cached.density);
@@ -996,6 +1010,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             authorization: authRef.current,
             savedAt: Date.now(),
             pinnedPreview: pinnedPreviewRef.current,
+            recursiveSearch: recursiveRef.current,
           },
           (evicted) => {
             void explorerClient.snapshotClose(evicted.snapshotId).catch(() => {});
@@ -1366,6 +1381,68 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
     setContextMenu({ x: e.clientX, y: e.clientY, item, index });
   };
+
+  const stopRecursiveSearch = useCallback(() => {
+    searchGenRef.current += 1;
+    if (searchIdRef.current !== null) {
+      void explorerClient.searchCancel(searchIdRef.current).catch(() => {});
+      searchIdRef.current = null;
+    }
+    setSearchStats((prev) =>
+      prev && !prev.done ? { ...prev, done: true, cancelled: true, complete: false } : prev,
+    );
+  }, []);
+
+  const runRecursiveSearch = useCallback(
+    async (query: string) => {
+      const gen = ++searchGenRef.current;
+      if (searchIdRef.current !== null) {
+        void explorerClient.searchCancel(searchIdRef.current).catch(() => {});
+        searchIdRef.current = null;
+      }
+      setSearchHits([]);
+      setSearchShowCount(200);
+      setSearchStats(null);
+      if (!query.trim()) return;
+      try {
+        const started = await explorerClient.searchStart(uri, query);
+        if (gen !== searchGenRef.current) {
+          void explorerClient.searchCancel(started.search_id).catch(() => {});
+          return;
+        }
+        searchIdRef.current = started.search_id;
+        // Incremental steps: each returns only new hits; stopping is
+        // cancelling and not stepping further.
+        for (;;) {
+          const step = await explorerClient.searchStep(started.search_id);
+          if (gen !== searchGenRef.current) return;
+          if (step.hits.length > 0) {
+            setSearchHits((prev) => [...prev, ...step.hits]);
+          }
+          setSearchStats({
+            dirs: step.dirs_scanned,
+            examined: step.examined,
+            matched: step.matched,
+            skipped: step.skipped,
+            done: step.done,
+            complete: step.complete,
+            cancelled: step.cancelled,
+          });
+          if (step.done) break;
+        }
+      } catch {
+        if (gen === searchGenRef.current) {
+          setSearchStats({
+            dirs: 0, examined: 0, matched: 0, skipped: 0,
+            done: true, complete: false, cancelled: false,
+          });
+        }
+      } finally {
+        if (gen === searchGenRef.current) searchIdRef.current = null;
+      }
+    },
+    [uri],
+  );
 
   const compareSelected = useCallback(async () => {
     const names = [...stateRef.current.selection.keys];
@@ -2262,7 +2339,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               }}
               onChange={(e) => {
                 setFilterQuery(e.target.value);
-                if (!composingRef.current) applyFilter(e.target.value, filterKind);
+                if (!composingRef.current) {
+                  applyFilter(e.target.value, filterKind);
+                  if (recursive) void runRecursiveSearch(e.target.value);
+                }
               }}
               onKeyDown={(e) => {
                 if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -2297,6 +2377,20 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               </button>
             ),
           )}
+          <button
+            type="button"
+            aria-pressed={recursive}
+            data-testid="explorer-recursive-toggle"
+            onClick={() => {
+              const next = !recursive;
+              setRecursive(next);
+              if (next) void runRecursiveSearch(filterQuery);
+              else stopRecursiveSearch();
+            }}
+            className={`ov-btn-ghost shrink-0 ${recursive ? 'ov-btn-ghost-active' : ''}`}
+          >
+            {t('explorer.search_recursive')}
+          </button>
           <button
             type="button"
             aria-pressed={showHidden}
@@ -2362,6 +2456,86 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             </span>
           )}
         </div>
+
+        {recursive && (
+          <div
+            data-testid="explorer-search-results"
+            className="flex max-h-[45%] min-w-0 flex-col border-b border-[var(--ov-border-subtle)] text-xs"
+          >
+            <div role="status" className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-[var(--ov-muted)]">
+              <span className="min-w-0 truncate">
+                {t('explorer.search_scope', { dir: directoryDisplayName(uri) })}
+              </span>
+              {searchStats && (
+                <span>
+                  {t('explorer.search_stats', {
+                    dirs: searchStats.dirs,
+                    examined: searchStats.examined,
+                    matched: searchStats.matched,
+                    skipped: searchStats.skipped,
+                  })}
+                  {' · '}
+                  {searchStats.cancelled
+                    ? t('explorer.search_cancelled')
+                    : searchStats.done
+                      ? searchStats.complete
+                        ? t('explorer.search_complete')
+                        : t('explorer.search_incomplete')
+                      : t('explorer.search_running')}
+                </span>
+              )}
+              {searchStats && !searchStats.done && (
+                <button
+                  type="button"
+                  data-testid="explorer-search-stop"
+                  onClick={stopRecursiveSearch}
+                  className="ov-btn-ghost shrink-0"
+                >
+                  {t('explorer.search_stop')}
+                </button>
+              )}
+            </div>
+            <div className="min-h-0 overflow-y-auto px-2 pb-1" role="listbox" aria-label={t('explorer.search_recursive')}>
+              {searchHits.slice(0, searchShowCount).map((hit) => (
+                <button
+                  key={`${hit.dir_uri}|${hit.item.name}`}
+                  type="button"
+                  role="option"
+                  aria-selected="false"
+                  data-testid="explorer-search-hit"
+                  title={hit.item.name}
+                  onClick={() => {
+                    setPinnedPreview(null);
+                    pinnedPreviewRef.current = null;
+                    schedulePreview(hit.item, true);
+                  }}
+                  onDoubleClick={() => {
+                    if (hit.item.kind === 'directory' || hit.item.kind === 'volume') {
+                      if (hit.item.uri) navigate(hit.item.uri);
+                    } else if (hit.item.uri) {
+                      void onOpenDocument(hit.item.uri, { viewId, uri });
+                    }
+                  }}
+                  className="flex min-w-0 w-full items-center gap-2 rounded px-1 py-0.5 text-start hover:bg-[var(--ov-surface-hover)]"
+                >
+                  <span className="min-w-0 flex-1 truncate">{hit.item.name}</span>
+                  <span className="min-w-0 shrink truncate text-[var(--ov-muted)]">
+                    {directoryDisplayName(hit.dir_uri)}
+                  </span>
+                </button>
+              ))}
+              {searchHits.length > searchShowCount && (
+                <button
+                  type="button"
+                  onClick={() => setSearchShowCount((count) => count + 200)}
+                  className="ov-btn-ghost"
+                >
+                  {t('explorer.search_more', { count: searchHits.length - searchShowCount })}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         <div ref={contentRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
