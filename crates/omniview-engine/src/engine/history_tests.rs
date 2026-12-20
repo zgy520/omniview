@@ -277,7 +277,10 @@ fn preview_open_is_isolated_from_history_and_reading_state() {
         assert!(!preview.identity_verified);
         assert!(preview.last_anchor.is_none());
         assert!(engine.doc_list_recent(10).unwrap().is_empty());
-        assert!(engine.doc_list_bookmarks(preview.doc_id).unwrap().is_empty());
+        assert!(engine
+            .doc_list_bookmarks(preview.doc_id)
+            .unwrap()
+            .is_empty());
         // Reading-state save is a no-op for the synthetic preview identity.
         engine
             .doc_save_reading_state(

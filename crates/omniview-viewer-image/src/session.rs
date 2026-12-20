@@ -498,6 +498,7 @@ impl ImageViewerSession {
         } else {
             None
         };
+        let mut page0_icc_scanned: Option<Arc<[u8]>> = None;
         if let Some(dir) = &tiff_dir {
             info.page_count = (dir.pages.len() as u32).max(1);
             // The decoder only surfaces BYTE-typed ICC tags; fill the
@@ -512,6 +513,7 @@ impl ImageViewerSession {
                             .and_then(|mut r| read_tiff_icc_range(&mut r, entry)),
                     };
                     info.color_profile = icc.as_deref().and_then(parse_icc_desc_tag);
+                    page0_icc_scanned = icc;
                 }
             }
         }
@@ -571,7 +573,10 @@ impl ImageViewerSession {
             let (png_bytes, icc, first_page_error) = match page0_result {
                 Ok((decoded, mut icc)) => {
                     if icc.is_none() {
-                        if let Some(entry) = tiff_dir.as_ref().and_then(|d| d.pages.first()) {
+                        if let Some(cached) = page0_icc_scanned.take() {
+                            icc = Some(cached);
+                        } else if let Some(entry) = tiff_dir.as_ref().and_then(|d| d.pages.first())
+                        {
                             icc = match &small_bytes {
                                 Some(bytes) => {
                                     read_tiff_icc_range(&mut Cursor::new(bytes.as_ref()), entry)

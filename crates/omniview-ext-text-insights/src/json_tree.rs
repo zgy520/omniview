@@ -1134,30 +1134,53 @@ impl SearchFrame {
     }
 }
 
+/// Precomputed normalized needle reused across every token in a JSON search.
+struct SearchPattern {
+    needle: String,
+    needle_chars: usize,
+    case_sensitive: bool,
+}
+
+impl SearchPattern {
+    fn new(query: &str, case_sensitive: bool) -> Self {
+        let needle = if case_sensitive {
+            query.to_string()
+        } else {
+            query.to_lowercase()
+        };
+        let needle_chars = needle.chars().count();
+        Self {
+            needle,
+            needle_chars,
+            case_sensitive,
+        }
+    }
+}
+
 /// Streaming substring matcher over the *whole* scalar text, not just its preview.
 /// Keeps only a tail shorter than the needle, so a multi-megabyte string value is
 /// matched in bounded memory and a hit past the preview cut is not silently missed.
-struct SearchMatcher {
-    needle: String,
-    case_sensitive: bool,
+struct SearchMatcher<'a> {
+    pattern: &'a SearchPattern,
     tail: String,
     tail_chars: usize,
     matched: bool,
 }
 
-impl SearchMatcher {
-    fn new(needle: &str, case_sensitive: bool) -> Self {
+impl<'a> SearchMatcher<'a> {
+    fn new(pattern: &'a SearchPattern) -> Self {
         Self {
-            needle: if case_sensitive {
-                needle.to_string()
-            } else {
-                needle.to_lowercase()
-            },
-            case_sensitive,
+            pattern,
             tail: String::new(),
             tail_chars: 0,
             matched: false,
         }
+    }
+
+    fn reset(&mut self) {
+        self.tail.clear();
+        self.tail_chars = 0;
+        self.matched = false;
     }
 
     fn feed_char(&mut self, ch: char) {
@@ -1166,7 +1189,7 @@ impl SearchMatcher {
         }
         // Only a match ending at the newest character can be new, so a suffix
         // check on the bounded tail is exact and allocation-free.
-        if self.case_sensitive {
+        if self.pattern.case_sensitive {
             self.push_normalized(ch);
         } else if ch.is_ascii() {
             self.push_normalized(ch.to_ascii_lowercase());
@@ -1183,11 +1206,11 @@ impl SearchMatcher {
     fn push_normalized(&mut self, ch: char) {
         self.tail.push(ch);
         self.tail_chars += 1;
-        if self.tail.ends_with(&self.needle) {
+        if self.tail.ends_with(&self.pattern.needle) {
             self.matched = true;
             return;
         }
-        let keep = self.needle.chars().count().saturating_sub(1);
+        let keep = self.pattern.needle_chars.saturating_sub(1);
         if self.tail_chars > keep.saturating_mul(2).max(1) {
             let total = self.tail_chars;
             let cut = self
@@ -1242,7 +1265,7 @@ fn search_unicode_escape(cursor: &mut ByteCursor<'_>) -> Result<char, AppError> 
 /// UTF-8 incrementally so multi-byte characters split across reads still match.
 fn scan_search_string(
     cursor: &mut ByteCursor<'_>,
-    matcher: &mut SearchMatcher,
+    matcher: &mut SearchMatcher<'_>,
     preview_chars: usize,
     cancel: &omniview_core::CancelToken,
 ) -> Result<(String, Option<String>, bool), AppError> {
@@ -1257,7 +1280,7 @@ fn scan_search_string(
     let mut preview = CharBudgetBuf::new(preview_chars);
     let mut pending: Vec<u8> = Vec::new();
     let mut last_cancel_check = cursor.pos;
-    let emit = |ch: char, preview: &mut CharBudgetBuf, matcher: &mut SearchMatcher| {
+    let emit = |ch: char, preview: &mut CharBudgetBuf, matcher: &mut SearchMatcher<'_>| {
         preview.push_char(ch);
         matcher.feed_char(ch);
     };
@@ -1379,16 +1402,15 @@ impl NumState {
 fn scan_search_scalar(
     cursor: &mut ByteCursor<'_>,
     first: u8,
-    needle: &str,
-    case_sensitive: bool,
+    matcher: &mut SearchMatcher<'_>,
     cancel: &omniview_core::CancelToken,
 ) -> Result<SearchScalar, AppError> {
     let start = cursor.pos;
-    let mut matcher = SearchMatcher::new(needle, case_sensitive);
+    matcher.reset();
     match first {
         b'"' | b'\'' => {
             let (preview, error, cancelled) =
-                scan_search_string(cursor, &mut matcher, MAX_PREVIEW_BYTES, cancel)?;
+                scan_search_string(cursor, matcher, MAX_PREVIEW_BYTES, cancel)?;
             Ok(SearchScalar {
                 kind: JsonLazyKind::String,
                 start,
@@ -1526,6 +1548,8 @@ fn search_json_cursor(
     let mut tokens_seen: u64 = 0;
     let mut initialized = false;
     let mut saw_any_value = false;
+    let pattern = SearchPattern::new(&trimmed, case_sensitive);
+    let mut matcher = SearchMatcher::new(&pattern);
 
     fn prepend_record_segment(matches: &mut [JsonSearchHit], start_byte: u64) {
         for hit in matches.iter_mut() {
@@ -1596,7 +1620,7 @@ fn search_json_cursor(
                 root_index = 1;
                 prepend_record_segment(&mut matches, first_record_start);
             }
-            let scalar = scan_search_scalar(cursor, b, &trimmed, case_sensitive, cancel)?;
+            let scalar = scan_search_scalar(cursor, b, &mut matcher, cancel)?;
             saw_any_value = true;
             if scalar.cancelled {
                 cancelled = true;
@@ -1681,13 +1705,12 @@ fn search_json_cursor(
         }
 
         if in_object && frame_state == SearchState::KeyOrEnd {
+            matcher.reset();
             let (key, key_matched, key_error, key_cancelled) = if matches!(b, b'"' | b'\'') {
-                let mut matcher = SearchMatcher::new(&trimmed, case_sensitive);
                 let (text, err, canc) =
                     scan_search_string(cursor, &mut matcher, MAX_KEY_BYTES, cancel)?;
                 (text, matcher.matched, err, canc)
             } else if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
-                let mut matcher = SearchMatcher::new(&trimmed, case_sensitive);
                 let mut raw = Vec::new();
                 while let Some(kb) = cursor.peek()? {
                     if matches!(kb, b':' | b' ' | b'\t' | b'\r' | b'\n' | b'}' | b',') {
@@ -1735,7 +1758,11 @@ fn search_json_cursor(
             let idx = frame.next_index;
             frame.next_index += 1;
             frame.state = SearchState::CommaOrEnd;
-            (frame.pending_key.take(), frame.pending_key_matched, idx)
+            (
+                frame.pending_key.take(),
+                std::mem::take(&mut frame.pending_key_matched),
+                idx,
+            )
         };
 
         if matches!(b, b'{' | b'[') {
@@ -1781,7 +1808,7 @@ fn search_json_cursor(
             continue;
         }
 
-        let scalar = scan_search_scalar(cursor, b, &trimmed, case_sensitive, cancel)?;
+        let scalar = scan_search_scalar(cursor, b, &mut matcher, cancel)?;
         if scalar.cancelled {
             cancelled = true;
             break;
@@ -2784,7 +2811,9 @@ mod tests {
         let bad_num = format!("{{\"n\":0{}}}", "1".repeat(5000));
         let res = search_json_small(bad_num.as_bytes(), "n", false, 500, &cancel).unwrap();
         assert!(
-            res.error.as_deref().is_some_and(|e| e.contains("invalid number")),
+            res.error
+                .as_deref()
+                .is_some_and(|e| e.contains("invalid number")),
             "expected invalid number, got {:?}",
             res.error
         );

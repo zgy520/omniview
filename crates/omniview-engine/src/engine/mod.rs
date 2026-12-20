@@ -1135,9 +1135,7 @@ impl OmniViewEngine {
                 }
             }
             let closed_file_id = session.file_id.clone();
-            if !session.preview
-                && !session.uri.scheme().eq_ignore_ascii_case(MEMORY_SCHEME)
-            {
+            if !session.preview && !session.uri.scheme().eq_ignore_ascii_case(MEMORY_SCHEME) {
                 let mut closed_guard = self
                     .recent_closed_files
                     .lock()
