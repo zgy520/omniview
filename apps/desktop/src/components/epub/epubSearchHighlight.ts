@@ -17,7 +17,9 @@ const BLOCK_BREAK_TAGS = new Set([
 ]);
 
 interface CharMapEntry {
-  node: Text;
+  node: Text | null;
+  /** Image element for alt/title text (EPUB-07); ranges select the image. */
+  anchor?: HTMLElement;
   start: number;
   end: number;
 }
@@ -83,31 +85,114 @@ function isCjkJoinChar(ch: string): boolean {
   );
 }
 
-function foldFullwidthAsciiChar(ch: string): string {
-  const cp = ch.codePointAt(0);
-  if (cp === undefined) return ch;
-  if (cp >= 0xff01 && cp <= 0xff5e) {
-    return String.fromCodePoint(cp - 0xfee0);
-  }
-  if (cp === 0x3000) {
-    return ' ';
-  }
-  return ch;
+/**
+ * Case-insensitive search folding (EPUB-07), mirrored exactly from the
+ * Rust engine (`search.rs::fold_search_char`) so occurrence indices agree:
+ * fullwidth ASCII, hiragana/katakana equivalence, halfwidth katakana
+ * (including voicing marks), and Latin diacritic stripping. Folding may
+ * expand (ß→ss) or drop (combining marks) characters, so callers map
+ * folded offsets back through the returned index map.
+ */
+const DIACRITIC_FOLD: Record<string, string> = {};
+for (const [base, chars] of Object.entries({
+  a: 'àáâãäåāăąǎȁȃạảấầẩẫậắằẳẵặ',
+  ae: 'æ',
+  c: 'çćĉċč',
+  d: 'ďđð',
+  e: 'èéêëēĕėęěȅȇẹẻẽếềểễệ',
+  g: 'ĝğġģ',
+  h: 'ĥħ',
+  i: 'ìíîïĩīĭįıịỉ',
+  j: 'ĵ',
+  k: 'ķ',
+  l: 'ĺļľŀł',
+  n: 'ñńņňŋ',
+  o: 'òóôõöøōŏőǒȍȏọỏốồổỗộớờởỡợơ',
+  oe: 'œ',
+  r: 'ŕŗřȑȓ',
+  s: 'śŝşšș',
+  ss: 'ß',
+  t: 'ţťŧț',
+  th: 'þ',
+  u: 'ùúûüũūŭůűųǔȕȗụủứừửữựư',
+  w: 'ŵ',
+  y: 'ýÿŷỳỵỷỹ',
+  z: 'źżž',
+})) {
+  for (const ch of chars) DIACRITIC_FOLD[ch] = base;
 }
 
-function foldFullwidthStringPreservingOffsets(s: string): string {
-  let out = '';
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
-    if (code >= 0xff01 && code <= 0xff5e) {
-      out += String.fromCharCode(code - 0xfee0);
-    } else if (code === 0x3000) {
-      out += ' ';
-    } else {
-      out += s[i];
+const HALFWIDTH_KANA =
+  'をぁぃぅぇぉゃゅょっーあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわん';
+const VOICED_KANA: Record<string, string> = {
+  う: 'ゔ', か: 'が', き: 'ぎ', く: 'ぐ', け: 'げ', こ: 'ご',
+  さ: 'ざ', し: 'じ', す: 'ず', せ: 'ぜ', そ: 'ぞ',
+  た: 'だ', ち: 'ぢ', つ: 'づ', て: 'で', と: 'ど',
+  は: 'ば', ひ: 'び', ふ: 'ぶ', へ: 'べ', ほ: 'ぼ',
+};
+const HANDAKUTEN_KANA: Record<string, string> = {
+  は: 'ぱ', ひ: 'ぴ', ふ: 'ぷ', へ: 'ぺ', ほ: 'ぽ',
+};
+
+/** Append the folded form of one already-lowercased char; false = dropped. */
+function foldSearchChar(ch: string, out: string[]): boolean {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return false;
+  if (cp >= 0xff01 && cp <= 0xff5e) {
+    out.push(String.fromCodePoint(cp - 0xfee0));
+  } else if (cp === 0x3000) {
+    out.push(' ');
+  } else if (cp >= 0xff66 && cp <= 0xff9d) {
+    out.push(HALFWIDTH_KANA[cp - 0xff66]);
+  } else if (cp === 0xff9e || cp === 0xff9f || cp === 0x3099 || cp === 0x309a) {
+    const handakuten = cp === 0xff9f || cp === 0x309a;
+    const table = handakuten ? HANDAKUTEN_KANA : VOICED_KANA;
+    const last = out[out.length - 1];
+    if (last !== undefined && table[last]) {
+      out[out.length - 1] = table[last];
+      return false;
     }
+    out.push(handakuten ? '゜' : '゛');
+  } else if (cp >= 0x30a1 && cp <= 0x30f6) {
+    out.push(String.fromCodePoint(cp - 0x60));
+  } else if (cp >= 0x30f7 && cp <= 0x30fa) {
+    out.push(['わ', 'ゐ', 'ゑ', 'を'][cp - 0x30f7]);
+  } else if (cp >= 0x0300 && cp <= 0x036f) {
+    return false;
+  } else if (DIACRITIC_FOLD[ch]) {
+    out.push(DIACRITIC_FOLD[ch]);
+  } else {
+    out.push(ch);
   }
-  return out;
+  return true;
+}
+
+/** Fold `s`, returning the folded string plus a per-UTF-16-unit index map
+ * back into `s` (with a trailing sentinel of `s.length`). */
+export function foldSearchString(s: string): { folded: string; map: number[] } {
+  const chars: string[] = [];
+  const origins: number[] = [];
+  let i = 0;
+  while (i < s.length) {
+    const cp = s.codePointAt(i);
+    const step = cp !== undefined && cp > 0xffff ? 2 : 1;
+    const ch = s.slice(i, i + step);
+    for (const lc of ch.toLowerCase()) {
+      const before = chars.length;
+      if (foldSearchChar(lc, chars)) {
+        for (let k = before; k < chars.length; k += 1) origins.push(i);
+      }
+    }
+    i += step;
+  }
+  let folded = '';
+  const map: number[] = [];
+  chars.forEach((ch, idx) => {
+    folded += ch;
+    for (let u = 0; u < ch.length; u += 1) map.push(origins[idx]);
+  });
+  map.push(s.length);
+  return { folded, map };
 }
 
 function elementOfNode(node: Node | null | undefined): HTMLElement | null {
@@ -220,6 +305,33 @@ function collectBlockFlatText(blockRoot: HTMLElement, isScopedBlock: boolean) {
     if (isScopedBlock && el !== blockRoot && el.hasAttribute('data-ov-block')) {
       return;
     }
+    if (tag === 'IMG') {
+      // Image alt/title joins the searchable flat text (EPUB-07), mapped
+      // to the image element; mirrors the Rust index口径.
+      const altRaw = el.getAttribute('alt')?.trim() ? el.getAttribute('alt') : el.getAttribute('title');
+      const alt = Array.from((altRaw ?? '').trim()).slice(0, 512).join('');
+      if (alt) {
+        scheduleSpace(null, true, false);
+        for (const ch of alt) {
+          if (/\s/.test(ch)) {
+            scheduleSpace(null, true, false);
+          } else {
+            if (flat.length > 0 && pendingSpace) {
+              flat += ' ';
+              map.push(pendingSpace.entry);
+            }
+            pendingSpace = null;
+            flat += ch;
+            for (let u = 0; u < ch.length; u += 1) {
+              map.push({ node: null, anchor: el, start: 0, end: 0 });
+            }
+            lastNormChar = ch;
+          }
+        }
+        scheduleSpace(null, true, false);
+      }
+      return;
+    }
     const isBreak = el !== blockRoot && BLOCK_BREAK_TAGS.has(tag);
     // <br> is a soft break (CJK-joinable, like a source newline); other
     // block boundaries are hard spaces. Mirrors the Rust search口径.
@@ -275,12 +387,23 @@ function compileSearchRegex(query: string, caseSensitive: boolean, useRegex: boo
   if (useRegex && isDangerousHighlightRegex(trimmed)) return null;
   const source = useRegex
     ? trimmed
-    : escapeRegExp(caseSensitive ? trimmed : foldFullwidthStringPreservingOffsets(trimmed));
+    : escapeRegExp(caseSensitive ? trimmed : foldSearchString(trimmed).folded);
+  if (!source) return null;
   try {
     return new RegExp(source, caseSensitive ? 'gu' : 'giu');
   } catch {
     return null;
   }
+}
+
+/** Search target for one block: folded text + offset map for plain
+ * case-insensitive search; identity for case-sensitive/regex. */
+function searchTargetFor(flat: string, caseSensitive: boolean, useRegex: boolean) {
+  if (caseSensitive || useRegex) {
+    return { target: flat, toFlat: (idx: number) => idx };
+  }
+  const { folded, map } = foldSearchString(flat);
+  return { target: folded, toFlat: (idx: number) => map[Math.min(idx, map.length - 1)] };
 }
 
 function parseBlockIndex(el: HTMLElement, fallbackIndex: number): number {
@@ -290,36 +413,48 @@ function parseBlockIndex(el: HTMLElement, fallbackIndex: number): number {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallbackIndex;
 }
 
+interface TextSegment {
+  node: Text | null;
+  anchor?: HTMLElement;
+  start: number;
+  end: number;
+}
+
 function buildTextSegmentsForSpan(
   map: ReadonlyArray<CharMapEntry | null>,
   start: number,
   end: number,
-): Array<{ node: Text; start: number; end: number }> {
-  const segments: Array<{ node: Text; start: number; end: number }> = [];
-  let activeNode: Text | null = null;
-  let segStart = 0;
-  let segEnd = 0;
+): TextSegment[] {
+  const segments: TextSegment[] = [];
+  let active: TextSegment | null = null;
 
   const flushSegment = () => {
-    if (!activeNode) return;
-    segments.push({ node: activeNode, start: segStart, end: segEnd });
-    activeNode = null;
+    if (!active) return;
+    segments.push(active);
+    active = null;
   };
 
   for (let pos = start; pos < end; pos += 1) {
     const entry = map[pos];
     if (!entry) continue;
+    if (entry.anchor) {
+      if (!active || active.anchor !== entry.anchor) {
+        flushSegment();
+        active = { node: null, anchor: entry.anchor, start: 0, end: 0 };
+      }
+      continue;
+    }
+    if (!entry.node) continue;
     const contiguousOrWhitespaceGap =
-      activeNode === entry.node &&
-      (entry.start <= segEnd ||
-        /^\s+$/.test((entry.node.nodeValue ?? '').slice(segEnd, entry.start)));
-    if (contiguousOrWhitespaceGap) {
-      segEnd = Math.max(segEnd, entry.end);
+      active !== null &&
+      active.node === entry.node &&
+      (entry.start <= active.end ||
+        /^\s+$/.test((entry.node.nodeValue ?? '').slice(active.end, entry.start)));
+    if (contiguousOrWhitespaceGap && active) {
+      active.end = Math.max(active.end, entry.end);
     } else {
       flushSegment();
-      activeNode = entry.node;
-      segStart = entry.start;
-      segEnd = entry.end;
+      active = { node: entry.node, start: entry.start, end: entry.end };
     }
   }
   flushSegment();
@@ -357,7 +492,7 @@ export function collectEpubSearchMatchRanges(
     const { flat, map } = collectBlockFlatText(blockEl, isScopedBlock);
     if (!flat) continue;
 
-    const searchTarget = !caseSensitive && !useRegex ? foldFullwidthStringPreservingOffsets(flat) : flat;
+    const { target: searchTarget, toFlat } = searchTargetFor(flat, caseSensitive, useRegex);
     re.lastIndex = 0;
     let occIndex = 0;
     let m: RegExpExecArray | null;
@@ -367,18 +502,24 @@ export function collectEpubSearchMatchRanges(
         re.lastIndex += 1;
         continue;
       }
-      const start = m.index;
-      const end = start + m[0].length;
-      if (wholeWord && !passesWordBoundary(flat, m[0], start, end)) {
+      const start = toFlat(m.index);
+      const end = toFlat(m.index + m[0].length);
+      if (wholeWord && !passesWordBoundary(flat, flat.slice(start, end), start, end)) {
         continue;
       }
       const segments = buildTextSegmentsForSpan(map, start, end);
       const ranges: Range[] = [];
       for (const seg of segments) {
         const range = doc.createRange();
-        const maxLen = seg.node.nodeValue?.length ?? 0;
-        range.setStart(seg.node, Math.min(maxLen, seg.start));
-        range.setEnd(seg.node, Math.min(maxLen, seg.end));
+        if (seg.anchor) {
+          range.selectNode(seg.anchor);
+        } else if (seg.node) {
+          const maxLen = seg.node.nodeValue?.length ?? 0;
+          range.setStart(seg.node, Math.min(maxLen, seg.start));
+          range.setEnd(seg.node, Math.min(maxLen, seg.end));
+        } else {
+          continue;
+        }
         ranges.push(range);
       }
       if (ranges.length > 0) {
@@ -386,7 +527,7 @@ export function collectEpubSearchMatchRanges(
           blockIndex,
           occIndex,
           ranges,
-          anchorNode: ranges[0].startContainer,
+          anchorNode: segments[0]?.anchor ?? ranges[0].startContainer,
         });
       }
       occIndex += 1;
@@ -425,7 +566,7 @@ export function applyEpubSearchMarks(
     const { flat, map } = collectBlockFlatText(blockEl, isScopedBlock);
     if (!flat) continue;
 
-    const searchTarget = !caseSensitive && !useRegex ? foldFullwidthStringPreservingOffsets(flat) : flat;
+    const { target: searchTarget, toFlat } = searchTargetFor(flat, caseSensitive, useRegex);
     re.lastIndex = 0;
     const perNode = new Map<Text, NodeSliceMark[]>();
     let occIndex = 0;
@@ -436,13 +577,16 @@ export function applyEpubSearchMarks(
         re.lastIndex += 1;
         continue;
       }
-      const start = m.index;
-      const end = start + m[0].length;
-      if (wholeWord && !passesWordBoundary(flat, m[0], start, end)) {
+      const start = toFlat(m.index);
+      const end = toFlat(m.index + m[0].length);
+      if (wholeWord && !passesWordBoundary(flat, flat.slice(start, end), start, end)) {
         continue;
       }
       const segments = buildTextSegmentsForSpan(map, start, end);
       for (const seg of segments) {
+        // Alt/title segments anchor to the image; no DOM mark is created,
+        // but occIndex still advances so later hits stay aligned.
+        if (!seg.node) continue;
         const list = perNode.get(seg.node) ?? [];
         list.push({ start: seg.start, end: seg.end, occIndex });
         perNode.set(seg.node, list);
@@ -592,5 +736,3 @@ export function applyEpubSearchHighlights(
     activeFound,
   };
 }
-
-export { foldFullwidthAsciiChar };

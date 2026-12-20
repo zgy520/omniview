@@ -109,6 +109,46 @@ describe('epubSearchHighlight', () => {
     expect(applyEpubSearchMarks(container, '(a+)+$', false, false, true)).toHaveLength(0);
   });
 
+  it('folds kana and diacritics like the engine, keeping occurrence alignment (EPUB-07)', () => {
+    const container = document.createElement('div');
+    container.innerHTML =
+      '<p data-ov-block="0">カタカナとｶﾞｯｺｳ、Un café crème と Straße</p>';
+    const kana = applyEpubSearchMarks(container, 'かたかな', false, false, false);
+    expect(kana.map((m) => m.textContent)).toEqual(['カタカナ']);
+    clearEpubSearchHighlights(container);
+    const half = applyEpubSearchMarks(container, 'がっこう', false, false, false);
+    expect(half.map((m) => m.textContent)).toEqual(['ｶﾞｯｺｳ']);
+    clearEpubSearchHighlights(container);
+    const accent = applyEpubSearchMarks(container, 'cafe creme', false, false, false);
+    expect(accent.map((m) => m.textContent)).toEqual(['café crème']);
+    clearEpubSearchHighlights(container);
+    const sharp = applyEpubSearchMarks(container, 'strasse', false, false, false);
+    expect(sharp.map((m) => m.textContent)).toEqual(['Straße']);
+    clearEpubSearchHighlights(container);
+    // Case-sensitive search does not fold.
+    expect(applyEpubSearchMarks(container, 'かたかな', true, false, false)).toHaveLength(0);
+    expect(applyEpubSearchMarks(container, 'cafe', true, false, false)).toHaveLength(0);
+  });
+
+  it('indexes image alt/title and keeps later occurrence indices aligned (EPUB-07)', () => {
+    const container = document.createElement('div');
+    container.innerHTML =
+      '<p data-ov-block="0">Before <img src="a.png" alt="needle diagram"> after needle</p>' +
+      '<p data-ov-block="1"><img src="b.png" title="title needle"></p>';
+    // DOM-mark fallback: the alt hit (occurrence 0) creates no mark, the
+    // text hit keeps occurrence 1 exactly as the engine reports it.
+    const marks = applyEpubSearchMarks(container, 'needle', false, false, false);
+    expect(marks).toHaveLength(1);
+    expect(marks[0].getAttribute('data-ov-hit-occ')).toBe('1');
+    clearEpubSearchHighlights(container);
+    const res = applyEpubSearchHighlights(container, 'needle', false, false, false, {
+      blockIndex: 0,
+      occurrenceInBlock: 1,
+    });
+    expect(res.activeFound).toBe(true);
+    expect(res.activeRange?.toString() ?? res.activeElement?.textContent).toBe('needle');
+  });
+
   it('does not silently mark the first match active when the active hit is absent', () => {
     const container = document.createElement('div');
     container.innerHTML = '<p data-ov-block="0">alpha alpha</p>';

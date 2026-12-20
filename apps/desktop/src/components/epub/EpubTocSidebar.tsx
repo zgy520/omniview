@@ -111,6 +111,15 @@ export function EpubTocSidebar({
       );
     }
   }, [activeSearchHitIndex, visibleSearchCount, searchHits.length]);
+
+  // Keep the active hit visible when stepping from the search bar.
+  useEffect(() => {
+    if (sidebarTab !== 'search') return;
+    const el = document.querySelector<HTMLElement>(
+      `[data-testid="epub-search-hit-list"] [data-search-hit-index="${activeSearchHitIndex}"]`,
+    );
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeSearchHitIndex, sidebarTab, visibleSearchCount]);
   const coverUrl = book.cover_href
     ? rewriteEpubResourceUrls(`omniview-epub://res/${book.cover_href}`, docId)
     : null;
@@ -569,13 +578,37 @@ export function EpubTocSidebar({
                   ))}
                 </div>
               )}
-              <ul data-testid="epub-search-hit-list" className="flex flex-col gap-1">
+              <ul
+                data-testid="epub-search-hit-list"
+                className="flex flex-col gap-1"
+                onKeyDown={(e) => {
+                  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+                  const buttons = Array.from(
+                    e.currentTarget.querySelectorAll<HTMLButtonElement>('[data-search-hit-index]'),
+                  );
+                  if (buttons.length === 0) return;
+                  const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                  const next =
+                    e.key === 'Home'
+                      ? 0
+                      : e.key === 'End'
+                        ? buttons.length - 1
+                        : Math.min(
+                            buttons.length - 1,
+                            Math.max(0, current + (e.key === 'ArrowDown' ? 1 : -1)),
+                          );
+                  e.preventDefault();
+                  buttons[next]?.focus();
+                }}
+              >
                 {searchHits.slice(0, visibleSearchCount).map((hit, idx) => {
                   const active = idx === activeSearchHitIndex;
                   return (
                     <li key={`${hit.spine_index}-${hit.block_index}-${hit.occurrence_in_block}-${idx}`}>
                       <button
                         type="button"
+                        data-search-hit-index={idx}
+                        aria-current={active || undefined}
                         onClick={() => onSelectSearchHit(idx)}
                         className={`w-full rounded border p-1.5 text-start wrap-anywhere transition-colors ${
                           active

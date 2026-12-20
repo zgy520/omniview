@@ -765,6 +765,7 @@
     "search_placeholder": "Rechercher dans le livre...",
     "search_case_sensitive": "Respecter la casse",
     "search_searching": "Recherche...",
+    "search_progress": "Recherche {scanned}/{total} chapitres",
     "search_matches": "{current} / {total}",
     "search_empty": "Aucun résultat dans ce livre",
     "sidebar_bookmarks": "Signets",

@@ -871,7 +871,7 @@ impl EpubViewerSession {
                 whole_word: false,
                 use_regex: false,
                 max_hits,
-                spine_index: None,
+                ..Default::default()
             },
             cancel,
         )
@@ -1067,6 +1067,8 @@ impl EpubViewerSession {
                 use_regex: args.use_regex,
                 max_hits: args.max_hits,
                 spine_index: args.spine_index,
+                spine_start: args.spine_start,
+                spine_end: args.spine_end,
             },
             &ctx.cancel,
         )
@@ -1165,6 +1167,12 @@ pub struct SearchArgs {
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub spine_index: Option<usize>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub spine_start: Option<usize>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub spine_end: Option<usize>,
 }
 
 impl SearchArgs {

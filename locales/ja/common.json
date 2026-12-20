@@ -765,6 +765,7 @@
     "search_placeholder": "書籍内を検索...",
     "search_case_sensitive": "大文字・小文字を区別",
     "search_searching": "検索中...",
+    "search_progress": "検索中 {scanned}/{total} 章",
     "search_matches": "{current} / {total}",
     "search_empty": "一致する結果がありません",
     "sidebar_bookmarks": "しおり",

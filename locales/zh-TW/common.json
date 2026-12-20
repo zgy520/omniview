@@ -765,6 +765,7 @@
     "search_placeholder": "在全書中搜尋...",
     "search_case_sensitive": "區分大小寫",
     "search_searching": "搜尋中...",
+    "search_progress": "搜尋中 {scanned}/{total} 章",
     "search_matches": "{current} / {total}",
     "search_empty": "找不到相符結果",
     "sidebar_bookmarks": "書籤",

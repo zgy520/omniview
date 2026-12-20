@@ -424,6 +424,11 @@ pub struct EpubSearchOptions {
     pub use_regex: bool,
     pub max_hits: Option<usize>,
     pub spine_index: Option<usize>,
+    /// Progressive search window (EPUB-07): only spine items in
+    /// `[spine_start, spine_end)` are scanned; `None` means unbounded.
+    /// `spine_index` (single chapter) takes precedence when set.
+    pub spine_start: Option<usize>,
+    pub spine_end: Option<usize>,
 }
 
 pub fn search_epub_book(
@@ -464,7 +469,7 @@ pub fn search_epub_book_cached(
             whole_word: false,
             use_regex: false,
             max_hits,
-            spine_index: None,
+            ..Default::default()
         },
         cancel,
     )
@@ -535,6 +540,10 @@ pub fn search_epub_book_with_options(
             if spine_index != target_spine {
                 continue;
             }
+        } else if spine_index < opts.spine_start.unwrap_or(0)
+            || spine_index >= opts.spine_end.unwrap_or(usize::MAX)
+        {
+            continue;
         }
         if cancel.is_cancelled() {
             cancelled = true;
@@ -824,15 +833,207 @@ fn is_word_char(ch: char) -> bool {
     (ch.is_alphanumeric() || ch == '_') && !is_cjk_script_char(ch)
 }
 
-fn fold_case_insensitive_char(ch: char) -> char {
+/// Case-insensitive search folding (EPUB-07), mirrored exactly by the
+/// frontend highlighter (`epubSearchHighlight.ts`) so occurrence indices
+/// agree: fullwidth ASCII, hiragana/katakana equivalence, halfwidth
+/// katakana (including ﾞ/ﾟ voicing), and Latin diacritic stripping
+/// (precomposed and combining forms). Case-sensitive and regex search do
+/// not fold. Folding may expand (ß→ss) or drop (combining marks) chars.
+fn fold_diacritic_char(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        'à'..='å'
+        | 'ā'
+        | 'ă'
+        | 'ą'
+        | 'ǎ'
+        | 'ȁ'
+        | 'ȃ'
+        | 'ạ'
+        | 'ả'
+        | 'ấ'
+        | 'ầ'
+        | 'ẩ'
+        | 'ẫ'
+        | 'ậ'
+        | 'ắ'
+        | 'ằ'
+        | 'ẳ'
+        | 'ẵ'
+        | 'ặ' => "a",
+        'æ' => "ae",
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
+        'ď' | 'đ' | 'ð' => "d",
+        'è'..='ë'
+        | 'ē'
+        | 'ĕ'
+        | 'ė'
+        | 'ę'
+        | 'ě'
+        | 'ȅ'
+        | 'ȇ'
+        | 'ẹ'
+        | 'ẻ'
+        | 'ẽ'
+        | 'ế'
+        | 'ề'
+        | 'ể'
+        | 'ễ'
+        | 'ệ' => "e",
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
+        'ĥ' | 'ħ' => "h",
+        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ị' | 'ỉ' => "i",
+        'ĵ' => "j",
+        'ķ' => "k",
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => "l",
+        'ñ' | 'ń' | 'ņ' | 'ň' | 'ŋ' => "n",
+        'ò'..='ö'
+        | 'ø'
+        | 'ō'
+        | 'ŏ'
+        | 'ő'
+        | 'ǒ'
+        | 'ȍ'
+        | 'ȏ'
+        | 'ọ'
+        | 'ỏ'
+        | 'ố'
+        | 'ồ'
+        | 'ổ'
+        | 'ỗ'
+        | 'ộ'
+        | 'ớ'
+        | 'ờ'
+        | 'ở'
+        | 'ỡ'
+        | 'ợ'
+        | 'ơ' => "o",
+        'œ' => "oe",
+        'ŕ' | 'ŗ' | 'ř' | 'ȑ' | 'ȓ' => "r",
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => "s",
+        'ß' => "ss",
+        'ţ' | 'ť' | 'ŧ' | 'ț' => "t",
+        'þ' => "th",
+        'ù'..='ü'
+        | 'ũ'
+        | 'ū'
+        | 'ŭ'
+        | 'ů'
+        | 'ű'
+        | 'ų'
+        | 'ǔ'
+        | 'ȕ'
+        | 'ȗ'
+        | 'ụ'
+        | 'ủ'
+        | 'ứ'
+        | 'ừ'
+        | 'ử'
+        | 'ữ'
+        | 'ự'
+        | 'ư' => "u",
+        'ŵ' => "w",
+        'ý' | 'ÿ' | 'ŷ' | 'ỳ' | 'ỵ' | 'ỷ' | 'ỹ' => "y",
+        'ź' | 'ż' | 'ž' => "z",
+        _ => return None,
+    })
+}
+
+const HALFWIDTH_KANA: &str =
+    "をぁぃぅぇぉゃゅょっーあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわん";
+
+fn voiced_kana(ch: char, handakuten: bool) -> Option<char> {
+    Some(match (ch, handakuten) {
+        ('う', false) => 'ゔ',
+        ('か', false) => 'が',
+        ('き', false) => 'ぎ',
+        ('く', false) => 'ぐ',
+        ('け', false) => 'げ',
+        ('こ', false) => 'ご',
+        ('さ', false) => 'ざ',
+        ('し', false) => 'じ',
+        ('す', false) => 'ず',
+        ('せ', false) => 'ぜ',
+        ('そ', false) => 'ぞ',
+        ('た', false) => 'だ',
+        ('ち', false) => 'ぢ',
+        ('つ', false) => 'づ',
+        ('て', false) => 'で',
+        ('と', false) => 'ど',
+        ('は', false) => 'ば',
+        ('ひ', false) => 'び',
+        ('ふ', false) => 'ぶ',
+        ('へ', false) => 'べ',
+        ('ほ', false) => 'ぼ',
+        ('は', true) => 'ぱ',
+        ('ひ', true) => 'ぴ',
+        ('ふ', true) => 'ぷ',
+        ('へ', true) => 'ぺ',
+        ('ほ', true) => 'ぽ',
+        _ => return None,
+    })
+}
+
+/// Append the folded form of one already-lowercased char to `out`.
+/// Returns false when the char is dropped (combining mark / voicing mark
+/// consumed by the previous char, which is mutated in place).
+fn fold_search_char(ch: char, out: &mut Vec<char>) -> bool {
     let cp = ch as u32;
-    if (0xFF01..=0xFF5E).contains(&cp) {
-        char::from_u32(cp - 0xFEE0).unwrap_or(ch)
-    } else if cp == 0x3000 {
-        ' '
-    } else {
-        ch
+    match cp {
+        0xFF01..=0xFF5E => {
+            out.push(char::from_u32(cp - 0xFEE0).unwrap_or(ch));
+        }
+        0x3000 => out.push(' '),
+        // Halfwidth katakana U+FF66..=U+FF9D -> hiragana table.
+        0xFF66..=0xFF9D => {
+            let idx = (cp - 0xFF66) as usize;
+            out.push(HALFWIDTH_KANA.chars().nth(idx).unwrap_or(ch));
+        }
+        // Halfwidth / combining voicing marks combine with the previous kana.
+        0xFF9E | 0xFF9F | 0x3099 | 0x309A => {
+            let handakuten = matches!(cp, 0xFF9F | 0x309A);
+            if let Some(last) = out.last_mut() {
+                if let Some(voiced) = voiced_kana(*last, handakuten) {
+                    *last = voiced;
+                    return false;
+                }
+            }
+            out.push(if handakuten { '゜' } else { '゛' });
+        }
+        // Katakana -> hiragana (ァ..ヶ), long-vowel mark kept.
+        0x30A1..=0x30F6 => {
+            out.push(char::from_u32(cp - 0x60).unwrap_or(ch));
+        }
+        0x30F7..=0x30FA => {
+            // ヷヸヹヺ -> わゐゑを
+            out.push(match cp {
+                0x30F7 => 'わ',
+                0x30F8 => 'ゐ',
+                0x30F9 => 'ゑ',
+                _ => 'を',
+            });
+        }
+        // Combining diacritical marks are dropped (decomposed form).
+        0x0300..=0x036F => return false,
+        _ => {
+            if let Some(base) = fold_diacritic_char(ch) {
+                out.extend(base.chars());
+            } else {
+                out.push(ch);
+            }
+        }
     }
+    true
+}
+
+/// Fold a whole string for case-insensitive search.
+fn fold_search_str(s: &str) -> String {
+    let mut out: Vec<char> = Vec::with_capacity(s.len());
+    for ch in s.chars() {
+        for lc in ch.to_lowercase() {
+            fold_search_char(lc, &mut out);
+        }
+    }
+    out.into_iter().collect()
 }
 
 fn passes_word_boundary(text: &str, query: &str, byte_start: usize, byte_end: usize) -> bool {
@@ -879,25 +1080,33 @@ fn find_matches_in_text_opts(
         return out;
     }
 
-    // Unicode-aware case-insensitive + fullwidth-ASCII match mapping folded offsets back to original bytes
+    // Folded (case/kana/diacritic/fullwidth) match, mapping folded byte
+    // offsets back to original bytes. A folded char mutated by a following
+    // voicing mark keeps the first char's origin; the match end resolves
+    // through the next folded char's origin, so it covers the mark too.
+    let mut folded_chars: Vec<char> = Vec::with_capacity(text.len());
+    let mut folded_origins: Vec<usize> = Vec::with_capacity(text.len());
+    for (orig_byte, ch) in text.char_indices() {
+        for lc in ch.to_lowercase() {
+            let before = folded_chars.len();
+            if fold_search_char(lc, &mut folded_chars) {
+                for _ in before..folded_chars.len() {
+                    folded_origins.push(orig_byte);
+                }
+            }
+        }
+    }
     let mut lower_buf = String::with_capacity(text.len());
     let mut byte_map: Vec<usize> = Vec::with_capacity(text.len() + 1);
-    for (orig_byte, ch) in text.char_indices() {
-        let folded = fold_case_insensitive_char(ch);
-        for lc in folded.to_lowercase() {
-            let lc_len = lc.len_utf8();
-            lower_buf.push(lc);
-            for _ in 0..lc_len {
-                byte_map.push(orig_byte);
-            }
+    for (ch, origin) in folded_chars.iter().zip(&folded_origins) {
+        lower_buf.push(*ch);
+        for _ in 0..ch.len_utf8() {
+            byte_map.push(*origin);
         }
     }
     byte_map.push(text.len());
 
-    let query_lower: String = query
-        .chars()
-        .flat_map(|c| fold_case_insensitive_char(c).to_lowercase())
-        .collect();
+    let query_lower = fold_search_str(query);
     if query_lower.is_empty() {
         return out;
     }
@@ -974,8 +1183,77 @@ pub(crate) fn tag_hides_subtree(lower_tag_inner: &str) -> bool {
         .any(|tok| tok == "hidden" || tok.starts_with("hidden=") || tok.starts_with("hidden/"))
 }
 
+/// Image alternative text for search indexing (EPUB-07): `alt` when
+/// non-empty, else `title`, entity-decoded and length-capped so a forged
+/// attribute cannot flood the index.
+fn extract_img_alt_text(tag_inner: &str) -> Option<String> {
+    fn attr_value(tag_inner: &str, name: &str) -> Option<String> {
+        let lower = tag_inner.to_ascii_lowercase();
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(name) {
+            let at = search_from + rel;
+            let before_ok = at == 0
+                || lower.as_bytes()[at - 1].is_ascii_whitespace()
+                || lower.as_bytes()[at - 1] == b'/';
+            let rest = &tag_inner[at + name.len()..];
+            let rest_trim = rest.trim_start();
+            if before_ok && rest_trim.starts_with('=') {
+                let value = rest_trim[1..].trim_start();
+                let raw = if let Some(quoted) = value.strip_prefix('"') {
+                    quoted.split('"').next().unwrap_or("")
+                } else if let Some(quoted) = value.strip_prefix('\'') {
+                    quoted.split('\'').next().unwrap_or("")
+                } else {
+                    value
+                        .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+                        .next()
+                        .unwrap_or("")
+                };
+                return Some(decode_attr_entities(raw));
+            }
+            search_from = at + name.len();
+        }
+        None
+    }
+    fn decode_attr_entities(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let mut rest = raw;
+        while let Some(amp) = rest.find('&') {
+            out.push_str(&rest[..amp]);
+            let tail = &rest[amp + 1..];
+            let semi = tail.find(';').filter(|&s| s <= 10);
+            match semi.and_then(|s| decode_html_entity(&tail[..s]).map(|c| (c, s))) {
+                Some((decoded, s)) => {
+                    out.push(decoded);
+                    rest = &tail[s + 1..];
+                }
+                None => {
+                    out.push('&');
+                    rest = tail;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+    let alt = attr_value(tag_inner, "alt").unwrap_or_default();
+    let text = if alt.trim().is_empty() {
+        attr_value(tag_inner, "title").unwrap_or_default()
+    } else {
+        alt
+    };
+    let capped: String = text.trim().chars().take(512).collect();
+    if capped.is_empty() {
+        None
+    } else {
+        Some(capped)
+    }
+}
+
 /// Returns `(normalized_text, norm_byte_to_raw_utf16_offset, raw_utf16_text)` excluding
-/// `<rt>/<rp>/<annotation>/<script>/<style>` and hidden subtrees.
+/// `<rt>/<rp>/<annotation>/<script>/<style>` and hidden subtrees. Image
+/// `alt`/`title` text joins the normalized text only (mapped to the image's
+/// raw position), so it is searchable without shifting rendered offsets.
 pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, String) {
     let mut raw_text = String::with_capacity(html.len() / 2 + 16);
     let mut norm_text = String::with_capacity(html.len() / 2 + 16);
@@ -1109,6 +1387,44 @@ pub fn strip_html_to_plain_and_raw_u16(html: &str) -> (String, Vec<usize>, Strin
                     // split by <br> stays searchable without a space).
                     pending_has_newline = true;
                 } else {
+                    pending_hard_space = true;
+                }
+            } else if skip_subtree_depth == 0 && tag_name == "img" && !is_closing {
+                // Image alt/title joins the normalized (searchable) text
+                // only; every alt char maps to the image's raw position so
+                // rendered offsets and CFI landing stay exact.
+                if let Some(alt) = extract_img_alt_text(tag_inner) {
+                    if !pending_space {
+                        pending_space = true;
+                        pending_has_newline = false;
+                        pending_space_raw_u16 = raw_u16_len;
+                    }
+                    for ch in alt.chars() {
+                        if ch.is_whitespace() {
+                            if !pending_space {
+                                pending_space = true;
+                                pending_has_newline = false;
+                                pending_space_raw_u16 = raw_u16_len;
+                            }
+                        } else {
+                            if !norm_text.is_empty() && pending_space {
+                                norm_text.push(' ');
+                                norm_u16_map.push(pending_space_raw_u16);
+                            }
+                            pending_space = false;
+                            pending_has_newline = false;
+                            norm_text.push(ch);
+                            for _ in 0..ch.len_utf8() {
+                                norm_u16_map.push(raw_u16_len);
+                            }
+                            last_norm_char = Some(ch);
+                        }
+                    }
+                    if !pending_space {
+                        pending_space = true;
+                        pending_has_newline = false;
+                        pending_space_raw_u16 = raw_u16_len;
+                    }
                     pending_hard_space = true;
                 }
             }
@@ -1334,6 +1650,7 @@ mod tests {
                 use_regex: false,
                 max_hits: None,
                 spine_index: Some(0),
+                ..Default::default()
             },
             &cancel,
         )
@@ -1351,6 +1668,7 @@ mod tests {
                 use_regex: false,
                 max_hits: None,
                 spine_index: Some(0),
+                ..Default::default()
             },
             &cancel,
         )
@@ -1368,6 +1686,7 @@ mod tests {
                 use_regex: true,
                 max_hits: None,
                 spine_index: Some(0),
+                ..Default::default()
             },
             &cancel,
         )
@@ -1387,6 +1706,7 @@ mod tests {
                 use_regex: true,
                 max_hits: None,
                 spine_index: Some(0),
+                ..Default::default()
             },
             &cancel,
         )
@@ -1592,5 +1912,202 @@ world</p><p data-ov-block="1"><td>苹果</td><td>香蕉</td></p>"#;
         assert_eq!(norm_bq, "— Author");
         let author_pos = norm_bq.find("Author").unwrap();
         assert_eq!(map_bq[author_pos], 14);
+    }
+
+    #[test]
+    fn case_insensitive_folds_kana_and_diacritics_but_case_sensitive_does_not() {
+        // Hiragana query matches katakana text and vice versa.
+        assert_eq!(
+            find_matches_in_text("カタカナの本", "かたかな", false).len(),
+            1
+        );
+        assert_eq!(
+            find_matches_in_text("ひらがなの本", "ヒラガナ", false).len(),
+            1
+        );
+        // Halfwidth katakana, including the voicing mark combination.
+        assert_eq!(
+            find_matches_in_text("ｶﾞｯｺｳへ行く", "がっこう", false).len(),
+            1
+        );
+        assert_eq!(find_matches_in_text("ガッコウ", "ｶﾞｯｺｳ", false).len(), 1);
+        // Combining dakuten in the text.
+        assert_eq!(
+            find_matches_in_text("か\u{3099}っこう", "がっこう", false).len(),
+            1
+        );
+        // Small kana stay distinct (きょう != きよう).
+        assert!(find_matches_in_text("きよう", "きょう", false).is_empty());
+        // Diacritics: precomposed, decomposed, and accented query forms.
+        assert_eq!(
+            find_matches_in_text("Un café crème", "cafe creme", false).len(),
+            1
+        );
+        assert_eq!(
+            find_matches_in_text("Un cafe\u{301} cre\u{300}me", "café crème", false).len(),
+            1
+        );
+        assert_eq!(
+            find_matches_in_text("Die Straße", "strasse", false).len(),
+            1
+        );
+        assert_eq!(
+            find_matches_in_text("Œuvre complète", "oeuvre complete", false).len(),
+            1
+        );
+        // Case-sensitive search keeps exact kana/diacritics.
+        assert!(find_matches_in_text("カタカナ", "かたかな", true).is_empty());
+        assert!(find_matches_in_text("café", "cafe", true).is_empty());
+        // Match spans cover the original characters.
+        let sample = "ｶﾞｯｺｳ";
+        let m = find_matches_in_text(sample, "がっこう", false);
+        assert_eq!(&sample[m[0].0..m[0].1], sample);
+    }
+
+    #[test]
+    fn image_alt_and_title_join_search_text_at_image_position() {
+        let html = r#"<p data-ov-block="0">Before <img src="a.png" alt="needle &amp; diagram"> after needle</p><p data-ov-block="1"><img src="b.png" title="title needle"></p><p data-ov-block="2"><img src="c.png" alt="" title="fallback needle"></p><p data-ov-block="3"><img aria-hidden="true" src="d.png" alt="hidden needle"> visible</p>"#;
+        let blocks = extract_block_texts(html);
+        assert_eq!(blocks[0].1, "Before needle & diagram after needle");
+        assert_eq!(blocks[1].1, "title needle");
+        assert_eq!(blocks[2].1, "fallback needle");
+        assert_eq!(blocks[3].1, "visible");
+        // Raw (rendered) text excludes alt, so offsets do not shift.
+        let raw = extract_raw_block_texts(html);
+        assert_eq!(raw[0].1, "Before  after needle");
+        // The alt hit maps to the image position (raw offset 7); the later
+        // text hit keeps its exact rendered offset.
+        let spans = extract_block_spans(html);
+        let (norm, map) = block_own_text_and_map(html, &spans[0]);
+        let alt_at = norm.find("needle &").unwrap();
+        assert_eq!(map[alt_at], 7);
+        let text_at = norm.rfind("needle").unwrap();
+        assert_eq!(map[text_at], 14);
+    }
+
+    #[test]
+    fn spine_range_chunks_sum_to_whole_book_and_over_500_hits_stay_exact() {
+        use crate::opf::{EpubPackage, EpubSpineItem};
+        use omniview_core::ResourceHandle;
+        use std::io::{Cursor, Read, Write};
+        use zip::write::SimpleFileOptions;
+        struct MemHandle(Vec<u8>);
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, omniview_core::AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, omniview_core::AppError>
+            {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+        // Chapter 0: 600 hits in one block; chapters 1-2: 2 hits each.
+        let big = format!("<html><body><p>{}</p></body></html>", "needle ".repeat(600));
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            w.start_file("OEBPS/ch0.xhtml", opts).unwrap();
+            w.write_all(big.as_bytes()).unwrap();
+            for name in ["OEBPS/ch1.xhtml", "OEBPS/ch2.xhtml"] {
+                w.start_file(name, opts).unwrap();
+                w.write_all(b"<html><body><p>needle needle</p></body></html>")
+                    .unwrap();
+            }
+            w.finish().unwrap();
+        }
+        let archive = EpubArchive::open(Arc::new(MemHandle(buf))).unwrap();
+        let spine = (0..3)
+            .map(|i| EpubSpineItem {
+                index: i,
+                id: format!("ch{i}"),
+                href: format!("OEBPS/ch{i}.xhtml"),
+                media_type: "application/xhtml+xml".into(),
+                linear: true,
+                properties: String::new(),
+                byte_len: 0,
+                has_media_overlay: false,
+            })
+            .collect();
+        let pkg = EpubPackage {
+            title: "T".into(),
+            author: "".into(),
+            language: "en".into(),
+            publisher: "".into(),
+            description: "".into(),
+            unique_identifier: "id".into(),
+            cover_href: None,
+            page_progression: "ltr".into(),
+            rendition_layout: "reflowable".into(),
+            rendition_spread: "auto".into(),
+            spine,
+            toc: vec![],
+            landmarks: vec![],
+            page_list: vec![],
+            epub_version: "3.0".into(),
+            pub_date: "".into(),
+            rights: "".into(),
+            subjects: vec![],
+            primary_writing_mode: None,
+            font_obfuscation: HashMap::new(),
+            media_overlays: Vec::new(),
+            media_active_class: None,
+            media_playback_active_class: None,
+        };
+        let cancel = CancelToken::new();
+        let opts = |start: usize, end: usize, cap: usize| EpubSearchOptions {
+            max_hits: Some(cap),
+            spine_start: Some(start),
+            spine_end: Some(end),
+            ..Default::default()
+        };
+        // Progressive chunks: totals and scanned counts sum to the book.
+        let first = search_epub_book_with_options(
+            &archive,
+            &pkg,
+            None,
+            "needle",
+            opts(0, 1, 1000),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(first.total_hits, 600);
+        assert_eq!(first.scanned_chapters, 1);
+        // Every one of the 600 same-block hits keeps its exact occurrence
+        // and char offset (no串位 beyond the old 500 mark cap).
+        for (i, hit) in first.hits.iter().enumerate() {
+            assert_eq!(hit.occurrence_in_block, i);
+            assert_eq!(hit.char_offset, i * 7);
+        }
+        let rest = search_epub_book_with_options(
+            &archive,
+            &pkg,
+            None,
+            "needle",
+            opts(1, 3, 1000),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(rest.total_hits, 4);
+        assert_eq!(rest.scanned_chapters, 2);
+        assert!(rest.hits.iter().all(|h| h.spine_index >= 1));
+        // Truncation inside a chunk still reports the chunk's exact total.
+        let capped =
+            search_epub_book_with_options(&archive, &pkg, None, "needle", opts(0, 3, 200), &cancel)
+                .unwrap();
+        assert_eq!(capped.hits.len(), 200);
+        assert_eq!(capped.total_hits, 604);
+        assert!(capped.truncated);
     }
 }

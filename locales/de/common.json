@@ -765,6 +765,7 @@
     "search_placeholder": "Im Buch suchen...",
     "search_case_sensitive": "Groß-/Kleinschreibung",
     "search_searching": "Suche...",
+    "search_progress": "Suche {scanned}/{total} Kapitel",
     "search_matches": "{current} / {total}",
     "search_empty": "Keine Treffer im Buch",
     "sidebar_bookmarks": "Lesezeichen",

@@ -232,6 +232,7 @@ export function EpubViewer({
     navigateWithHistory: nav.navigateWithHistory,
     pushNavLocation: nav.pushCurrentNavLocation,
     frameEpoch,
+    spineCount: book?.spine_count ?? book?.spine.length ?? 0,
   });
 
   useEpubPersistence({
@@ -714,6 +715,7 @@ export function EpubViewer({
           regexInvalid={search.searchRegexInvalid}
           scope={search.searchScope}
           searching={search.searching}
+          searchProgress={search.searchProgress}
           hitCount={searchHits.length}
           totalCount={search.searchTotalHits}
           truncated={searchTruncated}

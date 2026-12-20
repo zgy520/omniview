@@ -1339,6 +1339,95 @@ describe('EpubViewer component', () => {
     expect(await frameScreen.findByText('FXL Page 2')).toBeInTheDocument();
   });
 
+  it('searches progressively in spine chunks with progress (EPUB-07)', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const spine = Array.from({ length: 40 }, (_, i) => ({
+      index: i,
+      id: `ch${i}`,
+      href: `OEBPS/ch${i}.xhtml`,
+      media_type: 'application/xhtml+xml',
+    }));
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
+      title: 'Big Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      spine_count: 40,
+      spine,
+      toc: [{ title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch0.xhtml' }],
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
+      epubChapter({
+        spine_index: idx,
+        title: `Chapter ${idx + 1}`,
+        href: `OEBPS/ch${idx}.xhtml`,
+        html: '<p data-ov-block="0">Quantum opening paragraph.</p>',
+        css: '',
+        is_fixed_layout: false,
+        prev_index: idx > 0 ? idx - 1 : null,
+        next_index: idx < 39 ? idx + 1 : null,
+      }),
+    );
+    const hit = (spineIndex: number) => ({
+      spine_index: spineIndex,
+      chapter_title: `Chapter ${spineIndex + 1}`,
+      block_index: 0,
+      occurrence_in_block: 0,
+      char_offset: 0,
+      snippet: 'Quantum opening paragraph.',
+      match_text: 'Quantum',
+      cfi: 'epubcfi(/6/2!/4/0:0)',
+    });
+    let releaseSecond: (res: EpubSearchResponse) => void = () => {};
+    const secondChunk = new Promise<EpubSearchResponse>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const searchSpy = vi.spyOn(engineClient, 'epubSearch').mockImplementation(
+      async (_docId, _q, _cs, _max, _req, _ww, _spine, _regex, start) => {
+        if (start === 0) {
+          return epubSearchResult({
+            hits: [hit(0)], truncated: false, total_hits: 1, scanned_chapters: 16, cancelled: false,
+          });
+        }
+        if (start === 16) return secondChunk;
+        return epubSearchResult({
+          hits: [hit(33)], truncated: false, total_hits: 1, scanned_chapters: 8, cancelled: false,
+        });
+      },
+    );
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 91 }} />
+      </I18nextProvider>,
+    );
+    expect(await frameScreen.findByText(/Quantum opening/)).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.change(frameScreen.getByTestId('epub-search-input'), { target: { value: 'Quantum' } });
+
+    // First chunk results + progress land while later chunks still scan.
+    await waitFor(() => {
+      expect(frameScreen.getByTestId('epub-search-status')).toHaveTextContent(
+        'Searching 16/40 chapters',
+      );
+    });
+    expect(frameScreen.getByTestId('epub-search-results-btn')).toBeInTheDocument();
+    expect(searchSpy.mock.calls.map((c) => c[8])).toEqual([0, 16]);
+
+    await act(async () => {
+      releaseSecond(epubSearchResult({
+        hits: [], truncated: false, total_hits: 0, scanned_chapters: 16, cancelled: false,
+      }));
+    });
+    await waitFor(() => {
+      expect(frameScreen.getByTestId('epub-search-status')).toHaveTextContent('1 / 2');
+    });
+    expect(searchSpy.mock.calls.map((c) => c[8])).toEqual([0, 16, 32]);
+  });
+
   it('supports whole-word & chapter-scoped search, extended OPF metadata, TOC locate, and lightbox focus restoration', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
@@ -1407,7 +1496,7 @@ describe('EpubViewer component', () => {
     fireEvent.change(frameScreen.getByTestId('epub-search-input'), { target: { value: 'go' } });
 
     await waitFor(() => {
-      expect(searchSpy).toHaveBeenCalledWith(33, 'go', false, 200, expect.any(Number), true, 0);
+      expect(searchSpy).toHaveBeenCalledWith(33, 'go', false, 200, expect.any(Number), true, 0, false, null, null);
       expect(frameScreen.getAllByTestId('epub-search-hit')).toHaveLength(2);
     });
 
@@ -2187,13 +2276,13 @@ describe('EpubViewer component', () => {
     fireEvent.click(frameScreen.getByTestId('epub-search-regex'));
     fireEvent.change(frameScreen.getByTestId('epub-search-input'), { target: { value: 'Fig.*' } });
     await waitFor(() => {
-      expect(searchSpy).toHaveBeenCalledWith(42, 'Fig.*', false, 200, expect.any(Number), false, null, true);
+      expect(searchSpy).toHaveBeenCalledWith(42, 'Fig.*', false, 200, expect.any(Number), false, null, true, null, null);
     });
     fireEvent.click(frameScreen.getByText('Search'));
     expect(await frameScreen.findByTestId('epub-search-chapter-summary')).toBeInTheDocument();
     fireEvent.click(frameScreen.getByTestId('epub-search-load-more-btn'));
     await waitFor(() => {
-      expect(searchSpy).toHaveBeenLastCalledWith(42, 'Fig.*', false, 1000, expect.any(Number), false, null, true);
+      expect(searchSpy).toHaveBeenLastCalledWith(42, 'Fig.*', false, 1000, expect.any(Number), false, null, true, null, null);
     });
 
     useAppStore.getState().setTheme('paper');
@@ -3804,7 +3893,7 @@ describe('EpubViewer component', () => {
     // Search -> records query in recentQueries, renders 200 windowed hits with highlighted match_text
     fireEvent.change(searchInput, { target: { value: 'Rust' } });
     await waitFor(() => {
-      expect(searchSpy).toHaveBeenCalledWith(85, 'Rust', true, 200, expect.any(Number), true, 0);
+      expect(searchSpy).toHaveBeenCalledWith(85, 'Rust', true, 200, expect.any(Number), true, 0, false, null, null);
       expect(prefsSetSpy).toHaveBeenCalledWith(
         'epub_search_prefs',
         expect.objectContaining({
@@ -3820,6 +3909,14 @@ describe('EpubViewer component', () => {
 
     fireEvent.click(frameScreen.getByTestId('epub-search-show-more-rendered'));
     expect(list.querySelectorAll('li')).toHaveLength(240);
+
+    // Arrow-key navigation moves focus through the long result list.
+    const firstHitBtn = list.querySelector<HTMLButtonElement>('[data-search-hit-index="0"]')!;
+    firstHitBtn.focus();
+    fireEvent.keyDown(firstHitBtn, { key: 'ArrowDown' });
+    expect(document.activeElement?.getAttribute('data-search-hit-index')).toBe('1');
+    fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    expect(document.activeElement?.getAttribute('data-search-hit-index')).toBe('239');
   });
 
   it('exposes ARIA semantics, keyboard tab/selection menu loops, Shift+F10 shortcut, and modal focus trap', async () => {

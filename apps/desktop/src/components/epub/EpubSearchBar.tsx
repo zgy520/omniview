@@ -12,6 +12,8 @@ interface EpubSearchBarProps {
   regexInvalid?: boolean;
   scope: 'book' | 'chapter';
   searching: boolean;
+  /** Progressive scan progress in chapters (EPUB-07). */
+  searchProgress?: { scanned: number; total: number } | null;
   hitCount: number;
   /** Total matches including those beyond the loaded cap. */
   totalCount?: number;
@@ -38,6 +40,7 @@ export function EpubSearchBar({
   regexInvalid = false,
   scope,
   searching,
+  searchProgress = null,
   hitCount,
   totalCount,
   truncated,
@@ -146,7 +149,12 @@ export function EpubSearchBar({
         }`}
       >
         {searching
-          ? t('epub_viewer.search_searching')
+          ? searchProgress
+            ? t('epub_viewer.search_progress', {
+                scanned: formatInteger(i18n.language, searchProgress.scanned),
+                total: formatInteger(i18n.language, searchProgress.total),
+              })
+            : t('epub_viewer.search_searching')
           : regexInvalid
             ? t('epub_viewer.search_regex_invalid')
             : t('epub_viewer.search_matches', {

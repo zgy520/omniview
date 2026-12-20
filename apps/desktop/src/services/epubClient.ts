@@ -107,6 +107,8 @@ export const epubClient = {
     wholeWord = false,
     spineIndex: number | null = null,
     useRegex = false,
+    spineStart: number | null = null,
+    spineEnd: number | null = null,
   ): Promise<EpubSearchResponse> {
     return invokeDocumentAction(
       docId,
@@ -118,6 +120,8 @@ export const epubClient = {
         use_regex: useRegex,
         max_hits: maxHits,
         spine_index: spineIndex,
+        spine_start: spineStart,
+        spine_end: spineEnd,
       },
       requestId,
     );

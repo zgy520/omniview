@@ -765,6 +765,7 @@
     "search_placeholder": "Find in book...",
     "search_case_sensitive": "Match case",
     "search_searching": "Searching...",
+    "search_progress": "Searching {scanned}/{total} chapters",
     "search_matches": "{current} / {total}",
     "search_empty": "No matches in this book",
     "sidebar_bookmarks": "Bookmarks",

@@ -41,7 +41,7 @@ export type ReadChapterArgs = { spine_index: number, };
 
 export type ResolveCfiArgs = { cfi: string, };
 
-export type SearchArgs = { query: string, case_sensitive?: boolean, whole_word?: boolean, use_regex?: boolean, max_hits?: number | null, spine_index?: number | null, };
+export type SearchArgs = { query: string, case_sensitive?: boolean, whole_word?: boolean, use_regex?: boolean, max_hits?: number | null, spine_index?: number | null, spine_start?: number | null, spine_end?: number | null, };
 
 export type EpubMediaOverlaySegment = {
 /**

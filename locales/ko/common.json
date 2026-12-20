@@ -765,6 +765,7 @@
     "search_placeholder": "책 전체에서 검색...",
     "search_case_sensitive": "대소문자 구분",
     "search_searching": "검색 중...",
+    "search_progress": "검색 중 {scanned}/{total}장",
     "search_matches": "{current} / {total}",
     "search_empty": "일치하는 결과가 없습니다",
     "sidebar_bookmarks": "책갈피",

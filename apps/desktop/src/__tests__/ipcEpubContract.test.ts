@@ -186,6 +186,8 @@ describe('Rust-owned EPUB IPC contracts (M6)', () => {
           use_regex: false,
           max_hits: 200,
           spine_index: null,
+          spine_start: null,
+          spine_end: null,
         },
         requestId: 0,
       },
