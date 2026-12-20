@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   ExplorerItem,
@@ -437,6 +437,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind, showHidden,
   };
   const filterActive = filterQuery.trim() !== '' || filterKind !== 'all' || !showHidden;
+  const parsedFilter = useMemo(() => parseFilterQuery(filterQuery), [filterQuery]);
 
   const rowHeight = Math.round(ROW_HEIGHT[density] * zoom);
 
@@ -2600,14 +2601,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               {t('explorer.condition_add')}
             </button>
           </span>
-          {parseFilterQuery(filterQuery).conditions.some(
+          {parsedFilter.conditions.some(
             (condition) => condition.key === 'size' || condition.key === 'modified',
           ) && (
             <span role="status" data-testid="explorer-unknown-pending" className="shrink-0 text-[var(--ov-muted)]">
               {t('explorer.unknown_pending')}
             </span>
           )}
-          {parseFilterQuery(filterQuery).conditions.map((condition) => (
+          {parsedFilter.conditions.map((condition) => (
             <span
               key={condition.raw}
               data-testid="explorer-filter-condition"
@@ -2624,7 +2625,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               </button>
             </span>
           ))}
-          {parseFilterQuery(filterQuery).invalid.map((raw) => {
+          {parsedFilter.invalid.map((raw) => {
             const correction = correctionFor(raw);
             return (
               <span
