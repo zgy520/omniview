@@ -1538,6 +1538,8 @@
     "action_locate": "Locate",
     "action_open": "Open",
     "group_pinned": "Pinned folders",
-    "group_loaded": "Loaded folder files"
+    "group_loaded": "Loaded folder files",
+    "view_list": "List",
+    "view_columns": "Columns"
   }
 }

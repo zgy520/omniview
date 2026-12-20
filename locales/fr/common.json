@@ -1538,6 +1538,8 @@
     "action_locate": "Localiser",
     "action_open": "Ouvrir",
     "group_pinned": "Dossiers épinglés",
-    "group_loaded": "Fichiers des dossiers chargés"
+    "group_loaded": "Fichiers des dossiers chargés",
+    "view_list": "Liste",
+    "view_columns": "Colonnes"
   }
 }

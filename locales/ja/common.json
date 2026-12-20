@@ -1538,6 +1538,8 @@
     "action_locate": "場所を表示",
     "action_open": "開く",
     "group_pinned": "ピン留めフォルダー",
-    "group_loaded": "読み込み済みフォルダーのファイル"
+    "group_loaded": "読み込み済みフォルダーのファイル",
+    "view_list": "リスト",
+    "view_columns": "カラム"
   }
 }

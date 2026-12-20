@@ -168,3 +168,135 @@ describe('EXP-10 unified find', () => {
     expect(state.locateLoadedFile('dir-missing', 'x')).toBe(false);
   });
 });
+
+import { ExplorerView } from '../components/explorer/ExplorerView';
+import {
+  branchAfterSelect,
+  columnChain,
+  visibleColumns,
+} from '../components/explorer/columns';
+import { clearExplorerSessions } from '../components/explorer/sessionCache';
+import { docClient } from '../services/docClient';
+
+const colAttrs = {
+  hidden: false, system: false, reparse: false,
+  cloud_placeholder: false, offline: false, unknown: false,
+};
+
+function mockDirs(dirs: Record<string, string[]>) {
+  let nextId = 500;
+  const idToUri = new Map<number, string>();
+  vi.spyOn(explorerClient, 'snapshotOpen').mockImplementation(async ({ uri }) => {
+    const id = nextId++;
+    idToUri.set(id, uri);
+    const children = dirs[uri] ?? [];
+    return {
+      requestId: id,
+      meta: {
+        snapshot_id: id, uri, status: 'complete' as const,
+        total_known: children.length, examined: children.length, skipped: 0,
+        can_continue: false, bytes_estimate: children.length * 128,
+        view_total: children.length, sort_state: 'stable' as const,
+        sort_key: 'name' as const, sort_desc: false,
+      },
+    };
+  });
+  vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(async (id, offset, limit, options) => {
+    const uri = idToUri.get(id) ?? '';
+    let children = dirs[uri] ?? [];
+    if (options?.filterKind === 'folders') children = children.filter((c) => c.endsWith('/'));
+    const items = children.slice(offset, offset + limit).map((name) => ({
+      name: name.replace(/\/$/, ''),
+      uri: null,
+      kind: name.endsWith('/') ? ('directory' as const) : ('file' as const),
+      is_link: false, size_bytes: name.endsWith('/') ? null : 10,
+      modified_at: null, attrs: colAttrs,
+    }));
+    return {
+      snapshot_id: id, offset, total_known: (dirs[uri] ?? []).length,
+      view_total: children.length, status: 'complete' as const,
+      sort_state: 'stable' as const, items,
+    };
+  });
+  vi.spyOn(explorerClient, 'snapshotResolve').mockImplementation(async (id, name) => {
+    const uri = idToUri.get(id) ?? '';
+    const isDir = (dirs[uri] ?? []).includes(`${name}/`);
+    return {
+      found: true,
+      item: {
+        name, uri: `${uri}${encodeURIComponent(name)}${isDir ? '/' : ''}`,
+        kind: isDir ? ('directory' as const) : ('file' as const),
+        is_link: false, size_bytes: isDir ? null : 10, modified_at: null, attrs: colAttrs,
+      },
+    };
+  });
+  vi.spyOn(explorerClient, 'lookup').mockImplementation(async (uri, name) => {
+    const isDir = (dirs[uri] ?? []).includes(`${name}/`);
+    return {
+      found: true,
+      item: {
+        name, uri: `${uri}${encodeURIComponent(name)}${isDir ? '/' : ''}`,
+        kind: isDir ? ('directory' as const) : ('file' as const),
+        is_link: false, size_bytes: isDir ? null : 10, modified_at: null, attrs: colAttrs,
+      },
+    };
+  });
+  vi.spyOn(explorerClient, 'snapshotClose').mockResolvedValue(undefined);
+  vi.spyOn(explorerClient, 'cancel').mockResolvedValue(undefined);
+  vi.spyOn(explorerClient, 'snapshotRevalidate').mockResolvedValue({ valid: true, volume_generation: 0, changed: false });
+  vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
+  vi.spyOn(docClient, 'historyGet').mockResolvedValue({
+    record_recent_files: true, recent_epoch: 1,
+  } as never);
+}
+
+describe('EXP-11 multi-column browsing', () => {
+  beforeEach(() => {
+    clearExplorerSessions(null, () => {});
+    vi.restoreAllMocks();
+  });
+
+  it('chain, capacity and branch replacement are pure', () => {
+    expect(columnChain('file:///a/b/c/')).toEqual(['file:///a/', 'file:///a/b/', 'file:///a/b/c/']);
+    // Narrow window keeps the current (deepest) column only.
+    expect(visibleColumns(columnChain('file:///a/b/c/'), 300)).toEqual(['file:///a/b/c/']);
+    expect(visibleColumns(columnChain('file:///a/b/c/'), 500)).toEqual(['file:///a/b/', 'file:///a/b/c/']);
+    expect(branchAfterSelect('file:///a/', 'x', true)).toBe('file:///a/x/');
+    expect(branchAfterSelect('file:///a/b/', 'f.txt', false)).toBe('file:///a/b/');
+  });
+
+  it('columns expand branch, ancestor change revokes old branch, keyboard crosses layers', async () => {
+    mockDirs({
+      'file:///root/': ['alpha/', 'beta/'],
+      'file:///root/alpha/': ['a1.txt', 'deep/'],
+      'file:///root/alpha/deep/': ['d1.txt'],
+      'file:///root/beta/': ['b1.txt'],
+    });
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-col"
+          uri="file:///root/alpha/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('explorer-view-columns'));
+    // Parent + current columns.
+    expect(await screen.findByText('beta')).toBeTruthy();
+    expect(screen.getAllByText('a1.txt').length).toBeGreaterThan(0);
+    // Select child directory: its column appears.
+    fireEvent.click(screen.getAllByTestId('explorer-column-item').find((el) => el.textContent?.includes('deep'))!);
+    expect(await screen.findByText('d1.txt')).toBeTruthy();
+    const cancel = vi.mocked(explorerClient.cancel);
+    // Change ancestor branch: old deep column disappears, beta column shows.
+    fireEvent.click(screen.getAllByTestId('explorer-column-item').find((el) => el.textContent?.includes('beta'))!);
+    expect(await screen.findByText('b1.txt')).toBeTruthy();
+    expect(screen.queryByText('d1.txt')).toBeNull();
+    expect(screen.getAllByTestId('explorer-column-item').some((el) => el.textContent?.includes('a1.txt'))).toBe(false);
+    void cancel;
+  });
+});

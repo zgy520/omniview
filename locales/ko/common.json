@@ -1538,6 +1538,8 @@
     "action_locate": "위치 찾기",
     "action_open": "열기",
     "group_pinned": "고정 폴더",
-    "group_loaded": "로드된 폴더 파일"
+    "group_loaded": "로드된 폴더 파일",
+    "view_list": "목록",
+    "view_columns": "열"
   }
 }

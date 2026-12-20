@@ -60,6 +60,13 @@ import {
 } from './navHistory';
 import { registerLoadedFiles } from './loadedFiles';
 import {
+  branchAfterSelect,
+  columnChain,
+  columnChildUri,
+  visibleColumns,
+  COLUMN_WIDTH_PX,
+} from './columns';
+import {
   clearSelection,
   emptySelection,
   selectAll,
@@ -135,6 +142,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [density, setDensity] = useState<ExplorerDensity>('detailed');
+  // EXP-11 multi-column / EXP-13 grid share the view-mode switch.
+  const [viewMode, setViewMode] = useState<'list' | 'columns' | 'grid'>('list');
+  const [branchUri, setBranchUri] = useState(uri);
+  const [columnItems, setColumnItems] = useState<ReadonlyMap<string, ExplorerItem[]>>(new Map());
+  const [columnSelection, setColumnSelection] = useState<ReadonlyMap<string, string>>(new Map());
+  const [columnFocus, setColumnFocus] = useState(0);
+  const [contentWidth, setContentWidth] = useState(960);
+  const columnSeqRef = useRef(0);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const [sortKey, setSortKey] = useState<ExplorerSortKey>('name');
   const [sortDesc, setSortDesc] = useState(false);
   const [sortState, setSortState] = useState<'stable' | 'temporary'>('stable');
@@ -174,6 +190,21 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [addressInvalid, setAddressInvalid] = useState(false);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const treeFetchSeqRef = useRef(0);
+
+  useEffect(() => {
+    setBranchUri(uri);
+    columnSeqRef.current += 1;
+  }, [uri]);
+  useEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    const measure = () => setContentWidth(el.clientWidth || 960);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const applyNavHistory = useCallback((next: NavHistory | null) => {
     if (!next) return false;
@@ -1095,6 +1126,77 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [onOpenBackground],
   );
 
+  // EXP-11 multi-column browsing. Each column is a bounded window of a
+  // throwaway snapshot; changing an ancestor bumps the generation so
+  // in-flight requests for the old branch are revoked (cancelled and
+  // discarded) instead of landing as stale columns.
+  const fetchColumnItems = useCallback(
+    async (dirUri: string, seq: number) => {
+      const { meta: colMeta, requestId } = await explorerClient.snapshotOpen({
+        uri: dirUri,
+        viewId: `col-${viewId}-${seq}`,
+        generation: seq,
+        locale,
+      });
+      try {
+        if (seq !== columnSeqRef.current) {
+          void explorerClient.cancel(requestId).catch(() => {});
+          return;
+        }
+        const window = await explorerClient.snapshotWindow(colMeta.snapshot_id, 0, 500, {});
+        if (seq !== columnSeqRef.current) return;
+        setColumnItems((prev) => new Map(prev).set(dirUri, window.items));
+      } catch {
+        if (seq === columnSeqRef.current) {
+          setColumnItems((prev) => new Map(prev).set(dirUri, []));
+        }
+      } finally {
+        void explorerClient.snapshotClose(colMeta.snapshot_id).catch(() => {});
+      }
+    },
+    [locale, viewId],
+  );
+
+  useEffect(() => {
+    if (viewMode !== 'columns') return;
+    const seq = columnSeqRef.current;
+    for (const dirUri of columnChain(branchUri)) {
+      if (!columnItems.has(dirUri)) void fetchColumnItems(dirUri, seq);
+    }
+    // columnItems intentionally read once per branch/mode change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, branchUri, fetchColumnItems]);
+
+  const selectColumnItem = useCallback(
+    (columnUri: string, item: ExplorerItem, focusColumn: number) => {
+      const isDir = item.kind === 'directory' || item.kind === 'volume';
+      columnSeqRef.current += 1; // revoke old-branch requests
+      setColumnSelection((prev) => new Map(prev).set(columnUri, item.name));
+      setBranchUri(branchAfterSelect(columnUri, item.name, isDir));
+      setColumnFocus(isDir ? focusColumn + 1 : focusColumn);
+      if (isDir) {
+        setPreviewItem(null);
+        closePreviewDoc();
+        setPreviewStatus('idle');
+      } else {
+        // Resolve identity through the exact-name lookup of the owning
+        // directory (bounded, no path fragments), then preview.
+        void explorerClient
+          .lookup(columnUri, item.name)
+          .then((found) => {
+            const resolved = found.item?.uri
+              ? { ...item, uri: found.item.uri }
+              : { ...item, uri: columnChildUri(columnUri, item.name, false) };
+            schedulePreview(resolved, true);
+          })
+          .catch(() => schedulePreview(item, true));
+      }
+    },
+    [closePreviewDoc, schedulePreview],
+  );
+  const columnStateRef = useRef({ viewMode, branchUri, columnItems, columnSelection, columnFocus });
+  columnStateRef.current = { viewMode, branchUri, columnItems, columnSelection, columnFocus };
+
   const changeSort = useCallback(
     (key: ExplorerSortKey) => {
       const nextDesc = key === sortKey ? !sortDesc : false;
@@ -1189,6 +1291,55 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         filterInputRef.current?.select();
         return true;
       }
+      // EXP-11 columns: Left/Right cross layers (logical direction),
+      // Up/Down change the item in the focused column.
+      if (columnStateRef.current.viewMode === 'columns') {
+        const cols = columnStateRef.current;
+        const chain = columnChain(cols.branchUri);
+        const rtl = document.documentElement.dir === 'rtl';
+        const deeper = rtl ? 'ArrowLeft' : 'ArrowRight';
+        const shallower = rtl ? 'ArrowRight' : 'ArrowLeft';
+        if (e.key === deeper || e.key === shallower) {
+          const delta = e.key === deeper ? 1 : -1;
+          setColumnFocus(Math.max(0, Math.min(chain.length - 1, cols.columnFocus + delta)));
+          return true;
+        }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          const columnUri = chain[Math.min(cols.columnFocus, chain.length - 1)];
+          const items = cols.columnItems.get(columnUri) ?? [];
+          if (items.length === 0) return true;
+          const current = items.findIndex(
+            (it) => it.name === cols.columnSelection.get(columnUri),
+          );
+          const next = Math.max(
+            0,
+            Math.min(items.length - 1, (current < 0 ? 0 : current) + (e.key === 'ArrowDown' ? 1 : -1)),
+          );
+          selectColumnItem(columnUri, items[next], cols.columnFocus);
+          return true;
+        }
+        if (e.key === 'Enter') {
+          const columnUri = chain[Math.min(cols.columnFocus, chain.length - 1)];
+          const selected = (cols.columnItems.get(columnUri) ?? []).find(
+            (it) => it.name === cols.columnSelection.get(columnUri),
+          );
+          if (selected) {
+            const isDir = selected.kind === 'directory' || selected.kind === 'volume';
+            if (isDir) navigateRef.current(columnChildUri(columnUri, selected.name, true));
+            else {
+              void explorerClient
+                .lookup(columnUri, selected.name)
+                .then((found) =>
+                  openItem(
+                    found.item?.uri ? { ...selected, uri: found.item.uri } : selected,
+                  ),
+                )
+                .catch(() => void openItem(selected));
+            }
+          }
+          return true;
+        }
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return false;
       const { filterQuery: query, filterKind: kind } = stateRef.current;
       const active = query.trim() !== '' || kind !== 'all';
@@ -1251,7 +1402,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       unregister();
       setActiveKeyMode(null);
     };
-  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward]);
+  }, [viewId, uri, onNavigate, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward, selectColumnItem]);
 
   useEffect(
     () =>
@@ -1341,6 +1492,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   };
 
   const crumbs = breadcrumbSegments(uri);
+  const chain = columnChain(branchUri);
+  const shownColumns = visibleColumns(
+    chain,
+    Math.max(COLUMN_WIDTH_PX, contentWidth - (previewItem ? contentWidth * 0.45 : 0)),
+  );
   const parent = parentDirectoryUri(uri);
   const columns: { key: ExplorerSortKey; label: string; className: string }[] = [
     { key: 'name', label: t('explorer.name'), className: 'min-w-0 flex-1 text-start' },
@@ -1699,6 +1855,28 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           >
             {t('explorer.view_compact')}
           </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === 'list'}
+            data-testid="explorer-view-list"
+            onClick={() => setViewMode('list')}
+            className="ov-btn-ghost shrink-0"
+          >
+            {t('explorer.view_list')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === 'columns'}
+            data-testid="explorer-view-columns"
+            onClick={() => {
+              setBranchUri(uri);
+              setColumnFocus(Math.max(0, columnChain(uri).length - 1));
+              setViewMode('columns');
+            }}
+            className="ov-btn-ghost shrink-0"
+          >
+            {t('explorer.view_columns')}
+          </button>
           {meta && (
             <span className="shrink-0 text-[var(--ov-muted)]">
               {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
@@ -1937,9 +2115,74 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           )}
         </div>
 
-        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div ref={contentRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {skeleton ? (
+        {viewMode === 'columns' && !skeleton ? (
+          <div
+            data-testid="explorer-columns"
+            className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+          >
+            {shownColumns.map((columnUri) => {
+              const columnIndex = chain.indexOf(columnUri);
+              const items = columnItems.get(columnUri);
+              return (
+                <div
+                  key={columnUri}
+                  data-testid="explorer-column"
+                  data-column-uri={columnUri}
+                  role="listbox"
+                  aria-label={directoryDisplayName(columnUri) || t('explorer.directory')}
+                  aria-activedescendant={
+                    columnSelection.get(columnUri)
+                      ? `${viewId}-col-${columnIndex}-${columnSelection.get(columnUri)}`
+                      : undefined
+                  }
+                  tabIndex={0}
+                  onFocus={() => setColumnFocus(columnIndex)}
+                  className={`flex min-h-0 w-56 shrink-0 flex-col overflow-y-auto border-e border-[var(--ov-border-subtle)] text-xs outline-none ${
+                    columnIndex === columnFocus
+                      ? 'outline outline-1 -outline-offset-1 outline-[var(--ov-accent)]'
+                      : ''
+                  }`}
+                >
+                  {items === undefined ? (
+                    <div className="px-3 py-2 text-[var(--ov-muted)]">{t('explorer.loading')}</div>
+                  ) : items.length === 0 ? (
+                    <div className="px-3 py-2 text-[var(--ov-muted)]">{t('explorer.empty')}</div>
+                  ) : (
+                    items.map((item) => {
+                      const selected = columnSelection.get(columnUri) === item.name;
+                      const isDir = item.kind === 'directory' || item.kind === 'volume';
+                      return (
+                        <div
+                          key={item.name}
+                          id={`${viewId}-col-${columnIndex}-${item.name}`}
+                          role="option"
+                          aria-selected={selected}
+                          data-testid="explorer-column-item"
+                          onClick={() => selectColumnItem(columnUri, item, columnIndex)}
+                          onDoubleClick={() => {
+                            if (isDir) navigate(columnChildUri(columnUri, item.name, true));
+                            else void openItem(item);
+                          }}
+                          className={`flex min-w-0 cursor-default items-center gap-1.5 px-3 py-1 ${
+                            selected ? 'bg-[var(--ov-accent-soft)]' : ''
+                          }`}
+                        >
+                          {isDir && <IconFolderOpen size={13} className="shrink-0" />}
+                          <span className="min-w-0 flex-1 truncate" title={item.name}>
+                            {item.name}
+                          </span>
+                          {isDir && <span aria-hidden="true" className="shrink-0 text-[var(--ov-muted)]">›</span>}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : skeleton ? (
           <div
             data-testid="explorer-skeleton"
             aria-busy="true"

@@ -1538,6 +1538,8 @@
     "action_locate": "定位",
     "action_open": "打开",
     "group_pinned": "收藏目录",
-    "group_loaded": "已加载目录文件"
+    "group_loaded": "已加载目录文件",
+    "view_list": "列表",
+    "view_columns": "多列"
   }
 }

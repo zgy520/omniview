@@ -1538,6 +1538,8 @@
     "action_locate": "Anzeigen",
     "action_open": "Öffnen",
     "group_pinned": "Angeheftete Ordner",
-    "group_loaded": "Dateien geladener Ordner"
+    "group_loaded": "Dateien geladener Ordner",
+    "view_list": "Liste",
+    "view_columns": "Spalten"
   }
 }
