@@ -1160,15 +1160,6 @@ impl SearchMatcher {
         }
     }
 
-    fn feed(&mut self, text: &str) {
-        for ch in text.chars() {
-            self.feed_char(ch);
-            if self.matched {
-                return;
-            }
-        }
-    }
-
     fn feed_char(&mut self, ch: char) {
         if self.matched {
             return;
