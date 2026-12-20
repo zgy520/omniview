@@ -77,3 +77,7 @@ codegen-units = 1
 strip = true
 panic = "unwind"
 opt-level = "s"
+
+# Keep the viewers and codecs at "s" for large image and spreadsheet performance.
+[profile.release.package.omniview-desktop]
+opt-level = "z"

@@ -412,6 +412,13 @@
 | QA-07 | P0 / 小 | 待验证 | **阶段验收**。按下方硬指标复测，逐项确认本表已验收或用户明确裁定不纳入；列出未达标项及取舍。未验证不能写通过；由用户确认本阶段完成。 | QA-06、BOOT-02、BOOT-03、QA-02、QA-04 |
 | TXT-06 | P2 / 小 | 已完成（用户验收通过） | **关闭标签时的未捕获 Promise 拒绝**。真实 WebView2 E2E 复现 `Uncaught (in promise)`，载荷 `code=INTERNAL_ERROR, detail="unknown doc_id {id}", recoverable=false`。两处迟到调用已收敛：① `TextViewer.tsx` 的 `initDoc()` 对 `textGetInfo`/首次 `textReadViewport` 在关闭后的拒绝补捕获（源码栈实证）；② `readingProgress.ts` 的 `carryReadingProgress()` 吞掉 `docSaveReadingState` 的非致命迟到，真实写失败仍重抛保持重试；共用 `closedDocumentError.ts` 判定。新增 `readingProgress.test.ts` 2 项、`textViewer.test.tsx` 1 项回归。前端 108 文件 979 项通过；真实 WebView2 简单路径 10 次、工作区路径 15 次 `Runtime.exceptionThrown` 均 0。 | TXT-03 |
 
+### QA-06 · Windows x64 Release 体积复测（2026-12-20，自测通过，待人工 QA）
+
+- 基线 `a852f00`，Rust 1.100.1，0.3.0，同一份前端资源与 PDFium。仅 `omniview-desktop` 的 Release 优化级别改为 `z`，其余包保留 `s`，保留 LTO、单代码生成单元和 panic 展开。EXE 20,287,488 → 18,845,184 B（19.35 → 17.97 MiB，−7.11%），NSIS 9,261,188 → 9,040,749 B（8.83 → 8.62 MiB，−2.38%）。未达到 17 / 8.5 MiB 探索目标，通过 15 MiB 发布门禁。
+- 取舍（ADR-010 01、12、16、18）：全局 `z` 虽可降至 16.90 / 8.26 MiB，但引擎跨格式基准交替 7 轮 P50 的 8K PNG 预览从 353 增至 658 ms，10 万行 XLSX 打开从 380 增至 564 ms。仅对 Tauri、Tokio 和 tauri-runtime-wry 使用 `z` 的 QA 主程序增至 20,430,336 B。两种方案均未采用。
+- 保留方案的隔离 WebView2 首页交替测试（预热后 5 对，P50）：进程创建至页面加载完成 283.53 → 279.40 ms，1.8 秒主进程工作集 28.02 → 27.94 MiB。另用引擎测试入口单独设 `z` 模拟最终链接，交替 7 轮 P50 为 8K 预览 366 → 374 ms、XLSX 369 → 374 ms、100 MiB 文本打开 1.14 → 1.15 ms。上述数据不代表冷启动至可交互或桌面文档首屏，安装后操作待[人工 QA](manual-qa.md)。
+- 复测用 `pnpm --dir apps/desktop tauri build` 和 `python tests/scripts/check_fitness.py`。本次隔离构建复用 dist，独立重建 29 个文件逐字节一致。Release 桌面库 91 通过、4 项实机探针默认忽略，引擎集成 19 通过、13 项基准默认忽略（跨格式基准另跑，含 PDFium）。格式、架构与七语检查、32 项脚本测试通过。
+
 <a id="e2e-defect"></a>
 ### E2E 缺陷与复核结论（2026-12-20 · 真实 Release WebView2）
 
