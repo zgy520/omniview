@@ -1,3 +1,5 @@
+import { compileUserRegex } from '../../../utils/userRegex';
+
 export interface SearchHistoryItem {
   id: string;
   query: string;
@@ -246,15 +248,11 @@ export function buildCenteredSnippet(
     let curStart = -1;
     let curEnd = -1;
     if (useRegex) {
-      try {
-        const re = new RegExp(trimmed, caseSensitive ? '' : 'i');
-        const m = re.exec(text);
-        if (m && m[0].length > 0) {
-          curStart = m.index;
-          curEnd = m.index + m[0].length;
-        }
-      } catch {
-        // Invalid regex fallback -> no highlight range
+      const re = compileUserRegex(trimmed, caseSensitive, false);
+      const m = re?.exec(text);
+      if (m && m[0].length > 0) {
+        curStart = m.index;
+        curEnd = m.index + m[0].length;
       }
     } else if (caseSensitive) {
       const idx = text.indexOf(trimmed);

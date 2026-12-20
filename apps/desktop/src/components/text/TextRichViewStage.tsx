@@ -50,6 +50,7 @@ export interface TextRichViewStageProps {
   onMdTocChange: (open: boolean) => void;
   onAdjustFontSize: (step: -1 | 1) => void;
   onMdReaderSearchCountChange: (count: number) => void;
+  onMdReaderSearchInvalidChange?: (invalid: boolean) => void;
   onSwitchToSource: () => void;
   onJumpToSourceLine: (lineNum: number) => void;
   fileActions?: ViewerFileContextActions;
@@ -131,6 +132,7 @@ function renderRichView({
   onMdTocChange,
   onAdjustFontSize,
   onMdReaderSearchCountChange,
+  onMdReaderSearchInvalidChange,
   onSwitchToSource,
   onJumpToSourceLine,
   fileActions,
@@ -165,6 +167,7 @@ function renderRichView({
           onAdjustFontSize={onAdjustFontSize}
           onSwitchToSource={onSwitchToSource}
           onReaderSearchCountChange={onMdReaderSearchCountChange}
+          onReaderSearchInvalidChange={onMdReaderSearchInvalidChange}
         />
       );
     case 'json_tree':

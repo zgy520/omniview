@@ -599,6 +599,45 @@ mod tests {
     }
 
     #[test]
+    fn unicode_property_support_matches_compiled_regex_features() {
+        // TXT-05 evaluation pin: the workspace regex build enables
+        // `unicode-perl` + `unicode-case` only, so the Perl property tables
+        // (`\p{Nd}`, `\p{White_Space}`) work while general categories and
+        // scripts (`\p{L}`, `\p{Script=Han}`) are compile errors the caller
+        // presents as INVALID_REGEX. Enabling `unicode-gencat` /
+        // `unicode-script` is a size decision for the user (measured
+        // +55 KiB / +100 KiB stripped); update this test with that change.
+        let matcher = SearchMatcher::compile_search(r"\p{Nd}+", "", true, true).unwrap();
+        let ranges = matcher.find_line_hits("a١٢٣b456");
+        assert_eq!(ranges.len(), 2);
+        let matcher = SearchMatcher::compile_search(r"\p{White_Space}", "", true, true).unwrap();
+        assert!(matcher.line_matches("a\u{3000}b"));
+        for query in [
+            r"\p{L}+",
+            r"\p{Script=Han}+",
+            r"\p{sc=Hiragana}+",
+            r"\p{Mn}",
+        ] {
+            let err = SearchMatcher::compile_search(query, "", true, true)
+                .expect_err("unsupported property rejected");
+            assert!(
+                err.params["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.starts_with("INVALID_REGEX")),
+                "{query}: {err:?}"
+            );
+        }
+        // Combining sequences are code points, not graphemes, on both the
+        // engine and the JS highlight side: precomposed é does not match
+        // e + combining acute, and vice versa.
+        let matcher = SearchMatcher::compile_search("é", "", true, true).unwrap();
+        assert!(!matcher.line_matches("cafe\u{301}"));
+        let matcher = SearchMatcher::compile_search("e\u{301}", "", true, true).unwrap();
+        assert!(!matcher.line_matches("café"));
+        assert!(matcher.line_matches("cafe\u{301}"));
+    }
+
+    #[test]
     fn case_fold_boolean_matches_agree_with_ranges() {
         let matcher = SearchMatcher::compile_search("strasse", "", false, false).unwrap();
         assert!(matcher.line_matches("STRASSE"));

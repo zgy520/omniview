@@ -84,6 +84,8 @@ export interface MarkdownChunkedViewProps {
   useRegex?: boolean;
   readerHitIndex?: number;
   onReaderSearchCountChange?: (count: number) => void;
+  /** Engine rejected the search pattern; presented as the search error, not zero hits. */
+  onReaderSearchInvalidChange?: (invalid: boolean) => void;
 }
 
 type IndexErrorKind = 'load' | 'stale';
@@ -225,6 +227,7 @@ export function MarkdownChunkedView({
   useRegex = false,
   readerHitIndex = 0,
   onReaderSearchCountChange,
+  onReaderSearchInvalidChange,
 }: MarkdownChunkedViewProps) {
   const { t } = useTranslation('common');
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -237,6 +240,7 @@ export function MarkdownChunkedView({
   const [indexRetryNonce, setIndexRetryNonce] = useState(0);
   const [layoutEpoch, setLayoutEpoch] = useState(0);
   const [searchHits, setSearchHits] = useState<MdSearchHit[]>([]);
+  const [searchInvalid, setSearchInvalid] = useState(false);
   const searchHitsDomRef = useRef<ReaderSearchHits | null>(null);
   const searchSeqRef = useRef(0);
   const searchReqRef = useRef<number | null>(null);
@@ -266,6 +270,8 @@ export function MarkdownChunkedView({
   onBeforeJumpRef.current = onBeforeJump;
   const onReaderSearchCountChangeRef = useRef(onReaderSearchCountChange);
   onReaderSearchCountChangeRef.current = onReaderSearchCountChange;
+  const onReaderSearchInvalidChangeRef = useRef(onReaderSearchInvalidChange);
+  onReaderSearchInvalidChangeRef.current = onReaderSearchInvalidChange;
   const indexRef = useRef(index);
   indexRef.current = index;
   const offsetsRef = useRef<number[]>([0]);
@@ -666,6 +672,8 @@ export function MarkdownChunkedView({
     if (!index || !trimmed) {
       searchSeqRef.current += 1;
       setSearchHits([]);
+      setSearchInvalid(false);
+      onReaderSearchInvalidChangeRef.current?.(false);
       onReaderSearchCountChangeRef.current?.(0);
       return undefined;
     }
@@ -683,6 +691,8 @@ export function MarkdownChunkedView({
             return;
           }
           searchReqRef.current = null;
+          setSearchInvalid(false);
+          onReaderSearchInvalidChangeRef.current?.(false);
           setSearchHits(res.hits);
           onReaderSearchCountChangeRef.current?.(
             res.truncated ? Math.min(res.hits.length, MD_READER_MAX_HITS) : res.hits.length,
@@ -691,7 +701,16 @@ export function MarkdownChunkedView({
         .catch((err: unknown) => {
           if (searchSeqRef.current !== seq) return;
           searchReqRef.current = null;
-          if (isStaleEpochError(err)) handleStale(epoch);
+          if (isStaleEpochError(err)) {
+            handleStale(epoch);
+            return;
+          }
+          // Invalid pattern (or another engine rejection): clear the stale
+          // hits and present the error instead of a silent zero-hit count.
+          setSearchHits([]);
+          setSearchInvalid(true);
+          onReaderSearchInvalidChangeRef.current?.(true);
+          onReaderSearchCountChangeRef.current?.(0);
         });
     }, SEARCH_DEBOUNCE_MS);
     return () => {
@@ -734,7 +753,9 @@ export function MarkdownChunkedView({
     searchHitsDomRef.current = null;
     const article = articleRef.current;
     const trimmed = searchQuery.trim();
-    if (!article || !trimmed) return;
+    // Count and jump targets come from the engine; when it rejected the
+    // pattern, JS-side highlighting must not invent hits it did not count.
+    if (!article || !trimmed || searchInvalid) return;
     const hits = searchReader(article, scrollerRef.current, trimmed, caseSensitive, useRegex);
     searchHitsDomRef.current = hits;
     if (searchHits.length > 0) {
@@ -749,7 +770,7 @@ export function MarkdownChunkedView({
         }
       }
     }
-  }, [searchQuery, caseSensitive, useRegex, searchHits, readerHitIndex, version, windowRange.start, windowRange.end]);
+  }, [searchQuery, caseSensitive, useRegex, searchHits, searchInvalid, readerHitIndex, version, windowRange.start, windowRange.end]);
 
   useEffect(
     () => () => {

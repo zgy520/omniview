@@ -199,6 +199,20 @@ export function useTextSearchFilter({
     filterStartIndex,
   };
 
+  // The chunked Markdown reader's whole-document search runs in the engine;
+  // its invalid-pattern rejection is presented through the same search error
+  // as every other search path instead of a silent zero-hit count.
+  const reportReaderSearchInvalid = useCallback(
+    (invalid: boolean) => {
+      if (invalid) {
+        setSearchError(t('text_viewer.invalid_regex'));
+      } else {
+        setSearchError((prev) => (prev === t('text_viewer.invalid_regex') ? null : prev));
+      }
+    },
+    [t],
+  );
+
   const loadFilteredViewport = useCallback(
     (idx: number, col: number) => {
       const targetDocId = docId;
@@ -1964,6 +1978,7 @@ export function useTextSearchFilter({
     selectedLevels,
     includeStackTraces,
     searchError,
+    reportReaderSearchInvalid,
     searchHits,
     activeHitIdx,
     setActiveHitIdx,

@@ -6,6 +6,9 @@ import {
   highlightTextSegments,
   highlightTextSegmentsMulti,
 } from '../components/text/utils/logHighlight';
+import { isValidReaderRegex } from '../components/text/utils/readerSearch';
+import { buildCenteredSnippet } from '../components/text/utils/searchHistory';
+import { compileUserRegex } from '../utils/userRegex';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
@@ -71,6 +74,47 @@ describe('T1 Unicode highlight parity & active hit targeting', () => {
     });
     const rangeHits = (byRange ?? []).filter((s) => s.kind === 'search');
     expect(rangeHits.map((h) => Boolean(h.active))).toEqual([false, false, true]);
+  });
+
+  it('TXT-05: Unicode property escapes work in JS-side search and highlight', () => {
+    const segs = highlightTextSegmentsMulti('世界 abc 123 ひらがな', String.raw`\p{L}+`, true, true, []);
+    const hits = (segs ?? []).filter((s) => s.kind === 'search');
+    expect(hits.map((h) => h.text)).toEqual(['世界', 'abc', 'ひらがな']);
+
+    const han = compileUserRegex(String.raw`\p{Script=Han}+`, true);
+    expect('a世界b'.match(han as RegExp)).toEqual(['世界']);
+    expect(compileUserRegex(String.raw`\p{InvalidProp}+`, true)).toBeNull();
+    expect(isValidReaderRegex(String.raw`\p{L}+`)).toBe(true);
+    expect(isValidReaderRegex('[unclosed')).toBe(false);
+
+    const snippet = buildCenteredSnippet('abc ١٢٣ def', String.raw`\p{Nd}+`, true, true);
+    expect(snippet.snippet.slice(snippet.matchStart, snippet.matchEnd)).toBe('١٢٣');
+  });
+
+  it('TXT-05: Rust-only constructs never highlight wrong spans via the JS fallback', () => {
+    // `[[:alpha:]]` is a POSIX class in the engine but a character set of
+    // `:alph` in non-Unicode JS; `\A` is an anchor in the engine but a
+    // literal `A` in JS. Both must produce no highlight, not wrong spans.
+    for (const pattern of [String.raw`[[:alpha:]]+`, String.raw`\Afoo`]) {
+      const segs = highlightTextSegmentsMulti('alpha foo', pattern, true, true, []);
+      expect((segs ?? []).filter((s) => s.kind === 'search')).toHaveLength(0);
+      expect(isValidReaderRegex(pattern)).toBe(false);
+    }
+    // Identity escapes the engine accepts keep their meaning via fallback.
+    const segs = highlightTextSegmentsMulti('a-b', String.raw`a\-b`, true, true, []);
+    expect((segs ?? []).filter((s) => s.kind === 'search').map((h) => h.text)).toEqual(['a-b']);
+  });
+
+  it('TXT-05: zero-length matches before astral characters terminate', () => {
+    // Regression: `lastIndex += 1` inside a surrogate pair made Unicode-mode
+    // exec return the same zero-length match forever.
+    const segs = highlightTextSegmentsMulti('😀x😀x', 'x*', true, true, []);
+    expect((segs ?? []).filter((s) => s.kind === 'search').map((h) => h.text)).toEqual([
+      'x',
+      'x',
+    ]);
+    const lookahead = highlightTextSegmentsMulti('😀a😀', String.raw`(?=😀)`, true, true, []);
+    expect((lookahead ?? []).filter((s) => s.kind === 'search')).toHaveLength(0);
   });
 });
 

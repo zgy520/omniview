@@ -2603,6 +2603,7 @@ export function TextViewer({
               richViews.setMdReaderHitCount(count);
               richViews.setMdReaderHitIdx(0);
             }}
+            onMdReaderSearchInvalidChange={searchFilter.reportReaderSearchInvalid}
             onSwitchToSource={handleSwitchToSource}
             onJumpToSourceLine={handleJumpRichViewToSourceLine}
             fileActions={fileContextActions}

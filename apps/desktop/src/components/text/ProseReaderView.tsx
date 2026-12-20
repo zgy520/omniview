@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { registerDocumentKeyHandler } from '../../utils/shortcut';
 import { parseProseDocument } from './utils/proseChapters';
+import { advancePastZeroLengthMatch, compileUserRegex } from '../../utils/userRegex';
 import type { MarkdownWidthMode } from '../../types/text';
 
 interface ProseReaderViewProps {
@@ -24,16 +25,11 @@ function buildProseSearchRegex(
 ): RegExp | null {
   const q = query.trim();
   if (!q) return null;
-  const flags = caseSensitive ? 'g' : 'gi';
   if (useRegex) {
-    try {
-      return new RegExp(`(${q})`, flags);
-    } catch {
-      return null;
-    }
+    return compileUserRegex(`(${q})`, caseSensitive);
   }
   const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(${escaped})`, flags);
+  return compileUserRegex(`(${escaped})`, caseSensitive);
 }
 
 function highlightProseText(text: string, re: RegExp | null) {
@@ -46,7 +42,7 @@ function highlightProseText(text: string, re: RegExp | null) {
   while ((m = matcher.exec(text)) !== null && guard < 2000) {
     guard += 1;
     if (m[0].length === 0) {
-      matcher.lastIndex += 1;
+      advancePastZeroLengthMatch(matcher, text);
       continue;
     }
     if (m.index > lastIndex) {

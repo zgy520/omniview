@@ -1291,19 +1291,20 @@ impl TextViewerSession {
         } else {
             regex::escape(trimmed)
         };
-        let Ok(re) = regex::RegexBuilder::new(&pattern)
+        // An invalid pattern is an error the caller presents, never a silent
+        // zero-hit result (same contract as text search and log filtering).
+        let re = regex::RegexBuilder::new(&pattern)
             .case_insensitive(!args.case_sensitive)
             .size_limit(1 << 20)
             .dfa_size_limit(1 << 20)
             .build()
-        else {
-            return Ok(chunk::MdSearchResponse {
-                hits: Vec::new(),
-                total_hits: 0,
-                truncated: false,
-                render_epoch: args.render_epoch,
-            });
-        };
+            .map_err(|e| {
+                AppError::new(
+                    ErrorCode::InternalError,
+                    serde_json::json!({ "detail": format!("INVALID_REGEX:{e}") }),
+                    true,
+                )
+            })?;
         let entry = self.indexed_markdown(None, &ctx.cancel)?;
         if entry.index.render_epoch != args.render_epoch {
             return Err(stale());
@@ -3525,19 +3526,28 @@ mod tests {
         );
         assert_eq!(stale_search.unwrap_err().params["reason"], "stale_epoch");
 
-        let bad_re = session
-            .md_search_args(
+        // TXT-05: an invalid pattern (including a Unicode property the
+        // current regex features do not provide) is a presented error,
+        // not a silent zero-hit result.
+        for query in ["[unclosed", r"\p{L}+"] {
+            let bad_re = session.md_search_args(
                 MdSearchArgs {
-                    query: "[unclosed".into(),
+                    query: query.into(),
                     case_sensitive: false,
                     use_regex: true,
                     render_epoch: index.render_epoch,
                 },
                 &ctx,
-            )
-            .unwrap();
-        assert_eq!(bad_re.total_hits, 0);
-        assert!(!bad_re.truncated);
+            );
+            let err = bad_re.expect_err("invalid regex rejected");
+            assert!(err.recoverable);
+            assert!(
+                err.params["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.starts_with("INVALID_REGEX")),
+                "{query}: {err:?}"
+            );
+        }
 
         let cancelled_token = CancelToken::new();
         cancelled_token.cancel();

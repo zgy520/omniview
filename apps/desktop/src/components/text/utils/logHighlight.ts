@@ -1,3 +1,5 @@
+import { advancePastZeroLengthMatch, compileUserRegex } from '../../../utils/userRegex';
+
 export type LogLineLevel = 'error' | 'warn' | 'info' | 'debug' | 'other';
 
 const ERROR_TOKEN_RE = /\b(?:FATAL|CRITICAL|CRIT|PANIC|ERROR|ERR)\b/i;
@@ -211,49 +213,25 @@ function collectRegexMatches(
   priority: number,
 ): MatchSpan[] {
   if (!pattern || !text) return [];
-  try {
-    const re = new RegExp(pattern, caseSensitive ? 'gu' : 'giu');
-    const spans: MatchSpan[] = [];
-    let count = 0;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(text)) !== null && count < MAX_HITS_PER_PATTERN) {
-      if (m[0].length === 0) {
-        re.lastIndex += 1;
-        continue;
-      }
-      spans.push({
-        start: m.index,
-        end: m.index + m[0].length,
-        kind: 'search',
-        priority,
-      });
-      count += 1;
+  const re = compileUserRegex(pattern, caseSensitive);
+  if (!re) return [];
+  const spans: MatchSpan[] = [];
+  let count = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null && count < MAX_HITS_PER_PATTERN) {
+    if (m[0].length === 0) {
+      advancePastZeroLengthMatch(re, text);
+      continue;
     }
-    return spans;
-  } catch {
-    try {
-      const re = new RegExp(pattern, caseSensitive ? 'g' : 'gi');
-      const spans: MatchSpan[] = [];
-      let count = 0;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(text)) !== null && count < MAX_HITS_PER_PATTERN) {
-        if (m[0].length === 0) {
-          re.lastIndex += 1;
-          continue;
-        }
-        spans.push({
-          start: m.index,
-          end: m.index + m[0].length,
-          kind: 'search',
-          priority,
-        });
-        count += 1;
-      }
-      return spans;
-    } catch {
-      return [];
-    }
+    spans.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      kind: 'search',
+      priority,
+    });
+    count += 1;
   }
+  return spans;
 }
 
 export function highlightTextSegmentsMulti(

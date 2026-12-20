@@ -1,3 +1,5 @@
+import { advancePastZeroLengthMatch } from '../../utils/userRegex';
+
 const BLOCK_BREAK_TAGS = new Set([
   'P',
   'BR',
@@ -499,7 +501,7 @@ export function collectEpubSearchMatchRanges(
 
     while ((m = re.exec(searchTarget)) !== null && matches.length < MAX_HIGHLIGHT_MATCHES) {
       if (m[0].length === 0) {
-        re.lastIndex += 1;
+        advancePastZeroLengthMatch(re, searchTarget);
         continue;
       }
       const start = toFlat(m.index);
@@ -574,7 +576,7 @@ export function applyEpubSearchMarks(
 
     while ((m = re.exec(searchTarget)) !== null && occIndex < MAX_DOM_MARKS) {
       if (m[0].length === 0) {
-        re.lastIndex += 1;
+        advancePastZeroLengthMatch(re, searchTarget);
         continue;
       }
       const start = toFlat(m.index);

@@ -9,6 +9,11 @@
  * found.
  */
 import { scrollAndSettle } from './settleScroll';
+import {
+  advancePastZeroLengthMatch,
+  compileUserRegex,
+  isValidUserRegex,
+} from '../../../utils/userRegex';
 
 /** Upper bound of in-reader search highlights; the search bar shows `N+` once reached. */
 export const MD_READER_MAX_HITS = 2000;
@@ -52,21 +57,12 @@ function escapeRegExp(s: string): string {
 function searchRegExp(query: string, caseSensitive: boolean, useRegex: boolean): RegExp | null {
   const trimmed = query.trim();
   if (!trimmed) return null;
-  try {
-    return new RegExp(useRegex ? trimmed : escapeRegExp(trimmed), caseSensitive ? 'g' : 'gi');
-  } catch {
-    return null;
-  }
+  return compileUserRegex(useRegex ? trimmed : escapeRegExp(trimmed), caseSensitive);
 }
 
 /** Whether `query` is a pattern the reader can search with (its search runs in JavaScript). */
 export function isValidReaderRegex(query: string): boolean {
-  try {
-    new RegExp(query.trim());
-    return true;
-  } catch {
-    return false;
-  }
+  return isValidUserRegex(query.trim());
 }
 
 /** Whether this WebView highlights ranges (`CSS.highlights`); otherwise `<mark>` is used. */
@@ -90,7 +86,7 @@ function findMatches(root: HTMLElement, re: RegExp): Array<{ node: Text; start: 
     if (m === null || node.parentElement?.closest(SEARCH_SKIP_SELECTOR)) continue;
     for (; m !== null; m = re.exec(text)) {
       if (m[0].length === 0) {
-        re.lastIndex += 1;
+        advancePastZeroLengthMatch(re, text);
         continue;
       }
       matches.push({ node, start: m.index, end: m.index + m[0].length });

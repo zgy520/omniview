@@ -180,6 +180,7 @@ interface MarkdownViewerPaneProps {
   onAdjustFontSize: (step: -1 | 1) => void;
   onSwitchToSource?: () => void;
   onReaderSearchCountChange?: (count: number) => void;
+  onReaderSearchInvalidChange?: (invalid: boolean) => void;
 }
 
 export function MarkdownViewerPane({
@@ -209,6 +210,7 @@ export function MarkdownViewerPane({
   onAdjustFontSize,
   onSwitchToSource,
   onReaderSearchCountChange,
+  onReaderSearchInvalidChange,
 }: MarkdownViewerPaneProps) {
   const { t } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
@@ -1654,6 +1656,7 @@ export function MarkdownViewerPane({
             useRegex={useRegex}
             readerHitIndex={readerHitIndex}
             onReaderSearchCountChange={onReaderSearchCountChange}
+            onReaderSearchInvalidChange={onReaderSearchInvalidChange}
           />
         ) : (
           <div
