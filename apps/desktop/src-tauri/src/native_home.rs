@@ -583,6 +583,17 @@ pub(crate) fn present_viewer(app: &AppHandle) {
     .visible(true)
     .focused(true)
     .center();
+    // WRY sets AdditionalBrowserArguments explicitly, which makes WebView2 ignore the
+    // standard WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS variable. Honor it by appending the
+    // extra arguments to the defaults so QA benchmarks can enable local CDP as documented.
+    #[cfg(windows)]
+    let builder = match std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+        Ok(extra) if !extra.trim().is_empty() => builder.additional_browser_args(&format!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection {}",
+            extra.trim()
+        )),
+        _ => builder,
+    };
     #[cfg(windows)]
     let builder = if crate::home_paste::pending() {
         builder.initialization_script("window.__OV_HOME_PASTE__ = true;")

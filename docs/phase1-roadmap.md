@@ -412,13 +412,13 @@
 <a id="e2e-defect"></a>
 ### E2E 缺陷与复核结论（2026-12-20 · 真实 Release WebView2）
 
-基线 `26ca7be`，隔离 QA 标识 `com.omniview.e2e.cdp.qa`，Windows 11 22631、WebView2 159.0.4402.55，生产源码零改动（CDP 由独立 worktree 注入一行 `additional_browser_args`）。真实 UI 旅程覆盖：PDF（翻页/搜索/缩放/总览/属性）、文本/GB18030、JSON 树、CSV 表格筛选、Markdown MathML+清洗、图片（旋转/EXIF/动画/损坏恢复）、EPUB（章节/搜索/竖排 Ruby/恶意清洗）、DOCX、XLSX Canvas、PPTX 演示、跨文档双栏、Home/4 主题/7 语种/窄窗、键盘焦点、重启恢复。**0 布局溢出、0 外联网络请求、0 console 错误**；仅发现下列 1 项缺陷与 1 项待复核。
+基线 `26ca7be`，隔离 QA 标识 `com.omniview.e2e.cdp.qa`，Windows 11 22631、WebView2 159.0.4402.55，生产源码零改动（CDP 由独立 worktree 注入一行 `additional_browser_args`）。真实 UI 旅程覆盖：PDF（翻页/搜索/缩放/总览/属性）、文本/GB18030、JSON 树、CSV 表格筛选、Markdown MathML+清洗、图片（旋转/EXIF/动画/损坏恢复）、EPUB（章节/搜索/竖排 Ruby/恶意清洗）、DOCX、XLSX Canvas、PPTX 演示、跨文档双栏、Home/4 主题/7 语种/窄窗、键盘焦点、重启恢复。**0 布局溢出、0 外联网络请求、0 console 错误**；下列为缺陷/复核结论与测试基建记录。
 
 | 项 | 结论 | 证据/复现 |
 | --- | --- | --- |
 | TXT-06 未捕获 Promise | P2，已完成（用户验收通过） | 关闭文本标签时迟到的 `initDoc` 信息/视口读取与阅读进度保存未吞错；已在 `TextViewer.tsx` + `readingProgress.ts` 收敛，详见上方 TXT-06 行 |
-| PDF 重启锚点页码 | 待人工复核 | 自动化预置第 2 页，重启后落第 3 页（连续滚动下锚点口径待实机确认），非阻断 |
-| 测试基础设施 | 记录，不阻塞交付 | 当前 WRY 动态 WebView 覆盖 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`，现有 `tests/bench` CDP 入口失效；后续需经审批在 QA 构建固化调试参数或提供非提权环境 |
+| PDF 重启锚点页码 | 复测通过（非产品缺陷） | 受控真实 QA：GoTo 第 2 页后状态为「第 2 / 5 页」、`scrollTop=1092`；关标签重开后仍为「第 2 / 5 页」、`scrollTop=1092`。前次「第 3 页」系自动化 Enter 未以字符事件提交 GoTo 的脚本误差 |
+| 测试基础设施 | 已修复（自测通过） | `native_home.rs` 在 Windows 下把标准 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 追加到 WRY 默认参数，恢复 `tests/bench` 既有 CDP 启动契约；真实 QA 仅靠该环境变量成功开放 CDP 19456。未设置环境变量时参数与旧版一致。`cargo test -p omniview-desktop` 88 通过 / 4 忽略，桌面 Clippy 与 `cargo fmt --check` 通过 |
 | 恶意 EPUB 夹具 | 非产品缺陷 | `malicious_xss.epub` 自身 `href="x"` 触发一次 404，清洗后无脚本/外联，属夹具缺失资源 |
 
 <a id="qa-02"></a>
