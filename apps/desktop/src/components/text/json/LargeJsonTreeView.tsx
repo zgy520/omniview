@@ -433,6 +433,7 @@ export function LargeJsonTreeView({
     startByte: number,
     endByte: number,
     depth: number,
+    branchPath: string = branchKey,
   ): React.ReactNode => {
     const branch = branches[branchKey];
     if (!branch) return null;
@@ -581,6 +582,7 @@ export function LargeJsonTreeView({
                     child.start_byte,
                     child.end_byte,
                     depth + 1,
+                    childPath,
                   )}
                   <div
                     data-testid={`lazy-json-close-${childPath}`}
@@ -605,7 +607,7 @@ export function LargeJsonTreeView({
           <div style={{ paddingInlineStart: `${depth * 16 + 24}px` }} className="py-1">
             <button
               type="button"
-              data-testid={`lazy-load-more-${branchKey}`}
+              data-testid={`lazy-load-more-${branchPath}`}
               disabled={branch.loading}
               onClick={() =>
                 void loadMoreBranch(branchKey, startByte, endByte, branch.nextOffset)
