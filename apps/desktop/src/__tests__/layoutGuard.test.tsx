@@ -31,6 +31,8 @@ import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { flushViewerState } from '../utils/viewerFlush';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
+import { ExplorerView } from '../components/explorer/ExplorerView';
+import { explorerClient } from '../services/explorerClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload, TabViewState } from '../types/engine';
 import { assertNoLayoutViolations } from './support/layoutInvariants';
@@ -2212,5 +2214,40 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         panes: {},
       });
     }
+  });
+  it('explorer: over-long directory and file names stay inside the list', async () => {
+    const longDir = `dir-${'segment-'.repeat(30)}end`;
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 3, uri: `file:///D:/${longDir}/`, status: 'complete',
+        total_known: 1, examined: 1, skipped: 0, can_continue: false, bytes_estimate: 0,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
+      snapshot_id: 3, offset: 0, total_known: 1, status: 'complete',
+      items: [{
+        name: LONG_FILE, uri: 'file:///D:/x/long.jsonl', kind: 'file', is_link: false,
+        size_bytes: 123456789, modified_at: 1700000000000,
+        attrs: { hidden: false, system: false, reparse: false, cloud_placeholder: true, offline: false, unknown: false },
+      }],
+    });
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({
+      locations: [{ kind: 'documents', uri: 'file:///D:/docs/' }],
+      volumes: [{ uri: 'file:///D:/', label: LONG_VALUE, total_bytes: null, free_bytes: null }],
+    });
+    await renderWithI18n(
+      <div className="flex h-[480px] w-[560px] min-w-0 flex-col overflow-hidden">
+        <ExplorerView
+          viewId="dir-layout"
+          uri={`file:///D:/${longDir}/`}
+          locale="en"
+          onNavigate={() => {}}
+          onOpenDocument={() => {}}
+        />
+      </div>,
+    );
+    expect(await screen.findByText(LONG_FILE)).toBeInTheDocument();
+    assertNoLayoutViolations();
   });
 });

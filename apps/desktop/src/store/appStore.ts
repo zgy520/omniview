@@ -172,8 +172,27 @@ export type ShellErrorInput = AppErrorPayload & {
 
 let nextShellErrorId = 1;
 
+export interface DirectoryTab {
+  /** Directory view identity in its own key space; never a doc_id. */
+  viewId: string;
+  /** Canonical directory URI. */
+  uri: string;
+}
+
+export type ViewRef =
+  | { kind: 'document'; docId: number }
+  | { kind: 'directory'; viewId: string };
+
 export interface AppState {
   tabs: DocOpenResponse[];
+  /** Directory tabs sharing the workspace tab bar (EXP-02). Session-only:
+   *  never in the document snapshot, closed stack, hibernation, pin or split. */
+  directoryTabs: DirectoryTab[];
+  /** Active directory view; while set, `activeDocId` keeps the last formal
+   *  document focus for snapshot semantics. */
+  activeDirectoryViewId: string | null;
+  /** Open order across documents and directories. */
+  viewOrder: ViewRef[];
   activeDocId: number | null;
   /** Stable view identity & generation per currently bound `doc_id` (WS-05 / ADR-012). */
   viewBindings: Record<number, ViewBinding>;
@@ -278,6 +297,10 @@ export interface AppState {
     options?: { viewerState?: Record<string, unknown>; allowDuplicate?: boolean },
   ) => boolean;
   selectTab: (docId: number | null) => void;
+  openDirectoryTab: (uri: string) => string;
+  selectDirectoryTab: (viewId: string) => void;
+  closeDirectoryTab: (viewId: string) => void;
+  navigateDirectoryTab: (viewId: string, uri: string) => void;
   toggleSplit: () => void;
   setSecondaryDoc: (docId: number | null) => void;
   focusPane: (pane: 'primary' | 'secondary') => void;
@@ -301,6 +324,9 @@ export interface AppState {
 
 export const useAppStore = create<AppState>((set) => ({
   tabs: [],
+  directoryTabs: [],
+  activeDirectoryViewId: null,
+  viewOrder: [],
   activeDocId: null,
   viewBindings: {},
   activeViewId: null,
@@ -561,8 +587,8 @@ export const useAppStore = create<AppState>((set) => ({
           return { secondaryDocId: existing.doc_id, focusedPane: 'secondary' as const };
         }
         if (state.secondaryDocId !== null) {
-          if (existing.doc_id === state.activeDocId) return { focusedPane: 'primary' };
-          if (existing.doc_id === state.secondaryDocId) return { focusedPane: 'secondary' };
+          if (existing.doc_id === state.activeDocId) return { focusedPane: 'primary', activeDirectoryViewId: null };
+          if (existing.doc_id === state.secondaryDocId) return { focusedPane: 'secondary', activeDirectoryViewId: null };
           if (state.focusedPane === 'secondary') return { secondaryDocId: existing.doc_id };
         }
         return state.activeDocId === existing.doc_id
@@ -591,6 +617,8 @@ export const useAppStore = create<AppState>((set) => ({
         : state.closedTabs.filter((e) => e.uri !== doc.uri);
       return {
         tabs: partitionPinnedTabs([...state.tabs, doc], state.pinnedDocIds),
+        viewOrder: [...state.viewOrder, { kind: 'document' as const, docId: doc.doc_id }],
+        activeDirectoryViewId: activate && !openSecondary ? null : state.activeDirectoryViewId,
         secondaryDocId: openSecondary ? doc.doc_id : state.secondaryDocId,
         focusedPane: openSecondary ? ('secondary' as const) : state.focusedPane,
         activeDocId: nextActive,
@@ -748,28 +776,91 @@ export const useAppStore = create<AppState>((set) => ({
       if (activeDocId !== null && !state.tabs.some((tb) => tb.doc_id === activeDocId)) {
         return state;
       }
+      if (activeDocId !== null && state.activeDirectoryViewId !== null) {
+        // Selecting a document leaves the directory view; fall through with
+        // the directory activation cleared.
+        state = { ...state, activeDirectoryViewId: null };
+      }
       if (state.secondaryDocId !== null) {
         // Clicking the document already open in the secondary pane focuses it without duplicating.
         if (activeDocId === state.activeDocId && activeDocId !== null) {
-          return state.focusedPane === 'primary' ? state : { focusedPane: 'primary' };
+          return { focusedPane: 'primary' as const, activeDirectoryViewId: null };
         }
         if (activeDocId === state.secondaryDocId) {
-          return state.focusedPane === 'secondary' ? state : { focusedPane: 'secondary' };
+          return { focusedPane: 'secondary' as const, activeDirectoryViewId: null };
         }
         if (activeDocId === null) {
           return { activeDocId: null, activeViewId: null, secondaryDocId: null, focusedPane: 'primary' };
         }
         if (state.focusedPane === 'secondary') {
-          return { secondaryDocId: activeDocId };
+          return { secondaryDocId: activeDocId, activeDirectoryViewId: null };
         }
       }
-      if (state.activeDocId === activeDocId) return state;
+      if (state.activeDocId === activeDocId) {
+        return state.activeDirectoryViewId === null ? state : { activeDirectoryViewId: null };
+      }
       return {
         activeDocId,
+        activeDirectoryViewId: activeDocId !== null ? null : state.activeDirectoryViewId,
         activeViewId:
           activeDocId !== null ? (state.viewBindings[activeDocId]?.viewId ?? null) : null,
       };
     }),
+
+  openDirectoryTab: (uri) => {
+    let viewId = '';
+    set((state) => {
+      const existing = state.directoryTabs.find((tab) => tab.uri === uri);
+      if (existing) {
+        viewId = existing.viewId;
+        return state.activeDirectoryViewId === existing.viewId
+          ? state
+          : { activeDirectoryViewId: existing.viewId };
+      }
+      viewId = `dir-${allocateViewId()}`;
+      return {
+        directoryTabs: [...state.directoryTabs, { viewId, uri }],
+        viewOrder: [...state.viewOrder, { kind: 'directory' as const, viewId }],
+        activeDirectoryViewId: viewId,
+      };
+    });
+    return viewId;
+  },
+
+  selectDirectoryTab: (viewId) =>
+    set((state) =>
+      state.directoryTabs.some((tab) => tab.viewId === viewId) &&
+      state.activeDirectoryViewId !== viewId
+        ? { activeDirectoryViewId: viewId }
+        : state,
+    ),
+
+  closeDirectoryTab: (viewId) =>
+    set((state) => {
+      if (!state.directoryTabs.some((tab) => tab.viewId === viewId)) return state;
+      const directoryTabs = state.directoryTabs.filter((tab) => tab.viewId !== viewId);
+      const viewOrder = state.viewOrder.filter(
+        (ref) => !(ref.kind === 'directory' && ref.viewId === viewId),
+      );
+      let activeDirectoryViewId = state.activeDirectoryViewId;
+      if (activeDirectoryViewId === viewId) {
+        // Fall back to the most recent remaining view in open order.
+        const last = viewOrder[viewOrder.length - 1];
+        activeDirectoryViewId = last?.kind === 'directory' ? last.viewId : null;
+      }
+      return { directoryTabs, viewOrder, activeDirectoryViewId };
+    }),
+
+  navigateDirectoryTab: (viewId, uri) =>
+    set((state) =>
+      state.directoryTabs.some((tab) => tab.viewId === viewId && tab.uri !== uri)
+        ? {
+            directoryTabs: state.directoryTabs.map((tab) =>
+              tab.viewId === viewId ? { ...tab, uri } : tab,
+            ),
+          }
+        : state,
+    ),
 
   toggleSplit: () =>
     set((state) => {
@@ -918,6 +1009,9 @@ export const useAppStore = create<AppState>((set) => ({
       const nextPinnedDocIds = state.pinnedDocIds.filter((id) => id !== docId);
       return {
         tabs: next,
+        viewOrder: state.viewOrder.filter(
+          (ref) => !(ref.kind === 'document' && ref.docId === docId),
+        ),
         activeDocId: nextActive,
         secondaryDocId: nextSecondary,
         focusedPane: nextFocusedPane,

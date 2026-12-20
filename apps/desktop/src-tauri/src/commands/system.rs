@@ -25,6 +25,8 @@ pub(crate) const PICK_FILE_URI_COMMAND: &str = "pick_file_uri";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const PICK_FILE_URIS_COMMAND: &str = "pick_file_uris";
 #[cfg(feature = "ipc-contract")]
+pub(crate) const PICK_DIRECTORY_URI_COMMAND: &str = "pick_directory_uri";
+#[cfg(feature = "ipc-contract")]
 pub(crate) const TAKE_LAUNCH_FILE_URI_COMMAND: &str = "take_launch_file_uri";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const TAKE_LAUNCH_FILE_URIS_COMMAND: &str = "take_launch_file_uris";
@@ -396,6 +398,24 @@ pub(crate) async fn pick_file_uris(app: tauri::AppHandle) -> Result<Vec<String>,
         trace.finish(watcher);
     }
     Ok(result)
+}
+
+/// Directory picker (EXP-02): returns the canonical directory URI, never a bare path.
+#[tauri::command]
+pub(crate) async fn pick_directory_uri(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = match app.dialog().file().blocking_pick_folder() {
+            Some(file_path) => Some(
+                file_path
+                    .into_path()
+                    .map_err(|e| AppError::internal(format!("dialog path: {e}")))?,
+            ),
+            None => None,
+        };
+        picked_path_to_uri(picked)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("task join: {e}")))?
 }
 
 /// Returns and consumes the initial file URI passed via CLI / OS "Open with", if any.

@@ -26,6 +26,7 @@ import {
   FileTypeBadgeIcon,
   IconBrand,
   IconCommand,
+  IconFolderOpen,
   IconHome,
   IconPin,
   IconPlus,
@@ -37,6 +38,9 @@ import {
   IconWinMin,
 } from './components/Icons';
 import { OpenTabsBar } from './components/OpenTabsBar';
+import { ExplorerView } from './components/explorer/ExplorerView';
+import { isDirectoryUri, partitionDirectoryUris } from './components/explorer/directoryUri';
+import { shouldSubmitWorkspaceSnapshot } from './components/explorer/workspaceSnapshot';
 import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
@@ -158,6 +162,10 @@ export function App() {
   // must not re-render the shell (and through it the viewer): `tabs` changes for the shell only
   // when a shown field does (see sameShellTabs). Actions never change and are not subscribed.
   const tabs = useAppStoreEq((s) => s.tabs, sameShellTabs);
+  const directoryTabs = useAppStore((s) => s.directoryTabs);
+  const activeDirectoryViewId = useAppStore((s) => s.activeDirectoryViewId);
+  const activeDirectoryTab =
+    directoryTabs.find((tab) => tab.viewId === activeDirectoryViewId) ?? null;
   const activeDocId = useAppStore((s) => s.activeDocId);
   const secondaryDocId = useAppStore((s) => s.secondaryDocId);
   const splitRatio = useAppStore((s) => s.splitRatio);
@@ -234,6 +242,10 @@ export function App() {
     exitSplit,
     closeTab,
     reorderTab,
+    openDirectoryTab,
+    selectDirectoryTab,
+    closeDirectoryTab,
+    navigateDirectoryTab,
   } = useAppStore.getState();
 
   const activeTab = tabs.find((tab) => tab.doc_id === activeDocId) ?? null;
@@ -347,6 +359,8 @@ export function App() {
   /** Session key at the moment history was cleared; persisting that exact
    *  session again would resurrect what the user just cleared. */
   const clearedSessionKeyRef = useRef<string | null>(null);
+  /** §4.1: a directory-only window must not submit an empty document set. */
+  const everHadDocumentRef = useRef<boolean>(false);
   const currentWorkspaceKey = useCallback(() => {
     const { tabs, activeDocId, pinnedUris } = useAppStore.getState();
     return JSON.stringify([tabs.map(tab => tab.uri), tabs.find(tab => tab.doc_id === activeDocId)?.uri ?? null, pinnedUris]);
@@ -391,6 +405,15 @@ export function App() {
           !isEphemeralUri(tb.uri),
       )
       .map((tb) => tb.uri);
+    if (open_uris.length > 0) everHadDocumentRef.current = true;
+    if (
+      !shouldSubmitWorkspaceSnapshot({
+        openUris: open_uris,
+        everHadDocument: everHadDocumentRef.current,
+      })
+    ) {
+      return;
+    }
     const payload = { open_uris, active_uri, ...(pinned_uris.length > 0 ? { pinned_uris } : {}) };
     if (clearedSessionKeyRef.current === JSON.stringify([open_uris, active_uri, pinned_uris])) return;
     clearedSessionKeyRef.current = null;
@@ -1531,6 +1554,10 @@ export function App() {
   );
 
   async function handleOpenUri(uri: string, fragment?: string | null) {
+    if (isDirectoryUri(uri)) {
+      openDirectoryTab(uri);
+      return;
+    }
     const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
     if (existing && isPreviewTab(existing)) {
       await promotePreviewTab(existing.doc_id);
@@ -1587,8 +1614,12 @@ export function App() {
    * slower files, and refreshes the recent list once at the end.
    */
   async function handleOpenMany(uris: string[], batchHistory = history.capture()): Promise<boolean> {
-    const unique = [...new Set(uris.filter((uri) => uri.length > 0))];
-    if (unique.length === 0) return false;
+    // Three-entry routing (CLI / drag-drop / picker): directories open as
+    // directory tabs, documents keep the existing batch path.
+    const partitioned = partitionDirectoryUris(uris);
+    for (const dirUri of partitioned.directories) openDirectoryTab(dirUri);
+    const unique = [...new Set(partitioned.documents.filter((uri) => uri.length > 0))];
+    if (unique.length === 0) return partitioned.directories.length > 0;
     if (unique.length === 1) {
       const opened = await openUriInternal(unique[0], { activate: true }, batchHistory);
       if (opened && mountedRef.current) await refreshRecentFiles();
@@ -1785,6 +1816,21 @@ export function App() {
       pickerPendingRef.current = false;
     }
     if (uris.length > 0) await handleOpenMany(uris);
+  }
+
+  async function handlePickDirectory() {
+    if (pickerPendingRef.current) return;
+    pickerPendingRef.current = true;
+    let uri: string | null;
+    try {
+      uri = await engineClient.pickDirectoryUri();
+    } catch (err) {
+      setLastError({ ...normalizeAppError(err), retryKind: 'pick' });
+      return;
+    } finally {
+      pickerPendingRef.current = false;
+    }
+    if (uri) openDirectoryTab(uri);
   }
 
   async function handleReloadTab(docId: number): Promise<boolean> {
@@ -2993,6 +3039,7 @@ export function App() {
               alwaysOnTop={alwaysOnTop}
               themePreference={themePreference}
               onPickFiles={() => void handlePickFiles()}
+              onPickDirectory={() => void handlePickDirectory()}
               onOpenUri={(uri) => void handleOpenUri(uri)}
               onClearRecentFiles={() =>
                 void handleClearRecentFiles().catch((err) => setLastError(normalizeAppError(err)))
@@ -3214,10 +3261,14 @@ export function App() {
         </header>
 
         {/* Compact Open-Files Tab Strip with Overflow Scroll & Searchable All-Tabs Switcher */}
-        {tabs.length > 0 && !zenMode && (
+        {(tabs.length > 0 || directoryTabs.length > 0) && !zenMode && (
           <OpenTabsBar
             tabs={tabs}
-            activeDocId={focusedDocId}
+            activeDocId={activeDirectoryTab ? null : focusedDocId}
+            directoryTabs={directoryTabs}
+            activeDirectoryViewId={activeDirectoryViewId}
+            onSelectDirectoryTab={selectDirectoryTab}
+            onCloseDirectoryTab={closeDirectoryTab}
             tabMenuOpen={tabMenuOpen}
             tabMenuWrapRef={tabMenuWrapRef}
             onSelectTab={selectTab}
@@ -3266,6 +3317,15 @@ export function App() {
       <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {trayHibernated ? (
           <div data-testid="tray-hibernated-placeholder" className="flex-1" />
+        ) : activeDirectoryTab ? (
+          <ExplorerView
+            key={activeDirectoryTab.viewId}
+            viewId={activeDirectoryTab.viewId}
+            uri={activeDirectoryTab.uri}
+            locale={locale}
+            onNavigate={navigateDirectoryTab}
+            onOpenDocument={(uri) => void handleOpenUri(uri)}
+          />
         ) : activeTab && !secondaryTab &&
           hibernatedDocIds.includes(activeTab.doc_id) &&
           wakeErrors[activeTab.doc_id] &&
@@ -3395,6 +3455,14 @@ export function App() {
                   </button>
                   <button
                     type="button"
+                    onClick={() => void handlePickDirectory()}
+                    className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
+                  >
+                    <IconFolderOpen size={13} />
+                    <span>{t('explorer.open_folder')}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setPaletteOpen(true)}
                     className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 text-xs text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
                   >
@@ -3509,6 +3577,7 @@ export function App() {
         recentFiles={recordRecentFiles ? recentFiles : []}
         themeIds={THEME_PREFS}
         onPickFile={() => void handlePickFiles()}
+        onPickDirectory={() => void handlePickDirectory()}
         onSelectTab={selectTab}
         onCloseActiveTab={focusedTab && !pinnedDocIds.includes(focusedTab.doc_id)
           ? () => void handleCloseTab(focusedTab.doc_id) : undefined}

@@ -10,7 +10,9 @@ import {
   type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FileTypeBadgeIcon, IconClose, IconPin } from './Icons';
+import { FileTypeBadgeIcon, IconClose, IconFolderOpen, IconPin } from './Icons';
+import type { DirectoryTab } from '../store/appStore';
+import { directoryDisplayName } from './explorer/directoryUri';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { duplicateInstanceIndex } from '../store/appStore';
@@ -43,6 +45,12 @@ interface OpenTabsBarProps {
   wakeErrorDocIds?: number[];
   /** Doc ids of pinned tab instances (kept at the start of the strip, close-protected). */
   pinnedDocIds?: number[];
+  /** Directory tabs in the same strip, after document tabs (EXP-02 first cut;
+   *  unified open-order rendering lands with EXP-03/05). */
+  directoryTabs?: DirectoryTab[];
+  activeDirectoryViewId?: string | null;
+  onSelectDirectoryTab?: (viewId: string) => void;
+  onCloseDirectoryTab?: (viewId: string) => void;
 }
 
 interface OverflowMetrics {
@@ -83,6 +91,10 @@ export function OpenTabsBar({
   showFilePaths = true,
   wakeErrorDocIds = [],
   pinnedDocIds = [],
+  directoryTabs = [],
+  activeDirectoryViewId = null,
+  onSelectDirectoryTab,
+  onCloseDirectoryTab,
 }: OpenTabsBarProps) {
   const { t } = useTranslation('common');
   const stripRef = useRef<HTMLDivElement | null>(null);
@@ -641,6 +653,45 @@ export function OpenTabsBar({
                     <IconClose size={10} />
                   </button>
                 )}
+              </div>
+            );
+          })}
+          {directoryTabs.map((dirTab) => {
+            const isActive = dirTab.viewId === activeDirectoryViewId;
+            const label = directoryDisplayName(dirTab.uri) || t('explorer.directory');
+            return (
+              <div
+                key={dirTab.viewId}
+                data-testid={`directory-tab-${dirTab.viewId}`}
+                data-active={isActive ? 'true' : 'false'}
+                className={`group ov-tab ${isActive ? 'ov-tab-active' : ''}`}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  tabIndex={isActive ? 0 : -1}
+                  onClick={() => onSelectDirectoryTab?.(dirTab.viewId)}
+                  title={label}
+                  className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 ps-2.5 pe-1.5 text-start"
+                >
+                  <IconFolderOpen size={13} className="shrink-0" />
+                  <span className="min-w-0 truncate">{label}</span>
+                </button>
+                <button
+                  type="button"
+                  data-tab-no-drag="true"
+                  aria-label={t('explorer.close_tab')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseDirectoryTab?.(dirTab.viewId);
+                  }}
+                  className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 ${
+                    isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
+                  }`}
+                >
+                  <IconClose size={10} />
+                </button>
               </div>
             );
           })}

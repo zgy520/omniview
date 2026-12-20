@@ -17,10 +17,10 @@ use crate::commands::system::{
     RemoteImageRevokeDocArgs, RevealInFileManagerArgs, TraySetLabelsArgs, WindowAcceptHandoffArgs,
     WindowCheckWriteGuardArgs, WindowClaimTabArgs, WindowDetachTabArgs, WindowRollbackHandoffArgs,
     WindowSetAlwaysOnTopArgs, WindowTakeHandoffPayloadArgs, WindowUpdateDemandArgs,
-    EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND, PICK_FILE_URIS_COMMAND, PICK_FILE_URI_COMMAND,
-    TAKE_LAUNCH_FILE_URIS_COMMAND, TAKE_LAUNCH_FILE_URI_COMMAND, TRAY_DESTROY_COMMAND,
-    WINDOW_CLOSE_COMMAND, WINDOW_HIDE_TO_TRAY_COMMAND, WINDOW_MINIMIZE_COMMAND,
-    WINDOW_TOGGLE_MAXIMIZE_COMMAND,
+    EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND, PICK_DIRECTORY_URI_COMMAND, PICK_FILE_URIS_COMMAND,
+    PICK_FILE_URI_COMMAND, TAKE_LAUNCH_FILE_URIS_COMMAND, TAKE_LAUNCH_FILE_URI_COMMAND,
+    TRAY_DESTROY_COMMAND, WINDOW_CLOSE_COMMAND, WINDOW_HIDE_TO_TRAY_COMMAND,
+    WINDOW_MINIMIZE_COMMAND, WINDOW_TOGGLE_MAXIMIZE_COMMAND,
 };
 use crate::commands::text_excerpt::{
     prepare_excerpt, PreparedExcerpt, TextSaveExcerptArgs, TextSaveExcerptResponse,
@@ -176,6 +176,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
         format!(
             "  {:?}: {{ request: undefined; response: {} }};\n",
+            PICK_DIRECTORY_URI_COMMAND,
+            Option::<String>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
             TAKE_LAUNCH_FILE_URI_COMMAND,
             Option::<String>::name(&cfg)
         ),
@@ -301,9 +306,10 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let system_commands = format!(
-        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n  explorerPreviewRestoreFocus: {:?},\n}} as const;\n",
+        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  pickDirectoryUri: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n  explorerPreviewRestoreFocus: {:?},\n}} as const;\n",
         PICK_FILE_URI_COMMAND,
         PICK_FILE_URIS_COMMAND,
+        PICK_DIRECTORY_URI_COMMAND,
         TAKE_LAUNCH_FILE_URI_COMMAND,
         TAKE_LAUNCH_FILE_URIS_COMMAND,
         OpenExternalUrlArgs::COMMAND,
@@ -1064,6 +1070,9 @@ fn dispatch(
                 FilePickMode::Cancel | FilePickMode::PickerError => None,
             };
             serde_json::to_value(picked_paths_to_uris(picked)).map_err(invalid)
+        }
+        PICK_DIRECTORY_URI_COMMAND => {
+            serde_json::to_value(picked_path_to_uri(Some(root.clone()))?).map_err(invalid)
         }
         TAKE_LAUNCH_FILE_URI_COMMAND => {
             serde_json::to_value(take_launch_uri_slot(&probe.launch_uris)).map_err(invalid)

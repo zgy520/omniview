@@ -39,6 +39,7 @@ export type RemoteImageRevokeDocArgs = { docId: number, };
 export type DesktopSystemCommandMap = {
   "pick_file_uri": { request: undefined; response: string | null };
   "pick_file_uris": { request: undefined; response: Array<string> };
+  "pick_directory_uri": { request: undefined; response: string | null };
   "take_launch_file_uri": { request: undefined; response: string | null };
   "take_launch_file_uris": { request: undefined; response: Array<string> };
   "open_external_url": { request: OpenExternalUrlArgs; response: null };
@@ -65,6 +66,7 @@ export type DesktopSystemCommandMap = {
 export const DESKTOP_SYSTEM_COMMANDS = {
   pickFileUri: "pick_file_uri",
   pickFileUris: "pick_file_uris",
+  pickDirectoryUri: "pick_directory_uri",
   takeLaunchFileUri: "take_launch_file_uri",
   takeLaunchFileUris: "take_launch_file_uris",
   openExternalUrl: "open_external_url",

@@ -38,6 +38,11 @@ export const systemClient = {
     return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.pickFileUris);
   },
 
+  async pickDirectoryUri(): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.pickDirectoryUri);
+  },
+
   async openExternalUrl(url: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.openExternalUrl, { url });

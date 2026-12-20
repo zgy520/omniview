@@ -187,7 +187,7 @@ pub fn run() {
                 tauri::DragDropEvent::Drop { paths, .. } => {
                     let _ = window.emit_to(window.label(), EVENT_DRAG_STATE, false);
                     for path in paths {
-                        if path.is_file() {
+                        if path.is_file() || path.is_dir() {
                             if let Ok(uri) = uri_from_local_path(path) {
                                 if queue_external_uri(uri.as_str().to_string()) {
                                     let _ = window.emit_to(window.label(), EVENT_OPEN_EXTERNAL_URI, uri.as_str());
@@ -351,6 +351,7 @@ pub fn run() {
             commands::system::ad_slot_config,
             commands::system::pick_file_uri,
             commands::system::pick_file_uris,
+            commands::system::pick_directory_uri,
             commands::system::take_launch_file_uri,
             commands::system::take_launch_file_uris,
             commands::system::open_external_url,

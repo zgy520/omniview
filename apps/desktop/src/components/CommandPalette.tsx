@@ -33,6 +33,7 @@ interface CommandPaletteProps {
   recentFiles: RecentFileSummary[];
   themeIds: readonly ThemePreference[];
   onPickFile: () => void;
+  onPickDirectory?: () => void;
   onSelectTab: (docId: number) => void;
   onCloseActiveTab?: () => void;
   isActiveTabPinned?: boolean;
@@ -84,6 +85,7 @@ function CommandPaletteDialog({
   recentFiles,
   themeIds,
   onPickFile,
+  onPickDirectory,
   onSelectTab,
   onCloseActiveTab,
   isActiveTabPinned,
@@ -129,6 +131,16 @@ function CommandPaletteDialog({
         label: t('palette.action_open_file'),
         run: onPickFile,
       },
+      ...(onPickDirectory
+        ? [
+            {
+              id: 'action-open-folder',
+              group: t('palette.group_actions'),
+              label: t('explorer.open_folder'),
+              run: onPickDirectory,
+            },
+          ]
+        : []),
       ...(onCaptureSnapshot
         ? [
             {
@@ -399,6 +411,7 @@ function CommandPaletteDialog({
     recentFiles,
     themeIds,
     onPickFile,
+    onPickDirectory,
     onCaptureSnapshot,
     snapshotShortcut,
     onOpenEntitlement,

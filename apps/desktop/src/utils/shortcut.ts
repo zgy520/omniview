@@ -166,15 +166,24 @@ interface ViewerHandlerEntry {
   handler: KeyHandler;
 }
 
+interface ModeHandlerEntry {
+  seq: number;
+  mode: string;
+  viewId: string;
+  handler: KeyHandler;
+}
+
 let nextSeq = 1;
 let shellRegistration: ShellKeyHandlers | null = null;
 const viewerHandlers: ViewerHandlerEntry[] = [];
+const modeHandlers: ModeHandlerEntry[] = [];
+let activeMode: { mode: string; viewId: string } | null = null;
 const dismissibles: DismissibleEntry[] = [];
 const handledInCapture = new WeakSet<Event>();
 let listenersAttached = false;
 
 function hasAnyRegistration(): boolean {
-  return shellRegistration !== null || viewerHandlers.length > 0 || dismissibles.length > 0;
+  return shellRegistration !== null || viewerHandlers.length > 0 || modeHandlers.length > 0 || dismissibles.length > 0;
 }
 
 function hasOpenAriaModal(): boolean {
@@ -249,6 +258,21 @@ function dispatchKeyDownBubble(e: KeyboardEvent): void {
   // Layer 4: Editable guard (let plain typing reach inputs) + LIFO viewer handlers + shell fallback
   if (ctx.isEditable && !ctx.mod && !e.altKey && !isFunctionOrEscapeKey(e)) {
     return;
+  }
+
+  // Mode dimension (EXP-02, ADR-011 `mode:explorer`): only the active mode's
+  // handler for the active view may consume, ahead of viewer LIFO. Bare
+  // characters reach it only outside editable targets (guard above) and
+  // outside IME composition (capture layer).
+  if (activeMode) {
+    for (let i = modeHandlers.length - 1; i >= 0; i -= 1) {
+      const entry = modeHandlers[i];
+      if (entry.mode !== activeMode.mode || entry.viewId !== activeMode.viewId) continue;
+      if (entry.handler(e, ctx)) {
+        e.stopPropagation();
+        return;
+      }
+    }
   }
 
   for (let i = viewerHandlers.length - 1; i >= 0; i -= 1) {
@@ -334,6 +358,33 @@ export function registerDismissible(
     const idx = dismissibles.indexOf(entry);
     if (idx >= 0) {
       dismissibles.splice(idx, 1);
+      syncDispatcherListeners();
+    }
+  };
+}
+
+/** Marks the active keyboard mode (e.g. `mode:explorer` + directory viewId), or clears it. */
+export function setActiveKeyMode(mode: string | null, viewId?: string): void {
+  activeMode = mode && viewId ? { mode, viewId } : null;
+}
+
+export function getActiveKeyMode(): { mode: string; viewId: string } | null {
+  return activeMode;
+}
+
+/** Registers a mode-scoped key handler; consumed only while that mode+view is active. */
+export function registerModeKeyHandler(
+  mode: string,
+  viewId: string,
+  handler: KeyHandler,
+): () => void {
+  const entry: ModeHandlerEntry = { seq: nextSeq++, mode, viewId, handler };
+  modeHandlers.push(entry);
+  syncDispatcherListeners();
+  return () => {
+    const idx = modeHandlers.indexOf(entry);
+    if (idx >= 0) {
+      modeHandlers.splice(idx, 1);
       syncDispatcherListeners();
     }
   };

@@ -463,7 +463,8 @@ pub(crate) fn normalize_arg_to_uri(raw: &str) -> Option<String> {
         return Some(uri.into());
     }
     let path = PathBuf::from(trimmed);
-    if path.is_file() {
+    // EXP-02: directories route to a directory tab, not the document opener.
+    if path.is_file() || path.is_dir() {
         if let Ok(uri) = uri_from_local_path(&path) {
             return Some(uri.into());
         }

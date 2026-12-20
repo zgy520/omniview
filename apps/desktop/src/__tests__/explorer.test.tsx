@@ -1,0 +1,264 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { createRef } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ExplorerView } from '../components/explorer/ExplorerView';
+import {
+  breadcrumbSegments,
+  isDirectoryUri,
+  parentDirectoryUri,
+  partitionDirectoryUris,
+} from '../components/explorer/directoryUri';
+import {
+  shouldSubmitWorkspaceSnapshot,
+  workspaceSnapshotKey,
+} from '../components/explorer/workspaceSnapshot';
+import { OpenTabsBar } from '../components/OpenTabsBar';
+import { initI18nWithManifest } from '../i18n';
+import { explorerClient } from '../services/explorerClient';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/core';
+import {
+  collectViewCommands,
+  registerViewCommandProvider,
+} from '../utils/commandRegistry';
+import {
+  getActiveKeyMode,
+  registerModeKeyHandler,
+  registerShellKeyHandlers,
+  setActiveKeyMode,
+} from '../utils/shortcut';
+
+function makeDoc(docId: number, uri: string): DocOpenResponse {
+  return {
+    doc_id: docId,
+    file_id: `file-${docId}`,
+    uri,
+    viewer_kind: 'text',
+    capabilities: {
+      read: true, search: true, outline: false, text_extract: true, edit: false, export: false,
+    },
+    metadata: { title: uri.split('/').pop() ?? 'doc.txt', mime_or_ext: 'txt', size_bytes: 100 },
+    fast_fingerprint: 'a'.repeat(64),
+    canonical_key: null,
+    identity_verified: false,
+    last_anchor: null,
+    zoom_scale: 1,
+    view_state: null,
+    open_ms: 1,
+  };
+}
+
+const attrs = {
+  hidden: false, system: false, reparse: false,
+  cloud_placeholder: false, offline: false, unknown: false,
+};
+
+describe('EXP-02 directory routing and URI helpers', () => {
+  it('classifies directory URIs for the three entries (CLI, drag-drop, picker)', () => {
+    expect(isDirectoryUri('file:///D:/docs/')).toBe(true);
+    expect(isDirectoryUri('disk://volumes/')).toBe(true);
+    expect(isDirectoryUri('file:///D:/docs/a.txt')).toBe(false);
+    expect(isDirectoryUri('memory://clipboard/')).toBe(false);
+    const { directories, documents } = partitionDirectoryUris([
+      'file:///D:/docs/',
+      'file:///D:/docs/a.txt',
+      'file:///home/u/pics/',
+    ]);
+    expect(directories).toEqual(['file:///D:/docs/', 'file:///home/u/pics/']);
+    expect(documents).toEqual(['file:///D:/docs/a.txt']);
+  });
+
+  it('computes logical parents and breadcrumbs', () => {
+    expect(parentDirectoryUri('file:///D:/docs/sub/')).toBe('file:///D:/docs/');
+    expect(parentDirectoryUri('file:///D:/docs/')).toBe('file:///D:/');
+    expect(parentDirectoryUri('file:///D:/')).toBeNull();
+    expect(parentDirectoryUri('file://server/share/dir/')).toBe('file://server/share/');
+    expect(parentDirectoryUri('file://server/share/')).toBeNull();
+    expect(parentDirectoryUri('disk://volumes/')).toBeNull();
+    expect(breadcrumbSegments('file:///D:/docs/sub/').map((s) => s.label)).toEqual([
+      'D:', 'docs', 'sub',
+    ]);
+  });
+});
+
+describe('EXP-02 §4.1 snapshot semantics', () => {
+  it('directory-only window does not submit; closing last document does', () => {
+    expect(shouldSubmitWorkspaceSnapshot({ openUris: [], everHadDocument: false })).toBe(false);
+    expect(shouldSubmitWorkspaceSnapshot({ openUris: [], everHadDocument: true })).toBe(true);
+    expect(
+      shouldSubmitWorkspaceSnapshot({ openUris: ['file:///a.txt'], everHadDocument: false }),
+    ).toBe(true);
+  });
+
+  it('snapshot key ignores directory state', () => {
+    const key = workspaceSnapshotKey(['file:///a.txt'], 'file:///a.txt', []);
+    expect(key).toBe(workspaceSnapshotKey(['file:///a.txt'], 'file:///a.txt', []));
+    expect(key).not.toContain('docs');
+  });
+});
+
+describe('EXP-02 store coexistence', () => {
+  beforeEach(() => {
+    useAppStore.setState({
+      tabs: [], directoryTabs: [], activeDirectoryViewId: null, viewOrder: [],
+      activeDocId: null, viewBindings: {}, activeViewId: null,
+      secondaryDocId: null, pinnedDocIds: [], pinnedUris: [], closedTabs: [], closedTabUris: [],
+      hibernatedDocIds: [],
+    });
+  });
+
+  it('directory and document tabs coexist without fabricated doc_id', () => {
+    const store = useAppStore.getState();
+    store.openTab(makeDoc(1, 'file:///D:/docs/a.txt'));
+    const viewId = store.openDirectoryTab('file:///D:/docs/');
+    let state = useAppStore.getState();
+    expect(viewId.startsWith('dir-')).toBe(true);
+    expect(state.activeDirectoryViewId).toBe(viewId);
+    expect(state.activeDocId).toBe(1); // last formal focus retained
+    expect(state.tabs).toHaveLength(1);
+    expect(state.viewOrder).toEqual([
+      { kind: 'document', docId: 1 },
+      { kind: 'directory', viewId },
+    ]);
+    // Directory never enters closed stack / hibernation / pins.
+    expect(state.closedTabs).toHaveLength(0);
+    expect(state.hibernatedDocIds).toHaveLength(0);
+
+    // Reopening the same directory focuses the existing tab.
+    expect(store.openDirectoryTab('file:///D:/docs/')).toBe(viewId);
+    expect(useAppStore.getState().directoryTabs).toHaveLength(1);
+
+    // Selecting the document leaves the directory view.
+    store.selectTab(1);
+    expect(useAppStore.getState().activeDirectoryViewId).toBeNull();
+
+    // Navigate + close falls back to the document.
+    store.selectDirectoryTab(viewId);
+    store.navigateDirectoryTab(viewId, 'file:///D:/pics/');
+    expect(useAppStore.getState().directoryTabs[0].uri).toBe('file:///D:/pics/');
+    store.closeDirectoryTab(viewId);
+    state = useAppStore.getState();
+    expect(state.directoryTabs).toHaveLength(0);
+    expect(state.activeDirectoryViewId).toBeNull();
+    expect(state.activeDocId).toBe(1);
+    expect(state.viewOrder).toEqual([{ kind: 'document', docId: 1 }]);
+  });
+});
+
+describe('EXP-02 mode:explorer registry dimension', () => {
+  it('view commands register under viewId+mode', () => {
+    const off = registerViewCommandProvider('dir-x', 'mode:explorer', () => [
+      { id: 'explorer.up', label: 'Up', run: () => {} },
+    ]);
+    expect(collectViewCommands('dir-x').map((c) => c.id)).toEqual(['explorer.up']);
+    expect(collectViewCommands('dir-other')).toEqual([]);
+    off();
+    expect(collectViewCommands('dir-x')).toEqual([]);
+  });
+
+  it('mode handler consumes only while its mode+view is active', () => {
+    const seen: string[] = [];
+    const offShell = registerShellKeyHandlers({ reserved: () => false });
+    const offMode = registerModeKeyHandler('mode:explorer', 'dir-x', (e) => {
+      seen.push(e.key);
+      return e.key === 'ArrowDown';
+    });
+    const press = () =>
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    press();
+    expect(seen).toEqual([]);
+    setActiveKeyMode('mode:explorer', 'dir-other');
+    press();
+    expect(seen).toEqual([]);
+    setActiveKeyMode('mode:explorer', 'dir-x');
+    press();
+    expect(seen).toEqual(['ArrowDown']);
+    expect(getActiveKeyMode()).toEqual({ mode: 'mode:explorer', viewId: 'dir-x' });
+    setActiveKeyMode(null);
+    offMode();
+    offShell();
+  });
+});
+
+describe('EXP-02 ExplorerView and tab strip', () => {
+  it('renders snapshot items, truncated state, and opens on double click', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const longName = `${'very-long-name-'.repeat(12)}file.txt`;
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 7, uri: 'file:///D:/docs/', status: 'truncated',
+        total_known: 2, examined: 2, skipped: 0, can_continue: true, bytes_estimate: 0,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
+      snapshot_id: 7, offset: 0, total_known: 2, status: 'truncated',
+      items: [
+        {
+          name: 'sub', uri: 'file:///D:/docs/sub/', kind: 'directory', is_link: false,
+          size_bytes: null, modified_at: null, attrs,
+        },
+        {
+          name: longName, uri: 'file:///D:/docs/long.txt', kind: 'file', is_link: false,
+          size_bytes: 12, modified_at: 1700000000000, attrs: { ...attrs, hidden: true },
+        },
+      ],
+    });
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({
+      locations: [{ kind: 'documents', uri: 'file:///D:/docs/' }],
+      volumes: [{ uri: 'file:///D:/', label: 'Data', total_bytes: null, free_bytes: null }],
+    });
+    const onNavigate = vi.fn();
+    const onOpenDocument = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-test"
+          uri="file:///D:/docs/"
+          locale="en"
+          onNavigate={onNavigate}
+          onOpenDocument={onOpenDocument}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
+    expect(screen.getByText(/Showing the first/)).toBeTruthy();
+    expect(screen.getByText('Documents')).toBeTruthy();
+    const rows = screen.getAllByTestId('explorer-item');
+    fireEvent.doubleClick(rows[0]);
+    expect(onNavigate).toHaveBeenCalledWith('dir-test', 'file:///D:/docs/sub/');
+    fireEvent.doubleClick(rows[1]);
+    expect(onOpenDocument).toHaveBeenCalledWith('file:///D:/docs/long.txt');
+    vi.restoreAllMocks();
+  });
+
+  it('directory tabs render in the shared strip', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const onSelectDirectoryTab = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OpenTabsBar
+          tabs={[makeDoc(1, 'file:///D:/docs/a.txt')]}
+          activeDocId={null}
+          directoryTabs={[{ viewId: 'dir-1', uri: 'file:///D:/docs/' }]}
+          activeDirectoryViewId="dir-1"
+          onSelectDirectoryTab={onSelectDirectoryTab}
+          onCloseDirectoryTab={vi.fn()}
+          tabMenuOpen={false}
+          tabMenuWrapRef={createRef<HTMLDivElement>()}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onCloseOtherTabs={vi.fn()}
+          onCloseAllTabs={vi.fn()}
+          onToggleTabMenu={vi.fn()}
+          onCloseTabMenu={vi.fn()}
+          onOpenContextMenu={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const dirTab = screen.getByTestId('directory-tab-dir-1');
+    expect(dirTab.getAttribute('data-active')).toBe('true');
+    expect(dirTab.textContent).toContain('docs');
+  });
+});
