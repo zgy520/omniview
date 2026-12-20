@@ -84,7 +84,11 @@ export type PluginStatus = { plugin_id: string, installed: boolean, version: str
 
 export type CollationKind = "platform" | "fallback";
 
-export type DocSetActiveArgs = { docId?: number | null, visibleDocIds?: Array<number> | null, };
+export type DocSetActiveArgs = { docId?: number | null, visibleDocIds?: Array<number> | null,
+/**
+ * EXP-08 preview demand tier; absent keeps previous preview demand.
+ */
+previewDocIds?: Array<number> | null, };
 
 export type DocCloseArgs = { docId: number, };
 
@@ -116,6 +120,159 @@ export type PluginStatusArgs = { pluginId: string, };
 
 export type PluginInstallArgs = { pluginId: string, localSourceUri?: string | null, };
 
+export type ResourceKind = "file" | "directory" | "volume" | "web_page";
+
+export type DirChildAttrs = { hidden: boolean, system: boolean, reparse: boolean, cloud_placeholder: boolean, offline: boolean, unknown: boolean, };
+
+export type KnownLocationKind = "home" | "desktop" | "documents" | "downloads" | "pictures" | "music" | "videos" | "this_pc";
+
+export type KnownLocation = { kind: KnownLocationKind, uri: string, };
+
+export type VolumeInfo = { uri: string, label: string | null, total_bytes: number | null, free_bytes: number | null, };
+
+export type ExplorerItem = { name: string,
+/**
+ * Identity URI (link target for links); `None` when the source cannot
+ * name the child. Never a bare OS path.
+ */
+uri: string | null, kind: ResourceKind, is_link: boolean, size_bytes: number | null, modified_at: number | null, attrs: DirChildAttrs,
+/**
+ * Stable index within the owning snapshot's item array (never changes on
+ * sort/filter); used for opaque thumbnail routing.
+ */
+item_index?: number | null, };
+
+export type ExplorerSnapshotStatus = "complete" | "partial" | "truncated";
+
+export type ExplorerSnapshotMeta = { snapshot_id: number,
+/**
+ * Canonical directory URI the snapshot belongs to.
+ */
+uri: string, status: ExplorerSnapshotStatus, total_known: number, examined: number, skipped: number,
+/**
+ * True when a continued scan with a larger budget may find more.
+ */
+can_continue: boolean, bytes_estimate: number,
+/**
+ * Items in the current view (after sort/filter); equals
+ * `total_known` until filtering (EXP-07a) narrows it.
+ */
+view_total: number, sort_state: ExplorerSortState, sort_key: ExplorerSortKey, sort_desc: boolean, };
+
+export type ExplorerSnapshotOpenArgs = { uri: string,
+/**
+ * Stable view identity of the requesting directory view.
+ */
+viewId: string,
+/**
+ * Request generation; stale generations are the caller's to discard,
+ * the engine echoes it in the meta through `snapshot_id` binding.
+ */
+generation: number, requestId: number, maxExamined?: number | null, locale?: string | null,
+/**
+ * Skip non-directory entries during enumeration (tree/sibling listings).
+ */
+foldersOnly?: boolean | null, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null, showHidden?: boolean | null, };
+
+export type ExplorerSnapshotWindowArgs = { snapshotId: number, offset: number, limit: number, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null,
+/**
+ * False keeps a large directory in temporary enumeration order for
+ * the first frame; the next window request with true stabilizes it.
+ */
+applySort?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null,
+/**
+ * EXP-07 hidden-file visibility by real attributes; absent = show.
+ */
+showHidden?: boolean | null, };
+
+export type ExplorerSnapshotWindow = { snapshot_id: number, offset: number, total_known: number, view_total: number, status: ExplorerSnapshotStatus, sort_state: ExplorerSortState, items: Array<ExplorerItem>, };
+
+export type ExplorerSnapshotCloseArgs = { snapshotId: number, };
+
+export type ExplorerSnapshotContinueArgs = { snapshotId: number, requestId: number, maxExamined?: number | null, };
+
+export type ExplorerLookupArgs = { uri: string, name: string, };
+
+export type ExplorerLookupResult = { found: boolean, item: ExplorerItem | null, };
+
+export type ExplorerLocations = { locations: Array<KnownLocation>, volumes: Array<VolumeInfo>,
+/**
+ * Authorization signal generation (EXP-06a): changes when volumes
+ * are added/removed; cached directory names must be revalidated
+ * (skeleton first) when it differs from the cached generation.
+ */
+volume_generation: number, };
+
+export type ExplorerSortKey = "name" | "modified" | "size" | "kind";
+
+export type ExplorerFilterKind = "all" | "folders" | "documents" | "images" | "pdf" | "office";
+
+export type ExplorerSortState = "stable" | "temporary";
+
+export type ExplorerSnapshotResolveArgs = { snapshotId: number,
+/**
+ * Position key (plain child name) to resolve lazily to its URI.
+ */
+name: string, };
+
+export type ExplorerSnapshotLocateArgs = { snapshotId: number, name: string, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null,
+/**
+ * EXP-07 hidden-file visibility by real attributes; absent = show.
+ */
+showHidden?: boolean | null, };
+
+export type ExplorerLocateResult = {
+/**
+ * Index in the current view order, `None` when the position key is
+ * not in the view (filtered out or gone) — never a neighbour.
+ */
+index: number | null, view_total: number, sort_state: ExplorerSortState, };
+
+export type ExplorerSnapshotRevalidateArgs = { snapshotId: number, };
+
+export type ExplorerRevalidateResult = {
+/**
+ * The directory still exists, is a directory, and is readable
+ * enough to stat under current authorization.
+ */
+valid: boolean, volume_generation: number,
+/**
+ * Directory mtime moved since the snapshot was taken (EXP-06):
+ * the cached list is stale and should be rescanned in place,
+ * preserving the view scene. Only reported when both mtimes are
+ * known and differ — unknown mtime never forces a rescan loop.
+ */
+changed: boolean, };
+
+export type ExplorerSearchStartArgs = { rootUri: string, query: string, };
+
+export type ExplorerSearchStartResult = { search_id: number, root_uri: string, };
+
+export type ExplorerSearchStepArgs = { searchId: number, };
+
+export type ExplorerSearchCancelArgs = { searchId: number, };
+
+export type ExplorerSearchHit = {
+/**
+ * Canonical URI of the containing directory.
+ */
+dir_uri: string, item: ExplorerItem, };
+
+export type ExplorerSearchStepResult = { search_id: number,
+/**
+ * Only the hits found in this step (incremental display).
+ */
+hits: Array<ExplorerSearchHit>, dirs_scanned: number, examined: number, matched: number,
+/**
+ * Directory links not followed plus unreadable directories.
+ */
+skipped: number, done: boolean,
+/**
+ * True only when the whole scope was searched within budgets and
+ * without unreadable directories.
+ */
+complete: boolean, cancelled: boolean, };
+
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
@@ -143,6 +300,18 @@ export type CoreCommandMap = {
   "ad_slot_config": { request: undefined; response: AdSlotConfig };
   "plugin_status": { request: PluginStatusArgs; response: PluginStatus };
   "plugin_install": { request: PluginInstallArgs; response: PluginStatus };
+  "explorer_locations": { request: undefined; response: ExplorerLocations };
+  "explorer_snapshot_open": { request: ExplorerSnapshotOpenArgs; response: ExplorerSnapshotMeta };
+  "explorer_snapshot_window": { request: ExplorerSnapshotWindowArgs; response: ExplorerSnapshotWindow };
+  "explorer_snapshot_close": { request: ExplorerSnapshotCloseArgs; response: null };
+  "explorer_snapshot_continue": { request: ExplorerSnapshotContinueArgs; response: ExplorerSnapshotMeta };
+  "explorer_lookup": { request: ExplorerLookupArgs; response: ExplorerLookupResult };
+  "explorer_snapshot_resolve": { request: ExplorerSnapshotResolveArgs; response: ExplorerLookupResult };
+  "explorer_snapshot_locate": { request: ExplorerSnapshotLocateArgs; response: ExplorerLocateResult };
+  "explorer_snapshot_revalidate": { request: ExplorerSnapshotRevalidateArgs; response: ExplorerRevalidateResult };
+  "explorer_search_start": { request: ExplorerSearchStartArgs; response: ExplorerSearchStartResult };
+  "explorer_search_step": { request: ExplorerSearchStepArgs; response: ExplorerSearchStepResult };
+  "explorer_search_cancel": { request: ExplorerSearchCancelArgs; response: null };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -173,4 +342,16 @@ export const CORE_COMMANDS = {
   adSlotConfig: "ad_slot_config",
   pluginStatus: "plugin_status",
   pluginInstall: "plugin_install",
+  explorerLocations: "explorer_locations",
+  explorerSnapshotOpen: "explorer_snapshot_open",
+  explorerSnapshotWindow: "explorer_snapshot_window",
+  explorerSnapshotClose: "explorer_snapshot_close",
+  explorerSnapshotContinue: "explorer_snapshot_continue",
+  explorerLookup: "explorer_lookup",
+  explorerSnapshotResolve: "explorer_snapshot_resolve",
+  explorerSnapshotLocate: "explorer_snapshot_locate",
+  explorerSnapshotRevalidate: "explorer_snapshot_revalidate",
+  explorerSearchStart: "explorer_search_start",
+  explorerSearchStep: "explorer_search_step",
+  explorerSearchCancel: "explorer_search_cancel",
 } as const;

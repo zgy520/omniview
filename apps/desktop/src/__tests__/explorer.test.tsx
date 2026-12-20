@@ -1,0 +1,906 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { createRef } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ExplorerView } from '../components/explorer/ExplorerView';
+import { clearExplorerSessions } from '../components/explorer/sessionCache';
+
+beforeEach(() => {
+  clearExplorerSessions(null, () => {});
+});
+import {
+  breadcrumbSegments,
+  isDirectoryUri,
+  parentDirectoryUri,
+  partitionDirectoryUris,
+} from '../components/explorer/directoryUri';
+import {
+  shouldSubmitWorkspaceSnapshot,
+  workspaceSnapshotKey,
+} from '../components/explorer/workspaceSnapshot';
+import { OpenTabsBar } from '../components/OpenTabsBar';
+import { initI18nWithManifest } from '../i18n';
+import { explorerClient } from '../services/explorerClient';
+import { docClient } from '../services/docClient';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/core';
+import {
+  collectViewCommands,
+  registerViewCommandProvider,
+} from '../utils/commandRegistry';
+import {
+  getActiveKeyMode,
+  registerModeKeyHandler,
+  registerShellKeyHandlers,
+  setActiveKeyMode,
+} from '../utils/shortcut';
+
+function makeDoc(docId: number, uri: string): DocOpenResponse {
+  return {
+    doc_id: docId,
+    file_id: `file-${docId}`,
+    uri,
+    viewer_kind: 'text',
+    capabilities: {
+      read: true, search: true, outline: false, text_extract: true, edit: false, export: false,
+    },
+    metadata: { title: uri.split('/').pop() ?? 'doc.txt', mime_or_ext: 'txt', size_bytes: 100 },
+    fast_fingerprint: 'a'.repeat(64),
+    canonical_key: null,
+    identity_verified: false,
+    last_anchor: null,
+    zoom_scale: 1,
+    view_state: null,
+    open_ms: 1,
+  };
+}
+
+const attrs = {
+  hidden: false, system: false, reparse: false,
+  cloud_placeholder: false, offline: false, unknown: false,
+};
+
+describe('EXP-02 directory routing and URI helpers', () => {
+  it('classifies directory URIs for the three entries (CLI, drag-drop, picker)', () => {
+    expect(isDirectoryUri('file:///D:/docs/')).toBe(true);
+    expect(isDirectoryUri('disk://volumes/')).toBe(true);
+    expect(isDirectoryUri('file:///D:/docs/a.txt')).toBe(false);
+    expect(isDirectoryUri('memory://clipboard/')).toBe(false);
+    const { directories, documents } = partitionDirectoryUris([
+      'file:///D:/docs/',
+      'file:///D:/docs/a.txt',
+      'file:///home/u/pics/',
+    ]);
+    expect(directories).toEqual(['file:///D:/docs/', 'file:///home/u/pics/']);
+    expect(documents).toEqual(['file:///D:/docs/a.txt']);
+  });
+
+  it('computes logical parents and breadcrumbs', () => {
+    expect(parentDirectoryUri('file:///D:/docs/sub/')).toBe('file:///D:/docs/');
+    expect(parentDirectoryUri('file:///D:/docs/')).toBe('file:///D:/');
+    expect(parentDirectoryUri('file:///D:/')).toBeNull();
+    expect(parentDirectoryUri('file://server/share/dir/')).toBe('file://server/share/');
+    expect(parentDirectoryUri('file://server/share/')).toBeNull();
+    expect(parentDirectoryUri('disk://volumes/')).toBeNull();
+    expect(breadcrumbSegments('file:///D:/docs/sub/').map((s) => s.label)).toEqual([
+      'D:', 'docs', 'sub',
+    ]);
+  });
+});
+
+describe('EXP-02 §4.1 snapshot semantics', () => {
+  it('directory-only window does not submit; closing last document does', () => {
+    expect(shouldSubmitWorkspaceSnapshot({ openUris: [], everHadDocument: false })).toBe(false);
+    expect(shouldSubmitWorkspaceSnapshot({ openUris: [], everHadDocument: true })).toBe(true);
+    expect(
+      shouldSubmitWorkspaceSnapshot({ openUris: ['file:///a.txt'], everHadDocument: false }),
+    ).toBe(true);
+  });
+
+  it('snapshot key ignores directory state', () => {
+    const key = workspaceSnapshotKey(['file:///a.txt'], 'file:///a.txt', []);
+    expect(key).toBe(workspaceSnapshotKey(['file:///a.txt'], 'file:///a.txt', []));
+    expect(key).not.toContain('docs');
+  });
+});
+
+describe('EXP-02 store coexistence', () => {
+  beforeEach(() => {
+    useAppStore.setState({
+      tabs: [], directoryTabs: [], activeDirectoryViewId: null, viewOrder: [],
+      activeDocId: null, viewBindings: {}, activeViewId: null,
+      secondaryDocId: null, pinnedDocIds: [], pinnedUris: [], closedTabs: [], closedTabUris: [],
+      hibernatedDocIds: [],
+    });
+  });
+
+  it('directory and document tabs coexist without fabricated doc_id', () => {
+    const store = useAppStore.getState();
+    store.openTab(makeDoc(1, 'file:///D:/docs/a.txt'));
+    const viewId = store.openDirectoryTab('file:///D:/docs/');
+    let state = useAppStore.getState();
+    expect(viewId.startsWith('dir-')).toBe(true);
+    expect(state.activeDirectoryViewId).toBe(viewId);
+    expect(state.activeDocId).toBe(1); // last formal focus retained
+    expect(state.tabs).toHaveLength(1);
+    expect(state.viewOrder).toEqual([
+      { kind: 'document', docId: 1 },
+      { kind: 'directory', viewId },
+    ]);
+    // Directory never enters closed stack / hibernation / pins.
+    expect(state.closedTabs).toHaveLength(0);
+    expect(state.hibernatedDocIds).toHaveLength(0);
+
+    // Reopening the same directory focuses the existing tab.
+    expect(store.openDirectoryTab('file:///D:/docs/')).toBe(viewId);
+    expect(useAppStore.getState().directoryTabs).toHaveLength(1);
+
+    // Selecting the document leaves the directory view.
+    store.selectTab(1);
+    expect(useAppStore.getState().activeDirectoryViewId).toBeNull();
+
+    // Navigate + close falls back to the document.
+    store.selectDirectoryTab(viewId);
+    store.navigateDirectoryTab(viewId, 'file:///D:/pics/');
+    expect(useAppStore.getState().directoryTabs[0].uri).toBe('file:///D:/pics/');
+    store.closeDirectoryTab(viewId);
+    state = useAppStore.getState();
+    expect(state.directoryTabs).toHaveLength(0);
+    expect(state.activeDirectoryViewId).toBeNull();
+    expect(state.activeDocId).toBe(1);
+    expect(state.viewOrder).toEqual([{ kind: 'document', docId: 1 }]);
+  });
+});
+
+describe('EXP-02 mode:explorer registry dimension', () => {
+  it('view commands register under viewId+mode', () => {
+    const off = registerViewCommandProvider('dir-x', 'mode:explorer', () => [
+      { id: 'explorer.up', label: 'Up', run: () => {} },
+    ]);
+    expect(collectViewCommands('dir-x').map((c) => c.id)).toEqual(['explorer.up']);
+    expect(collectViewCommands('dir-other')).toEqual([]);
+    off();
+    expect(collectViewCommands('dir-x')).toEqual([]);
+  });
+
+  it('mode handler consumes only while its mode+view is active', () => {
+    const seen: string[] = [];
+    const offShell = registerShellKeyHandlers({ reserved: () => false });
+    const offMode = registerModeKeyHandler('mode:explorer', 'dir-x', (e) => {
+      seen.push(e.key);
+      return e.key === 'ArrowDown';
+    });
+    const press = () =>
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    press();
+    expect(seen).toEqual([]);
+    setActiveKeyMode('mode:explorer', 'dir-other');
+    press();
+    expect(seen).toEqual([]);
+    setActiveKeyMode('mode:explorer', 'dir-x');
+    press();
+    expect(seen).toEqual(['ArrowDown']);
+    expect(getActiveKeyMode()).toEqual({ mode: 'mode:explorer', viewId: 'dir-x' });
+    setActiveKeyMode(null);
+    offMode();
+    offShell();
+  });
+});
+
+describe('EXP-02 ExplorerView and tab strip', () => {
+  it('renders snapshot items, truncated state, and opens on double click', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const longName = `${'very-long-name-'.repeat(12)}file.txt`;
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 7, uri: 'file:///D:/docs/', status: 'truncated',
+        total_known: 2, examined: 2, skipped: 0, can_continue: true, bytes_estimate: 0,
+        view_total: 2, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
+      snapshot_id: 7, offset: 0, total_known: 2, view_total: 2, status: 'truncated', sort_state: 'stable',
+      items: [
+        {
+          name: 'sub', uri: 'file:///D:/docs/sub/', kind: 'directory', is_link: false,
+          size_bytes: null, modified_at: null, attrs,
+        },
+        {
+          name: longName, uri: 'file:///D:/docs/long.txt', kind: 'file', is_link: false,
+          size_bytes: 12, modified_at: 1700000000, attrs: { ...attrs, hidden: true },
+        },
+      ],
+    });
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({
+      locations: [{ kind: 'documents', uri: 'file:///D:/docs/' }],
+      volumes: [{ uri: 'file:///D:/', label: 'Data', total_bytes: null, free_bytes: null }], volume_generation: 0,
+    });
+    const onNavigate = vi.fn();
+    const onOpenDocument = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-test"
+          uri="file:///D:/docs/"
+          locale="en"
+          onNavigate={onNavigate}
+          onOpenDocument={onOpenDocument}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
+    expect(screen.getByText(/Showing the first/)).toBeTruthy();
+    expect(screen.getAllByText('Documents').length).toBeGreaterThan(0);
+    const rows = screen.getAllByTestId('explorer-item');
+    fireEvent.doubleClick(rows[0]);
+    expect(onNavigate).toHaveBeenCalledWith('dir-test', 'file:///D:/docs/sub/');
+    fireEvent.doubleClick(rows[1]);
+    expect(onOpenDocument).toHaveBeenCalledWith(
+      'file:///D:/docs/long.txt',
+      { viewId: 'dir-test', uri: 'file:///D:/docs/' },
+      undefined,
+    );
+    vi.restoreAllMocks();
+  });
+
+  it('directory tabs render in the shared strip', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const onSelectDirectoryTab = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OpenTabsBar
+          tabs={[makeDoc(1, 'file:///D:/docs/a.txt')]}
+          activeDocId={null}
+          directoryTabs={[{ viewId: 'dir-1', uri: 'file:///D:/docs/' }]}
+          activeDirectoryViewId="dir-1"
+          onSelectDirectoryTab={onSelectDirectoryTab}
+          onCloseDirectoryTab={vi.fn()}
+          tabMenuOpen={false}
+          tabMenuWrapRef={createRef<HTMLDivElement>()}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onCloseOtherTabs={vi.fn()}
+          onCloseAllTabs={vi.fn()}
+          onToggleTabMenu={vi.fn()}
+          onCloseTabMenu={vi.fn()}
+          onOpenContextMenu={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const dirTab = screen.getByTestId('directory-tab-dir-1');
+    expect(dirTab.getAttribute('data-active')).toBe('true');
+    expect(dirTab.textContent).toContain('docs');
+  });
+});
+
+describe('EXP-03 selection model', () => {
+  it('set + anchor + budget, overflow explicit and never truncated', async () => {
+    const sel = await import('../components/explorer/selection');
+    let model = sel.selectSingle(sel.emptySelection, 'a.txt').selection;
+    expect([...model.keys]).toEqual(['a.txt']);
+    expect(model.anchorKey).toBe('a.txt');
+    model = sel.toggleKey(model, 'b.txt').selection;
+    expect(model.keys.size).toBe(2);
+    model = sel.toggleKey(model, 'a.txt').selection;
+    expect([...model.keys]).toEqual(['b.txt']);
+    // Range keeps the anchor.
+    const ranged = sel.selectRange(model, ['b.txt', 'c.txt', 'd.txt'], 'd.txt');
+    expect(ranged.ok).toBe(true);
+    expect(ranged.selection.anchorKey).toBe('a.txt');
+    // Over-budget select-all fails explicitly, previous selection intact.
+    const many = Array.from({ length: sel.SELECTION_MAX_ITEMS + 1 }, (_, i) => `f${i}.txt`);
+    const over = sel.selectAll(ranged.selection, many, null);
+    expect(over.ok).toBe(false);
+    expect(over.selection).toBe(ranged.selection);
+    // Reconcile drops vanished keys, keeps identity of the rest.
+    const reconciled = sel.reconcileSelection(ranged.selection, (k) => k !== 'c.txt');
+    expect([...reconciled.keys].sort()).toEqual(['b.txt', 'd.txt']);
+  });
+});
+
+describe('EXP-03 virtual list window pull', () => {
+  it('100k items render bounded rows and scroll pulls the right window', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const total = 100_000;
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 9, uri: 'file:///D:/big/', status: 'complete',
+        total_known: total, examined: total, skipped: 0, can_continue: false,
+        bytes_estimate: 11_400_000, view_total: total, sort_state: 'stable',
+        sort_key: 'name', sort_desc: false,
+      },
+    });
+    const windowSpy = vi
+      .spyOn(explorerClient, 'snapshotWindow')
+      .mockImplementation(async (_id, offset, limit) => ({
+        snapshot_id: 9, offset, total_known: total, view_total: total,
+        status: 'complete' as const, sort_state: 'stable' as const,
+        items: Array.from({ length: Math.min(limit, total - offset) }, (_, i) => ({
+          name: `file${String(offset + i).padStart(6, '0')}.txt`,
+          uri: null, kind: 'file' as const, is_link: false,
+          size_bytes: offset + i, modified_at: null, attrs,
+        })),
+      }));
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-big"
+          uri="file:///D:/big/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item').length).toBeGreaterThan(0));
+    // Only a viewport of rows exists in the DOM, never 100k.
+    expect(screen.getAllByTestId('explorer-item').length).toBeLessThan(100);
+    expect(windowSpy.mock.calls.every(([, , limit]) => limit <= 200)).toBe(true);
+    // Scroll deep: the engine window at that offset is pulled.
+    const list = screen.getByTestId('explorer-list');
+    Object.defineProperty(list, 'clientHeight', { value: 560, configurable: true });
+    fireEvent.scroll(list, { target: { scrollTop: 50_000 * 32 } });
+    await waitFor(() =>
+      expect(windowSpy.mock.calls.some(([, offset]) => offset >= 49_800)).toBe(true),
+    );
+    await waitFor(() => expect(screen.getByText('file050000.txt')).toBeTruthy());
+    expect(screen.getAllByTestId('explorer-item').length).toBeLessThan(100);
+    vi.restoreAllMocks();
+  });
+});
+
+describe('EXP-05a previous location round trip', () => {
+  beforeEach(() => {
+    useAppStore.setState({
+      tabs: [], directoryTabs: [], activeDirectoryViewId: null, viewOrder: [],
+      activeDocId: null, viewBindings: {}, activeViewId: null,
+      secondaryDocId: null, pinnedDocIds: [], pinnedUris: [], closedTabs: [], closedTabUris: [],
+      hibernatedDocIds: [],
+      previousLocation: { current: null, previous: null },
+    });
+  });
+
+  it('directory <-> document one-step swap by stable view identity', () => {
+    const store = useAppStore.getState();
+    const dirId = store.openDirectoryTab('file:///D:/docs/');
+    store.openTab(makeDoc(1, 'file:///D:/docs/a.txt'));
+    let state = useAppStore.getState();
+    expect(state.activeDirectoryViewId).toBeNull();
+    expect(state.previousLocation.previous).toEqual({ kind: 'directory', viewId: dirId });
+    // One step back to the directory, one step forward to the document.
+    expect(store.goPreviousLocation()).toBe(true);
+    state = useAppStore.getState();
+    expect(state.activeDirectoryViewId).toBe(dirId);
+    expect(store.goPreviousLocation()).toBe(true);
+    state = useAppStore.getState();
+    expect(state.activeDirectoryViewId).toBeNull();
+    expect(state.activeDocId).toBe(1);
+  });
+
+  it('background open and preview do not change the order', () => {
+    const store = useAppStore.getState();
+    const dirId = store.openDirectoryTab('file:///D:/docs/');
+    store.openTab(makeDoc(1, 'file:///D:/docs/a.txt'));
+    const before = useAppStore.getState().previousLocation;
+    // Background (middle-click style) open.
+    store.openTab(makeDoc(2, 'file:///D:/docs/b.txt'), { activate: false });
+    expect(useAppStore.getState().previousLocation).toEqual(before);
+    // Preview tab activation (OPEN-03 style) is not a location.
+    store.openTab({ ...makeDoc(3, 'file:///D:/docs/c.txt'), preview: true });
+    store.selectTab(3);
+    expect(useAppStore.getState().previousLocation).toEqual(before);
+    expect(before.previous).toEqual({ kind: 'directory', viewId: dirId });
+  });
+
+  it('closed target is skipped and never revived', () => {
+    const store = useAppStore.getState();
+    const dirId = store.openDirectoryTab('file:///D:/docs/');
+    store.openTab(makeDoc(1, 'file:///D:/docs/a.txt'));
+    // Close the directory in the background: previous target dies.
+    store.closeDirectoryTab(dirId);
+    expect(useAppStore.getState().previousLocation.previous).toBeNull();
+    expect(store.goPreviousLocation()).toBe(false);
+    expect(useAppStore.getState().directoryTabs).toHaveLength(0);
+    expect(useAppStore.getState().activeDocId).toBe(1);
+    // Closing the current document falls back without reviving the dir.
+    store.openTab(makeDoc(2, 'file:///D:/docs/b.txt'));
+    store.closeTab(2);
+    const state = useAppStore.getState();
+    expect(state.activeDocId).toBe(1);
+    expect(state.directoryTabs).toHaveLength(0);
+  });
+});
+
+describe('EXP-07a single-directory filter', () => {
+  const names = ['budget-notes.pdf', 'budget-summary.xlsx', 'invoice.pdf', 'readme.txt'];
+  async function renderFilter(status: 'complete' | 'truncated' = 'complete') {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 11, uri: 'file:///D:/docs/', status,
+        total_known: names.length, examined: names.length, skipped: 0,
+        can_continue: status === 'truncated', bytes_estimate: 0,
+        view_total: names.length, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(
+      async (_id, offset, limit, options) => {
+        const query = (options?.filterQuery ?? '').toLowerCase();
+        const tokens = query.split(/\s+/).filter(Boolean);
+        const filtered = names.filter((name) =>
+          tokens.every((token) => name.toLowerCase().includes(token)),
+        );
+        return {
+          snapshot_id: 11, offset, total_known: names.length,
+          view_total: filtered.length, status, sort_state: 'stable' as const,
+          items: filtered.slice(offset, offset + limit).map((name) => ({
+            name, uri: null, kind: 'file' as const, is_link: false,
+            size_bytes: 1, modified_at: null, attrs,
+          })),
+        };
+      },
+    );
+    vi.spyOn(explorerClient, 'snapshotLocate').mockImplementation(
+      async (_id, name, options) => {
+        const query = (options?.filterQuery ?? '').toLowerCase();
+        const tokens = query.split(/\s+/).filter(Boolean);
+        const filtered = names.filter((n) =>
+          tokens.every((token) => n.toLowerCase().includes(token)),
+        );
+        const index = filtered.indexOf(name);
+        return {
+          index: index >= 0 ? index : null,
+          view_total: filtered.length,
+          sort_state: 'stable' as const,
+        };
+      },
+    );
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-filter"
+          uri="file:///D:/docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(4));
+  }
+  const press = (key: string, init: KeyboardEventInit = {}) =>
+    window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }));
+
+  it('type-ahead filters, space is input while active, clear relocates selection', async () => {
+    await renderFilter();
+    const started = performance.now();
+    press('b');
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2), {
+      interval: 1,
+    });
+    // EXP-07a end-to-end (input -> filtered rows visible), Linux jsdom.
+    expect(performance.now() - started).toBeLessThan(50);
+    // Space while filter active is the intersection separator, not zoom.
+    press(' ');
+    press('p');
+    press('d');
+    press('f');
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(1));
+    expect(screen.getAllByText('budget-notes.pdf').length).toBeGreaterThan(0);
+    // Esc clears and the selected item is located again in the full list.
+    press('Escape');
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(4));
+    const focused = screen
+      .getAllByTestId('explorer-item')
+      .find((row) => row.getAttribute('data-focused') === 'true');
+    expect(focused?.textContent).toContain('budget-notes.pdf');
+    vi.restoreAllMocks();
+  });
+
+  it('IME composition does not trigger type-ahead', async () => {
+    await renderFilter();
+    press('b', { isComposing: true });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(4);
+    vi.restoreAllMocks();
+  });
+
+  it('scanning shows found-so-far instead of claiming no results', async () => {
+    await renderFilter('truncated');
+    press('z');
+    press('z');
+    await waitFor(() => expect(screen.getAllByText(/Found 0/).length).toBeGreaterThan(0));
+    expect(screen.queryByText('No matching items')).toBeNull();
+    vi.restoreAllMocks();
+  });
+});
+
+describe('EXP-06a cache authorization tiers', () => {
+  it('decideRestore tiers: local restore, generation skeleton, signals drop', async () => {
+    const cache = await import('../components/explorer/sessionCache');
+    const base = {
+      viewId: 'dir-1', uri: 'file:///D:/docs/', snapshotId: 1,
+      meta: {} as never, sortKey: 'name' as const, sortDesc: false,
+      filterQuery: '', filterKind: 'all' as const, density: 'detailed' as const,
+      focusKey: null, focusIndex: 0,
+      selection: { keys: new Set<string>(), anchorKey: null, keyBytes: 0 },
+      scrollTop: 0, focusZone: 'list' as const, savedAt: 0,
+    };
+    const auth = { generation: '1:0', recentEpoch: 1, volumeGeneration: 0, privacy: false };
+    const local = { ...base, tier: 'local' as const, authorization: auth };
+    expect(cache.decideRestore(local, auth)).toBe('restore_recheck_async');
+    expect(
+      cache.decideRestore(local, { ...auth, generation: '1:1', volumeGeneration: 1 }),
+    ).toBe('skeleton_recheck');
+    expect(
+      cache.decideRestore(local, { ...auth, generation: '2:0', recentEpoch: 2 }),
+    ).toBe('drop');
+    expect(cache.decideRestore(local, { ...auth, privacy: true })).toBe('drop');
+    expect(
+      cache.decideRestore({ ...base, tier: 'other' as const, authorization: auth }, auth),
+    ).toBe('skeleton_recheck');
+    expect(cache.sourceTier('file:///D:/docs/')).toBe('local');
+    expect(cache.sourceTier('file://server/share/')).toBe('other');
+  });
+
+  it('switch away and back restores filter/selection without rescan, P95 budget', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const names = ['budget-notes.pdf', 'invoice.pdf', 'readme.txt'];
+    const openSpy = vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 21, uri: 'file:///D:/docs/', status: 'complete',
+        total_known: 3, examined: 3, skipped: 0, can_continue: false,
+        bytes_estimate: 0, view_total: 3, sort_state: 'stable',
+        sort_key: 'name', sort_desc: false,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(
+      async (_id, offset, limit, options) => {
+        const query = (options?.filterQuery ?? '').toLowerCase();
+        const filtered = names.filter((n) => n.includes(query));
+        return {
+          snapshot_id: 21, offset, total_known: 3, view_total: filtered.length,
+          status: 'complete' as const, sort_state: 'stable' as const,
+          items: filtered.slice(offset, offset + limit).map((name) => ({
+            name, uri: null, kind: 'file' as const, is_link: false,
+            size_bytes: 1, modified_at: null, attrs,
+          })),
+        };
+      },
+    );
+    vi.spyOn(explorerClient, 'snapshotLocate').mockImplementation(async (_id, name, options) => {
+      const query = (options?.filterQuery ?? '').toLowerCase();
+      const filtered = names.filter((n) => n.includes(query));
+      const index = filtered.indexOf(name);
+      return { index: index >= 0 ? index : null, view_total: filtered.length, sort_state: 'stable' as const };
+    });
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({
+      locations: [], volumes: [], volume_generation: 0,
+    });
+    vi.spyOn(explorerClient, 'snapshotRevalidate').mockResolvedValue({
+      valid: true, volume_generation: 0, changed: false,
+    });
+    vi.spyOn(docClient, 'historyGet').mockResolvedValue({
+      record_recent_files: true, restore_session: true,
+      recent_epoch: 1, restore_epoch: 1, workspace_seq: 0,
+    });
+    const element = (
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-cache"
+          uri="file:///D:/docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>
+    );
+    const first = render(element);
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(3));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }));
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
+    first.unmount();
+    // Switch back repeatedly: no rescan, filter restored, restore < 50ms.
+    const restoreTimes: number[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const again = render(element);
+      await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
+      const ms = Number(screen.getByTestId('explorer-view').getAttribute('data-restore-ms'));
+      restoreTimes.push(ms);
+      again.unmount();
+    }
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    restoreTimes.sort((a, b) => a - b);
+    const p95 = restoreTimes[Math.floor(restoreTimes.length * 0.95) - 1];
+    expect(p95).toBeLessThan(50);
+    vi.restoreAllMocks();
+  });
+});
+
+describe('EXP-08a reselection preview', () => {
+  it('limiter: per-view 1+1 replaceable, global 2, formal open drops waiting', async () => {
+    const limiter = await import('../components/explorer/previewLimiter');
+    const gates: (() => void)[] = [];
+    const blocked = () =>
+      new Promise<string>((resolve) => gates.push(() => resolve('done')));
+    const a1 = limiter.requestPreviewOpen('view-a', blocked);
+    const a2 = limiter.requestPreviewOpen('view-a', blocked);
+    const a3 = limiter.requestPreviewOpen('view-a', blocked);
+    // a2 was replaced by a3 while waiting.
+    await expect(a2).resolves.toEqual({ status: 'superseded' });
+    const b1 = limiter.requestPreviewOpen('view-b', blocked);
+    const c1 = limiter.requestPreviewOpen('view-c', blocked);
+    expect(limiter.previewLimiterStats()).toEqual({ running: 2, waiting: 2 });
+    // Formal open drops waiting previews, running ones finish.
+    limiter.noteFormalOpen();
+    await expect(a3).resolves.toEqual({ status: 'superseded' });
+    await expect(c1).resolves.toEqual({ status: 'superseded' });
+    gates.forEach((release) => release());
+    await expect(a1).resolves.toEqual({ status: 'opened', value: 'done' });
+    await expect(b1).resolves.toEqual({ status: 'opened', value: 'done' });
+    expect(limiter.previewLimiterStats()).toEqual({ running: 0, waiting: 0 });
+  });
+
+  it('arrow reselection previews debounced, placeholder never opens, Space/Esc zoom', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const items = [
+      { name: 'a.txt', kind: 'file' as const, cloud: false },
+      { name: 'b.pdf', kind: 'file' as const, cloud: false },
+      { name: 'cloud.epub', kind: 'file' as const, cloud: true },
+    ];
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 31, uri: 'file:///D:/docs/', status: 'complete',
+        total_known: 3, examined: 3, skipped: 0, can_continue: false,
+        bytes_estimate: 0, view_total: 3, sort_state: 'stable',
+        sort_key: 'name', sort_desc: false,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(async (_id, offset, limit) => ({
+      snapshot_id: 31, offset, total_known: 3, view_total: 3,
+      status: 'complete' as const, sort_state: 'stable' as const,
+      items: items.slice(offset, offset + limit).map((item) => ({
+        name: item.name, uri: `file:///D:/docs/${item.name}`, kind: item.kind,
+        is_link: false, size_bytes: 10, modified_at: null,
+        attrs: { ...attrs, cloud_placeholder: item.cloud },
+      })),
+    }));
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({
+      locations: [], volumes: [], volume_generation: 0,
+    });
+    vi.spyOn(docClient, 'historyGet').mockResolvedValue({
+      record_recent_files: true, restore_session: true,
+      recent_epoch: 1, restore_epoch: 1, workspace_seq: 0,
+    });
+    let nextDoc = 100;
+    const openSpy = vi.spyOn(docClient, 'docOpen').mockImplementation(async (uri) => ({
+      ...makeDoc(nextDoc++, uri),
+      viewer_kind: uri.endsWith('.pdf') ? 'pdf' : 'text',
+    }));
+    const closeSpy = vi.spyOn(docClient, 'docClose').mockResolvedValue(undefined);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-preview"
+          uri="file:///D:/docs/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('explorer-preview')).toBeTruthy());
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    expect(openSpy.mock.calls[0][1]).toMatchObject({ preview: true });
+    // Rapid arrows: debounce coalesces, only the settled item opens.
+    const press = (key: string) =>
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    press('ArrowDown');
+    press('ArrowDown');
+    await waitFor(() =>
+      expect(screen.getByText(/Cloud placeholder/)).toBeTruthy(),
+    );
+    // Placeholder was never opened (no recall), previous preview closed.
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(closeSpy).toHaveBeenCalled());
+    // Space zooms, Esc returns to the list.
+    press('ArrowUp');
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(2));
+    press(' ');
+    await waitFor(() =>
+      expect(screen.getByTestId('explorer-preview').className).toContain('absolute'),
+    );
+    press('Escape');
+    await waitFor(() =>
+      expect(screen.getByTestId('explorer-preview').className).not.toContain('absolute'),
+    );
+    // EPUB iframe forwarded Escape (cross-realm origin) also unzooms.
+    press(' ');
+    await waitFor(() =>
+      expect(screen.getByTestId('explorer-preview').className).toContain('absolute'),
+    );
+    const { markForwardedEventOrigin } = await import('../utils/shortcut');
+    const forwarded = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+    markForwardedEventOrigin(
+      forwarded,
+      { ownerDocument: {} } as unknown as EventTarget,
+    );
+    window.dispatchEvent(forwarded);
+    await waitFor(() =>
+      expect(screen.getByTestId('explorer-preview').className).not.toContain('absolute'),
+    );
+    vi.restoreAllMocks();
+  });
+
+  it('formats Unix-second modified_at as the real year (not 1970) and cancels in-flight snapshotOpen', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const attrs = { hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false };
+    let resolveOpen!: (val: { requestId: number; meta: import('../generated/core').ExplorerSnapshotMeta }) => void;
+    let firstRequestId: number | undefined;
+    const cancelSpy = vi.spyOn(explorerClient, 'cancel').mockResolvedValue();
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
+    vi.spyOn(explorerClient, 'snapshotOpen').mockImplementation((args) => {
+      firstRequestId = args.requestId;
+      return new Promise((resolve) => {
+        resolveOpen = resolve;
+      });
+    });
+    vi.spyOn(explorerClient, 'snapshotClose').mockResolvedValue();
+    vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
+      snapshot_id: 42, offset: 0, total_known: 1, view_total: 1, status: 'complete', sort_state: 'stable',
+      items: [{ name: 'real.txt', uri: 'file:///D:/a/real.txt', kind: 'file', is_link: false, size_bytes: 12, modified_at: 1700000000, attrs }],
+    });
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-cancel-test"
+          uri="file:///D:/a/"
+          locale="en"
+          onNavigate={() => {}}
+          onOpenDocument={() => {}}
+        />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(firstRequestId).toBeGreaterThan(0));
+    unmount();
+    expect(cancelSpy).toHaveBeenCalledWith(firstRequestId);
+    resolveOpen({
+      requestId: firstRequestId!,
+      meta: {
+        snapshot_id: 42, uri: 'file:///D:/a/', status: 'complete',
+        total_known: 1, examined: 1, skipped: 0, can_continue: false, bytes_estimate: 0,
+        view_total: 1, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+      },
+    });
+
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 99,
+      meta: {
+        snapshot_id: 43, uri: 'file:///D:/a/', status: 'complete',
+        total_known: 1, examined: 1, skipped: 0, can_continue: false, bytes_estimate: 0,
+        view_total: 1, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+      },
+    });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-date-test"
+          uri="file:///D:/a/"
+          locale="en"
+          onNavigate={() => {}}
+          onOpenDocument={() => {}}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findAllByText('real.txt');
+    expect(screen.getAllByText(/2023/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/1970/)).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it('Slice 2: split focus, Alt+P preview toggle, zoomed scrollToIndex, and CommandPalette explorer commands', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const attrs = { hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false };
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
+      requestId: 1,
+      meta: {
+        snapshot_id: 50, uri: 'file:///D:/s2/', status: 'complete',
+        total_known: 2, examined: 2, skipped: 0, can_continue: false, bytes_estimate: 0,
+        view_total: 2, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+      },
+    });
+    vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
+      snapshot_id: 50, offset: 0, total_known: 2, view_total: 2, status: 'complete', sort_state: 'stable',
+      items: [
+        { name: 'a.txt', uri: 'file:///D:/s2/a.txt', kind: 'file', is_link: false, size_bytes: 10, modified_at: 1700000000, attrs, item_index: 0 },
+        { name: 'b.png', uri: 'file:///D:/s2/b.png', kind: 'file', is_link: false, size_bytes: 20, modified_at: 1700000000, attrs, item_index: 1 },
+      ],
+    });
+    const { getActiveKeyMode } = await import('../utils/shortcut');
+    const { unmount: unmountUnfocused } = render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-s2-unfocused"
+          uri="file:///D:/s2/"
+          locale="en"
+          isFocusedPane={false}
+          onNavigate={() => {}}
+          onOpenDocument={() => {}}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findAllByText('a.txt');
+    expect(getActiveKeyMode()).toBeNull();
+    unmountUnfocused();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="dir-s2-focused"
+          uri="file:///D:/s2/"
+          locale="en"
+          isFocusedPane={true}
+          onNavigate={() => {}}
+          onOpenDocument={() => {}}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findAllByText('a.txt');
+    expect(getActiveKeyMode()?.viewId).toBe('dir-s2-focused');
+
+    // Alt+P toggles preview pane visibility.
+    expect(screen.getByTestId('explorer-preview')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'p', altKey: true, bubbles: true });
+    await waitFor(() => expect(screen.queryByTestId('explorer-preview')).toBeNull());
+    fireEvent.keyDown(window, { key: 'p', altKey: true, bubbles: true });
+    await waitFor(() => expect(screen.getByTestId('explorer-preview')).toBeTruthy());
+
+    // Sidebar toggle works.
+    expect(screen.getByTestId('explorer-toggle-sidebar').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByTestId('explorer-toggle-sidebar'));
+    expect(screen.getByTestId('explorer-toggle-sidebar').getAttribute('aria-pressed')).toBe('false');
+
+    // Zoom updates data-explorer-zoom and keeps keyboard focus working.
+    fireEvent.keyDown(window, { key: '+', ctrlKey: true, bubbles: true });
+    fireEvent.keyDown(window, { key: '+', ctrlKey: true, bubbles: true });
+    await waitFor(() =>
+      expect(Number(document.querySelector('[data-explorer-zoom]')?.getAttribute('data-explorer-zoom'))).toBeGreaterThan(1),
+    );
+
+    // CommandPalette exposes explorer commands even when activeDocId is null.
+    const { CommandPalette } = await import('../components/CommandPalette');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <CommandPalette
+          open={true}
+          onClose={() => {}}
+          tabs={[]}
+          activeDocId={null}
+          recentFiles={[]}
+          themeIds={['system']}
+          onPickFile={() => {}}
+          onSelectTab={() => {}}
+          onOpenRecent={() => {}}
+          onSetTheme={() => {}}
+          onChangeLocale={() => {}}
+          onOpenEntitlement={() => {}}
+          activeDirectoryViewId="dir-s2-focused"
+          onPreviousLocation={() => {}}
+        />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText('Previous Location')).toBeTruthy();
+    expect(screen.getByText('Filter')).toBeTruthy();
+    vi.restoreAllMocks();
+  });
+});

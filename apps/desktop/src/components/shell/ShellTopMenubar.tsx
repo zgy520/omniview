@@ -57,6 +57,7 @@ export interface ShellTopMenubarProps {
   alwaysOnTop: boolean;
   themePreference: ThemePreference;
   onPickFiles: () => void;
+  onPickDirectory?: () => void;
   onOpenUri: (uri: string) => void;
   onClearRecentFiles: () => void;
   onReopenClosedTab: () => void;
@@ -115,6 +116,7 @@ export function ShellTopMenubar({
   alwaysOnTop,
   themePreference,
   onPickFiles,
+  onPickDirectory,
   onOpenUri,
   onClearRecentFiles,
   onReopenClosedTab,
@@ -196,6 +198,20 @@ export function ShellTopMenubar({
               <span>{t('toolbar.open_file')}</span>
               <kbd className="ov-kbd">Ctrl+O</kbd>
             </button>
+
+            {onPickDirectory && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setTopMenu(null);
+                  onPickDirectory();
+                }}
+                className="ov-menu-item justify-between"
+              >
+                <span>{t('explorer.open_folder')}</span>
+              </button>
+            )}
 
             {recordRecentFiles && (
               <div

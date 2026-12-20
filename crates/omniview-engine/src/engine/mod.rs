@@ -1,16 +1,31 @@
 mod asset;
 mod bookmarks;
 mod event_bus;
+pub mod explorer;
 mod history;
 pub mod ipc;
 #[cfg(test)]
 mod kernel_tests;
+#[cfg(test)]
+pub(crate) mod kernel_tests_support {
+    pub(crate) use super::kernel_tests::{MockProvider, NullSink};
+}
 mod plugin;
 mod registry;
 mod resource_status;
 
 pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
 pub use event_bus::DomainEventBus;
+pub use explorer::{
+    ExplorerFilterKind, ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
+    ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSearchCancelArgs, ExplorerSearchHit,
+    ExplorerSearchStartArgs, ExplorerSearchStartResult, ExplorerSearchStepArgs,
+    ExplorerSearchStepResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
+    ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
+    ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus,
+    ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState,
+    EXPLORER_LOCATIONS_COMMAND,
+};
 pub use registry::ProviderRegistry;
 
 use crate::fingerprint::{
@@ -160,6 +175,14 @@ pub const WARM_SESSION_BUDGET: usize = 2;
 pub struct SessionDemand {
     pub focused_doc_id: Option<u64>,
     pub visible_doc_ids: Vec<u64>,
+    /// EXP-08 preview demand tier: visible preview sessions. `None`
+    /// keeps the previous preview demand (formal-demand reports from
+    /// the shell must not clear it); `Some(ids)` replaces it. Previews
+    /// never enter the formal MRU/warm budget; a visible preview is
+    /// shielded from Moderate trims, leaving preview demand trims it
+    /// (BackgroundDoc) and cancels its queued Prefetch, and Critical
+    /// pressure trims previews like everything else.
+    pub preview_doc_ids: Option<Vec<u64>>,
 }
 
 #[derive(Default)]
@@ -167,6 +190,8 @@ struct ActiveDocBudgetState {
     active_doc_id: Option<u64>,
     /// Deduplicated live document IDs currently visible in at least one pane/window.
     visible_doc_ids: Vec<u64>,
+    /// Visible preview session IDs (EXP-08 demand tier).
+    preview_doc_ids: Vec<u64>,
     /// Most-recently-active open doc IDs (front = newest).
     mru: VecDeque<u64>,
 }
@@ -502,6 +527,11 @@ impl EngineBuilder {
             active_budget: Mutex::new(ActiveDocBudgetState::default()),
             history: Arc::new(Mutex::new(history::HistoryGate::default())),
             resource_probes: Arc::new(resource_status::ResourceProbeCoordinator::new()),
+            collation: self.collation,
+            explorer: Mutex::new(explorer::ExplorerState::default()),
+            explorer_io: explorer::ExplorerIoGate::new(),
+            explorer_thumb_io: explorer::ExplorerIoGate::with_capacity(2, 32),
+            explorer_search_io: explorer::ExplorerIoGate::with_capacity(1, 2),
         }
     }
 }
@@ -526,6 +556,14 @@ pub struct OmniViewEngine {
     active_budget: Mutex<ActiveDocBudgetState>,
     history: Arc<Mutex<history::HistoryGate>>,
     resource_probes: Arc<resource_status::ResourceProbeCoordinator>,
+    collation: Arc<CollationService>,
+    explorer: Mutex<explorer::ExplorerState>,
+    explorer_io: Arc<explorer::ExplorerIoGate>,
+    /// Dedicated thumbnail bulkhead so grid image loads never starve directory scans.
+    explorer_thumb_io: Arc<explorer::ExplorerIoGate>,
+    /// EXP-17: recursive search has its own bulkhead (1 running) so it
+    /// can never occupy directory-scan or document capacity.
+    explorer_search_io: Arc<explorer::ExplorerIoGate>,
 }
 
 impl Drop for OmniViewEngine {
@@ -882,8 +920,12 @@ impl OmniViewEngine {
             );
         }
 
-        // Delegate viewer-specific post-open background work polymorphically.
-        {
+        // Preview isolation (EXP-08a): a preview session never enters the
+        // formal MRU/warm budget, never becomes the active document,
+        // never starts post-open background work (text sparse indexing),
+        // and never appears on the ordinary DocumentOpened/Closed stream.
+        let is_preview = history.preview == Some(true);
+        if !is_preview {
             let mut budget = self
                 .active_budget
                 .lock()
@@ -893,15 +935,15 @@ impl OmniViewEngine {
             if budget.active_doc_id.is_none() {
                 budget.active_doc_id = Some(doc_id);
             }
+            drop(budget);
+            session.on_opened(doc_id, cancel_index, Arc::clone(&self.sink));
+            self.event_bus.publish(&DomainEvent::DocumentOpened {
+                doc_id,
+                file_id: opened_file_id.clone(),
+                uri: uri.clone(),
+                viewer_kind: viewer_kind.to_string(),
+            });
         }
-        session.on_opened(doc_id, cancel_index, Arc::clone(&self.sink));
-
-        self.event_bus.publish(&DomainEvent::DocumentOpened {
-            doc_id,
-            file_id: opened_file_id.clone(),
-            uri: uri.clone(),
-            viewer_kind: viewer_kind.to_string(),
-        });
 
         // Emit hash-computed events immediately for synchronously hashed small files, or schedule
         // background full BLAKE3 calculation whenever the file exceeded the sync hash threshold.
@@ -1148,10 +1190,12 @@ impl OmniViewEngine {
             if session.uri.scheme().eq_ignore_ascii_case(MEMORY_SCHEME) {
                 self.memory_vfs.remove(&session.uri);
             }
-            self.event_bus.publish(&DomainEvent::DocumentClosed {
-                doc_id,
-                file_id: closed_file_id,
-            });
+            if !session.preview {
+                self.event_bus.publish(&DomainEvent::DocumentClosed {
+                    doc_id,
+                    file_id: closed_file_id,
+                });
+            }
             true
         } else {
             false
@@ -1325,7 +1369,7 @@ impl OmniViewEngine {
     /// one-shot `Background` hashing and sparse indexing intact. Trims only cold non-visible
     /// sessions beyond `WARM_SESSION_BUDGET`.
     pub fn apply_session_demand(&self, demand: SessionDemand) {
-        let (left_visible, cold_sessions) = {
+        let (left_visible, cold_sessions, left_preview) = {
             let sessions_guard = self
                 .sessions
                 .lock()
@@ -1335,21 +1379,52 @@ impl OmniViewEngine {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-            budget.mru.retain(|id| sessions_guard.contains_key(id));
+            // Previews never enter MRU/warm accounting (EXP-08a), even if
+            // a shell mistakenly reports one as visible/focused.
+            let is_formal = |id: &u64| sessions_guard.get(id).is_some_and(|open| !open.preview);
+            budget.mru.retain(|id| is_formal(id));
             let prev_visible = std::mem::take(&mut budget.visible_doc_ids);
             let prev_active = budget.active_doc_id;
 
-            let focused = demand
-                .focused_doc_id
-                .filter(|id| sessions_guard.contains_key(id));
+            // A preview focus report leaves formal demand untouched.
+            let focused = match demand.focused_doc_id {
+                Some(id) if sessions_guard.get(&id).is_some_and(|state| state.preview) => {
+                    prev_active.filter(|id| is_formal(id))
+                }
+                other => other.filter(|id| is_formal(id)),
+            };
             let mut next_visible: Vec<u64> = Vec::with_capacity(demand.visible_doc_ids.len() + 1);
             if let Some(fid) = focused {
                 next_visible.push(fid);
             }
             for id in demand.visible_doc_ids {
-                if sessions_guard.contains_key(&id) && !next_visible.contains(&id) {
+                if is_formal(&id) && !next_visible.contains(&id) {
                     next_visible.push(id);
                 }
+            }
+
+            // Preview tier: only real preview sessions count; formal
+            // demand reports (None) leave the tier untouched.
+            let mut left_preview: Vec<Arc<dyn DocumentSession>> = Vec::new();
+            if let Some(requested) = &demand.preview_doc_ids {
+                let is_preview = |id: &u64| sessions_guard.get(id).is_some_and(|open| open.preview);
+                let next_preview: Vec<u64> = requested
+                    .iter()
+                    .copied()
+                    .filter(|id| is_preview(id))
+                    .collect();
+                for id in &budget.preview_doc_ids {
+                    if !next_preview.contains(id) {
+                        if let Some(open) = sessions_guard.get(id) {
+                            left_preview.push(Arc::clone(&open.session));
+                        }
+                    }
+                }
+                budget.preview_doc_ids = next_preview;
+            } else {
+                budget
+                    .preview_doc_ids
+                    .retain(|id| sessions_guard.get(id).is_some_and(|open| open.preview));
             }
 
             budget.active_doc_id = focused;
@@ -1380,7 +1455,7 @@ impl OmniViewEngine {
                     }
                 }
             }
-            (left, cold)
+            (left, cold, left_preview)
         };
 
         for id in left_visible {
@@ -1388,6 +1463,11 @@ impl OmniViewEngine {
                 .cancel_queued_tier_for_doc(id, WorkPriority::Prefetch);
         }
         for session in cold_sessions {
+            session.trim_memory_level(MemoryPressure::BackgroundDoc);
+        }
+        // Previews that left demand are trimmed first-class (EXP-08):
+        // they never hold warm budget against formal documents.
+        for session in left_preview {
             session.trim_memory_level(MemoryPressure::BackgroundDoc);
         }
     }
@@ -1398,7 +1478,16 @@ impl OmniViewEngine {
         self.apply_session_demand(SessionDemand {
             focused_doc_id: doc_id,
             visible_doc_ids: doc_id.into_iter().collect(),
+            preview_doc_ids: None,
         });
+    }
+
+    pub fn preview_doc_ids(&self) -> Vec<u64> {
+        self.active_budget
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .preview_doc_ids
+            .clone()
     }
 
     pub fn visible_doc_ids(&self) -> Vec<u64> {
@@ -1422,6 +1511,13 @@ impl OmniViewEngine {
 
     /// Best-effort cache trim across open sessions and providers at the requested pressure level.
     pub fn trim_memory_level(&self, level: MemoryPressure) {
+        // Directory snapshots are derived data: reclaim under pressure
+        // before touching document sessions (EXP-03).
+        match level {
+            MemoryPressure::Critical => self.explorer_trim(true),
+            MemoryPressure::Moderate => self.explorer_trim(false),
+            MemoryPressure::BackgroundDoc => {}
+        }
         let sessions: Vec<Arc<dyn DocumentSession>> = {
             let guard = self
                 .sessions
@@ -1431,8 +1527,11 @@ impl OmniViewEngine {
                 .active_budget
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let is_protected =
-                |id: u64| budget.active_doc_id == Some(id) || budget.visible_doc_ids.contains(&id);
+            let is_protected = |id: u64| {
+                budget.active_doc_id == Some(id)
+                    || budget.visible_doc_ids.contains(&id)
+                    || budget.preview_doc_ids.contains(&id)
+            };
             match level {
                 MemoryPressure::Critical => {
                     guard.values().map(|s| Arc::clone(&s.session)).collect()
@@ -1494,7 +1593,9 @@ fn preference_scope_for_key(key: &str) -> Result<PreferenceScope, AppError> {
         | "snapshot_global_hotkey"
         | "snapshot_tool_settings"
         | "explorer_space_preview_enabled"
-        | "update_check_prefs" => PreferenceScope::DeviceLocal,
+        | "update_check_prefs"
+        | "explorer.quick_access"
+        | "explorer.display_prefs" => PreferenceScope::DeviceLocal,
         _ if key.starts_with("ext.")
             && key.len() <= 128
             && key[4..].bytes().all(|b| {

@@ -13,14 +13,15 @@ use crate::commands::snapshot::{
 };
 use crate::commands::system::{
     picked_path_to_uri, picked_paths_to_uris, take_launch_uri_slot, take_launch_uri_slots,
-    OpenExternalUrlArgs, OpenWithDefaultAppArgs, RemoteImageAllowHostArgs,
-    RemoteImageRevokeDocArgs, RevealInFileManagerArgs, TraySetLabelsArgs, WindowAcceptHandoffArgs,
-    WindowCheckWriteGuardArgs, WindowClaimTabArgs, WindowDetachTabArgs, WindowRollbackHandoffArgs,
-    WindowSetAlwaysOnTopArgs, WindowTakeHandoffPayloadArgs, WindowUpdateDemandArgs,
-    APP_CHECK_UPDATE_COMMAND, EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND, PICK_FILE_URIS_COMMAND,
-    PICK_FILE_URI_COMMAND, TAKE_LAUNCH_FILE_URIS_COMMAND, TAKE_LAUNCH_FILE_URI_COMMAND,
-    TRAY_DESTROY_COMMAND, WINDOW_CLOSE_COMMAND, WINDOW_HIDE_TO_TRAY_COMMAND,
-    WINDOW_MINIMIZE_COMMAND, WINDOW_TOGGLE_MAXIMIZE_COMMAND,
+    ExplorerCopySystemPathArgs, OpenExternalUrlArgs, OpenWithDefaultAppArgs,
+    RemoteImageAllowHostArgs, RemoteImageRevokeDocArgs, RevealInFileManagerArgs, TraySetLabelsArgs,
+    WindowAcceptHandoffArgs, WindowCheckWriteGuardArgs, WindowClaimTabArgs, WindowDetachTabArgs,
+    WindowRollbackHandoffArgs, WindowSetAlwaysOnTopArgs, WindowTakeHandoffPayloadArgs,
+    WindowUpdateDemandArgs, APP_CHECK_UPDATE_COMMAND, EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND,
+    PICK_DIRECTORY_URI_COMMAND, PICK_FILE_URIS_COMMAND, PICK_FILE_URI_COMMAND,
+    TAKE_LAUNCH_FILE_URIS_COMMAND, TAKE_LAUNCH_FILE_URI_COMMAND, TRAY_DESTROY_COMMAND,
+    WINDOW_CLOSE_COMMAND, WINDOW_HIDE_TO_TRAY_COMMAND, WINDOW_MINIMIZE_COMMAND,
+    WINDOW_TOGGLE_MAXIMIZE_COMMAND,
 };
 use crate::commands::text_excerpt::{
     prepare_excerpt, PreparedExcerpt, TextSaveExcerptArgs, TextSaveExcerptResponse,
@@ -177,6 +178,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
         format!(
             "  {:?}: {{ request: undefined; response: {} }};\n",
+            PICK_DIRECTORY_URI_COMMAND,
+            Option::<String>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
             TAKE_LAUNCH_FILE_URI_COMMAND,
             Option::<String>::name(&cfg)
         ),
@@ -195,6 +201,12 @@ fn outputs() -> BTreeMap<&'static str, String> {
             "  {:?}: {{ request: {}; response: {} }};\n",
             RevealInFileManagerArgs::COMMAND,
             RevealInFileManagerArgs::name(&cfg),
+            <()>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
+            ExplorerCopySystemPathArgs::COMMAND,
+            ExplorerCopySystemPathArgs::name(&cfg),
             <()>::name(&cfg)
         ),
         format!(
@@ -307,13 +319,15 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let system_commands = format!(
-        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n  explorerPreviewRestoreFocus: {:?},\n  appCheckUpdate: {:?},\n}} as const;\n",
+        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  pickDirectoryUri: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  explorerCopySystemPath: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n  explorerPreviewRestoreFocus: {:?},\n  appCheckUpdate: {:?},\n}} as const;\n",
         PICK_FILE_URI_COMMAND,
         PICK_FILE_URIS_COMMAND,
+        PICK_DIRECTORY_URI_COMMAND,
         TAKE_LAUNCH_FILE_URI_COMMAND,
         TAKE_LAUNCH_FILE_URIS_COMMAND,
         OpenExternalUrlArgs::COMMAND,
         RevealInFileManagerArgs::COMMAND,
+        ExplorerCopySystemPathArgs::COMMAND,
         OpenWithDefaultAppArgs::COMMAND,
         WINDOW_MINIMIZE_COMMAND,
         WINDOW_TOGGLE_MAXIMIZE_COMMAND,
@@ -359,10 +373,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
         PendingHandoff::name(&cfg),
     );
     let system_types = format!(
-        "// Generated by omniview-desktop ipc_desktop_contract. DO NOT EDIT.\n\nimport type {{ EngineEvent }} from '../core';\n\n{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}export type DesktopSystemCommandMap = {{\n{system_entries}}};\n{system_commands}\n{system_events}",
+        "// Generated by omniview-desktop ipc_desktop_contract. DO NOT EDIT.\n\nimport type {{ EngineEvent }} from '../core';\n\n{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}export type DesktopSystemCommandMap = {{\n{system_entries}}};\n{system_commands}\n{system_events}",
         declaration::<TrayLabels>(&cfg),
         declaration::<OpenExternalUrlArgs>(&cfg),
         declaration::<RevealInFileManagerArgs>(&cfg),
+        declaration::<ExplorerCopySystemPathArgs>(&cfg),
         declaration::<OpenWithDefaultAppArgs>(&cfg),
         declaration::<WindowSetAlwaysOnTopArgs>(&cfg),
         declaration::<WindowClaimTabArgs>(&cfg),
@@ -1075,6 +1090,9 @@ fn dispatch(
             };
             serde_json::to_value(picked_paths_to_uris(picked)).map_err(invalid)
         }
+        PICK_DIRECTORY_URI_COMMAND => {
+            serde_json::to_value(picked_path_to_uri(Some(root.to_path_buf()))?).map_err(invalid)
+        }
         TAKE_LAUNCH_FILE_URI_COMMAND => {
             serde_json::to_value(take_launch_uri_slot(&probe.launch_uris)).map_err(invalid)
         }
@@ -1100,6 +1118,23 @@ fn dispatch(
                 }),
             };
             probe.revealed_targets.push(target);
+            Ok(Value::Null)
+        }
+        ExplorerCopySystemPathArgs::COMMAND => {
+            let args: ExplorerCopySystemPathArgs = serde_json::from_value(args).map_err(invalid)?;
+            // Probe validates the host-boundary resolution without
+            // touching the real clipboard or recording a bare path.
+            let target = resolve_reveal_target(&args.uri)?;
+            let name = match &target {
+                RevealTarget::SelectFile(path) | RevealTarget::OpenDirectory(path) => path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string),
+            };
+            probe.revealed_targets.push(json!({
+                "kind": "copy_system_path",
+                "name": name,
+            }));
             Ok(Value::Null)
         }
         OpenWithDefaultAppArgs::COMMAND => {

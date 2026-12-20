@@ -1,3 +1,5 @@
+import { isPreviewDocId } from '../viewers/ViewerHostModeContext';
+
 export interface ViewerPaletteCommand {
   id: string;
   label: string;
@@ -20,6 +22,8 @@ export function registerViewerCommandProvider(
   docId: number,
   provider: ViewerCommandProvider,
 ): () => void {
+  // Preview sessions register no document-level commands (EXP-08a).
+  if (isPreviewDocId(docId)) return () => {};
   providers.set(docId, provider);
   return () => {
     if (providers.get(docId) === provider) {
@@ -52,4 +56,37 @@ export function collectViewerCommandsByView(
     }
   }
   return [];
+}
+
+/**
+ * View-keyed command providers (EXP-02): directory views register under their
+ * own viewId + mode (`mode:explorer`) instead of a doc_id, so commands never
+ * need a fabricated document session.
+ */
+const viewProviders = new Map<string, ViewerCommandProvider>();
+
+export function registerViewCommandProvider(
+  viewId: string,
+  mode: string,
+  provider: ViewerCommandProvider,
+): () => void {
+  const key = `${mode}:${viewId}`;
+  viewProviders.set(key, provider);
+  return () => {
+    if (viewProviders.get(key) === provider) viewProviders.delete(key);
+  };
+}
+
+export function collectViewCommands(
+  viewId: string | null,
+  mode = 'mode:explorer',
+): ViewerPaletteCommand[] {
+  if (!viewId) return [];
+  const provider = viewProviders.get(`${mode}:${viewId}`);
+  if (!provider) return [];
+  try {
+    return provider();
+  } catch {
+    return [];
+  }
 }

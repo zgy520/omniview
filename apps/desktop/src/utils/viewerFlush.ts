@@ -1,6 +1,10 @@
+import { isPreviewDocId } from '../viewers/ViewerHostModeContext';
+
 const viewerFlushers = new Map<number, () => Promise<void>>();
 
 export function registerViewerFlusher(docId: number, flusher: () => Promise<void>): () => void {
+  // Preview sessions never persist reading state (EXP-08a).
+  if (isPreviewDocId(docId)) return () => {};
   viewerFlushers.set(docId, flusher);
   return () => {
     if (viewerFlushers.get(docId) === flusher) {

@@ -8,6 +8,8 @@ export type OpenExternalUrlArgs = { url: string, };
 
 export type RevealInFileManagerArgs = { uri: string, };
 
+export type ExplorerCopySystemPathArgs = { uri: string, };
+
 export type OpenWithDefaultAppArgs = { uri: string, };
 
 export type WindowSetAlwaysOnTopArgs = { enabled: boolean, };
@@ -43,10 +45,12 @@ export type UpdateCheckResult = { status: UpdateCheckStatus, current_version: st
 export type DesktopSystemCommandMap = {
   "pick_file_uri": { request: undefined; response: string | null };
   "pick_file_uris": { request: undefined; response: Array<string> };
+  "pick_directory_uri": { request: undefined; response: string | null };
   "take_launch_file_uri": { request: undefined; response: string | null };
   "take_launch_file_uris": { request: undefined; response: Array<string> };
   "open_external_url": { request: OpenExternalUrlArgs; response: null };
   "reveal_in_file_manager": { request: RevealInFileManagerArgs; response: null };
+  "explorer_copy_system_path": { request: ExplorerCopySystemPathArgs; response: null };
   "open_with_default_app": { request: OpenWithDefaultAppArgs; response: null };
   "window_minimize": { request: undefined; response: null };
   "window_toggle_maximize": { request: undefined; response: boolean };
@@ -70,10 +74,12 @@ export type DesktopSystemCommandMap = {
 export const DESKTOP_SYSTEM_COMMANDS = {
   pickFileUri: "pick_file_uri",
   pickFileUris: "pick_file_uris",
+  pickDirectoryUri: "pick_directory_uri",
   takeLaunchFileUri: "take_launch_file_uri",
   takeLaunchFileUris: "take_launch_file_uris",
   openExternalUrl: "open_external_url",
   revealInFileManager: "reveal_in_file_manager",
+  explorerCopySystemPath: "explorer_copy_system_path",
   openWithDefaultApp: "open_with_default_app",
   windowMinimize: "window_minimize",
   windowToggleMaximize: "window_toggle_maximize",

@@ -94,6 +94,10 @@ pub struct DocSetActiveArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub visible_doc_ids: Option<Vec<u64>>,
+    /// EXP-08 preview demand tier; absent keeps previous preview demand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub preview_doc_ids: Option<Vec<u64>>,
 }
 impl DocSetActiveArgs {
     pub const COMMAND: &'static str = "doc_set_active";
@@ -278,12 +282,24 @@ impl OmniViewEngine {
     }
 
     pub fn doc_set_active_args(&self, args: DocSetActiveArgs) {
+        // Preview-only demand report (EXP-08): formal demand is kept
+        // exactly as it was instead of being cleared by the null focus.
+        if args.preview_doc_ids.is_some() && args.doc_id.is_none() && args.visible_doc_ids.is_none()
+        {
+            self.apply_session_demand(SessionDemand {
+                focused_doc_id: self.active_doc_id(),
+                visible_doc_ids: self.visible_doc_ids(),
+                preview_doc_ids: args.preview_doc_ids,
+            });
+            return;
+        }
         let visible_doc_ids = args
             .visible_doc_ids
             .unwrap_or_else(|| args.doc_id.into_iter().collect());
         self.apply_session_demand(SessionDemand {
             focused_doc_id: args.doc_id,
             visible_doc_ids,
+            preview_doc_ids: args.preview_doc_ids,
         });
     }
 

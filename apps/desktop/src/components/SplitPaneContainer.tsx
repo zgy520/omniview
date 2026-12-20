@@ -60,16 +60,39 @@ export function SplitPaneContainer({
   };
 
   const handleDividerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    // Logical direction: in RTL the visual left arrow widens the
+    // primary (inline-start) pane.
+    const rtl =
+      rootRef.current !== null &&
+      (getComputedStyle(rootRef.current).direction === 'rtl' ||
+        rootRef.current.closest('[dir="rtl"]') !== null);
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      onChangeRatio(splitRatio - 0.05);
+      onChangeRatio(splitRatio + (rtl ? 0.05 : -0.05));
     } else if (event.key === 'ArrowRight') {
       event.preventDefault();
-      onChangeRatio(splitRatio + 0.05);
+      onChangeRatio(splitRatio + (rtl ? -0.05 : 0.05));
     } else if (event.key === 'Home') {
       event.preventDefault();
       onChangeRatio(0.5);
     }
+  };
+
+  // EXP-21 multi-pane keyboard path: F6 / Shift+F6 cycles pane focus
+  // and lands on the target pane's main surface.
+  const handleRootKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'F6') return;
+    event.preventDefault();
+    const next = focusedPane === 'primary' ? 'secondary' : 'primary';
+    onFocusPane(next);
+    const pane = rootRef.current?.querySelector(
+      `[data-testid="split-pane-${next}"]`,
+    );
+    const target =
+      pane?.querySelector<HTMLElement>(
+        '[data-testid="explorer-list"], [data-testid="explorer-grid"], [data-testid="explorer-columns"] [tabindex], [tabindex="0"]',
+      ) ?? pane?.querySelector<HTMLElement>('button, input, select, [tabindex]');
+    target?.focus();
   };
 
   const renderPaneHeader = (
@@ -132,6 +155,7 @@ export function SplitPaneContainer({
   return (
     <div
       ref={rootRef}
+      onKeyDown={handleRootKeyDown}
       data-testid="split-pane-container"
       className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
     >

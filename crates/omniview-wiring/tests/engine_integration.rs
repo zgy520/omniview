@@ -2481,6 +2481,28 @@ fn shortcut_overrides_survive_restart_and_reset() {
 }
 
 #[test]
+fn explorer_display_prefs_survive_restart() {
+    let root = std::env::temp_dir().join(format!("omniview_exp_prefs_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let key = "explorer.display_prefs";
+    let saved = serde_json::json!({
+        "global": { "viewMode": "grid", "density": "compact", "sortKey": "modified", "sortDesc": true, "showHidden": false },
+        "perDirectory": {}
+    });
+    let engine = new_engine(host.clone(), sink.clone()).unwrap();
+    engine.prefs_set(key, saved.clone()).unwrap();
+    drop(engine);
+    let engine = new_engine(host, sink).unwrap();
+    assert_eq!(engine.prefs_get(key).unwrap(), Some(saved));
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn home_favorites_survive_history_clear_and_restart() {
     let root = std::env::temp_dir().join(format!("omniview_favorites_{}", Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
@@ -4992,4 +5014,362 @@ fn bench_csv_table_analysis() {
     engine.doc_close(doc.doc_id).expect("close bench csv");
     let _ = fs::remove_dir_all(&root);
     println!("OV_CSV_TABLE_BENCH_JSON={}", Value::Object(report));
+}
+
+/// Resource explorer internal timing (EXP-22a): snapshot open (process warm,
+/// snapshot cold, OS cache warm after the first run), first window, cached
+/// window repeat and exact lookup, over a directory named by
+/// `OV_EXPLORER_BENCH_DIR` (made by `tests/generators/directory_tree_gen.py`
+/// via `tests/bench/explorer_bench.py`). Runs `OV_EXPLORER_BENCH_RUNS`
+/// (default 30) alternating fresh-view opens; prints one JSON marker.
+#[test]
+#[ignore]
+fn bench_explorer_snapshot() {
+    use omniview_engine::{
+        ExplorerLookupArgs, ExplorerSnapshotCloseArgs, ExplorerSnapshotOpenArgs,
+        ExplorerSnapshotWindowArgs,
+    };
+    let dir = PathBuf::from(std::env::var("OV_EXPLORER_BENCH_DIR").expect("OV_EXPLORER_BENCH_DIR"));
+    let runs: usize = std::env::var("OV_EXPLORER_BENCH_RUNS")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(30);
+    let root = std::env::temp_dir().join(format!("omniview_explorer_bench_{}", Uuid::new_v4()));
+    for sub in ["data", "cache", "plugins", "logs"] {
+        fs::create_dir_all(root.join(sub)).expect("bench root");
+    }
+    let engine = new_engine(
+        Arc::new(TestHost { root: root.clone() }),
+        Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        }),
+    )
+    .expect("engine");
+    let uri = uri_from_local_path(&dir).expect("dir uri");
+    let ms = |started: Instant| started.elapsed().as_secs_f64() * 1e3;
+    let mut open_samples = Vec::new();
+    let mut window_samples = Vec::new();
+    let mut cached_samples = Vec::new();
+    let mut lookup_samples = Vec::new();
+    let mut total_known = 0u64;
+    let mut status = String::new();
+    for run in 0..runs {
+        let started = Instant::now();
+        let meta = engine
+            .explorer_snapshot_open_args(ExplorerSnapshotOpenArgs {
+                uri: uri.as_str().to_string(),
+                view_id: format!("bench-{run}"),
+                generation: 1,
+                request_id: 900_000 + run as u64,
+                max_examined: None,
+                locale: Some("en".into()),
+                folders_only: None,
+                sort_key: None,
+                sort_desc: None,
+                filter_query: None,
+                filter_kind: None,
+                show_hidden: None,
+            })
+            .expect("snapshot open");
+        open_samples.push(ms(started));
+        total_known = meta.total_known;
+        status = format!("{:?}", meta.status).to_lowercase();
+        let started = Instant::now();
+        let window = engine
+            .explorer_snapshot_window_args(ExplorerSnapshotWindowArgs {
+                snapshot_id: meta.snapshot_id,
+                offset: 0,
+                limit: 100,
+                sort_key: None,
+                sort_desc: None,
+                apply_sort: None,
+                filter_query: None,
+                filter_kind: None,
+                show_hidden: None,
+            })
+            .expect("first window");
+        window_samples.push(ms(started));
+        assert!(!window.items.is_empty() || total_known == 0);
+        let started = Instant::now();
+        let _ = engine
+            .explorer_snapshot_window_args(ExplorerSnapshotWindowArgs {
+                snapshot_id: meta.snapshot_id,
+                offset: 0,
+                limit: 100,
+                sort_key: None,
+                sort_desc: None,
+                apply_sort: None,
+                filter_query: None,
+                filter_kind: None,
+                show_hidden: None,
+            })
+            .expect("cached window");
+        cached_samples.push(ms(started));
+        if let Some(first) = window.items.first() {
+            let started = Instant::now();
+            let found = engine
+                .explorer_lookup_args(ExplorerLookupArgs {
+                    uri: uri.as_str().to_string(),
+                    name: first.name.clone(),
+                })
+                .expect("lookup");
+            lookup_samples.push(ms(started));
+            assert!(found.found);
+        }
+        engine
+            .explorer_snapshot_close_args(ExplorerSnapshotCloseArgs {
+                snapshot_id: meta.snapshot_id,
+            })
+            .expect("close");
+    }
+    let report = serde_json::json!({
+        "total_known": total_known,
+        "status": status,
+        "runs": runs,
+        "open_ms": open_samples,
+        "window_ms": window_samples,
+        "cached_window_ms": cached_samples,
+        "lookup_ms": lookup_samples,
+    });
+    println!("OV_EXPLORER_BENCH_JSON={report}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// EXP-08a §7 preview first-screen trial measurement (Linux): preview
+/// doc_open latency per sample file in `OV_PREVIEW_BENCH_DIR`, 10 runs
+/// each, OS-cache warm after the first. Engine-side open only; the
+/// WebView paint leg is Windows/manual-QA territory.
+#[test]
+#[ignore]
+fn bench_explorer_preview_first_screen() {
+    use omniview_engine::{DocOpenArgs, OpenHistory};
+    let dir = PathBuf::from(std::env::var("OV_PREVIEW_BENCH_DIR").expect("OV_PREVIEW_BENCH_DIR"));
+    let root = std::env::temp_dir().join(format!("omniview_preview_bench_{}", Uuid::new_v4()));
+    for sub in ["data", "cache", "plugins", "logs"] {
+        fs::create_dir_all(root.join(sub)).expect("bench root");
+    }
+    let engine = new_engine(
+        Arc::new(TestHost { root: root.clone() }),
+        Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        }),
+    )
+    .expect("engine");
+    let mut report = serde_json::Map::new();
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("bench dir")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_file())
+        .collect();
+    files.sort();
+    for path in files {
+        let uri = uri_from_local_path(&path).expect("uri");
+        let mut samples = Vec::new();
+        let mut kind = String::new();
+        for _ in 0..10 {
+            let started = Instant::now();
+            let doc = engine
+                .doc_open_args(DocOpenArgs {
+                    uri: uri.as_str().to_string(),
+                    history: OpenHistory {
+                        recent_epoch: 1,
+                        restore_epoch: None,
+                        preview: Some(true),
+                    },
+                })
+                .expect("preview open");
+            samples.push(started.elapsed().as_secs_f64() * 1e3);
+            kind = doc.viewer_kind.clone();
+            engine.doc_close(doc.doc_id).expect("preview close");
+        }
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        report.insert(
+            path.file_name().unwrap().to_string_lossy().into_owned(),
+            serde_json::json!({
+                "viewer_kind": kind,
+                "bytes": fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                "p50_ms": samples[samples.len() / 2],
+                "max_ms": samples[samples.len() - 1],
+                "samples_ms": samples,
+            }),
+        );
+    }
+    println!(
+        "OV_PREVIEW_BENCH_JSON={}",
+        serde_json::Value::Object(report)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// EXP-22b frozen-task internal timing (Linux): the three relative-target
+/// tasks from `tests/bench/explorer_task_scripts.md`, engine-side only.
+/// Samples under `OV_EXPLORER_TASK_DIR`: `big/` (10k flat), `d0..d9/`,
+/// `mixed/` (5 files). Windows Explorer comparison is not measured here.
+#[test]
+#[ignore]
+fn bench_explorer_tasks() {
+    use omniview_engine::{
+        DocOpenArgs, ExplorerSnapshotCloseArgs, ExplorerSnapshotLocateArgs,
+        ExplorerSnapshotOpenArgs, ExplorerSnapshotWindowArgs, OpenHistory,
+    };
+    let base = PathBuf::from(std::env::var("OV_EXPLORER_TASK_DIR").expect("OV_EXPLORER_TASK_DIR"));
+    let runs: usize = std::env::var("OV_EXPLORER_BENCH_RUNS")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(30);
+    let root = std::env::temp_dir().join(format!("omniview_explorer_tasks_{}", Uuid::new_v4()));
+    for sub in ["data", "cache", "plugins", "logs"] {
+        fs::create_dir_all(root.join(sub)).expect("bench root");
+    }
+    let engine = new_engine(
+        Arc::new(TestHost { root: root.clone() }),
+        Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        }),
+    )
+    .expect("engine");
+    let ms = |started: Instant| started.elapsed().as_secs_f64() * 1e3;
+    let open_snapshot = |dir: &Path, view: &str, req: u64| {
+        engine
+            .explorer_snapshot_open_args(ExplorerSnapshotOpenArgs {
+                uri: uri_from_local_path(dir).expect("uri").as_str().to_string(),
+                view_id: view.to_string(),
+                generation: 1,
+                request_id: req,
+                max_examined: None,
+                locale: Some("en".into()),
+                folders_only: None,
+                sort_key: None,
+                sort_desc: None,
+                filter_query: None,
+                filter_kind: None,
+                show_hidden: None,
+            })
+            .expect("snapshot open")
+    };
+    let window = |snapshot_id: u64, query: Option<String>| {
+        engine
+            .explorer_snapshot_window_args(ExplorerSnapshotWindowArgs {
+                snapshot_id,
+                offset: 0,
+                limit: 100,
+                sort_key: None,
+                sort_desc: None,
+                apply_sort: None,
+                filter_query: query,
+                filter_kind: None,
+                show_hidden: None,
+            })
+            .expect("window")
+    };
+    let rss_kb = || {
+        fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("VmRSS:"))
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .and_then(|v| v.parse::<u64>().ok())
+            })
+            .unwrap_or(0)
+    };
+    let rss_before = rss_kb();
+
+    // Task 1: 10k directory, locate target by filter, return to previous.
+    let big = base.join("big");
+    let target = std::env::var("OV_EXPLORER_TASK_TARGET").unwrap_or_else(|_| "item-009999".into());
+    let home_meta = open_snapshot(&base.join("d0"), "task-home", 910_000);
+    let mut task1 = Vec::new();
+    for run in 0..runs {
+        let started = Instant::now();
+        let meta = open_snapshot(&big, &format!("task1-{run}"), 910_100 + run as u64);
+        let found = window(meta.snapshot_id, Some(target.clone()));
+        assert!(found.view_total >= 1, "target not located");
+        let located = engine
+            .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
+                snapshot_id: meta.snapshot_id,
+                name: found.items[0].name.clone(),
+                sort_key: None,
+                sort_desc: None,
+                filter_query: Some(target.clone()),
+                filter_kind: None,
+                show_hidden: None,
+            })
+            .expect("locate");
+        assert!(located.index.is_some());
+        // Return: cached previous directory window.
+        let _ = window(home_meta.snapshot_id, None);
+        task1.push(ms(started));
+        engine
+            .explorer_snapshot_close_args(ExplorerSnapshotCloseArgs {
+                snapshot_id: meta.snapshot_id,
+            })
+            .expect("close");
+    }
+
+    // Task 2: switch through 10 visited (cached) directories and back.
+    let mut snapshots = Vec::new();
+    for i in 0..10 {
+        snapshots.push(open_snapshot(
+            &base.join(format!("d{i}")),
+            &format!("task2-{i}"),
+            920_000 + i as u64,
+        ));
+    }
+    let mut task2 = Vec::new();
+    let mut task2_steps = Vec::new();
+    for _ in 0..runs {
+        let started = Instant::now();
+        for meta in snapshots.iter().skip(1).chain(snapshots.iter().take(1)) {
+            let step = Instant::now();
+            let w = window(meta.snapshot_id, None);
+            assert!(!w.items.is_empty());
+            task2_steps.push(ms(step));
+        }
+        task2.push(ms(started));
+    }
+
+    // Task 3: preview-check 5 mixed files, return to the list each time.
+    let mixed = base.join("mixed");
+    let mixed_meta = open_snapshot(&mixed, "task3", 930_000);
+    let listing = window(mixed_meta.snapshot_id, None);
+    let mut files: Vec<String> = listing.items.iter().map(|i| i.name.clone()).collect();
+    files.sort();
+    let mut task3 = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for _ in 0..runs {
+        let started = Instant::now();
+        for name in &files {
+            let uri = uri_from_local_path(&mixed.join(name)).expect("file uri");
+            match engine.doc_open_args(DocOpenArgs {
+                uri: uri.as_str().to_string(),
+                history: OpenHistory {
+                    recent_epoch: 1,
+                    restore_epoch: None,
+                    preview: Some(true),
+                },
+            }) {
+                Ok(doc) => {
+                    let _ = engine.doc_close(doc.doc_id);
+                }
+                Err(err) => failures.push(format!("{name}: {err:?}")),
+            }
+            let _ = window(mixed_meta.snapshot_id, None);
+        }
+        task3.push(ms(started));
+    }
+
+    let report = serde_json::json!({
+        "runs": runs,
+        "task1_locate_return_ms": task1,
+        "task2_switch_10_ms": task2,
+        "task2_step_ms": task2_steps,
+        "task3_mixed_5_ms": task3,
+        "mixed_files": files,
+        "failures": failures,
+        "rss_before_kb": rss_before,
+        "rss_after_kb": rss_kb(),
+    });
+    println!("OV_EXPLORER_TASKS_JSON={report}");
+    let _ = fs::remove_dir_all(&root);
 }

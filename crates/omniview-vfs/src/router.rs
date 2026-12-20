@@ -37,6 +37,14 @@ impl VfsRouter {
         self.provider_for(dir_uri)?.list_dir(dir_uri)
     }
 
+    pub fn lookup_child(
+        &self,
+        dir_uri: &ResourceUri,
+        name: &str,
+    ) -> Result<Option<VfsEntry>, AppError> {
+        self.provider_for(dir_uri)?.lookup_child(dir_uri, name)
+    }
+
     pub fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
         self.provider_for(uri)?.open_read(uri)
     }
@@ -85,6 +93,14 @@ impl VfsAccessor for VfsRouter {
         children: &[DirChild<'_>],
     ) -> Result<Vec<Option<ResourceUri>>, AppError> {
         self.provider_for(dir_uri)?.child_uris(dir_uri, children)
+    }
+
+    fn lookup_child(
+        &self,
+        dir_uri: &ResourceUri,
+        name: &str,
+    ) -> Result<Option<VfsEntry>, AppError> {
+        VfsRouter::lookup_child(self, dir_uri, name)
     }
 
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {

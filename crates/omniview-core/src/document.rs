@@ -10,12 +10,35 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceKind {
     File,
     Directory,
     Volume,
     WebPage,
+}
+
+/// Read-only filesystem attributes of a directory child (EXP-01). `unknown`
+/// is set when the source cannot report attributes reliably; callers must
+/// not treat an unknown cloud/reparse state as safe for automatic reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct DirChildAttrs {
+    pub hidden: bool,
+    pub system: bool,
+    pub reparse: bool,
+    pub cloud_placeholder: bool,
+    pub offline: bool,
+    pub unknown: bool,
+}
+
+impl DirChildAttrs {
+    /// True when automatic content reads must not happen (cloud placeholder,
+    /// offline or unknown state). Metadata display stays allowed.
+    pub fn blocks_auto_read(&self) -> bool {
+        self.cloud_placeholder || self.offline || self.unknown
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +49,10 @@ pub struct VfsEntry {
     pub kind: ResourceKind,
     pub size_bytes: Option<u64>,
     pub modified_at: Option<i64>,
+    #[serde(default)]
+    pub attrs: DirChildAttrs,
+    #[serde(default)]
+    pub is_link: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +76,7 @@ pub struct DirChild<'a> {
     pub is_link: bool,
     pub size_bytes: Option<u64>,
     pub modified_at: Option<i64>,
+    pub attrs: DirChildAttrs,
 }
 
 /// How a directory scan ended.
@@ -57,6 +85,25 @@ pub struct DirScan {
     /// The directory has more children than the scan was allowed to examine, so some were
     /// never visited.
     pub truncated: bool,
+    /// Children examined but not visited (unreadable metadata, non-Unicode
+    /// name, per-entry enumeration error). A scan with `skipped > 0` is a
+    /// partial result: it must never be reported as a complete empty dir.
+    pub skipped: u64,
+    /// Total children examined (visited + skipped), bounded by the budget.
+    pub examined: u64,
+}
+
+impl DirScan {
+    pub fn complete(&self) -> bool {
+        !self.truncated && self.skipped == 0
+    }
+}
+
+/// A plain single child name: no separators, no `.`/`..`, no drive/stream
+/// colon, no NUL. Exact-name lookup accepts only this shape so a lookup can
+/// never escape its parent directory.
+pub fn is_plain_child_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
 }
 
 fn scan_cancelled() -> AppError {
@@ -72,7 +119,11 @@ fn scan_listing(
 ) -> Result<DirScan, AppError> {
     for (examined, entry) in listing.iter().enumerate() {
         if examined == max_children {
-            return Ok(DirScan { truncated: true });
+            return Ok(DirScan {
+                truncated: true,
+                skipped: 0,
+                examined: examined as u64,
+            });
         }
         if examined % 256 == 0 && cancel.is_cancelled() {
             return Err(scan_cancelled());
@@ -80,13 +131,17 @@ fn scan_listing(
         visit(DirChild {
             name: &entry.name,
             kind: entry.kind,
-            // A listing gives every child its identity URI, so nothing is left to work out.
-            is_link: false,
+            is_link: entry.is_link,
             size_bytes: entry.size_bytes,
             modified_at: entry.modified_at,
+            attrs: entry.attrs,
         });
     }
-    Ok(DirScan { truncated: false })
+    Ok(DirScan {
+        truncated: false,
+        skipped: 0,
+        examined: listing.len() as u64,
+    })
 }
 
 /// `child_uris` for a source that can only list: looks the names up in what `list` returns.
@@ -175,6 +230,23 @@ pub trait VfsProvider: Send + Sync {
     ) -> Result<Vec<Option<ResourceUri>>, AppError> {
         Ok(uris_from_listing(self.list_dir(dir_uri)?, children))
     }
+    /// Exact single-child lookup by plain name, constrained to `dir_uri`.
+    /// Unlike a scan this is not subject to scan budgets, so a child beyond
+    /// a truncated scan can still be located. `Ok(None)` means the child
+    /// does not exist; errors mean existence could not be determined.
+    fn lookup_child(
+        &self,
+        dir_uri: &ResourceUri,
+        name: &str,
+    ) -> Result<Option<VfsEntry>, AppError> {
+        if !is_plain_child_name(name) {
+            return Err(AppError::invalid_uri(name));
+        }
+        Ok(self
+            .list_dir(dir_uri)?
+            .into_iter()
+            .find(|entry| entry.name == name))
+    }
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
     /// Opens `uri` only if its canonical location stays inside `base_dir_uri`
     /// (symlink/junction escape check for document-relative resources).
@@ -223,6 +295,23 @@ pub trait VfsAccessor: Send + Sync {
         children: &[DirChild<'_>],
     ) -> Result<Vec<Option<ResourceUri>>, AppError> {
         Ok(uris_from_listing(self.list_dir(dir_uri)?, children))
+    }
+    /// Exact single-child lookup by plain name, constrained to `dir_uri`.
+    /// Unlike a scan this is not subject to scan budgets, so a child beyond
+    /// a truncated scan can still be located. `Ok(None)` means the child
+    /// does not exist; errors mean existence could not be determined.
+    fn lookup_child(
+        &self,
+        dir_uri: &ResourceUri,
+        name: &str,
+    ) -> Result<Option<VfsEntry>, AppError> {
+        if !is_plain_child_name(name) {
+            return Err(AppError::invalid_uri(name));
+        }
+        Ok(self
+            .list_dir(dir_uri)?
+            .into_iter()
+            .find(|entry| entry.name == name))
     }
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
     fn open_read_within(

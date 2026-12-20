@@ -70,7 +70,13 @@
 - **OPEN-03（Explorer 空格预览）**：桌面壳须确认焦点在 Explorer 文件列表而非重命名输入框、搜索框或其他应用；属独立宿主热键策略，不得污染核心层 `shortcut.ts`。
 - **无障碍与多语种**：所有快捷键提示经 `i18next` key 渲染；不硬编码语言判断；RTL 下 `Alt+Left`/`Alt+Right` 物理方向语义需在 `QA-05` 实机复核。
 
-## 6. 验收依据（后续落地时核对）
+## 6. 资源管理器作用域登记（EXP-02，Gate 1 裁定）
+
+- `mode:explorer`：目录视图的键盘作用域。注册键为 `(mode, viewId)`（`registerModeKeyHandler` / `registerViewCommandProvider`），仅活动目录视图消费；分发顺序为保留键 → 编辑框保护 → 活动 mode 处理器 → 查看器 LIFO → 外壳兜底。裸字符仅在非编辑态、非 IME 组合时到达 mode 处理器（键入查找本体归 EXP-07a）。
+- `explorer.previous_location`：`shell` 作用域命令，无默认键位；行为归 EXP-05a，本项只登记。`explorer.open_folder`、`explorer.up` 随 EXP-02 落地（命令面板/文件菜单/首页入口与目录视图命令）。
+- `Ctrl+R` 仍为外壳保留键，按活动视图分发（文档重载 / 目录刷新语义在 EXP-03 起细化）。
+
+## 7. 验收依据（后续落地时核对）
 
 1. IME 组合态下按 `Enter`、`Esc`、字母键不触发任何查看器/外壳命令。
 2. 弹层/右键菜单打开时，按键不穿透到文档窗格；连续按 `Esc` 每次仅关闭最顶层。

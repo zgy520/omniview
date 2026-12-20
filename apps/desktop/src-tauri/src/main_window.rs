@@ -428,8 +428,19 @@ pub(crate) fn present_main_window(app: &AppHandle) {
         )),
         _ => builder,
     };
-    if builder.build().is_err() {
-        eprintln!("omniview: main_window_unavailable");
+    match builder.build() {
+        Ok(window) => {
+            // EXP-06a: volume removal signal (WM_DEVICECHANGE on Windows).
+            #[cfg(windows)]
+            if let Ok(hwnd) = window.hwnd() {
+                crate::locations::install_volume_change_hook(hwnd.0 as isize);
+            }
+            #[cfg(not(windows))]
+            let _ = window;
+        }
+        Err(_) => {
+            eprintln!("omniview: main_window_unavailable");
+        }
     }
 }
 

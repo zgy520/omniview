@@ -1,3 +1,4 @@
+use super::explorer::parse_explorer_thumb_route;
 use super::OmniViewEngine;
 use omniview_core::{AppError, AssetPayload, AssetRangeOutcome, ByteRangeSpec};
 
@@ -71,6 +72,10 @@ impl OmniViewEngine {
         path: &str,
         query: Option<&str>,
     ) -> Option<Result<AssetPayload, AppError>> {
+        // EXP-13 explorer thumbnails: snapshot-constrained, no doc_id.
+        if let Some((snapshot_id, view_index)) = parse_explorer_thumb_route(path) {
+            return Some(self.read_explorer_thumbnail(snapshot_id, view_index));
+        }
         let (expected_kind, doc_id, sub_path) = parse_asset_uri_path(path)?;
         let request_id = extract_request_id(query);
         let res = (|| {

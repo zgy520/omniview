@@ -9,6 +9,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { isPreviewDocId } from '../viewers/ViewerHostModeContext';
 import { useTranslation } from 'react-i18next';
 import { IconChevronLeft, IconChevronRight } from './Icons';
 import { PdfGoToPagePopover } from './pdf/PdfGoToPagePopover';
@@ -1678,7 +1679,8 @@ export function PdfViewer({
     let cancelled = false;
     let timer = 0;
     const dispatchPrefetch = () => {
-      if (cancelled) return;
+      // Preview sessions do no neighbour prefetch (EXP-08a).
+      if (cancelled || isPreviewDocId(tab.doc_id)) return;
       if (isPdfFastScrolling(scrollMotionRef.current, performance.now())) {
         timer = window.setTimeout(dispatchPrefetch, PDF_FAST_SCROLL_SETTLE_MS);
         return;

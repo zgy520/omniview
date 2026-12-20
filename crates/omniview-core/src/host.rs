@@ -78,6 +78,60 @@ pub trait PlatformHost: Send + Sync {
     fn file_object_identity(&self, _file: &std::fs::File) -> Option<ObjectIdentity> {
         None
     }
+
+    /// Optional known locations (home, desktop, downloads, ...) as canonical
+    /// directory URIs (EXP-01). Only locations that exist are returned; the
+    /// shell resolves them at the native boundary so no bare path crosses.
+    fn known_locations(&self) -> Vec<KnownLocation> {
+        Vec::new()
+    }
+
+    /// Optional mounted volumes as canonical directory URIs (EXP-01).
+    fn volumes(&self) -> Vec<VolumeInfo> {
+        Vec::new()
+    }
+
+    /// Monotonic generation bumped when volumes are added/removed
+    /// (EXP-06a authorization signal; Windows `WM_DEVICECHANGE`).
+    /// Hosts without a signal return 0 and callers revalidate on
+    /// focus/refresh instead.
+    fn volume_change_generation(&self) -> u64 {
+        0
+    }
+}
+
+/// Kind of a known location; the label is rendered from the locale
+/// dictionary by kind, never from a host-supplied natural-language string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum KnownLocationKind {
+    Home,
+    Desktop,
+    Documents,
+    Downloads,
+    Pictures,
+    Music,
+    Videos,
+    ThisPc,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct KnownLocation {
+    pub kind: KnownLocationKind,
+    pub uri: String,
+}
+
+/// One mounted volume. `label` is the volume's own name (user data, like a
+/// file name), not UI copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct VolumeInfo {
+    pub uri: String,
+    pub label: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
 }
 
 /// Platform-neutral pixel buffer rendered by headless viewers for native/web shells.

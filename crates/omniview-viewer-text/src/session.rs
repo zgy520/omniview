@@ -4051,6 +4051,8 @@ mod tests {
                     kind: ResourceKind::File,
                     size_bytes: Some(data.len() as u64),
                     modified_at: Some(1),
+                    attrs: Default::default(),
+                    is_link: false,
                 })
             }
             fn list_dir(&self, _dir: &ResourceUri) -> Result<Vec<VfsEntry>, AppError> {

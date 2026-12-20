@@ -167,7 +167,10 @@ export function useExternalChangeMonitor({
   const [notices, setNotices] = useState<Record<number, ExternalChangeNotice>>({});
   const [reloadingDocIds, setReloadingDocIds] = useState<Record<number, boolean>>({});
 
-  const visible = visibleTabs ?? (activeTab ? [activeTab] : []);
+  // Preview sessions never get external-change banners (EXP-08a).
+  const visible = (visibleTabs ?? (activeTab ? [activeTab] : [])).filter(
+    (tab) => !tab.preview,
+  );
   const activeDocIdRef = useRef<number | null>(activeDocId);
   activeDocIdRef.current = activeDocId;
   const visibleTabsRef = useRef<DocOpenResponse[]>(visible);

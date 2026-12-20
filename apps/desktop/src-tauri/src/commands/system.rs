@@ -1,6 +1,7 @@
 use crate::picker_trace::PickerTrace;
 use crate::shell::{
-    launch_external_url, launch_open_with_default_app, launch_reveal_in_file_manager,
+    copy_system_path_to_clipboard, launch_external_url, launch_open_with_default_app,
+    launch_reveal_in_file_manager,
 };
 use crate::state::{
     release_shell_resources, spawn_engine, AppState, EVENT_HANDOFF_COMMITTED, MAIN_WINDOW_LABEL,
@@ -24,6 +25,8 @@ use tauri_plugin_dialog::DialogExt;
 pub(crate) const PICK_FILE_URI_COMMAND: &str = "pick_file_uri";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const PICK_FILE_URIS_COMMAND: &str = "pick_file_uris";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const PICK_DIRECTORY_URI_COMMAND: &str = "pick_directory_uri";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const TAKE_LAUNCH_FILE_URI_COMMAND: &str = "take_launch_file_uri";
 #[cfg(feature = "ipc-contract")]
@@ -197,6 +200,17 @@ pub(crate) struct RevealInFileManagerArgs {
 #[cfg(feature = "ipc-contract")]
 impl RevealInFileManagerArgs {
     pub const COMMAND: &'static str = "reveal_in_file_manager";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct ExplorerCopySystemPathArgs {
+    pub uri: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl ExplorerCopySystemPathArgs {
+    pub const COMMAND: &'static str = "explorer_copy_system_path";
 }
 
 #[cfg(feature = "ipc-contract")]
@@ -400,6 +414,24 @@ pub(crate) async fn pick_file_uris(app: tauri::AppHandle) -> Result<Vec<String>,
     Ok(result)
 }
 
+/// Directory picker (EXP-02): returns the canonical directory URI, never a bare path.
+#[tauri::command]
+pub(crate) async fn pick_directory_uri(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = match app.dialog().file().blocking_pick_folder() {
+            Some(file_path) => Some(
+                file_path
+                    .into_path()
+                    .map_err(|e| AppError::internal(format!("dialog path: {e}")))?,
+            ),
+            None => None,
+        };
+        picked_path_to_uri(picked)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
 /// Returns and consumes the initial file URI passed via CLI / OS "Open with", if any.
 /// Also marks the frontend ready for external-URI events (see `shell`).
 #[tauri::command]
@@ -438,6 +470,15 @@ pub(crate) async fn open_external_url(url: String) -> Result<(), AppError> {
 #[tauri::command]
 pub(crate) async fn reveal_in_file_manager(uri: String) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || launch_reveal_in_file_manager(&uri))
+        .await
+        .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
+/// EXP-14: copies the system path for a canonical URI to the clipboard
+/// inside the host boundary; the bare path never returns to the frontend.
+#[tauri::command]
+pub(crate) async fn explorer_copy_system_path(uri: String) -> Result<(), AppError> {
+    tauri::async_runtime::spawn_blocking(move || copy_system_path_to_clipboard(&uri))
         .await
         .map_err(|e| AppError::internal(format!("task join: {e}")))?
 }
@@ -718,6 +759,7 @@ pub(crate) fn window_update_demand(
     state.engine.apply_session_demand(SessionDemand {
         focused_doc_id: demand.focused_doc_id,
         visible_doc_ids: demand.visible_doc_ids.clone(),
+        preview_doc_ids: None,
     });
     Ok(demand)
 }
@@ -770,6 +812,7 @@ pub(crate) fn window_hide_to_tray(app: tauri::AppHandle) -> Result<bool, AppErro
         state.engine.apply_session_demand(SessionDemand {
             focused_doc_id: demand.focused_doc_id,
             visible_doc_ids: demand.visible_doc_ids,
+            preview_doc_ids: if last { Some(Vec::new()) } else { None },
         });
         if !last {
             return Ok(true);

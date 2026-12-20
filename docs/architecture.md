@@ -139,6 +139,9 @@ pub trait VfsProvider: Send + Sync {
     /// 按数据源的枚举顺序逐个访问子项，不排序也不保留：由调用方决定留下什么，
     /// 因此远大于一次列表上限的目录也能走完。检查满 `max_children` 项即停并报告
     /// `truncated`；可取消。默认实现访问 `list_dir` 的结果（含其上限）。
+    /// EXP-01 局部错误语义：枚举/元数据/非 Unicode 名逐项跳过并计数（`DirScan.skipped/examined`），
+    /// 不整扫失败；`list_dir` 与 `scan_dir` 成员一致（非 Unicode 名两边都跳过）。
+    /// `DirChild.attrs`（隐藏/系统/重解析/云占位/离线/未知）随扫描报告，云占位/未知禁止自动读正文。
     fn scan_dir(&self, dir_uri: &ResourceUri, max_children: usize, cancel: &CancelToken,
         visit: &mut dyn FnMut(DirChild<'_>)) -> Result<DirScan, AppError> { /* 默认实现 */ }
     /// 为扫描报告过的子项给出身份 URI（与 `stat` / `list_dir` 给出的一致），按传入顺序返回。
@@ -146,6 +149,10 @@ pub trait VfsProvider: Send + Sync {
     /// 仍得到它原来的 URI；数据源无法命名的子项返回 `None`。默认实现在 `list_dir` 结果里按名查找。
     fn child_uris(&self, dir_uri: &ResourceUri, children: &[DirChild<'_>])
         -> Result<Vec<Option<ResourceUri>>, AppError> { /* 默认实现 */ }
+    /// 受父目录约束的精确名称单项查询（EXP-01）：只接受平名，不受扫描预算限制；
+    /// `Ok(None)` = 不存在，错误 = 无法确定。本地适配器直接定位子项。
+    fn lookup_child(&self, dir_uri: &ResourceUri, name: &str)
+        -> Result<Option<VfsEntry>, AppError> { /* 默认实现 */ }
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
     /// 仅当 uri 的规范位置仍在 base_dir_uri 之内时打开（防符号链接/联接点逃逸，供文档相对资源使用）；
     /// 无文件系统边界的 Provider 默认退化为 open_read
@@ -165,6 +172,10 @@ pub trait VfsAccessor: Send + Sync {
         visit: &mut dyn FnMut(DirChild<'_>)) -> Result<DirScan, AppError> { /* 默认实现 */ }
     fn child_uris(&self, dir_uri: &ResourceUri, children: &[DirChild<'_>])
         -> Result<Vec<Option<ResourceUri>>, AppError> { /* 默认实现 */ }
+    /// 受父目录约束的精确名称单项查询（EXP-01）：只接受平名，不受扫描预算限制；
+    /// `Ok(None)` = 不存在，错误 = 无法确定。本地适配器直接定位子项。
+    fn lookup_child(&self, dir_uri: &ResourceUri, name: &str)
+        -> Result<Option<VfsEntry>, AppError> { /* 默认实现 */ }
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
     fn open_read_within(&self, _base_dir_uri: &ResourceUri, uri: &ResourceUri)
         -> Result<Box<dyn ResourceHandle>, AppError> { self.open_read(uri) }

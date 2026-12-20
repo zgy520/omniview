@@ -1,0 +1,135 @@
+import { safeDecodeURIComponent } from '../../utils/resourceUri';
+
+/**
+ * Directory URI helpers for the resource explorer (EXP-02). Only canonical
+ * URIs ever live in frontend state; these helpers classify and navigate them
+ * without materializing bare OS paths.
+ */
+
+/** True for canonical directory URIs: file/disk scheme with a trailing slash. */
+export function isDirectoryUri(uri: string): boolean {
+  const lower = uri.toLowerCase();
+  if (!lower.startsWith('file:') && !lower.startsWith('disk:')) return false;
+  const path = uri.split(/[?#]/)[0];
+  return path.endsWith('/');
+}
+
+/** Splits an incoming URI batch into directories and documents (three-entry routing). */
+export function partitionDirectoryUris(uris: readonly string[]): {
+  directories: string[];
+  documents: string[];
+} {
+  const directories: string[] = [];
+  const documents: string[] = [];
+  for (const uri of uris) {
+    if (isDirectoryUri(uri)) directories.push(uri);
+    else documents.push(uri);
+  }
+  return { directories, documents };
+}
+
+/** Display name of a directory URI (last segment), '' at a root. */
+export function directoryDisplayName(uri: string): string {
+  if (uri === 'disk://volumes/') return '';
+  const trimmed = uri.replace(/\/+$/, '');
+  const seg = trimmed.slice(trimmed.lastIndexOf('/') + 1);
+  return safeDecodeURIComponent(seg);
+}
+
+/**
+ * Logical parent directory URI, mirroring core `parent_directory`:
+ * null at `file:///`, a drive root, a UNC share root, and `disk://volumes/`.
+ */
+export function parentDirectoryUri(uri: string): string | null {
+  if (uri === 'disk://volumes/' || uri === 'file:///') return null;
+  const trimmed = uri.replace(/\/+$/, '');
+  const schemeEnd = trimmed.indexOf('://');
+  if (schemeEnd < 0) return null;
+  const rest = trimmed.slice(schemeEnd + 3); // after ://
+  const segments = rest.split('/').filter((s) => s.length > 0);
+  // file:///D:/docs -> rest=/D:/docs, segments=[D:, docs]; parent is the drive root.
+  // file://server/share/dir -> segments=[server, share, dir]; share root has no parent.
+  const isUnc = !rest.startsWith('/');
+  const minSegments = isUnc ? 2 : 1;
+  if (segments.length <= minSegments) return null;
+  const parentSegments = segments.slice(0, -1);
+  const prefix = trimmed.slice(0, schemeEnd + 3);
+  return isUnc
+    ? `${prefix}${parentSegments.join('/')}/`
+    : `${prefix}/${parentSegments.join('/')}/`;
+}
+
+export interface BreadcrumbSegment {
+  label: string;
+  uri: string;
+}
+
+/** Clickable breadcrumb chain for a directory URI (address text input is not offered). */
+export function breadcrumbSegments(uri: string): BreadcrumbSegment[] {
+  if (uri === 'disk://volumes/') return [];
+  const chain: BreadcrumbSegment[] = [];
+  let current: string | null = uri;
+  while (current) {
+    chain.unshift({ label: directoryDisplayName(current), uri: current });
+    current = parentDirectoryUri(current);
+  }
+  return chain.filter((seg) => seg.label.length > 0);
+}
+
+/** Parent directory URI of a file URI (for explorer.locate), or null. */
+export function parentOfFileUri(uri: string): string | null {
+  const path = uri.split(/[?#]/)[0];
+  if (isDirectoryUri(path)) return parentDirectoryUri(path);
+  const slash = path.lastIndexOf('/');
+  if (slash < 0) return null;
+  const parent = `${path.slice(0, slash + 1)}`;
+  return isDirectoryUri(parent) ? parent : null;
+}
+
+/** Last segment name of a file URI, decoded (position key for locate). */
+export function fileDisplayName(uri: string): string {
+  const path = uri.split(/[?#]/)[0].replace(/\/+$/, '');
+  return safeDecodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
+}
+
+/** Canonical comparison key: strips query/hash, normalizes trailing slash,
+ *  and lowercases scheme + Windows drive letter (`file:///D:/` == `file:///d:/`). */
+export function normalizeDirectoryKey(uri: string): string {
+  const path = uri.split(/[?#]/)[0];
+  if (!path) return '';
+  const withSlash = path.endsWith('/') ? path : `${path}/`;
+  const schemeEnd = withSlash.indexOf('://');
+  if (schemeEnd < 0) return withSlash;
+  const scheme = withSlash.slice(0, schemeEnd).toLowerCase();
+  const rest = withSlash.slice(schemeEnd + 3);
+  const normalizedRest = rest.replace(/^\/([A-Za-z]:\/)/, (_, drive: string) => `/${drive.toLowerCase()}`);
+  return `${scheme}://${normalizedRest}`;
+}
+
+export function sameDirectoryUri(a: string, b: string): boolean {
+  const ka = normalizeDirectoryKey(a);
+  const kb = normalizeDirectoryKey(b);
+  return ka !== '' && ka === kb;
+}
+
+export function isAncestorDirectoryUri(ancestor: string, target: string): boolean {
+  const ka = normalizeDirectoryKey(ancestor);
+  const kt = normalizeDirectoryKey(target);
+  if (!ka || !kt || ka === 'disk://volumes/' || ka === kt) return false;
+  return kt.startsWith(ka);
+}
+
+/**
+ * Tab label with parent disambiguation (EXP-05): when another open
+ * directory shares the display name, prefix the parent segment.
+ */
+export function directoryTabLabel(uri: string, allUris: readonly string[]): string {
+  const name = directoryDisplayName(uri);
+  const clash = allUris.some(
+    (other) => other !== uri && directoryDisplayName(other) === name && name !== '',
+  );
+  if (!clash) return name;
+  const parent = parentDirectoryUri(uri);
+  const parentName = parent ? directoryDisplayName(parent) : '';
+  return parentName ? `${parentName} / ${name}` : name;
+}

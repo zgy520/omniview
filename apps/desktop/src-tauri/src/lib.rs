@@ -7,6 +7,7 @@ mod host;
 mod hotkey;
 #[cfg(feature = "ipc-contract")]
 pub mod ipc_contract;
+mod locations;
 mod main_window;
 mod picker_trace;
 mod print;
@@ -122,6 +123,7 @@ pub fn run() {
                     state.engine.apply_session_demand(omniview_engine::SessionDemand {
                         focused_doc_id: demand.focused_doc_id,
                         visible_doc_ids: demand.visible_doc_ids,
+                        preview_doc_ids: None,
                     });
                 }
             }
@@ -160,6 +162,7 @@ pub fn run() {
                         .apply_session_demand(omniview_engine::SessionDemand {
                             focused_doc_id: demand.focused_doc_id,
                             visible_doc_ids: demand.visible_doc_ids,
+                            preview_doc_ids: None,
                         });
                 }
             }
@@ -187,7 +190,7 @@ pub fn run() {
                 tauri::DragDropEvent::Drop { paths, .. } => {
                     let _ = window.emit_to(window.label(), EVENT_DRAG_STATE, false);
                     for path in paths {
-                        if path.is_file() {
+                        if path.is_file() || path.is_dir() {
                             if let Ok(uri) = uri_from_local_path(path) {
                                 if queue_external_uri(uri.as_str().to_string()) {
                                     let _ = window.emit_to(window.label(), EVENT_OPEN_EXTERNAL_URI, uri.as_str());
@@ -331,6 +334,18 @@ pub fn run() {
             commands::doc::doc_delete_bookmark,
             commands::doc::doc_clear_bookmarks,
             commands::doc::request_cancel,
+            commands::explorer::explorer_locations,
+            commands::explorer::explorer_snapshot_open,
+            commands::explorer::explorer_snapshot_window,
+            commands::explorer::explorer_snapshot_close,
+            commands::explorer::explorer_snapshot_continue,
+            commands::explorer::explorer_snapshot_resolve,
+            commands::explorer::explorer_snapshot_locate,
+            commands::explorer::explorer_snapshot_revalidate,
+            commands::explorer::explorer_lookup,
+            commands::explorer::explorer_search_start,
+            commands::explorer::explorer_search_step,
+            commands::explorer::explorer_search_cancel,
             commands::text::text_save_excerpt_file,
             commands::pdf::pdf_save_attachment,
             commands::pdf::pdf_open_attachment,
@@ -345,10 +360,12 @@ pub fn run() {
             commands::system::ad_slot_config,
             commands::system::pick_file_uri,
             commands::system::pick_file_uris,
+            commands::system::pick_directory_uri,
             commands::system::take_launch_file_uri,
             commands::system::take_launch_file_uris,
             commands::system::open_external_url,
             commands::system::reveal_in_file_manager,
+            commands::system::explorer_copy_system_path,
             commands::system::open_with_default_app,
             commands::system::window_minimize,
             commands::system::window_toggle_maximize,

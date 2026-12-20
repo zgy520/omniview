@@ -1,0 +1,294 @@
+import { useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { ExplorerLocations } from '../../generated/core';
+import {
+  IconChevronRight,
+  IconClose,
+  IconDesktop,
+  IconDownload,
+  IconFileText,
+  IconFolderFilled,
+  IconHardDrive,
+  IconHome,
+  IconImage,
+  IconMonitor,
+  IconMusic,
+  IconStar,
+  IconVideo,
+} from '../Icons';
+import {
+  directoryDisplayName,
+  isAncestorDirectoryUri,
+  parentDirectoryUri,
+  sameDirectoryUri,
+} from './directoryUri';
+import { formatSize } from './formatters';
+import { getQuickAccess, togglePinned, updateQuickAccess } from './quickAccess';
+
+interface QuickAccessState {
+  pinned: string[];
+  recent: { uri: string }[];
+}
+
+export interface TreeNodeOptions {
+  icon?: ReactNode;
+  badge?: string;
+  subtitleBar?: ReactNode;
+  expandable?: boolean;
+  tooltip?: string;
+}
+
+export interface ExplorerSidebarProps {
+  uri: string;
+  locale: string;
+  width: number;
+  quickAccess: QuickAccessState;
+  locations: ExplorerLocations;
+  onNavigate: (uri: string) => void;
+  renderTreeNode: (
+    nodeUri: string,
+    label: string,
+    depth: number,
+    options?: TreeNodeOptions,
+  ) => ReactNode;
+}
+
+type SectionKey = 'quick' | 'locations' | 'volumes' | 'recent';
+
+function locationIcon(kind: string): ReactNode {
+  switch (kind) {
+    case 'home':
+      return <IconHome size={13} className="shrink-0" />;
+    case 'desktop':
+      return <IconDesktop size={13} className="shrink-0" />;
+    case 'documents':
+      return <IconFileText size={13} className="shrink-0" />;
+    case 'downloads':
+      return <IconDownload size={13} className="shrink-0" />;
+    case 'pictures':
+      return <IconImage size={13} className="shrink-0" />;
+    case 'music':
+      return <IconMusic size={13} className="shrink-0" />;
+    case 'videos':
+      return <IconVideo size={13} className="shrink-0" />;
+    case 'this_pc':
+      return <IconMonitor size={13} className="shrink-0" />;
+    default:
+      return <IconFolderFilled size={13} className="shrink-0" />;
+  }
+}
+
+export function ExplorerSidebar({
+  uri,
+  locale,
+  width,
+  quickAccess,
+  locations,
+  onNavigate,
+  renderTreeNode,
+}: ExplorerSidebarProps) {
+  const { t } = useTranslation('common');
+  const [collapsed, setCollapsed] = useState<Record<SectionKey, boolean>>({
+    quick: false,
+    locations: false,
+    volumes: false,
+    recent: false,
+  });
+  const toggleSection = (key: SectionKey) =>
+    setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  // Deduplicate recent entries against current dir, pinned, known locations, and volumes.
+  const listedUris = [
+    uri,
+    ...quickAccess.pinned,
+    ...locations.locations.map((loc) => loc.uri),
+    ...locations.volumes.map((vol) => vol.uri),
+  ];
+  const recentFiltered: { uri: string }[] = [];
+  for (const recent of quickAccess.recent) {
+    if (recentFiltered.length >= 8) break;
+    if (listedUris.some((u) => sameDirectoryUri(u, recent.uri))) continue;
+    if (recentFiltered.some((u) => sameDirectoryUri(u.uri, recent.uri))) continue;
+    recentFiltered.push(recent);
+  }
+
+  const renderSectionHeader = (key: SectionKey, label: string, count: number) => {
+    const isCollapsed = collapsed[key];
+    return (
+      <button
+        type="button"
+        aria-expanded={!isCollapsed}
+        data-testid={`explorer-section-toggle-${key}`}
+        onClick={() => toggleSection(key)}
+        className="ov-explorer-nav-section"
+      >
+        <IconChevronRight
+          size={10}
+          className={`ov-dir-glyph shrink-0 transition-transform duration-150 ${
+            isCollapsed ? '' : 'rotate-90'
+          }`}
+        />
+        <span className="min-w-0 flex-1 truncate text-start">{label}</span>
+        {isCollapsed && (
+          <span className="ov-num shrink-0 rounded-full bg-[var(--ov-surface)] px-1.5 py-0 text-[10px] font-medium normal-case tracking-normal text-[var(--ov-muted)]">
+            {count}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  return (
+    <nav
+      aria-label={t('explorer.locations')}
+      style={{ width }}
+      className="ov-explorer-sidebar flex shrink-0 flex-col overflow-y-auto px-2 py-2 text-xs select-none"
+    >
+      {quickAccess.pinned.length > 0 && (
+        <div className="flex min-w-0 flex-col gap-0.5 pb-1.5">
+          {renderSectionHeader('quick', t('explorer.quick_access'), quickAccess.pinned.length)}
+          {!collapsed.quick &&
+            quickAccess.pinned.map((pinnedUri) => {
+              const active = sameDirectoryUri(pinnedUri, uri);
+              const ancestor = isAncestorDirectoryUri(pinnedUri, uri);
+              const displayName = directoryDisplayName(pinnedUri) || pinnedUri;
+              return (
+                <div
+                  key={pinnedUri}
+                  data-active={active || undefined}
+                  data-ancestor={ancestor || undefined}
+                  className="ov-explorer-nav-item group flex min-w-0 items-center gap-1"
+                >
+                  <button
+                    type="button"
+                    title={displayName}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => onNavigate(pinnedUri)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2 py-1 text-start"
+                  >
+                    <IconStar
+                      size={12}
+                      className={`shrink-0 ${active ? 'text-[var(--ov-log-info)]' : 'text-amber-500'}`}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{displayName}</span>
+                    {ancestor && !active && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ov-log-info)]"
+                      />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('explorer.unpin_directory')}
+                    title={t('explorer.unpin_directory')}
+                    onClick={() => updateQuickAccess(togglePinned(getQuickAccess(), pinnedUri))}
+                    className="me-1 shrink-0 cursor-pointer rounded p-0.5 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
+                  >
+                    <IconClose size={10} />
+                  </button>
+                </div>
+              );
+            })}
+        </div>
+      )}
+
+      <div
+        className={`flex min-w-0 flex-col gap-0.5 pb-1.5 ${
+          quickAccess.pinned.length > 0 ? 'mt-1.5 border-t border-[var(--ov-border-subtle)] pt-1.5' : ''
+        }`}
+      >
+        {renderSectionHeader('locations', t('explorer.locations'), locations.locations.length)}
+        {!collapsed.locations &&
+          locations.locations.map((loc) =>
+            renderTreeNode(loc.uri, t(`explorer.location_${loc.kind}`), 0, {
+              icon: locationIcon(loc.kind),
+              expandable: loc.kind !== 'this_pc',
+            }),
+          )}
+      </div>
+
+      {locations.volumes.length > 0 && (
+        <div className="mt-1.5 flex min-w-0 flex-col gap-0.5 border-t border-[var(--ov-border-subtle)] pt-1.5 pb-1.5">
+          {renderSectionHeader('volumes', t('explorer.volumes'), locations.volumes.length)}
+          {!collapsed.volumes &&
+            locations.volumes.map((vol) => {
+              const driveToken = directoryDisplayName(vol.uri);
+              const hasSeparateLabel = Boolean(vol.label && vol.label !== driveToken);
+              const label = vol.label || driveToken || vol.uri;
+              const badge = hasSeparateLabel && driveToken ? driveToken : undefined;
+              const hasUsage =
+                vol.total_bytes !== null &&
+                vol.total_bytes > 0 &&
+                vol.free_bytes !== null &&
+                vol.free_bytes >= 0;
+              const usedRatio = hasUsage
+                ? Math.max(0, Math.min(1, (vol.total_bytes! - vol.free_bytes!) / vol.total_bytes!))
+                : 0;
+              const tooltip = hasUsage
+                ? `${label}${badge ? ` (${badge})` : ''} — ${formatSize(vol.free_bytes, locale)} / ${formatSize(vol.total_bytes, locale)}`
+                : badge
+                  ? `${label} (${badge})`
+                  : label;
+              return renderTreeNode(vol.uri, label, 0, {
+                icon: <IconHardDrive size={13} className="shrink-0" />,
+                badge,
+                tooltip,
+                subtitleBar: hasUsage ? (
+                  <div className="ov-explorer-vol-bar mt-1" aria-hidden="true">
+                    <div
+                      className="ov-explorer-vol-fill"
+                      data-warn={usedRatio >= 0.9 || undefined}
+                      style={{ width: `${Math.round(usedRatio * 100)}%` }}
+                    />
+                  </div>
+                ) : undefined,
+              });
+            })}
+        </div>
+      )}
+
+      {recentFiltered.length > 0 && (
+        <div className="mt-1.5 flex min-w-0 flex-col gap-0.5 border-t border-[var(--ov-border-subtle)] pt-1.5">
+          {renderSectionHeader('recent', t('explorer.recent_locations'), recentFiltered.length)}
+          {!collapsed.recent &&
+            recentFiltered.map((recent) => {
+              const displayName = directoryDisplayName(recent.uri) || recent.uri;
+              const parentUri = parentDirectoryUri(recent.uri);
+              const parentHint = parentUri ? directoryDisplayName(parentUri) : '';
+              return (
+                <div
+                  key={recent.uri}
+                  className="ov-explorer-nav-item group flex min-w-0 items-center gap-1"
+                >
+                  <button
+                    type="button"
+                    title={parentHint ? `${displayName} — ${parentHint}` : displayName}
+                    onClick={() => onNavigate(recent.uri)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2 py-1 text-start text-[var(--ov-fg)]/85"
+                  >
+                    <IconFolderFilled size={12} className="text-[var(--ov-muted)]" />
+                    <span className="min-w-0 flex-1 truncate">{displayName}</span>
+                    {parentHint && (
+                      <span className="shrink-0 rounded bg-[var(--ov-surface)] px-1 py-0 text-[9.5px] font-mono text-[var(--ov-muted)]">
+                        {parentHint}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('explorer.pin_directory')}
+                    title={t('explorer.pin_directory')}
+                    onClick={() => updateQuickAccess(togglePinned(getQuickAccess(), recent.uri))}
+                    className="me-1 shrink-0 cursor-pointer rounded p-0.5 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-amber-500 focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
+                  >
+                    <IconStar size={11} />
+                  </button>
+                </div>
+              );
+            })}
+        </div>
+      )}
+    </nav>
+  );
+}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isPreviewDocId } from '../viewers/ViewerHostModeContext';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
@@ -306,7 +307,8 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   // Background prefetch of the next slide after a short settle delay so rapid stepping skips
   // intermediate pages while normal forward reading hits the cache instantaneously.
   useEffect(() => {
-    if (!info || info.kind !== 'pptx' || slideError) return;
+    // Preview sessions do no neighbour prefetch (EXP-08a).
+    if (!info || info.kind !== 'pptx' || slideError || isPreviewDocId(tab.doc_id)) return;
     if (!activeSlide || activeSlide.slide_index !== slideIndex) return;
     const nextIdx = slideIndex + 1;
     if (nextIdx >= info.slide_count) return;

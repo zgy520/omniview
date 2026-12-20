@@ -54,6 +54,11 @@ impl PlatformHost for MockHost {
     }
 }
 
+pub(crate) struct NullSink;
+impl EventSink for NullSink {
+    fn emit(&self, _event: EngineEvent) {}
+}
+
 struct CaptureSink {
     events: Mutex<Vec<EngineEvent>>,
 }
@@ -195,7 +200,7 @@ impl DocumentSession for MockSession {
     }
 }
 
-struct MockProvider;
+pub(crate) struct MockProvider;
 
 impl DocumentProvider for MockProvider {
     fn id(&self) -> &'static str {
@@ -1370,6 +1375,7 @@ fn session_demand_protects_all_visible_docs_under_moderate_pressure_and_cancels_
     engine.apply_session_demand(SessionDemand {
         focused_doc_id: Some(da.doc_id),
         visible_doc_ids: vec![da.doc_id, db.doc_id],
+        preview_doc_ids: None,
     });
     assert_eq!(engine.active_doc_id(), Some(da.doc_id));
     assert_eq!(engine.visible_doc_ids(), vec![da.doc_id, db.doc_id]);
@@ -1432,6 +1438,7 @@ fn session_demand_protects_all_visible_docs_under_moderate_pressure_and_cancels_
     engine.apply_session_demand(SessionDemand {
         focused_doc_id: Some(db.doc_id),
         visible_doc_ids: vec![da.doc_id, da.doc_id, u64::MAX],
+        preview_doc_ids: None,
     });
     assert_eq!(engine.visible_doc_ids(), vec![db.doc_id, da.doc_id]);
     assert_eq!(engine.scheduler.queued_len(), queued);
@@ -1444,6 +1451,7 @@ fn session_demand_protects_all_visible_docs_under_moderate_pressure_and_cancels_
     engine.apply_session_demand(SessionDemand {
         focused_doc_id: Some(da.doc_id),
         visible_doc_ids: vec![da.doc_id],
+        preview_doc_ids: None,
     });
     assert_eq!(engine.scheduler.queued_len(), queued - 1);
     {
@@ -1466,10 +1474,63 @@ fn session_demand_protects_all_visible_docs_under_moderate_pressure_and_cancels_
     engine.apply_session_demand(SessionDemand {
         focused_doc_id: Some(da.doc_id),
         visible_doc_ids: vec![da.doc_id, db.doc_id],
+        preview_doc_ids: None,
     });
     assert_eq!(engine.active_doc_id(), None);
     assert_eq!(engine.visible_doc_ids(), vec![db.doc_id]);
     assert!(!engine.visible_doc_ids().contains(&da.doc_id));
+
+    // EXP-08 preview demand tier: a visible preview is shielded from
+    // Moderate trims, leaving preview demand trims it, and formal
+    // demand/MRU is never disturbed by the preview.
+    let preview = engine
+        .doc_open_args(crate::engine::DocOpenArgs {
+            uri: files[0].as_str().to_string(),
+            history: crate::engine::ipc::OpenHistory {
+                recent_epoch: 1,
+                restore_epoch: None,
+                preview: Some(true),
+            },
+        })
+        .unwrap();
+    engine.apply_session_demand(SessionDemand {
+        focused_doc_id: Some(db.doc_id),
+        visible_doc_ids: vec![db.doc_id],
+        preview_doc_ids: Some(vec![preview.doc_id]),
+    });
+    assert_eq!(engine.preview_doc_ids(), vec![preview.doc_id]);
+    assert_eq!(engine.visible_doc_ids(), vec![db.doc_id]);
+    // Formal-only demand report keeps preview demand (None semantics).
+    engine.apply_session_demand(SessionDemand {
+        focused_doc_id: Some(db.doc_id),
+        visible_doc_ids: vec![db.doc_id],
+        preview_doc_ids: None,
+    });
+    assert_eq!(engine.preview_doc_ids(), vec![preview.doc_id]);
+    trims.lock().unwrap().clear();
+    engine.trim_memory_level(MemoryPressure::Moderate);
+    assert!(
+        !trims
+            .lock()
+            .unwrap()
+            .contains(&("a.mock".to_string(), MemoryPressure::Moderate)),
+        "visible preview must be shielded from Moderate trim"
+    );
+    trims.lock().unwrap().clear();
+    engine.apply_session_demand(SessionDemand {
+        focused_doc_id: Some(db.doc_id),
+        visible_doc_ids: vec![db.doc_id],
+        preview_doc_ids: Some(vec![]),
+    });
+    assert!(engine.preview_doc_ids().is_empty());
+    assert!(
+        trims
+            .lock()
+            .unwrap()
+            .contains(&("a.mock".to_string(), MemoryPressure::BackgroundDoc)),
+        "preview leaving demand must be trimmed"
+    );
+    engine.doc_close(preview.doc_id).unwrap();
 
     drop(engine);
     let _ = fs::remove_dir_all(&root);
