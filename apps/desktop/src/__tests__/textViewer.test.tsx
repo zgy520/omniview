@@ -1329,4 +1329,39 @@ describe('TextViewer component', () => {
       { timeout: 600 },
     );
   });
+
+  it('TXT-06: closing while initial text info is pending swallows the late unknown_doc_id rejection', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    let rejectInfo!: (reason?: unknown) => void;
+    const infoSpy = vi.spyOn(engineClient, 'textGetInfo').mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectInfo = reject;
+      }),
+    );
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(docClient, 'requestCancel').mockResolvedValue();
+    const closedTab: DocOpenResponse = {
+      ...baseTab,
+      doc_id: 77,
+      uri: 'file:///D:/closed-during-init.txt',
+      metadata: { title: 'closed-during-init.txt', mime_or_ext: 'txt', size_bytes: 128 },
+    };
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={closedTab} />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(infoSpy).toHaveBeenCalledWith(77));
+    view.unmount();
+    rejectInfo({
+      code: 'INTERNAL_ERROR',
+      params: { detail: 'unknown doc_id 77' },
+      recoverable: false,
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  });
 });

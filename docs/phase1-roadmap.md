@@ -407,6 +407,19 @@
 | QA-05 | P1 / 中 | 待验证 | **桌面兼容复核**。Windows 10/11、WebView2 版本、七语和 RTL、键盘/触摸、讲述人及高对比度；就现有桌面能力核对 macOS/Linux WebKit 的滚动、焦点、字体、iframe 与打印差异。 | — |
 | QA-06 | P0 / 中 | 待验证 | **跨格式回归与发布体积**。五类文档的打开、首屏、搜索、取消、恢复和峰值均和基线比较；检查格式关联、PDFium 随包可用、托盘、离线权益、隐私和赞助位折叠。 | QA-05 |
 | QA-07 | P0 / 小 | 待验证 | **阶段验收**。按下方硬指标复测，逐项确认本表已验收或用户明确裁定不纳入；列出未达标项及取舍。未验证不能写通过；由用户确认本阶段完成。 | QA-06、BOOT-02、BOOT-03、QA-02、QA-04 |
+| TXT-06 | P2 / 小 | 已完成（用户验收通过） | **关闭标签时的未捕获 Promise 拒绝**。真实 WebView2 E2E 复现 `Uncaught (in promise)`，载荷 `code=INTERNAL_ERROR, detail="unknown doc_id {id}", recoverable=false`。两处迟到调用已收敛：① `TextViewer.tsx` 的 `initDoc()` 对 `textGetInfo`/首次 `textReadViewport` 在关闭后的拒绝补捕获（源码栈实证）；② `readingProgress.ts` 的 `carryReadingProgress()` 吞掉 `docSaveReadingState` 的非致命迟到，真实写失败仍重抛保持重试；共用 `closedDocumentError.ts` 判定。新增 `readingProgress.test.ts` 2 项、`textViewer.test.tsx` 1 项回归。前端 108 文件 979 项通过；真实 WebView2 简单路径 10 次、工作区路径 15 次 `Runtime.exceptionThrown` 均 0。 | TXT-03 |
+
+<a id="e2e-defect"></a>
+### E2E 缺陷与复核结论（2026-12-20 · 真实 Release WebView2）
+
+基线 `26ca7be`，隔离 QA 标识 `com.omniview.e2e.cdp.qa`，Windows 11 22631、WebView2 159.0.4402.55，生产源码零改动（CDP 由独立 worktree 注入一行 `additional_browser_args`）。真实 UI 旅程覆盖：PDF（翻页/搜索/缩放/总览/属性）、文本/GB18030、JSON 树、CSV 表格筛选、Markdown MathML+清洗、图片（旋转/EXIF/动画/损坏恢复）、EPUB（章节/搜索/竖排 Ruby/恶意清洗）、DOCX、XLSX Canvas、PPTX 演示、跨文档双栏、Home/4 主题/7 语种/窄窗、键盘焦点、重启恢复。**0 布局溢出、0 外联网络请求、0 console 错误**；仅发现下列 1 项缺陷与 1 项待复核。
+
+| 项 | 结论 | 证据/复现 |
+| --- | --- | --- |
+| TXT-06 未捕获 Promise | P2，已完成（用户验收通过） | 关闭文本标签时迟到的 `initDoc` 信息/视口读取与阅读进度保存未吞错；已在 `TextViewer.tsx` + `readingProgress.ts` 收敛，详见上方 TXT-06 行 |
+| PDF 重启锚点页码 | 待人工复核 | 自动化预置第 2 页，重启后落第 3 页（连续滚动下锚点口径待实机确认），非阻断 |
+| 测试基础设施 | 记录，不阻塞交付 | 当前 WRY 动态 WebView 覆盖 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`，现有 `tests/bench` CDP 入口失效；后续需经审批在 QA 构建固化调试参数或提供非提权环境 |
+| 恶意 EPUB 夹具 | 非产品缺陷 | `malicious_xss.epub` 自身 `href="x"` 触发一次 404，清洗后无脚本/外联，属夹具缺失资源 |
 
 <a id="qa-02"></a>
 ### QA-02 · 500 页 PDF 渲染与资源占用（2026-12-19）

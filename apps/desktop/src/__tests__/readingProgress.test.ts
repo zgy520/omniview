@@ -34,6 +34,26 @@ describe('workspace reading progress', () => {
     expect(newer.actionSeq).toBeGreaterThan(older.actionSeq);
   });
 
+  it('swallows a late unknown_doc_id save after close without an unhandled rejection', async () => {
+    const closed = {
+      code: 'INTERNAL_ERROR',
+      params: { detail: 'unknown doc_id 22' },
+      recoverable: false,
+    };
+    const save = vi.spyOn(engineClient, 'docSaveReadingState').mockRejectedValue(closed);
+    const view = createReadingProgress(22);
+    view.accept();
+    await expect(view.save(view.current(), spot(7))).resolves.toBeUndefined();
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('still rejects on a real write failure so the retry path stays intact', async () => {
+    vi.spyOn(engineClient, 'docSaveReadingState').mockRejectedValue(new Error('disk_full'));
+    const view = createReadingProgress(23);
+    view.accept();
+    await expect(view.save(view.current(), spot(9))).rejects.toThrow('disk_full');
+  });
+
   it('keeps the last successful action across a failed navigation, retry, layout and reload', async () => {
     const save = vi.spyOn(engineClient, 'docSaveReadingState').mockRejectedValueOnce(new Error()).mockResolvedValue();
     const view = createReadingProgress(3);

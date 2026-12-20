@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { engineClient } from '../services/engineClient';
 import type { AnchorCoordinate } from '../types/core';
+import { isClosedDocumentError } from './closedDocumentError';
 
 // One allocator per workspace, never per document: two different URIs may later merge.
 let sequence = 0;
@@ -24,14 +25,25 @@ type Snapshot = {
 // Reload can carry a previously committed reading intent, but never creates one.
 const orders = new WeakMap<object, { actionSeq: number; snapshot: Snapshot }>();
 
+/**
+ * A reading-state save that lands after its document has been closed is a non-fatal
+ * "late write": the binding is gone, so there is nothing to update. Absorb that case so
+ * closing a tab never surfaces an unhandled promise rejection; real write failures still
+ * reject and keep the retry path in `save()`.
+ */
 export async function carryReadingProgress(docId: number, state: object): Promise<void> {
   const saved = orders.get(state);
   if (!saved) return;
   const { snapshot, actionSeq } = saved;
   const writeEpoch = await currentEpoch();
-  await engineClient.docSaveReadingState(docId, snapshot.anchor, snapshot.zoom, snapshot.state, {
-    writeEpoch, actionSeq,
-  });
+  try {
+    await engineClient.docSaveReadingState(docId, snapshot.anchor, snapshot.zoom, snapshot.state, {
+      writeEpoch, actionSeq,
+    });
+  } catch (error) {
+    if (isClosedDocumentError(error, docId)) return;
+    throw error;
+  }
 }
 
 /** A renderer owns only its binding. A pending navigation isn't a successful action. */
