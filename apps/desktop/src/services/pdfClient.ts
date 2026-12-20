@@ -13,6 +13,7 @@ import type {
   PdfSearchMatch,
   PdfSearchMatchRect,
   PdfSearchResponse,
+  PdfSignatureInfo,
   PdfTextSpan,
 } from '../types/pdf';
 import { invokeDesktopCommand, invokeDocumentAction } from './contractClient';
@@ -157,6 +158,14 @@ export const pdfClient = {
       null,
       requestId,
     );
+  },
+
+  async pdfGetSignatures(
+    docId: number,
+    requestId: number,
+  ): Promise<PdfSignatureInfo | null> {
+    if (!isTauriRuntime()) return null;
+    return invokeDocumentAction(docId, 'pdf.get_signatures', null, requestId);
   },
 
   async pdfSaveAttachment(docId: number, index: number): Promise<boolean> {

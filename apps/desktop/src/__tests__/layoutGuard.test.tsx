@@ -1466,6 +1466,26 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         }}
         currentPageMetric={{ page_index: 0, width_pt: 595, height_pt: 842, label: '1' }}
         fileSizeBytes={123456}
+        signatures={{
+          signatures: [
+            {
+              index: 0,
+              signer_name: LONG_VALUE,
+              signing_time: "D:20261220120000+08'00'",
+              reason: LONG_KEY,
+              location: LONG_URI,
+              contact_info: LONG_ID,
+              sub_filter: 'adbe.pkcs7.detached',
+              byte_range: [0, 1000, 9194, 2000],
+              contents_len: 4096,
+              covers_file_end: false,
+              has_appearance: true,
+              field_name: LONG_KEY,
+            },
+          ],
+          sig_flags: 3,
+          scan_truncated: true,
+        }}
         onClose={() => {}}
       />,
     );

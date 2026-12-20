@@ -48,6 +48,43 @@ export type PdfSearchArgs = { query: string, case_sensitive?: boolean, };
 
 export type PdfSearchDetailedArgs = { query: string, case_sensitive?: boolean, whole_word?: boolean, };
 
+export type PdfSignatureItem = { index: number, signer_name: string | null,
+/**
+ * Raw PDF date string (`D:YYYYMMDDHHmmSS...`) as stored; the frontend
+ * formats it like other PDF dates.
+ */
+signing_time: string | null, reason: string | null, location: string | null, contact_info: string | null, sub_filter: string | null, byte_range: Array<number> | null,
+/**
+ * Length of the `/Contents` value in bytes; the bytes themselves are
+ * never read into the result.
+ */
+contents_len: number,
+/**
+ * Whether the signed byte range reaches the current end of file.
+ * `false` means content was appended after this signature (for example
+ * a later incremental update); it says nothing about validity.
+ */
+covers_file_end: boolean,
+/**
+ * A signature field widget with an appearance stream was found. This
+ * only reports that a visual stamp exists; it is not rendered or
+ * treated as any kind of trust mark.
+ */
+has_appearance: boolean, field_name: string | null, };
+
+export type PdfSignatureInfo = { signatures: Array<PdfSignatureItem>,
+/**
+ * AcroForm `/SigFlags` when present (bit 1: signatures exist,
+ * bit 2: append-only). `None` when absent or inside a compressed
+ * object stream.
+ */
+sig_flags: number | null,
+/**
+ * The scan did not cover the whole file (size cap or candidate flood),
+ * so an empty list must not be read as "definitely unsigned".
+ */
+scan_truncated: boolean, };
+
 export type PdfActionMap = {
   "pdf.get_info": { request: null; response: PdfDocumentInfo };
   "pdf.get_initial_info": { request: null; response: PdfInitialInfo };
@@ -59,6 +96,7 @@ export type PdfActionMap = {
   "pdf.get_page_links": { request: PageIndexArgs; response: Array<PdfPageLink> };
   "pdf.get_page_annotations": { request: PageIndexArgs; response: Array<PdfPageAnnotation> };
   "pdf.list_all_annotations": { request: null; response: Array<PdfDocumentAnnotationItem> };
+  "pdf.get_signatures": { request: null; response: PdfSignatureInfo };
   "pdf.search": { request: PdfSearchArgs; response: null };
   "pdf.search_detailed": { request: PdfSearchDetailedArgs; response: PdfSearchResponse };
 };

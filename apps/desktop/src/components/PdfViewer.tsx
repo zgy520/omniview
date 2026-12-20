@@ -98,6 +98,7 @@ import type {
   PdfLayoutMode,
   PdfPaperToneMode,
   PdfRenderCrop,
+  PdfSignatureInfo,
   PdfSidebarMode,
   PdfTabViewState,
 } from '../types/pdf';
@@ -454,6 +455,9 @@ export function PdfViewer({
   const [isDraggingPan, setIsDraggingPan] = useState<boolean>(false);
   const [gotoOpen, setGotoOpen] = useState<boolean>(false);
   const [propertiesOpen, setPropertiesOpen] = useState<boolean>(false);
+  const [signatureInfo, setSignatureInfo] = useState<PdfSignatureInfo | null>(null);
+  const [signaturesLoading, setSignaturesLoading] = useState<boolean>(false);
+  const signaturesForDocRef = useRef<number | null>(null);
   const [selectionMenu, setSelectionMenu] = useState<PdfSelectionMenuState | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [splitOpen, setSplitOpen] = useState<boolean>(false);
@@ -476,6 +480,27 @@ export function PdfViewer({
   rotationRef.current = rotation;
 
   const isDocReady = Boolean(info && info.plugin_installed && !info.password_required);
+  // PDF-03: signature info is read-only display data, fetched lazily the
+  // first time the properties panel opens so document open never pays the
+  // scan. Nothing here verifies a signature.
+  useEffect(() => {
+    if (!propertiesOpen || !isDocReady) return;
+    if (signaturesForDocRef.current === tab.doc_id) return;
+    signaturesForDocRef.current = tab.doc_id;
+    const reqId = nextEngineRequestId();
+    setSignaturesLoading(true);
+    engineClient
+      .pdfGetSignatures(tab.doc_id, reqId)
+      .then((res) => {
+        if (signaturesForDocRef.current === tab.doc_id) setSignatureInfo(res);
+      })
+      .catch(() => {
+        if (signaturesForDocRef.current === tab.doc_id) setSignatureInfo(null);
+      })
+      .finally(() => {
+        if (signaturesForDocRef.current === tab.doc_id) setSignaturesLoading(false);
+      });
+  }, [propertiesOpen, isDocReady, tab.doc_id]);
   const isContinuousLayout = layout === 'continuous' || layout === 'continuous_spread';
   const isSpreadLayout = layout === 'spread' || layout === 'continuous_spread';
   const effectiveHandMode = interactionMode === 'hand' || spaceHandActive;
@@ -3033,6 +3058,8 @@ export function PdfViewer({
         info={info}
         currentPageMetric={currentMetric}
         fileSizeBytes={tab.metadata.size_bytes}
+        signatures={signatureInfo}
+        signaturesLoading={signaturesLoading}
         onClose={() => setPropertiesOpen(false)}
       />
     </div>

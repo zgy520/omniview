@@ -47,11 +47,11 @@ use omniview_viewer_pdf::{
     PageIndexArgs, PdfAttachmentItem, PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentDetails,
     PdfDocumentInfo, PdfDocumentMetadata, PdfInitialInfo, PdfLinkTarget, PdfOutlineItem,
     PdfPageAnnotation, PdfPageLink, PdfPageMetric, PdfSearchArgs, PdfSearchDetailedArgs,
-    PdfSearchMatch, PdfSearchMatchRect, PdfSearchProgress, PdfSearchResponse, PdfTextSpan,
-    PdfViewerSession, PrefetchPagesArgs, UnlockArgs,
+    PdfSearchMatch, PdfSearchMatchRect, PdfSearchProgress, PdfSearchResponse, PdfSignatureInfo,
+    PdfSignatureItem, PdfTextSpan, PdfViewerSession, PrefetchPagesArgs, UnlockArgs,
     GET_DOCUMENT_DETAILS_ACTION as PDF_GET_DOCUMENT_DETAILS_ACTION,
     GET_INFO_ACTION as PDF_GET_INFO_ACTION, GET_INITIAL_INFO_ACTION as PDF_GET_INITIAL_INFO_ACTION,
-    LIST_ALL_ANNOTATIONS_ACTION,
+    GET_SIGNATURES_ACTION, LIST_ALL_ANNOTATIONS_ACTION,
 };
 use omniview_viewer_text::{
     FilterCombineMode, FindNextArgs, MdAnchorTarget, MdBlockDescriptor, MdChunkRenderResult,
@@ -853,6 +853,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
     let _: fn(&EpubViewerSession) -> EpubBookInfo = EpubViewerSession::book_info;
     let _: fn(&PdfViewerSession, &CancelToken) -> Result<Vec<PdfDocumentAnnotationItem>, AppError> =
         PdfViewerSession::list_all_annotations;
+    let _: fn(&PdfViewerSession, &CancelToken) -> Result<PdfSignatureInfo, AppError> =
+        PdfViewerSession::get_signatures;
     let _: fn(&OmniViewEngine, ProviderInvokeArgs) -> Result<Value, AppError> =
         OmniViewEngine::provider_invoke_args;
     let _: fn(&ImageViewerSession) -> ImageDocumentInfo = ImageViewerSession::info;
@@ -1288,6 +1290,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<PageIndexArgs>(&cfg),
         declaration::<PdfSearchArgs>(&cfg),
         declaration::<PdfSearchDetailedArgs>(&cfg),
+        declaration::<PdfSignatureItem>(&cfg),
+        declaration::<PdfSignatureInfo>(&cfg),
     ]
     .concat();
     let pdf_actions = [
@@ -1321,6 +1325,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
             PdfViewerSession::get_page_annotations_args,
         ),
         action_entry::<(), Vec<PdfDocumentAnnotationItem>>(&cfg, LIST_ALL_ANNOTATIONS_ACTION),
+        action_entry::<(), PdfSignatureInfo>(&cfg, GET_SIGNATURES_ACTION),
         pdf_action_arc_ctx(&cfg, PdfSearchArgs::ACTION, PdfViewerSession::search_args),
         pdf_action_ctx(
             &cfg,

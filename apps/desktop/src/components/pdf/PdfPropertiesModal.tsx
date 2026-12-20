@@ -1,13 +1,15 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
-import type { PdfDocumentInfo, PdfPageMetric } from '../../types/engine';
+import type { PdfDocumentInfo, PdfPageMetric, PdfSignatureInfo } from '../../types/engine';
 
 interface PdfPropertiesModalProps {
   open: boolean;
   info: PdfDocumentInfo;
   currentPageMetric: PdfPageMetric | undefined;
   fileSizeBytes: number | null;
+  signatures?: PdfSignatureInfo | null;
+  signaturesLoading?: boolean;
   onClose: () => void;
 }
 
@@ -67,6 +69,8 @@ export function PdfPropertiesModal({
   info,
   currentPageMetric,
   fileSizeBytes,
+  signatures,
+  signaturesLoading,
   onClose,
 }: PdfPropertiesModalProps) {
   const { t, i18n } = useTranslation('common');
@@ -176,6 +180,74 @@ export function PdfPropertiesModal({
             </div>
           ))}
         </dl>
+        {(signaturesLoading || signatures) && (
+          <section
+            data-testid="pdf-signatures-section"
+            className="min-h-0 overflow-auto border-t border-[var(--ov-border-subtle)] px-4 py-3"
+          >
+            <h3 className="text-xs font-semibold text-[var(--ov-popover-fg)]">
+              {t('pdf_viewer.sig_section_title')}
+            </h3>
+            <p className="mt-1 text-[var(--ov-muted)]">{t('pdf_viewer.sig_unverified_note')}</p>
+            {signaturesLoading ? (
+              <p className="mt-2 text-[var(--ov-muted)]">{t('pdf_viewer.sig_loading')}</p>
+            ) : signatures && signatures.signatures.length === 0 ? (
+              <p className="mt-2 text-[var(--ov-muted)]">
+                {signatures.scan_truncated
+                  ? t('pdf_viewer.sig_scan_truncated')
+                  : t('pdf_viewer.sig_none')}
+              </p>
+            ) : (
+              <>
+                <ul className="mt-2 flex flex-col gap-3">
+                  {signatures?.signatures.map((sig) => {
+                    const sigRows: { label: string; value: string }[] = [
+                      { label: t('pdf_viewer.sig_signer'), value: sig.signer_name || '—' },
+                      {
+                        label: t('pdf_viewer.sig_time'),
+                        value: formatPdfDate(sig.signing_time, i18n.language),
+                      },
+                      { label: t('pdf_viewer.sig_reason'), value: sig.reason || '—' },
+                      { label: t('pdf_viewer.sig_location'), value: sig.location || '—' },
+                      { label: t('pdf_viewer.sig_contact'), value: sig.contact_info || '—' },
+                      { label: t('pdf_viewer.sig_sub_filter'), value: sig.sub_filter || '—' },
+                      { label: t('pdf_viewer.sig_field'), value: sig.field_name || '—' },
+                    ];
+                    return (
+                      <li
+                        key={sig.index}
+                        data-testid={`pdf-signature-${sig.index}`}
+                        className="min-w-0 rounded border border-[var(--ov-border-subtle)] p-3"
+                      >
+                        <dl className="grid grid-cols-[minmax(7rem,auto)_1fr] gap-x-4 gap-y-1">
+                          {sigRows.map((r) => (
+                            <div key={r.label} className="contents">
+                              <dt className="font-medium text-[var(--ov-muted)]">{r.label}</dt>
+                              <dd className="min-w-0 break-words text-[var(--ov-popover-fg)]">
+                                {r.value}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                        <p className="mt-2 text-[var(--ov-muted)]">
+                          {sig.covers_file_end
+                            ? t('pdf_viewer.sig_covers_end')
+                            : t('pdf_viewer.sig_not_covers_end')}
+                          {sig.has_appearance ? ` · ${t('pdf_viewer.sig_appearance')}` : ''}
+                        </p>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {signatures?.scan_truncated && (
+                  <p className="mt-2 text-[var(--ov-muted)]">
+                    {t('pdf_viewer.sig_scan_truncated')}
+                  </p>
+                )}
+              </>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );

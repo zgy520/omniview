@@ -3,6 +3,7 @@ use crate::pdfium_ffi::{normalize_rotation_code, OpenPdfError, PdfiumDoc};
 use crate::precheck::{validate_pdf_stream, validate_pdf_structure};
 use crate::provider::{PdfPrefetchSlot, PDFIUM_PLUGIN_ID};
 use crate::scheduler::{PdfiumScheduler, RenderPriority};
+use crate::signature::{scan_signatures, PdfSignatureInfo};
 use crate::worker::{
     HibernateReason, PdfWorkerClient, PdfWorkerConfig, PdfWorkerLifecycle, PdfWorkerRegistry,
     WorkerOpenOutcome,
@@ -42,6 +43,7 @@ pub const GET_INFO_ACTION: &str = "pdf.get_info";
 pub const GET_INITIAL_INFO_ACTION: &str = "pdf.get_initial_info";
 pub const GET_DOCUMENT_DETAILS_ACTION: &str = "pdf.get_document_details";
 pub const LIST_ALL_ANNOTATIONS_ACTION: &str = "pdf.list_all_annotations";
+pub const GET_SIGNATURES_ACTION: &str = "pdf.get_signatures";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -1269,6 +1271,7 @@ pub struct PdfViewerSession {
     controller: Arc<SessionWorkerController>,
     wake_lock: Mutex<()>,
     info_cache: Mutex<Option<PdfDocumentInfo>>,
+    signatures_cache: Mutex<Option<PdfSignatureInfo>>,
     info_build_lock: Mutex<()>,
     render_cache: Arc<GlobalPdfRenderCache>,
     text_cache: Mutex<BoundedBytePageLru<Vec<PdfTextSpan>>>,
@@ -1626,6 +1629,7 @@ impl PdfViewerSession {
             controller,
             wake_lock: Mutex::new(()),
             info_cache: Mutex::new(None),
+            signatures_cache: Mutex::new(None),
             info_build_lock: Mutex::new(()),
             render_cache,
             text_cache: Mutex::new(BoundedBytePageLru::new(
@@ -1676,6 +1680,10 @@ impl PdfViewerSession {
     /// page-derived data from the previous backend generation.
     fn clear_backend_caches(&self) {
         *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .signatures_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
         *self.link_context.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.text_cache
             .lock()
@@ -2628,6 +2636,57 @@ impl PdfViewerSession {
         Ok(all)
     }
 
+    /// Read-only signature dictionary inspection (PDF-03). Display only:
+    /// no cryptographic verification is performed or implied. Runs lazily
+    /// (properties panel) so opening a document never pays the scan, and
+    /// the result is cached for the session.
+    pub fn get_signatures(&self, cancel: &CancelToken) -> Result<PdfSignatureInfo, AppError> {
+        {
+            let guard = self
+                .controller
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            // The scan reads raw bytes only and needs no PDFium, so a
+            // pending-plugin session may still answer; a locked document
+            // must not leak signature metadata before unlock.
+            if matches!(&*guard, PdfState::Locked { .. }) {
+                return Err(AppError::permission_denied("pdf_password_required"));
+            }
+        }
+        {
+            let cached = self
+                .signatures_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(info) = cached.as_ref() {
+                return Ok(info.clone());
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("pdf signature scan cancelled"));
+        }
+        let encrypted = self.controller.document_encrypted.load(Ordering::Acquire);
+        // Read through the observed handle and re-verify afterwards, like
+        // read_all_bytes: a replacement or in-place rewrite during the scan
+        // must not silently become this session's signature list.
+        let (mut reader, observation) = self.handle.open_seekable_reader_observed(cancel)?;
+        let file_len = match observation.size_bytes.or_else(|| self.handle.size_bytes()) {
+            Some(size) => size,
+            None => reader
+                .seek(SeekFrom::End(0))
+                .map_err(|e| AppError::internal(format!("seek pdf signatures: {e}")))?,
+        };
+        let info = scan_signatures(&mut reader, file_len, encrypted, cancel)?;
+        drop(reader);
+        drop(self.handle.open_seekable_reader()?);
+        *self
+            .signatures_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(info.clone());
+        Ok(info)
+    }
+
     pub fn extract_attachment(&self, index: u32) -> Result<(String, Vec<u8>), AppError> {
         self.run_with_backend_retry(|backend| backend.extract_attachment(index))
     }
@@ -3400,6 +3459,9 @@ impl DocumentSession for PdfViewerSession {
             LIST_ALL_ANNOTATIONS_ACTION => to_json(serde_json::to_value(
                 self.list_all_annotations(&ctx.cancel)?,
             )),
+            GET_SIGNATURES_ACTION => {
+                to_json(serde_json::to_value(self.get_signatures(&ctx.cancel)?))
+            }
             PdfSearchDetailedArgs::ACTION => {
                 let args: PdfSearchDetailedArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid pdf.search_detailed: {e}")))?;
@@ -3762,6 +3824,31 @@ mod tests {
             Err(e) => e,
         };
         assert_eq!(err.code, ErrorCode::CorruptedDocument);
+    }
+
+    #[test]
+    fn get_signatures_scans_without_pdfium_and_caches() {
+        let bytes = crate::signature::tests::signed_pdf(b"Zhang San", 4096, b"");
+        let session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/signed.pdf").unwrap(),
+                bytes,
+            }),
+            "signed.pdf".to_string(),
+            None,
+        )
+        .expect("pending plugin session");
+        let info = session
+            .get_signatures(&CancelToken::new())
+            .expect("signatures");
+        assert_eq!(info.signatures.len(), 1);
+        assert_eq!(info.signatures[0].signer_name.as_deref(), Some("Zhang San"));
+        assert!(info.signatures[0].has_appearance);
+        // Second call serves the session cache.
+        let again = session
+            .get_signatures(&CancelToken::new())
+            .expect("cached signatures");
+        assert_eq!(again.signatures.len(), 1);
     }
 
     fn build_broken_toc_test_pdf() -> Vec<u8> {

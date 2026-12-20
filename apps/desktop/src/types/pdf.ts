@@ -15,6 +15,8 @@ export type {
   PdfSearchMatchRect,
   PdfSearchProgress,
   PdfSearchResponse,
+  PdfSignatureInfo,
+  PdfSignatureItem,
   PdfTextSpan,
 } from '../generated/pdf';
 export type { PdfPrintResult } from '../generated/desktop/pdf';
