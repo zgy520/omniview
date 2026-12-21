@@ -914,6 +914,9 @@ struct ShardResult {
     scanned_lines: u64,
     partial: bool,
     truncated: bool,
+    /// Offset just past the last completed line (streaming delegation
+    /// resume point for the UTF-8 fast path, LOG-13).
+    resume_offset: u64,
 }
 
 /// Aligns to the next line start, scanning at most `budget_bytes`.
@@ -1000,6 +1003,7 @@ fn scan_shard_streaming(
     max_hits: usize,
     cancel: &CancelToken,
     stop_from: Option<(&AtomicUsize, usize)>,
+    stop_after_first_line: bool,
     out: &mut ShardResult,
 ) -> Result<(), AppError> {
     if start_offset >= end_offset && !is_last_shard {
@@ -1151,7 +1155,8 @@ fn scan_shard_streaming(
             }
             line_counter += 1;
             out.scanned_lines = line_counter;
-            if out.truncated {
+            out.resume_offset = seg.next_offset;
+            if out.truncated || stop_after_first_line {
                 return Ok(ControlFlow::Break(()));
             }
         }
@@ -1255,7 +1260,42 @@ fn scan_shard_utf8_fast(
         out.truncated
     };
 
-    loop {
+    // Delegate exactly one over-long line to the streaming scanner, then
+    // resume the ASCII fast path at the next line instead of degrading the
+    // rest of the shard to per-line decoding (LOG-13).
+    macro_rules! delegate_long_line {
+        ($label:lifetime) => {{
+            scan_shard_streaming(
+                reader,
+                line_start_offset,
+                end_offset,
+                is_last_shard,
+                "UTF-8",
+                encoding_rs::UTF_8,
+                false,
+                compiled,
+                MAX_LINE_SCAN_BYTES,
+                overlap_bytes,
+                max_hits,
+                cancel,
+                stop_from,
+                true,
+                &mut out,
+            )?;
+            if out.truncated || cancel.is_cancelled() || out.resume_offset == 0 {
+                return Ok(out);
+            }
+            line_start_offset = out.resume_offset;
+            carry.clear();
+            bytes_read_total = line_start_offset.saturating_sub(start_offset);
+            reader
+                .seek(SeekFrom::Start(line_start_offset))
+                .map_err(|e| AppError::internal(format!("parallel utf8 resume seek: {e}")))?;
+            continue $label;
+        }};
+    }
+
+    'outer: loop {
         if cancel.is_cancelled() || out.truncated {
             break;
         }
@@ -1281,23 +1321,7 @@ fn scan_shard_utf8_fast(
         if n == 0 {
             if is_last_shard && !carry.is_empty() {
                 if carry.len() > MAX_LINE_SCAN_BYTES {
-                    scan_shard_streaming(
-                        reader,
-                        line_start_offset,
-                        end_offset,
-                        is_last_shard,
-                        "UTF-8",
-                        encoding_rs::UTF_8,
-                        false,
-                        compiled,
-                        MAX_LINE_SCAN_BYTES,
-                        overlap_bytes,
-                        max_hits,
-                        cancel,
-                        stop_from,
-                        &mut out,
-                    )?;
-                    return Ok(out);
+                    delegate_long_line!('outer);
                 }
                 let _ = scan_complete_line(&carry, line_start_offset, &mut out);
                 carry.clear();
@@ -1313,23 +1337,7 @@ fn scan_shard_utf8_fast(
             match memchr::memchr(b'\n', chunk) {
                 Some(nl) => {
                     if carry.len() + nl > MAX_LINE_SCAN_BYTES {
-                        scan_shard_streaming(
-                            reader,
-                            line_start_offset,
-                            end_offset,
-                            is_last_shard,
-                            "UTF-8",
-                            encoding_rs::UTF_8,
-                            false,
-                            compiled,
-                            MAX_LINE_SCAN_BYTES,
-                            overlap_bytes,
-                            max_hits,
-                            cancel,
-                            stop_from,
-                            &mut out,
-                        )?;
-                        return Ok(out);
+                        delegate_long_line!('outer);
                     }
                     carry.extend_from_slice(&chunk[..nl]);
                     let stop = scan_complete_line(&carry, line_start_offset, &mut out);
@@ -1342,23 +1350,7 @@ fn scan_shard_utf8_fast(
                 }
                 None => {
                     if carry.len() + chunk.len() > MAX_LINE_SCAN_BYTES {
-                        scan_shard_streaming(
-                            reader,
-                            line_start_offset,
-                            end_offset,
-                            is_last_shard,
-                            "UTF-8",
-                            encoding_rs::UTF_8,
-                            false,
-                            compiled,
-                            MAX_LINE_SCAN_BYTES,
-                            overlap_bytes,
-                            max_hits,
-                            cancel,
-                            stop_from,
-                            &mut out,
-                        )?;
-                        return Ok(out);
+                        delegate_long_line!('outer);
                     }
                     carry.extend_from_slice(chunk);
                     continue;
@@ -1401,23 +1393,7 @@ fn scan_shard_utf8_fast(
                 if remaining >= MAX_LINE_SCAN_BYTES {
                     // Single line exceeds MAX_LINE_SCAN_BYTES: delegate exact windowed
                     // scan from `line_start_offset` to `scan_shard_streaming`.
-                    scan_shard_streaming(
-                        reader,
-                        line_start_offset,
-                        end_offset,
-                        is_last_shard,
-                        "UTF-8",
-                        encoding_rs::UTF_8,
-                        false,
-                        compiled,
-                        MAX_LINE_SCAN_BYTES,
-                        overlap_bytes,
-                        max_hits,
-                        cancel,
-                        stop_from,
-                        &mut out,
-                    )?;
-                    return Ok(out);
+                    delegate_long_line!('outer);
                 }
                 carry.extend_from_slice(&chunk[cursor..n]);
                 break;
@@ -1585,6 +1561,7 @@ fn search_large_parallel_with_config(
                             remaining_hits,
                             cancel,
                             Some((stop_ref, i)),
+                            false,
                             &mut shard,
                         )?;
                         shard
@@ -2414,6 +2391,39 @@ mod tests {
         .unwrap();
         assert!(out.truncated);
         assert!(out.hits.len() < 10_000, "later shard must stop early");
+    }
+
+    #[test]
+    fn utf8_fast_path_resumes_after_long_line() {
+        // LOG-13: one >64 KiB line used to degrade the whole shard to
+        // streaming; hits and line numbers after it must stay exact either
+        // way, and the fast path resumes at the next line.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"head needle\n");
+        raw.extend(std::iter::repeat_n(b'x', 300 * 1024));
+        raw.extend_from_slice(b" needle\n");
+        for i in 0..5000 {
+            raw.extend_from_slice(format!("line {i} needle\n").as_bytes());
+        }
+        let compiled = SearchMatcher::compile_search("needle", "", true, false).unwrap();
+        let mut reader = Cursor::new(raw.clone());
+        let out = scan_shard_utf8_fast(
+            &mut reader,
+            0,
+            raw.len() as u64,
+            true,
+            &compiled,
+            64,
+            MAX_SEARCH_HITS,
+            &CancelToken::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(out.scanned_lines, 5002);
+        assert_eq!(out.hits.len(), 5002);
+        assert_eq!(out.hits[1].0, 1);
+        assert_eq!(out.hits[5001].0, 5001);
+        assert_parallel_matches_sequential(raw, &params("needle", false), 256 * 1024);
     }
 
     fn assert_parallel_matches_sequential(raw: Vec<u8>, p: &SearchParams<'_>, shard_bytes: u64) {
