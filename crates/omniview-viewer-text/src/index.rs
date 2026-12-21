@@ -611,6 +611,9 @@ pub struct LargeTextStorage {
     /// existing checkpoints and chunk cache may be reused; a rewrite that
     /// touches any sampled window falls back to a full reset.
     prefix_samples: Mutex<Vec<(u64, Vec<u8>)>>,
+    /// Last (size, mtime) observation whose sampled prefix was verified as
+    /// pure growth, so per-chunk verification does not re-read samples.
+    growth_verified: Mutex<Option<(u64, Option<u128>)>>,
     content_epoch: AtomicU64,
 }
 
@@ -636,6 +639,7 @@ impl LargeTextStorage {
             baseline: Mutex::new(SourceBaseline::Unverified),
             tail_snapshot: Mutex::new(None),
             prefix_samples: Mutex::new(Vec::new()),
+            growth_verified: Mutex::new(None),
             content_epoch: AtomicU64::new(0),
         };
         storage.capture_source_baseline(file_size);
@@ -697,10 +701,52 @@ impl LargeTextStorage {
                 }
             }
         };
-        let (_reader, current) = self
+        let (mut reader, current) = self
             .handle
             .open_seekable_reader_observed(&CancelToken::new())?;
-        verify_observation_matches_baseline(&baseline, &current)
+        if verify_observation_matches_baseline(&baseline, &current).is_ok() {
+            return Ok(());
+        }
+        self.verify_pure_growth(&baseline, &current, reader.as_mut())
+    }
+
+    /// Pure-growth allowance for reads/scans racing an active writer: the
+    /// same object, unchanged creation time, size only grew, and every
+    /// sampled prefix window still matches. Anything else (replacement,
+    /// truncation, sampled rewrite, weak evidence) fails closed exactly
+    /// like the exact-baseline check.
+    fn verify_pure_growth(
+        &self,
+        base: &omniview_core::ResourceObservation,
+        current: &omniview_core::ResourceObservation,
+        reader: &mut dyn ReadSeek,
+    ) -> Result<(), AppError> {
+        let identity_same = match (&base.object_identity, &current.object_identity) {
+            (Some(a), Some(b)) => a.same_object(b) == Some(true),
+            _ => false,
+        };
+        let created_same = match (base.created_unix_nanos, current.created_unix_nanos) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        let grew = match (base.size_bytes, current.size_bytes) {
+            (Some(a), Some(b)) => b > a,
+            _ => false,
+        };
+        if !observation_is_live(current) || !identity_same || !created_same || !grew {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+        let stamp = (
+            current.size_bytes.unwrap_or_default(),
+            current.modified_unix_nanos,
+        );
+        if *self.growth_verified.lock().unwrap_or_else(|p| p.into_inner()) == Some(stamp) {
+            return Ok(());
+        }
+        self.verify_prefix_samples(reader)?;
+        *self.growth_verified.lock().unwrap_or_else(|p| p.into_inner()) = Some(stamp);
+        Ok(())
     }
 
     /// Bounded prefix samples: head, quarter points and the old tail window.
@@ -912,9 +958,11 @@ impl LargeTextStorage {
                 }
             }
         };
-        let (reader, obs) = self.handle.open_seekable_reader_observed(&cancel)?;
+        let (mut reader, obs) = self.handle.open_seekable_reader_observed(&cancel)?;
         if let Some(base) = baseline {
-            verify_observation_matches_baseline(&base, &obs)?;
+            if verify_observation_matches_baseline(&base, &obs).is_err() {
+                self.verify_pure_growth(&base, &obs, reader.as_mut())?;
+            }
         }
         Ok(reader)
     }

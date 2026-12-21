@@ -1687,9 +1687,15 @@ impl TextViewerSession {
         if omniview_core::observation_is_unsupported_snapshot(&obs) {
             return Ok(None);
         }
+        // Pure growth during the poll is not a replacement: same object and
+        // creation time with a size at or past the stat we adopted. A
+        // same-size observation must still match mtime exactly.
+        let pure_growth = obs
+            .size_bytes
+            .is_some_and(|size| size > stat.size_bytes);
         if !omniview_core::observation_is_live(&obs)
-            || obs.size_bytes != Some(stat.size_bytes)
-            || obs.modified_unix_nanos != stat.modified_unix_nanos
+            || obs.size_bytes.is_none_or(|size| size < stat.size_bytes)
+            || (!pure_growth && obs.modified_unix_nanos != stat.modified_unix_nanos)
             || obs.created_unix_nanos != stat.created_unix_nanos
             || &obs.object_identity != identity
         {
@@ -2795,6 +2801,97 @@ mod tests {
         }
     }
 
+
+    /// Dynamic file handle with live guarded observations (identity from
+    /// inode where available), mirroring the engine's observed local file.
+    struct GuardedFileHandle {
+        uri: ResourceUri,
+        path: std::path::PathBuf,
+    }
+
+    impl GuardedFileHandle {
+        fn observation(&self) -> Result<omniview_core::ResourceObservation, AppError> {
+            let meta = fs::metadata(&self.path)
+                .map_err(|e| AppError::internal(e.to_string()))?;
+            #[cfg(unix)]
+            let key = {
+                use std::os::unix::fs::MetadataExt;
+                meta.ino().to_le_bytes().to_vec()
+            };
+            #[cfg(not(unix))]
+            let key = meta
+                .created()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos().to_le_bytes().to_vec())
+                .unwrap_or_default();
+            Ok(omniview_core::ResourceObservation {
+                scope: omniview_core::ObservationScope::OpenedObject,
+                availability: omniview_core::ResourceAvailability::Available,
+                read_access: omniview_core::ResourceAvailability::Available,
+                size_bytes: Some(meta.len()),
+                modified_unix_nanos: meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos()),
+                created_unix_nanos: meta
+                    .created()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos()),
+                object_identity: Some(omniview_core::ObjectIdentity {
+                    scope: "test-inode".into(),
+                    key,
+                }),
+                source_revision: None,
+                capabilities: omniview_core::ResourceStatusCapabilities {
+                    live_stat: true,
+                    immutable_snapshot: false,
+                    bounded_sampling: true,
+                    object_identity: true,
+                    source_revision: false,
+                },
+            })
+        }
+    }
+
+    impl ResourceHandle for GuardedFileHandle {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn try_local_path(&self) -> Option<&Path> {
+            Some(&self.path)
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            fs::metadata(&self.path).ok().map(|m| m.len())
+        }
+        fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+            Ok(Box::new(
+                fs::File::open(&self.path).map_err(|e| AppError::internal(e.to_string()))?,
+            ))
+        }
+        fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+            Ok(Box::new(
+                fs::File::open(&self.path).map_err(|e| AppError::internal(e.to_string()))?,
+            ))
+        }
+        fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> {
+            let obs = self.observation()?;
+            Ok(Some(LiveResourceStat {
+                size_bytes: obs.size_bytes.unwrap_or_default(),
+                modified_unix_nanos: obs.modified_unix_nanos,
+                created_unix_nanos: obs.created_unix_nanos,
+            }))
+        }
+        fn observe_status(
+            &self,
+            _cancel: &CancelToken,
+        ) -> Result<omniview_core::ResourceObservation, AppError> {
+            self.observation()
+        }
+    }
+
     struct SinkCollector(Mutex<Vec<EngineEvent>>);
     impl EventSink for SinkCollector {
         fn emit(&self, event: EngineEvent) {
@@ -3435,6 +3532,120 @@ mod tests {
         drop(f);
         let poll = session.poll_tail().unwrap();
         assert_eq!(poll.kind, TailPollKind::Rotated);
+
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn large_tail_classification_matrix_guarded() {
+        use std::io::{Seek, SeekFrom, Write as _};
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_large_matrix_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("matrix.log");
+        let row = b"2026-12-21T10:00:00Z INFO heartbeat 012345678901234567890123456789\n";
+        fs::write(&path, row.repeat(100_000)).unwrap();
+        let uri = ResourceUri::parse(&format!(
+            "file:///{}",
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        ))
+        .unwrap();
+        let session = TextViewerSession::open(
+            Arc::new(GuardedFileHandle {
+                uri,
+                path: path.clone(),
+            }),
+            "log",
+        )
+        .expect("session");
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+
+        // Pure growth racing reads: baseline verification allows it, and the
+        // next poll adopts incrementally.
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(f, "2026-12-21T10:00:01Z ERROR grown").unwrap();
+        drop(f);
+        session
+            .large_storage()
+            .unwrap()
+            .verify_current_baseline()
+            .expect("pure growth must verify");
+        let poll = session.poll_tail().unwrap();
+        assert_eq!(poll.kind, TailPollKind::Appended);
+        assert_eq!(poll.added_lines, 1);
+
+        // Growth plus a sampled middle rewrite: verification fails closed
+        // and the poll resets as a rotation.
+        let size = fs::metadata(&path).unwrap().len();
+        let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(size / 2)).unwrap();
+        f.write_all(b"REWRITTEN-MIDDLE").unwrap();
+        drop(f);
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(f, "2026-12-21T10:00:02Z ERROR mixed").unwrap();
+        drop(f);
+        assert!(session
+            .large_storage()
+            .unwrap()
+            .verify_current_baseline()
+            .is_err());
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Rotated);
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+
+        // Same-size rewrite is a rotation.
+        let size = fs::metadata(&path).unwrap().len();
+        let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(size / 4)).unwrap();
+        f.write_all(b"SAME-SIZE-REWRITE").unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2))
+            .unwrap();
+        drop(f);
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Rotated);
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+
+        // Rotation (rename-over) followed by appends is a rotation, and the
+        // new content is what gets served.
+        let replacement = dir.join("matrix.log.new");
+        fs::write(&replacement, row.repeat(100_000)).unwrap();
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(&replacement)
+            .unwrap();
+        writeln!(f, "2026-12-21T10:00:03Z ERROR rotated-file").unwrap();
+        drop(f);
+        fs::rename(&replacement, &path).unwrap();
+        let poll = session.poll_tail().unwrap();
+        assert_eq!(poll.kind, TailPollKind::Rotated);
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+        let info = session.info();
+        let tail = session
+            .read_viewport(info.total_lines - 1, 1, 0, 256)
+            .unwrap();
+        assert!(tail.lines[0].text.contains("rotated-file"));
+
+        // Truncation resets.
+        let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(size / 2).unwrap();
+        drop(f);
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Truncated);
 
         drop(session);
         let _ = fs::remove_dir_all(&dir);
