@@ -432,6 +432,23 @@ export function TextLineViewport({
     );
   }, [hoveredBracket, visibleLinesForBracket]);
 
+  const activeHighlightTerms = useMemo(
+    () =>
+      !searchOpen
+        ? ''
+        : [
+            ...includeChips
+              .filter((c) => c.enabled && c.term.trim().length > 0)
+              .map((c) => c.term),
+            ...(searchQuery.trim().length > 0 ? [searchQuery] : []),
+          ],
+    [searchOpen, includeChips, searchQuery],
+  );
+  const bookmarkedLines = useMemo(
+    () => new Set(bookmarks.map((b) => b.lineNumber)),
+    [bookmarks],
+  );
+
   if (
     isFilterActive &&
     !filterSummary?.scanning &&
@@ -455,23 +472,6 @@ export function TextLineViewport({
       </div>
     );
   }
-
-  const activeHighlightTerms = useMemo(
-    () =>
-      !searchOpen
-        ? ''
-        : [
-            ...includeChips
-              .filter((c) => c.enabled && c.term.trim().length > 0)
-              .map((c) => c.term),
-            ...(searchQuery.trim().length > 0 ? [searchQuery] : []),
-          ],
-    [searchOpen, includeChips, searchQuery],
-  );
-  const bookmarkedLines = useMemo(
-    () => new Set(bookmarks.map((b) => b.lineNumber)),
-    [bookmarks],
-  );
 
   return (
     <>

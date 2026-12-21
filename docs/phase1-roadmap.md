@@ -305,6 +305,9 @@
 
 | LOG-09 | P0 / 中 | 自测待人工 QA | **活跃大日志 Tail 增量（优化包 A）**。2026-12-21 深度审计确认：大日志开 Tail+过滤持续追加时，每轮 poll 重建稀疏索引并整表重扫过滤，`total_lines` 倒退、`added_lines=0`、过滤 `scanning` 永不完成（77 MB/700,700 行合成日志真实引擎桥复现，poll 约 170 ms/轮，debug）。修复四切片：纯追加复用 checkpoints/chunk LRU 只索引新增段，poll 不再同步扫 16 MiB；基线校验区分同对象纯增长（identity/created 不变、size 只增、头/四分点/尾共 ≤20 KiB 样本一致）与替换，样本区改写、同大小改写、轮转后追加、截断均走全量重置，绝不静默读混合内容；大文件过滤增量推进（旧末行重扫替换、同步一有界块、余量走 scheduler 后台，连续追加只延长目标 EOF 不重启 generation），preview 按重叠截断退役且 trace/truncated/partial 元数据合并上报；后台索引克隆 Arc 放锁扫描，任务带 storage 身份+索引 generation，过期不发 `index_completed`，切编码/轮转/关文档取消。修复后同桥对照（67.6 MB/700,700 行，Linux debug）：poll 1–2 ms/轮，total 单调、added 精确、过滤同轮追平且 scanned 精确、无重复。Rust 文本 167 项、扩展 32+24 项、前端日志 32 项、fmt、相关 Clippy、架构检查通过。残余：样本外区域的同对象原地改写无法靠有界样本检出（与既有尾部样本口径同级）；correlation/倒序/截断结果集追加仍整表重扫（后台+preview）；Windows/WebView2 实机未验证。 | LOG-04 |
 
+
+| LOG-10 | P1 / 中 | 自测待人工 QA | **大日志滚动丝滑（优化包 B）**。2026-12-21 深度审计第 5–9、12 条：逐行滚动曾每行一次全窗 IPC（98% 重叠重序列化）加整树重渲染。六切片：前端源/过滤视口窗口缓存切片（fetch 高度+200 行跑道、近边缘预取、epoch=文档/编码/轮转代次/文件大小且 total/matched 变化即失效，连续滚 100 行组件级 mock 计数 IPC 由约 100 次降至 1 次）；行组件 memo（terms 提 map 外、书签 Set、工具栏/minimap 桶层/直方图 memo、setInfo 相等守卫，工具栏含实时行号仍随滚动更新）；后端视口零拷贝（短行借用 chunk LRU 切片，跨 chunk 只复制到换行，单视口 2M 列总预算）；超长行行尾负缓存（已确认截断不每帧重扫 8 MiB，truncated/inexact 语义不变）；滚动游标（最近 generation/epoch/line/offset 顺序续走，追加保持前缀有效、轮转/切编码失效）+ LRU 时间戳 + checkpoints Arc 共享；wrap/字号/窗高/直方图开关变化按当前 startLine 重写 scrollTop。Rust 文本 170 项、扩展 32+24 项、前端日志 38 项（含新增窗口缓存与滚动 IPC/metrics 测试）、tsc、fmt、相关 Clippy、架构检查通过。残余：wrap 长行子行偏移（审计第 10 条）与拖滚动条 rAF（第 11 条）未做；负缓存下追加延长超长行时 inexact 总长为旧下界（checkpoint 出现后精确）；Windows/WebView2 实机滚动手感未验证。 | LOG-09 |
+
 <a id="markdown"></a>
 ## 4. Markdown
 

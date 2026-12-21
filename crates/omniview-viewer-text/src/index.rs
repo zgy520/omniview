@@ -585,10 +585,13 @@ impl SmallTextStorage {
     }
 }
 
+/// Shared sparse checkpoints; snapshots clone the Arc, not the vector.
+pub type Checkpoints = Arc<Vec<(u64, u64)>>;
+
 pub struct SparseIndexState {
     /// `(line_number, byte_offset)` checkpoints, ascending; a checkpoint is taken
     /// every [`SPARSE_STRIDE`] lines or [`CHECKPOINT_MAX_BYTES`] bytes.
-    pub checkpoints: Arc<Vec<(u64, u64)>>,
+    pub checkpoints: Checkpoints,
     pub total_lines: u64,
     pub complete: bool,
     pub encoding: String,
@@ -1344,15 +1347,14 @@ impl LargeTextStorage {
 
     /// Best known start at or before `target_line`: nearest checkpoint or
     /// a recent scroll cursor, whichever is closer.
-    fn best_start_for_line(
-        &self,
-        checkpoints: &[(u64, u64)],
-        target_line: u64,
-    ) -> (u64, u64) {
+    fn best_start_for_line(&self, checkpoints: &[(u64, u64)], target_line: u64) -> (u64, u64) {
         let (mut best_line, mut best_offset) = Self::checkpoint_for_line(checkpoints, target_line);
         let generation = self.index_generation();
         let epoch = self.content_epoch.load(Ordering::Acquire);
-        let guard = self.scroll_cursors.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self
+            .scroll_cursors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         for &(gen, ep, line, offset) in guard.iter() {
             if gen == generation && ep == epoch && line <= target_line && line > best_line {
                 best_line = line;
@@ -1365,7 +1367,10 @@ impl LargeTextStorage {
     fn remember_scroll_cursor(&self, line: u64, offset: u64) {
         let generation = self.index_generation();
         let epoch = self.content_epoch.load(Ordering::Acquire);
-        let mut guard = self.scroll_cursors.lock().unwrap_or_else(|p| p.into_inner());
+        let mut guard = self
+            .scroll_cursors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         guard.retain(|&(gen, ep, l, _)| gen == generation && ep == epoch && l != line);
         guard.push((generation, epoch, line, offset));
         if guard.len() > 8 {
@@ -1448,7 +1453,7 @@ impl LargeTextStorage {
         (guard.total_lines, guard.complete, guard.scanned_bytes)
     }
 
-    pub fn snapshot_checkpoints(&self) -> (Arc<Vec<(u64, u64)>>, u64, bool, String) {
+    pub fn snapshot_checkpoints(&self) -> (Checkpoints, u64, bool, String) {
         let guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
         (
             guard.checkpoints.clone(),
@@ -1720,10 +1725,12 @@ impl LargeTextStorage {
             _ => bytes.len(),
         };
         let text = decode_bytes(&bytes[..content_end], &encoding, line_number == 0);
-        let total_line_bytes = next_offset.map(|next| next - cur_offset).unwrap_or_else(|| {
-            self.line_end_unknown_lower_bound(cur_offset)
-                .unwrap_or(window_end - cur_offset + LINE_END_SCAN_BUDGET)
-        });
+        let total_line_bytes = next_offset
+            .map(|next| next - cur_offset)
+            .unwrap_or_else(|| {
+                self.line_end_unknown_lower_bound(cur_offset)
+                    .unwrap_or(window_end - cur_offset + LINE_END_SCAN_BUDGET)
+            });
         Ok(Some(TextLineSlice {
             line_number,
             byte_offset: cur_offset,
@@ -2718,16 +2725,19 @@ mod tests {
             assert_eq!(lines[0].text, format!("line-{start:05} payload"));
             assert_eq!(lines[0].byte_offset, start * 19);
         }
-        assert!(
-            !storage
-                .scroll_cursors
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty()
-        );
-        storage.set_encoding("GB18030".to_string()).expect("encoding");
+        assert!(!storage
+            .scroll_cursors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty());
+        storage
+            .set_encoding("GB18030".to_string())
+            .expect("encoding");
         let (best_line, _) = storage.best_start_for_line(&[(0, 0)], 5_002);
-        assert_eq!(best_line, 0, "stale cursor must not survive encoding switch");
+        assert_eq!(
+            best_line, 0,
+            "stale cursor must not survive encoding switch"
+        );
     }
 
     #[test]
