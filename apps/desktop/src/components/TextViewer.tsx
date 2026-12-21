@@ -71,7 +71,7 @@ import { TextHighlightBar } from './text/TextHighlightBar';
 import { TextLineViewport } from './text/TextLineViewport';
 import { isRichTextViewMode, TextRichViewStage } from './text/TextRichViewStage';
 import { TextSearchFilterBar } from './text/TextSearchFilterBar';
-import { TextViewerControls } from './text/TextViewerControls';
+import { TextViewerControls, type TextViewerControlsProps } from './text/TextViewerControls';
 import {
   useTextBookmarksExport,
   type TextBookmarksActions,
@@ -2069,7 +2069,7 @@ export function TextViewer({
     }
   }
 
-  function handleToggleStackHead(headLine: number, currentlyCollapsed: boolean) {
+  const handleToggleStackHead = useCallback((headLine: number, currentlyCollapsed: boolean) => {
     progress.accept();
     if (foldAllStacks) {
       setExpandedStackHeads((prev) => {
@@ -2086,7 +2086,7 @@ export function TextViewer({
         return next;
       });
     }
-  }
+  }, [progress, foldAllStacks]);
 
   function handleToggleFoldAllStacks() {
     progress.accept();
@@ -2181,6 +2181,44 @@ export function TextViewer({
     },
     [jumpToLine],
   );
+
+  // Stable row callbacks so memoized log rows survive scroll re-renders.
+  const bookmarkToggleRef = useRef(bookmarkSuite.handleToggleBookmark);
+  bookmarkToggleRef.current = bookmarkSuite.handleToggleBookmark;
+  const stableToggleBookmark = useCallback(
+    (line: TextLineSlice) => bookmarkToggleRef.current(line),
+    [],
+  );
+  const stableLoadMoreLine = useCallback(
+    (line: TextLineSlice) => void handleLoadMoreLine(line),
+    [handleLoadMoreLine],
+  );
+  const toggleContextRef = useRef(searchFilter.handleToggleContext);
+  toggleContextRef.current = searchFilter.handleToggleContext;
+  const stableToggleContext = useCallback(
+    (lineNum: number, radius: number) => void toggleContextRef.current(lineNum, radius),
+    [],
+  );
+  const effectiveHighlightRules = useMemo(
+    () =>
+      searchFilter.trace
+        ? [
+            {
+              id: 'trace',
+              pattern: searchFilter.trace.value,
+              enabled: true,
+              caseSensitive: true,
+              slot: 0 as const,
+            },
+            ...searchFilter.highlightRules,
+          ]
+        : searchFilter.highlightRules,
+    [searchFilter.trace, searchFilter.highlightRules],
+  );
+
+  const setHistogramOpenRef = useRef(timeline.setHistogramOpen);
+  setHistogramOpenRef.current = timeline.setHistogramOpen;
+  const stableCloseHistogram = useCallback(() => setHistogramOpenRef.current(false), []);
 
   const displayLines = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
   const displayRows = useMemo(
@@ -2461,6 +2499,118 @@ export function TextViewer({
   // In the rendered Markdown view, find counts DOM highlights, which stop at their own cap.
   const isMarkdownReaderFind = viewMode === 'markdown' && searchFilter.searchMode === 'find';
 
+  // LOG-10: toolbar callbacks delegate through a ref so their identity is
+  // stable across scroll re-renders; the memoized toolbar then only
+  // re-renders when a displayed value (incl. line position) changes.
+  type ControlsHandlers = Pick<
+    TextViewerControlsProps,
+    | 'onToggleWrap' | 'onToggleWhitespace' | 'onToggleMarkdown' | 'onMdWidthChange'
+    | 'onToggleCsvTable' | 'onToggleJsonTree' | 'onToggleIgnoreRules' | 'onToggleConfigView'
+    | 'onToggleXmlTree' | 'onToggleProseReader' | 'onToggleBookmarks' | 'onToggleLogEnd'
+    | 'onLogWindow' | 'onToggleTail' | 'onToggleToolsMenu' | 'onOpenGoTo'
+    | 'onToggleFoldAllStacks' | 'onToggleHistogram' | 'onOpenExport' | 'onOpenDiff'
+    | 'onToggleForceLogMode' | 'onEncodingChange'
+  >;
+  const controlsHandlersRef = useRef<ControlsHandlers | null>(null);
+  controlsHandlersRef.current = {
+    onToggleWrap: () => { progress.accept(); setWrap((w) => !w); },
+    onToggleWhitespace: () => { progress.accept(); setShowWhitespace((v) => !v); },
+    onToggleMarkdown: () => {
+      const action = progress.reserve();
+      void richViews.handleToggleMarkdown(() => progress.accept(action));
+    },
+    onMdWidthChange: (mode) => { progress.accept(); richViews.setMdWidthMode(mode); },
+    onToggleCsvTable: () => {
+      progress.accept();
+      if (viewMode === 'csv_table') {
+        if (csvTop) setStartLine(csvTop.line);
+        needsScrollSyncRef.current = true;
+        setViewMode('source');
+      } else {
+        needsScrollSyncRef.current = true;
+        setViewMode('csv_table');
+      }
+    },
+    onToggleJsonTree: () => { progress.accept(); void richViews.handleToggleJsonTree(); },
+    onToggleIgnoreRules: () => { progress.accept(); void richViews.handleToggleIgnoreRules(); },
+    onToggleConfigView: () => { progress.accept(); void richViews.handleToggleRichMode('config_view'); },
+    onToggleXmlTree: () => { progress.accept(); void richViews.handleToggleRichMode('xml_tree'); },
+    onToggleProseReader: () => { progress.accept(); void richViews.handleToggleRichMode('prose_reader'); },
+    onToggleBookmarks: () => { progress.accept(); bookmarkSuite.setBookmarksOpen((open) => !open); },
+    onToggleLogEnd: () => {
+      setOpenLogEnd(!openLogEnd);
+      try { localStorage.setItem(OPEN_LOG_END_KEY, openLogEnd ? '0' : '1'); } catch { /* Session only */ }
+      if (!openLogEnd && !searchFilter.isFilterActive) {
+        if (isIndexingComplete) scrollToTailEnd(totalLines);
+        else pendingLogEnd.current = tab.doc_id;
+      }
+    },
+    onLogWindow: (scope) => {
+      progress.accept();
+      pendingLogEnd.current = null;
+      if (tail.tailEnabled) tail.handleToggleTail();
+      searchFilter.applyLogWindow(scope);
+    },
+    onToggleTail: () => { progress.accept(); toggleTail(); },
+    onToggleToolsMenu: () => setToolsMenuOpen((open) => !open),
+    onOpenGoTo: () => {
+      setToolsMenuOpen(false);
+      setGotoError(null);
+      setGotoOpen((open) => !open);
+    },
+    onToggleFoldAllStacks: () => {
+      setToolsMenuOpen(false);
+      handleToggleFoldAllStacks();
+    },
+    onToggleHistogram: () => {
+      progress.accept();
+      setToolsMenuOpen(false);
+      timeline.setHistogramOpen((open) => !open);
+    },
+    onOpenExport: () => {
+      setToolsMenuOpen(false);
+      bookmarkSuite.setExportStatusMsg(null);
+      bookmarkSuite.setExportOpen((open) => !open);
+    },
+    onOpenDiff: () => setDiffPickerOpen(true),
+    onToggleForceLogMode: () => {
+      setToolsMenuOpen(false);
+      setForceLogMode((prev) => !prev);
+    },
+    onEncodingChange: (enc) => void handleEncodingChange(enc),
+  };
+  const controlsHandlers = useMemo<ControlsHandlers>(() => {
+    const delegate = <K extends keyof ControlsHandlers>(key: K): ControlsHandlers[K] =>
+      ((...args: unknown[]) =>
+        (controlsHandlersRef.current?.[key] as ((...a: unknown[]) => unknown) | undefined)?.(
+          ...args,
+        )) as ControlsHandlers[K];
+    return {
+      onToggleWrap: delegate('onToggleWrap'),
+      onToggleWhitespace: delegate('onToggleWhitespace'),
+      onToggleMarkdown: delegate('onToggleMarkdown'),
+      onMdWidthChange: delegate('onMdWidthChange'),
+      onToggleCsvTable: delegate('onToggleCsvTable'),
+      onToggleJsonTree: delegate('onToggleJsonTree'),
+      onToggleIgnoreRules: delegate('onToggleIgnoreRules'),
+      onToggleConfigView: delegate('onToggleConfigView'),
+      onToggleXmlTree: delegate('onToggleXmlTree'),
+      onToggleProseReader: delegate('onToggleProseReader'),
+      onToggleBookmarks: delegate('onToggleBookmarks'),
+      onToggleLogEnd: delegate('onToggleLogEnd'),
+      onLogWindow: delegate('onLogWindow'),
+      onToggleTail: delegate('onToggleTail'),
+      onToggleToolsMenu: delegate('onToggleToolsMenu'),
+      onOpenGoTo: delegate('onOpenGoTo'),
+      onToggleFoldAllStacks: delegate('onToggleFoldAllStacks'),
+      onToggleHistogram: delegate('onToggleHistogram'),
+      onOpenExport: delegate('onOpenExport'),
+      onOpenDiff: delegate('onOpenDiff'),
+      onToggleForceLogMode: delegate('onToggleForceLogMode'),
+      onEncodingChange: delegate('onEncodingChange'),
+    };
+  }, []);
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {/* Document-Specific Toolbar & Status Bar Controls */}
@@ -2501,72 +2651,8 @@ export function TextViewer({
         encodingGroups={encodingGroups}
         encodingModified={encodingModified}
         detectedEncoding={detectedEncoding}
-        onToggleWrap={() => { progress.accept(); setWrap((w) => !w); }}
-        onToggleWhitespace={() => { progress.accept(); setShowWhitespace((v) => !v); }}
-        onToggleMarkdown={() => {
-          const action = progress.reserve();
-          void richViews.handleToggleMarkdown(() => progress.accept(action));
-        }}
-        onMdWidthChange={(mode) => { progress.accept(); richViews.setMdWidthMode(mode); }}
-        onToggleCsvTable={() => {
-          progress.accept();
-          if (viewMode === 'csv_table') {
-            if (csvTop) setStartLine(csvTop.line);
-            needsScrollSyncRef.current = true;
-            setViewMode('source');
-          } else {
-            needsScrollSyncRef.current = true;
-            setViewMode('csv_table');
-          }
-        }}
-        onToggleJsonTree={() => { progress.accept(); void richViews.handleToggleJsonTree(); }}
-        onToggleIgnoreRules={() => { progress.accept(); void richViews.handleToggleIgnoreRules(); }}
-        onToggleConfigView={() => { progress.accept(); void richViews.handleToggleRichMode('config_view'); }}
-        onToggleXmlTree={() => { progress.accept(); void richViews.handleToggleRichMode('xml_tree'); }}
-        onToggleProseReader={() => { progress.accept(); void richViews.handleToggleRichMode('prose_reader'); }}
-        onToggleBookmarks={() => { progress.accept(); bookmarkSuite.setBookmarksOpen((open) => !open); }}
         openLogEnd={openLogEnd}
-        onToggleLogEnd={() => {
-          setOpenLogEnd(!openLogEnd);
-          try { localStorage.setItem(OPEN_LOG_END_KEY, openLogEnd ? '0' : '1'); } catch { /* Session only */ }
-          if (!openLogEnd && !searchFilter.isFilterActive) {
-            if (isIndexingComplete) scrollToTailEnd(totalLines);
-            else pendingLogEnd.current = tab.doc_id;
-          }
-        }}
-        onLogWindow={(scope) => {
-          progress.accept();
-          pendingLogEnd.current = null;
-          if (tail.tailEnabled) tail.handleToggleTail();
-          searchFilter.applyLogWindow(scope);
-        }}
-        onToggleTail={() => { progress.accept(); toggleTail(); }}
-        onToggleToolsMenu={() => setToolsMenuOpen((open) => !open)}
-        onOpenGoTo={() => {
-          setToolsMenuOpen(false);
-          setGotoError(null);
-          setGotoOpen((open) => !open);
-        }}
-        onToggleFoldAllStacks={() => {
-          setToolsMenuOpen(false);
-          handleToggleFoldAllStacks();
-        }}
-        onToggleHistogram={() => {
-          progress.accept();
-          setToolsMenuOpen(false);
-          timeline.setHistogramOpen((open) => !open);
-        }}
-        onOpenExport={() => {
-          setToolsMenuOpen(false);
-          bookmarkSuite.setExportStatusMsg(null);
-          bookmarkSuite.setExportOpen((open) => !open);
-        }}
-        onOpenDiff={() => setDiffPickerOpen(true)}
-        onToggleForceLogMode={() => {
-          setToolsMenuOpen(false);
-          setForceLogMode((prev) => !prev);
-        }}
-        onEncodingChange={(enc) => void handleEncodingChange(enc)}
+        {...controlsHandlers}
       />
 
       {searchFilter.trace && (
@@ -2702,7 +2788,7 @@ export function TextViewer({
           onZoomOut={timeline.handleZoomOutHistogram}
           onResetZoom={timeline.handleResetHistogramZoom}
           onClearRange={timeline.handleClearHistogramRange}
-          onClose={() => timeline.setHistogramOpen(false)}
+          onClose={stableCloseHistogram}
         />
       )}
 
@@ -2913,9 +2999,7 @@ export function TextViewer({
                       includeChips={searchFilter.includeChips}
                       caseSensitive={searchFilter.caseSensitive}
                       useRegex={searchFilter.useRegex}
-                      highlightRules={searchFilter.trace ? [{
-                        id: 'trace', pattern: searchFilter.trace.value, enabled: true, caseSensitive: true, slot: 0,
-                      }, ...searchFilter.highlightRules] : searchFilter.highlightRules}
+                      highlightRules={effectiveHighlightRules}
                       expandedContexts={searchFilter.expandedContexts}
                       expandedLines={expandedLines}
                       bookmarks={bookmarkSuite.bookmarks}
@@ -2924,13 +3008,11 @@ export function TextViewer({
                       lineEnding={info?.line_ending}
                       onFocusLine={setFocusedLine}
                       onInspectLine={setInspectedLine}
-                      onLoadMoreLine={(line) => void handleLoadMoreLine(line)}
+                      onLoadMoreLine={stableLoadMoreLine}
                       onOpenContextMenu={setContextMenu}
-                      onToggleBookmark={bookmarkSuite.handleToggleBookmark}
+                      onToggleBookmark={stableToggleBookmark}
                       onToggleStackHead={handleToggleStackHead}
-                      onToggleContext={(lineNum, radius) =>
-                        void searchFilter.handleToggleContext(lineNum, radius)
-                      }
+                      onToggleContext={stableToggleContext}
                       onJumpFromFilteredToSource={searchFilter.handleJumpFromFilteredToSource}
                       onClearAllFilters={searchFilter.handleClearAllFilters}
                     />

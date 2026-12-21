@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { memo, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TextTimeHistogramResponse, TimeHistogramBucket } from '../../types/engine';
 
@@ -42,7 +42,7 @@ function formatAxisLabel(tsMs: number, spanMs: number): string {
   return `${hh}:${mm}:${ss}`;
 }
 
-export function LogHistogramPanel({
+export const LogHistogramPanel = memo(function LogHistogramPanel({
   histogram,
   loading = false,
   selectedRange,
@@ -498,4 +498,4 @@ export function LogHistogramPanel({
       )}
     </div>
   );
-}
+});

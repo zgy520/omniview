@@ -1,4 +1,4 @@
-import { useMemo, type MouseEvent } from 'react';
+import { memo, useMemo, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TextMinimapResponse } from '../../types/engine';
 
@@ -74,70 +74,8 @@ export function LogMinimapRuler({
       onClick={handleClick}
       className="relative w-3.5 shrink-0 cursor-pointer border-s border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] select-none"
     >
-      {buckets.length > 0 && (
-        <svg
-          viewBox={`0 0 14 ${Math.max(1, buckets.length)}`}
-          preserveAspectRatio="none"
-          className="block h-full w-full"
-          aria-hidden="true"
-        >
-          {buckets.map((bucket, idx) => (
-            <g key={idx}>
-              {bucket.match_count > 0 && (
-                <rect
-                  x={1}
-                  y={idx}
-                  width={4}
-                  height={1}
-                  fill="var(--ov-log-info)"
-                  opacity={0.85}
-                />
-              )}
-              {bucket.warn_count > 0 && (
-                <rect
-                  x={5}
-                  y={idx}
-                  width={4}
-                  height={1}
-                  fill="var(--ov-log-warn)"
-                  opacity={0.85}
-                />
-              )}
-              {bucket.error_count > 0 && (
-                <rect
-                  x={9}
-                  y={idx}
-                  width={4}
-                  height={1}
-                  fill="var(--ov-log-error)"
-                  opacity={0.95}
-                />
-              )}
-            </g>
-          ))}
-        </svg>
-      )}
-      {hitBucketIndices.length > 0 && (
-        <svg
-          data-testid="minimap-search-hit-ticks"
-          viewBox={`0 0 14 ${SEARCH_TICK_BUCKETS}`}
-          preserveAspectRatio="none"
-          className="pointer-events-none absolute inset-0 block h-full w-full"
-          aria-hidden="true"
-        >
-          {hitBucketIndices.map((b) => (
-            <rect
-              key={b}
-              x={2}
-              y={b}
-              width={10}
-              height={1.4}
-              fill="var(--ov-log-warn)"
-              opacity={0.95}
-            />
-          ))}
-        </svg>
-      )}
+      {buckets.length > 0 && <MinimapBuckets buckets={buckets} />}
+      {hitBucketIndices.length > 0 && <MinimapHitTicks indices={hitBucketIndices} />}
       {activeHitTopPct !== null && hitBucketIndices.length > 0 && (
         <div
           data-testid="minimap-active-hit-tick"
@@ -157,3 +95,47 @@ export function LogMinimapRuler({
     </div>
   );
 }
+
+type MinimapBucket = NonNullable<TextMinimapResponse['buckets']>[number];
+
+/** Bucket layer, memoized: scrolling only moves the viewport indicator. */
+const MinimapBuckets = memo(function MinimapBuckets({ buckets }: { buckets: MinimapBucket[] }) {
+  return (
+    <svg
+      viewBox={`0 0 14 ${Math.max(1, buckets.length)}`}
+      preserveAspectRatio="none"
+      className="block h-full w-full"
+      aria-hidden="true"
+    >
+      {buckets.map((bucket, idx) => (
+        <g key={idx}>
+          {bucket.match_count > 0 && (
+            <rect x={1} y={idx} width={4} height={1} fill="var(--ov-log-info)" opacity={0.85} />
+          )}
+          {bucket.warn_count > 0 && (
+            <rect x={5} y={idx} width={4} height={1} fill="var(--ov-log-warn)" opacity={0.85} />
+          )}
+          {bucket.error_count > 0 && (
+            <rect x={9} y={idx} width={4} height={1} fill="var(--ov-log-error)" opacity={0.95} />
+          )}
+        </g>
+      ))}
+    </svg>
+  );
+});
+
+const MinimapHitTicks = memo(function MinimapHitTicks({ indices }: { indices: number[] }) {
+  return (
+    <svg
+      data-testid="minimap-search-hit-ticks"
+      viewBox={`0 0 14 ${SEARCH_TICK_BUCKETS}`}
+      preserveAspectRatio="none"
+      className="pointer-events-none absolute inset-0 block h-full w-full"
+      aria-hidden="true"
+    >
+      {indices.map((b) => (
+        <rect key={b} x={2} y={b} width={10} height={1.4} fill="var(--ov-log-warn)" opacity={0.95} />
+      ))}
+    </svg>
+  );
+});

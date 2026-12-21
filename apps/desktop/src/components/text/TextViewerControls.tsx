@@ -1,5 +1,5 @@
 import { LOG_WINDOWS, type LogWindow } from './utils/logTime';
-import type { RefObject } from 'react';
+import { memo, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   IconBookmark,
@@ -120,7 +120,7 @@ export interface TextViewerControlsProps {
   onEncodingChange: (encoding: string) => void;
 }
 
-export function TextViewerControls({
+export const TextViewerControls = memo(function TextViewerControls({
   docId,
   sourceScroller,
   filtered = false,
@@ -622,4 +622,4 @@ export function TextViewerControls({
       </ViewerStatusItems>
     </>
   );
-}
+});
