@@ -10,6 +10,7 @@ use omniview_core::{
 };
 use std::io::{Read, SeekFrom};
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,11 @@ const PARALLEL_SEARCH_MIN_BYTES: u64 = 16 * 1024 * 1024;
 const PARALLEL_INITIAL_SHARD_BYTES: u64 = 256 * 1024;
 const PARALLEL_SHARD_BYTES: u64 = 4 * 1024 * 1024;
 const PARALLEL_MAX_WORKERS: usize = 8;
+/// Serial newline-alignment budget per shard boundary (LOG-13). A line
+/// longer than this makes alignment itself a serial prescan of the line;
+/// the wave then degrades to sequential scanning of the remainder, which
+/// emits the first hit immediately instead of after alignment + shard scan.
+const PARALLEL_ALIGN_BUDGET_BYTES: u64 = 1024 * 1024;
 
 /// Streams confirmed search anchors to `EventSink`:
 /// - The very first confirmed hit flushes immediately (0-batch latency for sparse queries).
@@ -910,15 +916,18 @@ struct ShardResult {
     truncated: bool,
 }
 
-fn align_offset_to_next_newline(
+/// Aligns to the next line start, scanning at most `budget_bytes`.
+/// `Ok(None)` means the line crossing `start` is longer than the budget.
+fn align_offset_to_next_newline_bounded(
     reader: &mut dyn omniview_core::ReadSeek,
     start: u64,
     file_size: u64,
     utf16_be: Option<bool>,
     cancel: &CancelToken,
-) -> Result<u64, AppError> {
+    budget_bytes: u64,
+) -> Result<Option<u64>, AppError> {
     if start >= file_size {
-        return Ok(file_size);
+        return Ok(Some(file_size));
     }
     let mut pos = if utf16_be.is_some() {
         start & !1
@@ -931,7 +940,10 @@ fn align_offset_to_next_newline(
     let mut buf = [0u8; 64 * 1024];
     while pos < file_size {
         if cancel.is_cancelled() {
-            return Ok(pos);
+            return Ok(Some(pos));
+        }
+        if pos.saturating_sub(start) >= budget_bytes {
+            return Ok(None);
         }
         let to_read = ((file_size - pos) as usize).min(buf.len());
         let to_read = if utf16_be.is_some() {
@@ -943,7 +955,7 @@ fn align_offset_to_next_newline(
             .read(&mut buf[..to_read])
             .map_err(|e| AppError::internal(format!("parallel search align read: {e}")))?;
         if n == 0 {
-            return Ok(file_size);
+            return Ok(Some(file_size));
         }
         if let Some(is_be) = utf16_be {
             let even = n & !1;
@@ -955,22 +967,22 @@ fn align_offset_to_next_newline(
                     buf[i] == b'\n' && buf[i + 1] == 0
                 };
                 if is_nl {
-                    return Ok(pos + i as u64 + 2);
+                    return Ok(Some(pos + i as u64 + 2));
                 }
                 i += 2;
             }
             pos += even as u64;
             if even == 0 {
-                return Ok(file_size);
+                return Ok(Some(file_size));
             }
         } else {
             if let Some(rel) = memchr::memchr(b'\n', &buf[..n]) {
-                return Ok(pos + rel as u64 + 1);
+                return Ok(Some(pos + rel as u64 + 1));
             }
             pos += n as u64;
         }
     }
-    Ok(file_size)
+    Ok(Some(file_size))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -987,6 +999,7 @@ fn scan_shard_streaming(
     overlap_bytes: usize,
     max_hits: usize,
     cancel: &CancelToken,
+    stop_from: Option<(&AtomicUsize, usize)>,
     out: &mut ShardResult,
 ) -> Result<(), AppError> {
     if start_offset >= end_offset && !is_last_shard {
@@ -1012,6 +1025,14 @@ fn scan_shard_streaming(
     let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
         if cancel.is_cancelled() || out.truncated {
             return Ok(ControlFlow::Break(()));
+        }
+        if let Some((stop, idx)) = stop_from {
+            if stop.load(Ordering::Relaxed) < idx {
+                // An earlier shard already filled the remaining quota; the
+                // merge caps inside that shard, so this work is discard.
+                out.truncated = true;
+                return Ok(ControlFlow::Break(()));
+            }
         }
         if seg.partial || seg.had_decode_errors {
             out.partial = true;
@@ -1174,6 +1195,7 @@ fn scan_shard_utf8_fast(
     overlap_bytes: usize,
     max_hits: usize,
     cancel: &CancelToken,
+    stop_from: Option<(&AtomicUsize, usize)>,
 ) -> Result<ShardResult, AppError> {
     const READ_BUF_BYTES: usize = 256 * 1024;
     let mut out = ShardResult::default();
@@ -1237,6 +1259,12 @@ fn scan_shard_utf8_fast(
         if cancel.is_cancelled() || out.truncated {
             break;
         }
+        if let Some((stop, idx)) = stop_from {
+            if stop.load(Ordering::Relaxed) < idx {
+                out.truncated = true;
+                break;
+            }
+        }
         let to_read = match limit {
             Some(lim) => {
                 if bytes_read_total >= lim {
@@ -1266,6 +1294,7 @@ fn scan_shard_utf8_fast(
                         overlap_bytes,
                         max_hits,
                         cancel,
+                        stop_from,
                         &mut out,
                     )?;
                     return Ok(out);
@@ -1297,6 +1326,7 @@ fn scan_shard_utf8_fast(
                             overlap_bytes,
                             max_hits,
                             cancel,
+                            stop_from,
                             &mut out,
                         )?;
                         return Ok(out);
@@ -1325,6 +1355,7 @@ fn scan_shard_utf8_fast(
                             overlap_bytes,
                             max_hits,
                             cancel,
+                            stop_from,
                             &mut out,
                         )?;
                         return Ok(out);
@@ -1383,6 +1414,7 @@ fn scan_shard_utf8_fast(
                         overlap_bytes,
                         max_hits,
                         cancel,
+                        stop_from,
                         &mut out,
                     )?;
                     return Ok(out);
@@ -1466,9 +1498,35 @@ fn search_large_parallel_with_config(
                 continue;
             }
             let aligned = if raw_target >= file_size {
-                file_size
+                Some(file_size)
             } else {
-                align_offset_to_next_newline(align_reader, raw_target, file_size, utf16_be, cancel)?
+                align_offset_to_next_newline_bounded(
+                    align_reader,
+                    raw_target,
+                    file_size,
+                    utf16_be,
+                    cancel,
+                    PARALLEL_ALIGN_BUDGET_BYTES,
+                )?
+            };
+            let Some(aligned) = aligned else {
+                // Line longer than the alignment budget: do not serially
+                // prescan it. Run this wave's already-aligned shards (if
+                // any); the next wave starts at the huge line and degrades
+                // to sequential scanning of the remainder.
+                if bounds.len() == 1 {
+                    return search_large_sequential_from(
+                        handle,
+                        params,
+                        compiled,
+                        cancel,
+                        sink,
+                        &mut emitter,
+                        wave_start,
+                        outcome,
+                    );
+                }
+                break;
             };
             if aligned > prev {
                 bounds.push(aligned);
@@ -1486,6 +1544,11 @@ fn search_large_parallel_with_config(
         }
 
         let remaining_hits = MAX_SEARCH_HITS.saturating_sub(outcome.total_hits);
+        // Lowest shard index that filled the remaining quota. Later shards
+        // stop early (merge caps inside the filling shard); earlier shards
+        // keep going so the first hits stay exact and in order.
+        let stop_from = AtomicUsize::new(usize::MAX);
+        let stop_ref = &stop_from;
         let shard_results: Vec<Result<ShardResult, AppError>> = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(shard_count);
             for i in 0..shard_count {
@@ -1494,7 +1557,7 @@ fn search_large_parallel_with_config(
                 let is_last = s_end >= file_size;
                 handles.push(scope.spawn(move || {
                     let mut reader = handle.open_seekable_reader()?;
-                    if use_utf8_fast {
+                    let shard = if use_utf8_fast {
                         scan_shard_utf8_fast(
                             reader.as_mut(),
                             s_start,
@@ -1504,7 +1567,8 @@ fn search_large_parallel_with_config(
                             overlap_bytes,
                             remaining_hits,
                             cancel,
-                        )
+                            Some((stop_ref, i)),
+                        )?
                     } else {
                         let mut shard = ShardResult::default();
                         scan_shard_streaming(
@@ -1520,10 +1584,15 @@ fn search_large_parallel_with_config(
                             overlap_bytes,
                             remaining_hits,
                             cancel,
+                            Some((stop_ref, i)),
                             &mut shard,
                         )?;
-                        Ok(shard)
+                        shard
+                    };
+                    if shard.truncated && shard.hits.len() >= remaining_hits {
+                        stop_ref.fetch_min(i, Ordering::Relaxed);
                     }
+                    Ok(shard)
                 }));
             }
             handles
@@ -1597,8 +1666,33 @@ fn search_large_sequential_compiled(
     cancel: &CancelToken,
     sink: &dyn EventSink,
 ) -> Result<SearchOutcome, AppError> {
-    let mut outcome = SearchOutcome::default();
+    let mut emitter = HitBatchEmitter::new(sink, params.doc_id, params.request_id);
+    search_large_sequential_from(
+        handle,
+        params,
+        compiled,
+        cancel,
+        sink,
+        &mut emitter,
+        0,
+        SearchOutcome::default(),
+    )
+}
 
+/// Sequential scan from a line boundary, carrying an existing outcome and
+/// emitter. Used as the parallel fallback when a line is too long to align
+/// shard boundaries within budget (LOG-13).
+#[allow(clippy::too_many_arguments)]
+fn search_large_sequential_from(
+    handle: &dyn ResourceHandle,
+    params: &SearchParams<'_>,
+    compiled: &SearchMatcher,
+    cancel: &CancelToken,
+    sink: &dyn EventSink,
+    emitter: &mut HitBatchEmitter<'_>,
+    start_offset: u64,
+    mut outcome: SearchOutcome,
+) -> Result<SearchOutcome, AppError> {
     let enc = resolve_encoding(params.encoding);
     let utf16 = is_utf16_encoding(params.encoding);
     let literal_only = compiled.is_literal_only();
@@ -1624,9 +1718,16 @@ fn search_large_sequential_compiled(
         REGEX_WINDOW_OVERLAP_BYTES
     };
 
-    let mut reader = handle.open_reader()?;
-    let mut emitter = HitBatchEmitter::new(sink, params.doc_id, params.request_id);
-    let mut line_counter = 0u64;
+    let mut reader: Box<dyn Read + Send> = if start_offset > 0 {
+        let mut seekable = handle.open_seekable_reader()?;
+        seekable
+            .seek(SeekFrom::Start(start_offset))
+            .map_err(|e| AppError::internal(format!("sequential search seek: {e}")))?;
+        seekable
+    } else {
+        handle.open_reader()?
+    };
+    let mut line_counter = outcome.scanned_lines;
 
     let immediate_emit =
         compiled.include_mode() == FilterCombineMode::Any && !compiled.has_excludes();
@@ -1776,7 +1877,7 @@ fn search_large_sequential_compiled(
         stream_utf16_lines(
             reader.as_mut(),
             params.encoding,
-            0,
+            start_offset,
             None,
             max_line_bytes,
             overlap_bytes,
@@ -1787,7 +1888,7 @@ fn search_large_sequential_compiled(
         stream_byte_lines(
             reader.as_mut(),
             params.encoding,
-            0,
+            start_offset,
             None,
             true,
             max_line_bytes,
@@ -2280,6 +2381,39 @@ mod tests {
         let out = search_large_handle(&handle, &p, &CancelToken::new(), &sink).expect("search");
         assert_eq!(out.total_hits, 1);
         assert!(!out.truncated);
+    }
+
+    #[test]
+    fn parallel_alignment_budget_degrades_huge_line_to_sequential() {
+        // LOG-13: one 20 MiB line used to be serially prescanned by shard
+        // alignment before any worker started.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"NEEDLE_HEAD ");
+        raw.extend(std::iter::repeat_n(b'x', 20 * 1024 * 1024));
+        raw.extend_from_slice(b" NEEDLE_TAIL\nshort NEEDLE_HEAD\n");
+        assert_parallel_matches_sequential(raw, &params("NEEDLE_", false), 256 * 1024);
+    }
+
+    #[test]
+    fn shard_stops_when_earlier_shard_filled_quota() {
+        let raw = b"needle\n".repeat(10_000);
+        let compiled = SearchMatcher::compile_search("needle", "", true, false).unwrap();
+        let stop = AtomicUsize::new(0);
+        let mut reader = Cursor::new(raw.clone());
+        let out = scan_shard_utf8_fast(
+            &mut reader,
+            0,
+            raw.len() as u64,
+            true,
+            &compiled,
+            64,
+            MAX_SEARCH_HITS,
+            &CancelToken::new(),
+            Some((&stop, 1)),
+        )
+        .unwrap();
+        assert!(out.truncated);
+        assert!(out.hits.len() < 10_000, "later shard must stop early");
     }
 
     fn assert_parallel_matches_sequential(raw: Vec<u8>, p: &SearchParams<'_>, shard_bytes: u64) {
