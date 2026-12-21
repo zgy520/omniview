@@ -443,7 +443,7 @@ export function TextLineViewport({
         data-testid="filter-empty-state"
         className="flex flex-col items-center justify-center gap-2 py-12 font-sans text-xs text-[var(--ov-muted)]"
       >
-        <span>{t('text_viewer.filter_no_matches')}</span>
+        <span>{t(filterSummary?.partial ? 'text_viewer.filter_long_line_partial' : 'text_viewer.filter_no_matches')}</span>
         <button
           type="button"
           data-testid="filter-empty-clear-btn"

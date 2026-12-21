@@ -56,6 +56,13 @@ impl ActiveFilterState {
         self.matched_lines.len() + self.preview.as_ref().map_or(0, |p| p.matched_lines.len())
     }
 
+    fn visible_lines(&self) -> impl Iterator<Item = u64> + '_ {
+        self.matched_lines
+            .iter()
+            .chain(self.preview.iter().flat_map(|p| &p.matched_lines))
+            .copied()
+    }
+
     fn visible_slice(&self, start: usize, end: usize) -> Vec<(u64, u64)> {
         let mut rows = Vec::with_capacity(end - start);
         let split = self.matched_lines.len();
@@ -906,7 +913,9 @@ impl TextInsightsSession {
     ) -> Result<TextMinimapResponse, AppError> {
         let matched_snapshot = {
             let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-            guard.as_ref().map(|f| f.matched_lines.clone())
+            guard
+                .as_ref()
+                .map(|f| f.visible_lines().collect::<Vec<_>>())
         };
         let mut small_res: Option<TextMinimapResponse> = None;
         let is_small = bridge.with_small_bytes(&mut |bytes, enc, total_lines| {
@@ -1075,11 +1084,11 @@ impl TextInsightsSession {
             TextExcerptSource::Filtered => {
                 let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(state) = guard.as_ref() {
-                    let trunc = state.matched_lines.len() > cap;
-                    (
-                        state.matched_lines.iter().copied().take(cap).collect(),
-                        trunc,
-                    )
+                    let trunc = state.visible_total() > cap
+                        || state.scanning
+                        || state.partial
+                        || state.truncated;
+                    (state.visible_lines().take(cap).collect(), trunc)
                 } else {
                     drop(guard);
                     let total = bridge.ensure_total_lines(None)?;

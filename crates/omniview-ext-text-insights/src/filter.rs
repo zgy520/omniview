@@ -887,8 +887,23 @@ pub fn detect_log_level(line: &str) -> LogLevel {
             }
         }
     }
-    // Check ASCII tokens delimited by non-alphanumeric boundaries
-    let mut i = 0;
+    // Skip the numeric timestamp on the common ISO log path. Explicit
+    // fields above still win, including those after an ordinary message.
+    let mut i = if head.len() >= 20
+        && head[4] == b'-'
+        && head[7] == b'-'
+        && matches!(head[10], b'T' | b' ')
+        && head[13] == b':'
+        && head[16] == b':'
+        && head[..19]
+            .iter()
+            .enumerate()
+            .all(|(n, b)| matches!(n, 4 | 7 | 10 | 13 | 16) || b.is_ascii_digit())
+    {
+        19
+    } else {
+        0
+    };
     while i < head.len() {
         if !is_word_byte(head[i]) {
             i += 1;

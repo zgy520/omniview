@@ -178,6 +178,13 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
     await waitFor(() => {
       expect(viewportSpy).toHaveBeenCalledWith(logTab.doc_id, 3, expect.any(Number), 0, 8192);
     });
+    const applied = filterApplySpy.mock.calls.length;
+    filteredVpSpy.mockClear();
+    fireEvent.click(screen.getByTestId('search-mode-filter'));
+    expect(await screen.findByTestId('context-drawer-3')).toHaveTextContent('WARN retrying upstream');
+    expect(filterApplySpy).toHaveBeenCalledTimes(applied);
+    expect(filteredVpSpy).toHaveBeenCalled();
+    expect(screen.getByTestId('search-exclude-input')).toHaveValue('health');
   });
 
   async function renderTailLog() {

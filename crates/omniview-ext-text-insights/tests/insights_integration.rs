@@ -729,6 +729,12 @@ fn tail_preview_uses_new_index_and_merges_without_duplicates() {
         assert_eq!(vp.lines.last().unwrap().line_number, 299_999 + n);
         assert_eq!(vp.lines.last().unwrap().text, format!("ERROR {n}"));
     }
+    let excerpt = session
+        .build_excerpt(TextExcerptSource::Filtered, &[], false, 10)
+        .unwrap();
+    assert!(excerpt.truncated);
+    assert_eq!(excerpt.line_count, 3);
+    assert!(excerpt.content.contains("ERROR 3"));
     for _ in 0..10 {
         let status = session.filter_status();
         assert_eq!(status.matched_lines, 3);

@@ -173,7 +173,7 @@ describe('E2E User Journeys across all log & viewer controls', () => {
     });
   });
 
-  it('2) Regex preset -> Inspector Include field resets regex mode cleanly -> F2 bookmark jump exits filter', async () => {
+  it('2) Regex preset -> Inspector Include preserves the regex and matches the field exactly -> F2 bookmark jump exits filter', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     const viewportSpy = setupCommonLogMocks({ indexingComplete: true });
@@ -194,9 +194,9 @@ describe('E2E User Journeys across all log & viewer controls', () => {
         {
           line_number: 1,
           byte_offset: 80,
-          text: '{"level":"error","service":"billing","trace_id":"tr-777"}',
+          text: '{"level":"error","service": "billing","trace_id":"tr-777","status":503}',
           truncated: false,
-          total_line_bytes: 58,
+          total_line_bytes: 71,
         },
       ],
     });
@@ -214,7 +214,7 @@ describe('E2E User Journeys across all log & viewer controls', () => {
     fireEvent.click(await screen.findByTestId('search-preset-http_5xx'));
     expect(screen.getByTestId('search-regex-toggle')).toHaveClass('ov-btn-ghost-active');
 
-    // Double-click JSON line -> Inspector -> click Include field -> useRegex resets to false!
+    // An inspector field must not replace the active HTTP 5xx preset.
     const jsonLine = await screen.findByTestId('log-line-1');
     fireEvent.doubleClick(jsonLine);
     const drawer = await screen.findByTestId('log-inspector-drawer');
@@ -225,13 +225,14 @@ describe('E2E User Journeys across all log & viewer controls', () => {
         e2eLogTab.doc_id,
         expect.objectContaining({
           include: '',
-          include_terms: ['"service":"billing"'],
-          use_regex: false,
+          include_terms: ['\\b5\\d{2}\\b', '"service":"billing"'],
+          field_terms: ['"service":"billing"'],
+          use_regex: true,
         }),
         expect.any(Number),
       );
     });
-    expect(screen.getByTestId('search-regex-toggle')).not.toHaveClass('ov-btn-ghost-active');
+    expect(screen.getByTestId('search-regex-toggle')).toHaveClass('ov-btn-ghost-active');
 
     // Toggle bookmark on filtered line 1 -> click bookmark in Bookmarks panel -> exits filter & jumps
     fireEvent.click(screen.getByTestId('bookmark-toggle-1'));

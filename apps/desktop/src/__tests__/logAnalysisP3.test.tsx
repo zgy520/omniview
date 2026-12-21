@@ -409,7 +409,7 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
     expect(await screen.findByText(/INFO line-0/)).toBeInTheDocument();
   });
 
-  it('shows empty filter state with Clear Filter recovery when matched_lines is zero', async () => {
+  it.each([false, true])('distinguishes zero matches from an incomplete filter (partial=%s)', async (partial) => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     mockBaseLogDoc();
@@ -422,6 +422,7 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
       truncated: false,
       attached_stack_lines: 0,
       scanning: false,
+      partial,
     });
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,
@@ -441,7 +442,7 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
     fireEvent.click(screen.getByTestId('level-facet-error'));
 
     const emptyState = await screen.findByTestId('filter-empty-state');
-    expect(emptyState).toHaveTextContent('No log lines match the current filter');
+    expect(emptyState).toHaveTextContent(partial ? 'Incomplete scan' : 'No log lines match the current filter');
 
     fireEvent.click(screen.getByTestId('filter-empty-clear-btn'));
     expect(await screen.findByText(/INFO line-0/)).toBeInTheDocument();

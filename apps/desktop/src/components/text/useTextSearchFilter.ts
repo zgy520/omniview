@@ -139,6 +139,7 @@ export function useTextSearchFilter({
 }: UseTextSearchFilterParams) {
   const activeSearchIdRef = useRef<number>(0);
   const activeFilterIdRef = useRef<number>(0);
+  const sourceReturnRef = useRef<{ docId: number; request: number; query: string; exclude: string } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchBarContainerRef = useRef<HTMLDivElement>(null);
   const searchDebounceRef = useRef<number | null>(null);
@@ -217,6 +218,7 @@ export function useTextSearchFilter({
     (idx: number, col: number) => {
       const targetDocId = docId;
       const rowsToFetch = fetchRowsRef.current;
+      const filterRequest = activeFilterIdRef.current;
       return viewportCoalescer.schedule(async (seq) => {
         const resp = await engineClient.textReadFilteredViewport(
           targetDocId,
@@ -225,7 +227,7 @@ export function useTextSearchFilter({
           col,
           maxCols,
         );
-        if (seq !== viewportSeqRef.current) return;
+        if (seq !== viewportSeqRef.current || filterRequest !== activeFilterIdRef.current) return;
         setFilteredLines(resp.lines);
         setFilterSummary((prev) =>
           prev
@@ -422,6 +424,7 @@ export function useTextSearchFilter({
 
   const resetBackendFilterIfActive = useCallback(
     (wasActive: boolean) => {
+      sourceReturnRef.current = null;
       if (activeFilterIdRef.current > 0) {
         void engineClient.requestCancel(activeFilterIdRef.current);
       }
@@ -503,6 +506,10 @@ export function useTextSearchFilter({
   const runSearchOrFilter = useCallback(
     async (opts: RunSearchOrFilterOptions) => {
       const action = opts.readingAction ?? progress.reserve();
+      if (sourceReturnRef.current) {
+        sourceReturnRef.current = null;
+        if (opts.mode === 'find') clearFilterViewState();
+      }
       setSearchError(null);
       if (opts.mode === 'find') {
         if (activeSearchIdRef.current > 0) {
@@ -599,19 +606,19 @@ export function useTextSearchFilter({
         return;
       }
 
-      // Filter mode: bump activeSearchIdRef so stale in-flight find errors cannot overwrite filter state.
-      if (activeSearchIdRef.current > 0) {
-        await engineClient.requestCancel(activeSearchIdRef.current);
-      }
+      // Reserve before awaiting cancellation. A slower acknowledgement must
+      // not allow an older set of conditions to replace the latest request.
+      const previousSearch = activeSearchIdRef.current;
+      const previousFilter = activeFilterIdRef.current;
       activeSearchIdRef.current = nextEngineRequestId();
+      const nextFilterId = nextEngineRequestId();
+      activeFilterIdRef.current = nextFilterId;
       flushedFirstBatchRef.current = false;
       setSearchScanning(false);
       setSearchOutcome(null);
-      if (activeFilterIdRef.current > 0) {
-        await engineClient.requestCancel(activeFilterIdRef.current);
-      }
-      const nextFilterId = nextEngineRequestId();
-      activeFilterIdRef.current = nextFilterId;
+      if (previousSearch > 0) await engineClient.requestCancel(previousSearch);
+      if (previousFilter > 0) await engineClient.requestCancel(previousFilter);
+      if (nextFilterId !== activeFilterIdRef.current) return;
       setExpandedContexts({});
       const effectiveRange =
         opts.timeRange !== undefined ? opts.timeRange : actionsRef.current.getSelectedTimeRange();
@@ -679,11 +686,12 @@ export function useTextSearchFilter({
           setFilteredLines([]);
         }
       } catch {
-        setSearchError(t('text_viewer.invalid_regex'));
+        if (activeFilterIdRef.current === nextFilterId) setSearchError(t('text_viewer.invalid_regex'));
       }
     },
     [
       actionsRef,
+      clearFilterViewState,
       commitHistoryEntry,
       docId,
       excludeChips,
@@ -1049,13 +1057,18 @@ export function useTextSearchFilter({
 
   const handleJumpFromFilteredToSource = useCallback(
     (lineNum: number) => {
-      clearFilterViewState();
+      cancelPendingSearchTimers();
+      // Keep this session's result index, scroll position and open context
+      // while inspecting a source line. A new search invalidates the return.
+      sourceReturnRef.current = {
+        docId, request: activeFilterIdRef.current, query: searchQuery, exclude: excludeQuery,
+      };
       setSearchMode('find');
       setViewMode('source');
       needsScrollSyncRef.current = true;
       actionsRef.current.jumpToLine(lineNum);
     },
-    [actionsRef, clearFilterViewState, needsScrollSyncRef, setViewMode],
+    [actionsRef, cancelPendingSearchTimers, docId, excludeQuery, needsScrollSyncRef, searchQuery, setViewMode],
   );
 
   const handleAddHighlightRule = useCallback((rawPattern: string) => {
@@ -1469,6 +1482,14 @@ export function useTextSearchFilter({
   const handleSelectFilterMode = useCallback(() => {
     cancelPendingSearchTimers();
     setSearchMode('filter');
+    const saved = sourceReturnRef.current;
+    sourceReturnRef.current = null;
+    if (saved?.docId === docId && saved.request === activeFilterIdRef.current &&
+        saved.query === searchQuery && saved.exclude === excludeQuery && filterSummary?.active) {
+      needsScrollSyncRef.current = true;
+      setFilterStartIndex((idx) => Math.min(idx, Math.max(0, filterSummary.matched_lines - 1)));
+      return;
+    }
     if (viewMode !== 'source' && viewMode !== 'csv_table') {
       needsScrollSyncRef.current = true;
       setViewMode('source');
@@ -1492,6 +1513,8 @@ export function useTextSearchFilter({
     setViewMode,
     useRegex,
     viewMode,
+    docId,
+    filterSummary,
   ]);
 
   const handleSearchQueryChange = useCallback(
@@ -1849,6 +1872,8 @@ export function useTextSearchFilter({
   }, [flushPendingHitBatch]);
 
   const restoreSearchForDocSwitch = useCallback((params: RestoreSearchStateParams) => {
+    sourceReturnRef.current = null;
+    activeFilterIdRef.current = 0;
     filterChipSeqRef.current = Math.max(
       filterChipSeqRef.current,
       params.includeChips.length + params.excludeChips.length + 1,

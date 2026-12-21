@@ -204,6 +204,18 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
         expect.any(Number),
       );
     });
+    fireEvent.click(screen.getByTestId('search-regex-toggle'));
+    vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'a.b[0]' } as Selection);
+    fireEvent.contextMenu(screen.getByTestId('log-line-0'), { clientX: 120, clientY: 120 });
+    fireEvent.click(await screen.findByTestId('ctx-filter-exclude'));
+    await waitFor(() => expect(filterApplySpy).toHaveBeenLastCalledWith(
+      p1LogTab.doc_id,
+      expect.objectContaining({
+        use_regex: true, exclude_terms: ['a\\.b\\[0\\]'],
+        include_terms: ['t-999', 'ord-7', 'timeout'],
+      }),
+      expect.any(Number),
+    ));
   });
 
   it('respects explicit levels and preserves nested field keys and escaped values', () => {

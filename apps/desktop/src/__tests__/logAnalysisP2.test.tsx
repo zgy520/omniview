@@ -546,8 +546,10 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
       });
     });
 
+    const zoomRequest = histSpy.mock.calls.at(-1)?.[2];
     histSpy.mockClear();
     fireEvent.click(await screen.findByTestId('histogram-zoom-reset'));
+    expect(engineClient.requestCancel).toHaveBeenCalledWith(zoomRequest);
     await waitFor(() => {
       expect(histSpy).toHaveBeenCalledWith(p2LogTab.doc_id, 48, expect.any(Number), {
         useActiveFilter: true,
