@@ -312,7 +312,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(edge.parentElement).toHaveAttribute('data-side', 'right');
     fireEvent.click(edge);
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    fireEvent.change(screen.getByRole('combobox', { name: 'Markdown outline position' }), { target: { value: 'left' } });
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Markdown outline position' }), { target: { value: 'left' } });
     expect(savePref).toHaveBeenCalledWith('reader_toc_side', 'left');
     expect(edge.parentElement).toHaveAttribute('data-side', 'left');
     expect(edge).toHaveAttribute('aria-expanded', 'true');

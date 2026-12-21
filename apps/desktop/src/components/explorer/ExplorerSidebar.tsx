@@ -23,7 +23,7 @@ import {
   sameDirectoryUri,
 } from './directoryUri';
 import { formatSize } from './formatters';
-import { getQuickAccess, togglePinned, updateQuickAccess } from './quickAccess';
+import { togglePinned, updateQuickAccess } from './quickAccess';
 
 interface QuickAccessState {
   pinned: string[];
@@ -182,7 +182,7 @@ export function ExplorerSidebar({
                     type="button"
                     aria-label={t('explorer.unpin_directory')}
                     title={t('explorer.unpin_directory')}
-                    onClick={() => updateQuickAccess(togglePinned(getQuickAccess(), pinnedUri))}
+                    onClick={() => updateQuickAccess(state => togglePinned(state, pinnedUri))}
                     className="me-1 shrink-0 cursor-pointer rounded p-0.5 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
                   >
                     <IconClose size={10} />
@@ -279,7 +279,7 @@ export function ExplorerSidebar({
                     type="button"
                     aria-label={t('explorer.pin_directory')}
                     title={t('explorer.pin_directory')}
-                    onClick={() => updateQuickAccess(togglePinned(getQuickAccess(), recent.uri))}
+                    onClick={() => updateQuickAccess(state => togglePinned(state, recent.uri))}
                     className="me-1 shrink-0 cursor-pointer rounded p-0.5 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-amber-500 focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
                   >
                     <IconStar size={11} />

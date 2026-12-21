@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { createRef } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -479,10 +479,9 @@ describe('EXP-07a single-directory filter', () => {
   it('type-ahead filters, space is input while active, clear relocates selection', async () => {
     await renderFilter();
     const started = performance.now();
-    press('b');
-    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2), {
-      interval: 1,
-    });
+    // Include React's commit in the budget, without formatting failed assertions while it runs.
+    await act(async () => { press('b'); });
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(2);
     // EXP-07a end-to-end (input -> filtered rows visible), Linux jsdom.
     expect(performance.now() - started).toBeLessThan(50);
     // Space while filter active is the intersection separator, not zoom.

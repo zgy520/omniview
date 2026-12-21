@@ -875,6 +875,7 @@ describe('Full workspace session & per-file view state restoration', () => {
     const docB = makeSimpleDoc(972, 'beta.txt');
 
     vi.spyOn(engineClient, 'takeLaunchFileUris').mockResolvedValue([docA.uri, docB.uri]);
+    const recent = vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
     vi.spyOn(engineClient, 'historyGet').mockResolvedValue({ record_recent_files: true, restore_session: false,
       recent_epoch: 1, restore_epoch: 1, workspace_seq: 0 });
     vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
@@ -921,5 +922,6 @@ describe('Full workspace session & per-file view state restoration', () => {
     });
     expect(openSpy).toHaveBeenCalledTimes(2);
     expect(openSpy.mock.calls.map(([uri]) => uri)).not.toContain('file:///D:/docs/stale-should-not-restore.txt');
+    await waitFor(() => expect(recent).toHaveBeenCalledTimes(1));
   });
 });

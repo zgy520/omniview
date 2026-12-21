@@ -600,9 +600,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     authRef.current = auth;
     // Clear-history epoch / privacy prunes recent locations; pinned
     // directories survive both (EXP-09).
-    updateQuickAccess(
-      pruneRecent(getQuickAccess(), { privacy: auth.privacy, epoch: auth.recentEpoch }),
-    );
+    updateQuickAccess(state => pruneRecent(state, { privacy: auth.privacy, epoch: auth.recentEpoch }));
     return auth;
   }, []);
 
@@ -942,6 +940,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     setBudgetNotice(false);
     if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
     const cached = peekExplorerSession(viewId, uri);
+    const recordLocation = () => {
+      const { privacy, recentEpoch } = authRef.current;
+      const now = Date.now();
+      updateQuickAccess(state => noteRecent(state, uri, { privacy, epoch: recentEpoch, now }));
+    };
     try {
       const auth = await fetchAuthorization();
       if (generation !== generationRef.current) return;
@@ -966,12 +969,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           if (check.valid) {
             await restoreSession(cached, generation);
             applyNavHistory(commitPending(navHistoryRef.current, uri));
-            updateQuickAccess(
-              noteRecent(getQuickAccess(), uri, {
-                privacy: authRef.current.privacy,
-                epoch: authRef.current.recentEpoch,
-              }),
-            );
+            recordLocation();
             if (check.changed) void refreshPreservingRef.current().catch(() => {});
             return;
           }
@@ -981,12 +979,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           takeExplorerSession(viewId, uri);
           await restoreSession(cached, generation);
           applyNavHistory(commitPending(navHistoryRef.current, uri));
-            updateQuickAccess(
-              noteRecent(getQuickAccess(), uri, {
-                privacy: authRef.current.privacy,
-                epoch: authRef.current.recentEpoch,
-              }),
-            );
+          recordLocation();
           // Async recheck: external revocation withdraws immediately;
           // a changed directory rescans in place, scene preserved.
           void revalidate(cached.snapshotId).then((check) => {
@@ -1001,12 +994,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       await loadFresh(generation);
       if (generation === generationRef.current) {
         applyNavHistory(commitPending(navHistoryRef.current, uri));
-            updateQuickAccess(
-              noteRecent(getQuickAccess(), uri, {
-                privacy: authRef.current.privacy,
-                epoch: authRef.current.recentEpoch,
-              }),
-            );
+        recordLocation();
       }
     } catch {
       if (generation === generationRef.current) {
@@ -2312,7 +2300,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   title={t(isPinned ? 'explorer.unpin_directory' : 'explorer.pin_directory')}
                   onClick={(e) => {
                     e.stopPropagation();
-                    updateQuickAccess(togglePinned(getQuickAccess(), nodeUri));
+                    updateQuickAccess(state => togglePinned(state, nodeUri));
                   }}
                   className={`shrink-0 cursor-pointer rounded p-0.5 transition-opacity hover:bg-[var(--ov-surface-hover)] focus-visible:opacity-100 group-focus-within/node:opacity-100 group-hover/node:opacity-100 ${
                     isPinned
@@ -2438,7 +2426,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           onGoForward={goForward}
           onNavigate={navigate}
           isCurrentPinned={quickAccess.pinned.some((p) => sameDirectoryUri(p, uri))}
-          onTogglePinCurrent={() => updateQuickAccess(togglePinned(getQuickAccess(), uri))}
+          onTogglePinCurrent={() => updateQuickAccess(state => togglePinned(state, uri))}
           siblingMenu={siblingMenu}
           onToggleSiblingMenu={(crumbUri) => {
             if (siblingMenu?.crumbUri === crumbUri) {

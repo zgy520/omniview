@@ -88,6 +88,10 @@ export function parseQuickAccess(raw: unknown): QuickAccessState {
 
 let current: QuickAccessState = emptyQuickAccess;
 let loaded = false;
+let writable = true;
+type QuickAccessChange = (state: QuickAccessState) => QuickAccessState;
+let loading: Promise<QuickAccessState> | undefined;
+let queued: QuickAccessChange[] = [];
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -104,23 +108,40 @@ export function subscribeQuickAccess(listener: () => void): () => void {
 }
 
 function persist(): void {
+  if (!writable) return; // A failed read must never replace saved pins with a partial list.
   void engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, current).catch(() => {});
 }
 
-export async function loadQuickAccess(): Promise<QuickAccessState> {
-  if (loaded) return current;
-  loaded = true;
-  try {
-    const raw = await engineClient.prefsGet(QUICK_ACCESS_PREF_KEY);
-    current = parseQuickAccess(raw);
+export function loadQuickAccess(): Promise<QuickAccessState> {
+  if (loaded) return Promise.resolve(current);
+  if (loading) return loading;
+  // A directory can be opened and pinned before the first preference read finishes.
+  // Replay edits on the saved data before publishing, never on an empty placeholder.
+  const edits = queued;
+  loading = engineClient.prefsGet(QUICK_ACCESS_PREF_KEY).catch(() => {
+    if (edits === queued) writable = false;
+    return null;
+  }).then(raw => {
+    if (edits !== queued) return current;
+    const saved = parseQuickAccess(raw);
+    current = edits.reduce((state, change) => change(state), saved);
+    queued = [];
+    loaded = true;
+    loading = undefined;
+    if (current !== saved) persist();
     emit();
-  } catch {
-    /* preference unavailable: quick access stays session-only */
-  }
-  return current;
+    return current;
+  });
+  return loading;
 }
 
-export function updateQuickAccess(next: QuickAccessState): void {
+export function updateQuickAccess(change: QuickAccessChange): void {
+  if (!loaded) {
+    queued.push(change);
+    void loadQuickAccess();
+    return;
+  }
+  const next = change(current);
   if (next === current) return;
   current = next;
   emit();
@@ -129,6 +150,9 @@ export function updateQuickAccess(next: QuickAccessState): void {
 
 /** Test hook: reset module state without touching preferences. */
 export function resetQuickAccessForTest(state: QuickAccessState = emptyQuickAccess): void {
+  loading = undefined;
+  queued = [];
+  writable = true;
   current = state;
   loaded = true;
   emit();

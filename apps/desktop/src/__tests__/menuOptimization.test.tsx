@@ -1,7 +1,14 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import {
+  getQuickAccess,
+  loadQuickAccess,
+  QUICK_ACCESS_PREF_KEY,
+  togglePinned,
+  updateQuickAccess,
+} from '../components/explorer/quickAccess';
 import { initI18nWithManifest } from '../i18n';
 import { docClient } from '../services/docClient';
 import { engineClient } from '../services/engineClient';
@@ -105,6 +112,80 @@ describe('Menu optimization (M1–M5)', () => {
     );
     return i18n;
   }
+
+  it('defers directory preferences until Ctrl+K and merges an early pin with a slow first read', async () => {
+    let finish!: (value: { pinned: string[] }) => void;
+    const saved = new Promise<{ pinned: string[] }>(resolve => { finish = resolve; });
+    vi.mocked(engineClient.prefsGet).mockImplementation(async key =>
+      key === QUICK_ACCESS_PREF_KEY ? saved : null,
+    );
+    await renderApp();
+    await waitFor(() => expect(engineClient.prefsGet).toHaveBeenCalledWith('workspace_session'));
+    expect(engineClient.prefsGet).not.toHaveBeenCalledWith(QUICK_ACCESS_PREF_KEY);
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(engineClient.prefsGet).toHaveBeenCalledWith(QUICK_ACCESS_PREF_KEY);
+    const otherPane = loadQuickAccess();
+    updateQuickAccess(state => togglePinned(state, 'file:///new/'));
+    expect(engineClient.prefsSet).not.toHaveBeenCalledWith(QUICK_ACCESS_PREF_KEY, expect.anything());
+    await act(async () => {
+      finish({ pinned: ['file:///saved/'] });
+      await otherPane;
+    });
+    expect(getQuickAccess().pinned).toEqual(['file:///saved/', 'file:///new/']);
+    expect(vi.mocked(engineClient.prefsGet).mock.calls.filter(([key]) => key === QUICK_ACCESS_PREF_KEY)).toHaveLength(1);
+  });
+
+  it('leaves sponsor IPC out of the initial frame and cancels a pending request on unmount', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const config = vi.spyOn(engineClient, 'adSlotConfig').mockResolvedValue({
+      enabled: false, delay_ms: 1500, consent_required: true, payload_ready: false,
+    });
+    vi.useFakeTimers();
+    try {
+      const mount = () => render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+      const first = mount();
+      await act(async () => vi.advanceTimersByTimeAsync(500).then(() => {}));
+      first.unmount();
+      const second = mount();
+      await act(async () => vi.advanceTimersByTimeAsync(1500).then(() => {}));
+      expect(config).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(100).then(() => {}));
+      expect(config).toHaveBeenCalledOnce();
+      second.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the native appearance through bootstrap without re-reading or changing language', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'fr');
+    const change = vi.spyOn(i18n, 'changeLanguage');
+    useAppStore.getState().setLocale(i18n.language);
+    useAppStore.getState().setThemePreference('dark');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App initialLocale={i18n.language} initialThemePref="dark" />
+      </I18nextProvider>,
+    );
+    await waitFor(() => expect(engineClient.prefsGet).toHaveBeenCalledWith('close_to_tray'));
+    expect(engineClient.prefsGet).not.toHaveBeenCalledWith('theme');
+    expect(engineClient.prefsGet).not.toHaveBeenCalledWith('locale');
+    expect(change).not.toHaveBeenCalled();
+    expect(document.documentElement.lang).toBe('fr');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+  });
+
+  it('recovers a missing native snapshot without reloading the current dictionary', async () => {
+    vi.mocked(engineClient.prefsGet).mockImplementation(async (key) =>
+      key === 'locale' ? 'en' : key === 'theme' ? 'paper' : null,
+    );
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const change = vi.spyOn(i18n, 'changeLanguage');
+    render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
+    await waitFor(() => expect(useAppStore.getState().themePreference).toBe('paper'));
+    expect(engineClient.prefsGet).toHaveBeenCalledWith('locale');
+    expect(change).not.toHaveBeenCalled();
+  });
 
   it('M1 + M4: merges menubar into titlebar, separates menubar and toolbar ARIA roles, supports hover/arrow switch, F10 and solo Alt', async () => {
     const tab = makeTextTab(1, 'file:///D:/very/long/nested/folder/path/report.txt', 'report.txt');

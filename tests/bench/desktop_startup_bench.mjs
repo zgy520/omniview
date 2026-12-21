@@ -5,7 +5,7 @@
 //     enabled by `OMNIVIEW_BOOT_TRACE`);
 //   - first visible top-level window of this launch's PID (Win32, separate from page paints);
 //   - process creation -> page navigation start, first paint and first contentful paint;
-//   - process creation -> each `ov:boot:*` stage, the last being `interactive`;
+//   - process creation -> each observed `ov:boot:*` stage, including `interactive`;
 //   - process creation -> a completed operation: Ctrl+K opens the command palette and a typed
 //     character arrives in its input (includes the automation round trip, reported next to it);
 //   - with a file argument: process creation -> first real content of that document.
@@ -380,6 +380,9 @@ async function launch(variant, plan) {
         total += ms;
       }
       row.shell_setup_done_ms = round2(row.shell_run_start_ms + total);
+      if (Number.isFinite(row.stage_interactive_ms)) {
+        row.main_to_interactive_ms = round2(row.stage_interactive_ms - row.shell_run_start_ms);
+      }
     }
     return row;
   } finally {
@@ -469,7 +472,7 @@ function parseBootStderr(stderr) {
   return { trace, pages };
 }
 
-// Homepage, existing config, no debug port. The previous 3.5 s figures are another PC.
+// Homepage, existing config, no debug port.
 async function runBoot02() {
   const runs = Number(args.runs ?? 10);
   if (!Number.isSafeInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer');
@@ -539,6 +542,9 @@ async function runBoot02() {
         const key = `page_${page.name}_ms`;
         if (row[key] === undefined) row[key] = round2(row.main_ms + page.elapsed_ms);
       }
+      if (Number.isFinite(row.page_page_load_finished_ms)) {
+        row.main_to_page_finished_ms = round2(row.page_page_load_finished_ms - row.main_ms);
+      }
       if (withKeys) {
         observer.stdin.write('keys\n');
         for (;;) {
@@ -577,10 +583,9 @@ async function runBoot02() {
     runs,
     notes: [
       'Times are milliseconds from just before process creation.',
-      'This machine is not the BOOT-01 PC (Intel Core i5-13420H, Windows 11 build 26100). Do not compare these absolutes with that PC\'s 3510 ms homepage figure.',
       'No WebView2 debug port. page_load_* comes from the shell. The in-page interactive mark is not readable on this path.',
       'char_accepted_ms is a real Ctrl+K and the character "a" confirmed in the focused edit. shortcut_to_char_ms excludes the wait until a button was exposed.',
-      'delta_tauri_build_ms is Tauri runtime and plugin initialization. delta_window_created_ms is the event loop plus WebView2 window creation. Environment and controller stay inside that total.',
+      'delta_window_prepare_ms covers title, appearance and window options. delta_window_and_webview_ms covers builder.build(), including the WebView2 environment and controller. Older traces do not isolate that call.',
       'One extra launch samples the main thread and is not part of the ten timed runs.',
     ],
     warmup: null,
@@ -655,7 +660,9 @@ async function runBoot02() {
     'webview_process_ms',
     'main_ms',
     'delta_tauri_build_ms',
-    'delta_window_created_ms',
+    'delta_window_prepare_ms',
+    'delta_window_and_webview_ms',
+    'main_to_page_finished_ms',
     'page_page_load_started_ms',
     'page_page_load_finished_ms',
     'char_accepted_ms',
@@ -776,6 +783,7 @@ const headline = [
   'window_visible_ms',
   'shell_run_start_ms',
   'shell_window_and_webview_ms',
+  'main_to_interactive_ms',
   'shell_engine_ms',
   'navigation_start_ms',
   'navigation_to_interactive_ms',

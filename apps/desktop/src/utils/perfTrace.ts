@@ -146,7 +146,9 @@ export function clearPerfTraces(): void {
  * - `first_render`: the first React render was requested;
  * - `keys_ready`: the shell keyboard handlers are registered;
  * - `interactive`: a frame has been presented with those handlers in place;
- * - `launch_uris_known`: the shell knows which files it was started with.
+ * - `listeners_ready`: startup event subscriptions have settled;
+ * - `launch_uris_known`: the shell knows which files it was started with;
+ * - `session_ready`: launch and bounded session restoration have settled.
  *
  * A mark's wall-clock time is `performance.timeOrigin + startTime`, which a benchmark can compare
  * with the creation time of the process.
@@ -158,7 +160,9 @@ export type BootStage =
   | 'first_render'
   | 'keys_ready'
   | 'interactive'
-  | 'launch_uris_known';
+  | 'listeners_ready'
+  | 'launch_uris_known'
+  | 'session_ready';
 
 const markedBootStages = new Set<BootStage>();
 

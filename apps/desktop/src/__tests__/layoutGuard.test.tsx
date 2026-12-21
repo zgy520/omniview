@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { deferDialog, deferPanel } from '../components/DeferredPanel';
 import { DocumentPropertiesModal } from '../components/DocumentPropertiesModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { UpdateToast } from '../components/UpdateToast';
@@ -1499,6 +1500,53 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
+  it('a failed directory chunk stays in its pane; retry preserves the other pane', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+    const load = vi.fn(async () => () => <div className="min-w-0 break-all">{LONG_URI}</div>);
+    load.mockRejectedValueOnce(new Error(LONG_URI));
+    const Pane = deferPanel(load);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <div className="flex min-w-0">
+          <input defaultValue={LONG_FILE} className="min-w-0" />
+          <Pane />
+        </div>
+      </I18nextProvider>,
+    );
+    const sibling = screen.getByDisplayValue(LONG_FILE);
+    const retry = await screen.findByRole('button', { name: i18n.t('explorer.retry') });
+    expect(screen.queryByText(LONG_URI)).toBeNull();
+    assertNoLayoutViolations();
+    fireEvent.click(retry);
+    await screen.findByText(LONG_URI);
+    expect(screen.getByDisplayValue(LONG_FILE)).toBe(sibling);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('an unopened dialog stays unloaded and Escape cancels a pending open without losing the chunk', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const Content = ({ open }: { open: boolean; onClose: () => void }) =>
+      open ? <div role="dialog" className="break-all">{LONG_FILE}</div> : null;
+    let finish!: (value: typeof Content) => void;
+    const load = vi.fn(() => new Promise<typeof Content>(resolve => { finish = resolve; }));
+    const Dialog = deferDialog(load);
+    const close = vi.fn();
+    const view = (open: boolean) => (
+      <I18nextProvider i18n={i18n}><Dialog open={open} onClose={close} /></I18nextProvider>
+    );
+    const { rerender } = render(view(false));
+    expect(load).not.toHaveBeenCalled();
+    rerender(view(true));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(close).toHaveBeenCalledOnce();
+    rerender(view(false));
+    await act(async () => finish(Content));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    rerender(view(true));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(LONG_FILE);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
   it('settings modal: every section with long German labels scrolls inside the window', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'de');
     render(
@@ -1812,7 +1860,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.getByTestId('open-tab-pin-531')).toBeInTheDocument();
     expect(tabBar.firstElementChild).toBe(tab531);
     fireEvent.keyDown(window, { key: '/', ctrlKey: true });
-    expect(screen.getByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeInTheDocument();
     assertNoLayoutViolations();
   });
 

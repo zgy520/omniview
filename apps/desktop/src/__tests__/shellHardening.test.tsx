@@ -956,8 +956,9 @@ describe('shell hardening (review item 9)', () => {
     });
     expect(useAppStore.getState().tabs.map((tb) => tb.uri)).toEqual(uris);
     expect(useAppStore.getState().activeDocId).toBe(500);
-    // 1 refresh from handleOpenMany for the whole 25-file batch + 1 from bootstrap non-core startup.
-    expect(recentSpy).toHaveBeenCalledTimes(2);
+    // Bootstrap covers the entire batch and restore in a single refresh.
+    expect(recentSpy).toHaveBeenCalledTimes(1);
+    expect(recentSpy).toHaveBeenCalledWith(100);
   });
 
   it('S6: slow first file and failing middle/last files never stall remaining files or steal user focus', async () => {

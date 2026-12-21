@@ -10,14 +10,12 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AboutModal } from './components/AboutModal';
+import { deferDialog, deferPanel } from './components/DeferredPanel';
 import type { AboutUpdateProps, UpdateCheckViewStatus } from './components/AboutSection';
 import { CommandPalette } from './components/CommandPalette';
 import { ExternalChangeBanner } from './components/ExternalChangeBanner';
 import { HomeFavorites } from './components/home/HomeFavorites';
 import { HomeRecentFiles } from './components/home/HomeRecentFiles';
-import { SettingsModal } from './components/SettingsModal';
-import { ShortcutCheatsheetModal } from './components/ShortcutCheatsheetModal';
 import { ShellErrorBanner, WakeErrorPlaceholder } from './components/ShellErrorBanner';
 import { SplitPaneContainer } from './components/SplitPaneContainer';
 import { UpdateToast } from './components/UpdateToast';
@@ -41,7 +39,6 @@ import {
   IconWinMin,
 } from './components/Icons';
 import { OpenTabsBar } from './components/OpenTabsBar';
-import { ExplorerView } from './components/explorer/ExplorerView';
 import {
   directoryDisplayName,
   isDirectoryUri,
@@ -181,11 +178,23 @@ import {
   type UpdateCheckPrefs,
 } from './utils/updateCheck';
 
+const ExplorerView = deferPanel(() => import('./components/explorer/ExplorerView').then(m => m.ExplorerView));
+const SettingsModal = deferDialog(() => import('./components/SettingsModal').then(m => m.SettingsModal));
+const AboutModal = deferDialog(() => import('./components/AboutModal').then(m => m.AboutModal));
+const ShortcutCheatsheetModal = deferDialog(() =>
+  import('./components/ShortcutCheatsheetModal').then(m => m.ShortcutCheatsheetModal),
+);
+
 const THEME_PREFS: ThemePreference[] = ['system', 'light', 'paper', 'sepia', 'dark'];
 const BATCH_OPEN_CONCURRENCY = 4;
 const EXTERNAL_URI_BATCH_MS = 20;
 
-export function App() {
+interface AppProps {
+  initialLocale?: string;
+  initialThemePref?: ThemePreference | null;
+}
+
+export function App({ initialLocale, initialThemePref }: AppProps) {
   const { t, i18n } = useTranslation('common');
   const windowLaunchCtx = useMemo(() => {
     const ctx = parseWindowLaunchContext();
@@ -205,9 +214,6 @@ export function App() {
   const closedDirectoryTabs = useAppStore((s) => s.closedDirectoryTabs);
   const docSources = useAppStore((s) => s.docSources);
   const quickAccess = useSyncExternalStore(subscribeQuickAccess, getQuickAccess);
-  useEffect(() => {
-    void loadQuickAccess();
-  }, []);
   const activeDirectoryTab =
     directoryTabs.find((tab) => tab.viewId === activeDirectoryViewId) ?? null;
   const activeDocId = useAppStore((s) => s.activeDocId);
@@ -317,6 +323,10 @@ export function App() {
     defaultManifest.locales.find((l) => l.code === locale) ?? defaultManifest.locales[0];
 
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const needsQuickAccess = paletteOpen || activeDirectoryTab !== null || secondaryDirectoryViewId !== null;
+  useEffect(() => {
+    if (needsQuickAccess) void loadQuickAccess();
+  }, [needsQuickAccess]);
   // EXP-12 explicit split target chooser (directory URI awaiting a pane).
   const [splitChooserUri, setSplitChooserUri] = useState<string | null>(null);
   const [entitlementOpen, setEntitlementOpen] = useState<boolean>(false);
@@ -398,7 +408,7 @@ export function App() {
   modalBlockingRef.current = paletteOpen || entitlementOpen || shortcutsOpen || aboutOpen;
   const mainWorkspaceRef = useRef<HTMLElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
-  const openManyRef = useRef<(uris: string[], policy?: Promise<HistoryState>) => Promise<boolean>>(async () => false);
+  const openManyRef = useRef<typeof handleOpenMany>(async () => false);
   const pickFilesRef = useRef<() => Promise<void>>(async () => {});
   const pickerPendingRef = useRef(false);
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
@@ -556,9 +566,8 @@ export function App() {
   );
 
   useEffect(() => {
-    setLocale(i18n.language);
+    if (!initialLocale) setLocale(i18n.language);
     let cancelled = false;
-    let timerId: number | undefined;
     let externalUriBatch: string[] = [];
     let externalPolicy: Promise<HistoryState> | undefined;
     let externalUriTimer: number | null = null;
@@ -653,6 +662,7 @@ export function App() {
         ),
       ]);
       if (cancelled) return;
+      markBootStage('listeners_ready');
 
       // Subscribe before taking snapshots: an early event is recoverable, a later one
       // wins over a pending query. Only accepted live bindings need a lookup.
@@ -690,23 +700,25 @@ export function App() {
       // Critical preferences apply individually as they land; none of them
       // gates opening the launch files.
       const pref = (key: string) => settled(engineClient.prefsGet(key), null);
-      const themeDone = pref('theme').then((savedTheme) => {
-        if (
-          !cancelled &&
-          typeof savedTheme === 'string' &&
-          THEME_PREFS.includes(savedTheme as ThemePreference)
-        ) {
-          setThemePreference(savedTheme as ThemePreference);
-        }
-      });
-      const localeDone = pref('locale').then(async (savedLocale) => {
+      // The native window has already resolved these before first paint. Older shells and
+      // failed native reads fall back independently, without reapplying a valid snapshot.
+      if (!initialThemePref) {
+        void pref('theme').then((savedTheme) => {
+          if (!cancelled && typeof savedTheme === 'string' && THEME_PREFS.includes(savedTheme as ThemePreference)) {
+            setThemePreference(savedTheme as ThemePreference);
+          }
+        });
+      }
+      const localeDone = initialLocale ? Promise.resolve() : pref('locale').then(async (savedLocale) => {
         if (
           !cancelled &&
           typeof savedLocale === 'string' &&
+          savedLocale !== i18n.language &&
           defaultManifest.locales.some((l) => l.code === savedLocale)
         ) {
           try {
             await i18n.changeLanguage(savedLocale);
+            if (cancelled) return;
             applyLocaleToDocument(defaultManifest, savedLocale);
             setLocale(savedLocale);
           } catch {
@@ -735,7 +747,7 @@ export function App() {
         }
         return policy;
       });
-      const sessionDone = pref('workspace_session');
+      const sessionDone = isSecondaryWindow ? null : pref('workspace_session');
       void pref('default_fit_mode').then((saved) => {
         if (
           !cancelled &&
@@ -779,7 +791,6 @@ export function App() {
       void pref('reader_toc_side').then((saved) => {
         if (!cancelled) setTocSide(saved === 'right' ? 'right' : 'left');
       });
-      void themeDone;
 
       // The tray icon may appear once the saved language is active for its
       // menu and the close preference is known.
@@ -817,7 +828,8 @@ export function App() {
       const launchUris = isSecondaryWindow ? [] : await launchUrisPromise;
       markBootStage('launch_uris_known');
       if (!cancelled && launchUris.length > 0) {
-        launchOpened = (await openManyRef.current(launchUris, launchPolicy)) || launchOpened;
+        // One generation-checked recent refresh covers both launch and restoration below.
+        launchOpened = (await openManyRef.current(launchUris, launchPolicy, 'startup')) || launchOpened;
       }
 
       // Session restore, bounded: a vanished or stalled file cannot hold the
@@ -1026,6 +1038,7 @@ export function App() {
 
       if (!cancelled) {
         sessionHydratedRef.current = true;
+        markBootStage('session_ready');
         closedBeforeHydrationUrisRef.current.clear();
         // Tabs opened before hydration still need their session persisted.
         if (!restoreExpired() || useAppStore.getState().tabs.length) {
@@ -1037,6 +1050,7 @@ export function App() {
         }
       }
 
+      if (cancelled) return;
       // Non-core state, deferred until the shell is already usable.
       void policyDone.then(async (initial) => {
         if (!initial?.record_recent_files || cancelled || startupRecent !== historyGeneration.current) return;
@@ -1058,18 +1072,6 @@ export function App() {
       void pref('ad_privacy_consent').then((saved) => {
         if (!cancelled && typeof saved === 'boolean') setAdPrivacyConsent(saved);
       });
-      void settled(engineClient.adSlotConfig(), {
-        enabled: false,
-        delay_ms: 1500,
-        consent_required: true,
-        payload_ready: false,
-      }).then((adCfg) => {
-        if (cancelled) return;
-        setAdConfig(adCfg);
-        timerId = window.setTimeout(() => {
-          if (!cancelled) setAdDelayElapsed(true);
-        }, adCfg.delay_ms);
-      });
     }
 
     void bootstrap().catch(() => {
@@ -1080,7 +1082,6 @@ export function App() {
     });
     return () => {
       cancelled = true;
-      if (timerId !== undefined) window.clearTimeout(timerId);
       if (externalUriTimer !== null) {
         window.clearTimeout(externalUriTimer);
         externalUriTimer = null;
@@ -1696,7 +1697,11 @@ export function App() {
    * parallel, promotes each tab as soon as it finishes without waiting for
    * slower files, and refreshes the recent list once at the end.
    */
-  async function handleOpenMany(uris: string[], batchHistory = history.capture()): Promise<boolean> {
+  async function handleOpenMany(
+    uris: string[],
+    batchHistory = history.capture(),
+    source: 'startup' | 'interactive' = 'interactive',
+  ): Promise<boolean> {
     // Three-entry routing (CLI / drag-drop / picker): directories open as
     // directory tabs, documents keep the existing batch path.
     const partitioned = partitionDirectoryUris(uris);
@@ -1705,7 +1710,7 @@ export function App() {
     if (unique.length === 0) return partitioned.directories.length > 0;
     if (unique.length === 1) {
       const opened = await openUriInternal(unique[0], { activate: true }, batchHistory);
-      if (opened && mountedRef.current) await refreshRecentFiles();
+      if (opened && mountedRef.current && source === 'interactive') await refreshRecentFiles();
       return opened;
     }
 
@@ -1881,7 +1886,7 @@ export function App() {
       }
     }
 
-    if (anyOpened && mountedRef.current) await refreshRecentFiles();
+    if (anyOpened && mountedRef.current && source === 'interactive') await refreshRecentFiles();
     return anyOpened;
   }
   openManyRef.current = handleOpenMany;
@@ -2655,6 +2660,29 @@ export function App() {
     markBootStage('keys_ready');
     markInteractiveAfterNextFrame();
   }, []);
+
+  // Keep sponsor IPC off the first frame. A manual consent change during the wait wins.
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const frame = window.requestAnimationFrame(() => {
+      const start = performance.now();
+      timer = window.setTimeout(async () => {
+        const before = useAppStore.getState().adConfig;
+        const config = await settled(engineClient.adSlotConfig(), null);
+        if (cancelled || !config) return;
+        if (useAppStore.getState().adConfig === before) setAdConfig(config);
+        const remaining = useAppStore.getState().adConfig.delay_ms - (performance.now() - start);
+        if (remaining > 0) timer = window.setTimeout(() => setAdDelayElapsed(true), remaining);
+        else setAdDelayElapsed(true);
+      }, 1500);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [setAdConfig, setAdDelayElapsed]);
 
   // Windows menubar convention: a clean solo Alt press-and-release (< 450ms,
   // no chords, no pointer activity) toggles focus onto the top menubar.

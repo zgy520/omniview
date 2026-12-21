@@ -211,7 +211,7 @@ pub fn run() {
         .setup(|app| {
             // `tauri.conf.json` leaves `app.windows` empty so setup can initialize `AppState` and
             // read saved locale/theme before building the single unified React main window.
-            boot_trace::mark("window_created");
+            boot_trace::mark("setup_enter");
             commands::pdf::sweep_stale_attachment_dirs(
                 &std::env::temp_dir().join("omniview-attachments"),
                 std::process::id(),
@@ -307,8 +307,8 @@ pub fn run() {
                 explorer_preview,
             });
             boot_trace::mark("state");
-            boot_trace::mark("viewer");
             main_window::present_main_window(&handle);
+            boot_trace::mark("setup_complete");
             boot_trace::finish();
             Ok(())
         })

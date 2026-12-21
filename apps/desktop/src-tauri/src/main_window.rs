@@ -5,7 +5,6 @@
 //! window.
 
 use crate::state::{AppState, MAIN_WINDOW_LABEL};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
@@ -61,10 +60,12 @@ pub(crate) fn resolve_initial_theme(
     }
 }
 
-pub(crate) fn theme_init_script(resolved: InitialTheme, pref: &'static str) -> String {
+fn appearance_script(resolved: InitialTheme, pref: Option<&str>, locale: Option<&str>) -> String {
     let theme = resolved.as_str();
+    let pref = serde_json::json!(pref);
+    let locale = serde_json::json!(locale);
     format!(
-        "window.__OV_INITIAL_THEME__={theme:?};window.__OV_INITIAL_THEME_PREF__={pref:?};(function(){{var t={theme:?};var apply=function(){{if(document.documentElement)document.documentElement.setAttribute('data-theme',t);}};if(document.documentElement)apply();else document.addEventListener('DOMContentLoaded',apply,{{once:true}});}})();"
+        "window.__OV_INITIAL_LOCALE__={locale};window.__OV_INITIAL_THEME__={theme:?};window.__OV_INITIAL_THEME_PREF__={pref};(function(){{var t={theme:?};var apply=function(){{if(document.documentElement)document.documentElement.setAttribute('data-theme',t);}};if(document.documentElement)apply();else document.addEventListener('DOMContentLoaded',apply,{{once:true}});}})();"
     )
 }
 
@@ -113,35 +114,37 @@ fn system_prefers_dark() -> bool {
     false
 }
 
-fn read_saved_theme(app: &AppHandle) -> Option<String> {
-    let state = app.try_state::<AppState>()?;
-    state
-        .engine
-        .prefs_get("theme")
-        .ok()
-        .flatten()
-        .and_then(|value| {
-            value
-                .as_str()
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-        })
-}
-
-pub(crate) fn apply_initial_theme<'a>(
+/// Both window kinds take one snapshot. A failed read leaves the frontend free to retry via IPC.
+pub(crate) fn apply_initial_appearance<'a>(
     app: &AppHandle,
     builder: tauri::WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
 ) -> tauri::WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    let saved = read_saved_theme(app);
-    let system_dark = if saved.as_deref().map(str::trim) == Some("system") {
-        system_prefers_dark()
-    } else {
-        false
+    let state = app.try_state::<AppState>();
+    // A missing preference (JSON null) is distinct from a failed query (None).
+    let read = |key| {
+        let value = state.as_ref()?.engine.prefs_get(key).ok()?;
+        Some(value.unwrap_or_default())
     };
-    let (resolved, pref) = resolve_initial_theme(saved.as_deref(), system_dark);
+    let theme = read("theme");
+    let saved = theme.as_ref().and_then(|v| v.as_str());
+    let system_dark = saved.map(str::trim) == Some("system") && system_prefers_dark();
+    let (resolved, pref) = resolve_initial_theme(saved, system_dark);
+    let locale = read("locale");
+    let saved_locale = locale.as_ref().and_then(|v| v.as_str());
+    let system = system_locale_candidates();
+    let (title, code) = shell_labels(locales_dir_for(app).as_deref(), saved_locale, &system);
+    // Platforms without a native language probe still use navigator.languages if unset.
+    let initial_locale = code
+        .as_deref()
+        .filter(|_| locale.is_some() && (saved_locale.is_some() || !system.is_empty()));
     builder
+        .title(title)
         .background_color(resolved.tauri_color())
-        .initialization_script(theme_init_script(resolved, pref))
+        .initialization_script(appearance_script(
+            resolved,
+            theme.map(|_| pref),
+            initial_locale,
+        ))
 }
 
 struct LocaleEntry {
@@ -152,11 +155,6 @@ struct LocaleEntry {
 struct LocaleManifest {
     default_locale: String,
     locales: Vec<LocaleEntry>,
-}
-
-struct LocaleBundle {
-    chain: Vec<String>,
-    dicts: HashMap<String, serde_json::Value>,
 }
 
 pub(crate) fn find_locales_dir(
@@ -279,60 +277,40 @@ fn chain_for(manifest: &LocaleManifest, code: &str) -> Vec<String> {
     chain
 }
 
-fn lookup_key(value: &serde_json::Value, key: &str) -> Option<String> {
-    let mut current = value;
-    for part in key.split('.') {
-        current = current.get(part)?;
-    }
-    current
-        .as_str()
-        .filter(|text| !text.is_empty())
-        .map(str::to_string)
-}
-
-fn load_dict(dir: &Path, code: &str) -> Option<serde_json::Value> {
-    let text = std::fs::read_to_string(dir.join(code).join("common.json")).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-fn resolve_key(chain: &[String], dicts: &HashMap<String, serde_json::Value>, key: &str) -> String {
-    for candidate in chain {
-        if let Some(dict) = dicts.get(candidate) {
-            if let Some(text) = lookup_key(dict, key) {
-                return text;
-            }
-        }
-    }
-    key.to_string()
-}
-
-fn load_locale_bundle(dir: &Path, saved: Option<&str>, system: &[String]) -> Option<LocaleBundle> {
+fn load_manifest(dir: &Path) -> Option<LocaleManifest> {
     let text = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
     let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    let manifest = parse_manifest(&value)?;
-    let code = choose_locale(&manifest, saved, system);
-    let chain = chain_for(&manifest, &code);
-    let mut dicts = HashMap::new();
-    for candidate in &chain {
-        if let Some(dict) = load_dict(dir, candidate) {
-            dicts.insert(candidate.clone(), dict);
-        }
-    }
-    Some(LocaleBundle { chain, dicts })
+    parse_manifest(&value)
 }
 
-pub(crate) fn load_shell_title(
+fn load_title(dir: &Path, code: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Dictionary {
+        app: AppLabels,
+    }
+    #[derive(serde::Deserialize)]
+    struct AppLabels {
+        name: String,
+    }
+    let raw = std::fs::read(dir.join(code).join("common.json")).ok()?;
+    let title = serde_json::from_slice::<Dictionary>(&raw).ok()?.app.name;
+    (!title.is_empty()).then_some(title)
+}
+
+fn shell_labels(
     dir: Option<&Path>,
     saved: Option<&str>,
     system: &[String],
-) -> String {
-    let Some(dir) = dir else {
-        return KEY_TITLE.to_string();
+) -> (String, Option<String>) {
+    let Some((dir, manifest)) = dir.and_then(|dir| Some((dir, load_manifest(dir)?))) else {
+        return (KEY_TITLE.to_string(), None);
     };
-    let Some(bundle) = load_locale_bundle(dir, saved, system) else {
-        return KEY_TITLE.to_string();
-    };
-    resolve_key(&bundle.chain, &bundle.dicts, KEY_TITLE)
+    let code = choose_locale(&manifest, saved, system);
+    let title = chain_for(&manifest, &code)
+        .iter()
+        .find_map(|candidate| load_title(dir, candidate))
+        .unwrap_or_else(|| KEY_TITLE.to_string());
+    (title, Some(code))
 }
 
 fn locales_dir_for(app: &AppHandle) -> Option<PathBuf> {
@@ -369,30 +347,6 @@ fn system_locale_candidates() -> Vec<String> {
     Vec::new()
 }
 
-fn read_saved_locale(app: &AppHandle) -> Option<String> {
-    let state = app.try_state::<AppState>()?;
-    state
-        .engine
-        .prefs_get("locale")
-        .ok()
-        .flatten()
-        .and_then(|value| {
-            value
-                .as_str()
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-        })
-}
-
-pub(crate) fn resolved_shell_title(app: &AppHandle) -> String {
-    let saved_locale = read_saved_locale(app);
-    load_shell_title(
-        locales_dir_for(app).as_deref(),
-        saved_locale.as_deref(),
-        &system_locale_candidates(),
-    )
-}
-
 /// Shows the existing React main window, or creates it with localized title and saved theme.
 /// Call on the UI thread.
 pub(crate) fn present_main_window(app: &AppHandle) {
@@ -407,7 +361,6 @@ pub(crate) fn present_main_window(app: &AppHandle) {
         MAIN_WINDOW_LABEL,
         tauri::WebviewUrl::App("index.html".into()),
     )
-    .title(resolved_shell_title(app))
     .inner_size(1180.0, 780.0)
     .min_inner_size(760.0, 520.0)
     .resizable(true)
@@ -416,7 +369,7 @@ pub(crate) fn present_main_window(app: &AppHandle) {
     .visible(true)
     .focused(true)
     .center();
-    let builder = apply_initial_theme(app, builder);
+    let builder = apply_initial_appearance(app, builder);
     // WRY sets AdditionalBrowserArguments explicitly, which makes WebView2 ignore the
     // standard WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS variable. Honor it by appending the
     // extra arguments to the defaults so QA benchmarks can enable local CDP as documented.
@@ -428,8 +381,10 @@ pub(crate) fn present_main_window(app: &AppHandle) {
         )),
         _ => builder,
     };
+    crate::boot_trace::mark("window_prepare");
     match builder.build() {
         Ok(window) => {
+            crate::boot_trace::mark("window_and_webview");
             // EXP-06a: volume removal signal (WM_DEVICECHANGE on Windows).
             #[cfg(windows)]
             if let Ok(hwnd) = window.hwnd() {
@@ -490,8 +445,33 @@ mod tests {
     #[test]
     fn shell_title_resolves_without_loading_other_keys() {
         let dir = find_locales_dir(None, None).expect("repo locales");
-        assert_ne!(load_shell_title(Some(&dir), Some("zh-CN"), &[]), KEY_TITLE);
-        assert_eq!(load_shell_title(None, None, &[]), KEY_TITLE);
+        let (title, locale) = shell_labels(Some(&dir), Some("zh-CN"), &["de".into()]);
+        assert_ne!(title, KEY_TITLE);
+        assert_eq!(locale.as_deref(), Some("zh-CN"));
+        assert_eq!(shell_labels(None, None, &[]), (KEY_TITLE.into(), None));
+    }
+
+    #[test]
+    fn fallback_title_does_not_change_the_preferred_language() {
+        let dir = std::env::temp_dir().join(format!("ov-title-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("base")).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            r#"{"default_locale":"base","locales":[{"code":"other"},{"code":"base"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("base/common.json"),
+            r#"{"app":{"name":"Fallback"}}"#,
+        )
+        .unwrap();
+        let labels = shell_labels(Some(&dir), Some("other"), &[]);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(labels, ("Fallback".into(), Some("other".into())));
+        let script = appearance_script(InitialTheme::Light, None, None);
+        assert!(script.contains("__OV_INITIAL_THEME_PREF__=null"));
+        assert!(script.contains("__OV_INITIAL_LOCALE__=null"));
     }
 
     #[test]
@@ -546,7 +526,8 @@ mod tests {
             tauri::window::Color(0x11, 0x12, 0x15, 0xff)
         );
 
-        let script = theme_init_script(InitialTheme::Dark, "system");
+        let script = appearance_script(InitialTheme::Dark, Some("system"), Some("de"));
+        assert!(script.contains("window.__OV_INITIAL_LOCALE__=\"de\""));
         assert!(script.contains("window.__OV_INITIAL_THEME__=\"dark\""));
         assert!(script.contains("window.__OV_INITIAL_THEME_PREF__=\"system\""));
         assert!(script.contains("setAttribute('data-theme',t)"));
