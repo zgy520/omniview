@@ -952,6 +952,7 @@ impl TextViewerSession {
         max_cols: usize,
     ) -> Result<TextViewportResponse, AppError> {
         let clamped_count = line_count.clamp(1, MAX_VIEWPORT_LINES);
+        let max_cols = crate::index::viewport_max_cols(clamped_count, max_cols);
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
         match &*storage {
             TextStorage::Small(small) => {

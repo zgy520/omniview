@@ -36,6 +36,40 @@ pub const MAX_COL_START: usize = 262_144;
 /// clipped and flagged `truncated` instead of travelling over JSON IPC in one piece.
 pub const MAX_AROUND_WINDOW_BYTES: u64 = 64 * 1024;
 
+/// Total decoded-column budget for one viewport response (LOG-10): a tall
+/// window of very long lines must not serialize unbounded text over IPC.
+/// Per-line columns shrink only when line_count x max_cols would exceed it.
+pub const VIEWPORT_COL_BUDGET: usize = 2 * 1024 * 1024;
+
+pub fn viewport_max_cols(line_count: usize, max_cols: usize) -> usize {
+    let count = line_count.max(1);
+    max_cols.min((VIEWPORT_COL_BUDGET / count).max(512))
+}
+
+/// Bytes of one line window: borrowed from the chunk LRU when the line
+/// ends (or the window fills) inside a single cached chunk — the common
+/// short-line case copies nothing. Only lines spanning chunks copy, and
+/// then only up to the newline or the requested window, never the full
+/// 32 KiB column window for a short line.
+enum LineWindow {
+    Borrowed {
+        chunk: Arc<Vec<u8>>,
+        start: usize,
+        end: usize,
+    },
+    Owned(Vec<u8>),
+}
+
+impl std::ops::Deref for LineWindow {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            LineWindow::Borrowed { chunk, start, end } => &chunk[*start..*end],
+            LineWindow::Owned(bytes) => bytes,
+        }
+    }
+}
+
 /// Offsets only, for the selected encoding and current contents. Never locked during I/O.
 #[derive(Default)]
 struct GbBoundaries {
@@ -1457,7 +1491,7 @@ impl LargeTextStorage {
         let mode = NewlineMode::from_encoding(encoding);
         let file_size = self.file_size();
         let window_len = col_window_bytes(col_start, max_cols);
-        let bytes = self.read_range(offset, window_len)?;
+        let bytes = self.read_line_window(offset, window_len, mode, file_size)?;
         let window_end = offset + bytes.len() as u64;
 
         // Locate the line end inside the window first.
@@ -1500,6 +1534,61 @@ impl LargeTextStorage {
             slice.truncated = true;
         }
         Ok((slice, next_offset))
+    }
+
+    /// Zero-copy line window (LOG-10 slice 3): probe the cached chunk
+    /// holding `offset` first. Short lines borrow that chunk slice; only
+    /// a line crossing the chunk boundary copies, bounded by the newline
+    /// position or the requested window length.
+    fn read_line_window(
+        &self,
+        offset: u64,
+        window_len: usize,
+        mode: NewlineMode,
+        file_size: u64,
+    ) -> Result<LineWindow, AppError> {
+        if offset >= file_size || window_len == 0 {
+            return Ok(LineWindow::Owned(Vec::new()));
+        }
+        let chunk_idx = offset / (CHUNK_SIZE as u64);
+        let in_chunk = (offset % (CHUNK_SIZE as u64)) as usize;
+        let chunk = self.read_chunk(chunk_idx)?;
+        if in_chunk >= chunk.len() {
+            return Ok(LineWindow::Owned(Vec::new()));
+        }
+        let avail = (chunk.len() - in_chunk).min(window_len);
+        let probe = &chunk[in_chunk..in_chunk + avail];
+        if find_newline_in(probe, mode).is_some()
+            || avail == window_len
+            || offset + avail as u64 >= file_size
+        {
+            return Ok(LineWindow::Borrowed {
+                chunk,
+                start: in_chunk,
+                end: in_chunk + avail,
+            });
+        }
+        // The line continues past this chunk. Search following chunks for
+        // the newline within the window before copying anything.
+        let window_end = offset + window_len as u64;
+        let mut pos = offset + avail as u64;
+        while pos < window_end.min(file_size) {
+            let next_idx = pos / (CHUNK_SIZE as u64);
+            let next_in = (pos % (CHUNK_SIZE as u64)) as usize;
+            let next_chunk = self.read_chunk(next_idx)?;
+            if next_in >= next_chunk.len() {
+                break;
+            }
+            let take = (next_chunk.len() - next_in).min((window_end - pos) as usize);
+            if let Some((nl_pos, nl_len)) =
+                find_newline_in(&next_chunk[next_in..next_in + take], mode)
+            {
+                let line_len = (pos - offset) as usize + nl_pos + nl_len;
+                return Ok(LineWindow::Owned(self.read_range(offset, line_len)?));
+            }
+            pos += take as u64;
+        }
+        Ok(LineWindow::Owned(self.read_range(offset, window_len)?))
     }
 
     pub fn read_full_line(
@@ -2427,6 +2516,45 @@ mod tests {
         assert_eq!(storage.line_start_offset(1).unwrap(), 32 * 1024 * 1024 + 1);
         let lines = storage.read_viewport(1, 10, 0, 240).expect("tail viewport");
         assert_eq!(lines[0].text, "tail");
+    }
+
+    #[test]
+    fn viewport_window_borrows_chunk_and_crosses_boundary_exactly() {
+        // LOG-10: short lines borrow the cached chunk; a line straddling
+        // the 64 KiB chunk boundary still reads exactly, and the column
+        // budget only shrinks per-line cols for tall windows.
+        assert_eq!(viewport_max_cols(60, 8192), 8192);
+        assert_eq!(viewport_max_cols(500, 8192), VIEWPORT_COL_BUDGET / 500);
+        assert_eq!(viewport_max_cols(500, 100), 100);
+
+        let mut bytes = Vec::new();
+        // Fill to just before the chunk boundary, then one straddling line.
+        while bytes.len() < CHUNK_SIZE - 10 {
+            bytes.extend_from_slice(b"filler line\n");
+        }
+        let straddle_start = bytes.len();
+        bytes.extend_from_slice(b"straddle-");
+        bytes.extend_from_slice(&[b's'; 64]);
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"after\n");
+        while bytes.len() < 5 * 1024 * 1024 {
+            bytes.extend_from_slice(b"filler line\n");
+        }
+        let storage = large_storage(bytes);
+        storage
+            .complete_background_index(&CancelToken::new())
+            .expect("index");
+        let straddle_line = (straddle_start / 12) as u64;
+        let lines = storage
+            .read_viewport(straddle_line, 3, 0, 8192)
+            .expect("viewport");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].text.starts_with("straddle-"), "{}", lines[0].text);
+        assert_eq!(lines[0].text.len(), 73);
+        assert!(!lines[0].truncated);
+        assert!(lines[0].line_bytes_exact);
+        assert_eq!(lines[0].total_line_bytes, 74);
+        assert_eq!(lines[1].text, "after");
     }
 
     #[test]

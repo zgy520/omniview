@@ -1033,6 +1033,7 @@ impl TextInsightsSession {
         max_cols: usize,
     ) -> Result<TextFilteredViewportResponse, AppError> {
         let clamped_count = line_count.clamp(1, MAX_VIEWPORT_LINES);
+        let max_cols = omniview_viewer_text::index::viewport_max_cols(clamped_count, max_cols);
         self.step_pending_filter_job(bridge);
         let (slice_nums, slice_pairs, total_matched, scanning, partial) = {
             let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
