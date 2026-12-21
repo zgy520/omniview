@@ -2155,10 +2155,10 @@ impl ResourceHandle for SnapshotTextHandle {
         Some(self.bytes.len() as u64)
     }
     fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
-        Ok(Box::new(std::io::Cursor::new(self.bytes.to_vec())))
+        Ok(Box::new(std::io::Cursor::new(Arc::clone(&self.bytes))))
     }
     fn open_seekable_reader(&self) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
-        Ok(Box::new(std::io::Cursor::new(self.bytes.to_vec())))
+        Ok(Box::new(std::io::Cursor::new(Arc::clone(&self.bytes))))
     }
 }
 
@@ -2657,6 +2657,23 @@ mod tests {
     use std::io::{Cursor, Write};
     use std::path::Path;
     use std::sync::Mutex;
+
+    #[test]
+    fn snapshot_readers_share_bytes_and_keep_independent_positions() {
+        let snapshot = SnapshotTextHandle {
+            uri: ResourceUri::parse("file:///snapshot.log").unwrap(),
+            bytes: Arc::from(&b"abc"[..]),
+        };
+        let mut reader = snapshot.open_reader().unwrap();
+        let mut seekable = snapshot.open_seekable_reader().unwrap();
+        assert_eq!(Arc::strong_count(&snapshot.bytes), 3);
+        let mut byte = [0u8];
+        seekable.seek(std::io::SeekFrom::Start(2)).unwrap();
+        seekable.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'c']);
+        reader.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'a']);
+    }
 
     struct MemHandle {
         uri: ResourceUri,

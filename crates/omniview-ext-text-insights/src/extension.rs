@@ -80,6 +80,9 @@ impl ActiveFilterState {
 
 // End is exclusive. None means that the verified sparse index is still growing.
 struct ReverseWindow {
+    // A small session materializes its snapshot at handle creation. Keep one
+    // verified handle per generation and share it across reverse chunks.
+    handle: Option<Arc<dyn omniview_core::ResourceHandle>>,
     end: Option<u64>,
     floor: u64,
     line_limit: Option<u64>,
@@ -155,8 +158,9 @@ impl ReverseWindow {
                 });
             }
         }
+        let handle = self.handle.get_or_insert_with(|| bridge.handle());
         let mut out = scan_filter_large_chunked(
-            bridge.handle().as_ref(),
+            handle.as_ref(),
             &info.encoding,
             compiled,
             FilterScanRequest {
@@ -397,6 +401,7 @@ impl TextInsightsSession {
         let mut reverse = query.reverse().then(|| {
             query.include_stack_traces = false;
             ReverseWindow {
+                handle: None,
                 end: None,
                 floor: 0,
                 line_limit: query.recent_lines,
