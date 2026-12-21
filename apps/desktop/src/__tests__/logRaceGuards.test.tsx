@@ -176,9 +176,11 @@ describe('LOG-12 race guards', () => {
   it('a slow cancel ack cannot let an older find query win over the newer one', async () => {
     let releaseFirstCancel: (() => void) | undefined;
     let cancelCalls = 0;
+    // Call 1 cancels the placeholder id rotated in on restore; call 2 is
+    // the WARN query cancelling the baseline search — delay that one.
     const { searchSpy } = await renderRaceLog(async () => {
       cancelCalls += 1;
-      if (cancelCalls === 1) {
+      if (cancelCalls === 2) {
         await new Promise<void>((resolve) => {
           releaseFirstCancel = resolve;
         });
@@ -210,5 +212,75 @@ describe('LOG-12 race guards', () => {
     const queries = searchSpy.mock.calls.map((call) => call[1]);
     expect(queries).toEqual(['ERROR', 'INFO']);
     expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('1 / 800');
+  });
+  it('stopping a scan invalidates its id so late batches cannot revive it', async () => {
+    const { emit } = await renderRaceLog();
+    let stoppedRequestId = 0;
+    vi.spyOn(engineClient, 'textSearch').mockImplementation(async (_doc, _q, _cs, reqId) => {
+      stoppedRequestId = reqId;
+      emit({
+        event: 'search_hit_batch',
+        request_id: reqId,
+        doc_id: logTab.doc_id,
+        anchors: Array.from({ length: 10 }, (_, i) => ({
+          kind: 'text_byte_range' as const,
+          start_byte: i * 640,
+          end_byte: i * 640 + 5,
+          line_hint: i * 10,
+        })),
+      });
+      emit({
+        event: 'viewer_event',
+        viewer_kind: 'text',
+        topic: 'search_completed',
+        request_id: reqId,
+        doc_id: logTab.doc_id,
+        payload: {
+          total_hits: 10, scanned_lines: 100, truncated: false,
+          partial: false, cancelled: false, completed: false, failed: false,
+        },
+      } as EngineEvent);
+    });
+    const input = await openFind();
+    fireEvent.change(input, { target: { value: 'ERROR' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('1 / 10');
+    }).catch((e) => { console.log('DEBUG count=', screen.queryByTestId('search-results-count-trigger')?.textContent, 'input=', (input as HTMLInputElement).value); throw e; });
+    fireEvent.click(screen.getByTestId('search-results-drawer-toggle'));
+    const stopBtn = await screen.findByTestId('search-results-stop-btn');
+    fireEvent.click(stopBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId('search-results-stop-btn')).not.toBeInTheDocument();
+    });
+
+    // Batches and progress already in flight for the stopped id arrive late.
+    await act(async () => {
+      emit({
+        event: 'search_hit_batch',
+        request_id: stoppedRequestId,
+        doc_id: logTab.doc_id,
+        anchors: Array.from({ length: 5 }, (_, i) => ({
+          kind: 'text_byte_range' as const,
+          start_byte: (100 + i) * 640,
+          end_byte: (100 + i) * 640 + 5,
+          line_hint: (100 + i) * 10,
+        })),
+      });
+      emit({
+        event: 'viewer_event',
+        viewer_kind: 'text',
+        topic: 'search_completed',
+        request_id: stoppedRequestId,
+        doc_id: logTab.doc_id,
+        payload: {
+          total_hits: 15, scanned_lines: 200, truncated: false,
+          partial: false, cancelled: false, completed: false, failed: false,
+        },
+      } as EngineEvent);
+    });
+    expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('1 / 10');
+    expect(screen.queryByTestId('search-results-scanning')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('search-results-stop-btn')).not.toBeInTheDocument();
   });
 });

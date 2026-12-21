@@ -681,10 +681,12 @@ export function useTextSearchFilter({
     setTrace(null);
     windowRef.current = null;
     cancelPendingSearchTimers();
+    // LOG-12: always rotate, even from the initial 0, so a late batch
+    // carrying the old id can never match again.
     if (activeSearchIdRef.current > 0) {
       void engineClient.requestCancel(activeSearchIdRef.current);
-      activeSearchIdRef.current = nextEngineRequestId();
     }
+    activeSearchIdRef.current = nextEngineRequestId();
     pendingHitBatchRef.current = [];
     flushedFirstBatchRef.current = false;
     pendingFilterAnchorRef.current = null;
@@ -2251,12 +2253,23 @@ export function useTextSearchFilter({
   }, []);
 
   const handleStopSearchScan = useCallback(() => {
-    setSearchScanning(false);
-    if (activeSearchIdRef.current > 0) {
-      void engineClient.requestCancel(activeSearchIdRef.current);
+    // LOG-12: rotate the id and drop unflushed batches. Previously the same
+    // id stayed active, so batches already in flight were still accepted
+    // after stopping and could flip scanning back on.
+    const stoppedId = activeSearchIdRef.current;
+    activeSearchIdRef.current = nextEngineRequestId();
+    pendingHitBatchRef.current = [];
+    flushedFirstBatchRef.current = false;
+    if (hitFlushTimerRef.current !== null) {
+      window.clearTimeout(hitFlushTimerRef.current);
+      hitFlushTimerRef.current = null;
     }
-    flushPendingHitBatch();
-  }, [flushPendingHitBatch]);
+    revealAnchorHitRef.current = false;
+    setSearchScanning(false);
+    if (stoppedId > 0) {
+      void engineClient.requestCancel(stoppedId);
+    }
+  }, []);
 
   const restoreSearchForDocSwitch = useCallback((params: RestoreSearchStateParams) => {
     pendingFilterAnchorRef.current = null;
@@ -2266,7 +2279,19 @@ export function useTextSearchFilter({
     setTrace(null);
     windowRef.current = null;
     sourceReturnRef.current = null;
-    activeFilterIdRef.current = 0;
+    // LOG-12: rotate both ids (previously only the filter id was cleared,
+    // to 0) and cancel the old jobs, so late batches/status from the
+    // previous document or round trip cannot refill the restored state.
+    if (activeSearchIdRef.current > 0) {
+      void engineClient.requestCancel(activeSearchIdRef.current);
+    }
+    if (activeFilterIdRef.current > 0) {
+      void engineClient.requestCancel(activeFilterIdRef.current);
+    }
+    activeSearchIdRef.current = nextEngineRequestId();
+    activeFilterIdRef.current = nextEngineRequestId();
+    pendingHitBatchRef.current = [];
+    flushedFirstBatchRef.current = false;
     filterChipSeqRef.current = Math.max(
       filterChipSeqRef.current,
       params.includeChips.length + params.excludeChips.length + 1,
