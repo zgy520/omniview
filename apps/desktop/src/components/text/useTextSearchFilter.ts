@@ -36,6 +36,11 @@ import {
 import type { FilterChipItem } from './utils/textViewerHelpers';
 import type { LatestTaskCoalescer } from './utils/viewportCoalescer';
 import { WindowCache, windowFetchRows } from './utils/windowCache';
+import {
+  currentAnchorLine,
+  nearestFilterIndex,
+  nearestHitIndex,
+} from './utils/positionAnchor';
 import type { GroupedSearchHitRow } from './SearchResultsDrawer';
 import type { TextSearchCompleted } from '../../generated/text';
 import type { TextTimeRange } from './useTextTimeline';
@@ -55,6 +60,10 @@ export interface RunSearchOrFilterOptions {
   keepStacks?: boolean;
   timeRange?: TextTimeRange | null;
   initialFilterStartIndex?: number;
+  /** LOG-11: source-line anchor to land on; defaults to the current first line. */
+  anchorLine?: number;
+  /** LOG-11: reveal the hit nearest the anchor as soon as it streams in. */
+  revealAnchorHit?: boolean;
   commitHistoryMode?: 'none' | 'dwell' | 'immediate';
 }
 
@@ -83,6 +92,12 @@ export interface RestoreSearchStateParams {
   filterStartIndex: number;
   highlightRules: HighlightRule[];
   timeRange: TextTimeRange | null;
+}
+
+export interface SearchRoundTripSnapshot {
+  params: RestoreSearchStateParams;
+  trace: TraceSelection | null;
+  logWindow: LogWindow | null;
 }
 
 export interface ActiveSearchHitTarget {
@@ -143,7 +158,7 @@ export function useTextSearchFilter({
 }: UseTextSearchFilterParams) {
   const activeSearchIdRef = useRef<number>(0);
   const activeFilterIdRef = useRef<number>(0);
-  const sourceReturnRef = useRef<{ docId: number; request: number; query: string; exclude: string } | null>(null);
+  const sourceReturnRef = useRef<{ docId: number; request: number; query: string; exclude: string; lineNum: number } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchBarContainerRef = useRef<HTMLDivElement>(null);
   const searchDebounceRef = useRef<number | null>(null);
@@ -153,6 +168,19 @@ export function useTextSearchFilter({
   const hitFlushTimerRef = useRef<number | null>(null);
   const filterChipSeqRef = useRef<number>(1);
   const skipNextFilterReloadRef = useRef<boolean>(false);
+  // LOG-11 position anchor state. The anchor is captured when a switch or
+  // condition change starts, before any async work can move the viewport.
+  const pendingFilterAnchorRef = useRef<{
+    request: number;
+    anchorLine: number;
+    order: 'ascending' | 'descending';
+    startIndex: number;
+  } | null>(null);
+  const findAnchorRef = useRef<number>(0);
+  const findRevealedRef = useRef<boolean>(false);
+  const revealAnchorHitRef = useRef<boolean>(false);
+  const searchHitsRef = useRef<AnchorCoordinate[]>([]);
+  const revealHitRef = useRef<(index: number) => void>(() => {});
 
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchMode, setSearchMode] = useState<'find' | 'filter'>('find');
@@ -324,6 +352,92 @@ export function useTextSearchFilter({
     [docId, fetchRowsRef, maxCols, setInfo, viewportCoalescer, viewportSeqRef],
   );
 
+
+  // LOG-11: the shared anchor — current first visible source line. In filter
+  // mode that is the first filtered row's source line, never the row index.
+  const anchorNow = useCallback(
+    () =>
+      currentAnchorLine({
+        isFilterActive,
+        filteredFirstLine: filteredLines[0]?.line_number,
+        startLine,
+      }),
+    [filteredLines, isFilterActive, startLine],
+  );
+  const anchorNowRef = useRef(anchorNow);
+  anchorNowRef.current = anchorNow;
+
+  // Resolve an anchor to a filtered row index via binary search over 1-row
+  // viewport reads. The WindowCache epoch already changes with the filter
+  // request id, so these probes can never serve a stale window.
+  const resolveFilterAnchorIndex = useCallback(
+    async (
+      request: number,
+      matchedLines: number,
+      anchorLine: number,
+      order: 'ascending' | 'descending',
+    ): Promise<number | null> => {
+      if (matchedLines <= 0) return 0;
+      if (anchorLine <= 0 && order === 'ascending') return 0;
+      return nearestFilterIndex(
+        matchedLines,
+        anchorLine,
+        order,
+        async (index) => {
+          try {
+            const resp = await engineClient.textReadFilteredViewport(docId, index, 1, 0, maxCols);
+            return resp.lines[0]?.line_number ?? null;
+          } catch {
+            return null;
+          }
+        },
+        () => request === activeFilterIdRef.current,
+      );
+    },
+    [docId, maxCols],
+  );
+
+  // Jump the active filter view to the row nearest a source line (histogram
+  // bucket click, returning from source inspection). No condition change.
+  const jumpFilterToAnchor = useCallback(
+    async (anchorLine: number) => {
+      const request = activeFilterIdRef.current;
+      const matched = matchedLinesRef.current;
+      if (request <= 0 || matched <= 0) return;
+      const order = windowRef.current ? 'descending' : 'ascending';
+      const index = await resolveFilterAnchorIndex(request, matched, anchorLine, order);
+      if (index === null || request !== activeFilterIdRef.current) return;
+      needsScrollSyncRef.current = true;
+      setFilterStartIndex(index);
+      void loadFilteredViewport(index, 0);
+    },
+    [loadFilteredViewport, needsScrollSyncRef, resolveFilterAnchorIndex],
+  );
+
+  // LOG-11: reveal the hit nearest the anchor once streaming hits reach it
+  // (or at completion, when every hit is before the anchor). Without this a
+  // mode switch reset the index to 0 without jumping, and the first Enter
+  // stepped 0 -> 1, skipping the first hit while the count showed 1/N.
+  const maybeRevealAnchorHit = useCallback((force = false) => {
+    if (!revealAnchorHitRef.current || findRevealedRef.current) return;
+    const hits = searchHitsRef.current;
+    if (hits.length === 0) return;
+    const lines: number[] = [];
+    const indexes: number[] = [];
+    hits.forEach((hit, i) => {
+      if (hit.kind === 'text_byte_range' && hit.line_hint != null) {
+        lines.push(hit.line_hint);
+        indexes.push(i);
+      }
+    });
+    if (lines.length === 0) return;
+    if (!force && lines[lines.length - 1] < findAnchorRef.current) return;
+    const nearest = nearestHitIndex(lines, findAnchorRef.current);
+    if (nearest < 0) return;
+    findRevealedRef.current = true;
+    revealHitRef.current(indexes[nearest]);
+  }, []);
+
   const flushPendingHitBatch = useCallback(() => {
     if (hitFlushTimerRef.current !== null) {
       window.clearTimeout(hitFlushTimerRef.current);
@@ -332,8 +446,10 @@ export function useTextSearchFilter({
     if (pendingHitBatchRef.current.length === 0) return;
     const chunk = pendingHitBatchRef.current;
     pendingHitBatchRef.current = [];
-    setSearchHits((prev) => [...prev, ...chunk]);
-  }, []);
+    searchHitsRef.current = [...searchHitsRef.current, ...chunk];
+    setSearchHits(searchHitsRef.current);
+    maybeRevealAnchorHit();
+  }, [maybeRevealAnchorHit]);
 
   const enqueueSearchHitBatch = useCallback(
     (requestId: number, anchors: AnchorCoordinate[]) => {
@@ -359,12 +475,13 @@ export function useTextSearchFilter({
       setSearchOutcome(payload);
       if (payload.completed) {
         flushPendingHitBatch();
+        maybeRevealAnchorHit(true);
         setSearchScanning(false);
       } else {
         setSearchScanning(true);
       }
     },
-    [flushPendingHitBatch],
+    [flushPendingHitBatch, maybeRevealAnchorHit],
   );
 
   useEffect(() => {
@@ -395,6 +512,27 @@ export function useTextSearchFilter({
         .then((next) => {
           if (cancelled || request !== activeFilterIdRef.current || !next.active) return;
           setFilterSummary(next);
+          // LOG-11: the anchor could not be resolved inside the partial
+          // first-stage results; once scanning completes, land on it if the
+          // reader has not scrolled away in the meantime.
+          const pendingAnchor = pendingFilterAnchorRef.current;
+          if (pendingAnchor && pendingAnchor.request === request && !next.scanning) {
+            pendingFilterAnchorRef.current = null;
+            if (latestFilteredStateRef.current.filterStartIndex === pendingAnchor.startIndex) {
+              void resolveFilterAnchorIndex(
+                request,
+                next.matched_lines,
+                pendingAnchor.anchorLine,
+                pendingAnchor.order,
+              ).then((index) => {
+                if (index === null || request !== activeFilterIdRef.current) return;
+                if (latestFilteredStateRef.current.filterStartIndex !== pendingAnchor.startIndex) return;
+                needsScrollSyncRef.current = true;
+                setFilterStartIndex(index);
+                void loadFilteredViewport(index, 0);
+              });
+            }
+          }
           const { filteredLinesLen, filterStartIndex: curStart } = latestFilteredStateRef.current;
           if (
             filteredLinesLen < visibleRowsRef.current + overscanRows &&
@@ -414,7 +552,7 @@ export function useTextSearchFilter({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isFilterScanning, docId, loadFilteredViewport, overscanRows, visibleRowsRef]);
+  }, [isFilterScanning, docId, loadFilteredViewport, needsScrollSyncRef, overscanRows, resolveFilterAnchorIndex, visibleRowsRef]);
 
   const cancelPendingSearchTimers = useCallback(() => {
     if (searchDebounceRef.current !== null) {
@@ -529,6 +667,7 @@ export function useTextSearchFilter({
   );
 
   const clearFilterViewState = useCallback(() => {
+    pendingFilterAnchorRef.current = null;
     setTrace(null);
     windowRef.current = null;
     resetBackendFilterIfActive(Boolean(filterSummary?.active));
@@ -548,6 +687,10 @@ export function useTextSearchFilter({
     }
     pendingHitBatchRef.current = [];
     flushedFirstBatchRef.current = false;
+    pendingFilterAnchorRef.current = null;
+    findRevealedRef.current = false;
+    revealAnchorHitRef.current = false;
+    searchHitsRef.current = [];
     if (hitFlushTimerRef.current !== null) {
       window.clearTimeout(hitFlushTimerRef.current);
       hitFlushTimerRef.current = null;
@@ -588,6 +731,8 @@ export function useTextSearchFilter({
 
   const runSearchOrFilter = useCallback(
     async (opts: RunSearchOrFilterOptions) => {
+      // LOG-11: capture the anchor before anything can move the viewport.
+      const anchorLine = opts.anchorLine ?? anchorNowRef.current();
       setTrace(opts.trace ?? null);
       const action = opts.readingAction ?? progress.reserve();
       if (sourceReturnRef.current) {
@@ -608,8 +753,12 @@ export function useTextSearchFilter({
           hitFlushTimerRef.current = null;
         }
         setSearchHits([]);
+        searchHitsRef.current = [];
         setSearchOutcome(null);
         setActiveHitIdx(0);
+        findAnchorRef.current = anchorLine;
+        findRevealedRef.current = false;
+        revealAnchorHitRef.current = Boolean(opts.revealAnchorHit);
         const activeIncludeTerms = (opts.includeTerms ?? includeChips)
           .filter((c) => c.enabled && c.term.trim().length > 0)
           .map((c) => c.term.trim());
@@ -743,11 +892,39 @@ export function useTextSearchFilter({
       try {
         const summary = await engineClient.textFilterApply(docId, filterPayload, nextFilterId);
         if (nextFilterId !== activeFilterIdRef.current) return;
-        const requestedStart = Math.max(0, opts.initialFilterStartIndex ?? 0);
-        const targetFilterStart =
-          summary.matched_lines > 0
-            ? Math.min(requestedStart, Math.max(0, summary.matched_lines - 1))
-            : 0;
+        // LOG-11: an explicit start index wins (restore); otherwise land on
+        // the row nearest the anchor instead of resetting to the top.
+        const order = scope ? 'descending' : 'ascending';
+        let targetFilterStart: number;
+        if (opts.initialFilterStartIndex !== undefined) {
+          targetFilterStart =
+            summary.matched_lines > 0
+              ? Math.min(
+                  Math.max(0, opts.initialFilterStartIndex),
+                  Math.max(0, summary.matched_lines - 1),
+                )
+              : 0;
+          pendingFilterAnchorRef.current = null;
+        } else if (summary.matched_lines > 0 && anchorLine > 0) {
+          const resolved = await resolveFilterAnchorIndex(
+            nextFilterId,
+            summary.matched_lines,
+            anchorLine,
+            order,
+          );
+          if (nextFilterId !== activeFilterIdRef.current) return;
+          targetFilterStart = resolved ?? 0;
+          // Partial first-stage results may not reach the anchor yet; the
+          // scan poll re-resolves once scanning completes.
+          pendingFilterAnchorRef.current = summary.scanning
+            ? { request: nextFilterId, anchorLine, order, startIndex: targetFilterStart }
+            : null;
+        } else {
+          targetFilterStart = 0;
+          pendingFilterAnchorRef.current = summary.scanning && anchorLine > 0
+            ? { request: nextFilterId, anchorLine, order, startIndex: 0 }
+            : null;
+        }
         const wheelState = actionsRef.current.getWheelFilterState();
         skipNextFilterReloadRef.current =
           summary.active &&
@@ -795,6 +972,7 @@ export function useTextSearchFilter({
       progress,
       needsScrollSyncRef,
       overscanRows,
+      resolveFilterAnchorIndex,
       resultsDrawerOpen,
       scheduleHistoryCommit,
       t,
@@ -820,6 +998,7 @@ export function useTextSearchFilter({
     actionsRef.current.clearTimelineSelection();
     void runSearchOrFilter({
       trace: selection, mode: 'filter', query: '', exclude: '', caseSens: true, regex: false,
+      anchorLine: selection.sourceLine,
       levels: [], includeTerms: [], excludeTerms: [], combineMode: 'all', timeRange: null,
       keepStacks: false, commitHistoryMode: 'none',
     });
@@ -845,6 +1024,9 @@ export function useTextSearchFilter({
     void runSearchOrFilter({
       mode: 'filter', query: fresh ? '' : searchQuery, exclude: fresh ? '' : excludeQuery,
       caseSens: caseSensitive, regex: useRegex, levels: scope?.level ? [scope.level] : selectedLevels,
+      // Entering a newest-first window shows the newest rows; exiting it
+      // (scope null) re-anchors on the current first line instead.
+      ...(scope ? { initialFilterStartIndex: 0 } : {}),
       ...(fresh ? { includeTerms: [], excludeTerms: [], timeRange: null } : {}),
     });
   }
@@ -944,6 +1126,22 @@ export function useTextSearchFilter({
     [actionsRef, needsScrollSyncRef, pendingRevealRef, setFocusedLine, setViewMode, viewMode],
   );
 
+  revealHitRef.current = (index: number) => {
+    const hit = searchHitsRef.current[index];
+    if (!hit || hit.kind !== 'text_byte_range' || hit.line_hint == null) return;
+    setActiveHitIdx(index);
+    let occ = 0;
+    for (let i = 0; i < index; i += 1) {
+      const prev = searchHitsRef.current[i];
+      if (prev.kind === 'text_byte_range' && prev.line_hint === hit.line_hint) occ += 1;
+    }
+    jumpAndRevealSearchLine(hit.line_hint, {
+      occurrenceIndex: occ,
+      startByte: hit.start_byte,
+      endByte: hit.end_byte,
+    });
+  };
+
   const stepSearchHit = useCallback(
     (delta: number) => {
       if (viewMode === 'markdown' && searchMode === 'find') {
@@ -952,6 +1150,27 @@ export function useTextSearchFilter({
         return;
       }
       if (searchHits.length === 0) return;
+      if (!findRevealedRef.current) {
+        // First step lands on the hit nearest the anchor instead of
+        // skipping past it (previously 0 -> 1 with the count showing 1/N).
+        const lines: number[] = [];
+        const indexes: number[] = [];
+        searchHits.forEach((hit, i) => {
+          if (hit.kind === 'text_byte_range' && hit.line_hint != null) {
+            lines.push(hit.line_hint);
+            indexes.push(i);
+          }
+        });
+        if (lines.length > 0) {
+          let nearest = nearestHitIndex(lines, findAnchorRef.current);
+          if (delta < 0 && lines[nearest] > findAnchorRef.current) {
+            nearest = (nearest - 1 + lines.length) % lines.length;
+          }
+          findRevealedRef.current = true;
+          revealHitRef.current(indexes[nearest]);
+          return;
+        }
+      }
       const nextIdx = (activeHitIdx + delta + searchHits.length) % searchHits.length;
       setActiveHitIdx(nextIdx);
       const hit = searchHits[nextIdx];
@@ -1202,6 +1421,7 @@ export function useTextSearchFilter({
       // while inspecting a source line. A new search invalidates the return.
       sourceReturnRef.current = {
         docId, request: activeFilterIdRef.current, query: searchQuery, exclude: excludeQuery,
+        lineNum,
       };
       setSearchMode('find');
       setViewMode('source');
@@ -1577,6 +1797,7 @@ export function useTextSearchFilter({
         caseSens: caseSensitive,
         regex: useRegex,
         levels: selectedLevels,
+        revealAnchorHit: true,
       });
     } else {
       setResultsDrawerOpen((open) => !open);
@@ -1596,6 +1817,9 @@ export function useTextSearchFilter({
 
   const handleSelectFindMode = useCallback(() => {
     cancelPendingSearchTimers();
+    // Capture the anchor before clearing the filter view: the first
+    // filtered row's source line is where the reader currently is.
+    const anchorLine = anchorNowRef.current();
     clearFilterViewState();
     setSearchMode('find');
     needsScrollSyncRef.current = true;
@@ -1606,6 +1830,8 @@ export function useTextSearchFilter({
       caseSens: caseSensitive,
       regex: useRegex,
       levels: selectedLevels,
+      anchorLine,
+      revealAnchorHit: true,
     });
   }, [
     cancelPendingSearchTimers,
@@ -1627,7 +1853,17 @@ export function useTextSearchFilter({
     if (saved?.docId === docId && saved.request === activeFilterIdRef.current &&
         saved.query === searchQuery && saved.exclude === excludeQuery && filterSummary?.active) {
       needsScrollSyncRef.current = true;
-      setFilterStartIndex((idx) => Math.min(idx, Math.max(0, filterSummary.matched_lines - 1)));
+      // LOG-11: if the reader scrolled while inspecting the source, return
+      // to the filtered row nearest the new position, not the stale index.
+      if (startLine !== saved.lineNum) {
+        void jumpFilterToAnchor(startLine);
+      } else {
+        setFilterStartIndex((idx) => Math.min(idx, Math.max(0, filterSummary.matched_lines - 1)));
+        void loadFilteredViewport(
+          Math.min(filterStartIndex, Math.max(0, filterSummary.matched_lines - 1)),
+          0,
+        );
+      }
       return;
     }
     if (viewMode !== 'source' && viewMode !== 'csv_table') {
@@ -1655,6 +1891,10 @@ export function useTextSearchFilter({
     viewMode,
     docId,
     filterSummary,
+    filterStartIndex,
+    jumpFilterToAnchor,
+    loadFilteredViewport,
+    startLine,
   ]);
 
   const handleSearchQueryChange = useCallback(
@@ -1730,6 +1970,7 @@ export function useTextSearchFilter({
             caseSens: caseSensitive,
             regex: useRegex,
             levels: selectedLevels,
+            revealAnchorHit: searchMode === 'find',
             commitHistoryMode: 'immediate',
           });
           if (
@@ -2012,6 +2253,10 @@ export function useTextSearchFilter({
   }, [flushPendingHitBatch]);
 
   const restoreSearchForDocSwitch = useCallback((params: RestoreSearchStateParams) => {
+    pendingFilterAnchorRef.current = null;
+    findRevealedRef.current = false;
+    revealAnchorHitRef.current = false;
+    searchHitsRef.current = [];
     setTrace(null);
     windowRef.current = null;
     sourceReturnRef.current = null;
@@ -2060,7 +2305,7 @@ export function useTextSearchFilter({
     setNewHighlightInput('');
   }, []);
 
-  const retriggerRestoredSearch = useCallback((params: RestoreSearchStateParams) => {
+  const retriggerRestoredSearch = useCallback((params: RestoreSearchStateParams, anchorLine?: number) => {
     const hasActiveFilterCriteria = Boolean(
       params.searchQuery.trim() ||
         params.excludeQuery.trim() ||
@@ -2083,7 +2328,9 @@ export function useTextSearchFilter({
         levels: params.selectedLevels,
         keepStacks: params.includeStackTraces,
         timeRange: params.timeRange,
-        initialFilterStartIndex: params.filterStartIndex,
+        ...(anchorLine !== undefined
+          ? { anchorLine }
+          : { initialFilterStartIndex: params.filterStartIndex }),
         commitHistoryMode: 'none',
       });
     } else if (
@@ -2103,10 +2350,98 @@ export function useTextSearchFilter({
         caseSens: params.caseSensitive,
         regex: params.useRegex,
         levels: params.selectedLevels,
+        ...(anchorLine !== undefined ? { anchorLine, revealAnchorHit: true } : {}),
         commitHistoryMode: 'none',
       });
     }
   }, []);
+
+  // LOG-11 round trips (trace / log window): capture the full search state
+  // so returning restores the original filter/find instead of resetting it.
+  const captureSearchSnapshot = useCallback(
+    (timeRange: TextTimeRange | null): SearchRoundTripSnapshot => ({
+      params: {
+        searchOpen,
+        searchMode,
+        searchQuery,
+        excludeQuery,
+        includeChips: includeChips.map((c) => ({ ...c })),
+        excludeChips: excludeChips.map((c) => ({ ...c })),
+        includeMode,
+        selectedLevels: [...selectedLevels],
+        includeStackTraces,
+        caseSensitive,
+        useRegex,
+        resultsDrawerOpen,
+        filterStartIndex,
+        highlightRules,
+        timeRange,
+      },
+      trace,
+      logWindow: windowRef.current,
+    }),
+    [
+      caseSensitive, excludeChips, excludeQuery, filterStartIndex, highlightRules,
+      includeChips, includeMode, includeStackTraces, resultsDrawerOpen, searchMode,
+      searchOpen, searchQuery, selectedLevels, trace, useRegex,
+    ],
+  );
+
+  const restoreSearchSnapshot = useCallback(
+    (snapshot: SearchRoundTripSnapshot, anchorLine: number) => {
+      cancelPendingSearchTimers();
+      const { params } = snapshot;
+      restoreSearchForDocSwitch(params);
+      if (snapshot.trace) {
+        setSearchOpen(false);
+        setSearchMode('filter');
+        setViewMode('source');
+        void runSearchOrFilterRef.current({
+          trace: snapshot.trace, mode: 'filter', query: '', exclude: '',
+          caseSens: true, regex: false, levels: [], includeTerms: [],
+          excludeTerms: [], combineMode: 'all', timeRange: null,
+          keepStacks: false, anchorLine, commitHistoryMode: 'none',
+        });
+        return;
+      }
+      if (snapshot.logWindow) {
+        windowRef.current = snapshot.logWindow;
+        setSearchOpen(true);
+        setSearchMode('filter');
+        setViewMode('source');
+        void runSearchOrFilterRef.current({
+          mode: 'filter', query: params.searchQuery, exclude: params.excludeQuery,
+          includeTerms: params.includeChips, excludeTerms: params.excludeChips,
+          combineMode: params.includeMode, caseSens: params.caseSensitive,
+          regex: params.useRegex, levels: params.selectedLevels,
+          timeRange: params.timeRange,
+          initialFilterStartIndex: params.filterStartIndex,
+          commitHistoryMode: 'none',
+        });
+        return;
+      }
+      const hasCriteria = Boolean(
+        params.searchQuery.trim() || params.excludeQuery.trim() ||
+        params.includeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
+        params.excludeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
+        params.selectedLevels.length > 0 || params.timeRange !== null,
+      );
+      if (!hasCriteria) {
+        // Plain source view: make sure no backend filter survives the trip.
+        resetBackendFilterIfActive(Boolean(filterSummary?.active));
+        setFilterSummary(null);
+        setFilteredLines([]);
+        needsScrollSyncRef.current = true;
+        return;
+      }
+      retriggerRestoredSearch(params, anchorLine);
+    },
+    [
+      cancelPendingSearchTimers, filterSummary?.active, needsScrollSyncRef,
+      resetBackendFilterIfActive, restoreSearchForDocSwitch, retriggerRestoredSearch,
+      setViewMode,
+    ],
+  );
 
   const activeHit = useMemo<ActiveSearchHitTarget | null>(() => {
     const hit = searchHits[activeHitIdx];
@@ -2197,6 +2532,8 @@ export function useTextSearchFilter({
     activeHitLine,
     groupedSearchHits,
     loadFilteredViewport,
+    anchorNow,
+    jumpFilterToAnchor,
     enqueueSearchHitBatch,
     handleSearchCompleted,
     cancelPendingSearchTimers,
@@ -2205,6 +2542,9 @@ export function useTextSearchFilter({
     closeSearchBarAndReset,
     runSearchOrFilter,
     jumpAndRevealSearchLine,
+    markFindRevealed: () => {
+      findRevealedRef.current = true;
+    },
     stepSearchHit,
     handleApplyPreset,
     handleApplyHistoryItem,
@@ -2240,5 +2580,7 @@ export function useTextSearchFilter({
     handleStopSearchScan,
     restoreSearchForDocSwitch,
     retriggerRestoredSearch,
+    captureSearchSnapshot,
+    restoreSearchSnapshot,
   };
 }
