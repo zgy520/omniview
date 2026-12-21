@@ -62,7 +62,7 @@ import { TextPrintModal } from './text/TextPrintModal';
 import { GoToDialog } from './text/GoToDialog';
 import { LogBookmarksPanel } from './text/LogBookmarksPanel';
 import { LogHistogramPanel } from './text/LogHistogramPanel';
-import { LogInspectorDrawer } from './text/LogInspectorDrawer';
+import { LogInspectorDrawer, LogTraceBar } from './text/LogInspectorDrawer';
 import { LogMinimapRuler } from './text/LogMinimapRuler';
 import { MD_READER_MAX_HITS } from './text/MarkdownViewerPane';
 import { SearchResultsDrawer } from './text/SearchResultsDrawer';
@@ -459,7 +459,7 @@ export function TextViewer({
   });
 
   function toggleTail() {
-    if (!tail.tailEnabled && searchFilter.logWindow) searchFilter.closeSearchBarAndReset();
+    if (!tail.tailEnabled && (searchFilter.logWindow || searchFilter.trace)) searchFilter.closeSearchBarAndReset();
     tail.handleToggleTail();
   }
 
@@ -2491,9 +2491,27 @@ export function TextViewer({
         onEncodingChange={(enc) => void handleEncodingChange(enc)}
       />
 
+      {searchFilter.trace && (
+        <LogTraceBar
+          key={`${tab.doc_id}:${searchFilter.trace.sourceLine}:${searchFilter.trace.key}`}
+          docId={tab.doc_id}
+          selection={searchFilter.trace}
+          summary={searchFilter.filterSummary}
+          error={searchFilter.searchError}
+          row={searchFilter.filteredLines.find((l) => l.line_number === focusedLine?.line_number)
+            ?? searchFilter.filteredLines[0]}
+          inSource={searchFilter.searchMode === 'find'}
+          onResume={searchFilter.handleSelectFilterMode}
+          onReturn={() => {
+            const origin = searchFilter.trace?.sourceLine;
+            searchFilter.closeSearchBarAndReset();
+            if (origin !== undefined) jumpToLine(origin);
+          }}
+        />
+      )}
       {searchFilter.logWindow && searchFilter.searchMode === 'filter' && (
         <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs">
-          <button type="button" className="ov-btn min-w-0 truncate" data-testid="log-window-active"
+          <button type="button" className="ov-btn-ghost min-w-0 truncate" data-testid="log-window-active"
             onClick={() => searchFilter.applyLogWindow(null)}>
             {t(`text_viewer.${searchFilter.logWindow.key}`, {
               count: searchFilter.logWindow.lines ?? searchFilter.logWindow.minutes,
@@ -2817,7 +2835,9 @@ export function TextViewer({
                       includeChips={searchFilter.includeChips}
                       caseSensitive={searchFilter.caseSensitive}
                       useRegex={searchFilter.useRegex}
-                      highlightRules={searchFilter.highlightRules}
+                      highlightRules={searchFilter.trace ? [{
+                        id: 'trace', pattern: searchFilter.trace.value, enabled: true, caseSensitive: true, slot: 0,
+                      }, ...searchFilter.highlightRules] : searchFilter.highlightRules}
                       expandedContexts={searchFilter.expandedContexts}
                       expandedLines={expandedLines}
                       bookmarks={bookmarkSuite.bookmarks}
@@ -2914,6 +2934,12 @@ export function TextViewer({
                 docId={tab.doc_id}
                 line={inspectedLine}
                 onClose={() => setInspectedLine(null)}
+                onTrace={(selection) => {
+                  pendingLogEnd.current = null;
+                  if (tail.tailEnabled) tail.handleToggleTail();
+                  setInspectedLine(null);
+                  searchFilter.startTrace(selection);
+                }}
                 onIncludeField={(token, structured) => searchFilter.handleQuickFilter('include', token, structured)}
                 onExcludeField={(token, structured) => searchFilter.handleQuickFilter('exclude', token, structured)}
                 onHighlightField={searchFilter.handleAddHighlightRule}

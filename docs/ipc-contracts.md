@@ -56,7 +56,7 @@
 | `text.poll_tail` | 客户端发送 `null`；`unchanged` / `appended` / `truncated` / `rotated`，过滤行数为 nullable |
 | `text.find_next` | 查询、起始行、方向和大小写选项；返回行号（包含 0）或 `null`，支持回绕 |
 | `text.search` | 正则、多条件包含／排除；响应仅为 null 确认，命中走 `SearchHitBatch`，按文档与请求 ID 关联 |
-| `text.filter_apply` / `text.filter_status` | 渐进过滤、扫描状态、堆栈附带行、取消与后发请求替换 |
+| `text.filter_apply` / `text.filter_status` | 渐进过滤、扫描状态、堆栈附带行、取消与后发请求替换、倒序时间/行数窗口、单文件关联与时间跨度 |
 | `text.read_filtered_viewport` | 过滤结果分页；请求保留默认列范围 |
 | `text.json_inspect_children` / `text.json_read_node` | 分页、字节区间、JSONL、preview_chars 缺省／null 及条件省略的 preview_truncated |
 | `text.jump_timestamp` | 时间戳跳转及 nullable 匹配信息 |

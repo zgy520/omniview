@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { detectUiLogLevel, splitTimestampPrefix } from './utils/logHighlight';
 import { engineClient } from '../../services/engineClient';
-import type { TextLineSlice } from '../../types/engine';
+import type { TextFilterSummary, TextLineSlice } from '../../types/engine';
 import {
   buildFieldFilterToken,
+  isTraceField,
+  type TraceSelection,
   parseStructuredLogLine,
   type ParsedLogField,
 } from './utils/logStructured';
@@ -12,6 +15,7 @@ interface LogInspectorDrawerProps {
   docId: number;
   line: TextLineSlice;
   onClose: () => void;
+  onTrace?: (selection: TraceSelection) => void;
   onIncludeField: (token: string, structured: boolean) => void;
   onExcludeField: (token: string, structured: boolean) => void;
   onHighlightField: (token: string, structured: boolean) => void;
@@ -21,6 +25,7 @@ export function LogInspectorDrawer({
   docId,
   line,
   onClose,
+  onTrace,
   onIncludeField,
   onExcludeField,
   onHighlightField,
@@ -174,10 +179,100 @@ export function LogInspectorDrawer({
               <div className="mt-1 break-all font-mono text-[11px] text-[var(--ov-fg)]">
                 {field.value}
               </div>
+              {onTrace && isTraceField(field) && (
+                <button type="button" className="ov-btn-ghost mt-1 max-w-full truncate"
+                  data-testid={`trace-${field.path}`}
+                  onClick={() => onTrace({ key: field.key, value: field.value, sourceLine: line.line_number })}>
+                  {t('text_viewer.trace_action')}
+                </button>
+              )}
             </div>
           ))}
         </div>
       </div>
     </aside>
+  );
+}
+
+export function LogTraceBar({
+  docId, selection, summary, error, row, inSource, onResume, onReturn,
+}: {
+  docId: number;
+  selection: TraceSelection;
+  summary: TextFilterSummary | null;
+  error: string | null;
+  row?: TextLineSlice;
+  inSource: boolean;
+  onResume: () => void;
+  onReturn: () => void;
+}) {
+  const { t } = useTranslation('common');
+  const [status, setStatus] = useState('');
+  const [copying, setCopying] = useState(false);
+  const current = useRef(false);
+  useEffect(() => {
+    current.current = true;
+    return () => { current.current = false; };
+  }, []);
+  const complete = summary?.active && !summary.scanning && !summary.truncated && !summary.partial && !error;
+  const preview = useMemo(() => {
+    if (!row) return '';
+    const fields = parseStructuredLogLine(row.text).fields;
+    const field = (key: RegExp) => fields.find((f) => key.test(f.key))?.value;
+    const stamp = field(/^(timestamp|time|ts|@timestamp)$/i) || splitTimestampPrefix(row.text).timestamp;
+    const level = field(/^(level|severity|log_?level|lvl)$/i) || detectUiLogLevel(row.text);
+    const msg = field(/^(message|msg|event|body)$/i) || row.text;
+    return [stamp, level.toUpperCase(), msg].filter(Boolean).join(' · ');
+  }, [row]);
+
+  async function copyTrace() {
+    if (!complete || !summary || copying) return;
+    setCopying(true);
+    setStatus('');
+    try {
+      const excerpt = await engineClient.textBuildExcerpt(docId, 'filtered', [], false, 50_000,
+        { format: 'plain', include_line_numbers: false });
+      if (!current.current) return;
+      if (excerpt.truncated || excerpt.partial_lines || excerpt.line_count !== summary.matched_lines) {
+        setStatus(t('text_viewer.trace_copy_limit'));
+        return;
+      }
+      await navigator.clipboard.writeText(excerpt.content);
+      setStatus(t('text_viewer.export_copied_status', { lines: excerpt.line_count, redacted: 0 }));
+    } catch {
+      setStatus(t('text_viewer.trace_copy_failed'));
+    } finally {
+      setCopying(false);
+    }
+  }
+
+  return (
+    <div className="flex min-w-0 flex-col gap-1 border-b border-[var(--ov-border)] px-3 py-1 text-xs"
+      data-testid="log-trace-bar">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <strong className="min-w-0 truncate font-mono">{selection.key}={selection.value}</strong>
+        <span>{t('text_viewer.trace_count', { count: summary?.matched_lines ?? 0 })}</span>
+        {complete && summary.trace_elapsed_ms != null && (
+          <span>{t('text_viewer.trace_elapsed', { ms: summary.trace_elapsed_ms })}</span>
+        )}
+        <span role="status" className="min-w-0 wrap-anywhere">
+          {error || (!summary || summary.scanning ? t('text_viewer.search_results_scanning')
+            : summary.truncated ? t('text_viewer.filter_truncated')
+            : summary.partial ? t('text_viewer.filter_long_line_partial') : status)}
+        </span>
+        {inSource ? (
+          <button type="button" className="ov-btn-ghost" onClick={onResume}>{t('text_viewer.trace_action')}</button>
+        ) : (
+          <button type="button" className="ov-btn-ghost" data-testid="trace-copy"
+            disabled={!complete || !summary?.matched_lines || copying} onClick={() => void copyTrace()}>
+            {t('text_viewer.trace_copy')}
+          </button>
+        )}
+        <button type="button" className="ov-btn-ghost" data-testid="trace-return" onClick={onReturn}>
+          {t('text_viewer.jump_to_line', { line: selection.sourceLine + 1 })}
+        </button>
+      </div>
+      {!inSource && preview && <div className="min-w-0 truncate font-mono">{preview}</div>}
+    </div>
   );
 }

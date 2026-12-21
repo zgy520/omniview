@@ -8,6 +8,20 @@ export interface ParsedLogField {
   valueType: 'string' | 'number' | 'boolean' | 'null' | 'object';
 }
 
+export interface TraceSelection {
+  key: string;
+  value: string;
+  sourceLine: number;
+}
+
+export function isTraceField(field: ParsedLogField): boolean {
+  if (!/^(?:trace|(?:trace|request|span|correlation)[_.-]?id)$/i.test(field.key)) return false;
+  if (field.valueType !== 'string' && field.valueType !== 'number') return false;
+  if (field.keys && field.valueType === 'number' && !Number.isSafeInteger(Number(field.value))) return false;
+  return Boolean(field.value.trim()) && field.value.length <= 1024 &&
+    new TextEncoder().encode(field.value).length <= 1024;
+}
+
 export interface ParsedLogLine {
   format: LogStructureFormat;
   fields: ParsedLogField[];
@@ -110,7 +124,7 @@ export function parseStructuredLogLine(line: string): ParsedLogLine {
       valueType: quotedVal !== undefined ? 'string' : inferPrimitiveType(rawVal),
     });
   }
-  if (logfmtFields.length >= 2) {
+  if (logfmtFields.length >= 2 || logfmtFields.some(isTraceField)) {
     return { format: 'logfmt', fields: logfmtFields, raw: line };
   }
 

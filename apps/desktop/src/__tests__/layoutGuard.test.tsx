@@ -206,6 +206,56 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
+  it('traces an exact long correlation ID, protects the clipboard and returns to source', async () => {
+    const lines = [
+      'INFO unrelated',
+      JSON.stringify({ context: { traceId: LONG_ID }, level: 'INFO', message: LONG_VALUE }),
+      `2026-12-04T10:00:01Z ERROR trace_id=${LONG_ID} msg=end`,
+    ];
+    mockTextDocument(lines);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const apply = vi.spyOn(engineClient, 'textFilterApply').mockResolvedValue({
+      active: true, matched_lines: 2, scanned_lines: 3, attached_stack_lines: 0,
+      level_counts: { error: 1, warn: 0, info: 1, debug: 0, other: 0 },
+      truncated: false, scanning: false, trace_elapsed_ms: 215,
+    });
+    vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
+      start_index: 0, total_matched: 2, total_lines: 3,
+      lines: lines.slice(1).map((text, i) => ({
+        line_number: i + 1, byte_offset: i + 20, text, truncated: false, total_line_bytes: text.length,
+      })),
+    });
+    const excerpt = { content: lines.slice(1).join('\n'), line_count: 2, redacted_count: 0, truncated: false };
+    vi.spyOn(engineClient, 'textBuildExcerpt')
+      .mockResolvedValueOnce({ ...excerpt, partial_lines: 1 }).mockResolvedValue(excerpt);
+    const copy = vi.fn().mockResolvedValue(undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
+    try {
+      await renderWithI18n(<TextViewer tab={textTab(507, 'trace.log', 'log')} />);
+      fireEvent.doubleClick(await screen.findByTestId('log-line-1'));
+      fireEvent.click(await screen.findByTestId('trace-context.traceId'));
+      const bar = await screen.findByTestId('log-trace-bar');
+      await waitFor(() => expect(bar).toHaveTextContent('215 ms'));
+      expect(apply.mock.lastCall?.[1]).toMatchObject({ correlation: ['traceId', LONG_ID], include: '', levels: [] });
+      await waitFor(() => expect(screen.getByTestId('log-line-1').querySelector('[data-highlight-slot]')).toHaveTextContent(LONG_ID));
+      expect(screen.queryByTestId('log-line-0')).toBeNull();
+      assertNoLayoutViolations();
+      fireEvent.click(screen.getByTestId('trace-copy'));
+      await waitFor(() => expect(bar).toHaveTextContent('Nothing copied'));
+      expect(copy).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('trace-copy'));
+      await waitFor(() => expect(copy).toHaveBeenCalledWith(excerpt.content));
+      fireEvent.click(screen.getByTestId('trace-return'));
+      expect(screen.queryByTestId('log-trace-bar')).toBeNull();
+      expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+      assertNoLayoutViolations();
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
   it('keeps newest-first controls and long log rows within the viewport', async () => {
     const text = '2026-12-04T10:00:00Z ERROR ' + LONG_ID;
     mockTextDocument([text]);

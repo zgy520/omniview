@@ -361,6 +361,115 @@ fn finds_matches_across_256kb_chunk_boundary_and_filters_with_context() {
 }
 
 #[test]
+#[ignore = "manual Release benchmark using the generated 1 GB log"]
+fn bench_latest_and_trace() {
+    use std::time::Instant;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/.generated/text/production_service_1gb.log");
+    let size = fs::metadata(&path).unwrap().len();
+    let start = Instant::now();
+    let session = InsightsTestSession::open(
+        Arc::new(DynamicFileHandle {
+            uri: ResourceUri::parse("file:///benchmark.log").unwrap(),
+            path,
+        }),
+        "log",
+    )
+    .unwrap();
+    let (total, complete) = session
+        .complete_background_index(&CancelToken::new())
+        .unwrap();
+    assert!(complete);
+    let last = session
+        .read_viewport(total.saturating_sub(60), 60, 0, 512)
+        .unwrap();
+    let tail = start.elapsed();
+    let id = last
+        .lines
+        .iter()
+        .rev()
+        .flat_map(|l| l.text.split_whitespace())
+        .find_map(|field| field.strip_prefix("trace="))
+        .unwrap();
+    let start = Instant::now();
+    let latest = session
+        .apply_filter(
+            TextFilterQuery {
+                recent_lines: Some(10_000),
+                levels: vec!["error".into()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    let recent = start.elapsed();
+    assert_eq!(latest.scanned_lines, 10_000);
+    assert!(latest.matched_lines > 0);
+    let start = Instant::now();
+    let summary = session
+        .apply_filter(
+            TextFilterQuery {
+                correlation: Some(["traceId".into(), id.into()]),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    let trace = start.elapsed();
+    assert!(summary.matched_lines > 0);
+    eprintln!("bytes={size} rows={total} open_index_tail={tail:?} recent_10k_errors={recent:?} trace={trace:?}");
+}
+
+#[test]
+fn traces_match_typed_ids_across_formats_and_progressive_batches() {
+    for padding in [0, 100_000] {
+        let mut data = String::from("2026-12-04T10:00:01.200Z INFO traceId=Ab1 msg=start\n");
+        data.push_str(&"2026-12-04T10:00:00Z WARN traceId=Ab10 msg=ignored\n".repeat(padding));
+        data.push_str(concat!(
+            "2026-12-04T10:00:03Z INFO requestId=Ab1 msg=ignore\n",
+            "2026-12-04T10:00:03Z INFO trace_id=ab1 msg=ignore\n",
+            "2026-12-04T10:00:03Z INFO msg=\"payload traceId=Ab1\"\n",
+            "2026-12-04T10:00:00Z {\"context\":{\"TRACE_ID\":\"Ab1\"},\"level\":\"error\"}\n",
+            "  at unrelated\n",
+            "2026-12-04T10:00:00.500Z INFO trace.id=\"Ab1\"\n",
+        ));
+        let session = InsightsTestSession::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///trace.log").unwrap(),
+                data: Arc::new(data.into_bytes()),
+            }),
+            "log",
+        )
+        .unwrap();
+        let c = CancelToken::new();
+        let (first, job) = session
+            .start_filter_progressive(
+                TextFilterQuery {
+                    correlation: Some(["traceId".into(), "Ab1".into()]),
+                    ..Default::default()
+                },
+                &c,
+            )
+            .unwrap();
+        if padding > 0 {
+            assert!(first.scanning);
+            assert_eq!(first.trace_elapsed_ms, None);
+            session
+                .run_progressive_filter_job(job.unwrap(), &c)
+                .unwrap();
+        }
+        let summary = session.filter_status();
+        assert_eq!(summary.matched_lines, 3);
+        assert_eq!(summary.trace_elapsed_ms, Some(1200));
+        let rows = session.read_filtered_viewport(0, 3, 0, 240).unwrap().lines;
+        assert_eq!(
+            rows.iter().map(|l| l.line_number).collect::<Vec<_>>(),
+            [0, padding as u64 + 4, padding as u64 + 6]
+        );
+    }
+}
+
+#[test]
 fn newest_first_waits_for_index_and_reads_only_the_requested_suffix() {
     let mut bytes = "INFO normal log event padding to exceed small storage\n"
         .repeat(100_000)

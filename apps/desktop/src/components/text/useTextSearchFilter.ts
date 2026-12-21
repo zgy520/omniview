@@ -1,3 +1,4 @@
+import type { TraceSelection } from './utils/logStructured';
 import type { LogWindow } from './utils/logTime';
 import {
   useCallback,
@@ -39,6 +40,7 @@ import type { TextSearchCompleted } from '../../generated/text';
 import type { TextTimeRange } from './useTextTimeline';
 
 export interface RunSearchOrFilterOptions {
+  trace?: TraceSelection;
   readingAction?: number;
   mode: 'find' | 'filter';
   query: string;
@@ -157,6 +159,7 @@ export function useTextSearchFilter({
   const [excludeQuery, setExcludeQuery] = useState<string>('');
   const [caseSensitive, setCaseSensitive] = useState<boolean>(false);
   const [useRegex, setUseRegex] = useState<boolean>(false);
+  const [trace, setTrace] = useState<TraceSelection | null>(null);
   const windowRef = useRef<LogWindow | null>(null);
   const [selectedLevels, setSelectedLevels] = useState<string[]>([]);
   const [includeStackTraces, setIncludeStackTraces] = useState<boolean>(true);
@@ -452,6 +455,7 @@ export function useTextSearchFilter({
   );
 
   const clearFilterViewState = useCallback(() => {
+    setTrace(null);
     windowRef.current = null;
     resetBackendFilterIfActive(Boolean(filterSummary?.active));
     setFilterSummary(null);
@@ -461,6 +465,7 @@ export function useTextSearchFilter({
   }, [filterSummary?.active, needsScrollSyncRef, resetBackendFilterIfActive]);
 
   const handleClearAllFilters = useCallback(() => {
+    setTrace(null);
     windowRef.current = null;
     cancelPendingSearchTimers();
     if (activeSearchIdRef.current > 0) {
@@ -509,6 +514,7 @@ export function useTextSearchFilter({
 
   const runSearchOrFilter = useCallback(
     async (opts: RunSearchOrFilterOptions) => {
+      setTrace(opts.trace ?? null);
       const action = opts.readingAction ?? progress.reserve();
       if (sourceReturnRef.current) {
         sourceReturnRef.current = null;
@@ -638,6 +644,7 @@ export function useTextSearchFilter({
         .filter((c) => c.enabled && c.field).map((c) => c.term);
       const scope = windowRef.current;
       const filterPayload: TextFilterQuery = {
+        ...(opts.trace ? { correlation: [opts.trace.key, opts.trace.value] as [string, string] } : {}),
         ...(scope ? { newest_first: true, include_stack_traces: false } : {}),
         ...(scope?.level ? { last_only: true } : {}),
         ...(scope?.lines ? { recent_lines: scope.lines } : {}),
@@ -695,7 +702,9 @@ export function useTextSearchFilter({
           setFilteredLines([]);
         }
       } catch {
-        if (activeFilterIdRef.current === nextFilterId) setSearchError(t('text_viewer.invalid_regex'));
+        if (activeFilterIdRef.current === nextFilterId) {
+          setSearchError(t(opts.trace ? 'text_viewer.trace_failed' : 'text_viewer.invalid_regex'));
+        }
       }
     },
     [
@@ -719,6 +728,29 @@ export function useTextSearchFilter({
       visibleRowsRef,
     ],
   );
+  function startTrace(selection: TraceSelection) {
+    cancelPendingSearchTimers();
+    windowRef.current = null;
+    setSearchOpen(false);
+    setResultsDrawerOpen(false);
+    setSearchMode('filter');
+    setViewMode('source');
+    setFilterSummary(null);
+    setFilteredLines([]);
+    setFilterStartIndex(0);
+    setSearchQuery('');
+    setExcludeQuery('');
+    setSelectedLevels([]);
+    setIncludeChips([]);
+    setExcludeChips([]);
+    actionsRef.current.clearTimelineSelection();
+    void runSearchOrFilter({
+      trace: selection, mode: 'filter', query: '', exclude: '', caseSens: true, regex: false,
+      levels: [], includeTerms: [], excludeTerms: [], combineMode: 'all', timeRange: null,
+      keepStacks: false, commitHistoryMode: 'none',
+    });
+  }
+
   function applyLogWindow(scope: LogWindow | null) {
     cancelPendingSearchTimers();
     const fresh = scope?.level;
@@ -1906,6 +1938,7 @@ export function useTextSearchFilter({
   }, [flushPendingHitBatch]);
 
   const restoreSearchForDocSwitch = useCallback((params: RestoreSearchStateParams) => {
+    setTrace(null);
     windowRef.current = null;
     sourceReturnRef.current = null;
     activeFilterIdRef.current = 0;
@@ -2041,6 +2074,8 @@ export function useTextSearchFilter({
   }, [searchHits]);
 
   return {
+    trace,
+    startTrace,
     logWindow: windowRef.current,
     applyLogWindow,
     searchInputRef,

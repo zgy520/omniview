@@ -37,6 +37,7 @@ struct ActiveFilterState {
     compiled: CompiledFilter,
     matched_lines: Vec<u64>,
     matched_offsets: Vec<u64>,
+    trace_times: crate::filter::TraceTimes,
     scanned_lines: u64,
     level_counts: LogLevelCounts,
     truncated: bool,
@@ -304,6 +305,7 @@ impl TextInsightsSession {
                 return Ok(TextFilterSummary {
                     active: false,
                     matched_lines: info.total_lines,
+                    trace_elapsed_ms: None,
                     scanned_lines: info.total_lines,
                     level_counts: LogLevelCounts::default(),
                     truncated: false,
@@ -339,6 +341,7 @@ impl TextInsightsSession {
             return Ok(TextFilterSummary {
                 active: false,
                 matched_lines: info.total_lines,
+                trace_elapsed_ms: None,
                 scanned_lines: scan_out.scanned_lines,
                 level_counts: scan_out.level_counts,
                 truncated: scan_out.truncated,
@@ -351,6 +354,7 @@ impl TextInsightsSession {
         let summary = TextFilterSummary {
             active: true,
             matched_lines: scan_out.matched_lines.len() as u64,
+            trace_elapsed_ms: scan_out.trace_times.elapsed(),
             scanned_lines: scan_out.scanned_lines,
             level_counts: scan_out.level_counts.clone(),
             truncated: scan_out.truncated,
@@ -366,6 +370,7 @@ impl TextInsightsSession {
             compiled,
             matched_lines: scan_out.matched_lines,
             matched_offsets: scan_out.matched_offsets,
+            trace_times: scan_out.trace_times,
             scanned_lines: scan_out.scanned_lines,
             level_counts: scan_out.level_counts,
             truncated: scan_out.truncated,
@@ -413,6 +418,7 @@ impl TextInsightsSession {
                     TextFilterSummary {
                         active: false,
                         matched_lines: info.total_lines,
+                        trace_elapsed_ms: None,
                         scanned_lines: info.total_lines,
                         level_counts: LogLevelCounts::default(),
                         truncated: false,
@@ -439,6 +445,7 @@ impl TextInsightsSession {
                     TextFilterSummary {
                         active: false,
                         matched_lines: info.total_lines,
+                        trace_elapsed_ms: None,
                         scanned_lines: scan_out.scanned_lines,
                         level_counts: scan_out.level_counts,
                         truncated: scan_out.truncated,
@@ -452,6 +459,7 @@ impl TextInsightsSession {
             let summary = TextFilterSummary {
                 active: true,
                 matched_lines: scan_out.matched_lines.len() as u64,
+                trace_elapsed_ms: scan_out.trace_times.elapsed(),
                 scanned_lines: scan_out.scanned_lines,
                 level_counts: scan_out.level_counts.clone(),
                 truncated: scan_out.truncated,
@@ -469,6 +477,7 @@ impl TextInsightsSession {
                 compiled,
                 matched_lines: scan_out.matched_lines,
                 matched_offsets: scan_out.matched_offsets,
+                trace_times: scan_out.trace_times,
                 scanned_lines: scan_out.scanned_lines,
                 level_counts: scan_out.level_counts,
                 truncated: scan_out.truncated,
@@ -513,6 +522,7 @@ impl TextInsightsSession {
                 TextFilterSummary {
                     active: false,
                     matched_lines: info.total_lines,
+                    trace_elapsed_ms: None,
                     scanned_lines: scan_out.scanned_lines,
                     level_counts: scan_out.level_counts,
                     truncated: scan_out.truncated,
@@ -528,6 +538,7 @@ impl TextInsightsSession {
         let summary = TextFilterSummary {
             active: true,
             matched_lines: scan_out.matched_lines.len() as u64,
+            trace_elapsed_ms: scan_out.trace_times.elapsed(),
             scanned_lines: scan_out.scanned_lines,
             level_counts: scan_out.level_counts.clone(),
             truncated: scan_out.truncated,
@@ -560,6 +571,7 @@ impl TextInsightsSession {
             compiled,
             matched_lines: scan_out.matched_lines,
             matched_offsets: scan_out.matched_offsets,
+            trace_times: scan_out.trace_times,
             scanned_lines: scan_out.scanned_lines,
             level_counts: scan_out.level_counts,
             truncated: scan_out.truncated,
@@ -667,6 +679,7 @@ impl TextInsightsSession {
                 }) {
                     state.preview = None;
                 }
+                state.trace_times.merge(out.trace_times);
                 state.scanned_lines += out.scanned_lines;
                 state.level_counts.error += out.level_counts.error;
                 state.level_counts.warn += out.level_counts.warn;
@@ -737,6 +750,7 @@ impl TextInsightsSession {
             return TextFilterSummary {
                 active: true,
                 matched_lines: state.visible_total() as u64,
+                trace_elapsed_ms: state.trace_times.elapsed(),
                 scanned_lines: scanned,
                 level_counts: counts,
                 truncated: state.truncated,
@@ -750,6 +764,7 @@ impl TextInsightsSession {
         TextFilterSummary {
             active: false,
             matched_lines: info.total_lines,
+            trace_elapsed_ms: None,
             scanned_lines: info.total_lines,
             level_counts: LogLevelCounts::default(),
             truncated: false,
@@ -1485,7 +1500,7 @@ impl TextInsightsSession {
                     f.compiled.clone(),
                     f.pre_last_stack_state,
                     f.cancel.clone(),
-                    f.query.reverse() || f.scanning || f.truncated,
+                    f.query.correlation.is_some() || f.query.reverse() || f.scanning || f.truncated,
                 )
             })
         };

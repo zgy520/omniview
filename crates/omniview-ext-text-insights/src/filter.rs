@@ -110,6 +110,9 @@ pub struct TextFilterQuery {
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub recent_ms: Option<u64>,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub correlation: Option<[String; 2]>,
+    #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub last_only: bool,
 }
@@ -132,6 +135,7 @@ impl Default for TextFilterQuery {
             newest_first: false,
             recent_lines: None,
             recent_ms: None,
+            correlation: None,
             last_only: false,
         }
     }
@@ -139,7 +143,8 @@ impl Default for TextFilterQuery {
 
 impl TextFilterQuery {
     pub fn has_non_time_criteria(&self) -> bool {
-        !self.include.trim().is_empty()
+        self.correlation.is_some()
+            || !self.include.trim().is_empty()
             || self.include_terms.iter().any(|s| !s.trim().is_empty())
             || !self.exclude.trim().is_empty()
             || self.exclude_terms.iter().any(|s| !s.trim().is_empty())
@@ -164,6 +169,9 @@ impl TextFilterQuery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextFilterSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub trace_elapsed_ms: Option<u64>,
     pub active: bool,
     pub matched_lines: u64,
     pub scanned_lines: u64,
@@ -233,6 +241,7 @@ enum PatternMatcher {
     Regex(Regex),
     JsonField(Vec<String>, serde_json::Value),
     LogfmtField(String, String),
+    Correlation(String, String),
 }
 
 impl PatternMatcher {
@@ -310,7 +319,10 @@ impl PatternMatcher {
     fn selectivity_key(&self) -> (u8, usize) {
         match self {
             Self::Literal { raw, .. } => (0, usize::MAX.saturating_sub(raw.len())),
-            Self::Regex(_) | Self::JsonField(..) | Self::LogfmtField(..) => (1, 0),
+            Self::Regex(_)
+            | Self::JsonField(..)
+            | Self::LogfmtField(..)
+            | Self::Correlation(..) => (1, 0),
             Self::None => (2, 0),
         }
     }
@@ -318,7 +330,7 @@ impl PatternMatcher {
     fn is_regex(&self) -> bool {
         matches!(
             self,
-            Self::Regex(_) | Self::JsonField(..) | Self::LogfmtField(..)
+            Self::Regex(_) | Self::JsonField(..) | Self::LogfmtField(..) | Self::Correlation(..)
         )
     }
 
@@ -372,6 +384,15 @@ impl PatternMatcher {
                     FoldedText::new(text).contains(lower)
                 }
             }
+            Self::Correlation(key, value) => {
+                if !text.contains(value) && !text.contains('\\') {
+                    return false;
+                }
+                if let Some(json) = json_record(text) {
+                    return matches_json_id(&json, key, value, 0);
+                }
+                logfmt_pairs(text).any(|(k, v)| same_id_key(k, key) && unquote(v) == value.as_str())
+            }
             Self::JsonField(path, expected) => {
                 let Some(root) = json_record(text) else {
                     return false;
@@ -402,7 +423,7 @@ impl PatternMatcher {
     ) -> Vec<(usize, usize)> {
         let mut ranges = Vec::new();
         match self {
-            Self::None | Self::JsonField(..) | Self::LogfmtField(..) => {}
+            Self::None | Self::JsonField(..) | Self::LogfmtField(..) | Self::Correlation(..) => {}
             Self::Literal {
                 raw, lower, finder, ..
             } => {
@@ -467,6 +488,7 @@ pub struct CompiledFilter {
     allowed_levels: Option<[bool; 5]>,
     time_range: Option<(i64, i64)>,
     include_stack_traces: bool,
+    trace: bool,
 }
 
 fn push_unique_term<'a>(dst: &mut Vec<&'a str>, term: &'a str) {
@@ -493,6 +515,15 @@ impl CompiledFilter {
             }
         }
         let mut includes = Vec::with_capacity(raw_includes.len());
+        if let Some([key, value]) = &query.correlation {
+            let kind = ["traceid", "requestid", "spanid", "correlationid"]
+                .into_iter()
+                .find(|kind| {
+                    same_id_key(key, kind) && !value.trim().is_empty() && value.len() <= 1024
+                })
+                .ok_or_else(|| AppError::internal("invalid correlation"))?;
+            includes.push(PatternMatcher::Correlation(kind.into(), value.clone()));
+        }
         for term in raw_includes {
             includes.push(PatternMatcher::filter_term(term, query)?);
         }
@@ -549,7 +580,8 @@ impl CompiledFilter {
             needs_exclude_non_ascii_lower,
             allowed_levels,
             time_range,
-            include_stack_traces: query.include_stack_traces,
+            include_stack_traces: query.include_stack_traces && query.correlation.is_none(),
+            trace: query.correlation.is_some(),
         })
     }
 
@@ -624,6 +656,7 @@ impl CompiledFilter {
             allowed_levels: None,
             time_range: None,
             include_stack_traces: false,
+            trace: false,
         })
     }
 
@@ -853,6 +886,35 @@ fn field_eq(a: &str, b: &str, sensitive: bool) -> bool {
             } else {
                 fold_pattern(a) == fold_pattern(b)
             })
+}
+
+fn same_id_key(key: &str, normalized: &str) -> bool {
+    if normalized == "traceid" && key.eq_ignore_ascii_case("trace") {
+        return true;
+    }
+    key.bytes()
+        .filter(|b| !matches!(b, b'_' | b'-' | b'.'))
+        .map(|b| b.to_ascii_lowercase())
+        .eq(normalized.bytes())
+}
+
+fn matches_json_id(json: &serde_json::Value, key: &str, expected: &str, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    json.as_object().is_some_and(|fields| {
+        fields.iter().any(|(name, value)| {
+            if value.is_object() {
+                return matches_json_id(value, key, expected, depth + 1);
+            }
+            same_id_key(name, key)
+                && match value {
+                    serde_json::Value::String(s) => s == expected,
+                    serde_json::Value::Number(n) => n.to_string() == expected,
+                    _ => false,
+                }
+        })
+    })
 }
 
 fn json_record(line: &str) -> Option<serde_json::Value> {
@@ -1263,8 +1325,42 @@ pub struct FilterScanRequest {
     pub budget: FilterScanBudget,
 }
 
+#[derive(Default, Clone, Copy)]
+pub(crate) struct TraceTimes {
+    range: Option<(i64, i64)>,
+    count: u64,
+}
+
+impl TraceTimes {
+    fn record(&mut self, compiled: &CompiledFilter, text: &str) {
+        if compiled.trace {
+            if let Some(ts) = crate::analysis::extract_line_timestamp_ms(text) {
+                self.merge(Self {
+                    range: Some((ts, ts)),
+                    count: 1,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        if let Some((lo, hi)) = other.range {
+            let (start, end) = self.range.unwrap_or((lo, hi));
+            self.range = Some((start.min(lo), end.max(hi)));
+            self.count += other.count;
+        }
+    }
+
+    pub(crate) fn elapsed(self) -> Option<u64> {
+        self.range
+            .filter(|_| self.count >= 2)
+            .map(|(lo, hi)| lo.abs_diff(hi))
+    }
+}
+
 #[derive(Default)]
 pub struct FilterScanOutput {
+    pub(crate) trace_times: TraceTimes,
     pub matched_lines: Vec<u64>,
     pub matched_offsets: Vec<u64>,
     pub matched_is_attached: Vec<bool>,
@@ -1308,6 +1404,7 @@ pub fn scan_filter_small_with_state(
     let mut matched_offsets = Vec::new();
     let mut matched_is_attached = Vec::new();
     let mut counts = LogLevelCounts::default();
+    let mut trace_times = TraceTimes::default();
     let mut scanned = 0u64;
     let mut truncated = false;
     let mut attached_stack_lines = 0u64;
@@ -1339,6 +1436,7 @@ pub fn scan_filter_small_with_state(
             last_line_attached_stack = false;
             if ok {
                 if matched.len() < MAX_FILTER_MATCHES {
+                    trace_times.record(compiled, trimmed);
                     matched.push(idx as u64);
                     matched_is_attached.push(is_attached);
                     if is_attached {
@@ -1351,6 +1449,7 @@ pub fn scan_filter_small_with_state(
             }
         }
         return FilterScanOutput {
+            trace_times,
             matched_lines: matched,
             matched_offsets,
             matched_is_attached,
@@ -1395,6 +1494,7 @@ pub fn scan_filter_small_with_state(
         last_line_attached_stack = false;
         if ok {
             if matched.len() < MAX_FILTER_MATCHES {
+                trace_times.record(compiled, &decoded);
                 matched.push(line_num);
                 matched_offsets.push(pos as u64);
                 matched_is_attached.push(is_attached);
@@ -1414,6 +1514,7 @@ pub fn scan_filter_small_with_state(
     }
 
     FilterScanOutput {
+        trace_times,
         matched_lines: matched,
         matched_offsets,
         matched_is_attached,
@@ -1485,6 +1586,7 @@ pub fn scan_filter_large_chunked(
     let mut matched_offsets = Vec::new();
     let mut matched_is_attached = Vec::new();
     let mut counts = LogLevelCounts::default();
+    let mut trace_times = TraceTimes::default();
     let mut scanned = 0u64;
     let mut truncated = false;
     let mut attached_stack_lines = 0u64;
@@ -1559,6 +1661,7 @@ pub fn scan_filter_large_chunked(
             last_line_attached_stack = false;
             if ok {
                 if matched.len() < MAX_FILTER_MATCHES {
+                    trace_times.record(compiled, seg.text.as_ref());
                     matched.push(line_num);
                     matched_offsets.push(seg.line_start_offset);
                     matched_is_attached.push(is_attached);
@@ -1605,6 +1708,7 @@ pub fn scan_filter_large_chunked(
                 last_line_attached_stack = false;
                 if ok {
                     if matched.len() < MAX_FILTER_MATCHES {
+                        trace_times.record(compiled, &line_head);
                         matched.push(line_num);
                         matched_offsets.push(seg.line_start_offset);
                         matched_is_attached.push(is_attached);
@@ -1668,6 +1772,7 @@ pub fn scan_filter_large_chunked(
     };
 
     Ok(FilterScanOutput {
+        trace_times,
         matched_lines: matched,
         matched_offsets,
         matched_is_attached,
