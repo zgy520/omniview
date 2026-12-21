@@ -690,8 +690,7 @@ impl TextInsightsSession {
                         }
                     }
                     if removed_attached {
-                        state.attached_stack_lines =
-                            state.attached_stack_lines.saturating_sub(1);
+                        state.attached_stack_lines = state.attached_stack_lines.saturating_sub(1);
                     }
                     if let Some(level) = state.last_counted_level {
                         let counts = &mut state.level_counts;
@@ -735,7 +734,9 @@ impl TextInsightsSession {
                     {
                         state.preview = None;
                     } else if covered
-                        > preview.next_line_number.saturating_sub(preview.scanned_lines)
+                        > preview
+                            .next_line_number
+                            .saturating_sub(preview.scanned_lines)
                     {
                         let keep_from = preview
                             .matched_lines
@@ -747,13 +748,9 @@ impl TextInsightsSession {
                         if preview.matched_is_attached.len() >= keep_from {
                             preview.matched_is_attached.drain(..keep_from);
                         }
-                        preview.attached_stack_lines = preview
-                            .matched_is_attached
-                            .iter()
-                            .filter(|&&a| a)
-                            .count() as u64;
-                        preview.scanned_lines =
-                            preview.next_line_number.saturating_sub(covered);
+                        preview.attached_stack_lines =
+                            preview.matched_is_attached.iter().filter(|&&a| a).count() as u64;
+                        preview.scanned_lines = preview.next_line_number.saturating_sub(covered);
                         // Per-line levels are not retained; the covered part
                         // is now counted by the forward scan, and the
                         // remaining suffix levels rejoin exactly at retire.
@@ -2044,10 +2041,8 @@ impl TextInsightsPort for TextInsightsSession {
     ) -> Result<serde_json::Value, AppError> {
         // Register Arc self/bridge so tail refreshes can spawn background
         // filter jobs on the scheduler.
-        *self.self_weak.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some(Arc::downgrade(&self));
-        *self.bridge_ref.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some(Arc::clone(&bridge));
+        *self.self_weak.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::downgrade(&self));
+        *self.bridge_ref.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&bridge));
         *self.doc_id.lock().unwrap_or_else(|p| p.into_inner()) = Some(ctx.doc_id);
         let to_json = |val: Result<serde_json::Value, serde_json::Error>| {
             val.map_err(|e| AppError::internal(format!("serialize insights response: {e}")))
@@ -2188,10 +2183,8 @@ impl TextInsightsFactory for TextInsightsExtensionFactory {
         let session = Arc::new(TextInsightsSession::new(
             self.scheduler.as_ref().map(Arc::clone),
         ));
-        *session
-            .self_weak
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::downgrade(&session));
+        *session.self_weak.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(Arc::downgrade(&session));
         session
     }
 }

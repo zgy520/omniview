@@ -434,8 +434,7 @@ impl TextViewerSession {
                     return;
                 }
             }
-            if let Some((previous, _, _)) = slot.replace((token.clone(), storage_id, generation))
-            {
+            if let Some((previous, _, _)) = slot.replace((token.clone(), storage_id, generation)) {
                 previous.cancel();
             }
         }
@@ -448,9 +447,7 @@ impl TextViewerSession {
             // Scan without holding the storage lock; check the document
             // cancel between bounded segments.
             let result = loop {
-                if token.is_cancelled()
-                    || cancel.as_ref().is_some_and(CancelToken::is_cancelled)
-                {
+                if token.is_cancelled() || cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
                     break Ok((large.snapshot_stats().0, false));
                 }
                 match large.advance_index(&token, Some(VIEWPORT_ADVANCE_BYTES), None) {
@@ -462,23 +459,23 @@ impl TextViewerSession {
             let session = weak.upgrade();
             // Clear our slot so a later poll can reschedule after failure.
             if let Some(session) = &session {
-                let mut slot = session.index_cancel.lock().unwrap_or_else(|p| p.into_inner());
-                if slot
-                    .as_ref()
-                    .is_some_and(|(t, id, gen)| {
-                        *id == storage_id && *gen == generation && !t.is_cancelled()
-                    })
-                {
+                let mut slot = session
+                    .index_cancel
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if slot.as_ref().is_some_and(|(t, id, gen)| {
+                    *id == storage_id && *gen == generation && !t.is_cancelled()
+                }) {
                     *slot = None;
                 }
             }
             if let Ok((total_lines, true)) = result {
                 let still_current = session.as_ref().is_some_and(|session| {
                     session.large_storage().is_some_and(|current| {
-                    Arc::ptr_eq(&current, &large)
-                        && current.index_generation() == generation
-                        && current.snapshot_stats().1
-                        && current.snapshot_stats().0 == total_lines
+                        Arc::ptr_eq(&current, &large)
+                            && current.index_generation() == generation
+                            && current.snapshot_stats().1
+                            && current.snapshot_stats().0 == total_lines
                     })
                 });
                 // content_rev may legitimately advance on appends the job
@@ -1778,9 +1775,7 @@ impl TextViewerSession {
         // Pure growth during the poll is not a replacement: same object and
         // creation time with a size at or past the stat we adopted. A
         // same-size observation must still match mtime exactly.
-        let pure_growth = obs
-            .size_bytes
-            .is_some_and(|size| size > stat.size_bytes);
+        let pure_growth = obs.size_bytes.is_some_and(|size| size > stat.size_bytes);
         if !omniview_core::observation_is_live(&obs)
             || obs.size_bytes.is_none_or(|size| size < stat.size_bytes)
             || (!pure_growth && obs.modified_unix_nanos != stat.modified_unix_nanos)
@@ -1879,11 +1874,9 @@ impl TextViewerSession {
                         .ok()
                         .flatten();
                     {
-                        let _storage =
-                            self.storage.write().unwrap_or_else(|p| p.into_inner());
+                        let _storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
                         self.content_appended(prev_size);
-                        *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) =
-                            Some(new_stat);
+                        *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_stat);
                         *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) =
                             current_identity;
                         *self
@@ -1898,9 +1891,7 @@ impl TextViewerSession {
                     return Ok(TextTailPollResponse {
                         kind,
                         total_lines: info.total_lines,
-                        added_lines: info
-                            .total_lines
-                            .saturating_sub(previous.total_lines),
+                        added_lines: info.total_lines.saturating_sub(previous.total_lines),
                         file_size: info.file_size,
                         filtered_total_lines: self.current_filtered_total(),
                         indexing_complete: info.indexing_complete,
@@ -2889,7 +2880,6 @@ mod tests {
         }
     }
 
-
     /// Dynamic file handle with live guarded observations (identity from
     /// inode where available), mirroring the engine's observed local file.
     struct GuardedFileHandle {
@@ -2899,8 +2889,7 @@ mod tests {
 
     impl GuardedFileHandle {
         fn observation(&self) -> Result<omniview_core::ResourceObservation, AppError> {
-            let meta = fs::metadata(&self.path)
-                .map_err(|e| AppError::internal(e.to_string()))?;
+            let meta = fs::metadata(&self.path).map_err(|e| AppError::internal(e.to_string()))?;
             #[cfg(unix)]
             let key = {
                 use std::os::unix::fs::MetadataExt;
@@ -3552,7 +3541,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-
     #[test]
     fn large_tail_append_is_incremental_and_middle_rewrite_rotates() {
         use std::io::{Seek, SeekFrom, Write as _};
@@ -3624,7 +3612,6 @@ mod tests {
         drop(session);
         let _ = fs::remove_dir_all(&dir);
     }
-
 
     #[test]
     fn large_tail_classification_matrix_guarded() {
@@ -3739,7 +3726,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-#[test]
+    #[test]
     fn background_index_dedupes_suppresses_stale_and_cancels_on_close() {
         fn large_session(rows: usize, tag: &str) -> (Arc<TextViewerSession>, std::path::PathBuf) {
             let dir = std::env::temp_dir().join(format!(

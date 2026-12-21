@@ -980,9 +980,17 @@ fn large_tail_filter_appends_catch_up_without_duplicates() {
         .unwrap();
     for i in 0..300_000u64 {
         if i % 50_000 == 0 {
-            writeln!(file, "ERROR seed-{i} padding 012345678901234567890123456789").unwrap();
+            writeln!(
+                file,
+                "ERROR seed-{i} padding 012345678901234567890123456789"
+            )
+            .unwrap();
         } else {
-            writeln!(file, "INFO heartbeat {i} padding 01234567890123456789012345").unwrap();
+            writeln!(
+                file,
+                "INFO heartbeat {i} padding 01234567890123456789012345"
+            )
+            .unwrap();
         }
     }
     file.flush().unwrap();
@@ -1081,7 +1089,9 @@ fn appends_during_progressive_filter_scan_are_not_lost() {
         "log",
     )
     .unwrap();
-    session.complete_background_index(&CancelToken::new()).unwrap();
+    session
+        .complete_background_index(&CancelToken::new())
+        .unwrap();
     let cancel = CancelToken::new();
     let (summary, job) = session
         .start_filter_progressive(

@@ -303,6 +303,8 @@
 | LOG-07 | P1 / 中 | 已验收 | 2026-12-21 用户验收通过。 最新日志优先。末尾打开、末条 ERROR/WARN、倒序过滤、最近行数与时间窗口、暂停新增错误计数。复核后同一轮倒序分块共享快照，读取器独立定位。Rust 216 项、前端相关 80 项、类型、格式、扩展 Clippy、架构检查通过。5 MB 以上用例验证仅过滤最近 10,000 行，索引完成后倒序定位，无 GB 级实机时延结论。 | LOG-06 |
 | LOG-08 | P1 / 中 | 已验收 | 2026-12-21 用户验收通过。 单文件 Trace ID、Request ID、Span ID 与 Correlation ID 关联、时间跨度、复制与返回。LOG-07～08 复核通过，Rust 文本与扩展 218 项（另手动通过历史日志与追踪基准）、IPC 9 项、桌面 105 项（6 项实机/基准默认忽略），前端 124 文件 1171 项、脚本 32 项及类型、IPC 生成一致性、格式、相关 Clippy 与架构检查。Windows Release 合成日志 1,153,439,142 B、6,097,048 行，快照优化后热缓存单独 3 次打开至索引完成并读取末 60 行 216–226 ms，最近万行 ERROR 3.83–3.97 ms，全文件追踪 641–648 ms。优化前首次打开至末屏读取 875 ms，其他测试并发复跑 400–518 ms。尚未测 WebView 绘制、5 GB、安装包、RSS。复测用 `cargo test --release -p omniview-ext-text-insights --test insights_integration bench_latest_and_trace -- --ignored --nocapture`。 | LOG-07 |
 
+| LOG-09 | P0 / 中 | 自测待人工 QA | **活跃大日志 Tail 增量（优化包 A）**。2026-12-21 深度审计确认：大日志开 Tail+过滤持续追加时，每轮 poll 重建稀疏索引并整表重扫过滤，`total_lines` 倒退、`added_lines=0`、过滤 `scanning` 永不完成（77 MB/700,700 行合成日志真实引擎桥复现，poll 约 170 ms/轮，debug）。修复四切片：纯追加复用 checkpoints/chunk LRU 只索引新增段，poll 不再同步扫 16 MiB；基线校验区分同对象纯增长（identity/created 不变、size 只增、头/四分点/尾共 ≤20 KiB 样本一致）与替换，样本区改写、同大小改写、轮转后追加、截断均走全量重置，绝不静默读混合内容；大文件过滤增量推进（旧末行重扫替换、同步一有界块、余量走 scheduler 后台，连续追加只延长目标 EOF 不重启 generation），preview 按重叠截断退役且 trace/truncated/partial 元数据合并上报；后台索引克隆 Arc 放锁扫描，任务带 storage 身份+索引 generation，过期不发 `index_completed`，切编码/轮转/关文档取消。修复后同桥对照（67.6 MB/700,700 行，Linux debug）：poll 1–2 ms/轮，total 单调、added 精确、过滤同轮追平且 scanned 精确、无重复。Rust 文本 167 项、扩展 32+24 项、前端日志 32 项、fmt、相关 Clippy、架构检查通过。残余：样本外区域的同对象原地改写无法靠有界样本检出（与既有尾部样本口径同级）；correlation/倒序/截断结果集追加仍整表重扫（后台+preview）；Windows/WebView2 实机未验证。 | LOG-04 |
+
 <a id="markdown"></a>
 ## 4. Markdown
 

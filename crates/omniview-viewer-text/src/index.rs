@@ -666,7 +666,10 @@ impl LargeTextStorage {
                 *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = baseline;
                 *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) =
                     if verified { tail } else { None };
-                *self.prefix_samples.lock().unwrap_or_else(|p| p.into_inner()) =
+                *self
+                    .prefix_samples
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) =
                     if verified { samples } else { Vec::new() };
             }
             Err(_) => {
@@ -741,20 +744,25 @@ impl LargeTextStorage {
             current.size_bytes.unwrap_or_default(),
             current.modified_unix_nanos,
         );
-        if *self.growth_verified.lock().unwrap_or_else(|p| p.into_inner()) == Some(stamp) {
+        if *self
+            .growth_verified
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            == Some(stamp)
+        {
             return Ok(());
         }
         self.verify_prefix_samples(reader)?;
-        *self.growth_verified.lock().unwrap_or_else(|p| p.into_inner()) = Some(stamp);
+        *self
+            .growth_verified
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(stamp);
         Ok(())
     }
 
     /// Bounded prefix samples: head, quarter points and the old tail window.
     /// Total read is at most 5 x 4 KiB regardless of file size.
-    fn capture_prefix_samples(
-        reader: &mut dyn ReadSeek,
-        size: u64,
-    ) -> Vec<(u64, Vec<u8>)> {
+    fn capture_prefix_samples(reader: &mut dyn ReadSeek, size: u64) -> Vec<(u64, Vec<u8>)> {
         const SAMPLE_BYTES: u64 = 4096;
         if size == 0 {
             return Vec::new();
@@ -775,8 +783,7 @@ impl LargeTextStorage {
                 continue;
             }
             let mut buf = vec![0u8; len];
-            if reader.seek(SeekFrom::Start(offset)).is_err()
-                || reader.read_exact(&mut buf).is_err()
+            if reader.seek(SeekFrom::Start(offset)).is_err() || reader.read_exact(&mut buf).is_err()
             {
                 return Vec::new();
             }
@@ -883,7 +890,10 @@ impl LargeTextStorage {
         }
         *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = SourceBaseline::Guarded(obs);
         *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = tail;
-        *self.prefix_samples.lock().unwrap_or_else(|p| p.into_inner()) = samples;
+        *self
+            .prefix_samples
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = samples;
         self.finish_adopt_append(old_size, new_size, ended_with_newline);
         Ok(())
     }
@@ -913,7 +923,7 @@ impl LargeTextStorage {
         // The chunk holding the old EOF may be cached truncated at the old
         // size; drop it so reads past the old EOF see the appended bytes.
         // All earlier chunks are prefix-stable and stay cached.
-        if old_size % (CHUNK_SIZE as u64) != 0 {
+        if !old_size.is_multiple_of(CHUNK_SIZE as u64) {
             self.cache
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
