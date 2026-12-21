@@ -596,6 +596,8 @@ pub struct AppError {
 - **排序次序**：数值在前（按值），文本在后（取前 64 个字符生成排序键，键截到 128 字节），空单元格最后；键相同的行在升序和降序里都保持文件中的先后。文本排序键来自 `CollationService`，`collation_locale` 缺省时用内置回退。
 - **计算位置**：`<4 MiB` 的文件在窗口请求内算完。分块读取的大文件由调度器在后台计算：请求立即返回 `pending`，排序未就绪时窗口保持文件顺序，后续请求取到结果。每个文档同时至多一个排序任务和一个统计任务；请求换了列、写法或语言就取消旧任务，内容版本变化、会话缓存回收或关闭文档也会取消，过期结果不写入。后台任务读取失败时，下一次同样的请求返回错误一次，之后可以重新开始。
 
+**日志排障修复（LOG-03）**：`text.filter_apply` 的 `TextFilterQuery.field_terms?: string[]` 标记来自详情抽屉的包含/排除条件，缺省为空。JSON 以单字段成员片段表达嵌套路径与类型，logfmt 使用键值对，按完整值匹配，独立于普通词条的正则开关。保留原有 AND/OR、排除优先及行号语义。过滤 `truncated` 表示命中上限，`partial` 表示扫描不完整（包括中断、解码或分窗限制），均不得呈现为完整结果。
+
 **搜索与洞察扩展迁移**：`text.search` 的参数和索引完成 payload 属于文本查看器，通用 `SearchHitBatch` 属于 core 事件信封；大文件（`>= 16 MiB`）可随机读字面量搜索在多核环境下经 `std::thread::scope` 按换行对齐波分片并行扫描并启用 UTF-8 64 KiB ASCII 块级预筛，保持与串行扫描完全一致的顺序、行号/字节偏移、截断与取消语义。过滤、直方图、Minimap、时间跳转、JSON 惰性读取和摘录的 DTO 留在 `omniview-ext-text-insights`，生成独立 `insights.ts`。请求默认字段按 serde 输入语义导出为可省略，响应默认字段仍必返，`preview_truncated` 保留原有条件省略。搜索推送命中批次 `SearchHitBatch`，进度与结束经 `search_completed` 查看器事件（`TextSearchCompleted`）推送，过滤继续轮询 `filter_status`；取消沿用 `request_cancel` 与原有请求 ID 关联。
 
 **T2 中文长行命中窗口**：`text.read_full_line` 的 `around_byte` 路径在 GBK/GB18030 中从已确认的行首或字节边界检查点扫描，两端仅在完整解码单元处截取。`byte_offset` 指向实际返回片段的原始起点，`highlight_range` 相对于该片段，以 UTF-16 码元计；64 KiB 原始字节上限包含完整命中，超长命中按窗口裁剪。检查点仅存边界，不存正文，在编码或内容变化时失效。桌面端沿用现有请求 ID 取消过期的定位；不带 `around_byte` 的调用保持原语义。

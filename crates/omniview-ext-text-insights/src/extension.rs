@@ -444,6 +444,7 @@ impl TextInsightsSession {
                     if let Some(state) = guard.as_mut() {
                         if state.generation == job.generation {
                             state.scanning = false;
+                            state.partial = true;
                         }
                     }
                     return Err(err);
@@ -517,6 +518,7 @@ impl TextInsightsSession {
         if let Some(state) = guard.as_mut() {
             if state.generation == generation {
                 state.scanning = false;
+                state.partial = true;
             }
         }
     }
@@ -1622,6 +1624,7 @@ impl TextInsightsPort for TextInsightsSession {
                         {
                             self.finish_filter_scanning(job_gen);
                             summary.scanning = false;
+                            summary.partial = true;
                         }
                     } else {
                         std::thread::spawn(move || {

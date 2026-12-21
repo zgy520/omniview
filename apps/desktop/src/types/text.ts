@@ -58,8 +58,8 @@ export interface TabViewState {
   searchMode?: 'find' | 'filter';
   searchQuery?: string;
   excludeQuery?: string;
-  includeChips?: Array<{ id: string; term: string; enabled: boolean }>;
-  excludeChips?: Array<{ id: string; term: string; enabled: boolean }>;
+  includeChips?: Array<{ id: string; term: string; enabled: boolean; field?: boolean }>;
+  excludeChips?: Array<{ id: string; term: string; enabled: boolean; field?: boolean }>;
   includeMode?: 'all' | 'any';
   selectedLevels?: string[];
   includeStackTraces?: boolean;

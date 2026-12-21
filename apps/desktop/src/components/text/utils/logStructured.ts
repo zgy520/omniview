@@ -3,6 +3,7 @@ export type LogStructureFormat = 'json' | 'logfmt' | 'plain';
 export interface ParsedLogField {
   key: string;
   path: string;
+  keys?: string[];
   value: string;
   valueType: 'string' | 'number' | 'boolean' | 'null' | 'object';
 }
@@ -15,26 +16,27 @@ export interface ParsedLogLine {
 
 function flattenJsonFields(
   value: Record<string, unknown>,
-  prefix: string,
+  prefix: string[],
   out: ParsedLogField[],
   depth = 0,
 ): void {
   if (depth > 4 || out.length >= 120) return;
   for (const [k, v] of Object.entries(value)) {
     if (out.length >= 120) break;
-    const path = prefix ? `${prefix}.${k}` : k;
+    const keys = [...prefix, k];
+    const path = keys.join('.');
     if (v === null) {
-      out.push({ key: k, path, value: 'null', valueType: 'null' });
+      out.push({ key: k, path, keys, value: 'null', valueType: 'null' });
     } else if (typeof v === 'string') {
-      out.push({ key: k, path, value: v, valueType: 'string' });
+      out.push({ key: k, path, keys, value: v, valueType: 'string' });
     } else if (typeof v === 'number') {
-      out.push({ key: k, path, value: String(v), valueType: 'number' });
+      out.push({ key: k, path, keys, value: String(v), valueType: 'number' });
     } else if (typeof v === 'boolean') {
-      out.push({ key: k, path, value: String(v), valueType: 'boolean' });
+      out.push({ key: k, path, keys, value: String(v), valueType: 'boolean' });
     } else if (Array.isArray(v)) {
-      out.push({ key: k, path, value: JSON.stringify(v), valueType: 'object' });
+      out.push({ key: k, path, keys, value: JSON.stringify(v), valueType: 'object' });
     } else if (typeof v === 'object') {
-      flattenJsonFields(v as Record<string, unknown>, path, out, depth + 1);
+      flattenJsonFields(v as Record<string, unknown>, keys, out, depth + 1);
     }
   }
 }
@@ -80,7 +82,7 @@ export function parseStructuredLogLine(line: string): ParsedLogLine {
   const jsonObj = tryParseJsonObject(line);
   if (jsonObj) {
     const fields: ParsedLogField[] = [];
-    flattenJsonFields(jsonObj, '', fields);
+    flattenJsonFields(jsonObj, [], fields);
     if (fields.length > 0) {
       return { format: 'json', fields, raw: line };
     }
@@ -93,7 +95,14 @@ export function parseStructuredLogLine(line: string): ParsedLogLine {
     const key = match[1];
     const quotedVal = match[2];
     const bareVal = match[3];
-    const rawVal = quotedVal !== undefined ? quotedVal.replace(/\\"/g, '"') : bareVal;
+    let rawVal = bareVal;
+    if (quotedVal !== undefined) {
+      try {
+        rawVal = JSON.parse(`"${quotedVal}"`) as string;
+      } catch {
+        rawVal = quotedVal;
+      }
+    }
     logfmtFields.push({
       key,
       path: key,
@@ -143,14 +152,15 @@ export function buildFieldFilterToken(
   field: ParsedLogField,
 ): string {
   if (format === 'json') {
-    if (field.valueType === 'string') {
-      return `"${field.key}":"${field.value}"`;
+    let json = field.valueType === 'string' ? JSON.stringify(field.value) : field.value;
+    for (const key of [...(field.keys ?? [field.key])].reverse()) {
+      json = `{${JSON.stringify(key)}:${json}}`;
     }
-    return `"${field.key}":${field.value}`;
+    return json.slice(1, -1);
   }
   if (format === 'logfmt') {
-    if (/\s/.test(field.value)) {
-      return `${field.key}="${field.value}"`;
+    if (!field.value || /[\s"\\]/.test(field.value)) {
+      return `${field.key}=${JSON.stringify(field.value)}`;
     }
     return `${field.key}=${field.value}`;
   }

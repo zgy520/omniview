@@ -2867,8 +2867,8 @@ export function TextViewer({
                 docId={tab.doc_id}
                 line={inspectedLine}
                 onClose={() => setInspectedLine(null)}
-                onIncludeField={(token) => searchFilter.handleQuickFilter('include', token)}
-                onExcludeField={(token) => searchFilter.handleQuickFilter('exclude', token)}
+                onIncludeField={(token, structured) => searchFilter.handleQuickFilter('include', token, structured)}
+                onExcludeField={(token, structured) => searchFilter.handleQuickFilter('exclude', token, structured)}
                 onHighlightField={searchFilter.handleAddHighlightRule}
               />
             )}

@@ -358,9 +358,12 @@ export function useTextSearchFilter({
       const excTerms = (entry.excludeTerms ?? [])
         .filter((c) => c.enabled && c.term.trim().length > 0)
         .map((c) => c.term.trim());
+      const fieldTerms = [...(entry.includeTerms ?? []), ...(entry.excludeTerms ?? [])]
+        .filter((c) => c.enabled && c.field).map((c) => c.term);
       setSearchHistory((prev) => {
         const next = recordSearchHistory(prev, {
           query: entry.query,
+          fieldTerms,
           exclude: entry.exclude,
           ...(incTerms.length > 0 ? { includeTerms: incTerms } : {}),
           ...(excTerms.length > 0 ? { excludeTerms: excTerms } : {}),
@@ -611,7 +614,10 @@ export function useTextSearchFilter({
         .filter((c) => c.enabled && c.term.trim().length > 0)
         .map((c) => c.term.trim());
       const effectiveCombineMode = opts.combineMode ?? includeMode;
+      const fieldTerms = [...(opts.includeTerms ?? includeChips), ...(opts.excludeTerms ?? excludeChips)]
+        .filter((c) => c.enabled && c.field).map((c) => c.term);
       const filterPayload: TextFilterQuery = {
+        ...(fieldTerms.length ? { field_terms: fieldTerms } : {}),
         include: opts.query,
         exclude: opts.exclude,
         ...(activeIncludeTerms.length > 0 ? { include_terms: activeIncludeTerms } : {}),
@@ -732,7 +738,7 @@ export function useTextSearchFilter({
   );
 
   const upsertChipList = useCallback(
-    (existing: FilterChipItem[], termsToAdd: string[]): FilterChipItem[] => {
+    (existing: FilterChipItem[], termsToAdd: string[], fields: string[] = []): FilterChipItem[] => {
       const next = existing.map((c) => ({ ...c }));
       for (const raw of termsToAdd) {
         const clean = raw.trim();
@@ -740,10 +746,12 @@ export function useTextSearchFilter({
         const found = next.find((c) => c.term === clean);
         if (found) {
           found.enabled = true;
+          if (fields.includes(clean)) found.field = true;
         } else {
           next.push({
             id: `fc-${filterChipSeqRef.current++}`,
             term: clean,
+            ...(fields.includes(clean) ? { field: true } : {}),
             enabled: true,
           });
         }
@@ -847,8 +855,8 @@ export function useTextSearchFilter({
   const handleApplyHistoryItem = useCallback(
     (item: SearchHistoryItem) => {
       cancelPendingSearchTimers();
-      const restoredInc = upsertChipList([], item.includeTerms ?? []);
-      const restoredExc = upsertChipList([], item.excludeTerms ?? []);
+      const restoredInc = upsertChipList([], item.includeTerms ?? [], item.fieldTerms);
+      const restoredExc = upsertChipList([], item.excludeTerms ?? [], item.fieldTerms);
       const restoredCombine: FilterCombineMode = item.includeMode === 'any' ? 'any' : 'all';
       setSearchOpen(true);
       setSearchMode(item.mode);
@@ -899,8 +907,8 @@ export function useTextSearchFilter({
           : (historyCycleIdx + delta + searchHistory.length) % searchHistory.length;
       setHistoryCycleIdx(nextIdx);
       const chosen = searchHistory[nextIdx];
-      const restoredInc = upsertChipList([], chosen.includeTerms ?? []);
-      const restoredExc = upsertChipList([], chosen.excludeTerms ?? []);
+      const restoredInc = upsertChipList([], chosen.includeTerms ?? [], chosen.fieldTerms);
+      const restoredExc = upsertChipList([], chosen.excludeTerms ?? [], chosen.fieldTerms);
       const restoredCombine: FilterCombineMode = chosen.includeMode === 'any' ? 'any' : 'all';
       cancelPendingSearchTimers();
       setSearchMode(chosen.mode);
@@ -1332,22 +1340,22 @@ export function useTextSearchFilter({
   ]);
 
   const handleQuickFilter = useCallback(
-    (kind: 'include' | 'exclude', token: string) => {
+    (kind: 'include' | 'exclude', token: string, structured = false) => {
       cancelPendingSearchTimers();
       const clean = token.trim();
       if (!clean) return;
       setSearchOpen(true);
       setSearchMode('filter');
-      const keepExistingLiteralDraft = !useRegex;
-      setUseRegex(false);
+      const term = useRegex && !structured ? clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : clean;
+      const fields = structured ? [term] : [];
       if (viewMode !== 'source') {
         needsScrollSyncRef.current = true;
         setViewMode('source');
       }
       if (kind === 'include') {
         const seeds =
-          keepExistingLiteralDraft && searchQuery.trim() ? [searchQuery, clean] : [clean];
-        const nextInclude = upsertChipList(includeChips, seeds);
+          searchQuery.trim() ? [searchQuery, term] : [term];
+        const nextInclude = upsertChipList(includeChips, seeds, fields);
         setIncludeChips(nextInclude);
         setSearchQuery('');
         void runSearchOrFilter({
@@ -1356,13 +1364,13 @@ export function useTextSearchFilter({
           exclude: excludeQuery,
           includeTerms: nextInclude,
           caseSens: caseSensitive,
-          regex: false,
+          regex: useRegex,
           levels: selectedLevels,
         });
       } else {
         const seeds =
-          keepExistingLiteralDraft && excludeQuery.trim() ? [excludeQuery, clean] : [clean];
-        const nextExclude = upsertChipList(excludeChips, seeds);
+          excludeQuery.trim() ? [excludeQuery, term] : [term];
+        const nextExclude = upsertChipList(excludeChips, seeds, fields);
         setExcludeChips(nextExclude);
         setExcludeQuery('');
         void runSearchOrFilter({
@@ -1371,7 +1379,7 @@ export function useTextSearchFilter({
           exclude: '',
           excludeTerms: nextExclude,
           caseSens: caseSensitive,
-          regex: false,
+          regex: useRegex,
           levels: selectedLevels,
         });
       }

@@ -8,6 +8,7 @@ import { parseReaderAnchor } from './markdownPosition';
 export interface FilterChipItem {
   id: string;
   term: string;
+  field?: boolean;
   enabled: boolean;
 }
 
@@ -47,6 +48,7 @@ export function parseChipArray(raw: unknown): FilterChipItem[] {
     out.push({
       id: typeof rec.id === 'string' && rec.id.length > 0 ? rec.id : `restored-chip-${i}`,
       term: rec.term,
+      ...(rec.field === true ? { field: true } : {}),
       enabled: typeof rec.enabled === 'boolean' ? rec.enabled : true,
     });
     if (out.length >= 24) break;

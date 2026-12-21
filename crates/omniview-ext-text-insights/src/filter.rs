@@ -84,6 +84,9 @@ pub struct TextFilterQuery {
     pub exclude_terms: Vec<String>,
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub field_terms: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub include_mode: FilterCombineMode,
     pub case_sensitive: bool,
     pub use_regex: bool,
@@ -106,6 +109,7 @@ impl Default for TextFilterQuery {
             exclude: String::new(),
             include_terms: Vec::new(),
             exclude_terms: Vec::new(),
+            field_terms: Vec::new(),
             include_mode: FilterCombineMode::All,
             case_sensitive: false,
             use_regex: false,
@@ -201,9 +205,39 @@ enum PatternMatcher {
         finder: Option<Box<memchr::memmem::Finder<'static>>>,
     },
     Regex(Regex),
+    JsonField(Vec<String>, serde_json::Value),
+    LogfmtField(String, String),
 }
 
 impl PatternMatcher {
+    fn filter_term(term: &str, query: &TextFilterQuery) -> Result<Self, AppError> {
+        if !query.field_terms.iter().any(|t| t == term) {
+            return Self::compile(term, query.case_sensitive, query.use_regex);
+        }
+        if term.starts_with('"') {
+            let mut val: serde_json::Value = serde_json::from_str(&format!("{{{term}}}"))
+                .map_err(|_| AppError::internal("invalid json field"))?;
+            let mut path = Vec::new();
+            while let serde_json::Value::Object(map) = val {
+                if map.len() != 1 {
+                    return Err(AppError::internal("invalid field path"));
+                }
+                let (key, child) = map.into_iter().next().unwrap();
+                path.push(key);
+                val = child;
+            }
+            Ok(Self::JsonField(path, val))
+        } else {
+            let (key, value) = logfmt_pairs(term)
+                .next()
+                .ok_or_else(|| AppError::internal("invalid logfmt field"))?;
+            Ok(Self::LogfmtField(
+                key.to_owned(),
+                unquote(value).into_owned(),
+            ))
+        }
+    }
+
     fn compile(pattern: &str, case_sensitive: bool, use_regex: bool) -> Result<Self, AppError> {
         if pattern.is_empty() {
             return Ok(Self::None);
@@ -250,19 +284,22 @@ impl PatternMatcher {
     fn selectivity_key(&self) -> (u8, usize) {
         match self {
             Self::Literal { raw, .. } => (0, usize::MAX.saturating_sub(raw.len())),
-            Self::Regex(_) => (1, 0),
+            Self::Regex(_) | Self::JsonField(..) | Self::LogfmtField(..) => (1, 0),
             Self::None => (2, 0),
         }
     }
 
     fn is_regex(&self) -> bool {
-        matches!(self, Self::Regex(_))
+        matches!(
+            self,
+            Self::Regex(_) | Self::JsonField(..) | Self::LogfmtField(..)
+        )
     }
 
     fn literal_utf8_len(&self) -> usize {
         match self {
             Self::Literal { raw, .. } => raw.len(),
-            Self::None | Self::Regex(_) => 0,
+            _ => 0,
         }
     }
 
@@ -309,6 +346,24 @@ impl PatternMatcher {
                     FoldedText::new(text).contains(lower)
                 }
             }
+            Self::JsonField(path, expected) => {
+                let Some(root) = json_record(text) else {
+                    return false;
+                };
+                let mut value = &root;
+                for key in path {
+                    let Some(child) = value.get(key) else {
+                        return false;
+                    };
+                    value = child;
+                }
+                match (value.as_str(), expected.as_str()) {
+                    (Some(a), Some(b)) => field_eq(a, b, case_sensitive),
+                    _ => value == expected,
+                }
+            }
+            Self::LogfmtField(key, expected) => logfmt_pairs(text)
+                .any(|(k, v)| k == key && field_eq(&unquote(v), expected, case_sensitive)),
             Self::Regex(re) => re.is_match(text),
         }
     }
@@ -321,7 +376,7 @@ impl PatternMatcher {
     ) -> Vec<(usize, usize)> {
         let mut ranges = Vec::new();
         match self {
-            Self::None => {}
+            Self::None | Self::JsonField(..) | Self::LogfmtField(..) => {}
             Self::Literal {
                 raw, lower, finder, ..
             } => {
@@ -408,11 +463,7 @@ impl CompiledFilter {
         }
         let mut includes = Vec::with_capacity(raw_includes.len());
         for term in raw_includes {
-            includes.push(PatternMatcher::compile(
-                term,
-                query.case_sensitive,
-                query.use_regex,
-            )?);
+            includes.push(PatternMatcher::filter_term(term, query)?);
         }
         if query.include_mode == FilterCombineMode::All && includes.len() > 1 {
             includes.sort_by_key(|m| m.selectivity_key());
@@ -431,11 +482,7 @@ impl CompiledFilter {
         }
         let mut excludes = Vec::with_capacity(raw_excludes.len());
         for term in raw_excludes {
-            excludes.push(PatternMatcher::compile(
-                term,
-                query.case_sensitive,
-                query.use_regex,
-            )?);
+            excludes.push(PatternMatcher::filter_term(term, query)?);
         }
 
         let allowed_levels = if query.levels.is_empty() {
@@ -767,12 +814,79 @@ fn level_slot(level: LogLevel) -> usize {
     }
 }
 
+fn field_eq(a: &str, b: &str, sensitive: bool) -> bool {
+    a == b
+        || (!sensitive
+            && if a.is_ascii() && b.is_ascii() {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                fold_pattern(a) == fold_pattern(b)
+            })
+}
+
+fn json_record(line: &str) -> Option<serde_json::Value> {
+    let start = line.find('{')?;
+    let end = line.rfind('}')?;
+    serde_json::from_str(line.get(start..=end)?).ok()
+}
+
+fn logfmt_pairs(line: &str) -> impl Iterator<Item = (&str, &str)> {
+    static PAIR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?:^|\s)([A-Za-z_][A-Za-z0-9_.-]*)=("(?:\\.|[^"\\])*"|[^\s]+)"#).unwrap()
+    });
+    PAIR.captures_iter(line).map(|cap| {
+        let (_, [key, value]) = cap.extract();
+        (key, value)
+    })
+}
+
+fn unquote(value: &str) -> std::borrow::Cow<'_, str> {
+    if value.starts_with('"') {
+        if let Ok(v) = serde_json::from_str::<String>(value) {
+            return v.into();
+        }
+    }
+    value.into()
+}
+
+fn level_key(key: &str) -> bool {
+    ["level", "severity", "loglevel", "log_level", "lvl"]
+        .iter()
+        .any(|k| key.eq_ignore_ascii_case(k))
+}
+
 /// Fast bounded-token log level detector for common structured/unstructured log lines.
 pub fn detect_log_level(line: &str) -> LogLevel {
     let bytes = line.as_bytes();
     let scan_len = bytes.len().min(512);
     let head = &bytes[..scan_len];
 
+    // Explicit severity outranks words in a message or a "trace" field.
+    if memchr::memchr(b'{', head).is_some() {
+        if let Some(serde_json::Value::Object(record)) = json_record(line) {
+            if let Some(level) = record.iter().find_map(|(k, v)| {
+                level_key(k)
+                    .then(|| match_level_token(v.as_str()?.as_bytes()))
+                    .flatten()
+            }) {
+                return level;
+            }
+        }
+    }
+    if memchr::memchr_iter(b'=', head).any(|i| {
+        let suffix = &head[i.saturating_sub(2)..i];
+        suffix.eq_ignore_ascii_case(b"el")
+            || suffix.eq_ignore_ascii_case(b"ty")
+            || suffix.eq_ignore_ascii_case(b"vl")
+    }) {
+        for (key, value) in logfmt_pairs(line) {
+            if level_key(key) {
+                if let Some(level) = match_level_token(unquote(value).as_bytes()) {
+                    return level;
+                }
+            }
+        }
+    }
     // Check ASCII tokens delimited by non-alphanumeric boundaries
     let mut i = 0;
     while i < head.len() {
@@ -1669,6 +1783,51 @@ mod tests {
         .unwrap();
         assert_eq!(out.matched_lines, vec![0]);
         assert!(out.partial);
+    }
+
+    #[test]
+    fn structured_fields_are_typed_and_distinct_from_literals() {
+        assert_eq!(
+            detect_log_level(r#"{"trace":"req1","level":"ERROR"}"#),
+            LogLevel::Error
+        );
+        assert_eq!(
+            detect_log_level(r#"{"msg":"no error","level":"INFO"}"#),
+            LogLevel::Info
+        );
+        assert_eq!(
+            detect_log_level(r#"msg="warning" severity="CRITICAL""#),
+            LogLevel::Error
+        );
+        let field = r#""http":{"status":50}"#.to_owned();
+        let q = TextFilterQuery {
+            include_terms: vec![field.clone()],
+            field_terms: vec![field],
+            ..Default::default()
+        };
+        let m = CompiledFilter::compile(&q).unwrap();
+        assert!(
+            m.line_matches(r#"{"http": { "status": 50, "method": "GET" }}"#)
+                .0
+        );
+        for row in [
+            r#"{"http":{"status":500}}"#,
+            r#"{"other":{"status":50}}"#,
+            r#"{"http":{"status":"50"}}"#,
+        ] {
+            assert!(!m.line_matches(row).0);
+        }
+        let m = CompiledFilter::compile(&TextFilterQuery {
+            exclude_terms: vec!["traceId=a.1".into()],
+            field_terms: vec!["traceId=a.1".into()],
+            use_regex: true,
+            include: "ok|done".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!m.line_matches(r#"msg=ok traceId="a.1""#).0);
+        assert!(m.line_matches("msg=done traceId=a21").0);
+        assert!(m.line_matches("msg=done traceId=a.12").0);
     }
 
     #[test]

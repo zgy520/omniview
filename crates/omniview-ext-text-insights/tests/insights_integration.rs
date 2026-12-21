@@ -361,6 +361,34 @@ fn finds_matches_across_256kb_chunk_boundary_and_filters_with_context() {
 }
 
 #[test]
+fn progressive_filter_reports_a_million_row_limit() {
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///cap.log").unwrap(),
+            data: Arc::new(b"INFO\n".repeat(1_200_000)),
+        }),
+        "log",
+    )
+    .unwrap();
+    let cancel = CancelToken::new();
+    let (_, job) = session
+        .start_filter_progressive(
+            TextFilterQuery {
+                include: "INFO".into(),
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    session
+        .run_progressive_filter_job(job.unwrap(), &cancel)
+        .unwrap();
+    let summary = session.filter_status();
+    assert_eq!(summary.matched_lines, 1_000_000);
+    assert!(summary.truncated && !summary.scanning);
+}
+
+#[test]
 fn poll_tail_handles_append_truncate_and_rotation_without_locking() {
     let dir = std::env::temp_dir().join(format!("omniview_tail_test_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

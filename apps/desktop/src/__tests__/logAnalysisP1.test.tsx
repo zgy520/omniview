@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { detectUiLogLevel } from '../components/text/utils/logHighlight';
+import { parseStructuredLogLine, buildFieldFilterToken } from '../components/text/utils/logStructured';
 import { TextViewer } from '../components/TextViewer';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
@@ -204,6 +206,13 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
     });
   });
 
+  it('respects explicit levels and preserves nested field keys and escaped values', () => {
+    expect(detectUiLogLevel('{"msg":"no error","level":"INFO"}')).toBe('info');
+    expect(detectUiLogLevel('trace=req severity=ERROR')).toBe('error');
+    const { fields } = parseStructuredLogLine('{"a.b":{"traceId": "a\\"b"}}');
+    expect(buildFieldFilterToken('json', fields[0])).toBe('"a.b":{"traceId":"a\\"b"}');
+  });
+
   it('inspects JSON Lines and logfmt entries in drawer and filters by clicked field', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
@@ -281,7 +290,7 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
     await waitFor(() => {
       expect(filterApplySpy).toHaveBeenCalledWith(
         p1LogTab.doc_id,
-        expect.objectContaining({ include: '', include_terms: ['"trace_id":"req-88"'] }),
+        expect.objectContaining({ include: '', include_terms: ['"trace_id":"req-88"'], field_terms: ['"trace_id":"req-88"'] }),
         expect.any(Number),
       );
     });

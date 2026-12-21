@@ -6,6 +6,7 @@ export interface SearchHistoryItem {
   exclude: string;
   includeTerms?: string[];
   excludeTerms?: string[];
+  fieldTerms?: string[];
   includeMode?: 'all' | 'any';
   mode: 'find' | 'filter';
   caseSensitive: boolean;
@@ -96,6 +97,7 @@ function signatureOf(item: {
   exclude: string;
   includeTerms?: string[];
   excludeTerms?: string[];
+  fieldTerms?: string[];
   includeMode?: 'all' | 'any';
   mode: 'find' | 'filter';
   caseSensitive: boolean;
@@ -106,7 +108,7 @@ function signatureOf(item: {
   const incTerms = (item.includeTerms ?? []).map((t) => t.trim()).filter(Boolean).join('\x1f');
   const excTerms = (item.excludeTerms ?? []).map((t) => t.trim()).filter(Boolean).join('\x1f');
   const combine = item.includeMode ?? 'all';
-  return `${item.mode}|${item.caseSensitive ? 1 : 0}|${item.useRegex ? 1 : 0}|${combine}|${item.query.trim()}|${item.exclude.trim()}|${incTerms}|${excTerms}|${sortedLevels}`;
+  return `${item.mode}|${item.caseSensitive ? 1 : 0}|${item.useRegex ? 1 : 0}|${combine}|${item.query.trim()}|${item.exclude.trim()}|${incTerms}|${excTerms}|${JSON.stringify(item.fieldTerms ?? [])}|${sortedLevels}`;
 }
 
 export function loadSearchHistory(): SearchHistoryItem[] {
@@ -170,6 +172,7 @@ export function recordSearchHistory(
     exclude: ex,
     includeTerms: incTerms,
     excludeTerms: excTerms,
+    fieldTerms: entry.fieldTerms,
     includeMode: combine,
     mode: entry.mode,
     caseSensitive: entry.caseSensitive,
@@ -186,6 +189,7 @@ export function recordSearchHistory(
     exclude: ex,
     ...(incTerms.length > 0 ? { includeTerms: incTerms } : {}),
     ...(excTerms.length > 0 ? { excludeTerms: excTerms } : {}),
+    ...(entry.fieldTerms?.length ? { fieldTerms: entry.fieldTerms } : {}),
     ...(combine === 'any' ? { includeMode: 'any' } : {}),
     mode: entry.mode,
     caseSensitive: entry.caseSensitive,

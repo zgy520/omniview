@@ -396,6 +396,11 @@ export function TextSearchFilterBar({
                 {t('text_viewer.filter_indexing_partial')}
               </span>
             ) : null}
+            {filterSummary?.truncated && (
+              <span data-testid="filter-truncated-badge" className="ms-1 text-[var(--ov-log-warn)]">
+                {t('text_viewer.filter_truncated')}
+              </span>
+            )}
             {filterSummary?.partial && (
               <span data-testid="filter-partial-badge" className="ms-1 text-[var(--ov-log-warn)]">
                 {t('text_viewer.filter_long_line_partial')}

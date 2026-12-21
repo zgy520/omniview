@@ -1,3 +1,4 @@
+import { parseStructuredLogLine } from './logStructured';
 import { advancePastZeroLengthMatch, compileUserRegex } from '../../../utils/userRegex';
 
 export type LogLineLevel = 'error' | 'warn' | 'info' | 'debug' | 'other';
@@ -11,10 +12,15 @@ const TS_PREFIX_RE =
 
 export function detectUiLogLevel(line: string): LogLineLevel {
   const head = line.length > 512 ? line.slice(0, 512) : line;
-  if (ERROR_TOKEN_RE.test(head)) return 'error';
-  if (WARN_TOKEN_RE.test(head)) return 'warn';
-  if (INFO_TOKEN_RE.test(head)) return 'info';
-  if (DEBUG_TOKEN_RE.test(head)) return 'debug';
+  const explicit = /[{"=]/.test(head)
+    ? parseStructuredLogLine(line).fields.find((field) =>
+        field.key === field.path && /^(?:level|severity|loglevel|log_level|lvl)$/i.test(field.key))
+    : undefined;
+  const token = explicit?.value ?? head.match(/\b(?:FATAL|CRITICAL|CRIT|PANIC|ERROR|ERR|WARN|WARNING|INFO|NOTICE|DEBUG|TRACE)\b/i)?.[0] ?? '';
+  if (ERROR_TOKEN_RE.test(token)) return 'error';
+  if (WARN_TOKEN_RE.test(token)) return 'warn';
+  if (INFO_TOKEN_RE.test(token)) return 'info';
+  if (DEBUG_TOKEN_RE.test(token)) return 'debug';
   return 'other';
 }
 

@@ -12,9 +12,9 @@ interface LogInspectorDrawerProps {
   docId: number;
   line: TextLineSlice;
   onClose: () => void;
-  onIncludeField: (token: string) => void;
-  onExcludeField: (token: string) => void;
-  onHighlightField: (token: string) => void;
+  onIncludeField: (token: string, structured: boolean) => void;
+  onExcludeField: (token: string, structured: boolean) => void;
+  onHighlightField: (token: string, structured: boolean) => void;
 }
 
 export function LogInspectorDrawer({
@@ -68,9 +68,9 @@ export function LogInspectorDrawer({
 
   function handleAction(
     field: ParsedLogField,
-    action: (token: string) => void,
+    action: (token: string, structured: boolean) => void,
   ) {
-    action(buildFieldFilterToken(parsed.format, field));
+    action(buildFieldFilterToken(parsed.format, field), parsed.format !== 'plain');
   }
 
   return (
