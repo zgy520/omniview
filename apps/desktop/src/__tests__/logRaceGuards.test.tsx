@@ -330,4 +330,53 @@ describe('LOG-12 race guards', () => {
     expect(noteCall[1]).toBe('bm-race-0');
     expect(noteCall[3]).toMatchObject({ start_byte: 0, line_hint: 0 });
   });
+  it('a context fetch that lands after a condition change does not reappear', async () => {
+    await renderRaceLog();
+    let matched: number[] = [];
+    vi.spyOn(engineClient, 'textFilterApply').mockImplementation(async (_doc, payload) => {
+      matched = Array.from({ length: TOTAL }, (_, i) => i).filter((n) => {
+        const level = n % 10 === 0 ? 'error' : n % 5 === 0 ? 'warn' : 'info';
+        return payload.levels.length === 0 || payload.levels.includes(level);
+      });
+      return {
+        active: payload.levels.length > 0,
+        matched_lines: matched.length,
+        scanned_lines: TOTAL,
+        level_counts: { error: 100, warn: 100, info: 800, debug: 0, other: 0 },
+        truncated: false,
+        attached_stack_lines: 0,
+        scanning: false,
+      };
+    });
+    vi.spyOn(engineClient, 'textReadFilteredViewport').mockImplementation(
+      async (_doc, start, count) => ({
+        start_index: start,
+        total_matched: matched.length,
+        total_lines: TOTAL,
+        lines: matched.slice(start, start + count).map(slice),
+      }),
+    );
+    let releaseContext: (() => void) | undefined;
+    vi.spyOn(engineClient, 'textReadContextLines').mockImplementation(
+      async (_doc, lineNum) => {
+        await new Promise<void>((resolve) => {
+          releaseContext = resolve;
+        });
+        return [slice(Math.max(0, lineNum - 1)), slice(lineNum), slice(lineNum + 1)];
+      },
+    );
+    await openFind();
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    expect(await screen.findByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+    fireEvent.click(await screen.findByTestId('context-toggle-0'));
+    // Condition change while the context fetch is in flight.
+    fireEvent.click(screen.getByTestId('level-facet-warn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('filter-match-count')).toHaveTextContent('200 / 1,000');
+    });
+    await act(async () => {
+      releaseContext?.();
+    });
+    expect(screen.queryByTestId('context-drawer-0')).not.toBeInTheDocument();
+  });
 });

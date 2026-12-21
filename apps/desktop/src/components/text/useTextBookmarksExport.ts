@@ -65,6 +65,9 @@ export function useTextBookmarksExport({
   // document still persist in order but never roll back / notify into the
   // new document's UI.
   const bookmarkGenerationRef = useRef<number>(0);
+  // LOG-12: only the latest export/copy may write the clipboard or report
+  // status; a superseded or cross-document result is discarded.
+  const exportSeqRef = useRef<number>(0);
 
   const enqueueBookmarkOp = useCallback(
     (task: () => Promise<void>, rollback?: () => void) => {
@@ -102,6 +105,7 @@ export function useTextBookmarksExport({
 
   const resetBookmarksForDocSwitch = useCallback((openPref?: boolean) => {
     bookmarkGenerationRef.current += 1;
+    exportSeqRef.current += 1;
     setBookmarksOpen(openPref ?? false);
     setBookmarks([]);
     bookmarkIdByLineRef.current.clear();
@@ -375,6 +379,11 @@ export function useTextBookmarksExport({
   }
 
   async function handleCopyExcerpt(req: ExcerptExportRequest) {
+    const seq = ++exportSeqRef.current;
+    const generation = bookmarkGenerationRef.current;
+    const bookmarkSignature = bookmarksRef.current
+      .map((b) => `${b.lineNumber}:${b.note ?? ''}`)
+      .join('|');
     setExportStatusMsg(null);
     try {
       const { bmLines, options } = buildExcerptRequestPayload(req);
@@ -386,6 +395,17 @@ export function useTextBookmarksExport({
         10000,
         options,
       );
+      // Document, bookmark set, or a newer export superseded this one:
+      // never write the stale excerpt to the clipboard.
+      if (
+        seq !== exportSeqRef.current ||
+        generation !== bookmarkGenerationRef.current ||
+        activeDocIdRef.current !== docId ||
+        bookmarksRef.current.map((b) => `${b.lineNumber}:${b.note ?? ''}`).join('|') !==
+          bookmarkSignature
+      ) {
+        return;
+      }
       if (res.line_count === 0) {
         setExportStatusMsg(t('text_viewer.export_no_lines'));
         return;
@@ -403,6 +423,7 @@ export function useTextBookmarksExport({
         `${baseMsg}${res.truncated ? ` ${t('text_viewer.export_truncated_hint')}` : ''}${partialHint}`,
       );
     } catch (err) {
+      if (seq !== exportSeqRef.current || activeDocIdRef.current !== docId) return;
       if (isAppError(err)) {
         const normalized = normalizeAppError(err);
         setExportStatusMsg(
@@ -418,6 +439,7 @@ export function useTextBookmarksExport({
   }
 
   async function handleSaveExcerpt(req: ExcerptExportRequest) {
+    const seq = ++exportSeqRef.current;
     setExportStatusMsg(null);
     try {
       const { bmLines, options } = buildExcerptRequestPayload(req);
@@ -434,6 +456,9 @@ export function useTextBookmarksExport({
         options,
       );
       if (!res.saved) return;
+      // The saved file holds the captured snapshot; only its status report
+      // must not cross-talk into a newer export or another document.
+      if (seq !== exportSeqRef.current || activeDocIdRef.current !== docId) return;
       const baseMsg = t('text_viewer.export_saved_status', {
         lines: res.line_count,
         redacted: res.redacted_count,
@@ -442,6 +467,7 @@ export function useTextBookmarksExport({
         res.truncated ? `${baseMsg} ${t('text_viewer.export_truncated_hint')}` : baseMsg,
       );
     } catch (err) {
+      if (seq !== exportSeqRef.current || activeDocIdRef.current !== docId) return;
       if (isAppError(err)) {
         const normalized = normalizeAppError(err);
         setExportStatusMsg(

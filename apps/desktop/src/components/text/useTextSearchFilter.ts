@@ -180,6 +180,17 @@ export function useTextSearchFilter({
   const findRevealedRef = useRef<boolean>(false);
   const revealAnchorHitRef = useRef<boolean>(false);
   const searchHitsRef = useRef<AnchorCoordinate[]>([]);
+  // LOG-12: context expansion generation. Bumped whenever expanded contexts
+  // are cleared (condition change / clear / restore), so a slow context
+  // fetch cannot reappear under a different result set. Per-line tokens
+  // make a second toggle while fetching act as collapse.
+  const contextGenerationRef = useRef<number>(0);
+  const pendingContextRef = useRef<Map<number, object>>(new Map());
+  const invalidateContexts = useCallback(() => {
+    contextGenerationRef.current += 1;
+    pendingContextRef.current.clear();
+    setExpandedContexts({});
+  }, []);
   const revealHitRef = useRef<(index: number) => void>(() => {});
 
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
@@ -673,9 +684,9 @@ export function useTextSearchFilter({
     resetBackendFilterIfActive(Boolean(filterSummary?.active));
     setFilterSummary(null);
     setFilteredLines([]);
-    setExpandedContexts({});
+    invalidateContexts();
     needsScrollSyncRef.current = true;
-  }, [filterSummary?.active, needsScrollSyncRef, resetBackendFilterIfActive]);
+  }, [filterSummary?.active, invalidateContexts, needsScrollSyncRef, resetBackendFilterIfActive]);
 
   const handleClearAllFilters = useCallback(() => {
     setTrace(null);
@@ -711,7 +722,7 @@ export function useTextSearchFilter({
     actionsRef.current.clearTimelineSelection();
     setFilterSummary(null);
     setFilteredLines([]);
-    setExpandedContexts({});
+    invalidateContexts();
     setSearchError(null);
     setHistoryCycleIdx(-1);
     needsScrollSyncRef.current = true;
@@ -719,6 +730,7 @@ export function useTextSearchFilter({
     actionsRef,
     cancelPendingSearchTimers,
     filterSummary?.active,
+    invalidateContexts,
     needsScrollSyncRef,
     resetBackendFilterIfActive,
   ]);
@@ -860,7 +872,7 @@ export function useTextSearchFilter({
       if (previousSearch > 0) await engineClient.requestCancel(previousSearch).catch(() => {});
       if (previousFilter > 0) await engineClient.requestCancel(previousFilter).catch(() => {});
       if (nextFilterId !== activeFilterIdRef.current) return;
-      setExpandedContexts({});
+      invalidateContexts();
       const effectiveRange =
         opts.timeRange !== undefined ? opts.timeRange : actionsRef.current.getSelectedTimeRange();
       const effectiveKeepStacks = opts.keepStacks ?? includeStackTraces;
@@ -970,6 +982,7 @@ export function useTextSearchFilter({
       actionsRef,
       clearFilterViewState,
       commitHistoryEntry,
+      invalidateContexts,
       docId,
       excludeChips,
       flushPendingHitBatch,
@@ -1406,18 +1419,43 @@ export function useTextSearchFilter({
         });
         return;
       }
-      const ctxLines = await engineClient.textReadContextLines(
-        docId,
-        lineNum,
-        radius,
-        radius,
-        0,
-        maxCols,
-      );
-      setExpandedContexts((prev) => ({
-        ...prev,
-        [lineNum]: { radius, lines: ctxLines },
-      }));
+      // Second toggle while a fetch is in flight collapses: invalidate the
+      // pending token so its result is dropped on arrival.
+      if (pendingContextRef.current.has(lineNum)) {
+        pendingContextRef.current.delete(lineNum);
+        return;
+      }
+      const generation = contextGenerationRef.current;
+      const filterRequest = activeFilterIdRef.current;
+      const token = {};
+      pendingContextRef.current.set(lineNum, token);
+      try {
+        const ctxLines = await engineClient.textReadContextLines(
+          docId,
+          lineNum,
+          radius,
+          radius,
+          0,
+          maxCols,
+        );
+        if (
+          generation !== contextGenerationRef.current ||
+          filterRequest !== activeFilterIdRef.current ||
+          pendingContextRef.current.get(lineNum) !== token
+        ) {
+          return;
+        }
+        setExpandedContexts((prev) => ({
+          ...prev,
+          [lineNum]: { radius, lines: ctxLines },
+        }));
+      } catch {
+        // Context fetch failure leaves the row collapsed; no stale fill.
+      } finally {
+        if (pendingContextRef.current.get(lineNum) === token) {
+          pendingContextRef.current.delete(lineNum);
+        }
+      }
     },
     [docId, expandedContexts, maxCols],
   );
@@ -2330,11 +2368,11 @@ export function useTextSearchFilter({
     setIncludeChips(params.includeChips);
     setExcludeChips(params.excludeChips);
     setIncludeMode(params.includeMode);
-    setExpandedContexts({});
+    invalidateContexts();
     setSearchError(null);
     setHighlightRules(params.highlightRules);
     setNewHighlightInput('');
-  }, []);
+  }, [invalidateContexts]);
 
   const retriggerRestoredSearch = useCallback((params: RestoreSearchStateParams, anchorLine?: number) => {
     const hasActiveFilterCriteria = Boolean(
