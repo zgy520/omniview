@@ -8,9 +8,9 @@ use crate::analysis::{
 use crate::filter::{
     scan_filter_large_chunked, scan_filter_large_with_state, scan_filter_small,
     scan_filter_small_with_state, CompiledFilter, FilterScanBudget, FilterScanOutput,
-    FilterScanRequest, LogLevel, LogLevelCounts, StackFollowState, TextFilterQuery,
-    TextFilterSummary, TextFilteredViewportResponse, BG_STAGE_BATCH_BYTES, FIRST_STAGE_MAX_BYTES,
-    FIRST_STAGE_TARGET_MATCHES, MAX_FILTER_MATCHES,
+    FilterScanRequest, LogLevel, LogLevelCounts, PendingLineState, StackFollowState,
+    TextFilterQuery, TextFilterSummary, TextFilteredViewportResponse, BG_STAGE_BATCH_BYTES,
+    FIRST_STAGE_MAX_BYTES, FIRST_STAGE_TARGET_MATCHES, MAX_FILTER_MATCHES,
 };
 use crate::json_tree::{
     inspect_json_children_encoded, inspect_json_children_large, inspect_json_children_small,
@@ -167,9 +167,11 @@ impl ReverseWindow {
                 start_byte: byte,
                 start_line_number: start,
                 initial_stack_state: StackFollowState::default(),
+                initial_pending: None,
                 budget: FilterScanBudget {
                     max_matches: None,
                     max_bytes: Some(end_byte.saturating_sub(byte)),
+                    stop_mid_line: false,
                 },
             },
             cancel,
@@ -196,6 +198,8 @@ pub struct ProgressiveFilterJob {
     next_byte: u64,
     next_line: u64,
     stack_state: StackFollowState,
+    /// Over-long line interrupted by the chunk byte budget (LOG-13).
+    pending_line: Option<PendingLineState>,
     /// Incremental tail job: on first merge, existing results from this line
     /// onward (the possibly-incomplete old last line) are replaced by the
     /// rescanned segment instead of appended to.
@@ -518,6 +522,7 @@ impl TextInsightsSession {
         let budget = FilterScanBudget {
             max_matches: Some(FIRST_STAGE_TARGET_MATCHES),
             max_bytes: Some(FIRST_STAGE_MAX_BYTES),
+            stop_mid_line: true,
         };
 
         let scan_out = if let Some(window) = &mut reverse {
@@ -531,6 +536,7 @@ impl TextInsightsSession {
                     start_byte: 0,
                     start_line_number: 0,
                     initial_stack_state: StackFollowState::default(),
+                    initial_pending: None,
                     budget,
                 },
                 cancel,
@@ -577,6 +583,7 @@ impl TextInsightsSession {
                 next_byte: scan_out.next_byte_offset,
                 next_line: scan_out.next_line_number,
                 stack_state: scan_out.end_stack_state,
+                pending_line: scan_out.pending_line.clone(),
                 replace_from_line: None,
             })
         } else {
@@ -645,6 +652,7 @@ impl TextInsightsSession {
                         start_byte: job.next_byte,
                         start_line_number: job.next_line,
                         initial_stack_state: job.stack_state,
+                        initial_pending: job.pending_line.clone(),
                         budget: FilterScanBudget {
                             // Remaining global quota + 1 overflow probe, so
                             // a chunk stops at the cap instead of collecting
@@ -655,6 +663,7 @@ impl TextInsightsSession {
                                     .saturating_add(1),
                             ),
                             max_bytes: Some(BG_STAGE_BATCH_BYTES),
+                            stop_mid_line: true,
                         },
                     },
                     cancel,
@@ -798,6 +807,7 @@ impl TextInsightsSession {
                 return Ok(None);
             }
 
+            job.pending_line = out.pending_line.clone();
             job.next_byte = out.next_byte_offset;
             job.next_line = out.next_line_number;
             job.stack_state = out.end_stack_state;
@@ -1863,6 +1873,7 @@ impl TextInsightsSession {
             next_byte: byte,
             next_line: start_line,
             stack_state: initial_stack_state,
+            pending_line: None,
             replace_from_line: Some(start_line),
         };
         match self.step_progressive_filter_job(bridge, job, &cancel) {

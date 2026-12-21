@@ -18,7 +18,9 @@ pub const FIRST_STAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub const BG_STAGE_BATCH_BYTES: u64 = 4 * 1024 * 1024;
 const FILTER_REGEX_SIZE_LIMIT: usize = 2 * 1024 * 1024;
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
-const MAX_REGEX_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Regex window for over-long lines (512 KiB cancellation granularity,
+/// LOG-13; see search).
+const MAX_REGEX_LINE_BYTES: usize = 512 * 1024;
 /// Overlap between regex scan windows of an over-long line (see search).
 const REGEX_WINDOW_OVERLAP_BYTES: usize = 64 * 1024;
 
@@ -1340,22 +1342,44 @@ pub fn is_stack_continuation_line(line: &str) -> bool {
     is_rust_backtrace_frame(trimmed)
 }
 
+#[derive(Clone, Copy, Default)]
 pub struct FilterScanBudget {
     pub max_matches: Option<usize>,
     pub max_bytes: Option<u64>,
+    /// Allow the byte budget to stop inside an over-long line, returning a
+    /// resumable [`PendingLineState`] instead of scanning to the line end
+    /// (LOG-13 segment-level budget). Only for forward progressive scans
+    /// that carry the pending state into the next chunk.
+    pub stop_mid_line: bool,
 }
 
 impl FilterScanBudget {
     pub const UNBOUNDED: Self = Self {
         max_matches: None,
         max_bytes: None,
+        stop_mid_line: false,
     };
+}
+
+/// Resumable state of an over-long line interrupted by the byte budget.
+/// The next chunk resumes at `next_byte_offset` (overlap-backed) with these
+/// flags, so the line is neither rescanned from its start nor split into
+/// two logical lines.
+#[derive(Clone)]
+pub struct PendingLineState {
+    pub line_head: String,
+    pub head_ok: bool,
+    pub head_level: LogLevel,
+    pub seen_includes: Vec<bool>,
+    pub seen_exclude: bool,
+    pub line_start_offset: u64,
 }
 
 pub struct FilterScanRequest {
     pub start_byte: u64,
     pub start_line_number: u64,
     pub initial_stack_state: StackFollowState,
+    pub initial_pending: Option<PendingLineState>,
     pub budget: FilterScanBudget,
 }
 
@@ -1410,6 +1434,9 @@ pub struct FilterScanOutput {
     pub next_byte_offset: u64,
     pub next_line_number: u64,
     pub reached_eof: bool,
+    /// Set when the byte budget stopped inside an over-long line; carry
+    /// into the next chunk's `initial_pending`.
+    pub pending_line: Option<PendingLineState>,
 }
 
 pub fn scan_filter_small(
@@ -1502,6 +1529,7 @@ pub fn scan_filter_small_with_state(
             next_byte_offset: raw_bytes.len() as u64,
             next_line_number: total_lines,
             reached_eof: !truncated,
+            pending_line: None,
         };
     }
 
@@ -1570,6 +1598,7 @@ pub fn scan_filter_small_with_state(
         next_byte_offset: raw_bytes.len() as u64,
         next_line_number: line_num,
         reached_eof: !truncated,
+        pending_line: None,
     }
 }
 
@@ -1609,6 +1638,7 @@ pub fn scan_filter_large_with_state(
             start_byte,
             start_line_number,
             initial_stack_state,
+            initial_pending: None,
             budget: FilterScanBudget::UNBOUNDED,
         },
         cancel,
@@ -1677,8 +1707,22 @@ pub fn scan_filter_large_chunked(
     let mut head_level = LogLevel::Other;
     let mut seen_includes = vec![false; compiled.includes.len()];
     let mut seen_exclude = false;
+    let mut current_line_start = start_byte;
+    let mut resuming = false;
+    if let Some(pending) = req.initial_pending.clone() {
+        line_head = pending.line_head;
+        head_ok = pending.head_ok;
+        head_level = pending.head_level;
+        if pending.seen_includes.len() == seen_includes.len() {
+            seen_includes = pending.seen_includes;
+        }
+        seen_exclude = pending.seen_exclude;
+        current_line_start = pending.line_start_offset;
+        resuming = true;
+    }
     let mut budget_stopped = false;
     let mut stopped_next_offset = start_byte;
+    let mut pending_out: Option<PendingLineState> = None;
 
     let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
         if cancel.is_cancelled() {
@@ -1689,7 +1733,7 @@ pub fn scan_filter_large_chunked(
             partial = true;
         }
 
-        if seg.is_first && seg.is_last {
+        if seg.is_first && seg.is_last && !resuming {
             scanned += 1;
             pre_last_stack_state = stack_state;
             let (ok, is_attached, counts_for_facet, lvl) =
@@ -1715,7 +1759,8 @@ pub fn scan_filter_large_chunked(
             }
             line_num += 1;
         } else {
-            if seg.is_first {
+            if seg.is_first && !resuming {
+                current_line_start = seg.line_start_offset;
                 line_head.clear();
                 let mut end = seg.text.len().min(4096);
                 while end > 0 && !seg.text.is_char_boundary(end) {
@@ -1750,7 +1795,7 @@ pub fn scan_filter_large_chunked(
                     if matched.len() < MAX_FILTER_MATCHES {
                         trace_times.record(compiled, &line_head);
                         matched.push(line_num);
-                        matched_offsets.push(seg.line_start_offset);
+                        matched_offsets.push(current_line_start);
                         matched_is_attached.push(is_attached);
                         if is_attached {
                             attached_stack_lines += 1;
@@ -1763,12 +1808,40 @@ pub fn scan_filter_large_chunked(
                 line_num += 1;
             }
         }
+        if seg.is_last {
+            resuming = false;
+        }
 
         if truncated {
             // Match cap overflowed: stop instead of scanning to EOF.
             budget_stopped = true;
             stopped_next_offset = seg.next_offset;
             return Ok(ControlFlow::Break(()));
+        }
+        if !seg.is_last && req.budget.stop_mid_line {
+            if let Some(max_bytes) = req.budget.max_bytes {
+                let segment_end = seg.segment_start_offset + seg.raw.len() as u64;
+                if segment_end.saturating_sub(start_byte) >= max_bytes {
+                    // Segment-level budget: stop inside the over-long line
+                    // and hand back resumable state (overlap-backed so a
+                    // match straddling the stop point is not missed).
+                    let mut resume = segment_end.saturating_sub(overlap_bytes as u64);
+                    if utf16 {
+                        resume &= !1;
+                    }
+                    budget_stopped = true;
+                    stopped_next_offset = resume.max(start_byte);
+                    pending_out = Some(PendingLineState {
+                        line_head: line_head.clone(),
+                        head_ok,
+                        head_level,
+                        seen_includes: seen_includes.clone(),
+                        seen_exclude,
+                        line_start_offset: current_line_start,
+                    });
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
         }
         if seg.is_last
             && (req.budget.max_matches.is_some_and(|m| matched.len() >= m)
@@ -1834,6 +1907,7 @@ pub fn scan_filter_large_chunked(
         next_byte_offset,
         next_line_number: line_num,
         reached_eof,
+        pending_line: pending_out,
     })
 }
 
@@ -1866,6 +1940,88 @@ mod tests {
         ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
             Ok(Box::new(Cursor::new(self.bytes.clone())))
         }
+    }
+
+    #[test]
+    fn segment_budget_stops_mid_huge_line_and_resumes() {
+        // LOG-13: the 4 MiB chunk budget used to be checked only at line
+        // end, so one huge line blew through it in a single chunk.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"ERROR ");
+        raw.extend(std::iter::repeat_n(b'x', 600 * 1024));
+        raw.extend_from_slice(b" DEEP_KEY\nERROR second\n");
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///huge_line_filter.log").unwrap(),
+            bytes: raw,
+        };
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include: "DEEP_KEY".into(),
+            case_sensitive: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let first = scan_filter_large_chunked(
+            &handle,
+            "UTF-8",
+            &compiled,
+            FilterScanRequest {
+                start_byte: 0,
+                start_line_number: 0,
+                initial_stack_state: StackFollowState::default(),
+                initial_pending: None,
+                budget: FilterScanBudget {
+                    max_matches: None,
+                    max_bytes: Some(64 * 1024),
+                    stop_mid_line: true,
+                },
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(first.pending_line.is_some(), "budget must stop mid-line");
+        assert_eq!(first.scanned_lines, 0);
+        assert!(!first.reached_eof);
+        assert!(first.next_byte_offset < 200 * 1024);
+
+        // Resume in bounded chunks until EOF; the huge line matches once,
+        // with its true start offset, and line numbering stays exact.
+        let mut matched = first.matched_lines.clone();
+        let mut offsets = first.matched_offsets.clone();
+        let (mut next_byte, mut next_line) = (first.next_byte_offset, first.next_line_number);
+        let mut stack_state = first.end_stack_state;
+        let mut pending = first.pending_line.clone();
+        loop {
+            let out = scan_filter_large_chunked(
+                &handle,
+                "UTF-8",
+                &compiled,
+                FilterScanRequest {
+                    start_byte: next_byte,
+                    start_line_number: next_line,
+                    initial_stack_state: stack_state,
+                    initial_pending: pending.take(),
+                    budget: FilterScanBudget {
+                        max_matches: None,
+                        max_bytes: Some(64 * 1024),
+                        stop_mid_line: true,
+                    },
+                },
+                &CancelToken::new(),
+            )
+            .unwrap();
+            matched.extend(&out.matched_lines);
+            offsets.extend(&out.matched_offsets);
+            next_byte = out.next_byte_offset;
+            next_line = out.next_line_number;
+            stack_state = out.end_stack_state;
+            pending = out.pending_line.clone();
+            if out.reached_eof {
+                break;
+            }
+        }
+        assert_eq!(matched, vec![0]);
+        assert_eq!(offsets, vec![0]);
+        assert_eq!(next_line, 2);
     }
 
     #[test]
@@ -1916,6 +2072,7 @@ mod tests {
                 start_byte: 0,
                 start_line_number: 0,
                 initial_stack_state: StackFollowState::default(),
+                initial_pending: None,
                 budget: FilterScanBudget::UNBOUNDED,
             },
             &CancelToken::new(),
@@ -1950,9 +2107,11 @@ mod tests {
                 start_byte: 0,
                 start_line_number: 0,
                 initial_stack_state: StackFollowState::default(),
+                initial_pending: None,
                 budget: FilterScanBudget {
                     max_matches: Some(1),
                     max_bytes: None,
+                    stop_mid_line: false,
                 },
             },
             &CancelToken::new(),
@@ -1970,6 +2129,7 @@ mod tests {
                 start_byte: part1.next_byte_offset,
                 start_line_number: part1.next_line_number,
                 initial_stack_state: part1.end_stack_state,
+                initial_pending: None,
                 budget: FilterScanBudget::UNBOUNDED,
             },
             &CancelToken::new(),
@@ -2004,6 +2164,7 @@ mod tests {
                 start_byte: 0,
                 start_line_number: 0,
                 initial_stack_state: StackFollowState::default(),
+                initial_pending: None,
                 budget: FilterScanBudget::UNBOUNDED,
             },
             &CancelToken::new(),
@@ -2157,6 +2318,7 @@ mod tests {
         let mut scanned = 0u64;
         let (mut next_byte, mut next_line) = (0u64, 0u64);
         let mut stack_state = StackFollowState::default();
+        let mut pending = None;
         loop {
             let out = scan_filter_large_chunked(
                 &handle,
@@ -2166,9 +2328,11 @@ mod tests {
                     start_byte: next_byte,
                     start_line_number: next_line,
                     initial_stack_state: stack_state,
+                    initial_pending: pending.take(),
                     budget: FilterScanBudget {
                         max_matches: None,
                         max_bytes: Some(4096),
+                        stop_mid_line: true,
                     },
                 },
                 &CancelToken::new(),
@@ -2185,6 +2349,7 @@ mod tests {
             next_byte = out.next_byte_offset;
             next_line = out.next_line_number;
             stack_state = out.end_stack_state;
+            pending = out.pending_line.clone();
             if out.reached_eof {
                 break;
             }
@@ -2204,6 +2369,7 @@ mod tests {
                 start_byte: 0,
                 start_line_number: 0,
                 initial_stack_state: StackFollowState::default(),
+                initial_pending: None,
                 budget: FilterScanBudget::UNBOUNDED,
             },
             &cancel,

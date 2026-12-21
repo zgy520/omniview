@@ -14,7 +14,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
-const MAX_REGEX_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Regex window for over-long lines. 512 KiB keeps cancellation and quota
+/// checks responsive on multi-MB single lines (LOG-13); matches crossing a
+/// window beyond the overlap are reported `partial`, as before.
+const MAX_REGEX_LINE_BYTES: usize = 512 * 1024;
 /// Overlap between regex scan windows of an over-long line. Matches longer than
 /// this (or anchored across a window boundary) can still be missed, which is why
 /// windowed lines are reported as `partial` instead of silently complete.
@@ -1080,6 +1083,26 @@ fn scan_shard_streaming(
             }
         }
 
+        if !seg.is_last && pending_overflowed && !compiled.has_excludes() {
+            // Quota already overflowed inside this line and every include
+            // term has been seen (All) / at least one has (Any), with no
+            // exclude that could still invalidate the line: the outcome is
+            // decided, so stop instead of scanning the rest of a huge line.
+            let inc_ok = match compiled.include_mode() {
+                FilterCombineMode::All => seen_includes.iter().all(|&x| x),
+                FilterCombineMode::Any => seen_includes.iter().any(|&x| x),
+            };
+            if inc_ok {
+                for anchor in pending_line_hits.drain(..) {
+                    if out.hits.len() >= max_hits {
+                        break;
+                    }
+                    out.hits.push((line_counter, anchor));
+                }
+                out.truncated = true;
+                return Ok(ControlFlow::Break(()));
+            }
+        }
         if seg.is_last {
             if !immediate_emit && !seen_exclude {
                 let inc_ok = if compiled.include_count() == 0 {
@@ -1688,6 +1711,25 @@ fn search_large_sequential_compiled(
             }
         }
 
+        if !seg.is_last && pending_overflowed && !compiled.has_excludes() {
+            // See shard path: quota overflow + all includes seen + no
+            // exclude that could invalidate => stop mid-line (LOG-13).
+            let inc_ok = match compiled.include_mode() {
+                FilterCombineMode::All => seen_includes.iter().all(|&x| x),
+                FilterCombineMode::Any => seen_includes.iter().any(|&x| x),
+            };
+            if inc_ok {
+                for anchor in pending_line_hits.drain(..) {
+                    if outcome.total_hits >= MAX_SEARCH_HITS {
+                        break;
+                    }
+                    outcome.total_hits += 1;
+                    emitter.push(anchor);
+                }
+                outcome.truncated = true;
+                return Ok(ControlFlow::Break(()));
+            }
+        }
         if seg.is_last {
             if !immediate_emit && !seen_exclude {
                 let inc_ok = if compiled.include_count() == 0 {
@@ -2104,6 +2146,43 @@ mod tests {
         assert_eq!(outcome.total_hits, 2, "{outcome:?}");
         assert!(outcome.partial, "windowed line must be marked partial");
         assert!(!outcome.truncated);
+    }
+
+    #[test]
+    fn dense_huge_line_stops_mid_line_once_quota_overflows() {
+        // LOG-13: pending quota overflow inside one huge line used to scan
+        // to the line end before reporting truncated.
+        let mut raw = vec![b'a'; 8 * 1024 * 1024];
+        raw.push(b'\n');
+        raw.extend_from_slice(b"tail\n");
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/dense_huge.log").unwrap(),
+            bytes: raw,
+        };
+        let sink = CaptureSink(Mutex::new(Vec::new()));
+        let outcome =
+            search_large_sequential(&handle, &params("a", false), &CancelToken::new(), &sink)
+                .unwrap();
+        assert_eq!(outcome.total_hits, MAX_SEARCH_HITS);
+        assert!(outcome.truncated);
+        // Stopped inside line 0: it was never completed/counted as scanned.
+        assert_eq!(outcome.scanned_lines, 0);
+
+        // An exclude later in the line can still invalidate pending hits,
+        // so overflow must not stop early there.
+        let mut raw = vec![b'a'; 200 * 1024];
+        raw.extend_from_slice(b"EXCLUDE_ME\n");
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/dense_exclude.log").unwrap(),
+            bytes: raw,
+        };
+        let sink = CaptureSink(Mutex::new(Vec::new()));
+        let mut p = params("a", false);
+        p.exclude = "EXCLUDE_ME";
+        let outcome = search_large_sequential(&handle, &p, &CancelToken::new(), &sink).unwrap();
+        assert_eq!(outcome.total_hits, 0);
+        assert!(!outcome.truncated);
+        assert_eq!(outcome.scanned_lines, 1);
     }
 
     #[test]
