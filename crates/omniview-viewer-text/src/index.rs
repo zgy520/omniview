@@ -649,6 +649,12 @@ pub struct LargeTextStorage {
     /// pure growth, so per-chunk verification does not re-read samples.
     growth_verified: Mutex<Option<(u64, Option<u128>)>>,
     content_epoch: AtomicU64,
+    /// Negative line-end cache (LOG-10): line offset -> (lower-bound total
+    /// bytes, content epoch) for lines whose end was beyond the scan
+    /// budget. Repeat renders report the same inexact total without
+    /// rescanning up to 8 MiB or evicting the chunk LRU. A checkpoint for
+    /// the next line, once indexed, takes precedence over this cache.
+    line_end_unknown: Mutex<HashMap<u64, (u64, u64)>>,
 }
 
 impl LargeTextStorage {
@@ -675,6 +681,7 @@ impl LargeTextStorage {
             prefix_samples: Mutex::new(Vec::new()),
             growth_verified: Mutex::new(None),
             content_epoch: AtomicU64::new(0),
+            line_end_unknown: Mutex::new(HashMap::new()),
         };
         storage.capture_source_baseline(file_size);
         storage.scan_initial_window()?;
@@ -1067,6 +1074,10 @@ impl LargeTextStorage {
             .unwrap_or_else(|p| p.into_inner())
             .invalidate();
         self.cache.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.line_end_unknown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
     }
 
     pub(crate) fn read_range(&self, start_byte: u64, len: usize) -> Result<Vec<u8>, AppError> {
@@ -1472,6 +1483,29 @@ impl LargeTextStorage {
         Ok(Some(current_size))
     }
 
+    fn line_end_unknown_lower_bound(&self, offset: u64) -> Option<u64> {
+        let epoch = self.content_epoch.load(Ordering::Acquire);
+        let guard = self
+            .line_end_unknown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard
+            .get(&offset)
+            .and_then(|&(lower, cached_epoch)| (cached_epoch == epoch).then_some(lower))
+    }
+
+    fn remember_line_end_unknown(&self, offset: u64, lower_bound_total: u64) {
+        let epoch = self.content_epoch.load(Ordering::Acquire);
+        let mut guard = self
+            .line_end_unknown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if guard.len() >= 128 && !guard.contains_key(&offset) {
+            guard.clear();
+        }
+        guard.insert(offset, (lower_bound_total, epoch));
+    }
+
     /// Reads one line slice at a known byte offset without scanning to the end of
     /// a huge line: the text window is bounded by the requested columns and the
     /// exact line length is only resolved within the shared scan budget (or from
@@ -1503,6 +1537,9 @@ impl LargeTextStorage {
             (Some(file_size), Some(file_size - offset), bytes.len())
         } else if let Some(cp_next) = Self::checkpoint_offset(checkpoints, line_number + 1) {
             (Some(cp_next), Some(cp_next - offset), bytes.len())
+        } else if self.line_end_unknown_lower_bound(offset).is_some() {
+            // Known-unknown: do not rescan the huge line every frame.
+            (None, None, bytes.len())
         } else {
             let mut line_budget = (*scan_budget).min(LINE_END_SCAN_BUDGET);
             let before = line_budget;
@@ -1510,12 +1547,19 @@ impl LargeTextStorage {
             *scan_budget -= before - line_budget;
             match found {
                 Some(next) => (Some(next), Some(next - offset), bytes.len()),
-                None => (None, None, bytes.len()),
+                None => {
+                    let lower = (window_end - offset) + (before - line_budget);
+                    self.remember_line_end_unknown(offset, lower);
+                    (None, None, bytes.len())
+                }
             }
         };
 
         let content = trim_line_end(&bytes, 0, content_len, encoding);
-        let total_line_bytes = exact_total.unwrap_or(window_end - offset + LINE_END_SCAN_BUDGET);
+        let total_line_bytes = exact_total.unwrap_or_else(|| {
+            self.line_end_unknown_lower_bound(offset)
+                .unwrap_or(window_end - offset + LINE_END_SCAN_BUDGET)
+        });
         let mut slice = slice_line_columns(
             line_number,
             offset,
@@ -1615,11 +1659,18 @@ impl LargeTextStorage {
             (Some(current_size), true)
         } else if let Some(cp_next) = Self::checkpoint_offset(&checkpoints, line_number + 1) {
             (Some(cp_next), true)
+        } else if self.line_end_unknown_lower_bound(cur_offset).is_some() {
+            (None, false)
         } else {
             let mut scan_budget = LINE_END_SCAN_BUDGET;
+            let before = scan_budget;
             match self.find_line_end(window_end, mode, &mut scan_budget)? {
                 Some(next) => (Some(next), true),
-                None => (None, false),
+                None => {
+                    let lower = (window_end - cur_offset) + (before - scan_budget);
+                    self.remember_line_end_unknown(cur_offset, lower);
+                    (None, false)
+                }
             }
         };
         let content_end = match next_offset {
@@ -1630,9 +1681,10 @@ impl LargeTextStorage {
             _ => bytes.len(),
         };
         let text = decode_bytes(&bytes[..content_end], &encoding, line_number == 0);
-        let total_line_bytes = next_offset
-            .map(|next| next - cur_offset)
-            .unwrap_or(window_end - cur_offset + LINE_END_SCAN_BUDGET);
+        let total_line_bytes = next_offset.map(|next| next - cur_offset).unwrap_or_else(|| {
+            self.line_end_unknown_lower_bound(cur_offset)
+                .unwrap_or(window_end - cur_offset + LINE_END_SCAN_BUDGET)
+        });
         Ok(Some(TextLineSlice {
             line_number,
             byte_offset: cur_offset,
@@ -2555,6 +2607,52 @@ mod tests {
         assert!(lines[0].line_bytes_exact);
         assert_eq!(lines[0].total_line_bytes, 74);
         assert_eq!(lines[1].text, "after");
+    }
+
+    #[test]
+    fn huge_line_end_unknown_is_cached_not_rescanned() {
+        // LOG-10: first render scans the bounded budget and records the
+        // negative result; later renders reuse it with identical
+        // truncated/inexact semantics.
+        let mut bytes = vec![b'x'; 16 * 1024 * 1024];
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"tail\n");
+        while bytes.len() < 20 * 1024 * 1024 {
+            bytes.extend_from_slice(b"filler line\n");
+        }
+        let storage = large_storage(bytes);
+        let first = storage.read_viewport(0, 5, 0, 240).expect("first");
+        assert!(first[0].truncated);
+        assert!(!first[0].line_bytes_exact);
+        assert_eq!(
+            storage
+                .line_end_unknown
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len(),
+            1
+        );
+        // Evict every chunk: a rescan would have to refill the LRU from
+        // disk, the cached path only needs the window chunk.
+        storage
+            .cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        let second = storage.read_viewport(0, 5, 0, 240).expect("second");
+        assert_eq!(second[0].total_line_bytes, first[0].total_line_bytes);
+        assert!(second[0].truncated);
+        assert!(!second[0].line_bytes_exact);
+        let cached_chunks = storage
+            .cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .map
+            .len();
+        assert!(
+            cached_chunks <= 2,
+            "negative cache must not rescan the line tail, cached {cached_chunks} chunks"
+        );
     }
 
     #[test]
