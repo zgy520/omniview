@@ -1,0 +1,214 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TextViewer } from '../components/TextViewer';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import type { EngineEvent } from '../generated/core';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/engine';
+
+const logTab: DocOpenResponse = {
+  doc_id: 601,
+  file_id: 'log-race',
+  uri: 'file:///D:/logs/race.log',
+  viewer_kind: 'text',
+  capabilities: {
+    read: true, search: true, outline: false, text_extract: true, edit: false, export: false,
+  },
+  metadata: { title: 'race.log', mime_or_ext: 'log', size_bytes: 64_000 },
+  fast_fingerprint: 'fp-log-race',
+  canonical_key: null,
+  identity_verified: false,
+  last_anchor: null,
+  zoom_scale: 1,
+  view_state: null,
+  open_ms: 3,
+};
+
+const TOTAL = 1000;
+
+function lineText(n: number): string {
+  const level = n % 10 === 0 ? 'ERROR' : n % 5 === 0 ? 'WARN' : 'INFO';
+  return `2026-12-04T10:00:00Z ${level} line-${n}`;
+}
+
+function slice(n: number) {
+  return {
+    line_number: n,
+    byte_offset: n * 64,
+    text: lineText(n),
+    truncated: false,
+    total_line_bytes: 64,
+  };
+}
+
+interface Harness {
+  emit: (evt: EngineEvent) => void;
+  searchSpy: ReturnType<typeof vi.spyOn>;
+}
+
+async function renderRaceLog(
+  cancelImpl?: (requestId: number) => Promise<void>,
+): Promise<Harness> {
+  const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+  let emitEvent: ((evt: EngineEvent) => void) | undefined;
+  vi.spyOn(engineClient, 'onEngineEvent').mockImplementation(async (cb) => {
+    emitEvent = cb as typeof emitEvent;
+    return () => {};
+  });
+  vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+  vi.spyOn(engineClient, 'requestCancel').mockImplementation(
+    cancelImpl ?? (async () => {}),
+  );
+  vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+  vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+    encoding: 'UTF-8',
+    detected_encoding: 'UTF-8',
+    supported_encodings: ['UTF-8'],
+    total_lines: TOTAL,
+    indexing_complete: true,
+    is_markdown: false,
+    is_csv: false,
+    file_size: 64_000,
+  });
+  vi.spyOn(engineClient, 'textReadViewport').mockImplementation(async (_doc, start, count) => ({
+    start_line: start,
+    total_lines: TOTAL,
+    indexing_complete: true,
+    lines: Array.from(
+      { length: Math.min(count, Math.max(0, TOTAL - start)) },
+      (_, i) => slice(start + i),
+    ),
+  }));
+  vi.spyOn(engineClient, 'textFilterApply').mockResolvedValue({
+    active: false,
+    matched_lines: 0,
+    scanned_lines: TOTAL,
+    level_counts: { error: 100, warn: 100, info: 800, debug: 0, other: 0 },
+    truncated: false,
+    attached_stack_lines: 0,
+    scanning: false,
+  });
+  vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
+    start_index: 0,
+    total_matched: 0,
+    total_lines: TOTAL,
+    lines: [],
+  });
+  const searchSpy = vi
+    .spyOn(engineClient, 'textSearch')
+    .mockImplementation(async (_doc, query, _cs, reqId) => {
+      const hits = Array.from({ length: TOTAL }, (_, i) => i)
+        .filter((n) => lineText(n).toLowerCase().includes(query.toLowerCase()))
+        .map((n) => ({
+          kind: 'text_byte_range' as const,
+          start_byte: n * 64,
+          end_byte: n * 64 + 5,
+          line_hint: n,
+        }));
+      emitEvent?.({
+        event: 'search_hit_batch',
+        request_id: reqId,
+        doc_id: logTab.doc_id,
+        anchors: hits,
+      });
+      emitEvent?.({
+        event: 'viewer_event',
+        viewer_kind: 'text',
+        topic: 'search_completed',
+        request_id: reqId,
+        doc_id: logTab.doc_id,
+        payload: {
+          total_hits: hits.length,
+          scanned_lines: TOTAL,
+          truncated: false,
+          partial: false,
+          cancelled: false,
+          completed: true,
+          failed: false,
+        },
+      } as EngineEvent);
+    });
+  vi.spyOn(engineClient, 'textPollTail').mockResolvedValue({
+    kind: 'unchanged',
+    total_lines: TOTAL,
+    added_lines: 0,
+    file_size: 64_000,
+    filtered_total_lines: null,
+    indexing_complete: true,
+  });
+  vi.spyOn(engineClient, 'textGetTimeHistogram').mockResolvedValue({
+    buckets: [],
+    has_timestamps: false,
+    min_ms: 0,
+    max_ms: 0,
+    total_lines: TOTAL,
+    filtered: false,
+    partial: false,
+  } as never);
+  render(
+    <I18nextProvider i18n={i18n}>
+      <TextViewer tab={logTab} />
+    </I18nextProvider>,
+  );
+  expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+  return {
+    emit: (evt) => emitEvent?.(evt),
+    searchSpy,
+  };
+}
+
+async function openFind() {
+  fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+  return screen.findByPlaceholderText('Find in document...');
+}
+
+describe('LOG-12 race guards', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a slow cancel ack cannot let an older find query win over the newer one', async () => {
+    let releaseFirstCancel: (() => void) | undefined;
+    let cancelCalls = 0;
+    const { searchSpy } = await renderRaceLog(async () => {
+      cancelCalls += 1;
+      if (cancelCalls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstCancel = resolve;
+        });
+      }
+    });
+    const input = await openFind();
+
+    // Baseline search completes (100 ERROR hits).
+    fireEvent.change(input, { target: { value: 'ERROR' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('1 / 100');
+    });
+
+    // Older query WARN starts but its cancel acknowledgement is delayed.
+    fireEvent.change(input, { target: { value: 'WARN' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    // Newer query INFO runs to completion meanwhile (800 hits).
+    fireEvent.change(input, { target: { value: 'INFO' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('1 / 800');
+    });
+
+    // The delayed acknowledgement finally lands: WARN must never start.
+    await act(async () => {
+      releaseFirstCancel?.();
+    });
+    const queries = searchSpy.mock.calls.map((call) => call[1]);
+    expect(queries).toEqual(['ERROR', 'INFO']);
+    expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('1 / 800');
+  });
+});

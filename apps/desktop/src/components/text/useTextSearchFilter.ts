@@ -741,9 +741,11 @@ export function useTextSearchFilter({
       }
       setSearchError(null);
       if (opts.mode === 'find') {
-        if (activeSearchIdRef.current > 0) {
-          await engineClient.requestCancel(activeSearchIdRef.current);
-        }
+        // LOG-12: reserve the id before awaiting cancellation, mirroring the
+        // filter branch. Previously a slower cancel acknowledgement let an
+        // older query allocate a larger id afterwards and win over the
+        // newer conditions.
+        const previousSearch = activeSearchIdRef.current;
         const nextId = nextEngineRequestId();
         activeSearchIdRef.current = nextId;
         pendingHitBatchRef.current = [];
@@ -759,6 +761,10 @@ export function useTextSearchFilter({
         findAnchorRef.current = anchorLine;
         findRevealedRef.current = false;
         revealAnchorHitRef.current = Boolean(opts.revealAnchorHit);
+        if (previousSearch > 0) {
+          await engineClient.requestCancel(previousSearch).catch(() => {});
+        }
+        if (nextId !== activeSearchIdRef.current) return;
         const activeIncludeTerms = (opts.includeTerms ?? includeChips)
           .filter((c) => c.enabled && c.term.trim().length > 0)
           .map((c) => c.term.trim());
@@ -849,8 +855,8 @@ export function useTextSearchFilter({
       flushedFirstBatchRef.current = false;
       setSearchScanning(false);
       setSearchOutcome(null);
-      if (previousSearch > 0) await engineClient.requestCancel(previousSearch);
-      if (previousFilter > 0) await engineClient.requestCancel(previousFilter);
+      if (previousSearch > 0) await engineClient.requestCancel(previousSearch).catch(() => {});
+      if (previousFilter > 0) await engineClient.requestCancel(previousFilter).catch(() => {});
       if (nextFilterId !== activeFilterIdRef.current) return;
       setExpandedContexts({});
       const effectiveRange =
