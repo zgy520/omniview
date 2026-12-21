@@ -25,7 +25,7 @@ use omniview_viewer_text::{TextInsightsFactory, TextInsightsPort, TextSessionBri
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 const MAX_VIEWPORT_LINES: usize = 500;
 /// Hard cap on exported excerpt content bytes, regardless of line/column caps.
@@ -196,6 +196,10 @@ pub struct ProgressiveFilterJob {
     next_byte: u64,
     next_line: u64,
     stack_state: StackFollowState,
+    /// Incremental tail job: on first merge, existing results from this line
+    /// onward (the possibly-incomplete old last line) are replaced by the
+    /// rescanned segment instead of appended to.
+    replace_from_line: Option<u64>,
 }
 
 struct CachedDecodedJson {
@@ -210,6 +214,14 @@ pub struct TextInsightsSession {
     /// Progressive re-apply job (encoding switch / rotation / huge append) that
     /// has no background thread yet; `filter_status` steps it one chunk at a time.
     pending_filter_job: Mutex<Option<(ProgressiveFilterJob, CancelToken)>>,
+    /// Weak self + bridge registered by the factory/invoke path so tail
+    /// refreshes (which only receive `&self`) can spawn background filter
+    /// jobs on the scheduler instead of relying on status polling.
+    self_weak: Mutex<Option<Weak<TextInsightsSession>>>,
+    bridge_ref: Mutex<Option<Arc<dyn TextSessionBridge>>>,
+    doc_id: Mutex<Option<u64>>,
+    /// Generation with a background filter runner currently active.
+    runner_active: Mutex<Option<u64>>,
     filter_generation: AtomicU64,
     scheduler: Option<Arc<WorkScheduler>>,
     decoded_json_cache: Mutex<Option<CachedDecodedJson>>,
@@ -226,6 +238,10 @@ impl TextInsightsSession {
         Self {
             active_filter: Mutex::new(None),
             pending_filter_job: Mutex::new(None),
+            self_weak: Mutex::new(None),
+            bridge_ref: Mutex::new(None),
+            doc_id: Mutex::new(None),
+            runner_active: Mutex::new(None),
             filter_generation: AtomicU64::new(0),
             scheduler,
             decoded_json_cache: Mutex::new(None),
@@ -561,6 +577,7 @@ impl TextInsightsSession {
                 next_byte: scan_out.next_byte_offset,
                 next_line: scan_out.next_line_number,
                 stack_state: scan_out.end_stack_state,
+                replace_from_line: None,
             })
         } else {
             None
@@ -659,6 +676,36 @@ impl TextInsightsSession {
                     return Ok(None);
                 }
 
+                if let Some(start_line) = job.replace_from_line.take() {
+                    // Replace the old last line's contribution; the segment
+                    // being merged rescans it (it may have been incomplete).
+                    let mut removed_attached = false;
+                    while state.matched_lines.last().copied() >= Some(start_line) {
+                        let popped = state.matched_lines.pop();
+                        if state.matched_offsets.len() > state.matched_lines.len() {
+                            let _ = state.matched_offsets.pop();
+                        }
+                        if popped == Some(start_line) && state.last_line_attached_stack {
+                            removed_attached = true;
+                        }
+                    }
+                    if removed_attached {
+                        state.attached_stack_lines =
+                            state.attached_stack_lines.saturating_sub(1);
+                    }
+                    if let Some(level) = state.last_counted_level {
+                        let counts = &mut state.level_counts;
+                        let slot = match level {
+                            LogLevel::Error => &mut counts.error,
+                            LogLevel::Warn => &mut counts.warn,
+                            LogLevel::Info => &mut counts.info,
+                            LogLevel::Debug => &mut counts.debug,
+                            LogLevel::Other => &mut counts.other,
+                        };
+                        *slot = slot.saturating_sub(1);
+                    }
+                    state.scanned_lines = state.scanned_lines.saturating_sub(1);
+                }
                 let track_offsets = state.matched_offsets.len() == state.matched_lines.len()
                     && out.matched_offsets.len() == out.matched_lines.len();
                 for (i, ln) in out.matched_lines.into_iter().enumerate() {
@@ -675,14 +722,46 @@ impl TextInsightsSession {
                         break;
                     }
                 }
-                if state.preview.as_ref().is_some_and(|p| {
-                    out.next_line_number > p.next_line_number.saturating_sub(p.scanned_lines)
-                        || out.reached_eof
+                // Retire the preview by overlap, not wholesale: drop only
+                // the part the forward scan has now covered, keeping the
+                // still-uncovered suffix visible so matches never hole or
+                // duplicate during catch-up.
+                if let Some(preview) = state.preview.as_mut() {
+                    let covered = out.next_line_number;
+                    if out.reached_eof
                         || state.truncated
                         || out.truncated
-                        || state.visible_total() > MAX_FILTER_MATCHES
-                }) {
-                    state.preview = None;
+                        || covered >= preview.next_line_number
+                    {
+                        state.preview = None;
+                    } else if covered
+                        > preview.next_line_number.saturating_sub(preview.scanned_lines)
+                    {
+                        let keep_from = preview
+                            .matched_lines
+                            .partition_point(|&line| line < covered);
+                        preview.matched_lines.drain(..keep_from);
+                        if preview.matched_offsets.len() >= keep_from {
+                            preview.matched_offsets.drain(..keep_from);
+                        }
+                        if preview.matched_is_attached.len() >= keep_from {
+                            preview.matched_is_attached.drain(..keep_from);
+                        }
+                        preview.attached_stack_lines = preview
+                            .matched_is_attached
+                            .iter()
+                            .filter(|&&a| a)
+                            .count() as u64;
+                        preview.scanned_lines =
+                            preview.next_line_number.saturating_sub(covered);
+                        // Per-line levels are not retained; the covered part
+                        // is now counted by the forward scan, and the
+                        // remaining suffix levels rejoin exactly at retire.
+                        preview.level_counts = LogLevelCounts::default();
+                        if state.visible_total() > MAX_FILTER_MATCHES {
+                            state.preview = None;
+                        }
+                    }
                 }
                 state.trace_times.merge(out.trace_times);
                 state.scanned_lines += out.scanned_lines;
@@ -736,6 +815,96 @@ impl TextInsightsSession {
         Ok(())
     }
 
+    /// Run a progressive job in the background on the scheduler (or a
+    /// thread when no scheduler is configured). Falls back to the pending
+    /// slot, stepped by status/viewport calls, only when no Arc self/bridge
+    /// has been registered (direct unit-test paths). Returns false when the
+    /// scheduler rejected the work and scanning was marked partial.
+    fn spawn_filter_job(&self, job: ProgressiveFilterJob, cancel: CancelToken) -> bool {
+        let generation = job.generation;
+        let ext = self
+            .self_weak
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(Weak::upgrade);
+        let bridge = self
+            .bridge_ref
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let (Some(ext), Some(bridge)) = (ext, bridge) else {
+            *self
+                .pending_filter_job
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some((job, cancel));
+            return true;
+        };
+        *self.runner_active.lock().unwrap_or_else(|p| p.into_inner()) = Some(generation);
+        let finish = {
+            let ext = Arc::clone(&ext);
+            move || {
+                let mut active = ext.runner_active.lock().unwrap_or_else(|p| p.into_inner());
+                if *active == Some(generation) {
+                    *active = None;
+                }
+            }
+        };
+        if let Some(sched) = &self.scheduler {
+            let doc_id = *self.doc_id.lock().unwrap_or_else(|p| p.into_inner());
+            let cancel_for_sched = cancel.clone();
+            let submitted = sched.submit_for_doc(
+                doc_id,
+                WorkPriority::Viewport,
+                Some(cancel_for_sched),
+                move || {
+                    let _ = ext.run_progressive_filter_job(bridge.as_ref(), job, &cancel);
+                    finish();
+                },
+            );
+            if submitted.is_err() {
+                let mut active = self.runner_active.lock().unwrap_or_else(|p| p.into_inner());
+                if *active == Some(generation) {
+                    *active = None;
+                }
+                drop(active);
+                self.finish_filter_scanning(generation);
+                return false;
+            }
+        } else {
+            std::thread::spawn(move || {
+                let _ = ext.run_progressive_filter_job(bridge.as_ref(), job, &cancel);
+                finish();
+            });
+        }
+        true
+    }
+
+    /// Continuous appends during a scan only extend the target EOF: the
+    /// running/pending job already scans to the actual EOF, so just make
+    /// sure a runner is active instead of restarting the generation.
+    fn ensure_filter_runner(&self, generation: u64) {
+        if *self.runner_active.lock().unwrap_or_else(|p| p.into_inner()) == Some(generation) {
+            return;
+        }
+        let pending = self
+            .pending_filter_job
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        match pending {
+            Some((job, cancel)) if job.generation == generation => {
+                self.spawn_filter_job(job, cancel);
+            }
+            other => {
+                *self
+                    .pending_filter_job
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = other;
+            }
+        }
+    }
+
     pub fn filter_status(&self, bridge: &dyn TextSessionBridge) -> TextFilterSummary {
         self.step_pending_filter_job(bridge);
         let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
@@ -743,6 +912,9 @@ impl TextInsightsSession {
             let mut counts = state.level_counts.clone();
             let mut scanned = state.scanned_lines;
             let mut attached = state.attached_stack_lines;
+            let mut trace = state.trace_times;
+            let mut truncated = state.truncated;
+            let mut partial = state.partial;
             if let Some(p) = &state.preview {
                 counts.error += p.level_counts.error;
                 counts.warn += p.level_counts.warn;
@@ -751,17 +923,20 @@ impl TextInsightsSession {
                 counts.other += p.level_counts.other;
                 scanned += p.scanned_lines;
                 attached += p.attached_stack_lines;
+                trace.merge(p.trace_times);
+                truncated = truncated || p.truncated;
+                partial = partial || p.partial;
             }
             return TextFilterSummary {
                 active: true,
                 matched_lines: state.visible_total() as u64,
-                trace_elapsed_ms: state.trace_times.elapsed(),
+                trace_elapsed_ms: trace.elapsed(),
                 scanned_lines: scanned,
                 level_counts: counts,
-                truncated: state.truncated,
+                truncated,
                 attached_stack_lines: attached,
                 scanning: state.scanning,
-                partial: state.partial,
+                partial,
             };
         }
         drop(guard);
@@ -1480,14 +1655,24 @@ impl TextInsightsSession {
             guard.as_ref().map(|f| f.query.clone())
         };
         if let Some(q) = existing_query {
-            // Bounded first stage; remaining chunks run via filter_status steps
-            // instead of a synchronous full rescan on encoding switch/rotation.
+            // Bounded first stage; remaining chunks run in the background
+            // instead of a synchronous full rescan on encoding switch or
+            // rotation. The verified suffix preview is visible meanwhile.
             let cancel = CancelToken::new();
             let (_summary, job) = self.start_filter_progressive(bridge, q, &cancel)?;
-            *self
-                .pending_filter_job
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = job.map(|job| (job, cancel));
+            if let Some(job) = job {
+                if let Ok(Some(preview)) = Self::preview_tail(bridge, &job, &cancel) {
+                    let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(state) = guard.as_mut().filter(|s| {
+                        s.generation == job.generation
+                            && s.matched_lines.len() + preview.matched_lines.len()
+                                <= MAX_FILTER_MATCHES
+                    }) {
+                        state.preview = Some(Box::new(preview));
+                    }
+                }
+                self.spawn_filter_job(job, cancel);
+            }
         }
         Ok(())
     }
@@ -1505,109 +1690,176 @@ impl TextInsightsSession {
                     f.compiled.clone(),
                     f.pre_last_stack_state,
                     f.cancel.clone(),
-                    f.query.correlation.is_some() || f.query.reverse() || f.scanning || f.truncated,
+                    f.query.correlation.is_some(),
+                    f.query.reverse(),
+                    f.scanning,
+                    f.truncated,
+                    f.scanned_lines,
                 )
             })
         };
-        let Some((generation, compiled, initial_stack_state, cancel, restart)) = snapshot else {
+        let Some((
+            generation,
+            compiled,
+            initial_stack_state,
+            cancel,
+            correlation,
+            reverse,
+            scanning,
+            truncated,
+            scanned_lines,
+        )) = snapshot
+        else {
             return Ok(());
         };
-        if restart
-            || old_total_lines == 0
-            || omniview_viewer_text::index::is_utf16_encoding(&bridge.info().encoding)
-        {
+        // Correlation/reverse windows and truncated result sets cannot be
+        // extended incrementally; they restart (background, with preview).
+        if correlation || reverse || truncated {
             return self.reapply_active_filter(bridge);
         }
-        let start_line = old_total_lines - 1;
-        let byte = bridge.line_start_offset(start_line)?;
-        let mut output = None;
-        bridge.with_small_bytes(&mut |bytes, enc, _| {
-            if let Some(suffix) = bytes.get(byte as usize..) {
-                output = Some(scan_filter_small_with_state(
-                    suffix,
-                    enc,
-                    &compiled,
-                    initial_stack_state,
-                    &cancel,
-                ));
+        if scanning {
+            // The in-flight job scans to the actual EOF, so appends only
+            // extend its target; never restart the generation per append.
+            self.ensure_filter_runner(generation);
+            return Ok(());
+        }
+        // Anchor on what the filter itself has scanned, not the index total
+        // (which may lag behind the filter on a still-indexing large file).
+        let anchor_lines = if scanned_lines > 0 {
+            scanned_lines
+        } else {
+            old_total_lines
+        };
+        if anchor_lines == 0 {
+            return self.reapply_active_filter(bridge);
+        }
+        let start_line = anchor_lines - 1;
+        let encoding = bridge.info().encoding;
+        let utf16 = omniview_viewer_text::index::is_utf16_encoding(&encoding);
+
+        // Small files keep the in-memory suffix rescan.
+        let byte = match bridge.line_start_offset(start_line) {
+            Ok(byte) => byte,
+            Err(_) => return self.reapply_active_filter(bridge),
+        };
+        let mut small_output = None;
+        let is_small = bridge.with_small_bytes(&mut |bytes, enc, _| {
+            if !utf16 {
+                if let Some(suffix) = bytes.get(byte as usize..) {
+                    small_output = Some(scan_filter_small_with_state(
+                        suffix,
+                        enc,
+                        &compiled,
+                        initial_stack_state,
+                        &cancel,
+                    ));
+                }
             }
         });
-        let Some(mut tail_out) = output else {
-            return self.reapply_active_filter(bridge);
-        };
-        for line in &mut tail_out.matched_lines {
-            *line += start_line;
-        }
-        for offset in &mut tail_out.matched_offsets {
-            *offset += byte;
-        }
-        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(state) = guard
-            .as_mut()
-            .filter(|s| s.generation == generation && !cancel.is_cancelled())
-        {
-            let mut removed_attached = false;
-            let track_offsets = state.matched_offsets.len() == state.matched_lines.len()
-                && tail_out.matched_offsets.len() == tail_out.matched_lines.len();
-            while state.matched_lines.last().copied() >= Some(start_line) {
-                let popped = state.matched_lines.pop();
-                if state.matched_offsets.len() > state.matched_lines.len() {
-                    let _ = state.matched_offsets.pop();
-                }
-                if popped == Some(start_line) && state.last_line_attached_stack {
-                    removed_attached = true;
-                }
+        if is_small {
+            let Some(mut tail_out) = small_output else {
+                return self.reapply_active_filter(bridge);
+            };
+            for line in &mut tail_out.matched_lines {
+                *line += start_line;
             }
-            if removed_attached {
-                state.attached_stack_lines = state.attached_stack_lines.saturating_sub(1);
+            for offset in &mut tail_out.matched_offsets {
+                *offset += byte;
             }
-            for (i, ln) in tail_out.matched_lines.into_iter().enumerate() {
-                if state.matched_lines.len() < MAX_FILTER_MATCHES {
-                    state.matched_lines.push(ln);
-                    if track_offsets {
-                        state.matched_offsets.push(tail_out.matched_offsets[i]);
+            let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(state) = guard
+                .as_mut()
+                .filter(|s| s.generation == generation && !cancel.is_cancelled())
+            {
+                let mut removed_attached = false;
+                let track_offsets = state.matched_offsets.len() == state.matched_lines.len()
+                    && tail_out.matched_offsets.len() == tail_out.matched_lines.len();
+                while state.matched_lines.last().copied() >= Some(start_line) {
+                    let popped = state.matched_lines.pop();
+                    if state.matched_offsets.len() > state.matched_lines.len() {
+                        let _ = state.matched_offsets.pop();
                     }
-                    if tail_out
-                        .matched_is_attached
-                        .get(i)
-                        .copied()
-                        .unwrap_or(false)
-                    {
-                        state.attached_stack_lines += 1;
+                    if popped == Some(start_line) && state.last_line_attached_stack {
+                        removed_attached = true;
                     }
-                } else {
-                    state.truncated = true;
-                    break;
                 }
+                if removed_attached {
+                    state.attached_stack_lines = state.attached_stack_lines.saturating_sub(1);
+                }
+                for (i, ln) in tail_out.matched_lines.into_iter().enumerate() {
+                    if state.matched_lines.len() < MAX_FILTER_MATCHES {
+                        state.matched_lines.push(ln);
+                        if track_offsets {
+                            state.matched_offsets.push(tail_out.matched_offsets[i]);
+                        }
+                        if tail_out
+                            .matched_is_attached
+                            .get(i)
+                            .copied()
+                            .unwrap_or(false)
+                        {
+                            state.attached_stack_lines += 1;
+                        }
+                    } else {
+                        state.truncated = true;
+                        break;
+                    }
+                }
+                state.pre_last_stack_state = tail_out.pre_last_stack_state;
+                state.last_line_attached_stack = tail_out.last_line_attached_stack;
+                if let Some(level) = state.last_counted_level {
+                    let counts = &mut state.level_counts;
+                    let slot = match level {
+                        LogLevel::Error => &mut counts.error,
+                        LogLevel::Warn => &mut counts.warn,
+                        LogLevel::Info => &mut counts.info,
+                        LogLevel::Debug => &mut counts.debug,
+                        LogLevel::Other => &mut counts.other,
+                    };
+                    *slot = slot.saturating_sub(1);
+                }
+                state.last_counted_level = tail_out.last_counted_level;
+                state.scanned_lines = state.scanned_lines.saturating_sub(1);
+                state.level_counts.error += tail_out.level_counts.error;
+                state.level_counts.warn += tail_out.level_counts.warn;
+                state.level_counts.info += tail_out.level_counts.info;
+                state.level_counts.debug += tail_out.level_counts.debug;
+                state.level_counts.other += tail_out.level_counts.other;
+                state.scanned_lines += tail_out.scanned_lines;
+                state.truncated = state.truncated || tail_out.truncated;
+                state.partial = state.partial || tail_out.partial;
             }
-            state.pre_last_stack_state = tail_out.pre_last_stack_state;
-            state.last_line_attached_stack = tail_out.last_line_attached_stack;
+            return Ok(());
+        }
 
-            // The old last line may have been incomplete. Subtract its original
-            // contribution, not the level of the now-extended replacement.
-            if let Some(level) = state.last_counted_level {
-                let counts = &mut state.level_counts;
-                let slot = match level {
-                    LogLevel::Error => &mut counts.error,
-                    LogLevel::Warn => &mut counts.warn,
-                    LogLevel::Info => &mut counts.info,
-                    LogLevel::Debug => &mut counts.debug,
-                    LogLevel::Other => &mut counts.other,
-                };
-                *slot = slot.saturating_sub(1);
+        // Large files: incremental job from the old last line. One bounded
+        // chunk runs synchronously so a typical small append is visible in
+        // this poll's filtered total; the rest continues in the background.
+        {
+            let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            match guard.as_mut().filter(|s| s.generation == generation) {
+                Some(state) => state.scanning = true,
+                None => return Ok(()),
             }
-            state.last_counted_level = tail_out.last_counted_level;
-            state.scanned_lines = state.scanned_lines.saturating_sub(1);
-            state.level_counts.error += tail_out.level_counts.error;
-            state.level_counts.warn += tail_out.level_counts.warn;
-            state.level_counts.info += tail_out.level_counts.info;
-            state.level_counts.debug += tail_out.level_counts.debug;
-            state.level_counts.other += tail_out.level_counts.other;
-            state.scanned_lines += tail_out.scanned_lines;
-            state.truncated = state.truncated || tail_out.truncated;
-            state.partial = state.partial || tail_out.partial;
         }
-        Ok(())
+        let job = ProgressiveFilterJob {
+            reverse: None,
+            generation,
+            compiled,
+            encoding,
+            next_byte: byte,
+            next_line: start_line,
+            stack_state: initial_stack_state,
+            replace_from_line: Some(start_line),
+        };
+        match self.step_progressive_filter_job(bridge, job, &cancel) {
+            Ok(Some(job)) => {
+                self.spawn_filter_job(job, cancel);
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -1790,6 +2042,13 @@ impl TextInsightsPort for TextInsightsSession {
         payload: serde_json::Value,
         ctx: &InvokeContext<'_>,
     ) -> Result<serde_json::Value, AppError> {
+        // Register Arc self/bridge so tail refreshes can spawn background
+        // filter jobs on the scheduler.
+        *self.self_weak.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(Arc::downgrade(&self));
+        *self.bridge_ref.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(Arc::clone(&bridge));
+        *self.doc_id.lock().unwrap_or_else(|p| p.into_inner()) = Some(ctx.doc_id);
         let to_json = |val: Result<serde_json::Value, serde_json::Error>| {
             val.map_err(|e| AppError::internal(format!("serialize insights response: {e}")))
         };
@@ -1801,35 +2060,9 @@ impl TextInsightsPort for TextInsightsSession {
                 let (mut summary, job_opt) =
                     self.start_filter_progressive(bridge.as_ref(), args.query, &cancel)?;
                 if let Some(job) = job_opt {
-                    let job_gen = job.generation;
-                    let ext_bg = Arc::clone(&self);
-                    let bridge_bg = Arc::clone(&bridge);
-                    if let Some(sched) = &self.scheduler {
-                        let cancel_for_sched = cancel.clone();
-                        if sched
-                            .submit_for_doc(
-                                Some(ctx.doc_id),
-                                WorkPriority::Viewport,
-                                Some(cancel_for_sched),
-                                move || {
-                                    let _ = ext_bg.run_progressive_filter_job(
-                                        bridge_bg.as_ref(),
-                                        job,
-                                        &cancel,
-                                    );
-                                },
-                            )
-                            .is_err()
-                        {
-                            self.finish_filter_scanning(job_gen);
-                            summary.scanning = false;
-                            summary.partial = true;
-                        }
-                    } else {
-                        std::thread::spawn(move || {
-                            let _ =
-                                ext_bg.run_progressive_filter_job(bridge_bg.as_ref(), job, &cancel);
-                        });
+                    if !self.spawn_filter_job(job, cancel) {
+                        summary.scanning = false;
+                        summary.partial = true;
                     }
                 }
                 to_json(serde_json::to_value(summary))
@@ -1952,8 +2185,35 @@ impl TextInsightsExtensionFactory {
 
 impl TextInsightsFactory for TextInsightsExtensionFactory {
     fn create(&self) -> Arc<dyn TextInsightsPort> {
-        Arc::new(TextInsightsSession::new(
+        let session = Arc::new(TextInsightsSession::new(
             self.scheduler.as_ref().map(Arc::clone),
-        ))
+        ));
+        *session
+            .self_weak
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::downgrade(&session));
+        session
+    }
+}
+
+impl Drop for TextInsightsSession {
+    fn drop(&mut self) {
+        // Closing the document cancels any in-flight filter scan.
+        if let Some(state) = self
+            .active_filter
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            state.cancel.cancel();
+        }
+        if let Some((_, cancel)) = self
+            .pending_filter_job
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            cancel.cancel();
+        }
     }
 }
