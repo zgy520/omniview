@@ -1,3 +1,4 @@
+use crate::main_window::{build_window, WindowKind};
 use crate::picker_trace::PickerTrace;
 use crate::shell::{
     copy_system_path_to_clipboard, launch_external_url, launch_open_with_default_app,
@@ -617,7 +618,7 @@ pub(crate) async fn window_detach_tab(
             builder = builder.position(x, y);
         }
     }
-    if let Err(err) = builder.build() {
+    if build_window(builder, WindowKind::Detached).is_err() {
         let mut payloads = state
             .handoff_payloads
             .lock()
@@ -629,7 +630,7 @@ pub(crate) async fn window_detach_tab(
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let _ = reg.rollback_handoff(&handoff.token);
-        return Err(AppError::internal(format!("detach window build: {err}")));
+        return Err(AppError::internal("detach_window_build_failed"));
     }
     Ok(handoff)
 }

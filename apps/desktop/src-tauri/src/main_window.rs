@@ -5,10 +5,77 @@
 //! window.
 
 use crate::state::{AppState, MAIN_WINDOW_LABEL};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 const KEY_TITLE: &str = "app.name";
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WindowKind {
+    Main,
+    Detached,
+    SnapshotOverlay,
+}
+
+#[cfg(windows)]
+fn browser_args(extra: Option<&str>) -> Option<String> {
+    // A custom argument string replaces WRY's defaults. Leave WRY entirely in
+    // control when there is no override, including on ordinary Release launches.
+    let extra = extra?.trim();
+    (!extra.is_empty())
+        .then(|| format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection {extra}"))
+}
+
+/// WebViews sharing a WebView2 profile must agree on their environment options.
+/// Keep this independent of document appearance: the overlay must stay transparent.
+pub(crate) fn build_window(
+    builder: tauri::WebviewWindowBuilder<'_, tauri::Wry, AppHandle>,
+    kind: WindowKind,
+) -> tauri::Result<tauri::WebviewWindow> {
+    #[cfg(windows)]
+    let builder = {
+        static ARGS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let args = ARGS.get_or_init(|| {
+            let extra = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+            browser_args(extra.as_deref())
+        });
+        match args {
+            Some(args) => builder.additional_browser_args(args),
+            None => builder,
+        }
+    };
+    builder.build().inspect_err(|error| {
+        let _ = writeln!(std::io::stderr(), "{}", build_failure(kind, error));
+    })
+}
+
+// Tauri wraps WRY in an opaque runtime error. The current Windows wrapper prints
+// `code: HRESULT(0x........)`; never forward the surrounding native error text.
+fn webview_hresult(message: &str) -> Option<u32> {
+    let (_, value) = message.split_once("code: HRESULT(0x")?;
+    let (hex, _) = value.split_once(')')?;
+    if hex.len() != 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+fn build_failure(kind: WindowKind, error: &tauri::Error) -> serde_json::Value {
+    let (code, hresult) = match error {
+        tauri::Error::Runtime(runtime) => ("runtime", webview_hresult(&runtime.to_string())),
+        tauri::Error::WindowLabelAlreadyExists(_) | tauri::Error::WebviewLabelAlreadyExists(_) => {
+            ("duplicate_label", None)
+        }
+        tauri::Error::InvalidWebviewUrl(_) | tauri::Error::InvalidUrl(_) => ("invalid_url", None),
+        tauri::Error::Io(_) => ("io", None),
+        _ => ("other", None),
+    };
+    serde_json::json!({"omniview_window_build_failed": {
+        "kind": kind, "code": code, "hresult": hresult.map(|n| format!("0x{n:08X}")),
+    }})
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InitialTheme {
@@ -370,33 +437,18 @@ pub(crate) fn present_main_window(app: &AppHandle) {
     .focused(true)
     .center();
     let builder = apply_initial_appearance(app, builder);
-    // WRY sets AdditionalBrowserArguments explicitly, which makes WebView2 ignore the
-    // standard WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS variable. Honor it by appending the
-    // extra arguments to the defaults so QA benchmarks can enable local CDP as documented.
-    #[cfg(windows)]
-    let builder = match std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
-        Ok(extra) if !extra.trim().is_empty() => builder.additional_browser_args(&format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection {}",
-            extra.trim()
-        )),
-        _ => builder,
-    };
     crate::boot_trace::mark("window_prepare");
-    match builder.build() {
-        Ok(window) => {
-            crate::boot_trace::mark("window_and_webview");
-            // EXP-06a: volume removal signal (WM_DEVICECHANGE on Windows).
-            #[cfg(windows)]
-            if let Ok(hwnd) = window.hwnd() {
-                crate::locations::install_volume_change_hook(hwnd.0 as isize);
-            }
-            #[cfg(not(windows))]
-            let _ = window;
-        }
-        Err(_) => {
-            eprintln!("omniview: main_window_unavailable");
-        }
+    let Ok(window) = build_window(builder, WindowKind::Main) else {
+        return;
+    };
+    crate::boot_trace::mark("window_and_webview");
+    // EXP-06a: volume removal signal (WM_DEVICECHANGE on Windows).
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        crate::locations::install_volume_change_hook(hwnd.0 as isize);
     }
+    #[cfg(not(windows))]
+    let _ = window;
 }
 
 pub(crate) fn schedule_main_window(app: &AppHandle) {
@@ -413,6 +465,34 @@ pub(crate) fn schedule_main_window(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn browser_override_preserves_defaults_and_quoted_values() {
+        assert_eq!(browser_args(None), None);
+        assert_eq!(browser_args(Some(" \t\n")), None);
+        let extra = r#"--remote-debugging-port=19456 --lang="en US""#;
+        let args = browser_args(Some(&format!("  {extra}  "))).unwrap();
+        assert!(args.starts_with("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection "));
+        assert_eq!(args.split_once(' ').unwrap().1, extra);
+    }
+
+    #[test]
+    fn diagnostics_keep_only_fixed_categories_and_well_formed_codes() {
+        let message = "WindowsError(Error { code: HRESULT(0x8007139F), message: private })";
+        assert_eq!(webview_hresult(message), Some(0x8007139f));
+        assert_eq!(webview_hresult("code: HRESULT(0x8007139Fsecret)"), None);
+        assert_eq!(webview_hresult("code: HRESULT(0x1234)"), None);
+        assert_eq!(webview_hresult("file:///private/0x8007139F"), None);
+        let error = tauri::Error::WindowLabelAlreadyExists("private".into());
+        let report = build_failure(WindowKind::Detached, &error);
+        assert_eq!(
+            report,
+            serde_json::json!({"omniview_window_build_failed": {
+                "kind": "detached", "code": "duplicate_label", "hresult": null
+            }})
+        );
+    }
 
     fn manifest() -> LocaleManifest {
         parse_manifest(&serde_json::json!({

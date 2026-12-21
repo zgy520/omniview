@@ -1,4 +1,5 @@
 use crate::hotkey::GlobalHotkeyStatus;
+use crate::main_window::{build_window, WindowKind};
 use crate::snapshot::{self, DesktopRect, OverlayScroll, ScrollProgress};
 use crate::state::{
     AppState, PendingScreenSnapshot, EVENT_SCREEN_SNAPSHOT_READY, SNAPSHOT_HOTKEY_PREF_KEY,
@@ -207,7 +208,7 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
         {
             Ok(existing)
         } else {
-            tauri::WebviewWindowBuilder::new(
+            let builder = tauri::WebviewWindowBuilder::new(
                 &app_for_ui,
                 SNAPSHOT_OVERLAY_LABEL,
                 tauri::WebviewUrl::App("index.html?mode=snapshot-overlay".into()),
@@ -221,8 +222,8 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
             .always_on_top(true)
             .resizable(false)
             .visible(false)
-            .focused(false)
-            .build()
+            .focused(false);
+            build_window(builder, WindowKind::SnapshotOverlay)
         };
 
         match win_res {
