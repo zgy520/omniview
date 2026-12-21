@@ -232,7 +232,7 @@ export function useTextSearchFilter({
             ? {
                 ...prev,
                 matched_lines: resp.total_matched,
-                scanning: resp.scanning ?? prev.scanning,
+                scanning: prev.scanning || Boolean(resp.scanning),
                 partial: resp.partial ?? prev.partial,
               }
             : prev,
@@ -304,11 +304,15 @@ export function useTextSearchFilter({
   useEffect(() => {
     if (!isFilterScanning) return;
     let cancelled = false;
+    let inFlight = false;
     const timer = window.setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
+      const request = activeFilterIdRef.current;
       void engineClient
         .textFilterStatus(docId)
         .then((next) => {
-          if (cancelled || !next.active) return;
+          if (cancelled || request !== activeFilterIdRef.current || !next.active) return;
           setFilterSummary(next);
           const { filteredLinesLen, filterStartIndex: curStart } = latestFilteredStateRef.current;
           if (
@@ -318,7 +322,12 @@ export function useTextSearchFilter({
             void loadFilteredViewport(curStart, 0);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!cancelled && request === activeFilterIdRef.current) {
+            setFilterSummary((prev) => prev && { ...prev, partial: true });
+          }
+        })
+        .finally(() => { inFlight = false; });
     }, 150);
     return () => {
       cancelled = true;

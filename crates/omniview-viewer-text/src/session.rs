@@ -1760,9 +1760,8 @@ impl TextViewerSession {
                 if !complete {
                     let (total, _) = large.advance_index_bounded(TAIL_ADVANCE_BYTES, None)?;
                     if total > old_total {
-                        if let Some(ext) = &self.insights {
-                            ext.on_tail_appended(self, old_total)?;
-                        }
+                        // Index progress is not another file mutation. Restarting
+                        // the active filter here would starve a pending rescan.
                         let info = self.info();
                         return Ok(TextTailPollResponse {
                             kind: TailPollKind::Appended,

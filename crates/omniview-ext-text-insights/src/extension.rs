@@ -6,10 +6,11 @@ use crate::analysis::{
     TextTimestampJumpResponse, TimeHistogramOptions,
 };
 use crate::filter::{
-    scan_filter_large_chunked, scan_filter_large_with_state, scan_filter_small, CompiledFilter,
-    FilterScanBudget, FilterScanOutput, FilterScanRequest, LogLevel, LogLevelCounts,
-    StackFollowState, TextFilterQuery, TextFilterSummary, TextFilteredViewportResponse,
-    BG_STAGE_BATCH_BYTES, FIRST_STAGE_MAX_BYTES, FIRST_STAGE_TARGET_MATCHES, MAX_FILTER_MATCHES,
+    scan_filter_large_chunked, scan_filter_large_with_state, scan_filter_small,
+    scan_filter_small_with_state, CompiledFilter, FilterScanBudget, FilterScanOutput,
+    FilterScanRequest, LogLevel, LogLevelCounts, StackFollowState, TextFilterQuery,
+    TextFilterSummary, TextFilteredViewportResponse, BG_STAGE_BATCH_BYTES, FIRST_STAGE_MAX_BYTES,
+    FIRST_STAGE_TARGET_MATCHES, MAX_FILTER_MATCHES,
 };
 use crate::json_tree::{
     inspect_json_children_encoded, inspect_json_children_large, inspect_json_children_small,
@@ -41,11 +42,32 @@ struct ActiveFilterState {
     truncated: bool,
     partial: bool,
     attached_stack_lines: u64,
-    tail_stack_state: StackFollowState,
     pre_last_stack_state: StackFollowState,
     last_line_attached_stack: bool,
+    last_counted_level: Option<LogLevel>,
+    // During a Tail rebuild the verified suffix is visible before the prefix catches up.
+    preview: Option<Box<FilterScanOutput>>,
     scanning: bool,
     cancel: CancelToken,
+}
+
+impl ActiveFilterState {
+    fn visible_total(&self) -> usize {
+        self.matched_lines.len() + self.preview.as_ref().map_or(0, |p| p.matched_lines.len())
+    }
+
+    fn visible_slice(&self, start: usize, end: usize) -> Vec<(u64, u64)> {
+        let mut rows = Vec::with_capacity(end - start);
+        let split = self.matched_lines.len();
+        for i in start..end {
+            if i < split {
+                rows.push((self.matched_lines[i], self.matched_offsets[i]));
+            } else if let Some(p) = &self.preview {
+                rows.push((p.matched_lines[i - split], p.matched_offsets[i - split]));
+            }
+        }
+        rows
+    }
 }
 
 pub struct ProgressiveFilterJob {
@@ -227,9 +249,10 @@ impl TextInsightsSession {
             truncated: scan_out.truncated,
             partial: scan_out.partial,
             attached_stack_lines: scan_out.attached_stack_lines,
-            tail_stack_state: scan_out.end_stack_state,
             pre_last_stack_state: scan_out.pre_last_stack_state,
             last_line_attached_stack: scan_out.last_line_attached_stack,
+            last_counted_level: scan_out.last_counted_level,
+            preview: None,
             scanning: false,
             cancel: cancel.clone(),
         });
@@ -303,6 +326,9 @@ impl TextInsightsSession {
                 partial: scan_out.partial,
             };
             let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            if self.filter_generation.load(Ordering::Acquire) != gen || cancel.is_cancelled() {
+                return Ok((summary, None));
+            }
             *guard = Some(ActiveFilterState {
                 generation: gen,
                 query,
@@ -314,9 +340,10 @@ impl TextInsightsSession {
                 truncated: scan_out.truncated,
                 partial: scan_out.partial,
                 attached_stack_lines: scan_out.attached_stack_lines,
-                tail_stack_state: scan_out.end_stack_state,
                 pre_last_stack_state: scan_out.pre_last_stack_state,
                 last_line_attached_stack: scan_out.last_line_attached_stack,
+                last_counted_level: scan_out.last_counted_level,
+                preview: None,
                 scanning: false,
                 cancel: cancel.clone(),
             });
@@ -385,6 +412,9 @@ impl TextInsightsSession {
         };
 
         let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        if self.filter_generation.load(Ordering::Acquire) != gen || cancel.is_cancelled() {
+            return Ok((summary, None));
+        }
         *guard = Some(ActiveFilterState {
             generation: gen,
             query,
@@ -396,9 +426,10 @@ impl TextInsightsSession {
             truncated: scan_out.truncated,
             partial: scan_out.partial,
             attached_stack_lines: scan_out.attached_stack_lines,
-            tail_stack_state: scan_out.end_stack_state,
             pre_last_stack_state: scan_out.pre_last_stack_state,
             last_line_attached_stack: scan_out.last_line_attached_stack,
+            last_counted_level: scan_out.last_counted_level,
+            preview: None,
             scanning,
             cancel: cancel.clone(),
         });
@@ -484,6 +515,15 @@ impl TextInsightsSession {
                         break;
                     }
                 }
+                if state.preview.as_ref().is_some_and(|p| {
+                    out.next_line_number > p.next_line_number.saturating_sub(p.scanned_lines)
+                        || out.reached_eof
+                        || state.truncated
+                        || out.truncated
+                        || state.visible_total() > MAX_FILTER_MATCHES
+                }) {
+                    state.preview = None;
+                }
                 state.scanned_lines += out.scanned_lines;
                 state.level_counts.error += out.level_counts.error;
                 state.level_counts.warn += out.level_counts.warn;
@@ -492,9 +532,9 @@ impl TextInsightsSession {
                 state.level_counts.other += out.level_counts.other;
                 state.truncated = state.truncated || out.truncated;
                 state.partial = state.partial || out.partial;
-                state.tail_stack_state = out.end_stack_state;
                 state.pre_last_stack_state = out.pre_last_stack_state;
                 state.last_line_attached_stack = out.last_line_attached_stack;
+                state.last_counted_level = out.last_counted_level;
 
                 if out.reached_eof || state.truncated {
                     state.scanning = false;
@@ -539,13 +579,25 @@ impl TextInsightsSession {
         self.step_pending_filter_job(bridge);
         let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(state) = guard.as_ref() {
+            let mut counts = state.level_counts.clone();
+            let mut scanned = state.scanned_lines;
+            let mut attached = state.attached_stack_lines;
+            if let Some(p) = &state.preview {
+                counts.error += p.level_counts.error;
+                counts.warn += p.level_counts.warn;
+                counts.info += p.level_counts.info;
+                counts.debug += p.level_counts.debug;
+                counts.other += p.level_counts.other;
+                scanned += p.scanned_lines;
+                attached += p.attached_stack_lines;
+            }
             return TextFilterSummary {
                 active: true,
-                matched_lines: state.matched_lines.len() as u64,
-                scanned_lines: state.scanned_lines,
-                level_counts: state.level_counts.clone(),
+                matched_lines: state.visible_total() as u64,
+                scanned_lines: scanned,
+                level_counts: counts,
                 truncated: state.truncated,
-                attached_stack_lines: state.attached_stack_lines,
+                attached_stack_lines: attached,
                 scanning: state.scanning,
                 partial: state.partial,
             };
@@ -564,6 +616,40 @@ impl TextInsightsSession {
         }
     }
 
+    // Never carry old matches across an unverified prefix. Use the *new* sparse
+    // index to address a bounded suffix, then retire it as the forward scan arrives.
+    fn preview_tail(
+        bridge: &dyn TextSessionBridge,
+        job: &ProgressiveFilterJob,
+        cancel: &CancelToken,
+    ) -> Result<Option<FilterScanOutput>, AppError> {
+        let info = bridge.info();
+        if !info.indexing_complete || job.next_line >= info.total_lines {
+            return Ok(None);
+        }
+        let mut count = (info.total_lines - job.next_line).min(4096);
+        while count > 0 && !cancel.is_cancelled() {
+            let start = info.total_lines - count;
+            let byte = bridge.line_start_offset(start)?;
+            if info.file_size.saturating_sub(byte) <= BG_STAGE_BATCH_BYTES {
+                let out = scan_filter_large_with_state(
+                    bridge.handle().as_ref(),
+                    &job.encoding,
+                    &job.compiled,
+                    byte,
+                    start,
+                    StackFollowState::default(),
+                    cancel,
+                )?;
+                return Ok(
+                    (out.reached_eof && out.next_line_number == info.total_lines).then_some(out),
+                );
+            }
+            count /= 2;
+        }
+        Ok(None)
+    }
+
     /// Advances a pending progressive re-apply by one bounded chunk.
     fn step_pending_filter_job(&self, bridge: &dyn TextSessionBridge) {
         let pending = self
@@ -573,10 +659,32 @@ impl TextInsightsSession {
             .take();
         if let Some((job, cancel)) = pending {
             if let Ok(Some(job)) = self.step_progressive_filter_job(bridge, job, &cancel) {
-                *self
+                let needs_preview = self
+                    .active_filter
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .as_ref()
+                    .is_some_and(|s| s.generation == job.generation && s.preview.is_none());
+                if needs_preview {
+                    if let Ok(Some(preview)) = Self::preview_tail(bridge, &job, &cancel) {
+                        let mut guard =
+                            self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+                        if let Some(state) = guard.as_mut().filter(|s| {
+                            s.generation == job.generation
+                                && s.matched_lines.len() + preview.matched_lines.len()
+                                    <= MAX_FILTER_MATCHES
+                        }) {
+                            state.preview = Some(Box::new(preview));
+                        }
+                    }
+                }
+                let mut pending = self
                     .pending_filter_job
                     .lock()
-                    .unwrap_or_else(|p| p.into_inner()) = Some((job, cancel));
+                    .unwrap_or_else(|p| p.into_inner());
+                if self.filter_generation.load(Ordering::Acquire) == job.generation {
+                    *pending = Some((job, cancel));
+                }
             }
         }
     }
@@ -605,19 +713,13 @@ impl TextInsightsSession {
                     partial: !vp.indexing_complete,
                 });
             };
-            let total = state.matched_lines.len();
+            let total = state.visible_total();
             let s = (start_index as usize).min(total);
             let e = (s.saturating_add(clamped_count)).min(total);
-            let nums = state.matched_lines[s..e].to_vec();
-            let pairs = if state.matched_offsets.len() == state.matched_lines.len() {
-                Some(
-                    nums.iter()
-                        .copied()
-                        .zip(state.matched_offsets[s..e].iter().copied())
-                        .collect::<Vec<_>>(),
-                )
+            let (nums, pairs) = if state.matched_offsets.len() == state.matched_lines.len() {
+                (Vec::new(), Some(state.visible_slice(s, e)))
             } else {
-                None
+                (state.matched_lines[s..e].to_vec(), None)
             };
             (nums, pairs, total as u64, state.scanning, state.partial)
         };
@@ -1230,111 +1332,55 @@ impl TextInsightsSession {
         bridge: &dyn TextSessionBridge,
         old_total_lines: u64,
     ) -> Result<(), AppError> {
-        let filter_snapshot = {
+        let snapshot = {
             let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
             guard.as_ref().map(|f| {
                 (
+                    f.generation,
                     f.compiled.clone(),
-                    if old_total_lines > 0 {
-                        f.pre_last_stack_state
-                    } else {
-                        f.tail_stack_state
-                    },
+                    f.pre_last_stack_state,
+                    f.cancel.clone(),
+                    f.scanning || f.truncated,
                 )
             })
         };
-        let Some((compiled, initial_stack_state)) = filter_snapshot else {
+        let Some((generation, compiled, initial_stack_state, cancel, restart)) = snapshot else {
             return Ok(());
         };
-
-        let info = bridge.info();
-        let appended_lines = info.total_lines.saturating_sub(old_total_lines);
-        if !info.indexing_complete || appended_lines > 200_000 {
-            // Huge append (or index still catching up): progressive re-apply
-            // instead of a synchronous tail rescan.
+        if restart
+            || old_total_lines == 0
+            || omniview_viewer_text::index::is_utf16_encoding(&bridge.info().encoding)
+        {
             return self.reapply_active_filter(bridge);
         }
-        let start_line = old_total_lines.saturating_sub(1);
-        let tail_start_byte = bridge.line_start_offset(start_line)?;
-        if info.file_size.saturating_sub(tail_start_byte) > 16 * 1024 * 1024 {
-            return self.reapply_active_filter(bridge);
-        }
-
-        let mut is_small = false;
-        bridge.with_small_bytes(&mut |_, _, _| {
-            is_small = true;
+        let start_line = old_total_lines - 1;
+        let byte = bridge.line_start_offset(start_line)?;
+        let mut output = None;
+        bridge.with_small_bytes(&mut |bytes, enc, _| {
+            if let Some(suffix) = bytes.get(byte as usize..) {
+                output = Some(scan_filter_small_with_state(
+                    suffix,
+                    enc,
+                    &compiled,
+                    initial_stack_state,
+                    &cancel,
+                ));
+            }
         });
-
-        let tail_out = if is_small {
-            let total = info.total_lines;
-            let nums: Vec<u64> = (start_line..total).collect();
-            let slices = bridge.read_lines_by_numbers(&nums, 0, 1024)?;
-            let tail_partial = slices.iter().any(|s| s.truncated);
-            let mut matched = Vec::new();
-            let mut matched_offsets = Vec::new();
-            let mut matched_is_attached = Vec::new();
-            let mut counts = LogLevelCounts::default();
-            let mut stack_state = initial_stack_state;
-            let mut pre_last_stack_state = stack_state;
-            let mut last_line_attached_stack = false;
-            let mut attached_stack_lines = 0u64;
-            for slice in slices {
-                pre_last_stack_state = stack_state;
-                let (ok, is_attached, counts_for_facet, lvl) =
-                    stack_state.eval_line(&slice.text, &compiled);
-                if counts_for_facet {
-                    counts.record(lvl);
-                }
-                last_line_attached_stack = false;
-                if ok {
-                    matched.push(slice.line_number);
-                    matched_offsets.push(slice.byte_offset);
-                    matched_is_attached.push(is_attached);
-                    if is_attached {
-                        attached_stack_lines += 1;
-                        last_line_attached_stack = true;
-                    }
-                }
-            }
-            FilterScanOutput {
-                matched_lines: matched,
-                matched_offsets,
-                matched_is_attached,
-                scanned_lines: nums.len() as u64,
-                level_counts: counts,
-                truncated: false,
-                partial: tail_partial,
-                attached_stack_lines,
-                end_stack_state: stack_state,
-                pre_last_stack_state,
-                last_line_attached_stack,
-                next_byte_offset: info.file_size,
-                next_line_number: total,
-                reached_eof: true,
-            }
-        } else {
-            scan_filter_large_with_state(
-                bridge.handle().as_ref(),
-                &info.encoding,
-                &compiled,
-                tail_start_byte,
-                start_line,
-                initial_stack_state,
-                &CancelToken::new(),
-            )?
+        let Some(mut tail_out) = output else {
+            return self.reapply_active_filter(bridge);
         };
-
-        let prev_first_line = if old_total_lines > 0 {
-            bridge
-                .read_lines_by_numbers(&[start_line], 0, 512)?
-                .into_iter()
-                .next()
-        } else {
-            None
-        };
-
+        for line in &mut tail_out.matched_lines {
+            *line += start_line;
+        }
+        for offset in &mut tail_out.matched_offsets {
+            *offset += byte;
+        }
         let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(state) = guard.as_mut() {
+        if let Some(state) = guard
+            .as_mut()
+            .filter(|s| s.generation == generation && !cancel.is_cancelled())
+        {
             let mut removed_attached = false;
             let track_offsets = state.matched_offsets.len() == state.matched_lines.len()
                 && tail_out.matched_offsets.len() == tail_out.matched_lines.len();
@@ -1369,36 +1415,24 @@ impl TextInsightsSession {
                     break;
                 }
             }
-            state.tail_stack_state = tail_out.end_stack_state;
             state.pre_last_stack_state = tail_out.pre_last_stack_state;
             state.last_line_attached_stack = tail_out.last_line_attached_stack;
 
-            if old_total_lines > 0 && state.scanned_lines >= 1 {
-                if let Some(first_re) = prev_first_line {
-                    let (was_counted, lvl) = compiled.matches_non_level_criteria(&first_re.text);
-                    if was_counted {
-                        match lvl {
-                            LogLevel::Error if state.level_counts.error > 0 => {
-                                state.level_counts.error -= 1;
-                            }
-                            LogLevel::Warn if state.level_counts.warn > 0 => {
-                                state.level_counts.warn -= 1;
-                            }
-                            LogLevel::Info if state.level_counts.info > 0 => {
-                                state.level_counts.info -= 1;
-                            }
-                            LogLevel::Debug if state.level_counts.debug > 0 => {
-                                state.level_counts.debug -= 1;
-                            }
-                            LogLevel::Other if state.level_counts.other > 0 => {
-                                state.level_counts.other -= 1;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                state.scanned_lines = state.scanned_lines.saturating_sub(1);
+            // The old last line may have been incomplete. Subtract its original
+            // contribution, not the level of the now-extended replacement.
+            if let Some(level) = state.last_counted_level {
+                let counts = &mut state.level_counts;
+                let slot = match level {
+                    LogLevel::Error => &mut counts.error,
+                    LogLevel::Warn => &mut counts.warn,
+                    LogLevel::Info => &mut counts.info,
+                    LogLevel::Debug => &mut counts.debug,
+                    LogLevel::Other => &mut counts.other,
+                };
+                *slot = slot.saturating_sub(1);
             }
+            state.last_counted_level = tail_out.last_counted_level;
+            state.scanned_lines = state.scanned_lines.saturating_sub(1);
             state.level_counts.error += tail_out.level_counts.error;
             state.level_counts.warn += tail_out.level_counts.warn;
             state.level_counts.info += tail_out.level_counts.info;
@@ -1581,7 +1615,7 @@ impl TextInsightsPort for TextInsightsSession {
 
     fn current_filtered_total(&self) -> Option<u64> {
         let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-        guard.as_ref().map(|f| f.matched_lines.len() as u64)
+        guard.as_ref().map(|f| f.visible_total() as u64)
     }
 
     fn invoke(

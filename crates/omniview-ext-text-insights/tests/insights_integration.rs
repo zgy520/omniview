@@ -684,6 +684,68 @@ fn preserves_multiline_stack_traces_when_filtering_and_respects_toggle_exclude_a
 }
 
 #[test]
+fn tail_preview_uses_new_index_and_merges_without_duplicates() {
+    let path = std::env::temp_dir().join(format!(
+        "ov-tail-preview-{}-{}.log",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    let row = b"INFO heartbeat 01234567890123456789012345678901234567890123456789\n";
+    file.write_all(&row.repeat(300_000)).unwrap();
+    let session = InsightsTestSession::open(
+        Arc::new(DynamicFileHandle {
+            uri: ResourceUri::parse("file:///tail-preview.log").unwrap(),
+            path: path.clone(),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    session.complete_background_index(&c).unwrap();
+    session
+        .apply_filter(
+            TextFilterQuery {
+                include: "ERROR".into(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    for n in 1..=3 {
+        writeln!(file, "ERROR {n}").unwrap();
+        session.poll_tail().unwrap();
+        assert!(session.complete_background_index(&c).unwrap().1);
+        let vp = session.read_filtered_viewport(0, 10, 0, 256).unwrap();
+        assert_eq!(vp.total_matched, n);
+        assert!(vp.scanning);
+        assert_eq!(vp.lines.last().unwrap().line_number, 299_999 + n);
+        assert_eq!(vp.lines.last().unwrap().text, format!("ERROR {n}"));
+    }
+    for _ in 0..10 {
+        let status = session.filter_status();
+        assert_eq!(status.matched_lines, 3);
+        if !status.scanning {
+            break;
+        }
+    }
+    let done = session.filter_status();
+    assert!(!done.scanning && !done.partial);
+    assert_eq!(done.scanned_lines, 300_003);
+    assert_eq!(done.level_counts.error, 3);
+    drop(file);
+    drop(session);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn tail_append_attaches_split_stack_frames_and_batch_read_lines_works() {
     let dir = std::env::temp_dir().join(format!(
         "omniview_p3_tail_{}_{}",
@@ -736,6 +798,21 @@ fn tail_append_attaches_split_stack_frames_and_batch_read_lines_works() {
     assert!(picked[0].text.contains("INFO ok"));
     assert_eq!(picked[2].line_number, 1);
     assert!(picked[2].text.contains("Worker.java:21"));
+
+    let mut f = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+    writeln!(f, "ERROR {}needle", "x".repeat(2000)).unwrap();
+    session
+        .apply_filter(
+            TextFilterQuery {
+                include: "needle".into(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(session.poll_tail().unwrap().filtered_total_lines, Some(1));
+    assert!(!session.filter_status().partial);
+    drop(f);
 
     // Large-file (> 4 MB) read_lines_by_numbers check
     let mut big = Vec::with_capacity(4 * 1024 * 1024 + 4096);

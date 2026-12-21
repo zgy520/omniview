@@ -97,6 +97,7 @@ export function useTextTimeline({
       .catch(() => {});
     return () => {
       cancelled = true;
+      void engineClient.requestCancel(reqId).catch(() => {});
     };
   }, [docId, info?.total_lines, info?.file_size, info?.indexing_complete, isFilterActive]);
 
@@ -159,6 +160,7 @@ export function useTextTimeline({
       });
     return () => {
       cancelled = true;
+      void engineClient.requestCancel(reqId).catch(() => {});
     };
   }, [
     histogramOpen,

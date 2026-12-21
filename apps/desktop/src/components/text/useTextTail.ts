@@ -93,6 +93,17 @@ export function useTextTail({
     }
   }
 
+  // Index completion and progressive filtering can move the bottom well after
+  // poll_tail returned. Follow the current result set, including sparse suffixes.
+  const previousCount = useRef(activeRowCount);
+  useEffect(() => {
+    const changed = previousCount.current !== activeRowCount;
+    previousCount.current = activeRowCount;
+    if (changed && tailEnabled && !tailPaused && !window.getSelection()?.toString().trim()) {
+      actionsRef.current.scrollToTailEnd(activeRowCount);
+    }
+  }, [activeRowCount, tailEnabled, tailPaused, actionsRef]);
+
   // The engine consumes each append once. Pause changes how we display the reply,
   // not the lifetime of the poll that is reading it.
   const applyPoll = useEffectEvent((polledDocId: number, resp: TextTailPollResponse) => {
@@ -118,7 +129,9 @@ export function useTextTail({
     if (resp.kind === 'unchanged') return;
     const filteredTotal = resp.filtered_total_lines;
     if (filteredTotal !== null) {
-      setFilterSummary((prev) => prev && { ...prev, matched_lines: filteredTotal });
+      // Ask for a fresh summary even if the previous scan had finished. Poll
+      // only reports a count, without the new facets, truncation or error state.
+      setFilterSummary((prev) => prev && { ...prev, matched_lines: filteredTotal, scanning: true });
     }
     const rowCount = isFilterActive ? filteredTotal ?? resp.total_lines : resp.total_lines;
     if (resp.kind === 'truncated' || resp.kind === 'rotated') {
@@ -128,6 +141,9 @@ export function useTextTail({
         : t('text_viewer.tail_rotated_notice'));
       setPendingTailLines(0);
       actionsRef.current.scrollToTailEnd(rowCount);
+      const start = Math.max(0, rowCount - visibleRowsRef.current);
+      if (isFilterActive) void actionsRef.current.loadFilteredViewport(start, 0);
+      else void actionsRef.current.loadViewport(start, 0);
       return;
     }
 

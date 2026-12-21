@@ -1229,6 +1229,7 @@ pub struct FilterScanOutput {
     pub end_stack_state: StackFollowState,
     pub pre_last_stack_state: StackFollowState,
     pub last_line_attached_stack: bool,
+    pub last_counted_level: Option<LogLevel>,
     pub next_byte_offset: u64,
     pub next_line_number: u64,
     pub reached_eof: bool,
@@ -1266,6 +1267,7 @@ pub fn scan_filter_small_with_state(
     let mut stack_state = initial_stack_state;
     let mut pre_last_stack_state = stack_state;
     let mut last_line_attached_stack = false;
+    let mut last_counted_level = None;
     let utf16 = is_utf16_encoding(encoding);
     let resolved_enc = resolve_encoding(encoding);
     let mut partial = false;
@@ -1283,6 +1285,7 @@ pub fn scan_filter_small_with_state(
             let trimmed = line.strip_suffix('\r').unwrap_or(line);
             pre_last_stack_state = stack_state;
             let (ok, is_attached, counts_for_facet, lvl) = stack_state.eval_line(trimmed, compiled);
+            last_counted_level = counts_for_facet.then_some(lvl);
             if counts_for_facet {
                 counts.record(lvl);
             }
@@ -1312,6 +1315,7 @@ pub fn scan_filter_small_with_state(
             end_stack_state: stack_state,
             pre_last_stack_state,
             last_line_attached_stack,
+            last_counted_level,
             next_byte_offset: raw_bytes.len() as u64,
             next_line_number: total_lines,
             reached_eof: true,
@@ -1337,6 +1341,7 @@ pub fn scan_filter_small_with_state(
         scanned += 1;
         pre_last_stack_state = stack_state;
         let (ok, is_attached, counts_for_facet, lvl) = stack_state.eval_line(&decoded, compiled);
+        last_counted_level = counts_for_facet.then_some(lvl);
         if counts_for_facet {
             counts.record(lvl);
         }
@@ -1373,6 +1378,7 @@ pub fn scan_filter_small_with_state(
         end_stack_state: stack_state,
         pre_last_stack_state,
         last_line_attached_stack,
+        last_counted_level,
         next_byte_offset: raw_bytes.len() as u64,
         next_line_number: line_num,
         reached_eof: true,
@@ -1438,6 +1444,7 @@ pub fn scan_filter_large_chunked(
     let mut stack_state = req.initial_stack_state;
     let mut pre_last_stack_state = stack_state;
     let mut last_line_attached_stack = false;
+    let mut last_counted_level = None;
 
     let utf16 = is_utf16_encoding(encoding);
     let start_byte = if utf16 {
@@ -1498,6 +1505,7 @@ pub fn scan_filter_large_chunked(
             pre_last_stack_state = stack_state;
             let (ok, is_attached, counts_for_facet, lvl) =
                 stack_state.eval_line(seg.text.as_ref(), compiled);
+            last_counted_level = counts_for_facet.then_some(lvl);
             if counts_for_facet {
                 counts.record(lvl);
             }
@@ -1543,6 +1551,7 @@ pub fn scan_filter_large_chunked(
                     Some(seen_exclude),
                     compiled,
                 );
+                last_counted_level = counts_for_facet.then_some(lvl);
                 if counts_for_facet {
                     counts.record(lvl);
                 }
@@ -1623,6 +1632,7 @@ pub fn scan_filter_large_chunked(
         end_stack_state: stack_state,
         pre_last_stack_state,
         last_line_attached_stack,
+        last_counted_level,
         next_byte_offset,
         next_line_number: line_num,
         reached_eof,
