@@ -16,8 +16,6 @@ const FULL_MINIMAP_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const STREAM_CHUNK_BYTES: usize = 256 * 1024;
 const SAMPLE_WINDOW_BYTES: usize = 4 * 1024;
 const BOUNDARY_PROBE_BYTES: usize = 64 * 1024;
-const ZOOM_BINARY_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024;
-const ZOOM_MARGIN_BYTES: u64 = 512 * 1024;
 const DAY_MS: i64 = 86_400_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -947,19 +945,17 @@ fn build_time_buckets(
     b_count: usize,
     total_lines: u64,
 ) -> Vec<TimeHistogramBucket> {
-    let span_ms = (max_ms - min_ms).max(0);
+    let span_ms = max_ms.saturating_sub(min_ms);
+    // Invert record_bucket_hit exactly. The filter accepts inclusive endpoints,
+    // so adjacent buckets must not share their boundary millisecond.
+    let width = i128::from(span_ms) + 1;
+    let b_count = width.min(b_count as i128) as usize;
+    let boundary =
+        |i: usize| min_ms as i128 + (width * i as i128 + b_count as i128 - 1) / b_count as i128;
     (0..b_count)
         .map(|idx| {
-            let start_ms = if span_ms == 0 {
-                min_ms
-            } else {
-                min_ms + ((span_ms as i128 * idx as i128) / b_count as i128) as i64
-            };
-            let end_ms = if span_ms == 0 || idx + 1 == b_count {
-                max_ms
-            } else {
-                min_ms + ((span_ms as i128 * (idx as i128 + 1)) / b_count as i128) as i64
-            };
+            let start_ms = boundary(idx) as i64;
+            let end_ms = (boundary(idx + 1) - 1) as i64;
             TimeHistogramBucket {
                 start_ms,
                 end_ms,
@@ -1061,7 +1057,7 @@ fn record_bucket_hit(
     let idx = if span_ms == 0 {
         0usize
     } else {
-        let numer = (ts_ms - min_ms).max(0) as i128 * (b_count as i128);
+        let numer = (ts_ms as i128 - min_ms as i128).max(0) * b_count as i128;
         let denom = (span_ms as i128) + 1;
         ((numer / denom) as usize).min(b_count - 1)
     };
@@ -1116,7 +1112,7 @@ fn finalize_histogram(
         (None, Some(ze)) => (natural_min, natural_min.max(ze)),
         (None, None) => (natural_min, natural_max),
     };
-    let span_ms = (max_ms - min_ms).max(0);
+    let span_ms = max_ms.saturating_sub(min_ms);
     let b_count = opts.bucket_count.clamp(12, 72);
 
     let mut buckets = build_time_buckets(min_ms, max_ms, b_count, total_lines);
@@ -1282,87 +1278,6 @@ fn read_probe_timestamps<R: Read + Seek>(
     out
 }
 
-fn probe_first_ts_after_offset<R: Read + Seek>(
-    reader: &mut R,
-    offset: u64,
-    file_size: u64,
-    encoding: &str,
-    ref_day_ms: Option<i64>,
-) -> Option<i64> {
-    let utf16 = is_utf16_encoding(encoding);
-    let aligned_off = if utf16 { offset & !1 } else { offset };
-    if aligned_off >= file_size {
-        return None;
-    }
-    if reader.seek(SeekFrom::Start(aligned_off)).is_err() {
-        return None;
-    }
-    let mut buf = vec![0u8; 16 * 1024];
-    let n = match reader.read(&mut buf) {
-        Ok(n) if n > 0 => {
-            if utf16 {
-                n & !1
-            } else {
-                n
-            }
-        }
-        _ => return None,
-    };
-    if n == 0 {
-        return None;
-    }
-    let text = decode_bytes(&buf[..n], encoding, aligned_off == 0);
-    let mut lines = text.lines();
-    if aligned_off > 0 {
-        let _ = lines.next();
-    }
-    for line in lines {
-        if let Some((ts, _)) = line_comparable_ts(line, ref_day_ms) {
-            return Some(ts);
-        }
-    }
-    None
-}
-
-fn binary_search_ts_byte_offset<R: Read + Seek>(
-    reader: &mut R,
-    file_size: u64,
-    target_ms: i64,
-    encoding: &str,
-    ref_day_ms: Option<i64>,
-    upper_bound: bool,
-) -> u64 {
-    let mut lo = 0u64;
-    let mut hi = file_size;
-    for _ in 0..24 {
-        if hi.saturating_sub(lo) <= BOUNDARY_PROBE_BYTES as u64 {
-            break;
-        }
-        let mid = lo + (hi - lo) / 2;
-        let Some(ts) = probe_first_ts_after_offset(reader, mid, file_size, encoding, ref_day_ms)
-        else {
-            hi = mid;
-            continue;
-        };
-        if upper_bound {
-            if ts <= target_ms {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        } else if ts < target_ms {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    if upper_bound {
-        hi
-    } else {
-        lo
-    }
-}
-
 pub fn compute_time_histogram_large(
     handle: &dyn ResourceHandle,
     encoding: &str,
@@ -1401,7 +1316,7 @@ pub fn compute_time_histogram_large_with_options(
 
     let mut reader = handle.open_seekable_reader()?;
 
-    // 1. Fast <1ms probe of head/tail timestamps to establish range and reference day
+    // Probe the edges to seed the range and reference day.
     let head_len = (file_size as usize).min(BOUNDARY_PROBE_BYTES);
     let mut probe_pts = read_probe_timestamps(&mut reader, 0, head_len, encoding);
     if file_size > BOUNDARY_PROBE_BYTES as u64 {
@@ -1417,27 +1332,6 @@ pub fn compute_time_histogram_large_with_options(
             encoding,
         ));
     }
-    if probe_pts.is_empty() {
-        for idx in 1..8u64 {
-            let mut off = (idx * file_size) / 8;
-            if utf16 {
-                off &= !1;
-            }
-            probe_pts.extend(read_probe_timestamps(
-                &mut reader,
-                off,
-                SAMPLE_WINDOW_BYTES * 4,
-                encoding,
-            ));
-            if !probe_pts.is_empty() {
-                break;
-            }
-        }
-    }
-    if probe_pts.is_empty() {
-        return Ok(empty_histogram(false, filtered));
-    }
-
     let ref_day_ms = probe_pts
         .iter()
         .find(|s| s.1)
@@ -1452,248 +1346,188 @@ pub fn compute_time_histogram_large_with_options(
         }
     };
 
-    let head_first_ts = normalize_ts(probe_pts[0]);
+    // Head/tail probes only suggest a first range. They do not establish
+    // monotonicity or provide a mapping from byte offsets to physical lines.
     let mut file_min_ms = i64::MAX;
     let mut file_max_ms = i64::MIN;
-    let mut tail_last_ts = head_first_ts;
     for pt in probe_pts {
         let ts = normalize_ts(pt);
         file_min_ms = file_min_ms.min(ts);
         file_max_ms = file_max_ms.max(ts);
-        tail_last_ts = ts;
     }
-
-    let (min_ms, max_ms) = match (opts.zoom_start_ms, opts.zoom_end_ms) {
-        (Some(zs), Some(ze)) => (zs.min(ze), zs.max(ze)),
-        (Some(zs), None) => (zs.min(file_max_ms), file_max_ms),
-        (None, Some(ze)) => (file_min_ms, file_min_ms.max(ze)),
-        (None, None) => (file_min_ms, file_max_ms),
-    };
-    let span_ms = (max_ms - min_ms).max(0);
-    let b_count = opts.bucket_count.clamp(12, 72);
-    let mut buckets = build_time_buckets(min_ms, max_ms, b_count, total_lines);
-    let mut bucket_has_line = vec![false; b_count];
-
-    // 2. Narrow byte scan range via binary search when zoomed into a slice of a large monotonic log
-    let mut scan_start = 0u64;
-    let mut scan_end = file_size;
-    if file_size > ZOOM_BINARY_THRESHOLD_BYTES
-        && head_first_ts <= tail_last_ts
-        && (min_ms > file_min_ms || max_ms < file_max_ms)
-    {
-        if min_ms > file_min_ms {
-            let found_lo = binary_search_ts_byte_offset(
-                &mut reader,
-                file_size,
-                min_ms,
-                encoding,
-                ref_day_ms,
-                false,
-            );
-            scan_start = found_lo.saturating_sub(ZOOM_MARGIN_BYTES);
-        }
-        if max_ms < file_max_ms {
-            let found_hi = binary_search_ts_byte_offset(
-                &mut reader,
-                file_size,
-                max_ms,
-                encoding,
-                ref_day_ms,
-                true,
-            );
-            scan_end = found_hi.saturating_add(ZOOM_MARGIN_BYTES).min(file_size);
-        }
-        if scan_end <= scan_start {
-            scan_start = 0;
-            scan_end = file_size;
-        }
+    if file_min_ms > file_max_ms {
+        file_min_ms = 0;
+        file_max_ms = 0;
     }
-    if utf16 {
-        scan_start &= !1;
-        scan_end &= !1;
-    }
-    if scan_end <= scan_start {
-        return Ok(enrich_histogram_anomalies(
-            buckets, min_ms, max_ms, false, filtered,
-        ));
-    }
+    let mut retried = false;
+    loop {
+        let (min_ms, max_ms) = match (opts.zoom_start_ms, opts.zoom_end_ms) {
+            (Some(zs), Some(ze)) => (zs.min(ze), zs.max(ze)),
+            (Some(zs), None) => (zs.min(file_max_ms), file_max_ms),
+            (None, Some(ze)) => (file_min_ms, file_min_ms.max(ze)),
+            (None, None) => (file_min_ms, file_max_ms),
+        };
+        let span_ms = max_ms.saturating_sub(min_ms);
+        let b_count = opts.bucket_count.clamp(12, 72);
+        let mut buckets = build_time_buckets(min_ms, max_ms, b_count, total_lines);
+        let mut bucket_has_line = vec![false; buckets.len()];
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|err| AppError::internal(err.to_string()))?;
+        let mut line_no = 0u64;
+        let mut last_ts = None;
+        let mut observed_min = i64::MAX;
+        let mut observed_max = i64::MIN;
+        let mut partial_scan = false;
+        let overlap_bytes = match opts.filter {
+            Some(f) if f.is_literal_only() => {
+                let pat = f.max_literal_pattern_bytes();
+                if pat > 32 * 1024 {
+                    partial_scan = true;
+                }
+                if utf16 {
+                    (pat * 2).max(64)
+                } else {
+                    pat.max(64)
+                }
+            }
+            // Regex / unfiltered: stream over-long lines in overlapping windows
+            // instead of dropping everything past the first 64 KiB.
+            _ => {
+                if utf16 {
+                    64 * 1024
+                } else {
+                    32 * 1024
+                }
+            }
+        };
 
-    if reader.seek(SeekFrom::Start(scan_start)).is_err() {
-        return Ok(enrich_histogram_anomalies(
-            buckets, min_ms, max_ms, false, filtered,
-        ));
-    }
+        let mut line_head = String::new();
+        let mut head_lvl = LogLevel::Other;
+        let mut seen_includes: Vec<bool> = Vec::new();
+        let mut seen_exclude = false;
 
-    let mut line_no = if scan_start == 0 {
-        0u64
-    } else {
-        ((scan_start as u128 * total_lines.max(1) as u128) / file_size.max(1) as u128) as u64
-    };
-    let mut last_ts: Option<i64> = None;
-
-    // If starting mid-file on non-zero offset, discard partial first line cleanly
-    let mut skip_first_partial = scan_start > 0;
-    let max_bytes = scan_end.saturating_sub(scan_start);
-    let mut partial_scan = false;
-    let overlap_bytes = match opts.filter {
-        Some(f) if f.is_literal_only() => {
-            let pat = f.max_literal_pattern_bytes();
-            if pat > 32 * 1024 {
+        let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
+            if cancel.is_cancelled() {
+                partial_scan = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            if seg.partial || seg.had_decode_errors {
                 partial_scan = true;
             }
-            if utf16 {
-                (pat * 2).max(64)
-            } else {
-                pat.max(64)
-            }
-        }
-        // Regex / unfiltered: stream over-long lines in overlapping windows
-        // instead of dropping everything past the first 64 KiB.
-        _ => {
-            if utf16 {
-                64 * 1024
-            } else {
-                32 * 1024
-            }
-        }
-    };
-
-    let mut line_head = String::new();
-    let mut head_lvl = LogLevel::Other;
-    let mut seen_includes: Vec<bool> = Vec::new();
-    let mut seen_exclude = false;
-
-    let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
-        if cancel.is_cancelled() {
-            partial_scan = true;
-            return Ok(ControlFlow::Break(()));
-        }
-        if seg.partial || seg.had_decode_errors {
-            partial_scan = true;
-        }
-        if skip_first_partial {
-            if seg.is_last {
-                skip_first_partial = false;
-            }
-            return Ok(ControlFlow::Continue(()));
-        }
-
-        if seg.is_first && seg.is_last {
-            let (ok, lvl) = if let Some(f) = opts.filter {
-                f.matches_without_time_range(seg.text.as_ref())
-            } else {
-                (true, detect_log_level(seg.text.as_ref()))
-            };
-            if ok {
-                let ts_opt = line_comparable_ts(seg.text.as_ref(), ref_day_ms).map(|p| p.0);
-                if let Some(ts) = ts_opt {
-                    last_ts = Some(ts);
-                }
-                let chosen_ts = if opts.filter.is_some() {
-                    ts_opt
-                } else {
-                    ts_opt.or(last_ts)
-                };
-                if let Some(ts) = chosen_ts {
-                    if ts >= min_ms && ts <= max_ms {
-                        record_bucket_hit(
-                            &mut buckets,
-                            &mut bucket_has_line,
-                            min_ms,
-                            span_ms,
-                            ts,
-                            line_no,
-                            lvl,
-                        );
+            if seg.is_first {
+                line_head.clear();
+                if !seg.is_last {
+                    let mut end = seg.text.len().min(4096);
+                    while !seg.text.is_char_boundary(end) {
+                        end -= 1;
                     }
+                    line_head.push_str(&seg.text[..end]);
+                    head_lvl = detect_log_level(&line_head);
+                    if let Some(f) = opts.filter {
+                        seen_includes.resize(f.include_count(), false);
+                        seen_includes.fill(false);
+                        seen_exclude = false;
+                    }
+                }
+            }
+            if !(seg.is_first && seg.is_last) {
+                if let Some(f) = opts.filter {
+                    f.eval_segment_flags(&seg.text, &mut seen_includes, &mut seen_exclude);
+                }
+            }
+            if !seg.is_last {
+                return Ok(ControlFlow::Continue(()));
+            }
+            let line = if seg.is_first {
+                seg.text.as_ref()
+            } else {
+                line_head.as_str()
+            };
+            let ts =
+                extract_timestamp_core(line).map(|(ms, dated, _, _)| normalize_ts((ms, dated)));
+            if let Some(t) = ts {
+                observed_min = observed_min.min(t);
+                observed_max = observed_max.max(t);
+                last_ts = Some(t);
+            }
+            let chosen = if filtered { ts } else { last_ts };
+            if let Some(t) = chosen.filter(|t| (min_ms..=max_ms).contains(t)) {
+                let (ok, level) = match opts.filter {
+                    Some(f) if seg.is_first => f.matches_without_time_range(line),
+                    Some(f) => (
+                        !seen_exclude
+                            && f.includes_satisfied(&seen_includes)
+                            && f.allows_level(head_lvl),
+                        head_lvl,
+                    ),
+                    None => (true, detect_log_level(line)),
+                };
+                if ok {
+                    record_bucket_hit(
+                        &mut buckets,
+                        &mut bucket_has_line,
+                        min_ms,
+                        span_ms,
+                        t,
+                        line_no,
+                        level,
+                    );
                 }
             }
             line_no += 1;
+            Ok(ControlFlow::Continue(()))
+        };
+
+        if utf16 {
+            stream_utf16_lines(
+                reader.as_mut(),
+                encoding,
+                0,
+                Some(file_size),
+                64 * 1024,
+                overlap_bytes,
+                cancel,
+                &mut handle_seg,
+            )?;
         } else {
-            if seg.is_first {
-                line_head.clear();
-                let mut end = seg.text.len().min(4096);
-                while end > 0 && !seg.text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                line_head.push_str(&seg.text[..end]);
-                head_lvl = detect_log_level(&line_head);
-                if let Some(f) = opts.filter {
-                    seen_includes.resize(f.include_count(), false);
-                    seen_includes.fill(false);
-                    seen_exclude = false;
-                }
-            }
-            if let Some(f) = opts.filter {
-                f.eval_segment_flags(seg.text.as_ref(), &mut seen_includes, &mut seen_exclude);
-            }
-            if seg.is_last {
-                let (ok, lvl) = if let Some(f) = opts.filter {
-                    let matched = !seen_exclude
-                        && f.includes_satisfied(&seen_includes)
-                        && f.allows_level(head_lvl);
-                    (matched, head_lvl)
-                } else {
-                    (true, head_lvl)
-                };
-                if ok {
-                    let ts_opt = line_comparable_ts(&line_head, ref_day_ms).map(|p| p.0);
-                    if let Some(ts) = ts_opt {
-                        last_ts = Some(ts);
-                    }
-                    let chosen_ts = if opts.filter.is_some() {
-                        ts_opt
-                    } else {
-                        ts_opt.or(last_ts)
-                    };
-                    if let Some(ts) = chosen_ts {
-                        if ts >= min_ms && ts <= max_ms {
-                            record_bucket_hit(
-                                &mut buckets,
-                                &mut bucket_has_line,
-                                min_ms,
-                                span_ms,
-                                ts,
-                                line_no,
-                                lvl,
-                            );
-                        }
-                    }
-                }
-                line_no += 1;
-            }
+            stream_byte_lines(
+                reader.as_mut(),
+                encoding,
+                0,
+                Some(file_size),
+                true,
+                64 * 1024,
+                overlap_bytes,
+                cancel,
+                &mut handle_seg,
+            )?;
         }
-        Ok(ControlFlow::Continue(()))
-    };
 
-    if utf16 {
-        stream_utf16_lines(
-            reader.as_mut(),
-            encoding,
-            scan_start,
-            Some(max_bytes),
-            64 * 1024,
-            overlap_bytes,
-            cancel,
-            &mut handle_seg,
-        )?;
-    } else {
-        stream_byte_lines(
-            reader.as_mut(),
-            encoding,
-            scan_start,
-            Some(max_bytes),
-            scan_end >= file_size,
-            64 * 1024,
-            overlap_bytes,
-            cancel,
-            &mut handle_seg,
-        )?;
+        if observed_min > observed_max {
+            let mut empty = empty_histogram(false, filtered);
+            empty.partial = partial_scan || cancel.is_cancelled();
+            return Ok(empty);
+        }
+        // A delayed event outside the probes requires rebucketing. The full pass
+        // gives exact bounds. Never loop on a changing or non-snapshot source.
+        if !retried
+            && !cancel.is_cancelled()
+            && ((opts.zoom_start_ms.is_none() && observed_min != file_min_ms)
+                || (opts.zoom_end_ms.is_none() && observed_max != file_max_ms))
+        {
+            file_min_ms = observed_min;
+            file_max_ms = observed_max;
+            retried = true;
+            continue;
+        }
+        let mut resp = enrich_histogram_anomalies(buckets, min_ms, max_ms, false, filtered);
+        resp.partial = partial_scan
+            || cancel.is_cancelled()
+            || (opts.zoom_start_ms.is_none() && observed_min < min_ms)
+            || (opts.zoom_end_ms.is_none() && observed_max > max_ms);
+        return Ok(resp);
     }
-
-    let mut resp = enrich_histogram_anomalies(buckets, min_ms, max_ms, false, filtered);
-    resp.partial = partial_scan;
-    Ok(resp)
 }
 
 struct SanitizerRegexes {

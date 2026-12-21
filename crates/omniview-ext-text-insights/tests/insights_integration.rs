@@ -1382,6 +1382,62 @@ fn multi_term_include_and_or_and_multi_exclude_filters_accurately() {
 }
 
 #[test]
+fn histogram_includes_out_of_order_errors_and_maps_zoom_to_exact_source_lines() {
+    let mut data = b"2026-12-20T01:00:00Z INFO warmup\n".repeat(50_000);
+    data.extend_from_slice(b"2026-12-20T00:58:00Z ERROR delayed\n");
+    let long = format!("2026-12-20T01:20:00Z INFO {}\n", "x".repeat(180));
+    data.extend_from_slice(&long.as_bytes().repeat(20_000));
+    for i in 0..=6000 {
+        writeln!(
+            data,
+            "2026-12-20T02:{:02}:{:02}.{}Z INFO request",
+            i / 600,
+            i / 10 % 60,
+            i % 10
+        )
+        .unwrap();
+    }
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///variable.log").unwrap(),
+            data: Arc::new(data),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    session.complete_background_index(&c).unwrap();
+    let full = session.compute_time_histogram(12, &c).unwrap();
+    assert_eq!(full.total_matched, 76_002);
+    assert_eq!(full.total_errors, 1);
+    assert!(!full.partial);
+    let start =
+        omniview_ext_text_insights::analysis::extract_line_timestamp_ms("2026-12-20T02:00:00Z")
+            .unwrap();
+    let zoom = session
+        .compute_time_histogram_with_options(12, Some(start), Some(start + 600_000), false, &c)
+        .unwrap();
+    assert_eq!(zoom.buckets[0].start_line, 70_001);
+    assert_eq!(zoom.total_matched, 6001);
+    for pair in zoom.buckets.windows(2) {
+        assert_eq!(pair[0].end_ms + 1, pair[1].start_ms);
+    }
+    let bucket = &zoom.buckets[1];
+    let filtered = session
+        .apply_filter(
+            TextFilterQuery {
+                start_ts_ms: Some(bucket.start_ms),
+                end_ts_ms: Some(bucket.end_ms),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(filtered.matched_lines, 500);
+    assert_eq!(filtered.matched_lines, u64::from(bucket.total_count));
+}
+
+#[test]
 fn large_file_exact_filtered_and_zoomed_histogram_streams_without_sampling() {
     let dir = std::env::temp_dir().join(format!(
         "omniview_hist_large_{}_{}",
