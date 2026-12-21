@@ -309,6 +309,7 @@
     "bookmarks_toggle": "Bookmarks",
     "bookmarks_title": "Bookmarks",
     "bookmarks_empty": "Click line star or press F2 to add bookmark",
+    "bookmark_save_failed": "Failed to save bookmark; the change was rolled back",
     "bookmarks_prev": "Prev",
     "bookmarks_next": "Next",
     "bookmarks_clear": "Clear",

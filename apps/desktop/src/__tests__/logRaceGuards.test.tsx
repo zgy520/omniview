@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TextViewer } from '../components/TextViewer';
@@ -45,7 +45,7 @@ function slice(n: number) {
 
 interface Harness {
   emit: (evt: EngineEvent) => void;
-  searchSpy: ReturnType<typeof vi.spyOn>;
+  searchSpy: { mock: { calls: unknown[][] } };
 }
 
 async function renderRaceLog(
@@ -155,7 +155,7 @@ async function renderRaceLog(
   expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
   return {
     emit: (evt) => emitEvent?.(evt),
-    searchSpy,
+    searchSpy: searchSpy as unknown as Harness['searchSpy'],
   };
 }
 
@@ -282,5 +282,52 @@ describe('LOG-12 race guards', () => {
     expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('1 / 10');
     expect(screen.queryByTestId('search-results-scanning')).not.toBeInTheDocument();
     expect(screen.queryByTestId('search-results-stop-btn')).not.toBeInTheDocument();
+  });
+  it('a failed bookmark add rolls back the optimistic row and shows a notice', async () => {
+    await renderRaceLog();
+    vi.spyOn(engineClient, 'docUpsertBookmark').mockRejectedValue(new Error('io'));
+    fireEvent.click(screen.getByTestId('bookmark-toggle-0'));
+    const panel = await screen.findByTestId('log-bookmarks-panel');
+    await waitFor(() => {
+      expect(within(panel).getByTestId('bookmarks-notice')).toHaveTextContent(
+        'Failed to save bookmark; the change was rolled back',
+      );
+    });
+    expect(within(panel).queryByTestId('bookmark-jump-0')).not.toBeInTheDocument();
+  });
+
+  it('a failed bookmark note save rolls the note back and keeps the anchor', async () => {
+    await renderRaceLog();
+    const upsertSpy = vi
+      .spyOn(engineClient, 'docUpsertBookmark')
+      .mockImplementation(async (_docId, bookmarkId, title, anchor) => {
+        if (title) throw new Error('io');
+        return {
+          id: bookmarkId ?? 'bm-race-0',
+          title,
+          anchor,
+          preview: lineText(0),
+          stale: false,
+          created_at: 1733300020,
+        };
+      });
+    fireEvent.click(screen.getByTestId('bookmark-toggle-0'));
+    const panel = await screen.findByTestId('log-bookmarks-panel');
+    await waitFor(() => expect(upsertSpy).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(panel).getByTestId('bookmark-note-edit-0'));
+    const noteInput = within(panel).getByTestId('bookmark-note-input-0');
+    fireEvent.change(noteInput, { target: { value: 'root cause' } });
+    fireEvent.keyDown(noteInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect(within(panel).getByTestId('bookmarks-notice')).toHaveTextContent(
+        'Failed to save bookmark; the change was rolled back',
+      );
+    });
+    // Note rolled back, bookmark itself and its anchor untouched.
+    expect(within(panel).queryByTestId('bookmark-note-text-0')).not.toBeInTheDocument();
+    expect(within(panel).getByTestId('bookmark-jump-0')).toBeInTheDocument();
+    const noteCall = upsertSpy.mock.calls[1];
+    expect(noteCall[1]).toBe('bm-race-0');
+    expect(noteCall[3]).toMatchObject({ start_byte: 0, line_hint: 0 });
   });
 });

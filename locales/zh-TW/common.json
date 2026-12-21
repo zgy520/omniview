@@ -309,6 +309,7 @@
     "bookmarks_toggle": "書籤",
     "bookmarks_title": "排障書籤",
     "bookmarks_empty": "點擊行首星號或按 F2 新增排障書籤",
+    "bookmark_save_failed": "儲存書籤失敗，已回復本次修改",
     "bookmarks_prev": "上一處",
     "bookmarks_next": "下一處",
     "bookmarks_clear": "清空",

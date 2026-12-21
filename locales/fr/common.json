@@ -309,6 +309,7 @@
     "bookmarks_toggle": "Signets",
     "bookmarks_title": "Signets",
     "bookmarks_empty": "Cliquez sur l'étoile ou appuyez sur F2",
+    "bookmark_save_failed": "Échec de l'enregistrement du signet ; modification annulée",
     "bookmarks_prev": "Précédent",
     "bookmarks_next": "Suivant",
     "bookmarks_clear": "Effacer",

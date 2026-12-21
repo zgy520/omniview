@@ -15,6 +15,8 @@ export interface LogBookmarkItem {
 
 interface LogBookmarksPanelProps {
   bookmarks: LogBookmarkItem[];
+  /** LOG-12: optimistic-update failure notice, shown instead of silent divergence. */
+  notice?: string | null;
   onJumpToLine: (lineNumber: number) => void;
   onStepBookmark: (delta: number) => void;
   onUpdateNote?: (lineNumber: number, note: string) => void;
@@ -26,6 +28,7 @@ interface LogBookmarksPanelProps {
 
 export function LogBookmarksPanel({
   bookmarks,
+  notice,
   onJumpToLine,
   onStepBookmark,
   onUpdateNote,
@@ -98,6 +101,16 @@ export function LogBookmarksPanel({
           </button>
         </div>
       </div>
+
+      {notice && (
+        <div
+          role="alert"
+          data-testid="bookmarks-notice"
+          className="border-b border-[var(--ov-border)] px-3 py-1.5 text-[11px] text-[var(--ov-log-error)]"
+        >
+          {notice}
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {sorted.length === 0 ? (

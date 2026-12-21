@@ -3194,6 +3194,7 @@ export function TextViewer({
         {bookmarkSuite.bookmarksOpen && (
           <LogBookmarksPanel
             bookmarks={bookmarkSuite.bookmarks}
+            notice={bookmarkSuite.bookmarkNotice}
             onJumpToLine={(lineNum) => {
               searchFilter.clearFilterViewState();
               needsScrollSyncRef.current = true;

@@ -309,6 +309,7 @@
     "bookmarks_toggle": "ブックマーク",
     "bookmarks_title": "ブックマーク",
     "bookmarks_empty": "行の星印または F2 キーで追加",
+    "bookmark_save_failed": "ブックマークの保存に失敗しました。変更は取り消されました",
     "bookmarks_prev": "前",
     "bookmarks_next": "次",
     "bookmarks_clear": "クリア",
