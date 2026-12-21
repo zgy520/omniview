@@ -151,7 +151,8 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     fireEvent.click(screen.getByTestId('histogram-toggle-btn'));
     const histPanel = await screen.findByTestId('log-histogram-panel');
     const bar0 = await within(histPanel).findByTestId('histogram-bar-0');
-    fireEvent.click(bar0);
+    // LOG-11: plain click jumps to the bucket; Shift+click selects its range.
+    fireEvent.click(bar0, { shiftKey: true });
 
     await waitFor(() => {
       expect(filterApplySpy).toHaveBeenCalledWith(

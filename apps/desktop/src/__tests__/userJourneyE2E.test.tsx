@@ -303,7 +303,7 @@ describe('E2E User Journeys across all log & viewer controls', () => {
 
     fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
     fireEvent.click(screen.getByTestId('histogram-toggle-btn'));
-    fireEvent.click(await screen.findByTestId('histogram-bar-0'));
+    fireEvent.click(await screen.findByTestId('histogram-bar-0'), { shiftKey: true }); // LOG-11: Shift+click selects range, plain click jumps
     await waitFor(() => {
       expect(filterSpy).toHaveBeenLastCalledWith(
         e2eLogTab.doc_id,

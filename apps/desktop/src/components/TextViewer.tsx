@@ -423,6 +423,7 @@ export function TextViewer({
     clearFilterViewState: () => {},
     cancelPendingSearchTimers: () => {},
     jumpToLine: () => {},
+    jumpFilterToAnchor: () => {},
     applyTimeRangeFilter: () => {},
     openFilterWithTimeRange: () => {},
   });
@@ -472,8 +473,65 @@ export function TextViewer({
   });
 
   function toggleTail() {
-    if (!tail.tailEnabled && (searchFilter.logWindow || searchFilter.trace)) searchFilter.closeSearchBarAndReset();
+    if (!tail.tailEnabled && (searchFilter.logWindow || searchFilter.trace)) {
+      roundTripRef.current = null;
+      searchFilter.closeSearchBarAndReset();
+    }
     tail.handleToggleTail();
+  }
+
+  // LOG-11: trace / log-window round trips save the search state, anchor,
+  // inspector drawer and Tail paused/following state, and restore them all
+  // on return instead of resetting to the top with Tail off.
+  const roundTripRef = useRef<{
+    kind: 'trace' | 'window';
+    snapshot: ReturnType<typeof searchFilter.captureSearchSnapshot>;
+    anchorLine: number;
+    tailEnabled: boolean;
+    tailPaused: boolean;
+    inspectedLine: TextLineSlice | null;
+    timeRange: { startMs: number; endMs: number } | null;
+  } | null>(null);
+  useEffect(() => {
+    roundTripRef.current = null;
+  }, [tab.doc_id]);
+
+  function captureRoundTrip(kind: 'trace' | 'window') {
+    roundTripRef.current = {
+      kind,
+      snapshot: searchFilter.captureSearchSnapshot(timeline.selectedTimeRange),
+      anchorLine: searchFilter.anchorNow(),
+      tailEnabled: tail.tailEnabled,
+      tailPaused: tail.tailPaused,
+      inspectedLine,
+      timeRange: timeline.selectedTimeRange,
+    };
+  }
+
+  function restoreRoundTrip(kind: 'trace' | 'window'): boolean {
+    const saved = roundTripRef.current;
+    if (!saved || saved.kind !== kind) return false;
+    roundTripRef.current = null;
+    searchFilter.restoreSearchSnapshot(saved.snapshot, saved.anchorLine);
+    if (saved.timeRange) timeline.setSelectedTimeRange(saved.timeRange);
+    else timeline.clearTimelineSelection();
+    setInspectedLine(saved.inspectedLine);
+    tail.restoreTailState(saved.tailEnabled, saved.tailPaused);
+    if (!saved.snapshot.params.searchOpen && !saved.snapshot.trace && !saved.snapshot.logWindow) {
+      jumpToLine(saved.anchorLine);
+    }
+    return true;
+  }
+
+  function handleLogWindow(scope: Parameters<typeof searchFilter.applyLogWindow>[0]) {
+    if (scope) {
+      // Switching between windows keeps the original pre-window snapshot.
+      if (!searchFilter.logWindow) captureRoundTrip('window');
+      if (tail.tailEnabled) tail.handleToggleTail();
+      searchFilter.applyLogWindow(scope);
+      return;
+    }
+    if (!restoreRoundTrip('window')) searchFilter.applyLogWindow(null);
   }
 
   const bookmarkActionsRef = useRef<TextBookmarksActions>({
@@ -827,6 +885,7 @@ export function TextViewer({
     clearFilterViewState: searchFilter.clearFilterViewState,
     cancelPendingSearchTimers: searchFilter.cancelPendingSearchTimers,
     jumpToLine,
+    jumpFilterToAnchor: (lineNum) => void searchFilter.jumpFilterToAnchor(lineNum),
     applyTimeRangeFilter: (range) => {
       if (searchFilter.searchMode === 'filter') {
         void searchFilter.runSearchOrFilter({
@@ -2571,8 +2630,7 @@ export function TextViewer({
     onLogWindow: (scope) => {
       progress.accept();
       pendingLogEnd.current = null;
-      if (tail.tailEnabled) tail.handleToggleTail();
-      searchFilter.applyLogWindow(scope);
+      handleLogWindow(scope);
     },
     onToggleTail: () => { progress.accept(); toggleTail(); },
     onToggleToolsMenu: () => setToolsMenuOpen((open) => !open),
@@ -2690,6 +2748,7 @@ export function TextViewer({
           inSource={searchFilter.searchMode === 'find'}
           onResume={searchFilter.handleSelectFilterMode}
           onReturn={() => {
+            if (restoreRoundTrip('trace')) return;
             const origin = searchFilter.trace?.sourceLine;
             searchFilter.closeSearchBarAndReset();
             if (origin !== undefined) jumpToLine(origin);
@@ -2699,7 +2758,7 @@ export function TextViewer({
       {searchFilter.logWindow && searchFilter.searchMode === 'filter' && (
         <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs">
           <button type="button" className="ov-btn-ghost min-w-0 truncate" data-testid="log-window-active"
-            onClick={() => searchFilter.applyLogWindow(null)}>
+            onClick={() => handleLogWindow(null)}>
             {t(`text_viewer.${searchFilter.logWindow.key}`, {
               count: searchFilter.logWindow.lines ?? searchFilter.logWindow.minutes,
             })} ×
@@ -3119,6 +3178,7 @@ export function TextViewer({
                 onClose={() => setInspectedLine(null)}
                 onTrace={(selection) => {
                   pendingLogEnd.current = null;
+                  captureRoundTrip('trace');
                   if (tail.tailEnabled) tail.handleToggleTail();
                   setInspectedLine(null);
                   searchFilter.startTrace(selection);
@@ -3186,6 +3246,7 @@ export function TextViewer({
         caseSensitive={searchFilter.caseSensitive}
         useRegex={searchFilter.useRegex}
         onJumpLine={(lineNumber, firstHitIndex) => {
+          searchFilter.markFindRevealed();
           searchFilter.setActiveHitIdx(firstHitIndex);
           const hit = searchFilter.searchHits[firstHitIndex];
           searchFilter.jumpAndRevealSearchLine(

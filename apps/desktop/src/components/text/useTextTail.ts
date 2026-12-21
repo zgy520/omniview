@@ -99,6 +99,16 @@ export function useTextTail({
     setTailNotice(null);
   }
 
+  // LOG-11: restore a saved Tail state after a trace/window round trip
+  // without jumping to the end or silently resuming a paused follow.
+  function restoreTailState(enabled: boolean, paused: boolean) {
+    pollErrorActiveRef.current = false;
+    setTailEnabled(enabled);
+    setTailPaused(enabled && paused);
+    resetCounts();
+    setTailNotice(null);
+  }
+
   function handleToggleTail() {
     const next = !tailEnabled;
     pollErrorActiveRef.current = false;
@@ -256,6 +266,7 @@ export function useTextTail({
     tailNotice,
     setTailNotice,
     resetTailForDocSwitch,
+    restoreTailState,
     handleToggleTail,
     handleResumeTail,
   };

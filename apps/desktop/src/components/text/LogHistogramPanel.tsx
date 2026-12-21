@@ -113,7 +113,13 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
       justBrushedRef.current = false;
       return;
     }
-    onSelectBucket(bucket, e.shiftKey);
+    // LOG-11: a plain click jumps to the bucket's first line; Shift+click
+    // extends the selected range and dragging brushes a range filter.
+    if (e.shiftKey || !onJumpToBucket) {
+      onSelectBucket(bucket, e.shiftKey);
+    } else {
+      onJumpToBucket(bucket);
+    }
   }
 
   const peakErrIdx = histogram?.peak_error_bucket_idx ?? null;

@@ -30,6 +30,7 @@ export interface TextTimelineActions {
   cancelPendingSearchTimers: () => void;
   jumpToLine: (lineNum: number) => void;
   applyTimeRangeFilter: (range: TextTimeRange | null) => void;
+  jumpFilterToAnchor: (lineNum: number) => void;
   openFilterWithTimeRange: (range: TextTimeRange) => void;
 }
 
@@ -242,12 +243,14 @@ export function useTextTimeline({
     (bucket: TimeHistogramBucket) => {
       setViewMode('source');
       if (isFilterActive) {
-        applyHistogramTimeRange({ startMs: bucket.start_ms, endMs: bucket.end_ms });
+        // LOG-11: jump within the current results to the bucket's first
+        // line instead of replacing the filter with a time range.
+        actionsRef.current.jumpFilterToAnchor(bucket.start_line);
         return;
       }
       actionsRef.current.jumpToLine(bucket.start_line);
     },
-    [actionsRef, applyHistogramTimeRange, isFilterActive, setViewMode],
+    [actionsRef, isFilterActive, setViewMode],
   );
 
   const handleZoomInHistogram = useCallback((range: TextTimeRange) => {
@@ -303,6 +306,7 @@ export function useTextTimeline({
     histogramLoading,
     histogramZoomStack,
     selectedTimeRange,
+    setSelectedTimeRange,
     resetTimelineForDocSwitch,
     clearTimelineSelection,
     handleMinimapJumpRatio,
