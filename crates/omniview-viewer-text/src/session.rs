@@ -1752,34 +1752,72 @@ impl TextViewerSession {
         };
 
         if kind == TailPollKind::Unchanged {
-            // The file did not change, but a large index may still be catching up
-            // (encoding switch / rotation): advance one bounded segment and
-            // report newly indexed lines as appended so the UI keeps moving.
-            if let Some(large) = self.large_storage() {
-                let (old_total, complete, _) = large.snapshot_stats();
-                if !complete {
-                    let (total, _) = large.advance_index_bounded(TAIL_ADVANCE_BYTES, None)?;
-                    if total > old_total {
-                        // Index progress is not another file mutation. Restarting
-                        // the active filter here would starve a pending rescan.
-                        let info = self.info();
-                        return Ok(TextTailPollResponse {
-                            kind: TailPollKind::Appended,
-                            total_lines: info.total_lines,
-                            added_lines: total - old_total,
-                            file_size: info.file_size,
-                            filtered_total_lines: self.current_filtered_total(),
-                            indexing_complete: info.indexing_complete,
-                        });
-                    }
-                }
-            }
+            // Index catch-up is background work (rescheduled by the invoke
+            // layer when indexing is incomplete); a poll never synchronously
+            // scans a bounded segment just to report progress.
             return Ok(self.unchanged_tail_response());
+        }
+
+        let previous = self.info();
+
+        // Pure append to a large file: adopt in place, keeping checkpoints,
+        // cached chunks and filter state. Advance the index only by the
+        // appended segment (capped), never by a fixed 16 MiB window; the
+        // background job covers any remainder. Any verification doubt falls
+        // through to the full-reset candidate path below as a rotation.
+        if kind == TailPollKind::Appended
+            && new_stat.size_bytes > prev_size
+            && new_stat.size_bytes >= SMALL_FILE_THRESHOLD
+        {
+            if let Some(large) = self.large_storage() {
+                let scanned_before = large.snapshot_progress().2;
+                if large.adopt_append(new_stat.size_bytes).is_ok() {
+                    let budget = new_stat
+                        .size_bytes
+                        .saturating_sub(scanned_before)
+                        .min(TAIL_ADVANCE_BYTES);
+                    // A further append during advancement leaves the index
+                    // incomplete for the background job; it is not a poll
+                    // failure and must not discard the adopted prefix.
+                    let _ = large.advance_index_bounded(budget, None);
+                    let observation = self
+                        .verified_tail_observation(new_stat, &current_identity)
+                        .ok()
+                        .flatten();
+                    {
+                        let _storage =
+                            self.storage.write().unwrap_or_else(|p| p.into_inner());
+                        self.content_appended(prev_size);
+                        *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) =
+                            Some(new_stat);
+                        *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) =
+                            current_identity;
+                        *self
+                            .adopted_observation
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner()) = observation;
+                    }
+                    if let Some(ext) = &self.insights {
+                        ext.on_tail_appended(self, previous.total_lines)?;
+                    }
+                    let info = self.info();
+                    return Ok(TextTailPollResponse {
+                        kind,
+                        total_lines: info.total_lines,
+                        added_lines: info
+                            .total_lines
+                            .saturating_sub(previous.total_lines),
+                        file_size: info.file_size,
+                        filtered_total_lines: self.current_filtered_total(),
+                        indexing_complete: info.indexing_complete,
+                    });
+                }
+                kind = TailPollKind::Rotated;
+            }
         }
 
         // Prepare the entire candidate before touching the active view. Equal
         // tail bytes do not prove that the preceding lines still match.
-        let previous = self.info();
         let candidate = if new_stat.size_bytes < SMALL_FILE_THRESHOLD {
             let (reader, opened) = self
                 .handle
@@ -3327,6 +3365,79 @@ mod tests {
 
         drop(session);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn large_tail_append_is_incremental_and_middle_rewrite_rotates() {
+        use std::io::{Seek, SeekFrom, Write as _};
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_large_tail_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("large.log");
+        let row = b"2026-12-21T10:00:00Z INFO heartbeat 012345678901234567890123456789\n";
+        fs::write(&path, row.repeat(100_000)).unwrap();
+        let uri = ResourceUri::parse(&format!(
+            "file:///{}",
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        ))
+        .unwrap();
+        let session = TextViewerSession::open(
+            Arc::new(DynamicFileHandle {
+                uri,
+                path: path.clone(),
+            }),
+            "log",
+        )
+        .expect("session");
+        let (total, complete) = session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+        assert!(complete && total == 100_000);
+        let generation = session.large_storage().unwrap().index_generation();
+
+        // Repeated pure appends keep the index and report exact added lines.
+        for n in 1..=3u64 {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(f, "2026-12-21T10:00:0{n}Z ERROR appended-{n}").unwrap();
+            drop(f);
+            let poll = session.poll_tail().unwrap();
+            assert_eq!(poll.kind, TailPollKind::Appended);
+            assert_eq!(poll.total_lines, 100_000 + n);
+            assert_eq!(poll.added_lines, 1);
+            assert!(poll.indexing_complete);
+            assert_eq!(
+                session.large_storage().unwrap().index_generation(),
+                generation,
+                "pure append must not restart the index"
+            );
+        }
+        let tail = session.read_viewport(100_002, 1, 0, 256).unwrap();
+        assert!(tail.lines[0].text.contains("appended-3"));
+
+        // Growth that also rewrites the sampled middle is a rotation, never
+        // a silent incremental adoption of mixed content.
+        let size = fs::metadata(&path).unwrap().len();
+        let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(size / 2)).unwrap();
+        f.write_all(b"REWRITTEN-MIDDLE").unwrap();
+        drop(f);
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(f, "2026-12-21T10:00:09Z ERROR after-rewrite").unwrap();
+        drop(f);
+        let poll = session.poll_tail().unwrap();
+        assert_eq!(poll.kind, TailPollKind::Rotated);
+
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

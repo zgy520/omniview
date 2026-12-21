@@ -264,6 +264,13 @@ impl ChunkLruCache {
         self.map.clear();
         self.order.clear();
     }
+
+    fn remove(&mut self, chunk_idx: u64) {
+        self.map.remove(&chunk_idx);
+        if let Some(pos) = self.order.iter().position(|&k| k == chunk_idx) {
+            self.order.remove(pos);
+        }
+    }
 }
 
 pub struct SmallTextStorage {
@@ -599,6 +606,11 @@ pub struct LargeTextStorage {
     index: Mutex<SparseIndexState>,
     baseline: Mutex<SourceBaseline>,
     tail_snapshot: Mutex<Option<(u64, Vec<u8>)>>,
+    /// Bounded samples of the adopted prefix (head/quarters/tail). An append
+    /// candidate must reproduce every sample at the same offset before the
+    /// existing checkpoints and chunk cache may be reused; a rewrite that
+    /// touches any sampled window falls back to a full reset.
+    prefix_samples: Mutex<Vec<(u64, Vec<u8>)>>,
     content_epoch: AtomicU64,
 }
 
@@ -623,6 +635,7 @@ impl LargeTextStorage {
             }),
             baseline: Mutex::new(SourceBaseline::Unverified),
             tail_snapshot: Mutex::new(None),
+            prefix_samples: Mutex::new(Vec::new()),
             content_epoch: AtomicU64::new(0),
         };
         storage.capture_source_baseline(file_size);
@@ -635,6 +648,7 @@ impl LargeTextStorage {
         match self.handle.open_seekable_reader_observed(&cancel) {
             Ok((mut reader, obs)) => {
                 let tail = read_tail_from_reader(reader.as_mut(), size);
+                let samples = Self::capture_prefix_samples(reader.as_mut(), size);
                 let size_mismatch = obs.object_identity.is_some()
                     && obs.size_bytes.is_some_and(|observed| observed != size);
                 let baseline = if observation_is_unsupported_snapshot(&obs) {
@@ -648,6 +662,8 @@ impl LargeTextStorage {
                 *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = baseline;
                 *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) =
                     if verified { tail } else { None };
+                *self.prefix_samples.lock().unwrap_or_else(|p| p.into_inner()) =
+                    if verified { samples } else { Vec::new() };
             }
             Err(_) => {
                 // Never leave a previous (or empty) baseline authorizing
@@ -655,6 +671,10 @@ impl LargeTextStorage {
                 *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) =
                     SourceBaseline::Unverified;
                 *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                self.prefix_samples
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clear();
             }
         }
     }
@@ -683,11 +703,86 @@ impl LargeTextStorage {
         verify_observation_matches_baseline(&baseline, &current)
     }
 
-    /// Verify an append candidate is the same object as the baseline (not a
-    /// rename-over with a matching tail) and adopt its observation as the new
-    /// baseline. Weak-evidence live sources cannot prove append continuity
-    /// and fail closed; the caller treats that as rotation.
-    fn adopt_append_baseline(&self, new_size: u64) -> Result<(), AppError> {
+    /// Bounded prefix samples: head, quarter points and the old tail window.
+    /// Total read is at most 5 x 4 KiB regardless of file size.
+    fn capture_prefix_samples(
+        reader: &mut dyn ReadSeek,
+        size: u64,
+    ) -> Vec<(u64, Vec<u8>)> {
+        const SAMPLE_BYTES: u64 = 4096;
+        if size == 0 {
+            return Vec::new();
+        }
+        let mut offsets = vec![
+            0,
+            size / 4,
+            size / 2,
+            size.saturating_mul(3) / 4,
+            size.saturating_sub(SAMPLE_BYTES),
+        ];
+        offsets.sort_unstable();
+        offsets.dedup();
+        let mut samples = Vec::new();
+        for offset in offsets {
+            let len = SAMPLE_BYTES.min(size - offset) as usize;
+            if len == 0 {
+                continue;
+            }
+            let mut buf = vec![0u8; len];
+            if reader.seek(SeekFrom::Start(offset)).is_err()
+                || reader.read_exact(&mut buf).is_err()
+            {
+                return Vec::new();
+            }
+            samples.push((offset, buf));
+        }
+        samples
+    }
+
+    fn verify_prefix_samples(&self, reader: &mut dyn ReadSeek) -> Result<(), AppError> {
+        let samples = self
+            .prefix_samples
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if samples.is_empty() && self.file_size() > 0 {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+        for (offset, expected) in &samples {
+            let mut actual = vec![0u8; expected.len()];
+            reader
+                .seek(SeekFrom::Start(*offset))
+                .map_err(|e| AppError::internal(format!("append sample seek: {e}")))?;
+            reader
+                .read_exact(&mut actual)
+                .map_err(|_| AppError::resource_status_error("source_changed", true))?;
+            if actual != *expected {
+                return Err(AppError::resource_status_error("source_changed", true));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn index_generation(&self) -> u64 {
+        self.index
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .generation
+    }
+
+    /// Adopt a pure append in place: verify the candidate is the same object
+    /// with an unchanged sampled prefix, then extend the adopted size while
+    /// keeping checkpoints, cached chunks and index progress. Any doubt
+    /// (identity/created change, sampled prefix rewrite, weak evidence)
+    /// fails closed; the caller falls back to a full reset. The index is
+    /// marked incomplete until background/bounded advancement reaches the
+    /// new EOF, so callers keep serving the old snapshot meanwhile.
+    pub(crate) fn adopt_append(&self, new_size: u64) -> Result<(), AppError> {
+        let old_size = self.file_size();
+        if new_size <= old_size {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+        let ended_with_newline = self.old_eof_ended_with_newline(old_size);
         let baseline = {
             let guard = self.baseline.lock().unwrap_or_else(|p| p.into_inner());
             match &*guard {
@@ -699,7 +794,15 @@ impl LargeTextStorage {
             }
         };
         let Some(base) = baseline else {
+            // Snapshot handles serve independent bytes; still verify the
+            // sampled prefix before extending, then recapture.
+            let (mut reader, _obs) = self
+                .handle
+                .open_seekable_reader_observed(&CancelToken::new())?;
+            self.verify_prefix_samples(reader.as_mut())?;
+            drop(reader);
             self.capture_source_baseline(new_size);
+            self.finish_adopt_append(old_size, new_size, ended_with_newline);
             return Ok(());
         };
         let (mut reader, obs) = self
@@ -725,33 +828,74 @@ impl LargeTextStorage {
         {
             return Err(AppError::resource_status_error("source_changed", true));
         }
-        // The old tail must still be present in this same opened object;
-        // growth plus a rewritten prefix is rotation, not append.
-        let old_size = self.file_size();
-        if old_size > 0 {
-            let check_len = old_size.min(64);
-            if let Some(expected) =
-                self.read_cached_tail(old_size - check_len, check_len as usize)?
-            {
-                use std::io::Seek;
-                reader
-                    .seek(SeekFrom::Start(old_size - check_len))
-                    .map_err(|e| AppError::internal(format!("append tail seek: {e}")))?;
-                let mut actual = vec![0u8; check_len as usize];
-                reader
-                    .read_exact(&mut actual)
-                    .map_err(|_| AppError::resource_status_error("source_changed", true))?;
-                if actual != expected {
-                    return Err(AppError::resource_status_error("source_changed", true));
-                }
-            } else {
-                return Err(AppError::resource_status_error("source_changed", true));
-            }
-        }
+        // Growth plus a rewritten sampled prefix is rotation, not append.
+        self.verify_prefix_samples(reader.as_mut())?;
         let tail = read_tail_from_reader(reader.as_mut(), new_size);
+        let samples = Self::capture_prefix_samples(reader.as_mut(), new_size);
+        if samples.is_empty() {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
         *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = SourceBaseline::Guarded(obs);
         *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = tail;
+        *self.prefix_samples.lock().unwrap_or_else(|p| p.into_inner()) = samples;
+        self.finish_adopt_append(old_size, new_size, ended_with_newline);
         Ok(())
+    }
+
+    fn old_eof_ended_with_newline(&self, old_size: u64) -> bool {
+        if old_size == 0 {
+            return false;
+        }
+        let encoding = self
+            .index
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .encoding
+            .clone();
+        let want = old_size.min(2) as usize;
+        let Ok(Some(tail)) = self.read_cached_tail(old_size - want as u64, want) else {
+            return false;
+        };
+        match NewlineMode::from_encoding(&encoding) {
+            NewlineMode::Utf16Le => tail == [0x0a, 0x00],
+            NewlineMode::Utf16Be => tail == [0x00, 0x0a],
+            _ => tail.last() == Some(&b'\n') || tail.last() == Some(&b'\r'),
+        }
+    }
+
+    fn finish_adopt_append(&self, old_size: u64, new_size: u64, ended_with_newline: bool) {
+        // The chunk holding the old EOF may be cached truncated at the old
+        // size; drop it so reads past the old EOF see the appended bytes.
+        // All earlier chunks are prefix-stable and stay cached.
+        if old_size % (CHUNK_SIZE as u64) != 0 {
+            self.cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(old_size / (CHUNK_SIZE as u64));
+        }
+        self.file_size.store(new_size, Ordering::Release);
+        // Decoder boundary points are prefix-derived; keep the existing
+        // conservative invalidation on any content change.
+        self.gb_boundaries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate();
+        let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
+        // total_lines counts a line when its start is known; the newline at
+        // the old EOF was terminal and uncounted. Once bytes exist past it,
+        // it starts a new line. (When scanned_bytes < old_size the advance
+        // scan crosses that newline itself and counts it there.)
+        if ended_with_newline && guard.scanned_bytes == old_size && old_size > 0 {
+            guard.total_lines += 1;
+            let line_index = guard.total_lines - 1;
+            let (last_line, last_off) = *guard.checkpoints.last().unwrap_or(&(0, 0));
+            if line_index - last_line >= SPARSE_STRIDE as u64
+                || old_size - last_off >= CHECKPOINT_MAX_BYTES
+            {
+                guard.checkpoints.push((line_index, old_size));
+            }
+        }
+        guard.complete = guard.scanned_bytes >= new_size;
     }
 
     /// Opens a seekable reader and verifies its source observation matches the adopted baseline.
@@ -1035,10 +1179,9 @@ impl LargeTextStorage {
             return Ok((0, complete));
         }
         let old_total = self.snapshot_stats().0;
-        self.adopt_append_baseline(new_size)?;
-        // A matching tail rules out some rotations but cannot authorize reuse
-        // of old checkpoints or cached chunks after a prefix rewrite.
-        self.restart_index(new_size);
+        // Pure append keeps checkpoints/cache; a sampled-prefix rewrite or
+        // identity change fails closed for the caller to reset.
+        self.adopt_append(new_size)?;
         let (total, complete) = self.advance_index_bounded(max_bytes, None)?;
         Ok((total.saturating_sub(old_total), complete))
     }
