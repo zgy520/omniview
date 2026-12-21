@@ -415,13 +415,17 @@ impl PatternMatcher {
         }
     }
 
-    pub fn find_all_byte_ranges(
+    /// Enumerates at most `limit` ranges; flag reports one more match
+    /// beyond the limit (LOG-13 quota at enumeration time).
+    pub fn find_all_byte_ranges_limited(
         &self,
         text: &str,
         text_lower: Option<&FoldedText>,
         case_sensitive: bool,
-    ) -> Vec<(usize, usize)> {
+        limit: usize,
+    ) -> (Vec<(usize, usize)>, bool) {
         let mut ranges = Vec::new();
+        let mut overflow = false;
         match self {
             Self::None | Self::JsonField(..) | Self::LogfmtField(..) | Self::Correlation(..) => {}
             Self::Literal {
@@ -435,6 +439,10 @@ impl PatternMatcher {
                             let Some(pos) = f.find(&bytes[from..]) else {
                                 break;
                             };
+                            if ranges.len() >= limit {
+                                overflow = true;
+                                break;
+                            }
                             let start = from + pos;
                             let end = start + raw.len();
                             ranges.push((start, end));
@@ -443,6 +451,10 @@ impl PatternMatcher {
                     } else {
                         let mut from = 0;
                         while let Some(pos) = text[from..].find(raw.as_str()) {
+                            if ranges.len() >= limit {
+                                overflow = true;
+                                break;
+                            }
                             let start = from + pos;
                             let end = start + raw.len();
                             ranges.push((start, end));
@@ -459,21 +471,27 @@ impl PatternMatcher {
                         from = end.max(start + 1);
                     }
                 } else {
-                    match text_lower {
-                        Some(folded) => ranges.extend(folded.find_ranges(lower)),
-                        None => ranges.extend(FoldedText::new(text).find_ranges(lower)),
-                    }
+                    let (found, over) = match text_lower {
+                        Some(folded) => folded.find_ranges_limited(lower, limit),
+                        None => FoldedText::new(text).find_ranges_limited(lower, limit),
+                    };
+                    ranges = found;
+                    overflow = over;
                 }
             }
             Self::Regex(re) => {
                 for m in re.find_iter(text) {
                     if m.end() > m.start() {
+                        if ranges.len() >= limit {
+                            overflow = true;
+                            break;
+                        }
                         ranges.push((m.start(), m.end()));
                     }
                 }
             }
         }
-        ranges
+        (ranges, overflow)
     }
 }
 
@@ -830,13 +848,13 @@ impl CompiledFilter {
         (non_level_ok && self.allows_level(level), level)
     }
 
-    pub fn find_line_hits(&self, line: &str) -> Vec<(usize, usize)> {
+    pub fn find_line_hits_limited(&self, line: &str, limit: usize) -> (Vec<(usize, usize)>, bool) {
         if self.includes.is_empty() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let (matched, _) = self.matches_non_level_criteria(line);
         if !matched {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let needs_lower = !self.case_sensitive
             && self
@@ -849,22 +867,38 @@ impl CompiledFilter {
             None
         };
         let mut ranges = Vec::new();
+        let mut overflow = false;
         for inc in &self.includes {
-            ranges.extend(inc.find_all_byte_ranges(line, lower.as_ref(), self.case_sensitive));
+            let (found, over) = inc.find_all_byte_ranges_limited(
+                line,
+                lower.as_ref(),
+                self.case_sensitive,
+                limit.saturating_add(1),
+            );
+            ranges.extend(found);
+            overflow = overflow || over;
         }
         if ranges.len() > 1 {
             ranges.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
-            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len().min(limit));
             let mut tail = 0usize;
             for (start, end) in ranges {
                 if start >= tail && end > start {
+                    if merged.len() >= limit {
+                        overflow = true;
+                        break;
+                    }
                     merged.push((start, end));
                     tail = end;
                 }
             }
-            return merged;
+            return (merged, overflow);
         }
-        ranges
+        if ranges.len() > limit {
+            ranges.truncate(limit);
+            overflow = true;
+        }
+        (ranges, overflow)
     }
 }
 
@@ -1444,7 +1478,10 @@ pub fn scan_filter_small_with_state(
                         last_line_attached_stack = true;
                     }
                 } else {
+                    // Cap reached and one more match exists: stop scanning
+                    // instead of walking the rest of the file (LOG-13).
                     truncated = true;
+                    break;
                 }
             }
         }
@@ -1464,7 +1501,7 @@ pub fn scan_filter_small_with_state(
             last_counted_level,
             next_byte_offset: raw_bytes.len() as u64,
             next_line_number: total_lines,
-            reached_eof: true,
+            reached_eof: !truncated,
         };
     }
 
@@ -1507,6 +1544,9 @@ pub fn scan_filter_small_with_state(
             }
         }
         line_num += 1;
+        if truncated {
+            break;
+        }
         match next_nl {
             Some(nl_idx) if nl_idx + 1 < raw_bytes.len() => pos = nl_idx + 1,
             _ => break,
@@ -1529,7 +1569,7 @@ pub fn scan_filter_small_with_state(
         last_counted_level,
         next_byte_offset: raw_bytes.len() as u64,
         next_line_number: line_num,
-        reached_eof: true,
+        reached_eof: !truncated,
     }
 }
 
@@ -1724,6 +1764,12 @@ pub fn scan_filter_large_chunked(
             }
         }
 
+        if truncated {
+            // Match cap overflowed: stop instead of scanning to EOF.
+            budget_stopped = true;
+            stopped_next_offset = seg.next_offset;
+            return Ok(ControlFlow::Break(()));
+        }
         if seg.is_last
             && (req.budget.max_matches.is_some_and(|m| matched.len() >= m)
                 || req
@@ -1820,6 +1866,26 @@ mod tests {
         ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
             Ok(Box::new(Cursor::new(self.bytes.clone())))
         }
+    }
+
+    #[test]
+    fn filter_cap_overflow_stops_scanning() {
+        // LOG-13: reaching MAX_FILTER_MATCHES used to keep scanning to EOF.
+        let mut raw = Vec::new();
+        for _ in 0..(MAX_FILTER_MATCHES + 5_000) {
+            raw.extend_from_slice(b"ERROR x\n");
+        }
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include: "ERROR".into(),
+            case_sensitive: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let out = scan_filter_small(&raw, "UTF-8", &compiled, &CancelToken::new());
+        assert_eq!(out.matched_lines.len(), MAX_FILTER_MATCHES);
+        assert!(out.truncated);
+        assert!(!out.reached_eof);
+        assert_eq!(out.scanned_lines, MAX_FILTER_MATCHES as u64 + 1);
     }
 
     #[test]
@@ -2003,7 +2069,7 @@ mod tests {
         let line = "İstanbul TARGET straße ΟΣ";
         let (ok, _) = compiled.line_matches(line);
         assert!(ok);
-        let hits = compiled.find_line_hits(line);
+        let hits = compiled.find_line_hits_limited(line, usize::MAX).0;
         assert_eq!(hits.len(), 1);
         assert_eq!(&line[hits[0].0..hits[0].1], "TARGET");
         let sharp = CompiledFilter::compile(&TextFilterQuery {
@@ -2013,7 +2079,7 @@ mod tests {
         })
         .unwrap();
         assert!(sharp.line_matches(line).0);
-        let hits = sharp.find_line_hits(line);
+        let hits = sharp.find_line_hits_limited(line, usize::MAX).0;
         assert_eq!(&line[hits[0].0..hits[0].1], "straße");
     }
 

@@ -716,7 +716,12 @@ pub fn search_small_buffer(
             if had_errors {
                 outcome.partial = true;
             }
-            let hits = compiled.find_line_hits(clean.as_ref());
+            let remaining = MAX_SEARCH_HITS.saturating_sub(outcome.total_hits);
+            let (hits, hits_overflow) =
+                compiled.find_line_hits_limited(clean.as_ref(), remaining.saturating_add(1));
+            if hits_overflow {
+                outcome.truncated = true;
+            }
             let anchors = anchors_for_hits(
                 $raw_line,
                 &hits,
@@ -1017,8 +1022,24 @@ fn scan_shard_streaming(
         }
 
         if immediate_emit || !seen_exclude {
-            let seg_hits =
-                compiled.eval_segment(seg.text.as_ref(), &mut seen_includes, &mut seen_exclude);
+            let quota = if immediate_emit {
+                max_hits.saturating_sub(out.hits.len())
+            } else {
+                max_hits.saturating_sub(out.hits.len() + pending_line_hits.len())
+            };
+            let dup_span = last_emitted_line_end.saturating_sub(seg.line_utf8_offset);
+            let (seg_hits, seg_overflow) = compiled.eval_segment_limited(
+                seg.text.as_ref(),
+                &mut seen_includes,
+                &mut seen_exclude,
+                quota.saturating_add(1).saturating_add(dup_span),
+            );
+            if seg_overflow {
+                pending_overflowed = true;
+                if immediate_emit {
+                    out.truncated = true;
+                }
+            }
             if !seen_exclude || immediate_emit {
                 let mut fresh: Vec<(usize, usize)> = Vec::new();
                 for (start, end) in seg_hits {
@@ -1161,7 +1182,12 @@ fn scan_shard_utf8_fast(
         if had_errors {
             out.partial = true;
         }
-        let hits = compiled.find_line_hits(clean.as_ref());
+        let remaining = max_hits.saturating_sub(out.hits.len());
+        let (hits, hits_overflow) =
+            compiled.find_line_hits_limited(clean.as_ref(), remaining.saturating_add(1));
+        if hits_overflow {
+            out.truncated = true;
+        }
         if !hits.is_empty() {
             let anchors = anchors_for_hits(
                 trimmed,
@@ -1603,8 +1629,24 @@ fn search_large_sequential_compiled(
         }
 
         if immediate_emit || !seen_exclude {
-            let seg_hits =
-                compiled.eval_segment(seg.text.as_ref(), &mut seen_includes, &mut seen_exclude);
+            let quota = if immediate_emit {
+                MAX_SEARCH_HITS.saturating_sub(outcome.total_hits)
+            } else {
+                MAX_SEARCH_HITS.saturating_sub(outcome.total_hits + pending_line_hits.len())
+            };
+            let dup_span = last_emitted_line_end.saturating_sub(seg.line_utf8_offset);
+            let (seg_hits, seg_overflow) = compiled.eval_segment_limited(
+                seg.text.as_ref(),
+                &mut seen_includes,
+                &mut seen_exclude,
+                quota.saturating_add(1).saturating_add(dup_span),
+            );
+            if seg_overflow {
+                pending_overflowed = true;
+                if immediate_emit {
+                    outcome.truncated = true;
+                }
+            }
             if !seen_exclude || immediate_emit {
                 let mut fresh: Vec<(usize, usize)> = Vec::new();
                 for (start, end) in seg_hits {

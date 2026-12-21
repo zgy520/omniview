@@ -610,6 +610,14 @@ impl TextInsightsSession {
         Ok((summary, job))
     }
 
+    fn active_matched_len(&self, generation: u64) -> usize {
+        let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .as_ref()
+            .filter(|s| s.generation == generation)
+            .map_or(0, |s| s.matched_lines.len())
+    }
+
     /// Runs one bounded chunk of a progressive filter job; returns the job
     /// back when more chunks remain.
     pub fn step_progressive_filter_job(
@@ -638,7 +646,14 @@ impl TextInsightsSession {
                         start_line_number: job.next_line,
                         initial_stack_state: job.stack_state,
                         budget: FilterScanBudget {
-                            max_matches: None,
+                            // Remaining global quota + 1 overflow probe, so
+                            // a chunk stops at the cap instead of collecting
+                            // matches the merge would discard (LOG-13).
+                            max_matches: Some(
+                                MAX_FILTER_MATCHES
+                                    .saturating_sub(self.active_matched_len(job.generation))
+                                    .saturating_add(1),
+                            ),
                             max_bytes: Some(BG_STAGE_BATCH_BYTES),
                         },
                     },

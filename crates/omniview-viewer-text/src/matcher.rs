@@ -140,14 +140,25 @@ impl FoldedText {
         }
     }
 
-    /// All non-overlapping occurrences of `folded_pattern`, as original byte ranges.
-    pub fn find_ranges(&self, folded_pattern: &str) -> Vec<(usize, usize)> {
+    /// Non-overlapping occurrences of `folded_pattern`, as original byte
+    /// ranges, stopping once `limit` ranges are collected. The second return
+    /// value reports whether at least one more occurrence exists beyond the
+    /// limit, so callers can mark truncation without enumerating every hit
+    /// in a dense segment (LOG-13).
+    pub fn find_ranges_limited(
+        &self,
+        folded_pattern: &str,
+        limit: usize,
+    ) -> (Vec<(usize, usize)>, bool) {
         let mut ranges = Vec::new();
         if folded_pattern.is_empty() {
-            return ranges;
+            return (ranges, false);
         }
         let mut from = 0usize;
         while let Some(pos) = self.folded[from..].find(folded_pattern) {
+            if ranges.len() >= limit {
+                return (ranges, true);
+            }
             let start = from + pos;
             let end = start + folded_pattern.len();
             ranges.push((
@@ -156,7 +167,7 @@ impl FoldedText {
             ));
             from = end.max(start + 1);
         }
-        ranges
+        (ranges, false)
     }
 }
 
@@ -261,13 +272,18 @@ impl PatternMatcher {
             Self::Regex(re) => re.is_match(line),
         }
     }
-    fn find_all_byte_ranges(
+    /// Enumerates at most `limit` ranges; the flag reports one more match
+    /// beyond the limit. Quota lives here, at enumeration time, so a dense
+    /// segment cannot materialize millions of ranges before a cap check.
+    fn find_all_byte_ranges_limited(
         &self,
         text: &str,
         text_lower: Option<&FoldedText>,
         case_sensitive: bool,
-    ) -> Vec<(usize, usize)> {
+        limit: usize,
+    ) -> (Vec<(usize, usize)>, bool) {
         let mut ranges = Vec::new();
+        let mut overflow = false;
         match self {
             Self::None => {}
             Self::Literal {
@@ -281,6 +297,10 @@ impl PatternMatcher {
                             let Some(pos) = f.find(&bytes[from..]) else {
                                 break;
                             };
+                            if ranges.len() >= limit {
+                                overflow = true;
+                                break;
+                            }
                             let start = from + pos;
                             let end = start + raw.len();
                             ranges.push((start, end));
@@ -289,6 +309,10 @@ impl PatternMatcher {
                     } else {
                         let mut from = 0;
                         while let Some(pos) = text[from..].find(raw.as_str()) {
+                            if ranges.len() >= limit {
+                                overflow = true;
+                                break;
+                            }
                             let start = from + pos;
                             let end = start + raw.len();
                             ranges.push((start, end));
@@ -299,27 +323,37 @@ impl PatternMatcher {
                     let hay = text.to_ascii_lowercase();
                     let mut from = 0;
                     while let Some(pos) = hay[from..].find(lower.as_str()) {
+                        if ranges.len() >= limit {
+                            overflow = true;
+                            break;
+                        }
                         let start = from + pos;
                         let end = start + lower.len();
                         ranges.push((start, end));
                         from = end.max(start + 1);
                     }
                 } else {
-                    match text_lower {
-                        Some(folded) => ranges.extend(folded.find_ranges(lower)),
-                        None => ranges.extend(FoldedText::new(text).find_ranges(lower)),
-                    }
+                    let (found, over) = match text_lower {
+                        Some(folded) => folded.find_ranges_limited(lower, limit),
+                        None => FoldedText::new(text).find_ranges_limited(lower, limit),
+                    };
+                    ranges = found;
+                    overflow = over;
                 }
             }
             Self::Regex(re) => {
                 for m in re.find_iter(text) {
                     if m.end() > m.start() {
+                        if ranges.len() >= limit {
+                            overflow = true;
+                            break;
+                        }
                         ranges.push((m.start(), m.end()));
                     }
                 }
             }
         }
-        ranges
+        (ranges, overflow)
     }
 }
 
@@ -455,14 +489,48 @@ impl SearchMatcher {
         }
     }
 
-    /// Evaluates one streaming segment of a line: updates per-include and exclude flags and returns
-    /// sorted deduplicated include match byte offsets within `segment`.
-    pub fn eval_segment(
+    /// Sorts, deduplicates overlapping ranges, and caps at `limit`; the flag
+    /// reports ranges beyond the limit (including per-term overflow).
+    fn merge_ranges_limited(
+        mut ranges: Vec<(usize, usize)>,
+        overflow: bool,
+        limit: usize,
+    ) -> (Vec<(usize, usize)>, bool) {
+        if ranges.len() > 1 {
+            ranges.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len().min(limit));
+            let mut tail = 0usize;
+            let mut over = overflow;
+            for (start, end) in ranges {
+                if start >= tail && end > start {
+                    if merged.len() >= limit {
+                        over = true;
+                        break;
+                    }
+                    merged.push((start, end));
+                    tail = end;
+                }
+            }
+            return (merged, over);
+        }
+        if ranges.len() > limit {
+            ranges.truncate(limit);
+            return (ranges, true);
+        }
+        (ranges, overflow)
+    }
+
+    /// Evaluates one streaming segment of a line: updates per-include and
+    /// exclude flags and returns sorted deduplicated include match byte
+    /// offsets within `segment`, capped at `limit` ranges. The flag reports
+    /// at least one more match beyond the limit (LOG-13 quota).
+    pub fn eval_segment_limited(
         &self,
         segment: &str,
         seen_includes: &mut [bool],
         seen_exclude: &mut bool,
-    ) -> Vec<(usize, usize)> {
+        limit: usize,
+    ) -> (Vec<(usize, usize)>, bool) {
         let needs_lower = !self.case_sensitive
             && (self
                 .include_terms
@@ -481,28 +549,25 @@ impl SearchMatcher {
             *seen_exclude = true;
         }
         let mut ranges = Vec::new();
+        let mut overflow = false;
         for (idx, inc) in self.include_terms.iter().enumerate() {
-            let found = inc.find_all_byte_ranges(segment, lower.as_ref(), self.case_sensitive);
-            if !found.is_empty() {
+            // Each term enumerates at most limit+1 so seen-flags stay exact
+            // while total materialization stays quota-bounded.
+            let (found, over) = inc.find_all_byte_ranges_limited(
+                segment,
+                lower.as_ref(),
+                self.case_sensitive,
+                limit.saturating_add(1),
+            );
+            if !found.is_empty() || over {
                 if let Some(slot) = seen_includes.get_mut(idx) {
                     *slot = true;
                 }
                 ranges.extend(found);
+                overflow = overflow || over;
             }
         }
-        if ranges.len() > 1 {
-            ranges.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
-            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-            let mut tail = 0usize;
-            for (start, end) in ranges {
-                if start >= tail && end > start {
-                    merged.push((start, end));
-                    tail = end;
-                }
-            }
-            return merged;
-        }
-        ranges
+        Self::merge_ranges_limited(ranges, overflow, limit)
     }
 
     #[inline]
@@ -519,9 +584,11 @@ impl SearchMatcher {
         !self.exclude_terms.iter().any(|m| m.matches(line))
     }
 
-    pub fn find_line_hits(&self, line: &str) -> Vec<(usize, usize)> {
+    /// Line hits capped at `limit` ranges; the flag reports one more match
+    /// beyond the limit.
+    pub fn find_line_hits_limited(&self, line: &str, limit: usize) -> (Vec<(usize, usize)>, bool) {
         if self.include_terms.is_empty() || !self.line_matches(line) {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let needs_lower = !self.case_sensitive
             && self
@@ -534,22 +601,18 @@ impl SearchMatcher {
             None
         };
         let mut ranges = Vec::new();
+        let mut overflow = false;
         for inc in &self.include_terms {
-            ranges.extend(inc.find_all_byte_ranges(line, lower.as_ref(), self.case_sensitive));
+            let (found, over) = inc.find_all_byte_ranges_limited(
+                line,
+                lower.as_ref(),
+                self.case_sensitive,
+                limit.saturating_add(1),
+            );
+            ranges.extend(found);
+            overflow = overflow || over;
         }
-        if ranges.len() > 1 {
-            ranges.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
-            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-            let mut tail = 0usize;
-            for (start, end) in ranges {
-                if start >= tail && end > start {
-                    merged.push((start, end));
-                    tail = end;
-                }
-            }
-            return merged;
-        }
-        ranges
+        Self::merge_ranges_limited(ranges, overflow, limit)
     }
 }
 
@@ -560,7 +623,8 @@ mod tests {
     fn hits(query: &str, line: &str) -> Vec<(usize, usize)> {
         SearchMatcher::compile_search(query, "", false, false)
             .expect("compile")
-            .find_line_hits(line)
+            .find_line_hits_limited(line, usize::MAX)
+            .0
     }
 
     #[test]
@@ -605,18 +669,22 @@ mod tests {
         // `unicode-gencat` + `unicode-script`, while `tauri-utils` also pulls
         // in `regex/default` (including `unicode-bool`) during workspace builds.
         let matcher = SearchMatcher::compile_search(r"\p{Nd}+", "", true, true).unwrap();
-        let ranges = matcher.find_line_hits("a١٢٣b456");
+        let ranges = matcher.find_line_hits_limited("a١٢٣b456", usize::MAX).0;
         assert_eq!(ranges.len(), 2);
         let matcher = SearchMatcher::compile_search(r"\p{White_Space}", "", true, true).unwrap();
         assert!(matcher.line_matches("a\u{3000}b"));
         // Category: letters across scripts, not digits/punctuation.
         let matcher = SearchMatcher::compile_search(r"\p{L}+", "", true, true).unwrap();
-        let ranges = matcher.find_line_hits("世界 abc 123 ひらがな");
+        let ranges = matcher
+            .find_line_hits_limited("世界 abc 123 ひらがな", usize::MAX)
+            .0;
         assert_eq!(ranges.len(), 3);
         assert_eq!(&"世界 abc 123 ひらがな"[ranges[0].0..ranges[0].1], "世界");
         // Script, both long and short property names.
         let matcher = SearchMatcher::compile_search(r"\p{Script=Han}+", "", true, true).unwrap();
-        let ranges = matcher.find_line_hits("abc世界def漢字");
+        let ranges = matcher
+            .find_line_hits_limited("abc世界def漢字", usize::MAX)
+            .0;
         assert_eq!(ranges.len(), 2);
         let matcher = SearchMatcher::compile_search(r"\p{sc=Hiragana}+", "", true, true).unwrap();
         assert!(matcher.line_matches("ひらがな"));
@@ -672,6 +740,33 @@ mod tests {
         let matcher = SearchMatcher::compile_search("e\u{301}", "", true, true).unwrap();
         assert!(!matcher.line_matches("café"));
         assert!(matcher.line_matches("cafe\u{301}"));
+    }
+
+    #[test]
+    fn dense_segment_enumeration_stops_at_quota() {
+        // LOG-13: a 4 MiB single-char segment used to materialize ~4M ranges
+        // (~64 MiB) before the 10k cap was checked.
+        let segment = "a".repeat(4 * 1024 * 1024);
+        let matcher = SearchMatcher::compile_search("a", "", true, false).unwrap();
+        let mut seen = vec![false; 1];
+        let mut excluded = false;
+        let (ranges, overflow) =
+            matcher.eval_segment_limited(&segment, &mut seen, &mut excluded, 10_001);
+        assert_eq!(ranges.len(), 10_001);
+        assert!(overflow);
+        assert_eq!(seen, vec![true]);
+        let (hits, overflow) = matcher.find_line_hits_limited(&segment, 10_000);
+        assert_eq!(hits.len(), 10_000);
+        assert!(overflow);
+        // Regex and folded paths obey the same quota.
+        let regex = SearchMatcher::compile_search("a", "", true, true).unwrap();
+        let (hits, overflow) = regex.find_line_hits_limited(&segment, 100);
+        assert_eq!(hits.len(), 100);
+        assert!(overflow);
+        let folded = SearchMatcher::compile_search("A", "", false, false).unwrap();
+        let (hits, overflow) = folded.find_line_hits_limited(&segment, 100);
+        assert_eq!(hits.len(), 100);
+        assert!(overflow);
     }
 
     #[test]
