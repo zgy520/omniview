@@ -49,7 +49,9 @@ import { clearExplorerSessions } from './components/explorer/sessionCache';
 import {
   getQuickAccess,
   loadQuickAccess,
+  pruneRecent,
   subscribeQuickAccess,
+  updateQuickAccess,
 } from './components/explorer/quickAccess';
 import { explorerClient } from './services/explorerClient';
 import { clearLoadedFiles } from './components/explorer/loadedFiles';
@@ -308,8 +310,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   } = useAppStore.getState();
 
   const activeTab = tabs.find((tab) => tab.doc_id === activeDocId) ?? null;
+  // With a directory on the left, activeDocId is still the last formal document. It may
+  // be the only document on screen, in the right pane after a swap.
   const secondaryTab =
-    secondaryDocId !== null && secondaryDocId !== activeDocId
+    secondaryDocId !== null && (activeDirectoryTab !== null || secondaryDocId !== activeDocId)
       ? (tabs.find((tab) => tab.doc_id === secondaryDocId) ?? null)
       : null;
   const secondaryDirectoryTab =
@@ -2954,6 +2958,17 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       throw err;
     }
     if (!mountedRef.current) return;
+    if (result.committed && (change.kind === 'clear_all' || (change.kind === 'set_recording' && !change.enabled))) {
+      // The palette also consumes recent directories while no ExplorerView is mounted.
+      // Apply the committed epoch to the lazy store, retaining explicitly pinned folders.
+      updateQuickAccess(current => pruneRecent(current, {
+        privacy: !result.state.record_recent_files,
+        epoch: result.state.recent_epoch,
+      }));
+      clearExplorerSessions(null, ({ snapshotId }) => {
+        void explorerClient.snapshotClose(snapshotId).catch(() => {});
+      });
+    }
     if (result.committed && change.kind === 'clear_all' && generation === historyGeneration.current) {
       setRecentFiles([]);
     }

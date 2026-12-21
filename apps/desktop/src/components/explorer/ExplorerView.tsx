@@ -104,7 +104,7 @@ import {
   failPending,
   type NavHistory,
 } from './navHistory';
-import { registerLoadedFiles } from './loadedFiles';
+import { clearLoadedFiles, registerLoadedFiles } from './loadedFiles';
 import {
   branchAfterSelect,
   columnChain,
@@ -466,6 +466,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const parsedFilter = useMemo(() => parseFilterQuery(filterQuery), [filterQuery]);
 
   const rowHeight = Math.round(ROW_HEIGHT[density] * zoom);
+  // Changing density/zoom must not recreate the directory loader or re-read the old
+  // preferences while the new per-directory value is still being written.
+  const rowHeightRef = useRef(rowHeight);
+  rowHeightRef.current = rowHeight;
 
   const itemAt = useCallback((index: number): ExplorerItem | null => {
     const chunk = cacheRef.current.get(Math.floor(index / EXPLORER_WINDOW_CHUNK));
@@ -528,6 +532,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     (index: number) => {
       const el = scrollRef.current;
       if (!el) return;
+      const rowHeight = rowHeightRef.current;
       const top = index * rowHeight;
       if (top < el.scrollTop) el.scrollTop = top;
       else if (top + rowHeight > el.scrollTop + el.clientHeight) {
@@ -535,7 +540,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       setScrollTop(el.scrollTop);
     },
-    [rowHeight],
+    [],
   );
 
   /** After a re-sort, restore focus by position key, never by row number. */
@@ -627,8 +632,42 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [],
   );
 
+  const closePreviewDoc = useCallback(() => {
+    const doc = previewDocRef.current;
+    if (doc) {
+      previewDocRef.current = null;
+      void docClient.docClose(doc.doc_id).catch(() => {});
+    }
+    setPreviewDoc(null);
+  }, []);
+
   const withdraw = useCallback(() => {
     // Authorization lost: names come down immediately, cache dropped.
+    previewGenRef.current++;
+    if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    previewGenerationRef.current = null;
+    pinnedPreviewRef.current = null;
+    setPinnedPreview(null);
+    setPinnedNotice(false);
+    setPreviewZoomed(false);
+    setPreviewItem(null);
+    setPreviewStatus('idle');
+    closePreviewDoc();
+    clearLoadedFiles(viewId);
+    searchGenRef.current++;
+    if (searchIdRef.current !== null) {
+      void explorerClient.searchCancel(searchIdRef.current).catch(() => {});
+      searchIdRef.current = null;
+    }
+    searchHitsRef.current = [];
+    setSearchHits([]);
+    setSearchStats(null);
+    setRecursive(false);
+    setSelection(clearSelection());
+    focusKeyRef.current = null;
+    columnSeqRef.current++;
+    setColumnItems(new Map());
+    setColumnSelection(new Map());
     if (snapshotIdRef.current) {
       void explorerClient.snapshotClose(snapshotIdRef.current).catch(() => {});
       snapshotIdRef.current = 0;
@@ -639,16 +678,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     setSkeleton(false);
     setError(true);
     setLoading(false);
-  }, []);
-
-  const closePreviewDoc = useCallback(() => {
-    const doc = previewDocRef.current;
-    if (doc) {
-      previewDocRef.current = null;
-      void docClient.docClose(doc.doc_id).catch(() => {});
-    }
-    setPreviewDoc(null);
-  }, []);
+  }, [closePreviewDoc, viewId]);
 
   /**
    * Reselection preview (EXP-08a): placeholder/reparse precheck before
@@ -1008,10 +1038,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           onNavigate(viewId, navCurrentUri(history));
           return;
         }
-        setError(true);
-        setMeta(null);
-        setViewTotal(0);
-        setSkeleton(false);
+        withdraw();
       }
     } finally {
       if (generation === generationRef.current) setLoading(false);
@@ -1040,7 +1067,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }
         })
         .catch(() => {
-          if (generation === generationRef.current) setError(true);
+          if (generation === generationRef.current) withdraw();
         });
     },
     [uri, fetchAuthorization, revalidate, withdraw, refreshPreservingScene],
@@ -1052,17 +1079,20 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
    *  a directory that vanished falls back to the error state. Bursts
    *  coalesce and transient failures retry (EXP-19). */
   const refresh = useCallback(async () => {
+    const generation = generationRef.current;
     try {
       await refreshCoalescerRef.current.run(async () => {
         await fetchAuthorization();
+        if (generation !== generationRef.current) return;
         await refreshPreservingScene();
       });
+      if (generation !== generationRef.current) return;
       setError(false);
       setDirChangedNotice(false);
     } catch {
-      setError(true);
+      if (generation === generationRef.current) withdraw();
     }
-  }, [fetchAuthorization, refreshPreservingScene]);
+  }, [fetchAuthorization, refreshPreservingScene, withdraw]);
 
   useEffect(() => {
     void load();
@@ -1135,6 +1165,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   // override wins, else global) and persist edits to the chosen scope.
   useEffect(() => {
     let alive = true;
+    prefsLoadedForRef.current = null;
     restoredFromCacheRef.current = peekExplorerSession(viewId, uri) !== null;
     void systemClient
       .prefsGet(DISPLAY_PREFS_KEY)
@@ -1436,14 +1467,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   );
 
   useEffect(() => {
-    if (viewMode !== 'columns') return;
+    if (viewMode !== 'columns' || error) return;
     const seq = columnSeqRef.current;
     for (const dirUri of columnChain(branchUri)) {
       if (!columnItems.has(dirUri)) void fetchColumnItems(dirUri, seq);
     }
     // columnItems intentionally read once per branch/mode change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, branchUri, fetchColumnItems]);
+  }, [viewMode, branchUri, fetchColumnItems, error]);
 
   const selectColumnItem = useCallback(
     (columnUri: string, item: ExplorerItem, focusColumn: number) => {
@@ -2621,7 +2652,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
         <div ref={contentRef} data-explorer-zoom={zoom} style={{ fontSize: `${zoom}rem` }} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            {viewMode === 'grid' && !skeleton ? (
+            {viewMode === 'grid' && !skeleton && !error ? (
               <ExplorerGridView
                 viewId={viewId}
                 locale={locale}
@@ -2643,7 +2674,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   setThumbFailed((prev) => new Set(prev).add(thumbKey))
                 }
               />
-            ) : viewMode === 'columns' && !skeleton ? (
+            ) : viewMode === 'columns' && !skeleton && !error ? (
               <ExplorerColumnsView
                 viewId={viewId}
                 chain={chain}

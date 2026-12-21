@@ -2393,6 +2393,15 @@ describe('PdfViewer component', () => {
       await Promise.resolve();
     });
     expect(screen.getByTestId('pdf-search-status')).toHaveTextContent('2 / 2');
+    // The event channel can deliver a last batch after the complete response.
+    await act(async () => {
+      capturedEventHandler?.({
+        event: 'viewer_event', viewer_kind: 'pdf', doc_id: 102,
+        request_id: searchSpy.mock.calls[0]?.[4] ?? 0, topic: 'search_progress',
+        payload: { scanned_pages: 8, total_pages: 8, matches, truncated: false, done: true },
+      });
+    });
+    expect(screen.getByTestId('pdf-search-status')).toHaveTextContent('2 / 2');
     fireEvent.keyDown(window, { key: 'Escape' });
 
     // Rotated 90° Back history must NOT double-rotate normY

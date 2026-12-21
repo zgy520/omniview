@@ -1146,10 +1146,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   openDirectoryInPane: (uri, pane) => {
     const viewId = get().openDirectoryTab(uri, { activate: false });
     if (pane === 'secondary') {
-      if (get().activeDirectoryViewId === viewId) {
-        // Already primary: opening it in secondary needs its own view;
-        // reuse is impossible, so focus primary instead of duplicating.
-        set({ focusedPane: 'primary' });
+      const state = get();
+      if (state.activeDirectoryViewId === viewId) {
+        // The toolbar targets the current directory. Move its existing view rather than
+        // duplicating it or silently ignoring the right-pane choice.
+        if (state.secondaryDirectoryViewId !== null || state.secondaryDocId !== null) {
+          state.swapSplitPanes();
+          state.focusPane('secondary');
+        } else if (state.activeDocId !== null) {
+          set({ activeDirectoryViewId: null, secondaryDirectoryViewId: viewId, focusedPane: 'secondary' });
+        } else {
+          const other = state.directoryTabs.find(tab => tab.viewId !== viewId);
+          if (other) set({ activeDirectoryViewId: other.viewId, secondaryDirectoryViewId: viewId, focusedPane: 'secondary' });
+        }
       } else {
         get().setSecondaryDirectory(viewId);
       }
@@ -1434,7 +1443,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       let nextActive = state.activeDocId;
       let nextSecondary = state.secondaryDocId;
       let nextFocusedPane = state.focusedPane;
-      if (closedSecondary) {
+      if (closedSecondary && !closedPrimary) {
         nextSecondary = null;
         nextFocusedPane = 'primary';
       } else if (closedPrimary) {
@@ -1460,6 +1469,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           (ref) => !(ref.kind === 'document' && ref.docId === docId),
         ),
         activeDocId: nextActive,
+        ...(closedPrimary && state.secondaryDirectoryViewId !== null && !state.activeDirectoryViewId
+          ? { activeDirectoryViewId: state.secondaryDirectoryViewId, secondaryDirectoryViewId: null }
+          : {}),
         secondaryDocId: nextSecondary,
         focusedPane: nextFocusedPane,
         viewBindings: restBindings,

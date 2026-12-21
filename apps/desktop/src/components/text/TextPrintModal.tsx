@@ -44,6 +44,7 @@ export function TextPrintModal({
   const [wrapLines, setWrapLines] = useState(true);
   const [busy, setBusy] = useState(false);
   const [printLines, setPrintLines] = useState<string[] | null>(null);
+  const preparedRun = useRef(0);
   const [truncated, setTruncated] = useState(false);
   const [lineTruncated, setLineTruncated] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -96,6 +97,22 @@ export function TextPrintModal({
       return true;
     });
   }, [open, handleClose]);
+
+  // The print root only exists after React commits printLines. A timer scheduled from
+  // the IPC callback can fire before that commit in a real browser.
+  useEffect(() => {
+    if (!open || !printLines || preparedRun.current !== runIdRef.current) return;
+    const run = preparedRun.current;
+    printTimerRef.current = window.setTimeout(() => {
+      printTimerRef.current = null;
+      if (runIdRef.current !== run) return;
+      printReaderArticle('text', window, docId, handleClose);
+      if (runIdRef.current === run) setBusy(false);
+    }, 0);
+    return () => {
+      if (printTimerRef.current !== null) window.clearTimeout(printTimerRef.current);
+    };
+  }, [docId, open, printLines, handleClose]);
 
   if (!open) return null;
 
@@ -155,15 +172,10 @@ export function TextPrintModal({
           totalLines > MAX_TEXT_PRINT_LINES;
       }
       if (runIdRef.current !== myRunId) return;
+      preparedRun.current = myRunId;
       setPrintLines(lines);
       setTruncated(wasTruncated);
       setLineTruncated(anyLineTruncated);
-      printTimerRef.current = window.setTimeout(() => {
-        printTimerRef.current = null;
-        if (runIdRef.current !== myRunId) return;
-        printReaderArticle('text', window, docId, handleClose);
-        if (runIdRef.current === myRunId) setBusy(false);
-      }, 0);
     } catch (err) {
       if (runIdRef.current !== myRunId) return;
       const normalized = normalizeAppError(err);

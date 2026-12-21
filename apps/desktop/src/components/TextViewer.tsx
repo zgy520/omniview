@@ -1182,12 +1182,21 @@ export function TextViewer({
 
   // Register flusher & persist full view state + anchor when switching tabs or closing
   useEffect(() => {
-    const unregister = registerViewerFlusher(tab.doc_id, persistCurrentState);
+    const unregister = registerViewerFlusher(tab.doc_id, async () => {
+      // A pending scroll from a TOC/search jump can supersede the exact-line lookup
+      // during Quit. Re-sample that binding instead of losing its only final save.
+      // Keep the existing stale-action guard and bound retries even during smooth scroll.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const action = progress.current();
+        await persistCurrentState();
+        if (action === progress.current() || activeDocIdRef.current !== tab.doc_id) break;
+      }
+    });
     return () => {
       unregister();
       void persistCurrentState().catch(() => {});
     };
-  }, [tab.doc_id, persistCurrentState]);
+  }, [tab.doc_id, persistCurrentState, progress]);
 
   // Register unified system-level Viewport Fit, Zoom, Find & Print actions
   const shellCtrlRef = useRef({
@@ -1590,6 +1599,11 @@ export function TextViewer({
       if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter' && !ctx.isEditable) {
         e.preventDefault();
         setPropertiesOpen((v) => !v);
+        return true;
+      }
+      if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p' && viewMode !== 'markdown') {
+        e.preventDefault();
+        shellCtrlRef.current.openPrint();
         return true;
       }
       if (ctx.mod && e.key.toLowerCase() === 'f') {

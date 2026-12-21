@@ -55,6 +55,7 @@ export function usePdfSearch({
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const activeSearchIdRef = useRef<number>(0);
+  const settledSearchIdRef = useRef<number>(0);
   const searchDebounceRef = useRef<number | null>(null);
   const lastExecutedSearchRef = useRef<{
     query: string;
@@ -99,7 +100,7 @@ export function usePdfSearch({
 
   const handleSearchProgressEvent = useCallback(
     (evtDocId: number, requestId: number, progress: PdfSearchProgress) => {
-      if (evtDocId !== docId || requestId !== activeSearchIdRef.current) return;
+      if (evtDocId !== docId || requestId !== activeSearchIdRef.current || requestId === settledSearchIdRef.current) return;
       setSearchProgress({ scanned: progress.scanned_pages, total: progress.total_pages });
       if (progress.matches.length > 0) {
         setSearchMatches((prev) => [...prev, ...progress.matches]);
@@ -193,6 +194,9 @@ export function usePdfSearch({
         // Cancelled or failed search ignored cleanly
       } finally {
         if (activeSearchIdRef.current === nextId) {
+          // The final response contains every hit. Progress can arrive on the event
+          // channel after the response and would otherwise append those hits twice.
+          settledSearchIdRef.current = nextId;
           setSearching(false);
           setSearchProgress(null);
         }
