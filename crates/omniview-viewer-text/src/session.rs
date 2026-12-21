@@ -188,9 +188,10 @@ pub struct TextViewerSession {
     scheduler: Option<Arc<WorkScheduler>>,
     /// Orders text by the rules of a language; the built-in order until the shell provides one.
     collation: Arc<CollationService>,
-    /// Cancel token of the current background index job, if any; a new job
-    /// (encoding switch, rotation) cancels the previous one.
-    index_cancel: Mutex<Option<CancelToken>>,
+    /// Current background index job: (token, storage identity, index
+    /// generation). A job for the same storage/generation is not restarted
+    /// by repeated polls; encoding switch/rotation cancels the previous.
+    index_cancel: Mutex<Option<(CancelToken, usize, u64)>>,
     /// Serializes poll_tail so concurrent polls cannot double-append.
     poll_lock: Mutex<()>,
     /// Object identity at last adoption, for rename-over detection in Tail.
@@ -198,6 +199,20 @@ pub struct TextViewerSession {
     /// Observation of the latest in-place adopted source version, taken once
     /// by the engine to advance its resource baseline/generation.
     adopted_observation: Mutex<Option<ResourceObservation>>,
+}
+
+impl Drop for TextViewerSession {
+    fn drop(&mut self) {
+        // Closing the document cancels the background index job.
+        if let Some((token, _, _)) = self
+            .index_cancel
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            token.cancel();
+        }
+    }
 }
 
 impl TextViewerSession {
@@ -387,40 +402,98 @@ impl TextViewerSession {
         )
     }
 
-    /// Schedules (or reschedules) background index completion, cancelling any
-    /// previous job; emits `index_completed` when the index reaches EOF.
+    /// Schedules background index completion for the current storage and
+    /// index generation. Repeated calls for the same storage/generation
+    /// (e.g. every tail poll while catching up) keep the running job, whose
+    /// target EOF follows appends. `index_completed` is emitted only when
+    /// the finishing job still matches the live storage/generation, so a
+    /// stale job never reports a superseded total.
     pub fn schedule_background_index(
         self: Arc<Self>,
         doc_id: u64,
         sink: Arc<dyn EventSink>,
         cancel: Option<CancelToken>,
     ) {
-        if self.info().indexing_complete {
+        let Some(large) = self.large_storage() else {
+            return;
+        };
+        if large.snapshot_stats().1 {
             return;
         }
-        let token = match cancel {
-            Some(token) => token,
-            None => {
-                let token = CancelToken::new();
-                let mut slot = self.index_cancel.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(previous) = slot.replace(token.clone()) {
-                    previous.cancel();
+        let storage_id = Arc::as_ptr(&large) as usize;
+        let generation = large.index_generation();
+        let content_rev = self.content_rev.load(Ordering::Acquire);
+        let token = CancelToken::new();
+        {
+            let mut slot = self.index_cancel.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some((existing, existing_storage, existing_generation)) = slot.as_ref() {
+                if *existing_storage == storage_id
+                    && *existing_generation == generation
+                    && !existing.is_cancelled()
+                {
+                    return;
                 }
-                token
             }
-        };
+            if let Some((previous, _, _)) = slot.replace((token.clone(), storage_id, generation))
+            {
+                previous.cancel();
+            }
+        }
         let sched = self.scheduler.clone();
         let cancel_for_sched = token.clone();
+        // Weak session: closing the document drops the session, which
+        // cancels this job instead of the job keeping the session alive.
+        let weak = Arc::downgrade(&self);
         let job = move || {
-            if let Ok((total_lines, true)) = self.complete_background_index(&token) {
-                sink.emit(EngineEvent::viewer_event(
-                    doc_id,
-                    "text",
-                    TextIndexCompleted::TOPIC,
-                    None,
-                    serde_json::to_value(TextIndexCompleted { total_lines })
-                        .expect("index event serialization"),
-                ));
+            // Scan without holding the storage lock; check the document
+            // cancel between bounded segments.
+            let result = loop {
+                if token.is_cancelled()
+                    || cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+                {
+                    break Ok((large.snapshot_stats().0, false));
+                }
+                match large.advance_index(&token, Some(VIEWPORT_ADVANCE_BYTES), None) {
+                    Ok((total, true)) => break Ok((total, true)),
+                    Ok(_) => continue,
+                    Err(err) => break Err(err),
+                }
+            };
+            let session = weak.upgrade();
+            // Clear our slot so a later poll can reschedule after failure.
+            if let Some(session) = &session {
+                let mut slot = session.index_cancel.lock().unwrap_or_else(|p| p.into_inner());
+                if slot
+                    .as_ref()
+                    .is_some_and(|(t, id, gen)| {
+                        *id == storage_id && *gen == generation && !t.is_cancelled()
+                    })
+                {
+                    *slot = None;
+                }
+            }
+            if let Ok((total_lines, true)) = result {
+                let still_current = session.as_ref().is_some_and(|session| {
+                    session.large_storage().is_some_and(|current| {
+                    Arc::ptr_eq(&current, &large)
+                        && current.index_generation() == generation
+                        && current.snapshot_stats().1
+                        && current.snapshot_stats().0 == total_lines
+                    })
+                });
+                // content_rev may legitimately advance on appends the job
+                // itself indexed; storage+generation identity is the guard.
+                let _ = content_rev;
+                if still_current && !token.is_cancelled() {
+                    sink.emit(EngineEvent::viewer_event(
+                        doc_id,
+                        "text",
+                        TextIndexCompleted::TOPIC,
+                        None,
+                        serde_json::to_value(TextIndexCompleted { total_lines })
+                            .expect("index event serialization"),
+                    ));
+                }
             }
         };
         if let Some(s) = sched {
@@ -1010,20 +1083,35 @@ impl TextViewerSession {
     }
 
     pub fn complete_background_index(&self, cancel: &CancelToken) -> Result<(u64, bool), AppError> {
-        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        match &*storage {
-            TextStorage::Small(small) => Ok((small.total_lines(), true)),
-            TextStorage::Large(large) => {
-                let total = large.complete_background_index(cancel)?;
-                let (_, complete, _) = large.snapshot_stats();
-                Ok((total, complete))
+        // Clone the storage Arc and release the read lock before scanning,
+        // so polls/encoding switches are not blocked behind a long index.
+        let large = {
+            let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+            match &*storage {
+                TextStorage::Small(small) => return Ok((small.total_lines(), true)),
+                TextStorage::Large(large) => Arc::clone(large),
             }
+        };
+        let total = large.complete_background_index(cancel)?;
+        let (_, complete, _) = large.snapshot_stats();
+        Ok((total, complete))
+    }
+
+    fn cancel_background_index(&self) {
+        if let Some((token, _, _)) = self
+            .index_cancel
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            token.cancel();
         }
     }
 
     /// Marks the decoded content as changed. Call while holding the storage write lock, so a
     /// render that read the old content can never be cached under the new revision.
     fn content_changed(&self) {
+        self.cancel_background_index();
         self.content_rev.fetch_add(1, Ordering::AcqRel);
         *self.csv.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.diff.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -3648,6 +3736,109 @@ mod tests {
         assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Truncated);
 
         drop(session);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+#[test]
+    fn background_index_dedupes_suppresses_stale_and_cancels_on_close() {
+        fn large_session(rows: usize, tag: &str) -> (Arc<TextViewerSession>, std::path::PathBuf) {
+            let dir = std::env::temp_dir().join(format!(
+                "omniview_bg_index_{}_{}_{}",
+                tag,
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("bg.log");
+            let row = b"2026-12-21T10:00:00Z INFO heartbeat 012345678901234567890123456789\n";
+            fs::write(&path, row.repeat(rows)).unwrap();
+            let uri = ResourceUri::parse(&format!(
+                "file:///{}",
+                path.to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_start_matches('/')
+            ))
+            .unwrap();
+            let session = TextViewerSession::open(
+                Arc::new(DynamicFileHandle {
+                    uri,
+                    path: path.clone(),
+                }),
+                "log",
+            )
+            .unwrap();
+            (Arc::new(session), dir)
+        }
+        fn wait_events(sink: &SinkCollector, want: usize) -> usize {
+            for _ in 0..100 {
+                let n = sink.0.lock().unwrap().len();
+                if n >= want {
+                    return n;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            sink.0.lock().unwrap().len()
+        }
+
+        // Repeated scheduling for the same generation emits exactly once.
+        let (session, dir) = large_session(200_000, "dedupe");
+        let sink = Arc::new(SinkCollector(Mutex::new(Vec::new())));
+        for _ in 0..3 {
+            Arc::clone(&session).schedule_background_index(
+                1,
+                Arc::clone(&sink) as Arc<dyn EventSink>,
+                None,
+            );
+        }
+        assert_eq!(wait_events(&sink, 1), 1);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let events = sink.0.lock().unwrap();
+        assert_eq!(events.len(), 1, "duplicate schedule must not re-emit");
+        assert!(format!("{:?}", events[0]).contains("200000"));
+        drop(events);
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
+
+        // Encoding switch supersedes the running job: only the new
+        // generation's completion is emitted.
+        let (session, dir) = large_session(400_000, "stale");
+        let sink = Arc::new(SinkCollector(Mutex::new(Vec::new())));
+        Arc::clone(&session).schedule_background_index(
+            2,
+            Arc::clone(&sink) as Arc<dyn EventSink>,
+            None,
+        );
+        session.set_encoding("UTF-8").unwrap();
+        Arc::clone(&session).schedule_background_index(
+            2,
+            Arc::clone(&sink) as Arc<dyn EventSink>,
+            None,
+        );
+        assert_eq!(wait_events(&sink, 1), 1);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(
+            sink.0.lock().unwrap().len(),
+            1,
+            "stale generation must not emit index_completed"
+        );
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
+
+        // Closing the document (dropping the session) cancels the job and
+        // no completion event is emitted.
+        let (session, dir) = large_session(400_000, "close");
+        let sink = Arc::new(SinkCollector(Mutex::new(Vec::new())));
+        Arc::clone(&session).schedule_background_index(
+            3,
+            Arc::clone(&sink) as Arc<dyn EventSink>,
+            None,
+        );
+        drop(session);
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert_eq!(sink.0.lock().unwrap().len(), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 
