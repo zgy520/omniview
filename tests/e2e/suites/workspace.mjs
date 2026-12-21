@@ -1,0 +1,152 @@
+import { rename } from 'node:fs/promises';
+import { join } from 'node:path';
+
+export const workspace = [
+  {
+    name: 'launch-over-restore', checks: ['BOOT-02:6','WS-05:1','QA-06:2'],
+    async run({ open, expect, click, ctrl, restart }) {
+      await open('matches');
+      await expect('first session shows text', `text(id('log-line-2')).includes('MATCH again')`);
+      await restart('pdfRich');
+      await expect('new PDF opens before the saved text tab', `tab('pdfRich.pdf')?.ariaSelected==='true' && tab('matches.txt')?.ariaSelected==='false' && painted(id('pdf-page-hi-0'))`, 9000);
+      await click(`tab('matches.txt')`);
+      await expect('restored text still opens with its own body', `text(id('log-line-2')).includes('MATCH again') && !id('pdf-page-hi-0')`);
+      await restart('matches');
+      await expect('existing launch file appears once and remains readable', `all('[role=tab]').filter(e=>text(e).includes('matches.txt')).length===1 && text(q('main')).includes('final match')`);
+      await ctrl('w');
+      await expect('closing the requested document reveals the other file', `painted(id('pdf-page-hi-0')) && !tab('matches.txt')`);
+    },
+  },
+  {
+    name: 'close-reopen-loop', checks: ['TXT-06:2','QA-06:2'],
+    async run({ open, expect, ctrl, type, wait, metrics }, app) {
+      const times = [];
+      for (let i=0; i<10; i++) {
+        const start = performance.now();
+        await open('matches');
+        await expect('search fixture renders after each open', `text(id('log-line-2')).includes('MATCH again')`);
+        await ctrl('f'); await wait(`active()===q('input',id('text-search-filter-bar'))`);
+        await type('match'); await ctrl('w');
+        await expect('close during search returns to Home without residual viewer', `visible(q('main h1')) && !id('text-search-filter-bar') && !q('[role=tab]')`);
+        times.push(performance.now()-start);
+      }
+      if (app.issues.length || (app.calls.get('doc_close') ?? 0)!==10) throw Error('Unbalanced opens and closes');
+      times.sort((a,b)=>a-b);
+      metrics.closeLoopMedian = Math.round(times[4]);
+      metrics.closeLoopWorst = Math.round(times[9]);
+    },
+  },
+  {
+    name: 'home-open-return', checks: ['BOOT-02:1', 'BOOT-02:5'],
+    async run({ expect, open, ctrl, key, type }) {
+      await expect('Home shows the application name', `text(q('main h1')) === 'OmniView'`);
+      await ctrl('k');
+      await type('test');
+      await expect('keyboard input reaches the command palette', `id('command-palette')?.contains(active()) && active().value==='test'`);
+      await key('Escape');
+      await open('unicode');
+      await expect('file text rendered including the last line and non-BMP character', `text(q('main')).includes('中文🙂') && text(q('main')).includes('end')`);
+      await ctrl('w');
+      await expect('closing the last tab returns to Home with the opened file', `visible(q('main h1')) && text(q('main')).includes('unicode.txt') && !tab('unicode.txt')`);
+    },
+  },
+  {
+    name: 'favorites-roundtrip', checks: ['HOME-02:1','HOME-02:2','HOME-02:4'],
+    async run({ open, expect, ctrl, hit, click, right, restart }, app) {
+      await open('unicode');
+      await expect('first file readable', `text(id('log-line-1')).includes('中文')`);
+      await ctrl('w'); await hit('recent-favorite-btn');
+      await expect('star adds the file to favorites', `text(id('home-favorite-row')).includes('unicode.txt')`);
+      await open('matches'); await right(`tab('matches.txt')`); await hit('ctx-toggle-favorite');
+      await ctrl('w');
+      await expect('tab context menu adds another favorite', `all('[data-testid=home-favorite-row]').length===2`);
+      await click(`id('home-favorite-pin-btn',find('[data-testid=home-favorite-row]','unicode.txt'))`);
+      await expect('pinned item moves to the front', `id('home-favorite-row')?.dataset.pinned==='true' && text(id('home-favorite-row')).includes('unicode.txt')`);
+      await restart();
+      await expect('pin order survives exit and reopen', `all('[data-testid=home-favorite-row]').length===2 && id('home-favorite-row').dataset.pinned==='true' && text(id('home-favorite-row')).includes('unicode.txt')`);
+      await hit('recent-clear-btn');
+      await expect('clearing recent leaves both favorites', `!id('recent-favorite-btn') && all('[data-testid=home-favorite-row]').length===2`);
+      const file = join(app.dir,'unicode.txt');
+      await rename(file, file+'.moved');
+      await click(`q('button', id('home-favorite-row'))`);
+      await expect('moved favorite becomes unavailable', `visible(id('home-favorite-unavailable'))`);
+      await rename(file+'.moved',file);
+      await click(`q('button', id('home-favorite-row'))`);
+      await expect('restored favorite opens the original content', `text(id('log-line-1')).includes('中文🙂')`);
+      await ctrl('w');
+      await expect('missing badge clears', `visible(id('home-favorite-row')) && !id('home-favorite-unavailable')`);
+      await hit('home-favorite-remove-btn');
+      await expect('unstar updates the visible list', `all('[data-testid=home-favorite-row]').length===1`);
+      await restart();
+      await expect('only the second favorite persists', `text(id('home-favorite-row')).includes('matches.txt') && all('[data-testid=home-favorite-row]').length===1`);
+    },
+  },
+  {
+    name: 'workspace-restore', checks: ['WS-05:1','WS-05:2','BOOT-02:3','PERF-01:1','WS-02:1','KEY-02:2'],
+    async run({ open, right, hit, click, expect, key, ctrl, restart }) {
+      await open('unicode','matches');
+      await expect('first opened file is active', `tab('unicode.txt')?.ariaSelected==='true' && text(id('log-line-1')).includes('中文')`);
+      await right(`tab('unicode.txt')`); await hit('ctx-toggle-pin-tab-btn');
+      await click(`tab('matches.txt')`);
+      await expect('second body active', `text(q('main')).includes('MATCH again')`);
+      await restart();
+      await expect('pin, tab order, active file and actual body restored', `all('[role=tab]').length===2 && all('[role=tab]')[0]===tab('unicode.txt') && tab('matches.txt')?.ariaSelected==='true' && q('[data-testid^=open-tab-pin-]') && text(q('main')).includes('MATCH again')`);
+      await ctrl('r');
+      await expect('reload keeps active document', `text(id('log-line-2')).includes('MATCH again')`);
+      await hit('shell-split-toggle-btn');
+      await expect('dormant peer wakes in its own pane', `text(id('split-pane-primary')).includes('MATCH again') && text(id('split-pane-secondary')).includes('中文🙂')`);
+      await hit('split-pane-divider'); await key('ArrowRight');
+      await expect('keyboard changes the actual pane widths', `id('split-pane-primary').clientWidth > id('split-pane-secondary').clientWidth`);
+      await hit('split-swap-btn');
+      await expect('swap preserves each body', `text(id('split-pane-secondary')).includes('MATCH again') && text(id('split-pane-primary')).includes('中文🙂')`);
+      await click(`id('log-line-1',id('split-pane-secondary'))`); await ctrl('w');
+      await expect('close targets the focused file and keeps the pinned document', `!tab('matches.txt') && !id('split-pane-container') && text(q('main')).includes('中文🙂')`);
+    },
+  },
+  {
+    name: 'same-file-independent', checks: ['WS-04:1','WS-04:2','WS-02:1'],
+    async run({ open, right, hit, expect, click, restart }) {
+      await open('long'); await right(`tab('long.txt')`); await hit('ctx-duplicate-split-btn');
+      await expect('two independent viewers render the same document', `all('[data-testid=text-virtual-scroller]').length===2 && all('[data-testid^=open-tab-duplicate-badge-]').length===2`);
+      await click(`id('docbar-zoom-in',id('split-pane-secondary'))`);
+      await expect('zoom only changes the focused copy', `text(id('docbar-zoom-trigger',id('split-pane-primary')))!==text(id('docbar-zoom-trigger',id('split-pane-secondary')))`);
+      await right(`all('[role=tab]')[1]`); await hit('ctx-toggle-pin-tab-btn');
+      await restart();
+      await expect('two instances restore with only one pinned', `all('[role=tab]').filter(e=>text(e).includes('long.txt')).length===2 && all('[data-testid^=open-tab-pin-]').length===1 && text(q('main')).includes('xxxx')`);
+    },
+  },
+  {
+    name: 'paste-private', checks: ['OPEN-01:1','OPEN-01:2','OPEN-02:1','OPEN-02:2'],
+    async run({ paste, key, ctrl, right, expect, restart }) {
+      await ctrl('k'); await paste('stay in form');
+      await expect('paste inside the palette does not create a document', `visible(id('command-palette')) && !q('[role=tab]')`);
+      await key('Escape'); await paste('临时文本🙂\nOnly in memory');
+      await expect('clipboard text reaches the text renderer', `text(id('log-line-0')).includes('临时文本🙂') && text(id('log-line-1')).includes('Only in memory')`);
+      await right(`tab('clipboard.txt')`);
+      await expect('ephemeral tab has no disk or favorite commands', `visible(id('file-context-menu')) && !id('ctx-open-default-app-btn') && !id('ctx-copy-path-btn') && !id('ctx-toggle-favorite')`);
+      await key('Escape'); await ctrl('w');
+      await expect('no recent entry on Home', `visible(q('main h1')) && !id('recent-favorite-btn')`);
+      await key('t', 10); await restart();
+      await expect('reopen and restart cannot restore temporary data', `visible(q('main h1')) && !q('[role=tab]') && !id('recent-favorite-btn') && !id('home-favorite-row')`);
+    },
+  },
+  {
+    name: 'settings-shortcuts', checks: ['BOOT-02:2','BOOT-02:4','BOOT-02:5','KEY-02:1','UI-02:2','QA-05:1'],
+    async run({ hit, ctrl, expect, restart, key }, app) {
+      await ctrl(','); await hit('settings-theme-dark');
+      await expect('dark appearance reaches document', `document.documentElement.dataset.theme==='dark' && getComputedStyle(document.body).colorScheme.includes('dark')`);
+      await hit('shortcut-record-open_file'); await key('o',10);
+      await expect('new chord shown', `text(id('shortcut-row-open_file')).includes('Ctrl+Shift+O')`);
+      await hit('settings-language-select'); await key('End'); await key('Enter');
+      await expect('French labels applied, settings fits viewport', `document.documentElement.lang==='fr' && id('settings-modal').scrollWidth<=id('settings-modal').clientWidth`);
+      await key('Escape'); await restart();
+      await expect('language and theme read back from actual storage', `document.documentElement.lang==='fr' && document.documentElement.dataset.theme==='dark'`);
+      app.pick('pick_file_uris', [app.fixture('unicode')]); await key('o',10);
+      await expect('rebound shortcut opens the expected text', `text(id('log-line-1')).includes('中文🙂')`);
+      await ctrl('/');
+      await expect('shortcut dialog owns the keyboard', `id('shortcuts-modal')?.contains(active())`);
+      await key('Escape');
+      await expect('Escape removes only the overlay', `!id('shortcuts-modal') && text(id('log-line-1')).includes('中文🙂')`);
+    },
+  },
+];

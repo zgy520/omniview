@@ -1789,6 +1789,37 @@ fn dispatch(
                 json!({"active_requests": active_requests, "events": std::mem::take(&mut *sink.0.lock().unwrap())}),
             )
         }
+        // Browser QA needs real decoder inputs, not the lossy text/size probes below. Only
+        // the runner chooses the destination; the JS harness consumes and unlinks it once.
+        "contract.stage_asset" => {
+            let path = args["path"]
+                .as_str()
+                .ok_or_else(|| AppError::internal("missing path"))?;
+            let query = args["query"].as_str();
+            let asset = if args["epub"] == true {
+                engine.read_epub_asset_path(path, query)
+            } else {
+                engine.read_asset_uri(path, query)
+            }
+            .ok_or_else(|| AppError::internal("unmatched asset"))??;
+            let name = uuid::Uuid::new_v4().to_string();
+            fs::write(fixture_root.join("cache").join(&name), asset.bytes)
+                .map_err(|_| AppError::internal("stage asset"))?;
+            Ok(json!({"name": name, "mime": asset.mime}))
+        }
+        "contract.paste_text" => {
+            let text = args["text"]
+                .as_str()
+                .filter(|text| text.len() <= 8192)
+                .ok_or_else(|| AppError::internal("invalid paste sample"))?;
+            let name = args["name"].as_str().unwrap_or("clipboard.txt");
+            serde_json::to_value(engine.doc_open_ephemeral(
+                name,
+                text.as_bytes().to_vec(),
+                false,
+            )?)
+            .map_err(invalid)
+        }
         "contract.read_doc_asset" => {
             let doc_id = args["docId"]
                 .as_u64()

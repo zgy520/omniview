@@ -19,7 +19,7 @@ const PNG_2X2 = Buffer.from([
  * Matches `crates/omniview-viewer-image/src/tiff_pages.rs::append_rgb_ifd`.
  * @param {Array<{ width: number; height: number; rgb: [number, number, number]; orientation?: number; corruptStrip?: boolean }>} pages
  */
-function buildMultiPageTiff(pages) {
+export function buildMultiPageTiff(pages) {
   const chunks = [];
   let offset = 0;
   const push = (buf) => {

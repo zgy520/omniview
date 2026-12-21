@@ -1,0 +1,70 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { actions } from '../support/actions.mjs';
+
+// Two independent page instances share the Rust document engine and a desktop
+// WindowRegistry. Native window creation, OS focus and event routing are simulated.
+export const windows = ['success', 'build-failure', 'missing-payload', 'accept-rejected'].map(handoffMode => ({
+  name: `detach-${handoffMode}`, handoffMode, checks: handoffMode === 'success' ? ['HOME-02:3', 'PERF-01:2'] : [],
+  async run(main, app) {
+    await main.open('unicode','matches');
+    await main.expect('both tabs open with distinct content', `visible(tab('matches.txt')) && text(id('log-line-1')).includes('中文🙂')`);
+    await main.click(`tab('matches.txt')`);
+    await main.expect('second body loaded', `text(id('log-line-2')).includes('MATCH again')`);
+    await main.click(`tab('unicode.txt')`);
+    await main.expect('source tab is active and readable', `text(id('log-line-1')).includes('中文🙂')`);
+    const original = await main.read(`tab('unicode.txt').parentElement.dataset.testid`);
+    await main.right(`tab('unicode.txt')`); await main.hit('ctx-detach-tab-btn');
+    const outcome = handoffMode === 'success' ? 'host:delivered'
+      : handoffMode === 'build-failure' ? 'host:build-failure' : 'host:rolled-back';
+    const deadline = Date.now()+20000;
+    while (!app.handoff.includes(outcome)) {
+      if (app.issues.length || Date.now()>deadline) throw Error(`Missing ${outcome}`);
+      await sleep(40);
+    }
+    if (handoffMode === 'success') {
+      const child = actions(app.child);
+      await child.ready();
+      await child.expect('target receives original doc id and renders actual body', `visible(id('${original}')) && !tab('matches.txt') && text(id('log-line-1')).includes('中文🙂')`);
+      await main.expect('only the other document remains in the source', `!tab('unicode.txt') && text(id('log-line-2')).includes('MATCH again')`);
+      await child.ctrl('f'); await child.wait(`id('text-search-filter-bar')?.contains(active())`); await child.type('alpha');
+      await child.expect('search in detached page highlights original text', `text(q('mark',id('log-line-0')))==='alpha'`);
+      await main.expect('source focus and search remain independent', `!id('text-search-filter-bar') && text(id('log-line-2')).includes('MATCH again')`);
+      if (app.calls.get('doc_open') !== 2 || app.calls.has('doc_close')) throw Error('Unexpected document reopen/close');
+      await child.key('Escape');
+      for (const [ui, name] of [[child,'unicode.txt'], [main,'matches.txt']]) {
+        await ui.right(`tab('${name}')`);
+        await ui.hit('ctx-toggle-favorite');
+        await ui.right(`tab('${name}')`);
+        await ui.expect(`${name} marked as a favorite`, `text(id('ctx-toggle-favorite')).includes('Remove from Favorites')`);
+        await ui.key('Escape');
+      }
+      await child.click(`id('titlebar-pin-window-btn').parentElement.lastElementChild`);
+      for (let n = 0; !app.handoff.includes('host:child-closed'); n++) {
+        if (n > 120) throw Error('Secondary close did not complete');
+        await sleep(40);
+      }
+      main.steps.push(...child.steps.map(step=>`child: ${step}`));
+      await app.finishChildClose();
+      await main.ctrl('f'); await main.wait(`id('text-search-filter-bar')?.contains(active())`); await main.type('again');
+      await main.expect('remaining document can still search after child teardown', `text(q('mark',id('log-line-2')))==='again'`);
+      await main.key('Escape'); await main.restart();
+      await main.expect('restart restores the surviving tab only', `!tab('unicode.txt') && text(id('log-line-2')).includes('MATCH again')`);
+      await main.ctrl('w');
+      await main.expect('favorites from both windows survive restart', `all('[data-testid=home-favorite-row]').length===2 && ['unicode.txt','matches.txt'].every(name=>find('[data-testid=home-favorite-row]',name))`);
+    } else {
+      if (handoffMode !== 'build-failure') {
+        if (!app.handoff.includes('child:window_rollback_handoff')) throw Error('Target did not roll back');
+        if (app.handoff.includes('child:window_accept_handoff') !== (handoffMode === 'accept-rejected')) {
+          throw Error('Unexpected handoff phase');
+        }
+        const child = actions(app.child);
+        await child.expect('provisional target tab removed', `visible(q('main h1')) && !q('[role=tab]')`);
+        main.steps.push(...child.steps.map(step => `child: ${step}`));
+      }
+      await main.expect('failed handoff keeps source and both tabs', `visible(id('${original}')) && visible(tab('matches.txt')) && text(id('log-line-1')).includes('中文🙂')`);
+      await main.ctrl('f'); await main.wait(`id('text-search-filter-bar')?.contains(active())`); await main.type('alpha');
+      await main.expect('original session still searches after rollback', `text(q('mark',id('log-line-0')))==='alpha'`);
+      if (app.calls.get('doc_open') !== 2 || app.calls.has('doc_close')) throw Error('Unexpected document reopen/close');
+    }
+  },
+}));

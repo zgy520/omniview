@@ -1177,6 +1177,28 @@ fn dispatch(
             probe.window_hidden = true;
             Ok(Value::Bool(true))
         }
+        // Browser journeys share a separate headless Engine. Use the same registry as the
+        // shell for binding, merging and destroy, without constructing any native windows.
+        "contract.bind_window_doc" => {
+            let id = args["windowId"].as_str().unwrap_or_default();
+            let doc_id = args["docId"]
+                .as_u64()
+                .ok_or_else(|| AppError::internal("missing docId"))?;
+            Ok(json!(probe.window_registry.track_doc(id, doc_id)))
+        }
+        "contract.save_window" => {
+            let id = args["windowId"].as_str().unwrap_or_default();
+            let save = serde_json::from_value(args["save"].clone()).map_err(invalid)?;
+            let merged = probe.window_registry.save_window(id, save)?;
+            serde_json::to_value(merged).map_err(|e| AppError::internal(e.to_string()))
+        }
+        "contract.destroy_window" => {
+            let id = args["windowId"].as_str().unwrap_or_default();
+            let registry = &mut probe.window_registry;
+            let docs = registry.docs_for_window(id);
+            registry.unregister_window(id);
+            Ok(json!({"docs": docs, "save": registry.merged_workspace()?}))
+        }
         WindowClaimTabArgs::COMMAND => {
             let args: WindowClaimTabArgs = serde_json::from_value(args).map_err(invalid)?;
             let epoch = probe
