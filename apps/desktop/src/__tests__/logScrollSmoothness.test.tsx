@@ -91,4 +91,30 @@ describe('LOG-10 scroll smoothness', () => {
     expect(viewportSpy.mock.calls.length).toBeLessThanOrEqual(5);
     expect(await screen.findByTestId('log-line-100')).toBeInTheDocument();
   });
+
+  it('rewrites scrollTop on wrap toggle so the next scroll does not drift', async () => {
+    await renderBigLog();
+    for (let i = 0; i < 100; i += 1) {
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown' });
+      });
+    }
+    expect(await screen.findByTestId('log-line-100')).toBeInTheDocument();
+    const scroller = screen.getByTestId('text-virtual-scroller');
+    const topBefore = scroller.scrollTop;
+    expect(topBefore).toBeGreaterThan(0);
+    // Simulate the stale offset a metrics change would leave behind, then
+    // toggle wrap (Alt+Z): scrollTop must be rewritten from startLine.
+    scroller.scrollTop = 0;
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'z', altKey: true });
+    });
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+    // One more step moves exactly one line, not a ratio jump.
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowDown' });
+    });
+    expect(await screen.findByTestId('log-line-101')).toBeInTheDocument();
+    expect(screen.queryByTestId('log-line-1000')).not.toBeInTheDocument();
+  });
 });

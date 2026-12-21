@@ -2262,6 +2262,29 @@ export function TextViewer({
     programScrollTargetTopRef.current = appliedTop;
   }, [info, viewMode, currentTopPx, recordView, csv.page]);
 
+  // LOG-10: wrap/font/viewport-height changes (incl. histogram open/close
+  // squeezing the viewport) change the scroll metrics denominator. Rewrite
+  // scrollTop from the current start line under the new metrics, or the
+  // next scroll event would compute its ratio against a stale offset and
+  // jump to the wrong line.
+  const scrollMetricsKey = `${wrap}|${lineHeight}|${viewportHeight}|${timeline.histogramOpen}`;
+  const prevScrollMetricsKeyRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const prev = prevScrollMetricsKeyRef.current;
+    prevScrollMetricsKeyRef.current = scrollMetricsKey;
+    if (prev === null || prev === scrollMetricsKey) return;
+    if (!initializedRef.current || (viewMode !== 'source' && !recordView) || !info) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = currentTopPx;
+    const appliedTop = el.scrollTop;
+    lastScrollTopRef.current = appliedTop;
+    programScrollTargetTopRef.current = appliedTop;
+    // currentTopPx is read at metrics-change time only; scroll-driven
+    // changes must not retrigger this effect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollMetricsKey]);
+
   // Horizontally scroll jumped highlight match into view once the target line renders.
   useLayoutEffect(() => {
     const target = pendingRevealRef.current;
