@@ -964,6 +964,91 @@ fn tail_preview_uses_new_index_and_merges_without_duplicates() {
 }
 
 #[test]
+fn rotation_preview_retires_without_hole_or_count_regression() {
+    // LOG-13: preview retirement must keep uncovered suffix matches
+    // visible (no hole, no total/level-count regression) while the
+    // forward scan catches up after rotation.
+    let dir = std::env::temp_dir().join(format!(
+        "ov-preview-retire-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("service.log");
+    let row = b"INFO heartbeat 01234567890123456789012345678901234567890123456789\n";
+    fs::write(&path, row.repeat(300_000)).unwrap();
+    let session = InsightsTestSession::open(
+        Arc::new(DynamicFileHandle {
+            uri: ResourceUri::parse("file:///preview-retire.log").unwrap(),
+            path: path.clone(),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    session.complete_background_index(&c).unwrap();
+    session
+        .apply_filter(
+            TextFilterQuery {
+                include: "ERROR".into(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    // Rotate to a new large file with errors spread through it, including
+    // one inside the preview suffix.
+    fs::rename(&path, dir.join("service.log.1")).unwrap();
+    {
+        let mut file = fs::File::create(&path).unwrap();
+        for i in 0..300_000u64 {
+            if i % 100_000 == 0 || i == 299_999 {
+                writeln!(file, "ERROR rotated-{i} padding 01234567890123456789").unwrap();
+            } else {
+                file.write_all(row).unwrap();
+            }
+        }
+    }
+    session.poll_tail().unwrap();
+    session.complete_background_index(&c).unwrap();
+    let mut last_matched = 0u64;
+    let mut last_errors = 0u64;
+    for _ in 0..200 {
+        let status = session.filter_status();
+        assert!(
+            status.matched_lines >= last_matched,
+            "matched regressed {} -> {}",
+            last_matched,
+            status.matched_lines
+        );
+        assert!(
+            status.level_counts.error >= last_errors,
+            "error count regressed {} -> {}",
+            last_errors,
+            status.level_counts.error
+        );
+        last_matched = status.matched_lines;
+        last_errors = status.level_counts.error;
+        if !status.scanning {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let done = session.filter_status();
+    assert!(!done.scanning);
+    assert_eq!(done.matched_lines, 4);
+    assert_eq!(done.level_counts.error, 4);
+    let vp = session.read_filtered_viewport(0, 10, 0, 256).unwrap();
+    let lines: Vec<u64> = vp.lines.iter().map(|l| l.line_number).collect();
+    assert_eq!(lines, vec![0, 100_000, 200_000, 299_999]);
+    drop(session);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn large_tail_filter_appends_catch_up_without_duplicates() {
     let path = std::env::temp_dir().join(format!(
         "ov-tail-incremental-{}-{}.log",

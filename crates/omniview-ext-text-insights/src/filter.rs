@@ -62,6 +62,16 @@ pub struct LogLevelCounts {
 }
 
 impl LogLevelCounts {
+    pub fn unrecord(&mut self, level: LogLevel) {
+        match level {
+            LogLevel::Error => self.error = self.error.saturating_sub(1),
+            LogLevel::Warn => self.warn = self.warn.saturating_sub(1),
+            LogLevel::Info => self.info = self.info.saturating_sub(1),
+            LogLevel::Debug => self.debug = self.debug.saturating_sub(1),
+            LogLevel::Other => self.other = self.other.saturating_sub(1),
+        }
+    }
+
     pub fn record(&mut self, level: LogLevel) {
         match level {
             LogLevel::Error => self.error += 1,
@@ -1422,6 +1432,10 @@ pub struct FilterScanOutput {
     pub matched_lines: Vec<u64>,
     pub matched_offsets: Vec<u64>,
     pub matched_is_attached: Vec<bool>,
+    /// Per-matched-line counted level (`None` for attached stack lines),
+    /// parallel to `matched_lines`; lets preview retirement subtract the
+    /// covered part from level counts exactly instead of zeroing them.
+    pub matched_levels: Vec<Option<LogLevel>>,
     pub scanned_lines: u64,
     pub level_counts: LogLevelCounts,
     pub truncated: bool,
@@ -1464,6 +1478,7 @@ pub fn scan_filter_small_with_state(
     let mut matched = Vec::new();
     let mut matched_offsets = Vec::new();
     let mut matched_is_attached = Vec::new();
+    let mut matched_levels = Vec::new();
     let mut counts = LogLevelCounts::default();
     let mut trace_times = TraceTimes::default();
     let mut scanned = 0u64;
@@ -1500,6 +1515,7 @@ pub fn scan_filter_small_with_state(
                     trace_times.record(compiled, trimmed);
                     matched.push(idx as u64);
                     matched_is_attached.push(is_attached);
+                    matched_levels.push(counts_for_facet.then_some(lvl));
                     if is_attached {
                         attached_stack_lines += 1;
                         last_line_attached_stack = true;
@@ -1517,6 +1533,7 @@ pub fn scan_filter_small_with_state(
             matched_lines: matched,
             matched_offsets,
             matched_is_attached,
+            matched_levels,
             scanned_lines: scanned,
             level_counts: counts,
             truncated,
@@ -1563,6 +1580,7 @@ pub fn scan_filter_small_with_state(
                 matched.push(line_num);
                 matched_offsets.push(pos as u64);
                 matched_is_attached.push(is_attached);
+                matched_levels.push(counts_for_facet.then_some(lvl));
                 if is_attached {
                     attached_stack_lines += 1;
                     last_line_attached_stack = true;
@@ -1586,6 +1604,7 @@ pub fn scan_filter_small_with_state(
         matched_lines: matched,
         matched_offsets,
         matched_is_attached,
+        matched_levels,
         scanned_lines: scanned,
         level_counts: counts,
         truncated,
@@ -1655,6 +1674,7 @@ pub fn scan_filter_large_chunked(
     let mut matched = Vec::new();
     let mut matched_offsets = Vec::new();
     let mut matched_is_attached = Vec::new();
+    let mut matched_levels = Vec::new();
     let mut counts = LogLevelCounts::default();
     let mut trace_times = TraceTimes::default();
     let mut scanned = 0u64;
@@ -1749,6 +1769,7 @@ pub fn scan_filter_large_chunked(
                     matched.push(line_num);
                     matched_offsets.push(seg.line_start_offset);
                     matched_is_attached.push(is_attached);
+                    matched_levels.push(counts_for_facet.then_some(lvl));
                     if is_attached {
                         attached_stack_lines += 1;
                         last_line_attached_stack = true;
@@ -1797,6 +1818,7 @@ pub fn scan_filter_large_chunked(
                         matched.push(line_num);
                         matched_offsets.push(current_line_start);
                         matched_is_attached.push(is_attached);
+                        matched_levels.push(counts_for_facet.then_some(lvl));
                         if is_attached {
                             attached_stack_lines += 1;
                             last_line_attached_stack = true;
@@ -1895,6 +1917,7 @@ pub fn scan_filter_large_chunked(
         matched_lines: matched,
         matched_offsets,
         matched_is_attached,
+        matched_levels,
         scanned_lines: scanned,
         level_counts: counts,
         truncated,

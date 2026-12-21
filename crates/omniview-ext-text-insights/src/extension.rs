@@ -179,11 +179,13 @@ impl ReverseWindow {
         out.matched_lines.reverse();
         out.matched_offsets.reverse();
         out.matched_is_attached.reverse();
+        out.matched_levels.reverse();
         out.reached_eof = start == self.floor;
         if self.last_only && !out.matched_lines.is_empty() {
             out.matched_lines.truncate(1);
             out.matched_offsets.truncate(1);
             out.matched_is_attached.truncate(1);
+            out.matched_levels.truncate(1);
             out.reached_eof = true;
         }
         Ok(out)
@@ -751,35 +753,56 @@ impl TextInsightsSession {
                 // duplicate during catch-up.
                 if let Some(preview) = state.preview.as_mut() {
                     let covered = out.next_line_number;
-                    if out.reached_eof
-                        || state.truncated
-                        || out.truncated
-                        || covered >= preview.next_line_number
-                    {
+                    if covered >= preview.next_line_number {
+                        // Forward scan now covers the whole preview range;
+                        // its matches are in the main result set.
                         state.preview = None;
-                    } else if covered
-                        > preview
-                            .next_line_number
-                            .saturating_sub(preview.scanned_lines)
-                    {
-                        let keep_from = preview
-                            .matched_lines
-                            .partition_point(|&line| line < covered);
-                        preview.matched_lines.drain(..keep_from);
-                        if preview.matched_offsets.len() >= keep_from {
-                            preview.matched_offsets.drain(..keep_from);
+                    } else {
+                        if covered
+                            > preview
+                                .next_line_number
+                                .saturating_sub(preview.scanned_lines)
+                        {
+                            let keep_from = preview
+                                .matched_lines
+                                .partition_point(|&line| line < covered);
+                            preview.matched_lines.drain(..keep_from);
+                            if preview.matched_offsets.len() >= keep_from {
+                                preview.matched_offsets.drain(..keep_from);
+                            }
+                            if preview.matched_is_attached.len() >= keep_from {
+                                preview.matched_is_attached.drain(..keep_from);
+                            }
+                            if preview.matched_levels.len() >= keep_from {
+                                for level in preview.matched_levels.drain(..keep_from).flatten() {
+                                    preview.level_counts.unrecord(level);
+                                }
+                            }
+                            preview.attached_stack_lines =
+                                preview.matched_is_attached.iter().filter(|&&a| a).count() as u64;
+                            preview.scanned_lines =
+                                preview.next_line_number.saturating_sub(covered);
                         }
-                        if preview.matched_is_attached.len() >= keep_from {
-                            preview.matched_is_attached.drain(..keep_from);
+                        // Cap by trimming the preview suffix, never by
+                        // dropping it wholesale: visible matches must not
+                        // hole or regress while catching up (LOG-13). The
+                        // trimmed matches are real matches past the cap, so
+                        // truncated is honest.
+                        let allowed = MAX_FILTER_MATCHES.saturating_sub(state.matched_lines.len());
+                        if preview.matched_lines.len() > allowed {
+                            preview.matched_lines.truncate(allowed);
+                            preview.matched_offsets.truncate(allowed);
+                            preview.matched_is_attached.truncate(allowed);
+                            preview.matched_levels.truncate(allowed);
+                            preview.attached_stack_lines =
+                                preview.matched_is_attached.iter().filter(|&&a| a).count() as u64;
+                            preview.level_counts = LogLevelCounts::default();
+                            for level in preview.matched_levels.iter().flatten() {
+                                preview.level_counts.record(*level);
+                            }
+                            state.truncated = true;
                         }
-                        preview.attached_stack_lines =
-                            preview.matched_is_attached.iter().filter(|&&a| a).count() as u64;
-                        preview.scanned_lines = preview.next_line_number.saturating_sub(covered);
-                        // Per-line levels are not retained; the covered part
-                        // is now counted by the forward scan, and the
-                        // remaining suffix levels rejoin exactly at retire.
-                        preview.level_counts = LogLevelCounts::default();
-                        if state.visible_total() > MAX_FILTER_MATCHES {
+                        if preview.matched_lines.is_empty() && state.truncated {
                             state.preview = None;
                         }
                     }
