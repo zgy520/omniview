@@ -206,6 +206,34 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
+  it('keeps newest-first controls and long log rows within the viewport', async () => {
+    const text = '2026-12-04T10:00:00Z ERROR ' + LONG_ID;
+    mockTextDocument([text]);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const apply = vi.spyOn(engineClient, 'textFilterApply').mockResolvedValue({
+      active: true, matched_lines: 1, scanned_lines: 1, attached_stack_lines: 0,
+      level_counts: { error: 1, warn: 0, info: 0, debug: 0, other: 0 },
+      truncated: false, scanning: false,
+    });
+    vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
+      start_index: 0, total_matched: 1, total_lines: 1,
+      lines: [{ line_number: 0, byte_offset: 0, text, truncated: false, total_line_bytes: text.length }],
+    });
+    await renderWithI18n(<TextViewer tab={textTab(505, 'server.log', 'log')} />);
+    await screen.findByTestId('log-line-0');
+    fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
+    const select = await screen.findByTestId('log-window');
+    assertNoLayoutViolations();
+    fireEvent.change(select, { target: { value: '4' } });
+    await waitFor(() => expect(apply.mock.lastCall?.[1]).toMatchObject({ newest_first: true, recent_lines: 10000 }));
+    expect(await screen.findByTestId('log-window-active')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
+    fireEvent.click(await screen.findByTestId('log-last_error'));
+    await waitFor(() => expect(apply.mock.lastCall?.[1]).toMatchObject({ last_only: true, levels: ['error'] }));
+    assertNoLayoutViolations();
+  });
+
   it('source view: Codex rollout rows, inspector, highlight chips, bookmarks panel and wrap mode', async () => {
     const fullRow = JSON.stringify({
       timestamp: '2026-10-08T10:37:08.799Z',

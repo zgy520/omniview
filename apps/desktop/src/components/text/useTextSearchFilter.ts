@@ -1,3 +1,4 @@
+import type { LogWindow } from './utils/logTime';
 import {
   useCallback,
   useEffect,
@@ -156,6 +157,7 @@ export function useTextSearchFilter({
   const [excludeQuery, setExcludeQuery] = useState<string>('');
   const [caseSensitive, setCaseSensitive] = useState<boolean>(false);
   const [useRegex, setUseRegex] = useState<boolean>(false);
+  const windowRef = useRef<LogWindow | null>(null);
   const [selectedLevels, setSelectedLevels] = useState<string[]>([]);
   const [includeStackTraces, setIncludeStackTraces] = useState<boolean>(true);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -450,6 +452,7 @@ export function useTextSearchFilter({
   );
 
   const clearFilterViewState = useCallback(() => {
+    windowRef.current = null;
     resetBackendFilterIfActive(Boolean(filterSummary?.active));
     setFilterSummary(null);
     setFilteredLines([]);
@@ -458,6 +461,7 @@ export function useTextSearchFilter({
   }, [filterSummary?.active, needsScrollSyncRef, resetBackendFilterIfActive]);
 
   const handleClearAllFilters = useCallback(() => {
+    windowRef.current = null;
     cancelPendingSearchTimers();
     if (activeSearchIdRef.current > 0) {
       void engineClient.requestCancel(activeSearchIdRef.current);
@@ -632,7 +636,12 @@ export function useTextSearchFilter({
       const effectiveCombineMode = opts.combineMode ?? includeMode;
       const fieldTerms = [...(opts.includeTerms ?? includeChips), ...(opts.excludeTerms ?? excludeChips)]
         .filter((c) => c.enabled && c.field).map((c) => c.term);
+      const scope = windowRef.current;
       const filterPayload: TextFilterQuery = {
+        ...(scope ? { newest_first: true, include_stack_traces: false } : {}),
+        ...(scope?.level ? { last_only: true } : {}),
+        ...(scope?.lines ? { recent_lines: scope.lines } : {}),
+        ...(scope?.minutes ? { recent_ms: scope.minutes * 60_000 } : {}),
         ...(fieldTerms.length ? { field_terms: fieldTerms } : {}),
         include: opts.query,
         exclude: opts.exclude,
@@ -710,6 +719,30 @@ export function useTextSearchFilter({
       visibleRowsRef,
     ],
   );
+  function applyLogWindow(scope: LogWindow | null) {
+    cancelPendingSearchTimers();
+    const fresh = scope?.level;
+    if (fresh) {
+      setSearchQuery('');
+      setExcludeQuery('');
+      setIncludeChips([]);
+      setExcludeChips([]);
+      setSelectedLevels([fresh]);
+      actionsRef.current.clearTimelineSelection();
+    }
+    windowRef.current = scope;
+    setSearchOpen(true);
+    setSearchMode('filter');
+    setViewMode('source');
+    setFilterStartIndex(0);
+    needsScrollSyncRef.current = true;
+    void runSearchOrFilter({
+      mode: 'filter', query: fresh ? '' : searchQuery, exclude: fresh ? '' : excludeQuery,
+      caseSens: caseSensitive, regex: useRegex, levels: scope?.level ? [scope.level] : selectedLevels,
+      ...(fresh ? { includeTerms: [], excludeTerms: [], timeRange: null } : {}),
+    });
+  }
+
   const runSearchOrFilterRef = useRef(runSearchOrFilter);
   runSearchOrFilterRef.current = runSearchOrFilter;
 
@@ -972,6 +1005,7 @@ export function useTextSearchFilter({
       const nextLevels = selectedLevels.includes(levelKey)
         ? selectedLevels.filter((l) => l !== levelKey)
         : [...selectedLevels, levelKey];
+      if (windowRef.current?.level) windowRef.current = { key: 'newest' };
       setSelectedLevels(nextLevels);
       setSearchMode('filter');
       if (viewMode !== 'source') {
@@ -1872,6 +1906,7 @@ export function useTextSearchFilter({
   }, [flushPendingHitBatch]);
 
   const restoreSearchForDocSwitch = useCallback((params: RestoreSearchStateParams) => {
+    windowRef.current = null;
     sourceReturnRef.current = null;
     activeFilterIdRef.current = 0;
     filterChipSeqRef.current = Math.max(
@@ -2006,6 +2041,8 @@ export function useTextSearchFilter({
   }, [searchHits]);
 
   return {
+    logWindow: windowRef.current,
+    applyLogWindow,
     searchInputRef,
     searchBarContainerRef,
     skipNextFilterReloadRef,

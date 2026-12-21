@@ -1,3 +1,4 @@
+import { detectUiLogLevel } from './utils/logHighlight';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { engineClient } from '../../services/engineClient';
@@ -53,6 +54,40 @@ export function useTextTail({
   const [tailEnabled, setTailEnabled] = useState<boolean>(false);
   const [tailPaused, setTailPaused] = useState<boolean>(false);
   const [pendingTailLines, setPendingTailLines] = useState<number>(0);
+  const [pendingErrors, setPendingErrors] = useState(0);
+  const [countIncomplete, setCountIncomplete] = useState(false);
+  const pausedRange = useRef<{ start: number; cursor: number; end: number; busy: boolean } | null>(null);
+
+  function resetCounts() {
+    pausedRange.current = null;
+    setPendingTailLines(0);
+    setPendingErrors(0);
+    setCountIncomplete(false);
+  }
+
+  useEffect(() => () => { pausedRange.current = null; }, [docId]);
+
+  async function countErrors(range: NonNullable<typeof pausedRange.current>) {
+    if (range.busy || range.cursor >= range.end) return;
+    range.busy = true;
+    setCountIncomplete(true);
+    try {
+      while (range.cursor < range.end) {
+        const count = Math.min(128, range.end - range.cursor);
+        const { lines } = await engineClient.textReadViewport(docId, range.cursor, count, 0, 512);
+        if (pausedRange.current !== range || !lines.length || lines[0].line_number !== range.cursor) return;
+        const errors = lines.filter((line) => detectUiLogLevel(line.text) === 'error').length;
+        setPendingErrors((n) => n + errors);
+        range.cursor += lines.length;
+      }
+      setCountIncomplete(false);
+    } catch {
+      // Keep the known lower bound and retry the same range on the next poll.
+    } finally {
+      range.busy = false;
+    }
+  }
+
   const [tailNotice, setTailNotice] = useState<string | null>(null);
   const pollErrorActiveRef = useRef<boolean>(false);
 
@@ -60,7 +95,7 @@ export function useTextTail({
     pollErrorActiveRef.current = false;
     setTailEnabled(restoredEnabled);
     setTailPaused(false);
-    setPendingTailLines(0);
+    resetCounts();
     setTailNotice(null);
   }
 
@@ -69,7 +104,7 @@ export function useTextTail({
     pollErrorActiveRef.current = false;
     setTailEnabled(next);
     setTailPaused(false);
-    setPendingTailLines(0);
+    resetCounts();
     setTailNotice(null);
     if (next) {
       if (viewMode !== 'source' && viewMode !== 'csv_table') {
@@ -82,7 +117,7 @@ export function useTextTail({
 
   function handleResumeTail() {
     setTailPaused(false);
-    setPendingTailLines(0);
+    resetCounts();
     actionsRef.current.scrollToTailEnd(activeRowCount);
     if (isFilterActive) {
       const targetIdx = Math.max(0, (filterSummary?.matched_lines ?? 0) - visibleRows);
@@ -126,6 +161,18 @@ export function useTextTail({
         indexing_complete: indexingComplete,
       };
     });
+    if (resp.kind === 'unchanged' && !pausedRange.current) return;
+    if ((resp.kind === 'appended' || resp.kind === 'unchanged') &&
+        (tailPaused || window.getSelection()?.toString().trim())) {
+      setTailPaused(true);
+      const start = indexingComplete ? resp.total_lines - resp.added_lines : totalLines;
+      const range = pausedRange.current ??= { start, cursor: start, end: start, busy: false };
+      if (indexingComplete) {
+        range.end = Math.max(range.end, resp.total_lines);
+        setPendingTailLines(range.end - range.start);
+        void countErrors(range);
+      }
+    }
     if (resp.kind === 'unchanged') return;
     const filteredTotal = resp.filtered_total_lines;
     if (filteredTotal !== null) {
@@ -139,7 +186,7 @@ export function useTextTail({
       setTailNotice(resp.kind === 'truncated'
         ? t('text_viewer.tail_truncated_notice')
         : t('text_viewer.tail_rotated_notice'));
-      setPendingTailLines(0);
+      resetCounts();
       actionsRef.current.scrollToTailEnd(rowCount);
       const start = Math.max(0, rowCount - visibleRowsRef.current);
       if (isFilterActive) void actionsRef.current.loadFilteredViewport(start, 0);
@@ -147,11 +194,7 @@ export function useTextTail({
       return;
     }
 
-    if (tailPaused || window.getSelection()?.toString().trim()) {
-      setTailPaused(true);
-      setPendingTailLines((n) => n + resp.added_lines);
-      return;
-    }
+    if (tailPaused || window.getSelection()?.toString().trim()) return;
 
     actionsRef.current.scrollToTailEnd(rowCount);
     const nextStart = Math.max(0, rowCount - visibleRowsRef.current);
@@ -208,6 +251,8 @@ export function useTextTail({
     tailPaused,
     setTailPaused,
     pendingTailLines,
+    pendingErrors,
+    countIncomplete,
     tailNotice,
     setTailNotice,
     resetTailForDocSwitch,

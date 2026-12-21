@@ -361,6 +361,107 @@ fn finds_matches_across_256kb_chunk_boundary_and_filters_with_context() {
 }
 
 #[test]
+fn newest_first_waits_for_index_and_reads_only_the_requested_suffix() {
+    let mut bytes = "INFO normal log event padding to exceed small storage\n"
+        .repeat(100_000)
+        .into_bytes();
+    bytes.extend_from_slice(b"ERROR new\nWARN latest\n");
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///newest.log").unwrap(),
+            data: Arc::new(bytes),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    let (first, job) = session
+        .start_filter_progressive(
+            TextFilterQuery {
+                recent_lines: Some(10_000),
+                exclude: "padding".into(),
+                ..Default::default()
+            },
+            &c,
+        )
+        .unwrap();
+    assert!(first.scanning);
+    session
+        .run_progressive_filter_job(job.unwrap(), &c)
+        .unwrap();
+    let summary = session.filter_status();
+    assert_eq!((summary.matched_lines, summary.scanned_lines), (2, 10_000));
+    let rows = session.read_filtered_viewport(0, 2, 0, 240).unwrap().lines;
+    assert_eq!(
+        (rows[0].line_number, rows[1].line_number),
+        (100_001, 100_000)
+    );
+    assert_eq!(rows[0].text, "WARN latest");
+    assert_eq!(rows[1].text, "ERROR new");
+}
+
+#[test]
+fn reverse_windows_preserve_lines_and_stop_at_latest_match() {
+    let mut data = "2026-12-04T09:00:00Z INFO old\n".repeat(5_000);
+    data.push_str("2026-12-04T10:00:00Z ERROR one\n2026-12-04T10:05:00Z ERROR two\n  at caller");
+    for bytes in [
+        data.as_bytes().to_vec(),
+        std::iter::once(0xfeff)
+            .chain(data.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    ] {
+        let session = InsightsTestSession::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///reverse.log").unwrap(),
+                data: Arc::new(bytes),
+            }),
+            "log",
+        )
+        .unwrap();
+        let summary = session
+            .apply_filter(
+                TextFilterQuery {
+                    recent_lines: Some(4500),
+                    ..Default::default()
+                },
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!((summary.matched_lines, summary.scanned_lines), (4500, 4500));
+        let rows = session
+            .read_filtered_viewport(4095, 2, 0, 240)
+            .unwrap()
+            .lines;
+        assert_eq!((rows[0].line_number, rows[1].line_number), (907, 906));
+        let summary = session
+            .apply_filter(
+                TextFilterQuery {
+                    recent_ms: Some(300_000),
+                    ..Default::default()
+                },
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(summary.matched_lines, 2);
+        let summary = session
+            .apply_filter(
+                TextFilterQuery {
+                    last_only: true,
+                    levels: vec!["error".into()],
+                    ..Default::default()
+                },
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(summary.matched_lines, 1);
+        let row = &session.read_filtered_viewport(0, 1, 0, 240).unwrap().lines[0];
+        assert_eq!(row.line_number, 5001);
+        assert!(row.text.ends_with("two"));
+    }
+}
+
+#[test]
 fn progressive_filter_reports_a_million_row_limit() {
     let session = InsightsTestSession::open(
         Arc::new(MemHandle {

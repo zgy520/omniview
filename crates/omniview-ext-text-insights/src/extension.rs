@@ -77,7 +77,114 @@ impl ActiveFilterState {
     }
 }
 
+// End is exclusive. None means that the verified sparse index is still growing.
+struct ReverseWindow {
+    end: Option<u64>,
+    floor: u64,
+    line_limit: Option<u64>,
+    duration: Option<u64>,
+    last_only: bool,
+}
+
+impl ReverseWindow {
+    fn scan(
+        &mut self,
+        bridge: &dyn TextSessionBridge,
+        compiled: &mut CompiledFilter,
+        cancel: &CancelToken,
+    ) -> Result<FilterScanOutput, AppError> {
+        if self.end.is_none() && !bridge.info().indexing_complete {
+            bridge.ensure_total_lines(None)?;
+            if !bridge.info().indexing_complete {
+                return Ok(FilterScanOutput::default());
+            }
+        }
+        let info = bridge.info();
+        let end = *self.end.get_or_insert_with(|| {
+            self.floor = info
+                .total_lines
+                .saturating_sub(self.line_limit.unwrap_or(u64::MAX));
+            info.total_lines
+        });
+        if end <= self.floor {
+            return Ok(FilterScanOutput {
+                reached_eof: true,
+                partial: self.duration.is_some(),
+                ..Default::default()
+            });
+        }
+        let end_byte = if end == info.total_lines {
+            info.file_size
+        } else {
+            bridge.line_start_offset(end)?
+        };
+        let mut start = end.saturating_sub(4096).max(self.floor);
+        let mut byte = bridge.line_start_offset(start)?;
+        while end - start > 1
+            && end_byte.saturating_sub(byte) > BG_STAGE_BATCH_BYTES
+            && !cancel.is_cancelled()
+        {
+            start += (end - start) / 2;
+            byte = bridge.line_start_offset(start)?;
+        }
+        self.end = Some(start);
+        if let Some(ms) = self.duration {
+            let mut cursor = end;
+            while cursor > start && !cancel.is_cancelled() {
+                let from = cursor.saturating_sub(128).max(start);
+                let rows = bridge.read_viewport(from, (cursor - from) as usize, 0, 512)?;
+                if let Some(ts) = rows
+                    .lines
+                    .iter()
+                    .rev()
+                    .find_map(|r| crate::analysis::extract_line_timestamp_ms(&r.text))
+                {
+                    compiled.limit_recent(ts, ms);
+                    self.duration = None;
+                    break;
+                }
+                cursor = from;
+            }
+            if self.duration.is_some() {
+                return Ok(FilterScanOutput {
+                    scanned_lines: end - start,
+                    reached_eof: start == self.floor,
+                    partial: start == self.floor,
+                    ..Default::default()
+                });
+            }
+        }
+        let mut out = scan_filter_large_chunked(
+            bridge.handle().as_ref(),
+            &info.encoding,
+            compiled,
+            FilterScanRequest {
+                start_byte: byte,
+                start_line_number: start,
+                initial_stack_state: StackFollowState::default(),
+                budget: FilterScanBudget {
+                    max_matches: None,
+                    max_bytes: Some(end_byte.saturating_sub(byte)),
+                },
+            },
+            cancel,
+        )?;
+        out.matched_lines.reverse();
+        out.matched_offsets.reverse();
+        out.matched_is_attached.reverse();
+        out.reached_eof = start == self.floor;
+        if self.last_only && !out.matched_lines.is_empty() {
+            out.matched_lines.truncate(1);
+            out.matched_offsets.truncate(1);
+            out.matched_is_attached.truncate(1);
+            out.reached_eof = true;
+        }
+        Ok(out)
+    }
+}
+
 pub struct ProgressiveFilterJob {
+    reverse: Option<ReverseWindow>,
     generation: u64,
     compiled: CompiledFilter,
     encoding: String,
@@ -176,6 +283,14 @@ impl TextInsightsSession {
         query: TextFilterQuery,
         cancel: &CancelToken,
     ) -> Result<TextFilterSummary, AppError> {
+        if query.reverse() {
+            let (summary, job) = self.start_filter_progressive(bridge, query, cancel)?;
+            if let Some(job) = job {
+                self.run_progressive_filter_job(bridge, job, cancel)?;
+                return Ok(self.filter_status(bridge));
+            }
+            return Ok(summary);
+        }
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         {
             let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
@@ -273,6 +388,17 @@ impl TextInsightsSession {
         query: TextFilterQuery,
         cancel: &CancelToken,
     ) -> Result<(TextFilterSummary, Option<ProgressiveFilterJob>), AppError> {
+        let mut query = query;
+        let mut reverse = query.reverse().then(|| {
+            query.include_stack_traces = false;
+            ReverseWindow {
+                end: None,
+                floor: 0,
+                line_limit: query.recent_lines,
+                duration: query.recent_ms,
+                last_only: query.last_only,
+            }
+        });
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         {
             let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
@@ -299,11 +425,12 @@ impl TextInsightsSession {
             }
         }
 
-        let compiled = CompiledFilter::compile(&query)?;
+        let mut compiled = CompiledFilter::compile(&query)?;
         let mut small_out: Option<FilterScanOutput> = None;
-        let is_small = bridge.with_small_bytes(&mut |bytes, enc, _| {
-            small_out = Some(scan_filter_small(bytes, enc, &compiled, cancel));
-        });
+        let is_small = reverse.is_none()
+            && bridge.with_small_bytes(&mut |bytes, enc, _| {
+                small_out = Some(scan_filter_small(bytes, enc, &compiled, cancel));
+            });
         if is_small {
             let scan_out = small_out.expect("small filter scan");
             if cancel.is_cancelled() || self.filter_generation.load(Ordering::Acquire) != gen {
@@ -363,18 +490,22 @@ impl TextInsightsSession {
             max_bytes: Some(FIRST_STAGE_MAX_BYTES),
         };
 
-        let scan_out = scan_filter_large_chunked(
-            bridge.handle().as_ref(),
-            &encoding,
-            &compiled,
-            FilterScanRequest {
-                start_byte: 0,
-                start_line_number: 0,
-                initial_stack_state: StackFollowState::default(),
-                budget,
-            },
-            cancel,
-        )?;
+        let scan_out = if let Some(window) = &mut reverse {
+            window.scan(bridge, &mut compiled, cancel)?
+        } else {
+            scan_filter_large_chunked(
+                bridge.handle().as_ref(),
+                &encoding,
+                &compiled,
+                FilterScanRequest {
+                    start_byte: 0,
+                    start_line_number: 0,
+                    initial_stack_state: StackFollowState::default(),
+                    budget,
+                },
+                cancel,
+            )?
+        };
 
         if cancel.is_cancelled() || self.filter_generation.load(Ordering::Acquire) != gen {
             let info = bridge.info();
@@ -407,6 +538,7 @@ impl TextInsightsSession {
 
         let job = if scanning {
             Some(ProgressiveFilterJob {
+                reverse,
                 generation: gen,
                 compiled: compiled.clone(),
                 encoding,
@@ -452,7 +584,6 @@ impl TextInsightsSession {
         mut job: ProgressiveFilterJob,
         cancel: &CancelToken,
     ) -> Result<Option<ProgressiveFilterJob>, AppError> {
-        let handle = bridge.handle();
         {
             if cancel.is_cancelled()
                 || self.filter_generation.load(Ordering::Acquire) != job.generation
@@ -461,21 +592,26 @@ impl TextInsightsSession {
                 return Ok(None);
             }
 
-            let out = match scan_filter_large_chunked(
-                handle.as_ref(),
-                &job.encoding,
-                &job.compiled,
-                FilterScanRequest {
-                    start_byte: job.next_byte,
-                    start_line_number: job.next_line,
-                    initial_stack_state: job.stack_state,
-                    budget: FilterScanBudget {
-                        max_matches: None,
-                        max_bytes: Some(BG_STAGE_BATCH_BYTES),
+            let result = if let Some(window) = &mut job.reverse {
+                window.scan(bridge, &mut job.compiled, cancel)
+            } else {
+                scan_filter_large_chunked(
+                    bridge.handle().as_ref(),
+                    &job.encoding,
+                    &job.compiled,
+                    FilterScanRequest {
+                        start_byte: job.next_byte,
+                        start_line_number: job.next_line,
+                        initial_stack_state: job.stack_state,
+                        budget: FilterScanBudget {
+                            max_matches: None,
+                            max_bytes: Some(BG_STAGE_BATCH_BYTES),
+                        },
                     },
-                },
-                cancel,
-            ) {
+                    cancel,
+                )
+            };
+            let out = match result {
                 Ok(out) => out,
                 Err(err) => {
                     let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
@@ -631,7 +767,7 @@ impl TextInsightsSession {
         cancel: &CancelToken,
     ) -> Result<Option<FilterScanOutput>, AppError> {
         let info = bridge.info();
-        if !info.indexing_complete || job.next_line >= info.total_lines {
+        if job.reverse.is_some() || !info.indexing_complete || job.next_line >= info.total_lines {
             return Ok(None);
         }
         let mut count = (info.total_lines - job.next_line).min(4096);
@@ -1349,7 +1485,7 @@ impl TextInsightsSession {
                     f.compiled.clone(),
                     f.pre_last_stack_state,
                     f.cancel.clone(),
-                    f.scanning || f.truncated,
+                    f.query.reverse() || f.scanning || f.truncated,
                 )
             })
         };

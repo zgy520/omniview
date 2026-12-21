@@ -1,3 +1,4 @@
+import { OPEN_LOG_END_KEY } from './text/utils/logTime';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { decodeTextIndexCompleted, decodeTextSearchCompleted } from '../services/textClient';
@@ -151,6 +152,10 @@ export function TextViewer({
       : 0);
 
   const progress = useReadingProgress(tab.doc_id);
+  const [openLogEnd, setOpenLogEnd] = useState(() => {
+    try { return localStorage.getItem(OPEN_LOG_END_KEY) === '1'; } catch { return false; }
+  });
+  const pendingLogEnd = useRef<number | null>(null);
   const [info, setInfo] = useState<TextDocumentInfo | null>(null);
   const [propertiesOpen, setPropertiesOpen] = useState<boolean>(false);
   const [printOpen, setPrintOpen] = useState<boolean>(false);
@@ -453,6 +458,11 @@ export function TextViewer({
     t,
   });
 
+  function toggleTail() {
+    if (!tail.tailEnabled && searchFilter.logWindow) searchFilter.closeSearchBarAndReset();
+    tail.handleToggleTail();
+  }
+
   const bookmarkActionsRef = useRef<TextBookmarksActions>({
     clearFilterViewState: () => {},
     jumpToLine: () => {},
@@ -677,6 +687,7 @@ export function TextViewer({
           ? Math.max(0, lineNum)
           : Math.max(0, Math.min(lineNum, Math.max(0, totalLines - 1)));
       pendingRestoreLineRef.current = null;
+      pendingLogEnd.current = null;
       setStartLine(clamped);
       const el = scrollRef.current;
       if (el && targetMax > 0) {
@@ -957,8 +968,11 @@ export function TextViewer({
       // For a large file whose sparse index is still scanning, do not clamp `restoredLine`
       // against the initial 2000-line prefix: ask `textReadViewport` directly (which advances
       // a bounded index segment) and re-clamp against the updated `resp.total_lines`.
+      const openAtEnd = openLogEnd && textExt.toLowerCase() === 'log' &&
+        !pendingFragment && !restoredSearch.searchOpen && !restoredTailEnabled &&
+        restoredFocusedLineNum === null && effectiveMode === 'source';
       const requestedStart = docInfo.indexing_complete
-        ? Math.min(restoredLine, initMetrics.maxStartLine)
+        ? openAtEnd ? initMetrics.maxStartLine : Math.min(restoredLine, initMetrics.maxStartLine)
         : Math.max(0, restoredLine);
       const seq = ++viewportSeqRef.current;
       const initialCount = Math.max(initMetrics.fetchRows, DEFAULT_VISIBLE_ROWS + OVERSCAN_ROWS);
@@ -1038,6 +1052,7 @@ export function TextViewer({
           },
         );
       }
+      pendingLogEnd.current = openAtEnd && !docInfo.indexing_complete ? tab.doc_id : null;
       initializedRef.current = true;
       setStartLine(targetStart);
       setInfo({
@@ -1311,6 +1326,11 @@ export function TextViewer({
   // Fallback polling while large-file background indexing is running in case completion event raced
   const hasInfo = info !== null;
   const isIndexingComplete = info?.indexing_complete ?? true;
+  useEffect(() => {
+    if (pendingLogEnd.current !== tab.doc_id || !hasInfo || !isIndexingComplete) return;
+    pendingLogEnd.current = null;
+    scrollToTailEnd(totalLines);
+  }, [hasInfo, isIndexingComplete, scrollToTailEnd, tab.doc_id, totalLines]);
   useEffect(() => {
     if (!hasInfo || isIndexingComplete) return;
     let cancelled = false;
@@ -1668,7 +1688,7 @@ export function TextViewer({
         ) {
           e.preventDefault();
           progress.accept();
-          tail.handleToggleTail();
+          toggleTail();
           return true;
         }
         if (
@@ -2248,7 +2268,7 @@ export function TextViewer({
           label: tail.tailEnabled ? t('text_viewer.tail_following') : t('text_viewer.tail_toggle'),
           shortcut: 'Alt+T',
           keywords: 'tail follow log live',
-          run: () => { progress.accept(); tail.handleToggleTail(); },
+          run: () => { progress.accept(); toggleTail(); },
         });
       }
       cmds.push({
@@ -2427,7 +2447,22 @@ export function TextViewer({
         onToggleXmlTree={() => { progress.accept(); void richViews.handleToggleRichMode('xml_tree'); }}
         onToggleProseReader={() => { progress.accept(); void richViews.handleToggleRichMode('prose_reader'); }}
         onToggleBookmarks={() => { progress.accept(); bookmarkSuite.setBookmarksOpen((open) => !open); }}
-        onToggleTail={() => { progress.accept(); tail.handleToggleTail(); }}
+        openLogEnd={openLogEnd}
+        onToggleLogEnd={() => {
+          setOpenLogEnd(!openLogEnd);
+          try { localStorage.setItem(OPEN_LOG_END_KEY, openLogEnd ? '0' : '1'); } catch { /* Session only */ }
+          if (!openLogEnd && !searchFilter.isFilterActive) {
+            if (isIndexingComplete) scrollToTailEnd(totalLines);
+            else pendingLogEnd.current = tab.doc_id;
+          }
+        }}
+        onLogWindow={(scope) => {
+          progress.accept();
+          pendingLogEnd.current = null;
+          if (tail.tailEnabled) tail.handleToggleTail();
+          searchFilter.applyLogWindow(scope);
+        }}
+        onToggleTail={() => { progress.accept(); toggleTail(); }}
         onToggleToolsMenu={() => setToolsMenuOpen((open) => !open)}
         onOpenGoTo={() => {
           setToolsMenuOpen(false);
@@ -2456,6 +2491,17 @@ export function TextViewer({
         onEncodingChange={(enc) => void handleEncodingChange(enc)}
       />
 
+      {searchFilter.logWindow && searchFilter.searchMode === 'filter' && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs">
+          <button type="button" className="ov-btn min-w-0 truncate" data-testid="log-window-active"
+            onClick={() => searchFilter.applyLogWindow(null)}>
+            {t(`text_viewer.${searchFilter.logWindow.key}`, {
+              count: searchFilter.logWindow.lines ?? searchFilter.logWindow.minutes,
+            })} ×
+          </button>
+          <span>{t('text_viewer.reverse_hint')}</span>
+        </div>
+      )}
       {/* Streaming Search & Filter Bar + Multi-Term Chips */}
       <TextSearchFilterBar
         searchOpen={searchFilter.searchOpen}
@@ -2803,7 +2849,8 @@ export function TextViewer({
                   <span>{t('text_viewer.tail_paused')}</span>
                   {tail.pendingTailLines > 0 && (
                     <span className="ov-num font-mono text-[11px] font-semibold">
-                      {t('text_viewer.tail_new_lines', { count: tail.pendingTailLines })}
+                      {t('text_viewer.tail_new_lines', { count: tail.pendingTailLines })} ·{' '}
+                      {tail.countIncomplete && '≥'}{t('text_viewer.tail_errors', { count: tail.pendingErrors })}
                     </span>
                   )}
                   <button

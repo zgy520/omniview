@@ -1,3 +1,4 @@
+import { LOG_WINDOWS, type LogWindow } from './utils/logTime';
 import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -106,6 +107,9 @@ export interface TextViewerControlsProps {
   onToggleProseReader: () => void;
   onToggleBookmarks: () => void;
   onToggleTail: () => void;
+  openLogEnd: boolean;
+  onToggleLogEnd: () => void;
+  onLogWindow: (scope: LogWindow) => void;
   onToggleToolsMenu: () => void;
   onOpenGoTo: () => void;
   onToggleFoldAllStacks: () => void;
@@ -161,6 +165,9 @@ export function TextViewerControls({
   onToggleProseReader,
   onToggleBookmarks,
   onToggleTail,
+  openLogEnd,
+  onToggleLogEnd,
+  onLogWindow,
   onToggleToolsMenu,
   onOpenGoTo,
   onToggleFoldAllStacks,
@@ -385,6 +392,35 @@ export function TextViewerControls({
             menuTestId="log-tools-popover"
             menuClassName="min-w-52"
           >
+            {adaptiveCaps.isLogProfile && (
+              <>
+                <button type="button" role="menuitemcheckbox" aria-checked={openLogEnd}
+                  data-testid="open-log-end" className="ov-menu-item justify-between"
+                  onClick={() => runMenuAction(onToggleLogEnd)}>
+                  {t('text_viewer.open_log_end')} {openLogEnd && <span aria-hidden="true">✓</span>}
+                </button>
+                {LOG_WINDOWS.slice(0, 3).map((scope) => (
+                  <button key={scope.key} type="button" role="menuitem"
+                    data-testid={`log-${scope.key}`} className="ov-menu-item"
+                    onClick={() => runMenuAction(() => onLogWindow(scope))}>
+                    {t(`text_viewer.${scope.key}`)}
+                  </button>
+                ))}
+                <select className="ov-menu-item w-full min-w-0" data-testid="log-window"
+                  aria-label={t('text_viewer.recent_window')} value=""
+                  onChange={(event) => {
+                    const scope = LOG_WINDOWS[Number(event.target.value)];
+                    if (scope) runMenuAction(() => onLogWindow(scope));
+                  }}>
+                  <option value="" disabled>{t('text_viewer.recent_window')}</option>
+                  {LOG_WINDOWS.slice(3).map((scope: LogWindow, index) => (
+                    <option key={index} value={index + 3}>
+                      {t(`text_viewer.${scope.key}`, { count: scope.lines ?? scope.minutes })}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
             <button
               type="button"
               role="menuitemcheckbox"

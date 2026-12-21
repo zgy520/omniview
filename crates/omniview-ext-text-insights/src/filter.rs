@@ -100,6 +100,18 @@ pub struct TextFilterQuery {
     #[serde(default = "default_true")]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub include_stack_traces: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub newest_first: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub recent_lines: Option<u64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub recent_ms: Option<u64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub last_only: bool,
 }
 
 impl Default for TextFilterQuery {
@@ -117,6 +129,10 @@ impl Default for TextFilterQuery {
             start_ts_ms: None,
             end_ts_ms: None,
             include_stack_traces: true,
+            newest_first: false,
+            recent_lines: None,
+            recent_ms: None,
+            last_only: false,
         }
     }
 }
@@ -130,8 +146,18 @@ impl TextFilterQuery {
             || !self.levels.is_empty()
     }
 
+    pub fn reverse(&self) -> bool {
+        self.newest_first
+            || self.recent_lines.is_some()
+            || self.recent_ms.is_some()
+            || self.last_only
+    }
+
     pub fn is_empty(&self) -> bool {
-        !self.has_non_time_criteria() && self.start_ts_ms.is_none() && self.end_ts_ms.is_none()
+        !self.reverse()
+            && !self.has_non_time_criteria()
+            && self.start_ts_ms.is_none()
+            && self.end_ts_ms.is_none()
     }
 }
 
@@ -450,6 +476,11 @@ fn push_unique_term<'a>(dst: &mut Vec<&'a str>, term: &'a str) {
 }
 
 impl CompiledFilter {
+    pub(crate) fn limit_recent(&mut self, end: i64, duration: u64) {
+        let (lo, hi) = self.time_range.unwrap_or((i64::MIN, i64::MAX));
+        self.time_range = Some((lo.max(end.saturating_sub_unsigned(duration)), hi.min(end)));
+    }
+
     pub fn compile(query: &TextFilterQuery) -> Result<Self, AppError> {
         let mut raw_includes: Vec<&str> = Vec::new();
         if !query.include.trim().is_empty() {
@@ -1232,6 +1263,7 @@ pub struct FilterScanRequest {
     pub budget: FilterScanBudget,
 }
 
+#[derive(Default)]
 pub struct FilterScanOutput {
     pub matched_lines: Vec<u64>,
     pub matched_offsets: Vec<u64>,

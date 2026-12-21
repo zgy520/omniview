@@ -1,3 +1,15 @@
+export const LOG_WINDOWS = [
+  { key: 'newest' },
+  { key: 'last_error', level: 'error' },
+  { key: 'last_warn', level: 'warn' },
+  ...[1000, 10000, 100000].map((lines) => ({ key: 'recent_lines', lines })),
+  ...[5, 15, 60].map((minutes) => ({ key: 'recent_minutes', minutes })),
+] satisfies LogWindow[];
+
+export type LogWindow = { key: string; level?: string; lines?: number; minutes?: number };
+
+export const OPEN_LOG_END_KEY = 'omniview.log.openEnd';
+
 const ISO_DT_RE =
   /(\d{4})[-/](\d{2})[-/](\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,9}))?(Z|[+-]\d{2}:?\d{2})?/;
 const TIME_ONLY_RE = /\b(\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,6}))?\b/;

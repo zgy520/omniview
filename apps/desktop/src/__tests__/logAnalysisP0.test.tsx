@@ -187,7 +187,7 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
     expect(screen.getByTestId('search-exclude-input')).toHaveValue('health');
   });
 
-  async function renderTailLog() {
+  async function renderTailLog(atEnd = false) {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
@@ -210,7 +210,7 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
       lines: Array.from({ length: Math.min(count, Math.max(0, totalLines - start)) }, (_, i) => ({
         line_number: start + i,
         byte_offset: (start + i) * 32,
-        text: `2026-12-04T10:00:00Z INFO line-${start + i + 1}`,
+        text: `2026-12-04T10:00:00Z ${start + i === 121 ? "ERROR" : "INFO"} line-${start + i + 1}`,
         truncated: false,
         total_line_bytes: 32,
       })),
@@ -222,13 +222,24 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
       </I18nextProvider>
     );
     const { rerender } = render(viewer(logTab));
-    expect(await screen.findByText('2026-12-04T10:00:00Z INFO line-1')).toBeInTheDocument();
+    expect(await screen.findByText(`2026-12-04T10:00:00Z INFO line-${atEnd ? 120 : 1}`)).toBeInTheDocument();
     vi.useFakeTimers();
     return {
       setTotalLines: (n: number) => { totalLines = n; },
       switchDoc: (tab: DocOpenResponse) => rerender(viewer(tab)),
     };
   }
+
+  it('opens a log at its last viewport on opt-in without starting live Tail', async () => {
+    localStorage.setItem('omniview.log.openEnd', '1');
+    try {
+      await renderTailLog(true);
+      expect(vi.mocked(engineClient.textReadViewport).mock.calls[0][1]).toBeGreaterThan(0);
+      expect(screen.queryByTestId('tail-paused-banner')).not.toBeInTheDocument();
+    } finally {
+      localStorage.removeItem('omniview.log.openEnd');
+    }
+  });
 
   function pendingPoll() {
     let resolve!: (response: TextTailPollResponse) => void;
@@ -270,6 +281,7 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
     const pausedBanner = screen.getByTestId('tail-paused-banner');
     expect(pausedBanner).toHaveTextContent('Paused');
     expect(pausedBanner).toHaveTextContent('+5 lines');
+    expect(pausedBanner).toHaveTextContent('1 ERROR');
     expect(scroller.scrollTop).toBe(10);
     await tick();
     expect(pollSpy).toHaveBeenCalledTimes(2);

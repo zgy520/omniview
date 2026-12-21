@@ -4,7 +4,7 @@ import type { FilterCombineMode, TextLineSlice } from './text';
 
 export type LogLevelCounts = { error: number, warn: number, info: number, debug: number, other: number, };
 
-export type TextFilterQuery = { include: string, exclude: string, include_terms?: Array<string>, exclude_terms?: Array<string>, field_terms?: Array<string>, include_mode?: FilterCombineMode, case_sensitive: boolean, use_regex: boolean, levels: Array<string>, start_ts_ms?: number | null, end_ts_ms?: number | null, include_stack_traces?: boolean, };
+export type TextFilterQuery = { include: string, exclude: string, include_terms?: Array<string>, exclude_terms?: Array<string>, field_terms?: Array<string>, include_mode?: FilterCombineMode, case_sensitive: boolean, use_regex: boolean, levels: Array<string>, start_ts_ms?: number | null, end_ts_ms?: number | null, include_stack_traces?: boolean, newest_first?: boolean, recent_lines?: number | null, recent_ms?: number | null, last_only?: boolean, };
 
 export type TextFilterSummary = { active: boolean, matched_lines: number, scanned_lines: number, level_counts: LogLevelCounts, truncated: boolean, attached_stack_lines: number, scanning: boolean,
 /**
