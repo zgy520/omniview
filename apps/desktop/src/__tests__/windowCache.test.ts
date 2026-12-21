@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import { WindowCache, windowFetchRows } from '../components/text/utils/windowCache';
+import type { TextLineSlice } from '../types/engine';
+
+function lines(start: number, count: number): TextLineSlice[] {
+  return Array.from({ length: count }, (_, i) => ({
+    line_number: start + i,
+    byte_offset: (start + i) * 10,
+    text: `line ${start + i}`,
+    truncated: false,
+    total_line_bytes: 9,
+  }));
+}
+
+describe('WindowCache (LOG-10 scroll window reuse)', () => {
+  it('serves 100 single-line scroll steps with single-digit fetches', () => {
+    const fetchRows = 60;
+    const total = 100_000;
+    const cache = new WindowCache();
+    let fetches = 0;
+    // Mirror TextViewer.loadViewport: slice locally when covered, prefetch
+    // near the trailing edge, otherwise fetch a runway window.
+    const load = (start: number) => {
+      const cached = cache.slice('e', start, fetchRows, total);
+      if (cached) {
+        const remaining = cache.remainingBelow('e', start, total);
+        const prefetchStart = cache.prefetchStart('e');
+        if (remaining !== null && remaining < fetchRows && prefetchStart !== null) {
+          fetches += 1;
+          cache.extend('e', prefetchStart, lines(prefetchStart, windowFetchRows(fetchRows)), total);
+        }
+        return cached;
+      }
+      fetches += 1;
+      cache.store({ epoch: 'e', start, lines: lines(start, windowFetchRows(fetchRows)), total });
+      return cache.slice('e', start, fetchRows, total)!;
+    };
+    for (let start = 0; start <= 100; start += 1) {
+      const rows = load(start);
+      expect(rows[0].line_number).toBe(start);
+      expect(rows).toHaveLength(fetchRows);
+    }
+    // Before LOG-10 this was ~101 IPC calls.
+    expect(fetches).toBeLessThanOrEqual(3);
+  });
+
+  it('never serves a stale window after epoch or total changes', () => {
+    const cache = new WindowCache();
+    cache.store({ epoch: 'doc|utf8|0|1000', start: 0, lines: lines(0, 260), total: 500 });
+    expect(cache.slice('doc|utf8|0|1000', 10, 60, 500)).not.toBeNull();
+    // Rotation / encoding bump the epoch.
+    expect(cache.slice('doc|utf8|1|1000', 10, 60, 500)).toBeNull();
+    // Encoding switch changes the epoch.
+    expect(cache.slice('doc|gb18030|0|1000', 10, 60, 500)).toBeNull();
+    // Tail append / indexing progress changes the total.
+    expect(cache.slice('doc|utf8|0|1000', 10, 60, 501)).toBeNull();
+    // File size change (append observed before total) changes the epoch.
+    expect(cache.slice('doc|utf8|0|1100', 10, 60, 500)).toBeNull();
+  });
+
+  it('covers EOF with a short final window and refuses gaps', () => {
+    const cache = new WindowCache();
+    cache.store({ epoch: 'e', start: 940, lines: lines(940, 60), total: 1000 });
+    expect(cache.slice('e', 970, 60, 1000)).toHaveLength(30);
+    expect(cache.prefetchStart('e')).toBeNull();
+    expect(cache.slice('e', 900, 60, 1000)).toBeNull();
+    expect(cache.extend('e', 2000, lines(2000, 10), 1000)).toBe(false);
+  });
+
+  it('extend merges overlapping prefetch without duplicates', () => {
+    const cache = new WindowCache();
+    cache.store({ epoch: 'e', start: 0, lines: lines(0, 260), total: 1000 });
+    expect(cache.extend('e', 260, lines(260, 260), 1000)).toBe(true);
+    const rows = cache.slice('e', 300, 60, 1000)!;
+    expect(rows[0].line_number).toBe(300);
+    expect(rows[59].line_number).toBe(359);
+  });
+});

@@ -1,0 +1,94 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TextViewer } from '../components/TextViewer';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/engine';
+
+const logTab: DocOpenResponse = {
+  doc_id: 401,
+  file_id: 'log-scroll',
+  uri: 'file:///D:/logs/big.log',
+  viewer_kind: 'text',
+  capabilities: {
+    read: true,
+    search: true,
+    outline: false,
+    text_extract: true,
+    edit: false,
+    export: false,
+  },
+  metadata: { title: 'big.log', mime_or_ext: 'log', size_bytes: 3_200_000 },
+  fast_fingerprint: 'fp-log-scroll',
+  canonical_key: null,
+  identity_verified: false,
+  last_anchor: null,
+  zoom_scale: 1,
+  view_state: null,
+  open_ms: 3,
+};
+
+const TOTAL = 100_000;
+
+async function renderBigLog() {
+  const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+  vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+  vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+  vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+    encoding: 'UTF-8',
+    detected_encoding: 'UTF-8',
+    supported_encodings: ['UTF-8'],
+    total_lines: TOTAL,
+    indexing_complete: true,
+    is_markdown: false,
+    is_csv: false,
+    file_size: 3_200_000,
+  });
+  const viewportSpy = vi
+    .spyOn(engineClient, 'textReadViewport')
+    .mockImplementation(async (_doc, start, count) => ({
+      start_line: start,
+      total_lines: TOTAL,
+      indexing_complete: true,
+      lines: Array.from(
+        { length: Math.min(count, Math.max(0, TOTAL - start)) },
+        (_, i) => ({
+          line_number: start + i,
+          byte_offset: (start + i) * 32,
+          text: `2026-12-04T10:00:00Z INFO line-${start + i + 1}`,
+          truncated: false,
+          total_line_bytes: 32,
+        }),
+      ),
+    }));
+  render(
+    <I18nextProvider i18n={i18n}>
+      <TextViewer tab={logTab} />
+    </I18nextProvider>,
+  );
+  expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+  return viewportSpy;
+}
+
+describe('LOG-10 scroll smoothness', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
+  });
+
+  it('scrolls 100 lines with single-digit viewport IPC calls', async () => {
+    const viewportSpy = await renderBigLog();
+    viewportSpy.mockClear();
+    for (let i = 0; i < 100; i += 1) {
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown' });
+      });
+    }
+    // The window cache slices locally; only runway prefetches hit IPC.
+    // Before LOG-10 this was ~100 calls.
+    expect(viewportSpy.mock.calls.length).toBeLessThanOrEqual(5);
+    expect(await screen.findByTestId('log-line-100')).toBeInTheDocument();
+  });
+});

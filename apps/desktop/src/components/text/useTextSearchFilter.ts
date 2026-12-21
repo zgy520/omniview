@@ -35,6 +35,7 @@ import {
 } from './utils/searchHistory';
 import type { FilterChipItem } from './utils/textViewerHelpers';
 import type { LatestTaskCoalescer } from './utils/viewportCoalescer';
+import { WindowCache, windowFetchRows } from './utils/windowCache';
 import type { GroupedSearchHitRow } from './SearchResultsDrawer';
 import type { TextSearchCompleted } from '../../generated/text';
 import type { TextTimeRange } from './useTextTimeline';
@@ -219,32 +220,105 @@ export function useTextSearchFilter({
     [t],
   );
 
+  // LOG-10: filtered window cache, same epoch discipline as the source
+  // viewport. Filter identity + rotation/encoding epoch form the epoch;
+  // matched_lines is checked against the window's reported total so
+  // progressive scanning and Tail appends always refetch.
+  const filteredWindowCacheRef = useRef<WindowCache | null>(null);
+  if (!filteredWindowCacheRef.current) filteredWindowCacheRef.current = new WindowCache();
+  const filteredWindowPrefetchRef = useRef<boolean>(false);
+  const lastFilteredStartRef = useRef<number>(0);
+  const drawerCacheEpochRef = useRef<number>(0);
+  drawerCacheEpochRef.current = drawerCacheEpoch;
+  const matchedLinesRef = useRef<number>(0);
+  matchedLinesRef.current = filterSummary?.matched_lines ?? 0;
+
   const loadFilteredViewport = useCallback(
     (idx: number, col: number) => {
       const targetDocId = docId;
       const rowsToFetch = fetchRowsRef.current;
       const filterRequest = activeFilterIdRef.current;
+      const cache = filteredWindowCacheRef.current!;
+      const epoch = `${targetDocId}|${filterRequest}|${drawerCacheEpochRef.current}`;
+      const scrollingUp = idx < lastFilteredStartRef.current;
+      lastFilteredStartRef.current = idx;
+      if (col === 0 && filterRequest > 0) {
+        const cached = cache.slice(epoch, idx, rowsToFetch, matchedLinesRef.current);
+        if (cached) {
+          setFilteredLines(cached);
+          const remaining = cache.remainingBelow(epoch, idx, matchedLinesRef.current);
+          const prefetchStart = cache.prefetchStart(epoch);
+          if (
+            remaining !== null &&
+            remaining < rowsToFetch &&
+            prefetchStart !== null &&
+            !filteredWindowPrefetchRef.current
+          ) {
+            filteredWindowPrefetchRef.current = true;
+            void engineClient
+              .textReadFilteredViewport(
+                targetDocId,
+                prefetchStart,
+                windowFetchRows(rowsToFetch),
+                0,
+                maxCols,
+              )
+              .then((resp) => {
+                if (filterRequest !== activeFilterIdRef.current) return;
+                cache.extend(epoch, prefetchStart, resp.lines, resp.total_matched);
+              })
+              .catch(() => {})
+              .finally(() => {
+                filteredWindowPrefetchRef.current = false;
+              });
+          }
+          return Promise.resolve();
+        }
+      }
+      const windowRows = windowFetchRows(rowsToFetch);
+      const windowStart =
+        col === 0 && scrollingUp ? Math.max(0, idx - (windowRows - rowsToFetch)) : idx;
       return viewportCoalescer.schedule(async (seq) => {
         const resp = await engineClient.textReadFilteredViewport(
           targetDocId,
-          idx,
-          rowsToFetch,
+          windowStart,
+          col === 0 ? windowRows : rowsToFetch,
           col,
           maxCols,
         );
         if (seq !== viewportSeqRef.current || filterRequest !== activeFilterIdRef.current) return;
-        setFilteredLines(resp.lines);
-        setFilterSummary((prev) =>
-          prev
-            ? {
-                ...prev,
-                matched_lines: resp.total_matched,
-                scanning: prev.scanning || Boolean(resp.scanning),
-                partial: resp.partial ?? prev.partial,
-              }
+        if (col === 0 && filterRequest > 0) {
+          cache.store({
+            epoch,
+            start: windowStart,
+            lines: resp.lines,
+            total: resp.total_matched,
+          });
+          setFilteredLines(
+            cache.slice(epoch, idx, rowsToFetch, resp.total_matched) ??
+              resp.lines.slice(0, rowsToFetch),
+          );
+        } else {
+          setFilteredLines(resp.lines.slice(0, rowsToFetch));
+        }
+        setFilterSummary((prev) => {
+          if (!prev) return prev;
+          const scanning = prev.scanning || Boolean(resp.scanning);
+          const partial = resp.partial ?? prev.partial;
+          if (
+            prev.matched_lines === resp.total_matched &&
+            prev.scanning === scanning &&
+            prev.partial === partial
+          ) {
+            return prev;
+          }
+          return { ...prev, matched_lines: resp.total_matched, scanning, partial };
+        });
+        setInfo((prev) =>
+          prev && prev.total_lines !== resp.total_lines
+            ? { ...prev, total_lines: resp.total_lines }
             : prev,
         );
-        setInfo((prev) => (prev ? { ...prev, total_lines: resp.total_lines } : prev));
       });
     },
     [docId, fetchRowsRef, maxCols, setInfo, viewportCoalescer, viewportSeqRef],

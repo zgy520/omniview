@@ -89,6 +89,7 @@ import {
   createLatestTaskCoalescer,
   type LatestTaskCoalescer,
 } from './text/utils/viewportCoalescer';
+import { WindowCache, windowFetchRows } from './text/utils/windowCache';
 import { recordViewerFirstContentPaint } from '../utils/perfTrace';
 
 const MAX_VIRTUAL_PX = 4_000_000;
@@ -131,6 +132,12 @@ export function TextViewer({
     viewportCoalescerRef.current = createLatestTaskCoalescer(viewportSeqRef);
   }
   const needsScrollSyncRef = useRef<boolean>(true);
+  // LOG-10: fetched source window reused across scroll steps (see windowCache).
+  const sourceWindowCacheRef = useRef<WindowCache | null>(null);
+  if (!sourceWindowCacheRef.current) sourceWindowCacheRef.current = new WindowCache();
+  const sourceWindowEpochRef = useRef<string>('');
+  const sourceWindowPrefetchRef = useRef<boolean>(false);
+  const lastViewportStartRef = useRef<number>(0);
   const visibleRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS);
   const fetchRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS + OVERSCAN_ROWS);
   const initialDetectedEncodingRef = useRef<string | null>(null);
@@ -358,6 +365,12 @@ export function TextViewer({
 
   const lineHeight = Math.round(fontSize * 1.6);
   const totalLines = info?.total_lines ?? 0;
+  // Any identity change (document, encoding, rotation/truncation epoch,
+  // file size) invalidates the cached source window; total_lines is
+  // checked separately against the window's reported total so appends and
+  // indexing progress also force a refetch.
+  sourceWindowEpochRef.current =
+    `${tab.doc_id}|${info?.encoding ?? ''}|${searchFilter.drawerCacheEpoch}|${info?.file_size ?? 0}`;
 
   // External reload may shrink the file: clamp restored line coordinates
   // once indexing is complete instead of showing an empty viewport past EOF.
@@ -643,28 +656,84 @@ export function TextViewer({
     (line: number, col: number) => {
       const docId = tab.doc_id;
       const rowsToFetch = fetchRows;
+      const cache = sourceWindowCacheRef.current!;
+      const epoch = sourceWindowEpochRef.current;
+      const scrollingUp = line < lastViewportStartRef.current;
+      lastViewportStartRef.current = line;
+      if (col === 0) {
+        const cached = cache.slice(epoch, line, rowsToFetch, totalLines);
+        if (cached) {
+          setLines(cached);
+          // Prefetch the next window before the runway runs out so a
+          // continuous scroll never waits on IPC at the edge.
+          const remaining = cache.remainingBelow(epoch, line, totalLines);
+          const prefetchStart = cache.prefetchStart(epoch);
+          if (
+            remaining !== null &&
+            remaining < rowsToFetch &&
+            prefetchStart !== null &&
+            !sourceWindowPrefetchRef.current
+          ) {
+            sourceWindowPrefetchRef.current = true;
+            void engineClient
+              .textReadViewport(docId, prefetchStart, windowFetchRows(rowsToFetch), 0, MAX_COLS)
+              .then((resp) => {
+                if (sourceWindowEpochRef.current !== epoch) return;
+                cache.extend(epoch, prefetchStart, resp.lines, resp.total_lines);
+              })
+              .catch(() => {})
+              .finally(() => {
+                sourceWindowPrefetchRef.current = false;
+              });
+          }
+          return Promise.resolve();
+        }
+      }
+      const windowRows = windowFetchRows(rowsToFetch);
+      // Fetch with runway in the scroll direction: downward from the
+      // target, upward ending just past it.
+      const windowStart =
+        col === 0 && scrollingUp ? Math.max(0, line - (windowRows - rowsToFetch)) : line;
       return viewportCoalescerRef.current!.schedule(async (seq) => {
         const resp = await engineClient.textReadViewport(
           docId,
-          line,
-          rowsToFetch,
+          windowStart,
+          col === 0 ? windowRows : rowsToFetch,
           col,
           MAX_COLS,
         );
         if (seq !== viewportSeqRef.current) return;
-        setLines(resp.lines);
-        setInfo((prev) =>
-          prev
-            ? {
-                ...prev,
-                total_lines: resp.total_lines,
-                indexing_complete: resp.indexing_complete,
-              }
-            : prev,
-        );
+        if (col === 0 && sourceWindowEpochRef.current === epoch) {
+          cache.store({
+            epoch,
+            start: windowStart,
+            lines: resp.lines,
+            total: resp.total_lines,
+          });
+          setLines(
+            cache.slice(epoch, line, rowsToFetch, resp.total_lines) ??
+              resp.lines.slice(0, rowsToFetch),
+          );
+        } else {
+          setLines(resp.lines.slice(0, rowsToFetch));
+        }
+        setInfo((prev) => {
+          if (!prev) return prev;
+          if (
+            prev.total_lines === resp.total_lines &&
+            prev.indexing_complete === resp.indexing_complete
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            total_lines: resp.total_lines,
+            indexing_complete: resp.indexing_complete,
+          };
+        });
       });
     },
-    [tab.doc_id, fetchRows],
+    [tab.doc_id, fetchRows, totalLines],
   );
 
   const jumpToLine = useCallback(
@@ -1061,6 +1130,15 @@ export function TextViewer({
         indexing_complete: resp.indexing_complete,
       });
       setLines(resp.lines);
+      // Seed the scroll window cache with the initial fetch.
+      if (resp.lines.length > 0) {
+        sourceWindowCacheRef.current?.store({
+          epoch: `${tab.doc_id}|${docInfo.encoding}|${searchFilter.drawerCacheEpoch}|${docInfo.file_size}`,
+          start: resp.lines[0].line_number,
+          lines: resp.lines,
+          total: resp.total_lines,
+        });
+      }
 
       searchFilter.retriggerRestoredSearch(restoredSearch);
     }
