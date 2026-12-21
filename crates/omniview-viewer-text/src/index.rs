@@ -257,27 +257,25 @@ fn is_false(value: &bool) -> bool {
 }
 
 struct ChunkLruCache {
-    map: HashMap<u64, Arc<Vec<u8>>>,
-    order: VecDeque<u64>,
+    map: HashMap<u64, (Arc<Vec<u8>>, u64)>,
+    tick: u64,
 }
 
 impl ChunkLruCache {
     fn new() -> Self {
         Self {
             map: HashMap::new(),
-            order: VecDeque::new(),
+            tick: 0,
         }
     }
 
     fn get(&mut self, chunk_idx: u64) -> Option<Arc<Vec<u8>>> {
-        if let Some(val) = self.map.get(&chunk_idx).cloned() {
-            if let Some(pos) = self.order.iter().position(|&k| k == chunk_idx) {
-                self.order.remove(pos);
-            }
-            self.order.push_back(chunk_idx);
-            return Some(val);
-        }
-        None
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(&chunk_idx).map(|(val, stamp)| {
+            *stamp = tick;
+            Arc::clone(val)
+        })
     }
 
     fn insert(&mut self, chunk_idx: u64, data: Arc<Vec<u8>>) {
@@ -285,25 +283,22 @@ impl ChunkLruCache {
             let _ = self.get(chunk_idx);
             return;
         }
-        if self.order.len() >= MAX_CACHED_CHUNKS {
-            if let Some(evict) = self.order.pop_front() {
+        if self.map.len() >= MAX_CACHED_CHUNKS {
+            if let Some((&evict, _)) = self.map.iter().min_by_key(|(_, (_, stamp))| *stamp) {
                 self.map.remove(&evict);
             }
         }
-        self.map.insert(chunk_idx, data);
-        self.order.push_back(chunk_idx);
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.insert(chunk_idx, (data, tick));
     }
 
     fn clear(&mut self) {
         self.map.clear();
-        self.order.clear();
     }
 
     fn remove(&mut self, chunk_idx: u64) {
         self.map.remove(&chunk_idx);
-        if let Some(pos) = self.order.iter().position(|&k| k == chunk_idx) {
-            self.order.remove(pos);
-        }
     }
 }
 
@@ -593,7 +588,7 @@ impl SmallTextStorage {
 pub struct SparseIndexState {
     /// `(line_number, byte_offset)` checkpoints, ascending; a checkpoint is taken
     /// every [`SPARSE_STRIDE`] lines or [`CHECKPOINT_MAX_BYTES`] bytes.
-    pub checkpoints: Vec<(u64, u64)>,
+    pub checkpoints: Arc<Vec<(u64, u64)>>,
     pub total_lines: u64,
     pub complete: bool,
     pub encoding: String,
@@ -655,6 +650,13 @@ pub struct LargeTextStorage {
     /// rescanning up to 8 MiB or evicting the chunk LRU. A checkpoint for
     /// the next line, once indexed, takes precedence over this cache.
     line_end_unknown: Mutex<HashMap<u64, (u64, u64)>>,
+    /// Recent resolved (generation, content epoch, line, offset) scroll
+    /// cursors (LOG-10): sequential scrolling continues from the last
+    /// viewport instead of re-walking up to SPARSE_STRIDE lines from the
+    /// nearest checkpoint every frame. Pure appends keep prefix offsets
+    /// valid; rotation/encoding bump generation+epoch and stale cursors
+    /// are ignored.
+    scroll_cursors: Mutex<Vec<(u64, u64, u64, u64)>>,
 }
 
 impl LargeTextStorage {
@@ -669,7 +671,7 @@ impl LargeTextStorage {
             file_size: AtomicU64::new(file_size),
             cache: Mutex::new(ChunkLruCache::new()),
             index: Mutex::new(SparseIndexState {
-                checkpoints: vec![(0, 0)],
+                checkpoints: Arc::new(vec![(0, 0)]),
                 total_lines: 1,
                 complete: false,
                 encoding,
@@ -682,6 +684,7 @@ impl LargeTextStorage {
             growth_verified: Mutex::new(None),
             content_epoch: AtomicU64::new(0),
             line_end_unknown: Mutex::new(HashMap::new()),
+            scroll_cursors: Mutex::new(Vec::new()),
         };
         storage.capture_source_baseline(file_size);
         storage.scan_initial_window()?;
@@ -989,7 +992,7 @@ impl LargeTextStorage {
             if line_index - last_line >= SPARSE_STRIDE as u64
                 || old_size - last_off >= CHECKPOINT_MAX_BYTES
             {
-                guard.checkpoints.push((line_index, old_size));
+                Arc::make_mut(&mut guard.checkpoints).push((line_index, old_size));
             }
         }
         guard.complete = guard.scanned_bytes >= new_size;
@@ -1075,6 +1078,10 @@ impl LargeTextStorage {
             .invalidate();
         self.cache.lock().unwrap_or_else(|p| p.into_inner()).clear();
         self.line_end_unknown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.scroll_cursors
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
@@ -1204,7 +1211,7 @@ impl LargeTextStorage {
                     if line_index - last_line >= SPARSE_STRIDE as u64
                         || next_line_start - last_off >= CHECKPOINT_MAX_BYTES
                     {
-                        checkpoints.push((line_index, next_line_start));
+                        Arc::make_mut(&mut checkpoints).push((line_index, next_line_start));
                     }
                 } else if next_line_start == read_pos + n as u64 {
                     trailing_nl_at_end = true;
@@ -1226,7 +1233,7 @@ impl LargeTextStorage {
                 if line_index - last_line >= SPARSE_STRIDE as u64
                     || new_pos - last_off >= CHECKPOINT_MAX_BYTES
                 {
-                    checkpoints.push((line_index, new_pos));
+                    Arc::make_mut(&mut checkpoints).push((line_index, new_pos));
                 }
             }
             let now_complete = new_pos >= latest_file_size;
@@ -1307,7 +1314,7 @@ impl LargeTextStorage {
         self.file_size.store(new_size, Ordering::Release);
         {
             let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
-            guard.checkpoints = vec![(0, 0)];
+            guard.checkpoints = Arc::new(vec![(0, 0)]);
             guard.total_lines = 1;
             guard.scanned_bytes = 0;
             guard.complete = false;
@@ -1335,6 +1342,37 @@ impl LargeTextStorage {
             .map(|i| checkpoints[i].1)
     }
 
+    /// Best known start at or before `target_line`: nearest checkpoint or
+    /// a recent scroll cursor, whichever is closer.
+    fn best_start_for_line(
+        &self,
+        checkpoints: &[(u64, u64)],
+        target_line: u64,
+    ) -> (u64, u64) {
+        let (mut best_line, mut best_offset) = Self::checkpoint_for_line(checkpoints, target_line);
+        let generation = self.index_generation();
+        let epoch = self.content_epoch.load(Ordering::Acquire);
+        let guard = self.scroll_cursors.lock().unwrap_or_else(|p| p.into_inner());
+        for &(gen, ep, line, offset) in guard.iter() {
+            if gen == generation && ep == epoch && line <= target_line && line > best_line {
+                best_line = line;
+                best_offset = offset;
+            }
+        }
+        (best_line, best_offset)
+    }
+
+    fn remember_scroll_cursor(&self, line: u64, offset: u64) {
+        let generation = self.index_generation();
+        let epoch = self.content_epoch.load(Ordering::Acquire);
+        let mut guard = self.scroll_cursors.lock().unwrap_or_else(|p| p.into_inner());
+        guard.retain(|&(gen, ep, l, _)| gen == generation && ep == epoch && l != line);
+        guard.push((generation, epoch, line, offset));
+        if guard.len() > 8 {
+            guard.remove(0);
+        }
+    }
+
     pub fn line_start_offset(&self, target_line: u64) -> Result<u64, AppError> {
         self.line_start_offset_inner(target_line, None)
     }
@@ -1349,7 +1387,7 @@ impl LargeTextStorage {
             return Ok(0);
         }
         let clamped = target_line.min(total_lines.saturating_sub(1));
-        let (mut cur_line, mut cur_offset) = Self::checkpoint_for_line(&checkpoints, clamped);
+        let (mut cur_line, mut cur_offset) = self.best_start_for_line(&checkpoints, clamped);
         let mode = NewlineMode::from_encoding(&encoding);
         let mut budget = CALL_SCAN_BUDGET;
         while cur_line < clamped {
@@ -1365,6 +1403,7 @@ impl LargeTextStorage {
                 }
             }
         }
+        self.remember_scroll_cursor(clamped, cur_offset);
         Ok(cur_offset)
     }
 
@@ -1375,7 +1414,7 @@ impl LargeTextStorage {
         {
             let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
             guard.encoding = encoding;
-            guard.checkpoints = vec![(0, 0)];
+            guard.checkpoints = Arc::new(vec![(0, 0)]);
             guard.total_lines = 1;
             guard.scanned_bytes = 0;
             guard.complete = false;
@@ -1409,7 +1448,7 @@ impl LargeTextStorage {
         (guard.total_lines, guard.complete, guard.scanned_bytes)
     }
 
-    pub fn snapshot_checkpoints(&self) -> (Vec<(u64, u64)>, u64, bool, String) {
+    pub fn snapshot_checkpoints(&self) -> (Arc<Vec<(u64, u64)>>, u64, bool, String) {
         let guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
         (
             guard.checkpoints.clone(),
@@ -1831,7 +1870,7 @@ impl LargeTextStorage {
         } else {
             start_line
         };
-        let (mut cur_line, mut cur_offset) = Self::checkpoint_for_line(&checkpoints, target_start);
+        let (mut cur_line, mut cur_offset) = self.best_start_for_line(&checkpoints, target_start);
         let mode = NewlineMode::from_encoding(&encoding);
         let current_size = self.file_size();
         let mut scan_budget = CALL_SCAN_BUDGET;
@@ -1845,6 +1884,7 @@ impl LargeTextStorage {
             }
         }
 
+        self.remember_scroll_cursor(target_start, cur_offset);
         let mut out = Vec::with_capacity(line_count);
         for _ in 0..line_count {
             if cur_offset >= current_size || cur_line >= total_lines {
@@ -1868,6 +1908,7 @@ impl LargeTextStorage {
                 None => break,
             }
         }
+        self.remember_scroll_cursor(cur_line, cur_offset);
         Ok(out)
     }
 
@@ -1892,7 +1933,7 @@ impl LargeTextStorage {
             if target_line >= total_lines {
                 continue;
             }
-            let (cp_line, cp_offset) = Self::checkpoint_for_line(&checkpoints, target_line);
+            let (cp_line, cp_offset) = self.best_start_for_line(&checkpoints, target_line);
             if target_line < cur_line || cp_line > cur_line {
                 cur_line = cp_line;
                 cur_offset = cp_offset;
@@ -2653,6 +2694,40 @@ mod tests {
             cached_chunks <= 2,
             "negative cache must not rescan the line tail, cached {cached_chunks} chunks"
         );
+    }
+
+    #[test]
+    fn scroll_cursor_continues_sequentially_and_invalidates_on_encoding() {
+        // LOG-10: sequential viewports resolve from the remembered cursor
+        // with exact offsets; an encoding switch bumps generation/epoch
+        // so stale cursors are ignored.
+        let mut bytes = Vec::new();
+        for i in 0..20_000u32 {
+            bytes.extend_from_slice(format!("line-{i:05} payload\n").as_bytes());
+        }
+        while bytes.len() < 5 * 1024 * 1024 {
+            bytes.extend_from_slice(b"filler line\n");
+        }
+        let storage = large_storage(bytes);
+        storage
+            .complete_background_index(&CancelToken::new())
+            .expect("index");
+        for start in [5_000u64, 5_001, 5_002, 9_999, 10_000] {
+            let lines = storage.read_viewport(start, 10, 0, 240).expect("viewport");
+            assert_eq!(lines[0].line_number, start);
+            assert_eq!(lines[0].text, format!("line-{start:05} payload"));
+            assert_eq!(lines[0].byte_offset, start * 19);
+        }
+        assert!(
+            !storage
+                .scroll_cursors
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+        );
+        storage.set_encoding("GB18030".to_string()).expect("encoding");
+        let (best_line, _) = storage.best_start_for_line(&[(0, 0)], 5_002);
+        assert_eq!(best_line, 0, "stale cursor must not survive encoding switch");
     }
 
     #[test]
