@@ -288,7 +288,8 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
     expect(pausedBanner).toHaveTextContent('+5 lines');
 
     // Resume while the next append is in flight: apply it as following, not paused.
-    await tick();
+    // LOG-15: the unchanged poll above backed the interval off to 500ms.
+    await tick(500);
     expect(pollSpy).toHaveBeenCalledTimes(3);
     fireEvent.click(screen.getByTestId('tail-resume-btn'));
     expect(screen.queryByTestId('tail-paused-banner')).not.toBeInTheDocument();
@@ -346,7 +347,8 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
     expect(pollSpy).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('tail-event-notice')).toHaveTextContent('Tail update failed');
 
-    await tick();
+    // LOG-15: errors back off too; recovery poll lands after 500ms.
+    await tick(500);
     expect(pollSpy).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId('tail-event-notice')).not.toBeInTheDocument();
   });
