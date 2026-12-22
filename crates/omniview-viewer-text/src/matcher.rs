@@ -14,7 +14,7 @@ pub enum FilterCombineMode {
 }
 
 #[inline]
-pub(crate) fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
+pub fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
     let n_len = needle_lower.len();
     if n_len == 0 {
         return true;
@@ -154,6 +154,82 @@ pub(crate) fn contains_case_insensitive_with_buf(
         fold_char(ch, scratch);
     }
     scratch.contains(needle_folded)
+}
+
+/// Raw-byte pre-screen for one literal needle against an undecoded line in
+/// an ASCII-compatible encoding (`utf16_be`: `None` byte-oriented, `Some`
+/// UTF-16LE/BE). Returns `false` only when the decoded line provably cannot
+/// match: ASCII characters encode as themselves (trail bytes may cause
+/// false positives, never false negatives), and case-insensitive needles
+/// containing fold-expansion output letters (`s f i k`, from `ß ﬀ İ K`)
+/// are never screened out. Callers must exclude ISO-2022-JP (stateful)
+/// and UTF-8 (already borrowed) (LOG-14).
+pub fn raw_ascii_needle_may_match(
+    raw: &[u8],
+    raw_needle: &str,
+    lower_needle: &str,
+    case_sensitive: bool,
+    utf16_be: Option<bool>,
+) -> bool {
+    if !raw_needle.is_ascii() || raw_needle.is_empty() {
+        return true;
+    }
+    if !case_sensitive
+        && lower_needle
+            .bytes()
+            .any(|b| matches!(b, b's' | b'f' | b'i' | b'k'))
+    {
+        return true;
+    }
+    match utf16_be {
+        None => {
+            if case_sensitive {
+                memchr::memmem::find(raw, raw_needle.as_bytes()).is_some()
+            } else {
+                contains_ascii_case_insensitive(raw, lower_needle.as_bytes())
+            }
+        }
+        Some(is_be) => {
+            let needle: &[u8] = if case_sensitive {
+                raw_needle.as_bytes()
+            } else {
+                lower_needle.as_bytes()
+            };
+            let unit = |raw: &[u8], i: usize| -> u16 {
+                if is_be {
+                    u16::from_be_bytes([raw[i], raw[i + 1]])
+                } else {
+                    u16::from_le_bytes([raw[i], raw[i + 1]])
+                }
+            };
+            if raw.len() < needle.len() * 2 {
+                return false;
+            }
+            let mut i = 0usize;
+            while i + needle.len() * 2 <= raw.len() {
+                let first = unit(raw, i);
+                let first_ok = if case_sensitive {
+                    first == needle[0] as u16
+                } else {
+                    first < 128 && (first as u8).eq_ignore_ascii_case(&needle[0])
+                };
+                if first_ok
+                    && needle.iter().enumerate().all(|(j, &nb)| {
+                        let u = unit(raw, i + j * 2);
+                        if case_sensitive {
+                            u == nb as u16
+                        } else {
+                            u < 128 && (u as u8).eq_ignore_ascii_case(&nb)
+                        }
+                    })
+                {
+                    return true;
+                }
+                i += 2;
+            }
+            false
+        }
+    }
 }
 
 /// Case-folded text with a map from folded byte offsets back to original byte
@@ -318,6 +394,15 @@ impl PatternMatcher {
     /// Whether matching this literal against `text` needs the folded form:
     /// non-ASCII patterns always do on non-ASCII text; ASCII patterns only
     /// when a fold-to-ASCII character is present (LOG-14).
+    fn raw_may_match(&self, raw: &[u8], case_sensitive: bool, utf16_be: Option<bool>) -> bool {
+        match self {
+            Self::Literal {
+                raw: needle, lower, ..
+            } => raw_ascii_needle_may_match(raw, needle, lower, case_sensitive, utf16_be),
+            _ => true,
+        }
+    }
+
     fn needs_fold(&self, text: &str) -> bool {
         match self {
             Self::Literal {
@@ -535,6 +620,24 @@ impl SearchMatcher {
 
     pub fn include_count(&self) -> usize {
         self.include_terms.len()
+    }
+
+    /// Whether an undecoded raw line could match the include terms; see
+    /// [`raw_ascii_needle_may_match`] for the safety contract.
+    pub fn raw_may_match(&self, raw: &[u8], utf16_be: Option<bool>) -> bool {
+        if self.include_terms.is_empty() {
+            return true;
+        }
+        match self.include_mode {
+            FilterCombineMode::All => self
+                .include_terms
+                .iter()
+                .all(|m| m.raw_may_match(raw, self.case_sensitive, utf16_be)),
+            FilterCombineMode::Any => self
+                .include_terms
+                .iter()
+                .any(|m| m.raw_may_match(raw, self.case_sensitive, utf16_be)),
+        }
     }
 
     pub fn has_excludes(&self) -> bool {

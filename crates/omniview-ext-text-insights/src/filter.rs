@@ -5,7 +5,8 @@ use omniview_viewer_text::encoding::{
 };
 use omniview_viewer_text::index::is_utf16_encoding;
 use omniview_viewer_text::matcher::{
-    find_ascii_ci_ranges_limited, fold_pattern, text_has_fold_to_ascii, FoldedText,
+    find_ascii_ci_ranges_limited, fold_pattern, raw_ascii_needle_may_match, text_has_fold_to_ascii,
+    FoldedText,
 };
 pub use omniview_viewer_text::FilterCombineMode;
 use regex::{Regex, RegexBuilder};
@@ -380,6 +381,15 @@ impl PatternMatcher {
         match self {
             Self::Literal { raw, .. } => raw.len(),
             _ => 0,
+        }
+    }
+
+    fn raw_may_match(&self, raw: &[u8], case_sensitive: bool, utf16_be: Option<bool>) -> bool {
+        match self {
+            Self::Literal {
+                raw: needle, lower, ..
+            } => raw_ascii_needle_may_match(raw, needle, lower, case_sensitive, utf16_be),
+            _ => true,
         }
     }
 
@@ -825,6 +835,24 @@ impl CompiledFilter {
 
     pub fn include_count(&self) -> usize {
         self.includes.len()
+    }
+
+    /// Whether an undecoded raw line could satisfy the include terms;
+    /// see `raw_ascii_needle_may_match` for the safety contract (LOG-14).
+    pub fn raw_may_match(&self, raw: &[u8], utf16_be: Option<bool>) -> bool {
+        if self.includes.is_empty() {
+            return true;
+        }
+        match self.include_mode {
+            FilterCombineMode::All => self
+                .includes
+                .iter()
+                .all(|m| m.raw_may_match(raw, self.case_sensitive, utf16_be)),
+            FilterCombineMode::Any => self
+                .includes
+                .iter()
+                .any(|m| m.raw_may_match(raw, self.case_sensitive, utf16_be)),
+        }
     }
 
     pub fn is_literal_only(&self) -> bool {
@@ -1618,6 +1646,26 @@ pub fn scan_filter_small_with_state(
         } else {
             &raw_bytes[pos..end]
         };
+        // LOG-14: skip decoding lines that provably cannot match, unless
+        // a stack trace is being followed (attached lines need the text).
+        if !stack_state.active
+            && resolved_enc != encoding_rs::UTF_8
+            && resolved_enc != encoding_rs::ISO_2022_JP
+            && !compiled.raw_may_match(line_slice, None)
+        {
+            scanned += 1;
+            pre_last_stack_state = stack_state;
+            last_counted_level = None;
+            last_line_attached_stack = false;
+            line_num += 1;
+            match next_nl {
+                Some(nl_idx) if nl_idx + 1 < raw_bytes.len() => {
+                    pos = nl_idx + 1;
+                    continue;
+                }
+                _ => break,
+            }
+        }
         let (decoded, had_errors) =
             decode_bytes_cow_with_errors(line_slice, resolved_enc, line_num == 0);
         partial = partial || had_errors;

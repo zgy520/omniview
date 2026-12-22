@@ -650,9 +650,15 @@ fn map_utf8_offsets_to_raw(
     let mut out = Vec::with_capacity(targets.len());
     let mut next = 0usize;
     let mut decoder = enc.new_decoder_without_bom_handling();
+    // Lagging twin kept at the current batch start (Decoder is not Clone):
+    // batches are decoded twice in bulk, still far cheaper than per-byte
+    // calls, and only the batch containing a target is replayed
+    // byte-by-byte on the twin to pinpoint its raw offset (LOG-14).
+    let mut lag = enc.new_decoder_without_bom_handling();
     let mut decoded = String::new();
     let mut cumulative = 0usize;
-    for i in 0..raw.len() {
+    let mut i = 0usize;
+    while i < raw.len() {
         while next < targets.len() && targets[next] <= cumulative {
             out.push(i + bom);
             next += 1;
@@ -660,10 +666,34 @@ fn map_utf8_offsets_to_raw(
         if next >= targets.len() {
             return out;
         }
+        let chunk_end = (i + 4096).min(raw.len());
         decoded.clear();
-        decoded.reserve(8);
-        let _ = decoder.decode_to_string(&raw[i..i + 1], &mut decoded, false);
-        cumulative += decoded.len();
+        // decode_to_string only writes into spare capacity.
+        if let Some(max) = decoder.max_utf8_buffer_length(chunk_end - i) {
+            decoded.reserve(max);
+        }
+        let _ = decoder.decode_to_string(&raw[i..chunk_end], &mut decoded, false);
+        if cumulative + decoded.len() < targets[next] {
+            cumulative += decoded.len();
+            decoded.clear();
+            let _ = lag.decode_to_string(&raw[i..chunk_end], &mut decoded, false);
+            i = chunk_end;
+            continue;
+        }
+        for j in i..chunk_end {
+            while next < targets.len() && targets[next] <= cumulative {
+                out.push(j + bom);
+                next += 1;
+            }
+            if next >= targets.len() {
+                return out;
+            }
+            decoded.clear();
+            decoded.reserve(8);
+            let _ = lag.decode_to_string(&raw[j..j + 1], &mut decoded, false);
+            cumulative += decoded.len();
+        }
+        i = chunk_end;
     }
     while next < targets.len() {
         out.push(raw.len() + bom);
@@ -719,41 +749,59 @@ pub fn search_small_buffer(
     let mut emitter = HitBatchEmitter::new(sink, params.doc_id, params.request_id);
 
     // One decoded line: collect its anchors (capped), update the outcome.
+    // LOG-14 raw pre-screen: non-UTF-8 lines that provably cannot match
+    // skip decoding entirely (ISO-2022-JP is stateful, excluded).
+    let prescreen_utf16_be = if enc == encoding_rs::UTF_16LE {
+        Some(Some(false))
+    } else if enc == encoding_rs::UTF_16BE {
+        Some(Some(true))
+    } else if enc == encoding_rs::UTF_8 || enc == encoding_rs::ISO_2022_JP {
+        None
+    } else {
+        Some(None)
+    };
     macro_rules! scan_line {
         ($raw_line:expr, $line_start:expr, $line_idx:expr) => {{
-            let (clean, had_errors) = decode_bytes_cow_with_errors($raw_line, enc, false);
-            if had_errors {
-                outcome.partial = true;
-            }
-            let remaining = MAX_SEARCH_HITS.saturating_sub(outcome.total_hits);
-            let (hits, hits_overflow) =
-                compiled.find_line_hits_limited(clean.as_ref(), remaining.saturating_add(1));
-            if hits_overflow {
-                outcome.truncated = true;
-            }
-            let anchors = anchors_for_hits(
-                $raw_line,
-                &hits,
-                enc,
-                had_errors,
-                false,
-                $line_start as u64,
-                $line_idx,
-            );
-            for anchor in anchors {
+            if prescreen_utf16_be.is_some_and(|be| !compiled.raw_may_match($raw_line, be)) {
+                outcome.scanned_lines += 1;
+                if outcome.scanned_lines.is_multiple_of(PROGRESS_EVERY_LINES) {
+                    emit_search_progress(sink, params, &outcome, false);
+                }
+            } else {
+                let (clean, had_errors) = decode_bytes_cow_with_errors($raw_line, enc, false);
+                if had_errors {
+                    outcome.partial = true;
+                }
+                let remaining = MAX_SEARCH_HITS.saturating_sub(outcome.total_hits);
+                let (hits, hits_overflow) =
+                    compiled.find_line_hits_limited(clean.as_ref(), remaining.saturating_add(1));
+                if hits_overflow {
+                    outcome.truncated = true;
+                }
+                let anchors = anchors_for_hits(
+                    $raw_line,
+                    &hits,
+                    enc,
+                    had_errors,
+                    false,
+                    $line_start as u64,
+                    $line_idx,
+                );
+                for anchor in anchors {
+                    if outcome.total_hits >= MAX_SEARCH_HITS {
+                        outcome.truncated = true;
+                        break;
+                    }
+                    outcome.total_hits += 1;
+                    emitter.push(anchor);
+                }
                 if outcome.total_hits >= MAX_SEARCH_HITS {
                     outcome.truncated = true;
-                    break;
                 }
-                outcome.total_hits += 1;
-                emitter.push(anchor);
-            }
-            if outcome.total_hits >= MAX_SEARCH_HITS {
-                outcome.truncated = true;
-            }
-            outcome.scanned_lines += 1;
-            if outcome.scanned_lines.is_multiple_of(PROGRESS_EVERY_LINES) {
-                emit_search_progress(sink, params, &outcome, false);
+                outcome.scanned_lines += 1;
+                if outcome.scanned_lines.is_multiple_of(PROGRESS_EVERY_LINES) {
+                    emit_search_progress(sink, params, &outcome, false);
+                }
             }
         }};
     }

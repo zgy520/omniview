@@ -1,6 +1,6 @@
 use crate::encoding::{
-    decode_bytes, decode_bytes_cow_with_errors, gb_floor, gb_highlight, is_gb_multibyte,
-    resolve_encoding,
+    decode_bytes, decode_bytes_cow_with_errors, find_utf16_newline, gb_floor, gb_highlight,
+    is_gb_multibyte, resolve_encoding,
 };
 use omniview_core::{
     observation_is_live, observation_is_unsupported_snapshot, verify_observation_matches_baseline,
@@ -1502,17 +1502,8 @@ impl LargeTextStorage {
             let found = if !mode.is_utf16() {
                 memchr::memchr(b'\n', slice).map(|rel| rel + 1)
             } else {
-                let lf = mode.lf_pair();
-                let mut i = if pos % 2 == 1 { 1 } else { 0 };
-                let mut hit = None;
-                while i + 1 < slice.len() {
-                    if slice[i] == lf[0] && slice[i + 1] == lf[1] {
-                        hit = Some(i + 2);
-                        break;
-                    }
-                    i += 2;
-                }
-                hit
+                let align = (pos % 2) as usize;
+                find_utf16_newline(slice, mode == NewlineMode::Utf16Be, align, align).map(|i| i + 2)
             };
             if let Some(rel_end) = found {
                 *budget -= rel_end as u64;
@@ -2169,18 +2160,15 @@ pub fn detect_line_ending(sample: &[u8], encoding: &str) -> TextLineEnding {
             }
         }
     } else {
-        let lf = mode.lf_pair();
         let cr = mode.cr_pair();
         let mut i = 0usize;
-        while i + 1 < sample.len() {
-            if sample[i] == lf[0] && sample[i + 1] == lf[1] {
-                if i >= 2 && sample[i - 2] == cr[0] && sample[i - 1] == cr[1] {
-                    crlf += 1;
-                } else {
-                    lf_only += 1;
-                }
+        while let Some(nl) = find_utf16_newline(sample, mode == NewlineMode::Utf16Be, i, 0) {
+            if nl >= 2 && sample[nl - 2] == cr[0] && sample[nl - 1] == cr[1] {
+                crlf += 1;
+            } else {
+                lf_only += 1;
             }
-            i += 2;
+            i = nl + 2;
         }
     }
     match (lf_only > 0, crlf > 0) {
@@ -2229,13 +2217,10 @@ fn for_each_newline_in_block(
             on_next_line(base_offset + i as u64 + 1);
         }
     } else {
-        let lf = mode.lf_pair();
         let mut i = 0;
-        while i + 1 < block.len() {
-            if block[i] == lf[0] && block[i + 1] == lf[1] {
-                on_next_line(base_offset + i as u64 + 2);
-            }
-            i += 2;
+        while let Some(nl) = find_utf16_newline(block, mode == NewlineMode::Utf16Be, i, 0) {
+            on_next_line(base_offset + nl as u64 + 2);
+            i = nl + 2;
         }
     }
 }
@@ -2246,15 +2231,7 @@ fn find_newline_in(bytes: &[u8], mode: NewlineMode) -> Option<(usize, usize)> {
     if !mode.is_utf16() {
         memchr::memchr(b'\n', bytes).map(|pos| (pos, 1))
     } else {
-        let lf = mode.lf_pair();
-        let mut i = 0;
-        while i + 1 < bytes.len() {
-            if bytes[i] == lf[0] && bytes[i + 1] == lf[1] {
-                return Some((i, 2));
-            }
-            i += 2;
-        }
-        None
+        find_utf16_newline(bytes, mode == NewlineMode::Utf16Be, 0, 0).map(|i| (i, 2))
     }
 }
 
@@ -2263,14 +2240,11 @@ fn find_last_newline_before(bytes: &[u8], limit: usize, mode: NewlineMode) -> us
     if !mode.is_utf16() {
         memchr::memrchr(b'\n', slice).map(|p| p + 1).unwrap_or(0)
     } else {
-        let lf = mode.lf_pair();
         let mut last = 0usize;
         let mut i = 0usize;
-        while i + 1 < slice.len() {
-            if slice[i] == lf[0] && slice[i + 1] == lf[1] {
-                last = i + 2;
-            }
-            i += 2;
+        while let Some(nl) = find_utf16_newline(slice, mode == NewlineMode::Utf16Be, i, 0) {
+            last = nl + 2;
+            i = nl + 2;
         }
         last
     }
@@ -2414,29 +2388,24 @@ fn raw_bytes_to_utf16_range(
     let slice = &raw[bom.min(raw.len())..];
     let adj_start = target_start.saturating_sub(bom).min(slice.len());
     let adj_end = target_end.saturating_sub(bom).min(slice.len());
+    // LOG-14: two batch decodes (prefix, then hit span) instead of one
+    // decode call per raw byte. Incremental decoding is chunking-invariant;
+    // a split sequence at adj_start stays buffered in the decoder exactly
+    // as in the per-byte pass, and `last` flushes only at the true end.
     let mut decoder = enc.new_decoder_without_bom_handling();
     let mut buf = String::new();
-    let mut u16_total = 0usize;
-    let mut start_u16 = None;
-    let mut end_u16 = None;
-    for i in 0..=slice.len() {
-        if i == adj_start {
-            start_u16 = Some(u16_total);
-        }
-        if i == adj_end {
-            end_u16 = Some(u16_total);
-            break;
-        }
-        if i < slice.len() {
-            buf.clear();
-            buf.reserve(8);
-            let _ = decoder.decode_to_string(&slice[i..i + 1], &mut buf, i + 1 == slice.len());
-            u16_total += buf.encode_utf16().count();
-        }
+    if let Some(max) = decoder.max_utf8_buffer_length(adj_end) {
+        buf.reserve(max);
     }
-    match (start_u16, end_u16) {
-        (Some(a), Some(b)) if b > a => Some([a, b]),
-        _ => None,
+    let _ = decoder.decode_to_string(&slice[..adj_start], &mut buf, adj_start == slice.len());
+    let start_u16 = buf.encode_utf16().count();
+    buf.clear();
+    let _ = decoder.decode_to_string(&slice[adj_start..adj_end], &mut buf, adj_end == slice.len());
+    let end_u16 = start_u16 + buf.encode_utf16().count();
+    if end_u16 > start_u16 {
+        Some([start_u16, end_u16])
+    } else {
+        None
     }
 }
 
