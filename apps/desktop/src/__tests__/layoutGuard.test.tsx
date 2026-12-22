@@ -2513,6 +2513,14 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       expect(grid.querySelector('[aria-selected=true]')).toHaveTextContent(LONG_FILE);
       assertNoLayoutViolations();
 
+      // Closing the file pane would reflow the grid. While the pointer gesture
+      // settles, the long selected directory and previous file share the pane.
+      const directoryCard = screen.getAllByTestId('explorer-grid-item')[1];
+      fireEvent.click(directoryCard, { detail: 1 });
+      expect(directoryCard).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByTestId('explorer-preview')).toHaveTextContent(LONG_FILE);
+      assertNoLayoutViolations();
+
       fireEvent.click(screen.getByTestId('explorer-view-list'));
       expect(screen.queryByTestId('explorer-condition-builder')).toBeNull();
       fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'png' } });

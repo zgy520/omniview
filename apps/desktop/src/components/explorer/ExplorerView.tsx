@@ -119,6 +119,11 @@ const ROW_HEIGHT = { detailed: 32, compact: 24 } as const;
 const CLICK_PREVIEW_DELAY_MS = 150;
 const KEY_PREVIEW_DELAY_MS = 100;
 
+function gridClickInterval(): number {
+  const value = (window as Window & { __OV_DOUBLE_CLICK_MS__?: number }).__OV_DOUBLE_CLICK_MS__;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 500;
+}
+
 export type ExplorerDensity = keyof typeof ROW_HEIGHT;
 
 export interface ExplorerViewProps {
@@ -381,8 +386,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   });
   const focusZoneRef = useRef<'list' | 'filter'>('list');
   const { previewItem, setPreviewItem, previewDoc, previewStatus, setPreviewStatus, previewMs,
-    previewDocRef, previewGenRef, previewTimerRef, closePreviewDoc, cancelPreviewRequest, openPreview } =
+    previewDocRef, previewGenRef, previewTimerRef, pendingGridItem, closePreviewDoc, cancelPreviewRequest, openPreview } =
     useExplorerPreview(viewId, snapshotIdRef, authRef, previewHiddenRef);
+  useLayoutEffect(() => () => {
+    if (pendingGridItem.current) cancelPreviewRequest();
+  }, [viewMode, uri, meta?.snapshot_id, sortKey, sortDesc, filterQuery, filterKind, showHidden,
+    previewHidden, pinnedPreview, pendingGridItem, cancelPreviewRequest]);
   const previewZoomedRef = useRef(false);
   previewZoomedRef.current = previewZoomed;
   const previewItemRef = useRef<ExplorerItem | null>(null);
@@ -1236,7 +1245,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     async (item: ExplorerItem) => {
       if (columnStateRef.current.viewMode === 'columns') columnSeqRef.current++;
       // Cancel the click's deferred preview before the first asynchronous resolve.
-      const pending = !previewDocRef.current && previewItemRef.current?.name === item.name;
+      const pending = pendingGridItem.current?.name === item.name ||
+        (!previewDocRef.current && previewItemRef.current?.name === item.name);
       if (pending) cancelPreviewRequest();
       const request = previewGenRef.current;
       const visit = generationRef.current;
@@ -1253,7 +1263,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       if (visit !== generationRef.current) return;
       if (!itemUri) {
-        if (pending && request === previewGenRef.current) setPreviewStatus('error');
+        if (pending && request === previewGenRef.current) {
+          setPreviewItem(item);
+          setPreviewStatus('error');
+        }
         return;
       }
       if (item.kind === 'volume') {
@@ -1281,7 +1294,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setPreviewZoomed(false);
       }
     },
-    [cancelPreviewRequest, closePreviewDoc, onOpenDocument, schedulePreview, viewId, uri],
+    [cancelPreviewRequest, closePreviewDoc, onOpenDocument, pendingGridItem, schedulePreview, viewId, uri],
   );
 
   /** Middle-click: background tab, previous location untouched. */
@@ -1538,6 +1551,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     previewHiddenRef.current = next;
     setPreviewHidden(next);
     if (next) {
+      if (pendingGridItem.current) setPreviewItem(pendingGridItem.current);
       cancelPreviewRequest();
       closePreviewDoc();
       setPreviewZoomed(false);
@@ -1752,7 +1766,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       // (dispatcher layer 1) and composition in the filter input is
       // deferred until compositionend.
       if (e.key === ' ' && !active && !previewHiddenRef.current) {
-        const item = previewItemRef.current ?? itemAt(focus);
+        const item = pendingGridItem.current ?? previewItemRef.current ?? itemAt(focus);
         if (item?.kind !== 'file') return true;
         if (!previewItemRef.current || previewTimerRef.current !== null) schedulePreview(item, 0);
         setPreviewZoomed((z) => !z);
@@ -1866,7 +1880,27 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const onRowClick = (index: number, item: ExplorerItem, e: React.MouseEvent) => {
     setFocusIndex(index);
     focusKeyRef.current = item.name;
-    if (e.detail < 2) schedulePreview(item);
+    if (e.detail < 2) {
+      // Only a change in pane presence can move the grid card between presses.
+      // Selection stays immediate; ordinary file-to-file previews keep their short debounce.
+      if (e.detail === 1 && viewMode === 'grid' && !previewHidden && !pinnedPreview &&
+          (item.kind === 'file') !== (previewItem?.kind === 'file')) {
+        cancelPreviewRequest();
+        pendingGridItem.current = item;
+        const settle = () => {
+          // A second press can begin before the deadline but release after it.
+          // Let the browser finish hit-testing the gesture before moving its target.
+          if (scrollRef.current?.querySelector('[role="option"]:active')) {
+            previewTimerRef.current = setTimeout(settle, CLICK_PREVIEW_DELAY_MS);
+          } else {
+            schedulePreview(item, 0);
+          }
+        };
+        previewTimerRef.current = setTimeout(settle, gridClickInterval());
+      } else {
+        schedulePreview(item);
+      }
+    }
     const current = stateRef.current.selection;
     if (e.shiftKey && current.anchorKey !== null) {
       const from = Math.min(anchorIndexRef.current, index);

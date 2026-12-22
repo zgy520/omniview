@@ -34,6 +34,43 @@ async function library(ui, app) {
 
 export const explorer = [
   {
+    name: 'directory-grid-double-click', checks: ['EXP-24:3', 'EXP-29:1', 'EXP-31:1'],
+    async run(ui, app) {
+      const dir = join(app.dir, 'grid-click');
+      await mkdir(join(dir, 'Folder'), { recursive: true });
+      for (let i = 0; i < 16; i++) await writeFile(join(dir, `card-${i}.txt`), `CARD-${i}!`);
+      await ui.folder('grid-click/'); await ui.wait(`!!row('card-0.txt')`); await ui.hit('explorer-view-grid');
+      const grid = `id('explorer-grid')`;
+      const opens = () => app.calls.get('doc_open') ?? 0;
+      const clicksAt = async (pos, count, type) => app.send('Input.dispatchMouseEvent', {
+        ...pos, type, button:'left', clickCount:count,
+      });
+      for (const gap of [60, 380]) {
+        await ui.click(`find('[data-testid=explorer-grid-item]','Folder')`);
+        await ui.wait(`!id('explorer-preview') && ${grid}.clientWidth>450`);
+        const {name,x,y} = await ui.read(`(() => {
+          const g=${grid}.getBoundingClientRect();
+          const e=all('[data-testid=explorer-grid-item]').find(e=>{
+            const r=e.getBoundingClientRect(); return r.top<g.top+30 && r.left+r.width/2 > g.left+g.width*.62;
+          }); const r=e.getBoundingClientRect(); return {name:q('span[title]',e).title,x:r.left+r.width/2,y:r.top+30};
+        })()`);
+        const before = opens();
+        await clicksAt({x,y},1,'mousePressed'); await clicksAt({x,y},1,'mouseReleased');
+        await sleep(gap);
+        await ui.expect('second press still hits the selected card at the original coordinates',
+          `(() => {const card=document.elementFromPoint(${x},${y})?.closest('[data-testid=explorer-grid-item]');
+            return card?.ariaSelected==='true' && q('span[title]',card)?.title===${JSON.stringify(name)};})()`,150);
+        await clicksAt({x,y},2,'mousePressed');
+        if (gap === 380) await sleep(180); // release after the 500 ms desktop fallback
+        await clicksAt({x,y},2,'mouseReleased');
+        await ui.expect('only the intended formal document opens',`tab('${name}')?.ariaSelected==='true' && text(q('main')).includes('CARD-${name.match(/\d+/)[0]}!')`);
+        if (opens() !== before+1) throw Error('Grid double click opened a redundant preview');
+        await ui.ctrl('w'); await ui.wait(`!tab('${name}')`);
+        await ui.click(`tab('grid-click')`); await ui.wait(`visible(${grid})`);
+      }
+    },
+  },
+  {
     name: 'directory-thumbnail-budget', checks: ['EXP-13:1', 'EXP-28:1'],
     async run(ui, app) {
       const dir = join(app.dir, 'photos');

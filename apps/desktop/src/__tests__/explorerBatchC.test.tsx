@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '../components/CommandPalette';
@@ -458,6 +458,52 @@ describe('EXP-13 grid and thumbnails', () => {
     fireEvent.click(screen.getByTestId('explorer-view-list'));
     fireEvent.click(screen.getByTestId('explorer-view-grid'));
     expect(await screen.findAllByTestId('explorer-thumb')).toHaveLength(4);
+  });
+
+  it('changes grid pane width only after a settled pointer click, and drops a retired click on navigation', async () => {
+    mockDirs({ 'file:///pics/': ['a.txt', 'b.txt', 'sub/'], 'file:///next/': ['c.txt'] });
+    const open = vi.spyOn(docClient, 'docOpen').mockImplementation(async uri => makeDoc(7, uri));
+    vi.spyOn(docClient, 'docClose').mockResolvedValue(undefined);
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const view = (uri: string) => <I18nextProvider i18n={i18n}><ExplorerView viewId="grid-click"
+      uri={uri} locale="en" onNavigate={vi.fn()} onOpenDocument={vi.fn()} /></I18nextProvider>;
+    const { rerender } = render(view('file:///pics/'));
+    await screen.findAllByTestId('explorer-item');
+    fireEvent.click(screen.getByTestId('explorer-view-grid'));
+    const [a, b, folder] = await screen.findAllByTestId('explorer-grid-item');
+    vi.stubGlobal('__OV_DOUBLE_CLICK_MS__', 850);
+    vi.useFakeTimers();
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    try {
+      fireEvent.click(a, { detail: 1 });
+      expect(a).toHaveAttribute('aria-selected', 'true');
+      await advance(600);
+      expect(screen.queryByTestId('explorer-preview')).toBeNull();
+      fireEvent.click(b, { detail: 1 });
+      await advance(849);
+      expect(screen.queryByTestId('explorer-preview')).toBeNull();
+      expect(open).not.toHaveBeenCalled();
+      await advance(1);
+      expect(screen.getByTestId('explorer-preview')).toHaveTextContent('b.txt');
+      expect(open).toHaveBeenCalledTimes(1);
+      fireEvent.click(a, { detail: 1 });
+      expect(screen.getByTestId('explorer-preview')).toHaveTextContent('a.txt');
+      await advance(150);
+      expect(open).toHaveBeenCalledTimes(2);
+      fireEvent.click(folder, { detail: 1 });
+      await advance(849);
+      expect(screen.getByTestId('explorer-preview')).toHaveTextContent('a.txt');
+      await advance(1);
+      expect(screen.queryByTestId('explorer-preview')).toBeNull();
+      fireEvent.click(b, { detail: 1 });
+      rerender(view('file:///next/'));
+      await advance(1000);
+      expect(screen.queryByTestId('explorer-preview')).toBeNull();
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

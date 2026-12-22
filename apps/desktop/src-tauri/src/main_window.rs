@@ -204,6 +204,16 @@ pub(crate) fn apply_initial_appearance<'a>(
     let initial_locale = code
         .as_deref()
         .filter(|_| locale.is_some() && (saved_locale.is_some() || !system.is_empty()));
+    #[cfg(windows)]
+    let builder = {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetDoubleClickTime() -> u32;
+        }
+        // SAFETY: this read-only system setting takes no arguments or pointers.
+        let interval = unsafe { GetDoubleClickTime() };
+        builder.initialization_script(format!("window.__OV_DOUBLE_CLICK_MS__={interval};"))
+    };
     builder
         .title(title)
         .background_color(resolved.tauri_color())

@@ -19,6 +19,7 @@ export function useExplorerPreview(viewId: string, snapshot: RefObject<number>,
   const previewDocRef = useRef<DocOpenResponse | null>(null);
   const previewGenRef = useRef(0);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingGridItem = useRef<ExplorerItem | null>(null);
   useEffect(() => {
     reportViewPreviewDoc(viewId, previewDoc?.doc_id ?? null);
     return () => reportViewPreviewDoc(viewId, null);
@@ -32,6 +33,7 @@ export function useExplorerPreview(viewId: string, snapshot: RefObject<number>,
   }, []);
   const cancelPreviewRequest = useCallback(() => {
     previewGenRef.current++;
+    pendingGridItem.current = null;
     if (previewTimerRef.current !== null) clearTimeout(previewTimerRef.current);
     previewTimerRef.current = null;
   }, []);
@@ -80,5 +82,5 @@ export function useExplorerPreview(viewId: string, snapshot: RefObject<number>,
     if (prior && prior.doc_id !== doc.doc_id) void docClient.docClose(prior.doc_id).catch(() => {});
   }, [authorization, snapshot, hidden, cancelPreviewRequest, closePreviewDoc, viewId]);
   return { previewItem, setPreviewItem, previewDoc, previewStatus, setPreviewStatus, previewMs,
-    previewDocRef, previewGenRef, previewTimerRef, closePreviewDoc, cancelPreviewRequest, openPreview };
+    previewDocRef, previewGenRef, previewTimerRef, pendingGridItem, closePreviewDoc, cancelPreviewRequest, openPreview };
 }
