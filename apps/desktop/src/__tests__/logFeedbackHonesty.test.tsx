@@ -274,4 +274,50 @@ describe('LOG-15 feedback honesty', () => {
     expect(countReads.length).toBeLessThanOrEqual(197);
     expect(countReads.length).toBeGreaterThan(100);
   });
+  it('labels level filters as filter-only while in find mode', async () => {
+    await renderLog();
+    await openFind();
+    const facets = screen.getByTestId('log-level-facets');
+    expect(facets).toHaveAttribute('data-filter-only', 'true');
+    expect(screen.getByTestId('level-facet-error')).toHaveAttribute(
+      'title',
+      'Level and time filters apply in Filter mode',
+    );
+    // Clicking a level explicitly switches to filter (existing flow).
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    await waitFor(() => {
+      expect(screen.getByTestId('log-level-facets')).not.toHaveAttribute('data-filter-only');
+    });
+    // Back in find with a level still selected, the inactive state is shown.
+    fireEvent.click(screen.getByTestId('search-mode-find'));
+    await waitFor(() => {
+      expect(screen.getByTestId('find-filter-only-badge')).toHaveTextContent(
+        'Level and time filters apply in Filter mode',
+      );
+    });
+  });
+
+  it('reports the real engine error instead of always blaming the regex', async () => {
+    await renderLog({
+      searchImpl: async () => {
+        throw { code: 'FILE_NOT_FOUND', params: { uri: 'feedback.log' }, recoverable: true };
+      },
+    });
+    const input = await openFind();
+    fireEvent.change(input, { target: { value: 'ERROR' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('File not found: feedback.log');
+  });
+
+  it('still reports a genuine invalid regex as such', async () => {
+    await renderLog({
+      searchImpl: async () => {
+        throw { code: 'INTERNAL_ERROR', params: { detail: 'INVALID_REGEX' }, recoverable: true };
+      },
+    });
+    const input = await openFind();
+    fireEvent.change(input, { target: { value: '[' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid regular expression');
+  });
 });

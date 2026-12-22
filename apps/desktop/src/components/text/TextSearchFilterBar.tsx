@@ -313,7 +313,12 @@ export function TextSearchFilterBar({
         )}
 
         {adaptiveCaps.showLevelFacets && (
-          <div className="flex items-center gap-1" data-testid="log-level-facets">
+          <div
+            className="flex items-center gap-1"
+            data-testid="log-level-facets"
+            data-filter-only={searchMode === 'find' || undefined}
+            title={searchMode === 'find' ? t('text_viewer.filter_only_hint') : undefined}
+          >
             {LEVEL_BUTTON_DEFS.filter((lvl) => adaptiveCaps.visibleLevels.includes(lvl.key)).map(
               (lvl) => {
                 const active = selectedLevels.includes(lvl.key);
@@ -325,11 +330,13 @@ export function TextSearchFilterBar({
                     key={lvl.key}
                     type="button"
                     data-testid={`level-facet-${lvl.key}`}
+                    aria-pressed={active}
+                    title={searchMode === 'find' ? t('text_viewer.filter_only_hint') : undefined}
                     onClick={() => onToggleLevel(lvl.key)}
                     style={{ color: `var(${lvl.colorVar})` }}
                     className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 font-mono text-[10px] font-semibold transition-colors ${
                       active
-                        ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)]'
+                        ? `border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] ${searchMode === 'find' ? 'opacity-45' : ''}`
                         : 'border-[var(--ov-border)] bg-transparent opacity-80 hover:opacity-100'
                     }`}
                   >
@@ -344,6 +351,16 @@ export function TextSearchFilterBar({
               },
             )}
           </div>
+        )}
+
+        {searchMode === 'find' && (selectedLevels.length > 0 || selectedTimeRange) && (
+          <span
+            data-testid="find-filter-only-badge"
+            className="text-[11px] text-[var(--ov-muted)]"
+            title={t('text_viewer.filter_only_hint')}
+          >
+            {t('text_viewer.filter_only_hint')}
+          </span>
         )}
 
         {searchMode === 'filter' && adaptiveCaps.showKeepStacks && (

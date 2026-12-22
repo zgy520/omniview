@@ -12,6 +12,11 @@ import {
   type SetStateAction,
 } from 'react';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
+import {
+  appErrorI18nKey,
+  normalizeAppError,
+  sanitizeErrorParamsForDisplay,
+} from '../../utils/appError';
 import type { AnchorCoordinate } from '../../types/core';
 import type {
   FilterCombineMode,
@@ -271,6 +276,24 @@ export function useTextSearchFilter({
       } else {
         setSearchError((prev) => (prev === t('text_viewer.invalid_regex') ? null : prev));
       }
+    },
+    [t],
+  );
+
+  // LOG-15: only a real INVALID_REGEX detail is reported as a bad pattern;
+  // other engine failures keep their own localized reason instead of
+  // masquerading as a regex error.
+  const describeSearchError = useCallback(
+    (err: unknown, traceFailed: boolean): string => {
+      if (traceFailed) return t('text_viewer.trace_failed');
+      const normalized = normalizeAppError(err);
+      if (normalized.params.detail === 'INVALID_REGEX') {
+        return t('text_viewer.invalid_regex');
+      }
+      return t(
+        appErrorI18nKey(normalized),
+        sanitizeErrorParamsForDisplay(normalized.params) as Record<string, unknown>,
+      );
     },
     [t],
   );
@@ -881,11 +904,11 @@ export function useTextSearchFilter({
               scheduleHistoryCommit(opts);
             }
           }
-        } catch {
+        } catch (err) {
           if (nextId === activeSearchIdRef.current) {
             flushPendingHitBatch();
             setSearchScanning(false);
-            setSearchError(t('text_viewer.invalid_regex'));
+            setSearchError(describeSearchError(err, false));
           }
         }
         return;
@@ -1004,9 +1027,9 @@ export function useTextSearchFilter({
           if (action) progress.accept(action);
           setFilteredLines([]);
         }
-      } catch {
+      } catch (err) {
         if (activeFilterIdRef.current === nextFilterId) {
-          setSearchError(t(opts.trace ? 'text_viewer.trace_failed' : 'text_viewer.invalid_regex'));
+          setSearchError(describeSearchError(err, Boolean(opts.trace)));
         }
       }
     },
@@ -1028,6 +1051,7 @@ export function useTextSearchFilter({
       resolveFilterAnchorIndex,
       resultsDrawerOpen,
       scheduleHistoryCommit,
+      describeSearchError,
       t,
       viewMode,
       visibleRowsRef,
