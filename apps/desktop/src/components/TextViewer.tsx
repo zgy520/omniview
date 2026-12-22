@@ -90,6 +90,13 @@ import {
   type LatestTaskCoalescer,
 } from './text/utils/viewportCoalescer';
 import { WindowCache, windowFetchRows } from './text/utils/windowCache';
+import {
+  advanceWrapSubline,
+  createRafCoalescer,
+  mapRowToScrollTop,
+  mapScrollTopToRow,
+  type RafCoalescer,
+} from './text/utils/scrollModel';
 import { recordViewerFirstContentPaint } from '../utils/perfTrace';
 
 const MAX_VIRTUAL_PX = 4_000_000;
@@ -212,6 +219,12 @@ export function TextViewer({
   const [viewportLocating, setViewportLocating] = useState(false);
   const [viewportApproximate, setViewportApproximate] = useState(false);
   const [startLine, setStartLine] = useState<number>(initialLine);
+  // LOG-23: wrap sub-line offset within the current start row, only while
+  // that row is taller than the viewport. Keyed by row so external jumps
+  // (anchor restore, goto, filter) naturally drop the offset.
+  const [wrapSubline, setWrapSubline] = useState<{ row: number; offsetPx: number } | null>(null);
+  // LOG-23: scrollbar-drag target line hint, cleared shortly after settling.
+  const [dragTargetLine, setDragTargetLine] = useState<number | null>(null);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
   const [showWhitespace, setShowWhitespace] = useState<boolean>(savedView?.showWhitespace ?? false);
   const [fontSize, setFontSize] = useState<number>(savedView?.fontSize ?? DEFAULT_FONT_SIZE);
@@ -690,6 +703,10 @@ export function TextViewer({
     lineHeight,
     isFilterActive: searchFilter.isFilterActive,
     tailEnabled: tail.tailEnabled,
+    wrap,
+    viewportHeight,
+    wrapSublineOffsetPx:
+      wrapSubline && wrapSubline.row === activeStartRow ? wrapSubline.offsetPx : 0,
   });
   wheelStateRef.current = {
     activeRowCount,
@@ -700,6 +717,10 @@ export function TextViewer({
     lineHeight,
     isFilterActive: searchFilter.isFilterActive,
     tailEnabled: tail.tailEnabled,
+    wrap,
+    viewportHeight,
+    wrapSublineOffsetPx:
+      wrapSubline && wrapSubline.row === activeStartRow ? wrapSubline.offsetPx : 0,
   };
 
   const closeSearchBarRef = useRef<() => void>(() => {});
@@ -1580,6 +1601,34 @@ export function TextViewer({
       if (deltaLines === 0) return;
       const ws = wheelStateRef.current;
       if (ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0) return;
+      // LOG-23 slice 1: a wrap row taller than the viewport is walked in
+      // sub-line steps (one lineHeight per logical line) before the start
+      // row advances, so its middle screens are reachable. The start row
+      // (and therefore the LOG-11 anchor) does not move while offsetting.
+      if (ws.wrap && !recordView) {
+        const firstRowEl = scrollRef.current?.querySelector<HTMLElement>(
+          '[data-testid="text-viewport-layer"] [data-testid^="log-line-"]',
+        );
+        const rowHeightPx = firstRowEl?.offsetHeight ?? 0;
+        if (rowHeightPx > ws.viewportHeight || ws.wrapSublineOffsetPx > 0) {
+          const step = advanceWrapSubline({
+            offsetPx: ws.wrapSublineOffsetPx,
+            deltaPx: deltaLines * ws.lineHeight,
+            rowHeightPx,
+            viewportHeightPx: ws.viewportHeight,
+          });
+          if (step.rowDelta === 0) {
+            if (deltaLines < 0 && ws.tailEnabled) tail.setTailPaused(true);
+            progress.accept();
+            setWrapSubline({ row: ws.activeStartRow, offsetPx: step.offsetPx });
+            return;
+          }
+          // Leaving the tall row: fall through with a single-row step so
+          // the remainder of a large delta is not applied twice.
+          deltaLines = step.rowDelta;
+          setWrapSubline(null);
+        }
+      }
       const nextRow = Math.max(0, Math.min(ws.maxStartLine, ws.activeStartRow + deltaLines));
       if (deltaLines < 0 && ws.tailEnabled) {
         tail.setTailPaused(true);
@@ -1597,7 +1646,7 @@ export function TextViewer({
       }
       const el = scrollRef.current;
       if (el) {
-        const nextTop = (nextRow / ws.maxStartLine) * ws.maxScrollTop;
+        const nextTop = mapRowToScrollTop(nextRow, ws.maxScrollTop, ws.maxStartLine);
         el.scrollTop = nextTop;
         const appliedTop = el.scrollTop;
         lastScrollTopRef.current = appliedTop;
@@ -2041,31 +2090,25 @@ export function TextViewer({
     };
   }, [contextMenu]);
 
-  function handleScroll() {
-    if (!initializedRef.current || !info || needsScrollSyncRef.current) return;
-    const el = scrollRef.current;
-    if (
-      el &&
-      programScrollTargetTopRef.current !== null &&
-      Math.abs(el.scrollTop - programScrollTargetTopRef.current) <= 2
-    ) {
-      programScrollTargetTopRef.current = null;
-      lastScrollTopRef.current = el.scrollTop;
-      return;
-    }
-    programScrollTargetTopRef.current = null;
-    if (!el || activeRowCount <= visibleRows) {
+  // LOG-23 slice 2: scrollbar drags fire a burst of scroll events; only
+  // record the latest position and commit once per animation frame, with
+  // a target-line hint while dragging (1px can cover several rows at the
+  // 4M virtual cap). Programmatic scrolls are filtered before coalescing.
+  const dragHintTimerRef = useRef<number | null>(null);
+  const scrollCommitRef = useRef<(scrollTop: number) => void>(() => {});
+  scrollCommitRef.current = (scrollTop: number) => {
+    if (!info) return;
+    if (activeRowCount <= visibleRows) {
       if (recordView) return;
       if (searchFilter.isFilterActive) searchFilter.setFilterStartIndex(0);
       else setStartLine(0);
       return;
     }
     const prevTop = lastScrollTopRef.current;
-    lastScrollTopRef.current = el.scrollTop;
-    const ratio = Math.min(1, Math.max(0, el.scrollTop / maxScrollTop));
-    const nextRow = Math.round(ratio * maxStartLine);
+    lastScrollTopRef.current = scrollTop;
+    const nextRow = mapScrollTopToRow(scrollTop, maxScrollTop, maxStartLine);
     if (nextRow !== activeStartRow) progress.accept();
-    if (tail.tailEnabled && (el.scrollTop < prevTop || nextRow + 1 < maxStartLine)) {
+    if (tail.tailEnabled && (scrollTop < prevTop || nextRow + 1 < maxStartLine)) {
       tail.setTailPaused(true);
     }
     if (recordView) {
@@ -2076,6 +2119,39 @@ export function TextViewer({
       pendingRestoreLineRef.current = null;
       setStartLine(nextRow);
     }
+    setDragTargetLine(nextRow + 1);
+    if (dragHintTimerRef.current !== null) window.clearTimeout(dragHintTimerRef.current);
+    dragHintTimerRef.current = window.setTimeout(() => setDragTargetLine(null), 700);
+  };
+  const scrollCoalescerRef = useRef<RafCoalescer<number> | null>(null);
+  if (!scrollCoalescerRef.current) {
+    scrollCoalescerRef.current = createRafCoalescer<number>(
+      (cb) => window.requestAnimationFrame(cb),
+      (scrollTop) => scrollCommitRef.current(scrollTop),
+    );
+  }
+  useEffect(
+    () => () => {
+      scrollCoalescerRef.current?.cancel();
+      if (dragHintTimerRef.current !== null) window.clearTimeout(dragHintTimerRef.current);
+    },
+    [],
+  );
+
+  function handleScroll() {
+    if (!initializedRef.current || !info || needsScrollSyncRef.current) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    if (
+      programScrollTargetTopRef.current !== null &&
+      Math.abs(el.scrollTop - programScrollTargetTopRef.current) <= 2
+    ) {
+      programScrollTargetTopRef.current = null;
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
+    programScrollTargetTopRef.current = null;
+    scrollCoalescerRef.current?.push(el.scrollTop);
   }
 
   useEffect(() => {
@@ -3187,6 +3263,20 @@ export function TextViewer({
                       viewportWidth={viewportWidth}
                     />
                   ) : (
+                    <div
+                      data-testid="text-viewport-offset"
+                      data-offset-px={
+                        wrap && wrapSubline && wrapSubline.row === activeStartRow
+                          ? wrapSubline.offsetPx
+                          : 0
+                      }
+                      style={
+                        wrap && wrapSubline && wrapSubline.row === activeStartRow &&
+                        wrapSubline.offsetPx > 0
+                          ? { transform: `translateY(-${wrapSubline.offsetPx}px)` }
+                          : undefined
+                      }
+                    >
                     <TextLineViewport
                       key={`${tab.doc_id}:${info?.encoding}`}
                       displayRows={displayRows}
@@ -3221,9 +3311,22 @@ export function TextViewer({
                       onJumpFromFilteredToSource={searchFilter.handleJumpFromFilteredToSource}
                       onClearAllFilters={searchFilter.handleClearAllFilters}
                     />
+                    </div>
                   )}
                 </div>
               </div>
+
+              {dragTargetLine !== null && (
+                <div
+                  data-testid="scroll-drag-target"
+                  role="status"
+                  className="ov-popover fixed end-6 top-24 z-30 rounded-full px-3 py-1 text-xs"
+                >
+                  <span className="ov-num font-mono">
+                    {t('text_viewer.drag_target_line', { line: dragTargetLine })}
+                  </span>
+                </div>
+              )}
 
               {/* Smart Tail Auto-Paused Floating Resume Banner */}
               {tail.tailEnabled && tail.tailPaused && (

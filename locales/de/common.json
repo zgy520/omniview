@@ -212,6 +212,7 @@
     "locating_line": "Zeile {line} wird gesucht... Indizierung läuft",
     "approximate_rows": "Ungefähre Position bei Zeile {line} (Schätzung während der Indizierung)",
     "estimated_line_count": "≈{formatted} Zeilen (geschätzt)",
+    "drag_target_line": "Zeile {line, number}",
     "line_truncated": "Lange Zeile ({bytes} Bytes), Ausschnitt ab Spalte {col}",
     "col_prev": "Spalten zurück",
     "col_next": "Spalten weiter",

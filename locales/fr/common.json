@@ -212,6 +212,7 @@
     "locating_line": "Localisation de la ligne {line}... indexation en cours",
     "approximate_rows": "Position approximative près de la ligne {line} (estimation pendant l'indexation)",
     "estimated_line_count": "≈{formatted} lignes (estimées)",
+    "drag_target_line": "Ligne {line, number}",
     "line_truncated": "Ligne longue ({bytes} octets), extrait à partir de la colonne {col}",
     "col_prev": "Colonnes préc.",
     "col_next": "Colonnes suiv.",

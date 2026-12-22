@@ -212,6 +212,7 @@
     "locating_line": "{line}번째 줄 찾는 중... 색인 중",
     "approximate_rows": "{line}번째 줄 근처의 대략적인 위치(색인 중 추정)",
     "estimated_line_count": "약 {formatted}줄(추정)",
+    "drag_target_line": "{line, number}번째 줄",
     "line_truncated": "긴 줄 ({bytes}바이트), {col}열부터 표시 중",
     "col_prev": "이전 열",
     "col_next": "다음 열",

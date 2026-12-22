@@ -212,6 +212,7 @@
     "locating_line": "正在定位第 {line} 行…背景索引中",
     "approximate_rows": "第 {line} 行附近的近似位置（索引中估算）",
     "estimated_line_count": "約 {formatted} 行（估算）",
+    "drag_target_line": "第 {line, number} 行",
     "line_truncated": "此行過長（{bytes} 位元組），目前顯示第 {col} 欄起片段",
     "col_prev": "左移欄",
     "col_next": "右移欄",

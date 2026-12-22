@@ -212,6 +212,7 @@
     "locating_line": "Locating line {line}... indexing in progress",
     "approximate_rows": "Approximate position near line {line} (estimated while indexing)",
     "estimated_line_count": "≈{formatted} lines (estimated)",
+    "drag_target_line": "Line {line, number}",
     "line_truncated": "Long line ({bytes} bytes), showing slice from col {col}",
     "col_prev": "Prev Cols",
     "col_next": "Next Cols",

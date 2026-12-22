@@ -212,6 +212,7 @@
     "locating_line": "{line} 行目を検索中...インデックス作成中",
     "approximate_rows": "{line} 行目付近のおおよその位置（インデックス作成中の推定）",
     "estimated_line_count": "約 {formatted} 行（推定）",
+    "drag_target_line": "{line, number} 行目",
     "line_truncated": "長大行 ({bytes} バイト)：{col} 列目以降を表示中",
     "col_prev": "左へ",
     "col_next": "右へ",
