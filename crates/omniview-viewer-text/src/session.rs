@@ -50,6 +50,12 @@ pub struct TextDocumentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-contract", ts(optional))]
     pub gzip: Option<GzipStatus>,
+    /// LOG-22: sampled estimate of the final line count while indexing is
+    /// incomplete, so the scrollbar range does not drift with the known
+    /// lower bound. Absent once indexing completes (exact total rules).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub estimated_total_lines: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +65,26 @@ pub struct TextViewportResponse {
     pub total_lines: u64,
     pub indexing_complete: bool,
     pub lines: Vec<TextLineSlice>,
+    /// LOG-22: the requested start is beyond the indexed prefix and the
+    /// exact rows are still being located. The frontend shows a locating
+    /// placeholder (or approximate rows) instead of a blank viewport.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub locating: bool,
+    /// LOG-22: `lines` are density-estimated rows near the target, not
+    /// exact line numbers; replaced by an exact read once indexed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub approximate: bool,
+    /// LOG-22: sampled estimate of the final line count (scrollbar range
+    /// while indexing); absent when complete or not estimable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub estimated_total_lines: Option<u64>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -882,29 +908,46 @@ impl TextViewerSession {
 
     pub fn info(&self) -> TextDocumentInfo {
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        let (total_lines, indexing_complete, encoding, file_size, indexed_bytes, line_ending) =
-            match &*storage {
-                TextStorage::Small(small) => (
-                    small.total_lines(),
-                    true,
-                    small.encoding().to_string(),
-                    small.byte_len(),
-                    small.byte_len(),
-                    small.line_ending(),
-                ),
-                TextStorage::Large(large) => {
-                    let (lines, complete, enc) = large.snapshot_stats();
-                    let (_, _, scanned) = large.snapshot_progress();
-                    (
-                        lines,
-                        complete,
-                        enc,
-                        large.file_size(),
-                        scanned,
-                        large.line_ending(),
-                    )
-                }
-            };
+        let (
+            total_lines,
+            indexing_complete,
+            encoding,
+            file_size,
+            indexed_bytes,
+            line_ending,
+            estimated_total_lines,
+        ) = match &*storage {
+            TextStorage::Small(small) => (
+                small.total_lines(),
+                true,
+                small.encoding().to_string(),
+                small.byte_len(),
+                small.byte_len(),
+                small.line_ending(),
+                None,
+            ),
+            TextStorage::Large(large) => {
+                let (lines, complete, enc) = large.snapshot_stats();
+                let (_, _, scanned) = large.snapshot_progress();
+                let estimated = if complete {
+                    large.discard_estimate_state();
+                    None
+                } else {
+                    large
+                        .estimated_total_lines()
+                        .map(|e| e.estimated_total_lines)
+                };
+                (
+                    lines,
+                    complete,
+                    enc,
+                    large.file_size(),
+                    scanned,
+                    large.line_ending(),
+                    estimated,
+                )
+            }
+        };
 
         let mut supported_encodings: Vec<String> = SUPPORTED_ENCODINGS
             .iter()
@@ -933,6 +976,7 @@ impl TextViewerSession {
                 line_ending
             },
             gzip: self.gzip,
+            estimated_total_lines,
         }
     }
 
@@ -962,6 +1006,9 @@ impl TextViewerSession {
                     total_lines: small.total_lines(),
                     indexing_complete: true,
                     lines,
+                    locating: false,
+                    approximate: false,
+                    estimated_total_lines: None,
                 })
             }
             TextStorage::Large(large) => {
@@ -977,12 +1024,47 @@ impl TextViewerSession {
                     total_lines = total;
                     indexing_complete = complete;
                 }
-                let lines = large.read_viewport(start_line, clamped_count, col_start, max_cols)?;
+                let mut lines =
+                    large.read_viewport(start_line, clamped_count, col_start, max_cols)?;
+                // LOG-22: a deep jump past the indexed prefix used to
+                // return 0 lines with no locating semantics. Report
+                // locating explicitly and serve density-estimated rows
+                // when the estimate is confident.
+                let mut locating = false;
+                let mut approximate = false;
+                let mut estimated_total_lines = None;
+                if !indexing_complete {
+                    if lines.is_empty() && start_line >= total_lines {
+                        locating = true;
+                        if let Some((estimated_lines, estimated_total)) = large
+                            .read_viewport_estimated(
+                                start_line,
+                                clamped_count,
+                                col_start,
+                                max_cols,
+                            )?
+                        {
+                            lines = estimated_lines;
+                            approximate = true;
+                            estimated_total_lines = Some(estimated_total);
+                        }
+                    }
+                    if estimated_total_lines.is_none() {
+                        estimated_total_lines = large
+                            .estimated_total_lines()
+                            .map(|e| e.estimated_total_lines);
+                    }
+                } else {
+                    large.discard_estimate_state();
+                }
                 Ok(TextViewportResponse {
                     start_line,
                     total_lines,
                     indexing_complete,
                     lines,
+                    locating,
+                    approximate,
+                    estimated_total_lines,
                 })
             }
         }

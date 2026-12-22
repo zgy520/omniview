@@ -89,6 +89,7 @@ export interface TextViewerControlsProps {
   exportOpen: boolean;
   adaptiveCaps: TextAdaptiveCapabilities;
   totalLines: number;
+  estimatedTotalLines?: number | null;
   formattedLineCount: string;
   startLine: number;
   displayLineNumber?: number;
@@ -147,6 +148,7 @@ export const TextViewerControls = memo(function TextViewerControls({
   exportOpen,
   adaptiveCaps,
   totalLines,
+  estimatedTotalLines,
   formattedLineCount,
   startLine,
   displayLineNumber,
@@ -549,7 +551,12 @@ export const TextViewerControls = memo(function TextViewerControls({
       <ViewerStatusItems>
         <span className="ov-num font-mono text-[11px]">
           {info && !info.indexing_complete
-            ? t('text_viewer.indexing_badge')
+            ? estimatedTotalLines
+              ? t('text_viewer.estimated_line_count', {
+                  count: estimatedTotalLines,
+                  formatted: new Intl.NumberFormat().format(estimatedTotalLines),
+                })
+              : t('text_viewer.indexing_badge')
             : t('text_viewer.line_count', { count: totalLines, formatted: formattedLineCount })}
         </span>
         {isSourceView && sourceScroller ? (

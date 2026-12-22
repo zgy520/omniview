@@ -116,7 +116,23 @@ clipped_start?: boolean,
  */
 highlight_range?: [number, number], };
 
-export type TextViewportResponse = { start_line: number, total_lines: number, indexing_complete: boolean, lines: Array<TextLineSlice>, };
+export type TextViewportResponse = { start_line: number, total_lines: number, indexing_complete: boolean, lines: Array<TextLineSlice>,
+/**
+ * LOG-22: the requested start is beyond the indexed prefix and the
+ * exact rows are still being located. The frontend shows a locating
+ * placeholder (or approximate rows) instead of a blank viewport.
+ */
+locating?: boolean,
+/**
+ * LOG-22: `lines` are density-estimated rows near the target, not
+ * exact line numbers; replaced by an exact read once indexed.
+ */
+approximate?: boolean,
+/**
+ * LOG-22: sampled estimate of the final line count (scrollbar range
+ * while indexing); absent when complete or not estimable.
+ */
+estimated_total_lines?: number, };
 
 export type TextDocumentInfo = { encoding: string, detected_encoding: string, supported_encodings: Array<string>, total_lines: number, indexing_complete: boolean, is_markdown: boolean, is_csv: boolean, file_size: number,
 /**
@@ -126,7 +142,13 @@ indexed_bytes?: number,
 /**
  * Detected line ending style sampled from the head of the document.
  */
-line_ending?: TextLineEnding, gzip?: GzipStatus, };
+line_ending?: TextLineEnding, gzip?: GzipStatus,
+/**
+ * LOG-22: sampled estimate of the final line count while indexing is
+ * incomplete, so the scrollbar range does not drift with the known
+ * lower bound. Absent once indexing completes (exact total rules).
+ */
+estimated_total_lines?: number, };
 
 export type TailPollKind = "unchanged" | "appended" | "truncated" | "rotated";
 

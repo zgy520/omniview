@@ -207,6 +207,10 @@ export function TextViewer({
   const currentPrefix = csvPrefix?.docId === tab.doc_id && csvPrefix.encoding === info?.encoding ? csvPrefix : null;
   const csvDelimiter = isTsv ? '\t' : currentPrefix?.delimiter ?? ',';
   const [lines, setLines] = useState<TextLineSlice[]>([]);
+  // LOG-22: deep jump beyond the indexed prefix — locating placeholder /
+  // approximate rows until the formal index catches up.
+  const [viewportLocating, setViewportLocating] = useState(false);
+  const [viewportApproximate, setViewportApproximate] = useState(false);
   const [startLine, setStartLine] = useState<number>(initialLine);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
   const [showWhitespace, setShowWhitespace] = useState<boolean>(savedView?.showWhitespace ?? false);
@@ -365,6 +369,13 @@ export function TextViewer({
 
   const lineHeight = Math.round(fontSize * 1.6);
   const totalLines = info?.total_lines ?? 0;
+  // LOG-22: while indexing, the scrollbar range uses the sampled
+  // estimated total (labelled estimated in the status bar) instead of
+  // the growing known lower bound, so the range does not drift and the
+  // viewport line does not jump when the exact total lands.
+  const estimatedTotalLines =
+    info && !info.indexing_complete ? (info.estimated_total_lines ?? null) : null;
+  const effectiveTotalLines = Math.max(totalLines, estimatedTotalLines ?? 0);
   // Any identity change (document, encoding, rotation/truncation epoch)
   // invalidates the cached source window. LOG-19: file_size is NOT part
   // of the epoch — a tail append must not discard the window a paused
@@ -398,7 +409,7 @@ export function TextViewer({
   const csvTop = csv.page?.rows[0];
   const activeRowCount = recordView ? csv.page?.matched_records ?? 0 : searchFilter.isFilterActive
     ? (searchFilter.filterSummary?.matched_lines ?? 0)
-    : totalLines;
+    : effectiveTotalLines;
   const activeStartRow = recordView ? csv.page?.start ?? csv.start ?? 0 : searchFilter.isFilterActive
     ? searchFilter.filterStartIndex
     : startLine;
@@ -752,6 +763,8 @@ export function TextViewer({
         if (cached) {
           // A local hit supersedes both the running and queued viewport reads.
           viewportSeqRef.current += 1;
+          setViewportLocating(false);
+          setViewportApproximate(false);
           setLines(cached);
           const next = cache.nearEdge(epoch, line, rowsToFetch, totalLines);
           const coalescer = viewportCoalescerRef.current!;
@@ -788,14 +801,20 @@ export function TextViewer({
           MAX_COLS,
         );
         if (seq !== viewportSeqRef.current || sourceWindowEpochRef.current !== epoch) return;
+        setViewportLocating(Boolean(resp.locating));
+        setViewportApproximate(Boolean(resp.approximate));
         if (col === 0) {
-          cache.store({
-            epoch,
-            start: windowStart,
-            lines: resp.lines,
-            total: resp.total_lines,
-            fileSize: info?.file_size,
-          });
+          // LOG-22: approximate/locating rows must not enter the window
+          // cache — they would be served as exact after indexing lands.
+          if (!resp.locating && !resp.approximate) {
+            cache.store({
+              epoch,
+              start: windowStart,
+              lines: resp.lines,
+              total: resp.total_lines,
+              fileSize: info?.file_size,
+            });
+          }
           setLines(resp.lines.slice(line - windowStart, line - windowStart + rowsToFetch));
         } else {
           setLines(resp.lines.slice(0, rowsToFetch));
@@ -811,10 +830,22 @@ export function TextViewer({
           if (!prev) return prev;
           const total = Math.max(prev.total_lines, resp.total_lines);
           const indexingComplete = prev.indexing_complete || resp.indexing_complete;
-          if (prev.total_lines === total && prev.indexing_complete === indexingComplete) {
+          const estimated = indexingComplete
+            ? undefined
+            : (resp.estimated_total_lines ?? prev.estimated_total_lines);
+          if (
+            prev.total_lines === total &&
+            prev.indexing_complete === indexingComplete &&
+            prev.estimated_total_lines === estimated
+          ) {
             return prev;
           }
-          return { ...prev, total_lines: total, indexing_complete: indexingComplete };
+          return {
+            ...prev,
+            total_lines: total,
+            indexing_complete: indexingComplete,
+            estimated_total_lines: estimated,
+          };
         });
       });
     },
@@ -825,7 +856,9 @@ export function TextViewer({
     (lineNum: number, action = progress.reserve()) => {
       if (!progress.accept(action)) return;
       const effectiveTotal =
-        info && !info.indexing_complete ? Math.max(totalLines, lineNum + 1) : totalLines;
+        info && !info.indexing_complete
+          ? Math.max(effectiveTotalLines, lineNum + 1)
+          : totalLines;
       const targetMetrics = computeVirtualScrollMetrics({
         activeRowCount: effectiveTotal,
         viewportHeight,
@@ -852,7 +885,7 @@ export function TextViewer({
         programScrollTargetTopRef.current = appliedTop;
       }
     },
-    [info, totalLines, lineHeight, viewportHeight, wrap, progress],
+    [info, totalLines, effectiveTotalLines, lineHeight, viewportHeight, wrap, progress],
   );
 
   const scrollToTailEnd = useCallback(
@@ -2771,6 +2804,7 @@ export function TextViewer({
         exportOpen={bookmarkSuite.exportOpen}
         adaptiveCaps={adaptiveCaps}
         totalLines={totalLines}
+        estimatedTotalLines={estimatedTotalLines}
         formattedLineCount={formattedLineCount}
         startLine={startLine}
         displayLineNumber={
@@ -2949,6 +2983,20 @@ export function TextViewer({
         />
       )}
 
+      {viewportLocating && viewMode === 'source' && !searchFilter.isFilterActive && (
+        <div
+          role="status"
+          data-testid={viewportApproximate ? 'viewport-approximate' : 'viewport-locating'}
+          className="min-w-0 shrink-0 wrap-anywhere border-b border-[var(--ov-border)] px-3 py-1 text-xs"
+        >
+          {t(
+            viewportApproximate
+              ? 'text_viewer.approximate_rows'
+              : 'text_viewer.locating_line',
+            { line: startLine + 1 },
+          )}
+        </div>
+      )}
       {incompleteGzip && (
         <div role="status" data-testid="gzip-incomplete" className="min-w-0 shrink-0 wrap-anywhere border-b border-[var(--ov-border)] px-3 py-1 text-xs">
           {t('text_viewer.gzip_incomplete', { reason: incompleteGzip })}
