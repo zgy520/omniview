@@ -149,6 +149,25 @@ export function TextViewer({
   const initialDetectedEncodingRef = useRef<string | null>(null);
   const lastScrollTopRef = useRef<number>(0);
   const programScrollTargetTopRef = useRef<number | null>(null);
+  // LOG-23: rAF-coalesced native scroll commits + drag target hint timer.
+  const dragHintTimerRef = useRef<number | null>(null);
+  const scrollCommitRef = useRef<(scrollTop: number) => void>(() => {});
+  const scrollCoalescerRef = useRef<RafCoalescer<number> | null>(null);
+  if (!scrollCoalescerRef.current) {
+    scrollCoalescerRef.current = createRafCoalescer<number>(
+      (cb) => window.requestAnimationFrame(cb),
+      (scrollTop) => scrollCommitRef.current(scrollTop),
+    );
+  }
+  const applyProgramScrollTop = useCallback((el: HTMLElement, top: number) => {
+    // Cancel any coalesced drag position before writing a programmatic scroll;
+    // otherwise the pending frame would overwrite the jump one frame later.
+    scrollCoalescerRef.current?.cancel();
+    el.scrollTop = top;
+    const appliedTop = el.scrollTop;
+    lastScrollTopRef.current = appliedTop;
+    programScrollTargetTopRef.current = appliedTop;
+  }, []);
   const pendingRevealRef = useRef<PendingRevealTarget | null>(null);
   // Restored target line still beyond the scanned prefix of a large file being indexed.
   const pendingRestoreLineRef = useRef<number | null>(null);
@@ -223,6 +242,13 @@ export function TextViewer({
   // that row is taller than the viewport. Keyed by row so external jumps
   // (anchor restore, goto, filter) naturally drop the offset.
   const [wrapSubline, setWrapSubline] = useState<{ row: number; offsetPx: number } | null>(null);
+  // LOG-23 review: scrolling up from below into a tall row lands on its bottom
+  // screen (then walks upward) instead of snapping to the row top.
+  const wrapEnterFromBelowRef = useRef<number | null>(null);
+  // Small wrapped files (rows <= viewport) normally don't scroll, but once a
+  // tall wrapped row is found the remaining rows must stay keyboard/wheel
+  // navigable (including returning to that row from below).
+  const smallWrapOverflowRef = useRef<boolean>(false);
   // LOG-23: scrollbar-drag target line hint, cleared shortly after settling.
   const [dragTargetLine, setDragTargetLine] = useState<number | null>(null);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
@@ -443,6 +469,12 @@ export function TextViewer({
   const maxScrollTop = scrollMetrics.maxScrollTop;
   const maxStartLine = scrollMetrics.maxStartLine;
   maxStartLineRef.current = maxStartLine;
+  // LOG-23: the DOM may still show the previous window while a scroll fetch is
+  // pending; only measure a wrapped row after the rendered first line matches
+  // the current start row (groupStackTraces always starts with its first line).
+  const firstRenderedLineNumber = searchFilter.isFilterActive
+    ? searchFilter.filteredLines[0]?.line_number ?? null
+    : lines[0]?.line_number ?? null;
 
   const timelineActionsRef = useRef<TextTimelineActions>({
     clearFilterViewState: () => {},
@@ -694,6 +726,44 @@ export function TextViewer({
   };
 
   const wheelPixelAccumRef = useRef<number>(0);
+  // LOG-23: any external position/metrics change drops the wrap sub-line
+  // offset instead of resurrecting it when the same row is shown again.
+  // Entering a tall row from below is the one scroll-driven exception: wait
+  // for the new window to render, then align to its bottom screen.
+  useEffect(() => {
+    smallWrapOverflowRef.current = false;
+  }, [wrap, tab.doc_id, fontSize, viewportHeight, searchFilter.isFilterActive, viewMode]);
+
+  useLayoutEffect(() => {
+    if (wrapEnterFromBelowRef.current !== null) {
+      if (wrapEnterFromBelowRef.current !== activeStartRow) {
+        wrapEnterFromBelowRef.current = null;
+      } else if (wrap && !recordView) {
+        const rowWindowReady = searchFilter.isFilterActive
+          ? searchFilter.filteredViewportStart === activeStartRow
+          : firstRenderedLineNumber === activeStartRow;
+        if (!rowWindowReady) return;
+        const rowEl = firstRenderedLineNumber === null
+          ? null
+          : scrollRef.current?.querySelector<HTMLElement>(
+              `[data-testid="log-line-${firstRenderedLineNumber}"]`,
+            );
+        const rowHeight = rowEl?.offsetHeight ?? 0;
+        wrapEnterFromBelowRef.current = null;
+        if (rowHeight > viewportHeight) {
+          setWrapSubline({ row: activeStartRow, offsetPx: rowHeight - viewportHeight });
+          return;
+        }
+      } else {
+        wrapEnterFromBelowRef.current = null;
+      }
+    }
+    setWrapSubline(null);
+  }, [
+    activeStartRow, wrap, tab.doc_id, viewMode, fontSize, searchFilter.isFilterActive,
+    searchFilter.filteredViewportStart, firstRenderedLineNumber, viewportHeight, recordView,
+  ]);
+
   const wheelStateRef = useRef({
     activeRowCount,
     visibleRows,
@@ -702,9 +772,11 @@ export function TextViewer({
     maxScrollTop,
     lineHeight,
     isFilterActive: searchFilter.isFilterActive,
+    filteredViewportStart: searchFilter.filteredViewportStart,
     tailEnabled: tail.tailEnabled,
     wrap,
     viewportHeight,
+    firstRenderedLineNumber,
     wrapSublineOffsetPx:
       wrapSubline && wrapSubline.row === activeStartRow ? wrapSubline.offsetPx : 0,
   });
@@ -716,9 +788,11 @@ export function TextViewer({
     maxScrollTop,
     lineHeight,
     isFilterActive: searchFilter.isFilterActive,
+    filteredViewportStart: searchFilter.filteredViewportStart,
     tailEnabled: tail.tailEnabled,
     wrap,
     viewportHeight,
+    firstRenderedLineNumber,
     wrapSublineOffsetPx:
       wrapSubline && wrapSubline.row === activeStartRow ? wrapSubline.offsetPx : 0,
   };
@@ -896,17 +970,17 @@ export function TextViewer({
           : Math.max(0, Math.min(lineNum, Math.max(0, totalLines - 1)));
       pendingRestoreLineRef.current = null;
       pendingLogEnd.current = null;
+      setWrapSubline(null);
       setStartLine(clamped);
       const el = scrollRef.current;
       if (el && targetMax > 0) {
-        const nextTop = (Math.min(clamped, targetMax) / targetMax) * targetMaxScroll;
-        el.scrollTop = nextTop;
-        const appliedTop = el.scrollTop;
-        lastScrollTopRef.current = appliedTop;
-        programScrollTargetTopRef.current = appliedTop;
+        applyProgramScrollTop(
+          el,
+          mapRowToScrollTop(Math.min(clamped, targetMax), targetMaxScroll, targetMax),
+        );
       }
     },
-    [info, totalLines, effectiveTotalLines, lineHeight, viewportHeight, wrap, progress],
+    [info, totalLines, effectiveTotalLines, lineHeight, viewportHeight, wrap, progress, applyProgramScrollTop],
   );
 
   const scrollToTailEnd = useCallback(
@@ -928,6 +1002,7 @@ export function TextViewer({
       });
       const targetMax = targetMetrics.maxStartLine;
       const targetMaxScroll = targetMetrics.maxScrollTop;
+      setWrapSubline(null);
       if (searchFilter.isFilterActive) {
         searchFilter.setFilterStartIndex(targetMax);
       } else {
@@ -935,14 +1010,10 @@ export function TextViewer({
       }
       const el = scrollRef.current;
       if (el) {
-        const nextTop = targetMax > 0 ? targetMaxScroll : 0;
-        el.scrollTop = nextTop;
-        const appliedTop = el.scrollTop;
-        lastScrollTopRef.current = appliedTop;
-        programScrollTargetTopRef.current = appliedTop;
+        applyProgramScrollTop(el, targetMax > 0 ? targetMaxScroll : 0);
       }
     },
-    [recordView, csv.setStart, searchFilter.isFilterActive, searchFilter.setFilterStartIndex, lineHeight, viewportHeight, wrap],
+    [recordView, csv.setStart, searchFilter.isFilterActive, searchFilter.setFilterStartIndex, lineHeight, viewportHeight, wrap, applyProgramScrollTop],
   );
 
   searchActionsRef.current = {
@@ -1597,43 +1668,74 @@ export function TextViewer({
   }, [tab.doc_id, isIndexingComplete, hasInfo]);
 
   const scrollByLines = useCallback(
-    (deltaLines: number) => {
+    (deltaLines: number, boundaryJump = false) => {
       if (deltaLines === 0) return;
       const ws = wheelStateRef.current;
-      if (ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0) return;
       // LOG-23 slice 1: a wrap row taller than the viewport is walked in
       // sub-line steps (one lineHeight per logical line) before the start
       // row advances, so its middle screens are reachable. The start row
       // (and therefore the LOG-11 anchor) does not move while offsetting.
-      if (ws.wrap && !recordView) {
-        const firstRowEl = scrollRef.current?.querySelector<HTMLElement>(
-          '[data-testid="text-viewport-layer"] [data-testid^="log-line-"]',
-        );
-        const rowHeightPx = firstRowEl?.offsetHeight ?? 0;
-        if (rowHeightPx > ws.viewportHeight || ws.wrapSublineOffsetPx > 0) {
-          const step = advanceWrapSubline({
-            offsetPx: ws.wrapSublineOffsetPx,
-            deltaPx: deltaLines * ws.lineHeight,
-            rowHeightPx,
-            viewportHeightPx: ws.viewportHeight,
-          });
-          if (step.rowDelta === 0) {
-            if (deltaLines < 0 && ws.tailEnabled) tail.setTailPaused(true);
-            progress.accept();
-            setWrapSubline({ row: ws.activeStartRow, offsetPx: step.offsetPx });
-            return;
-          }
-          // Leaving the tall row: fall through with a single-row step so
-          // the remainder of a large delta is not applied twice.
-          deltaLines = step.rowDelta;
-          setWrapSubline(null);
-        }
+      // Ctrl+Home/End (explicit boundaryJump) must leave the row immediately.
+      const rowWindowReady = ws.isFilterActive
+        ? ws.filteredViewportStart === ws.activeStartRow
+        : ws.firstRenderedLineNumber === ws.activeStartRow;
+      const wrapTallReady = ws.wrap && !recordView && rowWindowReady;
+      const firstRowEl = wrapTallReady && ws.firstRenderedLineNumber !== null
+        ? scrollRef.current?.querySelector<HTMLElement>(
+            `[data-testid="log-line-${ws.firstRenderedLineNumber}"]`,
+          )
+        : null;
+      const rowHeightPx = firstRowEl?.offsetHeight ?? 0;
+      const tallRowActive =
+        wrapTallReady && (rowHeightPx > ws.viewportHeight || ws.wrapSublineOffsetPx > 0);
+      if (tallRowActive && ws.activeRowCount <= ws.visibleRows) {
+        smallWrapOverflowRef.current = true;
       }
-      const nextRow = Math.max(0, Math.min(ws.maxStartLine, ws.activeStartRow + deltaLines));
+      // Small files (rows <= viewport) still need sub-line walking through a
+      // tall wrapped row even though normal virtual scrolling is inactive.
+      const smallWrapNav = ws.wrap && !recordView && ws.activeRowCount <= ws.visibleRows &&
+        (tallRowActive || smallWrapOverflowRef.current);
+      if (!tallRowActive && !smallWrapNav &&
+          (ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0)) return;
+      let clearSubline = false;
+      if (tallRowActive && !boundaryJump) {
+        const step = advanceWrapSubline({
+          offsetPx: ws.wrapSublineOffsetPx,
+          deltaPx: deltaLines * ws.lineHeight,
+          rowHeightPx,
+          viewportHeightPx: ws.viewportHeight,
+        });
+        if (step.rowDelta === 0) {
+          if (deltaLines < 0 && ws.tailEnabled) tail.setTailPaused(true);
+          progress.accept();
+          setWrapSubline({ row: ws.activeStartRow, offsetPx: step.offsetPx });
+          return;
+        }
+        // Leaving the tall row: fall through with a single-row step so
+        // the remainder of a large delta is not applied twice.
+        deltaLines = step.rowDelta;
+        clearSubline = true;
+      } else if (ws.wrap && !recordView && (boundaryJump || ws.wrapSublineOffsetPx > 0)) {
+        clearSubline = true;
+      }
+      if (boundaryJump) wrapEnterFromBelowRef.current = null;
+      const maxStartRow = ws.maxStartLine > 0
+        ? ws.maxStartLine
+        : (ws.wrap && !recordView ? Math.max(0, ws.activeRowCount - 1) : 0);
+      const nextRow = Math.max(0, Math.min(maxStartRow, ws.activeStartRow + deltaLines));
       if (deltaLines < 0 && ws.tailEnabled) {
         tail.setTailPaused(true);
       }
-      if (nextRow === ws.activeStartRow) return;
+      if (nextRow === ws.activeStartRow) {
+        // Single tall row (or already at the boundary): keep the current
+        // screen instead of snapping back to the row top; boundary jumps
+        // still reset to the exact first/last line.
+        if (clearSubline && boundaryJump) setWrapSubline(null);
+        return;
+      }
+      if (clearSubline) setWrapSubline(null);
+      wrapEnterFromBelowRef.current =
+        ws.wrap && !recordView && !boundaryJump && deltaLines < 0 ? nextRow : null;
       progress.accept();
       pendingRestoreLineRef.current = null;
       ws.activeStartRow = nextRow;
@@ -1646,14 +1748,13 @@ export function TextViewer({
       }
       const el = scrollRef.current;
       if (el) {
-        const nextTop = mapRowToScrollTop(nextRow, ws.maxScrollTop, ws.maxStartLine);
-        el.scrollTop = nextTop;
-        const appliedTop = el.scrollTop;
-        lastScrollTopRef.current = appliedTop;
-        programScrollTargetTopRef.current = appliedTop;
+        applyProgramScrollTop(
+          el,
+          mapRowToScrollTop(nextRow, ws.maxScrollTop, ws.maxStartLine),
+        );
       }
     },
-    [recordView, csv.setStart, searchFilter.setFilterStartIndex, tail.setTailPaused, progress],
+    [recordView, csv.setStart, searchFilter.setFilterStartIndex, tail.setTailPaused, progress, applyProgramScrollTop],
   );
 
   // Intercept vertical mouse wheel to scroll a predictable fixed number of lines regardless of file compression ratio.
@@ -1671,7 +1772,8 @@ export function TextViewer({
         return;
       }
       const ws = wheelStateRef.current;
-      if (ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0) {
+      if ((ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0) &&
+          !(ws.wrap && !recordView)) {
         return;
       }
       e.preventDefault();
@@ -2020,12 +2122,12 @@ export function TextViewer({
         }
         if (ctx.mod && e.key === 'Home') {
           e.preventDefault();
-          scrollByLines(-ws.activeRowCount);
+          scrollByLines(-ws.activeRowCount, true);
           return true;
         }
         if (ctx.mod && e.key === 'End') {
           e.preventDefault();
-          scrollByLines(ws.activeRowCount);
+          scrollByLines(ws.activeRowCount, true);
           return true;
         }
       }
@@ -2094,8 +2196,6 @@ export function TextViewer({
   // record the latest position and commit once per animation frame, with
   // a target-line hint while dragging (1px can cover several rows at the
   // 4M virtual cap). Programmatic scrolls are filtered before coalescing.
-  const dragHintTimerRef = useRef<number | null>(null);
-  const scrollCommitRef = useRef<(scrollTop: number) => void>(() => {});
   scrollCommitRef.current = (scrollTop: number) => {
     if (!info) return;
     if (activeRowCount <= visibleRows) {
@@ -2123,13 +2223,6 @@ export function TextViewer({
     if (dragHintTimerRef.current !== null) window.clearTimeout(dragHintTimerRef.current);
     dragHintTimerRef.current = window.setTimeout(() => setDragTargetLine(null), 700);
   };
-  const scrollCoalescerRef = useRef<RafCoalescer<number> | null>(null);
-  if (!scrollCoalescerRef.current) {
-    scrollCoalescerRef.current = createRafCoalescer<number>(
-      (cb) => window.requestAnimationFrame(cb),
-      (scrollTop) => scrollCommitRef.current(scrollTop),
-    );
-  }
   useEffect(
     () => () => {
       scrollCoalescerRef.current?.cancel();
@@ -2157,6 +2250,10 @@ export function TextViewer({
   useEffect(() => {
     setExpandedLines({});
     setSwitchingEncoding(false);
+    setViewportLocating(false);
+    setViewportApproximate(false);
+    setDragTargetLine(null);
+    wrapEnterFromBelowRef.current = null;
   }, [tab.doc_id]);
 
   // Depend on the actual target, not the identity of frequently refreshed viewport arrays.
@@ -2473,11 +2570,8 @@ export function TextViewer({
     const el = scrollRef.current;
     if (!el) return;
     needsScrollSyncRef.current = false;
-    el.scrollTop = currentTopPx;
-    const appliedTop = el.scrollTop;
-    lastScrollTopRef.current = appliedTop;
-    programScrollTargetTopRef.current = appliedTop;
-  }, [info, viewMode, currentTopPx, recordView, csv.page]);
+    applyProgramScrollTop(el, currentTopPx);
+  }, [info, viewMode, currentTopPx, recordView, csv.page, applyProgramScrollTop]);
 
   // LOG-10: wrap/font/viewport-height changes (incl. histogram open/close
   // squeezing the viewport) change the scroll metrics denominator. Rewrite
@@ -2493,10 +2587,7 @@ export function TextViewer({
     if (!initializedRef.current || (viewMode !== 'source' && !recordView) || !info) return;
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTop = currentTopPx;
-    const appliedTop = el.scrollTop;
-    lastScrollTopRef.current = appliedTop;
-    programScrollTargetTopRef.current = appliedTop;
+    applyProgramScrollTop(el, currentTopPx);
     // currentTopPx is read at metrics-change time only; scroll-driven
     // changes must not retrigger this effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3069,7 +3160,7 @@ export function TextViewer({
             viewportApproximate
               ? 'text_viewer.approximate_rows'
               : 'text_viewer.locating_line',
-            { line: startLine + 1 },
+            { line: new Intl.NumberFormat(i18n.language).format(startLine + 1) },
           )}
         </div>
       )}

@@ -1,5 +1,6 @@
-import { appendFile, writeFile } from 'node:fs/promises';
+import { appendFile, open as openFs, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 import { samples } from './desktop.mjs';
 
@@ -102,6 +103,301 @@ export const text = [
       await expect('next valid query replaces error and highlights the whole emoji', `!q('[role=alert]',id('text-search-filter-bar')) && text(q('mark',id('log-line-1')))==='🙂'`);
       await key('Escape');
       await expect('search closes with document intact', `!id('text-search-filter-bar') && text(id('log-line-1')).includes('中文🙂')`);
+    },
+  },
+  {
+    name: 'log-wrap-tall-line', checks: ['LOG-23:1'],
+    async run({ open, hit, key, expect, read }, app) {
+      const tallLine = '2026-12-04T10:00:00Z INFO ' + 'wrapped-segment-'.repeat(500) + 'END-OF-WRAPPED-LINE';
+      const lines = [
+        tallLine,
+        '2026-12-04T10:00:00Z INFO second-record-line',
+        ...Array.from({ length: 2000 }, (_, i) => `2026-12-04T10:00:00Z INFO filler-${i + 3}`),
+      ];
+      await writeFile(join(app.dir, 'scroll-wrap.log'), lines.join('\n') + '\n');
+      await open('scroll-wrap.log');
+      await expect('first record renders before wrapping', `text(id('log-line-0')).includes('wrapped-segment-')`, 10000);
+      await hit('text-wrap-toggle-btn');
+      await expect('wrap makes the first row taller than the viewport', `(() => {
+        const row = id('log-line-0'), sc = id('text-virtual-scroller');
+        return row && sc && row.offsetHeight > sc.clientHeight * 1.5;
+      })()`, 10000);
+      for (let i = 0; i < 6; i += 1) await key('ArrowDown');
+      await expect('sub-line offset exposes the middle of the tall row', `(() => {
+        const layer = id('text-viewport-layer'), row = id('log-line-0');
+        return Number(id('text-viewport-offset').dataset.offsetPx) > 0 && visible(row) &&
+          row.getBoundingClientRect().top < layer.getBoundingClientRect().top - 100;
+      })()`);
+      let leftTallRow = false;
+      for (let i = 0; i < 160 && !leftTallRow; i += 1) {
+        await key('ArrowDown');
+        // Wait for this key to either advance the sub-line offset or finish
+        // loading the next window after leaving the tall row.
+        for (let poll = 0; poll < 20; poll += 1) {
+          const state = await read(`(() => {
+            const first = q('[data-testid="text-viewport-layer"] [data-testid^="log-line-"]');
+            return { first: first?.dataset.testid ?? '',
+              offset: Number(id('text-viewport-offset')?.dataset.offsetPx ?? 0) };
+          })()`);
+          if (state.first === 'log-line-1') { leftTallRow = true; break; }
+          if (state.offset > 0) break;
+          await sleep(25);
+        }
+      }
+      await expect('leaving the tall row shows the next line and resets offset', `visible(id('log-line-1')) &&
+        text(id('log-line-1')).includes('second-record-line') &&
+        Number(id('text-viewport-offset').dataset.offsetPx) === 0`);
+      await hit('text-wrap-toggle-btn');
+      await key('ArrowDown');
+      await expect('wrap-off scrolling still advances one logical line per key', `visible(id('log-line-2')) &&
+        text(id('log-line-2')).includes('filler-3') &&
+        Number(id('text-viewport-offset').dataset.offsetPx) === 0`);
+    },
+  },
+  {
+    name: 'log-scroll-drag', checks: ['LOG-23:2','LOG-23:3'],
+    async run({ open, expect, read }, app) {
+      const total = 200_000;
+      const lines = new Array(total);
+      lines[0] = '2026-12-04T10:00:00Z INFO FIRST-LINE-MARKER';
+      lines[total - 1] = '2026-12-04T10:00:00Z INFO LAST-LINE-MARKER';
+      for (let i = 1; i < total - 1; i += 1) lines[i] = `2026-12-04T10:00:00Z INFO record-${i}`;
+      await writeFile(join(app.dir, 'scroll-drag.log'), lines.join('\n') + '\n');
+      await open('scroll-drag.log');
+      await expect('first log line renders', `visible(id('log-line-0')) &&
+        text(id('log-line-0')).includes('FIRST-LINE-MARKER')`, 15000);
+      const geo = await read(`(() => {
+        const s = id('text-virtual-scroller'), r = s.getBoundingClientRect();
+        const track = s.offsetWidth - s.clientWidth;
+        // Chromium on Windows reserves scrollbar arrow buttons at both ends;
+        // the draggable thumb sits inside them even at scrollTop 0/max.
+        return { x: r.left + s.clientWidth + track / 2, top: r.top + 20,
+          bottom: r.top + s.clientHeight - 26, track, virtual: s.scrollHeight };
+      })()`);
+      if (geo.track <= 0) throw Error(`Expected a native scrollbar, got track width ${geo.track}`);
+      const mouse = (type, y, buttons) => app.send('Input.dispatchMouseEvent', {
+        type, x: geo.x, y, button: 'left', buttons, clickCount: 1,
+      });
+      const readHint = () => read(`(() => {
+        const h = id('scroll-drag-target'), s = id('text-virtual-scroller');
+        return { text: text(h), top: s.scrollTop,
+          first: q('[data-testid="text-viewport-layer"] [data-testid^="log-line-"]')?.dataset.testid ?? '' };
+      })()`);
+      const midY = Math.round((geo.top + geo.bottom) / 2);
+      await mouse('mouseMoved', geo.top, 0);
+      await mouse('mousePressed', geo.top, 1);
+      for (let y = geo.top + 20; y < midY; y += 20) await mouse('mouseMoved', y, 1);
+      await mouse('mouseMoved', midY, 1);
+      await sleep(140);
+      const mid = await readHint();
+      if (!/Line [\d,]+/.test(mid.text) || mid.top <= 0 || /^log-line-0$/.test(mid.first)) {
+        throw Error(`Mid-drag hint/position missing: ${JSON.stringify(mid)}`);
+      }
+      // Dragging past the track end clamps the thumb to the true bottom.
+      const pageBottom = await read(`innerHeight - 1`);
+      for (let y = midY + 40; y < pageBottom; y += 40) await mouse('mouseMoved', y, 1);
+      await mouse('mouseMoved', pageBottom, 1);
+      await sleep(160);
+      const bottom = await readHint();
+      const bottomLine = Number((bottom.text.match(/[\d,]+/) ?? ['0'])[0].replaceAll(',', ''));
+      if (!bottomLine || bottomLine < total - 100) {
+        throw Error(`Bottom drag did not reach the tail hint: ${JSON.stringify(bottom)}`);
+      }
+      await expect('bottom drag shows the matching target-line hint', `(() => {
+        const h = id('scroll-drag-target');
+        return visible(h) && h.textContent.replace(/\\D/g, '') === '${bottomLine}';
+      })()`);
+      await mouse('mouseReleased', pageBottom, 0);
+      await expect('releasing at the bottom lands on the hinted row and last line is reachable', `(() => {
+        const first = q('[data-testid="text-viewport-layer"] [data-testid^="log-line-"]');
+        const last = id('log-line-${total - 1}');
+        return first?.dataset.testid === 'log-line-${bottomLine - 1}' &&
+          text(first).includes('record-') && visible(last) && text(last).includes('LAST-LINE-MARKER');
+      })()`, 10000);
+      const bottomThumbY = geo.bottom + 6;
+      await mouse('mouseMoved', bottomThumbY, 0);
+      await mouse('mousePressed', bottomThumbY, 1);
+      for (let y = bottomThumbY - 40; y > 0; y -= 40) await mouse('mouseMoved', y, 1);
+      await mouse('mouseMoved', 1, 1);
+      await sleep(160);
+      const topHint = await readHint();
+      if (!/Line 1$/.test(topHint.text)) {
+        throw Error(`Top drag hint did not return to line 1: ${JSON.stringify(topHint)}`);
+      }
+      await mouse('mouseReleased', 1, 0);
+      await expect('releasing at the top reaches the first line', `visible(id('log-line-0')) &&
+        text(id('log-line-0')).includes('FIRST-LINE-MARKER') &&
+        id('text-virtual-scroller').scrollTop === 0`, 10000);
+      await expect('drag hint clears shortly after settling', `!id('scroll-drag-target')`, 3000);
+    },
+  },
+  {
+    name: 'log-minimap-distribution', checks: ['LOG-18:1'],
+    async run({ open, expect }, app) {
+      const total = 150_000;
+      const pad = 'p'.repeat(90);
+      const lines = new Array(total);
+      for (let i = 0; i < total; i += 1) {
+        const level = i % 100 === 99 ? 'ERROR' : 'INFO';
+        lines[i] = `2026-12-04T10:00:00Z ${level} line-${String(i).padStart(6, '0')} ${pad}`;
+      }
+      await writeFile(join(app.dir, 'minimap-uniform.log'), lines.join('\n') + '\n');
+      await open('minimap-uniform.log');
+      await expect('sampled minimap spreads sparse uniform errors across the whole file', `(() => {
+        const ruler = id('log-minimap-ruler');
+        if (!ruler || !ruler.getAttribute('aria-label').includes('Sampled')) return false;
+        const bars = all('svg rect', ruler).filter(r => r.getAttribute('fill') === 'var(--ov-log-error)');
+        if (bars.length < 90) return false;
+        const ys = bars.map(r => Number(r.getAttribute('y')));
+        return Math.min(...ys) <= 6 && Math.max(...ys) >= 89;
+      })()`, 15000);
+    },
+  },
+  {
+    name: 'log-tail-incremental', checks: ['LOG-19:3','LOG-20:1'],
+    async run({ open, hit, key, expect, read }, app) {
+      const total = 50_000;
+      const pad = 'x'.repeat(55);
+      const lines = Array.from({ length: total }, (_, i) =>
+        `2026-12-04T10:00:00Z INFO record-${String(i).padStart(6, '0')} ${pad}`);
+      const path = join(app.dir, 'tail-incremental.log');
+      await writeFile(path, lines.join('\n') + '\n');
+      await open('tail-incremental.log');
+      await expect('large log opens at its first line', `visible(id('log-line-0'))`, 15000);
+      await hit('tail-toggle-btn');
+      await expect('tail follow reaches the end', `visible(id('log-line-49999'))`, 15000);
+      for (let i = 0; i < 8; i += 1) {
+        await appendFile(path, `2026-12-04T10:00:01Z ERROR appended-follow-${i}\n`);
+        await sleep(20);
+      }
+      await expect('concurrent appends surface without error banner', `visible(id('log-line-50007')) &&
+        text(id('log-line-50007')).includes('appended-follow-7') &&
+        !visible(id('shell-error-banner'))`, 15000);
+      await key('PageUp');
+      await expect('scrolling up pauses tail follow', `visible(id('tail-paused-banner'))`, 5000);
+      await sleep(250);
+      const topBefore = await read(`q('[data-testid="text-viewport-layer"] [data-testid^="log-line-"]')?.dataset.testid`);
+      for (let i = 0; i < 5; i += 1) {
+        await appendFile(path, `2026-12-04T10:00:02Z ERROR appended-paused-${i}\n`);
+        await sleep(50);
+      }
+      await sleep(1500);
+      await expect('paused reading stays stable while appends land', `(() => {
+        const first = q('[data-testid="text-viewport-layer"] [data-testid^="log-line-"]');
+        return first?.dataset.testid === '${topBefore}' && visible(id('tail-paused-banner')) &&
+          !visible(id('shell-error-banner'));
+      })()`, 5000);
+      await hit('tail-resume-btn');
+      await expect('resume reaches the newest appended line', `visible(id('log-line-50012')) &&
+        text(id('log-line-50012')).includes('appended-paused-4')`, 15000);
+    },
+  },
+  {
+    name: 'log-filter-roundtrip', checks: ['LOG-21:1','LOG-21:3'],
+    async run({ open, ctrl, hit, click, expect, double }, app) {
+      const rows = [
+        '{"timestamp":"2026-12-04T10:00:00Z","level":"ERROR","service":"billing","trace_id":"req-1","msg":"boom-billing"}',
+        '  at worker.go:1',
+        '{"timestamp":"2026-12-04T10:00:01Z","level":"INFO","service":"api","trace_id":"req-2","msg":"ok-api"}',
+        '{"timestamp":"2026-12-04T10:00:02Z","level":"ERROR","service":"api","trace_id":"req-2","msg":"boom-api"}',
+        '  at worker.go:2',
+        '{"timestamp":"2026-12-04T10:00:03Z","level":"INFO","service":"billing","trace_id":"req-3","msg":"ok-billing"}',
+      ];
+      await writeFile(join(app.dir, 'filter-roundtrip.log'), rows.join('\n') + '\n');
+      await open('filter-roundtrip.log');
+      await expect('JSON log line renders', `text(id('log-line-0')).includes('boom-billing')`);
+      await ctrl('f');
+      await hit('search-mode-filter');
+      await hit('level-facet-error');
+      await expect('ERROR filter attaches stack traces in forward mode', `text(id('filter-match-count')).includes('2 / 6') &&
+        text(id('filter-attached-stacks-count')).includes('2') &&
+        text(id('text-virtual-scroller')).includes('worker.go:1') &&
+        !text(id('text-virtual-scroller')).includes('ok-api')`);
+      // Trace from the inspector keeps the user's stack switch and preserves
+      // the filtered scene for return.
+      await double(`id('log-line-0')`);
+      await expect('inspector opens for the error record', `visible(id('log-inspector-drawer')) &&
+        visible(id('trace-trace_id'))`, 5000);
+      await hit('trace-trace_id');
+      await expect('trace attaches the matching stack trace', `visible(id('log-trace-bar')) &&
+        text(id('text-virtual-scroller')).includes('boom-billing') &&
+        text(id('text-virtual-scroller')).includes('worker.go:1') &&
+        !text(id('text-virtual-scroller')).includes('boom-api')`, 8000);
+      await hit('trace-return');
+      await expect('returning from trace restores the ERROR filter', `text(id('filter-match-count')).includes('2 / 6') &&
+        text(id('text-virtual-scroller')).includes('worker.go:1') &&
+        !visible(id('log-trace-bar'))`, 8000);
+      // Bookmark jump from the active filter offers a return entry.
+      await hit('bookmark-toggle-0');
+      await expect('bookmark panel lists the saved line', `visible(id('log-bookmarks-panel')) &&
+        visible(id('bookmark-jump-0'))`, 5000);
+      await hit('bookmark-jump-0');
+      await expect('bookmark jump clears filter and offers return-to-filter', `visible(id('return-to-filter')) &&
+        visible(id('log-line-0')) && !id('filter-match-count')`, 8000);
+      await hit('return-to-filter');
+      await expect('return-to-filter restores conditions and position', `!visible(id('return-to-filter')) &&
+        text(id('filter-match-count')).includes('2 / 6') &&
+        text(id('text-virtual-scroller')).includes('worker.go:1')`, 8000);
+    },
+  },
+  {
+    name: 'log-field-filter', checks: ['LOG-20:3'],
+    async run({ open, ctrl, hit, expect, double }, app) {
+      const rows = [
+        '{"timestamp":"2026-12-04T10:00:00Z","level":"ERROR","service":"billing","trace_id":"req-1","msg":"boom-billing"}',
+        '  at worker.go:1',
+        '{"timestamp":"2026-12-04T10:00:01Z","level":"INFO","service":"api","trace_id":"req-2","msg":"ok-api"}',
+        '{"timestamp":"2026-12-04T10:00:02Z","level":"ERROR","service":"api","trace_id":"req-2","msg":"boom-api"}',
+        '  at worker.go:2',
+        '{"timestamp":"2026-12-04T10:00:03Z","level":"INFO","service":"billing","trace_id":"req-3","msg":"ok-billing"}',
+      ];
+      await writeFile(join(app.dir, 'field-filter.log'), rows.join('\n') + '\n');
+      await open('field-filter.log');
+      await expect('log renders before opening find', `visible(id('log-line-0'))`, 10000);
+      await ctrl('f');
+      await expect('search bar opens before filtering', `visible(id('text-search-filter-bar'))`);
+      await double(`id('log-line-2')`);
+      await expect('inspector opens on an INFO record', `visible(id('log-inspector-drawer')) &&
+        visible(id('inspector-include-service'))`, 5000);
+      await hit('inspector-include-service');
+      await expect('structured field filter alone shows only api records', `text(id('filter-match-count')).includes('2 / 6') &&
+        text(id('text-virtual-scroller')).includes('ok-api') &&
+        text(id('text-virtual-scroller')).includes('boom-api') &&
+        !text(id('text-virtual-scroller')).includes('boom-billing')`, 8000);
+      await hit('filter-clear-all-btn');
+      await expect('clearing the field filter restores the source at its anchor line', `text(id('filter-match-count')).includes('6 / 6') &&
+        text(id('text-virtual-scroller')).includes('ok-api') &&
+        text(id('text-virtual-scroller')).includes('boom-api') &&
+        text(id('text-virtual-scroller')).includes('worker.go:2')`, 8000);
+    },
+  },
+  {
+    name: 'log-deep-jump-locating', checks: ['LOG-22:2'], heavy: true,
+    async run({ open, ctrl, type, hit, expect }, app) {
+      const path = join(app.dir, 'deep-jump.log');
+      const header = Array.from({ length: 100 }, (_, i) =>
+        `2026-12-04T10:00:00Z INFO short-${String(i).padStart(3, '0')}\n`).join('');
+      const handle = await openFs(path, 'w');
+      try {
+        await handle.write(header);
+        // Sparse tail (no newlines): indexing the multi-hundred-MB zero extent
+        // keeps the index incomplete long enough for the UI jump to race it.
+        await handle.truncate(1024 * 1024 * 1024);
+      } finally {
+        await handle.close();
+      }
+      await open('deep-jump.log');
+      await expect('large log mounts at its first line', `visible(id('log-line-0'))`, 15000);
+      await ctrl('g');
+      await hit('goto-input');
+      await ctrl('a');
+      await type('500001');
+      await hit('goto-submit-btn');
+      await expect('unconfident density estimate shows locating only, not approximate rows', `visible(id('viewport-locating')) &&
+        !visible(id('viewport-approximate')) && !id('log-line-500000')`, 8000);
+      await expect('index completion replaces the locating placeholder with the exact last line', `!visible(id('viewport-locating')) &&
+        !visible(id('viewport-approximate')) &&
+        visible(id('log-line-100'))`, 45000);
     },
   },
   {

@@ -24,7 +24,7 @@ function info(totalLines: number): TextDocumentInfo {
   } as TextDocumentInfo;
 }
 
-function useHarness(totalLines: number) {
+function useHarness(totalLines: number, isFilterActive = false) {
   const actionsRef = useRef<TextTimelineActions>({
     clearFilterViewState: () => {},
     cancelPendingSearchTimers: () => {},
@@ -42,7 +42,7 @@ function useHarness(totalLines: number) {
     setViewMode: () => {},
     setSearchMode: () => {},
     needsScrollSyncRef: { current: false },
-    isFilterActive: false,
+    isFilterActive,
     filterSummary: null,
     searchQuery: '',
     excludeQuery: '',
@@ -98,6 +98,42 @@ describe('useTextTimeline tail-growth debounce (LOG-19)', () => {
       vi.advanceTimersByTime(3_000);
     });
     expect(minimapSpy).toHaveBeenCalledTimes(2);
+    expect(histogramSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('refetches immediately when identity changes (filter clear / histogram reopen)', () => {
+    vi.useFakeTimers();
+    const minimapSpy = vi
+      .spyOn(engineClient, 'textGetMinimap')
+      .mockResolvedValue({ total_lines: 1000, buckets: [{ errors: 1, warns: 0, matches: 0 }], sampled: false } as never);
+    const histogramSpy = vi
+      .spyOn(engineClient, 'textGetTimeHistogram')
+      .mockResolvedValue({ has_timestamps: true, buckets: [] } as never);
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue(undefined as never);
+
+    const { result, rerender } = renderHook(
+      ({ total, active }) => useHarness(total, active),
+      { initialProps: { total: 1000, active: false } },
+    );
+    expect(minimapSpy).toHaveBeenCalledTimes(1);
+    // Entering a filter skips the minimap scan; leaving it is an identity
+    // change and must fetch now, not after the 2.5s growth debounce.
+    rerender({ total: 1000, active: true });
+    expect(minimapSpy).toHaveBeenCalledTimes(1);
+    rerender({ total: 1000, active: false });
+    expect(minimapSpy).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      result.current.setHistogramOpen(true);
+    });
+    expect(histogramSpy).toHaveBeenCalledTimes(1);
+    act(() => {
+      result.current.setHistogramOpen(false);
+    });
+    act(() => {
+      result.current.setHistogramOpen(true);
+    });
+    // Reopening the panel is an identity change, not a growth-only refresh.
     expect(histogramSpy).toHaveBeenCalledTimes(2);
   });
 });

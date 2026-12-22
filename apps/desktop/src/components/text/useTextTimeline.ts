@@ -97,7 +97,13 @@ export function useTextTimeline({
 
   // Fetch minimap density ticks on document index/mode updates (skip during active filter to avoid redundant disk scan)
   useEffect(() => {
-    if (!info || info.total_lines === 0 || isFilterActive) return;
+    if (!info || info.total_lines === 0 || isFilterActive) {
+      // LOG-19 review: an identity change (clear filter, reopen doc) must
+      // fetch immediately; leaving the old ref would misclassify it as
+      // growth-only and delay the refresh behind the trailing debounce.
+      minimapIdentityRef.current = null;
+      return;
+    }
     const identity = `${docId}|${contentEpoch}|${info.indexing_complete}|${isFilterActive}`;
     const growthOnly = minimapIdentityRef.current === identity;
     minimapIdentityRef.current = identity;
@@ -152,11 +158,15 @@ export function useTextTimeline({
   // Lazy-fetch exact & filter-linked time distribution histogram when panel is opened
   useEffect(() => {
     if (!histogramOpen || !info || info.total_lines === 0) {
+      // LOG-19 review: reopen/append-after-close is an identity change and
+      // fetches immediately instead of waiting behind the 3s debounce.
+      histogramIdentityRef.current = null;
       setHistogramLoading(false);
       return;
     }
     if (filterHistogramKey === 'pending') {
       // Filter still scanning: the visible chart is the previous round.
+      histogramIdentityRef.current = null;
       setHistogramLoading(true);
       return;
     }

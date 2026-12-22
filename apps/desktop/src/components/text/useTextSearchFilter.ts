@@ -260,6 +260,9 @@ export function useTextSearchFilter({
   const [includeMode, setIncludeMode] = useState<FilterCombineMode>('all');
   const [filterStartIndex, setFilterStartIndex] = useState<number>(0);
   const [filteredLines, setFilteredLines] = useState<TextLineSlice[]>([]);
+  // LOG-23 review: first filtered row index of the currently rendered window;
+  // the DOM may still show the previous window while a scroll fetch is pending.
+  const [filteredViewportStart, setFilteredViewportStart] = useState<number>(-1);
   const [filterSummary, setFilterSummary] = useState<TextFilterSummary | null>(null);
   // LOG-15: snapshot of the conditions that produced the visible results.
   // While the inputs differ (debounce window), counts/highlights are stale
@@ -344,6 +347,7 @@ export function useTextSearchFilter({
         if (cached) {
           viewportSeqRef.current += 1;
           setFilteredLines(cached);
+          setFilteredViewportStart(idx);
           const next = cache.nearEdge(epoch, idx, rowsToFetch, matchedLinesRef.current);
           if (!scrollingUp && next !== null && !viewportCoalescer.isInFlight()) {
             void viewportCoalescer.schedule(async () => {
@@ -365,6 +369,7 @@ export function useTextSearchFilter({
           cache.slice(epoch, idx, rowsToFetch, matchedLinesRef.current);
         if (ready) {
           setFilteredLines(ready);
+          setFilteredViewportStart(idx);
           return;
         }
         const resp = await engineClient.textReadFilteredViewport(
@@ -383,8 +388,10 @@ export function useTextSearchFilter({
             total: resp.total_matched,
           });
           setFilteredLines(resp.lines.slice(idx - windowStart, idx - windowStart + rowsToFetch));
+          setFilteredViewportStart(idx);
         } else {
           setFilteredLines(resp.lines.slice(0, rowsToFetch));
+          setFilteredViewportStart(idx);
         }
         setFilterSummary((prev) => {
           if (!prev) return prev;
@@ -736,6 +743,7 @@ export function useTextSearchFilter({
     resetBackendFilterIfActive(Boolean(filterSummary?.active));
     setFilterSummary(null);
     setFilteredLines([]);
+    setFilteredViewportStart(-1);
     invalidateContexts();
     needsScrollSyncRef.current = true;
   }, [filterSummary?.active, invalidateContexts, needsScrollSyncRef, resetBackendFilterIfActive]);
@@ -779,6 +787,7 @@ export function useTextSearchFilter({
     setFilterSummary(null);
     setCommittedSearch(null);
     setFilteredLines([]);
+    setFilteredViewportStart(-1);
     invalidateContexts();
     setSearchError(null);
     setHistoryCycleIdx(-1);
@@ -1053,7 +1062,10 @@ export function useTextSearchFilter({
           );
           if (nextFilterId !== activeFilterIdRef.current || content !== contentEpochRef.current) return;
           if (action) progress.accept(action);
-          if (seq === viewportSeqRef.current) setFilteredLines(vp.lines);
+          if (seq === viewportSeqRef.current) {
+            setFilteredLines(vp.lines);
+            setFilteredViewportStart(targetFilterStart);
+          }
           if (opts.commitHistoryMode === 'immediate') {
             commitHistoryEntry(opts);
           } else if (opts.commitHistoryMode === 'dwell') {
@@ -1062,6 +1074,7 @@ export function useTextSearchFilter({
         } else {
           if (action) progress.accept(action);
           setFilteredLines([]);
+          setFilteredViewportStart(-1);
         }
       } catch (err) {
         if (activeFilterIdRef.current === nextFilterId) {
@@ -1104,6 +1117,7 @@ export function useTextSearchFilter({
     setViewMode('source');
     setFilterSummary(null);
     setFilteredLines([]);
+    setFilteredViewportStart(-1);
     setFilterStartIndex(0);
     setSearchQuery('');
     setExcludeQuery('');
@@ -2461,6 +2475,7 @@ export function useTextSearchFilter({
     }
     setFilterSummary(null);
     setFilteredLines([]);
+    setFilteredViewportStart(-1);
     setFilterStartIndex(params.filterStartIndex);
     setIncludeChips(params.includeChips);
     setExcludeChips(params.excludeChips);
@@ -2620,6 +2635,7 @@ export function useTextSearchFilter({
         resetBackendFilterIfActive(Boolean(filterSummary?.active));
         setFilterSummary(null);
         setFilteredLines([]);
+        setFilteredViewportStart(-1);
         needsScrollSyncRef.current = true;
         return;
       }
@@ -2736,6 +2752,7 @@ export function useTextSearchFilter({
     filterStartIndex,
     setFilterStartIndex,
     filteredLines,
+    filteredViewportStart,
     filterSummary,
     setFilterSummary,
     expandedContexts,

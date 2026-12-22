@@ -122,9 +122,14 @@ export class WindowCache {
   // Start before the last fully covered viewport, not after slice() misses.
   nearEdge(epoch: string, start: number, count: number, total: number): number | null {
     const remaining = this.remainingBelow(epoch, start, total);
-    return remaining !== null && remaining >= count && remaining - count <= 8
-      ? this.prefetchStart(epoch)
-      : null;
+    if (remaining === null || remaining < count || remaining - count > 8) return null;
+    const cur = this.entry;
+    if (!cur) return null;
+    // LOG-19 review: grow the prefetch target to the caller's current total,
+    // not the cached (pre-append) total, so rows appended after the old EOF
+    // are prefetched instead of waiting for a slice miss.
+    const end = cur.start + cur.lines.length;
+    return end < total ? end : null;
   }
 
   /** Next row index to prefetch from, or null when nothing to extend. */

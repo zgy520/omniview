@@ -89,6 +89,17 @@ describe('LOG-23 scroll model', () => {
       advanceWrapSubline({ offsetPx: 0, deltaPx: 100, rowHeightPx: 280, viewportHeightPx }),
     ).toEqual({ offsetPx: 0, rowDelta: 1 });
   });
+
+  it('treats zero deltas as a no-op and clamps stale over-sized offsets', () => {
+    const params = { rowHeightPx: 1000, viewportHeightPx: 300 };
+    expect(advanceWrapSubline({ ...params, offsetPx: 300, deltaPx: 0 }))
+      .toEqual({ offsetPx: 300, rowDelta: 0 });
+    // A row that shrank under a stale offset must scroll up, not flip down.
+    expect(advanceWrapSubline({ ...params, offsetPx: 900, deltaPx: -100 }))
+      .toEqual({ offsetPx: 600, rowDelta: 0 });
+    expect(advanceWrapSubline({ ...params, offsetPx: 900, deltaPx: 100 }))
+      .toEqual({ offsetPx: 0, rowDelta: 1 });
+  });
 });
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -177,16 +188,7 @@ describe('LOG-23 TextViewer wiring', () => {
     await act(async () => {
       fireEvent.keyDown(window, { key: 'z', altKey: true });
     });
-    // jsdom has no layout: report the first row as 2000px tall (>3x the
-    // 600px default viewport) so the sub-line model engages.
-    const proto = HTMLElement.prototype;
-    const original = Object.getOwnPropertyDescriptor(proto, 'offsetHeight');
-    Object.defineProperty(proto, 'offsetHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.dataset.testid === 'log-line-0' ? 2000 : 0;
-      },
-    });
+    const restoreHeight = mockTallFirstRow();
     try {
       const offsetEl = () => screen.getByTestId('text-viewport-offset');
       expect(offsetEl().dataset.offsetPx).toBe('0');
@@ -207,8 +209,178 @@ describe('LOG-23 TextViewer wiring', () => {
       expect(screen.queryByTestId('log-line-0')).toBeNull();
       expect(screen.getByTestId('log-line-1')).toBeInTheDocument();
     } finally {
-      if (original) Object.defineProperty(proto, 'offsetHeight', original);
-      else delete (proto as unknown as Record<string, unknown>).offsetHeight;
+      restoreHeight();
+    }
+  });
+
+  it('drops the wrap sub-line offset when wrap is toggled off and on', async () => {
+    await renderLog();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'z', altKey: true });
+    });
+    const restoreHeight = mockTallFirstRow();
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        await act(async () => {
+          fireEvent.keyDown(window, { key: 'ArrowDown' });
+        });
+      }
+      expect(Number(screen.getByTestId('text-viewport-offset').dataset.offsetPx)).toBeGreaterThan(0);
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'z', altKey: true });
+      });
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'z', altKey: true });
+      });
+      expect(Number(screen.getByTestId('text-viewport-offset').dataset.offsetPx)).toBe(0);
+    } finally {
+      restoreHeight();
+    }
+  });
+
+  it('leaves a tall wrap row on Ctrl+End instead of stopping at its bottom', async () => {
+    await renderLog();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'z', altKey: true });
+    });
+    const restoreHeight = mockTallFirstRow();
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        await act(async () => {
+          fireEvent.keyDown(window, { key: 'ArrowDown' });
+        });
+      }
+      expect(Number(screen.getByTestId('text-viewport-offset').dataset.offsetPx)).toBeGreaterThan(0);
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'End', ctrlKey: true });
+      });
+      expect(await screen.findByTestId('log-line-99999')).toBeInTheDocument();
+      expect(Number(screen.getByTestId('text-viewport-offset').dataset.offsetPx)).toBe(0);
+    } finally {
+      restoreHeight();
+    }
+  });
+
+  it('re-enters a tall wrap row from below at its bottom screen and walks upward', async () => {
+    await renderLog(3);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'z', altKey: true });
+    });
+    const restoreHeight = mockTallFirstRow();
+    try {
+      for (let i = 0; i < 200 && screen.queryByTestId('log-line-0'); i += 1) {
+        await act(async () => {
+          fireEvent.keyDown(window, { key: 'ArrowDown' });
+        });
+      }
+      expect(await screen.findByTestId('log-line-1')).toBeInTheDocument();
+      expect(Number(screen.getByTestId('text-viewport-offset').dataset.offsetPx)).toBe(0);
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowUp' });
+      });
+      expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+      // 2000px row - 600px viewport, not the row top.
+      expect(Number(screen.getByTestId('text-viewport-offset').dataset.offsetPx)).toBe(1400);
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowUp' });
+      });
+      expect(Number(screen.getByTestId('text-viewport-offset').dataset.offsetPx)).toBe(1378);
+    } finally {
+      restoreHeight();
+    }
+  });
+
+  it('walks a tall wrap row even when the file has fewer rows than the viewport', async () => {
+    await renderLog(2);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'z', altKey: true });
+    });
+    const restoreHeight = mockTallFirstRow();
+    try {
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown' });
+      });
+      expect(Number(screen.getByTestId('text-viewport-offset').dataset.offsetPx)).toBe(22);
+      for (let i = 0; i < 200 && screen.queryByTestId('log-line-0'); i += 1) {
+        await act(async () => {
+          fireEvent.keyDown(window, { key: 'ArrowDown' });
+        });
+      }
+      expect(await screen.findByTestId('log-line-1')).toBeInTheDocument();
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowUp' });
+      });
+      expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+      expect(Number(screen.getByTestId('text-viewport-offset').dataset.offsetPx)).toBe(1400);
+    } finally {
+      restoreHeight();
+    }
+  });
+
+  it('keeps the bottom screen of a single tall wrapped row instead of snapping to top', async () => {
+    await renderLog(1);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'z', altKey: true });
+    });
+    const restoreHeight = mockTallFirstRow();
+    try {
+      for (let i = 0; i < 120; i += 1) {
+        await act(async () => {
+          fireEvent.keyDown(window, { key: 'ArrowDown' });
+        });
+      }
+      expect(Number(screen.getByTestId('text-viewport-offset').dataset.offsetPx)).toBe(1400);
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown' });
+      });
+      expect(screen.getByTestId('log-line-0')).toBeInTheDocument();
+      expect(Number(screen.getByTestId('text-viewport-offset').dataset.offsetPx)).toBe(1400);
+    } finally {
+      restoreHeight();
+    }
+  });
+
+  it('cancels a pending coalesced drag commit when a keyboard scroll lands first', async () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    try {
+      await renderLog();
+      const scroller = screen.getByTestId('text-virtual-scroller');
+      frames.length = 0;
+      fireEvent.scroll(scroller, { target: { scrollTop: 2_000_000 } });
+      expect(frames.length).toBe(1);
+      const pendingFrame = frames.splice(0);
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown' });
+      });
+      await act(async () => {
+        for (const cb of pendingFrame) cb(performance.now());
+      });
+      expect(await screen.findByTestId('log-line-1')).toBeInTheDocument();
+      expect(screen.queryByTestId('log-line-1000')).toBeNull();
+      expect(screen.queryByTestId('scroll-drag-target')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });
+
+// jsdom has no layout: report the first row as 2000px tall (>3x the 600px
+// default viewport) so the sub-line model engages, then restore the prototype.
+function mockTallFirstRow() {
+  const proto = HTMLElement.prototype;
+  const original = Object.getOwnPropertyDescriptor(proto, 'offsetHeight');
+  Object.defineProperty(proto, 'offsetHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.dataset.testid === 'log-line-0' ? 2000 : 0;
+    },
+  });
+  return () => {
+    if (original) Object.defineProperty(proto, 'offsetHeight', original);
+    else delete (proto as unknown as Record<string, unknown>).offsetHeight;
+  };
+}

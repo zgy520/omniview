@@ -86,17 +86,22 @@ export function advanceWrapSubline(params: {
   viewportHeightPx: number;
 }): WrapSublineStep {
   const maxOffset = params.rowHeightPx - params.viewportHeightPx;
-  if (maxOffset <= 0 || params.deltaPx === 0) {
+  if (maxOffset <= 0) {
+    if (params.deltaPx === 0) return { offsetPx: 0, rowDelta: 0 };
     return { offsetPx: 0, rowDelta: params.deltaPx < 0 ? -1 : 1 };
   }
-  const next = params.offsetPx + params.deltaPx;
+  // Clamp a stale offset (row shrank after font/wrap/content changes) before
+  // stepping, so scrolling up from an over-sized offset cannot flip to +1.
+  const start = Math.min(Math.max(0, params.offsetPx), maxOffset);
+  if (params.deltaPx === 0) return { offsetPx: start, rowDelta: 0 };
+  const next = start + params.deltaPx;
   if (next > maxOffset) {
     // Land on the bottom-aligned screen first unless already there.
-    if (params.offsetPx < maxOffset) return { offsetPx: maxOffset, rowDelta: 0 };
+    if (start < maxOffset) return { offsetPx: maxOffset, rowDelta: 0 };
     return { offsetPx: 0, rowDelta: 1 };
   }
   if (next < 0) {
-    if (params.offsetPx > 0) return { offsetPx: 0, rowDelta: 0 };
+    if (start > 0) return { offsetPx: 0, rowDelta: 0 };
     return { offsetPx: 0, rowDelta: -1 };
   }
   return { offsetPx: next, rowDelta: 0 };

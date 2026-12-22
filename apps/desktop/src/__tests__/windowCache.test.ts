@@ -73,6 +73,10 @@ describe('WindowCache (LOG-10 scroll window reuse)', () => {
     eof.store({ epoch: 'e', start: 940, lines: lines(940, 60), total: 1000 });
     expect(eof.slice('e', 970, 60, 1000)).toHaveLength(30);
     expect(eof.slice('e', 970, 60, 1050)).toBeNull();
+    // Near the old EOF, prefetch targets the newly appended rows instead of
+    // returning null because the cached total has not caught up yet.
+    expect(eof.nearEdge('e', 952, 40, 1050)).toBe(1000);
+    expect(eof.nearEdge('e', 952, 40, 1000)).toBeNull();
     // Same total, file grew: the old last line may have been completed
     // in place, so a slice including it must refetch — rows before it
     // stay cached.

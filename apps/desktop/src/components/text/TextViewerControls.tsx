@@ -179,7 +179,7 @@ export const TextViewerControls = memo(function TextViewerControls({
   onToggleForceLogMode,
   onEncodingChange,
 }: TextViewerControlsProps) {
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
   const markdown = info?.is_markdown ?? (adaptiveCaps.profile === 'markdown');
   const reader = viewMode === 'markdown';
   const isSourceView = viewMode === 'source';
@@ -554,7 +554,7 @@ export const TextViewerControls = memo(function TextViewerControls({
             ? estimatedTotalLines
               ? t('text_viewer.estimated_line_count', {
                   count: estimatedTotalLines,
-                  formatted: new Intl.NumberFormat().format(estimatedTotalLines),
+                  formatted: new Intl.NumberFormat(i18n.language).format(estimatedTotalLines),
                 })
               : t('text_viewer.indexing_badge')
             : t('text_viewer.line_count', { count: totalLines, formatted: formattedLineCount })}

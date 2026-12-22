@@ -935,6 +935,7 @@ impl TextViewerSession {
                 } else {
                     large
                         .estimated_total_lines()
+                        .filter(|e| e.confident)
                         .map(|e| e.estimated_total_lines)
                 };
                 (
@@ -1052,6 +1053,7 @@ impl TextViewerSession {
                     if estimated_total_lines.is_none() {
                         estimated_total_lines = large
                             .estimated_total_lines()
+                            .filter(|e| e.confident)
                             .map(|e| e.estimated_total_lines);
                     }
                 } else {
@@ -3798,6 +3800,55 @@ mod tests {
             }
         }
         assert_eq!(session.info().total_lines, 100_000 + appended);
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_unconfident_line_estimate_is_not_exposed_as_a_range() {
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_unconfident_estimate_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mixed.log");
+        let mut data = Vec::new();
+        for i in 0..100_000u32 {
+            data.extend_from_slice(format!("h{i}\n").as_bytes());
+        }
+        for _ in 0..2_000 {
+            data.extend_from_slice(&[b'x'; 4096]);
+            data.push(b'\n');
+        }
+        fs::write(&path, &data).unwrap();
+        let uri = ResourceUri::parse(&format!(
+            "file:///{}",
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        ))
+        .unwrap();
+        let session = TextViewerSession::open(
+            Arc::new(GuardedFileHandle {
+                uri,
+                path: path.clone(),
+            }),
+            "log",
+        )
+        .expect("session");
+        let info = session.info();
+        assert!(!info.indexing_complete);
+        // LOG-22 review: unconfident density estimates must not leak into the
+        // status/range as `estimated_total_lines`; locating-only is the honest state.
+        assert_eq!(info.estimated_total_lines, None);
+        let response = session.read_viewport(10_000_000, 10, 0, 240).unwrap();
+        assert!(response.locating);
+        assert!(!response.approximate);
+        assert_eq!(response.estimated_total_lines, None);
         drop(session);
         let _ = fs::remove_dir_all(&dir);
     }
