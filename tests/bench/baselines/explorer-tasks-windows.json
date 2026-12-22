@@ -1,0 +1,60 @@
+{
+  "purpose": "EXP-22b/30 internal Release benchmark; no native desktop timings or relative claim",
+  "recorded": "2026-12-22",
+  "platform": "Windows-11-10.0.26100-SP0",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+  "revision": "bf222b7f5db74ef8af09c28e8cb53c3b30ec5926",
+  "worktree_modified": true,
+  "method": "tests/bench/explorer_task_scripts.md frozen tasks, engine-side internal timing (no WebView paint, no external input injection); external overhead reported separately, not subtracted",
+  "external_overhead_ms": 2183.84,
+  "windows_explorer_comparison": "not measured; scheduled separately",
+  "samples": {
+    "task1": "flat 10000-item directory, target item-009999",
+    "task2": "10 directories x 100 items, cached snapshots",
+    "task3": "5 mixed files: isolated preview open/close and list return, no paint",
+    "mixed_files": [
+      "sample.png",
+      "standard_5p.pdf",
+      "standard_multichapter.epub",
+      "utf8_sample.txt",
+      "workbook_sample.xlsx"
+    ]
+  },
+  "results": {
+    "task1_locate_return": {
+      "p50_ms": 15.23,
+      "p95_ms": 20.19,
+      "max_ms": 25.48,
+      "runs": 30
+    },
+    "task2_switch_10": {
+      "p50_ms": 0.04,
+      "p95_ms": 0.17,
+      "max_ms": 0.18,
+      "runs": 30
+    },
+    "task2_step": {
+      "p50_ms": 0.0,
+      "p95_ms": 0.01,
+      "max_ms": 0.04,
+      "runs": 300
+    },
+    "task3_mixed_5": {
+      "p50_ms": 48.6,
+      "p95_ms": 61.09,
+      "max_ms": 193.69,
+      "runs": 30
+    }
+  },
+  "failures": [],
+  "resources": {
+    "rss_before_kb": null,
+    "rss_after_kb": null,
+    "engine_process_peak_working_set_mib": 16.98
+  },
+  "unmeasured": [
+    "Windows Explorer side of all three tasks (relative ratios)",
+    "WebView paint / first-screen rendering leg",
+    "OS-cold tier"
+  ]
+}

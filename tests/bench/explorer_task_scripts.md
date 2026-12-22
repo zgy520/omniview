@@ -36,4 +36,8 @@
 
 ## 记录格式
 
+Windows 无头内部基准：在仓库根运行 `python tests/bench/explorer_tasks_bench.py --runs 30 --out tests/bench/baselines/explorer-tasks-windows.json`。需要 smoke 样本和已校验的 PDFium；生成的 `tests/.generated/bench/explorer-tasks/{big,d0…d9,mixed}` 也用于原生对照。内部基准不测屏幕可交互时间。
+
+前台对照须预约。`python tests/bench/explorer_native_comparison.py prepare tests/.generated/bench/native-capture.json` 只生成空记录，不启动应用；按上文逐行交替记录毫秒和操作数，填写机器、双方设置、档位和计时开销。不同缓存档位分别建表。`python tests/bench/explorer_native_comparison.py score tests/.generated/bench/native-capture.json` 验证完整性并打印结果；空表、缺组、错序、无效计时不计分。单项慢于 Explorer 须在验收记录单列解释。
+
 每次测量产出一份 JSON 存 `tests/bench/baselines/`，字段至少含：日期、机器与系统版本、两边配置清单、样本参数、每项每边的 P50/P95/操作数、比值与判定、外部计时开销、未测项说明。内部计时基线（无 Explorer 对照）由 `explorer_bench.py` 产出，口径见其 docstring。

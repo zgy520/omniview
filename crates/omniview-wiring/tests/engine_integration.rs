@@ -5201,7 +5201,7 @@ fn bench_explorer_preview_first_screen() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// EXP-22b frozen-task internal timing (Linux): the three relative-target
+/// EXP-22b/30 frozen-task internal timing: the three relative-target
 /// tasks from `tests/bench/explorer_task_scripts.md`, engine-side only.
 /// Samples under `OV_EXPLORER_TASK_DIR`: `big/` (10k flat), `d0..d9/`,
 /// `mixed/` (5 files). Windows Explorer comparison is not measured here.
@@ -5222,7 +5222,11 @@ fn bench_explorer_tasks() {
         fs::create_dir_all(root.join(sub)).expect("bench root");
     }
     let engine = new_engine(
-        Arc::new(TestHost { root: root.clone() }),
+        Arc::new(BundledTestHost {
+            root: root.clone(),
+            bundled_dir: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../apps/desktop/src-tauri/resources"),
+        }),
         Arc::new(CaptureSink {
             events: Mutex::new(Vec::new()),
         }),
@@ -5335,6 +5339,10 @@ fn bench_explorer_tasks() {
     let listing = window(mixed_meta.snapshot_id, None);
     let mut files: Vec<String> = listing.items.iter().map(|i| i.name.clone()).collect();
     files.sort();
+    assert_eq!(files.len(), 5);
+    if files.iter().any(|name| name.ends_with(".pdf")) {
+        assert!(engine.plugin_status(PDFIUM_PLUGIN_ID).entry_ready);
+    }
     let mut task3 = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     for _ in 0..runs {
@@ -5350,7 +5358,10 @@ fn bench_explorer_tasks() {
                 },
             }) {
                 Ok(doc) => {
-                    let _ = engine.doc_close(doc.doc_id);
+                    if name.ends_with(".pdf") {
+                        assert_eq!(engine.pdf_get_info(doc.doc_id).unwrap().page_count, 5);
+                    }
+                    engine.doc_close(doc.doc_id).expect("close preview");
                 }
                 Err(err) => failures.push(format!("{name}: {err:?}")),
             }
@@ -5371,5 +5382,6 @@ fn bench_explorer_tasks() {
         "rss_after_kb": rss_kb(),
     });
     println!("OV_EXPLORER_TASKS_JSON={report}");
+    drop(engine);
     let _ = fs::remove_dir_all(&root);
 }
