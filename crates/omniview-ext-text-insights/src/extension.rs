@@ -7,11 +7,12 @@ use crate::analysis::{
     TimeHistogramOptions,
 };
 use crate::filter::{
-    scan_filter_large_chunked, scan_filter_large_with_state, scan_filter_small,
-    scan_filter_small_with_state, CompiledFilter, FilterScanBudget, FilterScanOutput,
-    FilterScanRequest, LogLevel, LogLevelCounts, PendingLineState, StackFollowState,
-    TextFilterQuery, TextFilterSummary, TextFilteredViewportResponse, BG_STAGE_BATCH_BYTES,
-    FIRST_STAGE_MAX_BYTES, FIRST_STAGE_TARGET_MATCHES, MAX_FILTER_MATCHES,
+    is_potential_stack_continuation_line, scan_filter_large_chunked, scan_filter_large_with_state,
+    scan_filter_small, scan_filter_small_with_state, CompiledFilter, FilterScanBudget,
+    FilterScanOutput, FilterScanRequest, LogLevel, LogLevelCounts, PendingLineState,
+    StackFollowState, TextFilterQuery, TextFilterSummary, TextFilteredViewportResponse,
+    BG_STAGE_BATCH_BYTES, FIRST_STAGE_MAX_BYTES, FIRST_STAGE_TARGET_MATCHES, MAX_FILTER_MATCHES,
+    MAX_STACK_FOLLOW_LINES,
 };
 use crate::json_tree::{
     inspect_json_children_encoded, inspect_json_children_large, inspect_json_children_small,
@@ -35,6 +36,9 @@ const MAX_EXCERPT_BYTES: usize = 4 * 1024 * 1024;
 struct ActiveFilterState {
     generation: u64,
     query: TextFilterQuery,
+    /// LOG-21: content identity this result was computed against; the
+    /// one-round result cache only serves/snapshots on an exact match.
+    content_key: FilterContentKey,
     compiled: CompiledFilter,
     matched_lines: Vec<u64>,
     matched_offsets: Vec<u64>,
@@ -51,6 +55,39 @@ struct ActiveFilterState {
     preview: Option<Box<FilterScanOutput>>,
     scanning: bool,
     cancel: CancelToken,
+}
+
+/// LOG-21: identity of the content a filter result was computed
+/// against. Any append/rotation/encoding change moves at least one
+/// field (revision is bumped by `invalidate_content`), so a cached
+/// round can never serve stale rows.
+#[derive(Clone, PartialEq, Eq)]
+struct FilterContentKey {
+    revision: u64,
+    file_size: u64,
+    total_lines: u64,
+    encoding: String,
+    indexing_complete: bool,
+}
+
+/// LOG-21: the previous completed filter round, kept so toggling away
+/// and back (trace round trip, bookmark jump, level toggle) restores
+/// instead of rescanning. One entry only; bounded by
+/// MAX_FILTER_MATCHES line/offset pairs.
+struct CachedFilterResult {
+    key: FilterContentKey,
+    query: TextFilterQuery,
+    matched_lines: Vec<u64>,
+    matched_offsets: Vec<u64>,
+    trace_times: crate::filter::TraceTimes,
+    scanned_lines: u64,
+    level_counts: LogLevelCounts,
+    truncated: bool,
+    partial: bool,
+    attached_stack_lines: u64,
+    pre_last_stack_state: StackFollowState,
+    last_line_attached_stack: bool,
+    last_counted_level: Option<LogLevel>,
 }
 
 impl ActiveFilterState {
@@ -147,6 +184,36 @@ impl ReverseWindow {
             start += (end - start) / 2;
             byte = bridge.line_start_offset(start)?;
         }
+        // LOG-21: reverse chunks attach stacks like the forward scan.
+        // Keep the chunk boundary out of a stack group: if the first
+        // line of this (newer) chunk could be a continuation, move the
+        // boundary above the group so the head line is scanned in the
+        // same chunk as its stack. Bounded by the follow cap — a group
+        // longer than that would not attach across the boundary in a
+        // forward scan either.
+        if compiled.include_stack_traces_enabled() && start > self.floor {
+            let probe_from = start.saturating_sub(MAX_STACK_FOLLOW_LINES as u64 + 1);
+            let numbers: Vec<u64> = (probe_from..=start).collect();
+            if let Ok(slices) = bridge.read_lines_by_numbers(&numbers, 0, 512) {
+                let text_of = |line: u64| {
+                    slices
+                        .iter()
+                        .find(|slice| slice.line_number == line)
+                        .map(|slice| slice.text.as_str())
+                };
+                let mut moved = 0usize;
+                while start > self.floor
+                    && moved <= MAX_STACK_FOLLOW_LINES
+                    && text_of(start).is_some_and(is_potential_stack_continuation_line)
+                {
+                    start -= 1;
+                    moved += 1;
+                }
+                if moved > 0 {
+                    byte = bridge.line_start_offset(start)?;
+                }
+            }
+        }
         self.end = Some(start);
         let handle = self.handle.get_or_insert_with(|| bridge.handle());
         let scan_chunk = |compiled: &CompiledFilter| {
@@ -228,11 +295,29 @@ impl ReverseWindow {
         out.matched_levels.reverse();
         out.reached_eof = start == self.floor || early_stop;
         if self.last_only && !out.matched_lines.is_empty() {
-            out.matched_lines.truncate(1);
-            out.matched_offsets.truncate(1);
-            out.matched_is_attached.truncate(1);
-            out.matched_levels.truncate(1);
-            out.reached_eof = true;
+            // LOG-21: keep the latest match together with its attached
+            // stack (reversed order: stack lines first, head last).
+            // Only stop scanning once the head is inside this chunk.
+            let keep = out
+                .matched_is_attached
+                .iter()
+                .position(|attached| !attached)
+                .map_or(out.matched_lines.len(), |head| head + 1);
+            let found_head = keep <= out.matched_lines.len()
+                && out.matched_is_attached.get(keep - 1) == Some(&false);
+            out.matched_lines.truncate(keep);
+            out.matched_offsets.truncate(keep);
+            out.matched_is_attached.truncate(keep);
+            out.matched_levels.truncate(keep);
+            out.attached_stack_lines =
+                out.matched_is_attached.iter().filter(|&&a| a).count() as u64;
+            out.level_counts = LogLevelCounts::default();
+            for level in out.matched_levels.iter().flatten() {
+                out.level_counts.record(*level);
+            }
+            if found_head {
+                out.reached_eof = true;
+            }
         }
         Ok(out)
     }
@@ -330,6 +415,8 @@ pub struct TextInsightsSession {
     decoded_json_cache: Mutex<Option<CachedDecodedJson>>,
     histogram_cache: Mutex<HistogramCacheState>,
     histogram_done: Condvar,
+    /// LOG-21: previous completed filter round (see CachedFilterResult).
+    filter_cache: Mutex<Option<CachedFilterResult>>,
 }
 
 impl Default for TextInsightsSession {
@@ -353,6 +440,7 @@ impl TextInsightsSession {
             decoded_json_cache: Mutex::new(None),
             histogram_cache: Mutex::new(HistogramCacheState::default()),
             histogram_done: Condvar::new(),
+            filter_cache: Mutex::new(None),
         }
     }
 
@@ -370,6 +458,132 @@ impl TextInsightsSession {
             .decoded_json_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
+        *self.filter_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn content_key(&self, bridge: &dyn TextSessionBridge) -> FilterContentKey {
+        let info = bridge.info();
+        FilterContentKey {
+            revision: self.content_revision.load(Ordering::Acquire),
+            file_size: info.file_size,
+            total_lines: info.total_lines,
+            encoding: info.encoding,
+            indexing_complete: info.indexing_complete,
+        }
+    }
+
+    /// LOG-21: before a filter switch, (a) serve an identical re-apply
+    /// from the active result, (b) restore the cached previous round
+    /// on an exact query+content match (swapping the outgoing round
+    /// into the cache), or (c) snapshot the outgoing completed round
+    /// into the cache and let the caller scan. Returns a summary when
+    /// no scan is needed.
+    fn prepare_filter_switch(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        query: &TextFilterQuery,
+        cancel: &CancelToken,
+    ) -> Option<TextFilterSummary> {
+        if query.is_empty() {
+            // Clearing still snapshots the outgoing round so a later
+            // "return to filter" can restore it without rescanning.
+            self.snapshot_outgoing_filter(bridge);
+            return None;
+        }
+        let key = self.content_key(bridge);
+        {
+            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(state) = guard.as_ref() {
+                if &state.query == query && state.content_key == key {
+                    drop(guard);
+                    return Some(self.filter_status(bridge));
+                }
+            }
+        }
+        let cached = {
+            let mut cache = self.filter_cache.lock().unwrap_or_else(|p| p.into_inner());
+            match cache.as_ref() {
+                Some(entry) if &entry.query == query && entry.key == key => cache.take(),
+                _ => None,
+            }
+        };
+        let Some(cached) = cached else {
+            self.snapshot_outgoing_filter(bridge);
+            return None;
+        };
+        // Swap: outgoing completed round becomes the cached round.
+        self.snapshot_outgoing_filter(bridge);
+        *self
+            .pending_filter_job
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        let compiled = CompiledFilter::compile(query).ok()?;
+        let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let summary = TextFilterSummary {
+            active: true,
+            matched_lines: cached.matched_lines.len() as u64,
+            trace_elapsed_ms: cached.trace_times.elapsed(),
+            scanned_lines: cached.scanned_lines,
+            level_counts: cached.level_counts.clone(),
+            truncated: cached.truncated,
+            attached_stack_lines: cached.attached_stack_lines,
+            scanning: false,
+            partial: cached.partial,
+        };
+        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(prev) = guard.as_ref() {
+            prev.cancel.cancel();
+        }
+        *guard = Some(ActiveFilterState {
+            generation: gen,
+            query: cached.query,
+            content_key: cached.key,
+            compiled,
+            matched_lines: cached.matched_lines,
+            matched_offsets: cached.matched_offsets,
+            trace_times: cached.trace_times,
+            scanned_lines: cached.scanned_lines,
+            level_counts: cached.level_counts,
+            truncated: cached.truncated,
+            partial: cached.partial,
+            attached_stack_lines: cached.attached_stack_lines,
+            pre_last_stack_state: cached.pre_last_stack_state,
+            last_line_attached_stack: cached.last_line_attached_stack,
+            last_counted_level: cached.last_counted_level,
+            preview: None,
+            scanning: false,
+            cancel: cancel.clone(),
+        });
+        Some(summary)
+    }
+
+    fn snapshot_outgoing_filter(&self, bridge: &dyn TextSessionBridge) {
+        let key = self.content_key(bridge);
+        let snapshot = {
+            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            guard.as_ref().and_then(|state| {
+                (!state.scanning && state.preview.is_none() && state.content_key == key).then(
+                    || CachedFilterResult {
+                        key: state.content_key.clone(),
+                        query: state.query.clone(),
+                        matched_lines: state.matched_lines.clone(),
+                        matched_offsets: state.matched_offsets.clone(),
+                        trace_times: state.trace_times,
+                        scanned_lines: state.scanned_lines,
+                        level_counts: state.level_counts.clone(),
+                        truncated: state.truncated,
+                        partial: state.partial,
+                        attached_stack_lines: state.attached_stack_lines,
+                        pre_last_stack_state: state.pre_last_stack_state,
+                        last_line_attached_stack: state.last_line_attached_stack,
+                        last_counted_level: state.last_counted_level,
+                    },
+                )
+            })
+        };
+        if let Some(snapshot) = snapshot {
+            *self.filter_cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(snapshot);
+        }
     }
 
     fn load_decoded_large_json(
@@ -429,6 +643,10 @@ impl TextInsightsSession {
             }
             return Ok(summary);
         }
+        if let Some(summary) = self.prepare_filter_switch(bridge, &query, cancel) {
+            return Ok(summary);
+        }
+        let content_key = self.content_key(bridge);
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         {
             let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
@@ -504,6 +722,7 @@ impl TextInsightsSession {
         *guard = Some(ActiveFilterState {
             generation: gen,
             query,
+            content_key,
             compiled,
             matched_lines: scan_out.matched_lines,
             matched_offsets: scan_out.matched_offsets,
@@ -530,20 +749,22 @@ impl TextInsightsSession {
         query: TextFilterQuery,
         cancel: &CancelToken,
     ) -> Result<(TextFilterSummary, Option<ProgressiveFilterJob>), AppError> {
-        let mut query = query;
-        let mut reverse = query.reverse().then(|| {
-            query.include_stack_traces = false;
-            ReverseWindow {
-                handle: None,
-                end: None,
-                floor: 0,
-                line_limit: query.recent_lines,
-                duration: query.recent_ms,
-                last_only: query.last_only,
-                recent_floor_ms: None,
-                suffix_monotonic: true,
-                newer_first_ts: None,
-            }
+        if let Some(summary) = self.prepare_filter_switch(bridge, &query, cancel) {
+            return Ok((summary, None));
+        }
+        let content_key = self.content_key(bridge);
+        // LOG-21: reverse windows keep the caller's include_stack_traces
+        // instead of silently dropping attached stacks.
+        let mut reverse = query.reverse().then(|| ReverseWindow {
+            handle: None,
+            end: None,
+            floor: 0,
+            line_limit: query.recent_lines,
+            duration: query.recent_ms,
+            last_only: query.last_only,
+            recent_floor_ms: None,
+            suffix_monotonic: true,
+            newer_first_ts: None,
         });
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         {
@@ -616,6 +837,7 @@ impl TextInsightsSession {
             *guard = Some(ActiveFilterState {
                 generation: gen,
                 query,
+                content_key,
                 compiled,
                 matched_lines: scan_out.matched_lines,
                 matched_offsets: scan_out.matched_offsets,
@@ -724,6 +946,7 @@ impl TextInsightsSession {
         *guard = Some(ActiveFilterState {
             generation: gen,
             query,
+            content_key,
             compiled,
             matched_lines: scan_out.matched_lines,
             matched_offsets: scan_out.matched_offsets,
@@ -956,6 +1179,9 @@ impl TextInsightsSession {
 
                 if out.reached_eof || state.truncated {
                     state.scanning = false;
+                    // LOG-21: the completed scan covers current content
+                    // even if appends landed while it ran.
+                    state.content_key = self.content_key(bridge);
                     done = true;
                 }
             }
@@ -2308,7 +2534,18 @@ impl TextInsightsPort for TextInsightsSession {
         old_total_lines: u64,
     ) -> Result<(), AppError> {
         self.invalidate_content();
-        self.refresh_filter_after_append(bridge, old_total_lines)
+        let result = self.refresh_filter_after_append(bridge, old_total_lines);
+        // LOG-21: a completed incremental refresh covers current
+        // content; keep its cache identity current.
+        {
+            let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(state) = guard.as_mut() {
+                if !state.scanning {
+                    state.content_key = self.content_key(bridge);
+                }
+            }
+        }
+        result
     }
 
     fn current_filtered_total(&self) -> Option<u64> {

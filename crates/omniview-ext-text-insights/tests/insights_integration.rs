@@ -2590,3 +2590,233 @@ fn markdown_bookmark_excerpt_without_bookmark_meta_still_populates_previews() {
     );
     assert!(resp.content.contains("ERROR boom"), "{}", resp.content);
 }
+
+// LOG-21: forward / trace / reverse must agree on matched + attached
+// stack counts for the same ERROR set (previously trace and reverse
+// silently dropped the stacks).
+#[test]
+fn log21_forward_trace_reverse_stack_counts_agree() {
+    // >4 MiB so the large streaming path (and reverse chunking) is used.
+    let mut data = String::new();
+    for i in 0..700u64 {
+        data.push_str(&format!(
+            "2026-12-22T10:{:02}:{:02}Z ERROR traceId=Ab1 boom {i} {}\n",
+            (i / 60) % 60,
+            i % 60,
+            "padding ".repeat(900)
+        ));
+        data.push_str("  at com.example.Service.run(Service.java:42)\n");
+        data.push_str("  at com.example.Main.main(Main.java:10)\n");
+        data.push_str("2026-12-22T10:00:00Z INFO heartbeat\n");
+    }
+    assert!(data.len() > 4 * 1024 * 1024);
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///log21-stacks.log").unwrap(),
+            data: Arc::new(data.into_bytes()),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    session.complete_background_index(&c).unwrap();
+
+    let forward = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        (forward.matched_lines, forward.attached_stack_lines),
+        (2100, 1400),
+        "forward"
+    );
+
+    let trace = session
+        .apply_filter(
+            TextFilterQuery {
+                correlation: Some(["traceId".into(), "Ab1".into()]),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        (trace.matched_lines, trace.attached_stack_lines),
+        (2100, 1400),
+        "trace"
+    );
+
+    let reverse = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into()],
+                newest_first: true,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        (reverse.matched_lines, reverse.attached_stack_lines),
+        (2100, 1400),
+        "reverse"
+    );
+    // Newest first: the last stack line of the last ERROR leads.
+    let rows = session.read_filtered_viewport(0, 3, 0, 240).unwrap().lines;
+    assert_eq!(
+        rows.iter().map(|l| l.line_number).collect::<Vec<_>>(),
+        [2798, 2797, 2796]
+    );
+
+    // include_stack_traces=false is honoured in every mode.
+    let no_stacks = session
+        .apply_filter(
+            TextFilterQuery {
+                correlation: Some(["traceId".into(), "Ab1".into()]),
+                include_stack_traces: false,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        (no_stacks.matched_lines, no_stacks.attached_stack_lines),
+        (700, 0)
+    );
+    let no_stacks_rev = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into()],
+                newest_first: true,
+                include_stack_traces: false,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            no_stacks_rev.matched_lines,
+            no_stacks_rev.attached_stack_lines
+        ),
+        (700, 0)
+    );
+
+    // last_only keeps the latest ERROR together with its stack.
+    let last = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into()],
+                last_only: true,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!((last.matched_lines, last.attached_stack_lines), (3, 2));
+}
+
+// LOG-21: re-applying the same filter, or toggling away and back, must
+// not rescan; an append must invalidate the cached round.
+#[test]
+fn log21_filter_result_cache_round_trip_and_append_invalidation() {
+    let path = std::env::temp_dir().join(format!(
+        "ov-log21-cache-{}-{}.log",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut file = fs::File::create(&path).unwrap();
+    for i in 0..200_000u64 {
+        if i % 1000 == 0 {
+            writeln!(file, "2026-12-22T10:00:00Z ERROR boom {i}").unwrap();
+        } else {
+            writeln!(
+                file,
+                "2026-12-22T10:00:00Z INFO heartbeat {i} padding 0123456789"
+            )
+            .unwrap();
+        }
+    }
+    file.flush().unwrap();
+    let session = InsightsTestSession::open(
+        Arc::new(DynamicFileHandle {
+            uri: ResourceUri::parse("file:///log21-cache.log").unwrap(),
+            path: path.clone(),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    session.complete_background_index(&c).unwrap();
+    let errors = TextFilterQuery {
+        levels: vec!["error".into()],
+        ..Default::default()
+    };
+    let first = session
+        .apply_filter(errors.clone(), &CancelToken::new())
+        .unwrap();
+    assert_eq!(first.matched_lines, 200);
+    assert!(!first.scanning);
+
+    // Same conditions again: served from the active result, no rescan.
+    // (Timing is asserted in the bench example; here the observable
+    // contract is an identical, complete summary.)
+    let again = session
+        .apply_filter(errors.clone(), &CancelToken::new())
+        .unwrap();
+    assert_eq!(again.matched_lines, 200);
+    assert_eq!(again.scanned_lines, first.scanned_lines);
+    assert!(!again.scanning);
+
+    // Toggle away (trace) and back: the previous round is restored.
+    let trace = session
+        .apply_filter(
+            TextFilterQuery {
+                include: "heartbeat".into(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(trace.matched_lines, 199_800);
+    let back = session
+        .apply_filter(errors.clone(), &CancelToken::new())
+        .unwrap();
+    assert_eq!(back.matched_lines, 200);
+    assert!(!back.scanning);
+    let rows = session.read_filtered_viewport(0, 2, 0, 240).unwrap().lines;
+    assert_eq!(rows[0].line_number, 0);
+    assert_eq!(rows[1].line_number, 1000);
+
+    // Append: cached round must not serve stale results.
+    writeln!(file, "2026-12-22T10:01:00Z ERROR appended").unwrap();
+    file.flush().unwrap();
+    let poll = session.poll_tail().unwrap();
+    assert_eq!(poll.kind, TailPollKind::Appended);
+    // The active filter catches up incrementally...
+    assert_eq!(session.filter_status().matched_lines, 201);
+    // ...and toggling away and back after the append still sees it.
+    session
+        .apply_filter(
+            TextFilterQuery {
+                include: "heartbeat".into(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    let back = session.apply_filter(errors, &CancelToken::new()).unwrap();
+    assert_eq!(back.matched_lines, 201);
+
+    drop(file);
+    drop(session);
+    fs::remove_file(path).unwrap();
+}

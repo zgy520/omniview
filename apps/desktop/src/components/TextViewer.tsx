@@ -473,9 +473,12 @@ export function TextViewer({
     t,
   });
 
+  const [bookmarkReturnVisible, setBookmarkReturnVisible] = useState<boolean>(false);
+
   function toggleTail() {
     if (!tail.tailEnabled && (searchFilter.logWindow || searchFilter.trace)) {
       roundTripRef.current = null;
+      setBookmarkReturnVisible(false);
       searchFilter.closeSearchBarAndReset();
     }
     tail.handleToggleTail();
@@ -484,8 +487,10 @@ export function TextViewer({
   // LOG-11: trace / log-window round trips save the search state, anchor,
   // inspector drawer and Tail paused/following state, and restore them all
   // on return instead of resetting to the top with Tail off.
+  // LOG-21: a bookmark jump that clears an active filter saves the same
+  // snapshot (kind 'bookmark') and offers a return-to-filter entry.
   const roundTripRef = useRef<{
-    kind: 'trace' | 'window';
+    kind: 'trace' | 'window' | 'bookmark';
     snapshot: ReturnType<typeof searchFilter.captureSearchSnapshot>;
     anchorLine: number;
     tailEnabled: boolean;
@@ -495,9 +500,12 @@ export function TextViewer({
   } | null>(null);
   useEffect(() => {
     roundTripRef.current = null;
+    setBookmarkReturnVisible(false);
   }, [tab.doc_id]);
 
-  function captureRoundTrip(kind: 'trace' | 'window') {
+  function captureRoundTrip(kind: 'trace' | 'window' | 'bookmark') {
+    // A trace / window trip supersedes any pending bookmark return.
+    if (kind !== 'bookmark') setBookmarkReturnVisible(false);
     roundTripRef.current = {
       kind,
       snapshot: searchFilter.captureSearchSnapshot(timeline.selectedTimeRange),
@@ -509,19 +517,36 @@ export function TextViewer({
     };
   }
 
-  function restoreRoundTrip(kind: 'trace' | 'window'): boolean {
+  function restoreRoundTrip(kind: 'trace' | 'window' | 'bookmark'): boolean {
     const saved = roundTripRef.current;
     if (!saved || saved.kind !== kind) return false;
     roundTripRef.current = null;
+    if (kind === 'bookmark') setBookmarkReturnVisible(false);
     searchFilter.restoreSearchSnapshot(saved.snapshot, saved.anchorLine);
     if (saved.timeRange) timeline.setSelectedTimeRange(saved.timeRange);
     else timeline.clearTimelineSelection();
     setInspectedLine(saved.inspectedLine);
     tail.restoreTailState(saved.tailEnabled, saved.tailPaused);
-    if (!saved.snapshot.params.searchOpen && !saved.snapshot.trace && !saved.snapshot.logWindow) {
+    // A bookmark snapshot is only captured with an active filter, whose
+    // restore already re-anchors; the plain-source jump is for trips that
+    // started from an unfiltered view.
+    if (
+      kind !== 'bookmark' &&
+      !saved.snapshot.params.searchOpen && !saved.snapshot.trace && !saved.snapshot.logWindow
+    ) {
       jumpToLine(saved.anchorLine);
     }
     return true;
+  }
+
+  // LOG-21: called before a bookmark jump clears the filter view. Only an
+  // active filter is worth returning to; a jump from the source view (or a
+  // second bookmark step after the first already cleared the filter) keeps
+  // the original snapshot untouched.
+  function captureBookmarkRoundTrip() {
+    if (!searchFilter.isFilterActive) return;
+    captureRoundTrip('bookmark');
+    setBookmarkReturnVisible(true);
   }
 
   function handleLogWindow(scope: Parameters<typeof searchFilter.applyLogWindow>[0]) {
@@ -926,7 +951,12 @@ export function TextViewer({
     loadFilteredViewport: recordView ? async () => {} : searchFilter.loadFilteredViewport,
   };
   bookmarkActionsRef.current = {
-    clearFilterViewState: searchFilter.clearFilterViewState,
+    // LOG-21: stepping to a bookmark clears the filter; save it first so
+    // the return-to-filter entry can restore it.
+    clearFilterViewState: () => {
+      captureBookmarkRoundTrip();
+      searchFilter.clearFilterViewState();
+    },
     jumpToLine,
   };
 
@@ -2785,6 +2815,31 @@ export function TextViewer({
           <span>{t('text_viewer.reverse_hint')}</span>
         </div>
       )}
+      {bookmarkReturnVisible && !searchFilter.isFilterActive && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs">
+          <button
+            type="button"
+            className="ov-btn-ghost min-w-0 truncate"
+            data-testid="return-to-filter"
+            onClick={() => {
+              if (!restoreRoundTrip('bookmark')) setBookmarkReturnVisible(false);
+            }}
+          >
+            {t('text_viewer.return_to_filter')}
+          </button>
+          <button
+            type="button"
+            className="ov-btn-ghost shrink-0"
+            data-testid="return-to-filter-dismiss"
+            onClick={() => {
+              if (roundTripRef.current?.kind === 'bookmark') roundTripRef.current = null;
+              setBookmarkReturnVisible(false);
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
       {/* Streaming Search & Filter Bar + Multi-Term Chips */}
       <TextSearchFilterBar
         searchOpen={searchFilter.searchOpen}
@@ -3216,6 +3271,7 @@ export function TextViewer({
             bookmarks={bookmarkSuite.bookmarks}
             notice={bookmarkSuite.bookmarkNotice}
             onJumpToLine={(lineNum) => {
+              captureBookmarkRoundTrip();
               searchFilter.clearFilterViewState();
               needsScrollSyncRef.current = true;
               searchFilter.setSearchMode('find');

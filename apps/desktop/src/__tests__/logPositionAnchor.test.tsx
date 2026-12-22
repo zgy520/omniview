@@ -73,6 +73,25 @@ async function renderAnchorLog() {
   vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
   vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
   vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+  vi.spyOn(engineClient, 'docUpsertBookmark').mockImplementation(
+    async (_docId, bookmarkId, title, anchor) => ({
+      id: bookmarkId ?? 'bm-anchor',
+      title,
+      anchor,
+      preview: null,
+      stale: false,
+      created_at: 1733300020,
+    }),
+  );
+  vi.spyOn(engineClient, 'textReadContextLines').mockImplementation(
+    async (_doc, line, before = 5, after = 5) =>
+      Array.from(
+        { length: before + after + 1 },
+        (_, i) => line - before + i,
+      )
+        .filter((n) => n >= 0 && n < TOTAL)
+        .map(slice),
+  );
   vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
     encoding: 'UTF-8',
     detected_encoding: 'UTF-8',
@@ -360,7 +379,7 @@ describe('LOG-11 position anchor round trips', () => {
   });
 
   it('exiting a newest-first window returns to the original line and Tail state', async () => {
-    await renderAnchorLog();
+    const { filterApplySpy } = await renderAnchorLog();
     // Tail on (jumps to end), pause, then go back to line 120.
     fireEvent.click(screen.getByTestId('tail-toggle-btn'));
     await act(async () => {
@@ -378,6 +397,12 @@ describe('LOG-11 position anchor round trips', () => {
     fireEvent.click(newest);
     expect(await screen.findByTestId('log-window-active')).toBeInTheDocument();
     expect(await screen.findByTestId('log-line-999')).toBeInTheDocument();
+    // LOG-21: the reverse window attaches stacks under the user's switch
+    // (on here) instead of forcing include_stack_traces off.
+    expect(filterApplySpy.mock.lastCall?.[1]).toMatchObject({ newest_first: true });
+    expect(filterApplySpy.mock.lastCall?.[1]).not.toMatchObject({
+      include_stack_traces: false,
+    });
 
     // Exit: back at line 120 with Tail restored, not thrown to the oldest end.
     fireEvent.click(screen.getByTestId('log-window-active'));
@@ -398,5 +423,124 @@ describe('LOG-11 position anchor round trips', () => {
     fireEvent.click(bar);
     expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
     expect(filterApplySpy).not.toHaveBeenCalled();
+  });
+
+  it('empty-query switch to find lands on the filter anchor line (LOG-21 P1-11)', async () => {
+    await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    await screen.findByPlaceholderText('Find in document...');
+    // Level-only filter: the query and chips stay empty.
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    expect(await screen.findByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+
+    // Filtered row 50 is source line 500; the source view still sits at 0.
+    await scrollDown(50);
+    expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
+
+    // Switching to find with an empty query has no hit to reveal, but the
+    // source view must land on the anchor instead of staying at the top.
+    fireEvent.click(screen.getByTestId('search-mode-find'));
+    expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
+    expect(screen.queryByTestId('log-line-0')).not.toBeInTheDocument();
+  });
+
+  it('trace round trip restores expanded contexts and focus (LOG-21 P2-11)', async () => {
+    const { filterApplySpy } = await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const input = await screen.findByPlaceholderText('Find in document...');
+    fireEvent.change(input, { target: { value: 'ERROR' } });
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    expect(await screen.findByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+    await scrollDown(30);
+    expect(await screen.findByTestId('log-line-300')).toBeInTheDocument();
+
+    // Expand the ±5 context of line 300 and focus it.
+    fireEvent.click(screen.getByTestId('context-toggle-300'));
+    const drawer = await screen.findByTestId('context-drawer-300');
+    expect(within(drawer).getByText(/line-298/)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('log-line-300'));
+    expect(screen.getByTestId('log-line-300').className).toContain('ring-1');
+
+    // Start the trace from the inspector; the scene is captured here.
+    fireEvent.doubleClick(screen.getByTestId('log-line-300'));
+    const inspector = await screen.findByTestId('log-inspector-drawer');
+    fireEvent.click(within(inspector).getByTestId('trace-trace_id'));
+    expect(await screen.findByTestId('log-trace-bar')).toBeInTheDocument();
+    // LOG-21: trace attaches stacks under the user's switch (on here),
+    // instead of forcing include_stack_traces off.
+    expect(filterApplySpy.mock.lastCall?.[1]).toMatchObject({
+      correlation: ['trace_id', 'req-1'],
+    });
+    expect(filterApplySpy.mock.lastCall?.[1]).not.toMatchObject({
+      include_stack_traces: false,
+    });
+    // The trace result set has no expanded context, and focus moves away.
+    expect(screen.queryByTestId('context-drawer-300')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId('log-line-500'));
+    expect(screen.getByTestId('log-line-500').className).toContain('ring-1');
+
+    // Return: expanded context and focus are back as captured.
+    fireEvent.click(screen.getByTestId('trace-return'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('log-trace-bar')).not.toBeInTheDocument();
+      expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+    });
+    const restoredDrawer = await screen.findByTestId('context-drawer-300');
+    expect(within(restoredDrawer).getByText(/line-298/)).toBeInTheDocument();
+    expect(screen.getByTestId('log-line-300').className).toContain('ring-1');
+  });
+
+  it('bookmark jump from an active filter offers return-to-filter (LOG-21 P2-11)', async () => {
+    await renderAnchorLog();
+    // Bookmark line 0 before filtering; the panel opens on add.
+    fireEvent.click(screen.getByTestId('bookmark-toggle-0'));
+    const panel = await screen.findByTestId('log-bookmarks-panel');
+    expect(within(panel).getByTestId('bookmark-jump-0')).toBeInTheDocument();
+
+    // Filter to ERROR and scroll to source line 300.
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const input = await screen.findByPlaceholderText('Find in document...');
+    fireEvent.change(input, { target: { value: 'ERROR' } });
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    expect(await screen.findByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+    await scrollDown(30);
+    expect(await screen.findByTestId('log-line-300')).toBeInTheDocument();
+    expect(screen.queryByTestId('return-to-filter')).not.toBeInTheDocument();
+
+    // Jump to the bookmark: filter clears, source lands on line 0, and the
+    // return-to-filter entry appears.
+    fireEvent.click(within(panel).getByTestId('bookmark-jump-0'));
+    expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+    const returnBtn = await screen.findByTestId('return-to-filter');
+    expect(returnBtn).toHaveTextContent('Return to filter');
+
+    // Clicking it restores the filter conditions and position.
+    fireEvent.click(returnBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId('return-to-filter')).not.toBeInTheDocument();
+      expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+    });
+    expect(screen.getByPlaceholderText('Find in document...')).toHaveValue('ERROR');
+    expect(await screen.findByTestId('log-line-300')).toBeInTheDocument();
+
+    // Stepping to a bookmark (Shift+F2) clears the filter the same way and
+    // also offers the return entry.
+    fireEvent.keyDown(window, { key: 'F2', shiftKey: true });
+    expect(await screen.findByTestId('return-to-filter')).toBeInTheDocument();
+    expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('return-to-filter'));
+    await waitFor(() => {
+      expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+    });
+    expect(await screen.findByTestId('log-line-300')).toBeInTheDocument();
+
+    // Jump again and dismiss the entry with ×: it stays gone.
+    fireEvent.click(within(panel).getByTestId('bookmark-jump-0'));
+    expect(await screen.findByTestId('return-to-filter')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('return-to-filter-dismiss'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('return-to-filter')).not.toBeInTheDocument();
+    });
+    expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
   });
 });

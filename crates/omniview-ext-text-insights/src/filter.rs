@@ -86,7 +86,7 @@ impl LogLevelCounts {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextFilterQuery {
     pub include: String,
@@ -614,7 +614,9 @@ impl CompiledFilter {
             case_sensitive: query.case_sensitive,
             allowed_levels,
             time_range,
-            include_stack_traces: query.include_stack_traces && query.correlation.is_none(),
+            // LOG-21: correlation (Trace) attaches stacks like every other
+            // mode; previously it silently dropped them.
+            include_stack_traces: query.include_stack_traces,
             trace: query.correlation.is_some(),
             collect_timestamps: false,
         })
@@ -1303,6 +1305,16 @@ fn is_java_elided_frame(trimmed: &str) -> bool {
     let suffix = &rest[i..];
     starts_with_ignore_ascii_case(suffix, " more")
         || starts_with_ignore_ascii_case(suffix, " common frames omitted")
+}
+
+/// LOG-21: conservative superset used only to keep reverse-scan chunk
+/// boundaries from splitting a stack group: any line that could be an
+/// attached continuation under some follow state.
+pub fn is_potential_stack_continuation_line(line: &str) -> bool {
+    is_stack_continuation_line(line)
+        || is_indented_code_line(line)
+        || is_python_exception_summary_line(line)
+        || is_go_frame_symbol_line(line)
 }
 
 /// Fast zero-allocation detector for stack trace continuation lines across Java/JS/C#/Python/Go/Rust.
