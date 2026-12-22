@@ -365,12 +365,13 @@ export function TextViewer({
 
   const lineHeight = Math.round(fontSize * 1.6);
   const totalLines = info?.total_lines ?? 0;
-  // Any identity change (document, encoding, rotation/truncation epoch,
-  // file size) invalidates the cached source window; total_lines is
-  // checked separately against the window's reported total so appends and
-  // indexing progress also force a refetch.
+  // Any identity change (document, encoding, rotation/truncation epoch)
+  // invalidates the cached source window. LOG-19: file_size is NOT part
+  // of the epoch — a tail append must not discard the window a paused
+  // reader is looking at; WindowCache tolerates total growth and only
+  // refetches when the requested rows are not actually cached.
   sourceWindowEpochRef.current =
-    `${tab.doc_id}|${info?.encoding ?? ''}|${searchFilter.drawerCacheEpoch}|${info?.file_size ?? 0}`;
+    `${tab.doc_id}|${info?.encoding ?? ''}|${searchFilter.drawerCacheEpoch}`;
 
   // External reload may shrink the file: clamp restored line coordinates
   // once indexing is complete instead of showing an empty viewport past EOF.
@@ -722,7 +723,7 @@ export function TextViewer({
       const scrollingUp = line < lastViewportStartRef.current;
       lastViewportStartRef.current = line;
       if (col === 0) {
-        const cached = cache.slice(epoch, line, rowsToFetch, totalLines);
+        const cached = cache.slice(epoch, line, rowsToFetch, totalLines, info?.file_size);
         if (cached) {
           // A local hit supersedes both the running and queued viewport reads.
           viewportSeqRef.current += 1;
@@ -735,7 +736,7 @@ export function TextViewer({
                 docId, next, windowFetchRows(rowsToFetch), 0, MAX_COLS,
               );
               if (sourceWindowEpochRef.current === epoch) {
-                cache.extend(epoch, next, resp.lines, resp.total_lines);
+                cache.extend(epoch, next, resp.lines, resp.total_lines, info?.file_size);
               }
             });
           }
@@ -749,7 +750,7 @@ export function TextViewer({
         col === 0 && scrollingUp ? Math.max(0, line - (windowRows - rowsToFetch)) : line;
       return viewportCoalescerRef.current!.schedule(async (seq) => {
         if (sourceWindowEpochRef.current !== epoch) return;
-        const ready = col === 0 && cache.slice(epoch, line, rowsToFetch, totalLines);
+        const ready = col === 0 && cache.slice(epoch, line, rowsToFetch, totalLines, info?.file_size);
         if (ready) {
           setLines(ready);
           return;
@@ -768,6 +769,7 @@ export function TextViewer({
             start: windowStart,
             lines: resp.lines,
             total: resp.total_lines,
+            fileSize: info?.file_size,
           });
           setLines(resp.lines.slice(line - windowStart, line - windowStart + rowsToFetch));
         } else {
@@ -791,7 +793,7 @@ export function TextViewer({
         });
       });
     },
-    [tab.doc_id, fetchRows, totalLines],
+    [tab.doc_id, fetchRows, totalLines, info?.file_size],
   );
 
   const jumpToLine = useCallback(
@@ -1192,10 +1194,11 @@ export function TextViewer({
       // Seed the scroll window cache with the initial fetch.
       if (resp.lines.length > 0) {
         sourceWindowCacheRef.current?.store({
-          epoch: `${tab.doc_id}|${docInfo.encoding}|${searchFilter.drawerCacheEpoch}|${docInfo.file_size}`,
+          epoch: `${tab.doc_id}|${docInfo.encoding}|${searchFilter.drawerCacheEpoch}`,
           start: resp.lines[0].line_number,
           lines: resp.lines,
           total: resp.total_lines,
+          fileSize: docInfo.file_size,
         });
       }
 

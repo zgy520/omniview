@@ -43,18 +43,44 @@ describe('WindowCache (LOG-10 scroll window reuse)', () => {
     expect(fetches).toBeLessThanOrEqual(3);
   });
 
-  it('never serves a stale window after epoch or total changes', () => {
+  it('never serves a stale window after epoch changes or total shrink', () => {
     const cache = new WindowCache();
-    cache.store({ epoch: 'doc|utf8|0|1000', start: 0, lines: lines(0, 260), total: 500 });
-    expect(cache.slice('doc|utf8|0|1000', 10, 60, 500)).not.toBeNull();
+    cache.store({ epoch: 'doc|utf8|0', start: 0, lines: lines(0, 260), total: 500 });
+    expect(cache.slice('doc|utf8|0', 10, 60, 500)).not.toBeNull();
     // Rotation / encoding bump the epoch.
-    expect(cache.slice('doc|utf8|1|1000', 10, 60, 500)).toBeNull();
+    expect(cache.slice('doc|utf8|1', 10, 60, 500)).toBeNull();
     // Encoding switch changes the epoch.
-    expect(cache.slice('doc|gb18030|0|1000', 10, 60, 500)).toBeNull();
-    // Tail append / indexing progress changes the total.
-    expect(cache.slice('doc|utf8|0|1000', 10, 60, 501)).toBeNull();
-    // File size change (append observed before total) changes the epoch.
-    expect(cache.slice('doc|utf8|0|1100', 10, 60, 500)).toBeNull();
+    expect(cache.slice('doc|gb18030|0', 10, 60, 500)).toBeNull();
+    // Total shrink (truncation without an epoch bump) is never served.
+    expect(cache.slice('doc|utf8|0', 10, 60, 499)).toBeNull();
+  });
+
+  it('serves a paused reader from cache across tail appends (LOG-19)', () => {
+    const cache = new WindowCache();
+    cache.store({ epoch: 'e', start: 1000, lines: lines(1000, 260), total: 5000 });
+    // 10 append rounds: total grows, viewport rows already cached.
+    let fetches = 0;
+    for (let round = 1; round <= 10; round += 1) {
+      const total = 5000 + round * 37;
+      const rows = cache.slice('e', 1010, 60, total);
+      if (!rows) fetches += 1;
+      expect(rows?.[0].line_number).toBe(1010);
+      expect(cache.nearEdge('e', 1010, 60, total)).toBeNull();
+    }
+    expect(fetches).toBe(0);
+    // A short slice at the old EOF must not hide newly appended rows.
+    const eof = new WindowCache();
+    eof.store({ epoch: 'e', start: 940, lines: lines(940, 60), total: 1000 });
+    expect(eof.slice('e', 970, 60, 1000)).toHaveLength(30);
+    expect(eof.slice('e', 970, 60, 1050)).toBeNull();
+    // Same total, file grew: the old last line may have been completed
+    // in place, so a slice including it must refetch — rows before it
+    // stay cached.
+    const tail = new WindowCache();
+    tail.store({ epoch: 'e', start: 0, lines: lines(0, 6), total: 6, fileSize: 1000 });
+    expect(tail.slice('e', 0, 6, 6, 1005)).toBeNull();
+    expect(tail.slice('e', 0, 5, 6, 1005)).toHaveLength(5);
+    expect(tail.slice('e', 0, 6, 6, 1000)).toHaveLength(6);
   });
 
   it('prefetches while the viewport is still covered and evicts distant rows', () => {
